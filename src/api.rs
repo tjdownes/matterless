@@ -1,9 +1,23 @@
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
-use std::{collections::HashMap, error::Error, time::Duration};
-use tungstenite::Message;
+use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
+use std::net::TcpStream;
+use std::{collections::HashMap, error::Error, io, time::Duration};
+use tungstenite::{Message, stream::MaybeTlsStream};
 
 type R<T> = Result<T, Box<dyn Error>>;
+
+/// Ids from the server are 26 letters/digits; refuse anything else before putting it in a URL path or query.
+fn safe_id(id: &str) -> R<&str> {
+    if !id.is_empty() && id.len() <= 64 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
+        Ok(id)
+    } else {
+        Err(format!("unexpected id {id:?} from the server").into())
+    }
+}
+
+/// Posts per request; a full page means there may be more.
+pub const PAGE: usize = 60;
 
 #[derive(Deserialize, Clone, Debug)]
 pub struct Team {
@@ -46,6 +60,20 @@ pub struct Post {
     pub message: String,
     #[serde(default)]
     pub create_at: i64,
+    /// Id of the first post of the thread this one replies to ("" for a thread's root and for plain posts).
+    #[serde(default)]
+    pub root_id: String,
+    #[serde(default)]
+    pub reply_count: i64,
+    /// "" for a normal message; "system_join_channel" etc. for notices.
+    #[serde(default, rename = "type")]
+    pub kind: String,
+}
+
+impl Post {
+    pub fn is_system(&self) -> bool {
+        self.kind.starts_with("system_")
+    }
 }
 
 #[derive(Deserialize)]
@@ -57,6 +85,12 @@ struct PostList {
 /// The server sends `order` newest-first; the UI wants oldest-first.
 pub fn oldest_first(body: &str) -> R<Vec<Post>> {
     let mut l: PostList = serde_json::from_str(body)?;
+    if l.order.is_empty() {
+        // some responses list posts without an order: fall back to time
+        let mut all: Vec<Post> = l.posts.into_values().collect();
+        all.sort_by_key(|p| p.create_at);
+        return Ok(all);
+    }
     Ok(l.order.iter().rev().filter_map(|id| l.posts.remove(id)).collect())
 }
 
@@ -67,13 +101,72 @@ pub struct Client {
     agent: ureq::Agent,
 }
 
+/// Turn what the user typed into a base URL (`https://host[:port][/path]`), or say why it is unusable.
+/// Only https is accepted (http only for localhost), so the password and token never cross the network in the clear.
+pub fn normalize(input: &str) -> R<String> {
+    let s = input.trim();
+    let has_scheme = s.split_once("://").is_some_and(|(sch, _)| !sch.is_empty() && sch.chars().all(|c| c.is_ascii_alphanumeric() || "+-.".contains(c)));
+    let u = url::Url::parse(&if has_scheme { s.to_string() } else { format!("https://{s}") }).map_err(|e| format!("not a valid server address: {e}"))?;
+    let host = u.host_str().ok_or("the server address has no host")?;
+    let local = matches!(host, "localhost" | "127.0.0.1" | "[::1]");
+    match u.scheme() {
+        "https" => {}
+        "http" if local => {}
+        "http" => return Err("use https:// (plain http is only allowed for localhost)".into()),
+        other => return Err(format!("unsupported address type {other}://").into()),
+    }
+    if !u.username().is_empty() || u.password().is_some() || u.query().is_some() || u.fragment().is_some() {
+        return Err("the server address must not contain a login, ?query or #fragment".into());
+    }
+    Ok(u.as_str().trim_end_matches('/').to_string())
+}
+
+/// 30 s per request, and never follow redirects: the API does not redirect, and a redirect could move credentials to another URL.
+fn agent() -> ureq::Agent {
+    // Trust what the operating system trusts (including a company CA installed on this computer), not a built-in list.
+    let tls = ureq::tls::TlsConfig::builder().root_certs(ureq::tls::RootCerts::PlatformVerifier).build();
+    ureq::Agent::new_with_config(ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(30))).max_redirects(0).tls_config(tls).build())
+}
+
+/// The same OS-backed certificate checking for the WebSocket. There is deliberately no way to switch verification off.
+fn ws_tls() -> R<Arc<rustls::ClientConfig>> {
+    use rustls_platform_verifier::ConfigVerifierExt;
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default(); // fails harmlessly if one is already installed
+    Ok(Arc::new(rustls::ClientConfig::with_platform_verifier()?))
+}
+
+/// True for a 4xx that will fail the same way every time (bad request, not found); not for timeouts or rate limits.
+pub fn is_client_error(e: &(dyn Error + 'static)) -> bool {
+    matches!(e.downcast_ref::<ureq::Error>(), Some(ureq::Error::StatusCode(s)) if (400..500).contains(s) && !matches!(s, 401 | 403 | 408 | 429))
+}
+
+/// True when the error is an HTTP 401 (bad or expired credentials).
+pub fn is_unauthorized(e: &(dyn Error + 'static)) -> bool {
+    matches!(e.downcast_ref::<ureq::Error>(), Some(ureq::Error::StatusCode(401)))
+}
+
 impl Client {
+    pub fn base(&self) -> &str {
+        &self.base
+    }
+
+    pub fn token(&self) -> &str {
+        &self.token
+    }
+
+    /// Reuse a saved session token. Nothing is checked here: the first request (`me`) fails with 401 if it has expired.
+    pub fn from_token(url: &str, token: &str) -> R<Self> {
+        Ok(Self { base: normalize(url)?, token: token.to_string(), agent: agent() })
+    }
+
+    pub fn logout(&self) -> R<()> {
+        let _: Value = self.post("/users/logout", json!({}))?;
+        Ok(())
+    }
+
     pub fn login(url: &str, user: &str, pass: &str, mfa: &str) -> R<Self> {
-        let mut base = url.trim().trim_end_matches('/').to_string();
-        if !base.contains("://") {
-            base = format!("https://{base}");
-        }
-        let agent = ureq::Agent::new_with_defaults();
+        let base = normalize(url)?;
+        let agent = agent();
         let mut resp = agent
             .post(format!("{base}/api/v4/users/login"))
             .config()
@@ -131,50 +224,297 @@ impl Client {
     }
 
     pub fn posts(&self, channel: &str) -> R<Vec<Post>> {
-        let mut r = self.agent.get(format!("{}/api/v4/channels/{channel}/posts?per_page=60", self.base)).header("Authorization", format!("Bearer {}", self.token)).call()?;
+        self.fetch_posts(&format!("/channels/{}/posts?per_page={PAGE}", safe_id(channel)?))
+    }
+
+    /// The page of posts just before the post with id `before`.
+    pub fn posts_before(&self, channel: &str, before: &str) -> R<Vec<Post>> {
+        self.fetch_posts(&format!("/channels/{}/posts?per_page={PAGE}&before={}", safe_id(channel)?, safe_id(before)?))
+    }
+
+    fn fetch_posts(&self, path: &str) -> R<Vec<Post>> {
+        let mut r = self.agent.get(format!("{}/api/v4{path}", self.base)).header("Authorization", format!("Bearer {}", self.token)).call()?;
         oldest_first(&r.body_mut().read_to_string()?)
     }
 
-    pub fn username(&self, id: &str) -> R<String> {
-        let v: Value = self.get(&format!("/users/{id}"))?;
-        Ok(v["username"].as_str().unwrap_or(id).to_string())
+    /// `root` is the thread's root post id, or "" for a new top-level post.
+    pub fn send(&self, channel: &str, root: &str, message: &str) -> R<Post> {
+        self.post("/posts", json!({"channel_id": channel, "root_id": root, "message": message}))
     }
 
-    pub fn send(&self, channel: &str, message: &str) -> R<()> {
-        self.agent
-            .post(format!("{}/api/v4/posts", self.base))
-            .header("Authorization", format!("Bearer {}", self.token))
-            .send_json(json!({"channel_id": channel, "message": message}))?;
-        Ok(())
+    /// The root post and all its replies, oldest first.
+    pub fn thread(&self, root: &str) -> R<Vec<Post>> {
+        let mut r = self.agent.get(format!("{}/api/v4/posts/{}/thread", self.base, safe_id(root)?)).header("Authorization", format!("Bearer {}", self.token)).call()?;
+        let mut posts = oldest_first(&r.body_mut().read_to_string()?)?;
+        posts.sort_by_key(|p| p.create_at); // don't rely on the server's `order` direction
+        Ok(posts)
+    }
+
+    pub fn users_by_ids(&self, ids: &[String]) -> R<Vec<Me>> {
+        self.post("/users/ids", json!(ids))
     }
 }
 
-/// Blocks forever, reconnecting every 3s. shortcut: no resync of posts missed while offline, reselect the channel to refresh.
-pub fn ws_loop(c: Client, mut on_post: impl FnMut(Post)) {
+pub enum WsEvent {
+    /// A new post, with the channel type ("D", "G", "O", "P") the server reports, which is known even for channels we have not loaded.
+    Post(Post, String),
+    /// The socket dropped and came back (or came up late): anything sent in between was missed, so refetch.
+    Reconnected,
+    /// The server rejected the token; retrying would never work.
+    AuthFailed,
+    /// The connection is up and answering.
+    Connected,
+    /// The connection failed, dropped or went silent; we will retry.
+    Disconnected,
+}
+
+#[derive(Debug)]
+struct AuthFailed;
+
+impl std::fmt::Display for AuthFailed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the server rejected the session on the live connection")
+    }
+}
+
+impl Error for AuthFailed {}
+
+/// What to do about missed posts when a connection comes up.
+#[derive(Debug, PartialEq)]
+enum Refetch {
+    No,
+    Now,
+    /// The previous connection was very short-lived (a flapping server): wait until this one has lasted a while.
+    Later,
+}
+
+const STABLE: Duration = Duration::from_secs(10);
+
+fn refetch_policy(later: bool, previous_uptime: Duration) -> Refetch {
+    match (later, previous_uptime >= STABLE) {
+        (false, _) => Refetch::No,
+        (true, true) => Refetch::Now,
+        (true, false) => Refetch::Later,
+    }
+}
+
+/// State kept across connections by `ws_loop`.
+struct Link {
+    /// How long the last *working* connection lasted (failed connect attempts do not count). Starts as STABLE so that a first
+    /// attempt that failed is followed by an immediate refetch.
+    previous_uptime: Duration,
+    /// Set by `ws_once` when the current connection was announced as working.
+    announced: bool,
+    owed_refetch: bool,
+    /// Whether the UI has been told the connection is down (so we say it once, not every retry).
+    down_sent: bool,
+}
+
+/// Runs until `stop` is set or the server rejects the token. Reconnects every 3s.
+pub fn ws_loop(c: Client, stop: Arc<AtomicBool>, mut on: impl FnMut(WsEvent)) {
     let url = format!("{}/api/v4/websocket", c.base.replacen("http", "ws", 1));
-    loop {
-        let _ = ws_once(&c, &url, &mut on_post);
-        std::thread::sleep(Duration::from_secs(3));
-    }
-}
-
-fn ws_once(c: &Client, url: &str, on_post: &mut impl FnMut(Post)) -> R<()> {
-    let (mut ws, _) = tungstenite::connect(url)?;
-    ws.send(Message::text(json!({"seq": 1, "action": "authentication_challenge", "data": {"token": c.token}}).to_string()))?;
-    loop {
-        if let Message::Text(t) = ws.read()? {
-            let v: Value = serde_json::from_str(&t)?;
-            if v["event"] == "posted" {
-                if let Some(s) = v["data"]["post"].as_str() {
-                    on_post(serde_json::from_str(s)?);
+    let mut attempts = 0u32;
+    let mut link = Link { previous_uptime: STABLE, announced: false, owed_refetch: false, down_sent: false };
+    while !stop.load(Ordering::Relaxed) {
+        // Every connection after the first attempt may have missed posts.
+        let later = attempts > 0;
+        attempts += 1;
+        let started = std::time::Instant::now();
+        link.announced = false;
+        let r = ws_once(&c, &url, &stop, later, &mut link, &mut on);
+        if link.announced {
+            link.previous_uptime = started.elapsed();
+        }
+        match r {
+            Err(e) if e.is::<AuthFailed>() => {
+                if !stop.load(Ordering::Relaxed) {
+                    on(WsEvent::AuthFailed);
                 }
+                return;
+            }
+            _ => {
+                if !stop.load(Ordering::Relaxed) && !link.down_sent {
+                    link.down_sent = true;
+                    on(WsEvent::Disconnected);
+                }
+                std::thread::sleep(Duration::from_secs(3));
             }
         }
     }
 }
 
+/// Connect with timeouts at every stage (TCP connect to each resolved address, TLS and HTTP upgrade, then reads).
+/// shortcut: DNS lookup itself is not bounded (std has no timeout for it); a stuck lookup only delays this background thread.
+fn ws_connect(url: &str) -> R<tungstenite::WebSocket<MaybeTlsStream<TcpStream>>> {
+    let u = url::Url::parse(url)?;
+    let host = u.host_str().ok_or("no host")?.trim_matches(['[', ']']).to_string();
+    let port = u.port_or_known_default().ok_or("no port")?;
+    let mut last: Option<io::Error> = None;
+    let mut stream = None;
+    for addr in std::net::ToSocketAddrs::to_socket_addrs(&(host.as_str(), port))? {
+        match TcpStream::connect_timeout(&addr, Duration::from_secs(10)) {
+            Ok(s) => {
+                stream = Some(s);
+                break;
+            }
+            Err(e) => last = Some(e),
+        }
+    }
+    let stream = stream.ok_or_else(|| last.map_or_else(|| "could not resolve the server".to_string(), |e| e.to_string()))?;
+    // 30s read timeout: also covers the handshake, and lets the read loop notice silence and the stop flag.
+    stream.set_read_timeout(Some(Duration::from_secs(30)))?;
+    stream.set_write_timeout(Some(Duration::from_secs(30)))?;
+    // Only wss:// needs a TLS verifier; building it for plain ws:// (localhost) could fail on a machine with no system certificates for no reason.
+    let connector = if url.starts_with("wss:") { Some(tungstenite::Connector::Rustls(ws_tls()?)) } else { None };
+    let (ws, _) = tungstenite::client_tls_with_config(url, stream, None, connector).map_err(|e| -> Box<dyn Error> {
+        // A proxy or newer server may refuse the upgrade itself with 401; that is as final as a FAIL reply.
+        if let tungstenite::HandshakeError::Failure(tungstenite::Error::Http(r)) = &e
+            && r.status().as_u16() == 401
+        {
+            return Box::new(AuthFailed);
+        }
+        format!("websocket handshake failed: {e}").into()
+    })?;
+    Ok(ws)
+}
+
+fn ws_once(c: &Client, url: &str, stop: &AtomicBool, later: bool, link: &mut Link, on: &mut impl FnMut(WsEvent)) -> R<()> {
+    let mut ws = ws_connect(url)?;
+    if stop.load(Ordering::Relaxed) {
+        return Ok(()); // signed out while connecting
+    }
+    ws.send(Message::text(json!({"seq": 1, "action": "authentication_challenge", "data": {"token": c.token}}).to_string()))?;
+    // A dead connection (sleep, Wi-Fi change) never errors on its own: after 3 silent 30s periods (~90s) give up and reconnect.
+    let (mut silent, mut announced) = (0, false);
+    let up_since = std::time::Instant::now();
+    while !stop.load(Ordering::Relaxed) {
+        let frame = ws.read();
+        if stop.load(Ordering::Relaxed) {
+            break; // signed out while blocked in the read: emit nothing for a dead session
+        }
+        if link.owed_refetch && up_since.elapsed() >= STABLE {
+            link.owed_refetch = false;
+            on(WsEvent::Reconnected);
+        }
+        match frame {
+            Ok(Message::Text(t)) => {
+                silent = 0;
+                let Ok(v) = serde_json::from_str::<Value>(&t) else { continue };
+                if v["status"] == "FAIL" {
+                    // Only a 401 means the session is over; anything else (server hiccup) is retried.
+                    return Err(if v["error"]["status_code"] == 401 { Box::new(AuthFailed) } else { "websocket authentication failed".into() });
+                }
+                // The first frame after authenticating proves the connection works; only then ask the UI to refetch.
+                // (A server that accepts and immediately closes never gets here, so it cannot cause a refetch storm.)
+                if !announced {
+                    announced = true;
+                    link.announced = true;
+                    link.down_sent = false;
+                    on(WsEvent::Connected);
+                    match refetch_policy(later, link.previous_uptime) {
+                        Refetch::Now => on(WsEvent::Reconnected),
+                        Refetch::Later => link.owed_refetch = true,
+                        Refetch::No => {}
+                    }
+                }
+                if v["event"] == "posted"
+                    && let Some(s) = v["data"]["post"].as_str()
+                    && let Ok(p) = serde_json::from_str::<Post>(s)
+                {
+                    on(WsEvent::Post(p, v["data"]["channel_type"].as_str().unwrap_or("").to_string()));
+                }
+            }
+            Ok(_) => silent = 0,
+            Err(tungstenite::Error::Io(e)) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => {
+                silent += 1;
+                if silent >= 3 {
+                    return Err("connection went quiet".into());
+                }
+                ws.send(Message::Ping(Default::default()))?;
+            }
+            Err(e) => return Err(e.into()),
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn both_connections_can_build_their_certificate_verifier() {
+        let _ = super::agent();
+        assert!(super::ws_tls().is_ok());
+    }
+
+    /// Needs the internet. Run with `cargo test -- --ignored`.
+    /// A good certificate is accepted; self-signed, expired, wrong-host and untrusted-root ones are refused *because of the certificate*
+    /// (not because the host was unreachable), over both HTTP (ureq) and the WebSocket's rustls config.
+    #[test]
+    #[ignore]
+    fn certificates_are_verified_against_the_os_store() {
+        use std::io::{Read, Write};
+        let handshake = |host: &str| -> Result<(), String> {
+            let cfg = super::ws_tls().map_err(|e| e.to_string())?;
+            let name = rustls::pki_types::ServerName::try_from(host.to_string()).map_err(|e| e.to_string())?;
+            let mut conn = rustls::ClientConnection::new(cfg, name).map_err(|e| e.to_string())?;
+            let mut tcp = std::net::TcpStream::connect((host, 443)).map_err(|e| format!("connect: {e}"))?;
+            tcp.set_read_timeout(Some(std::time::Duration::from_secs(15))).ok();
+            let mut tls = rustls::Stream::new(&mut conn, &mut tcp);
+            tls.write_all(format!("HEAD / HTTP/1.0\r\nHost: {host}\r\n\r\n").as_bytes()).map_err(|e| e.to_string())?;
+            let mut buf = [0u8; 16];
+            tls.read(&mut buf).map_err(|e| e.to_string())?;
+            Ok(())
+        };
+        assert_eq!(handshake("github.com"), Ok(()), "the network must work for this test to mean anything");
+        for bad in ["self-signed.badssl.com", "expired.badssl.com", "wrong.host.badssl.com", "untrusted-root.badssl.com"] {
+            let e = handshake(bad).expect_err(bad);
+            assert!(e.contains("invalid peer certificate"), "{bad}: expected a certificate error, got: {e}");
+            let e = super::agent().get(format!("https://{bad}")).call().expect_err(bad).to_string();
+            assert!(e.contains("invalid peer certificate"), "{bad} over ureq: expected a certificate error, got: {e}");
+        }
+        assert!(super::agent().get("https://github.com").call().is_ok());
+    }
+
+    #[test]
+    fn ids_are_checked_before_they_reach_a_url() {
+        assert!(super::safe_id("4sx8n3kqbfgx7dhz9yk8wm5eyr").is_ok());
+        for bad in ["", "a/b", "a?b=1", "a b", "../x", "a#b"] {
+            assert!(super::safe_id(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn empty_and_unordered_post_lists_parse() {
+        assert!(super::oldest_first(r#"{"order":[],"posts":{}}"#).unwrap().is_empty()); // start of history
+        let body = r#"{"order":[],"posts":{"b":{"id":"b","user_id":"u","channel_id":"c","message":"2","create_at":2},"a":{"id":"a","user_id":"u","channel_id":"c","message":"1","create_at":1}}}"#;
+        let ids: Vec<String> = super::oldest_first(body).unwrap().into_iter().map(|p| p.id).collect();
+        assert_eq!(ids, ["a", "b"]);
+    }
+
+    #[test]
+    fn refetch_policy_waits_out_a_flapping_server() {
+        use super::{Refetch, refetch_policy};
+        use std::time::Duration;
+        assert_eq!(refetch_policy(false, Duration::ZERO), Refetch::No); // first connection: nothing was missed
+        assert_eq!(refetch_policy(true, Duration::from_secs(60)), Refetch::Now);
+        assert_eq!(refetch_policy(true, Duration::from_secs(1)), Refetch::Later);
+    }
+
+    #[test]
+    fn normalize_accepts_https_and_rejects_the_rest() {
+        let n = super::normalize;
+        assert_eq!(n("chat.example.com").unwrap(), "https://chat.example.com");
+        assert_eq!(n("  https://Chat.Example.com/ ").unwrap(), "https://chat.example.com");
+        assert_eq!(n("https://example.com:8065/mm/").unwrap(), "https://example.com:8065/mm");
+        assert_eq!(n("http://localhost:8065").unwrap(), "http://localhost:8065");
+        assert!(n("http://chat.example.com").is_err()); // would send the password in the clear
+        assert!(n("ftp://chat.example.com").is_err());
+        assert!(n("https://user:pw@chat.example.com").is_err());
+        assert!(n("https://chat.example.com/?x=1").is_err());
+        assert!(n("https://chat.example.com/#f").is_err());
+        assert!(n("").is_err());
+    }
+
     #[test]
     fn posts_come_out_oldest_first() {
         let body = r#"{"order":["b","a"],"posts":{

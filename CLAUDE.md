@@ -58,20 +58,32 @@ This protocol applies when ending a Beads implementation workflow. It is subordi
 <!-- END BEADS INTEGRATION -->
 
 
+## Project rules (matterless)
+
+These come from the user and override the generic Beads text above where they differ (for example: the user wants durable memory notes kept, and commits only when asked).
+
+- **Hostile review before every commit.** A fresh reviewer tries to break the diff (bugs, races, security, data loss, stale docs). Fix or defer real findings (as a bead with a reason) before committing.
+- **Docs move with the code.** Update `README.md`, `docs/help.md` and `CHANGELOG.md` in the same commit as the change.
+- **Branches:** `main` = production, `next` = development and the primary branch. Work on `feat/<topic>` or `fix/<topic>` branches cut from `next`, merge back into `next`. Merge `next` into `main` only for a release, after a hostile review of the release diff.
+- **Keep git tidy.** Check `git worktree list` and `git branch` after each unit of work; delete merged or abandoned branches and worktrees.
+- **Features and tasks:** specs in Spec Kit (`.specify/`, read `.specify/memory/constitution.md` first), tasks in beads (`bd`). `bd` and `specify` are pinned on this Mac; never upgrade or reinstall them.
+- **Commits:** the owner said in chat (2026-12-19) to keep building autonomously, with reviews before commits: commit on feature branches after the hostile review passes. Never push without telling the owner first. Note that `bd init` once committed on its own; check `git log` after tool setup commands.
+- **All project work lives under `~/Projects`.**
+
 ## Build & Test
 
-_Add your build and test commands here_
-
 ```bash
-# Example:
-# npm install
-# npm test
+cargo run       # start the app
+cargo test      # unit tests
+cargo clippy    # lints
 ```
 
 ## Architecture Overview
 
-_Add a brief overview of your project architecture_
+egui UI on the main thread; one worker thread does REST calls; one thread holds the WebSocket; they talk over channels. See `README.md`.
 
 ## Conventions & Patterns
 
-_Add your project-specific conventions here_
+- Secrets: password and MFA code are never stored; the session token (or personal access token) lives in the OS keychain (`src/store.rs`), except in the explicit development opt-in `MATTERLESS_TOKEN_FILE=1` (owner-only `session.json`) or when `MATTERLESS_NO_KEYCHAIN=1` (nothing stored).
+- Palette and layout follow the design canvas; colors are constants at the top of the UI section of `src/main.rs`.
+- Pure logic gets unit tests next to it.

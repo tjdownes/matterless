@@ -1,0 +1,107 @@
+# matterless help
+
+## Signing in
+
+1. Enter your server address, for example `chat.example.com`. If you leave out `https://`, it is added. Only secure (`https://`) addresses are accepted; plain `http://` works only for `localhost`. The address cannot contain a login, a `?query` or a `#fragment`.
+2. Enter your username or email and your password.
+3. If your account uses multi-factor authentication, enter the current 6-digit code. Codes expire in about 30 seconds, so type it last.
+4. Click **Log in**, or press Enter.
+
+### Single sign-on accounts: personal access tokens
+
+If your account signs in with Google, GitLab or SAML it has no password. Click **Use a personal access token instead**, and enter the server and a token. To make one, open Mattermost in a browser: **Profile > Security > Personal Access Tokens > Create Token** (if you do not see it, your administrator has not turned tokens on). Copy the token when it is shown; Mattermost shows it only once.
+
+- The token is masked and, with **Stay signed in**, kept in your system keychain (or in the development session file) like a session. It is never written to the settings file.
+- **Sign out** removes the token from this computer only. It does **not** revoke the token on the server, because the token belongs to your account; revoke it in the same Mattermost settings page if you no longer want it to work.
+- The next launch opens in token mode and signs in automatically. Tokens do not expire; if one is rejected the app says so and keeps it until you enter a new one.
+- The keychain keeps one sign-in per server: logging in with a password (or without "Stay signed in") replaces or removes a saved token.
+
+### Certificates
+
+matterless trusts the same certificates your computer does, for both normal requests and live updates. A server whose certificate was signed by your company's own authority works as long as that authority is installed on this computer (on a Mac: Keychain Access, set to "Always Trust"). There is deliberately no option to ignore certificate errors: if the server's certificate is expired, self-signed or for a different name, the connection is refused and you should ask whoever runs the server.
+
+### Development mode: keep the sign-in in a file
+
+Starting the app with `MATTERLESS_TOKEN_FILE=1` stores the sign-in in `session.json` in the settings folder (owner-only permissions) instead of the keychain, so a rebuilt development binary never triggers a keychain prompt. The file holds a live session token, so treat it like a password: only for development, because any program running as you can read it, which the keychain would not allow. **Sign out** removes the token from it; or delete `session.json` yourself (in `~/Library/Application Support/matterless/` on a Mac), and delete it when you stop using the variable. A damaged `session.json` is reported, not overwritten. It is off unless you set the variable, and nothing in the app can turn it on. In this project folder a git-ignored `.cargo/config.toml` can set it for every `cargo run`.
+
+### Staying signed in
+
+**Stay signed in on this computer** is on by default. It saves your server and username, plus a session token in your system keychain (or, in development mode, the session file). Next time you open matterless it signs you in without asking.
+
+- Your password and MFA code are never saved.
+- Untick the box before logging in to be asked every time.
+- Logging in to a different server removes the saved sign-in for the previous one.
+- If the keychain or the settings file cannot be written, the app tells you in a red line instead of failing silently.
+- If your session has expired, you will see "Your session expired. Please log in again." with your server and username filled in.
+- Closing the app without signing out does not end the session on the server; it stays valid until it expires, so use **Sign out** on a shared computer. **Sign out** (bottom of the sidebar) removes the saved token and asks the server to end the session. If you are offline at that moment the server session stays valid until it expires on its own.
+
+On a Mac, the first time you may be asked whether matterless can use the keychain. Choose **Always Allow**.
+
+## Finding your way around
+
+- **Team rail** (far left): one square per team. Click one to switch.
+- **Sidebar**: *Unreads* (when there are any), *Channels* and *Direct messages*. A ring next to a name means a private channel.
+- **Message pane**: the open channel's messages, oldest at the top. Messages from the same person within five minutes are grouped.
+
+System notices (people joining or leaving, renames, header changes) are hidden.
+
+## Unread messages
+
+Channels and direct messages with new messages move into **Unreads** and appear brighter. A teal number means you were mentioned, or it is a direct message. The count comes from the server when the app loads. For messages that arrive while it is open, the app counts a whole-word `@yourname` (not `@channel`, `@here` or keywords) and any direct message. Opening a channel marks it read, on the server as well.
+
+## Quick switcher
+
+Press **Cmd+K** (Ctrl+K on Windows and Linux), or click **Jump to…**.
+
+- Type part of a name to filter channels and direct messages.
+- Type two or more letters to also search for people you have not messaged yet; choosing one opens a direct message.
+- **Up/Down** moves, **Enter** opens, **Esc** closes.
+
+## Sending messages
+
+Type in the box at the bottom and press **Enter** (or click **Send**). Press **Shift+Enter** for a new line. Unsent text is kept separately for each channel, so switching channels does not lose or move it. If a message cannot be sent, your text is put back in the channel it was written in and the reason is shown in red.
+
+## Notifications
+
+You get a desktop notification when someone sends you a direct or group message or mentions you (`@yourname`, as a whole word), unless you are already looking at that channel with the window in front. The notification shows the sender and the first part of the message, so anyone who can see your screen or lock screen can read it; use **Alerts on/off** (bottom of the sidebar, saved between launches) to switch them off. At most one notification per channel appears every three seconds. The window title shows `(N) matterless` while N mentions are waiting.
+
+Not mirrored from the server: `@channel`/`@here`, custom keywords, per-channel mute. On macOS, notifications from the development build (`cargo run`) are attributed to Finder, because the app has no bundle identity yet; a packaged app will carry its own name and icon. If notifications are blocked or unavailable, nothing appears and the app is otherwise unaffected. On Linux, message text is shown as plain text, never as links or formatting.
+
+## Formatted messages
+
+Messages are shown formatted: `**bold**`, `*italic*`, `` `code` ``, code blocks, lists, quotes, headings and links. `:smile:`-style emoji names turn into emoji (a few rare ones may show as an empty box because the built-in font lacks them; a name right after a `(`, `/` or a letter is left as typed, so links and times are never changed). Line breaks you type are kept.
+
+- **Bold** is drawn brighter rather than heavier, because the app uses one font weight.
+- **Links** open in your browser, only for `http://` and `https://` addresses. Hover over a link to see where it really goes before you click; links to files, programs or anything else are ignored.
+- **Images** in a message appear as links; the app never loads anything from a message by itself.
+
+## Earlier messages
+
+A channel opens with its newest 60 messages. If there may be more, **Load earlier messages** appears above the oldest one; each click adds the 60 before it. The new messages appear above; scroll up to read them. The button disappears when there is nothing earlier. (Right at the start of a long history, one click may find nothing.) Once you have loaded earlier messages, they stay in the list while the channel is open.
+
+## Threads
+
+A message with replies shows **N replies** under it. Click that, or hover over any message and click **Reply**, to open the thread in a panel on the right. The panel shows the original message and every reply, with a reply box at the bottom (Enter sends, Shift+Enter is a new line). New replies appear live. Close it with the **x**, or by switching channel; an unsent reply is kept for next time you open that thread. If the thread cannot be loaded, the panel says so, and it refreshes after a reconnect.
+
+Replies are shown in their thread, not in the channel, so the channel stays readable. If a reply belongs to a thread that started above the messages the app has loaded, it still appears in the channel, marked **Reply in a thread**, so you don't miss it.
+
+## The connection banner
+
+If the live connection drops (your laptop slept, Wi-Fi changed, the server restarted), an amber banner appears at the top: "Live updates paused. Reconnecting…". It goes away on its own when the connection is back, and the open channel and unread counts refresh. While it shows, new messages from others will not appear, and a message you send may fail if you are offline; if it does, your text is put back in the box.
+
+## Not supported yet
+
+Files and inline images, message editing and deleting (edits and deletions made by others do not update until you reopen the channel), reactions, `@mention` highlighting, a notification for messages that arrived while you were offline (they do raise the unread badge), working live updates behind a web proxy (normal requests honour it, the live connection does not yet), a dock/taskbar badge, clicking a notification to open the channel, presence, multiple servers and a light theme. The plan is tracked in beads (`bd list`).
+
+## Troubleshooting
+
+| You see | Try |
+|---|---|
+| A red line after login with an error ID | The message comes from the server. `mfa…` means a wrong or expired MFA code; `invalid_credentials` means a wrong password or username (try your email). |
+| Unsent text disappeared after Sign out | Sign out (and a session ended by the server) clears unsent messages; switching channels or closing a thread keeps them. |
+| Amber banner at the top | Live updates are paused while the app reconnects. See "The connection banner". |
+| No messages appear live | The app checks the live connection every 30 seconds and reconnects after about 90 seconds of silence (for example after your laptop sleeps). Once the new connection is working it refreshes the channel list, unread counts and the open channel. |
+| "The server ended your session" | Your session was revoked or expired while the app was open. Log in again. |
+| "use https://" | The app refuses to send your password over plain http. Use the `https://` address. |
+| macOS asks for the keychain password and it is rejected | The keychain's password has drifted from your Mac password. Two ways around it, both for development: `MATTERLESS_NO_KEYCHAIN=1 cargo run` makes the app never touch the keychain ("Stay signed in" becomes unavailable and you log in each time); `MATTERLESS_TOKEN_FILE=1 cargo run` keeps the sign-in in a private file instead (see "Development mode: keep the sign-in in a file" above). To remove an old saved sign-in from the keychain, run `security delete-generic-password -s matterless -a <your server address>` in Terminal (leave out `-a ...` to remove whichever matterless item is found first). Signing out or logging in while the keychain is off cannot touch an old keychain item, so the settings are changed to "do not stay signed in" instead, to make sure a later normal launch cannot resume that old sign-in; tick the box again after logging in normally. A normal sign-out also removes a sign-in left in the session file. |
+| Asked about the keychain on every launch | Choose **Always Allow**. A rebuilt development version may ask again. |

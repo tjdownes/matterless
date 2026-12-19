@@ -1,0 +1,299 @@
+//! What survives a restart: server + username in a config file, the session token in the OS keychain.
+//! The password is never stored.
+use serde::{Deserialize, Serialize};
+use std::{fs, io, path::{Path, PathBuf}};
+
+#[derive(Serialize, Deserialize, PartialEq, Debug)]
+pub struct Config {
+    pub server: String,
+    pub username: String,
+    pub stay_signed_in: bool,
+    /// Desktop notifications for DMs and mentions.
+    #[serde(default = "yes")]
+    pub notifications: bool,
+    /// The last sign-in used a personal access token (not a password), so a saved token must not be revoked on sign-out.
+    #[serde(default)]
+    pub token_login: bool,
+}
+
+fn yes() -> bool {
+    true
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self { server: String::new(), username: String::new(), stay_signed_in: true, notifications: true, token_login: false }
+    }
+}
+
+/// Write `data` to `p` so that a crash never leaves half a file and nobody else can read it: parent folder 0700, temp file 0600, fsync, rename.
+fn write_private(p: &Path, data: &[u8]) -> io::Result<()> {
+    use std::io::Write;
+    if let Some(d) = p.parent() {
+        let mut b = fs::DirBuilder::new();
+        b.recursive(true);
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut b, 0o700);
+        b.create(d)?;
+        #[cfg(unix)]
+        {
+            // the folder may already exist from an earlier version with looser permissions; it is ours, so tighten it
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(d, fs::Permissions::from_mode(0o700));
+        }
+    }
+    // per-process temp name (two instances must not clobber each other's), and `create_new` so a pre-planted file or symlink is refused
+    let tmp = p.with_extension(format!("tmp{}", std::process::id()));
+    let _ = fs::remove_file(&tmp);
+    let mut opts = fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o600);
+    let mut f = opts.open(&tmp)?;
+    f.write_all(data)?;
+    f.sync_all()?; // flushed before the rename, so a power cut cannot leave an empty file
+    fs::rename(tmp, p)
+}
+
+fn path() -> Option<PathBuf> {
+    dirs::config_dir().map(|d| d.join("matterless").join("config.json"))
+}
+
+impl Config {
+    pub fn load() -> Self {
+        path().map(|p| Self::load_from(&p)).unwrap_or_default()
+    }
+
+    pub fn save(&self) -> Result<(), String> {
+        let p = path().ok_or("no config folder on this system")?;
+        self.save_to(&p).map_err(|e| format!("could not save settings: {e}"))
+    }
+
+    fn load_from(p: &Path) -> Self {
+        fs::read_to_string(p).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
+    }
+
+    fn save_to(&self, p: &Path) -> io::Result<()> {
+        write_private(p, serde_json::to_string_pretty(self)?.as_bytes())
+    }
+}
+
+/// Where a saved sign-in lives.
+#[derive(PartialEq, Eq, Clone, Copy, Debug)]
+pub enum Storage {
+    /// The operating system's keychain (the normal, default place).
+    Keychain,
+    /// Nowhere: the app never reads, writes or deletes saved sign-ins (`MATTERLESS_NO_KEYCHAIN=1`). For keychain trouble.
+    Off,
+    /// An owner-only file in the settings folder (`MATTERLESS_TOKEN_FILE=1`). A development convenience: a rebuilt, unsigned
+    /// development binary is a stranger to the keychain and would be asked about on every build. Any program running as the same
+    /// user can read the file, which the keychain would not allow, so it is never the default and cannot be switched on from the UI.
+    File,
+}
+
+pub fn storage() -> Storage {
+    storage_from(std::env::var_os("MATTERLESS_NO_KEYCHAIN").as_deref(), std::env::var_os("MATTERLESS_TOKEN_FILE").as_deref())
+}
+
+/// "Off" wins over "File": if you said never store anything, nothing is stored.
+fn storage_from(no_keychain: Option<&std::ffi::OsStr>, token_file: Option<&std::ffi::OsStr>) -> Storage {
+    let set = |v: Option<&std::ffi::OsStr>| v.is_some_and(|v| !v.is_empty() && v != "0");
+    if set(no_keychain) {
+        Storage::Off
+    } else if set(token_file) {
+        Storage::File
+    } else {
+        Storage::Keychain
+    }
+}
+
+fn session_file() -> Option<PathBuf> {
+    dirs::config_dir().map(|d| d.join("matterless").join("session.json"))
+}
+
+type Sessions = std::collections::BTreeMap<String, String>;
+
+/// A missing file is simply empty. A file that exists but cannot be read or parsed is an error: it is never silently replaced,
+/// because that would throw away the other servers' sign-ins.
+fn file_read(p: &Path) -> io::Result<Sessions> {
+    match fs::read_to_string(p) {
+        Ok(s) => serde_json::from_str(&s).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, format!("{} is damaged ({e}); delete it to start over", p.display()))),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Sessions::new()),
+        Err(e) => Err(e),
+    }
+}
+
+fn file_get(p: &Path, server: &str) -> io::Result<Option<String>> {
+    Ok(file_read(p)?.remove(server))
+}
+
+fn file_set(p: &Path, server: &str, value: &str) -> io::Result<()> {
+    let mut all = file_read(p)?;
+    all.insert(server.to_string(), value.to_string());
+    write_private(p, serde_json::to_string_pretty(&all)?.as_bytes())
+}
+
+fn file_clear(p: &Path, server: &str) -> io::Result<()> {
+    let mut all = file_read(p)?;
+    if all.remove(server).is_none() {
+        return Ok(());
+    }
+    if all.is_empty() {
+        return match fs::remove_file(p) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
+        };
+    }
+    write_private(p, serde_json::to_string_pretty(&all)?.as_bytes())
+}
+
+fn entry(server: &str) -> keyring::Result<keyring::Entry> {
+    keyring::Entry::new("matterless", server)
+}
+
+/// What the keychain holds is `pat:<token>` or `tok:<token>`, so the kind of credential is stored together with the secret and the two
+/// can never disagree. A bare value (saved by an earlier version) is a session token.
+fn encode(token: &str, pat: bool) -> String {
+    format!("{}:{token}", if pat { "pat" } else { "tok" })
+}
+
+fn decode(stored: &str) -> (String, bool) {
+    match stored.split_once(':') {
+        Some(("pat", t)) => (t.to_string(), true),
+        Some(("tok", t)) => (t.to_string(), false),
+        _ => (stored.to_string(), false),
+    }
+}
+
+/// `Ok(None)` when nothing is saved; `Err` when the keychain itself failed (locked, denied, unavailable).
+/// On success: the token and whether it is a personal access token.
+pub fn token_get(server: &str) -> Result<Option<(String, bool)>, String> {
+    match storage() {
+        Storage::Off => return Ok(None),
+        Storage::File => {
+            let Some(p) = session_file() else { return Ok(None) };
+            return file_get(&p, server).map(|v| v.map(|v| decode(&v))).map_err(|e| format!("could not read your saved sign-in from the session file: {e}"));
+        }
+        Storage::Keychain => {}
+    }
+    match entry(server).and_then(|e| e.get_password()) {
+        Ok(t) => Ok(Some(decode(&t))),
+        Err(keyring::Error::NoEntry) => Ok(None),
+        Err(e) => Err(format!("could not read your saved sign-in from the keychain: {e}")),
+    }
+}
+
+pub fn token_set(server: &str, token: &str, pat: bool) -> Result<(), String> {
+    match storage() {
+        Storage::Off => return Ok(()),
+        Storage::File => {
+            let p = session_file().ok_or("no settings folder on this system")?;
+            return file_set(&p, server, &encode(token, pat)).map_err(|e| format!("could not save your sign-in to the session file: {e}"));
+        }
+        Storage::Keychain => {}
+    }
+    entry(server).and_then(|e| e.set_password(&encode(token, pat))).map_err(|e| format!("could not save your sign-in to the keychain: {e}"))
+}
+
+/// A missing entry counts as success.
+pub fn token_clear(server: &str) -> Result<(), String> {
+    match storage() {
+        Storage::Off => return Ok(()),
+        Storage::File => {
+            let p = session_file().ok_or("no settings folder on this system")?;
+            return file_clear(&p, server).map_err(|e| format!("could not remove your saved sign-in from the session file: {e}"));
+        }
+        Storage::Keychain => {
+            // A sign-in left in the development session file by an earlier run must not outlive a sign-out here. (Never the reverse.)
+            if let Some(p) = session_file().filter(|p| p.exists()) {
+                let _ = file_clear(&p, server);
+            }
+        }
+    }
+    match entry(server).and_then(|e| e.delete_credential()) {
+        Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+        Err(e) => Err(format!("could not remove your saved sign-in from the keychain: {e}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_storage_switches_only_count_real_values_and_off_wins() {
+        use std::ffi::OsStr;
+        let s = |a: Option<&str>, b: Option<&str>| storage_from(a.map(OsStr::new), b.map(OsStr::new));
+        assert_eq!(s(None, None), Storage::Keychain);
+        assert_eq!(s(Some(""), Some("0")), Storage::Keychain);
+        assert_eq!(s(Some("1"), None), Storage::Off);
+        assert_eq!(s(None, Some("1")), Storage::File);
+        assert_eq!(s(Some("yes"), Some("1")), Storage::Off); // "never store" beats "store in a file"
+    }
+
+    #[test]
+    fn the_session_file_round_trips_per_server_and_is_private() {
+        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let dir = std::env::temp_dir().join(format!("matterless-session-test-{}-{nanos}", std::process::id()));
+        let file = dir.join("nested").join("session.json");
+        assert_eq!(file_get(&file, "https://a").unwrap(), None); // missing file
+        file_set(&file, "https://a", "tok:AAA").unwrap();
+        file_set(&file, "https://b", "pat:BBB").unwrap();
+        assert_eq!(file_get(&file, "https://a").unwrap().as_deref(), Some("tok:AAA"));
+        assert_eq!(decode(&file_get(&file, "https://b").unwrap().unwrap()), ("BBB".to_string(), true));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
+            assert_eq!(fs::metadata(file.parent().unwrap()).unwrap().permissions().mode() & 0o777, 0o700);
+        }
+        file_clear(&file, "https://a").unwrap();
+        assert_eq!(file_get(&file, "https://a").unwrap(), None);
+        assert!(file_get(&file, "https://b").unwrap().is_some());
+        file_clear(&file, "https://b").unwrap();
+        assert!(!file.exists()); // nothing left: no empty file lying around
+        file_clear(&file, "https://b").unwrap(); // clearing again is fine
+        // a damaged file is reported, never silently replaced (that would lose the other servers' sign-ins)
+        let bad = file.parent().unwrap().join("bad.json");
+        fs::write(&bad, "not json").unwrap();
+        assert!(file_get(&bad, "https://a").is_err());
+        assert!(file_set(&bad, "https://a", "tok:X").is_err());
+        assert_eq!(fs::read_to_string(&bad).unwrap(), "not json");
+        // a pre-existing, looser folder is tightened
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let loose = dir.join("loose");
+            fs::create_dir_all(&loose).unwrap();
+            fs::set_permissions(&loose, fs::Permissions::from_mode(0o755)).unwrap();
+            file_set(&loose.join("session.json"), "https://a", "tok:Z").unwrap();
+            assert_eq!(fs::metadata(&loose).unwrap().permissions().mode() & 0o777, 0o700);
+        }
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn keychain_value_carries_its_kind() {
+        assert_eq!(decode(&encode("abc:def", true)), ("abc:def".to_string(), true));
+        assert_eq!(decode(&encode("abc", false)), ("abc".to_string(), false));
+        assert_eq!(decode("legacybare"), ("legacybare".to_string(), false)); // saved before the prefix existed
+        assert_eq!(decode("pat:"), (String::new(), true));
+    }
+
+    #[test]
+    fn config_round_trips_and_defaults_when_missing_or_corrupt() {
+        let dir = std::env::temp_dir().join(format!("matterless-test-{}", std::process::id()));
+        let file = dir.join("nested").join("config.json");
+        assert_eq!(Config::load_from(&file), Config::default()); // missing file
+        let c = Config { server: "https://chat.example.com".into(), username: "tj".into(), stay_signed_in: false, notifications: false, token_login: true };
+        c.save_to(&file).unwrap();
+        assert_eq!(Config::load_from(&file), c);
+        // a config written before notifications existed still loads, with alerts on
+        fs::write(&file, r#"{"server":"https://x","username":"u","stay_signed_in":true}"#).unwrap();
+        assert!(Config::load_from(&file).notifications);
+        assert!(!Config::load_from(&file).token_login);
+        fs::write(&file, "not json").unwrap();
+        assert_eq!(Config::load_from(&file), Config::default()); // corrupt file
+        let _ = fs::remove_dir_all(dir);
+    }
+}
