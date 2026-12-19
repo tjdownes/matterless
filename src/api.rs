@@ -211,6 +211,10 @@ pub enum WsEvent {
     Reconnected,
     /// The server rejected the token; retrying would never work.
     AuthFailed,
+    /// The connection is up and answering.
+    Connected,
+    /// The connection failed, dropped or went silent; we will retry.
+    Disconnected,
 }
 
 #[derive(Debug)]
@@ -224,22 +228,66 @@ impl std::fmt::Display for AuthFailed {
 
 impl Error for AuthFailed {}
 
+/// What to do about missed posts when a connection comes up.
+#[derive(Debug, PartialEq)]
+enum Refetch {
+    No,
+    Now,
+    /// The previous connection was very short-lived (a flapping server): wait until this one has lasted a while.
+    Later,
+}
+
+const STABLE: Duration = Duration::from_secs(10);
+
+fn refetch_policy(later: bool, previous_uptime: Duration) -> Refetch {
+    match (later, previous_uptime >= STABLE) {
+        (false, _) => Refetch::No,
+        (true, true) => Refetch::Now,
+        (true, false) => Refetch::Later,
+    }
+}
+
+/// State kept across connections by `ws_loop`.
+struct Link {
+    /// How long the last *working* connection lasted (failed connect attempts do not count). Starts as STABLE so that a first
+    /// attempt that failed is followed by an immediate refetch.
+    previous_uptime: Duration,
+    /// Set by `ws_once` when the current connection was announced as working.
+    announced: bool,
+    owed_refetch: bool,
+    /// Whether the UI has been told the connection is down (so we say it once, not every retry).
+    down_sent: bool,
+}
+
 /// Runs until `stop` is set or the server rejects the token. Reconnects every 3s.
 pub fn ws_loop(c: Client, stop: Arc<AtomicBool>, mut on: impl FnMut(WsEvent)) {
     let url = format!("{}/api/v4/websocket", c.base.replacen("http", "ws", 1));
     let mut attempts = 0u32;
+    let mut link = Link { previous_uptime: STABLE, announced: false, owed_refetch: false, down_sent: false };
     while !stop.load(Ordering::Relaxed) {
         // Every connection after the first attempt may have missed posts.
         let later = attempts > 0;
         attempts += 1;
-        match ws_once(&c, &url, &stop, later, &mut on) {
+        let started = std::time::Instant::now();
+        link.announced = false;
+        let r = ws_once(&c, &url, &stop, later, &mut link, &mut on);
+        if link.announced {
+            link.previous_uptime = started.elapsed();
+        }
+        match r {
             Err(e) if e.is::<AuthFailed>() => {
                 if !stop.load(Ordering::Relaxed) {
                     on(WsEvent::AuthFailed);
                 }
                 return;
             }
-            _ => std::thread::sleep(Duration::from_secs(3)),
+            _ => {
+                if !stop.load(Ordering::Relaxed) && !link.down_sent {
+                    link.down_sent = true;
+                    on(WsEvent::Disconnected);
+                }
+                std::thread::sleep(Duration::from_secs(3));
+            }
         }
     }
 }
@@ -277,7 +325,7 @@ fn ws_connect(url: &str) -> R<tungstenite::WebSocket<MaybeTlsStream<TcpStream>>>
     Ok(ws)
 }
 
-fn ws_once(c: &Client, url: &str, stop: &AtomicBool, later: bool, on: &mut impl FnMut(WsEvent)) -> R<()> {
+fn ws_once(c: &Client, url: &str, stop: &AtomicBool, later: bool, link: &mut Link, on: &mut impl FnMut(WsEvent)) -> R<()> {
     let mut ws = ws_connect(url)?;
     if stop.load(Ordering::Relaxed) {
         return Ok(()); // signed out while connecting
@@ -285,8 +333,17 @@ fn ws_once(c: &Client, url: &str, stop: &AtomicBool, later: bool, on: &mut impl 
     ws.send(Message::text(json!({"seq": 1, "action": "authentication_challenge", "data": {"token": c.token}}).to_string()))?;
     // A dead connection (sleep, Wi-Fi change) never errors on its own: after 3 silent 30s periods (~90s) give up and reconnect.
     let (mut silent, mut announced) = (0, false);
+    let up_since = std::time::Instant::now();
     while !stop.load(Ordering::Relaxed) {
-        match ws.read() {
+        let frame = ws.read();
+        if stop.load(Ordering::Relaxed) {
+            break; // signed out while blocked in the read: emit nothing for a dead session
+        }
+        if link.owed_refetch && up_since.elapsed() >= STABLE {
+            link.owed_refetch = false;
+            on(WsEvent::Reconnected);
+        }
+        match frame {
             Ok(Message::Text(t)) => {
                 silent = 0;
                 let Ok(v) = serde_json::from_str::<Value>(&t) else { continue };
@@ -296,9 +353,16 @@ fn ws_once(c: &Client, url: &str, stop: &AtomicBool, later: bool, on: &mut impl 
                 }
                 // The first frame after authenticating proves the connection works; only then ask the UI to refetch.
                 // (A server that accepts and immediately closes never gets here, so it cannot cause a refetch storm.)
-                if later && !announced {
+                if !announced {
                     announced = true;
-                    on(WsEvent::Reconnected);
+                    link.announced = true;
+                    link.down_sent = false;
+                    on(WsEvent::Connected);
+                    match refetch_policy(later, link.previous_uptime) {
+                        Refetch::Now => on(WsEvent::Reconnected),
+                        Refetch::Later => link.owed_refetch = true,
+                        Refetch::No => {}
+                    }
                 }
                 if v["event"] == "posted"
                     && let Some(s) = v["data"]["post"].as_str()
@@ -323,6 +387,15 @@ fn ws_once(c: &Client, url: &str, stop: &AtomicBool, later: bool, on: &mut impl 
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn refetch_policy_waits_out_a_flapping_server() {
+        use super::{Refetch, refetch_policy};
+        use std::time::Duration;
+        assert_eq!(refetch_policy(false, Duration::ZERO), Refetch::No); // first connection: nothing was missed
+        assert_eq!(refetch_policy(true, Duration::from_secs(60)), Refetch::Now);
+        assert_eq!(refetch_policy(true, Duration::from_secs(1)), Refetch::Later);
+    }
+
     #[test]
     fn normalize_accepts_https_and_rejects_the_rest() {
         let n = super::normalize;

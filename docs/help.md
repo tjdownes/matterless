@@ -46,6 +46,10 @@ Press **Cmd+K** (Ctrl+K on Windows and Linux), or click **Jump to…**.
 
 Type in the box at the bottom and press **Enter** (or click **Send**). Press **Shift+Enter** for a new line. Unsent text is kept separately for each channel, so switching channels does not lose or move it. If a message cannot be sent, your text is put back in the channel it was written in and the reason is shown in red.
 
+## The connection banner
+
+If the live connection drops (your laptop slept, Wi-Fi changed, the server restarted), an amber banner appears at the top: "Live updates paused. Reconnecting…". It goes away on its own when the connection is back, and the open channel and unread counts refresh. While it shows, new messages from others will not appear, and a message you send may fail if you are offline; if it does, your text is put back in the box.
+
 ## Not supported yet
 
 Threads, formatting (bold, links, code), emoji, files and images, notifications, presence, multiple servers and a light theme. The plan is tracked in beads (`bd list`).
@@ -55,6 +59,7 @@ Threads, formatting (bold, links, code), emoji, files and images, notifications,
 | You see | Try |
 |---|---|
 | A red line after login with an error ID | The message comes from the server. `mfa…` means a wrong or expired MFA code; `invalid_credentials` means a wrong password or username (try your email). |
+| Amber banner at the top | Live updates are paused while the app reconnects. See "The connection banner". |
 | No messages appear live | The app checks the live connection every 30 seconds and reconnects after about 90 seconds of silence (for example after your laptop sleeps). Once the new connection is working it refreshes the channel list, unread counts and the open channel. |
 | "The server ended your session" | Your session was revoked or expired while the app was open. Log in again. |
 | "use https://" | The app refuses to send your password over plain http. Use the `https://` address. |
