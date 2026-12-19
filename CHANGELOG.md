@@ -4,6 +4,15 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+### Fixed (release review)
+- "Loading…" for earlier messages could hang forever in a busy channel that had been open for hours; now the request pins the oldest post until it is answered.
+- After a long sleep or disconnect the newest page can start after everything held; the list now restarts from that page (with "Load earlier messages") instead of leaving an unfillable hole.
+- A server-rejected personal access token is no longer deleted from storage (Mattermost shows a token only once); the message says so.
+- Message text is prepared once per message instead of every frame, and line-break handling is no longer quadratic; messages over 8 000 *characters* (was bytes) are drawn plain.
+- Counters use saturating arithmetic; `Cargo.toml` now has a description, `rust-version = "1.96"` (what the locked dependencies need) and `publish = false`.
+- The "Load earlier" reply is matched to the exact request, a gap after a disconnect keeps live posts that arrived first, an edited message with the same length re-renders, and sign-out clears cached message text.
+- Docs corrected (README layout and status, CLAUDE.md storage rule, help "Not supported yet"). Constitution 1.2.0 (the development session-file opt-in) is recorded here.
+
 ### Added (keychain off switch, development session file)
 - `MATTERLESS_NO_KEYCHAIN=1` makes the app never read, write or delete keychain items; the "Stay signed in" box is then disabled (and unticked) with an explanation, and the settings never claim a stay-signed-in that nothing honours.
 - `MATTERLESS_TOKEN_FILE=1` (development only): keeps the sign-in in an owner-only `session.json` instead of the keychain, so rebuilt development binaries are never prompted about. Off by default; not switchable from the UI.
