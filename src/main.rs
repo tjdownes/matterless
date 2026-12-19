@@ -281,14 +281,20 @@ const AVATARS: [Color32; 6] = [
     Color32::from_rgb(0xe8, 0xd4, 0x6a),
 ];
 
-fn theme(ctx: &egui::Context) {
+/// The fonts: bundled Inter first, then whatever egui's built-in fallbacks and the operating system's font lookup (eframe's
+/// `system_fonts`, which with epaint's `color_fonts` feature also finds the system's color emoji font) provide.
+fn font_definitions() -> egui::FontDefinitions {
     // Inter is bundled (SIL OFL, see assets/Inter-LICENSE.txt); egui renders the variable font at its default weight.
     let mut fonts = egui::FontDefinitions::default();
     fonts.font_data.insert("inter".into(), std::sync::Arc::new(egui::FontData::from_static(include_bytes!("../assets/InterVariable.ttf"))));
     if let Some(f) = fonts.families.get_mut(&egui::FontFamily::Proportional) {
         f.insert(0, "inter".into());
     }
-    ctx.set_fonts(fonts);
+    fonts
+}
+
+fn theme(ctx: &egui::Context) {
+    ctx.set_fonts(font_definitions());
     let mut v = egui::Visuals::dark();
     v.panel_fill = GROUND;
     v.window_fill = PANEL;
@@ -1879,6 +1885,41 @@ mod tests {
         let long = clean_name(&"x".repeat(100_000));
         assert_eq!(long.chars().count(), 121);
         assert!(long.ends_with('…'));
+    }
+
+    /// Needs a color emoji font on the computer: with eframe's system font lookup an emoji must reach egui's glyph atlas with colour in it.
+    /// (If this machine has no color emoji font the check cannot pass, so it is reported and skipped rather than failed.)
+    #[test]
+    fn emoji_are_drawn_in_colour_through_the_system_font_lookup() {
+        let ctx = egui::Context::default();
+        ctx.set_fonts(font_definitions());
+        ctx.add_font_provider(std::sync::Arc::new(egui_system_font_provider::SystemFontProvider::new()));
+        let mut coloured = 0;
+        for _ in 0..3 {
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                ui.label(RichText::new("hi 😄 🎉 👍").size(32.0));
+            });
+            for (_, deltas) in &out.textures_delta.set {
+                for d in deltas {
+                    if let egui::ImageData::Color(img) = &d.image {
+                        coloured += img
+                            .pixels()
+                            .iter()
+                            .filter(|p| {
+                                let [r, g, b, a] = p.to_array();
+                                a > 20 && (r.abs_diff(g) > 12 || g.abs_diff(b) > 12 || r.abs_diff(b) > 12)
+                            })
+                            .count();
+                    }
+                }
+            }
+            out.textures_delta.clear(); // we are not a renderer: nothing to upload
+        }
+        if coloured == 0 && !std::path::Path::new("/System/Library/Fonts/Apple Color Emoji.ttc").exists() {
+            eprintln!("no system colour emoji font found: skipped");
+            return;
+        }
+        assert!(coloured > 500, "expected colour pixels from the emoji, got {coloured}");
     }
 
     #[test]

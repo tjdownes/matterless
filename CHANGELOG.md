@@ -4,6 +4,9 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+### Added (color emoji)
+- Emoji are drawn in color: epaint's `color_fonts` is turned on and eframe's system font lookup finds the operating system's own color emoji font (nothing bundled or downloaded, no unsafe code). Symbols that ordinary text fonts also cover (❤ ⚠ ★ ✓) stay flat; without a system color emoji font emoji may show as boxes.
+
 ### Added (attached images)
 - Pictures attached to messages are shown under the message (click for a larger view); other attachments are listed as "File: name (size)" lines. Only server-made PNG/JPEG previews are loaded, from your own server, with hard size and memory limits, only for messages on screen; at most 16 pictures are kept in memory; sizes reported by the server are clamped.
 

@@ -79,7 +79,7 @@ Pictures are fetched only from your own server, with your sign-in, and only for 
 
 ## Formatted messages
 
-Messages are shown formatted: `**bold**`, `*italic*`, `` `code` ``, code blocks, lists, quotes, headings and links. `:smile:`-style emoji names turn into emoji (a few rare ones may show as an empty box because the built-in font lacks them; a name right after a `(`, `/` or a letter is left as typed, so links and times are never changed). Line breaks you type are kept.
+Messages are shown formatted: `**bold**`, `*italic*`, `` `code` ``, code blocks, lists, quotes, headings and links. `:smile:`-style emoji names turn into emoji. They are drawn in color using the emoji font your computer already has (Apple Color Emoji on a Mac, Segoe UI Emoji on Windows, Noto Color Emoji on Linux); the app bundles no emoji artwork. If the computer has no color emoji font they may show as empty boxes. Some symbols that also exist as ordinary text characters (for example ❤ ⚠ ★ ✓ → © ™) stay flat, because the regular fonts claim them first, and the very first emoji you see can take a fraction of a second while the system font is located. Flags, skin tones and "joined" emoji (such as families) are combined into a single emoji by the text engine. A name right after a `(`, `/` or a letter is left as typed, so links and times are never changed.
 
 - **Bold** is drawn brighter rather than heavier, because the app uses one font weight.
 - **Links** open in your browser, only for `http://` and `https://` addresses. Hover over a link to see where it really goes before you click; links to files, programs or anything else are ignored.
