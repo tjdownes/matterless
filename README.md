@@ -2,7 +2,7 @@
 
 A native desktop client for [Mattermost](https://mattermost.com), written in Rust with [egui](https://github.com/emilk/egui). It talks to your server's REST API and WebSocket directly and does not embed the web app.
 
-Status: early (0.1). It covers sign-in (password with MFA, or a personal access token), channels and direct messages, live messages with an offline banner, unread badges, threads, loading earlier messages, desktop notifications, formatted messages (markdown and emoji), a quick switcher and sending. See [docs/help.md](docs/help.md) for how to use it. Planned work is tracked with beads (`bd list`, needs the maintainer's local beads database).
+Status: early (0.2). It covers sign-in (password with MFA, or a personal access token), channels and direct messages, live messages with an offline banner, unread badges, threads, loading earlier messages, avatars, attached pictures, formatted messages with color emoji, reactions, editing and deleting your own messages, desktop notifications, a quick switcher and sending. See [docs/help.md](docs/help.md) for how to use it. Planned work (including video, search, file upload and channel management) is tracked with beads (`bd list`, needs the maintainer's local beads database).
 
 ## Build and run
 
@@ -29,6 +29,7 @@ cargo clippy    # lints
 | `src/api.rs` | Mattermost REST and WebSocket client, data types |
 | `src/markdown.rs` | Message formatting: markdown, emoji, safe links |
 | `src/notify.rs` | Desktop notifications |
+| `src/media.rs` | Safe decoding and sizing of pictures that come from the network (avatars, attached images) |
 | `src/store.rs` | Saved settings (config file) and the saved sign-in (OS keychain; optional development file) |
 | `assets/` | Bundled Inter font and its license |
 | `docs/` | User help |
@@ -41,7 +42,7 @@ The design mock-ups live in a design canvas; the main window follows them.
 
 ## How the app is built
 
-The UI runs on the main thread. One worker thread makes all network calls and a second thread holds the WebSocket. They talk to the UI over channels, so the UI never blocks on the network.
+The UI runs on the main thread. One worker thread makes the network calls, one thread holds the WebSocket, and two small threads fetch and decode pictures (avatars on one, attached images on the other). They talk to the UI over channels, so the UI never blocks on the network.
 
 ## Security notes
 

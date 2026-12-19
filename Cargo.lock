@@ -1957,6 +1957,8 @@ dependencies = [
  "num-traits",
  "png",
  "tiff",
+ "zune-core",
+ "zune-jpeg",
 ]
 
 [[package]]
@@ -2217,13 +2219,16 @@ dependencies = [
 
 [[package]]
 name = "matterless"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "chrono",
  "dirs",
  "eframe",
  "egui_commonmark",
+ "egui_system_font_provider",
  "emojis",
+ "epaint",
+ "image",
  "keyring",
  "notify-rust",
  "pulldown-cmark",

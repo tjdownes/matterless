@@ -3,6 +3,7 @@
 
 mod api;
 mod markdown;
+mod media;
 mod notify;
 mod store;
 use api::*;
@@ -30,6 +31,11 @@ enum Cmd {
     Send { channel: String, root: String, msg: String },
     Thread(String),
     Older { channel: String, before: String },
+    Media(Key),
+    EditPost { id: String, message: String },
+    DeletePost(String),
+    /// Add or remove my reaction.
+    React { reaction: Reaction, add: bool },
     Users(Vec<String>),
     Read(String),
     Search(String),
@@ -44,6 +50,18 @@ enum Evt {
     SendFailed { channel: String, root: String, msg: String, error: String },
     ThreadPosts(String, Vec<Post>),
     ThreadFailed(String, String),
+    /// A decoded profile picture (None: could not be fetched or decoded).
+    Picture(Key, Option<media::Rgba>),
+    /// A post changed text (our own edit, or anyone's, live).
+    PostEdited(Post),
+    /// (post id, thread root id or "" when not known)
+    PostDeleted(String, String),
+    EditFailed { id: String, message: String, error: String },
+    /// Someone (maybe me) added (`true`) or removed a reaction.
+    ReactionChanged(bool, Reaction),
+    ReactionFailed { reaction: Reaction, add: bool, error: String },
+    /// A reaction request was accepted by the server.
+    ReactionDone(Reaction),
     /// (channel, the post id the page was requested before, posts)
     Older(String, String, Vec<Post>),
     OlderFailed(String, String, String),
@@ -87,6 +105,10 @@ struct Session {
     stop: Arc<AtomicBool>,
     /// Signed in with a personal access token: it belongs to the user's account, so never log it out on the server.
     pat: bool,
+    /// Pictures are fetched and decoded on their own threads (avatars on one, attached pictures on the other) so they never delay sends or
+    /// reads, and a slow picture never holds up the avatars.
+    media: Sender<Key>,
+    media_pictures: Sender<Key>,
 }
 
 fn worker(rx: Receiver<Cmd>, out: Out) {
@@ -105,6 +127,40 @@ fn stop_session(sess: &mut Option<Session>) {
             let _ = s.client.logout(); // best effort: if offline, the token simply stays valid until it expires
         }
     }
+}
+
+/// A thread that fetches and decodes pictures one at a time. Any failure (network, status, size, format, decoder limits) just means "no
+/// picture": the initials or file line stay. One retry for a network hiccup (not for a 4xx, which answers the same way again); a decoder
+/// panic (a bug in a library) counts as a failed picture, not a dead thread.
+fn spawn_media_thread(c: Client, out: Out, stop: Arc<AtomicBool>) -> Sender<Key> {
+    let (tx, rx) = channel::<Key>();
+    thread::spawn(move || {
+        for key in rx {
+            if stop.load(Ordering::Relaxed) {
+                break;
+            }
+            let fetch = |key: &Key| match key {
+                Key::Avatar(id) => c.avatar(id),
+                Key::Picture(id) => c.file_preview(id),
+            };
+            let fetched = fetch(&key).or_else(|e| {
+                if is_client_error(e.as_ref()) || is_unauthorized(e.as_ref()) {
+                    return Err(e);
+                }
+                thread::sleep(std::time::Duration::from_secs(1));
+                fetch(&key)
+            });
+            let decode = |bytes: &[u8]| match &key {
+                Key::Avatar(_) => media::decode_avatar(bytes),
+                Key::Picture(_) => media::decode_picture(bytes),
+            };
+            let picture = fetched.ok().and_then(|bytes| std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| decode(&bytes))).ok().and_then(Result::ok));
+            if !stop.load(Ordering::Relaxed) {
+                out.send(Evt::Picture(key, picture));
+            }
+        }
+    });
+    tx
 }
 
 /// Load the account, then start the live connection. Fails on an expired token before anything is shown.
@@ -138,7 +194,10 @@ fn start_inner(c: Client, pat: bool, sess: &mut Option<Session>, out: &Out) -> R
                 return; // this session was stopped: its late events must not touch the next one
             }
             match e {
-                WsEvent::Post(p, kind) => o2.send(Evt::PostedLive(p, kind)),
+                WsEvent::Post(p, kind) => o2.send(Evt::PostedLive(*p, kind)),
+                WsEvent::PostEdited(p) => o2.send(Evt::PostEdited(*p)),
+                WsEvent::PostDeleted(id, root) => o2.send(Evt::PostDeleted(id, root)),
+                WsEvent::Reaction(add, r) => o2.send(Evt::ReactionChanged(add, r)),
                 WsEvent::Reconnected => o2.send(Evt::Resync),
                 WsEvent::AuthFailed => o2.send(Evt::SessionEnded),
                 WsEvent::Connected => o2.send(Evt::Live(true)),
@@ -147,7 +206,10 @@ fn start_inner(c: Client, pat: bool, sess: &mut Option<Session>, out: &Out) -> R
         })
     });
     out.send(Evt::Session { server: c.base().to_string(), token: c.token().to_string() });
-    *sess = Some(Session { client: c, stop, pat });
+    // Avatars are small and many; attached pictures are big and slow. Separate threads so a slow picture never holds up the avatars.
+    let media = spawn_media_thread(c.clone(), out.clone(), stop.clone());
+    let media_pictures = spawn_media_thread(c.clone(), out.clone(), stop.clone());
+    *sess = Some(Session { client: c, stop, pat, media, media_pictures });
     Ok(())
 }
 
@@ -177,8 +239,28 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
         }
         _ => {}
     }
-    let c = &sess.as_ref().ok_or("not logged in")?.client;
+    let session = sess.as_ref().ok_or("not logged in")?;
+    let c = &session.client;
     match cmd {
+        Cmd::Media(key) => {
+            let queue = if matches!(key, Key::Avatar(_)) { &session.media } else { &session.media_pictures };
+            let _ = queue.send(key);
+        }
+        Cmd::EditPost { id, message } => match c.edit_post(&id, &message) {
+            Ok(p) => out.send(Evt::PostEdited(p)),
+            Err(e) => out.send(Evt::EditFailed { id, message, error: e.to_string() }),
+        },
+        Cmd::React { reaction, add } => {
+            let done = if add { c.add_reaction(&reaction.user_id, &reaction.post_id, &reaction.emoji_name) } else { c.remove_reaction(&reaction.user_id, &reaction.post_id, &reaction.emoji_name) };
+            match done {
+                Ok(()) => out.send(Evt::ReactionDone(reaction)),
+                Err(e) => out.send(Evt::ReactionFailed { reaction, add, error: e.to_string() }),
+            }
+        }
+        Cmd::DeletePost(id) => match c.delete_post(&id) {
+            Ok(()) => out.send(Evt::PostDeleted(id, String::new())),
+            Err(e) => out.send(Evt::Err(format!("Could not delete the message: {e}"))),
+        },
         Cmd::Channels(t) => {
             out.send(Evt::Channels(t.clone(), c.channels(&t)?));
             out.send(Evt::Members(t.clone(), c.members(&t)?));
@@ -240,14 +322,20 @@ const AVATARS: [Color32; 6] = [
     Color32::from_rgb(0xe8, 0xd4, 0x6a),
 ];
 
-fn theme(ctx: &egui::Context) {
+/// The fonts: bundled Inter first, then whatever egui's built-in fallbacks and the operating system's font lookup (eframe's
+/// `system_fonts`, which with epaint's `color_fonts` feature also finds the system's color emoji font) provide.
+fn font_definitions() -> egui::FontDefinitions {
     // Inter is bundled (SIL OFL, see assets/Inter-LICENSE.txt); egui renders the variable font at its default weight.
     let mut fonts = egui::FontDefinitions::default();
     fonts.font_data.insert("inter".into(), std::sync::Arc::new(egui::FontData::from_static(include_bytes!("../assets/InterVariable.ttf"))));
     if let Some(f) = fonts.families.get_mut(&egui::FontFamily::Proportional) {
         f.insert(0, "inter".into());
     }
-    ctx.set_fonts(fonts);
+    fonts
+}
+
+fn theme(ctx: &egui::Context) {
+    ctx.set_fonts(font_definitions());
     let mut v = egui::Visuals::dark();
     v.panel_fill = GROUND;
     v.window_fill = PANEL;
@@ -346,6 +434,15 @@ fn channel_posts(posts: &[Post]) -> Vec<&Post> {
     posts.iter().filter(|p| !p.is_system() && (p.root_id.is_empty() || !roots.contains(p.root_id.as_str()))).collect()
 }
 
+/// Which held posts survive a refetch of a page: a post inside the fetched time range that the server no longer returns was deleted
+/// meanwhile and must go; posts older (earlier pages) or newer (arrived live after the page was cut) than the range are kept.
+fn reconcile(held: Vec<Post>, fetched: &[Post]) -> Vec<Post> {
+    let (Some(first), Some(last)) = (fetched.first(), fetched.last()) else { return held };
+    let ids: HashSet<&str> = fetched.iter().map(|p| p.id.as_str()).collect();
+    let (lo, hi) = (first.create_at.min(last.create_at), first.create_at.max(last.create_at));
+    held.into_iter().filter(|h| ids.contains(h.id.as_str()) || h.create_at < lo || h.create_at > hi).collect()
+}
+
 /// Merge freshly fetched posts with ones that arrived live in the meantime: union by id, oldest first, newest `cap` kept.
 fn merge_posts(mut fetched: Vec<Post>, live: Vec<Post>, cap: usize) -> Vec<Post> {
     let have: HashSet<String> = fetched.iter().map(|p| p.id.clone()).collect();
@@ -368,6 +465,93 @@ fn gap_survivors(held: &[Post], fetched: &[Post]) -> Option<Vec<Post>> {
     Some(held.iter().filter(|h| h.create_at >= first.create_at).cloned().collect())
 }
 
+/// Apply an edit that arrived (ours or someone else's) to a list of posts. Only the text and edit time change: the server's copy of an
+/// edited post may lack things we hold (reply count). Returns whether the post is in the list. Applying twice changes nothing more.
+fn apply_edit(posts: &mut [Post], edited: &Post) -> bool {
+    match posts.iter_mut().find(|p| p.id == edited.id) {
+        Some(p) => {
+            p.message = edited.message.clone();
+            p.edit_at = edited.edit_at;
+            true
+        }
+        None => false,
+    }
+}
+
+/// Remove a deleted post (and, if it was a thread root, its replies). Returns whether anything was removed.
+fn apply_delete(posts: &mut Vec<Post>, id: &str) -> bool {
+    let before = posts.len();
+    posts.retain(|p| p.id != id && p.root_id != id);
+    posts.len() != before
+}
+
+/// Reactions grouped for display: (emoji name, how many people, whether I am one of them), in order of first appearance.
+fn group_reactions(reactions: &[Reaction], me: &str) -> Vec<(String, usize, bool)> {
+    let mut groups: Vec<(String, usize, bool)> = vec![];
+    for r in reactions {
+        match groups.iter_mut().find(|g| g.0 == r.emoji_name) {
+            Some(g) => {
+                g.1 += 1;
+                g.2 |= r.user_id == me;
+            }
+            None => groups.push((r.emoji_name.clone(), 1, r.user_id == me)),
+        }
+    }
+    groups
+}
+
+/// Apply a reaction change to a list of posts. Idempotent (our own request and the live echo both arrive). Returns whether the post is here.
+fn apply_reaction(posts: &mut [Post], r: &Reaction, add: bool) -> bool {
+    let Some(p) = posts.iter_mut().find(|p| p.id == r.post_id) else { return false };
+    let reactions = &mut p.metadata.reactions;
+    let present = reactions.iter().any(|x| x.user_id == r.user_id && x.emoji_name == r.emoji_name);
+    if add && !present {
+        reactions.push(r.clone());
+    } else if !add {
+        reactions.retain(|x| !(x.user_id == r.user_id && x.emoji_name == r.emoji_name));
+    }
+    true
+}
+
+/// Reaction changes sent but not yet answered, per (post, emoji): a failure only undoes what the screen shows when nothing newer for the
+/// same reaction is still in flight, and the server's own copy is fetched afterwards, so quick double clicks cannot leave a ghost.
+#[derive(Default)]
+struct ReactionTracker(HashMap<(String, String), u32>);
+
+impl ReactionTracker {
+    fn begin(&mut self, r: &Reaction) {
+        *self.0.entry((r.post_id.clone(), r.emoji_name.clone())).or_default() += 1;
+    }
+
+    /// A request ended (either way). True when no request for the same reaction is left in flight.
+    fn finish(&mut self, r: &Reaction) -> bool {
+        let key = (r.post_id.clone(), r.emoji_name.clone());
+        let left = self.0.get(&key).copied().unwrap_or(1).saturating_sub(1);
+        if left == 0 {
+            self.0.remove(&key);
+        } else {
+            self.0.insert(key, left);
+        }
+        left == 0
+    }
+}
+
+/// The emoji people reach for first (names as Mattermost and gemoji know them).
+const COMMON_REACTIONS: [&str; 16] = ["+1", "heart", "smile", "tada", "joy", "open_mouth", "cry", "pray", "eyes", "white_check_mark", "x", "fire", "100", "clap", "thinking", "rocket"];
+
+/// Show new text for a post right away (before the server has confirmed it).
+fn set_message(posts: &mut [Post], id: &str, text: &str) {
+    if let Some(p) = posts.iter_mut().find(|p| p.id == id) {
+        p.message = text.to_string();
+    }
+}
+
+/// What to do with the editor when an edit was refused: put the user's text back only if the post is still on screen and nothing else is
+/// being edited; otherwise just report it, with the text, so nothing typed is lost silently.
+fn edit_failure_message(error: &str, text: &str, reopen: bool) -> String {
+    if reopen { format!("Could not save your edit: {error}") } else { format!("Could not save your edit: {error}. Your text was: {text}") }
+}
+
 /// An open thread in the right-hand panel.
 struct Thread {
     root: String,
@@ -384,21 +568,157 @@ struct PostView<'a> {
     md: &'a std::cell::RefCell<egui_commonmark::CommonMarkCache>,
     /// `markdown::prepare` output per post, so a message is parsed and rewritten once, not every frame.
     prepared: &'a std::cell::RefCell<HashMap<String, (String, String)>>,
+    avatars: &'a HashMap<String, PicState>,
+    /// Users whose picture is not known yet; the app asks for them once per frame.
+    want_avatars: &'a std::cell::RefCell<Vec<String>>,
+    /// Attached pictures by file id: what is loaded, which are wanted, and which were drawn this frame (so they are not evicted).
+    files: &'a HashMap<String, PicState>,
+    want_files: &'a std::cell::RefCell<Vec<String>>,
+    seen_files: &'a std::cell::RefCell<Vec<String>>,
+    /// The message being edited: (post id, text so far, still needs keyboard focus).
+    editing: &'a std::cell::RefCell<Option<(String, String, bool)>>,
+    /// A modal window (switcher, picture viewer, delete confirmation) is open: keys belong to it.
+    modal_open: bool,
 }
 
 /// Draw one message. With `threads`, show the "N replies" chip and a Reply button on hover; returns the thread to open if one was clicked.
 /// Ids whose names are unknown are pushed to `ask`.
-fn draw_post(ui: &mut egui::Ui, p: &Post, grouped: bool, v: &PostView, ask: &mut Vec<String>, threads: bool) -> Option<String> {
+/// Which of the decoded pictures to drop: only `Ready` ones count against `max` (a picture that is loading or failed costs nothing and
+/// is kept, so it is never requested again and again), the least recently drawn go first, and nothing drawn in the last few frames or
+/// being viewed is dropped (otherwise a screen with more pictures than the limit would refetch them in a loop).
+fn pictures_to_evict(ready: &[(String, u64)], max: usize, frame: u64, viewing: Option<&str>) -> Vec<String> {
+    if ready.len() <= max {
+        return vec![];
+    }
+    let mut candidates: Vec<&(String, u64)> = ready.iter().filter(|(id, last)| Some(id.as_str()) != viewing && last + 3 < frame).collect();
+    candidates.sort_by_key(|(_, last)| *last);
+    candidates.into_iter().take(ready.len() - max).map(|(id, _)| id.clone()).collect()
+}
+
+/// The reaction chips under a message: emoji and count, highlighted when I reacted; a click toggles mine.
+fn draw_reactions(ui: &mut egui::Ui, p: &Post, me: &str, action: &mut PostAction) {
+    let groups = group_reactions(&p.metadata.reactions, me);
+    if groups.is_empty() {
+        return;
+    }
+    ui.horizontal_wrapped(|ui| {
+        for (name, count, mine) in groups {
+            // an emoji this app does not know (a custom one from the server) is shown by name
+            let glyph = emojis::get_by_shortcode(&name).map_or_else(|| format!(":{name}:"), |e| e.as_str().to_string());
+            let (fill, edge) = if mine { (ACCENT.gamma_multiply(0.22), ACCENT) } else { (PANEL, BORDER) };
+            let chip = egui::Button::new(RichText::new(format!("{glyph} {count}")).size(13.0)).fill(fill).stroke(Stroke::new(1.0, edge)).corner_radius(10);
+            if ui.add(chip).on_hover_text(format!(":{name}:  {count}")).clicked() {
+                action.react = Some((p.id.clone(), name));
+            }
+        }
+    });
+}
+
+/// What a click on a message asked for.
+#[derive(Default)]
+struct PostAction {
+    /// Open this thread.
+    thread: Option<String>,
+    /// Show this attached picture larger.
+    image: Option<FileInfo>,
+    /// Start editing this message: (id, text).
+    edit_start: Option<(String, String)>,
+    /// Send this edit: (id, new text).
+    edit_save: Option<(String, String)>,
+    edit_cancel: bool,
+    /// Ask before deleting this message.
+    delete: Option<String>,
+    /// Toggle my reaction: (post id, emoji name).
+    react: Option<(String, String)>,
+    /// Open the emoji picker for this post.
+    pick_reaction: Option<String>,
+}
+
+/// File names come from other people: show them as plain text without control characters.
+fn clean_name(name: &str) -> String {
+    // Control characters and invisible formatting (bidi overrides that make "report\u{202E}fdp.exe" read backwards, zero-width marks,
+    // line/paragraph separators) are dropped, and a name is cut to 120 characters so a huge one cannot slow the layout.
+    let invisible = |c: char| matches!(c, '\u{AD}' | '\u{200B}'..='\u{200F}' | '\u{2028}'..='\u{202E}' | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{2069}' | '\u{FEFF}');
+    let clean: String = name.chars().filter(|c| !c.is_control() && !invisible(*c)).collect();
+    if clean.chars().count() > 120 { format!("{}…", clean.chars().take(120).collect::<String>()) } else { clean }
+}
+
+/// Attachments under a message: pictures the server made a preview for are drawn (and open larger when clicked); everything else is a
+/// plain "name (size)" line, never a link.
+fn draw_files(ui: &mut egui::Ui, p: &Post, v: &PostView, action: &mut PostAction) {
+    for f in &p.metadata.files {
+        let name = clean_name(&f.name);
+        if f.has_preview_image && f.mime_type.starts_with("image/") {
+            // At most the width that is really available (a thread panel is narrower than the channel).
+            let (w, h) = media::fit_size(f.width, f.height, ui.available_width().clamp(48.0, 360.0), 280.0);
+            let slot = egui::Rect::from_min_size(ui.cursor().min, vec2(w, h));
+            if !ui.is_rect_visible(slot) {
+                ui.allocate_space(vec2(w, h)); // off screen: keep the layout, request and draw nothing
+                continue;
+            }
+            // Everything drawn is marked as seen, whatever its state, so it is never evicted and refetched while it is on screen.
+            v.seen_files.borrow_mut().push(f.id.clone());
+            match v.files.get(&f.id) {
+                Some(PicState::Ready(t)) => {
+                    let natural = t.resolution_vec2();
+                    let r = ui.add(egui::Image::new((t.id(), natural)).fit_to_exact_size(vec2(w, h)).corner_radius(8).sense(Sense::click()));
+                    if r.on_hover_text(format!("{name} ({})", media::human_size(f.size))).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                        action.image = Some(f.clone());
+                    }
+                    continue;
+                }
+                Some(PicState::Missing) => {} // fall through to the file line
+                _ => {
+                    if !v.files.contains_key(&f.id) {
+                        v.want_files.borrow_mut().push(f.id.clone());
+                    }
+                    let (rect, _) = ui.allocate_exact_size(vec2(w, h), Sense::hover());
+                    ui.painter().rect_filled(rect, CornerRadius::same(8), PANEL);
+                    ui.painter().text(rect.center(), Align2::CENTER_CENTER, "Loading picture…", FontId::proportional(12.0), FAINT);
+                    continue;
+                }
+            }
+        }
+        let kind = if f.mime_type.starts_with("video/") { "Video" } else { "File" };
+        ui.label(RichText::new(format!("{kind}: {name} ({})", media::human_size(f.size))).size(12.5).color(MUTED));
+    }
+}
+
+fn draw_post(ui: &mut egui::Ui, p: &Post, grouped: bool, v: &PostView, ask: &mut Vec<String>, threads: bool) -> PostAction {
     let t = when(p.create_at);
     let name = if p.user_id == v.me { Some("You") } else { v.names.get(&p.user_id).map(String::as_str) };
     if name.is_none() {
         ask.push(p.user_id.clone());
     }
     let mut open = None;
+    let mut action = PostAction::default();
     let width = ui.available_width();
+    let editing_this = v.editing.borrow().as_ref().is_some_and(|(id, ..)| *id == p.id);
     let row = ui.horizontal_top(|ui| {
         let mut body = |ui: &mut egui::Ui| {
-            if markdown::is_plain(&p.message) {
+            if editing_this {
+                // The editor replaces the message text: Enter saves, Shift+Enter is a new line, Esc cancels.
+                let mut cell = v.editing.borrow_mut();
+                if let Some((_, text, needs_focus)) = cell.as_mut() {
+                    let eid = ui.make_persistent_id(("edit-message", &p.id));
+                    let focused = ui.memory(|m| m.has_focus(eid)) && !v.modal_open;
+                    let enter = focused && ui.input_mut(|i| !i.modifiers.shift && i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
+                    let esc = focused && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+                    let r = ui.add(egui::TextEdit::multiline(text).id(eid).desired_width((ui.available_width() - 8.0).max(80.0)).desired_rows(2));
+                    if std::mem::take(needs_focus) {
+                        r.request_focus(); // only when the editor has just opened
+                    }
+                    ui.horizontal(|ui| {
+                        if ui.button("Save").clicked() || enter {
+                            action.edit_save = Some((p.id.clone(), text.clone()));
+                        }
+                        if ui.button("Cancel").clicked() || esc {
+                            action.edit_cancel = true;
+                        }
+                        ui.label(RichText::new("Enter saves, Shift+Enter adds a line, Esc cancels (while the box is focused)").size(11.0).color(FAINT));
+                    });
+                }
+            } else if markdown::is_plain(&p.message) {
                 ui.add(egui::Label::new(RichText::new(&p.message).color(BODY)).wrap());
             } else {
                 let mut cache = v.prepared.borrow_mut();
@@ -408,6 +728,11 @@ fn draw_post(ui: &mut egui::Ui, p: &Post, grouped: bool, v: &PostView, ask: &mut
                 }
                 egui_commonmark::CommonMarkViewer::new().show(ui, &mut v.md.borrow_mut(), &cache[&p.id].1);
             }
+            if p.edit_at > 0 && !editing_this {
+                ui.label(RichText::new("(edited)").size(11.0).color(FAINT));
+            }
+            draw_files(ui, p, v, &mut action);
+            draw_reactions(ui, p, v.me, &mut action);
             if threads
                 && let Some(chip) = reply_chip(p)
                     && ui.add(egui::Label::new(RichText::new(chip).size(12.0).color(ACCENT)).sense(Sense::click())).clicked()
@@ -419,7 +744,10 @@ fn draw_post(ui: &mut egui::Ui, p: &Post, grouped: bool, v: &PostView, ask: &mut
             ui.add_space(48.0);
             ui.vertical(body);
         } else {
-            avatar(ui, &p.user_id, v.names.get(&p.user_id).map_or("?", String::as_str), 36.0);
+            if !v.avatars.contains_key(&p.user_id) {
+                v.want_avatars.borrow_mut().push(p.user_id.clone());
+            }
+            avatar(ui, &p.user_id, v.names.get(&p.user_id).map_or("?", String::as_str), 36.0, avatar_texture(v.avatars, &p.user_id));
             ui.vertical(|ui| {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(name.unwrap_or("…")).strong());
@@ -429,19 +757,48 @@ fn draw_post(ui: &mut egui::Ui, p: &Post, grouped: bool, v: &PostView, ask: &mut
             });
         }
     });
-    if threads {
+    let mine = p.user_id == v.me && !p.is_system();
+    if !p.is_system() && !editing_this {
         let rect = egui::Rect::from_min_size(row.response.rect.left_top(), vec2(width, row.response.rect.height()));
         if ui.rect_contains_pointer(rect) {
-            let at = egui::Rect::from_min_size(rect.right_top() + vec2(-72.0, 0.0), vec2(66.0, rect.height().clamp(1.0, 22.0)));
-            if ui.put(at, egui::Button::new(RichText::new("Reply").size(12.0).color(MUTED)).fill(PANEL)).clicked() {
+            let h = rect.height().clamp(1.0, 22.0);
+            let mut x = rect.right() - 6.0;
+            // right to left: Reply, React, Edit, Delete; only as many as fit (a narrow thread panel has room for fewer)
+            let mut room = ((rect.width() - 12.0) / 58.0).floor().max(0.0) as usize;
+            let mut hover_button = |ui: &mut egui::Ui, label: &str| {
+                let at = egui::Rect::from_min_size(egui::pos2(x - 54.0, rect.top()), vec2(54.0, h));
+                x -= 58.0;
+                let color = if label == "Delete" { Color32::from_rgb(0xe5, 0x73, 0x73) } else { MUTED }; // the destructive one is tinted
+                ui.put(at, egui::Button::new(RichText::new(label).size(12.0).color(color)).fill(PANEL)).clicked()
+            };
+            let mut take = |wanted: bool| {
+                let ok = wanted && room > 0;
+                if ok {
+                    room -= 1;
+                }
+                ok
+            };
+            if take(threads) && hover_button(ui, "Reply") {
                 open = Some(thread_root(p).to_string());
+            }
+            if take(true) && hover_button(ui, "React") {
+                action.pick_reaction = Some(p.id.clone());
+            }
+            if take(mine) && hover_button(ui, "Edit") {
+                action.edit_start = Some((p.id.clone(), p.message.clone()));
+            }
+            if take(mine) && hover_button(ui, "Delete") {
+                action.delete = Some(p.id.clone());
             }
         }
     }
-    open
+    action.thread = open;
+    action
 }
 
 const MAX_POSTS: usize = 500;
+/// Attached pictures kept as textures (about 4 MB each at most).
+const MAX_PICTURES: usize = 16;
 
 fn when(ms: i64) -> Option<chrono::DateTime<Local>> {
     Local.timestamp_millis_opt(ms).single()
@@ -485,10 +842,46 @@ fn section(ui: &mut egui::Ui, title: &str) {
     });
 }
 
-fn avatar(ui: &mut egui::Ui, id: &str, name: &str, size: f32) {
+/// A picture we may fetch from the signed-in server.
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
+enum Key {
+    /// A user's profile picture (by user id).
+    Avatar(String),
+    /// The preview of an attached image (by file id).
+    Picture(String),
+}
+
+/// Where a picture stands (avatars: initials are drawn until, and unless, it is `Ready`).
+enum PicState {
+    Loading,
+    Ready(egui::TextureHandle),
+    Missing,
+}
+
+fn avatar_texture<'a>(avatars: &'a HashMap<String, PicState>, id: &str) -> Option<&'a egui::TextureHandle> {
+    match avatars.get(id) {
+        Some(PicState::Ready(t)) => Some(t),
+        _ => None,
+    }
+}
+
+/// The user's picture in a rounded square, or their coloured initials.
+fn avatar(ui: &mut egui::Ui, id: &str, name: &str, size: f32, picture: Option<&egui::TextureHandle>) {
     let (rect, _) = ui.allocate_exact_size(vec2(size, size), Sense::hover());
-    ui.painter().rect_filled(rect, CornerRadius::same(8), avatar_color(id));
-    ui.painter().text(rect.center(), Align2::CENTER_CENTER, initials(name), FontId::proportional(size * 0.38), Color32::from_rgb(0x0d, 0x10, 0x14));
+    avatar_at(ui, rect, id, name, picture);
+}
+
+fn avatar_at(ui: &mut egui::Ui, rect: egui::Rect, id: &str, name: &str, picture: Option<&egui::TextureHandle>) {
+    let radius = CornerRadius::same((rect.width() * 0.22).round() as u8);
+    match picture {
+        Some(t) => {
+            ui.put(rect, egui::Image::new((t.id(), rect.size())).corner_radius(radius));
+        }
+        None => {
+            ui.painter().rect_filled(rect, radius, avatar_color(id));
+            ui.painter().text(rect.center(), Align2::CENTER_CENTER, initials(name), FontId::proportional(rect.width() * 0.38), Color32::from_rgb(0x0d, 0x10, 0x14));
+        }
+    }
 }
 
 fn day_divider(ui: &mut egui::Ui, text: &str) {
@@ -557,6 +950,28 @@ struct App {
     title: String,
     md: std::cell::RefCell<egui_commonmark::CommonMarkCache>,
     prepared: std::cell::RefCell<HashMap<String, (String, String)>>,
+    avatars: HashMap<String, PicState>,
+    /// Attached pictures by file id; at most `MAX_PICTURES` kept, least recently drawn dropped first.
+    files: HashMap<String, PicState>,
+    file_last_drawn: HashMap<String, u64>,
+    want_files: std::cell::RefCell<Vec<String>>,
+    seen_files: std::cell::RefCell<Vec<String>>,
+    /// The picture shown larger, if any.
+    viewer: Option<FileInfo>,
+    /// The message being edited (post id, text so far), and the message waiting for a delete confirmation.
+    editing: std::cell::RefCell<Option<(String, String, bool)>>,
+    confirm_delete: Option<String>,
+    /// The emoji picker for a reaction: (post id, search text, needs focus).
+    picker: Option<(String, String, bool)>,
+    reactions_in_flight: ReactionTracker,
+    /// The text of messages with an edit in flight, to put back if the server refuses.
+    edit_backup: HashMap<String, String>,
+    /// Unsaved editor text kept when the channel or team is switched, by post id, offered again when that message is edited.
+    edit_stash: HashMap<String, String>,
+    /// Ids deleted in this channel since it was opened: a refetch that started before the delete must not bring them back.
+    deleted: std::collections::HashSet<String>,
+    frame: u64,
+    want_avatars: std::cell::RefCell<Vec<String>>,
     /// Heights of message rows from the last frame, so rows far off screen are skipped instead of laid out.
     row_heights: HashMap<String, f32>,
     row_width: f32,
@@ -636,6 +1051,21 @@ impl App {
             counted_replies: HashSet::new(),
             md: Default::default(),
             prepared: Default::default(),
+            avatars: HashMap::new(),
+            files: HashMap::new(),
+            file_last_drawn: HashMap::new(),
+            want_files: Default::default(),
+            seen_files: Default::default(),
+            viewer: None,
+            editing: Default::default(),
+            confirm_delete: None,
+            picker: None,
+            reactions_in_flight: ReactionTracker::default(),
+            edit_backup: HashMap::new(),
+            edit_stash: HashMap::new(),
+            deleted: Default::default(),
+            frame: 0,
+            want_avatars: Default::default(),
             row_heights: HashMap::new(),
             row_width: 0.0,
             live: true,
@@ -694,6 +1124,22 @@ impl App {
         self.thread = None;
         self.thread_drafts.clear();
         self.prepared.borrow_mut().clear();
+        self.avatars.clear(); // drops the textures
+        self.files.clear();
+        self.file_last_drawn.clear();
+        self.want_files.borrow_mut().clear();
+        self.seen_files.borrow_mut().clear();
+        self.viewer = None;
+        *self.editing.borrow_mut() = None;
+        self.confirm_delete = None;
+        self.picker = None;
+        self.reactions_in_flight = ReactionTracker::default();
+        self.row_heights.clear();
+        self.row_width = 0.0;
+        self.edit_backup.clear();
+        self.edit_stash.clear();
+        self.deleted.clear();
+        self.want_avatars.borrow_mut().clear();
         *self.md.borrow_mut() = Default::default(); // the previous user's message text must not linger in memory
         self.live = true;
         self.lookups_blocked_until = 0.0;
@@ -737,6 +1183,158 @@ impl App {
         }
     }
 
+    /// Keep at most `MAX_PICTURES` decoded pictures in memory (see `pictures_to_evict`).
+    fn evict_pictures(&mut self) {
+        let ready: Vec<(String, u64)> = self.files.iter().filter(|(_, st)| matches!(st, PicState::Ready(_))).map(|(id, _)| (id.clone(), self.file_last_drawn.get(id).copied().unwrap_or(0))).collect();
+        let viewing = self.viewer.as_ref().map(|f| f.id.as_str());
+        for id in pictures_to_evict(&ready, MAX_PICTURES, self.frame, viewing) {
+            self.files.remove(&id);
+            self.file_last_drawn.remove(&id);
+        }
+    }
+
+    /// The Save of the editor: send the edit if it changed, close it if it did not, refuse an empty one (that is what Delete is for).
+    /// The new text is shown at once (the old text is kept to put back if the server refuses), so the message cannot be edited again
+    /// from stale text while the request is in flight.
+    fn finish_edit(&mut self, id: String, text: String) {
+        let original = self.posts.iter().chain(self.thread.iter().flat_map(|t| t.posts.iter())).find(|p| p.id == id).map(|p| p.message.clone());
+        if text.trim().is_empty() {
+            self.status = "A message cannot be empty. Use Delete to remove it.".into();
+        } else if original.as_deref() == Some(text.as_str()) {
+            *self.editing.borrow_mut() = None;
+        } else {
+            *self.editing.borrow_mut() = None;
+            self.status.clear();
+            if let Some(o) = original {
+                self.edit_backup.entry(id.clone()).or_insert(o); // keep the text from before the first of several quick edits
+            }
+            set_message(&mut self.posts, &id, &text);
+            if let Some(t) = self.thread.as_mut() {
+                set_message(&mut t.posts, &id, &text);
+            }
+            self.cmd(Cmd::EditPost { id, message: text });
+        }
+    }
+
+    /// Add my reaction, or take it back if I already reacted with that emoji. Shown at once, undone if the server refuses.
+    fn toggle_reaction(&mut self, post: String, emoji: String) {
+        let me = self.my_id().to_string();
+        let mine = self.posts.iter().chain(self.thread.iter().flat_map(|t| t.posts.iter())).find(|p| p.id == post).is_some_and(|p| p.metadata.reactions.iter().any(|r| r.user_id == me && r.emoji_name == emoji));
+        let reaction = Reaction { user_id: me, post_id: post, emoji_name: emoji };
+        self.apply_reaction_everywhere(&reaction, !mine);
+        self.reactions_in_flight.begin(&reaction);
+        self.cmd(Cmd::React { reaction, add: !mine });
+    }
+
+    fn apply_reaction_everywhere(&mut self, r: &Reaction, add: bool) {
+        let in_channel = apply_reaction(&mut self.posts, r, add);
+        let in_thread = self.thread.as_mut().is_some_and(|t| apply_reaction(&mut t.posts, r, add));
+        if in_channel || in_thread {
+            self.row_heights.remove(&r.post_id); // chips change the row's height
+        }
+    }
+
+    /// The emoji picker: common ones, or a search over every standard emoji by name. Choosing one toggles my reaction.
+    fn show_picker(&mut self, ui: &mut egui::Ui) {
+        let Some((post, mut query, mut needs_focus)) = self.picker.take() else { return };
+        let mut chosen: Option<String> = None;
+        let resp = egui::Modal::new(ui.make_persistent_id("emoji_picker"))
+            .frame(egui::Frame::new().fill(PANEL).stroke(Stroke::new(1.0, BORDER)).corner_radius(12).inner_margin(Margin::same(14)))
+            .show(ui.ctx(), |ui| {
+                ui.label(RichText::new("Add a reaction").strong().size(15.0));
+                let r = ui.add(egui::TextEdit::singleline(&mut query).hint_text("Search emoji by name").desired_width(320.0));
+                if std::mem::take(&mut needs_focus) {
+                    r.request_focus();
+                }
+                let q = query.trim().trim_matches(':').to_lowercase();
+                let list: Vec<&'static emojis::Emoji> = if q.is_empty() {
+                    COMMON_REACTIONS.iter().filter_map(|n| emojis::get_by_shortcode(n)).collect()
+                } else {
+                    emojis::iter().filter(|e| e.shortcodes().any(|s| s.contains(q.as_str()))).take(80).collect()
+                };
+                ui.add_space(6.0);
+                egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
+                    ui.set_width(320.0);
+                    ui.horizontal_wrapped(|ui| {
+                        for e in list {
+                            let name = e.shortcode().unwrap_or("");
+                            if ui.add(egui::Button::new(RichText::new(e.as_str()).size(22.0)).frame(false).min_size(vec2(34.0, 34.0))).on_hover_text(format!(":{name}:")).clicked() {
+                                chosen = Some(name.to_string());
+                            }
+                        }
+                    });
+                });
+                if q.is_empty() {
+                    ui.label(RichText::new("Type to search every emoji").size(11.0).color(FAINT));
+                }
+            });
+        match chosen {
+            Some(name) if valid_emoji_name(&name) => self.toggle_reaction(post, name),
+            Some(_) => self.status = "That emoji cannot be used as a reaction.".into(),
+            None if resp.should_close() => {}
+            None => self.picker = Some((post, query, needs_focus)),
+        }
+    }
+
+    fn show_delete_confirm(&mut self, ui: &mut egui::Ui) {
+        let Some(id) = self.confirm_delete.clone() else { return };
+        let mut decision = None;
+        let resp = egui::Modal::new(ui.make_persistent_id("confirm_delete"))
+            .frame(egui::Frame::new().fill(PANEL).stroke(Stroke::new(1.0, BORDER)).corner_radius(12).inner_margin(Margin::same(16)))
+            .show(ui.ctx(), |ui| {
+                ui.label(RichText::new("Delete this message?").strong().size(16.0));
+                let preview = self.posts.iter().chain(self.thread.iter().flat_map(|t| t.posts.iter())).find(|p| p.id == id).map(|p| notify::preview(&p.message, 80));
+                if let Some(text) = preview {
+                    ui.label(RichText::new(format!("“{text}”")).color(BODY));
+                }
+                ui.label(RichText::new("It is removed for everyone and cannot be undone.").color(MUTED));
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if ui.button("Cancel").clicked() {
+                        decision = Some(false);
+                    }
+                    if ui.add(egui::Button::new(RichText::new("Delete").color(Color32::WHITE).strong()).fill(Color32::from_rgb(0xc0, 0x39, 0x2b))).clicked() {
+                        decision = Some(true);
+                    }
+                });
+            });
+        match decision {
+            Some(true) => {
+                self.cmd(Cmd::DeletePost(id));
+                self.confirm_delete = None;
+            }
+            Some(false) => self.confirm_delete = None,
+            None if resp.should_close() => self.confirm_delete = None,
+            None => {}
+        }
+    }
+
+    /// The larger view of a picture: a window over everything, Esc or a click outside closes it.
+    fn show_viewer(&mut self, ui: &mut egui::Ui) {
+        let Some(f) = self.viewer.clone() else { return };
+        let screen = ui.ctx().content_rect().size();
+        let resp = egui::Modal::new(ui.make_persistent_id("picture_viewer"))
+            .frame(egui::Frame::new().fill(PANEL).stroke(Stroke::new(1.0, BORDER)).corner_radius(12).inner_margin(Margin::same(12)))
+            .show(ui.ctx(), |ui| match self.files.get(&f.id) {
+                Some(PicState::Ready(t)) => {
+                    let natural = t.resolution_vec2();
+                    // fit the window, enlarging a small picture by at most 2x
+                    let scale = ((screen.x * 0.8) / natural.x.max(1.0)).min((screen.y * 0.75) / natural.y.max(1.0)).clamp(0.01, 2.0);
+                    ui.add(egui::Image::new((t.id(), natural)).fit_to_exact_size(natural * scale).corner_radius(8));
+                    ui.label(RichText::new(format!("{} ({})", clean_name(&f.name), media::human_size(f.size))).color(MUTED));
+                }
+                Some(PicState::Missing) => {
+                    ui.label(RichText::new("This picture could not be loaded.").color(MUTED));
+                }
+                _ => {
+                    ui.label(RichText::new("Loading picture…").color(MUTED));
+                }
+            });
+        if resp.should_close() {
+            self.viewer = None;
+        }
+    }
+
     fn flush_lookups(&mut self) {
         if !self.pending.is_empty() {
             let ids = std::mem::take(&mut self.pending);
@@ -761,7 +1359,11 @@ impl App {
             self.drafts.insert(cur, std::mem::take(&mut self.draft));
         }
         self.unknown_channels.clear();
+        self.drop_editor();
         self.close_thread();
+        self.confirm_delete = None;
+        self.picker = None;
+        self.viewer = None;
         self.team = i;
         self.channels.clear();
         self.current = None;
@@ -787,8 +1389,23 @@ impl App {
         }
     }
 
+    /// Close the editor; unsaved changes are kept for the next time that message is edited.
+    fn drop_editor(&mut self) {
+        if let Some((id, text, _)) = self.editing.borrow_mut().take() {
+            let changed = self.posts.iter().chain(self.thread.iter().flat_map(|t| t.posts.iter())).find(|p| p.id == id).is_some_and(|p| p.message != text);
+            if changed && self.edit_stash.len() < 50 {
+                self.edit_stash.insert(id, text);
+            }
+        }
+    }
+
     fn open_channel(&mut self, id: String) {
+        self.drop_editor();
         self.close_thread();
+        self.confirm_delete = None;
+        self.edit_backup.clear();
+        self.deleted.clear();
+        self.picker = None;
         self.counted_replies.clear();
         if let Some(cur) = self.current.take() {
             self.drafts.insert(cur, std::mem::take(&mut self.draft));
@@ -1025,6 +1642,97 @@ impl App {
                     };
                     self.status = if self.status.is_empty() { note.into() } else { format!("{note} ({})", self.status) };
                 }
+                Evt::Picture(key, picture) => {
+                    let texture = |name: String, p: media::Rgba, ctx: &egui::Context| ctx.load_texture(name, egui::ColorImage::from_rgba_unmultiplied([p.width, p.height], &p.data), egui::TextureOptions::LINEAR);
+                    match key {
+                        Key::Avatar(id) => {
+                            let state = picture.map_or(PicState::Missing, |p| PicState::Ready(texture(format!("avatar-{id}"), p, &self.ctx)));
+                            self.avatars.insert(id, state);
+                        }
+                        Key::Picture(id) => {
+                            let state = picture.map_or(PicState::Missing, |p| PicState::Ready(texture(format!("file-{id}"), p, &self.ctx)));
+                            self.files.insert(id, state);
+                        }
+                    }
+                }
+                Evt::PostEdited(p) => {
+                    self.edit_backup.remove(&p.id); // confirmed
+                    // someone else changed the message that is open in the editor: say so, the user's text is kept
+                    let others_edit = self.editing.borrow().as_ref().is_some_and(|(id, ..)| *id == p.id) && self.posts.iter().chain(self.thread.iter().flat_map(|t| t.posts.iter())).any(|x| x.id == p.id && x.edit_at != p.edit_at && x.message != p.message);
+                    if others_edit {
+                        self.status = "This message was changed by someone else while you were editing it; saving will replace their change.".into();
+                    }
+                    let in_channel = apply_edit(&mut self.posts, &p);
+                    let in_thread = self.thread.as_mut().is_some_and(|t| apply_edit(&mut t.posts, &p));
+                    if in_channel || in_thread {
+                        self.row_heights.remove(&p.id);
+                    }
+                }
+                Evt::PostDeleted(id, event_root) => {
+                    // Our own delete and its live echo both arrive: the second one must change nothing (not lower the reply count again).
+                    let first_time = self.deleted.insert(id.clone());
+                    if self.deleted.len() > 5000 {
+                        self.deleted.clear(); // events cover every channel; the set only needs to outlive a refetch in flight
+                        self.deleted.insert(id.clone());
+                    }
+                    self.edit_backup.remove(&id);
+                    // a deleted reply lowers its root's reply count (the event carries the root even when the reply is not loaded)
+                    let known_root = self.posts.iter().chain(self.thread.iter().flat_map(|t| t.posts.iter())).find(|p| p.id == id).map(|p| p.root_id.clone());
+                    let root = if event_root.is_empty() { known_root.unwrap_or_default() } else { event_root };
+                    if first_time && !root.is_empty() {
+                        self.counted_replies.remove(&id);
+                        if let Some(r) = self.posts.iter_mut().find(|p| p.id == root) {
+                            r.reply_count = r.reply_count.saturating_sub(1);
+                        }
+                    }
+                    apply_delete(&mut self.posts, &id);
+                    if self.thread.as_ref().is_some_and(|t| t.root == id) {
+                        self.close_thread();
+                    } else if let Some(t) = self.thread.as_mut() {
+                        apply_delete(&mut t.posts, &id);
+                    }
+                    self.row_heights.remove(&id);
+                    self.prepared.borrow_mut().remove(&id);
+                    if self.editing.borrow().as_ref().is_some_and(|(e, ..)| *e == id) {
+                        *self.editing.borrow_mut() = None;
+                        self.status = "The message you were editing was deleted.".into();
+                    }
+                    if self.confirm_delete.as_deref() == Some(id.as_str()) {
+                        self.confirm_delete = None;
+                    }
+                }
+                Evt::ReactionChanged(add, r) => self.apply_reaction_everywhere(&r, add),
+                Evt::ReactionDone(r) => {
+                    self.reactions_in_flight.finish(&r);
+                }
+                Evt::ReactionFailed { reaction, add, error } => {
+                    self.status = format!("Could not change your reaction: {error}");
+                    if self.reactions_in_flight.finish(&reaction) {
+                        self.apply_reaction_everywhere(&reaction, !add); // undo what was shown optimistically
+                        // and ask the server what the truth is, in case quick clicks left the screen guessing
+                        if let Some(ch) = self.current.clone() {
+                            self.cmd(Cmd::Posts(ch));
+                        }
+                        if let Some(th) = &self.thread {
+                            self.cmd(Cmd::Thread(th.root.clone()));
+                        }
+                    }
+                }
+                Evt::EditFailed { id, message, error } => {
+                    // put the old text back (the new one was shown optimistically)
+                    if let Some(original) = self.edit_backup.remove(&id) {
+                        set_message(&mut self.posts, &id, &original);
+                        if let Some(t) = self.thread.as_mut() {
+                            set_message(&mut t.posts, &id, &original);
+                        }
+                    }
+                    let on_screen = self.posts.iter().chain(self.thread.iter().flat_map(|t| t.posts.iter())).any(|p| p.id == id);
+                    let reopen = on_screen && self.editing.borrow().is_none();
+                    if reopen {
+                        *self.editing.borrow_mut() = Some((id, message.clone(), true)); // give the user's text back
+                    }
+                    self.status = edit_failure_message(&error, &message, reopen);
+                }
                 Evt::NamesFailed(ids) => {
                     for id in ids {
                         self.asked.remove(&id);
@@ -1072,8 +1780,12 @@ impl App {
                         self.post_cap = MAX_POSTS;
                         self.row_heights.clear();
                     }
-                    // keep live posts that arrived while the list was loading
-                    self.posts = merge_posts(p, std::mem::take(&mut self.posts), self.post_cap);
+                    // posts deleted meanwhile must not come back from a fetch that started before the delete
+                    let mut p = p;
+                    p.retain(|x| !self.deleted.contains(&x.id));
+                    // keep live posts that arrived while the list was loading, drop ones deleted while we were disconnected
+                    let held = reconcile(std::mem::take(&mut self.posts), &p);
+                    self.posts = merge_posts(p, held, self.post_cap);
                 }
                 // Only the answer to the request we are waiting for: a late page from before a channel switch would leave a hole.
                 Evt::Older(ch, before, p) if self.loading_older.as_deref() == Some(before.as_str()) && self.current.as_deref() == Some(&ch) => {
@@ -1082,6 +1794,8 @@ impl App {
                     self.counted_replies.extend(p.iter().filter(|x| !x.root_id.is_empty()).map(|x| x.id.clone()));
                     self.row_heights.clear(); // the old first post may have gained a day divider
                     self.post_cap = usize::MAX; // never trim away what the user asked for (bounded by how far they scroll back)
+                    let mut p = p;
+                    p.retain(|x| !self.deleted.contains(&x.id));
                     self.posts = merge_posts(p, std::mem::take(&mut self.posts), self.post_cap);
                 }
                 Evt::OlderFailed(ch, before, error) if self.loading_older.as_deref() == Some(before.as_str()) && self.current.as_deref() == Some(&ch) => {
@@ -1091,7 +1805,10 @@ impl App {
                 Evt::ThreadPosts(root, p) => {
                     if let Some(th) = self.thread.as_mut().filter(|t| t.root == root) {
                         th.error.clear();
-                        th.posts = merge_posts(p, std::mem::take(&mut th.posts), usize::MAX);
+                        let mut p = p;
+                        p.retain(|x| !self.deleted.contains(&x.id));
+                        let held = reconcile(std::mem::take(&mut th.posts), &p);
+                        th.posts = merge_posts(p, held, usize::MAX);
                     }
                 }
                 Evt::ThreadFailed(root, error) => {
@@ -1207,6 +1924,7 @@ impl eframe::App for App {
 
 impl App {
     fn main_ui(&mut self, ui: &mut egui::Ui) {
+        self.frame += 1;
         self.now = ui.input(|i| i.time);
         self.window_focused = ui.input(|i| i.focused);
         self.drain();
@@ -1230,7 +1948,8 @@ impl App {
         if !self.logged_in {
             return self.login_screen(ui);
         }
-        if ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::K)) {
+        let other_modal = self.picker.is_some() || self.viewer.is_some() || self.confirm_delete.is_some();
+        if !other_modal && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::K)) {
             self.switcher = if self.switcher.is_some() { None } else { Some(Switcher::default()) };
         }
         if !self.live {
@@ -1323,8 +2042,10 @@ impl App {
             ui.painter().hline(foot.x_range(), foot.top(), Stroke::new(1.0, BORDER));
             let name = self.me.as_ref().map_or("", |m| m.username.as_str());
             let a = egui::Rect::from_min_size(foot.left_top() + vec2(14.0, 12.0), vec2(28.0, 28.0));
-            ui.painter().rect_filled(a, CornerRadius::same(7), avatar_color(self.my_id()));
-            ui.painter().text(a.center(), Align2::CENTER_CENTER, initials(name), FontId::proportional(12.0), Color32::from_rgb(0x0d, 0x10, 0x14));
+            if !self.avatars.contains_key(self.my_id()) {
+                self.want_avatars.borrow_mut().push(self.my_id().to_string());
+            }
+            avatar_at(ui, a, self.my_id(), name, avatar_texture(&self.avatars, self.my_id()));
             ui.painter().text(foot.left_center() + vec2(52.0, 0.0), Align2::LEFT_CENTER, name, FontId::proportional(13.0), TEXT);
             let out_btn = egui::Button::new(RichText::new("Sign out").size(12.0).color(FAINT)).frame(false);
             if ui.put(egui::Rect::from_min_size(foot.right_top() + vec2(-86.0, 13.0), vec2(72.0, 26.0)), out_btn).clicked() {
@@ -1338,10 +2059,13 @@ impl App {
 
         let mut ask = vec![];
         let mut open_thread = None;
+        let mut view_image: Option<FileInfo> = None;
+        let mut actions: Vec<PostAction> = vec![];
         let mut close_thread = false;
         let mut load_older = false;
         let mut reply: Option<(String, String, String)> = None;
-        let sw_open = self.switcher.is_some();
+        let sw_open = self.switcher.is_some() || self.viewer.is_some() || self.confirm_delete.is_some() || self.picker.is_some();
+        let any_modal = sw_open;
         let me_id = self.my_id().to_string();
         let chan_label = self.thread.as_ref().and_then(|th| self.channels.iter().find(|c| c.id == th.channel)).map(|c| format!("# {}", self.label(c))).unwrap_or_default();
         if let Some(th) = self.thread.as_mut() {
@@ -1375,11 +2099,11 @@ impl App {
                 });
                 egui::ScrollArea::vertical().id_salt("thread_scroll").stick_to_bottom(true).auto_shrink(false).show(ui, |ui| {
                     egui::Frame::new().inner_margin(Margin::symmetric(18, 12)).show(ui, |ui| {
-                        let view = PostView { names: &self.names, me: &me_id, md: &self.md, prepared: &self.prepared };
+                        let view = PostView { names: &self.names, me: &me_id, md: &self.md, prepared: &self.prepared, avatars: &self.avatars, want_avatars: &self.want_avatars, files: &self.files, want_files: &self.want_files, seen_files: &self.seen_files, editing: &self.editing, modal_open: self.switcher.is_some() || self.viewer.is_some() || self.confirm_delete.is_some() || self.picker.is_some() };
                         let mut prev: Option<&Post> = None;
                         for p in th.posts.iter().filter(|p| !p.is_system()) {
                             let grouped = prev.is_some_and(|q| q.user_id == p.user_id && p.create_at.saturating_sub(q.create_at) < 300_000);
-                            draw_post(ui, p, grouped, &view, &mut ask, false);
+                            actions.push(draw_post(ui, p, grouped, &view, &mut ask, false));
                             ui.add_space(if grouped { 2.0 } else { 12.0 });
                             prev = Some(p);
                         }
@@ -1415,7 +2139,7 @@ impl App {
                         let w = (ui.available_width() - 70.0).max(40.0);
                         // Enter sends, Shift+Enter is a newline.
                         let id = ui.make_persistent_id("composer");
-                        let enter = self.switcher.is_none() && ui.memory(|m| m.has_focus(id)) && ui.input_mut(|i| !i.modifiers.shift && i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
+                        let enter = !any_modal && ui.memory(|m| m.has_focus(id)) && ui.input_mut(|i| !i.modifiers.shift && i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
                         let r = ui.add(egui::TextEdit::multiline(&mut self.draft).id(id).frame(egui::Frame::NONE).desired_width(w).desired_rows(1).hint_text(hint));
                         let btn = egui::Button::new(RichText::new("Send").color(ON_ACCENT).strong()).fill(ACCENT);
                         if ui.add(btn).clicked() || enter {
@@ -1438,7 +2162,7 @@ impl App {
                 ui.centered_and_justified(|ui| ui.label(RichText::new("Pick a channel to start").size(18.0).color(MUTED)));
                 return;
             }
-            let view = PostView { names: &self.names, me: self.me.as_ref().map_or("", |m| m.id.as_str()), md: &self.md, prepared: &self.prepared };
+            let view = PostView { names: &self.names, me: self.me.as_ref().map_or("", |m| m.id.as_str()), md: &self.md, prepared: &self.prepared, avatars: &self.avatars, want_avatars: &self.want_avatars, files: &self.files, want_files: &self.want_files, seen_files: &self.seen_files, editing: &self.editing, modal_open: self.switcher.is_some() || self.viewer.is_some() || self.confirm_delete.is_some() || self.picker.is_some() };
             egui::ScrollArea::vertical().id_salt("channel_scroll").stick_to_bottom(true).auto_shrink(false).show(ui, |ui| {
                 if self.more_history {
                     ui.vertical_centered(|ui| {
@@ -1474,15 +2198,45 @@ impl App {
                     }
                     let grouped = !new_day && prev.is_some_and(|q| q.user_id == p.user_id && p.create_at.saturating_sub(q.create_at) < 300_000);
                     // a stable id per post, so widget state (code-block scrolling, copy buttons) does not shift when rows are culled
-                    if let Some(root) = ui.push_id(&p.id, |ui| draw_post(ui, p, grouped, &view, &mut ask, true)).inner {
-                        open_thread = Some(root);
-                    }
+                    actions.push(ui.push_id(&p.id, |ui| draw_post(ui, p, grouped, &view, &mut ask, true)).inner);
                     ui.add_space(if grouped { 2.0 } else { 14.0 });
                     self.row_heights.insert(p.id.clone(), ui.cursor().top() - row_top);
                     prev = Some(p);
                 }
             });
         });
+        for a in actions {
+            if a.thread.is_some() {
+                open_thread = a.thread;
+            }
+            if a.image.is_some() {
+                view_image = a.image;
+            }
+            if let Some((id, text)) = a.edit_start {
+                let busy_with_other = self.editing.borrow().as_ref().is_some_and(|(open, ..)| *open != id);
+                if busy_with_other {
+                    self.status = "Save or cancel the message you are editing first.".into(); // never throw away what the user typed
+                } else {
+                    let text = self.edit_stash.remove(&id).unwrap_or(text); // unsaved text from before a channel switch comes back
+                    *self.editing.borrow_mut() = Some((id, text, true));
+                }
+            }
+            if a.edit_cancel {
+                *self.editing.borrow_mut() = None;
+            }
+            if let Some((id, text)) = a.edit_save {
+                self.finish_edit(id, text);
+            }
+            if let Some(id) = a.delete {
+                self.confirm_delete = Some(id);
+            }
+            if let Some((post, emoji)) = a.react {
+                self.toggle_reaction(post, emoji);
+            }
+            if let Some(post) = a.pick_reaction {
+                self.picker = Some((post, String::new(), true));
+            }
+        }
         if load_older
             && self.loading_older.is_none()
             && let (Some(channel), Some(before)) = (self.current.clone(), oldest_id(&self.posts).map(String::from))
@@ -1506,6 +2260,33 @@ impl App {
         }
         self.lookup_dm_names();
         self.flush_lookups();
+        // Ask once for each picture that is not known yet.
+        for id in std::mem::take(&mut *self.want_avatars.borrow_mut()) {
+            if let std::collections::hash_map::Entry::Vacant(e) = self.avatars.entry(id.clone()) {
+                e.insert(PicState::Loading);
+                self.cmd(Cmd::Media(Key::Avatar(id)));
+            }
+        }
+        for id in std::mem::take(&mut *self.want_files.borrow_mut()) {
+            if let std::collections::hash_map::Entry::Vacant(e) = self.files.entry(id.clone()) {
+                e.insert(PicState::Loading);
+                self.file_last_drawn.insert(id.clone(), self.frame);
+                self.cmd(Cmd::Media(Key::Picture(id)));
+            }
+        }
+        for id in std::mem::take(&mut *self.seen_files.borrow_mut()) {
+            self.file_last_drawn.insert(id, self.frame);
+        }
+        self.evict_pictures();
+        if let Some(f) = view_image {
+            if !self.files.contains_key(&f.id) {
+                self.want_files.borrow_mut().push(f.id.clone());
+            }
+            self.viewer = Some(f);
+        }
+        self.show_viewer(ui);
+        self.show_delete_confirm(ui);
+        self.show_picker(ui);
 
         if toggle_alerts {
             self.alerts = !self.alerts;
@@ -1580,6 +2361,143 @@ mod tests {
         assert!(gap_survivors(&[], &page).is_none()); // first load
         assert!(gap_survivors(&held, &[]).is_none());
         assert!(gap_survivors(&[post("c", "", 100)], &[post("x", "", 50)]).is_none()); // we hold nothing older than the page
+    }
+
+    #[test]
+    fn pictures_are_evicted_only_when_ready_unseen_and_over_the_limit() {
+        let ready = |v: &[(&str, u64)]| v.iter().map(|(i, l)| (i.to_string(), *l)).collect::<Vec<_>>();
+        // under the limit: nothing
+        assert!(pictures_to_evict(&ready(&[("a", 1), ("b", 2)]), 2, 100, None).is_empty());
+        // over the limit: the least recently drawn go first, just enough of them
+        let all = ready(&[("a", 10), ("b", 5), ("c", 20), ("d", 1)]);
+        assert_eq!(pictures_to_evict(&all, 2, 100, None), ["d", "b"]);
+        // anything drawn in the last 3 frames is protected, even if that leaves us over the limit (no refetch loop)
+        let busy = ready(&[("a", 99), ("b", 98), ("c", 97), ("d", 96)]);
+        assert_eq!(pictures_to_evict(&busy, 2, 100, None), ["d"]);
+        assert!(pictures_to_evict(&ready(&[("a", 100), ("b", 99), ("c", 98)]), 1, 100, None).is_empty());
+        // the picture in the viewer is never dropped
+        assert_eq!(pictures_to_evict(&all, 2, 100, Some("d")), ["b", "a"]);
+    }
+
+    #[test]
+    fn file_names_are_shown_safely() {
+        assert_eq!(clean_name("report.pdf"), "report.pdf");
+        assert_eq!(clean_name("a\nb\tc\u{0}d"), "abcd");
+        assert_eq!(clean_name("report\u{202E}fdp.exe"), "reportfdp.exe"); // no right-to-left override
+        assert_eq!(clean_name("a\u{200B}b\u{FEFF}c\u{2028}d"), "abcd");
+        let long = clean_name(&"x".repeat(100_000));
+        assert_eq!(long.chars().count(), 121);
+        assert!(long.ends_with('…'));
+    }
+
+    /// Needs a color emoji font on the computer: with eframe's system font lookup an emoji must reach egui's glyph atlas with colour in it.
+    /// (If this machine has no color emoji font the check cannot pass, so it is reported and skipped rather than failed.)
+    #[test]
+    fn emoji_are_drawn_in_colour_through_the_system_font_lookup() {
+        let ctx = egui::Context::default();
+        ctx.set_fonts(font_definitions());
+        ctx.add_font_provider(std::sync::Arc::new(egui_system_font_provider::SystemFontProvider::new()));
+        let mut coloured = 0;
+        for _ in 0..3 {
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                ui.label(RichText::new("hi 😄 🎉 👍").size(32.0));
+            });
+            for deltas in out.textures_delta.set.values() {
+                for d in deltas {
+                    let egui::ImageData::Color(img) = &d.image;
+                    coloured += img
+                            .pixels()
+                            .iter()
+                            .filter(|p| {
+                                let [r, g, b, a] = p.to_array();
+                                a > 20 && (r.abs_diff(g) > 12 || g.abs_diff(b) > 12 || r.abs_diff(b) > 12)
+                            })
+                            .count();
+                }
+            }
+            out.textures_delta.clear(); // we are not a renderer: nothing to upload
+        }
+        if coloured == 0 && !std::path::Path::new("/System/Library/Fonts/Apple Color Emoji.ttc").exists() {
+            eprintln!("no system colour emoji font found: skipped");
+            return;
+        }
+        assert!(coloured > 500, "expected colour pixels from the emoji, got {coloured}");
+    }
+
+    #[test]
+    fn edits_and_deletes_apply_once_and_only_where_the_post_is() {
+        let mut posts = vec![post("a", "", 1), post("b", "", 2), post("r", "a", 3)];
+        posts[0].reply_count = 4;
+        let mut edited = post("a", "", 1);
+        edited.message = "changed".into();
+        edited.edit_at = 99;
+        edited.reply_count = 0; // the server copy may lack what we hold
+        assert!(apply_edit(&mut posts, &edited));
+        assert!(apply_edit(&mut posts, &edited)); // our own request and the live echo: same result
+        assert_eq!((posts[0].message.as_str(), posts[0].edit_at, posts[0].reply_count), ("changed", 99, 4));
+        assert!(!apply_edit(&mut posts, &post("zzz", "", 5))); // not in this list
+        assert!(apply_delete(&mut posts, "b"));
+        assert!(!apply_delete(&mut posts, "b"));
+        assert!(apply_delete(&mut posts, "a")); // a deleted root takes its replies with it
+        assert!(posts.is_empty());
+    }
+
+    #[test]
+    fn a_refetch_drops_posts_deleted_meanwhile_but_keeps_older_and_newer_ones() {
+        let held = vec![post("old", "", 1), post("gone", "", 18), post("kept", "", 15), post("live", "", 90)];
+        let page = [post("kept", "", 15), post("x", "", 20), post("y", "", 30)];
+        let ids: Vec<String> = reconcile(held, &page).into_iter().map(|p| p.id).collect();
+        assert_eq!(ids, ["old", "kept", "live"]); // "gone" sits inside the page's time range but is not in it: deleted
+        assert_eq!(reconcile(vec![post("a", "", 1)], &[]).len(), 1); // an empty fetch says nothing
+    }
+
+    #[test]
+    fn failed_edits_report_the_reason_and_never_lose_the_text() {
+        assert_eq!(edit_failure_message("403: no permission", "my text", true), "Could not save your edit: 403: no permission");
+        assert!(edit_failure_message("403: no permission", "my text", false).contains("my text")); // the editor could not be reopened
+        let mut posts = vec![post("a", "", 1)];
+        set_message(&mut posts, "a", "shown at once");
+        assert_eq!(posts[0].message, "shown at once");
+        set_message(&mut posts, "nobody", "ignored");
+    }
+
+    fn reaction(user: &str, post: &str, emoji: &str) -> Reaction {
+        Reaction { user_id: user.into(), post_id: post.into(), emoji_name: emoji.into() }
+    }
+
+    #[test]
+    fn reactions_are_grouped_in_order_and_toggled_idempotently() {
+        let rs = vec![reaction("a", "p", "+1"), reaction("b", "p", "heart"), reaction("me", "p", "+1"), reaction("c", "p", "+1")];
+        assert_eq!(group_reactions(&rs, "me"), [("+1".to_string(), 3, true), ("heart".to_string(), 1, false)]);
+        assert!(group_reactions(&[], "me").is_empty());
+        let mut posts = vec![post("p", "", 1), post("q", "", 2)];
+        let r = reaction("me", "p", "tada");
+        assert!(apply_reaction(&mut posts, &r, true));
+        assert!(apply_reaction(&mut posts, &r, true)); // our request and the live echo
+        assert_eq!(posts[0].metadata.reactions.len(), 1);
+        assert!(apply_reaction(&mut posts, &r, false));
+        assert!(apply_reaction(&mut posts, &r, false));
+        assert!(posts[0].metadata.reactions.is_empty());
+        assert!(!apply_reaction(&mut posts, &reaction("me", "nobody", "x"), true)); // not in this list
+        // the picker's first row only offers emoji this app can show and Mattermost can accept
+        for name in COMMON_REACTIONS {
+            assert!(emojis::get_by_shortcode(name).is_some(), "{name}");
+            assert!(valid_emoji_name(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_failure_undoes_the_screen_only_when_nothing_newer_is_in_flight() {
+        let r = reaction("me", "p", "+1");
+        let mut t = ReactionTracker::default();
+        t.begin(&r); // click: add
+        t.begin(&r); // quick second click: remove
+        assert!(!t.finish(&r)); // the add fails, but the remove is still queued: do not guess
+        assert!(t.finish(&r)); // the last one ends: now the screen may be corrected
+        assert!(t.finish(&r)); // an unknown extra answer cannot underflow
+        t.begin(&r);
+        t.begin(&reaction("me", "p", "heart")); // other emoji are independent
+        assert!(t.finish(&r));
     }
 
     #[test]
