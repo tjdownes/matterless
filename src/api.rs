@@ -226,7 +226,8 @@ impl Client {
 }
 
 pub enum WsEvent {
-    Post(Post),
+    /// A new post, with the channel type ("D", "G", "O", "P") the server reports, which is known even for channels we have not loaded.
+    Post(Post, String),
     /// The socket dropped and came back (or came up late): anything sent in between was missed, so refetch.
     Reconnected,
     /// The server rejected the token; retrying would never work.
@@ -388,7 +389,7 @@ fn ws_once(c: &Client, url: &str, stop: &AtomicBool, later: bool, link: &mut Lin
                     && let Some(s) = v["data"]["post"].as_str()
                     && let Ok(p) = serde_json::from_str::<Post>(s)
                 {
-                    on(WsEvent::Post(p));
+                    on(WsEvent::Post(p, v["data"]["channel_type"].as_str().unwrap_or("").to_string()));
                 }
             }
             Ok(_) => silent = 0,

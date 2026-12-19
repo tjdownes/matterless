@@ -4,6 +4,9 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+### Added (notifications)
+- Desktop notifications for direct messages and mentions (not for the channel you are looking at, never for your own messages, at most one per channel every 3 s); Alerts on/off toggle in the sidebar footer, saved in the settings; unread mention count in the window title.
+
 ### Added (thread panel)
 - Thread panel: "N replies" chips, a Reply button on hover, a right-hand panel with the thread and a reply box; replies arrive live and counts are not double-counted.
 - Replies are listed in their thread instead of the channel (orphaned replies stay visible).

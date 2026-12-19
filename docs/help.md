@@ -46,6 +46,12 @@ Press **Cmd+K** (Ctrl+K on Windows and Linux), or click **Jump to…**.
 
 Type in the box at the bottom and press **Enter** (or click **Send**). Press **Shift+Enter** for a new line. Unsent text is kept separately for each channel, so switching channels does not lose or move it. If a message cannot be sent, your text is put back in the channel it was written in and the reason is shown in red.
 
+## Notifications
+
+You get a desktop notification when someone sends you a direct or group message or mentions you (`@yourname`, as a whole word), unless you are already looking at that channel with the window in front. The notification shows the sender and the first part of the message, so anyone who can see your screen or lock screen can read it; use **Alerts on/off** (bottom of the sidebar, saved between launches) to switch them off. At most one notification per channel appears every three seconds. The window title shows `(N) matterless` while N mentions are waiting.
+
+Not mirrored from the server: `@channel`/`@here`, custom keywords, per-channel mute. On macOS, notifications from the development build (`cargo run`) are attributed to Finder, because the app has no bundle identity yet; a packaged app will carry its own name and icon. If notifications are blocked or unavailable, nothing appears and the app is otherwise unaffected. On Linux, message text is shown as plain text, never as links or formatting.
+
 ## Threads
 
 A message with replies shows **N replies** under it. Click that, or hover over any message and click **Reply**, to open the thread in a panel on the right. The panel shows the original message and every reply, with a reply box at the bottom (Enter sends, Shift+Enter is a new line). New replies appear live. Close it with the **x**, or by switching channel; an unsent reply is kept for next time you open that thread. If the thread cannot be loaded, the panel says so, and it refreshes after a reconnect.
@@ -58,7 +64,7 @@ If the live connection drops (your laptop slept, Wi-Fi changed, the server resta
 
 ## Not supported yet
 
-Formatting (bold, links, code), emoji, files and images, notifications, presence, multiple servers and a light theme. The plan is tracked in beads (`bd list`).
+Formatting (bold, links, code), emoji, files and images, a dock/taskbar badge, clicking a notification to open the channel, presence, multiple servers and a light theme. The plan is tracked in beads (`bd list`).
 
 ## Troubleshooting
 
