@@ -74,16 +74,44 @@ pub struct FileInfo {
     pub has_preview_image: bool,
 }
 
+/// One person's reaction to one post.
+#[derive(Deserialize, Clone, Debug, Default, PartialEq)]
+pub struct Reaction {
+    #[serde(default)]
+    pub user_id: String,
+    #[serde(default)]
+    pub post_id: String,
+    #[serde(default)]
+    pub emoji_name: String,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Metadata {
     pub files: Vec<FileInfo>,
+    pub reactions: Vec<Reaction>,
 }
 
 /// Post metadata is optional decoration: whatever shape the server sends, a bad entry is skipped and never fails the whole page.
 fn lenient_metadata<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Metadata, D::Error> {
     let v = Value::deserialize(d)?;
     let files = v.get("files").and_then(Value::as_array).map(|a| a.iter().filter_map(|f| serde_json::from_value::<FileInfo>(f.clone()).ok()).collect()).unwrap_or_default();
-    Ok(Metadata { files })
+    // a reaction with a name that no real server would send (too long, control characters) is dropped, so it can never be displayed
+    let reactions = v.get("reactions").and_then(Value::as_array).map(|a| a.iter().filter_map(|r| serde_json::from_value::<Reaction>(r.clone()).ok()).filter(|r| valid_emoji_name(&r.emoji_name)).collect()).unwrap_or_default();
+    Ok(Metadata { files, reactions })
+}
+
+/// Emoji names (standard and custom) go into a URL path: only the characters real names use (letters of either case, digits, `_`, `+`, `-`),
+/// at most 64. Also used to ignore anything else a server sends as a reaction name.
+pub fn valid_emoji_name(name: &str) -> bool {
+    !name.is_empty() && name.len() <= 64 && name.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'+' | b'-'))
+}
+
+/// Path of one of my reactions, as the official client builds it: names like "+1" go in literally (a `+` means nothing special in a path).
+fn reaction_path(user: &str, post: &str, emoji: &str) -> R<String> {
+    if !valid_emoji_name(emoji) {
+        return Err(format!("unsupported emoji name {emoji:?}").into());
+    }
+    Ok(format!("/users/{}/posts/{}/reactions/{emoji}", safe_id(user)?, safe_id(post)?))
 }
 
 #[derive(Deserialize, Clone, Debug)]
@@ -322,6 +350,25 @@ impl Client {
         Ok(())
     }
 
+    /// Add my reaction `emoji` to a post.
+    pub fn add_reaction(&self, user: &str, post: &str, emoji: &str) -> R<()> {
+        if !valid_emoji_name(emoji) {
+            return Err(format!("unsupported emoji name {emoji:?}").into());
+        }
+        let r = self.agent.post(format!("{}/api/v4/reactions", self.base)).config().http_status_as_error(false).build().header("Authorization", format!("Bearer {}", self.token)).send_json(json!({"user_id": safe_id(user)?, "post_id": safe_id(post)?, "emoji_name": emoji}))?;
+        Self::explain(r)?;
+        Ok(())
+    }
+
+    pub fn remove_reaction(&self, user: &str, post: &str, emoji: &str) -> R<()> {
+        if !valid_emoji_name(emoji) {
+            return Err(format!("unsupported emoji name {emoji:?}").into());
+        }
+        let r = self.agent.delete(format!("{}/api/v4{}", self.base, reaction_path(user, post, emoji)?)).config().http_status_as_error(false).build().header("Authorization", format!("Bearer {}", self.token)).call()?;
+        Self::explain(r)?;
+        Ok(())
+    }
+
     pub fn users_by_ids(&self, ids: &[String]) -> R<Vec<Me>> {
         self.post("/users/ids", json!(ids))
     }
@@ -334,6 +381,8 @@ pub enum WsEvent {
     PostEdited(Box<Post>),
     /// A post was deleted: (its id, the id of the thread root it belonged to, "" if none).
     PostDeleted(String, String),
+    /// Someone added (`true`) or removed (`false`) a reaction.
+    Reaction(bool, Reaction),
     /// The socket dropped and came back (or came up late): anything sent in between was missed, so refetch.
     Reconnected,
     /// The server rejected the token; retrying would never work.
@@ -421,6 +470,10 @@ pub fn ws_loop(c: Client, stop: Arc<AtomicBool>, mut on: impl FnMut(WsEvent)) {
 
 /// `post_edited` / `post_deleted` events: `data.post` is the whole post as a JSON string. Anything else (or an unreadable post) is ignored.
 fn post_change_event(v: &Value) -> Option<WsEvent> {
+    if v["event"] == "reaction_added" || v["event"] == "reaction_removed" {
+        let r: Reaction = serde_json::from_str(v["data"]["reaction"].as_str()?).ok()?;
+        return (!r.post_id.is_empty() && valid_emoji_name(&r.emoji_name)).then_some(WsEvent::Reaction(v["event"] == "reaction_added", r));
+    }
     let edited = v["event"] == "post_edited";
     if !edited && v["event"] != "post_deleted" {
         return None;
@@ -606,9 +659,38 @@ mod tests {
             Some(super::WsEvent::PostEdited(p)) => assert_eq!((p.message.as_str(), p.edit_at), ("hi", 5)),
             _ => panic!("expected PostEdited"),
         }
+        match super::post_change_event(&ev("reaction_added", r#"{"reaction":"{\"user_id\":\"u\",\"post_id\":\"p1\",\"emoji_name\":\"+1\"}"}"#)) {
+            Some(super::WsEvent::Reaction(true, r)) => assert_eq!((r.post_id.as_str(), r.emoji_name.as_str()), ("p1", "+1")),
+            _ => panic!("expected Reaction"),
+        }
+        assert!(matches!(super::post_change_event(&ev("reaction_removed", r#"{"reaction":"{\"user_id\":\"u\",\"post_id\":\"p1\",\"emoji_name\":\"x\"}"}"#)), Some(super::WsEvent::Reaction(false, _))));
+        assert!(super::post_change_event(&ev("reaction_added", r#"{"reaction":"{}"}"#)).is_none()); // no post or emoji: ignored
         for junk in [ev("post_edited", r#"{}"#), ev("post_edited", r#"{"post":"not json"}"#), ev("post_edited", r#"{"post":5}"#), ev("typing", r#"{}"#), ev("post_deleted", r#"{"post":"{}"}"#)] {
             assert!(super::post_change_event(&junk).is_none());
         }
+    }
+
+    #[test]
+    fn emoji_names_are_checked_before_they_reach_a_url() {
+        for ok in ["+1", "-1", "smile", "tada", "thumbsup", "flag-us", "a_b", "100"] {
+            assert!(super::valid_emoji_name(ok), "{ok}");
+        }
+        assert!(super::valid_emoji_name("PartyParrot")); // custom emoji may use capitals
+        assert_eq!(super::reaction_path("u1", "p1", "+1").unwrap(), "/users/u1/posts/p1/reactions/+1");
+        assert!(super::reaction_path("u1", "p/1", "x").is_err() && super::reaction_path("u1", "p1", "a b").is_err());
+        for bad in ["", "a b", "a/b", "../x", "a?b", "a#b", "😄", "a%2Fb", &"x".repeat(65)] {
+            assert!(!super::valid_emoji_name(bad), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn malformed_reactions_are_skipped_not_fatal() {
+        let body = r#"{"order":["a"],"posts":{"a":{"id":"a","user_id":"u","channel_id":"c","message":"m","create_at":1,
+            "metadata":{"reactions":[{"user_id":"u1","post_id":"a","emoji_name":"+1"},{"emoji_name":5},"junk",
+              {"user_id":"u2","post_id":"a","emoji_name":"bad name\n"},{"user_id":"u3","post_id":"a","emoji_name":"PartyParrot"}]}}}}"#;
+        let p = super::oldest_first(body).unwrap();
+        let names: Vec<&str> = p[0].metadata.reactions.iter().map(|r| r.emoji_name.as_str()).collect();
+        assert_eq!(names, ["+1", "PartyParrot"]);
     }
 
     #[test]

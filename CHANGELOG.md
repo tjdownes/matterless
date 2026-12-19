@@ -4,6 +4,9 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+### Added (reactions)
+- Emoji reactions: chips with counts under messages (yours highlighted), click to toggle, a React button with a searchable emoji picker, and live updates; changes show at once and are undone with the server's reason if refused. Emoji names are validated before they reach a URL.
+
 ### Added (edit and delete)
 - Edit and Delete on your own messages (hover buttons, inline editor, delete confirmation, "(edited)" marker); edits and deletions by anyone arrive live. Applying an edit or delete is idempotent; a refused edit keeps your text.
 
