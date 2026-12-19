@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 TJ Downes
+
 //! What survives a restart: server + username in a config file, the session token in the OS keychain.
 //! The password is never stored.
 use serde::{Deserialize, Serialize};
