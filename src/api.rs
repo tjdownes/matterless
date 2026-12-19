@@ -48,6 +48,11 @@ pub struct Post {
     pub message: String,
     #[serde(default)]
     pub create_at: i64,
+    /// Id of the first post of the thread this one replies to ("" for a thread's root and for plain posts).
+    #[serde(default)]
+    pub root_id: String,
+    #[serde(default)]
+    pub reply_count: i64,
     /// "" for a normal message; "system_join_channel" etc. for notices.
     #[serde(default, rename = "type")]
     pub kind: String,
@@ -68,6 +73,12 @@ struct PostList {
 /// The server sends `order` newest-first; the UI wants oldest-first.
 pub fn oldest_first(body: &str) -> R<Vec<Post>> {
     let mut l: PostList = serde_json::from_str(body)?;
+    if l.order.is_empty() {
+        // some responses list posts without an order: fall back to time
+        let mut all: Vec<Post> = l.posts.into_values().collect();
+        all.sort_by_key(|p| p.create_at);
+        return Ok(all);
+    }
     Ok(l.order.iter().rev().filter_map(|id| l.posts.remove(id)).collect())
 }
 
@@ -196,8 +207,17 @@ impl Client {
         oldest_first(&r.body_mut().read_to_string()?)
     }
 
-    pub fn send(&self, channel: &str, message: &str) -> R<Post> {
-        self.post("/posts", json!({"channel_id": channel, "message": message}))
+    /// `root` is the thread's root post id, or "" for a new top-level post.
+    pub fn send(&self, channel: &str, root: &str, message: &str) -> R<Post> {
+        self.post("/posts", json!({"channel_id": channel, "root_id": root, "message": message}))
+    }
+
+    /// The root post and all its replies, oldest first.
+    pub fn thread(&self, root: &str) -> R<Vec<Post>> {
+        let mut r = self.agent.get(format!("{}/api/v4/posts/{root}/thread", self.base)).header("Authorization", format!("Bearer {}", self.token)).call()?;
+        let mut posts = oldest_first(&r.body_mut().read_to_string()?)?;
+        posts.sort_by_key(|p| p.create_at); // don't rely on the server's `order` direction
+        Ok(posts)
     }
 
     pub fn users_by_ids(&self, ids: &[String]) -> R<Vec<Me>> {
