@@ -1,4 +1,5 @@
 mod api;
+mod markdown;
 mod notify;
 mod store;
 use api::*;
@@ -248,6 +249,7 @@ fn theme(ctx: &egui::Context) {
     v.widgets.noninteractive.fg_stroke.color = TEXT;
     v.widgets.noninteractive.bg_stroke = Stroke::new(1.0, BORDER);
     ctx.set_visuals(v);
+    ctx.all_styles_mut(|s| s.url_in_tooltip = true); // hovering a link shows where it really goes
 }
 
 fn initials(s: &str) -> String {
@@ -360,6 +362,7 @@ struct Thread {
 struct PostView<'a> {
     names: &'a HashMap<String, String>,
     me: &'a str,
+    md: &'a std::cell::RefCell<egui_commonmark::CommonMarkCache>,
 }
 
 /// Draw one message. With `threads`, show the "N replies" chip and a Reply button on hover; returns the thread to open if one was clicked.
@@ -374,7 +377,11 @@ fn draw_post(ui: &mut egui::Ui, p: &Post, grouped: bool, v: &PostView, ask: &mut
     let width = ui.available_width();
     let row = ui.horizontal_top(|ui| {
         let mut body = |ui: &mut egui::Ui| {
-            ui.add(egui::Label::new(RichText::new(&p.message).color(BODY)).wrap());
+            if markdown::is_plain(&p.message) {
+                ui.add(egui::Label::new(RichText::new(&p.message).color(BODY)).wrap());
+            } else {
+                egui_commonmark::CommonMarkViewer::new().show(ui, &mut v.md.borrow_mut(), &markdown::prepare(&p.message));
+            }
             if threads
                 && let Some(chip) = reply_chip(p)
                     && ui.add(egui::Label::new(RichText::new(chip).size(12.0).color(ACCENT)).sense(Sense::click())).clicked()
@@ -521,6 +528,10 @@ struct App {
     last_notified: HashMap<String, f64>,
     window_focused: bool,
     title: String,
+    md: std::cell::RefCell<egui_commonmark::CommonMarkCache>,
+    /// Heights of message rows from the last frame, so rows far off screen are skipped instead of laid out.
+    row_heights: HashMap<String, f32>,
+    row_width: f32,
     /// False while the live connection is down (the banner shows). Starts true so a normal login does not flash it.
     live: bool,
     /// Channel ids seen in live posts that are not in our list (other teams); we reload the list once per id, not on every post.
@@ -595,6 +606,9 @@ impl App {
             post_cap: MAX_POSTS,
             thread_drafts: HashMap::new(),
             counted_replies: HashSet::new(),
+            md: Default::default(),
+            row_heights: HashMap::new(),
+            row_width: 0.0,
             live: true,
             alerts: cfg.notifications,
             last_notified: HashMap::new(),
@@ -738,6 +752,7 @@ impl App {
         self.draft = self.drafts.remove(&id).unwrap_or_default();
         self.current = Some(id.clone());
         self.posts.clear();
+        self.row_heights.clear();
         self.more_history = false;
         self.loading_older = false;
         self.history_known = false;
@@ -1003,6 +1018,7 @@ impl App {
                     self.loading_older = false;
                     self.more_history = p.len() >= PAGE;
                     self.counted_replies.extend(p.iter().filter(|x| !x.root_id.is_empty()).map(|x| x.id.clone()));
+                    self.row_heights.clear(); // the old first post may have gained a day divider
                     self.post_cap = usize::MAX; // never trim away what the user asked for (bounded by how far they scroll back)
                     self.posts = merge_posts(p, std::mem::take(&mut self.posts), self.post_cap);
                 }
@@ -1115,6 +1131,13 @@ impl App {
 
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
+        self.main_ui(ui);
+        markdown::filter_open_url(ui.ctx()); // message links may only open web pages
+    }
+}
+
+impl App {
+    fn main_ui(&mut self, ui: &mut egui::Ui) {
         self.now = ui.input(|i| i.time);
         self.window_focused = ui.input(|i| i.focused);
         self.drain();
@@ -1283,7 +1306,7 @@ impl eframe::App for App {
                 });
                 egui::ScrollArea::vertical().id_salt("thread_scroll").stick_to_bottom(true).auto_shrink(false).show(ui, |ui| {
                     egui::Frame::new().inner_margin(Margin::symmetric(18, 12)).show(ui, |ui| {
-                        let view = PostView { names: &self.names, me: &me_id };
+                        let view = PostView { names: &self.names, me: &me_id, md: &self.md };
                         let mut prev: Option<&Post> = None;
                         for p in th.posts.iter().filter(|p| !p.is_system()) {
                             let grouped = prev.is_some_and(|q| q.user_id == p.user_id && p.create_at.saturating_sub(q.create_at) < 300_000);
@@ -1346,7 +1369,7 @@ impl eframe::App for App {
                 ui.centered_and_justified(|ui| ui.label(RichText::new("Pick a channel to start").size(18.0).color(MUTED)));
                 return;
             }
-            let view = PostView { names: &self.names, me: self.me.as_ref().map_or("", |m| m.id.as_str()) };
+            let view = PostView { names: &self.names, me: self.me.as_ref().map_or("", |m| m.id.as_str()), md: &self.md };
             egui::ScrollArea::vertical().id_salt("channel_scroll").stick_to_bottom(true).auto_shrink(false).show(ui, |ui| {
                 if self.more_history {
                     ui.vertical_centered(|ui| {
@@ -1358,7 +1381,21 @@ impl eframe::App for App {
                     });
                 }
                 let mut prev: Option<&Post> = None;
+                // Laying out formatted text is not free: rows well outside the visible area are replaced by a gap of their last known height.
+                let clip = ui.clip_rect();
+                if (ui.available_width() - self.row_width).abs() > 1.0 {
+                    self.row_heights.clear(); // heights depend on the width
+                    self.row_width = ui.available_width();
+                }
                 for p in channel_posts(&self.posts) {
+                    let row_top = ui.cursor().top();
+                    if let Some(&h) = self.row_heights.get(&p.id)
+                        && (row_top + h < clip.top() - 400.0 || row_top > clip.bottom() + 400.0)
+                    {
+                        ui.allocate_space(vec2(1.0, (h - ui.spacing().item_spacing.y).max(0.0))); // allocate_space adds item spacing itself
+                        prev = Some(p);
+                        continue;
+                    }
                     let (t, pt) = (when(p.create_at), prev.and_then(|q| when(q.create_at)));
                     let new_day = t.map(|d| d.date_naive()) != pt.map(|d| d.date_naive());
                     if prev.is_none() || new_day {
@@ -1367,10 +1404,12 @@ impl eframe::App for App {
                         ui.add_space(8.0);
                     }
                     let grouped = !new_day && prev.is_some_and(|q| q.user_id == p.user_id && p.create_at.saturating_sub(q.create_at) < 300_000);
-                    if let Some(root) = draw_post(ui, p, grouped, &view, &mut ask, true) {
+                    // a stable id per post, so widget state (code-block scrolling, copy buttons) does not shift when rows are culled
+                    if let Some(root) = ui.push_id(&p.id, |ui| draw_post(ui, p, grouped, &view, &mut ask, true)).inner {
                         open_thread = Some(root);
                     }
                     ui.add_space(if grouped { 2.0 } else { 14.0 });
+                    self.row_heights.insert(p.id.clone(), ui.cursor().top() - row_top);
                     prev = Some(p);
                 }
             });

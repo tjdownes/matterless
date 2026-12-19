@@ -7,8 +7,11 @@ edition = "2024"
 chrono = { version = "0.4.46", default-features = false, features = ["clock"] }
 dirs = "7.0.0"
 eframe = "0.38.1"
+egui_commonmark = { version = "0.27.0", default-features = false, features = ["pulldown_cmark"] }
+emojis = "0.9.1"
 keyring = "4.2.0"
 notify-rust = "4.19.0"
+pulldown-cmark = { version = "0.13.6", default-features = false }
 rustls = "0.23.49"
 rustls-platform-verifier = "0.7.1"
 serde = { version = "1.0.230", features = ["derive"] }
