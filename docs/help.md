@@ -52,6 +52,10 @@ You get a desktop notification when someone sends you a direct or group message 
 
 Not mirrored from the server: `@channel`/`@here`, custom keywords, per-channel mute. On macOS, notifications from the development build (`cargo run`) are attributed to Finder, because the app has no bundle identity yet; a packaged app will carry its own name and icon. If notifications are blocked or unavailable, nothing appears and the app is otherwise unaffected. On Linux, message text is shown as plain text, never as links or formatting.
 
+## Earlier messages
+
+A channel opens with its newest 60 messages. If there may be more, **Load earlier messages** appears above the oldest one; each click adds the 60 before it. The new messages appear above; scroll up to read them. The button disappears when there is nothing earlier. (Right at the start of a long history, one click may find nothing.) Once you have loaded earlier messages, they stay in the list while the channel is open.
+
 ## Threads
 
 A message with replies shows **N replies** under it. Click that, or hover over any message and click **Reply**, to open the thread in a panel on the right. The panel shows the original message and every reply, with a reply box at the bottom (Enter sends, Shift+Enter is a new line). New replies appear live. Close it with the **x**, or by switching channel; an unsent reply is kept for next time you open that thread. If the thread cannot be loaded, the panel says so, and it refreshes after a reconnect.
