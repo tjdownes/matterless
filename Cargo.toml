@@ -12,7 +12,9 @@ chrono = { version = "0.4.46", default-features = false, features = ["clock"] }
 dirs = "7.0.0"
 eframe = "0.38.1"
 egui_commonmark = { version = "0.27.0", default-features = false, features = ["pulldown_cmark"] }
+egui_system_font_provider = "0.38"
 emojis = "0.9.1"
+epaint = { version = "0.38", features = ["color_fonts"] }
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg"] }
 keyring = "4.2.0"
 notify-rust = "4.19.0"
