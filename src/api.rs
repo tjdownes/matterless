@@ -99,6 +99,9 @@ pub struct Post {
     pub root_id: String,
     #[serde(default)]
     pub reply_count: i64,
+    /// When the post was last edited (milliseconds; 0 = never).
+    #[serde(default)]
+    pub edit_at: i64,
     /// "" for a normal message; "system_join_channel" etc. for notices.
     #[serde(default, rename = "type")]
     pub kind: String,
@@ -298,6 +301,27 @@ impl Client {
         Ok(r.body_mut().with_config().limit(crate::media::PICTURE.max_bytes).read_to_vec()?)
     }
 
+    /// Turn a non-2xx answer into an error carrying the server's own explanation ("edit time limit exceeded", "no permission"...).
+    fn explain(mut r: ureq::http::Response<ureq::Body>) -> R<ureq::http::Response<ureq::Body>> {
+        if r.status().is_success() {
+            return Ok(r);
+        }
+        let v: Value = r.body_mut().read_json().unwrap_or_default();
+        Err(format!("{}: {}", r.status(), v["message"].as_str().unwrap_or("the server refused the request")).into())
+    }
+
+    /// Change the text of one of my posts.
+    pub fn edit_post(&self, id: &str, message: &str) -> R<Post> {
+        let r = self.agent.put(format!("{}/api/v4/posts/{}/patch", self.base, safe_id(id)?)).config().http_status_as_error(false).build().header("Authorization", format!("Bearer {}", self.token)).send_json(json!({"message": message}))?;
+        Ok(Self::explain(r)?.body_mut().read_json()?)
+    }
+
+    pub fn delete_post(&self, id: &str) -> R<()> {
+        let r = self.agent.delete(format!("{}/api/v4/posts/{}", self.base, safe_id(id)?)).config().http_status_as_error(false).build().header("Authorization", format!("Bearer {}", self.token)).call()?;
+        Self::explain(r)?;
+        Ok(())
+    }
+
     pub fn users_by_ids(&self, ids: &[String]) -> R<Vec<Me>> {
         self.post("/users/ids", json!(ids))
     }
@@ -306,6 +330,10 @@ impl Client {
 pub enum WsEvent {
     /// A new post, with the channel type ("D", "G", "O", "P") the server reports, which is known even for channels we have not loaded.
     Post(Box<Post>, String),
+    /// A post was edited (by anyone).
+    PostEdited(Box<Post>),
+    /// A post was deleted: (its id, the id of the thread root it belonged to, "" if none).
+    PostDeleted(String, String),
     /// The socket dropped and came back (or came up late): anything sent in between was missed, so refetch.
     Reconnected,
     /// The server rejected the token; retrying would never work.
@@ -391,6 +419,16 @@ pub fn ws_loop(c: Client, stop: Arc<AtomicBool>, mut on: impl FnMut(WsEvent)) {
     }
 }
 
+/// `post_edited` / `post_deleted` events: `data.post` is the whole post as a JSON string. Anything else (or an unreadable post) is ignored.
+fn post_change_event(v: &Value) -> Option<WsEvent> {
+    let edited = v["event"] == "post_edited";
+    if !edited && v["event"] != "post_deleted" {
+        return None;
+    }
+    let p: Post = serde_json::from_str(v["data"]["post"].as_str()?).ok()?;
+    Some(if edited { WsEvent::PostEdited(Box::new(p)) } else { WsEvent::PostDeleted(p.id, p.root_id) })
+}
+
 /// Connect with timeouts at every stage (TCP connect to each resolved address, TLS and HTTP upgrade, then reads).
 /// shortcut: DNS lookup itself is not bounded (std has no timeout for it); a stuck lookup only delays this background thread.
 fn ws_connect(url: &str) -> R<tungstenite::WebSocket<MaybeTlsStream<TcpStream>>> {
@@ -464,6 +502,9 @@ fn ws_once(c: &Client, url: &str, stop: &AtomicBool, later: bool, link: &mut Lin
                         Refetch::Later => link.owed_refetch = true,
                         Refetch::No => {}
                     }
+                }
+                if let Some(e) = post_change_event(&v) {
+                    on(e);
                 }
                 if v["event"] == "posted"
                     && let Some(s) = v["data"]["post"].as_str()
@@ -550,6 +591,23 @@ mod tests {
         for weird in [r#""metadata":null"#, r#""metadata":"x""#, r#""metadata":{"files":"no"}"#, r#""metadata":{"files":null}"#] {
             let body = format!(r#"{{"order":["a"],"posts":{{"a":{{"id":"a","user_id":"u","channel_id":"c","message":"m",{weird}}}}}}}"#);
             assert!(super::oldest_first(&body).unwrap()[0].metadata.files.is_empty(), "{weird}");
+        }
+    }
+
+    #[test]
+    fn post_change_events_are_parsed_and_junk_is_ignored() {
+        let post = r#"{\"id\":\"p1\",\"user_id\":\"u\",\"channel_id\":\"c\",\"message\":\"hi\",\"root_id\":\"r1\",\"edit_at\":5}"#;
+        let ev = |name: &str, data: &str| serde_json::from_str::<super::Value>(&format!(r#"{{"event":"{name}","data":{data}}}"#)).unwrap();
+        match super::post_change_event(&ev("post_deleted", &format!(r#"{{"post":"{post}"}}"#))) {
+            Some(super::WsEvent::PostDeleted(id, root)) => assert_eq!((id.as_str(), root.as_str()), ("p1", "r1")),
+            _ => panic!("expected PostDeleted"),
+        }
+        match super::post_change_event(&ev("post_edited", &format!(r#"{{"post":"{post}"}}"#))) {
+            Some(super::WsEvent::PostEdited(p)) => assert_eq!((p.message.as_str(), p.edit_at), ("hi", 5)),
+            _ => panic!("expected PostEdited"),
+        }
+        for junk in [ev("post_edited", r#"{}"#), ev("post_edited", r#"{"post":"not json"}"#), ev("post_edited", r#"{"post":5}"#), ev("typing", r#"{}"#), ev("post_deleted", r#"{"post":"{}"}"#)] {
+            assert!(super::post_change_event(&junk).is_none());
         }
     }
 
