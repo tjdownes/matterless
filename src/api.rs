@@ -55,6 +55,37 @@ pub struct Me {
     pub username: String,
 }
 
+/// An attachment, as the server describes it in a post's metadata.
+#[derive(Deserialize, Clone, Debug, Default)]
+pub struct FileInfo {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub size: i64,
+    #[serde(default)]
+    pub mime_type: String,
+    #[serde(default)]
+    pub width: i64,
+    #[serde(default)]
+    pub height: i64,
+    #[serde(default)]
+    pub has_preview_image: bool,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Metadata {
+    pub files: Vec<FileInfo>,
+}
+
+/// Post metadata is optional decoration: whatever shape the server sends, a bad entry is skipped and never fails the whole page.
+fn lenient_metadata<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Metadata, D::Error> {
+    let v = Value::deserialize(d)?;
+    let files = v.get("files").and_then(Value::as_array).map(|a| a.iter().filter_map(|f| serde_json::from_value::<FileInfo>(f.clone()).ok()).collect()).unwrap_or_default();
+    Ok(Metadata { files })
+}
+
 #[derive(Deserialize, Clone, Debug)]
 pub struct Post {
     pub id: String,
@@ -71,6 +102,8 @@ pub struct Post {
     /// "" for a normal message; "system_join_channel" etc. for notices.
     #[serde(default, rename = "type")]
     pub kind: String,
+    #[serde(default, deserialize_with = "lenient_metadata")]
+    pub metadata: Metadata,
 }
 
 impl Post {
@@ -256,7 +289,13 @@ impl Client {
     /// A user's profile picture, as the server stores it (at most `MAX_AVATAR_BYTES`); the caller decodes it with strict limits.
     pub fn avatar(&self, user: &str) -> R<Vec<u8>> {
         let mut r = self.agent.get(format!("{}/api/v4/users/{}/image", self.base, safe_id(user)?)).header("Authorization", format!("Bearer {}", self.token)).call()?;
-        Ok(r.body_mut().with_config().limit(crate::media::MAX_AVATAR_BYTES).read_to_vec()?)
+        Ok(r.body_mut().with_config().limit(crate::media::AVATAR.max_bytes).read_to_vec()?)
+    }
+
+    /// The server-made preview (a JPEG, at most 1920 px wide) of an attached image; the caller decodes it with strict limits.
+    pub fn file_preview(&self, file: &str) -> R<Vec<u8>> {
+        let mut r = self.agent.get(format!("{}/api/v4/files/{}/preview", self.base, safe_id(file)?)).header("Authorization", format!("Bearer {}", self.token)).call()?;
+        Ok(r.body_mut().with_config().limit(crate::media::PICTURE.max_bytes).read_to_vec()?)
     }
 
     pub fn users_by_ids(&self, ids: &[String]) -> R<Vec<Me>> {
@@ -266,7 +305,7 @@ impl Client {
 
 pub enum WsEvent {
     /// A new post, with the channel type ("D", "G", "O", "P") the server reports, which is known even for channels we have not loaded.
-    Post(Post, String),
+    Post(Box<Post>, String),
     /// The socket dropped and came back (or came up late): anything sent in between was missed, so refetch.
     Reconnected,
     /// The server rejected the token; retrying would never work.
@@ -430,7 +469,7 @@ fn ws_once(c: &Client, url: &str, stop: &AtomicBool, later: bool, link: &mut Lin
                     && let Some(s) = v["data"]["post"].as_str()
                     && let Ok(p) = serde_json::from_str::<Post>(s)
                 {
-                    on(WsEvent::Post(p, v["data"]["channel_type"].as_str().unwrap_or("").to_string()));
+                    on(WsEvent::Post(Box::new(p), v["data"]["channel_type"].as_str().unwrap_or("").to_string()));
                 }
             }
             Ok(_) => silent = 0,
@@ -498,6 +537,20 @@ mod tests {
         let body = r#"{"order":[],"posts":{"b":{"id":"b","user_id":"u","channel_id":"c","message":"2","create_at":2},"a":{"id":"a","user_id":"u","channel_id":"c","message":"1","create_at":1}}}"#;
         let ids: Vec<String> = super::oldest_first(body).unwrap().into_iter().map(|p| p.id).collect();
         assert_eq!(ids, ["a", "b"]);
+    }
+
+    #[test]
+    fn broken_attachment_metadata_never_fails_the_page() {
+        let body = r#"{"order":["a"],"posts":{"a":{"id":"a","user_id":"u","channel_id":"c","message":"m","create_at":1,
+            "metadata":{"files":[{"id":"f1","name":"x.png","size":5,"mime_type":"image/png","width":10,"height":20,"has_preview_image":true},
+                                 {"id":7,"name":null}, "nonsense", {"id":"f2","width":"wide"}]}}}}"#;
+        let p = super::oldest_first(body).unwrap();
+        assert_eq!(p[0].metadata.files.len(), 1); // only the well-formed entry survives
+        assert_eq!(p[0].metadata.files[0].id, "f1");
+        for weird in [r#""metadata":null"#, r#""metadata":"x""#, r#""metadata":{"files":"no"}"#, r#""metadata":{"files":null}"#] {
+            let body = format!(r#"{{"order":["a"],"posts":{{"a":{{"id":"a","user_id":"u","channel_id":"c","message":"m",{weird}}}}}}}"#);
+            assert!(super::oldest_first(&body).unwrap()[0].metadata.files.is_empty(), "{weird}");
+        }
     }
 
     #[test]
