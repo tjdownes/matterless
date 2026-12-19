@@ -29,7 +29,7 @@ cargo clippy    # lints
 | `src/api.rs` | Mattermost REST and WebSocket client, data types |
 | `src/markdown.rs` | Message formatting: markdown, emoji, safe links |
 | `src/notify.rs` | Desktop notifications |
-| `src/media.rs` | Safe decoding of pictures that come from the network (avatars today) |
+| `src/media.rs` | Safe decoding and sizing of pictures that come from the network (avatars, attached images) |
 | `src/store.rs` | Saved settings (config file) and the saved sign-in (OS keychain; optional development file) |
 | `assets/` | Bundled Inter font and its license |
 | `docs/` | User help |
