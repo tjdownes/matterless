@@ -24,6 +24,7 @@ enum Cmd {
     Posts(String),
     Send { channel: String, root: String, msg: String },
     Thread(String),
+    Older { channel: String, before: String },
     Users(Vec<String>),
     Read(String),
     Search(String),
@@ -38,6 +39,9 @@ enum Evt {
     SendFailed { channel: String, root: String, msg: String, error: String },
     ThreadPosts(String, Vec<Post>),
     ThreadFailed(String, String),
+    /// (channel, the post id the page was requested before, posts)
+    Older(String, String, Vec<Post>),
+    OlderFailed(String, String, String),
     /// The WebSocket came back after a gap: refetch what may have been missed.
     Resync,
     /// The live connection was refused by the server: the session is over.
@@ -157,6 +161,10 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
             Ok(p) => out.send(Evt::Posted(p)),
             Err(e) => out.send(Evt::SendFailed { channel, root, msg, error: e.to_string() }),
         },
+        Cmd::Older { channel, before } => match c.posts_before(&channel, &before) {
+            Ok(p) => out.send(Evt::Older(channel, before, p)),
+            Err(e) => out.send(Evt::OlderFailed(channel, before, e.to_string())),
+        },
         Cmd::Thread(root) => match c.thread(&root) {
             Ok(p) => out.send(Evt::ThreadPosts(root, p)),
             Err(e) => out.send(Evt::ThreadFailed(root, e.to_string())),
@@ -267,6 +275,11 @@ fn mentions(msg: &str, name: &str) -> bool {
         };
         !before.is_some_and(char::is_alphanumeric) && !continues
     })
+}
+
+/// Id of the oldest loaded post (the list is kept sorted oldest first): where the next page of history starts.
+fn oldest_id(posts: &[Post]) -> Option<&str> {
+    posts.first().map(|p| p.id.as_str())
 }
 
 /// The thread a reply button should open for `p`: its root, or itself when it starts one.
@@ -467,6 +480,12 @@ struct App {
     busy: bool,
     ctx: egui::Context,
     thread: Option<Thread>,
+    /// Earlier history may exist (the last page was full) / a page is being fetched / the first page has been seen.
+    more_history: bool,
+    loading_older: bool,
+    history_known: bool,
+    /// How many posts to keep in memory for the open channel; grows when the user loads earlier messages.
+    post_cap: usize,
     /// Unsent thread replies by root id, kept when the panel is closed.
     thread_drafts: HashMap<String, String>,
     /// Ids of replies already counted in a root post's `reply_count`.
@@ -541,6 +560,10 @@ impl App {
             busy: false,
             ctx,
             thread: None,
+            more_history: false,
+            loading_older: false,
+            history_known: false,
+            post_cap: MAX_POSTS,
             thread_drafts: HashMap::new(),
             counted_replies: HashSet::new(),
             live: true,
@@ -680,6 +703,10 @@ impl App {
         self.draft = self.drafts.remove(&id).unwrap_or_default();
         self.current = Some(id.clone());
         self.posts.clear();
+        self.more_history = false;
+        self.loading_older = false;
+        self.history_known = false;
+        self.post_cap = MAX_POSTS;
         self.unread.remove(&id);
         self.cmd(Cmd::Read(id.clone()));
         self.cmd(Cmd::Posts(id));
@@ -817,7 +844,7 @@ impl App {
             if !hidden_in_thread && !self.posts.iter().any(|x| x.id == p.id) {
                 let at = self.posts.partition_point(|x| x.create_at <= p.create_at);
                 self.posts.insert(at, p);
-                if self.posts.len() > MAX_POSTS {
+                if self.posts.len() > self.post_cap {
                     self.posts.remove(0);
                 }
             }
@@ -925,8 +952,24 @@ impl App {
                 Evt::Posts(ch, p) if self.current.as_deref() == Some(&ch) => {
                     // The server's reply_count already includes the replies it sent us; don't count them again when they echo live.
                     self.counted_replies.extend(p.iter().filter(|x| !x.root_id.is_empty()).map(|x| x.id.clone()));
+                    if !self.history_known {
+                        self.history_known = true;
+                        self.more_history = p.len() >= PAGE;
+                    }
                     // keep live posts that arrived while the list was loading
-                    self.posts = merge_posts(p, std::mem::take(&mut self.posts), MAX_POSTS);
+                    self.posts = merge_posts(p, std::mem::take(&mut self.posts), self.post_cap);
+                }
+                // Only the answer to the request we are waiting for: a late page from before a channel switch would leave a hole.
+                Evt::Older(ch, before, p) if self.loading_older && self.current.as_deref() == Some(&ch) && oldest_id(&self.posts) == Some(before.as_str()) => {
+                    self.loading_older = false;
+                    self.more_history = p.len() >= PAGE;
+                    self.counted_replies.extend(p.iter().filter(|x| !x.root_id.is_empty()).map(|x| x.id.clone()));
+                    self.post_cap = usize::MAX; // never trim away what the user asked for (bounded by how far they scroll back)
+                    self.posts = merge_posts(p, std::mem::take(&mut self.posts), self.post_cap);
+                }
+                Evt::OlderFailed(ch, before, error) if self.loading_older && self.current.as_deref() == Some(&ch) && oldest_id(&self.posts) == Some(before.as_str()) => {
+                    self.loading_older = false;
+                    self.status = format!("Could not load earlier messages: {error}");
                 }
                 Evt::ThreadPosts(root, p) => {
                     if let Some(th) = self.thread.as_mut().filter(|t| t.root == root) {
@@ -965,6 +1008,7 @@ impl App {
                 Evt::Names(ns) => self.names.extend(ns),
                 Evt::Err(e) => {
                     self.busy = false;
+                    self.loading_older = false; // the request may have failed before reaching the server
                     self.status = e;
                 }
                 _ => {}
@@ -1141,6 +1185,7 @@ impl eframe::App for App {
         let mut ask = vec![];
         let mut open_thread = None;
         let mut close_thread = false;
+        let mut load_older = false;
         let mut reply: Option<(String, String, String)> = None;
         let sw_open = self.switcher.is_some();
         let me_id = self.my_id().to_string();
@@ -1241,6 +1286,15 @@ impl eframe::App for App {
             }
             let view = PostView { names: &self.names, me: self.me.as_ref().map_or("", |m| m.id.as_str()) };
             egui::ScrollArea::vertical().id_salt("channel_scroll").stick_to_bottom(true).auto_shrink(false).show(ui, |ui| {
+                if self.more_history {
+                    ui.vertical_centered(|ui| {
+                        if self.loading_older {
+                            ui.label(RichText::new("Loading…").color(FAINT));
+                        } else if ui.button("Load earlier messages").clicked() {
+                            load_older = true;
+                        }
+                    });
+                }
                 let mut prev: Option<&Post> = None;
                 for p in channel_posts(&self.posts) {
                     let (t, pt) = (when(p.create_at), prev.and_then(|q| when(q.create_at)));
@@ -1259,6 +1313,13 @@ impl eframe::App for App {
                 }
             });
         });
+        if load_older
+            && !self.loading_older
+            && let (Some(channel), Some(before)) = (self.current.clone(), oldest_id(&self.posts).map(String::from))
+        {
+            self.loading_older = true;
+            self.cmd(Cmd::Older { channel, before });
+        }
         if let Some(root) = open_thread {
             self.open_thread(root);
         }
@@ -1332,6 +1393,13 @@ mod tests {
         assert_eq!(ids, ["a", "c", "d"]); // b is shown in a's thread; c's root is not loaded so it stays visible
         assert_eq!(thread_root(&posts[1]), "a");
         assert_eq!(thread_root(&posts[0]), "a");
+    }
+
+    #[test]
+    fn history_starts_before_the_oldest_loaded_post() {
+        assert_eq!(oldest_id(&[]), None);
+        let posts = vec![post("old", "", 1), post("new", "", 2)];
+        assert_eq!(oldest_id(&posts), Some("old"));
     }
 
     #[test]
