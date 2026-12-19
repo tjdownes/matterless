@@ -13,6 +13,7 @@ dirs = "7.0.0"
 eframe = "0.38.1"
 egui_commonmark = { version = "0.27.0", default-features = false, features = ["pulldown_cmark"] }
 emojis = "0.9.1"
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg"] }
 keyring = "4.2.0"
 notify-rust = "4.19.0"
 pulldown-cmark = { version = "0.13.6", default-features = false }
