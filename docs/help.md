@@ -33,7 +33,7 @@ Starting the app with `MATTERLESS_TOKEN_FILE=1` stores the sign-in in `session.j
 - Logging in to a different server removes the saved sign-in for the previous one.
 - If the keychain or the settings file cannot be written, the app tells you in a red line instead of failing silently.
 - If your session has expired, you will see "Your session expired. Please log in again." with your server and username filled in.
-- **Sign out** (bottom of the sidebar) removes the saved token and asks the server to end the session. If you are offline at that moment the server session stays valid until it expires on its own.
+- Closing the app without signing out does not end the session on the server; it stays valid until it expires, so use **Sign out** on a shared computer. **Sign out** (bottom of the sidebar) removes the saved token and asks the server to end the session. If you are offline at that moment the server session stays valid until it expires on its own.
 
 On a Mac, the first time you may be asked whether matterless can use the keychain. Choose **Always Allow**.
 
@@ -91,13 +91,14 @@ If the live connection drops (your laptop slept, Wi-Fi changed, the server resta
 
 ## Not supported yet
 
-Files and inline images, `@mention` highlighting, a dock/taskbar badge, clicking a notification to open the channel, presence, multiple servers and a light theme. The plan is tracked in beads (`bd list`).
+Files and inline images, message editing and deleting (edits and deletions made by others do not update until you reopen the channel), reactions, `@mention` highlighting, a notification for messages that arrived while you were offline (they do raise the unread badge), working live updates behind a web proxy (normal requests honour it, the live connection does not yet), a dock/taskbar badge, clicking a notification to open the channel, presence, multiple servers and a light theme. The plan is tracked in beads (`bd list`).
 
 ## Troubleshooting
 
 | You see | Try |
 |---|---|
 | A red line after login with an error ID | The message comes from the server. `mfa…` means a wrong or expired MFA code; `invalid_credentials` means a wrong password or username (try your email). |
+| Unsent text disappeared after Sign out | Sign out (and a session ended by the server) clears unsent messages; switching channels or closing a thread keeps them. |
 | Amber banner at the top | Live updates are paused while the app reconnects. See "The connection banner". |
 | No messages appear live | The app checks the live connection every 30 seconds and reconnects after about 90 seconds of silence (for example after your laptop sleeps). Once the new connection is working it refreshes the channel list, unread counts and the open channel. |
 | "The server ended your session" | Your session was revoked or expired while the app was open. Log in again. |
