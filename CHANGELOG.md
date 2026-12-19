@@ -4,6 +4,31 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+## 0.2.0 (2026-12-19)
+
+### Fixed (release review)
+- Deleting your own reply no longer lowers the thread's reply count twice (our own delete and its live echo).
+- A slow picture can no longer hold up avatars: avatars and attached pictures are fetched on separate threads.
+- Typed edit text is never thrown away silently: a second Edit is refused while one is open, and unsaved text survives a channel or team switch.
+- Quick successive edits keep the original text for the undo; no false "changed by someone else" notice after your own edit.
+- Every dialog now keeps Enter/Esc away from the message boxes; sign-out and team switch reset the remaining new state; the delete-tracking set is bounded.
+- `Cargo.toml` version 0.2.0; `egui_system_font_provider` is a dev-dependency (used by one test); docs corrected.
+
+### Added (reactions)
+- Emoji reactions: chips with counts under messages (yours highlighted), click to toggle, a React button with a searchable emoji picker, and live updates; changes show at once and are undone with the server's reason if refused. Emoji names are validated before they reach a URL.
+
+### Added (edit and delete)
+- Edit and Delete on your own messages (hover buttons, inline editor, delete confirmation, "(edited)" marker); edits and deletions by anyone arrive live. Applying an edit or delete is idempotent; a refused edit keeps your text.
+
+### Added (color emoji)
+- Emoji are drawn in color: epaint's `color_fonts` is turned on and eframe's system font lookup finds the operating system's own color emoji font (nothing bundled or downloaded, no unsafe code). Symbols that ordinary text fonts also cover (❤ ⚠ ★ ✓) stay flat; without a system color emoji font emoji may show as boxes.
+
+### Added (attached images)
+- Pictures attached to messages are shown under the message (click for a larger view); other attachments are listed as "File: name (size)" lines. Only server-made PNG/JPEG previews are loaded, from your own server, with hard size and memory limits, only for messages on screen; at most 16 pictures are kept in memory; sizes reported by the server are clamped.
+
+### Added (avatars)
+- Profile pictures next to messages, in threads and in the sidebar footer, with initials as the fallback. Fetched only from your own server on a separate thread, PNG/JPEG only, at most 1 MB, decoded with hard size and memory limits, scaled to 96 px, cached until sign-out.
+
 ## 0.1.1 (2026-12-19)
 
 ### Added

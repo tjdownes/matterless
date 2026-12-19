@@ -67,9 +67,19 @@ You get a desktop notification when someone sends you a direct or group message 
 
 Not mirrored from the server: `@channel`/`@here`, custom keywords, per-channel mute. On macOS, notifications from the development build (`cargo run`) are attributed to Finder, because the app has no bundle identity yet; a packaged app will carry its own name and icon. If notifications are blocked or unavailable, nothing appears and the app is otherwise unaffected. On Linux, message text is shown as plain text, never as links or formatting.
 
+## Profile pictures
+
+People's profile pictures appear next to their messages, in threads and at the bottom of the sidebar. Until a picture arrives, or if it cannot be loaded, you see coloured initials instead. Pictures are fetched only from your own server, with your sign-in, at most 1 MB each, and only PNG or JPEG; anything else (or anything that claims to be enormous) is ignored and the initials stay. A picture is tried twice (once more after a second if the network hiccupped) and then left as initials until you sign in again; a changed picture also shows up the next time you sign in. Wide or tall pictures are cropped to a square.
+
+## Attachments and pictures
+
+Pictures attached to a message are shown under it, scaled to fit (space is reserved straight away, with a "Loading picture…" box until the image arrives). Click a picture to see it larger; **Esc** or a click outside closes it. Other attachments (documents, archives, even videos for now) are listed as a plain line such as `File: report.pdf (1.2 MB)`; there is no download or upload button yet.
+
+Pictures are fetched only from your own server, with your sign-in, and only for pictures that are actually visible (scrolling away stops requests that have not been sent yet; one that is already downloading finishes). They must be PNG or JPEG previews, at most 8 MB and 4096 pixels a side, and are shrunk to at most 1024 pixels. Anything else, or a failed load, falls back to the file line. The app keeps at most 16 decoded pictures in memory (pictures on screen are never dropped). Pictures that are only linked inside message text are never loaded automatically; they stay links.
+
 ## Formatted messages
 
-Messages are shown formatted: `**bold**`, `*italic*`, `` `code` ``, code blocks, lists, quotes, headings and links. `:smile:`-style emoji names turn into emoji (a few rare ones may show as an empty box because the built-in font lacks them; a name right after a `(`, `/` or a letter is left as typed, so links and times are never changed). Line breaks you type are kept.
+Messages are shown formatted: `**bold**`, `*italic*`, `` `code` ``, code blocks, lists, quotes, headings and links. `:smile:`-style emoji names turn into emoji. They are drawn in color using the emoji font your computer already has (Apple Color Emoji on a Mac, Segoe UI Emoji on Windows, Noto Color Emoji on Linux); the app bundles no emoji artwork. If the computer has no color emoji font they may show as empty boxes. Some symbols that also exist as ordinary text characters (for example ❤ ⚠ ★ ✓ → © ™) stay flat, because the regular fonts claim them first, and the very first emoji you see can take a fraction of a second while the system font is located. Flags, skin tones and "joined" emoji (such as families) are combined into a single emoji by the text engine. A name right after a `(`, `/` or a letter is left as typed, so links and times are never changed.
 
 - **Bold** is drawn brighter rather than heavier, because the app uses one font weight.
 - **Links** open in your browser, only for `http://` and `https://` addresses. Hover over a link to see where it really goes before you click; links to files, programs or anything else are ignored.
@@ -78,6 +88,14 @@ Messages are shown formatted: `**bold**`, `*italic*`, `` `code` ``, code blocks,
 ## Earlier messages
 
 A channel opens with its newest 60 messages. If there may be more, **Load earlier messages** appears above the oldest one; each click adds the 60 before it. The new messages appear above; scroll up to read them. The button disappears when there is nothing earlier. (Right at the start of a long history, one click may find nothing.) Once you have loaded earlier messages, they stay in the list while the channel is open.
+
+## Editing and deleting your messages
+
+Hover over one of your own messages and use **Edit** or **Delete** (next to **Reply**). Edit turns the message into a text box: **Enter** saves, **Shift+Enter** adds a line, **Esc** cancels. The new text shows at once. If the server refuses the change, the old text comes back, your text returns to the box (when the message is still on screen) and the reason is shown. You can edit only one message at a time: start another and you are asked to save or cancel the first. Unsaved changes survive switching channels and come back the next time you edit that message. A message you changed is marked "(edited)". Delete asks for confirmation first and cannot be undone. When someone else edits or deletes a message, you see it change or disappear straight away, in the channel and in an open thread (deleting the first message of the open thread closes the panel). Editing other people's messages, even as an administrator, is not supported yet.
+
+## Reactions
+
+Reactions show under a message as small chips (the emoji and how many people used it); a chip with a teal outline includes yours. Click a chip to add or remove your reaction. Hover over a message and click **React** (next to Reply, Edit and Delete; a narrow panel shows fewer buttons) to open the picker: it offers common emoji, and typing searches every standard emoji by name (**Esc** closes it). Others' reactions appear live. Emoji that only your server knows (custom emoji) are shown by name as `:name:`; you can still click them to toggle. There is no list of who reacted yet. If a click fails (for example the server refuses), your chip is put back and the reason is shown, and the message is refreshed from the server. After a long disconnect, reactions on messages far above the newest ones are refreshed when you reopen the channel.
 
 ## Threads
 
@@ -91,7 +109,7 @@ If the live connection drops (your laptop slept, Wi-Fi changed, the server resta
 
 ## Not supported yet
 
-Files and inline images, message editing and deleting (edits and deletions made by others do not update until you reopen the channel), reactions, `@mention` highlighting, a notification for messages that arrived while you were offline (they do raise the unread badge), working live updates behind a web proxy (normal requests honour it, the live connection does not yet), a dock/taskbar badge, clicking a notification to open the channel, presence, multiple servers and a light theme. The plan is tracked in beads (`bd list`).
+Sending and saving files, pictures that are only linked in message text, custom server emoji and the emoji picker in the message box, `@mention` highlighting, a notification for messages that arrived while you were offline (they do raise the unread badge), working live updates behind a web proxy (normal requests honour it, the live connection does not yet), a dock/taskbar badge, clicking a notification to open the channel, presence, multiple servers and a light theme. The plan is tracked in beads (`bd list`).
 
 ## Troubleshooting
 
