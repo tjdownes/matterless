@@ -4,6 +4,9 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+### Added (offline banner)
+- An amber banner appears when the live connection is down and clears when it is back.
+
 ### Security and reliability (from the hostile review)
 - Server address is parsed and validated: https only (http for localhost), no embedded login, query or fragment; redirects are not followed.
 - 30-second timeout on every request.
