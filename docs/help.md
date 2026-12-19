@@ -46,13 +46,19 @@ Press **Cmd+K** (Ctrl+K on Windows and Linux), or click **Jump to…**.
 
 Type in the box at the bottom and press **Enter** (or click **Send**). Press **Shift+Enter** for a new line. Unsent text is kept separately for each channel, so switching channels does not lose or move it. If a message cannot be sent, your text is put back in the channel it was written in and the reason is shown in red.
 
+## Threads
+
+A message with replies shows **N replies** under it. Click that, or hover over any message and click **Reply**, to open the thread in a panel on the right. The panel shows the original message and every reply, with a reply box at the bottom (Enter sends, Shift+Enter is a new line). New replies appear live. Close it with the **x**, or by switching channel; an unsent reply is kept for next time you open that thread. If the thread cannot be loaded, the panel says so, and it refreshes after a reconnect.
+
+Replies are shown in their thread, not in the channel, so the channel stays readable. If a reply belongs to a thread that started above the messages the app has loaded, it still appears in the channel, marked **Reply in a thread**, so you don't miss it.
+
 ## The connection banner
 
 If the live connection drops (your laptop slept, Wi-Fi changed, the server restarted), an amber banner appears at the top: "Live updates paused. Reconnecting…". It goes away on its own when the connection is back, and the open channel and unread counts refresh. While it shows, new messages from others will not appear, and a message you send may fail if you are offline; if it does, your text is put back in the box.
 
 ## Not supported yet
 
-Threads, formatting (bold, links, code), emoji, files and images, notifications, presence, multiple servers and a light theme. The plan is tracked in beads (`bd list`).
+Formatting (bold, links, code), emoji, files and images, notifications, presence, multiple servers and a light theme. The plan is tracked in beads (`bd list`).
 
 ## Troubleshooting
 

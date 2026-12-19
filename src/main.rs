@@ -21,7 +21,8 @@ enum Cmd {
     Logout,
     Channels(String),
     Posts(String),
-    Send(String, String),
+    Send { channel: String, root: String, msg: String },
+    Thread(String),
     Users(Vec<String>),
     Read(String),
     Search(String),
@@ -33,7 +34,9 @@ enum Evt {
     /// A saved token was rejected (`expired`) or could not be tried (offline etc.).
     ResumeFailed { url: String, error: String, expired: bool },
     /// The server accepted nothing: give the text back so it is not lost.
-    SendFailed { channel: String, msg: String, error: String },
+    SendFailed { channel: String, root: String, msg: String, error: String },
+    ThreadPosts(String, Vec<Post>),
+    ThreadFailed(String, String),
     /// The WebSocket came back after a gap: refetch what may have been missed.
     Resync,
     /// The live connection was refused by the server: the session is over.
@@ -147,9 +150,13 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
         Cmd::Search(q) => out.send(Evt::People(q.clone(), c.search_users(&q)?)),
         Cmd::Dm(id) => out.send(Evt::Dm(c.direct(&id)?)),
         Cmd::Posts(ch) => out.send(Evt::Posts(ch.clone(), c.posts(&ch)?)),
-        Cmd::Send(ch, msg) => match c.send(&ch, &msg) {
+        Cmd::Send { channel, root, msg } => match c.send(&channel, &root, &msg) {
             Ok(p) => out.send(Evt::Posted(p)),
-            Err(e) => out.send(Evt::SendFailed { channel: ch, msg, error: e.to_string() }),
+            Err(e) => out.send(Evt::SendFailed { channel, root, msg, error: e.to_string() }),
+        },
+        Cmd::Thread(root) => match c.thread(&root) {
+            Ok(p) => out.send(Evt::ThreadPosts(root, p)),
+            Err(e) => out.send(Evt::ThreadFailed(root, e.to_string())),
         },
         Cmd::Users(ids) => {
             // one request for many ids; ids the server does not return (deleted users) become "(unknown)" so they are not asked again
@@ -259,6 +266,110 @@ fn mentions(msg: &str, name: &str) -> bool {
     })
 }
 
+/// The thread a reply button should open for `p`: its root, or itself when it starts one.
+fn thread_root(p: &Post) -> &str {
+    if p.root_id.is_empty() { &p.id } else { &p.root_id }
+}
+
+/// The small blue text under a message: reply count on a thread's root, or a pointer on a reply whose root is not loaded.
+fn reply_chip(p: &Post) -> Option<String> {
+    match (p.root_id.is_empty(), p.reply_count) {
+        (false, _) => Some("Reply in a thread".to_string()), // checked first: servers may put the thread's count on replies too
+        (true, 1) => Some("1 reply".to_string()),
+        (true, n) if n > 1 => Some(format!("{n} replies")),
+        _ => None,
+    }
+}
+
+/// Count a live reply on its root once. Returns whether the root's chip changed.
+/// Only marks the reply as counted when the root is actually loaded, so a reply that races the history load is not lost.
+fn apply_reply(posts: &mut [Post], counted: &mut HashSet<String>, reply: &Post) -> bool {
+    match posts.iter_mut().find(|x| x.id == reply.root_id) {
+        Some(root) if counted.insert(reply.id.clone()) => {
+            root.reply_count += 1;
+            true
+        }
+        _ => false,
+    }
+}
+
+/// What the channel list shows: replies live in their thread, unless their root is not loaded (then they would be invisible).
+fn channel_posts(posts: &[Post]) -> Vec<&Post> {
+    let roots: HashSet<&str> = posts.iter().filter(|p| p.root_id.is_empty()).map(|p| p.id.as_str()).collect();
+    posts.iter().filter(|p| !p.is_system() && (p.root_id.is_empty() || !roots.contains(p.root_id.as_str()))).collect()
+}
+
+/// Merge freshly fetched posts with ones that arrived live in the meantime: union by id, oldest first, newest `cap` kept.
+fn merge_posts(mut fetched: Vec<Post>, live: Vec<Post>, cap: usize) -> Vec<Post> {
+    let have: HashSet<String> = fetched.iter().map(|p| p.id.clone()).collect();
+    fetched.extend(live.into_iter().filter(|x| !have.contains(&x.id)));
+    fetched.sort_by_key(|x| x.create_at);
+    let extra = fetched.len().saturating_sub(cap);
+    fetched.drain(..extra);
+    fetched
+}
+
+/// An open thread in the right-hand panel.
+struct Thread {
+    root: String,
+    channel: String,
+    posts: Vec<Post>,
+    draft: String,
+    /// Shown in the panel when the thread could not be loaded.
+    error: String,
+}
+
+struct PostView<'a> {
+    names: &'a HashMap<String, String>,
+    me: &'a str,
+}
+
+/// Draw one message. With `threads`, show the "N replies" chip and a Reply button on hover; returns the thread to open if one was clicked.
+/// Ids whose names are unknown are pushed to `ask`.
+fn draw_post(ui: &mut egui::Ui, p: &Post, grouped: bool, v: &PostView, ask: &mut Vec<String>, threads: bool) -> Option<String> {
+    let t = when(p.create_at);
+    let name = if p.user_id == v.me { Some("You") } else { v.names.get(&p.user_id).map(String::as_str) };
+    if name.is_none() {
+        ask.push(p.user_id.clone());
+    }
+    let mut open = None;
+    let width = ui.available_width();
+    let row = ui.horizontal_top(|ui| {
+        let mut body = |ui: &mut egui::Ui| {
+            ui.add(egui::Label::new(RichText::new(&p.message).color(BODY)).wrap());
+            if threads
+                && let Some(chip) = reply_chip(p)
+                    && ui.add(egui::Label::new(RichText::new(chip).size(12.0).color(ACCENT)).sense(Sense::click())).clicked()
+                {
+                    open = Some(thread_root(p).to_string());
+                }
+        };
+        if grouped {
+            ui.add_space(48.0);
+            ui.vertical(body);
+        } else {
+            avatar(ui, &p.user_id, v.names.get(&p.user_id).map_or("?", String::as_str), 36.0);
+            ui.vertical(|ui| {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(name.unwrap_or("…")).strong());
+                    ui.label(RichText::new(t.map(|d| d.format("%-I:%M %p").to_string()).unwrap_or_default()).size(12.0).color(FAINT));
+                });
+                body(ui);
+            });
+        }
+    });
+    if threads {
+        let rect = egui::Rect::from_min_size(row.response.rect.left_top(), vec2(width, row.response.rect.height()));
+        if ui.rect_contains_pointer(rect) {
+            let at = egui::Rect::from_min_size(rect.right_top() + vec2(-72.0, 0.0), vec2(66.0, rect.height().clamp(1.0, 22.0)));
+            if ui.put(at, egui::Button::new(RichText::new("Reply").size(12.0).color(MUTED)).fill(PANEL)).clicked() {
+                open = Some(thread_root(p).to_string());
+            }
+        }
+    }
+    open
+}
+
 const MAX_POSTS: usize = 500;
 
 fn when(ms: i64) -> Option<chrono::DateTime<Local>> {
@@ -352,6 +463,11 @@ struct App {
     /// A login or resume is in flight; the button is disabled so it cannot be sent twice.
     busy: bool,
     ctx: egui::Context,
+    thread: Option<Thread>,
+    /// Unsent thread replies by root id, kept when the panel is closed.
+    thread_drafts: HashMap<String, String>,
+    /// Ids of replies already counted in a root post's `reply_count`.
+    counted_replies: HashSet<String>,
     /// False while the live connection is down (the banner shows). Starts true so a normal login does not flash it.
     live: bool,
     /// Channel ids seen in live posts that are not in our list (other teams); we reload the list once per id, not on every post.
@@ -416,6 +532,9 @@ impl App {
             stay: cfg.stay_signed_in,
             busy: false,
             ctx,
+            thread: None,
+            thread_drafts: HashMap::new(),
+            counted_replies: HashSet::new(),
             live: true,
             unknown_channels: HashSet::new(),
             drafts: HashMap::new(),
@@ -457,6 +576,8 @@ impl App {
         self.drafts.clear();
         self.draft.clear();
         self.pending.clear();
+        self.thread = None;
+        self.thread_drafts.clear();
         self.live = true;
         self.lookups_blocked_until = 0.0;
         self.refresh_channels = false;
@@ -512,6 +633,7 @@ impl App {
             self.drafts.insert(cur, std::mem::take(&mut self.draft));
         }
         self.unknown_channels.clear();
+        self.close_thread();
         self.team = i;
         self.channels.clear();
         self.current = None;
@@ -519,7 +641,27 @@ impl App {
         self.cmd(Cmd::Channels(self.teams[i].id.clone()));
     }
 
+    fn open_thread(&mut self, root: String) {
+        let Some(channel) = self.current.clone() else { return };
+        let seed: Vec<Post> = self.posts.iter().filter(|p| p.id == root).cloned().collect();
+        self.close_thread();
+        let draft = self.thread_drafts.remove(&root).unwrap_or_default();
+        self.thread = Some(Thread { root: root.clone(), channel, posts: seed, draft, error: String::new() });
+        self.cmd(Cmd::Thread(root));
+    }
+
+    /// Close the thread panel, keeping any unsent reply.
+    fn close_thread(&mut self) {
+        if let Some(th) = self.thread.take()
+            && !th.draft.is_empty()
+        {
+            self.thread_drafts.insert(th.root, th.draft);
+        }
+    }
+
     fn open_channel(&mut self, id: String) {
+        self.close_thread();
+        self.counted_replies.clear();
         if let Some(cur) = self.current.take() {
             self.drafts.insert(cur, std::mem::take(&mut self.draft));
         }
@@ -633,11 +775,21 @@ impl App {
                         self.status = error;
                     }
                 }
-                Evt::SendFailed { channel, msg, error } => {
+                Evt::SendFailed { channel, root, msg, error } => {
                     // Put the text back where it was written; if something new was typed there already, keep both.
-                    let draft = if self.current.as_deref() == Some(&channel) { &mut self.draft } else { self.drafts.entry(channel).or_default() };
-                    *draft = if draft.is_empty() { msg } else { format!("{msg}\n{draft}") };
-                    self.status = format!("Message not sent: {error}");
+                    let draft = match self.thread.as_mut() {
+                        Some(th) if !root.is_empty() && th.root == root => Some(&mut th.draft),
+                        _ if !root.is_empty() => None, // the thread was closed meanwhile
+                        _ if self.current.as_deref() == Some(&channel) => Some(&mut self.draft),
+                        _ => Some(self.drafts.entry(channel).or_default()),
+                    };
+                    match draft {
+                        Some(d) => {
+                            *d = if d.is_empty() { msg } else { format!("{msg}\n{d}") };
+                            self.status = format!("Message not sent: {error}");
+                        }
+                        None => self.status = format!("Reply not sent: {error}. Your text was: {msg}"),
+                    }
                 }
                 Evt::Resync => {
                     if let Some(t) = self.team_id().map(String::from) {
@@ -646,6 +798,9 @@ impl App {
                     if let Some(ch) = self.current.clone() {
                         self.cmd(Cmd::Read(ch.clone()));
                         self.cmd(Cmd::Posts(ch));
+                    }
+                    if let Some(th) = &self.thread {
+                        self.cmd(Cmd::Thread(th.root.clone()));
                     }
                 }
                 Evt::Live(up) => self.live = up,
@@ -685,14 +840,22 @@ impl App {
                     }
                     self.channels = c;
                 }
-                Evt::Posts(ch, mut p) if self.current.as_deref() == Some(&ch) => {
+                Evt::Posts(ch, p) if self.current.as_deref() == Some(&ch) => {
+                    // The server's reply_count already includes the replies it sent us; don't count them again when they echo live.
+                    self.counted_replies.extend(p.iter().filter(|x| !x.root_id.is_empty()).map(|x| x.id.clone()));
                     // keep live posts that arrived while the list was loading
-                    let live: Vec<Post> = std::mem::take(&mut self.posts).into_iter().filter(|x| !p.iter().any(|y| y.id == x.id)).collect();
-                    p.extend(live);
-                    p.sort_by_key(|x| x.create_at);
-                    let extra = p.len().saturating_sub(MAX_POSTS);
-                    p.drain(..extra);
-                    self.posts = p;
+                    self.posts = merge_posts(p, std::mem::take(&mut self.posts), MAX_POSTS);
+                }
+                Evt::ThreadPosts(root, p) => {
+                    if let Some(th) = self.thread.as_mut().filter(|t| t.root == root) {
+                        th.error.clear();
+                        th.posts = merge_posts(p, std::mem::take(&mut th.posts), usize::MAX);
+                    }
+                }
+                Evt::ThreadFailed(root, error) => {
+                    if let Some(th) = self.thread.as_mut().filter(|t| t.root == root) {
+                        th.error = format!("Could not load this thread: {error}");
+                    }
                 }
                 Evt::Members(team, ms) if self.team_id() == Some(team.as_str()) => {
                     self.unread.clear(); // rebuilt from the server, so reads on other devices are picked up
@@ -714,11 +877,22 @@ impl App {
                         continue; // joins/leaves are not messages
                     }
                     let mine = p.user_id == self.my_id();
+                    if !p.root_id.is_empty() {
+                        // A reply: show it in its open thread, and bump the chip on its root once.
+                        if let Some(th) = self.thread.as_mut().filter(|t| t.root == p.root_id)
+                            && !th.posts.iter().any(|x| x.id == p.id)
+                        {
+                            let at = th.posts.partition_point(|x| x.create_at <= p.create_at);
+                            th.posts.insert(at, p.clone());
+                        }
+                        apply_reply(&mut self.posts, &mut self.counted_replies, &p);
+                    }
                     if self.current.as_deref() == Some(&p.channel_id) {
                         if !mine {
                             self.cmd(Cmd::Read(p.channel_id.clone()));
                         }
-                        if !self.posts.iter().any(|x| x.id == p.id) {
+                        let hidden_in_thread = !p.root_id.is_empty() && self.posts.iter().any(|x| x.id == p.root_id);
+                        if !hidden_in_thread && !self.posts.iter().any(|x| x.id == p.id) {
                             let at = self.posts.partition_point(|x| x.create_at <= p.create_at);
                             self.posts.insert(at, p);
                             if self.posts.len() > MAX_POSTS {
@@ -909,6 +1083,57 @@ impl eframe::App for App {
             }
         });
 
+        let mut ask = vec![];
+        let mut open_thread = None;
+        let mut close_thread = false;
+        let mut reply: Option<(String, String, String)> = None;
+        let sw_open = self.switcher.is_some();
+        let me_id = self.my_id().to_string();
+        let chan_label = self.thread.as_ref().and_then(|th| self.channels.iter().find(|c| c.id == th.channel)).map(|c| format!("# {}", self.label(c))).unwrap_or_default();
+        if let Some(th) = self.thread.as_mut() {
+            egui::Panel::right("thread").exact_size(380.0).resizable(false).frame(egui::Frame::new().fill(PANEL)).show(ui, |ui| {
+                let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 56.0), Sense::hover());
+                ui.painter().text(rect.left_center() + vec2(18.0, -9.0), Align2::LEFT_CENTER, "Thread", FontId::proportional(15.0), TEXT);
+                ui.painter().text(rect.left_center() + vec2(18.0, 9.0), Align2::LEFT_CENTER, &chan_label, FontId::proportional(12.0), FAINT);
+                ui.painter().hline(rect.x_range(), rect.bottom(), Stroke::new(1.0, BORDER));
+                let x = egui::Button::new(RichText::new("x").color(MUTED)).fill(PANEL);
+                if ui.put(egui::Rect::from_min_size(rect.right_top() + vec2(-48.0, 13.0), vec2(30.0, 30.0)), x).on_hover_text("Close thread").clicked() {
+                    close_thread = true;
+                }
+                // The composer is a bottom panel of its own, so it keeps its place however many lines the reply grows to.
+                egui::Panel::bottom("thread_compose").frame(egui::Frame::new().fill(PANEL).inner_margin(Margin { left: 18, right: 18, top: 8, bottom: 14 })).show(ui, |ui| {
+                    if !th.error.is_empty() {
+                        ui.colored_label(Color32::from_rgb(0xff, 0x8f, 0x8f), &th.error);
+                    }
+                    egui::Frame::new().fill(GROUND).stroke(Stroke::new(1.0, BORDER)).corner_radius(10).inner_margin(Margin::symmetric(14, 8)).show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            let id = ui.make_persistent_id("thread_composer");
+                            let enter = !sw_open && ui.memory(|m| m.has_focus(id)) && ui.input_mut(|i| !i.modifiers.shift && i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
+                            let w = (ui.available_width() - 64.0).max(40.0);
+                            let r = ui.add(egui::TextEdit::multiline(&mut th.draft).id(id).frame(egui::Frame::NONE).desired_width(w).desired_rows(1).hint_text("Reply…"));
+                            let send = egui::Button::new(RichText::new("Send").color(ON_ACCENT).strong()).fill(ACCENT);
+                            if (ui.add(send).clicked() || enter) && !th.draft.trim().is_empty() {
+                                reply = Some((th.channel.clone(), th.root.clone(), std::mem::take(&mut th.draft)));
+                                r.request_focus();
+                            }
+                        });
+                    });
+                });
+                egui::ScrollArea::vertical().id_salt("thread_scroll").stick_to_bottom(true).auto_shrink(false).show(ui, |ui| {
+                    egui::Frame::new().inner_margin(Margin::symmetric(18, 12)).show(ui, |ui| {
+                        let view = PostView { names: &self.names, me: &me_id };
+                        let mut prev: Option<&Post> = None;
+                        for p in th.posts.iter().filter(|p| !p.is_system()) {
+                            let grouped = prev.is_some_and(|q| q.user_id == p.user_id && p.create_at.saturating_sub(q.create_at) < 300_000);
+                            draw_post(ui, p, grouped, &view, &mut ask, false);
+                            ui.add_space(if grouped { 2.0 } else { 12.0 });
+                            prev = Some(p);
+                        }
+                    });
+                });
+            });
+        }
+
         let cur = self.current.as_ref().and_then(|id| self.channels.iter().find(|c| &c.id == id));
         let title = cur.map(|c| format!("{} {}", if c.kind == "D" { "@" } else { "#" }, self.label(c)));
         let purpose = cur.map(|c| c.purpose.clone()).unwrap_or_default();
@@ -933,7 +1158,7 @@ impl eframe::App for App {
                 ui.add_enabled_ui(self.current.is_some(), |ui| {
                     ui.horizontal(|ui| {
                         let hint = format!("Message {}", title.as_deref().unwrap_or(""));
-                        let w = ui.available_width() - 70.0;
+                        let w = (ui.available_width() - 70.0).max(40.0);
                         // Enter sends, Shift+Enter is a newline.
                         let id = ui.make_persistent_id("composer");
                         let enter = self.switcher.is_none() && ui.memory(|m| m.has_focus(id)) && ui.input_mut(|i| !i.modifiers.shift && i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
@@ -951,18 +1176,18 @@ impl eframe::App for App {
             && let Some(ch) = self.current.clone() {
                 let msg = std::mem::take(&mut self.draft);
                 self.status.clear();
-                self.cmd(Cmd::Send(ch, msg));
+                self.cmd(Cmd::Send { channel: ch, root: String::new(), msg });
             }
 
-        let mut ask = vec![];
         egui::CentralPanel::default().frame(egui::Frame::new().fill(GROUND).inner_margin(Margin::symmetric(24, 12))).show(ui, |ui| {
             if self.current.is_none() {
                 ui.centered_and_justified(|ui| ui.label(RichText::new("Pick a channel to start").size(18.0).color(MUTED)));
                 return;
             }
-            egui::ScrollArea::vertical().stick_to_bottom(true).auto_shrink(false).show(ui, |ui| {
+            let view = PostView { names: &self.names, me: self.me.as_ref().map_or("", |m| m.id.as_str()) };
+            egui::ScrollArea::vertical().id_salt("channel_scroll").stick_to_bottom(true).auto_shrink(false).show(ui, |ui| {
                 let mut prev: Option<&Post> = None;
-                for p in self.posts.iter().filter(|p| !p.is_system()) {
+                for p in channel_posts(&self.posts) {
                     let (t, pt) = (when(p.create_at), prev.and_then(|q| when(q.create_at)));
                     let new_day = t.map(|d| d.date_naive()) != pt.map(|d| d.date_naive());
                     if prev.is_none() || new_day {
@@ -970,31 +1195,25 @@ impl eframe::App for App {
                         day_divider(ui, &t.map(|d| d.format("%a, %b %-d").to_string()).unwrap_or_default());
                         ui.add_space(8.0);
                     }
-                    let name = if p.user_id == self.my_id() { Some("You") } else { self.names.get(&p.user_id).map(String::as_str) };
-                    if name.is_none() {
-                        ask.push(p.user_id.clone());
-                    }
                     let grouped = !new_day && prev.is_some_and(|q| q.user_id == p.user_id && p.create_at.saturating_sub(q.create_at) < 300_000);
-                    ui.horizontal_top(|ui| {
-                        if grouped {
-                            ui.add_space(48.0);
-                            ui.add(egui::Label::new(RichText::new(&p.message).color(BODY)).wrap());
-                        } else {
-                            avatar(ui, &p.user_id, self.names.get(&p.user_id).map_or("?", String::as_str), 36.0);
-                            ui.vertical(|ui| {
-                                ui.horizontal(|ui| {
-                                    ui.label(RichText::new(name.unwrap_or("…")).strong());
-                                    ui.label(RichText::new(t.map(|d| d.format("%-I:%M %p").to_string()).unwrap_or_default()).size(12.0).color(FAINT));
-                                });
-                                ui.add(egui::Label::new(RichText::new(&p.message).color(BODY)).wrap());
-                            });
-                        }
-                    });
+                    if let Some(root) = draw_post(ui, p, grouped, &view, &mut ask, true) {
+                        open_thread = Some(root);
+                    }
                     ui.add_space(if grouped { 2.0 } else { 14.0 });
                     prev = Some(p);
                 }
             });
         });
+        if let Some(root) = open_thread {
+            self.open_thread(root);
+        }
+        if close_thread {
+            self.close_thread();
+        }
+        if let Some((channel, root, msg)) = reply {
+            self.status.clear();
+            self.cmd(Cmd::Send { channel, root, msg });
+        }
         for id in ask {
             self.lookup(&id);
         }
@@ -1016,7 +1235,7 @@ impl eframe::App for App {
 }
 
 fn main() -> eframe::Result {
-    let opts = eframe::NativeOptions { viewport: egui::ViewportBuilder::default().with_inner_size([1280.0, 800.0]), ..Default::default() };
+    let opts = eframe::NativeOptions { viewport: egui::ViewportBuilder::default().with_inner_size([1280.0, 800.0]).with_min_inner_size([900.0, 500.0]), ..Default::default() };
     eframe::run_native("matterless", opts, Box::new(|cc| Ok(Box::new(App::new(cc.egui_ctx.clone())))))
 }
 
@@ -1039,6 +1258,53 @@ mod tests {
         assert_eq!(filter(&l, "DES", 10), [1, 2]);
         assert_eq!(filter(&l, "o", 2), [0, 3]); // prefixes (off-topic, ops) before substrings
         assert!(filter(&l, "zzz", 10).is_empty());
+    }
+
+    fn post(id: &str, root: &str, at: i64) -> Post {
+        serde_json::from_value(serde_json::json!({"id": id, "user_id": "u", "channel_id": "c", "message": id, "create_at": at, "root_id": root})).unwrap()
+    }
+
+    #[test]
+    fn replies_are_listed_in_the_channel_only_when_their_root_is_missing() {
+        let posts = vec![post("a", "", 1), post("b", "a", 2), post("c", "gone", 3), post("d", "", 4)];
+        let ids: Vec<&str> = channel_posts(&posts).iter().map(|p| p.id.as_str()).collect();
+        assert_eq!(ids, ["a", "c", "d"]); // b is shown in a's thread; c's root is not loaded so it stays visible
+        assert_eq!(thread_root(&posts[1]), "a");
+        assert_eq!(thread_root(&posts[0]), "a");
+    }
+
+    #[test]
+    fn reply_chip_prefers_the_thread_pointer_on_replies() {
+        let mut p = post("r", "root", 1);
+        p.reply_count = 3; // servers may report the thread's count on replies too
+        assert_eq!(reply_chip(&p).as_deref(), Some("Reply in a thread"));
+        let mut root = post("root", "", 1);
+        assert_eq!(reply_chip(&root), None);
+        root.reply_count = 1;
+        assert_eq!(reply_chip(&root).as_deref(), Some("1 reply"));
+        root.reply_count = 4;
+        assert_eq!(reply_chip(&root).as_deref(), Some("4 replies"));
+    }
+
+    #[test]
+    fn a_reply_is_counted_once_and_only_when_its_root_is_loaded() {
+        let mut posts = vec![post("root", "", 1)];
+        let mut counted = HashSet::new();
+        let reply = post("r1", "root", 2);
+        assert!(apply_reply(&mut posts, &mut counted, &reply));
+        assert!(!apply_reply(&mut posts, &mut counted, &reply)); // the echo of the same reply
+        assert_eq!(posts[0].reply_count, 1);
+        let early = post("r2", "not-loaded-yet", 3);
+        assert!(!apply_reply(&mut posts, &mut counted, &early));
+        assert!(!counted.contains("r2")); // not marked, so it can still be counted once the root loads
+    }
+
+    #[test]
+    fn merge_keeps_live_posts_dedupes_sorts_and_caps() {
+        let merged = merge_posts(vec![post("a", "", 1), post("b", "", 3)], vec![post("b", "", 3), post("c", "", 2)], 10);
+        assert_eq!(merged.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(), ["a", "c", "b"]);
+        let capped = merge_posts(vec![post("a", "", 1), post("b", "", 2), post("c", "", 3)], vec![], 2);
+        assert_eq!(capped.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(), ["b", "c"]); // newest kept
     }
 
     #[test]

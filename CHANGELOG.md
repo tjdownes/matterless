@@ -4,6 +4,11 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+### Added (thread panel)
+- Thread panel: "N replies" chips, a Reply button on hover, a right-hand panel with the thread and a reply box; replies arrive live and counts are not double-counted.
+- Replies are listed in their thread instead of the channel (orphaned replies stay visible).
+- The thread panel refreshes after a reconnect, keeps unsent replies per thread, shows load errors, and keeps its reply box in place however long the reply grows. The window now has a minimum size.
+
 ### Added (offline banner)
 - An amber banner appears when the live connection is down and clears when it is back.
 
