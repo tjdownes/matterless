@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 TJ Downes
+
 //! Message formatting: CommonMark (bold, italic, code, lists, quotes, links) plus `:emoji:` shortcodes.
 //! Plain messages skip all of this and are drawn as simple text.
 //!

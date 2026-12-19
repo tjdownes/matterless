@@ -1,9 +1,10 @@
 [package]
 name = "matterless"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 description = "A native desktop client for Mattermost"
 rust-version = "1.96" # the locked dependencies (egui 0.38, parlance) need it; re-check after `cargo update`
+license = "GPL-3.0-or-later"
 publish = false
 
 [dependencies]
