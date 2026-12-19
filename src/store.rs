@@ -11,6 +11,9 @@ pub struct Config {
     /// Desktop notifications for DMs and mentions.
     #[serde(default = "yes")]
     pub notifications: bool,
+    /// The last sign-in used a personal access token (not a password), so a saved token must not be revoked on sign-out.
+    #[serde(default)]
+    pub token_login: bool,
 }
 
 fn yes() -> bool {
@@ -19,7 +22,7 @@ fn yes() -> bool {
 
 impl Default for Config {
     fn default() -> Self {
-        Self { server: String::new(), username: String::new(), stay_signed_in: true, notifications: true }
+        Self { server: String::new(), username: String::new(), stay_signed_in: true, notifications: true, token_login: false }
     }
 }
 
@@ -70,17 +73,32 @@ fn entry(server: &str) -> keyring::Result<keyring::Entry> {
     keyring::Entry::new("matterless", server)
 }
 
+/// What the keychain holds is `pat:<token>` or `tok:<token>`, so the kind of credential is stored together with the secret and the two
+/// can never disagree. A bare value (saved by an earlier version) is a session token.
+fn encode(token: &str, pat: bool) -> String {
+    format!("{}:{token}", if pat { "pat" } else { "tok" })
+}
+
+fn decode(stored: &str) -> (String, bool) {
+    match stored.split_once(':') {
+        Some(("pat", t)) => (t.to_string(), true),
+        Some(("tok", t)) => (t.to_string(), false),
+        _ => (stored.to_string(), false),
+    }
+}
+
 /// `Ok(None)` when nothing is saved; `Err` when the keychain itself failed (locked, denied, unavailable).
-pub fn token_get(server: &str) -> Result<Option<String>, String> {
+/// On success: the token and whether it is a personal access token.
+pub fn token_get(server: &str) -> Result<Option<(String, bool)>, String> {
     match entry(server).and_then(|e| e.get_password()) {
-        Ok(t) => Ok(Some(t)),
+        Ok(t) => Ok(Some(decode(&t))),
         Err(keyring::Error::NoEntry) => Ok(None),
         Err(e) => Err(format!("could not read your saved sign-in from the keychain: {e}")),
     }
 }
 
-pub fn token_set(server: &str, token: &str) -> Result<(), String> {
-    entry(server).and_then(|e| e.set_password(token)).map_err(|e| format!("could not save your sign-in to the keychain: {e}"))
+pub fn token_set(server: &str, token: &str, pat: bool) -> Result<(), String> {
+    entry(server).and_then(|e| e.set_password(&encode(token, pat))).map_err(|e| format!("could not save your sign-in to the keychain: {e}"))
 }
 
 /// A missing entry counts as success.
@@ -96,16 +114,25 @@ mod tests {
     use super::*;
 
     #[test]
+    fn keychain_value_carries_its_kind() {
+        assert_eq!(decode(&encode("abc:def", true)), ("abc:def".to_string(), true));
+        assert_eq!(decode(&encode("abc", false)), ("abc".to_string(), false));
+        assert_eq!(decode("legacybare"), ("legacybare".to_string(), false)); // saved before the prefix existed
+        assert_eq!(decode("pat:"), (String::new(), true));
+    }
+
+    #[test]
     fn config_round_trips_and_defaults_when_missing_or_corrupt() {
         let dir = std::env::temp_dir().join(format!("matterless-test-{}", std::process::id()));
         let file = dir.join("nested").join("config.json");
         assert_eq!(Config::load_from(&file), Config::default()); // missing file
-        let c = Config { server: "https://chat.example.com".into(), username: "tj".into(), stay_signed_in: false, notifications: false };
+        let c = Config { server: "https://chat.example.com".into(), username: "tj".into(), stay_signed_in: false, notifications: false, token_login: true };
         c.save_to(&file).unwrap();
         assert_eq!(Config::load_from(&file), c);
         // a config written before notifications existed still loads, with alerts on
         fs::write(&file, r#"{"server":"https://x","username":"u","stay_signed_in":true}"#).unwrap();
         assert!(Config::load_from(&file).notifications);
+        assert!(!Config::load_from(&file).token_login);
         fs::write(&file, "not json").unwrap();
         assert_eq!(Config::load_from(&file), Config::default()); // corrupt file
         let _ = fs::remove_dir_all(dir);

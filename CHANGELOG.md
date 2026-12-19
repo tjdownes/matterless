@@ -4,6 +4,9 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+### Added (token login)
+- Sign in with a personal access token for accounts that cannot use a password (SSO). The token is kept in the keychain with Stay signed in, is never revoked by Sign out, and the login screen remembers which mode you used.
+
 ### Added (history paging)
 - "Load earlier messages" button: pages back through a channel 60 messages at a time; loaded history is not trimmed away by new messages.
 
