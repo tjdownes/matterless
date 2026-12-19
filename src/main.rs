@@ -1,35 +1,54 @@
 mod api;
+mod store;
 use api::*;
+use store::Config;
 use chrono::{Local, TimeZone};
 use eframe::egui::{self, Align2, Color32, CornerRadius, FontId, Margin, RichText, Sense, Stroke, StrokeKind, vec2};
 use std::{
     collections::{HashMap, HashSet},
     error::Error,
-    sync::mpsc::{Receiver, Sender, channel},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc::{Receiver, Sender, channel},
+    },
     thread,
 };
 
 enum Cmd {
     Login { url: String, user: String, pass: String, mfa: String },
+    Resume { url: String, token: String },
+    Logout,
     Channels(String),
     Posts(String),
     Send(String, String),
-    User(String),
+    Users(Vec<String>),
     Read(String),
     Search(String),
     Dm(String),
 }
 
 enum Evt {
+    Session { server: String, token: String },
+    /// A saved token was rejected (`expired`) or could not be tried (offline etc.).
+    ResumeFailed { url: String, error: String, expired: bool },
+    /// The server accepted nothing: give the text back so it is not lost.
+    SendFailed { channel: String, msg: String, error: String },
+    /// The WebSocket came back after a gap: refetch what may have been missed.
+    Resync,
+    /// The live connection was refused by the server: the session is over.
+    SessionEnded,
+    /// A batch of name lookups failed (offline, timeout): ask again later.
+    NamesFailed(Vec<String>),
     Me(Me),
     Teams(Vec<Team>),
-    Channels(Vec<Channel>),
-    Members(Vec<Member>),
+    Channels(String, Vec<Channel>),
+    Members(String, Vec<Member>),
     People(String, Vec<Me>),
     Dm(Channel),
     Posts(String, Vec<Post>),
     Posted(Post),
-    User(String, String),
+    Names(Vec<(String, String)>),
     Err(String),
 }
 
@@ -43,38 +62,101 @@ impl Out {
     }
 }
 
+struct Session {
+    client: Client,
+    stop: Arc<AtomicBool>,
+}
+
 fn worker(rx: Receiver<Cmd>, out: Out) {
-    let mut client = None;
+    let mut sess = None;
     for cmd in rx {
-        if let Err(e) = handle(cmd, &mut client, &out) {
+        if let Err(e) = handle(cmd, &mut sess, &out) {
             out.send(Evt::Err(e.to_string()));
         }
     }
 }
 
-fn handle(cmd: Cmd, client: &mut Option<Client>, out: &Out) -> Result<(), Box<dyn Error>> {
-    if let Cmd::Login { url, user, pass, mfa } = cmd {
-        let c = Client::login(&url, &user, &pass, &mfa)?;
-        out.send(Evt::Me(c.me()?));
-        out.send(Evt::Teams(c.teams()?));
-        let (c2, o2) = (c.clone(), out.clone());
-        thread::spawn(move || ws_loop(c2, |p| o2.send(Evt::Posted(p))));
-        *client = Some(c);
-        return Ok(());
+fn stop_session(sess: &mut Option<Session>) {
+    if let Some(s) = sess.take() {
+        s.stop.store(true, Ordering::Relaxed);
+        let _ = s.client.logout(); // best effort: if offline, the token simply stays valid until it expires
     }
-    let c = client.as_ref().ok_or("not logged in")?;
+}
+
+/// Load the account, then start the live connection. Fails on an expired token before anything is shown.
+fn start(c: Client, revoke_on_failure: bool, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn Error>> {
+    let r = start_inner(c.clone(), sess, out);
+    // For a fresh login, don't leave a live token on the server when we could not finish signing in.
+    // Never for a resumed token: a network blip must not destroy a session that is still valid.
+    if r.is_err() && revoke_on_failure {
+        let _ = c.logout();
+    }
+    r
+}
+
+fn start_inner(c: Client, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn Error>> {
+    stop_session(sess); // a second login must not leave the first session's socket running
+    out.send(Evt::Me(c.me()?));
+    out.send(Evt::Teams(c.teams()?));
+    let stop = Arc::new(AtomicBool::new(false));
+    let (c2, o2, s2) = (c.clone(), out.clone(), stop.clone());
+    thread::spawn(move || {
+        ws_loop(c2, s2, |e| match e {
+            WsEvent::Post(p) => o2.send(Evt::Posted(p)),
+            WsEvent::Reconnected => o2.send(Evt::Resync),
+            WsEvent::AuthFailed => o2.send(Evt::SessionEnded),
+        })
+    });
+    out.send(Evt::Session { server: c.base().to_string(), token: c.token().to_string() });
+    *sess = Some(Session { client: c, stop });
+    Ok(())
+}
+
+fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn Error>> {
+    match cmd {
+        Cmd::Login { url, user, pass, mfa } => return start(Client::login(&url, &user, &pass, &mfa)?, true, sess, out),
+        Cmd::Resume { url, token } => {
+            if let Err(e) = Client::from_token(&url, &token).and_then(|c| start(c, false, sess, out)) {
+                out.send(Evt::ResumeFailed { url, expired: is_unauthorized(e.as_ref()), error: e.to_string() });
+            }
+            return Ok(());
+        }
+        Cmd::Logout => {
+            stop_session(sess);
+            return Ok(());
+        }
+        _ => {}
+    }
+    let c = &sess.as_ref().ok_or("not logged in")?.client;
     match cmd {
         Cmd::Channels(t) => {
-            out.send(Evt::Channels(c.channels(&t)?));
-            out.send(Evt::Members(c.members(&t)?));
+            out.send(Evt::Channels(t.clone(), c.channels(&t)?));
+            out.send(Evt::Members(t.clone(), c.members(&t)?));
         }
         Cmd::Read(ch) => c.mark_read(&ch)?,
         Cmd::Search(q) => out.send(Evt::People(q.clone(), c.search_users(&q)?)),
         Cmd::Dm(id) => out.send(Evt::Dm(c.direct(&id)?)),
         Cmd::Posts(ch) => out.send(Evt::Posts(ch.clone(), c.posts(&ch)?)),
-        Cmd::Send(ch, m) => c.send(&ch, &m)?,
-        Cmd::User(id) => out.send(Evt::User(id.clone(), c.username(&id)?)),
-        Cmd::Login { .. } => unreachable!(),
+        Cmd::Send(ch, msg) => match c.send(&ch, &msg) {
+            Ok(p) => out.send(Evt::Posted(p)),
+            Err(e) => out.send(Evt::SendFailed { channel: ch, msg, error: e.to_string() }),
+        },
+        Cmd::Users(ids) => {
+            // one request for many ids; ids the server does not return (deleted users) become "(unknown)" so they are not asked again
+            match c.users_by_ids(&ids) {
+                Ok(found) => {
+                    let names = ids.into_iter().map(|id| {
+                        let n = found.iter().find(|u| u.id == id).map_or_else(|| "(unknown)".to_string(), |u| u.username.clone());
+                        (id, n)
+                    });
+                    out.send(Evt::Names(names.collect()));
+                }
+                // A 4xx (e.g. one malformed id) fails the same way forever: give up on these ids. Anything else may be a blip: retry later.
+                Err(e) if is_client_error(e.as_ref()) => out.send(Evt::Names(ids.into_iter().map(|id| (id, "(unknown)".to_string())).collect())),
+                Err(_) => out.send(Evt::NamesFailed(ids)),
+            }
+        }
+        Cmd::Login { .. } | Cmd::Resume { .. } | Cmd::Logout => unreachable!(),
     }
     Ok(())
 }
@@ -101,6 +183,13 @@ const AVATARS: [Color32; 6] = [
 ];
 
 fn theme(ctx: &egui::Context) {
+    // Inter is bundled (SIL OFL, see assets/Inter-LICENSE.txt); egui renders the variable font at its default weight.
+    let mut fonts = egui::FontDefinitions::default();
+    fonts.font_data.insert("inter".into(), std::sync::Arc::new(egui::FontData::from_static(include_bytes!("../assets/InterVariable.ttf"))));
+    if let Some(f) = fonts.families.get_mut(&egui::FontFamily::Proportional) {
+        f.insert(0, "inter".into());
+    }
+    ctx.set_fonts(fonts);
     let mut v = egui::Visuals::dark();
     v.panel_fill = GROUND;
     v.window_fill = PANEL;
@@ -140,6 +229,27 @@ fn filter(labels: &[String], query: &str, limit: usize) -> Vec<usize> {
     hits.truncate(limit);
     hits
 }
+
+/// True if `msg` mentions @name as a whole word, ignoring case (so @tj does not match @tjohnson, @tj.smith or an email address).
+fn mentions(msg: &str, name: &str) -> bool {
+    if name.is_empty() {
+        return false;
+    }
+    // ASCII-only lowercasing keeps byte offsets identical to the original string.
+    let (msg_l, tag) = (msg.to_ascii_lowercase(), format!("@{}", name.to_ascii_lowercase()));
+    msg_l.match_indices(&tag).any(|(i, _)| {
+        let before = msg_l[..i].chars().next_back();
+        let mut after = msg_l[i + tag.len()..].chars();
+        let continues = match after.next() {
+            Some(c) if c.is_alphanumeric() || c == '_' || c == '-' => true,
+            Some('.') => after.next().is_some_and(char::is_alphanumeric), // "@tj." ends a sentence, "@tj.smith" is another user
+            _ => false,
+        };
+        !before.is_some_and(char::is_alphanumeric) && !continues
+    })
+}
+
+const MAX_POSTS: usize = 500;
 
 fn when(ms: i64) -> Option<chrono::DateTime<Local>> {
     Local.timestamp_millis_opt(ms).single()
@@ -228,6 +338,25 @@ struct App {
     switcher: Option<Switcher>,
     /// channel id -> (unread messages, mentions)
     unread: HashMap<String, (i64, i64)>,
+    stay: bool,
+    /// A login or resume is in flight; the button is disabled so it cannot be sent twice.
+    busy: bool,
+    ctx: egui::Context,
+    /// Channel ids seen in live posts that are not in our list (other teams); we reload the list once per id, not on every post.
+    unknown_channels: HashSet<String>,
+    /// Unsent text per channel, so a failed send or a channel switch never moves text to another channel.
+    drafts: HashMap<String, String>,
+    /// Seconds since start, refreshed each frame (egui clock).
+    now: f64,
+    /// Do not retry name lookups before this time.
+    lookups_blocked_until: f64,
+    /// A post arrived for a channel we do not know; reload the channel list soon.
+    refresh_channels: bool,
+    refreshed_at: f64,
+    /// User ids to look up, sent as one request per frame.
+    pending: Vec<String>,
+    /// Normalized server URL of the signed-in session (keychain key).
+    server: String,
 }
 
 #[derive(Default)]
@@ -249,13 +378,14 @@ impl App {
         theme(&ctx);
         let (ctx_tx, rx) = channel();
         let (tx, cmd_rx) = channel();
-        let out = Out(ctx_tx, ctx);
+        let out = Out(ctx_tx, ctx.clone());
         thread::spawn(move || worker(cmd_rx, out));
-        Self {
+        let cfg = Config::load();
+        let mut app = Self {
             tx,
             rx,
-            url: String::new(),
-            user: String::new(),
+            url: cfg.server.clone(),
+            user: cfg.username,
             pass: String::new(),
             mfa: String::new(),
             logged_in: false,
@@ -271,7 +401,54 @@ impl App {
             status: String::new(),
             switcher: None,
             unread: HashMap::new(),
+            stay: cfg.stay_signed_in,
+            busy: false,
+            ctx,
+            unknown_channels: HashSet::new(),
+            drafts: HashMap::new(),
+            now: 0.0,
+            lookups_blocked_until: 0.0,
+            refresh_channels: false,
+            refreshed_at: -100.0,
+            pending: vec![],
+            server: String::new(),
+        };
+        if cfg.stay_signed_in {
+            match store::token_get(&cfg.server) {
+                Ok(Some(token)) => {
+                    app.busy = true;
+                    app.status = "signing in…".into();
+                    app.cmd(Cmd::Resume { url: cfg.server, token });
+                }
+                Ok(None) => {}
+                Err(e) => app.status = e,
+            }
         }
+        app
+    }
+
+    fn sign_out(&mut self) {
+        self.cmd(Cmd::Logout);
+        // `server` is empty if we are signed out before the session was fully established; fall back to the saved one.
+        let server = if self.server.is_empty() { Config::load().server } else { self.server.clone() };
+        self.logged_in = false;
+        self.me = None;
+        self.teams.clear();
+        self.channels.clear();
+        self.current = None;
+        self.posts.clear();
+        self.unread.clear();
+        self.names.clear();
+        self.asked.clear();
+        self.switcher = None;
+        self.drafts.clear();
+        self.draft.clear();
+        self.pending.clear();
+        self.lookups_blocked_until = 0.0;
+        self.refresh_channels = false;
+        self.unknown_channels.clear();
+        self.server.clear();
+        self.status = store::token_clear(&server).err().unwrap_or_default();
     }
 
     fn cmd(&self, c: Cmd) {
@@ -283,21 +460,44 @@ impl App {
     }
 
     fn lookup(&mut self, id: &str) {
-        if self.asked.insert(id.to_string()) {
-            self.cmd(Cmd::User(id.to_string()));
+        if self.now >= self.lookups_blocked_until && self.asked.insert(id.to_string()) {
+            self.pending.push(id.to_string());
         }
     }
 
+    /// Direct-message labels need the other person's name; ask for any that are missing (also retries after a failed lookup).
+    fn lookup_dm_names(&mut self) {
+        let me = self.my_id().to_string();
+        let missing: Vec<String> = self.channels.iter().filter(|c| c.kind == "D").filter_map(|c| dm_other(&c.name, &me)).filter(|id| !self.names.contains_key(*id)).map(String::from).collect();
+        for id in missing {
+            self.lookup(&id);
+        }
+    }
+
+    fn flush_lookups(&mut self) {
+        if !self.pending.is_empty() {
+            let ids = std::mem::take(&mut self.pending);
+            self.cmd(Cmd::Users(ids));
+        }
+    }
+
+    fn team_id(&self) -> Option<&str> {
+        self.teams.get(self.team).map(|t| t.id.as_str())
+    }
+
     fn label(&self, c: &Channel) -> String {
-        if c.kind == "D" {
-            if let Some(id) = dm_other(&c.name, self.my_id()) {
+        if c.kind == "D"
+            && let Some(id) = dm_other(&c.name, self.my_id()) {
                 return self.names.get(id).cloned().unwrap_or_else(|| "…".into());
             }
-        }
         if c.display_name.is_empty() { c.name.clone() } else { c.display_name.clone() }
     }
 
     fn select_team(&mut self, i: usize) {
+        if let Some(cur) = self.current.take() {
+            self.drafts.insert(cur, std::mem::take(&mut self.draft));
+        }
+        self.unknown_channels.clear();
         self.team = i;
         self.channels.clear();
         self.current = None;
@@ -306,6 +506,10 @@ impl App {
     }
 
     fn open_channel(&mut self, id: String) {
+        if let Some(cur) = self.current.take() {
+            self.drafts.insert(cur, std::mem::take(&mut self.draft));
+        }
+        self.draft = self.drafts.remove(&id).unwrap_or_default();
         self.current = Some(id.clone());
         self.posts.clear();
         self.unread.remove(&id);
@@ -388,13 +592,67 @@ impl App {
 
     fn drain(&mut self) {
         while let Ok(e) = self.rx.try_recv() {
+            // Late events from a session that was just signed out must not repopulate the UI.
+            if !self.logged_in && !matches!(e, Evt::Me(_) | Evt::Teams(_) | Evt::Err(_) | Evt::ResumeFailed { .. }) {
+                continue;
+            }
             match e {
+                Evt::Session { server, token } => {
+                    let mut problems = vec![];
+                    let old = Config::load().server;
+                    if !old.is_empty() && old != server {
+                        problems.extend(store::token_clear(&old).err()); // do not leave the previous server's token behind
+                    }
+                    problems.extend(Config { server: server.clone(), username: self.user.clone(), stay_signed_in: self.stay }.save().err());
+                    let r = if self.stay { store::token_set(&server, &token) } else { store::token_clear(&server) };
+                    problems.extend(r.err());
+                    if !problems.is_empty() {
+                        self.status = problems.join("; ");
+                    }
+                    self.server = server;
+                }
+                Evt::ResumeFailed { url, error, expired } => {
+                    self.busy = false;
+                    if expired {
+                        self.status = store::token_clear(&url).err().unwrap_or_else(|| "Your session expired. Please log in again.".into());
+                    } else {
+                        self.status = error;
+                    }
+                }
+                Evt::SendFailed { channel, msg, error } => {
+                    // Put the text back where it was written; if something new was typed there already, keep both.
+                    let draft = if self.current.as_deref() == Some(&channel) { &mut self.draft } else { self.drafts.entry(channel).or_default() };
+                    *draft = if draft.is_empty() { msg } else { format!("{msg}\n{draft}") };
+                    self.status = format!("Message not sent: {error}");
+                }
+                Evt::Resync => {
+                    if let Some(t) = self.team_id().map(String::from) {
+                        self.cmd(Cmd::Channels(t));
+                    }
+                    if let Some(ch) = self.current.clone() {
+                        self.cmd(Cmd::Read(ch.clone()));
+                        self.cmd(Cmd::Posts(ch));
+                    }
+                }
+                Evt::SessionEnded => {
+                    self.sign_out();
+                    let note = "The server ended your session. Please log in again.";
+                    self.status = if self.status.is_empty() { note.into() } else { format!("{note} ({})", self.status) };
+                }
+                Evt::NamesFailed(ids) => {
+                    for id in ids {
+                        self.asked.remove(&id);
+                    }
+                    self.lookups_blocked_until = self.now + 10.0;
+                    self.ctx.request_repaint_after(std::time::Duration::from_secs(11));
+                }
                 Evt::Me(m) => {
                     self.asked.insert(m.id.clone());
                     self.names.insert(m.id.clone(), m.username.clone());
                     self.me = Some(m);
                 }
                 Evt::Teams(t) => {
+                    self.busy = false;
                     self.logged_in = true;
                     self.status.clear();
                     self.teams = t;
@@ -402,7 +660,7 @@ impl App {
                         self.select_team(0);
                     }
                 }
-                Evt::Channels(c) => {
+                Evt::Channels(team, c) if self.team_id() == Some(team.as_str()) => {
                     let me = self.my_id().to_string();
                     for ch in c.iter().filter(|c| c.kind == "D") {
                         if let Some(o) = dm_other(&ch.name, &me) {
@@ -411,9 +669,18 @@ impl App {
                     }
                     self.channels = c;
                 }
-                Evt::Posts(ch, p) if self.current.as_deref() == Some(&ch) => self.posts = p,
-                Evt::Members(ms) => {
-                    for m in ms {
+                Evt::Posts(ch, mut p) if self.current.as_deref() == Some(&ch) => {
+                    // keep live posts that arrived while the list was loading
+                    let live: Vec<Post> = std::mem::take(&mut self.posts).into_iter().filter(|x| !p.iter().any(|y| y.id == x.id)).collect();
+                    p.extend(live);
+                    p.sort_by_key(|x| x.create_at);
+                    let extra = p.len().saturating_sub(MAX_POSTS);
+                    p.drain(..extra);
+                    self.posts = p;
+                }
+                Evt::Members(team, ms) if self.team_id() == Some(team.as_str()) => {
+                    self.unread.clear(); // rebuilt from the server, so reads on other devices are picked up
+                    for m in ms.into_iter().filter(|m| self.current.as_deref() != Some(&m.channel_id)) {
                         let total = self.channels.iter().find(|c| c.id == m.channel_id).map_or(0, |c| c.total_msg_count);
                         let unread = (total - m.msg_count).max(0);
                         if unread > 0 {
@@ -422,21 +689,34 @@ impl App {
                     }
                 }
                 Evt::Posted(p) => {
+                    if !self.channels.iter().any(|c| c.id == p.channel_id) {
+                        // Another team's channel, or a new DM/channel we have not loaded: reload the list soon (see ui()).
+                        self.refresh_channels |= self.unknown_channels.insert(p.channel_id);
+                        continue;
+                    }
+                    if p.is_system() {
+                        continue; // joins/leaves are not messages
+                    }
                     let mine = p.user_id == self.my_id();
                     if self.current.as_deref() == Some(&p.channel_id) {
                         if !mine {
                             self.cmd(Cmd::Read(p.channel_id.clone()));
                         }
                         if !self.posts.iter().any(|x| x.id == p.id) {
-                            self.posts.push(p);
+                            let at = self.posts.partition_point(|x| x.create_at <= p.create_at);
+                            self.posts.insert(at, p);
+                            if self.posts.len() > MAX_POSTS {
+                                self.posts.remove(0);
+                            }
                         }
                     } else if !mine {
-                        // shortcut: a mention is "@username" in the text or any direct message; the server's own rules (@channel, keywords) are not mirrored.
+                        // shortcut: a mention is a whole-word "@username" or any direct message; the server's own rules (@channel, keywords) are not mirrored.
                         let dm = self.channels.iter().any(|c| c.id == p.channel_id && c.kind == "D");
-                        let tag = format!("@{}", self.me.as_ref().map_or("", |m| m.username.as_str()));
+                        let me = self.me.as_ref().map_or("", |m| m.username.as_str());
+                        let hit = dm || mentions(&p.message, me);
                         let e = self.unread.entry(p.channel_id).or_default();
                         e.0 += 1;
-                        e.1 += i64::from(dm || p.message.contains(&tag));
+                        e.1 += i64::from(hit);
                     }
                 }
                 Evt::People(q, users) => {
@@ -450,13 +730,15 @@ impl App {
                     }
                     self.open_channel(c.id);
                 }
-                Evt::User(id, n) => {
-                    self.names.insert(id, n);
+                Evt::Names(ns) => self.names.extend(ns),
+                Evt::Err(e) => {
+                    self.busy = false;
+                    self.status = e;
                 }
-                Evt::Err(e) => self.status = e,
                 _ => {}
             }
         }
+        self.flush_lookups();
     }
 
     fn login_screen(&mut self, ui: &mut egui::Ui) {
@@ -473,9 +755,12 @@ impl App {
                         field(ui, "Username or email", &mut self.user, false);
                         let pw = field(ui, "Password", &mut self.pass, true);
                         let mf = field(ui, "MFA code (if enabled)", &mut self.mfa, false);
+                        ui.checkbox(&mut self.stay, "Stay signed in on this computer");
+                        ui.add_space(8.0);
                         let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
                         let btn = egui::Button::new(RichText::new("Log in").color(ON_ACCENT).strong()).fill(ACCENT).min_size(vec2(ui.available_width(), 44.0));
-                        if ui.add(btn).clicked() || ((pw.lost_focus() || mf.lost_focus()) && enter) {
+                        if (ui.add_enabled(!self.busy, btn).clicked() || ((pw.lost_focus() || mf.lost_focus()) && enter)) && !self.busy {
+                            self.busy = true;
                             self.status = "logging in…".into();
                             let (pass, mfa) = (std::mem::take(&mut self.pass), std::mem::take(&mut self.mfa));
                             self.cmd(Cmd::Login { url: self.url.clone(), user: self.user.clone(), pass, mfa });
@@ -492,7 +777,18 @@ impl App {
 
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
+        self.now = ui.input(|i| i.time);
         self.drain();
+        if self.refresh_channels && self.now - self.refreshed_at > 5.0 {
+            self.refresh_channels = false;
+            self.refreshed_at = self.now;
+            if let Some(t) = self.team_id().map(String::from) {
+                self.cmd(Cmd::Channels(t));
+            }
+        }
+        if self.refresh_channels {
+            ui.ctx().request_repaint_after(std::time::Duration::from_secs(1)); // wake up to retry the throttled refresh
+        }
         if !self.logged_in {
             return self.login_screen(ui);
         }
@@ -500,6 +796,7 @@ impl eframe::App for App {
             self.switcher = if self.switcher.is_some() { None } else { Some(Switcher::default()) };
         }
         let mut pick_team = None;
+        let mut sign_out = false;
         let mut pick_channel = None;
 
         egui::Panel::left("rail")
@@ -579,6 +876,10 @@ impl eframe::App for App {
             ui.painter().rect_filled(a, CornerRadius::same(7), avatar_color(self.my_id()));
             ui.painter().text(a.center(), Align2::CENTER_CENTER, initials(name), FontId::proportional(12.0), Color32::from_rgb(0x0d, 0x10, 0x14));
             ui.painter().text(foot.left_center() + vec2(52.0, 0.0), Align2::LEFT_CENTER, name, FontId::proportional(13.0), TEXT);
+            let out_btn = egui::Button::new(RichText::new("Sign out").size(12.0).color(FAINT)).frame(false);
+            if ui.put(egui::Rect::from_min_size(foot.right_top() + vec2(-86.0, 13.0), vec2(72.0, 26.0)), out_btn).clicked() {
+                sign_out = true;
+            }
         });
 
         let cur = self.current.as_ref().and_then(|id| self.channels.iter().find(|c| &c.id == id));
@@ -619,12 +920,12 @@ impl eframe::App for App {
                 });
             });
         });
-        if send && !self.draft.trim().is_empty() {
-            if let Some(ch) = self.current.clone() {
+        if send && !self.draft.trim().is_empty()
+            && let Some(ch) = self.current.clone() {
                 let msg = std::mem::take(&mut self.draft);
+                self.status.clear();
                 self.cmd(Cmd::Send(ch, msg));
             }
-        }
 
         let mut ask = vec![];
         egui::CentralPanel::default().frame(egui::Frame::new().fill(GROUND).inner_margin(Margin::symmetric(24, 12))).show(ui, |ui| {
@@ -634,7 +935,7 @@ impl eframe::App for App {
             }
             egui::ScrollArea::vertical().stick_to_bottom(true).auto_shrink(false).show(ui, |ui| {
                 let mut prev: Option<&Post> = None;
-                for p in &self.posts {
+                for p in self.posts.iter().filter(|p| !p.is_system()) {
                     let (t, pt) = (when(p.create_at), prev.and_then(|q| when(q.create_at)));
                     let new_day = t.map(|d| d.date_naive()) != pt.map(|d| d.date_naive());
                     if prev.is_none() || new_day {
@@ -646,7 +947,7 @@ impl eframe::App for App {
                     if name.is_none() {
                         ask.push(p.user_id.clone());
                     }
-                    let grouped = !new_day && prev.is_some_and(|q| q.user_id == p.user_id && p.create_at - q.create_at < 300_000);
+                    let grouped = !new_day && prev.is_some_and(|q| q.user_id == p.user_id && p.create_at.saturating_sub(q.create_at) < 300_000);
                     ui.horizontal_top(|ui| {
                         if grouped {
                             ui.add_space(48.0);
@@ -670,7 +971,13 @@ impl eframe::App for App {
         for id in ask {
             self.lookup(&id);
         }
+        self.lookup_dm_names();
+        self.flush_lookups();
 
+        if sign_out {
+            self.sign_out();
+            return;
+        }
         if let Some(i) = pick_team {
             self.select_team(i);
         }
@@ -705,6 +1012,19 @@ mod tests {
         assert_eq!(filter(&l, "DES", 10), [1, 2]);
         assert_eq!(filter(&l, "o", 2), [0, 3]); // prefixes (off-topic, ops) before substrings
         assert!(filter(&l, "zzz", 10).is_empty());
+    }
+
+    #[test]
+    fn mentions_match_whole_words_only() {
+        assert!(mentions("hi @tj, ready?", "tj"));
+        assert!(mentions("@tj", "tj"));
+        assert!(mentions("thanks @tj.", "tj"));
+        assert!(!mentions("hi @tjohnson", "tj"));
+        assert!(!mentions("mail me at a@tj.com", "tj"));
+        assert!(!mentions("@tj_2 here", "tj"));
+        assert!(!mentions("ask @tj.smith", "tj"));
+        assert!(mentions("Hey @TJ!", "tj"));
+        assert!(!mentions("anything", ""));
     }
 
     #[test]
