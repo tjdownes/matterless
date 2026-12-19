@@ -32,6 +32,8 @@ enum Cmd {
     Thread(String),
     Older { channel: String, before: String },
     Media(Key),
+    EditPost { id: String, message: String },
+    DeletePost(String),
     Users(Vec<String>),
     Read(String),
     Search(String),
@@ -48,6 +50,11 @@ enum Evt {
     ThreadFailed(String, String),
     /// A decoded profile picture (None: could not be fetched or decoded).
     Picture(Key, Option<media::Rgba>),
+    /// A post changed text (our own edit, or anyone's, live).
+    PostEdited(Post),
+    /// (post id, thread root id or "" when not known)
+    PostDeleted(String, String),
+    EditFailed { id: String, message: String, error: String },
     /// (channel, the post id the page was requested before, posts)
     Older(String, String, Vec<Post>),
     OlderFailed(String, String, String),
@@ -145,6 +152,8 @@ fn start_inner(c: Client, pat: bool, sess: &mut Option<Session>, out: &Out) -> R
             }
             match e {
                 WsEvent::Post(p, kind) => o2.send(Evt::PostedLive(*p, kind)),
+                WsEvent::PostEdited(p) => o2.send(Evt::PostEdited(*p)),
+                WsEvent::PostDeleted(id, root) => o2.send(Evt::PostDeleted(id, root)),
                 WsEvent::Reconnected => o2.send(Evt::Resync),
                 WsEvent::AuthFailed => o2.send(Evt::SessionEnded),
                 WsEvent::Connected => o2.send(Evt::Live(true)),
@@ -220,6 +229,14 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
         Cmd::Media(key) => {
             let _ = session.media.send(key);
         }
+        Cmd::EditPost { id, message } => match c.edit_post(&id, &message) {
+            Ok(p) => out.send(Evt::PostEdited(p)),
+            Err(e) => out.send(Evt::EditFailed { id, message, error: e.to_string() }),
+        },
+        Cmd::DeletePost(id) => match c.delete_post(&id) {
+            Ok(()) => out.send(Evt::PostDeleted(id, String::new())),
+            Err(e) => out.send(Evt::Err(format!("Could not delete the message: {e}"))),
+        },
         Cmd::Channels(t) => {
             out.send(Evt::Channels(t.clone(), c.channels(&t)?));
             out.send(Evt::Members(t.clone(), c.members(&t)?));
@@ -393,6 +410,15 @@ fn channel_posts(posts: &[Post]) -> Vec<&Post> {
     posts.iter().filter(|p| !p.is_system() && (p.root_id.is_empty() || !roots.contains(p.root_id.as_str()))).collect()
 }
 
+/// Which held posts survive a refetch of a page: a post inside the fetched time range that the server no longer returns was deleted
+/// meanwhile and must go; posts older (earlier pages) or newer (arrived live after the page was cut) than the range are kept.
+fn reconcile(held: Vec<Post>, fetched: &[Post]) -> Vec<Post> {
+    let (Some(first), Some(last)) = (fetched.first(), fetched.last()) else { return held };
+    let ids: HashSet<&str> = fetched.iter().map(|p| p.id.as_str()).collect();
+    let (lo, hi) = (first.create_at.min(last.create_at), first.create_at.max(last.create_at));
+    held.into_iter().filter(|h| ids.contains(h.id.as_str()) || h.create_at < lo || h.create_at > hi).collect()
+}
+
 /// Merge freshly fetched posts with ones that arrived live in the meantime: union by id, oldest first, newest `cap` kept.
 fn merge_posts(mut fetched: Vec<Post>, live: Vec<Post>, cap: usize) -> Vec<Post> {
     let have: HashSet<String> = fetched.iter().map(|p| p.id.clone()).collect();
@@ -413,6 +439,39 @@ fn gap_survivors(held: &[Post], fetched: &[Post]) -> Option<Vec<Post>> {
         return None;
     }
     Some(held.iter().filter(|h| h.create_at >= first.create_at).cloned().collect())
+}
+
+/// Apply an edit that arrived (ours or someone else's) to a list of posts. Only the text and edit time change: the server's copy of an
+/// edited post may lack things we hold (reply count). Returns whether the post is in the list. Applying twice changes nothing more.
+fn apply_edit(posts: &mut [Post], edited: &Post) -> bool {
+    match posts.iter_mut().find(|p| p.id == edited.id) {
+        Some(p) => {
+            p.message = edited.message.clone();
+            p.edit_at = edited.edit_at;
+            true
+        }
+        None => false,
+    }
+}
+
+/// Remove a deleted post (and, if it was a thread root, its replies). Returns whether anything was removed.
+fn apply_delete(posts: &mut Vec<Post>, id: &str) -> bool {
+    let before = posts.len();
+    posts.retain(|p| p.id != id && p.root_id != id);
+    posts.len() != before
+}
+
+/// Show new text for a post right away (before the server has confirmed it).
+fn set_message(posts: &mut [Post], id: &str, text: &str) {
+    if let Some(p) = posts.iter_mut().find(|p| p.id == id) {
+        p.message = text.to_string();
+    }
+}
+
+/// What to do with the editor when an edit was refused: put the user's text back only if the post is still on screen and nothing else is
+/// being edited; otherwise just report it, with the text, so nothing typed is lost silently.
+fn edit_failure_message(error: &str, text: &str, reopen: bool) -> String {
+    if reopen { format!("Could not save your edit: {error}") } else { format!("Could not save your edit: {error}. Your text was: {text}") }
 }
 
 /// An open thread in the right-hand panel.
@@ -438,6 +497,10 @@ struct PostView<'a> {
     files: &'a HashMap<String, PicState>,
     want_files: &'a std::cell::RefCell<Vec<String>>,
     seen_files: &'a std::cell::RefCell<Vec<String>>,
+    /// The message being edited: (post id, text so far, still needs keyboard focus).
+    editing: &'a std::cell::RefCell<Option<(String, String, bool)>>,
+    /// A modal window (switcher, picture viewer, delete confirmation) is open: keys belong to it.
+    modal_open: bool,
 }
 
 /// Draw one message. With `threads`, show the "N replies" chip and a Reply button on hover; returns the thread to open if one was clicked.
@@ -461,6 +524,13 @@ struct PostAction {
     thread: Option<String>,
     /// Show this attached picture larger.
     image: Option<FileInfo>,
+    /// Start editing this message: (id, text).
+    edit_start: Option<(String, String)>,
+    /// Send this edit: (id, new text).
+    edit_save: Option<(String, String)>,
+    edit_cancel: bool,
+    /// Ask before deleting this message.
+    delete: Option<String>,
 }
 
 /// File names come from other people: show them as plain text without control characters.
@@ -522,9 +592,32 @@ fn draw_post(ui: &mut egui::Ui, p: &Post, grouped: bool, v: &PostView, ask: &mut
     let mut open = None;
     let mut action = PostAction::default();
     let width = ui.available_width();
+    let editing_this = v.editing.borrow().as_ref().is_some_and(|(id, ..)| *id == p.id);
     let row = ui.horizontal_top(|ui| {
         let mut body = |ui: &mut egui::Ui| {
-            if markdown::is_plain(&p.message) {
+            if editing_this {
+                // The editor replaces the message text: Enter saves, Shift+Enter is a new line, Esc cancels.
+                let mut cell = v.editing.borrow_mut();
+                if let Some((_, text, needs_focus)) = cell.as_mut() {
+                    let eid = ui.make_persistent_id(("edit-message", &p.id));
+                    let focused = ui.memory(|m| m.has_focus(eid)) && !v.modal_open;
+                    let enter = focused && ui.input_mut(|i| !i.modifiers.shift && i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
+                    let esc = focused && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+                    let r = ui.add(egui::TextEdit::multiline(text).id(eid).desired_width((ui.available_width() - 8.0).max(80.0)).desired_rows(2));
+                    if std::mem::take(needs_focus) {
+                        r.request_focus(); // only when the editor has just opened
+                    }
+                    ui.horizontal(|ui| {
+                        if ui.button("Save").clicked() || enter {
+                            action.edit_save = Some((p.id.clone(), text.clone()));
+                        }
+                        if ui.button("Cancel").clicked() || esc {
+                            action.edit_cancel = true;
+                        }
+                        ui.label(RichText::new("Enter saves, Shift+Enter adds a line, Esc cancels (while the box is focused)").size(11.0).color(FAINT));
+                    });
+                }
+            } else if markdown::is_plain(&p.message) {
                 ui.add(egui::Label::new(RichText::new(&p.message).color(BODY)).wrap());
             } else {
                 let mut cache = v.prepared.borrow_mut();
@@ -533,6 +626,9 @@ fn draw_post(ui: &mut egui::Ui, p: &Post, grouped: bool, v: &PostView, ask: &mut
                     cache.insert(p.id.clone(), (p.message.clone(), markdown::prepare(&p.message)));
                 }
                 egui_commonmark::CommonMarkViewer::new().show(ui, &mut v.md.borrow_mut(), &cache[&p.id].1);
+            }
+            if p.edit_at > 0 && !editing_this {
+                ui.label(RichText::new("(edited)").size(11.0).color(FAINT));
             }
             draw_files(ui, p, v, &mut action);
             if threads
@@ -559,12 +655,27 @@ fn draw_post(ui: &mut egui::Ui, p: &Post, grouped: bool, v: &PostView, ask: &mut
             });
         }
     });
-    if threads {
+    let mine = p.user_id == v.me && !p.is_system();
+    if (threads || mine) && !editing_this {
         let rect = egui::Rect::from_min_size(row.response.rect.left_top(), vec2(width, row.response.rect.height()));
         if ui.rect_contains_pointer(rect) {
-            let at = egui::Rect::from_min_size(rect.right_top() + vec2(-72.0, 0.0), vec2(66.0, rect.height().clamp(1.0, 22.0)));
-            if ui.put(at, egui::Button::new(RichText::new("Reply").size(12.0).color(MUTED)).fill(PANEL)).clicked() {
+            let h = rect.height().clamp(1.0, 22.0);
+            let mut x = rect.right() - 6.0;
+            // right to left: Reply, Edit, Delete
+            let mut hover_button = |ui: &mut egui::Ui, label: &str| {
+                let at = egui::Rect::from_min_size(egui::pos2(x - 54.0, rect.top()), vec2(54.0, h));
+                x -= 58.0;
+                let color = if label == "Delete" { Color32::from_rgb(0xe5, 0x73, 0x73) } else { MUTED }; // the destructive one is tinted
+                ui.put(at, egui::Button::new(RichText::new(label).size(12.0).color(color)).fill(PANEL)).clicked()
+            };
+            if threads && hover_button(ui, "Reply") {
                 open = Some(thread_root(p).to_string());
+            }
+            if mine && hover_button(ui, "Edit") {
+                action.edit_start = Some((p.id.clone(), p.message.clone()));
+            }
+            if mine && hover_button(ui, "Delete") {
+                action.delete = Some(p.id.clone());
             }
         }
     }
@@ -734,6 +845,13 @@ struct App {
     seen_files: std::cell::RefCell<Vec<String>>,
     /// The picture shown larger, if any.
     viewer: Option<FileInfo>,
+    /// The message being edited (post id, text so far), and the message waiting for a delete confirmation.
+    editing: std::cell::RefCell<Option<(String, String, bool)>>,
+    confirm_delete: Option<String>,
+    /// The text of messages with an edit in flight, to put back if the server refuses.
+    edit_backup: HashMap<String, String>,
+    /// Ids deleted in this channel since it was opened: a refetch that started before the delete must not bring them back.
+    deleted: std::collections::HashSet<String>,
     frame: u64,
     want_avatars: std::cell::RefCell<Vec<String>>,
     /// Heights of message rows from the last frame, so rows far off screen are skipped instead of laid out.
@@ -821,6 +939,10 @@ impl App {
             want_files: Default::default(),
             seen_files: Default::default(),
             viewer: None,
+            editing: Default::default(),
+            confirm_delete: None,
+            edit_backup: HashMap::new(),
+            deleted: Default::default(),
             frame: 0,
             want_avatars: Default::default(),
             row_heights: HashMap::new(),
@@ -887,6 +1009,8 @@ impl App {
         self.want_files.borrow_mut().clear();
         self.seen_files.borrow_mut().clear();
         self.viewer = None;
+        *self.editing.borrow_mut() = None;
+        self.confirm_delete = None;
         self.want_avatars.borrow_mut().clear();
         *self.md.borrow_mut() = Default::default(); // the previous user's message text must not linger in memory
         self.live = true;
@@ -941,6 +1065,62 @@ impl App {
         }
     }
 
+    /// The Save of the editor: send the edit if it changed, close it if it did not, refuse an empty one (that is what Delete is for).
+    /// The new text is shown at once (the old text is kept to put back if the server refuses), so the message cannot be edited again
+    /// from stale text while the request is in flight.
+    fn finish_edit(&mut self, id: String, text: String) {
+        let original = self.posts.iter().chain(self.thread.iter().flat_map(|t| t.posts.iter())).find(|p| p.id == id).map(|p| p.message.clone());
+        if text.trim().is_empty() {
+            self.status = "A message cannot be empty. Use Delete to remove it.".into();
+        } else if original.as_deref() == Some(text.as_str()) {
+            *self.editing.borrow_mut() = None;
+        } else {
+            *self.editing.borrow_mut() = None;
+            self.status.clear();
+            if let Some(o) = original {
+                self.edit_backup.insert(id.clone(), o);
+            }
+            set_message(&mut self.posts, &id, &text);
+            if let Some(t) = self.thread.as_mut() {
+                set_message(&mut t.posts, &id, &text);
+            }
+            self.cmd(Cmd::EditPost { id, message: text });
+        }
+    }
+
+    fn show_delete_confirm(&mut self, ui: &mut egui::Ui) {
+        let Some(id) = self.confirm_delete.clone() else { return };
+        let mut decision = None;
+        let resp = egui::Modal::new(ui.make_persistent_id("confirm_delete"))
+            .frame(egui::Frame::new().fill(PANEL).stroke(Stroke::new(1.0, BORDER)).corner_radius(12).inner_margin(Margin::same(16)))
+            .show(ui.ctx(), |ui| {
+                ui.label(RichText::new("Delete this message?").strong().size(16.0));
+                let preview = self.posts.iter().chain(self.thread.iter().flat_map(|t| t.posts.iter())).find(|p| p.id == id).map(|p| notify::preview(&p.message, 80));
+                if let Some(text) = preview {
+                    ui.label(RichText::new(format!("“{text}”")).color(BODY));
+                }
+                ui.label(RichText::new("It is removed for everyone and cannot be undone.").color(MUTED));
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if ui.button("Cancel").clicked() {
+                        decision = Some(false);
+                    }
+                    if ui.add(egui::Button::new(RichText::new("Delete").color(Color32::WHITE).strong()).fill(Color32::from_rgb(0xc0, 0x39, 0x2b))).clicked() {
+                        decision = Some(true);
+                    }
+                });
+            });
+        match decision {
+            Some(true) => {
+                self.cmd(Cmd::DeletePost(id));
+                self.confirm_delete = None;
+            }
+            Some(false) => self.confirm_delete = None,
+            None if resp.should_close() => self.confirm_delete = None,
+            None => {}
+        }
+    }
+
     /// The larger view of a picture: a window over everything, Esc or a click outside closes it.
     fn show_viewer(&mut self, ui: &mut egui::Ui) {
         let Some(f) = self.viewer.clone() else { return };
@@ -992,6 +1172,8 @@ impl App {
         }
         self.unknown_channels.clear();
         self.close_thread();
+        *self.editing.borrow_mut() = None;
+        self.confirm_delete = None;
         self.team = i;
         self.channels.clear();
         self.current = None;
@@ -1019,6 +1201,10 @@ impl App {
 
     fn open_channel(&mut self, id: String) {
         self.close_thread();
+        *self.editing.borrow_mut() = None;
+        self.confirm_delete = None;
+        self.edit_backup.clear();
+        self.deleted.clear();
         self.counted_replies.clear();
         if let Some(cur) = self.current.take() {
             self.drafts.insert(cur, std::mem::take(&mut self.draft));
@@ -1268,6 +1454,62 @@ impl App {
                         }
                     }
                 }
+                Evt::PostEdited(p) => {
+                    self.edit_backup.remove(&p.id); // confirmed
+                    // someone else changed the message that is open in the editor: say so, the user's text is kept
+                    let others_edit = self.editing.borrow().as_ref().is_some_and(|(id, ..)| *id == p.id) && self.posts.iter().chain(self.thread.iter().flat_map(|t| t.posts.iter())).any(|x| x.id == p.id && x.edit_at != p.edit_at);
+                    if others_edit {
+                        self.status = "This message was changed by someone else while you were editing it; saving will replace their change.".into();
+                    }
+                    let in_channel = apply_edit(&mut self.posts, &p);
+                    let in_thread = self.thread.as_mut().is_some_and(|t| apply_edit(&mut t.posts, &p));
+                    if in_channel || in_thread {
+                        self.row_heights.remove(&p.id);
+                    }
+                }
+                Evt::PostDeleted(id, event_root) => {
+                    self.deleted.insert(id.clone());
+                    self.edit_backup.remove(&id);
+                    // a deleted reply lowers its root's reply count (the event carries the root even when the reply is not loaded)
+                    let known_root = self.posts.iter().chain(self.thread.iter().flat_map(|t| t.posts.iter())).find(|p| p.id == id).map(|p| p.root_id.clone());
+                    let root = if event_root.is_empty() { known_root.unwrap_or_default() } else { event_root };
+                    if !root.is_empty() {
+                        self.counted_replies.remove(&id);
+                        if let Some(r) = self.posts.iter_mut().find(|p| p.id == root) {
+                            r.reply_count = r.reply_count.saturating_sub(1);
+                        }
+                    }
+                    apply_delete(&mut self.posts, &id);
+                    if self.thread.as_ref().is_some_and(|t| t.root == id) {
+                        self.close_thread();
+                    } else if let Some(t) = self.thread.as_mut() {
+                        apply_delete(&mut t.posts, &id);
+                    }
+                    self.row_heights.remove(&id);
+                    self.prepared.borrow_mut().remove(&id);
+                    if self.editing.borrow().as_ref().is_some_and(|(e, ..)| *e == id) {
+                        *self.editing.borrow_mut() = None;
+                        self.status = "The message you were editing was deleted.".into();
+                    }
+                    if self.confirm_delete.as_deref() == Some(id.as_str()) {
+                        self.confirm_delete = None;
+                    }
+                }
+                Evt::EditFailed { id, message, error } => {
+                    // put the old text back (the new one was shown optimistically)
+                    if let Some(original) = self.edit_backup.remove(&id) {
+                        set_message(&mut self.posts, &id, &original);
+                        if let Some(t) = self.thread.as_mut() {
+                            set_message(&mut t.posts, &id, &original);
+                        }
+                    }
+                    let on_screen = self.posts.iter().chain(self.thread.iter().flat_map(|t| t.posts.iter())).any(|p| p.id == id);
+                    let reopen = on_screen && self.editing.borrow().is_none();
+                    if reopen {
+                        *self.editing.borrow_mut() = Some((id, message.clone(), true)); // give the user's text back
+                    }
+                    self.status = edit_failure_message(&error, &message, reopen);
+                }
                 Evt::NamesFailed(ids) => {
                     for id in ids {
                         self.asked.remove(&id);
@@ -1315,8 +1557,12 @@ impl App {
                         self.post_cap = MAX_POSTS;
                         self.row_heights.clear();
                     }
-                    // keep live posts that arrived while the list was loading
-                    self.posts = merge_posts(p, std::mem::take(&mut self.posts), self.post_cap);
+                    // posts deleted meanwhile must not come back from a fetch that started before the delete
+                    let mut p = p;
+                    p.retain(|x| !self.deleted.contains(&x.id));
+                    // keep live posts that arrived while the list was loading, drop ones deleted while we were disconnected
+                    let held = reconcile(std::mem::take(&mut self.posts), &p);
+                    self.posts = merge_posts(p, held, self.post_cap);
                 }
                 // Only the answer to the request we are waiting for: a late page from before a channel switch would leave a hole.
                 Evt::Older(ch, before, p) if self.loading_older.as_deref() == Some(before.as_str()) && self.current.as_deref() == Some(&ch) => {
@@ -1325,6 +1571,8 @@ impl App {
                     self.counted_replies.extend(p.iter().filter(|x| !x.root_id.is_empty()).map(|x| x.id.clone()));
                     self.row_heights.clear(); // the old first post may have gained a day divider
                     self.post_cap = usize::MAX; // never trim away what the user asked for (bounded by how far they scroll back)
+                    let mut p = p;
+                    p.retain(|x| !self.deleted.contains(&x.id));
                     self.posts = merge_posts(p, std::mem::take(&mut self.posts), self.post_cap);
                 }
                 Evt::OlderFailed(ch, before, error) if self.loading_older.as_deref() == Some(before.as_str()) && self.current.as_deref() == Some(&ch) => {
@@ -1334,7 +1582,10 @@ impl App {
                 Evt::ThreadPosts(root, p) => {
                     if let Some(th) = self.thread.as_mut().filter(|t| t.root == root) {
                         th.error.clear();
-                        th.posts = merge_posts(p, std::mem::take(&mut th.posts), usize::MAX);
+                        let mut p = p;
+                        p.retain(|x| !self.deleted.contains(&x.id));
+                        let held = reconcile(std::mem::take(&mut th.posts), &p);
+                        th.posts = merge_posts(p, held, usize::MAX);
                     }
                 }
                 Evt::ThreadFailed(root, error) => {
@@ -1585,6 +1836,7 @@ impl App {
         let mut ask = vec![];
         let mut open_thread = None;
         let mut view_image: Option<FileInfo> = None;
+        let mut actions: Vec<PostAction> = vec![];
         let mut close_thread = false;
         let mut load_older = false;
         let mut reply: Option<(String, String, String)> = None;
@@ -1622,13 +1874,11 @@ impl App {
                 });
                 egui::ScrollArea::vertical().id_salt("thread_scroll").stick_to_bottom(true).auto_shrink(false).show(ui, |ui| {
                     egui::Frame::new().inner_margin(Margin::symmetric(18, 12)).show(ui, |ui| {
-                        let view = PostView { names: &self.names, me: &me_id, md: &self.md, prepared: &self.prepared, avatars: &self.avatars, want_avatars: &self.want_avatars, files: &self.files, want_files: &self.want_files, seen_files: &self.seen_files };
+                        let view = PostView { names: &self.names, me: &me_id, md: &self.md, prepared: &self.prepared, avatars: &self.avatars, want_avatars: &self.want_avatars, files: &self.files, want_files: &self.want_files, seen_files: &self.seen_files, editing: &self.editing, modal_open: self.switcher.is_some() || self.viewer.is_some() || self.confirm_delete.is_some() };
                         let mut prev: Option<&Post> = None;
                         for p in th.posts.iter().filter(|p| !p.is_system()) {
                             let grouped = prev.is_some_and(|q| q.user_id == p.user_id && p.create_at.saturating_sub(q.create_at) < 300_000);
-                            if let Some(f) = draw_post(ui, p, grouped, &view, &mut ask, false).image {
-                                view_image = Some(f);
-                            }
+                            actions.push(draw_post(ui, p, grouped, &view, &mut ask, false));
                             ui.add_space(if grouped { 2.0 } else { 12.0 });
                             prev = Some(p);
                         }
@@ -1687,7 +1937,7 @@ impl App {
                 ui.centered_and_justified(|ui| ui.label(RichText::new("Pick a channel to start").size(18.0).color(MUTED)));
                 return;
             }
-            let view = PostView { names: &self.names, me: self.me.as_ref().map_or("", |m| m.id.as_str()), md: &self.md, prepared: &self.prepared, avatars: &self.avatars, want_avatars: &self.want_avatars, files: &self.files, want_files: &self.want_files, seen_files: &self.seen_files };
+            let view = PostView { names: &self.names, me: self.me.as_ref().map_or("", |m| m.id.as_str()), md: &self.md, prepared: &self.prepared, avatars: &self.avatars, want_avatars: &self.want_avatars, files: &self.files, want_files: &self.want_files, seen_files: &self.seen_files, editing: &self.editing, modal_open: self.switcher.is_some() || self.viewer.is_some() || self.confirm_delete.is_some() };
             egui::ScrollArea::vertical().id_salt("channel_scroll").stick_to_bottom(true).auto_shrink(false).show(ui, |ui| {
                 if self.more_history {
                     ui.vertical_centered(|ui| {
@@ -1723,19 +1973,33 @@ impl App {
                     }
                     let grouped = !new_day && prev.is_some_and(|q| q.user_id == p.user_id && p.create_at.saturating_sub(q.create_at) < 300_000);
                     // a stable id per post, so widget state (code-block scrolling, copy buttons) does not shift when rows are culled
-                    let action = ui.push_id(&p.id, |ui| draw_post(ui, p, grouped, &view, &mut ask, true)).inner;
-                    if action.thread.is_some() {
-                        open_thread = action.thread;
-                    }
-                    if action.image.is_some() {
-                        view_image = action.image;
-                    }
+                    actions.push(ui.push_id(&p.id, |ui| draw_post(ui, p, grouped, &view, &mut ask, true)).inner);
                     ui.add_space(if grouped { 2.0 } else { 14.0 });
                     self.row_heights.insert(p.id.clone(), ui.cursor().top() - row_top);
                     prev = Some(p);
                 }
             });
         });
+        for a in actions {
+            if a.thread.is_some() {
+                open_thread = a.thread;
+            }
+            if a.image.is_some() {
+                view_image = a.image;
+            }
+            if let Some((id, text)) = a.edit_start {
+                *self.editing.borrow_mut() = Some((id, text, true));
+            }
+            if a.edit_cancel {
+                *self.editing.borrow_mut() = None;
+            }
+            if let Some((id, text)) = a.edit_save {
+                self.finish_edit(id, text);
+            }
+            if let Some(id) = a.delete {
+                self.confirm_delete = Some(id);
+            }
+        }
         if load_older
             && self.loading_older.is_none()
             && let (Some(channel), Some(before)) = (self.current.clone(), oldest_id(&self.posts).map(String::from))
@@ -1784,6 +2048,7 @@ impl App {
             self.viewer = Some(f);
         }
         self.show_viewer(ui);
+        self.show_delete_confirm(ui);
 
         if toggle_alerts {
             self.alerts = !self.alerts;
@@ -1901,8 +2166,8 @@ mod tests {
             });
             for (_, deltas) in &out.textures_delta.set {
                 for d in deltas {
-                    if let egui::ImageData::Color(img) = &d.image {
-                        coloured += img
+                    let egui::ImageData::Color(img) = &d.image;
+                    coloured += img
                             .pixels()
                             .iter()
                             .filter(|p| {
@@ -1910,7 +2175,6 @@ mod tests {
                                 a > 20 && (r.abs_diff(g) > 12 || g.abs_diff(b) > 12 || r.abs_diff(b) > 12)
                             })
                             .count();
-                    }
                 }
             }
             out.textures_delta.clear(); // we are not a renderer: nothing to upload
@@ -1920,6 +2184,43 @@ mod tests {
             return;
         }
         assert!(coloured > 500, "expected colour pixels from the emoji, got {coloured}");
+    }
+
+    #[test]
+    fn edits_and_deletes_apply_once_and_only_where_the_post_is() {
+        let mut posts = vec![post("a", "", 1), post("b", "", 2), post("r", "a", 3)];
+        posts[0].reply_count = 4;
+        let mut edited = post("a", "", 1);
+        edited.message = "changed".into();
+        edited.edit_at = 99;
+        edited.reply_count = 0; // the server copy may lack what we hold
+        assert!(apply_edit(&mut posts, &edited));
+        assert!(apply_edit(&mut posts, &edited)); // our own request and the live echo: same result
+        assert_eq!((posts[0].message.as_str(), posts[0].edit_at, posts[0].reply_count), ("changed", 99, 4));
+        assert!(!apply_edit(&mut posts, &post("zzz", "", 5))); // not in this list
+        assert!(apply_delete(&mut posts, "b"));
+        assert!(!apply_delete(&mut posts, "b"));
+        assert!(apply_delete(&mut posts, "a")); // a deleted root takes its replies with it
+        assert!(posts.is_empty());
+    }
+
+    #[test]
+    fn a_refetch_drops_posts_deleted_meanwhile_but_keeps_older_and_newer_ones() {
+        let held = vec![post("old", "", 1), post("gone", "", 18), post("kept", "", 15), post("live", "", 90)];
+        let page = [post("kept", "", 15), post("x", "", 20), post("y", "", 30)];
+        let ids: Vec<String> = reconcile(held, &page).into_iter().map(|p| p.id).collect();
+        assert_eq!(ids, ["old", "kept", "live"]); // "gone" sits inside the page's time range but is not in it: deleted
+        assert_eq!(reconcile(vec![post("a", "", 1)], &[]).len(), 1); // an empty fetch says nothing
+    }
+
+    #[test]
+    fn failed_edits_report_the_reason_and_never_lose_the_text() {
+        assert_eq!(edit_failure_message("403: no permission", "my text", true), "Could not save your edit: 403: no permission");
+        assert!(edit_failure_message("403: no permission", "my text", false).contains("my text")); // the editor could not be reopened
+        let mut posts = vec![post("a", "", 1)];
+        set_message(&mut posts, "a", "shown at once");
+        assert_eq!(posts[0].message, "shown at once");
+        set_message(&mut posts, "nobody", "ignored");
     }
 
     #[test]
