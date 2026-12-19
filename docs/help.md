@@ -11,7 +11,7 @@
 
 If your account signs in with Google, GitLab or SAML it has no password. Click **Use a personal access token instead**, and enter the server and a token. To make one, open Mattermost in a browser: **Profile > Security > Personal Access Tokens > Create Token** (if you do not see it, your administrator has not turned tokens on). Copy the token when it is shown; Mattermost shows it only once.
 
-- The token is masked and, with **Stay signed in**, kept in your system keychain like a session. It is never written to the settings file.
+- The token is masked and, with **Stay signed in**, kept in your system keychain (or in the development session file) like a session. It is never written to the settings file.
 - **Sign out** removes the token from this computer only. It does **not** revoke the token on the server, because the token belongs to your account; revoke it in the same Mattermost settings page if you no longer want it to work.
 - The next launch opens in token mode and signs in automatically. Tokens do not expire; if one is rejected the app says so and keeps it until you enter a new one.
 - The keychain keeps one sign-in per server: logging in with a password (or without "Stay signed in") replaces or removes a saved token.
@@ -20,9 +20,13 @@ If your account signs in with Google, GitLab or SAML it has no password. Click *
 
 matterless trusts the same certificates your computer does, for both normal requests and live updates. A server whose certificate was signed by your company's own authority works as long as that authority is installed on this computer (on a Mac: Keychain Access, set to "Always Trust"). There is deliberately no option to ignore certificate errors: if the server's certificate is expired, self-signed or for a different name, the connection is refused and you should ask whoever runs the server.
 
+### Development mode: keep the sign-in in a file
+
+Starting the app with `MATTERLESS_TOKEN_FILE=1` stores the sign-in in `session.json` in the settings folder (owner-only permissions) instead of the keychain, so a rebuilt development binary never triggers a keychain prompt. The file holds a live session token, so treat it like a password: only for development, because any program running as you can read it, which the keychain would not allow. **Sign out** removes the token from it; or delete `session.json` yourself (in `~/Library/Application Support/matterless/` on a Mac), and delete it when you stop using the variable. A damaged `session.json` is reported, not overwritten. It is off unless you set the variable, and nothing in the app can turn it on. In this project folder a git-ignored `.cargo/config.toml` can set it for every `cargo run`.
+
 ### Staying signed in
 
-**Stay signed in on this computer** is on by default. It saves your server and username, plus a session token in your system keychain. Next time you open matterless it signs you in without asking.
+**Stay signed in on this computer** is on by default. It saves your server and username, plus a session token in your system keychain (or, in development mode, the session file). Next time you open matterless it signs you in without asking.
 
 - Your password and MFA code are never saved.
 - Untick the box before logging in to be asked every time.
@@ -98,4 +102,5 @@ Files and inline images, `@mention` highlighting, a dock/taskbar badge, clicking
 | No messages appear live | The app checks the live connection every 30 seconds and reconnects after about 90 seconds of silence (for example after your laptop sleeps). Once the new connection is working it refreshes the channel list, unread counts and the open channel. |
 | "The server ended your session" | Your session was revoked or expired while the app was open. Log in again. |
 | "use https://" | The app refuses to send your password over plain http. Use the `https://` address. |
+| macOS asks for the keychain password and it is rejected | The keychain's password has drifted from your Mac password. Two ways around it, both for development: `MATTERLESS_NO_KEYCHAIN=1 cargo run` makes the app never touch the keychain ("Stay signed in" becomes unavailable and you log in each time); `MATTERLESS_TOKEN_FILE=1 cargo run` keeps the sign-in in a private file instead (see "Development mode: keep the sign-in in a file" above). To remove an old saved sign-in from the keychain, run `security delete-generic-password -s matterless -a <your server address>` in Terminal (leave out `-a ...` to remove whichever matterless item is found first). Signing out or logging in while the keychain is off cannot touch an old keychain item, so the settings are changed to "do not stay signed in" instead, to make sure a later normal launch cannot resume that old sign-in; tick the box again after logging in normally. A normal sign-out also removes a sign-in left in the session file. |
 | Asked about the keychain on every launch | Choose **Always Allow**. A rebuilt development version may ask again. |
