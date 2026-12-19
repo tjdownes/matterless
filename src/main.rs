@@ -18,7 +18,8 @@ use std::{
 
 enum Cmd {
     Login { url: String, user: String, pass: String, mfa: String },
-    Resume { url: String, token: String },
+    LoginToken { url: String, token: String },
+    Resume { url: String, token: String, pat: bool },
     Logout,
     Channels(String),
     Posts(String),
@@ -34,7 +35,7 @@ enum Cmd {
 enum Evt {
     Session { server: String, token: String },
     /// A saved token was rejected (`expired`) or could not be tried (offline etc.).
-    ResumeFailed { url: String, error: String, expired: bool },
+    ResumeFailed { url: String, error: String, expired: bool, pat: bool },
     /// The server accepted nothing: give the text back so it is not lost.
     SendFailed { channel: String, root: String, msg: String, error: String },
     ThreadPosts(String, Vec<Post>),
@@ -77,6 +78,8 @@ impl Out {
 struct Session {
     client: Client,
     stop: Arc<AtomicBool>,
+    /// Signed in with a personal access token: it belongs to the user's account, so never log it out on the server.
+    pat: bool,
 }
 
 fn worker(rx: Receiver<Cmd>, out: Out) {
@@ -91,13 +94,15 @@ fn worker(rx: Receiver<Cmd>, out: Out) {
 fn stop_session(sess: &mut Option<Session>) {
     if let Some(s) = sess.take() {
         s.stop.store(true, Ordering::Relaxed);
-        let _ = s.client.logout(); // best effort: if offline, the token simply stays valid until it expires
+        if !s.pat {
+            let _ = s.client.logout(); // best effort: if offline, the token simply stays valid until it expires
+        }
     }
 }
 
 /// Load the account, then start the live connection. Fails on an expired token before anything is shown.
-fn start(c: Client, revoke_on_failure: bool, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn Error>> {
-    let r = start_inner(c.clone(), sess, out);
+fn start(c: Client, revoke_on_failure: bool, pat: bool, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn Error>> {
+    let r = start_inner(c.clone(), pat, sess, out);
     // For a fresh login, don't leave a live token on the server when we could not finish signing in.
     // Never for a resumed token: a network blip must not destroy a session that is still valid.
     if r.is_err() && revoke_on_failure {
@@ -106,9 +111,16 @@ fn start(c: Client, revoke_on_failure: bool, sess: &mut Option<Session>, out: &O
     r
 }
 
-fn start_inner(c: Client, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn Error>> {
+fn start_inner(c: Client, pat: bool, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn Error>> {
     stop_session(sess); // a second login must not leave the first session's socket running
-    out.send(Evt::Me(c.me()?));
+    let me = c.me().map_err(|e| -> Box<dyn Error> {
+        if pat && is_unauthorized(e.as_ref()) {
+            "Token rejected: it may be wrong or revoked, or your administrator may have turned personal access tokens off.".into()
+        } else {
+            e
+        }
+    })?;
+    out.send(Evt::Me(me));
     out.send(Evt::Teams(c.teams()?));
     let stop = Arc::new(AtomicBool::new(false));
     let (c2, o2, s2) = (c.clone(), out.clone(), stop.clone());
@@ -128,16 +140,26 @@ fn start_inner(c: Client, sess: &mut Option<Session>, out: &Out) -> Result<(), B
         })
     });
     out.send(Evt::Session { server: c.base().to_string(), token: c.token().to_string() });
-    *sess = Some(Session { client: c, stop });
+    *sess = Some(Session { client: c, stop, pat });
     Ok(())
 }
 
 fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn Error>> {
     match cmd {
-        Cmd::Login { url, user, pass, mfa } => return start(Client::login(&url, &user, &pass, &mfa)?, true, sess, out),
-        Cmd::Resume { url, token } => {
-            if let Err(e) = Client::from_token(&url, &token).and_then(|c| start(c, false, sess, out)) {
-                out.send(Evt::ResumeFailed { url, expired: is_unauthorized(e.as_ref()), error: e.to_string() });
+        Cmd::Login { url, user, pass, mfa } => return start(Client::login(&url, &user, &pass, &mfa)?, true, false, sess, out),
+        Cmd::LoginToken { url, token } => {
+            let token = token.trim();
+            if token.is_empty() {
+                return Err("Enter your personal access token.".into());
+            }
+            if token.chars().any(char::is_whitespace) {
+                return Err("A token has no spaces or line breaks: check what you pasted.".into());
+            }
+            return start(Client::from_token(&url, token)?, false, true, sess, out);
+        }
+        Cmd::Resume { url, token, pat } => {
+            if let Err(e) = Client::from_token(&url, &token).and_then(|c| start(c, false, pat, sess, out)) {
+                out.send(Evt::ResumeFailed { url, pat, expired: is_unauthorized(e.as_ref()), error: e.to_string() });
             }
             return Ok(());
         }
@@ -184,7 +206,7 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
                 Err(_) => out.send(Evt::NamesFailed(ids)),
             }
         }
-        Cmd::Login { .. } | Cmd::Resume { .. } | Cmd::Logout => unreachable!(),
+        Cmd::Login { .. } | Cmd::LoginToken { .. } | Cmd::Resume { .. } | Cmd::Logout => unreachable!(),
     }
     Ok(())
 }
@@ -449,7 +471,7 @@ fn day_divider(ui: &mut egui::Ui, text: &str) {
 
 fn field(ui: &mut egui::Ui, label: &str, text: &mut String, password: bool) -> egui::Response {
     ui.label(RichText::new(label).size(12.0).color(MUTED));
-    let r = ui.add(egui::TextEdit::singleline(text).password(password).desired_width(f32::INFINITY).margin(Margin::symmetric(12, 11)));
+    let r = ui.add(egui::TextEdit::singleline(text).id_salt(label).password(password).desired_width(f32::INFINITY).margin(Margin::symmetric(12, 11)));
     ui.add_space(8.0);
     r
 }
@@ -478,6 +500,10 @@ struct App {
     stay: bool,
     /// A login or resume is in flight; the button is disabled so it cannot be sent twice.
     busy: bool,
+    /// The login screen shows the personal-access-token form; `token_login` is how the current/last session signed in.
+    use_token: bool,
+    pat: String,
+    token_login: bool,
     ctx: egui::Context,
     thread: Option<Thread>,
     /// Earlier history may exist (the last page was full) / a page is being fetched / the first page has been seen.
@@ -558,6 +584,9 @@ impl App {
             unread: HashMap::new(),
             stay: cfg.stay_signed_in,
             busy: false,
+            use_token: cfg.token_login,
+            pat: String::new(),
+            token_login: cfg.token_login,
             ctx,
             thread: None,
             more_history: false,
@@ -582,10 +611,12 @@ impl App {
         };
         if cfg.stay_signed_in {
             match store::token_get(&cfg.server) {
-                Ok(Some(token)) => {
+                Ok(Some((token, pat))) => {
                     app.busy = true;
                     app.status = "signing in…".into();
-                    app.cmd(Cmd::Resume { url: cfg.server, token });
+                    app.use_token = pat;
+                    app.token_login = pat;
+                    app.cmd(Cmd::Resume { url: cfg.server, token, pat });
                 }
                 Ok(None) => {}
                 Err(e) => app.status = e,
@@ -623,6 +654,10 @@ impl App {
 
     fn cmd(&self, c: Cmd) {
         let _ = self.tx.send(c);
+    }
+
+    fn config(&self, server: &str) -> Config {
+        Config { server: server.to_string(), username: self.user.clone(), stay_signed_in: self.stay, notifications: self.alerts, token_login: self.token_login }
     }
 
     fn my_id(&self) -> &str {
@@ -868,17 +903,21 @@ impl App {
                     if !old.is_empty() && old != server {
                         problems.extend(store::token_clear(&old).err()); // do not leave the previous server's token behind
                     }
-                    problems.extend(Config { server: server.clone(), username: self.user.clone(), stay_signed_in: self.stay, notifications: self.alerts }.save().err());
-                    let r = if self.stay { store::token_set(&server, &token) } else { store::token_clear(&server) };
+                    problems.extend(self.config(&server).save().err());
+                    let r = if self.stay { store::token_set(&server, &token, self.token_login) } else { store::token_clear(&server) };
                     problems.extend(r.err());
                     if !problems.is_empty() {
                         self.status = problems.join("; ");
                     }
                     self.server = server;
                 }
-                Evt::ResumeFailed { url, error, expired } => {
+                Evt::ResumeFailed { url, error, expired, pat } => {
                     self.busy = false;
-                    if expired {
+                    if expired && pat {
+                        // A personal access token does not expire: 401 means revoked, tokens switched off, or a proxy hiccup.
+                        // Keep it (Mattermost shows a token only once); entering a new one replaces it.
+                        self.status = "Your personal access token was rejected: it may have been revoked, or your administrator turned tokens off. Enter a new one to sign in.".into();
+                    } else if expired {
                         self.status = store::token_clear(&url).err().unwrap_or_else(|| "Your session expired. Please log in again.".into());
                     } else {
                         self.status = error;
@@ -1020,26 +1059,49 @@ impl App {
     fn login_screen(&mut self, ui: &mut egui::Ui) {
         egui::CentralPanel::default().show(ui, |ui| {
             ui.vertical_centered(|ui| {
-                ui.add_space((ui.available_height() - 470.0).max(0.0) / 2.0);
-                ui.allocate_ui(vec2(380.0, 470.0), |ui| {
+                ui.add_space((ui.available_height() - 540.0).max(0.0) / 2.0);
+                ui.allocate_ui(vec2(380.0, 540.0), |ui| {
                     ui.with_layout(egui::Layout::top_down(egui::Align::LEFT), |ui| {
                         ui.label(RichText::new("matterless").size(26.0).strong());
                         ui.add_space(4.0);
-                        ui.label(RichText::new("Sign in to your Mattermost server. Your password is only sent to the server you enter.").color(MUTED));
+                        let intro = if self.use_token {
+                            "Sign in with a personal access token: create one in Mattermost under Profile > Security > Personal Access Tokens (your administrator must allow them). Use this if your account signs in with Google, GitLab or SAML."
+                        } else {
+                            "Sign in to your Mattermost server. Your password is only sent to the server you enter."
+                        };
+                        ui.label(RichText::new(intro).color(MUTED));
                         ui.add_space(18.0);
                         field(ui, "Server", &mut self.url, false);
-                        field(ui, "Username or email", &mut self.user, false);
-                        let pw = field(ui, "Password", &mut self.pass, true);
-                        let mf = field(ui, "MFA code (if enabled)", &mut self.mfa, false);
+                        let enter_field = if self.use_token {
+                            field(ui, "Personal access token", &mut self.pat, true)
+                        } else {
+                            field(ui, "Username or email", &mut self.user, false);
+                            let pw = field(ui, "Password", &mut self.pass, true);
+                            let mf = field(ui, "MFA code (if enabled)", &mut self.mfa, false);
+                            if pw.lost_focus() { pw } else { mf }
+                        };
                         ui.checkbox(&mut self.stay, "Stay signed in on this computer");
                         ui.add_space(8.0);
                         let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
                         let btn = egui::Button::new(RichText::new("Log in").color(ON_ACCENT).strong()).fill(ACCENT).min_size(vec2(ui.available_width(), 44.0));
-                        if (ui.add_enabled(!self.busy, btn).clicked() || ((pw.lost_focus() || mf.lost_focus()) && enter)) && !self.busy {
+                        let pressed_enter = enter && enter_field.lost_focus();
+                        if (ui.add_enabled(!self.busy, btn).clicked() || pressed_enter) && !self.busy {
                             self.busy = true;
                             self.status = "logging in…".into();
-                            let (pass, mfa) = (std::mem::take(&mut self.pass), std::mem::take(&mut self.mfa));
-                            self.cmd(Cmd::Login { url: self.url.clone(), user: self.user.clone(), pass, mfa });
+                            self.token_login = self.use_token;
+                            if self.use_token {
+                                let token = std::mem::take(&mut self.pat);
+                                self.cmd(Cmd::LoginToken { url: self.url.clone(), token });
+                            } else {
+                                let (pass, mfa) = (std::mem::take(&mut self.pass), std::mem::take(&mut self.mfa));
+                                self.cmd(Cmd::Login { url: self.url.clone(), user: self.user.clone(), pass, mfa });
+                            }
+                        }
+                        ui.add_space(4.0);
+                        let switch = if self.use_token { "Use username and password instead" } else { "Use a personal access token instead" };
+                        if ui.link(switch).clicked() {
+                            self.use_token = !self.use_token;
+                            self.status.clear();
                         }
                         ui.add_space(8.0);
                         let col = if self.status.ends_with('…') { MUTED } else { Color32::from_rgb(0xff, 0x8f, 0x8f) };
@@ -1338,7 +1400,7 @@ impl eframe::App for App {
 
         if toggle_alerts {
             self.alerts = !self.alerts;
-            if let Err(e) = (Config { server: self.server.clone(), username: self.user.clone(), stay_signed_in: self.stay, notifications: self.alerts }).save() {
+            if let Err(e) = self.config(&self.server).save() {
                 self.status = e;
             }
         }
