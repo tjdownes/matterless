@@ -84,6 +84,6 @@ egui UI on the main thread; one worker thread does REST calls; one thread holds 
 
 ## Conventions & Patterns
 
-- Secrets: password and MFA code are never stored; the session token lives only in the keychain (`src/store.rs`).
+- Secrets: password and MFA code are never stored; the session token (or personal access token) lives in the OS keychain (`src/store.rs`), except in the explicit development opt-in `MATTERLESS_TOKEN_FILE=1` (owner-only `session.json`) or when `MATTERLESS_NO_KEYCHAIN=1` (nothing stored).
 - Palette and layout follow the design canvas; colors are constants at the top of the UI section of `src/main.rs`.
 - Pure logic gets unit tests next to it.
