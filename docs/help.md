@@ -67,6 +67,10 @@ You get a desktop notification when someone sends you a direct or group message 
 
 Not mirrored from the server: `@channel`/`@here`, custom keywords, per-channel mute. On macOS, notifications from the development build (`cargo run`) are attributed to Finder, because the app has no bundle identity yet; a packaged app will carry its own name and icon. If notifications are blocked or unavailable, nothing appears and the app is otherwise unaffected. On Linux, message text is shown as plain text, never as links or formatting.
 
+## Profile pictures
+
+People's profile pictures appear next to their messages, in threads and at the bottom of the sidebar. Until a picture arrives, or if it cannot be loaded, you see coloured initials instead. Pictures are fetched only from your own server, with your sign-in, at most 1 MB each, and only PNG or JPEG; anything else (or anything that claims to be enormous) is ignored and the initials stay. A picture is tried twice (once more after two seconds if the network hiccupped) and then left as initials until you sign in again; a changed picture also shows up the next time you sign in. Wide or tall pictures are cropped to a square.
+
 ## Formatted messages
 
 Messages are shown formatted: `**bold**`, `*italic*`, `` `code` ``, code blocks, lists, quotes, headings and links. `:smile:`-style emoji names turn into emoji (a few rare ones may show as an empty box because the built-in font lacks them; a name right after a `(`, `/` or a letter is left as typed, so links and times are never changed). Line breaks you type are kept.
@@ -91,7 +95,7 @@ If the live connection drops (your laptop slept, Wi-Fi changed, the server resta
 
 ## Not supported yet
 
-Files and inline images, message editing and deleting (edits and deletions made by others do not update until you reopen the channel), reactions, `@mention` highlighting, a notification for messages that arrived while you were offline (they do raise the unread badge), working live updates behind a web proxy (normal requests honour it, the live connection does not yet), a dock/taskbar badge, clicking a notification to open the channel, presence, multiple servers and a light theme. The plan is tracked in beads (`bd list`).
+Pictures inside messages and attached files, message editing and deleting (edits and deletions made by others do not update until you reopen the channel), reactions, `@mention` highlighting, a notification for messages that arrived while you were offline (they do raise the unread badge), working live updates behind a web proxy (normal requests honour it, the live connection does not yet), a dock/taskbar badge, clicking a notification to open the channel, presence, multiple servers and a light theme. The plan is tracked in beads (`bd list`).
 
 ## Troubleshooting
 
