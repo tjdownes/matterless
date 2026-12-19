@@ -105,8 +105,10 @@ struct Session {
     stop: Arc<AtomicBool>,
     /// Signed in with a personal access token: it belongs to the user's account, so never log it out on the server.
     pat: bool,
-    /// Profile pictures are fetched and decoded on their own thread so they never delay sends or reads.
+    /// Pictures are fetched and decoded on their own threads (avatars on one, attached pictures on the other) so they never delay sends or
+    /// reads, and a slow picture never holds up the avatars.
     media: Sender<Key>,
+    media_pictures: Sender<Key>,
 }
 
 fn worker(rx: Receiver<Cmd>, out: Out) {
@@ -125,6 +127,40 @@ fn stop_session(sess: &mut Option<Session>) {
             let _ = s.client.logout(); // best effort: if offline, the token simply stays valid until it expires
         }
     }
+}
+
+/// A thread that fetches and decodes pictures one at a time. Any failure (network, status, size, format, decoder limits) just means "no
+/// picture": the initials or file line stay. One retry for a network hiccup (not for a 4xx, which answers the same way again); a decoder
+/// panic (a bug in a library) counts as a failed picture, not a dead thread.
+fn spawn_media_thread(c: Client, out: Out, stop: Arc<AtomicBool>) -> Sender<Key> {
+    let (tx, rx) = channel::<Key>();
+    thread::spawn(move || {
+        for key in rx {
+            if stop.load(Ordering::Relaxed) {
+                break;
+            }
+            let fetch = |key: &Key| match key {
+                Key::Avatar(id) => c.avatar(id),
+                Key::Picture(id) => c.file_preview(id),
+            };
+            let fetched = fetch(&key).or_else(|e| {
+                if is_client_error(e.as_ref()) || is_unauthorized(e.as_ref()) {
+                    return Err(e);
+                }
+                thread::sleep(std::time::Duration::from_secs(1));
+                fetch(&key)
+            });
+            let decode = |bytes: &[u8]| match &key {
+                Key::Avatar(_) => media::decode_avatar(bytes),
+                Key::Picture(_) => media::decode_picture(bytes),
+            };
+            let picture = fetched.ok().and_then(|bytes| std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| decode(&bytes))).ok().and_then(Result::ok));
+            if !stop.load(Ordering::Relaxed) {
+                out.send(Evt::Picture(key, picture));
+            }
+        }
+    });
+    tx
 }
 
 /// Load the account, then start the live connection. Fails on an expired token before anything is shown.
@@ -170,38 +206,10 @@ fn start_inner(c: Client, pat: bool, sess: &mut Option<Session>, out: &Out) -> R
         })
     });
     out.send(Evt::Session { server: c.base().to_string(), token: c.token().to_string() });
-    let (media, media_rx) = channel::<Key>();
-    let (c3, o3, s3) = (c.clone(), out.clone(), stop.clone());
-    thread::spawn(move || {
-        for key in media_rx {
-            if s3.load(Ordering::Relaxed) {
-                break;
-            }
-            // Any failure (network, status, size, format, decoder limits) just means "no picture": the initials or file line stay.
-            // One retry for a network hiccup; a decoder panic (a bug in a library) counts as a failed picture, not a dead thread.
-            let fetch = |key: &Key| match key {
-                Key::Avatar(id) => c3.avatar(id),
-                Key::Picture(id) => c3.file_preview(id),
-            };
-            let fetched = fetch(&key).or_else(|e| {
-                // A 4xx (not found, forbidden) answers the same way again: don't hold up the others for it.
-                if is_client_error(e.as_ref()) || is_unauthorized(e.as_ref()) {
-                    return Err(e);
-                }
-                thread::sleep(std::time::Duration::from_secs(1));
-                fetch(&key)
-            });
-            let decode = |bytes: &[u8]| match &key {
-                Key::Avatar(_) => media::decode_avatar(bytes),
-                Key::Picture(_) => media::decode_picture(bytes),
-            };
-            let picture = fetched.ok().and_then(|bytes| std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| decode(&bytes))).ok().and_then(Result::ok));
-            if !s3.load(Ordering::Relaxed) {
-                o3.send(Evt::Picture(key, picture));
-            }
-        }
-    });
-    *sess = Some(Session { client: c, stop, pat, media });
+    // Avatars are small and many; attached pictures are big and slow. Separate threads so a slow picture never holds up the avatars.
+    let media = spawn_media_thread(c.clone(), out.clone(), stop.clone());
+    let media_pictures = spawn_media_thread(c.clone(), out.clone(), stop.clone());
+    *sess = Some(Session { client: c, stop, pat, media, media_pictures });
     Ok(())
 }
 
@@ -235,7 +243,8 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
     let c = &session.client;
     match cmd {
         Cmd::Media(key) => {
-            let _ = session.media.send(key);
+            let queue = if matches!(key, Key::Avatar(_)) { &session.media } else { &session.media_pictures };
+            let _ = queue.send(key);
         }
         Cmd::EditPost { id, message } => match c.edit_post(&id, &message) {
             Ok(p) => out.send(Evt::PostEdited(p)),
@@ -957,6 +966,8 @@ struct App {
     reactions_in_flight: ReactionTracker,
     /// The text of messages with an edit in flight, to put back if the server refuses.
     edit_backup: HashMap<String, String>,
+    /// Unsaved editor text kept when the channel or team is switched, by post id, offered again when that message is edited.
+    edit_stash: HashMap<String, String>,
     /// Ids deleted in this channel since it was opened: a refetch that started before the delete must not bring them back.
     deleted: std::collections::HashSet<String>,
     frame: u64,
@@ -1051,6 +1062,7 @@ impl App {
             picker: None,
             reactions_in_flight: ReactionTracker::default(),
             edit_backup: HashMap::new(),
+            edit_stash: HashMap::new(),
             deleted: Default::default(),
             frame: 0,
             want_avatars: Default::default(),
@@ -1121,6 +1133,12 @@ impl App {
         *self.editing.borrow_mut() = None;
         self.confirm_delete = None;
         self.picker = None;
+        self.reactions_in_flight = ReactionTracker::default();
+        self.row_heights.clear();
+        self.row_width = 0.0;
+        self.edit_backup.clear();
+        self.edit_stash.clear();
+        self.deleted.clear();
         self.want_avatars.borrow_mut().clear();
         *self.md.borrow_mut() = Default::default(); // the previous user's message text must not linger in memory
         self.live = true;
@@ -1188,7 +1206,7 @@ impl App {
             *self.editing.borrow_mut() = None;
             self.status.clear();
             if let Some(o) = original {
-                self.edit_backup.insert(id.clone(), o);
+                self.edit_backup.entry(id.clone()).or_insert(o); // keep the text from before the first of several quick edits
             }
             set_message(&mut self.posts, &id, &text);
             if let Some(t) = self.thread.as_mut() {
@@ -1341,9 +1359,11 @@ impl App {
             self.drafts.insert(cur, std::mem::take(&mut self.draft));
         }
         self.unknown_channels.clear();
+        self.drop_editor();
         self.close_thread();
-        *self.editing.borrow_mut() = None;
         self.confirm_delete = None;
+        self.picker = None;
+        self.viewer = None;
         self.team = i;
         self.channels.clear();
         self.current = None;
@@ -1369,9 +1389,19 @@ impl App {
         }
     }
 
+    /// Close the editor; unsaved changes are kept for the next time that message is edited.
+    fn drop_editor(&mut self) {
+        if let Some((id, text, _)) = self.editing.borrow_mut().take() {
+            let changed = self.posts.iter().chain(self.thread.iter().flat_map(|t| t.posts.iter())).find(|p| p.id == id).is_some_and(|p| p.message != text);
+            if changed && self.edit_stash.len() < 50 {
+                self.edit_stash.insert(id, text);
+            }
+        }
+    }
+
     fn open_channel(&mut self, id: String) {
+        self.drop_editor();
         self.close_thread();
-        *self.editing.borrow_mut() = None;
         self.confirm_delete = None;
         self.edit_backup.clear();
         self.deleted.clear();
@@ -1628,7 +1658,7 @@ impl App {
                 Evt::PostEdited(p) => {
                     self.edit_backup.remove(&p.id); // confirmed
                     // someone else changed the message that is open in the editor: say so, the user's text is kept
-                    let others_edit = self.editing.borrow().as_ref().is_some_and(|(id, ..)| *id == p.id) && self.posts.iter().chain(self.thread.iter().flat_map(|t| t.posts.iter())).any(|x| x.id == p.id && x.edit_at != p.edit_at);
+                    let others_edit = self.editing.borrow().as_ref().is_some_and(|(id, ..)| *id == p.id) && self.posts.iter().chain(self.thread.iter().flat_map(|t| t.posts.iter())).any(|x| x.id == p.id && x.edit_at != p.edit_at && x.message != p.message);
                     if others_edit {
                         self.status = "This message was changed by someone else while you were editing it; saving will replace their change.".into();
                     }
@@ -1639,12 +1669,17 @@ impl App {
                     }
                 }
                 Evt::PostDeleted(id, event_root) => {
-                    self.deleted.insert(id.clone());
+                    // Our own delete and its live echo both arrive: the second one must change nothing (not lower the reply count again).
+                    let first_time = self.deleted.insert(id.clone());
+                    if self.deleted.len() > 5000 {
+                        self.deleted.clear(); // events cover every channel; the set only needs to outlive a refetch in flight
+                        self.deleted.insert(id.clone());
+                    }
                     self.edit_backup.remove(&id);
                     // a deleted reply lowers its root's reply count (the event carries the root even when the reply is not loaded)
                     let known_root = self.posts.iter().chain(self.thread.iter().flat_map(|t| t.posts.iter())).find(|p| p.id == id).map(|p| p.root_id.clone());
                     let root = if event_root.is_empty() { known_root.unwrap_or_default() } else { event_root };
-                    if !root.is_empty() {
+                    if first_time && !root.is_empty() {
                         self.counted_replies.remove(&id);
                         if let Some(r) = self.posts.iter_mut().find(|p| p.id == root) {
                             r.reply_count = r.reply_count.saturating_sub(1);
@@ -2029,7 +2064,8 @@ impl App {
         let mut close_thread = false;
         let mut load_older = false;
         let mut reply: Option<(String, String, String)> = None;
-        let sw_open = self.switcher.is_some();
+        let sw_open = self.switcher.is_some() || self.viewer.is_some() || self.confirm_delete.is_some() || self.picker.is_some();
+        let any_modal = sw_open;
         let me_id = self.my_id().to_string();
         let chan_label = self.thread.as_ref().and_then(|th| self.channels.iter().find(|c| c.id == th.channel)).map(|c| format!("# {}", self.label(c))).unwrap_or_default();
         if let Some(th) = self.thread.as_mut() {
@@ -2103,7 +2139,7 @@ impl App {
                         let w = (ui.available_width() - 70.0).max(40.0);
                         // Enter sends, Shift+Enter is a newline.
                         let id = ui.make_persistent_id("composer");
-                        let enter = self.switcher.is_none() && ui.memory(|m| m.has_focus(id)) && ui.input_mut(|i| !i.modifiers.shift && i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
+                        let enter = !any_modal && ui.memory(|m| m.has_focus(id)) && ui.input_mut(|i| !i.modifiers.shift && i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
                         let r = ui.add(egui::TextEdit::multiline(&mut self.draft).id(id).frame(egui::Frame::NONE).desired_width(w).desired_rows(1).hint_text(hint));
                         let btn = egui::Button::new(RichText::new("Send").color(ON_ACCENT).strong()).fill(ACCENT);
                         if ui.add(btn).clicked() || enter {
@@ -2177,7 +2213,13 @@ impl App {
                 view_image = a.image;
             }
             if let Some((id, text)) = a.edit_start {
-                *self.editing.borrow_mut() = Some((id, text, true));
+                let busy_with_other = self.editing.borrow().as_ref().is_some_and(|(open, ..)| *open != id);
+                if busy_with_other {
+                    self.status = "Save or cancel the message you are editing first.".into(); // never throw away what the user typed
+                } else {
+                    let text = self.edit_stash.remove(&id).unwrap_or(text); // unsaved text from before a channel switch comes back
+                    *self.editing.borrow_mut() = Some((id, text, true));
+                }
             }
             if a.edit_cancel {
                 *self.editing.borrow_mut() = None;
@@ -2360,7 +2402,7 @@ mod tests {
             let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
                 ui.label(RichText::new("hi 😄 🎉 👍").size(32.0));
             });
-            for (_, deltas) in &out.textures_delta.set {
+            for deltas in out.textures_delta.set.values() {
                 for d in deltas {
                     let egui::ImageData::Color(img) = &d.image;
                     coloured += img

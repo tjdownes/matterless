@@ -20,7 +20,7 @@ Profile pictures appear next to messages (channel and thread panel) and in the s
 - **FR-001**: Avatars are fetched only from the signed-in server (`GET /api/v4/users/{id}/image`), with the session token, never from any other host.
 - **FR-002**: The response is capped at 1 MB; only PNG and JPEG are decoded; the decoder has hard limits (2048x2048 pixels, 32 MB of memory), so a small file that claims a huge picture is refused; pictures are scaled down to at most 96x96.
 - **FR-003**: Fetching and decoding run on a dedicated thread, never on the UI thread, and never block sending messages.
-- **FR-004**: A failure of any kind is silent for the user: one retry after 2 s for a failed fetch, never a retry loop; a decoder panic is contained and counts as a failed picture.
+- **FR-004**: A failure of any kind is silent for the user: one retry after 1 s for a failed fetch, never a retry loop; a decoder panic is contained and counts as a failed picture.
 - **FR-005**: Pictures are cropped to the middle square before scaling, so nothing is stretched.
 
 ## Out of scope

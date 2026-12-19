@@ -69,13 +69,13 @@ Not mirrored from the server: `@channel`/`@here`, custom keywords, per-channel m
 
 ## Profile pictures
 
-People's profile pictures appear next to their messages, in threads and at the bottom of the sidebar. Until a picture arrives, or if it cannot be loaded, you see coloured initials instead. Pictures are fetched only from your own server, with your sign-in, at most 1 MB each, and only PNG or JPEG; anything else (or anything that claims to be enormous) is ignored and the initials stay. A picture is tried twice (once more after two seconds if the network hiccupped) and then left as initials until you sign in again; a changed picture also shows up the next time you sign in. Wide or tall pictures are cropped to a square.
+People's profile pictures appear next to their messages, in threads and at the bottom of the sidebar. Until a picture arrives, or if it cannot be loaded, you see coloured initials instead. Pictures are fetched only from your own server, with your sign-in, at most 1 MB each, and only PNG or JPEG; anything else (or anything that claims to be enormous) is ignored and the initials stay. A picture is tried twice (once more after a second if the network hiccupped) and then left as initials until you sign in again; a changed picture also shows up the next time you sign in. Wide or tall pictures are cropped to a square.
 
 ## Attachments and pictures
 
 Pictures attached to a message are shown under it, scaled to fit (space is reserved straight away, with a "Loading picture…" box until the image arrives). Click a picture to see it larger; **Esc** or a click outside closes it. Other attachments (documents, archives, even videos for now) are listed as a plain line such as `File: report.pdf (1.2 MB)`; there is no download or upload button yet.
 
-Pictures are fetched only from your own server, with your sign-in, and only for pictures that are actually visible (scrolling away stops requests). They must be PNG or JPEG previews, at most 8 MB and 4096 pixels a side, and are shrunk to at most 1024 pixels. Anything else, or a failed load, falls back to the file line. The app keeps at most 16 decoded pictures in memory (pictures on screen are never dropped). Pictures that are only linked inside message text are never loaded automatically; they stay links.
+Pictures are fetched only from your own server, with your sign-in, and only for pictures that are actually visible (scrolling away stops requests that have not been sent yet; one that is already downloading finishes). They must be PNG or JPEG previews, at most 8 MB and 4096 pixels a side, and are shrunk to at most 1024 pixels. Anything else, or a failed load, falls back to the file line. The app keeps at most 16 decoded pictures in memory (pictures on screen are never dropped). Pictures that are only linked inside message text are never loaded automatically; they stay links.
 
 ## Formatted messages
 
@@ -91,7 +91,7 @@ A channel opens with its newest 60 messages. If there may be more, **Load earlie
 
 ## Editing and deleting your messages
 
-Hover over one of your own messages and use **Edit** or **Delete** (next to **Reply**). Edit turns the message into a text box: **Enter** saves, **Shift+Enter** adds a line, **Esc** cancels. If the server refuses the change, the box stays open with your text and the reason is shown. A message you changed is marked "(edited)". Delete asks for confirmation first and cannot be undone. When someone else edits or deletes a message, you see it change or disappear straight away, in the channel and in an open thread (deleting the first message of the open thread closes the panel). Editing other people's messages, even as an administrator, is not supported yet.
+Hover over one of your own messages and use **Edit** or **Delete** (next to **Reply**). Edit turns the message into a text box: **Enter** saves, **Shift+Enter** adds a line, **Esc** cancels. The new text shows at once. If the server refuses the change, the old text comes back, your text returns to the box (when the message is still on screen) and the reason is shown. You can edit only one message at a time: start another and you are asked to save or cancel the first. Unsaved changes survive switching channels and come back the next time you edit that message. A message you changed is marked "(edited)". Delete asks for confirmation first and cannot be undone. When someone else edits or deletes a message, you see it change or disappear straight away, in the channel and in an open thread (deleting the first message of the open thread closes the panel). Editing other people's messages, even as an administrator, is not supported yet.
 
 ## Reactions
 
