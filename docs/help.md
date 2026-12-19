@@ -16,7 +16,9 @@ If your account signs in with Google, GitLab or SAML it has no password. Click *
 - The next launch opens in token mode and signs in automatically. Tokens do not expire; if one is rejected the app says so and keeps it until you enter a new one.
 - The keychain keeps one sign-in per server: logging in with a password (or without "Stay signed in") replaces or removes a saved token.
 
-Servers that use a private or company certificate authority are not supported yet either.
+### Certificates
+
+matterless trusts the same certificates your computer does, for both normal requests and live updates. A server whose certificate was signed by your company's own authority works as long as that authority is installed on this computer (on a Mac: Keychain Access, set to "Always Trust"). There is deliberately no option to ignore certificate errors: if the server's certificate is expired, self-signed or for a different name, the connection is refused and you should ask whoever runs the server.
 
 ### Staying signed in
 
