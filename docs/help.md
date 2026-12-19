@@ -1,0 +1,61 @@
+# matterless help
+
+## Signing in
+
+1. Enter your server address, for example `chat.example.com`. If you leave out `https://`, it is added. Only secure (`https://`) addresses are accepted; plain `http://` works only for `localhost`. The address cannot contain a login, a `?query` or a `#fragment`.
+2. Enter your username or email and your password.
+3. If your account uses multi-factor authentication, enter the current 6-digit code. Codes expire in about 30 seconds, so type it last.
+4. Click **Log in**, or press Enter.
+
+Accounts that only sign in through single sign-on (Google, GitLab, SAML) cannot use a password here yet. Servers that use a private or company certificate authority are not supported yet either.
+
+### Staying signed in
+
+**Stay signed in on this computer** is on by default. It saves your server and username, plus a session token in your system keychain. Next time you open matterless it signs you in without asking.
+
+- Your password and MFA code are never saved.
+- Untick the box before logging in to be asked every time.
+- Logging in to a different server removes the saved sign-in for the previous one.
+- If the keychain or the settings file cannot be written, the app tells you in a red line instead of failing silently.
+- If your session has expired, you will see "Your session expired. Please log in again." with your server and username filled in.
+- **Sign out** (bottom of the sidebar) removes the saved token and asks the server to end the session. If you are offline at that moment the server session stays valid until it expires on its own.
+
+On a Mac, the first time you may be asked whether matterless can use the keychain. Choose **Always Allow**.
+
+## Finding your way around
+
+- **Team rail** (far left): one square per team. Click one to switch.
+- **Sidebar**: *Unreads* (when there are any), *Channels* and *Direct messages*. A ring next to a name means a private channel.
+- **Message pane**: the open channel's messages, oldest at the top. Messages from the same person within five minutes are grouped.
+
+System notices (people joining or leaving, renames, header changes) are hidden.
+
+## Unread messages
+
+Channels and direct messages with new messages move into **Unreads** and appear brighter. A teal number means you were mentioned, or it is a direct message. The count comes from the server when the app loads. For messages that arrive while it is open, the app counts a whole-word `@yourname` (not `@channel`, `@here` or keywords) and any direct message. Opening a channel marks it read, on the server as well.
+
+## Quick switcher
+
+Press **Cmd+K** (Ctrl+K on Windows and Linux), or click **Jump to…**.
+
+- Type part of a name to filter channels and direct messages.
+- Type two or more letters to also search for people you have not messaged yet; choosing one opens a direct message.
+- **Up/Down** moves, **Enter** opens, **Esc** closes.
+
+## Sending messages
+
+Type in the box at the bottom and press **Enter** (or click **Send**). Press **Shift+Enter** for a new line. Unsent text is kept separately for each channel, so switching channels does not lose or move it. If a message cannot be sent, your text is put back in the channel it was written in and the reason is shown in red.
+
+## Not supported yet
+
+Threads, formatting (bold, links, code), emoji, files and images, notifications, presence, multiple servers and a light theme. The plan is tracked in beads (`bd list`).
+
+## Troubleshooting
+
+| You see | Try |
+|---|---|
+| A red line after login with an error ID | The message comes from the server. `mfa…` means a wrong or expired MFA code; `invalid_credentials` means a wrong password or username (try your email). |
+| No messages appear live | The app checks the live connection every 30 seconds and reconnects after about 90 seconds of silence (for example after your laptop sleeps). Once the new connection is working it refreshes the channel list, unread counts and the open channel. |
+| "The server ended your session" | Your session was revoked or expired while the app was open. Log in again. |
+| "use https://" | The app refuses to send your password over plain http. Use the `https://` address. |
+| Asked about the keychain on every launch | Choose **Always Allow**. A rebuilt development version may ask again. |
