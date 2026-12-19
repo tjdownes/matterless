@@ -40,7 +40,7 @@ The UI runs on the main thread. One worker thread makes all network calls and a 
 ## Security notes
 
 - Only `https://` servers are accepted (`http://` for localhost), so the password and token never travel in the clear.
-- The password and MFA code are never stored. The session token is kept in the OS keychain; the settings file holds only the server address and username, and is readable by you alone (on macOS and Linux; the app creates its settings folder with owner-only access).
+- The password and MFA code are never stored. The session token (or personal access token) is kept in the OS keychain; the settings file holds only the server address and username, and is readable by you alone (on macOS and Linux; the app creates its settings folder with owner-only access).
 - Not supported yet: servers with a private certificate authority.
 
 ## Branches

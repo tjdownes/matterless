@@ -7,7 +7,16 @@
 3. If your account uses multi-factor authentication, enter the current 6-digit code. Codes expire in about 30 seconds, so type it last.
 4. Click **Log in**, or press Enter.
 
-Accounts that only sign in through single sign-on (Google, GitLab, SAML) cannot use a password here yet. Servers that use a private or company certificate authority are not supported yet either.
+### Single sign-on accounts: personal access tokens
+
+If your account signs in with Google, GitLab or SAML it has no password. Click **Use a personal access token instead**, and enter the server and a token. To make one, open Mattermost in a browser: **Profile > Security > Personal Access Tokens > Create Token** (if you do not see it, your administrator has not turned tokens on). Copy the token when it is shown; Mattermost shows it only once.
+
+- The token is masked and, with **Stay signed in**, kept in your system keychain like a session. It is never written to the settings file.
+- **Sign out** removes the token from this computer only. It does **not** revoke the token on the server, because the token belongs to your account; revoke it in the same Mattermost settings page if you no longer want it to work.
+- The next launch opens in token mode and signs in automatically. Tokens do not expire; if one is rejected the app says so and keeps it until you enter a new one.
+- The keychain keeps one sign-in per server: logging in with a password (or without "Stay signed in") replaces or removes a saved token.
+
+Servers that use a private or company certificate authority are not supported yet either.
 
 ### Staying signed in
 
