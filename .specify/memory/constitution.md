@@ -1,0 +1,42 @@
+# matterless Constitution
+
+matterless is a native Rust desktop client for Mattermost. These principles are the rules every feature, spec, plan and commit is checked against.
+
+## Core Principles
+
+### I. Native and small
+The client is a Rust program with a native UI (egui). It does not embed the Mattermost web app. Add a dependency only when writing the code ourselves would be longer or less safe; say why in the plan.
+
+### II. The server is the source of truth
+All state comes from the Mattermost REST API and WebSocket. The client keeps no copy of messages on disk. Anything it must remember (server, username, session token) is stored as described in Principle III.
+
+### III. Secrets stay out of plain files (NON-NEGOTIABLE)
+Passwords and MFA codes are never stored. The session token lives in the OS keychain. The only exception is an explicit development opt-in (`MATTERLESS_TOKEN_FILE=1`) that keeps it in an owner-only file; it is never the default, never switchable from the UI, and documented as weaker. The config file holds the server and username and nothing secret. Logging never prints tokens or message bodies.
+
+### IV. Hostile review before every commit (NON-NEGOTIABLE)
+No change is committed until a reviewer whose job is to break it (bugs, races, security holes, data loss, stale docs) has gone through the diff. Real findings are fixed, or deferred as a beads issue with a reason, before the commit. Generated commits (for example from a tool's init command) get the same review afterwards.
+
+### V. Docs move with the code
+Every commit that changes behavior updates the affected docs in the same commit: `README.md`, `docs/help.md`, `CHANGELOG.md`.
+
+### VI. Tested where it can break
+Pure logic (parsing, filtering, formatting, storage) has unit tests. UI that cannot be unit-tested is checked by running the app against a real server, and the check is recorded in the commit or PR description.
+
+### VII. Tidy repository
+Branches and worktrees are removed once merged or abandoned. Work items live in beads (`bd`); feature specs live in Spec Kit (`specify`). No ad-hoc TODO lists.
+
+## Workflow
+
+Branches: `main` is production (only releases are merged into it). `next` is the development branch and the primary branch: all work starts from it and returns to it. Feature branches are named `feat/<topic>` or `fix/<topic>`, created from `next`, and merged back into `next`.
+
+1. A feature starts as a Spec Kit spec, with its tasks tracked as beads issues.
+2. Work happens on a short-lived branch from `next`.
+3. Before committing: tests pass, docs updated, hostile review done (Principle IV).
+4. After merging into `next`: delete the branch and any worktree.
+5. A release is a merge of `next` into `main`, after a hostile review of the whole release diff.
+
+## Governance
+
+This constitution supersedes other practice. Amendments are made by editing this file, bumping the version, and recording why in `CHANGELOG.md`.
+
+**Version**: 1.2.0 | **Ratified**: 2026-12-19 | **Last Amended**: 2026-12-19
