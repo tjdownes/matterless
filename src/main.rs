@@ -34,6 +34,8 @@ enum Cmd {
     Media(Key),
     EditPost { id: String, message: String },
     DeletePost(String),
+    /// Add or remove my reaction.
+    React { reaction: Reaction, add: bool },
     Users(Vec<String>),
     Read(String),
     Search(String),
@@ -55,6 +57,11 @@ enum Evt {
     /// (post id, thread root id or "" when not known)
     PostDeleted(String, String),
     EditFailed { id: String, message: String, error: String },
+    /// Someone (maybe me) added (`true`) or removed a reaction.
+    ReactionChanged(bool, Reaction),
+    ReactionFailed { reaction: Reaction, add: bool, error: String },
+    /// A reaction request was accepted by the server.
+    ReactionDone(Reaction),
     /// (channel, the post id the page was requested before, posts)
     Older(String, String, Vec<Post>),
     OlderFailed(String, String, String),
@@ -154,6 +161,7 @@ fn start_inner(c: Client, pat: bool, sess: &mut Option<Session>, out: &Out) -> R
                 WsEvent::Post(p, kind) => o2.send(Evt::PostedLive(*p, kind)),
                 WsEvent::PostEdited(p) => o2.send(Evt::PostEdited(*p)),
                 WsEvent::PostDeleted(id, root) => o2.send(Evt::PostDeleted(id, root)),
+                WsEvent::Reaction(add, r) => o2.send(Evt::ReactionChanged(add, r)),
                 WsEvent::Reconnected => o2.send(Evt::Resync),
                 WsEvent::AuthFailed => o2.send(Evt::SessionEnded),
                 WsEvent::Connected => o2.send(Evt::Live(true)),
@@ -233,6 +241,13 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
             Ok(p) => out.send(Evt::PostEdited(p)),
             Err(e) => out.send(Evt::EditFailed { id, message, error: e.to_string() }),
         },
+        Cmd::React { reaction, add } => {
+            let done = if add { c.add_reaction(&reaction.user_id, &reaction.post_id, &reaction.emoji_name) } else { c.remove_reaction(&reaction.user_id, &reaction.post_id, &reaction.emoji_name) };
+            match done {
+                Ok(()) => out.send(Evt::ReactionDone(reaction)),
+                Err(e) => out.send(Evt::ReactionFailed { reaction, add, error: e.to_string() }),
+            }
+        }
         Cmd::DeletePost(id) => match c.delete_post(&id) {
             Ok(()) => out.send(Evt::PostDeleted(id, String::new())),
             Err(e) => out.send(Evt::Err(format!("Could not delete the message: {e}"))),
@@ -461,6 +476,60 @@ fn apply_delete(posts: &mut Vec<Post>, id: &str) -> bool {
     posts.len() != before
 }
 
+/// Reactions grouped for display: (emoji name, how many people, whether I am one of them), in order of first appearance.
+fn group_reactions(reactions: &[Reaction], me: &str) -> Vec<(String, usize, bool)> {
+    let mut groups: Vec<(String, usize, bool)> = vec![];
+    for r in reactions {
+        match groups.iter_mut().find(|g| g.0 == r.emoji_name) {
+            Some(g) => {
+                g.1 += 1;
+                g.2 |= r.user_id == me;
+            }
+            None => groups.push((r.emoji_name.clone(), 1, r.user_id == me)),
+        }
+    }
+    groups
+}
+
+/// Apply a reaction change to a list of posts. Idempotent (our own request and the live echo both arrive). Returns whether the post is here.
+fn apply_reaction(posts: &mut [Post], r: &Reaction, add: bool) -> bool {
+    let Some(p) = posts.iter_mut().find(|p| p.id == r.post_id) else { return false };
+    let reactions = &mut p.metadata.reactions;
+    let present = reactions.iter().any(|x| x.user_id == r.user_id && x.emoji_name == r.emoji_name);
+    if add && !present {
+        reactions.push(r.clone());
+    } else if !add {
+        reactions.retain(|x| !(x.user_id == r.user_id && x.emoji_name == r.emoji_name));
+    }
+    true
+}
+
+/// Reaction changes sent but not yet answered, per (post, emoji): a failure only undoes what the screen shows when nothing newer for the
+/// same reaction is still in flight, and the server's own copy is fetched afterwards, so quick double clicks cannot leave a ghost.
+#[derive(Default)]
+struct ReactionTracker(HashMap<(String, String), u32>);
+
+impl ReactionTracker {
+    fn begin(&mut self, r: &Reaction) {
+        *self.0.entry((r.post_id.clone(), r.emoji_name.clone())).or_default() += 1;
+    }
+
+    /// A request ended (either way). True when no request for the same reaction is left in flight.
+    fn finish(&mut self, r: &Reaction) -> bool {
+        let key = (r.post_id.clone(), r.emoji_name.clone());
+        let left = self.0.get(&key).copied().unwrap_or(1).saturating_sub(1);
+        if left == 0 {
+            self.0.remove(&key);
+        } else {
+            self.0.insert(key, left);
+        }
+        left == 0
+    }
+}
+
+/// The emoji people reach for first (names as Mattermost and gemoji know them).
+const COMMON_REACTIONS: [&str; 16] = ["+1", "heart", "smile", "tada", "joy", "open_mouth", "cry", "pray", "eyes", "white_check_mark", "x", "fire", "100", "clap", "thinking", "rocket"];
+
 /// Show new text for a post right away (before the server has confirmed it).
 fn set_message(posts: &mut [Post], id: &str, text: &str) {
     if let Some(p) = posts.iter_mut().find(|p| p.id == id) {
@@ -517,6 +586,25 @@ fn pictures_to_evict(ready: &[(String, u64)], max: usize, frame: u64, viewing: O
     candidates.into_iter().take(ready.len() - max).map(|(id, _)| id.clone()).collect()
 }
 
+/// The reaction chips under a message: emoji and count, highlighted when I reacted; a click toggles mine.
+fn draw_reactions(ui: &mut egui::Ui, p: &Post, me: &str, action: &mut PostAction) {
+    let groups = group_reactions(&p.metadata.reactions, me);
+    if groups.is_empty() {
+        return;
+    }
+    ui.horizontal_wrapped(|ui| {
+        for (name, count, mine) in groups {
+            // an emoji this app does not know (a custom one from the server) is shown by name
+            let glyph = emojis::get_by_shortcode(&name).map_or_else(|| format!(":{name}:"), |e| e.as_str().to_string());
+            let (fill, edge) = if mine { (ACCENT.gamma_multiply(0.22), ACCENT) } else { (PANEL, BORDER) };
+            let chip = egui::Button::new(RichText::new(format!("{glyph} {count}")).size(13.0)).fill(fill).stroke(Stroke::new(1.0, edge)).corner_radius(10);
+            if ui.add(chip).on_hover_text(format!(":{name}:  {count}")).clicked() {
+                action.react = Some((p.id.clone(), name));
+            }
+        }
+    });
+}
+
 /// What a click on a message asked for.
 #[derive(Default)]
 struct PostAction {
@@ -531,6 +619,10 @@ struct PostAction {
     edit_cancel: bool,
     /// Ask before deleting this message.
     delete: Option<String>,
+    /// Toggle my reaction: (post id, emoji name).
+    react: Option<(String, String)>,
+    /// Open the emoji picker for this post.
+    pick_reaction: Option<String>,
 }
 
 /// File names come from other people: show them as plain text without control characters.
@@ -631,6 +723,7 @@ fn draw_post(ui: &mut egui::Ui, p: &Post, grouped: bool, v: &PostView, ask: &mut
                 ui.label(RichText::new("(edited)").size(11.0).color(FAINT));
             }
             draw_files(ui, p, v, &mut action);
+            draw_reactions(ui, p, v.me, &mut action);
             if threads
                 && let Some(chip) = reply_chip(p)
                     && ui.add(egui::Label::new(RichText::new(chip).size(12.0).color(ACCENT)).sense(Sense::click())).clicked()
@@ -656,25 +749,36 @@ fn draw_post(ui: &mut egui::Ui, p: &Post, grouped: bool, v: &PostView, ask: &mut
         }
     });
     let mine = p.user_id == v.me && !p.is_system();
-    if (threads || mine) && !editing_this {
+    if !p.is_system() && !editing_this {
         let rect = egui::Rect::from_min_size(row.response.rect.left_top(), vec2(width, row.response.rect.height()));
         if ui.rect_contains_pointer(rect) {
             let h = rect.height().clamp(1.0, 22.0);
             let mut x = rect.right() - 6.0;
-            // right to left: Reply, Edit, Delete
+            // right to left: Reply, React, Edit, Delete; only as many as fit (a narrow thread panel has room for fewer)
+            let mut room = ((rect.width() - 12.0) / 58.0).floor().max(0.0) as usize;
             let mut hover_button = |ui: &mut egui::Ui, label: &str| {
                 let at = egui::Rect::from_min_size(egui::pos2(x - 54.0, rect.top()), vec2(54.0, h));
                 x -= 58.0;
                 let color = if label == "Delete" { Color32::from_rgb(0xe5, 0x73, 0x73) } else { MUTED }; // the destructive one is tinted
                 ui.put(at, egui::Button::new(RichText::new(label).size(12.0).color(color)).fill(PANEL)).clicked()
             };
-            if threads && hover_button(ui, "Reply") {
+            let mut take = |wanted: bool| {
+                let ok = wanted && room > 0;
+                if ok {
+                    room -= 1;
+                }
+                ok
+            };
+            if take(threads) && hover_button(ui, "Reply") {
                 open = Some(thread_root(p).to_string());
             }
-            if mine && hover_button(ui, "Edit") {
+            if take(true) && hover_button(ui, "React") {
+                action.pick_reaction = Some(p.id.clone());
+            }
+            if take(mine) && hover_button(ui, "Edit") {
                 action.edit_start = Some((p.id.clone(), p.message.clone()));
             }
-            if mine && hover_button(ui, "Delete") {
+            if take(mine) && hover_button(ui, "Delete") {
                 action.delete = Some(p.id.clone());
             }
         }
@@ -848,6 +952,9 @@ struct App {
     /// The message being edited (post id, text so far), and the message waiting for a delete confirmation.
     editing: std::cell::RefCell<Option<(String, String, bool)>>,
     confirm_delete: Option<String>,
+    /// The emoji picker for a reaction: (post id, search text, needs focus).
+    picker: Option<(String, String, bool)>,
+    reactions_in_flight: ReactionTracker,
     /// The text of messages with an edit in flight, to put back if the server refuses.
     edit_backup: HashMap<String, String>,
     /// Ids deleted in this channel since it was opened: a refetch that started before the delete must not bring them back.
@@ -941,6 +1048,8 @@ impl App {
             viewer: None,
             editing: Default::default(),
             confirm_delete: None,
+            picker: None,
+            reactions_in_flight: ReactionTracker::default(),
             edit_backup: HashMap::new(),
             deleted: Default::default(),
             frame: 0,
@@ -1011,6 +1120,7 @@ impl App {
         self.viewer = None;
         *self.editing.borrow_mut() = None;
         self.confirm_delete = None;
+        self.picker = None;
         self.want_avatars.borrow_mut().clear();
         *self.md.borrow_mut() = Default::default(); // the previous user's message text must not linger in memory
         self.live = true;
@@ -1085,6 +1195,66 @@ impl App {
                 set_message(&mut t.posts, &id, &text);
             }
             self.cmd(Cmd::EditPost { id, message: text });
+        }
+    }
+
+    /// Add my reaction, or take it back if I already reacted with that emoji. Shown at once, undone if the server refuses.
+    fn toggle_reaction(&mut self, post: String, emoji: String) {
+        let me = self.my_id().to_string();
+        let mine = self.posts.iter().chain(self.thread.iter().flat_map(|t| t.posts.iter())).find(|p| p.id == post).is_some_and(|p| p.metadata.reactions.iter().any(|r| r.user_id == me && r.emoji_name == emoji));
+        let reaction = Reaction { user_id: me, post_id: post, emoji_name: emoji };
+        self.apply_reaction_everywhere(&reaction, !mine);
+        self.reactions_in_flight.begin(&reaction);
+        self.cmd(Cmd::React { reaction, add: !mine });
+    }
+
+    fn apply_reaction_everywhere(&mut self, r: &Reaction, add: bool) {
+        let in_channel = apply_reaction(&mut self.posts, r, add);
+        let in_thread = self.thread.as_mut().is_some_and(|t| apply_reaction(&mut t.posts, r, add));
+        if in_channel || in_thread {
+            self.row_heights.remove(&r.post_id); // chips change the row's height
+        }
+    }
+
+    /// The emoji picker: common ones, or a search over every standard emoji by name. Choosing one toggles my reaction.
+    fn show_picker(&mut self, ui: &mut egui::Ui) {
+        let Some((post, mut query, mut needs_focus)) = self.picker.take() else { return };
+        let mut chosen: Option<String> = None;
+        let resp = egui::Modal::new(ui.make_persistent_id("emoji_picker"))
+            .frame(egui::Frame::new().fill(PANEL).stroke(Stroke::new(1.0, BORDER)).corner_radius(12).inner_margin(Margin::same(14)))
+            .show(ui.ctx(), |ui| {
+                ui.label(RichText::new("Add a reaction").strong().size(15.0));
+                let r = ui.add(egui::TextEdit::singleline(&mut query).hint_text("Search emoji by name").desired_width(320.0));
+                if std::mem::take(&mut needs_focus) {
+                    r.request_focus();
+                }
+                let q = query.trim().trim_matches(':').to_lowercase();
+                let list: Vec<&'static emojis::Emoji> = if q.is_empty() {
+                    COMMON_REACTIONS.iter().filter_map(|n| emojis::get_by_shortcode(n)).collect()
+                } else {
+                    emojis::iter().filter(|e| e.shortcodes().any(|s| s.contains(q.as_str()))).take(80).collect()
+                };
+                ui.add_space(6.0);
+                egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
+                    ui.set_width(320.0);
+                    ui.horizontal_wrapped(|ui| {
+                        for e in list {
+                            let name = e.shortcode().unwrap_or("");
+                            if ui.add(egui::Button::new(RichText::new(e.as_str()).size(22.0)).frame(false).min_size(vec2(34.0, 34.0))).on_hover_text(format!(":{name}:")).clicked() {
+                                chosen = Some(name.to_string());
+                            }
+                        }
+                    });
+                });
+                if q.is_empty() {
+                    ui.label(RichText::new("Type to search every emoji").size(11.0).color(FAINT));
+                }
+            });
+        match chosen {
+            Some(name) if valid_emoji_name(&name) => self.toggle_reaction(post, name),
+            Some(_) => self.status = "That emoji cannot be used as a reaction.".into(),
+            None if resp.should_close() => {}
+            None => self.picker = Some((post, query, needs_focus)),
         }
     }
 
@@ -1205,6 +1375,7 @@ impl App {
         self.confirm_delete = None;
         self.edit_backup.clear();
         self.deleted.clear();
+        self.picker = None;
         self.counted_replies.clear();
         if let Some(cur) = self.current.take() {
             self.drafts.insert(cur, std::mem::take(&mut self.draft));
@@ -1495,6 +1666,23 @@ impl App {
                         self.confirm_delete = None;
                     }
                 }
+                Evt::ReactionChanged(add, r) => self.apply_reaction_everywhere(&r, add),
+                Evt::ReactionDone(r) => {
+                    self.reactions_in_flight.finish(&r);
+                }
+                Evt::ReactionFailed { reaction, add, error } => {
+                    self.status = format!("Could not change your reaction: {error}");
+                    if self.reactions_in_flight.finish(&reaction) {
+                        self.apply_reaction_everywhere(&reaction, !add); // undo what was shown optimistically
+                        // and ask the server what the truth is, in case quick clicks left the screen guessing
+                        if let Some(ch) = self.current.clone() {
+                            self.cmd(Cmd::Posts(ch));
+                        }
+                        if let Some(th) = &self.thread {
+                            self.cmd(Cmd::Thread(th.root.clone()));
+                        }
+                    }
+                }
                 Evt::EditFailed { id, message, error } => {
                     // put the old text back (the new one was shown optimistically)
                     if let Some(original) = self.edit_backup.remove(&id) {
@@ -1725,7 +1913,8 @@ impl App {
         if !self.logged_in {
             return self.login_screen(ui);
         }
-        if ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::K)) {
+        let other_modal = self.picker.is_some() || self.viewer.is_some() || self.confirm_delete.is_some();
+        if !other_modal && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::K)) {
             self.switcher = if self.switcher.is_some() { None } else { Some(Switcher::default()) };
         }
         if !self.live {
@@ -1874,7 +2063,7 @@ impl App {
                 });
                 egui::ScrollArea::vertical().id_salt("thread_scroll").stick_to_bottom(true).auto_shrink(false).show(ui, |ui| {
                     egui::Frame::new().inner_margin(Margin::symmetric(18, 12)).show(ui, |ui| {
-                        let view = PostView { names: &self.names, me: &me_id, md: &self.md, prepared: &self.prepared, avatars: &self.avatars, want_avatars: &self.want_avatars, files: &self.files, want_files: &self.want_files, seen_files: &self.seen_files, editing: &self.editing, modal_open: self.switcher.is_some() || self.viewer.is_some() || self.confirm_delete.is_some() };
+                        let view = PostView { names: &self.names, me: &me_id, md: &self.md, prepared: &self.prepared, avatars: &self.avatars, want_avatars: &self.want_avatars, files: &self.files, want_files: &self.want_files, seen_files: &self.seen_files, editing: &self.editing, modal_open: self.switcher.is_some() || self.viewer.is_some() || self.confirm_delete.is_some() || self.picker.is_some() };
                         let mut prev: Option<&Post> = None;
                         for p in th.posts.iter().filter(|p| !p.is_system()) {
                             let grouped = prev.is_some_and(|q| q.user_id == p.user_id && p.create_at.saturating_sub(q.create_at) < 300_000);
@@ -1937,7 +2126,7 @@ impl App {
                 ui.centered_and_justified(|ui| ui.label(RichText::new("Pick a channel to start").size(18.0).color(MUTED)));
                 return;
             }
-            let view = PostView { names: &self.names, me: self.me.as_ref().map_or("", |m| m.id.as_str()), md: &self.md, prepared: &self.prepared, avatars: &self.avatars, want_avatars: &self.want_avatars, files: &self.files, want_files: &self.want_files, seen_files: &self.seen_files, editing: &self.editing, modal_open: self.switcher.is_some() || self.viewer.is_some() || self.confirm_delete.is_some() };
+            let view = PostView { names: &self.names, me: self.me.as_ref().map_or("", |m| m.id.as_str()), md: &self.md, prepared: &self.prepared, avatars: &self.avatars, want_avatars: &self.want_avatars, files: &self.files, want_files: &self.want_files, seen_files: &self.seen_files, editing: &self.editing, modal_open: self.switcher.is_some() || self.viewer.is_some() || self.confirm_delete.is_some() || self.picker.is_some() };
             egui::ScrollArea::vertical().id_salt("channel_scroll").stick_to_bottom(true).auto_shrink(false).show(ui, |ui| {
                 if self.more_history {
                     ui.vertical_centered(|ui| {
@@ -1999,6 +2188,12 @@ impl App {
             if let Some(id) = a.delete {
                 self.confirm_delete = Some(id);
             }
+            if let Some((post, emoji)) = a.react {
+                self.toggle_reaction(post, emoji);
+            }
+            if let Some(post) = a.pick_reaction {
+                self.picker = Some((post, String::new(), true));
+            }
         }
         if load_older
             && self.loading_older.is_none()
@@ -2049,6 +2244,7 @@ impl App {
         }
         self.show_viewer(ui);
         self.show_delete_confirm(ui);
+        self.show_picker(ui);
 
         if toggle_alerts {
             self.alerts = !self.alerts;
@@ -2221,6 +2417,45 @@ mod tests {
         set_message(&mut posts, "a", "shown at once");
         assert_eq!(posts[0].message, "shown at once");
         set_message(&mut posts, "nobody", "ignored");
+    }
+
+    fn reaction(user: &str, post: &str, emoji: &str) -> Reaction {
+        Reaction { user_id: user.into(), post_id: post.into(), emoji_name: emoji.into() }
+    }
+
+    #[test]
+    fn reactions_are_grouped_in_order_and_toggled_idempotently() {
+        let rs = vec![reaction("a", "p", "+1"), reaction("b", "p", "heart"), reaction("me", "p", "+1"), reaction("c", "p", "+1")];
+        assert_eq!(group_reactions(&rs, "me"), [("+1".to_string(), 3, true), ("heart".to_string(), 1, false)]);
+        assert!(group_reactions(&[], "me").is_empty());
+        let mut posts = vec![post("p", "", 1), post("q", "", 2)];
+        let r = reaction("me", "p", "tada");
+        assert!(apply_reaction(&mut posts, &r, true));
+        assert!(apply_reaction(&mut posts, &r, true)); // our request and the live echo
+        assert_eq!(posts[0].metadata.reactions.len(), 1);
+        assert!(apply_reaction(&mut posts, &r, false));
+        assert!(apply_reaction(&mut posts, &r, false));
+        assert!(posts[0].metadata.reactions.is_empty());
+        assert!(!apply_reaction(&mut posts, &reaction("me", "nobody", "x"), true)); // not in this list
+        // the picker's first row only offers emoji this app can show and Mattermost can accept
+        for name in COMMON_REACTIONS {
+            assert!(emojis::get_by_shortcode(name).is_some(), "{name}");
+            assert!(valid_emoji_name(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_failure_undoes_the_screen_only_when_nothing_newer_is_in_flight() {
+        let r = reaction("me", "p", "+1");
+        let mut t = ReactionTracker::default();
+        t.begin(&r); // click: add
+        t.begin(&r); // quick second click: remove
+        assert!(!t.finish(&r)); // the add fails, but the remove is still queued: do not guess
+        assert!(t.finish(&r)); // the last one ends: now the screen may be corrected
+        assert!(t.finish(&r)); // an unknown extra answer cannot underflow
+        t.begin(&r);
+        t.begin(&reaction("me", "p", "heart")); // other emoji are independent
+        assert!(t.finish(&r));
     }
 
     #[test]

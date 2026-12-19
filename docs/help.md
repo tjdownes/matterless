@@ -93,6 +93,10 @@ A channel opens with its newest 60 messages. If there may be more, **Load earlie
 
 Hover over one of your own messages and use **Edit** or **Delete** (next to **Reply**). Edit turns the message into a text box: **Enter** saves, **Shift+Enter** adds a line, **Esc** cancels. If the server refuses the change, the box stays open with your text and the reason is shown. A message you changed is marked "(edited)". Delete asks for confirmation first and cannot be undone. When someone else edits or deletes a message, you see it change or disappear straight away, in the channel and in an open thread (deleting the first message of the open thread closes the panel). Editing other people's messages, even as an administrator, is not supported yet.
 
+## Reactions
+
+Reactions show under a message as small chips (the emoji and how many people used it); a chip with a teal outline includes yours. Click a chip to add or remove your reaction. Hover over a message and click **React** (next to Reply, Edit and Delete; a narrow panel shows fewer buttons) to open the picker: it offers common emoji, and typing searches every standard emoji by name (**Esc** closes it). Others' reactions appear live. Emoji that only your server knows (custom emoji) are shown by name as `:name:`; you can still click them to toggle. There is no list of who reacted yet. If a click fails (for example the server refuses), your chip is put back and the reason is shown, and the message is refreshed from the server. After a long disconnect, reactions on messages far above the newest ones are refreshed when you reopen the channel.
+
 ## Threads
 
 A message with replies shows **N replies** under it. Click that, or hover over any message and click **Reply**, to open the thread in a panel on the right. The panel shows the original message and every reply, with a reply box at the bottom (Enter sends, Shift+Enter is a new line). New replies appear live. Close it with the **x**, or by switching channel; an unsent reply is kept for next time you open that thread. If the thread cannot be loaded, the panel says so, and it refreshes after a reconnect.
@@ -105,7 +109,7 @@ If the live connection drops (your laptop slept, Wi-Fi changed, the server resta
 
 ## Not supported yet
 
-Sending and saving files, pictures that are only linked in message text, reactions, `@mention` highlighting, a notification for messages that arrived while you were offline (they do raise the unread badge), working live updates behind a web proxy (normal requests honour it, the live connection does not yet), a dock/taskbar badge, clicking a notification to open the channel, presence, multiple servers and a light theme. The plan is tracked in beads (`bd list`).
+Sending and saving files, pictures that are only linked in message text, custom server emoji and the emoji picker in the message box, `@mention` highlighting, a notification for messages that arrived while you were offline (they do raise the unread badge), working live updates behind a web proxy (normal requests honour it, the live connection does not yet), a dock/taskbar badge, clicking a notification to open the channel, presence, multiple servers and a light theme. The plan is tracked in beads (`bd list`).
 
 ## Troubleshooting
 
