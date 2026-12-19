@@ -4,6 +4,10 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+### Added (keychain off switch, development session file)
+- `MATTERLESS_NO_KEYCHAIN=1` makes the app never read, write or delete keychain items; the "Stay signed in" box is then disabled (and unticked) with an explanation, and the settings never claim a stay-signed-in that nothing honours.
+- `MATTERLESS_TOKEN_FILE=1` (development only): keeps the sign-in in an owner-only `session.json` instead of the keychain, so rebuilt development binaries are never prompted about. Off by default; not switchable from the UI.
+
 ### Added (formatted messages)
 - Markdown (bold, italic, code, lists, quotes, headings, links) and `:emoji:` shortcodes; line breaks kept. Only http(s) links can be opened; images show as links and are never fetched. Messages far off screen are not laid out, so long channels stay responsive.
 

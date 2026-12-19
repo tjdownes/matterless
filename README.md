@@ -15,6 +15,8 @@ cargo run
 Other commands:
 
 ```bash
+MATTERLESS_NO_KEYCHAIN=1 cargo run   # never touch the system keychain (log in every time)
+MATTERLESS_TOKEN_FILE=1 cargo run    # development only: keep the sign-in in a private file instead of the keychain
 cargo test      # unit tests
 cargo clippy    # lints
 ```
@@ -40,7 +42,7 @@ The UI runs on the main thread. One worker thread makes all network calls and a 
 ## Security notes
 
 - Only `https://` servers are accepted (`http://` for localhost), so the password and token never travel in the clear.
-- The password and MFA code are never stored. The session token (or personal access token) is kept in the OS keychain; the settings file holds only the server address and username, and is readable by you alone (on macOS and Linux; the app creates its settings folder with owner-only access).
+- The password and MFA code are never stored. The session token (or personal access token) is kept in the OS keychain (or, only when you start the app with `MATTERLESS_TOKEN_FILE=1` for development, in an owner-only file); the settings file holds only the server address and username, and is readable by you alone (on macOS and Linux; the app creates its settings folder with owner-only access).
 - Certificates are checked against the operating system's trust store (so a company CA installed on the computer works); there is no switch to ignore certificate errors.
 
 ## Branches
