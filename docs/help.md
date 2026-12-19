@@ -89,6 +89,10 @@ Messages are shown formatted: `**bold**`, `*italic*`, `` `code` ``, code blocks,
 
 A channel opens with its newest 60 messages. If there may be more, **Load earlier messages** appears above the oldest one; each click adds the 60 before it. The new messages appear above; scroll up to read them. The button disappears when there is nothing earlier. (Right at the start of a long history, one click may find nothing.) Once you have loaded earlier messages, they stay in the list while the channel is open.
 
+## Editing and deleting your messages
+
+Hover over one of your own messages and use **Edit** or **Delete** (next to **Reply**). Edit turns the message into a text box: **Enter** saves, **Shift+Enter** adds a line, **Esc** cancels. If the server refuses the change, the box stays open with your text and the reason is shown. A message you changed is marked "(edited)". Delete asks for confirmation first and cannot be undone. When someone else edits or deletes a message, you see it change or disappear straight away, in the channel and in an open thread (deleting the first message of the open thread closes the panel). Editing other people's messages, even as an administrator, is not supported yet.
+
 ## Threads
 
 A message with replies shows **N replies** under it. Click that, or hover over any message and click **Reply**, to open the thread in a panel on the right. The panel shows the original message and every reply, with a reply box at the bottom (Enter sends, Shift+Enter is a new line). New replies appear live. Close it with the **x**, or by switching channel; an unsent reply is kept for next time you open that thread. If the thread cannot be loaded, the panel says so, and it refreshes after a reconnect.
@@ -101,7 +105,7 @@ If the live connection drops (your laptop slept, Wi-Fi changed, the server resta
 
 ## Not supported yet
 
-Sending and saving files, pictures that are only linked in message text, message editing and deleting (edits and deletions made by others do not update until you reopen the channel), reactions, `@mention` highlighting, a notification for messages that arrived while you were offline (they do raise the unread badge), working live updates behind a web proxy (normal requests honour it, the live connection does not yet), a dock/taskbar badge, clicking a notification to open the channel, presence, multiple servers and a light theme. The plan is tracked in beads (`bd list`).
+Sending and saving files, pictures that are only linked in message text, reactions, `@mention` highlighting, a notification for messages that arrived while you were offline (they do raise the unread badge), working live updates behind a web proxy (normal requests honour it, the live connection does not yet), a dock/taskbar badge, clicking a notification to open the channel, presence, multiple servers and a light theme. The plan is tracked in beads (`bd list`).
 
 ## Troubleshooting
 

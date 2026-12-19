@@ -4,6 +4,9 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+### Added (edit and delete)
+- Edit and Delete on your own messages (hover buttons, inline editor, delete confirmation, "(edited)" marker); edits and deletions by anyone arrive live. Applying an edit or delete is idempotent; a refused edit keeps your text.
+
 ### Added (color emoji)
 - Emoji are drawn in color: epaint's `color_fonts` is turned on and eframe's system font lookup finds the operating system's own color emoji font (nothing bundled or downloaded, no unsafe code). Symbols that ordinary text fonts also cover (❤ ⚠ ★ ✓) stay flat; without a system color emoji font emoji may show as boxes.
 
