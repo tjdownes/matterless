@@ -4,6 +4,10 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+## 0.1.0 (2026-12-19)
+
+First release. Everything below was built and reviewed on `next`; a few known limits are listed in `docs/help.md` ("Not supported yet") and tracked in beads.
+
 ### Fixed (release review)
 - "Loading…" for earlier messages could hang forever in a busy channel that had been open for hours; now the request pins the oldest post until it is answered.
 - After a long sleep or disconnect the newest page can start after everything held; the list now restarts from that page (with "Load earlier messages") instead of leaving an unfillable hole.
