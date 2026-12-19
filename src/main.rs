@@ -76,6 +76,9 @@ impl Out {
     }
 }
 
+/// Start of the message shown for a rejected personal access token (also how a resume tells "rejected" from "network error").
+const TOKEN_REJECTED: &str = "Token rejected";
+
 struct Session {
     client: Client,
     stop: Arc<AtomicBool>,
@@ -116,7 +119,7 @@ fn start_inner(c: Client, pat: bool, sess: &mut Option<Session>, out: &Out) -> R
     stop_session(sess); // a second login must not leave the first session's socket running
     let me = c.me().map_err(|e| -> Box<dyn Error> {
         if pat && is_unauthorized(e.as_ref()) {
-            "Token rejected: it may be wrong or revoked, or your administrator may have turned personal access tokens off.".into()
+            format!("{TOKEN_REJECTED}: it may be wrong or revoked, or your administrator may have turned personal access tokens off.").into()
         } else {
             e
         }
@@ -160,7 +163,8 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
         }
         Cmd::Resume { url, token, pat } => {
             if let Err(e) = Client::from_token(&url, &token).and_then(|c| start(c, false, pat, sess, out)) {
-                out.send(Evt::ResumeFailed { url, pat, expired: is_unauthorized(e.as_ref()), error: e.to_string() });
+                let expired = is_unauthorized(e.as_ref()) || (pat && e.to_string().starts_with(TOKEN_REJECTED));
+                out.send(Evt::ResumeFailed { url, pat, expired, error: e.to_string() });
             }
             return Ok(());
         }
@@ -326,7 +330,7 @@ fn reply_chip(p: &Post) -> Option<String> {
 fn apply_reply(posts: &mut [Post], counted: &mut HashSet<String>, reply: &Post) -> bool {
     match posts.iter_mut().find(|x| x.id == reply.root_id) {
         Some(root) if counted.insert(reply.id.clone()) => {
-            root.reply_count += 1;
+            root.reply_count = root.reply_count.saturating_add(1);
             true
         }
         _ => false,
@@ -349,6 +353,18 @@ fn merge_posts(mut fetched: Vec<Post>, live: Vec<Post>, cap: usize) -> Vec<Post>
     fetched
 }
 
+/// After a reconnect: if posts were missed (nothing we hold is in the fetched newest page, and we hold something older than it), the
+/// held posts to KEEP: only those at least as new as the page (live ones that arrived first); anything older would leave a hole that
+/// "Load earlier messages" can never fill. `None` when there is no gap.
+fn gap_survivors(held: &[Post], fetched: &[Post]) -> Option<Vec<Post>> {
+    let first = fetched.first()?;
+    let overlaps = held.iter().any(|h| fetched.iter().any(|f| f.id == h.id));
+    if held.is_empty() || overlaps || !held.iter().any(|h| h.create_at < first.create_at) {
+        return None;
+    }
+    Some(held.iter().filter(|h| h.create_at >= first.create_at).cloned().collect())
+}
+
 /// An open thread in the right-hand panel.
 struct Thread {
     root: String,
@@ -363,6 +379,8 @@ struct PostView<'a> {
     names: &'a HashMap<String, String>,
     me: &'a str,
     md: &'a std::cell::RefCell<egui_commonmark::CommonMarkCache>,
+    /// `markdown::prepare` output per post, so a message is parsed and rewritten once, not every frame.
+    prepared: &'a std::cell::RefCell<HashMap<String, (String, String)>>,
 }
 
 /// Draw one message. With `threads`, show the "N replies" chip and a Reply button on hover; returns the thread to open if one was clicked.
@@ -380,7 +398,12 @@ fn draw_post(ui: &mut egui::Ui, p: &Post, grouped: bool, v: &PostView, ask: &mut
             if markdown::is_plain(&p.message) {
                 ui.add(egui::Label::new(RichText::new(&p.message).color(BODY)).wrap());
             } else {
-                egui_commonmark::CommonMarkViewer::new().show(ui, &mut v.md.borrow_mut(), &markdown::prepare(&p.message));
+                let mut cache = v.prepared.borrow_mut();
+                // keyed by post id, valid while the message text is unchanged (an edit with the same length must still re-render)
+                if cache.get(&p.id).is_none_or(|(text, _)| *text != p.message) {
+                    cache.insert(p.id.clone(), (p.message.clone(), markdown::prepare(&p.message)));
+                }
+                egui_commonmark::CommonMarkViewer::new().show(ui, &mut v.md.borrow_mut(), &cache[&p.id].1);
             }
             if threads
                 && let Some(chip) = reply_chip(p)
@@ -515,7 +538,8 @@ struct App {
     thread: Option<Thread>,
     /// Earlier history may exist (the last page was full) / a page is being fetched / the first page has been seen.
     more_history: bool,
-    loading_older: bool,
+    /// The `before` post id of the page being fetched (the answer is matched to it, not to whatever is oldest by then).
+    loading_older: Option<String>,
     history_known: bool,
     /// How many posts to keep in memory for the open channel; grows when the user loads earlier messages.
     post_cap: usize,
@@ -529,6 +553,7 @@ struct App {
     window_focused: bool,
     title: String,
     md: std::cell::RefCell<egui_commonmark::CommonMarkCache>,
+    prepared: std::cell::RefCell<HashMap<String, (String, String)>>,
     /// Heights of message rows from the last frame, so rows far off screen are skipped instead of laid out.
     row_heights: HashMap<String, f32>,
     row_width: f32,
@@ -601,12 +626,13 @@ impl App {
             ctx,
             thread: None,
             more_history: false,
-            loading_older: false,
+            loading_older: None,
             history_known: false,
             post_cap: MAX_POSTS,
             thread_drafts: HashMap::new(),
             counted_replies: HashSet::new(),
             md: Default::default(),
+            prepared: Default::default(),
             row_heights: HashMap::new(),
             row_width: 0.0,
             live: true,
@@ -640,6 +666,12 @@ impl App {
     }
 
     fn sign_out(&mut self) {
+        self.sign_out_keeping(false);
+    }
+
+    /// `keep_saved`: leave the saved sign-in in place (a personal access token that the server rejected may only be a hiccup, and
+    /// Mattermost shows a token only once).
+    fn sign_out_keeping(&mut self, keep_saved: bool) {
         self.cmd(Cmd::Logout);
         // `server` is empty if we are signed out before the session was fully established; fall back to the saved one.
         let server = if self.server.is_empty() { Config::load().server } else { self.server.clone() };
@@ -658,12 +690,14 @@ impl App {
         self.pending.clear();
         self.thread = None;
         self.thread_drafts.clear();
+        self.prepared.borrow_mut().clear();
+        *self.md.borrow_mut() = Default::default(); // the previous user's message text must not linger in memory
         self.live = true;
         self.lookups_blocked_until = 0.0;
         self.refresh_channels = false;
         self.unknown_channels.clear();
         self.server.clear();
-        self.status = store::token_clear(&server).err().unwrap_or_default();
+        self.status = if keep_saved { String::new() } else { store::token_clear(&server).err().unwrap_or_default() };
         if store::storage() == store::Storage::Off {
             // With the keychain off an old saved sign-in (from a normal run) cannot be cleared here, so make sure a later normal launch
             // does not silently resume it: the settings say "not staying signed in" from now on.
@@ -760,8 +794,9 @@ impl App {
         self.current = Some(id.clone());
         self.posts.clear();
         self.row_heights.clear();
+        self.prepared.borrow_mut().clear();
         self.more_history = false;
-        self.loading_older = false;
+        self.loading_older = None;
         self.history_known = false;
         self.post_cap = MAX_POSTS;
         self.unread.remove(&id);
@@ -907,7 +942,7 @@ impl App {
             }
         } else if !mine {
             let e = self.unread.entry(p.channel_id).or_default();
-            e.0 += 1;
+            e.0 = e.0.saturating_add(1);
             e.1 += i64::from(is_dm || mentioned);
         }
     }
@@ -975,8 +1010,16 @@ impl App {
                 }
                 Evt::Live(up) => self.live = up,
                 Evt::SessionEnded => {
-                    self.sign_out();
-                    let note = "The server ended your session. Please log in again.";
+                    let pat = self.token_login;
+                    let kept = pat && self.stay && store::storage() != store::Storage::Off; // is there a saved token that we are keeping?
+                    self.sign_out_keeping(pat);
+                    let note = if kept {
+                        "The server rejected your personal access token. It is still saved; enter a new one to replace it."
+                    } else if pat {
+                        "The server rejected your personal access token. Enter a new one to sign in."
+                    } else {
+                        "The server ended your session. Please log in again."
+                    };
                     self.status = if self.status.is_empty() { note.into() } else { format!("{note} ({})", self.status) };
                 }
                 Evt::NamesFailed(ids) => {
@@ -1017,20 +1060,29 @@ impl App {
                         self.history_known = true;
                         self.more_history = p.len() >= PAGE;
                     }
+                    // After a long disconnect the newest page can start after everything we hold: the middle is missing and
+                    // "Load earlier" (which pages back from the oldest loaded post) could never fill it. Start over from the new page.
+                    if let Some(keep) = gap_survivors(&self.posts, &p) {
+                        self.posts = keep;
+                        self.more_history = p.len() >= PAGE;
+                        self.loading_older = None;
+                        self.post_cap = MAX_POSTS;
+                        self.row_heights.clear();
+                    }
                     // keep live posts that arrived while the list was loading
                     self.posts = merge_posts(p, std::mem::take(&mut self.posts), self.post_cap);
                 }
                 // Only the answer to the request we are waiting for: a late page from before a channel switch would leave a hole.
-                Evt::Older(ch, before, p) if self.loading_older && self.current.as_deref() == Some(&ch) && oldest_id(&self.posts) == Some(before.as_str()) => {
-                    self.loading_older = false;
+                Evt::Older(ch, before, p) if self.loading_older.as_deref() == Some(before.as_str()) && self.current.as_deref() == Some(&ch) => {
+                    self.loading_older = None;
                     self.more_history = p.len() >= PAGE;
                     self.counted_replies.extend(p.iter().filter(|x| !x.root_id.is_empty()).map(|x| x.id.clone()));
                     self.row_heights.clear(); // the old first post may have gained a day divider
                     self.post_cap = usize::MAX; // never trim away what the user asked for (bounded by how far they scroll back)
                     self.posts = merge_posts(p, std::mem::take(&mut self.posts), self.post_cap);
                 }
-                Evt::OlderFailed(ch, before, error) if self.loading_older && self.current.as_deref() == Some(&ch) && oldest_id(&self.posts) == Some(before.as_str()) => {
-                    self.loading_older = false;
+                Evt::OlderFailed(ch, before, error) if self.loading_older.as_deref() == Some(before.as_str()) && self.current.as_deref() == Some(&ch) => {
+                    self.loading_older = None;
                     self.status = format!("Could not load earlier messages: {error}");
                 }
                 Evt::ThreadPosts(root, p) => {
@@ -1048,7 +1100,7 @@ impl App {
                     self.unread.clear(); // rebuilt from the server, so reads on other devices are picked up
                     for m in ms.into_iter().filter(|m| self.current.as_deref() != Some(&m.channel_id)) {
                         let total = self.channels.iter().find(|c| c.id == m.channel_id).map_or(0, |c| c.total_msg_count);
-                        let unread = (total - m.msg_count).max(0);
+                        let unread = total.saturating_sub(m.msg_count).max(0);
                         if unread > 0 {
                             self.unread.insert(m.channel_id, (unread, m.mention_count));
                         }
@@ -1070,7 +1122,7 @@ impl App {
                 Evt::Names(ns) => self.names.extend(ns),
                 Evt::Err(e) => {
                     self.busy = false;
-                    self.loading_older = false; // the request may have failed before reaching the server
+                    self.loading_older = None; // the request may have failed before reaching the server
                     self.status = e;
                 }
                 _ => {}
@@ -1320,7 +1372,7 @@ impl App {
                 });
                 egui::ScrollArea::vertical().id_salt("thread_scroll").stick_to_bottom(true).auto_shrink(false).show(ui, |ui| {
                     egui::Frame::new().inner_margin(Margin::symmetric(18, 12)).show(ui, |ui| {
-                        let view = PostView { names: &self.names, me: &me_id, md: &self.md };
+                        let view = PostView { names: &self.names, me: &me_id, md: &self.md, prepared: &self.prepared };
                         let mut prev: Option<&Post> = None;
                         for p in th.posts.iter().filter(|p| !p.is_system()) {
                             let grouped = prev.is_some_and(|q| q.user_id == p.user_id && p.create_at.saturating_sub(q.create_at) < 300_000);
@@ -1383,11 +1435,11 @@ impl App {
                 ui.centered_and_justified(|ui| ui.label(RichText::new("Pick a channel to start").size(18.0).color(MUTED)));
                 return;
             }
-            let view = PostView { names: &self.names, me: self.me.as_ref().map_or("", |m| m.id.as_str()), md: &self.md };
+            let view = PostView { names: &self.names, me: self.me.as_ref().map_or("", |m| m.id.as_str()), md: &self.md, prepared: &self.prepared };
             egui::ScrollArea::vertical().id_salt("channel_scroll").stick_to_bottom(true).auto_shrink(false).show(ui, |ui| {
                 if self.more_history {
                     ui.vertical_centered(|ui| {
-                        if self.loading_older {
+                        if self.loading_older.is_some() {
                             ui.label(RichText::new("Loading…").color(FAINT));
                         } else if ui.button("Load earlier messages").clicked() {
                             load_older = true;
@@ -1429,10 +1481,11 @@ impl App {
             });
         });
         if load_older
-            && !self.loading_older
+            && self.loading_older.is_none()
             && let (Some(channel), Some(before)) = (self.current.clone(), oldest_id(&self.posts).map(String::from))
         {
-            self.loading_older = true;
+            self.loading_older = Some(before.clone());
+            self.post_cap = usize::MAX; // live posts must not trim the oldest one while we wait: the answer is matched to it
             self.cmd(Cmd::Older { channel, before });
         }
         if let Some(root) = open_thread {
@@ -1508,6 +1561,22 @@ mod tests {
         assert_eq!(ids, ["a", "c", "d"]); // b is shown in a's thread; c's root is not loaded so it stays visible
         assert_eq!(thread_root(&posts[1]), "a");
         assert_eq!(thread_root(&posts[0]), "a");
+    }
+
+    #[test]
+    fn a_page_that_starts_after_everything_we_hold_means_posts_were_missed() {
+        let held = vec![post("a", "", 1), post("b", "", 2)];
+        let page = [post("x", "", 50), post("y", "", 60)];
+        assert_eq!(gap_survivors(&held, &page).unwrap().len(), 0); // slept through 48 posts: start over from the page
+        // a live post that arrived before the refetch answered is newer than the page's first post: it survives
+        let mut with_live = held.clone();
+        with_live.push(post("live", "", 70));
+        let keep = gap_survivors(&with_live, &page).unwrap();
+        assert_eq!(keep.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(), ["live"]);
+        assert!(gap_survivors(&held, &[post("b", "", 2), post("c", "", 3)]).is_none()); // overlap: nothing missed
+        assert!(gap_survivors(&[], &page).is_none()); // first load
+        assert!(gap_survivors(&held, &[]).is_none());
+        assert!(gap_survivors(&[post("c", "", 100)], &[post("x", "", 50)]).is_none()); // we hold nothing older than the page
     }
 
     #[test]

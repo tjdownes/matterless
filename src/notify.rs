@@ -31,7 +31,7 @@ pub fn show(title: String, body: String) {
             for (title, body) in rx {
                 // Only the freedesktop (Linux/BSD) servers interpret markup; macOS and Windows would show the escapes literally.
                 #[cfg(all(unix, not(target_os = "macos")))]
-                let body = escape_markup(&body);
+                let body = escape_markup(&body); // only the body is markup in the freedesktop spec; the title is plain text
                 let _ = notify_rust::Notification::new().summary(&title).body(&body).show();
             }
         });

@@ -7,7 +7,7 @@
 use pulldown_cmark::{Event, Options, Parser, Tag};
 use std::ops::Range;
 
-/// Longer messages are drawn as plain text: layout of rich text is not free and every visible message is laid out each frame.
+/// Longer messages (in characters) are drawn as plain text: layout of rich text is not free and every visible message is laid out each frame.
 const MAX_RICH: usize = 8_000;
 
 /// The same parser options the viewer uses (egui_commonmark_backend::parser_options).
@@ -17,7 +17,7 @@ fn opts() -> Options {
 
 /// True when `text` should be drawn as a plain label: nothing in it could be markdown or an emoji shortcode, or it is too long.
 pub fn is_plain(text: &str) -> bool {
-    if text.len() > MAX_RICH {
+    if text.chars().count() > MAX_RICH {
         return true;
     }
     if text.chars().any(|c| "*_`~[]()<>#|!:\\&".contains(c)) {
@@ -42,7 +42,8 @@ fn code_ranges(text: &str) -> Vec<Range<usize>> {
 /// Lines inside code are never touched.
 fn hard_breaks(text: &str) -> String {
     let code = code_ranges(text);
-    let in_code = |pos: usize| code.iter().any(|r| r.contains(&pos));
+    // `code` is sorted and non-overlapping, so a binary search is enough (a message of thousands of lines was quadratic)
+    let in_code = |pos: usize| code.get(code.partition_point(|r| r.end <= pos)).is_some_and(|r| r.start <= pos);
     let lines: Vec<&str> = text.split('\n').collect();
     let mut out = String::with_capacity(text.len() + 16);
     let mut start = 0;
