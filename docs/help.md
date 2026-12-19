@@ -63,6 +63,14 @@ You get a desktop notification when someone sends you a direct or group message 
 
 Not mirrored from the server: `@channel`/`@here`, custom keywords, per-channel mute. On macOS, notifications from the development build (`cargo run`) are attributed to Finder, because the app has no bundle identity yet; a packaged app will carry its own name and icon. If notifications are blocked or unavailable, nothing appears and the app is otherwise unaffected. On Linux, message text is shown as plain text, never as links or formatting.
 
+## Formatted messages
+
+Messages are shown formatted: `**bold**`, `*italic*`, `` `code` ``, code blocks, lists, quotes, headings and links. `:smile:`-style emoji names turn into emoji (a few rare ones may show as an empty box because the built-in font lacks them; a name right after a `(`, `/` or a letter is left as typed, so links and times are never changed). Line breaks you type are kept.
+
+- **Bold** is drawn brighter rather than heavier, because the app uses one font weight.
+- **Links** open in your browser, only for `http://` and `https://` addresses. Hover over a link to see where it really goes before you click; links to files, programs or anything else are ignored.
+- **Images** in a message appear as links; the app never loads anything from a message by itself.
+
 ## Earlier messages
 
 A channel opens with its newest 60 messages. If there may be more, **Load earlier messages** appears above the oldest one; each click adds the 60 before it. The new messages appear above; scroll up to read them. The button disappears when there is nothing earlier. (Right at the start of a long history, one click may find nothing.) Once you have loaded earlier messages, they stay in the list while the channel is open.
@@ -79,7 +87,7 @@ If the live connection drops (your laptop slept, Wi-Fi changed, the server resta
 
 ## Not supported yet
 
-Formatting (bold, links, code), emoji, files and images, a dock/taskbar badge, clicking a notification to open the channel, presence, multiple servers and a light theme. The plan is tracked in beads (`bd list`).
+Files and inline images, `@mention` highlighting, a dock/taskbar badge, clicking a notification to open the channel, presence, multiple servers and a light theme. The plan is tracked in beads (`bd list`).
 
 ## Troubleshooting
 

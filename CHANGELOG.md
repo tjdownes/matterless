@@ -4,6 +4,9 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+### Added (formatted messages)
+- Markdown (bold, italic, code, lists, quotes, headings, links) and `:emoji:` shortcodes; line breaks kept. Only http(s) links can be opened; images show as links and are never fetched. Messages far off screen are not laid out, so long channels stay responsive.
+
 ### Changed (system certificate trust)
 - Requests and the live connection now trust the operating system's certificate store instead of a built-in list, so servers with a company certificate authority work. Certificate errors are never ignored.
 
