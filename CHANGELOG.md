@@ -4,6 +4,16 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+## 0.2.0 (2026-12-19)
+
+### Fixed (release review)
+- Deleting your own reply no longer lowers the thread's reply count twice (our own delete and its live echo).
+- A slow picture can no longer hold up avatars: avatars and attached pictures are fetched on separate threads.
+- Typed edit text is never thrown away silently: a second Edit is refused while one is open, and unsaved text survives a channel or team switch.
+- Quick successive edits keep the original text for the undo; no false "changed by someone else" notice after your own edit.
+- Every dialog now keeps Enter/Esc away from the message boxes; sign-out and team switch reset the remaining new state; the delete-tracking set is bounded.
+- `Cargo.toml` version 0.2.0; `egui_system_font_provider` is a dev-dependency (used by one test); docs corrected.
+
 ### Added (reactions)
 - Emoji reactions: chips with counts under messages (yours highlighted), click to toggle, a React button with a searchable emoji picker, and live updates; changes show at once and are undone with the server's reason if refused. Emoji names are validated before they reach a URL.
 
