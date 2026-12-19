@@ -4,6 +4,9 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+### Changed (system certificate trust)
+- Requests and the live connection now trust the operating system's certificate store instead of a built-in list, so servers with a company certificate authority work. Certificate errors are never ignored.
+
 ### Added (token login)
 - Sign in with a personal access token for accounts that cannot use a password (SSO). The token is kept in the keychain with Stay signed in, is never revoked by Sign out, and the login screen remembers which mode you used.
 

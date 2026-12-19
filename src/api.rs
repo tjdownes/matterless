@@ -123,7 +123,16 @@ pub fn normalize(input: &str) -> R<String> {
 
 /// 30 s per request, and never follow redirects: the API does not redirect, and a redirect could move credentials to another URL.
 fn agent() -> ureq::Agent {
-    ureq::Agent::new_with_config(ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(30))).max_redirects(0).build())
+    // Trust what the operating system trusts (including a company CA installed on this computer), not a built-in list.
+    let tls = ureq::tls::TlsConfig::builder().root_certs(ureq::tls::RootCerts::PlatformVerifier).build();
+    ureq::Agent::new_with_config(ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(30))).max_redirects(0).tls_config(tls).build())
+}
+
+/// The same OS-backed certificate checking for the WebSocket. There is deliberately no way to switch verification off.
+fn ws_tls() -> R<Arc<rustls::ClientConfig>> {
+    use rustls_platform_verifier::ConfigVerifierExt;
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default(); // fails harmlessly if one is already installed
+    Ok(Arc::new(rustls::ClientConfig::with_platform_verifier()?))
 }
 
 /// True for a 4xx that will fail the same way every time (bad request, not found); not for timeouts or rate limits.
@@ -355,7 +364,9 @@ fn ws_connect(url: &str) -> R<tungstenite::WebSocket<MaybeTlsStream<TcpStream>>>
     // 30s read timeout: also covers the handshake, and lets the read loop notice silence and the stop flag.
     stream.set_read_timeout(Some(Duration::from_secs(30)))?;
     stream.set_write_timeout(Some(Duration::from_secs(30)))?;
-    let (ws, _) = tungstenite::client_tls(url, stream).map_err(|e| -> Box<dyn Error> {
+    // Only wss:// needs a TLS verifier; building it for plain ws:// (localhost) could fail on a machine with no system certificates for no reason.
+    let connector = if url.starts_with("wss:") { Some(tungstenite::Connector::Rustls(ws_tls()?)) } else { None };
+    let (ws, _) = tungstenite::client_tls_with_config(url, stream, None, connector).map_err(|e| -> Box<dyn Error> {
         // A proxy or newer server may refuse the upgrade itself with 401; that is as final as a FAIL reply.
         if let tungstenite::HandshakeError::Failure(tungstenite::Error::Http(r)) = &e
             && r.status().as_u16() == 401
@@ -429,6 +440,41 @@ fn ws_once(c: &Client, url: &str, stop: &AtomicBool, later: bool, link: &mut Lin
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn both_connections_can_build_their_certificate_verifier() {
+        let _ = super::agent();
+        assert!(super::ws_tls().is_ok());
+    }
+
+    /// Needs the internet. Run with `cargo test -- --ignored`.
+    /// A good certificate is accepted; self-signed, expired, wrong-host and untrusted-root ones are refused *because of the certificate*
+    /// (not because the host was unreachable), over both HTTP (ureq) and the WebSocket's rustls config.
+    #[test]
+    #[ignore]
+    fn certificates_are_verified_against_the_os_store() {
+        use std::io::{Read, Write};
+        let handshake = |host: &str| -> Result<(), String> {
+            let cfg = super::ws_tls().map_err(|e| e.to_string())?;
+            let name = rustls::pki_types::ServerName::try_from(host.to_string()).map_err(|e| e.to_string())?;
+            let mut conn = rustls::ClientConnection::new(cfg, name).map_err(|e| e.to_string())?;
+            let mut tcp = std::net::TcpStream::connect((host, 443)).map_err(|e| format!("connect: {e}"))?;
+            tcp.set_read_timeout(Some(std::time::Duration::from_secs(15))).ok();
+            let mut tls = rustls::Stream::new(&mut conn, &mut tcp);
+            tls.write_all(format!("HEAD / HTTP/1.0\r\nHost: {host}\r\n\r\n").as_bytes()).map_err(|e| e.to_string())?;
+            let mut buf = [0u8; 16];
+            tls.read(&mut buf).map_err(|e| e.to_string())?;
+            Ok(())
+        };
+        assert_eq!(handshake("github.com"), Ok(()), "the network must work for this test to mean anything");
+        for bad in ["self-signed.badssl.com", "expired.badssl.com", "wrong.host.badssl.com", "untrusted-root.badssl.com"] {
+            let e = handshake(bad).expect_err(bad);
+            assert!(e.contains("invalid peer certificate"), "{bad}: expected a certificate error, got: {e}");
+            let e = super::agent().get(format!("https://{bad}")).call().expect_err(bad).to_string();
+            assert!(e.contains("invalid peer certificate"), "{bad} over ureq: expected a certificate error, got: {e}");
+        }
+        assert!(super::agent().get("https://github.com").call().is_ok());
+    }
+
     #[test]
     fn ids_are_checked_before_they_reach_a_url() {
         assert!(super::safe_id("4sx8n3kqbfgx7dhz9yk8wm5eyr").is_ok());
