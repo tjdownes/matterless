@@ -8,11 +8,18 @@ pub struct Config {
     pub server: String,
     pub username: String,
     pub stay_signed_in: bool,
+    /// Desktop notifications for DMs and mentions.
+    #[serde(default = "yes")]
+    pub notifications: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 impl Default for Config {
     fn default() -> Self {
-        Self { server: String::new(), username: String::new(), stay_signed_in: true }
+        Self { server: String::new(), username: String::new(), stay_signed_in: true, notifications: true }
     }
 }
 
@@ -93,9 +100,12 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("matterless-test-{}", std::process::id()));
         let file = dir.join("nested").join("config.json");
         assert_eq!(Config::load_from(&file), Config::default()); // missing file
-        let c = Config { server: "https://chat.example.com".into(), username: "tj".into(), stay_signed_in: false };
+        let c = Config { server: "https://chat.example.com".into(), username: "tj".into(), stay_signed_in: false, notifications: false };
         c.save_to(&file).unwrap();
         assert_eq!(Config::load_from(&file), c);
+        // a config written before notifications existed still loads, with alerts on
+        fs::write(&file, r#"{"server":"https://x","username":"u","stay_signed_in":true}"#).unwrap();
+        assert!(Config::load_from(&file).notifications);
         fs::write(&file, "not json").unwrap();
         assert_eq!(Config::load_from(&file), Config::default()); // corrupt file
         let _ = fs::remove_dir_all(dir);

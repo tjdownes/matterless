@@ -1,4 +1,5 @@
 mod api;
+mod notify;
 mod store;
 use api::*;
 use store::Config;
@@ -53,6 +54,8 @@ enum Evt {
     Dm(Channel),
     Posts(String, Vec<Post>),
     Posted(Post),
+    /// A post from the live connection, with its channel type.
+    PostedLive(Post, String),
     Names(Vec<(String, String)>),
     Err(String),
 }
@@ -112,7 +115,7 @@ fn start_inner(c: Client, sess: &mut Option<Session>, out: &Out) -> Result<(), B
                 return; // this session was stopped: its late events must not touch the next one
             }
             match e {
-                WsEvent::Post(p) => o2.send(Evt::Posted(p)),
+                WsEvent::Post(p, kind) => o2.send(Evt::PostedLive(p, kind)),
                 WsEvent::Reconnected => o2.send(Evt::Resync),
                 WsEvent::AuthFailed => o2.send(Evt::SessionEnded),
                 WsEvent::Connected => o2.send(Evt::Live(true)),
@@ -468,6 +471,11 @@ struct App {
     thread_drafts: HashMap<String, String>,
     /// Ids of replies already counted in a root post's `reply_count`.
     counted_replies: HashSet<String>,
+    /// Desktop notifications on/off (saved in the config).
+    alerts: bool,
+    last_notified: HashMap<String, f64>,
+    window_focused: bool,
+    title: String,
     /// False while the live connection is down (the banner shows). Starts true so a normal login does not flash it.
     live: bool,
     /// Channel ids seen in live posts that are not in our list (other teams); we reload the list once per id, not on every post.
@@ -536,6 +544,10 @@ impl App {
             thread_drafts: HashMap::new(),
             counted_replies: HashSet::new(),
             live: true,
+            alerts: cfg.notifications,
+            last_notified: HashMap::new(),
+            window_focused: true,
+            title: String::new(),
             unknown_channels: HashSet::new(),
             drafts: HashMap::new(),
             now: 0.0,
@@ -746,6 +758,76 @@ impl App {
         }
     }
 
+    /// Raise a desktop notification for `p` if the rules say so (see `notify::should_notify`), at most once per channel every 3 s.
+    fn maybe_notify(&mut self, p: &Post, channel: Option<&Channel>, is_dm: bool, mentioned: bool) {
+        let mine = p.user_id == self.my_id();
+        let open = self.current.as_deref() == Some(&p.channel_id);
+        if !notify::should_notify(self.alerts, mine, is_dm, mentioned, open, self.window_focused) || self.now - self.last_notified.get(&p.channel_id).copied().unwrap_or(-100.0) < 3.0 {
+            return;
+        }
+        self.last_notified.insert(p.channel_id.clone(), self.now);
+        let who = match self.names.get(&p.user_id) {
+            Some(n) => n.clone(),
+            None => {
+                self.lookup(&p.user_id); // the next message from them will carry a name
+                "Someone".to_string()
+            }
+        };
+        let title = match channel {
+            Some(c) if !is_dm => format!("{who} in # {}", self.label(c)),
+            _ => who,
+        };
+        notify::show(title, notify::preview(&p.message, 120));
+    }
+
+    /// A new post arrived live (or as the echo of our own send). `channel_type` is only known for live posts.
+    fn on_posted(&mut self, p: Post, channel_type: Option<String>) {
+        let Some(channel) = self.channels.iter().find(|c| c.id == p.channel_id).cloned() else {
+            // Another team's channel, or a new DM/channel we have not loaded: reload the list soon (see ui()).
+            // The server tells us a post's channel type even for channels we do not know, so a first DM still notifies.
+            if matches!(channel_type.as_deref(), Some("D" | "G")) && !p.is_system() {
+                self.maybe_notify(&p, None, true, false);
+            }
+            self.refresh_channels |= self.unknown_channels.insert(p.channel_id);
+            return;
+        };
+        if p.is_system() {
+            return; // joins/leaves are not messages
+        }
+        let mine = p.user_id == self.my_id();
+        // shortcut: a mention is a whole-word "@username"; direct and group messages always count. The server's own rules (@channel, keywords) are not mirrored.
+        let is_dm = channel.kind == "D" || channel.kind == "G";
+        let mentioned = mentions(&p.message, self.me.as_ref().map_or("", |m| m.username.as_str()));
+        self.maybe_notify(&p, Some(&channel), is_dm, mentioned);
+        if !p.root_id.is_empty() {
+            // A reply: show it in its open thread, and bump the chip on its root once.
+            if let Some(th) = self.thread.as_mut().filter(|t| t.root == p.root_id)
+                && !th.posts.iter().any(|x| x.id == p.id)
+            {
+                let at = th.posts.partition_point(|x| x.create_at <= p.create_at);
+                th.posts.insert(at, p.clone());
+            }
+            apply_reply(&mut self.posts, &mut self.counted_replies, &p);
+        }
+        if self.current.as_deref() == Some(&p.channel_id) {
+            if !mine {
+                self.cmd(Cmd::Read(p.channel_id.clone()));
+            }
+            let hidden_in_thread = !p.root_id.is_empty() && self.posts.iter().any(|x| x.id == p.root_id);
+            if !hidden_in_thread && !self.posts.iter().any(|x| x.id == p.id) {
+                let at = self.posts.partition_point(|x| x.create_at <= p.create_at);
+                self.posts.insert(at, p);
+                if self.posts.len() > MAX_POSTS {
+                    self.posts.remove(0);
+                }
+            }
+        } else if !mine {
+            let e = self.unread.entry(p.channel_id).or_default();
+            e.0 += 1;
+            e.1 += i64::from(is_dm || mentioned);
+        }
+    }
+
     fn drain(&mut self) {
         while let Ok(e) = self.rx.try_recv() {
             // Late events from a session that was just signed out must not repopulate the UI.
@@ -759,7 +841,7 @@ impl App {
                     if !old.is_empty() && old != server {
                         problems.extend(store::token_clear(&old).err()); // do not leave the previous server's token behind
                     }
-                    problems.extend(Config { server: server.clone(), username: self.user.clone(), stay_signed_in: self.stay }.save().err());
+                    problems.extend(Config { server: server.clone(), username: self.user.clone(), stay_signed_in: self.stay, notifications: self.alerts }.save().err());
                     let r = if self.stay { store::token_set(&server, &token) } else { store::token_clear(&server) };
                     problems.extend(r.err());
                     if !problems.is_empty() {
@@ -867,48 +949,8 @@ impl App {
                         }
                     }
                 }
-                Evt::Posted(p) => {
-                    if !self.channels.iter().any(|c| c.id == p.channel_id) {
-                        // Another team's channel, or a new DM/channel we have not loaded: reload the list soon (see ui()).
-                        self.refresh_channels |= self.unknown_channels.insert(p.channel_id);
-                        continue;
-                    }
-                    if p.is_system() {
-                        continue; // joins/leaves are not messages
-                    }
-                    let mine = p.user_id == self.my_id();
-                    if !p.root_id.is_empty() {
-                        // A reply: show it in its open thread, and bump the chip on its root once.
-                        if let Some(th) = self.thread.as_mut().filter(|t| t.root == p.root_id)
-                            && !th.posts.iter().any(|x| x.id == p.id)
-                        {
-                            let at = th.posts.partition_point(|x| x.create_at <= p.create_at);
-                            th.posts.insert(at, p.clone());
-                        }
-                        apply_reply(&mut self.posts, &mut self.counted_replies, &p);
-                    }
-                    if self.current.as_deref() == Some(&p.channel_id) {
-                        if !mine {
-                            self.cmd(Cmd::Read(p.channel_id.clone()));
-                        }
-                        let hidden_in_thread = !p.root_id.is_empty() && self.posts.iter().any(|x| x.id == p.root_id);
-                        if !hidden_in_thread && !self.posts.iter().any(|x| x.id == p.id) {
-                            let at = self.posts.partition_point(|x| x.create_at <= p.create_at);
-                            self.posts.insert(at, p);
-                            if self.posts.len() > MAX_POSTS {
-                                self.posts.remove(0);
-                            }
-                        }
-                    } else if !mine {
-                        // shortcut: a mention is a whole-word "@username" or any direct message; the server's own rules (@channel, keywords) are not mirrored.
-                        let dm = self.channels.iter().any(|c| c.id == p.channel_id && c.kind == "D");
-                        let me = self.me.as_ref().map_or("", |m| m.username.as_str());
-                        let hit = dm || mentions(&p.message, me);
-                        let e = self.unread.entry(p.channel_id).or_default();
-                        e.0 += 1;
-                        e.1 += i64::from(hit);
-                    }
-                }
+                Evt::Posted(p) => self.on_posted(p, None),
+                Evt::PostedLive(p, kind) => self.on_posted(p, Some(kind)),
                 Evt::People(q, users) => {
                     if let Some(sw) = self.switcher.as_mut().filter(|sw| sw.asked == q) {
                         sw.people = users;
@@ -968,6 +1010,7 @@ impl App {
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
         self.now = ui.input(|i| i.time);
+        self.window_focused = ui.input(|i| i.focused);
         self.drain();
         if self.refresh_channels && self.now - self.refreshed_at > 5.0 {
             self.refresh_channels = false;
@@ -978,6 +1021,13 @@ impl eframe::App for App {
         }
         if self.refresh_channels {
             ui.ctx().request_repaint_after(std::time::Duration::from_secs(1)); // wake up to retry the throttled refresh
+        }
+        // Computed before the login early-return, so signing out resets the title instead of leaking the count.
+        let mentions_waiting: i64 = if self.logged_in { self.unread.values().map(|u| u.1).sum() } else { 0 };
+        let title = if mentions_waiting > 0 { format!("({mentions_waiting}) matterless") } else { "matterless".to_string() };
+        if title != self.title {
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
+            self.title = title;
         }
         if !self.logged_in {
             return self.login_screen(ui);
@@ -998,6 +1048,7 @@ impl eframe::App for App {
         }
         let mut pick_team = None;
         let mut sign_out = false;
+        let mut toggle_alerts = false;
         let mut pick_channel = None;
 
         egui::Panel::left("rail")
@@ -1080,6 +1131,10 @@ impl eframe::App for App {
             let out_btn = egui::Button::new(RichText::new("Sign out").size(12.0).color(FAINT)).frame(false);
             if ui.put(egui::Rect::from_min_size(foot.right_top() + vec2(-86.0, 13.0), vec2(72.0, 26.0)), out_btn).clicked() {
                 sign_out = true;
+            }
+            let bell = egui::Button::new(RichText::new(if self.alerts { "Alerts on" } else { "Alerts off" }).size(12.0).color(FAINT)).frame(false);
+            if ui.put(egui::Rect::from_min_size(foot.right_top() + vec2(-166.0, 13.0), vec2(76.0, 26.0)), bell).on_hover_text("Desktop notifications for direct messages and mentions").clicked() {
+                toggle_alerts = true;
             }
         });
 
@@ -1220,6 +1275,12 @@ impl eframe::App for App {
         self.lookup_dm_names();
         self.flush_lookups();
 
+        if toggle_alerts {
+            self.alerts = !self.alerts;
+            if let Err(e) = (Config { server: self.server.clone(), username: self.user.clone(), stay_signed_in: self.stay, notifications: self.alerts }).save() {
+                self.status = e;
+            }
+        }
         if sign_out {
             self.sign_out();
             return;
