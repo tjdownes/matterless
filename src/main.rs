@@ -38,6 +38,8 @@ enum Evt {
     Resync,
     /// The live connection was refused by the server: the session is over.
     SessionEnded,
+    /// Whether the live connection is up.
+    Live(bool),
     /// A batch of name lookups failed (offline, timeout): ask again later.
     NamesFailed(Vec<String>),
     Me(Me),
@@ -101,10 +103,18 @@ fn start_inner(c: Client, sess: &mut Option<Session>, out: &Out) -> Result<(), B
     let stop = Arc::new(AtomicBool::new(false));
     let (c2, o2, s2) = (c.clone(), out.clone(), stop.clone());
     thread::spawn(move || {
-        ws_loop(c2, s2, |e| match e {
-            WsEvent::Post(p) => o2.send(Evt::Posted(p)),
-            WsEvent::Reconnected => o2.send(Evt::Resync),
-            WsEvent::AuthFailed => o2.send(Evt::SessionEnded),
+        let gate = s2.clone();
+        ws_loop(c2, s2, move |e| {
+            if gate.load(Ordering::Relaxed) {
+                return; // this session was stopped: its late events must not touch the next one
+            }
+            match e {
+                WsEvent::Post(p) => o2.send(Evt::Posted(p)),
+                WsEvent::Reconnected => o2.send(Evt::Resync),
+                WsEvent::AuthFailed => o2.send(Evt::SessionEnded),
+                WsEvent::Connected => o2.send(Evt::Live(true)),
+                WsEvent::Disconnected => o2.send(Evt::Live(false)),
+            }
         })
     });
     out.send(Evt::Session { server: c.base().to_string(), token: c.token().to_string() });
@@ -342,6 +352,8 @@ struct App {
     /// A login or resume is in flight; the button is disabled so it cannot be sent twice.
     busy: bool,
     ctx: egui::Context,
+    /// False while the live connection is down (the banner shows). Starts true so a normal login does not flash it.
+    live: bool,
     /// Channel ids seen in live posts that are not in our list (other teams); we reload the list once per id, not on every post.
     unknown_channels: HashSet<String>,
     /// Unsent text per channel, so a failed send or a channel switch never moves text to another channel.
@@ -404,6 +416,7 @@ impl App {
             stay: cfg.stay_signed_in,
             busy: false,
             ctx,
+            live: true,
             unknown_channels: HashSet::new(),
             drafts: HashMap::new(),
             now: 0.0,
@@ -444,6 +457,7 @@ impl App {
         self.drafts.clear();
         self.draft.clear();
         self.pending.clear();
+        self.live = true;
         self.lookups_blocked_until = 0.0;
         self.refresh_channels = false;
         self.unknown_channels.clear();
@@ -634,6 +648,7 @@ impl App {
                         self.cmd(Cmd::Posts(ch));
                     }
                 }
+                Evt::Live(up) => self.live = up,
                 Evt::SessionEnded => {
                     self.sign_out();
                     let note = "The server ended your session. Please log in again.";
@@ -652,6 +667,7 @@ impl App {
                     self.me = Some(m);
                 }
                 Evt::Teams(t) => {
+                    self.live = true; // a new session starts connected; a stale Live(false) from before must not stick
                     self.busy = false;
                     self.logged_in = true;
                     self.status.clear();
@@ -794,6 +810,17 @@ impl eframe::App for App {
         }
         if ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::K)) {
             self.switcher = if self.switcher.is_some() { None } else { Some(Switcher::default()) };
+        }
+        if !self.live {
+            egui::Panel::top("offline")
+                .exact_size(32.0)
+                .resizable(false)
+                .frame(egui::Frame::new().fill(Color32::from_rgb(0x3a, 0x2f, 0x12)).stroke(Stroke::new(1.0, Color32::from_rgb(0x5c, 0x4a, 0x1c))))
+                .show(ui, |ui| {
+                    ui.centered_and_justified(|ui| {
+                        ui.label(RichText::new("Live updates paused. Reconnecting…").size(13.0).color(Color32::from_rgb(0xff, 0xd5, 0x8a)));
+                    });
+                });
         }
         let mut pick_team = None;
         let mut sign_out = false;
