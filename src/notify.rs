@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 TJ Downes
+
 //! Desktop notifications. Failures are ignored: a missing permission or daemon must never affect the app.
 
 /// Whether a new post should raise a notification.

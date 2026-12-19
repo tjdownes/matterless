@@ -4,6 +4,11 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+## 0.1.1 (2026-12-19)
+
+### Added
+- License: GPL-3.0-or-later (`LICENSE`, SPDX headers in every source file, `license` in `Cargo.toml`), with a README section on commercial licensing and a no-affiliation note. 0.1.0 was released without a license.
+
 ## 0.1.0 (2026-12-19)
 
 First release. Everything below was built and reviewed on `next`; a few known limits are listed in `docs/help.md` ("Not supported yet") and tracked in beads.
