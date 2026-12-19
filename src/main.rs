@@ -593,7 +593,7 @@ impl App {
             status: String::new(),
             switcher: None,
             unread: HashMap::new(),
-            stay: cfg.stay_signed_in,
+            stay: cfg.stay_signed_in && store::storage() != store::Storage::Off, // never record a "stay signed in" that nothing will honour
             busy: false,
             use_token: cfg.token_login,
             pat: String::new(),
@@ -664,6 +664,13 @@ impl App {
         self.unknown_channels.clear();
         self.server.clear();
         self.status = store::token_clear(&server).err().unwrap_or_default();
+        if store::storage() == store::Storage::Off {
+            // With the keychain off an old saved sign-in (from a normal run) cannot be cleared here, so make sure a later normal launch
+            // does not silently resume it: the settings say "not staying signed in" from now on.
+            if let Err(e) = self.config(&server).save() {
+                self.status = e;
+            }
+        }
     }
 
     fn cmd(&self, c: Cmd) {
@@ -1096,7 +1103,14 @@ impl App {
                             let mf = field(ui, "MFA code (if enabled)", &mut self.mfa, false);
                             if pw.lost_focus() { pw } else { mf }
                         };
-                        ui.checkbox(&mut self.stay, "Stay signed in on this computer");
+                        match store::storage() {
+                            store::Storage::Keychain => drop(ui.checkbox(&mut self.stay, "Stay signed in on this computer")),
+                            store::Storage::File => drop(ui.checkbox(&mut self.stay, "Stay signed in (development mode: kept in a file)")),
+                            store::Storage::Off => {
+                                let mut unavailable = false; // a disabled box must not look ticked
+                                ui.add_enabled(false, egui::Checkbox::new(&mut unavailable, "Stay signed in (unavailable: keychain off)"));
+                            }
+                        }
                         ui.add_space(8.0);
                         let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
                         let btn = egui::Button::new(RichText::new("Log in").color(ON_ACCENT).strong()).fill(ACCENT).min_size(vec2(ui.available_width(), 44.0));
