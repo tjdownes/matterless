@@ -4,6 +4,9 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+### Added (history paging)
+- "Load earlier messages" button: pages back through a channel 60 messages at a time; loaded history is not trimmed away by new messages.
+
 ### Added (notifications)
 - Desktop notifications for direct messages and mentions (not for the channel you are looking at, never for your own messages, at most one per channel every 3 s); Alerts on/off toggle in the sidebar footer, saved in the settings; unread mention count in the window title.
 

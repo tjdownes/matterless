@@ -7,6 +7,18 @@ use tungstenite::{Message, stream::MaybeTlsStream};
 
 type R<T> = Result<T, Box<dyn Error>>;
 
+/// Ids from the server are 26 letters/digits; refuse anything else before putting it in a URL path or query.
+fn safe_id(id: &str) -> R<&str> {
+    if !id.is_empty() && id.len() <= 64 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
+        Ok(id)
+    } else {
+        Err(format!("unexpected id {id:?} from the server").into())
+    }
+}
+
+/// Posts per request; a full page means there may be more.
+pub const PAGE: usize = 60;
+
 #[derive(Deserialize, Clone, Debug)]
 pub struct Team {
     pub id: String,
@@ -203,7 +215,16 @@ impl Client {
     }
 
     pub fn posts(&self, channel: &str) -> R<Vec<Post>> {
-        let mut r = self.agent.get(format!("{}/api/v4/channels/{channel}/posts?per_page=60", self.base)).header("Authorization", format!("Bearer {}", self.token)).call()?;
+        self.fetch_posts(&format!("/channels/{}/posts?per_page={PAGE}", safe_id(channel)?))
+    }
+
+    /// The page of posts just before the post with id `before`.
+    pub fn posts_before(&self, channel: &str, before: &str) -> R<Vec<Post>> {
+        self.fetch_posts(&format!("/channels/{}/posts?per_page={PAGE}&before={}", safe_id(channel)?, safe_id(before)?))
+    }
+
+    fn fetch_posts(&self, path: &str) -> R<Vec<Post>> {
+        let mut r = self.agent.get(format!("{}/api/v4{path}", self.base)).header("Authorization", format!("Bearer {}", self.token)).call()?;
         oldest_first(&r.body_mut().read_to_string()?)
     }
 
@@ -214,7 +235,7 @@ impl Client {
 
     /// The root post and all its replies, oldest first.
     pub fn thread(&self, root: &str) -> R<Vec<Post>> {
-        let mut r = self.agent.get(format!("{}/api/v4/posts/{root}/thread", self.base)).header("Authorization", format!("Bearer {}", self.token)).call()?;
+        let mut r = self.agent.get(format!("{}/api/v4/posts/{}/thread", self.base, safe_id(root)?)).header("Authorization", format!("Bearer {}", self.token)).call()?;
         let mut posts = oldest_first(&r.body_mut().read_to_string()?)?;
         posts.sort_by_key(|p| p.create_at); // don't rely on the server's `order` direction
         Ok(posts)
@@ -408,6 +429,22 @@ fn ws_once(c: &Client, url: &str, stop: &AtomicBool, later: bool, link: &mut Lin
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn ids_are_checked_before_they_reach_a_url() {
+        assert!(super::safe_id("4sx8n3kqbfgx7dhz9yk8wm5eyr").is_ok());
+        for bad in ["", "a/b", "a?b=1", "a b", "../x", "a#b"] {
+            assert!(super::safe_id(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn empty_and_unordered_post_lists_parse() {
+        assert!(super::oldest_first(r#"{"order":[],"posts":{}}"#).unwrap().is_empty()); // start of history
+        let body = r#"{"order":[],"posts":{"b":{"id":"b","user_id":"u","channel_id":"c","message":"2","create_at":2},"a":{"id":"a","user_id":"u","channel_id":"c","message":"1","create_at":1}}}"#;
+        let ids: Vec<String> = super::oldest_first(body).unwrap().into_iter().map(|p| p.id).collect();
+        assert_eq!(ids, ["a", "b"]);
+    }
+
     #[test]
     fn refetch_policy_waits_out_a_flapping_server() {
         use super::{Refetch, refetch_policy};
