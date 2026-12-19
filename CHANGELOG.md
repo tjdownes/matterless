@@ -4,6 +4,9 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+### Added (avatars)
+- Profile pictures next to messages, in threads and in the sidebar footer, with initials as the fallback. Fetched only from your own server on a separate thread, PNG/JPEG only, at most 1 MB, decoded with hard size and memory limits, scaled to 96 px, cached until sign-out.
+
 ## 0.1.1 (2026-12-19)
 
 ### Added

@@ -253,6 +253,12 @@ impl Client {
         Ok(posts)
     }
 
+    /// A user's profile picture, as the server stores it (at most `MAX_AVATAR_BYTES`); the caller decodes it with strict limits.
+    pub fn avatar(&self, user: &str) -> R<Vec<u8>> {
+        let mut r = self.agent.get(format!("{}/api/v4/users/{}/image", self.base, safe_id(user)?)).header("Authorization", format!("Bearer {}", self.token)).call()?;
+        Ok(r.body_mut().with_config().limit(crate::media::MAX_AVATAR_BYTES).read_to_vec()?)
+    }
+
     pub fn users_by_ids(&self, ids: &[String]) -> R<Vec<Me>> {
         self.post("/users/ids", json!(ids))
     }

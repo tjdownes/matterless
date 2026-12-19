@@ -1957,6 +1957,8 @@ dependencies = [
  "num-traits",
  "png",
  "tiff",
+ "zune-core",
+ "zune-jpeg",
 ]
 
 [[package]]
@@ -2224,6 +2226,7 @@ dependencies = [
  "eframe",
  "egui_commonmark",
  "emojis",
+ "image",
  "keyring",
  "notify-rust",
  "pulldown-cmark",
