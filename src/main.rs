@@ -3,6 +3,7 @@
 
 mod api;
 mod markdown;
+mod media;
 mod notify;
 mod store;
 use api::*;
@@ -30,6 +31,7 @@ enum Cmd {
     Send { channel: String, root: String, msg: String },
     Thread(String),
     Older { channel: String, before: String },
+    Avatar(String),
     Users(Vec<String>),
     Read(String),
     Search(String),
@@ -44,6 +46,8 @@ enum Evt {
     SendFailed { channel: String, root: String, msg: String, error: String },
     ThreadPosts(String, Vec<Post>),
     ThreadFailed(String, String),
+    /// A decoded profile picture (None: could not be fetched or decoded).
+    Avatar(String, Option<media::Rgba>),
     /// (channel, the post id the page was requested before, posts)
     Older(String, String, Vec<Post>),
     OlderFailed(String, String, String),
@@ -87,6 +91,8 @@ struct Session {
     stop: Arc<AtomicBool>,
     /// Signed in with a personal access token: it belongs to the user's account, so never log it out on the server.
     pat: bool,
+    /// Profile pictures are fetched and decoded on their own thread so they never delay sends or reads.
+    media: Sender<String>,
 }
 
 fn worker(rx: Receiver<Cmd>, out: Out) {
@@ -147,7 +153,26 @@ fn start_inner(c: Client, pat: bool, sess: &mut Option<Session>, out: &Out) -> R
         })
     });
     out.send(Evt::Session { server: c.base().to_string(), token: c.token().to_string() });
-    *sess = Some(Session { client: c, stop, pat });
+    let (media, media_rx) = channel::<String>();
+    let (c3, o3, s3) = (c.clone(), out.clone(), stop.clone());
+    thread::spawn(move || {
+        for id in media_rx {
+            if s3.load(Ordering::Relaxed) {
+                break;
+            }
+            // Any failure (network, status, size, format, decoder limits) just means "no picture": the initials stay. One retry for a
+            // network hiccup; a decoder panic (a bug in a library) counts as a failed picture instead of killing this thread.
+            let fetched = c3.avatar(&id).or_else(|_| {
+                thread::sleep(std::time::Duration::from_secs(2));
+                c3.avatar(&id)
+            });
+            let picture = fetched.ok().and_then(|bytes| std::panic::catch_unwind(|| media::decode_avatar(&bytes)).ok().and_then(Result::ok));
+            if !s3.load(Ordering::Relaxed) {
+                o3.send(Evt::Avatar(id, picture));
+            }
+        }
+    });
+    *sess = Some(Session { client: c, stop, pat, media });
     Ok(())
 }
 
@@ -177,8 +202,12 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
         }
         _ => {}
     }
-    let c = &sess.as_ref().ok_or("not logged in")?.client;
+    let session = sess.as_ref().ok_or("not logged in")?;
+    let c = &session.client;
     match cmd {
+        Cmd::Avatar(id) => {
+            let _ = session.media.send(id);
+        }
         Cmd::Channels(t) => {
             out.send(Evt::Channels(t.clone(), c.channels(&t)?));
             out.send(Evt::Members(t.clone(), c.members(&t)?));
@@ -384,6 +413,9 @@ struct PostView<'a> {
     md: &'a std::cell::RefCell<egui_commonmark::CommonMarkCache>,
     /// `markdown::prepare` output per post, so a message is parsed and rewritten once, not every frame.
     prepared: &'a std::cell::RefCell<HashMap<String, (String, String)>>,
+    avatars: &'a HashMap<String, AvatarState>,
+    /// Users whose picture is not known yet; the app asks for them once per frame.
+    want_avatars: &'a std::cell::RefCell<Vec<String>>,
 }
 
 /// Draw one message. With `threads`, show the "N replies" chip and a Reply button on hover; returns the thread to open if one was clicked.
@@ -419,7 +451,10 @@ fn draw_post(ui: &mut egui::Ui, p: &Post, grouped: bool, v: &PostView, ask: &mut
             ui.add_space(48.0);
             ui.vertical(body);
         } else {
-            avatar(ui, &p.user_id, v.names.get(&p.user_id).map_or("?", String::as_str), 36.0);
+            if !v.avatars.contains_key(&p.user_id) {
+                v.want_avatars.borrow_mut().push(p.user_id.clone());
+            }
+            avatar(ui, &p.user_id, v.names.get(&p.user_id).map_or("?", String::as_str), 36.0, avatar_texture(v.avatars, &p.user_id));
             ui.vertical(|ui| {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(name.unwrap_or("…")).strong());
@@ -485,10 +520,37 @@ fn section(ui: &mut egui::Ui, title: &str) {
     });
 }
 
-fn avatar(ui: &mut egui::Ui, id: &str, name: &str, size: f32) {
+/// Where a user's picture stands. Initials are drawn until (and unless) it is `Ready`.
+enum AvatarState {
+    Loading,
+    Ready(egui::TextureHandle),
+    Missing,
+}
+
+fn avatar_texture<'a>(avatars: &'a HashMap<String, AvatarState>, id: &str) -> Option<&'a egui::TextureHandle> {
+    match avatars.get(id) {
+        Some(AvatarState::Ready(t)) => Some(t),
+        _ => None,
+    }
+}
+
+/// The user's picture in a rounded square, or their coloured initials.
+fn avatar(ui: &mut egui::Ui, id: &str, name: &str, size: f32, picture: Option<&egui::TextureHandle>) {
     let (rect, _) = ui.allocate_exact_size(vec2(size, size), Sense::hover());
-    ui.painter().rect_filled(rect, CornerRadius::same(8), avatar_color(id));
-    ui.painter().text(rect.center(), Align2::CENTER_CENTER, initials(name), FontId::proportional(size * 0.38), Color32::from_rgb(0x0d, 0x10, 0x14));
+    avatar_at(ui, rect, id, name, picture);
+}
+
+fn avatar_at(ui: &mut egui::Ui, rect: egui::Rect, id: &str, name: &str, picture: Option<&egui::TextureHandle>) {
+    let radius = CornerRadius::same((rect.width() * 0.22).round() as u8);
+    match picture {
+        Some(t) => {
+            ui.put(rect, egui::Image::new((t.id(), rect.size())).corner_radius(radius));
+        }
+        None => {
+            ui.painter().rect_filled(rect, radius, avatar_color(id));
+            ui.painter().text(rect.center(), Align2::CENTER_CENTER, initials(name), FontId::proportional(rect.width() * 0.38), Color32::from_rgb(0x0d, 0x10, 0x14));
+        }
+    }
 }
 
 fn day_divider(ui: &mut egui::Ui, text: &str) {
@@ -557,6 +619,8 @@ struct App {
     title: String,
     md: std::cell::RefCell<egui_commonmark::CommonMarkCache>,
     prepared: std::cell::RefCell<HashMap<String, (String, String)>>,
+    avatars: HashMap<String, AvatarState>,
+    want_avatars: std::cell::RefCell<Vec<String>>,
     /// Heights of message rows from the last frame, so rows far off screen are skipped instead of laid out.
     row_heights: HashMap<String, f32>,
     row_width: f32,
@@ -636,6 +700,8 @@ impl App {
             counted_replies: HashSet::new(),
             md: Default::default(),
             prepared: Default::default(),
+            avatars: HashMap::new(),
+            want_avatars: Default::default(),
             row_heights: HashMap::new(),
             row_width: 0.0,
             live: true,
@@ -694,6 +760,8 @@ impl App {
         self.thread = None;
         self.thread_drafts.clear();
         self.prepared.borrow_mut().clear();
+        self.avatars.clear(); // drops the textures
+        self.want_avatars.borrow_mut().clear();
         *self.md.borrow_mut() = Default::default(); // the previous user's message text must not linger in memory
         self.live = true;
         self.lookups_blocked_until = 0.0;
@@ -1025,6 +1093,13 @@ impl App {
                     };
                     self.status = if self.status.is_empty() { note.into() } else { format!("{note} ({})", self.status) };
                 }
+                Evt::Avatar(id, picture) => {
+                    let state = match picture {
+                        Some(p) => AvatarState::Ready(self.ctx.load_texture(format!("avatar-{id}"), egui::ColorImage::from_rgba_unmultiplied([p.width, p.height], &p.data), egui::TextureOptions::LINEAR)),
+                        None => AvatarState::Missing,
+                    };
+                    self.avatars.insert(id, state);
+                }
                 Evt::NamesFailed(ids) => {
                     for id in ids {
                         self.asked.remove(&id);
@@ -1323,8 +1398,10 @@ impl App {
             ui.painter().hline(foot.x_range(), foot.top(), Stroke::new(1.0, BORDER));
             let name = self.me.as_ref().map_or("", |m| m.username.as_str());
             let a = egui::Rect::from_min_size(foot.left_top() + vec2(14.0, 12.0), vec2(28.0, 28.0));
-            ui.painter().rect_filled(a, CornerRadius::same(7), avatar_color(self.my_id()));
-            ui.painter().text(a.center(), Align2::CENTER_CENTER, initials(name), FontId::proportional(12.0), Color32::from_rgb(0x0d, 0x10, 0x14));
+            if !self.avatars.contains_key(self.my_id()) {
+                self.want_avatars.borrow_mut().push(self.my_id().to_string());
+            }
+            avatar_at(ui, a, self.my_id(), name, avatar_texture(&self.avatars, self.my_id()));
             ui.painter().text(foot.left_center() + vec2(52.0, 0.0), Align2::LEFT_CENTER, name, FontId::proportional(13.0), TEXT);
             let out_btn = egui::Button::new(RichText::new("Sign out").size(12.0).color(FAINT)).frame(false);
             if ui.put(egui::Rect::from_min_size(foot.right_top() + vec2(-86.0, 13.0), vec2(72.0, 26.0)), out_btn).clicked() {
@@ -1375,7 +1452,7 @@ impl App {
                 });
                 egui::ScrollArea::vertical().id_salt("thread_scroll").stick_to_bottom(true).auto_shrink(false).show(ui, |ui| {
                     egui::Frame::new().inner_margin(Margin::symmetric(18, 12)).show(ui, |ui| {
-                        let view = PostView { names: &self.names, me: &me_id, md: &self.md, prepared: &self.prepared };
+                        let view = PostView { names: &self.names, me: &me_id, md: &self.md, prepared: &self.prepared, avatars: &self.avatars, want_avatars: &self.want_avatars };
                         let mut prev: Option<&Post> = None;
                         for p in th.posts.iter().filter(|p| !p.is_system()) {
                             let grouped = prev.is_some_and(|q| q.user_id == p.user_id && p.create_at.saturating_sub(q.create_at) < 300_000);
@@ -1438,7 +1515,7 @@ impl App {
                 ui.centered_and_justified(|ui| ui.label(RichText::new("Pick a channel to start").size(18.0).color(MUTED)));
                 return;
             }
-            let view = PostView { names: &self.names, me: self.me.as_ref().map_or("", |m| m.id.as_str()), md: &self.md, prepared: &self.prepared };
+            let view = PostView { names: &self.names, me: self.me.as_ref().map_or("", |m| m.id.as_str()), md: &self.md, prepared: &self.prepared, avatars: &self.avatars, want_avatars: &self.want_avatars };
             egui::ScrollArea::vertical().id_salt("channel_scroll").stick_to_bottom(true).auto_shrink(false).show(ui, |ui| {
                 if self.more_history {
                     ui.vertical_centered(|ui| {
@@ -1506,6 +1583,13 @@ impl App {
         }
         self.lookup_dm_names();
         self.flush_lookups();
+        // Ask once for each picture that is not known yet.
+        for id in std::mem::take(&mut *self.want_avatars.borrow_mut()) {
+            if let std::collections::hash_map::Entry::Vacant(e) = self.avatars.entry(id.clone()) {
+                e.insert(AvatarState::Loading);
+                self.cmd(Cmd::Avatar(id));
+            }
+        }
 
         if toggle_alerts {
             self.alerts = !self.alerts;
