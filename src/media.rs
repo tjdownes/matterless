@@ -13,16 +13,32 @@ pub struct Rgba {
     pub data: Vec<u8>,
 }
 
-/// Largest avatar response we accept.
-pub const MAX_AVATAR_BYTES: u64 = 1 << 20;
-/// Largest picture we are willing to decode (pixels per side) and the memory the decoder may use.
-const MAX_SIDE: u32 = 2048;
-const MAX_ALLOC: u64 = 32 << 20;
-/// Avatars are drawn at most this big (device pixels), so they are shrunk to it.
-const AVATAR_SIDE: u32 = 96;
+/// Limits for one kind of picture. Every number is a hard cap: nothing larger is fetched, decoded or kept.
+pub struct Limits {
+    /// Largest response body.
+    pub max_bytes: u64,
+    /// Largest picture we will decode (pixels per side) and the memory the decoder may use.
+    pub max_side: u32,
+    pub max_alloc: u64,
+    /// The decoded picture is shrunk to at most this many pixels per side (never enlarged).
+    pub out_side: u32,
+    /// Crop to the middle square first (avatars).
+    pub square: bool,
+}
+
+pub const AVATAR: Limits = Limits { max_bytes: 1 << 20, max_side: 2048, max_alloc: 32 << 20, out_side: 96, square: true };
+pub const PICTURE: Limits = Limits { max_bytes: 8 << 20, max_side: 4096, max_alloc: 96 << 20, out_side: 1024, square: false };
 
 pub fn decode_avatar(bytes: &[u8]) -> Result<Rgba, String> {
-    if bytes.is_empty() || bytes.len() as u64 > MAX_AVATAR_BYTES {
+    decode(bytes, &AVATAR)
+}
+
+pub fn decode_picture(bytes: &[u8]) -> Result<Rgba, String> {
+    decode(bytes, &PICTURE)
+}
+
+pub fn decode(bytes: &[u8], lim: &Limits) -> Result<Rgba, String> {
+    if bytes.is_empty() || bytes.len() as u64 > lim.max_bytes {
         return Err("picture is empty or too large".into());
     }
     let mut reader = image::ImageReader::new(Cursor::new(bytes)).with_guessed_format().map_err(|e| e.to_string())?;
@@ -30,17 +46,42 @@ pub fn decode_avatar(bytes: &[u8]) -> Result<Rgba, String> {
         return Err("not a PNG or JPEG picture".into());
     }
     let mut limits = image::Limits::default();
-    limits.max_image_width = Some(MAX_SIDE);
-    limits.max_image_height = Some(MAX_SIDE);
-    limits.max_alloc = Some(MAX_ALLOC);
+    limits.max_image_width = Some(lim.max_side);
+    limits.max_image_height = Some(lim.max_side);
+    limits.max_alloc = Some(lim.max_alloc);
     reader.limits(limits);
-    let img = reader.decode().map_err(|e| e.to_string())?;
-    // Avatars are square: crop the middle square (so a wide picture is not stretched), then only ever shrink, because
-    // `thumbnail` would also enlarge a small picture.
-    let side = img.width().min(img.height());
-    let img = img.crop_imm((img.width() - side) / 2, (img.height() - side) / 2, side, side);
-    let small = if side > AVATAR_SIDE { img.thumbnail(AVATAR_SIDE, AVATAR_SIDE) } else { img }.to_rgba8();
+    let mut img = reader.decode().map_err(|e| e.to_string())?;
+    if lim.square {
+        // Avatars are square: crop the middle square so a wide picture is not stretched.
+        let side = img.width().min(img.height());
+        img = img.crop_imm((img.width() - side) / 2, (img.height() - side) / 2, side, side);
+    }
+    // only ever shrink: `thumbnail` would also enlarge a small picture
+    let small = if img.width() > lim.out_side || img.height() > lim.out_side { img.thumbnail(lim.out_side, lim.out_side) } else { img }.to_rgba8();
     Ok(Rgba { width: small.width() as usize, height: small.height() as usize, data: small.into_raw() })
+}
+
+/// The size to draw a picture at: scaled to fit inside `max_w` x `max_h`, keeping the aspect ratio, never enlarged beyond its own size
+/// (and at least 1 px). The width and height come from the server, so they are
+/// untrusted: zero, negative or absurd values give a fixed placeholder shape instead of a huge or invalid area.
+pub fn fit_size(w: i64, h: i64, max_w: f32, max_h: f32) -> (f32, f32) {
+    if !(1..=100_000).contains(&w) || !(1..=100_000).contains(&h) {
+        return (max_w.min(320.0), max_h.min(200.0));
+    }
+    let (w, h) = (w as f32, h as f32);
+    let scale = (max_w / w).min(max_h / h).min(1.0);
+    ((w * scale).max(1.0), (h * scale).max(1.0))
+}
+
+/// "1.2 MB" for a byte count that came from the server (negative counts as 0).
+pub fn human_size(bytes: i64) -> String {
+    let b = bytes.max(0) as f64;
+    match b {
+        b if b < 1024.0 => format!("{b:.0} B"),
+        b if b < 1024.0 * 1024.0 => format!("{:.0} KB", b / 1024.0),
+        b if b < 1024.0 * 1024.0 * 1024.0 => format!("{:.1} MB", b / (1024.0 * 1024.0)),
+        b => format!("{:.1} GB", b / (1024.0 * 1024.0 * 1024.0)),
+    }
 }
 
 #[cfg(test)]
@@ -84,6 +125,36 @@ mod tests {
     }
 
     #[test]
+    fn attached_pictures_keep_their_shape_and_have_bigger_limits() {
+        let p = decode_picture(&png(2000, 1000, ColorType::Rgb8, 9)).unwrap();
+        assert_eq!((p.width, p.height), (1024, 512)); // shrunk, aspect kept, not cropped
+        assert!(decode_picture(&png(4096, 1, ColorType::L8, 0)).is_ok());
+        assert!(decode_picture(&png(4097, 1, ColorType::L8, 0)).is_err());
+        assert!(decode_picture(&vec![0x89; (PICTURE.max_bytes + 1) as usize]).is_err());
+    }
+
+    #[test]
+    fn layout_sizes_from_the_server_are_clamped() {
+        assert_eq!(fit_size(800, 400, 360.0, 280.0), (360.0, 180.0));
+        assert_eq!(fit_size(100, 50, 360.0, 280.0), (100.0, 50.0)); // never enlarged
+        assert_eq!(fit_size(400, 2000, 360.0, 280.0), (56.0, 280.0));
+        for (w, h) in [(0, 0), (-5, 10), (10, -5), (i64::MAX, 1), (1, i64::MAX), (100_001, 5)] {
+            assert_eq!(fit_size(w, h, 360.0, 280.0), (320.0, 200.0), "{w}x{h}"); // a lying size gives the fixed placeholder
+        }
+        let (w, h) = fit_size(100_000, 1, 360.0, 280.0);
+        assert!(w.is_finite() && h >= 1.0);
+    }
+
+    #[test]
+    fn sizes_are_shown_in_human_units() {
+        assert_eq!(human_size(-3), "0 B");
+        assert_eq!(human_size(1023), "1023 B");
+        assert_eq!(human_size(2048), "2 KB");
+        assert_eq!(human_size(1_572_864), "1.5 MB");
+        assert!(human_size(i64::MAX).ends_with("GB"));
+    }
+
+    #[test]
     fn the_side_limit_is_exact() {
         assert!(decode_avatar(&png(2048, 1, ColorType::L8, 0)).is_ok());
         assert!(decode_avatar(&png(2049, 1, ColorType::L8, 0)).is_err());
@@ -106,6 +177,6 @@ mod tests {
         let mut cut = png(64, 64, ColorType::Rgba8, 5);
         cut.truncate(cut.len() / 2);
         assert!(decode_avatar(&cut).is_err()); // truncated
-        assert!(decode_avatar(&vec![0x89; (MAX_AVATAR_BYTES + 1) as usize]).is_err()); // too many bytes
+        assert!(decode_avatar(&vec![0x89; (AVATAR.max_bytes + 1) as usize]).is_err()); // too many bytes
     }
 }

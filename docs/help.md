@@ -71,6 +71,12 @@ Not mirrored from the server: `@channel`/`@here`, custom keywords, per-channel m
 
 People's profile pictures appear next to their messages, in threads and at the bottom of the sidebar. Until a picture arrives, or if it cannot be loaded, you see coloured initials instead. Pictures are fetched only from your own server, with your sign-in, at most 1 MB each, and only PNG or JPEG; anything else (or anything that claims to be enormous) is ignored and the initials stay. A picture is tried twice (once more after two seconds if the network hiccupped) and then left as initials until you sign in again; a changed picture also shows up the next time you sign in. Wide or tall pictures are cropped to a square.
 
+## Attachments and pictures
+
+Pictures attached to a message are shown under it, scaled to fit (space is reserved straight away, with a "Loading picture…" box until the image arrives). Click a picture to see it larger; **Esc** or a click outside closes it. Other attachments (documents, archives, even videos for now) are listed as a plain line such as `File: report.pdf (1.2 MB)`; there is no download or upload button yet.
+
+Pictures are fetched only from your own server, with your sign-in, and only for pictures that are actually visible (scrolling away stops requests). They must be PNG or JPEG previews, at most 8 MB and 4096 pixels a side, and are shrunk to at most 1024 pixels. Anything else, or a failed load, falls back to the file line. The app keeps at most 16 decoded pictures in memory (pictures on screen are never dropped). Pictures that are only linked inside message text are never loaded automatically; they stay links.
+
 ## Formatted messages
 
 Messages are shown formatted: `**bold**`, `*italic*`, `` `code` ``, code blocks, lists, quotes, headings and links. `:smile:`-style emoji names turn into emoji (a few rare ones may show as an empty box because the built-in font lacks them; a name right after a `(`, `/` or a letter is left as typed, so links and times are never changed). Line breaks you type are kept.
@@ -95,7 +101,7 @@ If the live connection drops (your laptop slept, Wi-Fi changed, the server resta
 
 ## Not supported yet
 
-Pictures inside messages and attached files, message editing and deleting (edits and deletions made by others do not update until you reopen the channel), reactions, `@mention` highlighting, a notification for messages that arrived while you were offline (they do raise the unread badge), working live updates behind a web proxy (normal requests honour it, the live connection does not yet), a dock/taskbar badge, clicking a notification to open the channel, presence, multiple servers and a light theme. The plan is tracked in beads (`bd list`).
+Sending and saving files, pictures that are only linked in message text, message editing and deleting (edits and deletions made by others do not update until you reopen the channel), reactions, `@mention` highlighting, a notification for messages that arrived while you were offline (they do raise the unread badge), working live updates behind a web proxy (normal requests honour it, the live connection does not yet), a dock/taskbar badge, clicking a notification to open the channel, presence, multiple servers and a light theme. The plan is tracked in beads (`bd list`).
 
 ## Troubleshooting
 

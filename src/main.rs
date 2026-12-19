@@ -31,7 +31,7 @@ enum Cmd {
     Send { channel: String, root: String, msg: String },
     Thread(String),
     Older { channel: String, before: String },
-    Avatar(String),
+    Media(Key),
     Users(Vec<String>),
     Read(String),
     Search(String),
@@ -47,7 +47,7 @@ enum Evt {
     ThreadPosts(String, Vec<Post>),
     ThreadFailed(String, String),
     /// A decoded profile picture (None: could not be fetched or decoded).
-    Avatar(String, Option<media::Rgba>),
+    Picture(Key, Option<media::Rgba>),
     /// (channel, the post id the page was requested before, posts)
     Older(String, String, Vec<Post>),
     OlderFailed(String, String, String),
@@ -92,7 +92,7 @@ struct Session {
     /// Signed in with a personal access token: it belongs to the user's account, so never log it out on the server.
     pat: bool,
     /// Profile pictures are fetched and decoded on their own thread so they never delay sends or reads.
-    media: Sender<String>,
+    media: Sender<Key>,
 }
 
 fn worker(rx: Receiver<Cmd>, out: Out) {
@@ -144,7 +144,7 @@ fn start_inner(c: Client, pat: bool, sess: &mut Option<Session>, out: &Out) -> R
                 return; // this session was stopped: its late events must not touch the next one
             }
             match e {
-                WsEvent::Post(p, kind) => o2.send(Evt::PostedLive(p, kind)),
+                WsEvent::Post(p, kind) => o2.send(Evt::PostedLive(*p, kind)),
                 WsEvent::Reconnected => o2.send(Evt::Resync),
                 WsEvent::AuthFailed => o2.send(Evt::SessionEnded),
                 WsEvent::Connected => o2.send(Evt::Live(true)),
@@ -153,22 +153,34 @@ fn start_inner(c: Client, pat: bool, sess: &mut Option<Session>, out: &Out) -> R
         })
     });
     out.send(Evt::Session { server: c.base().to_string(), token: c.token().to_string() });
-    let (media, media_rx) = channel::<String>();
+    let (media, media_rx) = channel::<Key>();
     let (c3, o3, s3) = (c.clone(), out.clone(), stop.clone());
     thread::spawn(move || {
-        for id in media_rx {
+        for key in media_rx {
             if s3.load(Ordering::Relaxed) {
                 break;
             }
-            // Any failure (network, status, size, format, decoder limits) just means "no picture": the initials stay. One retry for a
-            // network hiccup; a decoder panic (a bug in a library) counts as a failed picture instead of killing this thread.
-            let fetched = c3.avatar(&id).or_else(|_| {
-                thread::sleep(std::time::Duration::from_secs(2));
-                c3.avatar(&id)
+            // Any failure (network, status, size, format, decoder limits) just means "no picture": the initials or file line stay.
+            // One retry for a network hiccup; a decoder panic (a bug in a library) counts as a failed picture, not a dead thread.
+            let fetch = |key: &Key| match key {
+                Key::Avatar(id) => c3.avatar(id),
+                Key::Picture(id) => c3.file_preview(id),
+            };
+            let fetched = fetch(&key).or_else(|e| {
+                // A 4xx (not found, forbidden) answers the same way again: don't hold up the others for it.
+                if is_client_error(e.as_ref()) || is_unauthorized(e.as_ref()) {
+                    return Err(e);
+                }
+                thread::sleep(std::time::Duration::from_secs(1));
+                fetch(&key)
             });
-            let picture = fetched.ok().and_then(|bytes| std::panic::catch_unwind(|| media::decode_avatar(&bytes)).ok().and_then(Result::ok));
+            let decode = |bytes: &[u8]| match &key {
+                Key::Avatar(_) => media::decode_avatar(bytes),
+                Key::Picture(_) => media::decode_picture(bytes),
+            };
+            let picture = fetched.ok().and_then(|bytes| std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| decode(&bytes))).ok().and_then(Result::ok));
             if !s3.load(Ordering::Relaxed) {
-                o3.send(Evt::Avatar(id, picture));
+                o3.send(Evt::Picture(key, picture));
             }
         }
     });
@@ -205,8 +217,8 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
     let session = sess.as_ref().ok_or("not logged in")?;
     let c = &session.client;
     match cmd {
-        Cmd::Avatar(id) => {
-            let _ = session.media.send(id);
+        Cmd::Media(key) => {
+            let _ = session.media.send(key);
         }
         Cmd::Channels(t) => {
             out.send(Evt::Channels(t.clone(), c.channels(&t)?));
@@ -413,20 +425,96 @@ struct PostView<'a> {
     md: &'a std::cell::RefCell<egui_commonmark::CommonMarkCache>,
     /// `markdown::prepare` output per post, so a message is parsed and rewritten once, not every frame.
     prepared: &'a std::cell::RefCell<HashMap<String, (String, String)>>,
-    avatars: &'a HashMap<String, AvatarState>,
+    avatars: &'a HashMap<String, PicState>,
     /// Users whose picture is not known yet; the app asks for them once per frame.
     want_avatars: &'a std::cell::RefCell<Vec<String>>,
+    /// Attached pictures by file id: what is loaded, which are wanted, and which were drawn this frame (so they are not evicted).
+    files: &'a HashMap<String, PicState>,
+    want_files: &'a std::cell::RefCell<Vec<String>>,
+    seen_files: &'a std::cell::RefCell<Vec<String>>,
 }
 
 /// Draw one message. With `threads`, show the "N replies" chip and a Reply button on hover; returns the thread to open if one was clicked.
 /// Ids whose names are unknown are pushed to `ask`.
-fn draw_post(ui: &mut egui::Ui, p: &Post, grouped: bool, v: &PostView, ask: &mut Vec<String>, threads: bool) -> Option<String> {
+/// Which of the decoded pictures to drop: only `Ready` ones count against `max` (a picture that is loading or failed costs nothing and
+/// is kept, so it is never requested again and again), the least recently drawn go first, and nothing drawn in the last few frames or
+/// being viewed is dropped (otherwise a screen with more pictures than the limit would refetch them in a loop).
+fn pictures_to_evict(ready: &[(String, u64)], max: usize, frame: u64, viewing: Option<&str>) -> Vec<String> {
+    if ready.len() <= max {
+        return vec![];
+    }
+    let mut candidates: Vec<&(String, u64)> = ready.iter().filter(|(id, last)| Some(id.as_str()) != viewing && last + 3 < frame).collect();
+    candidates.sort_by_key(|(_, last)| *last);
+    candidates.into_iter().take(ready.len() - max).map(|(id, _)| id.clone()).collect()
+}
+
+/// What a click on a message asked for.
+#[derive(Default)]
+struct PostAction {
+    /// Open this thread.
+    thread: Option<String>,
+    /// Show this attached picture larger.
+    image: Option<FileInfo>,
+}
+
+/// File names come from other people: show them as plain text without control characters.
+fn clean_name(name: &str) -> String {
+    // Control characters and invisible formatting (bidi overrides that make "report\u{202E}fdp.exe" read backwards, zero-width marks,
+    // line/paragraph separators) are dropped, and a name is cut to 120 characters so a huge one cannot slow the layout.
+    let invisible = |c: char| matches!(c, '\u{AD}' | '\u{200B}'..='\u{200F}' | '\u{2028}'..='\u{202E}' | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{2069}' | '\u{FEFF}');
+    let clean: String = name.chars().filter(|c| !c.is_control() && !invisible(*c)).collect();
+    if clean.chars().count() > 120 { format!("{}…", clean.chars().take(120).collect::<String>()) } else { clean }
+}
+
+/// Attachments under a message: pictures the server made a preview for are drawn (and open larger when clicked); everything else is a
+/// plain "name (size)" line, never a link.
+fn draw_files(ui: &mut egui::Ui, p: &Post, v: &PostView, action: &mut PostAction) {
+    for f in &p.metadata.files {
+        let name = clean_name(&f.name);
+        if f.has_preview_image && f.mime_type.starts_with("image/") {
+            // At most the width that is really available (a thread panel is narrower than the channel).
+            let (w, h) = media::fit_size(f.width, f.height, ui.available_width().clamp(48.0, 360.0), 280.0);
+            let slot = egui::Rect::from_min_size(ui.cursor().min, vec2(w, h));
+            if !ui.is_rect_visible(slot) {
+                ui.allocate_space(vec2(w, h)); // off screen: keep the layout, request and draw nothing
+                continue;
+            }
+            // Everything drawn is marked as seen, whatever its state, so it is never evicted and refetched while it is on screen.
+            v.seen_files.borrow_mut().push(f.id.clone());
+            match v.files.get(&f.id) {
+                Some(PicState::Ready(t)) => {
+                    let natural = t.resolution_vec2();
+                    let r = ui.add(egui::Image::new((t.id(), natural)).fit_to_exact_size(vec2(w, h)).corner_radius(8).sense(Sense::click()));
+                    if r.on_hover_text(format!("{name} ({})", media::human_size(f.size))).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                        action.image = Some(f.clone());
+                    }
+                    continue;
+                }
+                Some(PicState::Missing) => {} // fall through to the file line
+                _ => {
+                    if !v.files.contains_key(&f.id) {
+                        v.want_files.borrow_mut().push(f.id.clone());
+                    }
+                    let (rect, _) = ui.allocate_exact_size(vec2(w, h), Sense::hover());
+                    ui.painter().rect_filled(rect, CornerRadius::same(8), PANEL);
+                    ui.painter().text(rect.center(), Align2::CENTER_CENTER, "Loading picture…", FontId::proportional(12.0), FAINT);
+                    continue;
+                }
+            }
+        }
+        let kind = if f.mime_type.starts_with("video/") { "Video" } else { "File" };
+        ui.label(RichText::new(format!("{kind}: {name} ({})", media::human_size(f.size))).size(12.5).color(MUTED));
+    }
+}
+
+fn draw_post(ui: &mut egui::Ui, p: &Post, grouped: bool, v: &PostView, ask: &mut Vec<String>, threads: bool) -> PostAction {
     let t = when(p.create_at);
     let name = if p.user_id == v.me { Some("You") } else { v.names.get(&p.user_id).map(String::as_str) };
     if name.is_none() {
         ask.push(p.user_id.clone());
     }
     let mut open = None;
+    let mut action = PostAction::default();
     let width = ui.available_width();
     let row = ui.horizontal_top(|ui| {
         let mut body = |ui: &mut egui::Ui| {
@@ -440,6 +528,7 @@ fn draw_post(ui: &mut egui::Ui, p: &Post, grouped: bool, v: &PostView, ask: &mut
                 }
                 egui_commonmark::CommonMarkViewer::new().show(ui, &mut v.md.borrow_mut(), &cache[&p.id].1);
             }
+            draw_files(ui, p, v, &mut action);
             if threads
                 && let Some(chip) = reply_chip(p)
                     && ui.add(egui::Label::new(RichText::new(chip).size(12.0).color(ACCENT)).sense(Sense::click())).clicked()
@@ -473,10 +562,13 @@ fn draw_post(ui: &mut egui::Ui, p: &Post, grouped: bool, v: &PostView, ask: &mut
             }
         }
     }
-    open
+    action.thread = open;
+    action
 }
 
 const MAX_POSTS: usize = 500;
+/// Attached pictures kept as textures (about 4 MB each at most).
+const MAX_PICTURES: usize = 16;
 
 fn when(ms: i64) -> Option<chrono::DateTime<Local>> {
     Local.timestamp_millis_opt(ms).single()
@@ -520,16 +612,25 @@ fn section(ui: &mut egui::Ui, title: &str) {
     });
 }
 
-/// Where a user's picture stands. Initials are drawn until (and unless) it is `Ready`.
-enum AvatarState {
+/// A picture we may fetch from the signed-in server.
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
+enum Key {
+    /// A user's profile picture (by user id).
+    Avatar(String),
+    /// The preview of an attached image (by file id).
+    Picture(String),
+}
+
+/// Where a picture stands (avatars: initials are drawn until, and unless, it is `Ready`).
+enum PicState {
     Loading,
     Ready(egui::TextureHandle),
     Missing,
 }
 
-fn avatar_texture<'a>(avatars: &'a HashMap<String, AvatarState>, id: &str) -> Option<&'a egui::TextureHandle> {
+fn avatar_texture<'a>(avatars: &'a HashMap<String, PicState>, id: &str) -> Option<&'a egui::TextureHandle> {
     match avatars.get(id) {
-        Some(AvatarState::Ready(t)) => Some(t),
+        Some(PicState::Ready(t)) => Some(t),
         _ => None,
     }
 }
@@ -619,7 +720,15 @@ struct App {
     title: String,
     md: std::cell::RefCell<egui_commonmark::CommonMarkCache>,
     prepared: std::cell::RefCell<HashMap<String, (String, String)>>,
-    avatars: HashMap<String, AvatarState>,
+    avatars: HashMap<String, PicState>,
+    /// Attached pictures by file id; at most `MAX_PICTURES` kept, least recently drawn dropped first.
+    files: HashMap<String, PicState>,
+    file_last_drawn: HashMap<String, u64>,
+    want_files: std::cell::RefCell<Vec<String>>,
+    seen_files: std::cell::RefCell<Vec<String>>,
+    /// The picture shown larger, if any.
+    viewer: Option<FileInfo>,
+    frame: u64,
     want_avatars: std::cell::RefCell<Vec<String>>,
     /// Heights of message rows from the last frame, so rows far off screen are skipped instead of laid out.
     row_heights: HashMap<String, f32>,
@@ -701,6 +810,12 @@ impl App {
             md: Default::default(),
             prepared: Default::default(),
             avatars: HashMap::new(),
+            files: HashMap::new(),
+            file_last_drawn: HashMap::new(),
+            want_files: Default::default(),
+            seen_files: Default::default(),
+            viewer: None,
+            frame: 0,
             want_avatars: Default::default(),
             row_heights: HashMap::new(),
             row_width: 0.0,
@@ -761,6 +876,11 @@ impl App {
         self.thread_drafts.clear();
         self.prepared.borrow_mut().clear();
         self.avatars.clear(); // drops the textures
+        self.files.clear();
+        self.file_last_drawn.clear();
+        self.want_files.borrow_mut().clear();
+        self.seen_files.borrow_mut().clear();
+        self.viewer = None;
         self.want_avatars.borrow_mut().clear();
         *self.md.borrow_mut() = Default::default(); // the previous user's message text must not linger in memory
         self.live = true;
@@ -802,6 +922,42 @@ impl App {
         let missing: Vec<String> = self.channels.iter().filter(|c| c.kind == "D").filter_map(|c| dm_other(&c.name, &me)).filter(|id| !self.names.contains_key(*id)).map(String::from).collect();
         for id in missing {
             self.lookup(&id);
+        }
+    }
+
+    /// Keep at most `MAX_PICTURES` decoded pictures in memory (see `pictures_to_evict`).
+    fn evict_pictures(&mut self) {
+        let ready: Vec<(String, u64)> = self.files.iter().filter(|(_, st)| matches!(st, PicState::Ready(_))).map(|(id, _)| (id.clone(), self.file_last_drawn.get(id).copied().unwrap_or(0))).collect();
+        let viewing = self.viewer.as_ref().map(|f| f.id.as_str());
+        for id in pictures_to_evict(&ready, MAX_PICTURES, self.frame, viewing) {
+            self.files.remove(&id);
+            self.file_last_drawn.remove(&id);
+        }
+    }
+
+    /// The larger view of a picture: a window over everything, Esc or a click outside closes it.
+    fn show_viewer(&mut self, ui: &mut egui::Ui) {
+        let Some(f) = self.viewer.clone() else { return };
+        let screen = ui.ctx().content_rect().size();
+        let resp = egui::Modal::new(ui.make_persistent_id("picture_viewer"))
+            .frame(egui::Frame::new().fill(PANEL).stroke(Stroke::new(1.0, BORDER)).corner_radius(12).inner_margin(Margin::same(12)))
+            .show(ui.ctx(), |ui| match self.files.get(&f.id) {
+                Some(PicState::Ready(t)) => {
+                    let natural = t.resolution_vec2();
+                    // fit the window, enlarging a small picture by at most 2x
+                    let scale = ((screen.x * 0.8) / natural.x.max(1.0)).min((screen.y * 0.75) / natural.y.max(1.0)).clamp(0.01, 2.0);
+                    ui.add(egui::Image::new((t.id(), natural)).fit_to_exact_size(natural * scale).corner_radius(8));
+                    ui.label(RichText::new(format!("{} ({})", clean_name(&f.name), media::human_size(f.size))).color(MUTED));
+                }
+                Some(PicState::Missing) => {
+                    ui.label(RichText::new("This picture could not be loaded.").color(MUTED));
+                }
+                _ => {
+                    ui.label(RichText::new("Loading picture…").color(MUTED));
+                }
+            });
+        if resp.should_close() {
+            self.viewer = None;
         }
     }
 
@@ -1093,12 +1249,18 @@ impl App {
                     };
                     self.status = if self.status.is_empty() { note.into() } else { format!("{note} ({})", self.status) };
                 }
-                Evt::Avatar(id, picture) => {
-                    let state = match picture {
-                        Some(p) => AvatarState::Ready(self.ctx.load_texture(format!("avatar-{id}"), egui::ColorImage::from_rgba_unmultiplied([p.width, p.height], &p.data), egui::TextureOptions::LINEAR)),
-                        None => AvatarState::Missing,
-                    };
-                    self.avatars.insert(id, state);
+                Evt::Picture(key, picture) => {
+                    let texture = |name: String, p: media::Rgba, ctx: &egui::Context| ctx.load_texture(name, egui::ColorImage::from_rgba_unmultiplied([p.width, p.height], &p.data), egui::TextureOptions::LINEAR);
+                    match key {
+                        Key::Avatar(id) => {
+                            let state = picture.map_or(PicState::Missing, |p| PicState::Ready(texture(format!("avatar-{id}"), p, &self.ctx)));
+                            self.avatars.insert(id, state);
+                        }
+                        Key::Picture(id) => {
+                            let state = picture.map_or(PicState::Missing, |p| PicState::Ready(texture(format!("file-{id}"), p, &self.ctx)));
+                            self.files.insert(id, state);
+                        }
+                    }
                 }
                 Evt::NamesFailed(ids) => {
                     for id in ids {
@@ -1282,6 +1444,7 @@ impl eframe::App for App {
 
 impl App {
     fn main_ui(&mut self, ui: &mut egui::Ui) {
+        self.frame += 1;
         self.now = ui.input(|i| i.time);
         self.window_focused = ui.input(|i| i.focused);
         self.drain();
@@ -1415,6 +1578,7 @@ impl App {
 
         let mut ask = vec![];
         let mut open_thread = None;
+        let mut view_image: Option<FileInfo> = None;
         let mut close_thread = false;
         let mut load_older = false;
         let mut reply: Option<(String, String, String)> = None;
@@ -1452,11 +1616,13 @@ impl App {
                 });
                 egui::ScrollArea::vertical().id_salt("thread_scroll").stick_to_bottom(true).auto_shrink(false).show(ui, |ui| {
                     egui::Frame::new().inner_margin(Margin::symmetric(18, 12)).show(ui, |ui| {
-                        let view = PostView { names: &self.names, me: &me_id, md: &self.md, prepared: &self.prepared, avatars: &self.avatars, want_avatars: &self.want_avatars };
+                        let view = PostView { names: &self.names, me: &me_id, md: &self.md, prepared: &self.prepared, avatars: &self.avatars, want_avatars: &self.want_avatars, files: &self.files, want_files: &self.want_files, seen_files: &self.seen_files };
                         let mut prev: Option<&Post> = None;
                         for p in th.posts.iter().filter(|p| !p.is_system()) {
                             let grouped = prev.is_some_and(|q| q.user_id == p.user_id && p.create_at.saturating_sub(q.create_at) < 300_000);
-                            draw_post(ui, p, grouped, &view, &mut ask, false);
+                            if let Some(f) = draw_post(ui, p, grouped, &view, &mut ask, false).image {
+                                view_image = Some(f);
+                            }
                             ui.add_space(if grouped { 2.0 } else { 12.0 });
                             prev = Some(p);
                         }
@@ -1515,7 +1681,7 @@ impl App {
                 ui.centered_and_justified(|ui| ui.label(RichText::new("Pick a channel to start").size(18.0).color(MUTED)));
                 return;
             }
-            let view = PostView { names: &self.names, me: self.me.as_ref().map_or("", |m| m.id.as_str()), md: &self.md, prepared: &self.prepared, avatars: &self.avatars, want_avatars: &self.want_avatars };
+            let view = PostView { names: &self.names, me: self.me.as_ref().map_or("", |m| m.id.as_str()), md: &self.md, prepared: &self.prepared, avatars: &self.avatars, want_avatars: &self.want_avatars, files: &self.files, want_files: &self.want_files, seen_files: &self.seen_files };
             egui::ScrollArea::vertical().id_salt("channel_scroll").stick_to_bottom(true).auto_shrink(false).show(ui, |ui| {
                 if self.more_history {
                     ui.vertical_centered(|ui| {
@@ -1551,8 +1717,12 @@ impl App {
                     }
                     let grouped = !new_day && prev.is_some_and(|q| q.user_id == p.user_id && p.create_at.saturating_sub(q.create_at) < 300_000);
                     // a stable id per post, so widget state (code-block scrolling, copy buttons) does not shift when rows are culled
-                    if let Some(root) = ui.push_id(&p.id, |ui| draw_post(ui, p, grouped, &view, &mut ask, true)).inner {
-                        open_thread = Some(root);
+                    let action = ui.push_id(&p.id, |ui| draw_post(ui, p, grouped, &view, &mut ask, true)).inner;
+                    if action.thread.is_some() {
+                        open_thread = action.thread;
+                    }
+                    if action.image.is_some() {
+                        view_image = action.image;
                     }
                     ui.add_space(if grouped { 2.0 } else { 14.0 });
                     self.row_heights.insert(p.id.clone(), ui.cursor().top() - row_top);
@@ -1586,10 +1756,28 @@ impl App {
         // Ask once for each picture that is not known yet.
         for id in std::mem::take(&mut *self.want_avatars.borrow_mut()) {
             if let std::collections::hash_map::Entry::Vacant(e) = self.avatars.entry(id.clone()) {
-                e.insert(AvatarState::Loading);
-                self.cmd(Cmd::Avatar(id));
+                e.insert(PicState::Loading);
+                self.cmd(Cmd::Media(Key::Avatar(id)));
             }
         }
+        for id in std::mem::take(&mut *self.want_files.borrow_mut()) {
+            if let std::collections::hash_map::Entry::Vacant(e) = self.files.entry(id.clone()) {
+                e.insert(PicState::Loading);
+                self.file_last_drawn.insert(id.clone(), self.frame);
+                self.cmd(Cmd::Media(Key::Picture(id)));
+            }
+        }
+        for id in std::mem::take(&mut *self.seen_files.borrow_mut()) {
+            self.file_last_drawn.insert(id, self.frame);
+        }
+        self.evict_pictures();
+        if let Some(f) = view_image {
+            if !self.files.contains_key(&f.id) {
+                self.want_files.borrow_mut().push(f.id.clone());
+            }
+            self.viewer = Some(f);
+        }
+        self.show_viewer(ui);
 
         if toggle_alerts {
             self.alerts = !self.alerts;
@@ -1664,6 +1852,33 @@ mod tests {
         assert!(gap_survivors(&[], &page).is_none()); // first load
         assert!(gap_survivors(&held, &[]).is_none());
         assert!(gap_survivors(&[post("c", "", 100)], &[post("x", "", 50)]).is_none()); // we hold nothing older than the page
+    }
+
+    #[test]
+    fn pictures_are_evicted_only_when_ready_unseen_and_over_the_limit() {
+        let ready = |v: &[(&str, u64)]| v.iter().map(|(i, l)| (i.to_string(), *l)).collect::<Vec<_>>();
+        // under the limit: nothing
+        assert!(pictures_to_evict(&ready(&[("a", 1), ("b", 2)]), 2, 100, None).is_empty());
+        // over the limit: the least recently drawn go first, just enough of them
+        let all = ready(&[("a", 10), ("b", 5), ("c", 20), ("d", 1)]);
+        assert_eq!(pictures_to_evict(&all, 2, 100, None), ["d", "b"]);
+        // anything drawn in the last 3 frames is protected, even if that leaves us over the limit (no refetch loop)
+        let busy = ready(&[("a", 99), ("b", 98), ("c", 97), ("d", 96)]);
+        assert_eq!(pictures_to_evict(&busy, 2, 100, None), ["d"]);
+        assert!(pictures_to_evict(&ready(&[("a", 100), ("b", 99), ("c", 98)]), 1, 100, None).is_empty());
+        // the picture in the viewer is never dropped
+        assert_eq!(pictures_to_evict(&all, 2, 100, Some("d")), ["b", "a"]);
+    }
+
+    #[test]
+    fn file_names_are_shown_safely() {
+        assert_eq!(clean_name("report.pdf"), "report.pdf");
+        assert_eq!(clean_name("a\nb\tc\u{0}d"), "abcd");
+        assert_eq!(clean_name("report\u{202E}fdp.exe"), "reportfdp.exe"); // no right-to-left override
+        assert_eq!(clean_name("a\u{200B}b\u{FEFF}c\u{2028}d"), "abcd");
+        let long = clean_name(&"x".repeat(100_000));
+        assert_eq!(long.chars().count(), 121);
+        assert!(long.ends_with('…'));
     }
 
     #[test]
