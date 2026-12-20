@@ -223,7 +223,7 @@ pub(crate) enum Evt {
     Resolved { post: String, result: Result<Post, String> },
     PinnedList { channel: String, result: Result<Vec<Post>, String> },
     /// A save or open of a file ended: the path it got, or the reason.
-    Saved { id: String, life: u64, name: String, open: bool, result: Result<std::path::PathBuf, String> },
+    Saved { id: String, life: u64, name: String, open: bool, result: Result<(std::path::PathBuf, bool), String> },
     ChannelFiles { channel: String, page: u32, seq: u64, result: Result<files::Page, String> },
     SavedList { team: String, page: u32, result: Result<Vec<Post>, String> },
     Flags(Result<Vec<String>, String>),

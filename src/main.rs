@@ -298,7 +298,7 @@ struct App {
     mfa: String,
     logged_in: bool,
     /// `mattermost://` links from outside the app (macOS Apple event), and the latest one that waits for a signed-in app.
-    ext_rx: Receiver<String>,
+    ext_inbox: extlink::Inbox,
     ext_pending: extlink::Pending,
     ext_focus: Option<std::time::Instant>,
     me: Option<Me>,
@@ -665,10 +665,32 @@ macro_rules! post_view {
 }
 pub(crate) use post_view as view_of; // for `pins.rs`, declared before the macro (the module `post_view` has the same name)
 
+/// Most ids sent in one name lookup, most waiting for the next one, and most remembered as already asked (a hostile server can invent
+/// user ids in live events: none of these may grow without bound).
+/// Longest status line kept (characters); server error text is cut shorter, at `api::ERR_MAX`.
+const STATUS_MAX: usize = 600;
+const LOOKUP_BATCH: usize = 200;
+const LOOKUP_PENDING: usize = 1000;
+const LOOKUP_ASKED: usize = 5000;
+
+/// Note that `id` should be looked up: false when it already was asked, or when too many wait (it is then not marked asked, so a later
+/// sighting retries). A full `asked` set is emptied (callers skip ids whose name is known).
+fn admit_lookup(asked: &mut HashSet<String>, pending: &mut Vec<String>, id: &str) -> bool {
+    if pending.len() >= LOOKUP_PENDING || asked.contains(id) {
+        return false;
+    }
+    if asked.len() >= LOOKUP_ASKED {
+        asked.clear();
+    }
+    asked.insert(id.to_string());
+    pending.push(id.to_string());
+    true
+}
+
 impl App {
-    fn new(ctx: egui::Context, ext_rx: Receiver<String>) -> Self {
+    fn new(ctx: egui::Context, ext_inbox: extlink::Inbox) -> Self {
         theme(&ctx);
-        let (ctx_tx, rx) = channel();
+        let (ctx_tx, rx) = std::sync::mpsc::sync_channel(worker::EVT_QUEUE);
         let (tx, cmd_rx) = channel();
         let (attach_tx, attach_rx) = channel();
         attach::clean_stale(); // pasted pictures of an earlier run
@@ -686,7 +708,7 @@ impl App {
             pass: String::new(),
             mfa: String::new(),
             logged_in: false,
-            ext_rx,
+            ext_inbox,
             ext_pending: Default::default(),
             ext_focus: None,
             me: None,
@@ -1015,8 +1037,8 @@ impl App {
     }
 
     fn lookup(&mut self, id: &str) {
-        if self.now >= self.lookups_blocked_until && self.asked.insert(id.to_string()) {
-            self.pending.push(id.to_string());
+        if self.now >= self.lookups_blocked_until && !self.names.contains_key(id) {
+            admit_lookup(&mut self.asked, &mut self.pending, id);
         }
     }
 
@@ -1336,9 +1358,8 @@ impl App {
     }
 
     fn flush_lookups(&mut self) {
-        if !self.pending.is_empty() {
-            let ids = std::mem::take(&mut self.pending);
-            self.cmd(Cmd::Users(ids));
+        for ids in std::mem::take(&mut self.pending).chunks(LOOKUP_BATCH) {
+            self.cmd(Cmd::Users(ids.to_vec()));
         }
     }
 
@@ -1928,7 +1949,7 @@ impl App {
     /// click on such a link in a message: only this server's links open, any other host gets a status note).
     fn open_external_links(&mut self, ctx: &egui::Context) {
         let debug = std::env::var_os("MATTERLESS_DEBUG").is_some();
-        while let Ok(raw) = self.ext_rx.try_recv() {
+        if let Some(raw) = extlink::take_inbox(&self.ext_inbox) {
             let now = std::time::Instant::now();
             let ok = self.ext_pending.push(&raw, now);
             if debug {
@@ -2784,7 +2805,7 @@ impl App {
                 Evt::Err(e) => {
                     self.busy = false;
                     self.loading_older = None; // the request may have failed before reaching the server
-                    self.status = e;
+                    self.status = e; // (cleaned and cut with every other status text at the start of `logic`)
                 }
                 _ => {}
             }
@@ -2900,6 +2921,10 @@ impl eframe::App for App {
     /// Runs before every frame, and alone (no egui pass) while the window is hidden, minimised or covered: the worker wakes egui with
     /// `request_repaint` for every event, so this is where live events are applied then and the Dock badge and notifications keep up.
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // The one place every status text passes before it is drawn: whatever its source (a server's words included), it is a clean, short line.
+        if self.status.len() > STATUS_MAX || text::dirty(&self.status) || self.status.contains(['\n', '\r', '\t']) {
+            self.status = clean_to(&self.status, STATUS_MAX);
+        }
         self.open_external_links(ctx);
         let dt = self.last_tick.elapsed().as_secs_f64();
         self.last_tick = std::time::Instant::now();
@@ -3993,15 +4018,16 @@ fn main() -> eframe::Result {
     }
     let opts = eframe::NativeOptions { viewport, persist_window: true, ..Default::default() };
     // Before the event loop exists: a launch by link delivers its Apple event right after start-up, long before the first frame. The URLs
-    // wait in the channel; the window's context (for waking an idle app) is known later.
-    let (ext_tx, ext_rx) = channel();
+    // wait in a one-link slot; the window's context (for waking an idle app) is known later.
+    let ext_inbox = extlink::Inbox::default();
+    let inbox = ext_inbox.clone();
     let wake = Arc::new(std::sync::OnceLock::<egui::Context>::new());
     let wake2 = wake.clone();
     url_handler::install(move |u| {
         if std::env::var_os("MATTERLESS_DEBUG").is_some() {
             eprintln!("[matterless] open-URL event received ({} bytes)", u.len());
         }
-        let _ = ext_tx.send(u);
+        extlink::offer(&inbox, u);
         if let Some(ctx) = wake2.get() {
             ctx.request_repaint(); // wakes an idle (or hidden) app so `logic` runs
         }
@@ -4011,13 +4037,32 @@ fn main() -> eframe::Result {
         opts,
         Box::new(move |cc| {
             let _ = wake.set(cc.egui_ctx.clone());
-            Ok(Box::new(App::new(cc.egui_ctx.clone(), ext_rx)))
+            Ok(Box::new(App::new(cc.egui_ctx.clone(), ext_inbox)))
         }),
     )
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn name_lookups_are_bounded() {
+        let (mut asked, mut pending) = (HashSet::new(), Vec::new());
+        assert!(admit_lookup(&mut asked, &mut pending, "a"));
+        assert!(!admit_lookup(&mut asked, &mut pending, "a"), "asked once");
+        for i in 0..5000 {
+            admit_lookup(&mut asked, &mut pending, &format!("u{i}"));
+        }
+        assert_eq!(pending.len(), LOOKUP_PENDING, "waiting ids are capped");
+        assert!(!asked.contains("u1500"), "an id that was not admitted is not marked asked");
+        pending.clear();
+        for i in 0..LOOKUP_ASKED + 10 {
+            admit_lookup(&mut asked, &mut pending, &format!("v{i}"));
+            pending.clear();
+        }
+        assert!(asked.len() <= LOOKUP_ASKED, "the asked set is emptied when full");
+        assert_eq!(vec![0u8; 450].chunks(LOOKUP_BATCH).count(), 3);
+    }
+
     use super::*;
 
     #[test]

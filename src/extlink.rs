@@ -4,7 +4,26 @@
 //! `mattermost://` links that arrive from outside the app (macOS "open URL" Apple event, spec 056). The text comes from any other
 //! program, so it is checked here before anything looks at it; `permalink::parse` then decides whether it is for the signed-in server.
 
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
+
+/// Where the Apple-event callback leaves a link for the UI thread: one slot, so a flood of events cannot grow a queue.
+pub type Inbox = Arc<Mutex<Option<String>>>;
+
+/// Called for every event, before anything else: drops what is over `MAX_LEN` (the string is already in memory, but it is not kept) and
+/// otherwise replaces the waiting link, so only the newest is kept. Returns whether it was kept.
+pub fn offer(slot: &Inbox, raw: String) -> bool {
+    let keep = raw.len() <= MAX_LEN;
+    if keep {
+        *slot.lock().unwrap_or_else(PoisonError::into_inner) = Some(raw);
+    }
+    keep
+}
+
+/// The link waiting in the slot, if any (the slot is left empty).
+pub fn take_inbox(slot: &Inbox) -> Option<String> {
+    slot.lock().unwrap_or_else(PoisonError::into_inner).take()
+}
 
 /// Longest accepted link, in bytes. Real permalinks are far shorter.
 pub const MAX_LEN: usize = 2048;
@@ -71,6 +90,16 @@ mod tests {
         assert!(accept(&edge).is_some());
         assert!(accept("mattermost://h/é").is_some()); // multi-byte text near the prefix must not panic
         assert!(accept("matté").is_none());
+    }
+
+    #[test]
+    fn the_inbox_holds_one_short_link_and_the_newest_wins() {
+        let slot = Inbox::default();
+        assert!(offer(&slot, "mattermost://h/a".into()));
+        assert!(offer(&slot, "mattermost://h/b".into()));
+        assert!(!offer(&slot, "x".repeat(MAX_LEN + 1))); // over the cap: dropped, the waiting link stays
+        assert_eq!(take_inbox(&slot).as_deref(), Some("mattermost://h/b"));
+        assert_eq!(take_inbox(&slot), None);
     }
 
     #[test]
