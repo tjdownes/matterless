@@ -90,7 +90,7 @@ The design mock-ups live in a design canvas; the main window follows them.
 
 ## How the app is built
 
-The UI runs on the main thread. One worker thread makes the ordered network calls (send, edit, page loads), a pool of 6 threads with a bounded queue makes the slow or independent ones, one thread holds the WebSocket, and small threads fetch and decode pictures (avatars, attached images, emoji and videos each on their own). They talk to the UI over channels, so the UI never blocks on the network.
+The UI runs on the main thread. One worker thread makes the ordered network calls (send, edit, page loads), a pool of 6 threads with a bounded queue makes the slow or independent ones, one thread holds the WebSocket, and small threads fetch and decode pictures (avatars, attached images, emoji and videos each on their own, and a 3-thread pool for pictures from other sites). They talk to the UI over channels, so the UI never blocks on the network.
 
 ## Security notes
 
