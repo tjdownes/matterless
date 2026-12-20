@@ -162,6 +162,8 @@ pub struct Core<'a> {
     /// The narrow thread panel: one-line cards.
     pub compact: bool,
     pub env: Env<'a>,
+    /// What the server offers and what this message will carry (priority, burn-on-read): the channel box only (a reply is never either).
+    pub send: Option<(&'a crate::priority::Caps, &'a mut crate::priority::SendOpts)>,
 }
 
 pub struct Out {
@@ -184,6 +186,10 @@ fn tip(gate: attach::Gate, has: bool) -> &'static str {
 /// buttons and shortcuts to the draft. Sending, the file picker, the emoji picker and the toggles are for the caller (see `Out`).
 pub fn show(ui: &mut egui::Ui, c: &mut Core) -> Out {
     let mut retry = None;
+    let box_top = ui.cursor().top();
+    if let Some((caps, o)) = c.send.as_mut() {
+        crate::priority::chips(ui, caps, o);
+    }
     if !c.atts.is_empty() {
         match cards(ui, c.atts, c.compact) {
             Some(CardAct::Remove(uid)) => {
@@ -224,6 +230,9 @@ pub fn show(ui: &mut egui::Ui, c: &mut Core) -> Out {
         bar.toggle_format = icons::button(ui, Icon::Aa, "Formatting", "Formatting bar and Markdown preview", c.format_on, true).clicked();
         if c.format_on {
             bar.toggle_preview = icons::button(ui, Icon::Eye, "Preview", "Preview the message (read only)", c.preview, true).clicked();
+        }
+        if let Some((caps, o)) = c.send.as_mut() {
+            crate::priority::buttons(ui, caps, o, box_top);
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             bar.send = icons::send_button(ui, has && gate == attach::Gate::Ready, tip(gate, has)).clicked();

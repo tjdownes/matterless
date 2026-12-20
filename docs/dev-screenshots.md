@@ -30,7 +30,7 @@ written. A bad variable stops the run with code 2.
 
 | Variable | Meaning | Default |
 |---|---|---|
-| `MATTERLESS_SCREENSHOT_SCENE` | `main`, `rich` (code, table, mentions), `rich2` (link card, picture), `rich3` (pin, file, thread link), `settings`, `saved`, `admin`, `thread`, `switcher`, `dm` (Direct Messages window with results and two people picked), `dm2` (its empty box with an error), `rowmenu` / `dmmenu` (a channel's / a direct message's row menu open), `catmenu` / `catmenu2` (the Direct messages / Channels title menu open), `picker`, `splash`, `login` | `main` |
+| `MATTERLESS_SCREENSHOT_SCENE` | `main`, `rich` (code, table, mentions), `rich2` (link card, picture), `rich3` (pin, file, thread link), `settings`, `saved`, `admin`, `thread`, `switcher`, `dm` (Direct Messages window with results and two people picked), `dm2` (its empty box with an error), `priority` (the message-priority popover open over a box with chips), `priority2` (labelled messages, acknowledgement, burn-on-read), `rowmenu` / `dmmenu` (a channel's / a direct message's row menu open), `catmenu` / `catmenu2` (the Direct messages / Channels title menu open), `picker`, `splash`, `login` | `main` |
 | `MATTERLESS_SCREENSHOT_SIZE` | window size in points, `WIDTHxHEIGHT` (400 to 4000) | `1280x800` |
 | `MATTERLESS_THEME` | `dark` or `light` | `dark` |
 | `MATTERLESS_SCREENSHOT_HOVER` | `x,y` in points: the pointer is put there (a hover state, a tooltip) | none |
