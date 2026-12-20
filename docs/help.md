@@ -77,6 +77,10 @@ The window and the login screen show the matterless logo. Click **About** at the
 
 From the source folder, `tools/bundle-macos.sh` builds `target/bundle/matterless.app`. Drag it to Applications if you like. Built on your own Mac it opens normally (it is signed only for that Mac; copied to another Mac, macOS blocks it until you allow it in System Settings, Privacy & Security, Open Anyway). The first start may ask to allow keychain access to your saved sign-in: choose **Always Allow** (it may ask again after you rebuild; if you decline, you just sign in again). Video needs FFmpeg from Homebrew (`brew install ffmpeg`, Apple silicon). Desktop notifications still appear under macOS's generic sender.
 
+## Where you left off
+
+When you start the app, it opens the team and channel you were in when you last used it (if you are still in it; otherwise the team's default channel, town-square). Switching to another team opens the channel you last had there. Only the team and channel ids are remembered, in the settings file (`config.json`, readable only by you); unsent text and messages are not part of it. The ids stay there after you sign out; delete `config.json` in the matterless settings folder to forget them (you will also have to enter the server address again).
+
 ## The window
 
 matterless remembers the size and position of its window between runs (only that; nothing about your account or messages is stored this way). To forget it, quit the app and delete the file `app.ron` in the matterless data folder (on a Mac: `~/Library/Application Support/matterless/app.ron`). Delete only that file: the same folder also holds your saved server and sign-in (`config.json`, `session.json`).

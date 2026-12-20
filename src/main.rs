@@ -956,6 +956,21 @@ fn typing_line(names: &[&str]) -> String {
     }
 }
 
+/// A remembered id from the settings file, or empty if it is not a well-formed id.
+fn remembered_id(s: &str) -> String {
+    if api::safe_id(s).is_ok() { s.to_string() } else { String::new() }
+}
+
+/// The team to open at sign-in: the remembered one if I am still in it, else the first.
+fn pick_team(last: &str, teams: &[Team]) -> usize {
+    teams.iter().position(|t| t.id == last).unwrap_or(0)
+}
+
+/// The channel to open when a team's list arrives: the remembered one if it is still there, else "town-square" (as Mattermost does).
+fn pick_channel(last: Option<&str>, channels: &[Channel]) -> Option<String> {
+    last.and_then(|l| channels.iter().find(|c| c.id == l)).or_else(|| channels.iter().find(|c| c.kind == "O" && c.name == "town-square")).map(|c| c.id.clone())
+}
+
 /// Sidebar rows: label and channel.
 type Rows<'a> = Vec<(String, &'a Channel)>;
 
@@ -1914,6 +1929,13 @@ struct App {
     counted_replies: HashSet<String>,
     /// Desktop notifications on/off (saved in the config).
     alerts: bool,
+    /// Where I was when the app was last used (see `Config`), and whether the next channel list should reopen it.
+    last_team: String,
+    last_channels: HashMap<String, String>,
+    restore: bool,
+    remember_dirty: bool,
+    remember_saved_at: f64,
+    remember_warned: bool,
     last_notified: HashMap<String, f64>,
     window_focused: bool,
     title: String,
@@ -2155,6 +2177,12 @@ impl App {
             row_width: 0.0,
             live: true,
             alerts: cfg.notifications,
+            last_team: remembered_id(&cfg.last_team),
+            last_channels: cfg.last_channels.iter().filter(|(t, c)| api::safe_id(t).is_ok() && api::safe_id(c).is_ok()).take(50).map(|(t, c)| (t.clone(), c.clone())).collect(),
+            restore: true,
+            remember_dirty: false,
+            remember_saved_at: -100.0,
+            remember_warned: false,
             last_notified: HashMap::new(),
             window_focused: true,
             title: String::new(),
@@ -2272,7 +2300,7 @@ impl App {
     }
 
     fn config(&self, server: &str) -> Config {
-        Config { server: server.to_string(), username: self.user.clone(), stay_signed_in: self.stay, notifications: self.alerts, token_login: self.token_login }
+        Config { server: server.to_string(), username: self.user.clone(), stay_signed_in: self.stay, notifications: self.alerts, token_login: self.token_login, last_team: self.last_team.clone(), last_channels: self.last_channels.clone() }
     }
 
     fn my_id(&self) -> &str {
@@ -2589,6 +2617,8 @@ impl App {
         self.viewer = None;
         self.player = None;
         self.team = i;
+        self.remember(Some(self.teams[i].id.clone()), None);
+        self.restore = true; // this team's list will reopen the channel I last had here
         self.channels.clear();
         self.current = None;
         self.posts.clear();
@@ -2627,7 +2657,37 @@ impl App {
         }
     }
 
+    /// Remember the open team and channel for the next launch (ids only, in the settings file).
+    fn remember(&mut self, team: Option<String>, channel: Option<String>) {
+        if let Some(t) = team {
+            self.last_team = t;
+        }
+        if let (Some(c), Some(t)) = (channel, self.team_id().map(String::from)) {
+            self.last_channels.insert(t, c);
+            if self.last_channels.len() > 50 {
+                let keep = self.last_team.clone();
+                self.last_channels.retain(|k, _| *k == keep);
+            }
+        }
+        self.remember_dirty = true; // written a moment later (see `flush_remembered`), not on every key repeat
+    }
+
+    /// Write the remembered team and channel if they changed and the last write was at least 2 seconds ago (or `force`).
+    fn flush_remembered(&mut self, force: bool) {
+        if !self.remember_dirty || self.server.is_empty() || (!force && self.now - self.remember_saved_at < 2.0) {
+            return;
+        }
+        self.remember_dirty = false;
+        self.remember_saved_at = self.now;
+        if let Err(e) = self.config(&self.server).save()
+            && !std::mem::replace(&mut self.remember_warned, true)
+        {
+            self.status = e; // once: a read-only settings folder must not hide every other message
+        }
+    }
+
     fn open_channel(&mut self, id: String) {
+        self.remember(None, Some(id.clone()));
         self.drop_editor();
         self.close_thread();
         self.confirm_delete = None;
@@ -3188,7 +3248,8 @@ impl App {
                         self.cmd(Cmd::CustomEmoji);
                     }
                     if !self.teams.is_empty() {
-                        self.select_team(0);
+                        let first = pick_team(&self.last_team, &self.teams);
+                        self.select_team(first);
                     }
                 }
                 Evt::Channels(team, c) if self.team_id() == Some(team.as_str()) => {
@@ -3200,6 +3261,13 @@ impl App {
                     }
                     self.channels = c;
                     self.after_channels();
+                    // the first list after sign-in: back to where I was (or the default channel)
+                    if std::mem::take(&mut self.restore) && self.current.is_none() {
+                        let last = self.team_id().and_then(|t| self.last_channels.get(t)).cloned();
+                        if let Some(id) = pick_channel(last.as_deref(), &self.channels) {
+                            self.open_channel(id);
+                        }
+                    }
                 }
                 Evt::CommandList(team, list) => self.on_command_list(team, list),
                 Evt::CommandDone(team, channel, trigger, out) => self.on_command_done(team, channel, trigger, out),
@@ -3346,6 +3414,7 @@ impl App {
                 _ => {}
             }
         }
+        self.flush_remembered(false);
         if self.recent_dirty && self.recent_loaded && self.now - self.recent_saved_at > 2.0 {
             self.recent_dirty = false;
             self.recent_saved_at = self.now;
@@ -3439,6 +3508,10 @@ impl eframe::App for App {
             ui.ctx().open_url(egui::OpenUrl::new_tab(u)); // a command's answer pointed at a web page (https, checked); the filter below sees it too
         }
         markdown::filter_open_url(ui.ctx()); // message links may only open web pages
+    }
+
+    fn on_exit(&mut self) {
+        self.flush_remembered(true); // the last channel change may still be waiting for its write
     }
 
     /// Only the window's size and position are remembered between runs, never the interface state.
@@ -4580,6 +4653,24 @@ mod tests {
         assert_eq!(bar_tools(0, 3, true), []);
         assert_eq!(bar_tools(5, 3, false), [Recent(0), Recent(1), Add, Save, More]); // no thread: no reply
         assert_eq!(bar_tools(20, 0, true), [Add, Save, Reply, More]);
+    }
+
+    #[test]
+    fn the_last_team_and_channel_come_back_when_they_still_exist() {
+        let team = |id: &str| Team { id: id.into(), display_name: id.into(), name: id.into() };
+        let teams = [team("t1"), team("t2")];
+        assert_eq!(pick_team("t2", &teams), 1);
+        assert_eq!(pick_team("gone", &teams), 0);
+        assert_eq!(pick_team("", &teams), 0);
+        let chan = |id: &str, name: &str, kind: &str| Channel { id: id.into(), display_name: name.into(), name: name.into(), kind: kind.into(), purpose: String::new(), header: String::new(), total_msg_count: 0 };
+        let list = [chan("c1", "general", "O"), chan("c2", "town-square", "O"), chan("c3", "secret", "P")];
+        assert_eq!(pick_channel(Some("c3"), &list).as_deref(), Some("c3"));
+        assert_eq!(pick_channel(Some("gone"), &list).as_deref(), Some("c2")); // the default channel
+        assert_eq!(pick_channel(None, &list).as_deref(), Some("c2"));
+        assert_eq!(pick_channel(None, &list[..1]), None);
+        assert_eq!(pick_channel(None, &[]), None);
+        assert_eq!(remembered_id("abc123"), "abc123");
+        assert_eq!(remembered_id("../x"), "");
     }
 
     #[test]
