@@ -195,15 +195,18 @@ fn path() -> Option<PathBuf> {
     dirs::config_dir().map(|d| d.join("matterless").join("config.json"))
 }
 
-static DEMO: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-/// Demo mode (`src/demo.rs`): the config is never read or written and nothing goes to the keychain. Cannot be switched off again.
-pub fn set_demo() {
-    DEMO.store(true, std::sync::atomic::Ordering::Relaxed);
+thread_local! {
+    static DEMO: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-fn demo() -> bool {
-    DEMO.load(std::sync::atomic::Ordering::Relaxed)
+/// Demo mode (`src/demo.rs`): the config is never read or written and nothing goes to the keychain. Per thread (the window's thread is the
+/// only one that matters: demo mode starts no worker), so a test that switches it on does not affect the others. One-way: no way to switch it off.
+pub fn set_demo() {
+    DEMO.set(true);
+}
+
+pub fn demo() -> bool {
+    DEMO.get()
 }
 
 impl Config {

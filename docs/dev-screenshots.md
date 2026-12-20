@@ -11,7 +11,7 @@ MATTERLESS_DEMO=1 cargo run
 
 - Offline: no worker thread runs, so every command (sending, loading, saving a setting) is dropped. The status line says so.
 - Nothing stored: the config file is not read or written (the settings start at the defaults), the keychain is not touched, and the window
-  position is not remembered (eframe's own file goes to a temp file `matterless-demo-<pid>.ron`).
+  position is not remembered (eframe's own state file goes to the temp folder as `matterless-demo-<pid>.ron` and is deleted when the window closes; a screenshot run exits before it is ever written). Pasting a picture does nothing in demo mode.
 - Fixtures (`src/demo.rs`) are fed through the same `Evt` path the worker uses, so the real code draws them: the team "Team America", 27
   channels (favorites, private, public), 10 direct and 2 group messages with every presence, unread counts and mentions, a channel
   ("Engineering") with 40 varied posts (markdown, code, table, long text, emoji only, mentions, a link card, a generated picture, reactions,

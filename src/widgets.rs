@@ -54,7 +54,7 @@ pub(crate) fn avatar_at(ui: &mut egui::Ui, rect: egui::Rect, id: &str, name: &st
     let radius = CornerRadius::same((rect.width() * 0.22).round() as u8);
     match picture {
         Some(t) => {
-            ui.put(rect, egui::Image::new((t.id(), rect.size())).corner_radius(radius));
+            put_at(ui, rect, egui::Image::new((t.id(), rect.size())).corner_radius(radius)); // (not `put`: it would move the cursor to under the picture)
         }
         None => {
             ui.painter().rect_filled(rect, radius, avatar_color(id));

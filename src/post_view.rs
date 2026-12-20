@@ -279,7 +279,7 @@ fn draw_files(ui: &mut egui::Ui, p: &Post, v: &PostView, action: &mut PostAction
                     let nat = t.resolution_vec2();
                     let k = (w / nat.x.max(1.0)).min(h / nat.y.max(1.0));
                     let shown = egui::Rect::from_center_size(rect.center(), nat * k);
-                    ui.put(shown, egui::Image::new((t.id(), nat)).fit_to_exact_size(shown.size()).corner_radius(8));
+                    crate::widgets::put_at(ui, shown, egui::Image::new((t.id(), nat)).fit_to_exact_size(shown.size()).corner_radius(8));
                     let c = rect.center();
                     ui.painter().circle_filled(c, 22.0, Color32::from_black_alpha(150));
                     ui.painter().add(egui::Shape::convex_polygon(vec![c + vec2(-7.0, -12.0), c + vec2(-7.0, 12.0), c + vec2(13.0, 0.0)], Color32::WHITE, Stroke::NONE));
