@@ -207,8 +207,18 @@ pub fn unapplied(o: &SendOpts, p: &Post) -> Option<String> {
     if o.burn && !is_burn(p) {
         return Some("The server did not apply burn-on-read: this message was sent as a normal message".into());
     }
-    let got = p.metadata.priority.unwrap_or_default().level;
-    (!o.burn && o.prio.level != got).then(|| format!("The server did not apply the {} priority: this message was sent as a normal message", o.prio.level.label().to_lowercase()))
+    if !o.prio.is_set() {
+        return None;
+    }
+    let got = p.metadata.priority.unwrap_or_default();
+    let want = Prio { persistent: o.prio.persistent && o.prio.level == Level::Urgent, ..o.prio }; // what `add_to` sends
+    if want.level != got.level {
+        Some(format!("The server did not apply the {} priority: this message was sent as a normal message", want.level.label().to_lowercase()))
+    } else if want.ack != got.ack {
+        Some("The server did not apply the acknowledgement request on this message".into())
+    } else {
+        (want.persistent != got.persistent).then(|| "The server did not apply persistent notifications on this message".into())
+    }
 }
 
 /// `left_ms`: what is left of the time I have to read it, from the local monotonic deadline made when I opened it here (never from
@@ -438,6 +448,12 @@ mod tests {
         assert!(unapplied(&urgent, &plain).unwrap().contains("urgent priority"));
         let marked = post(json!({"id": "p", "user_id": "u", "channel_id": "c", "message": "x", "metadata": {"priority": {"priority": "urgent", "requested_ack": false}}}));
         assert!(unapplied(&urgent, &marked).is_none() && unapplied(&SendOpts::default(), &plain).is_none());
+        let ack = SendOpts { prio: Prio { level: Level::Urgent, ack: true, persistent: true }, ..Default::default() };
+        assert!(unapplied(&ack, &marked).unwrap().contains("acknowledgement"));
+        let acked = post(json!({"id": "p", "user_id": "u", "channel_id": "c", "message": "x", "metadata": {"priority": {"priority": "urgent", "requested_ack": true}}}));
+        assert!(unapplied(&ack, &acked).unwrap().contains("persistent"));
+        let full = post(json!({"id": "p", "user_id": "u", "channel_id": "c", "message": "x", "metadata": {"priority": {"priority": "urgent", "requested_ack": true, "persistent_notifications": true}}}));
+        assert!(unapplied(&ack, &full).is_none());
     }
 
     #[test]

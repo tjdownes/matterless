@@ -498,10 +498,10 @@ impl App {
         }
     }
 
-    /// Is this file attached to a burn-on-read post that is on screen (the channel or the thread)? Such files are view only: no Save, no
+    /// Is this file attached to a burn-on-read post that is seen by this session (`burn_files`, which also covers the Files window, search and the lists) or on screen? Such files are view only: no Save, no
     /// Open, so no copy of one is ever written to Downloads or to the open folder.
     pub fn is_burn_file(&self, id: &str) -> bool {
-        self.posts.iter().chain(self.thread.iter().flat_map(|t| t.posts.iter())).any(|p| crate::priority::is_burn(p) && p.metadata.files.iter().any(|f| f.id == id))
+        self.burn_files.borrow().contains(id) || self.posts.iter().chain(self.thread.iter().flat_map(|t| t.posts.iter())).any(|p| crate::priority::is_burn(p) && p.metadata.files.iter().any(|f| f.id == id))
     }
 
     /// Save a file to Downloads (`open` false) or put it in the private folder and open it with the system (`open` true, only for the
@@ -647,7 +647,12 @@ impl App {
                 crate::kit::scroll_top(egui::ScrollArea::vertical().max_height((ui.available_height() - note_room).max(120.0)).auto_shrink([false, true]), first).show(ui, |ui| {
                     for r in &dlg.rows {
                         crate::kit::list_row(ui, &r.name, 56.0, false, |ui, row| {
+                            let burn = self.is_burn_file(&r.id);
                             row.actions(ui, |ui| {
+                                if burn {
+                                    ui.label(RichText::new("view only").size(11.0).color(pal().faint));
+                                    return;
+                                }
                                 if crate::kit::secondary_tip(ui, "Save", true, "Save to your Downloads folder") {
                                     act = Some((r.id.clone(), r.raw_name.clone(), false));
                                 }
