@@ -271,7 +271,7 @@ impl App {
         let mut act: Option<ChanAct> = None;
         let mut join_id = String::new();
         let resp = egui::Modal::new(ui.make_persistent_id("chans"))
-            .frame(egui::Frame::new().fill(PANEL).stroke(Stroke::new(1.0, Color32::from_rgb(0x3a, 0x40, 0x4c))).corner_radius(12).inner_margin(Margin::same(12)))
+            .frame(egui::Frame::new().fill(pal().panel).stroke(Stroke::new(1.0, pal().border_strong)).corner_radius(12).inner_margin(Margin::same(12)))
             .show(ui.ctx(), |ui| {
                 ui.set_width(560.0);
                 let before = d.mode;
@@ -300,24 +300,24 @@ impl App {
                         ui.add_space(6.0);
                         match &d.list {
                             None => {
-                                ui.label(RichText::new("Loading…").color(FAINT));
+                                ui.label(RichText::new("Loading…").color(pal().faint));
                             }
                             Some(Err(e)) => {
-                                ui.label(RichText::new(format!("Could not list channels: {e}")).color(Color32::from_rgb(0xe0, 0x6c, 0x6c)));
+                                ui.label(RichText::new(format!("Could not list channels: {e}")).color(pal().error_soft));
                             }
                             Some(Ok(rows)) => {
                                 let rows: Vec<&ChanRow> = rows.iter().filter(|r| !joined.contains(r.id.as_str())).collect();
                                 if rows.is_empty() {
-                                    ui.label(RichText::new("No channels to join").color(FAINT));
+                                    ui.label(RichText::new("No channels to join").color(pal().faint));
                                 }
                                 egui::ScrollArea::vertical().max_height(320.0).auto_shrink([false, true]).show(ui, |ui| {
                                     for r in rows {
                                         ui.horizontal(|ui| {
                                             ui.vertical(|ui| {
                                                 ui.set_width(430.0);
-                                                ui.label(RichText::new(format!("# {}", r.title)).strong().color(TEXT));
+                                                ui.label(RichText::new(format!("# {}", r.title)).strong().color(pal().text));
                                                 if !r.purpose.is_empty() {
-                                                    ui.label(RichText::new(&r.purpose).size(12.0).color(FAINT));
+                                                    ui.label(RichText::new(&r.purpose).size(12.0).color(pal().faint));
                                                 }
                                             });
                                             if ui.add_enabled(!d.busy, egui::Button::new("Join")).clicked() {
@@ -328,7 +328,7 @@ impl App {
                                     }
                                 });
                                 if d.asked.1.is_empty() && d.list.as_ref().is_some_and(|l| l.as_ref().is_ok_and(|l| l.len() >= BROWSE_MAX)) {
-                                    ui.label(RichText::new(format!("Only the first {BROWSE_MAX} channels are listed: use the filter to search them all.")).size(12.0).color(FAINT));
+                                    ui.label(RichText::new(format!("Only the first {BROWSE_MAX} channels are listed: use the filter to search them all.")).size(12.0).color(pal().faint));
                                 }
                             }
                         }
@@ -346,14 +346,14 @@ impl App {
                             None if display.is_empty() => String::new(),
                             None => "A web name is made up for this channel.".into(),
                         };
-                        ui.label(RichText::new(web).size(12.0).color(FAINT));
-                        let go = egui::Button::new(RichText::new("Create channel").color(ON_ACCENT).strong()).fill(ACCENT);
+                        ui.label(RichText::new(web).size(12.0).color(pal().faint));
+                        let go = egui::Button::new(RichText::new("Create channel").color(pal().on_accent).strong()).fill(pal().accent);
                         if ui.add_enabled(!display.is_empty() && !d.busy, go).clicked() {
                             act = Some(ChanAct::Create);
                         }
                     }
                     Mode::Group => {
-                        ui.label(RichText::new(format!("Pick 2 to {GROUP_MAX} people. Opening the same group again finds the existing conversation.")).size(12.0).color(FAINT));
+                        ui.label(RichText::new(format!("Pick 2 to {GROUP_MAX} people. Opening the same group again finds the existing conversation.")).size(12.0).color(pal().faint));
                         let r = ui.add(egui::TextEdit::singleline(&mut d.people_q).char_limit(64).desired_width(f32::INFINITY).hint_text("Search people by name…"));
                         if r.changed() {
                             d.changed_at = now;
@@ -364,7 +364,7 @@ impl App {
                         let mut remove = None;
                         ui.horizontal_wrapped(|ui| {
                             for (n, u) in d.chosen.iter().enumerate() {
-                                if ui.add(egui::Button::new(RichText::new(format!("{}  ✕", clean_name(&u.username))).size(12.5)).fill(GROUND)).on_hover_text("Click to remove").clicked() {
+                                if ui.add(egui::Button::new(RichText::new(format!("{}  ✕", clean_name(&u.username))).size(12.5)).fill(pal().ground)).on_hover_text("Click to remove").clicked() {
                                     remove = Some(n);
                                 }
                             }
@@ -381,17 +381,17 @@ impl App {
                         if let Some(u) = add {
                             d.chosen.push(u);
                         }
-                        let go = egui::Button::new(RichText::new("Start group message").color(ON_ACCENT).strong()).fill(ACCENT);
+                        let go = egui::Button::new(RichText::new("Start group message").color(pal().on_accent).strong()).fill(pal().accent);
                         if ui.add_enabled((2..=GROUP_MAX).contains(&d.chosen.len()) && !d.busy, go).clicked() {
                             act = Some(ChanAct::Group);
                         }
                     }
                 }
                 if !d.error.is_empty() {
-                    ui.colored_label(Color32::from_rgb(0xff, 0x8f, 0x8f), &d.error);
+                    ui.colored_label(pal().error, &d.error);
                 }
                 ui.add_space(4.0);
-                ui.label(RichText::new("Esc to close").size(12.0).color(FAINT));
+                ui.label(RichText::new("Esc to close").size(12.0).color(pal().faint));
             });
         match act {
             Some(ChanAct::Join) => self.cmd(Cmd::Join { team, id: join_id }),
@@ -418,21 +418,21 @@ impl App {
         let mut go = false;
         let mut cancel = false;
         let resp = egui::Modal::new(ui.make_persistent_id("confirm_chan"))
-            .frame(egui::Frame::new().fill(PANEL).stroke(Stroke::new(1.0, BORDER)).corner_radius(12).inner_margin(Margin::same(16)))
+            .frame(egui::Frame::new().fill(pal().panel).stroke(Stroke::new(1.0, pal().border)).corner_radius(12).inner_margin(Margin::same(16)))
             .show(ui.ctx(), |ui| {
                 ui.set_width(420.0);
                 if c.archive {
                     ui.label(RichText::new(format!("Archive # {} for everyone?", c.name)).strong().size(16.0));
-                    ui.label(RichText::new("Nobody can post in it any more and it leaves everyone's sidebar. This cannot be undone from here.").color(MUTED));
-                    ui.label(RichText::new(format!("Type the channel name ({}) to confirm:", c.name)).color(BODY));
+                    ui.label(RichText::new("Nobody can post in it any more and it leaves everyone's sidebar. This cannot be undone from here.").color(pal().muted));
+                    ui.label(RichText::new(format!("Type the channel name ({}) to confirm:", c.name)).color(pal().body));
                     ui.add(egui::TextEdit::singleline(&mut c.typed).char_limit(130).desired_width(f32::INFINITY));
                 } else {
                     ui.label(RichText::new(format!("Leave # {}?", c.name)).strong().size(16.0));
                     let how = if c.private { "It is private: you can only come back if someone adds you again." } else { "You can join it again from Browse channels." };
-                    ui.label(RichText::new(format!("You stop getting its messages. {how}")).color(MUTED));
+                    ui.label(RichText::new(format!("You stop getting its messages. {how}")).color(pal().muted));
                 }
                 if !c.error.is_empty() {
-                    ui.colored_label(Color32::from_rgb(0xff, 0x8f, 0x8f), &c.error);
+                    ui.colored_label(pal().error, &c.error);
                 }
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {

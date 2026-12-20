@@ -357,7 +357,7 @@ impl App {
         let (mut open, mut unfollow, mut more, mut refresh_now, mut read_all) = (None::<(String, String)>, None::<String>, false, false, false);
         let t = &self.threads;
         let resp = egui::Modal::new(ui.make_persistent_id("threads-list"))
-            .frame(egui::Frame::new().fill(PANEL).stroke(Stroke::new(1.0, Color32::from_rgb(0x3a, 0x40, 0x4c))).corner_radius(12).inner_margin(Margin::same(12)))
+            .frame(egui::Frame::new().fill(pal().panel).stroke(Stroke::new(1.0, pal().border_strong)).corner_radius(12).inner_margin(Margin::same(12)))
             .show(ui.ctx(), |ui| {
                 ui.set_width(620.0);
                 ui.horizontal(|ui| {
@@ -373,25 +373,25 @@ impl App {
                 });
                 ui.separator();
                 if t.disabled {
-                    ui.label(RichText::new("Your server does not use collapsed reply threads.").color(FAINT));
+                    ui.label(RichText::new("Your server does not use collapsed reply threads.").color(pal().faint));
                 } else if let (Some(e), true) = (&t.error, t.rows.is_empty()) {
-                    ui.label(RichText::new(format!("Could not load the threads: {e}")).color(Color32::from_rgb(0xe0, 0x6c, 0x6c)));
+                    ui.label(RichText::new(format!("Could not load the threads: {e}")).color(pal().error_soft));
                 } else if !t.loaded {
-                    ui.label(RichText::new("Loading…").color(FAINT));
+                    ui.label(RichText::new("Loading…").color(pal().faint));
                 } else if t.rows.is_empty() {
-                    ui.label(RichText::new("You follow no threads. Open a thread and click Follow, or reply in one.").color(FAINT));
+                    ui.label(RichText::new("You follow no threads. Open a thread and click Follow, or reply in one.").color(pal().faint));
                 } else {
                     egui::ScrollArea::vertical().max_height(420.0).auto_shrink([false, true]).show(ui, |ui| {
                         for r in &t.rows {
                             let who = self.names.get(&r.author).map_or_else(|| "…".to_string(), |n| clean_name(n));
                             let chan = self.channels.iter().find(|c| c.id == r.channel).map_or_else(|| "another channel".to_string(), |c| clean_name(&self.label(c)));
-                            let time = when(r.last_reply_at).map(|d| d.format("%b %-d %H:%M").to_string()).unwrap_or_default();
+                            let time = when(r.last_reply_at).map(|d| crate::settings::format_date_time(&d, self.settings.is_12h(&self.lang), false)).unwrap_or_default();
                             let replies = if r.replies == 1 { "1 reply".to_string() } else { format!("{} replies", r.replies) };
                             let mark = if r.unread > 0 { "● " } else { "" };
                             let scope = ui.scope(|ui| {
                                 ui.set_min_width(ui.available_width());
-                                ui.label(RichText::new(format!("{mark}{who}  ·  {chan}  ·  {replies}  ·  {time}")).size(11.5).color(if r.unread > 0 { ACCENT } else { FAINT }));
-                                ui.label(RichText::new(&r.text).size(13.5).color(TEXT));
+                                ui.label(RichText::new(format!("{mark}{who}  ·  {chan}  ·  {replies}  ·  {time}")).size(11.5).color(if r.unread > 0 { pal().accent } else { pal().faint }));
+                                ui.label(RichText::new(&r.text).size(13.5).color(pal().text));
                             });
                             let rect = scope.response.rect;
                             let hit = ui.interact(rect, ui.make_persistent_id(("thread-hit", &r.id)), Sense::click());
@@ -399,7 +399,7 @@ impl App {
                                 open = Some((r.id.clone(), r.channel.clone()));
                             }
                             // drawn after the hit area, so it is on top of it
-                            let btn = egui::Button::new(RichText::new("Unfollow").size(11.5).color(FAINT)).frame(false);
+                            let btn = egui::Button::new(RichText::new("Unfollow").size(11.5).color(pal().faint)).frame(false);
                             if ui.put(egui::Rect::from_min_size(egui::pos2(rect.right() - 70.0, rect.top()), vec2(70.0, 16.0)), btn).on_hover_text("Stop following this thread").clicked() {
                                 unfollow = Some(r.id.clone());
                             }
@@ -410,10 +410,10 @@ impl App {
                         }
                     });
                     if let Some(e) = &t.error {
-                        ui.label(RichText::new(format!("Could not refresh: {e}")).size(12.0).color(Color32::from_rgb(0xe0, 0x6c, 0x6c)));
+                        ui.label(RichText::new(format!("Could not refresh: {e}")).size(12.0).color(pal().error_soft));
                     }
                 }
-                ui.label(RichText::new("Click a thread to open it, Esc to close").size(12.0).color(FAINT));
+                ui.label(RichText::new("Click a thread to open it, Esc to close").size(12.0).color(pal().faint));
             });
         if resp.should_close() {
             self.threads.open = false;

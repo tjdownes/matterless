@@ -37,7 +37,7 @@ impl App {
         let custom = &self.custom;
         let recent: Vec<&'static emoji::Emoji> = self.recent.iter().filter_map(|(n, _)| emoji::lookup(n)).take(RECENT_SHOWN).collect();
         let resp = egui::Modal::new(ui.make_persistent_id("emoji_picker"))
-            .frame(egui::Frame::new().fill(PANEL).stroke(Stroke::new(1.0, BORDER)).corner_radius(12).inner_margin(Margin::same(14)))
+            .frame(egui::Frame::new().fill(pal().panel).stroke(Stroke::new(1.0, pal().border)).corner_radius(12).inner_margin(Margin::same(14)))
             .show(ui.ctx(), |ui| {
                 let width = COLS as f32 * CELL + 16.0;
                 ui.set_width(width);
@@ -118,9 +118,9 @@ impl App {
                 if rows.is_empty() {
                     ui.add_space(8.0);
                     if let Some(e) = custom.error() {
-                        ui.label(RichText::new(format!("Custom emoji could not be loaded: {}", clean_name(e))).size(12.0).color(FAINT));
+                        ui.label(RichText::new(format!("Custom emoji could not be loaded: {}", clean_name(e))).size(12.0).color(pal().faint));
                     } else {
-                        ui.label(RichText::new("No emoji match").color(MUTED));
+                        ui.label(RichText::new("No emoji match").color(pal().muted));
                     }
                 }
                 area.show_rows(ui, ROW_H, rows.len(), |ui, range| {
@@ -128,12 +128,12 @@ impl App {
                         match row {
                             Row::Header(t) => {
                                 let (rect, _) = ui.allocate_exact_size(vec2(width, ROW_H), Sense::hover());
-                                ui.painter().text(rect.left_center() + vec2(4.0, 6.0), Align2::LEFT_CENTER, t, FontId::proportional(12.0), MUTED);
+                                ui.painter().text(rect.left_center() + vec2(4.0, 6.0), Align2::LEFT_CENTER, t, FontId::proportional(12.0), pal().muted);
                             }
                             Row::Standard(list) => {
                                 ui.horizontal(|ui| {
                                     for e in *list {
-                                        if cell(ui, |p, c| { p.text(c, Align2::CENTER_CENTER, e.glyph.as_str(), FontId::proportional(23.0), TEXT); }, &format!(":{}:", e.send)) {
+                                        if cell(ui, |p, c| { p.text(c, Align2::CENTER_CENTER, e.glyph.as_str(), FontId::proportional(23.0), pal().text); }, &format!(":{}:", e.send)) {
                                             chosen = Some(Pick::Name(e.send.clone()));
                                         }
                                     }
@@ -151,7 +151,7 @@ impl App {
                                                     p.image(t.id(), egui::Rect::from_center_size(c, vec2(w, h)), egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
                                                 }
                                                 None => {
-                                                    p.text(c, Align2::CENTER_CENTER, "…", FontId::proportional(14.0), FAINT); // loading, or no picture (an animated GIF)
+                                                    p.text(c, Align2::CENTER_CENTER, "…", FontId::proportional(14.0), pal().faint); // loading, or no picture (an animated GIF)
                                                 }
                                             },
                                             &match custom.id(&e.name).and_then(|id| embeds::why(&format!("emoji:{id}"))) {
@@ -180,7 +180,7 @@ impl App {
                 }
                 if !searching {
                     ui.add_space(4.0);
-                    ui.label(RichText::new("Scroll, use the tabs above, or type to search").size(11.0).color(FAINT));
+                    ui.label(RichText::new("Scroll, use the tabs above, or type to search").size(11.0).color(pal().faint));
                 }
             });
         match chosen {
@@ -199,7 +199,7 @@ impl App {
 fn cell(ui: &mut egui::Ui, draw: impl FnOnce(&egui::Painter, egui::Pos2), tip: &str) -> bool {
     let (rect, r) = ui.allocate_exact_size(vec2(CELL, ROW_H), Sense::click());
     if r.hovered() {
-        ui.painter().rect_filled(rect.shrink(2.0), CornerRadius::same(6), RAISED);
+        ui.painter().rect_filled(rect.shrink(2.0), CornerRadius::same(6), pal().raised);
     }
     draw(ui.painter(), rect.center());
     r.on_hover_text(tip).on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
