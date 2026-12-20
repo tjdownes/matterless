@@ -67,6 +67,10 @@ You get a desktop notification when someone sends you a direct or group message 
 
 Not mirrored from the server: `@channel`/`@here`, custom keywords, per-channel mute. On macOS, notifications from the development build (`cargo run`) are attributed to Finder, because the app has no bundle identity yet; a packaged app will carry its own name and icon. If notifications are blocked or unavailable, nothing appears and the app is otherwise unaffected. On Linux, message text is shown as plain text, never as links or formatting.
 
+## About, the logo and the licence
+
+The window and the login screen show the matterless logo. Click **About** at the top of the sidebar (or **About matterless** on the login screen) to see the version, the licence (GNU GPL version 3 or later, no warranty), that matterless is unofficial and not made by Mattermost, the notices for the parts it uses, and the address of the source code. **Esc** closes it.
+
 ## The window
 
 matterless remembers the size and position of its window between runs (only that; nothing about your account or messages is stored this way). To forget it, quit the app and delete the file `app.ron` in the matterless data folder (on a Mac: `~/Library/Application Support/matterless/app.ron`). Delete only that file: the same folder also holds your saved server and sign-in (`config.json`, `session.json`).
