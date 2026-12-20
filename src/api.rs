@@ -1043,8 +1043,8 @@ fn post_change_event(v: &Value) -> Option<WsEvent> {
         return safe_id(channel).is_ok().then(|| WsEvent::Unread(channel.to_string(), at));
     }
     if matches!(v["event"].as_str(), Some("sidebar_category_created" | "sidebar_category_updated" | "sidebar_category_deleted" | "sidebar_category_order_updated")) {
-        let team = v["broadcast"]["team_id"].as_str()?;
-        return safe_id(team).is_ok().then(|| WsEvent::Categories(team.to_string()));
+        let team = v["broadcast"]["team_id"].as_str().unwrap_or("");
+        return (team.is_empty() || safe_id(team).is_ok()).then(|| WsEvent::Categories(team.to_string())); // no team id: it concerns every team I am in
     }
     if matches!(v["event"].as_str(), Some("thread_updated" | "thread_follow_changed" | "thread_read_changed")) {
         return Some(WsEvent::Threads);
@@ -1293,7 +1293,8 @@ mod tests {
             let live: serde_json::Value = serde_json::from_str(&format!(r#"{{"event":"{e}","data":{{}},"broadcast":{{"team_id":"t1"}}}}"#)).unwrap();
             assert!(matches!(super::post_change_event(&live), Some(super::WsEvent::Categories(t)) if t == "t1"), "{e}");
             let bad: serde_json::Value = serde_json::from_str(&format!(r#"{{"event":"{e}","data":{{}},"broadcast":{{"team_id":"../x"}}}}"#)).unwrap();
-            assert!(super::post_change_event(&bad).is_none() && super::post_change_event(&ev(e, "{}")).is_none(), "{e}");
+            assert!(super::post_change_event(&bad).is_none(), "{e}");
+            assert!(matches!(super::post_change_event(&ev(e, "{}")), Some(super::WsEvent::Categories(t)) if t.is_empty()), "{e}"); // no team: every team
         }
         for junk in [ev("post_edited", r#"{}"#), ev("post_edited", r#"{"post":"not json"}"#), ev("post_edited", r#"{"post":5}"#), ev("typing", r#"{}"#), ev("post_deleted", r#"{"post":"{}"}"#)] {
             assert!(super::post_change_event(&junk).is_none());
