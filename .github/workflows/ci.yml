@@ -1,0 +1,33 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 TJ Downes
+# Tests, lints, a release build and dependency checks on every push and pull request. No secrets are used.
+# Actions are pinned by full commit SHA (read from the actions' public repositories on 2026-12-20: the tip of the v4 tag and of dtolnay's
+# `stable` branch). To update, look up the new SHA the same way and change the comment too. No build cache is used (it would need its own pin).
+name: ci
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: macos-latest
+    env:
+      PKG_CONFIG_PATH: /opt/homebrew/opt/ffmpeg/lib/pkgconfig
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          components: clippy
+      - name: FFmpeg for the video helper
+        run: brew install ffmpeg pkgconf
+      - name: Tests
+        run: cargo test --workspace
+      - name: Clippy
+        run: cargo clippy --all-targets --workspace -- -D warnings
+      - name: Release build
+        run: cargo build --release --workspace
+      - name: The demo and screenshot variables are not in a release build
+        run: test "$(strings target/release/matterless | grep -c 'MATTERLESS_SCREENSHOT' || true)" = 0
+      - name: Dependency checks
+        run: |
+          cargo install --locked cargo-audit@0.23.0 cargo-deny@0.22.3
+          tools/audit.sh

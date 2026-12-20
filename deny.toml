@@ -1,0 +1,33 @@
+# cargo-deny policy (run by tools/audit.sh and CI). The app is GPL-3.0-or-later: every licence below is compatible with it.
+[graph]
+all-features = false
+
+[advisories]
+# The 5 known advisories are all "unmaintained" notices with no fix; see docs/audits/2026-12-21-security-audit-2.md. A new advisory fails the check.
+ignore = [
+    { id = "RUSTSEC-2026-0543", reason = "chrono is unmaintained; no vulnerability. Used all over for local time zones and date maths (custom status, search dates), so replacing it is a project of its own." },
+    { id = "RUSTSEC-2026-0192", reason = "ttf-parser is unmaintained; pulled in by egui's text stack, fonts are the bundled ones." },
+    { id = "RUSTSEC-2026-0371", reason = "zbus_names is unmaintained; Linux D-Bus (keyring, notifications) only, not in the macOS binary." },
+    { id = "RUSTSEC-2026-0370", reason = "zvariant is unmaintained; Linux D-Bus only, not in the macOS binary." },
+    { id = "RUSTSEC-2026-0372", reason = "zvariant_derive is unmaintained; Linux D-Bus only, not in the macOS binary." },
+]
+
+[licenses]
+# Where a crate offers a choice (OR), one allowed option is enough.
+allow = [
+    "MIT", "Apache-2.0", "Apache-2.0 WITH LLVM-exception", "BSD-2-Clause", "BSD-3-Clause", "ISC", "Zlib", "Unicode-3.0",
+    "CC0-1.0", "MPL-2.0", "BSL-1.0", "OFL-1.1", "GPL-3.0-or-later", "0BSD", "Unlicense", "CDLA-Permissive-2.0",
+    "WTFPL", # ffmpeg-next and ffmpeg-sys-next, in the video-helper crate only; GPL-compatible
+]
+confidence-threshold = 0.8
+# The Ubuntu Font Licence covers the fonts bundled in egui (a data licence, not code); the owner's call is recorded in docs/licence-audit.md.
+exceptions = [{ crate = "epaint_default_fonts", allow = ["Ubuntu-font-1.0"] }]
+
+[bans]
+# 40 or so crates exist in two versions (windows-*, objc2*, bitflags...): not ours to fix.
+multiple-versions = "allow"
+wildcards = "allow" # the path dependency url-handler has no version
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
