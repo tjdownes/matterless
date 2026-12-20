@@ -4,6 +4,8 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+> Upgrading note: this version stores new settings, drafts and recent searches in `config.json`. Going back to 0.3.0 keeps working, but 0.3.0 drops those fields the next time it saves.
+
 ### Added (accessibility pass, spec 055)
 - Contrast: `src/a11y.rs` has WCAG 2.x luminance and contrast math, and a test that checks every text/background pairing of both palettes against AA (4.5:1 text, 3:1 status dots). Fixed what failed: dark `faint` text (on raised surfaces), light `faint` and `accent` (on the rail and raised surfaces). Links now use the accent colour (egui's default light link blue failed on white).
 - Screen-reader names for the painted widgets: sidebar rows (name, presence, unread or mention count, muted, draft, selected), message avatars and names, quick-bar buttons, reply chips, pictures, the status dot, your profile, emoji picker cells, search, pinned/saved and thread list rows; each message is a keyboard stop. A new message in the open channel and the connection-lost banner are announced (AccessKit live regions).
