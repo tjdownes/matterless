@@ -422,7 +422,7 @@ fn top_button(ui: &mut egui::Ui, rect: Rect, which: Top, unread: i64, on: bool, 
     r
 }
 
-/// What the tests of the real window read back: every icon button drawn this pass, by its screen-reader name (nothing is kept in a build).
+// What the tests of the real window read back: every icon button drawn this pass, by its screen-reader name (nothing is kept in a build).
 #[cfg(test)]
 thread_local! {
     pub static SEEN: std::cell::RefCell<Vec<(String, Rect)>> = const { std::cell::RefCell::new(Vec::new()) };
