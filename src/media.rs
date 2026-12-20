@@ -31,9 +31,9 @@ pub struct Limits {
 pub const AVATAR: Limits = Limits { max_bytes: 1 << 20, max_side: 2048, max_alloc: 32 << 20, out_side: 96, square: true, gif: false };
 pub const PICTURE: Limits = Limits { max_bytes: 8 << 20, max_side: 4096, max_alloc: 96 << 20, out_side: 1024, square: false, gif: false };
 
-/// Custom emoji: Mattermost keeps them at most 128 px; anything bigger than 512 px or 1 MB is refused, the rest is shrunk to 64 px.
+/// Custom emoji: Mattermost keeps them at most 128 px; anything bigger than 1024 px or 1 MB is refused, the rest is shrunk to 64 px.
 /// PNG, JPEG and GIF (an animated GIF shows its first frame).
-pub const EMOJI: Limits = Limits { max_bytes: 1 << 20, max_side: 512, max_alloc: 16 << 20, out_side: 64, square: false, gif: true };
+pub const EMOJI: Limits = Limits { max_bytes: 1 << 20, max_side: 1024, max_alloc: 16 << 20, out_side: 64, square: false, gif: true };
 
 pub fn decode_avatar(bytes: &[u8]) -> Result<Rgba, String> {
     decode(bytes, &AVATAR)
@@ -54,7 +54,9 @@ pub fn decode(bytes: &[u8], lim: &Limits) -> Result<Rgba, String> {
         _ => false,
     };
     if !ok {
-        return Err("not a PNG or JPEG picture".into());
+        // say what it looks like instead (the first bytes tell a WebP or AVIF from garbage)
+        let head: String = bytes.iter().take(12).map(|b| if b.is_ascii_graphic() { *b as char } else { '.' }).collect();
+        return Err(format!("not a PNG or JPEG{} picture (it starts with \"{head}\")", if lim.gif { " or GIF" } else { "" }));
     }
     let mut limits = image::Limits::default();
     limits.max_image_width = Some(lim.max_side);
@@ -362,7 +364,7 @@ mod tests {
         assert_eq!((e.width, e.height), (40, 20)); // never enlarged
         let big = decode(&png(200, 100, ColorType::Rgba8, 7), &EMOJI).unwrap();
         assert_eq!((big.width, big.height), (64, 32)); // shrunk to 64, aspect kept
-        assert!(decode(&png(600, 10, ColorType::Rgba8, 7), &EMOJI).is_err()); // wider than 512
+        assert!(decode(&png(1100, 10, ColorType::Rgba8, 7), &EMOJI).is_err()); // wider than 1024
         // a GIF emoji shows its first frame; attached pictures and avatars still refuse GIF
         let g = decode(&gif_two_frames(), &EMOJI).unwrap();
         assert_eq!((g.width, g.height, &g.data[..4]), (2, 2, &[255u8, 0, 0, 255][..]));
