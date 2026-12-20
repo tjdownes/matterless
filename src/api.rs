@@ -946,6 +946,12 @@ struct Link {
     owed_refetch: bool,
 }
 
+/// Failed attempts in a row after one more failure. A link that worked for at least `STABLE` and then dropped starts the count again at 1;
+/// one that came up and fell over at once (a flapping server) keeps counting.
+fn next_fails(prev: u32, announced: bool, uptime: Duration) -> u32 {
+    if announced && uptime >= STABLE { 1 } else { prev.saturating_add(1) }
+}
+
 /// Runs until `stop` is set or the server rejects the token. Reconnects every 3s.
 pub fn ws_loop(c: Client, stop: Arc<AtomicBool>, mut on: impl FnMut(WsEvent)) {
     let url = format!("{}/api/v4/websocket", c.base.replacen("http", "ws", 1));
@@ -970,7 +976,7 @@ pub fn ws_loop(c: Client, stop: Arc<AtomicBool>, mut on: impl FnMut(WsEvent)) {
                 return;
             }
             _ => {
-                fails = if link.announced { 1 } else { fails + 1 }; // a link that worked and then dropped starts the count again
+                fails = next_fails(fails, link.announced, started.elapsed());
                 if !stop.load(Ordering::Relaxed) {
                     on(WsEvent::Retry(fails));
                 }
@@ -1113,6 +1119,16 @@ fn ws_once(c: &Client, url: &str, stop: &AtomicBool, later: bool, link: &mut Lin
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_failure_count_restarts_only_after_a_stable_link() {
+        use std::time::Duration;
+        assert_eq!(super::next_fails(0, false, Duration::ZERO), 1);
+        assert_eq!(super::next_fails(2, false, Duration::from_secs(99)), 3);
+        assert_eq!(super::next_fails(5, true, Duration::from_secs(60)), 1);
+        assert_eq!(super::next_fails(5, true, Duration::from_secs(1)), 6); // flapping: keeps counting
+        assert_eq!(super::next_fails(u32::MAX, false, Duration::ZERO), u32::MAX);
+    }
+
     #[test]
     fn thread_urls_check_their_ids() {
         assert_eq!(super::threads_url("t1", "").unwrap(), "/users/me/teams/t1/threads?per_page=25&extended=true&unread=false");
