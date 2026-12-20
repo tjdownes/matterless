@@ -67,6 +67,10 @@ You get a desktop notification when someone sends you a direct or group message 
 
 Not mirrored from the server: `@channel`/`@here`, custom keywords, per-channel mute. On macOS, notifications from the development build (`cargo run`) are attributed to Finder, because the app has no bundle identity yet; a packaged app will carry its own name and icon. If notifications are blocked or unavailable, nothing appears and the app is otherwise unaffected. On Linux, message text is shown as plain text, never as links or formatting.
 
+## Sending files
+
+Drag files from Finder onto the window: each shows as a chip above the message box (click a chip to remove it). Press **Send** or Enter and the files upload, then the message is posted with them (the text may be empty). Up to 5 files of at most 50 MB each; the server may set a lower limit and will say so. Folders cannot be attached. While files upload (it can take a while for big ones) the message box says so, and you can keep using the app; one file send runs at a time. If something fails, your text and files come back to that channel's message box so you can send again. Files cannot be added to replies in a thread yet, and there is no button or paste for it yet.
+
 ## Searching messages
 
 Press **Ctrl+Shift+F** (**Cmd+Shift+F** on a Mac), type what you are looking for and press **Enter**. Results (up to 50, newest first) show the channel, who wrote it, when, and the start of the message. Click one to open its channel (it does not yet scroll to the message). The server understands: `"exact phrase"`, `-word` (leave out), `from:name`, `in:channel-name`, `on:2026-12-19`, `before:2026-12-19` and `after:2026-12-19`. Only channels you are a member of in the current team are searched. **Esc** or a click outside the window closes it. `in:` takes the channel's short name (the part in its address), so a display name with spaces will not match. Press Enter again to repeat a search, for example after an error.
@@ -81,7 +85,7 @@ People's profile pictures appear next to their messages, in threads and at the b
 
 ## Attachments and pictures
 
-Pictures attached to a message are shown under it, scaled to fit (space is reserved straight away, with a "Loading picture…" box until the image arrives). Click a picture to see it larger; **Esc** or a click outside closes it. Videos up to 16 MB show a poster frame (taken near the start) with a play badge and the length; playing them in the window is not built yet. Other attachments (documents, archives, larger videos) are listed as a plain line such as `File: report.pdf (1.2 MB)`; there is no download or upload button yet.
+Pictures attached to a message are shown under it, scaled to fit (space is reserved straight away, with a "Loading picture…" box until the image arrives). Click a picture to see it larger; **Esc** or a click outside closes it. Videos up to 16 MB show a poster frame (taken near the start) with a play badge and the length; playing them in the window is not built yet. Other attachments (documents, archives, larger videos) are listed as a plain line such as `File: report.pdf (1.2 MB)`; there is no download button yet (see Sending files for uploads).
 
 Pictures are fetched only from your own server, with your sign-in, and only for pictures that are actually visible (scrolling away stops requests that have not been sent yet; one that is already downloading finishes). They must be PNG or JPEG previews, at most 8 MB and 4096 pixels a side, and are shrunk to at most 1024 pixels. Anything else, or a failed load, falls back to the file line. The app keeps at most 16 decoded pictures in memory (pictures on screen are never dropped). Pictures that are only linked inside message text are never loaded automatically; they stay links.
 
