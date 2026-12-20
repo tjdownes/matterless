@@ -58,6 +58,12 @@ fn browse_rows(list: Vec<Channel>) -> Vec<ChanRow> {
     rows
 }
 
+/// A number nobody used before, for telling windows and requests apart.
+fn next_seq() -> u64 {
+    static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
 /// A display name as the server accepts it: trimmed, 2 to 64 characters.
 pub fn check_display_name(s: &str) -> Result<String, String> {
     let t = s.trim();
@@ -86,13 +92,12 @@ pub fn check_url_name(s: &str) -> Result<String, String> {
 
 /// The body of a rename: only the names that changed, `None` when neither did, an error when one is not acceptable.
 pub fn rename_body(old_display: &str, old_name: &str, display: &str, name: &str) -> Result<Option<serde_json::Value>, String> {
-    let (display, name) = (check_display_name(display)?, check_url_name(name)?);
     let mut m = serde_json::Map::new();
-    if display != old_display.trim() {
-        m.insert("display_name".into(), display.into());
+    if display.trim() != old_display.trim() {
+        m.insert("display_name".into(), check_display_name(display)?.into());
     }
-    if name != old_name.trim() {
-        m.insert("name".into(), name.into());
+    if name.trim() != old_name.trim() {
+        m.insert("name".into(), check_url_name(name)?.into());
     }
     Ok((!m.is_empty()).then_some(serde_json::Value::Object(m)))
 }
@@ -102,6 +107,8 @@ pub fn rename_body(old_display: &str, old_name: &str, display: &str, name: &str)
 pub struct ArchRow {
     pub id: String,
     pub title: String,
+    /// Cleaned web name.
+    pub name: String,
     pub private: bool,
 }
 
@@ -111,7 +118,7 @@ fn archived_rows(list: Vec<Channel>) -> Vec<ArchRow> {
     let mut rows: Vec<ArchRow> = list
         .into_iter()
         .filter(|c| (c.kind == "O" || c.kind == "P") && safe_id(&c.id).is_ok() && seen.insert(c.id.clone()))
-        .map(|c| ArchRow { title: clean_to(if c.display_name.trim().is_empty() { &c.name } else { &c.display_name }, 64), private: c.kind == "P", id: c.id })
+        .map(|c| ArchRow { title: clean_to(if c.display_name.trim().is_empty() { &c.name } else { &c.display_name }, 64), name: clean_to(&c.name, 64), private: c.kind == "P", id: c.id })
         .take(BROWSE_MAX)
         .collect();
     rows.sort_by_key(|r| r.title.to_lowercase());
@@ -185,6 +192,9 @@ pub struct ChanDlg {
     /// Archived channels of this team (asked once per visit to the tab) and the one waiting for "Restore" to be confirmed.
     arch: Option<Result<Vec<ArchRow>, String>>,
     arch_asked: String,
+    /// Number of the archived-list request in flight (an older answer is dropped) and of this window (a restore answer for another is dropped).
+    arch_seq: u64,
+    win: u64,
     confirm_restore: Option<String>,
 }
 
@@ -208,7 +218,7 @@ impl App {
     }
 
     pub fn open_chans(&mut self) {
-        self.chans = Some(ChanDlg { focus: true, ..Default::default() });
+        self.chans = Some(ChanDlg { focus: true, win: next_seq(), ..Default::default() });
     }
 
     pub fn ask_leave(&mut self, id: String, name: String, private: bool, archive: bool) {
@@ -222,9 +232,59 @@ impl App {
         }
     }
 
+    /// A restore finished (dropped unless this window asked for it).
+    pub fn on_restored(&mut self, team: String, id: String, win: u64, result: Result<Channel, String>) {
+        if !self.logged_in {
+            return;
+        }
+        let shown = self.chans.as_ref().is_some_and(|d| d.win == win);
+        match result {
+            Err(e) => {
+                let e = clean_to(&format!("Could not restore the channel: {e}"), 240);
+                match self.chans.as_mut().filter(|_| shown) {
+                    Some(d) => (d.busy, d.error) = (false, e),
+                    None => self.status = e,
+                }
+            }
+            Ok(c) => {
+                let name = clean_to(if c.display_name.is_empty() { &c.name } else { &c.display_name }, 64);
+                if let Some(d) = self.chans.as_mut().filter(|_| shown) {
+                    d.busy = false;
+                    d.confirm_restore = None;
+                    if let Some(Ok(rows)) = d.arch.as_mut() {
+                        rows.retain(|r| r.id != id);
+                    }
+                    d.arch_asked.clear(); // an answer still on its way may list the channel: ask again
+                }
+                self.status = format!("Restored # {name}. It is back in the sidebar if you are a member.");
+                if self.team_id() == Some(team.as_str()) {
+                    self.chan_owed = true;
+                }
+            }
+        }
+    }
+
+    /// At most one channel-list refetch a second, however many channel events arrive.
+    pub fn chan_refetch_tick(&mut self, ctx: &egui::Context) {
+        if !self.chan_owed {
+            return;
+        }
+        if !self.logged_in {
+            self.chan_owed = false;
+        } else if self.now - self.chan_fetched_at >= 1.0 {
+            self.chan_owed = false;
+            self.chan_fetched_at = self.now;
+            if let Some(t) = self.team_id().map(String::from) {
+                self.cmd(Cmd::Channels(t));
+            }
+        } else {
+            ctx.request_repaint_after(Duration::from_millis(500));
+        }
+    }
+
     /// The answer to an archived-channels request (dropped unless the window is still asking for that team).
-    pub fn on_archived(&mut self, team: String, result: Result<Vec<Channel>, String>) {
-        if let Some(d) = self.chans.as_mut().filter(|d| d.arch_asked == team) {
+    pub fn on_archived(&mut self, team: String, seq: u64, result: Result<Vec<Channel>, String>) {
+        if let Some(d) = self.chans.as_mut().filter(|d| d.arch_asked == team && d.arch_seq == seq) {
             d.arch = Some(result.map(archived_rows).map_err(|e| clean_to(&e, 200)));
         }
     }
@@ -241,32 +301,6 @@ impl App {
             return; // an answer from a session that has ended
         }
         let here = self.team_id() == Some(team.as_str());
-        if act == ChanAct::Restore {
-            match result {
-                Err(e) => {
-                    let e = clean_to(&format!("Could not {}: {e}", act.verb()), 240);
-                    match self.chans.as_mut() {
-                        Some(d) => (d.busy, d.error) = (false, e),
-                        None => self.status = e,
-                    }
-                }
-                Ok(c) => {
-                    let name = c.as_ref().map_or_else(String::new, |c| clean_to(if c.display_name.is_empty() { &c.name } else { &c.display_name }, 64));
-                    if let Some(d) = self.chans.as_mut() {
-                        d.busy = false;
-                        d.confirm_restore = None;
-                        if let Some(Ok(rows)) = d.arch.as_mut() {
-                            rows.retain(|r| r.id != id);
-                        }
-                    }
-                    self.status = format!("Restored # {name}. It is back in the sidebar if you are a member.");
-                    if here {
-                        self.cmd(Cmd::Channels(team)); // the server's list decides
-                    }
-                }
-            }
-            return;
-        }
         match result {
             Err(e) => {
                 let e = clean_to(&format!("Could not {}: {e}", act.verb()), 240);
@@ -371,8 +405,8 @@ impl App {
             Mode::Archived => {
                 if d.arch_asked != team {
                     d.arch_asked = team.clone();
-                    d.arch = None;
-                    self.cmd(Cmd::ArchivedChannels { team: team.clone() });
+                    d.arch_seq = next_seq();
+                    self.cmd(Cmd::ArchivedChannels { team: team.clone(), seq: d.arch_seq });
                 }
             }
             Mode::Create => {}
@@ -400,7 +434,7 @@ impl App {
                     if matches!(d.list, Some(Err(_))) {
                         d.asked = Default::default(); // a failed list is asked again when the tab is shown again
                     }
-                    d.arch_asked.clear(); // the archived list is asked again each time its tab is shown
+                    (d.arch_asked, d.arch) = (String::new(), None); // the archived list is asked again each time its tab is shown
                     d.confirm_restore = None;
                 }
                 ui.separator();
@@ -460,20 +494,25 @@ impl App {
                                 egui::ScrollArea::vertical().max_height(320.0).auto_shrink([false, true]).show(ui, |ui| {
                                     for r in rows {
                                         ui.horizontal(|ui| {
-                                            ui.label(RichText::new(format!("{} {}", if r.private { "🔒" } else { "#" }, r.title)).strong().color(pal().text));
                                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                                 if d.confirm_restore.as_deref() == Some(r.id.as_str()) {
-                                                    if ui.add_enabled(!d.busy, egui::Button::new(RichText::new(format!("Restore # {}", r.title)).color(pal().on_accent).strong()).fill(pal().accent)).clicked() {
-                                                        (act, join_id) = (Some(ChanAct::Restore), r.id.clone());
-                                                    }
                                                     if ui.button("Cancel").clicked() {
                                                         cancel_restore = true;
+                                                    }
+                                                    if ui.add_enabled(!d.busy, egui::Button::new(RichText::new("Restore").color(pal().on_accent).strong()).fill(pal().accent)).clicked() {
+                                                        (act, join_id) = (Some(ChanAct::Restore), r.id.clone());
                                                     }
                                                 } else if ui.add_enabled(!d.busy, egui::Button::new("Restore…")).clicked() {
                                                     ask_restore = Some(r.id.clone());
                                                 }
+                                                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                                                    ui.add(egui::Label::new(RichText::new(format!("{} {}", if r.private { "🔒" } else { "#" }, r.title)).strong().color(pal().text)).truncate());
+                                                });
                                             });
                                         });
+                                        if d.confirm_restore.as_deref() == Some(r.id.as_str()) {
+                                            ui.label(RichText::new(format!("Restore the {} channel # {} (web name {})? It becomes active again for its members.", if r.private { "private" } else { "public" }, r.title, r.name)).size(12.5).color(pal().muted));
+                                        }
                                         ui.separator();
                                     }
                                 });
@@ -548,7 +587,8 @@ impl App {
         }
         match act {
             Some(ChanAct::Join) => self.cmd(Cmd::Join { team, id: join_id }),
-            Some(ChanAct::Restore) => self.cmd(Cmd::Restore { team, id: join_id }),
+            Some(ChanAct::Restore) => self.cmd(Cmd::Restore { team, id: join_id, win: d.win }),
+            
             Some(ChanAct::Create) => {
                 let display = d.name.trim().to_string();
                 let name = slug(&display).unwrap_or_else(made_up_name);
@@ -673,6 +713,7 @@ mod tests {
         assert_eq!(rename_body("Old", "old", " Old ", "old"), Ok(None));
         assert_eq!(rename_body("Old", "old", "New", "old").unwrap().unwrap(), serde_json::json!({"display_name": "New"}));
         assert_eq!(rename_body("Old", "old", "New", "new").unwrap().unwrap(), serde_json::json!({"display_name": "New", "name": "new"}));
+        assert_eq!(rename_body("X", "old", "X", "old"), Ok(None)); // an unchanged short or odd old name is not an error
         assert!(rename_body("Old", "old", "N", "new").is_err() && rename_body("Old", "old", "New", "N e w").is_err());
     }
 
