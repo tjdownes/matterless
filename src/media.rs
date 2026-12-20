@@ -24,14 +24,16 @@ pub struct Limits {
     pub out_side: u32,
     /// Crop to the middle square first (avatars).
     pub square: bool,
+    /// Also accept a GIF (only its first frame is used).
+    pub gif: bool,
 }
 
-pub const AVATAR: Limits = Limits { max_bytes: 1 << 20, max_side: 2048, max_alloc: 32 << 20, out_side: 96, square: true };
-pub const PICTURE: Limits = Limits { max_bytes: 8 << 20, max_side: 4096, max_alloc: 96 << 20, out_side: 1024, square: false };
+pub const AVATAR: Limits = Limits { max_bytes: 1 << 20, max_side: 2048, max_alloc: 32 << 20, out_side: 96, square: true, gif: false };
+pub const PICTURE: Limits = Limits { max_bytes: 8 << 20, max_side: 4096, max_alloc: 96 << 20, out_side: 1024, square: false, gif: false };
 
-/// Custom emoji: Mattermost keeps them at most 128 px; anything bigger than 512 px or 512 KB is refused, the rest is shrunk to 64 px.
-/// Only PNG and JPEG: an animated GIF is not decoded (the `gif` feature of `image` is off), so it stays `:name:`.
-pub const EMOJI: Limits = Limits { max_bytes: 512 << 10, max_side: 512, max_alloc: 16 << 20, out_side: 64, square: false };
+/// Custom emoji: Mattermost keeps them at most 128 px; anything bigger than 512 px or 1 MB is refused, the rest is shrunk to 64 px.
+/// PNG, JPEG and GIF (an animated GIF shows its first frame).
+pub const EMOJI: Limits = Limits { max_bytes: 1 << 20, max_side: 512, max_alloc: 16 << 20, out_side: 64, square: false, gif: true };
 
 pub fn decode_avatar(bytes: &[u8]) -> Result<Rgba, String> {
     decode(bytes, &AVATAR)
@@ -46,7 +48,12 @@ pub fn decode(bytes: &[u8], lim: &Limits) -> Result<Rgba, String> {
         return Err("picture is empty or too large".into());
     }
     let mut reader = image::ImageReader::new(Cursor::new(bytes)).with_guessed_format().map_err(|e| e.to_string())?;
-    if !matches!(reader.format(), Some(image::ImageFormat::Png | image::ImageFormat::Jpeg)) {
+    let ok = match reader.format() {
+        Some(image::ImageFormat::Png | image::ImageFormat::Jpeg) => true,
+        Some(image::ImageFormat::Gif) => lim.gif, // a GIF emoji: the first frame
+        _ => false,
+    };
+    if !ok {
         return Err("not a PNG or JPEG picture".into());
     }
     let mut limits = image::Limits::default();
@@ -356,7 +363,11 @@ mod tests {
         let big = decode(&png(200, 100, ColorType::Rgba8, 7), &EMOJI).unwrap();
         assert_eq!((big.width, big.height), (64, 32)); // shrunk to 64, aspect kept
         assert!(decode(&png(600, 10, ColorType::Rgba8, 7), &EMOJI).is_err()); // wider than 512
-        assert!(decode(b"GIF89a\x01\x00\x01\x00\x00\x00\x00;", &EMOJI).is_err()); // animated formats are not decoded
+        // a GIF emoji shows its first frame; attached pictures and avatars still refuse GIF
+        let g = decode(&gif_two_frames(), &EMOJI).unwrap();
+        assert_eq!((g.width, g.height, &g.data[..4]), (2, 2, &[255u8, 0, 0, 255][..]));
+        assert!(decode(&gif_two_frames(), &PICTURE).is_err() && decode(&gif_two_frames(), &AVATAR).is_err());
+        assert!(decode(b"GIF89a\x01\x00\x01\x00\x00\x00\x00;", &EMOJI).is_err()); // a broken one is refused
         assert!(decode(&vec![0u8; (EMOJI.max_bytes + 1) as usize], &EMOJI).is_err());
     }
 }
