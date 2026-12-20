@@ -477,6 +477,21 @@ impl Client {
         self.call("GET", &format!("/teams/{}/commands/autocomplete", safe_id(team)?), None)
     }
 
+    /// People matching `name` for `@` completion: (in this channel, not in it), each at most 20, entries that do not parse are skipped.
+    pub fn autocomplete_users(&self, team: &str, channel: &str, name: &str) -> R<(Vec<Me>, Vec<Me>)> {
+        let q = url::form_urlencoded::byte_serialize(name.as_bytes()).collect::<String>();
+        let v: Value = self.get(&format!("/users/autocomplete?in_team={}&in_channel={}&name={q}", safe_id(team)?, safe_id(channel)?))?;
+        let list = |k: &str| v.get(k).and_then(Value::as_array).map(|a| a.iter().filter_map(|u| serde_json::from_value::<Me>(u.clone()).ok()).take(20).collect()).unwrap_or_default();
+        Ok((list("users"), list("out_of_channel")))
+    }
+
+    /// Channels of a team matching `name` for `~` completion (public ones, and private ones I am in), at most 20.
+    pub fn autocomplete_channels(&self, team: &str, name: &str) -> R<Vec<Channel>> {
+        let q = url::form_urlencoded::byte_serialize(name.as_bytes()).collect::<String>();
+        let v: Value = self.get(&format!("/teams/{}/channels/autocomplete?name={q}", safe_id(team)?))?;
+        Ok(v.as_array().map(|a| a.iter().filter_map(|c| serde_json::from_value::<Channel>(c.clone()).ok()).filter(|c| matches!(c.kind.as_str(), "O" | "P")).take(20).collect()).unwrap_or_default())
+    }
+
     /// Run a slash command typed in a channel (or a thread: `root` is its root post id, "" for none). The answer is the server's raw response.
     pub fn execute_command(&self, team: &str, channel: &str, root: &str, command: &str) -> R<Value> {
         let mut body = json!({"channel_id": safe_id(channel)?, "team_id": safe_id(team)?, "command": command});
