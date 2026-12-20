@@ -1,0 +1,131 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 TJ Downes
+
+//! Accessibility helpers: WCAG 2.x contrast math (used by the palette test) and the screen-reader label helpers.
+use eframe::egui::Color32;
+
+use eframe::egui;
+
+/// Marks a widget as a live region, so a screen reader reads it out when its text changes.
+pub fn live(r: &egui::Response, ctx: &egui::Context, mode: egui::accesskit::Live) {
+    ctx.accesskit_node_builder(r.id, |n| n.set_live(mode));
+}
+
+/// A one-pixel invisible label that screen readers announce whenever `text` changes (a new message in the open channel).
+pub fn announce(ui: &mut egui::Ui, text: &str) {
+    if text.is_empty() {
+        return;
+    }
+    let rect = egui::Rect::from_min_size(ui.max_rect().left_top(), egui::vec2(1.0, 1.0));
+    let r = ui.put(rect, egui::Label::new(egui::RichText::new(text).size(1.0).color(Color32::TRANSPARENT)).selectable(false));
+    live(&r, ui.ctx(), egui::accesskit::Live::Polite);
+}
+
+/// Every shortcut, as (keys, what), for the Settings "Keyboard shortcuts" tab. Keep in step with docs/help.md.
+pub const SHORTCUTS: &[(&str, &str)] = &[
+    ("Cmd+K", "jump to a channel or person"),
+    ("Cmd+,", "Settings"),
+    ("Cmd+/", "this list"),
+    ("Cmd+1 to Cmd+9", "switch to the 1st to 9th team"),
+    ("Cmd+Shift+F", "search messages"),
+    ("Cmd+Shift+L", "browse and create channels"),
+    ("Cmd+Shift+S", "saved messages"),
+    ("Alt+Up / Alt+Down", "previous / next channel"),
+    ("Alt+Shift+Up / Down", "previous / next channel with unread messages"),
+    ("Up (empty message box)", "edit your last message"),
+    ("Enter / Shift+Enter", "send / new line"),
+    ("Esc", "close the window on top, or cancel an edit"),
+    ("Tab / Shift+Tab", "move between buttons; Space or Enter presses the focused one"),
+    ("Space (player)", "play / pause; Left / Right seek, Esc leaves full screen"),
+];
+
+#[cfg(test)]
+fn channel(c: u8) -> f32 {
+    let c = c as f32 / 255.0;
+    if c <= 0.03928 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+}
+
+/// WCAG relative luminance of an opaque color.
+#[cfg(test)]
+pub fn luminance(c: Color32) -> f32 {
+    0.2126 * channel(c.r()) + 0.7152 * channel(c.g()) + 0.0722 * channel(c.b())
+}
+
+/// WCAG contrast ratio, 1.0 (none) to 21.0 (black on white).
+#[cfg(test)]
+pub fn contrast(a: Color32, b: Color32) -> f32 {
+    let (la, lb) = (luminance(a), luminance(b));
+    (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::settings::{Palette, DARK, LIGHT};
+
+    #[test]
+    fn contrast_math_matches_the_wcag_examples() {
+        assert!((contrast(Color32::BLACK, Color32::WHITE) - 21.0).abs() < 0.01);
+        assert!((contrast(Color32::WHITE, Color32::WHITE) - 1.0).abs() < 0.001);
+        // #767676 on white is the well-known 4.54:1 boundary of AA
+        assert!((contrast(Color32::from_rgb(0x76, 0x76, 0x76), Color32::WHITE) - 4.54).abs() < 0.01);
+    }
+
+    /// Source-over blend of `top` at `alpha` on `under` (how a selection highlight sits on a panel).
+    fn blend(top: Color32, alpha: f32, under: Color32) -> Color32 {
+        let m = |a: u8, b: u8| (a as f32 * alpha + b as f32 * (1.0 - alpha)).round() as u8;
+        Color32::from_rgb(m(top.r(), under.r()), m(top.g(), under.g()), m(top.b(), under.b()))
+    }
+
+    /// (name, foreground, background, minimum ratio). 4.5 is text; 3.0 is for large text and graphical objects (status dots).
+    fn pairs(p: &Palette) -> Vec<(String, Color32, Color32, f32)> {
+        let grounds = [("ground", p.ground), ("panel", p.panel), ("raised", p.raised), ("rail", p.rail)];
+        let mut v = vec![];
+        for (gn, g) in grounds {
+            for (tn, t) in [("text", p.text), ("body", p.body), ("muted", p.muted), ("faint", p.faint), ("accent", p.accent), ("link", p.accent)] {
+                // accent text sits on the panels and the ground; on raised chips it is used only for chip borders/icons (still checked as 3:1 below)
+                let min = if tn == "accent" && gn == "raised" { 3.0 } else { 4.5 };
+                v.push((format!("{tn} on {gn}"), t, g, min));
+            }
+        }
+        for (gn, g) in [("ground", p.ground), ("panel", p.panel)] {
+            for (tn, t) in [("danger", p.danger), ("error", p.error), ("error_soft", p.error_soft), ("error_dialog", p.error_dialog)] {
+                v.push((format!("{tn} on {gn}"), t, g, 4.5));
+            }
+            for (tn, t) in [("online", p.online), ("away", p.away), ("busy", p.busy)] {
+                v.push((format!("status {tn} on {gn} (graphical)"), t, g, 3.0));
+            }
+        }
+        v.push(("on_accent on accent".into(), p.on_accent, p.accent, 4.5));
+        v.push(("on_badge on badge_bg".into(), p.on_badge, p.badge_bg, 4.5));
+        v.push(("warn_text on warn_bg".into(), p.warn_text, p.warn_bg, 4.5));
+        // egui's selected text-edit/selectable highlight is accent at 35% over the panel, with the normal text on top
+        let sel = blend(p.accent, 0.35, p.panel);
+        v.push(("text on selection (panel)".into(), p.text, sel, 4.5));
+        v.push(("text on selection (raised)".into(), p.text, blend(p.accent, 0.35, p.raised), 4.5));
+        v
+    }
+
+    // Pairs left out on purpose: border/border_strong (decorative lines, no meaning carried by them alone: every bordered control
+    // also has a text label or fill), `strong` (a translucent hover overlay), avatar initials (fixed near-black on fixed pastel
+    // colors, all above 9:1), and disabled controls (WCAG exempts inactive components).
+    #[test]
+    fn palettes_meet_wcag_aa() {
+        let mut failed = vec![];
+        for (name, p) in [("dark", &DARK), ("light", &LIGHT)] {
+            for (what, fg, bg, min) in pairs(p) {
+                let r = contrast(fg, bg);
+                if r < min {
+                    failed.push(format!("{name}: {what} is {r:.2}:1, needs {min}:1"));
+                }
+            }
+        }
+        assert!(failed.is_empty(), "contrast below WCAG AA:\n{}", failed.join("\n"));
+    }
+
+    #[test]
+    fn egui_hyperlink_color_is_the_accent() {
+        assert_eq!(crate::settings::visuals(false).hyperlink_color, DARK.accent);
+        assert_eq!(crate::settings::visuals(true).hyperlink_color, LIGHT.accent);
+    }
+}

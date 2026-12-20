@@ -39,6 +39,27 @@ pub enum Density {
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum TextSize {
+    Small,
+    #[default]
+    Default,
+    Large,
+    ExtraLarge,
+}
+
+impl TextSize {
+    /// egui's zoom factor: it scales text and every fixed size together, so no layout breaks.
+    pub fn zoom(self) -> f32 {
+        match self {
+            TextSize::Small => 0.9,
+            TextSize::Default => 1.0,
+            TextSize::Large => 1.15,
+            TextSize::ExtraLarge => 1.3,
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum NotifyMode {
     /// Every message in a channel you are in.
     All,
@@ -66,6 +87,10 @@ pub struct Settings {
     pub server_categories: bool,
     /// Do not keep unsent drafts on the disk (off by default: drafts are kept between runs, see `store::Drafts`).
     pub forget_drafts: bool,
+    #[serde(deserialize_with = "lenient")]
+    pub text_size: TextSize,
+    /// Show animated emoji and GIFs as their first frame only (off by default: they play).
+    pub still_images: bool,
 }
 
 impl Theme {
@@ -187,7 +212,7 @@ pub static DARK: Palette = Palette {
     text: rgb(0xe6, 0xe8, 0xec),
     body: rgb(0xd5, 0xd9, 0xe0),
     muted: rgb(0x9a, 0xa1, 0xad),
-    faint: rgb(0x8b, 0x93, 0xa1),
+    faint: rgb(0x93, 0x9a, 0xa7),
     accent: rgb(0x3f, 0xd0, 0xb4),
     on_accent: rgb(0x06, 0x24, 0x1e),
     danger: rgb(0xe5, 0x73, 0x73),
@@ -215,8 +240,8 @@ pub static LIGHT: Palette = Palette {
     text: rgb(0x1b, 0x1e, 0x24),
     body: rgb(0x2b, 0x30, 0x38),
     muted: rgb(0x55, 0x5d, 0x6a),
-    faint: rgb(0x65, 0x6d, 0x7a),
-    accent: rgb(0x0a, 0x7d, 0x69),
+    faint: rgb(0x5b, 0x62, 0x6f),
+    accent: rgb(0x08, 0x72, 0x60),
     on_accent: rgb(0xff, 0xff, 0xff),
     danger: rgb(0xc6, 0x28, 0x28),
     badge_bg: rgb(0xc0, 0x39, 0x2b),
@@ -232,6 +257,19 @@ pub static LIGHT: Palette = Palette {
     warn_border: rgb(0xe8, 0xcf, 0x8a),
     warn_text: rgb(0x6b, 0x4e, 0x00),
 };
+
+thread_local! {
+    static STILL: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Mirrors `Settings::still_images` for the drawing code (like `pal()`, so no signature needs to change).
+pub fn set_still(still: bool) {
+    STILL.set(still);
+}
+
+pub fn still() -> bool {
+    STILL.get()
+}
 
 // The UI runs on one thread; the switch keeps `pal()` callable from any drawing helper.
 // (per thread, so tests that draw in different themes do not disturb each other)
@@ -254,6 +292,7 @@ pub fn visuals(light: bool) -> egui::Visuals {
     v.panel_fill = p.ground;
     v.window_fill = p.panel;
     v.extreme_bg_color = if light { p.ground } else { p.panel };
+    v.hyperlink_color = p.accent;
     v.selection.bg_fill = p.accent.gamma_multiply(0.35);
     v.widgets.noninteractive.fg_stroke.color = p.text;
     v.widgets.noninteractive.bg_stroke = Stroke::new(1.0, p.border);
@@ -268,6 +307,7 @@ pub enum Tab {
     #[default]
     Display,
     Notifications,
+    Shortcuts,
 }
 
 fn choice<T: PartialEq + Copy>(ui: &mut egui::Ui, title: &str, value: &mut T, options: &[(T, &str)]) -> bool {
@@ -297,6 +337,7 @@ pub fn show(host: &egui::Ui, s: &mut Settings, tab: &mut Tab) -> (bool, bool) {
             ui.horizontal(|ui| {
                 ui.selectable_value(tab, Tab::Display, "Display");
                 ui.selectable_value(tab, Tab::Notifications, "Notifications");
+                ui.selectable_value(tab, Tab::Shortcuts, "Keyboard shortcuts");
             });
             ui.separator();
             match *tab {
@@ -304,6 +345,12 @@ pub fn show(host: &egui::Ui, s: &mut Settings, tab: &mut Tab) -> (bool, bool) {
                     changed |= choice(ui, "Theme", &mut s.theme, &[(Theme::Dark, "Dark"), (Theme::Light, "Light"), (Theme::System, "Follow system")]);
                     changed |= choice(ui, "Clock", &mut s.clock, &[(Clock::System, "Follow system"), (Clock::H12, "12-hour"), (Clock::H24, "24-hour")]);
                     changed |= choice(ui, "Message density", &mut s.density, &[(Density::Standard, "Standard"), (Density::Compact, "Compact")]);
+                    changed |= choice(ui, "Text size", &mut s.text_size, &[(TextSize::Small, "Small"), (TextSize::Default, "Default"), (TextSize::Large, "Large"), (TextSize::ExtraLarge, "Extra large")]);
+                    let mut play = !s.still_images;
+                    if ui.checkbox(&mut play, "Play animations").on_hover_text("Off: animated emoji and GIFs show their first frame only.").changed() {
+                        s.still_images = !play;
+                        changed = true;
+                    }
                     changed |= ui.checkbox(&mut s.always_timestamps, "Show the time on every message").changed();
                     changed |= ui.checkbox(&mut s.server_categories, "Use my server's sidebar categories (experimental)").changed();
                     ui.label(RichText::new("Shows the categories you set in Mattermost, and writes changes you make here (fold, sort, move, create, rename, delete, order) back to your account on the server. Not yet tested against every server. Off: the app's own grouping, and nothing is read or written.").size(12.0).color(p.faint));
@@ -312,6 +359,17 @@ pub fn show(host: &egui::Ui, s: &mut Settings, tab: &mut Tab) -> (bool, bool) {
                         s.forget_drafts = !keep;
                         changed = true;
                     }
+                }
+                Tab::Shortcuts => {
+                    egui::ScrollArea::vertical().max_height(380.0).show(ui, |ui| {
+                        for (keys, what) in crate::a11y::SHORTCUTS {
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(RichText::new(*keys).strong());
+                                ui.label(*what);
+                            });
+                        }
+                    });
+                    ui.label(RichText::new("On Windows and Linux, use Ctrl where it says Cmd.").size(12.0).color(p.faint));
                 }
                 Tab::Notifications => {
                     changed |= choice(ui, "Desktop notifications for", &mut s.notify, &[(NotifyMode::All, "All messages"), (NotifyMode::Mentions, "As my account is set"), (NotifyMode::Nothing, "Nothing")]);
@@ -382,6 +440,14 @@ mod tests {
     }
 
     #[test]
+    fn new_accessibility_settings_default_and_tolerate_junk() {
+        let s: Settings = serde_json::from_str(r#"{"text_size":"Huge"}"#).unwrap();
+        assert!(s.text_size == TextSize::Default && !s.still_images);
+        let s: Settings = serde_json::from_str(r#"{"text_size":"Large","still_images":true}"#).unwrap();
+        assert!(s.text_size.zoom() > 1.0 && s.still_images);
+    }
+
+    #[test]
     fn old_and_partial_config_still_loads() {
         let s: Settings = serde_json::from_str("{}").unwrap();
         assert_eq!(s, Settings::default());
@@ -396,7 +462,7 @@ mod tests {
         for (got, want) in [
             (DARK.ground, c(0x14, 0x16, 0x1a)), (DARK.panel, c(0x1b, 0x1e, 0x24)), (DARK.rail, c(0x0f, 0x11, 0x15)), (DARK.raised, c(0x2a, 0x2f, 0x39)),
             (DARK.border, c(0x2d, 0x32, 0x3c)), (DARK.border_strong, c(0x3a, 0x40, 0x4c)), (DARK.text, c(0xe6, 0xe8, 0xec)), (DARK.body, c(0xd5, 0xd9, 0xe0)),
-            (DARK.muted, c(0x9a, 0xa1, 0xad)), (DARK.faint, c(0x8b, 0x93, 0xa1)), (DARK.accent, c(0x3f, 0xd0, 0xb4)), (DARK.on_accent, c(0x06, 0x24, 0x1e)),
+            (DARK.muted, c(0x9a, 0xa1, 0xad)), (DARK.faint, c(0x93, 0x9a, 0xa7)), (DARK.accent, c(0x3f, 0xd0, 0xb4)), (DARK.on_accent, c(0x06, 0x24, 0x1e)),
             (DARK.danger, c(0xe5, 0x73, 0x73)), (DARK.error, c(0xff, 0x8f, 0x8f)), (DARK.error_soft, c(0xe0, 0x6c, 0x6c)), (DARK.error_dialog, c(0xe0, 0x6c, 0x5f)),
             (DARK.warn_bg, c(0x3a, 0x2f, 0x12)), (DARK.warn_border, c(0x5c, 0x4a, 0x1c)), (DARK.warn_text, c(0xff, 0xd5, 0x8a)),
             (DARK.strong, Color32::WHITE), (DARK.online, c(0x4c, 0xc3, 0x6b)), (DARK.away, c(0xe0, 0xa8, 0x3a)), (DARK.busy, c(0xe0, 0x5a, 0x5a)),
