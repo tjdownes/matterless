@@ -27,8 +27,8 @@ pub const MAIN: &str = "c-engineering";
 pub const ROOT: &str = "p-thread";
 const CHART: &str = "f-chart";
 
-pub const SCENES: [&str; 40] = [
-    "rowmenu", "dmmenu", "catmenu", "catmenu2", "main", "rich", "rich2", "rich3", "settings", "saved", "admin", "thread", "switcher", "picker", "splash", "login", "dm", "dm2", "priority", "priority2", "about", "confirm", "archive", "leavechan", "create", "browse", "archived", "details", "card", "myprofile", "status", "notif", "search", "files", "threads", "pinned", "jointeam", "leaveteam", "link", "catnew",
+pub const SCENES: [&str; 41] = [
+    "rowmenu", "dmmenu", "catmenu", "catmenu2", "main", "rich", "rich2", "rich3", "settings", "saved", "admin", "thread", "switcher", "picker", "splash", "login", "dm", "dm2", "priority", "priority2", "about", "confirm", "archive", "leavechan", "create", "browse", "archived", "details", "card", "myprofile", "status", "notif", "search", "files", "threads", "pinned", "jointeam", "leaveteam", "link", "catnew", "confirmread",
 ];
 
 /// What `MATTERLESS_SCREENSHOT*` asked for.
@@ -296,6 +296,7 @@ impl crate::App {
             ("jointeam", true) => self.on_team_browse(Ok(vec![crate::teams::JoinRow { id: "t-lab".into(), title: "Research Lab".into(), about: "Open to everyone".into() }, crate::teams::JoinRow { id: "t-eng".into(), title: "Platform".into(), about: String::new() }])),
             ("leaveteam", false) => self.ask_leave_team(1),
             ("link", false) => self.link_ask = Some(("example.com/docs".into(), "https://login.example.net/docs?ref=chat".into())),
+            ("confirmread", false) => self.rows.confirm_read = Some(("Channels".into(), (0..25).map(|i| format!("c{i}")).collect(), 25)),
             ("catnew", false) => self.demo_cat(false),
             _ => {}
         }
