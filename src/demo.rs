@@ -27,8 +27,8 @@ pub const MAIN: &str = "c-engineering";
 pub const ROOT: &str = "p-thread";
 const CHART: &str = "f-chart";
 
-pub const SCENES: [&str; 41] = [
-    "rowmenu", "dmmenu", "catmenu", "catmenu2", "main", "rich", "rich2", "rich3", "settings", "saved", "admin", "thread", "switcher", "picker", "splash", "login", "dm", "dm2", "priority", "priority2", "about", "confirm", "archive", "leavechan", "create", "browse", "archived", "details", "card", "myprofile", "status", "notif", "search", "files", "threads", "pinned", "jointeam", "leaveteam", "link", "catnew", "confirmread",
+pub const SCENES: [&str; 45] = [
+    "rowmenu", "dmmenu", "catmenu", "catmenu2", "main", "rich", "rich2", "rich3", "settings", "saved", "admin", "thread", "switcher", "picker", "splash", "login", "dm", "dm2", "priority", "priority2", "about", "confirm", "archive", "leavechan", "create", "browse", "archived", "details", "card", "myprofile", "status", "notif", "search", "files", "threads", "pinned", "jointeam", "leaveteam", "link", "catnew", "confirmread", "plusmenu", "addmenu", "createtaken", "createcat",
 ];
 
 /// What `MATTERLESS_SCREENSHOT*` asked for.
@@ -274,8 +274,14 @@ impl crate::App {
             ("confirm", false) => self.confirm_delete = self.posts.iter().find(|p| !p.message.is_empty()).map(|p| p.id.clone()),
             ("archive", false) => self.ask_leave("c-design".into(), "design".into(), false, true),
             ("leavechan", false) => self.ask_leave("c-design".into(), "design".into(), true, false),
-            ("create", false) => self.demo_chans(false),
-            ("archived", false) => self.demo_chans(true),
+            ("create", false) => self.demo_chans("create"),
+            ("createtaken", false) => self.demo_chans("taken"),
+            ("createcat", false) => {
+                let cat = |id: &str, kind: &str, name: &str| json!({"id": format!("{id:x<26}"), "type": kind, "display_name": name, "channel_ids": []});
+                self.cats.list = crate::categories::parse(&json!([cat("catfav", "favorites", "Favorites"), cat("catchan", "channels", "Channels"), cat("catproj", "custom", "Projects"), cat("catdm", "direct_messages", "Direct Messages")]));
+                self.demo_chans("cat");
+            }
+            ("archived", false) => self.demo_chans("archived"),
             ("browse", false) => self.open_chans(),
             ("browse", true) => self.on_browse(team, String::new(), Ok(channels().into_iter().filter(|c| c.kind == "O").take(6).map(|mut c| { c.id = format!("x-{}", c.id); c.purpose = format!("Everything about {}", c.display_name); c }).collect())),
             ("details", false) => self.open_details(),

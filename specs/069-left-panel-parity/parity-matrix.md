@@ -32,10 +32,10 @@ Companion to `spec.md`; same format as `specs/060-admin-console/parity-matrix.md
 
 | Feature | Where in web | Status | Endpoint(s) | Perm | Phase | Bead |
 |---|---|---|---|---|---|---|
-| Header "+" ("Browse or create channels") menu: Create new channel, Browse channels, Open a direct message, Create new user group, Create new category, Invite people | sidebar header | missing (compass button opens Browse) | | | P2 | `.7` |
+| Header "+" ("Browse or create channels") menu: Create new channel, Browse channels, Open a direct message, Create new user group, Create new category, Invite people | sidebar header | built in feat/left-panel-create (was: missing); Invite people shown off until `.10` | | | P2 | `.7` |
 | Create new user group | header "+" | out (enterprise: user groups) | | | | |
-| "Add Channels" row at the end of Channels | list | missing | | | P2 | `.7` |
-| "Invite Members" row at the end of Direct messages | list | missing | | | P2 | `.7`, `.10` |
+| "Add Channels" row at the end of Channels | list | built in feat/left-panel-create (was: missing) | | | P2 | `.7` |
+| "Invite Members" row at the end of Direct messages | list | missing (drawn with `.10`, when invite works) | | | P2 | `.7`, `.10` |
 | Find channel box / Jump to (Cmd+K): recent first; channels, DMs, Threads, people | sidebar top | have (people without a DM, max 5; plus a "Create a direct message..." row when nothing matches) | `POST /users/search`, `GET /teams/{t}/channels/search` | | | spec 023/018 |
 | Filter by unread (toggle, Cmd+Shift+U): hides all but unread and the open channel | icon left of Find | missing (an *Unreads* section exists) | client side | | P2 | `.9` |
 | Threads entry | top of list | have | `/users/{u}/teams/{t}/threads` | | | 035, mtl-2no |
@@ -122,7 +122,7 @@ Menu seen on a DM: **Open in new window**, **Mark as Unread**, **Favorite**, **M
 | Dialog | What was seen | Status | Endpoint(s) | Perm | Phase | Bead |
 |---|---|---|---|---|---|---|
 | **Direct Messages** (built, `.1`; double-click-to-go and deactivated people are not offered) | Search box "Search for people", hint "Use up/down to browse, enter to select. You can add 7 more people.", "6 of 14 members", rows: avatar, @name, full name, status dot, email; labels Deactivated and BOT; recent first; **Go** | partial (group tab only, needs 2 to 7) | `POST /users/search`, `POST /channels/direct`, `POST /channels/group` | | P1 | `.1` |
-| **Create a new channel** | Channel name (floating label), URL preview with Edit, Public (checked) / Private radio cards, "Choose a default category (optional)" with note "sets the default sidebar category for users when they join", Channel Purpose (note "displayed when browsing"), Cancel, Create channel (disabled when empty) | partial (tab, fewer options) | `POST /channels` | create_public_channel / create_private_channel | P1 | `.6` |
+| **Create a new channel** | Channel name (floating label), URL preview with Edit, Public (checked) / Private radio cards, "Choose a default category (optional)" with note "sets the default sidebar category for users when they join", Channel Purpose (note "displayed when browsing"), Cancel, Create channel (disabled when empty) | built in feat/left-panel-create (was: partial; the web's "default category" note is not shown) | `POST /channels` | create_public_channel / create_private_channel | P1 | `.6` |
 | **Create New Category** | Name box, hint "Drag channels into this category to organize your sidebar", Cancel/Create | partial (exists, experimental) | `POST .../categories` | | P1 | `.5` |
 | **Browse Channels** | Title, "Create New Channel" button, search, "N Results", Channel Type: All / Public / Private / Archived, Hide Archived (default on), Hide Joined, rows: icon, name, Joined tick, member count; **Join** button on hover | partial (browse + archived tabs; no private/type filter, no counts) | `GET /teams/{t}/channels`, `/channels/search`, `/teams/{t}/channels/deleted` | | P2 | `.8` |
 | **Find Channels** (Cmd+K) | "Type to find a channel. Use up/down, enter, esc.", Recent list; results mix channels, DMs, Threads | have | | | | 018 |

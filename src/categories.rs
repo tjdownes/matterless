@@ -560,6 +560,8 @@ pub struct SideActs {
     pub sec: Option<crate::rowmenu::SecAct>,
     /// The "+" on the Direct messages title was clicked.
     pub open_dm: bool,
+    /// A line of the "+" menu or the Add Channels menu was chosen.
+    pub plus: Option<crate::channels::Plus>,
 }
 
 pub enum CatAct {
@@ -957,6 +959,9 @@ impl App {
             }
             let current = self.current.as_deref();
             fold_list(ui, run_id, open_t, list, |(_, c)| self.unread.contains_key(&c.id) || current == Some(&c.id), |(_, c)| &c.id, |ui, (label, c)| self.chan_row(ui, label, c, Some((cat.id.as_str(), names.as_slice())), acts));
+            if cat.kind == Kind::Channels && !cat.collapsed {
+                self.add_channels_row(ui, acts);
+            }
         }
     }
 }
