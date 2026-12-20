@@ -7,8 +7,6 @@
 use eframe::egui::{self, Id};
 use std::cell::Cell;
 
-/// Hover and press feedback.
-pub const FAST: f32 = 0.10;
 /// Open, close and fold.
 pub const BASE: f32 = 0.16;
 /// Screen changes.
@@ -85,9 +83,6 @@ pub fn key(v: &impl std::hash::Hash) -> u64 {
 pub fn lerp(a: f32, b: f32, t: f32) -> f32 {
     a + (b - a) * t
 }
-
-/// Pixels a dialog or menu rises while it fades in.
-pub const RISE: f32 = 8.0;
 
 #[cfg(test)]
 mod tests {
