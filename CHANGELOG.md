@@ -4,6 +4,9 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+### Added (window memory)
+- The window opens at the size and position you left it. Only window geometry is stored.
+
 ### Added (own status)
 - Click the dot on your picture (bottom of the sidebar) to set Online, Away, Do not disturb or Offline.
 
