@@ -4,6 +4,10 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+### Fixed (owner feedback, round 4)
+- **WebP custom emoji** (most of the ones that showed "…") now load, and link preview pictures and other attached-style pictures may be WebP too (an animated WebP shows its first frame). Adds the `image-webp` crate (MIT/Apache-2.0) through the `image` crate's `webp` feature.
+- **Link/YouTube pictures through the server's image proxy**: a server that answers "Requested image url cannot be parsed" gets the same request written two more ways before giving up (the web app's form first); `MATTERLESS_DEBUG=1` shows which.
+
 ### Fixed (owner feedback, round 3)
 - **Reaction chips no longer move when hovered** (they are drawn by hand at a size that does not depend on the pointer; a new test hovers every part of a message and checks that nothing drawn moves).
 - **GIF custom emoji** now show in the picker and on chips (their first frame; they do not animate yet). The size limit for emoji pictures is 1 MB.

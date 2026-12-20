@@ -95,9 +95,25 @@ fn one(e: &Value, images: Option<&Value>) -> Option<Embed> {
 
 /// The address of the server's image proxy for `target`, or None when `target` is not a plain web address. The target is percent-encoded
 /// as one query value, so nothing in it can add parameters or change the path.
+#[cfg(test)]
 pub fn proxy_url(base: &str, target: &str) -> Option<String> {
-    let target = web(target)?;
-    Some(format!("{}/api/v4/image?url={}", base.trim_end_matches('/'), url::form_urlencoded::byte_serialize(target.as_bytes()).collect::<String>()))
+    proxy_urls(base, target).into_iter().next()
+}
+
+/// The ways to write the proxy request: the target fully percent-encoded (what the web app sends), then with `:` and `/` left as they
+/// are (some servers or the proxies in front of them parse the query themselves), then not encoded at all (only for a target that has
+/// no characters that would end or alter the query). The first is tried first; the others only after a "cannot be parsed" answer.
+pub fn proxy_urls(base: &str, target: &str) -> Vec<String> {
+    let Some(target) = web(target) else { return Vec::new() };
+    let base = base.trim_end_matches('/');
+    let full: String = url::form_urlencoded::byte_serialize(target.as_bytes()).collect();
+    let mut v = vec![format!("{base}/api/v4/image?url={full}")];
+    v.push(format!("{base}/api/v4/image?url={}", full.replace("%3A", ":").replace("%2F", "/")));
+    if !target.contains(['&', '#', '+', '%', ' ', '?', ';']) {
+        v.push(format!("{base}/api/v4/image?url={target}"));
+    }
+    v.dedup(); // (for a plain address the second and third forms are the same text)
+    v
 }
 
 /// The address behind a picture-map key made by `key`.
@@ -338,7 +354,7 @@ pub fn why(key: &str) -> Option<String> {
 /// What to say, and the buttons, when a picture could not be had: never a dead end.
 pub fn failure_ui(ui: &mut egui::Ui, v: &PostView, url: &str, plan: &Plan) {
     let text = match plan {
-        Plan::ProxyFailed { .. } => "Your server could not fetch this picture (its image proxy may be switched off, or it is not a PNG or JPEG).",
+        Plan::ProxyFailed { .. } => "Your server could not fetch this picture (its image proxy may be switched off, or it is not a picture format this app reads: PNG, JPEG, GIF or WebP).",
         _ => "This picture could not be loaded.",
     };
     ui.label(RichText::new(text).size(12.0).color(MUTED));
@@ -589,6 +605,18 @@ mod tests {
         assert_eq!((files.len(), clicks.len()), (1, 2));
         assert_eq!(plan(other, None, None, true, false, false), Plan::Fetch(key(other))); // a card picture refetches at once
         assert_eq!(plan(yt, None, None, false, false, true), Plan::Fetch(key(yt)));
+    }
+
+    #[test]
+    fn the_proxy_request_can_be_written_three_ways_all_to_the_users_own_server() {
+        let all = proxy_urls("https://chat.example.com/", "https://i.ytimg.com/vi/abc/hqdefault.jpg");
+        assert_eq!(all.len(), 2); // the second and third forms are the same for a plain address: one request, not two
+        assert!(all.iter().all(|u| u.starts_with("https://chat.example.com/api/v4/image?url=")));
+        assert!(all[0].contains("%3A%2F%2F") && all[1].contains("https://i.ytimg.com/vi/abc/hqdefault.jpg"));
+        // an address with query characters is only ever sent encoded (no raw form that could add a parameter)
+        let q = proxy_urls("https://chat.example.com", "https://x.example/a.png?w=1&url=https://evil/");
+        assert!(q.iter().all(|u| !u.contains("&url=")) && q.iter().all(|u| u.matches("url=").count() == 1), "{q:?}");
+        assert!(proxy_urls("https://chat.example.com", "ftp://x/a.png").is_empty());
     }
 
     #[test]
