@@ -186,7 +186,26 @@ In a public or private channel you can change the **Header** and **Purpose** and
 
 ## Favorites and muting
 
-Right-click a channel or direct message in the sidebar, or use **Favorite** / **Mute** in the channel's top bar. Favorites are listed in **Favorites** at the top of the sidebar and stay there even when they have unread messages (their badge shows in place; other unread channels still go to **Unreads**). **Mute** dims the channel, raises its unread mark only for mentions (`@yourname`; a muted direct message shows no mark) and sends no desktop notifications for it, even for mentions. Both settings are shared with the web app and your other devices; they are read when you sign in, and mute state again at every channel refresh. If the server refuses a change the reason is shown and the change is undone. Custom categories and live updates from other devices are not supported yet. Alt+Up/Down steps through channels and direct messages by name, ignoring sections, as before.
+Right-click a channel or direct message in the sidebar, or use **Favorite** / **Mute** in the channel's top bar. Favorites are listed in **Favorites** at the top of the sidebar and stay there even when they have unread messages (their badge shows in place; other unread channels still go to **Unreads**). **Mute** dims the channel, raises its unread mark only for mentions (`@yourname`; a muted direct message shows no mark) and sends no desktop notifications for it, even for mentions. Both settings are shared with the web app and your other devices; they are read when you sign in, and mute state again at every channel refresh. If the server refuses a change the reason is shown and the change is undone. While the server's sidebar categories are in use (see below) Favorite moves the channel into the **Favorites** category and Unfavorite moves it back to **Channels** or **Direct messages**. Alt+Up/Down steps through channels and direct messages by name, ignoring sections, as before.
+
+
+## Sidebar categories
+
+**Experimental, off by default.** Turn on **Settings > Display > Use my server's sidebar categories (experimental)**. It has not been tested against every server. When on, the app reads your categories and **writes your changes back to your account on the server**: `PUT .../channels/categories` (collapse, sort, move, rename, the channel lists) and `PUT .../categories/order`, plus `POST` (new) and `DELETE` (delete). When off, the app uses its own grouping and reads and writes no categories at all.
+
+The sidebar shows your Mattermost categories (Favorites, Channels, Direct messages and any you made), in the order and with the folding and sorting you set on the server, so the web app and your other devices show the same. Changes made elsewhere appear within a moment. If the server does not offer categories (an old one) or the request fails, the sidebar keeps its own Favorites / Unreads / Channels / Direct messages grouping (there is no separate Unreads section while categories are in use: unread channels are bold with a badge, in place).
+
+- **Fold / unfold**: click the category title. A folded category still lists its unread channels and the channel you have open. Saved on the server.
+- **Sort**: right-click the title: alphabetically, by recent activity, or manually.
+- **New category**: right-click any title, **New category…**. **Rename…** and **Delete…** are for your own categories; deleting one moves its channels back to Channels or Direct messages and deletes nothing else.
+- **Move a channel**: right-click it, **Move to…** and pick a category. **Move up** / **Move down** reorder it inside its category (this puts the category in manual order). **Move category up / down** on a title reorders the categories.
+- Category names are at most 22 characters and must differ from the other names; the dialog shows a counter.
+- **Move to…** offers Favorites, your own categories and the channel's own home (Channels for channels, Direct messages for direct and group messages), because the server accepts nothing else.
+- A category you muted on the server shows "(muted)" on its title; this app does not mute its channels for that (mute channels one by one).
+- If a change is refused, the changes queued after it are dropped and the list is read again from the server (which shows what really happened). If you turn the option off while changes are still waiting, they are dropped (a note is shown).
+- Changes are sent one at a time, in order. If an event from the server says the list is out of date, an edit is refused with a note until it is refreshed; try again in a moment. Joining, leaving or archiving a channel refreshes the categories.
+- Drag and drop is not available; use the menu items above.
+- A change is shown at once and undone with the reason if the server refuses it.
 
 ## Links to messages
 

@@ -9,3 +9,6 @@
 *.gate.lock*
 /.cargo/
 /.claude/worktrees/
+
+# stray backups from sed -i
+*-E

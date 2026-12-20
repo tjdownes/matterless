@@ -136,8 +136,8 @@ pub struct ChanConfirm {
 
 impl App {
     pub fn chan_modal(&self) -> bool {
-        // (the About window counts too: it is a modal window and every modal guard asks this)
-        self.chans.is_some() || self.confirm_chan.is_some() || self.about || self.details.is_some()
+        // (the About window and the category name dialog count too: they are modal windows and every modal guard asks this)
+        self.chans.is_some() || self.confirm_chan.is_some() || self.about || self.details.is_some() || self.cats_modal()
     }
 
     pub fn open_chans(&mut self) {
@@ -198,6 +198,7 @@ impl App {
                 }
                 if !self.channels.iter().any(|x| x.id == c.id) {
                     self.channels.push(c.clone());
+                    self.chan_rev = self.chan_rev.wrapping_add(1);
                 }
                 // Only a window that is still open wants the channel opened (it was closed with Esc: do not pull the user away).
                 if self.chans.take().is_some() {
@@ -216,6 +217,7 @@ impl App {
                     return;
                 }
                 self.channels.retain(|c| c.id != id);
+                self.chan_rev = self.chan_rev.wrapping_add(1);
                 self.unread.remove(&id);
                 if self.current.as_deref() == Some(id.as_str()) {
                     match next_after_leave(&self.channels, &id) {
