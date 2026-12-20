@@ -4,6 +4,13 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+### Message box redesign (spec 062, bead mtl-y2k)
+- The message box (channel and thread reply) is rebuilt like the Mattermost web one: rounded box, text on top, a row of icon buttons below (**Aa**, emoji, paperclip, round **Send**). Everything lines up (the old Attach button, text and Send sat on different baselines), and the icons are drawn by the app (no new dependency).
+- Files **upload as soon as they are attached** (picker, drop or paste), shown as cards with a thumbnail for pictures, a spinner and a moving bar while uploading, an error with retry, and an x to remove. Send waits until every file is on the server, then posts them without uploading again. Fixes the red "Uploading 1 file(s)... the message appears when they are done." line that stayed after the message was posted (there is no such line any more; the "Still uploading" note clears itself).
+- New formatting bar (**Aa**): Bold, Italic, Strikethrough, Heading, Link, Inline code, Code block, Quote and lists, with Cmd+B, Cmd+I, Cmd+Shift+X, Cmd+Alt+K, Cmd+Alt+E, Cmd+Alt+C, and a read-only **Preview**. It edits the Markdown source (not a WYSIWYG).
+- The emoji button opens the emoji picker and inserts `:name:` at the cursor.
+- Autocomplete: clicking a suggestion row now inserts it for people and emoji too (pressing a row took the focus from the box, which closed the list before the click landed). `@` suggestions skip deactivated accounts and `~` suggestions skip archived channels.
+
 ### Admin console shell (spec 060, bead mtl-b37.1)
 - New **Admin console** window (profile menu at the bottom of the sidebar, shown only when your server roles allow it): a fixed-size window like Settings, with a left menu of collapsible categories (About, Reporting, User Management, Environment, Site Configuration, Authentication, Integrations, Plugins, Experimental) and one scrolling page on the right. Folding a category or changing page, text size or screen never resizes it. Up/Down move in the menu; the fold state is remembered in the settings file. Enterprise-only pages are not listed.
 - What you see follows the server's `sysconsole_read_*` and `sysconsole_write_*` permissions (the system administrator sees everything); a page you can read but not change says so. Roles are read from `GET /users/me` and `POST /roles/names` on a worker thread at sign-in and when the console opens; permission names are kept in memory only, and a late answer after sign-out is dropped.
