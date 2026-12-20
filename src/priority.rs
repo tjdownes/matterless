@@ -155,12 +155,16 @@ impl SendOpts {
         self.prio.is_set() || self.burn
     }
 
-    /// Drop what the server does not offer (its buttons are hidden then, so a stale setting must not be sent unseen).
-    pub fn limit(&mut self, caps: &Caps) {
-        if !caps.priority {
-            self.prio = Prio::default();
+    /// Why this cannot be sent now: what it asks for the server does not offer (any more). Never downgraded silently: a burn-on-read message
+    /// must not go out as a plain one.
+    pub fn missing(&self, caps: &Caps) -> Option<&'static str> {
+        if self.burn && !caps.burn {
+            Some("Burn-on-read is not available on this server right now.")
+        } else if self.prio.is_set() && !caps.priority {
+            Some("Message priority is not available on this server right now.")
+        } else {
+            None
         }
-        self.burn &= caps.burn;
     }
 
     /// Add the settings to the body of `POST /posts`. Persistent notifications only go with urgent.
@@ -209,8 +213,55 @@ pub fn burn_state(p: &Post, me: &str, left_ms: Option<i64>) -> Burn {
 /// How long a message just opened stays readable, in milliseconds: the server's `expire_at` against the server's own clock (the `Date` of
 /// the answer), or the configured duration when that is unknown; never more than the configured duration (when known), never negative.
 pub fn remaining_ms(expire_at: i64, server_now: Option<i64>, cap_ms: i64) -> i64 {
-    let left = server_now.map_or(cap_ms, |n| expire_at - n);
-    (if cap_ms > 0 { left.min(cap_ms) } else { left }).max(0)
+    let cap = if cap_ms > 0 { cap_ms } else { DEFAULT_BURN_MS }; // no configured duration known: a safe one, never the server's word alone
+    server_now.map_or(cap, |n| expire_at - n).min(cap).max(0)
+}
+
+/// The duration assumed when the client config did not say (the server's own default: 10 minutes).
+const DEFAULT_BURN_MS: i64 = 600_000;
+
+/// When a burn-on-read message I opened burns for me, as a monotonic and a wall-clock time: the message is hidden when EITHER has passed
+/// (the monotonic clock stops while the computer sleeps, the wall clock does not; a wrong wall clock can only shorten the time).
+#[derive(Clone, Copy, Debug)]
+pub struct Deadline {
+    at: std::time::Instant,
+    wall: std::time::SystemTime,
+}
+
+impl Deadline {
+    pub fn after_ms(ms: i64) -> Deadline {
+        let d = std::time::Duration::from_millis(ms.max(0).unsigned_abs());
+        Deadline { at: std::time::Instant::now() + d, wall: std::time::SystemTime::now() + d }
+    }
+
+    /// Milliseconds left at the given times (negative when past).
+    pub fn left_at(&self, now: std::time::Instant, wall_now: std::time::SystemTime) -> i64 {
+        let signed = |a: Result<std::time::Duration, std::time::SystemTimeError>| a.map_or_else(|e| -i64::try_from(e.duration().as_millis()).unwrap_or(i64::MAX), |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX));
+        let mono = i64::try_from(self.at.saturating_duration_since(now).as_millis()).unwrap_or(i64::MAX);
+        mono.min(signed(self.wall.duration_since(wall_now)))
+    }
+
+    pub fn left_ms(&self) -> i64 {
+        self.left_at(std::time::Instant::now(), std::time::SystemTime::now())
+    }
+}
+
+/// The time of an HTTP `Date` header in milliseconds: the three forms HTTP allows (IMF-fixdate, RFC 850, asctime); `None` for anything else.
+pub fn parse_http_date(d: &str) -> Option<i64> {
+    let d = d.trim();
+    chrono::DateTime::parse_from_rfc2822(d).ok().map(|t| t.timestamp_millis()).or_else(|| {
+        ["%A, %d-%b-%y %H:%M:%S GMT", "%a %b %e %H:%M:%S %Y"].iter().find_map(|f| chrono::NaiveDateTime::parse_from_str(d, f).ok()).map(|t| t.and_utc().timestamp_millis())
+    })
+}
+
+/// Take the text and files out of a burn-on-read post written by someone else unless I have it open here (a live deadline): the one place
+/// every received post passes through (see `App::seal_event`), so a copy from a refetch, a search, a pin list or an edit event never keeps one.
+pub fn seal_if_burn(p: &mut Post, me: &str, burns: &std::collections::HashMap<String, Deadline>) {
+    if is_burn(p) && p.user_id != me && burns.get(&p.id).is_none_or(|d| d.left_ms() <= 0) {
+        p.message.clear();
+        p.metadata.files.clear();
+        p.metadata.expire_at = 0;
+    }
 }
 
 /// The words for a desktop notification or screen-reader line about a burn-on-read post (its text is never used there).
@@ -219,8 +270,8 @@ pub fn alert_text(p: &Post) -> Option<&'static str> {
 }
 
 /// Milliseconds left of a post's local deadline (`None`: none here).
-pub fn left_ms(burns: &std::collections::HashMap<String, std::time::Instant>, id: &str) -> Option<i64> {
-    burns.get(id).map(|d| i64::try_from(d.saturating_duration_since(std::time::Instant::now()).as_millis()).unwrap_or(i64::MAX))
+pub fn left_ms(burns: &std::collections::HashMap<String, Deadline>, id: &str) -> Option<i64> {
+    burns.get(id).map(Deadline::left_ms)
 }
 
 /// "9:41" (or "45s") for a time left.
@@ -411,6 +462,53 @@ mod tests {
     }
 
     #[test]
+    fn a_deadline_ends_at_the_earlier_of_the_two_clocks() {
+        use std::time::{Duration, Instant, SystemTime};
+        let d = Deadline::after_ms(60_000);
+        let (t0, w0) = (Instant::now(), SystemTime::now());
+        assert!((59_000..=60_000).contains(&d.left_at(t0, w0)));
+        // the computer slept: the monotonic clock did not move, the wall clock jumped 2 minutes
+        assert!(d.left_at(t0, w0 + Duration::from_secs(120)) < 0);
+        // the wall clock was set back: only the monotonic one counts
+        assert!(d.left_at(t0 + Duration::from_secs(61), w0 - Duration::from_secs(3600)) <= 0);
+        assert!(d.left_at(t0 + Duration::from_secs(30), w0 - Duration::from_secs(3600)) > 0);
+    }
+
+    #[test]
+    fn http_dates_in_all_three_forms() {
+        let want = Some(784_111_777_000);
+        assert_eq!(parse_http_date("Sun, 06 Nov 1994 08:49:37 GMT"), want);
+        assert_eq!(parse_http_date("Sunday, 06-Nov-94 08:49:37 GMT"), want);
+        assert_eq!(parse_http_date("Sun Nov  6 08:49:37 1994"), want);
+        assert_eq!(parse_http_date("yesterday"), None);
+        assert_eq!(remaining_ms(5_000, Some(1_000), 0), 4_000, "no configured duration: the default cap, not the server's word alone");
+        assert_eq!(remaining_ms(i64::MAX / 2, Some(0), 0), 600_000);
+    }
+
+    #[test]
+    fn sealing_keeps_only_posts_open_here() {
+        let mut burns = std::collections::HashMap::new();
+        let mk = |u: &str| -> Post { serde_json::from_value(json!({"id": "p", "user_id": u, "channel_id": "c", "message": "secret", "type": "burn_on_read", "metadata": {"files": [{"id": "f"}], "expire_at": 9}})).unwrap() };
+        let mut p = mk("you");
+        seal_if_burn(&mut p, "me", &burns);
+        assert!(p.message.is_empty() && p.metadata.files.is_empty() && p.metadata.expire_at == 0);
+        let mut mine = mk("me");
+        seal_if_burn(&mut mine, "me", &burns);
+        assert_eq!(mine.message, "secret", "the author's own copy stays");
+        burns.insert("p".to_string(), Deadline::after_ms(60_000));
+        let mut open = mk("you");
+        seal_if_burn(&mut open, "me", &burns);
+        assert_eq!(open.message, "secret");
+        burns.insert("p".to_string(), Deadline::after_ms(0));
+        let mut late = mk("you");
+        seal_if_burn(&mut late, "me", &burns);
+        assert!(late.message.is_empty(), "an expired deadline seals again");
+        let mut plain: Post = serde_json::from_value(json!({"id": "q", "user_id": "you", "channel_id": "c", "message": "hi"})).unwrap();
+        seal_if_burn(&mut plain, "me", &burns);
+        assert_eq!(plain.message, "hi");
+    }
+
+    #[test]
     fn a_burn_post_never_lends_its_text_to_an_alert() {
         let burn: Post = serde_json::from_value(json!({"id": "p", "user_id": "u", "channel_id": "c", "message": "secret", "type": "burn_on_read"})).unwrap();
         let plain: Post = serde_json::from_value(json!({"id": "p", "user_id": "u", "channel_id": "c", "message": "hi"})).unwrap();
@@ -423,8 +521,11 @@ mod tests {
         let mut o = SendOpts { channel: "a".into(), burn: true, prio: Prio { level: Level::Urgent, ..Default::default() } };
         o.for_channel("a");
         assert!(o.is_set());
-        o.limit(&Caps { burn: true, ..Default::default() });
-        assert!(o.burn && !o.prio.is_set(), "no priority on the server: dropped; burn kept");
+        assert!(o.missing(&Caps { burn: true, priority: true, ..Default::default() }).is_none());
+        assert!(o.missing(&Caps { priority: true, ..Default::default() }).unwrap().contains("Burn-on-read"), "caps lost: refused, never sent plain");
+        let urgent = SendOpts { prio: Prio { level: Level::Urgent, ..Default::default() }, ..Default::default() };
+        assert!(urgent.missing(&Caps::default()).unwrap().contains("priority"));
+        assert!(SendOpts::default().missing(&Caps::default()).is_none());
         o.for_channel("b");
         assert!(!o.is_set() && o.channel == "b");
     }

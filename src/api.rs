@@ -844,7 +844,7 @@ impl Client {
     pub fn reveal(&self, post: &str) -> R<(Post, Option<i64>)> {
         let r = self.agent.get(format!("{}/api/v4/posts/{}/reveal", self.base, safe_id(post)?)).config().http_status_as_error(false).build().header("Authorization", format!("Bearer {}", self.token)).call()?;
         let mut r = Self::explain(r)?;
-        let now = r.headers().get("date").and_then(|d| d.to_str().ok()).and_then(|d| chrono::DateTime::parse_from_rfc2822(d).ok()).map(|d| d.timestamp_millis());
+        let now = r.headers().get("date").and_then(|d| d.to_str().ok()).and_then(crate::priority::parse_http_date);
         Ok((r.body_mut().read_json()?, now))
     }
 

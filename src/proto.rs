@@ -23,7 +23,7 @@ pub(crate) enum Cmd {
     Channels(String),
     Posts(String),
     /// `files` are all uploaded already (their ids go with the post).
-    Send { channel: String, root: String, msg: String, files: Vec<Att>, opts: crate::priority::SendOpts },
+    Send { channel: String, root: String, msg: String, files: Vec<Att>, opts: crate::priority::SendOpts, send_id: u64 },
     /// Upload one attached file now (spec 062): `uid` names it in the answers.
     Upload { uid: u64, attempt: u32, channel: String, path: std::path::PathBuf, name: String },
     /// A thread: the root id and how many posts to keep (root included, newest replies win).
@@ -162,7 +162,7 @@ pub(crate) enum Evt {
     /// The worker starts handling attempt `attempt`: the events up to the next marker (`Me`, `Teams`, `Session`, `ResumeFailed`, `Err`) belong to it.
     Attempt(u64),
     /// The server accepted nothing: give the text back so it is not lost.
-    SendFailed { channel: String, root: String, msg: String, files: Vec<Att>, error: String },
+    SendFailed { channel: String, root: String, msg: String, files: Vec<Att>, error: String, send_id: u64 },
     /// An attached file reached the server (its id) or did not (why).
     Uploaded { uid: u64, attempt: u32, result: Result<String, String> },
     /// The thumbnail of an attached picture.
@@ -196,7 +196,7 @@ pub(crate) enum Evt {
     /// A burn-on-read post was opened: the post and the server's clock (ms) from the answer.
     Revealed(Box<Post>, Option<i64>),
     /// An acknowledge / reveal / burn request for this post is over (answered or failed): its button works again.
-    ActDone(String),
+    ActDone(String, &'static str),
     /// A line for the status bar (a small action failed).
     Notice(String),
     /// My recently used emoji from the server.
@@ -315,7 +315,7 @@ pub(crate) enum Evt {
     /// The server wants to show a dialog.
     Dialog,
     Posts(String, Vec<Post>),
-    Posted(Post),
+    Posted(Post, u64),
     /// A post from the live connection, with its channel type.
     PostedLive(Post, String),
     Names(Vec<(String, String)>),

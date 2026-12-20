@@ -86,7 +86,7 @@ pub(crate) struct PostView<'a> {
     /// The Saved and Pinned windows: no reactions, editing, pinning or deleting, only Save, Reply (open the thread), Copy text and Copy link.
     pub(crate) lean: bool,
     /// Local deadlines of the burn-on-read messages I opened here (see `priority::burn_state`).
-    pub(crate) burns: &'a HashMap<String, std::time::Instant>,
+    pub(crate) burns: &'a HashMap<String, priority::Deadline>,
 }
 
 /// Draw a message body, folded behind "Show more" when it is long (see `markdown::should_fold`). Whether a post is expanded is kept
