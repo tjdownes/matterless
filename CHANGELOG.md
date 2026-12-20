@@ -4,6 +4,9 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+### Fixes: team windows
+- **Team settings, Access tab**: the Regenerate invite link button no longer lands on the footer line next to Cancel and Save. The window is taller (480), its body scrolls when the window is small, and Invite link, the button and its note are one left-aligned group. Test: no shape of any team window (Create, Invite, Settings Info and Access, Members) crosses the footer's top edge, at two window sizes, dark and light. Screenshot scene `teamaccess`.
+
 ### Left panel: Create channel and the + menus (spec 069, beads mtl-yab0.6 and .7)
 - The **Create** tab of Channels is the web app's form: Channel name, the channel's address with an **Edit** link, **Public** / **Private** radios, Purpose (250), and **Add to category** while categories are on. The web name follows the name (accents are transliterated: *Café* gives `cafe`) until edited; reserved names (`town-square`, `off-topic`), channels you already see and bad characters are refused before sending; a server "already exists" shows under the web name. Create stays off until valid, Enter in the name box creates, the name box is focused on open, and closing a filled form asks "Discard changes?". A choice you may not make is not offered (public / private creation permissions are read with my roles and my team roles; unknown means both are shown).
 - New **+** button in the sidebar header (between the team name and About) with Create new channel, Browse channels, Open a direct message, Create new category (categories mode only) and Invite people (shown off until team invites land); shortcut hints at the right. New **Add Channels** row at the end of the Channels section with the first three. Not tested against a live server.
