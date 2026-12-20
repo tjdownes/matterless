@@ -1,0 +1,170 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 TJ Downes
+
+//! Subtle, consistent motion. Everything here collapses to "instant, no repaint" when the user turns on "Reduce motion".
+//! A repaint is requested only while a transition is running (egui's `animate_*` do the same), so an idle app never repaints.
+
+use eframe::egui::{self, Id};
+use std::cell::Cell;
+
+/// Hover and press feedback.
+pub const FAST: f32 = 0.10;
+/// Open, close and fold.
+pub const BASE: f32 = 0.16;
+/// Screen changes.
+pub const SLOW: f32 = 0.24;
+/// Switching channel or thread: the content fades in.
+pub const SWITCH: f32 = 0.14;
+
+thread_local! {
+    static REDUCED: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Mirrors `Settings::reduce_motion` for the drawing code (like `settings::set_still`).
+pub fn set_reduced(on: bool) {
+    REDUCED.set(on);
+}
+
+pub fn reduced() -> bool {
+    REDUCED.get()
+}
+
+/// A duration in seconds: 0 under reduced motion.
+pub fn dur(secs: f32) -> f32 {
+    if reduced() { 0.0 } else { secs }
+}
+
+/// Points egui's own animations (area fade-in of dialogs and menus, hover fades, panel slides) at the same clock.
+pub fn apply_style(ctx: &egui::Context) {
+    let t = dur(BASE);
+    if (ctx.global_style().animation_time - t).abs() > f32::EPSILON {
+        ctx.global_style_mut(|s| s.animation_time = t);
+    }
+}
+
+pub fn ease_out_cubic(t: f32) -> f32 {
+    egui::emath::easing::cubic_out(t.clamp(0.0, 1.0))
+}
+
+/// 0 -> 1 (eased) when `visible` turns on, back when it turns off. The first call returns the target at once (no animation on first show).
+pub fn fade(ctx: &egui::Context, id: Id, visible: bool, secs: f32) -> f32 {
+    ctx.animate_bool_with_time_and_easing(id, visible, dur(secs), egui::emath::easing::cubic_out)
+}
+
+/// 0 -> 1 (eased) for `secs` each time `key` changes under `id`; 1 when it has not changed or on the first call.
+/// Costs one small temp entry per id (ids are fixed names, so it is bounded).
+pub fn enter(ctx: &egui::Context, id: Id, key: u64, secs: f32) -> f32 {
+    let now = ctx.input(|i| i.time);
+    let (_, start) = ctx.data_mut(|d| {
+        let e = d.get_temp_mut_or_insert_with::<(u64, f64)>(id, || (key, f64::NEG_INFINITY));
+        if e.0 != key {
+            *e = (key, now);
+        }
+        *e
+    });
+    let secs = dur(secs);
+    if secs <= 0.0 {
+        return 1.0;
+    }
+    let t = ((now - start) / secs as f64).clamp(0.0, 1.0) as f32;
+    if t < 1.0 {
+        ctx.request_repaint();
+    }
+    ease_out_cubic(t)
+}
+
+/// A stable key for `enter` from anything hashable (a channel id, a thread root).
+pub fn key(v: &impl std::hash::Hash) -> u64 {
+    use std::hash::Hasher;
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    v.hash(&mut h);
+    h.finish()
+}
+
+/// `a` to `b` by `t`.
+pub fn lerp(a: f32, b: f32, t: f32) -> f32 {
+    a + (b - a) * t
+}
+
+/// Pixels a dialog or menu rises while it fades in.
+pub const RISE: f32 = 8.0;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    fn run(ctx: &egui::Context, time: f64, mut f: impl FnMut(&egui::Context)) -> Duration {
+        let raw = egui::RawInput { time: Some(time), ..Default::default() };
+        let mut out = ctx.run_ui(raw, |ui| f(ui.ctx()));
+        out.textures_delta.clear();
+        out.viewport_output.values().map(|v| v.repaint_delay).min().unwrap_or(Duration::MAX)
+    }
+
+    #[test]
+    fn easing_endpoints_and_monotonic() {
+        assert_eq!(ease_out_cubic(0.0), 0.0);
+        assert_eq!(ease_out_cubic(1.0), 1.0);
+        let mut last = 0.0;
+        for i in 1..=100 {
+            let v = ease_out_cubic(i as f32 / 100.0);
+            assert!(v >= last);
+            last = v;
+        }
+    }
+
+    #[test]
+    fn durations_are_zero_when_reduced() {
+        set_reduced(true);
+        assert_eq!(dur(SLOW), 0.0);
+        set_reduced(false);
+        assert_eq!(dur(SLOW), SLOW);
+    }
+
+    #[test]
+    fn reduced_motion_is_instant_and_never_repaints() {
+        set_reduced(true);
+        let ctx = egui::Context::default();
+        let id = Id::NULL.with("t");
+        for n in 0..3 {
+            run(&ctx, n as f64 * 0.01, |c| {
+                fade(c, id, false, BASE);
+            });
+        }
+        let d = run(&ctx, 0.1, |c| {
+            assert_eq!(fade(c, id, true, BASE), 1.0);
+            assert_eq!(enter(c, id.with(1), 1, SWITCH), 1.0);
+            assert_eq!(enter(c, id.with(1), 2, SWITCH), 1.0);
+        });
+        assert_eq!(d, Duration::MAX);
+        set_reduced(false);
+    }
+
+    #[test]
+    fn animates_then_goes_idle() {
+        set_reduced(false);
+        let ctx = egui::Context::default();
+        let id = Id::NULL.with("t2");
+        for n in 0..3 {
+            run(&ctx, n as f64 * 0.01, |c| {
+                assert_eq!(fade(c, id, false, BASE), 0.0);
+                assert_eq!(enter(c, id.with(1), 1, SWITCH), 1.0, "first call does not animate");
+            });
+        }
+        // a change starts a transition that asks for repaints
+        let d = run(&ctx, 0.05, |c| {
+            assert!(fade(c, id, true, BASE) < 1.0);
+            assert!(enter(c, id.with(1), 2, SWITCH) < 1.0);
+        });
+        assert!(d < Duration::MAX);
+        // once settled, no repaint is requested
+        let mut d = Duration::ZERO;
+        for n in 2..30 {
+            d = run(&ctx, n as f64 * 0.05, |c| {
+                fade(c, id, true, BASE);
+                enter(c, id.with(1), 2, SWITCH);
+            });
+        }
+        assert_eq!(d, Duration::MAX);
+    }
+}

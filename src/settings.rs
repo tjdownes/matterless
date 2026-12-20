@@ -96,6 +96,9 @@ pub struct Settings {
     /// Show animated emoji and GIFs as their first frame only (off by default: they play).
     #[serde(deserialize_with = "lenient")]
     pub still_images: bool,
+    /// No fades, slides or other transitions (off by default). See `motion.rs`.
+    #[serde(deserialize_with = "lenient")]
+    pub reduce_motion: bool,
     /// Off by default (so link pictures load by themselves): when the server has no image proxy, ask before loading a link picture straight from its site.
     #[serde(deserialize_with = "lenient")]
     pub ask_before_direct_pictures: bool,
@@ -535,6 +538,7 @@ fn display_tab(ui: &mut egui::Ui, s: &mut Settings, o: &mut Outcome) {
         s.still_images = !play;
         *c = true;
     }
+    *c |= ui.checkbox(&mut s.reduce_motion, "Reduce motion").on_hover_text("Off by default. On: screens, dialogs and lists change instantly instead of fading or sliding.").changed();
     *c |= ui.checkbox(&mut s.always_timestamps, "Show the time on every message").changed();
     ui.add_space(8.0);
     na(ui, "Teammate name display", "names are shown as usernames.");
