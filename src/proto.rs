@@ -26,7 +26,8 @@ pub(crate) enum Cmd {
     Send { channel: String, root: String, msg: String, files: Vec<Att> },
     /// Upload one attached file now (spec 062): `uid` names it in the answers.
     Upload { uid: u64, attempt: u32, channel: String, path: std::path::PathBuf, name: String },
-    Thread(String),
+    /// A thread: the root id and how many posts to keep (root included, newest replies win).
+    Thread(String, usize),
     Older { channel: String, before: String },
     Media(Key),
     /// Fetch the whole video (or take it from the cache) for the player.
@@ -156,7 +157,8 @@ pub(crate) enum Evt {
     Uploaded { uid: u64, attempt: u32, result: Result<String, String> },
     /// The thumbnail of an attached picture.
     Thumb { uid: u64, image: media::Rgba },
-    ThreadPosts(String, Vec<Post>),
+    /// The posts of a thread, and whether older replies were left out.
+    ThreadPosts(String, Vec<Post>, bool),
     ThreadFailed(String, String),
     /// A decoded profile picture (None: could not be fetched or decoded).
     Picture(Key, Option<media::Rgba>),

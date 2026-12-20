@@ -226,6 +226,9 @@ struct Thread {
     attachments: Vec<Att>,
     /// Shown in the panel when the thread could not be loaded.
     error: String,
+    /// How many posts to keep when asking the server, and whether it left older replies out ("Load earlier replies" raises the cap).
+    cap: usize,
+    cut: bool,
 }
 
 /// Which of the decoded pictures to drop: only `Ready` ones count against `max` (a picture that is loading or failed costs nothing and
@@ -1500,8 +1503,8 @@ impl App {
         let draft = self.thread_drafts.remove(&root).unwrap_or_default();
         self.preview[1] = false;
         let attachments = self.thread_attach.remove(&root).unwrap_or_default();
-        self.thread = Some(Thread { root: root.clone(), channel, posts: seed, draft, attachments, error: String::new() });
-        self.cmd(Cmd::Thread(root.clone()));
+        self.thread = Some(Thread { root: root.clone(), channel, posts: seed, draft, attachments, error: String::new(), cap: THREAD_CAP, cut: false });
+        self.cmd(Cmd::Thread(root.clone(), THREAD_CAP));
         self.thread_opened(&root);
     }
 
@@ -2330,7 +2333,7 @@ impl App {
                         self.cmd(Cmd::Posts(ch));
                     }
                     if let Some(th) = &self.thread {
-                        self.cmd(Cmd::Thread(th.root.clone()));
+                        self.cmd(Cmd::Thread(th.root.clone(), th.cap));
                     }
                 }
                 Evt::Retry(n) => self.ws_fails = n,
@@ -2552,7 +2555,7 @@ impl App {
                             self.cmd(Cmd::Posts(ch));
                         }
                         if let Some(th) = &self.thread {
-                            self.cmd(Cmd::Thread(th.root.clone()));
+                            self.cmd(Cmd::Thread(th.root.clone(), th.cap));
                         }
                     }
                 }
@@ -2678,9 +2681,10 @@ impl App {
                     self.loading_older = None;
                     self.status = format!("Could not load earlier messages: {error}");
                 }
-                Evt::ThreadPosts(root, p) => {
+                Evt::ThreadPosts(root, p, cut) => {
                     if let Some(th) = self.thread.as_mut().filter(|t| t.root == root) {
                         th.error.clear();
+                        th.cut = cut;
                         let mut p = p;
                         p.retain(|x| !self.deleted.contains(&x.id));
                         let held = reconcile(std::mem::take(&mut th.posts), &p);
@@ -3452,6 +3456,7 @@ impl App {
         let follow_now = self.thread.as_ref().and_then(|t| self.threads.follow_label(&t.root));
         let mut load_older = false;
         let mut reply: Option<(String, String, String, Vec<Att>)> = None;
+        let mut earlier_replies: Option<(String, usize)> = None;
         // thread reply box: the choice taken from the list, the word at the cursor, the box's id and whether it has focus
         let (mut th_accept, mut th_word, mut th_id, mut th_focus): (Option<usize>, Option<Word>, Option<egui::Id>, bool) = (self.comp_click.take_if(|c| c.0).map(|c| c.1), None, None, false);
         let mut thread_pick: Option<(String, String)> = None;
@@ -3567,11 +3572,29 @@ impl App {
                 egui::ScrollArea::vertical().id_salt("thread_scroll").stick_to_bottom(true).auto_shrink(false).show(ui, |ui| {
                     egui::Frame::new().inner_margin(Margin::symmetric(18, 12)).show(ui, |ui| {
                         let view = post_view!(self, any_modal, false, None); // the modal state as it was at the start of the frame
+                        if th.cut {
+                            ui.vertical_centered(|ui| {
+                                if ui.button("Load earlier replies").clicked() {
+                                    th.cap += THREAD_CAP;
+                                    earlier_replies = Some((th.root.clone(), th.cap));
+                                }
+                            });
+                        }
                         let mut prev: Option<&Post> = None;
+                        // Same cull as the channel list: replies far outside the view are a gap of their measured height.
+                        let (clip, th_heights) = (ui.clip_rect(), &mut self.thread_heights);
+                        let margin = if th_heights.begin(ui.available_width()) { rowcache::MARGIN_RESIZING } else { rowcache::MARGIN };
                         for p in th.posts.iter().filter(|p| !p.is_system()) {
+                            let row_top = ui.cursor().top();
+                            if let Some(h) = th_heights.gap(&p.id, row_top, clip, margin) {
+                                ui.allocate_space(vec2(1.0, (h - ui.spacing().item_spacing.y).max(0.0))); // allocate_space adds item spacing itself
+                                prev = Some(p);
+                                continue;
+                            }
                             let grouped = prev.is_some_and(|q| q.user_id == p.user_id && p.create_at.saturating_sub(q.create_at) < 300_000);
-                            actions.push(draw_post(ui, p, grouped, &view, &mut ask, false));
+                            actions.push(ui.push_id(&p.id, |ui| draw_post(ui, p, grouped, &view, &mut ask, false)).inner);
                             ui.add_space(self.settings.density.gap(grouped, 12.0));
+                            th_heights.insert(p.id.clone(), ui.cursor().top() - row_top);
                             prev = Some(p);
                         }
                         if std::mem::take(&mut self.thread_jump) {
@@ -3981,6 +4004,10 @@ impl App {
         if let Some((root, channel)) = thread_pick {
             self.pickers += 1;
             attach::pick(ui.ctx(), &self.attach_tx, Dest::Thread(root, channel), self.attach_gen);
+        }
+        if let Some((root, cap)) = earlier_replies {
+            self.cmd(Cmd::Thread(root, cap));
+            ui.ctx().request_repaint();
         }
         if let Some((channel, root, msg, files)) = reply {
             self.status.clear();

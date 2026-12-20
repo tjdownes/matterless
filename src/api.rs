@@ -62,6 +62,11 @@ pub const BROWSE_MAX: usize = 1000;
 
 /// Posts per request; a full page means there may be more.
 pub const PAGE: usize = 60;
+/// Thread replies read per request, how many (root included) are kept at first, how much more each "Load earlier replies" keeps,
+/// and the most requests one thread fetch makes.
+pub const THREAD_PAGE: usize = 200;
+pub const THREAD_CAP: usize = 1000;
+pub const THREAD_MAX_PAGES: usize = 50;
 
 #[derive(Deserialize, Clone, Debug, PartialEq)]
 pub struct Team {
@@ -297,6 +302,16 @@ fn newest_of(l: PostList, cap: usize) -> Vec<Post> {
 }
 
 /// The server sends `order` newest-first; the UI wants oldest-first.
+/// Keeps the first post (a thread's root) and the newest `cap - 1` after it; true when something was dropped.
+fn keep_newest(posts: &mut Vec<Post>, cap: usize) -> bool {
+    let cap = cap.max(2);
+    if posts.len() <= cap {
+        return false;
+    }
+    posts.drain(1..posts.len() - cap + 1);
+    true
+}
+
 pub fn oldest_first(body: &str) -> R<Vec<Post>> {
     let mut l: PostList = serde_json::from_str(body)?;
     if l.order.is_empty() {
@@ -778,12 +793,31 @@ impl Client {
         v["file_infos"][0]["id"].as_str().filter(|id| safe_id(id).is_ok()).map(str::to_string).ok_or_else(|| "the server did not accept the file".into())
     }
 
-    /// The root post and all its replies, oldest first.
-    pub fn thread(&self, root: &str) -> R<Vec<Post>> {
-        let mut r = self.agent.get(format!("{}/api/v4/posts/{}/thread", self.base, safe_id(root)?)).header("Authorization", format!("Bearer {}", self.token)).call()?;
-        let mut posts = oldest_first(&r.body_mut().read_to_string()?)?;
-        posts.sort_by_key(|p| p.create_at); // don't rely on the server's `order` direction
-        Ok(posts)
+    /// The root post and its replies, oldest first, read `THREAD_PAGE` at a time. Only the root and the newest `cap - 1` replies are kept
+    /// (memory stays bounded however long the thread is); the flag says that older replies were left out. Reading stops after
+    /// `THREAD_MAX_PAGES` pages, so a huge thread costs a bounded number of requests (its newest replies may then be missing).
+    pub fn thread(&self, root: &str, cap: usize) -> R<(Vec<Post>, bool)> {
+        let (mut all, mut cut) = (Vec::<Post>::new(), false);
+        for _ in 0..THREAD_MAX_PAGES {
+            let mut path = format!("{}/api/v4/posts/{}/thread?perPage={THREAD_PAGE}&direction=down", self.base, safe_id(root)?);
+            if let Some(last) = all.last() {
+                path += &format!("&fromPost={}&fromCreateAt={}", safe_id(&last.id)?, last.create_at);
+            }
+            let mut r = self.agent.get(path).header("Authorization", format!("Bearer {}", self.token)).call()?;
+            let mut page = oldest_first(&r.body_mut().read_to_string()?)?;
+            page.sort_by_key(|p| p.create_at); // don't rely on the server's `order` direction
+            page.retain(|p| all.first().is_none_or(|f| f.id != p.id) && all.last().is_none_or(|l| l.id != p.id)); // the page may repeat the cursor post or the root
+            let n = page.len();
+            all.extend(page);
+            if all.len() > cap + THREAD_PAGE {
+                cut |= keep_newest(&mut all, cap); // memory stays bounded while paging
+            }
+            if n < THREAD_PAGE {
+                break;
+            }
+        }
+        cut |= keep_newest(&mut all, cap);
+        Ok((all, cut))
     }
 
     /// A user's profile picture, as the server stores it (at most `MAX_AVATAR_BYTES`); the caller decodes it with strict limits.
@@ -1352,6 +1386,15 @@ fn parse_completable_channels(v: &Value) -> Vec<Channel> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_long_thread_keeps_its_root_and_the_newest_replies() {
+        let post = |i: usize| -> super::Post { serde_json::from_value(serde_json::json!({"id": format!("p{i}"), "create_at": i, "user_id": "u", "channel_id": "c", "message": ""})).unwrap() };
+        let mut v: Vec<_> = (0..10).map(post).collect();
+        assert!(!super::keep_newest(&mut v, 10), "exactly at the cap: nothing dropped");
+        assert!(super::keep_newest(&mut v, 4));
+        assert_eq!(v.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(), ["p0", "p7", "p8", "p9"]);
+    }
+
     #[test]
     fn completion_answers_drop_archived_channels_deactivated_people_and_other_kinds() {
         let v = serde_json::json!([
