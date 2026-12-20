@@ -8,6 +8,7 @@ All notable changes. Newest first. Update this in every commit that changes beha
 - The four big buttons at the top of the sidebar (Jump to, Threads, Browse channels, Saved messages) are one row of small icons (magnifier, speech bubbles, compass, bookmark) with an immediate tooltip naming each and its keys, a tint while its window is open, and the Threads unread count as a pill on its icon. The channel list gets the room. New setting Sidebar > **Show text labels on the top buttons** (off by default) puts a word under each icon (spec 067).
 
 ### Fixed
+- The top icon row in the sidebar sits 7 pt under the team header's divider (it overlapped the header), is packed left (34 pt cells, 4 pt gaps, first icon on the channel-row margin) instead of spread over the width, and its hover highlight is a rounded square with the tooltip below (spec 067).
 - Sending a message (in the channel or a thread reply, with or without files) scrolls that list to the bottom when your message appears, even if you had scrolled up. Other people's messages still only stay in view when you are already at the bottom.
 
 ### Changed (internal)
