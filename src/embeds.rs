@@ -115,7 +115,15 @@ fn key(url: &str) -> String {
 const MAX_ALLOWED: usize = 256;
 
 pub fn draw(ui: &mut egui::Ui, p: &Post, v: &PostView) {
+    // YouTube videos get their own card (spec 039); the server's plain preview of the same link is not drawn twice
+    let videos = youtube::find(&p.message, &p.metadata.embeds);
+    youtube::draw(ui, &videos, &p.metadata.embeds, v);
     for e in &p.metadata.embeds {
+        if let Embed::Card { url: Some(u), .. } = e
+            && youtube::parse(u).is_some_and(|x| videos.iter().any(|y| y.id == x.id))
+        {
+            continue;
+        }
         let width = ui.available_width().clamp(48.0, 420.0);
         match e {
             Embed::Card { site, title, text, url, image } => {
@@ -144,13 +152,13 @@ pub fn draw(ui: &mut egui::Ui, p: &Post, v: &PostView) {
                         ui.label(RichText::new(text).size(12.5).color(MUTED));
                     }
                     if let Some((u, w, h)) = image {
-                        picture(ui, v, u, *w, *h, false);
+                        picture(ui, v, u, *w, *h);
                     }
                 });
             }
             Embed::Image { url, width: w, height: h } => {
                 ui.label(RichText::new(clean_to(url, 90)).size(11.5).color(FAINT));
-                picture(ui, v, url, *w, *h, true);
+                picture(ui, v, url, *w, *h);
             }
             Embed::Quote { user, channel, text } => {
                 frame().show(ui, |ui| {
@@ -165,41 +173,163 @@ pub fn draw(ui: &mut egui::Ui, p: &Post, v: &PostView) {
     }
 }
 
-fn frame() -> egui::Frame {
+pub fn frame() -> egui::Frame {
     egui::Frame::new().fill(PANEL).stroke(Stroke::new(1.0, BORDER)).corner_radius(8).inner_margin(Margin::same(8))
 }
 
-/// A preview picture: a button until clicked, then fetched through the server's proxy. `alone` (a linked picture, not part of a card)
-/// says so when it cannot be had; inside a card a failure just leaves the plain card.
-fn picture(ui: &mut egui::Ui, v: &PostView, url: &str, w: i64, h: i64, alone: bool) {
-    let (w, h) = media::fit_size(w, h, ui.available_width().clamp(48.0, 360.0), 240.0);
-    let k = key(url);
-    if !alone && matches!(v.files.get(&k), Some(PicState::Missing)) {
-        return; // a card without its picture takes no room, on screen or off
+/// Hosts whose preview pictures may, on an explicit click, be fetched directly (without the server's proxy). Never any other host.
+const DIRECT_HOSTS: [&str; 2] = ["i.ytimg.com", "img.youtube.com"];
+/// Prefix of the picture-map key (and of the consent entry) for a picture loaded directly.
+pub const DIRECT_PREFIX: &str = "direct:";
+
+/// The address behind a picture-map key made by `direct_key`.
+pub fn direct_target(key: &str) -> Option<&str> {
+    key.strip_prefix(DIRECT_PREFIX)
+}
+
+fn direct_key(url: &str) -> String {
+    format!("{DIRECT_PREFIX}{url}")
+}
+
+/// A key of a picture that comes from a link (proxied or direct), as opposed to a file of the server.
+pub fn is_link_key(key: &str) -> bool {
+    target_of(key).is_some() || direct_target(key).is_some()
+}
+
+/// The address for a direct load, or None when it is not allowed: `https` only, port 443 only, no user info, and one of the well-known
+/// thumbnail hosts exactly (`i.ytimg.com.evil.com` and `evil.com/i.ytimg.com` are not).
+pub fn direct_ok(target: &str) -> Option<String> {
+    let u = url::Url::parse(target).ok()?;
+    if u.scheme() != "https" || !u.username().is_empty() || u.password().is_some() || u.port().is_some() || !DIRECT_HOSTS.contains(&u.host_str()?) {
+        return None;
     }
+    web(u.as_str())
+}
+
+/// What a link picture is doing, as far as drawing cares.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Pic {
+    Loading,
+    Ready,
+    Missing,
+}
+
+/// What to do for one link picture (the keys are the picture-map keys).
+#[derive(Clone, Debug, PartialEq)]
+pub enum Plan {
+    Show(String),
+    Wait(String),
+    Fetch(String),
+    /// Nothing is fetched until the user clicks (the "Load preview image" button).
+    Ask,
+    /// The server's proxy could not give it. `can_direct`: the host is on the allow-list for a direct load (a click).
+    ProxyFailed { can_direct: bool },
+    DirectFailed,
+}
+
+/// The state machine of a link picture, pure. `proxy` and `direct` are the states under the two keys; `proxy_click` and `direct_click`
+/// say whether the user chose a proxied or a direct load; `auto` loads through the proxy without a click (YouTube cards).
+/// A direct load only ever starts from a click on an allow-listed host.
+pub fn plan(url: &str, proxy: Option<Pic>, direct: Option<Pic>, proxy_click: bool, direct_click: bool, auto: bool) -> Plan {
+    let can_direct = direct_ok(url).is_some();
+    match direct {
+        Some(Pic::Ready) => return Plan::Show(direct_key(url)),
+        Some(Pic::Loading) => return Plan::Wait(direct_key(url)),
+        Some(Pic::Missing) => return Plan::DirectFailed,
+        None if direct_click && can_direct => return Plan::Fetch(direct_key(url)),
+        None => {}
+    }
+    match proxy {
+        Some(Pic::Ready) => Plan::Show(key(url)),
+        Some(Pic::Loading) => Plan::Wait(key(url)),
+        Some(Pic::Missing) => Plan::ProxyFailed { can_direct },
+        None if auto || proxy_click => Plan::Fetch(key(url)),
+        None => Plan::Ask,
+    }
+}
+
+fn pic_of(s: Option<&PicState>) -> Option<Pic> {
+    s.map(|s| match s {
+        PicState::Loading => Pic::Loading,
+        PicState::Ready(_) => Pic::Ready,
+        PicState::Missing | PicState::Animated(_) => Pic::Missing,
+    })
+}
+
+fn plan_for(v: &PostView, url: &str, auto: bool) -> Plan {
+    let clicks = v.previews.borrow();
+    plan(url, pic_of(v.files.get(&key(url))), pic_of(v.files.get(&direct_key(url))), clicks.contains(url), clicks.contains(&direct_key(url)), auto)
+}
+
+/// "Try again" clicks leave the address here for the app (it owns the picture map and the consent set).
+fn retry_id() -> egui::Id {
+    egui::Id::NULL.with("preview_retry")
+}
+
+pub fn take_retries(ctx: &egui::Context) -> Vec<String> {
+    ctx.data_mut(|d| d.remove_temp::<Vec<String>>(retry_id())).unwrap_or_default()
+}
+
+/// Forget what happened to one link picture (state of both loads, and the direct-load choice), so it can be tried again.
+pub fn forget(url: &str, files: &mut HashMap<String, PicState>, clicks: &mut HashSet<String>) {
+    files.remove(&key(url));
+    files.remove(&direct_key(url));
+    clicks.remove(&direct_key(url)); // (the choice to load through the proxy stays: Try again fetches at once)
+}
+
+/// What to say, and the buttons, when a picture could not be had: never a dead end.
+pub fn failure_ui(ui: &mut egui::Ui, v: &PostView, url: &str, plan: &Plan) {
+    let text = match plan {
+        Plan::ProxyFailed { .. } => "Your server could not fetch this picture (its image proxy may be switched off, or it is not a PNG or JPEG).",
+        _ => "This picture could not be loaded.",
+    };
+    ui.label(RichText::new(text).size(12.0).color(MUTED));
+    ui.horizontal_wrapped(|ui| {
+        if ui.button("Try again").clicked() && !v.modal_open {
+            ui.ctx().data_mut(|d| d.get_temp_mut_or_default::<Vec<String>>(retry_id()).push(url.to_string()));
+            ui.ctx().request_repaint();
+        }
+        if let Plan::ProxyFailed { can_direct: true } = plan {
+            let host = url::Url::parse(url).ok().and_then(|u| u.host_str().map(|h| clean_to(h, 60))).unwrap_or_default();
+            if ui.button(format!("Load directly from {host} (that site will see your address)")).clicked() && !v.modal_open {
+                v.previews.borrow_mut().insert(direct_key(url)); // (no cap: only a failed picture shows this button)
+            }
+        }
+    });
+}
+
+/// A preview picture: a button until clicked, then fetched through the server's proxy. If that fails the picture's place stays, with
+/// the reason and a way to retry (and, for a few well-known thumbnail hosts, to load it directly).
+fn picture(ui: &mut egui::Ui, v: &PostView, url: &str, w: i64, h: i64) {
+    let (w, h) = media::fit_size(w, h, ui.available_width().clamp(48.0, 360.0), 240.0);
+    let plan = plan_for(v, url, false);
+    // a failure needs room for its message and buttons, on screen or off
+    let h = if matches!(plan, Plan::ProxyFailed { .. } | Plan::DirectFailed) { h.max(100.0) } else { h };
     let slot = egui::Rect::from_min_size(ui.cursor().min, vec2(w, h));
     if !ui.is_rect_visible(slot) {
         ui.allocate_space(vec2(w, h));
         return;
     }
-    v.seen_files.borrow_mut().push(k.clone());
-    let wanted = v.previews.borrow().contains(url);
-    match v.files.get(&k) {
-        Some(PicState::Ready(t)) => {
-            ui.add(egui::Image::new((t.id(), t.resolution_vec2())).fit_to_exact_size(vec2(w, h)).corner_radius(8));
+    match &plan {
+        Plan::Show(k) => {
+            v.seen_files.borrow_mut().push(k.clone());
+            if let Some(PicState::Ready(t)) = v.files.get(k) {
+                ui.add(egui::Image::new((t.id(), t.resolution_vec2())).fit_to_exact_size(vec2(w, h)).corner_radius(8));
+            }
         }
-        Some(PicState::Missing) if alone => {
-            ui.label(RichText::new("The preview picture is not available (your server could not fetch it, or it is not a PNG or JPEG).").size(12.0).color(MUTED));
-        }
-        Some(PicState::Missing | PicState::Animated(_)) => {} // (a preview picture is never animated)
-        Some(PicState::Loading) => placeholder(ui, w, h, "Loading preview…"),
-        None if wanted => {
-            v.want_files.borrow_mut().push((k, Want::Picture));
+        Plan::Wait(k) => {
+            v.seen_files.borrow_mut().push(k.clone());
             placeholder(ui, w, h, "Loading preview…");
         }
-        None => {
+        Plan::Fetch(k) => {
+            v.seen_files.borrow_mut().push(k.clone());
+            v.want_files.borrow_mut().push((k.clone(), Want::Picture));
+            placeholder(ui, w, h, "Loading preview…");
+        }
+        Plan::Ask => {
             let host = url::Url::parse(url).ok().and_then(|u| u.host_str().map(|h| clean_to(h, 60))).unwrap_or_default();
             let r = ui.add_sized([w, h], egui::Button::new(RichText::new("Load preview image").color(BODY)).fill(PANEL).stroke(Stroke::new(1.0, BORDER)).corner_radius(8));
+            // (said only here: this is the path that goes through your server)
             ui.label(RichText::new(format!("From {host}, fetched by your server so that site does not see you.")).size(11.0).color(FAINT));
             if r.clicked() && !v.modal_open {
                 let mut set = v.previews.borrow_mut();
@@ -208,7 +338,38 @@ fn picture(ui: &mut egui::Ui, v: &PostView, url: &str, w: i64, h: i64, alone: bo
                 }
             }
         }
+        Plan::ProxyFailed { .. } | Plan::DirectFailed => {
+            // the picture's place stays (same size), so the card keeps its shape and its buttons
+            egui::Frame::new().fill(PANEL).corner_radius(8).inner_margin(Margin::same(8)).show(ui, |ui| {
+                ui.set_min_size(vec2((w - 16.0).max(1.0), (h - 16.0).max(1.0)));
+                ui.set_max_width((w - 16.0).max(1.0));
+                failure_ui(ui, v, url, &plan);
+            });
+        }
     }
+}
+
+/// The picture of a YouTube card, drawn into `rect`: loaded by itself, but through the server's image proxy only (never from YouTube or
+/// Google directly unless the user clicks "Load directly"). The card works without it. A 4:3 thumbnail has bars above and below the
+/// 16:9 picture: they are cropped. Returns what happened, so the card can show a failure line.
+pub fn thumbnail(ui: &mut egui::Ui, v: &PostView, url: &str, rect: egui::Rect) -> Plan {
+    let plan = plan_for(v, url, true);
+    match &plan {
+        Plan::Show(k) => {
+            v.seen_files.borrow_mut().push(k.clone());
+            if let Some(PicState::Ready(t)) = v.files.get(k) {
+                let uv = egui::Rect::from_min_max(egui::pos2(0.0, 0.125), egui::pos2(1.0, 0.875));
+                egui::Image::new((t.id(), t.resolution_vec2())).uv(uv).corner_radius(8).paint_at(ui, rect);
+            }
+        }
+        Plan::Wait(k) => v.seen_files.borrow_mut().push(k.clone()),
+        Plan::Fetch(k) => {
+            v.seen_files.borrow_mut().push(k.clone());
+            v.want_files.borrow_mut().push((k.clone(), Want::Picture));
+        }
+        _ => {}
+    }
+    plan
 }
 
 fn placeholder(ui: &mut egui::Ui, w: f32, h: f32, text: &str) {
@@ -283,7 +444,71 @@ mod tests {
     }
 
     #[test]
+    fn direct_loads_are_for_two_thumbnail_hosts_over_plain_https_only() {
+        for ok in ["https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg", "https://img.youtube.com/vi/x/0.jpg", "https://I.YTIMG.COM/a.jpg", "https://i.ytimg.com:443/a.jpg"] {
+            assert!(direct_ok(ok).is_some(), "{ok}");
+        }
+        for bad in [
+            "https://i.ytimg.com.evil.com/a.jpg",
+            "https://evil.com/i.ytimg.com/a.jpg",
+            "https://evil.com/?u=https://i.ytimg.com/a.jpg",
+            "https://xi.ytimg.com/a.jpg",
+            "https://s.ytimg.com/a.jpg",
+            "https://ytimg.com/a.jpg",
+            "https://youtube.com/a.jpg",
+            "https://i.ytimg.com@evil.com/a.jpg",
+            "https://user@i.ytimg.com/a.jpg",
+            "https://user:pw@i.ytimg.com/a.jpg",
+            "https://i.ytimg.com:8443/a.jpg",
+            "https://i.ytimg.com:80/a.jpg",
+            "http://i.ytimg.com/a.jpg",
+            "ftp://i.ytimg.com/a.jpg",
+            "https://i.ytimg.com./a.jpg",
+            "https://example.com/a.jpg",
+            "not a url",
+            "",
+        ] {
+            assert!(direct_ok(bad).is_none(), "{bad}");
+        }
+        assert!(direct_ok(&format!("https://i.ytimg.com/{}", "x".repeat(3000))).is_none());
+    }
+
+    #[test]
+    fn a_failed_picture_is_never_a_dead_end() {
+        let yt = "https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg";
+        let other = "https://img.example.com/p.png";
+        // a card picture: asks first, then loads through the proxy, then fails with the way out
+        assert_eq!(plan(other, None, None, false, false, false), Plan::Ask);
+        assert_eq!(plan(other, None, None, true, false, false), Plan::Fetch(key(other)));
+        assert_eq!(plan(other, Some(Pic::Loading), None, true, false, false), Plan::Wait(key(other)));
+        assert_eq!(plan(other, Some(Pic::Missing), None, true, false, false), Plan::ProxyFailed { can_direct: false });
+        assert_eq!(plan(yt, Some(Pic::Missing), None, true, false, false), Plan::ProxyFailed { can_direct: true });
+        // a YouTube thumbnail loads by itself through the proxy
+        assert_eq!(plan(yt, None, None, false, false, true), Plan::Fetch(key(yt)));
+        assert_eq!(plan(yt, Some(Pic::Ready), None, false, false, true), Plan::Show(key(yt)));
+        // the direct load needs the click, and only exists for allow-listed hosts
+        assert_eq!(plan(yt, Some(Pic::Missing), None, true, true, true), Plan::Fetch(direct_key(yt)));
+        assert_eq!(plan(other, Some(Pic::Missing), None, true, true, false), Plan::ProxyFailed { can_direct: false });
+        assert_eq!(plan("https://i.ytimg.com.evil.com/a.jpg", Some(Pic::Missing), None, true, true, true), Plan::ProxyFailed { can_direct: false });
+        assert_eq!(plan(yt, Some(Pic::Missing), Some(Pic::Loading), true, true, true), Plan::Wait(direct_key(yt)));
+        assert_eq!(plan(yt, Some(Pic::Missing), Some(Pic::Ready), true, true, true), Plan::Show(direct_key(yt)));
+        assert_eq!(plan(yt, Some(Pic::Missing), Some(Pic::Missing), true, true, true), Plan::DirectFailed);
+        // "Try again" forgets both loads and both choices: back to the start
+        let mut files = HashMap::new();
+        files.insert(key(yt), PicState::Missing);
+        files.insert(direct_key(yt), PicState::Missing);
+        files.insert("other".to_string(), PicState::Missing);
+        let mut clicks: HashSet<String> = [other.to_string(), direct_key(yt), "keep".to_string()].into();
+        forget(yt, &mut files, &mut clicks);
+        assert_eq!((files.len(), clicks.len()), (1, 2));
+        assert_eq!(plan(other, None, None, true, false, false), Plan::Fetch(key(other))); // a card picture refetches at once
+        assert_eq!(plan(yt, None, None, false, false, true), Plan::Fetch(key(yt)));
+    }
+
+    #[test]
     fn keys_cannot_be_mistaken_for_file_ids() {
+        assert!(api::safe_id(&direct_key("https://i.ytimg.com/a.jpg")).is_err());
+        assert!(is_link_key(&direct_key("https://a.com/x.png")) && is_link_key(&key("https://a.com/x.png")) && !is_link_key("abcdef"));
         assert!(api::safe_id(&key("https://a.com/x.png")).is_err());
         assert_eq!(target_of(&key("https://a.com/x.png")), Some("https://a.com/x.png"));
         assert_eq!(target_of("abcdef"), None);
