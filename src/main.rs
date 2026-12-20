@@ -10,6 +10,7 @@ mod markdown;
 mod media;
 mod notify;
 mod player;
+mod recent;
 mod pins;
 mod store;
 mod video;
@@ -68,6 +69,9 @@ enum Cmd {
     SavedList(String),
     /// The ids of my saved messages.
     Flags,
+    /// My recently used emoji / store them (best effort, own threads).
+    Recent,
+    SaveRecent(String, String),
     /// Search messages: team id and the terms exactly as typed.
     SearchPosts { team: String, terms: String },
     Dm(String),
@@ -103,6 +107,8 @@ enum Evt {
     EditFailed { id: String, message: String, error: String },
     /// Someone (maybe me) added (`true`) or removed a reaction.
     ReactionChanged(bool, Reaction),
+    /// My recently used emoji from the server.
+    Recent(Vec<(String, u32)>),
     /// The server refused my status change.
     StatusFailed(String),
     /// Presence answers and live changes: (user id, status text).
@@ -480,6 +486,20 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
             thread::spawn(move || {
                 let result = c.flagged_posts(&team).map_err(|e| e.to_string());
                 out.send(Evt::SavedList { team, result });
+            });
+        }
+        Cmd::Recent => {
+            let (c, out) = (c.clone(), out.clone());
+            thread::spawn(move || {
+                if let Ok(l) = c.recent_emojis() {
+                    out.send(Evt::Recent(l));
+                }
+            });
+        }
+        Cmd::SaveRecent(me, json) => {
+            let c = c.clone();
+            thread::spawn(move || {
+                let _ = c.save_recent_emojis(&me, &json); // a missed save only means the web app does not see it
             });
         }
         Cmd::Flags => {
@@ -884,6 +904,8 @@ struct PostView<'a> {
     editing: &'a std::cell::RefCell<Option<(String, String, bool)>>,
     /// Ids of the messages I saved.
     flags: &'a HashSet<String>,
+    /// The three emoji the quick bar offers.
+    recent: &'a [String],
     /// A modal window (switcher, picture viewer, delete confirmation) is open: keys belong to it.
     modal_open: bool,
 }
@@ -1132,46 +1154,175 @@ fn draw_post(ui: &mut egui::Ui, p: &Post, grouped: bool, v: &PostView, ask: &mut
     let saved = v.flags.contains(&p.id);
     if !p.is_system() && !editing_this {
         let rect = egui::Rect::from_min_size(row.response.rect.left_top(), vec2(width, row.response.rect.height()));
-        if ui.rect_contains_pointer(rect) {
-            let h = rect.height().clamp(1.0, 22.0);
-            let mut x = rect.right() - 6.0;
-            // right to left: Reply, React, Edit, Delete; only as many as fit (a narrow thread panel has room for fewer)
-            let mut room = ((rect.width() - 12.0) / 58.0).floor().max(0.0) as usize;
-            let mut hover_button = |ui: &mut egui::Ui, label: &str| {
-                let at = egui::Rect::from_min_size(egui::pos2(x - 54.0, rect.top()), vec2(54.0, h));
-                x -= 58.0;
-                let color = if label == "Delete" { Color32::from_rgb(0xe5, 0x73, 0x73) } else { MUTED }; // the destructive one is tinted
-                ui.put(at, egui::Button::new(RichText::new(label).size(12.0).color(color)).fill(PANEL)).clicked()
-            };
-            let mut take = |wanted: bool| {
-                let ok = wanted && room > 0;
-                if ok {
-                    room -= 1;
-                }
-                ok
-            };
-            if take(threads) && hover_button(ui, "Reply") {
-                open = Some(thread_root(p).to_string());
-            }
-            if take(true) && hover_button(ui, "React") {
-                action.pick_reaction = Some(p.id.clone());
-            }
-            if take(mine) && hover_button(ui, "Edit") {
-                action.edit_start = Some((p.id.clone(), p.message.clone()));
-            }
-            if take(mine) && hover_button(ui, "Delete") {
-                action.delete = Some(p.id.clone());
-            }
-            if take(true) && hover_button(ui, if saved { "Unsave" } else { "Save" }) {
-                action.save = Some(p.id.clone());
-            }
-            if take(true) && hover_button(ui, if p.is_pinned { "Unpin" } else { "Pin" }) {
-                action.pin = Some(p.id.clone());
-            }
+        // the bar stays while its "more" menu is open, even when the pointer is over the menu
+        let menu_id = ui.make_persistent_id(("more-menu", &p.id));
+        let flagged = ui.data(|d| d.get_temp::<bool>(menu_id)).unwrap_or(false);
+        let menu_open = flagged && egui::Popup::is_any_open(ui.ctx());
+        if flagged && !menu_open {
+            ui.data_mut(|d| d.insert_temp(menu_id, false)); // the menu closed
+        }
+        if ui.rect_contains_pointer(rect) || menu_open {
+            quick_bar(ui, p, rect, v, QuickBar { threads, mine, saved, menu_id }, &mut action, &mut open);
         }
     }
     action.thread = open;
     action
+}
+
+/// What the quick bar needs to know about the message.
+struct QuickBar {
+    threads: bool,
+    mine: bool,
+    saved: bool,
+    menu_id: egui::Id,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Tool {
+    Recent(usize),
+    Add,
+    Save,
+    Reply,
+    More,
+}
+
+/// Which tools fit in `room` slots, in the order they are shown: the three most used emoji, add reaction, save, reply, more.
+/// When space is short, the least important go first (recent emoji from the last one, then save, then reply, then add reaction).
+fn bar_tools(room: usize, recent: usize, threads: bool) -> Vec<Tool> {
+    let mut by_priority = vec![Tool::More, Tool::Add];
+    if threads {
+        by_priority.push(Tool::Reply);
+    }
+    by_priority.push(Tool::Save);
+    by_priority.extend((0..recent).map(Tool::Recent));
+    let keep: Vec<Tool> = by_priority.into_iter().take(room).collect();
+    let mut shown: Vec<Tool> = (0..recent).map(Tool::Recent).chain([Tool::Add, Tool::Save, Tool::Reply, Tool::More]).filter(|t| keep.contains(t)).collect();
+    shown.dedup();
+    shown
+}
+
+const BAR_BUTTON: f32 = 28.0;
+
+/// The quick bar that appears on a message under the pointer: most used emoji, add reaction, save, reply, more.
+fn quick_bar(ui: &mut egui::Ui, p: &Post, rect: egui::Rect, v: &PostView, q: QuickBar, action: &mut PostAction, open: &mut Option<String>) {
+    let room = ((rect.width() - 16.0) / BAR_BUTTON).floor().max(0.0) as usize;
+    let tools = bar_tools(room, v.recent.len().min(3), q.threads);
+    if tools.is_empty() {
+        return;
+    }
+    // as tall as the message row allows (a one-line message is short), so the pointer stays inside the row while on the bar
+    let inner = (rect.height() - 2.0).clamp(18.0, 28.0);
+    let size = vec2(tools.len() as f32 * BAR_BUTTON + 6.0, inner + 2.0);
+    let pill = egui::Rect::from_min_size(egui::pos2(rect.right() - 8.0 - size.x, rect.top() + 1.0), size);
+    ui.painter().rect(pill, CornerRadius::same(8), PANEL, Stroke::new(1.0, BORDER), StrokeKind::Inside);
+    let mut more: Option<egui::Response> = None;
+    for (i, tool) in tools.iter().enumerate() {
+        let slot = egui::Rect::from_min_size(pill.min + vec2(3.0 + i as f32 * BAR_BUTTON, 1.0), vec2(BAR_BUTTON, inner));
+        let r = ui.interact(slot, ui.make_persistent_id(("quick", &p.id, i)), Sense::click());
+        if r.hovered() {
+            ui.painter().rect_filled(slot.shrink(1.0), CornerRadius::same(6), RAISED);
+        }
+        let c = slot.center();
+        let ink = if r.hovered() { TEXT } else { MUTED };
+        let hint = match *tool {
+            Tool::Recent(n) => {
+                let name = &v.recent[n];
+                let glyph = emoji::lookup(name).map_or("?", |e| e.glyph.as_str());
+                ui.painter().text(c, Align2::CENTER_CENTER, glyph, FontId::proportional(16.0), TEXT);
+                if r.clicked() {
+                    action.react = Some((p.id.clone(), name.clone()));
+                }
+                format!("React with :{name}:")
+            }
+            Tool::Add => {
+                icon_smile(ui.painter(), c, ink);
+                if r.clicked() {
+                    action.pick_reaction = Some(p.id.clone());
+                }
+                "Add a reaction".to_string()
+            }
+            Tool::Save => {
+                icon_star(ui.painter(), c, if q.saved { ACCENT } else { ink }, q.saved);
+                if r.clicked() {
+                    action.save = Some(p.id.clone());
+                }
+                if q.saved { "Unsave" } else { "Save" }.to_string()
+            }
+            Tool::Reply => {
+                icon_reply(ui.painter(), c, ink);
+                if r.clicked() {
+                    *open = Some(thread_root(p).to_string());
+                }
+                "Reply".to_string()
+            }
+            Tool::More => {
+                icon_dots(ui.painter(), c, ink);
+                if r.clicked() {
+                    ui.data_mut(|d| d.insert_temp(q.menu_id, true));
+                }
+                "More actions".to_string()
+            }
+        };
+        let r = r.on_hover_text(hint);
+        if *tool == Tool::More {
+            more = Some(r);
+        }
+    }
+    if let Some(r) = more {
+        egui::Popup::menu(&r).show(|ui| {
+            ui.set_min_width(150.0);
+            if q.mine && ui.button("Edit").clicked() {
+                action.edit_start = Some((p.id.clone(), p.message.clone()));
+            }
+            if ui.button(if p.is_pinned { "Unpin from channel" } else { "Pin to channel" }).clicked() {
+                action.pin = Some(p.id.clone());
+            }
+            if !p.message.is_empty() && ui.button("Copy text").clicked() {
+                ui.ctx().copy_text(p.message.clone());
+            }
+            if q.mine && ui.add(egui::Button::new(RichText::new("Delete").color(Color32::from_rgb(0xe5, 0x73, 0x73)))).clicked() {
+                action.delete = Some(p.id.clone());
+            }
+        });
+    }
+}
+
+fn icon_smile(p: &egui::Painter, c: egui::Pos2, ink: Color32) {
+    p.circle_stroke(c, 7.0, Stroke::new(1.4, ink));
+    p.circle_filled(c + vec2(-2.6, -1.8), 1.0, ink);
+    p.circle_filled(c + vec2(2.6, -1.8), 1.0, ink);
+    let arc: Vec<egui::Pos2> = (0..=6).map(|i| {
+        let t = i as f32 / 6.0 * std::f32::consts::PI;
+        c + vec2(-t.cos() * 3.8, 1.2 + t.sin() * 2.6)
+    }).collect();
+    p.add(egui::Shape::line(arc, Stroke::new(1.3, ink)));
+}
+
+fn icon_star(p: &egui::Painter, c: egui::Pos2, ink: Color32, filled: bool) {
+    let pts: Vec<egui::Pos2> = (0..10).map(|i| {
+        let a = -std::f32::consts::FRAC_PI_2 + i as f32 * std::f32::consts::PI / 5.0;
+        let r = if i % 2 == 0 { 7.5 } else { 3.2 };
+        c + vec2(a.cos() * r, a.sin() * r + 0.5)
+    }).collect();
+    p.add(egui::Shape::convex_polygon(pts.clone(), if filled { ink } else { Color32::TRANSPARENT }, Stroke::new(1.3, ink)));
+    if !filled {
+        // a star is not convex: draw its outline as a closed line as well so the hollow one is complete
+        let mut closed = pts;
+        closed.push(closed[0]);
+        p.add(egui::Shape::line(closed, Stroke::new(1.3, ink)));
+    }
+}
+
+fn icon_reply(p: &egui::Painter, c: egui::Pos2, ink: Color32) {
+    let s = Stroke::new(1.5, ink);
+    p.add(egui::Shape::line(vec![c + vec2(-3.0, -5.0), c + vec2(-7.0, -1.0), c + vec2(-3.0, 3.0)], s));
+    p.add(egui::Shape::line(vec![c + vec2(-7.0, -1.0), c + vec2(1.0, -1.0), c + vec2(6.0, 1.5), c + vec2(6.5, 6.0)], s));
+}
+
+fn icon_dots(p: &egui::Painter, c: egui::Pos2, ink: Color32) {
+    for dx in [-5.5, 0.0, 5.5] {
+        p.circle_filled(c + vec2(dx, 0.0), 1.6, ink);
+    }
 }
 
 const MAX_POSTS: usize = 500;
@@ -1396,6 +1547,13 @@ struct App {
     attach_stash: HashMap<String, Vec<(std::path::PathBuf, String, u64)>>,
     /// When I last chose a status myself (an answer that was already on its way must not undo it).
     my_status_set: Option<std::time::Instant>,
+    /// My recently used emoji (name, count) and the three the quick bar shows.
+    recent: Vec<(String, u32)>,
+    recent_top: Vec<String>,
+    /// The server's list has been read (only then do we write ours: never overwrite what we have not seen), and a save is waiting.
+    recent_loaded: bool,
+    recent_dirty: bool,
+    recent_saved_at: f64,
     /// Presence of the people I have direct messages with (and anyone the server tells us about, bounded), and when I last asked.
     presence: HashMap<String, Presence>,
     presence_asked: f64,
@@ -1540,6 +1698,11 @@ impl App {
             confirm_chan: None,
             attachments: Vec::new(),
             attach_stash: HashMap::new(),
+            recent: Vec::new(),
+            recent_top: recent::top(&[], 3),
+            recent_loaded: false,
+            recent_dirty: false,
+            recent_saved_at: -100.0,
             my_status_set: None,
             presence: HashMap::new(),
             presence_asked: -1000.0,
@@ -1632,6 +1795,10 @@ impl App {
         self.typing.clear();
         self.presence.clear();
         self.presence_asked = -1000.0;
+        self.recent.clear();
+        self.recent_top = recent::top(&[], 3);
+        self.recent_loaded = false;
+        self.recent_dirty = false;
         self.uploading = 0;
         self.reactions_in_flight = ReactionTracker::default();
         self.row_heights.clear();
@@ -1720,7 +1887,12 @@ impl App {
     fn toggle_reaction(&mut self, post: String, emoji: String) {
         let me = self.my_id().to_string();
         let mine = self.posts.iter().chain(self.thread.iter().flat_map(|t| t.posts.iter())).find(|p| p.id == post).is_some_and(|p| p.metadata.reactions.iter().any(|r| r.user_id == me && r.emoji_name == emoji));
-        let reaction = Reaction { user_id: me, post_id: post, emoji_name: emoji };
+        let reaction = Reaction { user_id: me.clone(), post_id: post, emoji_name: emoji };
+        if !mine {
+            recent::bump(&mut self.recent, &reaction.emoji_name);
+            self.recent_top = recent::top(&self.recent, 3);
+            self.recent_dirty = true; // saved a moment later, once, if the server's list was read
+        }
         self.apply_reaction_everywhere(&reaction, !mine);
         self.reactions_in_flight.begin(&reaction);
         self.cmd(Cmd::React { reaction, add: !mine });
@@ -2360,6 +2532,18 @@ impl App {
                     }
                 }
                 Evt::ReactionChanged(add, r) => self.apply_reaction_everywhere(&r, add),
+                Evt::Recent(l) if self.logged_in => {
+                    self.recent_loaded = true;
+                    // what I used in this session before the answer came is kept on top
+                    let mut merged = l;
+                    for (n, _) in self.recent.iter().rev() {
+                        recent::bump(&mut merged, n);
+                    }
+                    self.recent_dirty |= !self.recent.is_empty(); // what I used before the answer came is saved too
+                    self.recent = merged;
+                    self.recent_top = recent::top(&self.recent, 3);
+                }
+                Evt::Recent(_) => {}
                 Evt::StatusFailed(e) => {
                     self.status = format!("Could not change your status: {e}");
                     self.my_status_set = None;
@@ -2448,6 +2632,7 @@ impl App {
                     self.status.clear();
                     self.teams = t;
                     self.load_flags();
+                    self.cmd(Cmd::Recent);
                     if !self.teams.is_empty() {
                         self.select_team(0);
                     }
@@ -2578,6 +2763,12 @@ impl App {
                 }
                 _ => {}
             }
+        }
+        if self.recent_dirty && self.recent_loaded && self.now - self.recent_saved_at > 2.0 {
+            self.recent_dirty = false;
+            self.recent_saved_at = self.now;
+            let me = self.my_id().to_string();
+            self.cmd(Cmd::SaveRecent(me, recent::to_json(&self.recent)));
         }
         self.flush_lookups();
     }
@@ -2900,7 +3091,7 @@ impl App {
                 });
                 egui::ScrollArea::vertical().id_salt("thread_scroll").stick_to_bottom(true).auto_shrink(false).show(ui, |ui| {
                     egui::Frame::new().inner_margin(Margin::symmetric(18, 12)).show(ui, |ui| {
-                        let view = PostView { names: &self.names, me: &me_id, md: &self.md, prepared: &self.prepared, avatars: &self.avatars, want_avatars: &self.want_avatars, files: &self.files, want_files: &self.want_files, video_len: &self.video_len, video_ok: self.video_ok, seen_files: &self.seen_files, editing: &self.editing, flags: &self.pins.flags, modal_open: sw_open };
+                        let view = PostView { names: &self.names, me: &me_id, md: &self.md, prepared: &self.prepared, avatars: &self.avatars, want_avatars: &self.want_avatars, files: &self.files, want_files: &self.want_files, video_len: &self.video_len, video_ok: self.video_ok, seen_files: &self.seen_files, editing: &self.editing, flags: &self.pins.flags, recent: &self.recent_top, modal_open: sw_open };
                         let mut prev: Option<&Post> = None;
                         for p in th.posts.iter().filter(|p| !p.is_system()) {
                             let grouped = prev.is_some_and(|q| q.user_id == p.user_id && p.create_at.saturating_sub(q.create_at) < 300_000);
@@ -3118,7 +3309,7 @@ impl App {
                 ui.centered_and_justified(|ui| ui.label(RichText::new("Pick a channel to start").size(18.0).color(MUTED)));
                 return;
             }
-            let view = PostView { names: &self.names, me: self.me.as_ref().map_or("", |m| m.id.as_str()), md: &self.md, prepared: &self.prepared, avatars: &self.avatars, want_avatars: &self.want_avatars, files: &self.files, want_files: &self.want_files, video_len: &self.video_len, video_ok: self.video_ok, seen_files: &self.seen_files, editing: &self.editing, flags: &self.pins.flags, modal_open: self.switcher.is_some() || self.viewer.is_some() || self.confirm_delete.is_some() || self.picker.is_some() || self.search.is_some() || self.chan_modal() || self.pins_modal() || self.player.is_some() };
+            let view = PostView { names: &self.names, me: self.me.as_ref().map_or("", |m| m.id.as_str()), md: &self.md, prepared: &self.prepared, avatars: &self.avatars, want_avatars: &self.want_avatars, files: &self.files, want_files: &self.want_files, video_len: &self.video_len, video_ok: self.video_ok, seen_files: &self.seen_files, editing: &self.editing, flags: &self.pins.flags, recent: &self.recent_top, modal_open: self.switcher.is_some() || self.viewer.is_some() || self.confirm_delete.is_some() || self.picker.is_some() || self.search.is_some() || self.chan_modal() || self.pins_modal() || self.player.is_some() };
             egui::ScrollArea::vertical().id_salt("channel_scroll").stick_to_bottom(true).auto_shrink(false).show(ui, |ui| {
                 if self.more_history {
                     ui.vertical_centered(|ui| {
@@ -3596,6 +3787,20 @@ mod tests {
         assert_eq!(Presence::parse("offline"), Presence::Offline);
         assert_eq!(Presence::parse("something new"), Presence::Offline);
         assert_eq!(Presence::parse(""), Presence::Offline);
+    }
+
+    #[test]
+    fn quick_bar_drops_the_least_important_tools_first() {
+        use Tool::*;
+        assert_eq!(bar_tools(7, 3, true), [Recent(0), Recent(1), Recent(2), Add, Save, Reply, More]);
+        assert_eq!(bar_tools(6, 3, true), [Recent(0), Recent(1), Add, Save, Reply, More]);
+        assert_eq!(bar_tools(4, 3, true), [Add, Save, Reply, More]);
+        assert_eq!(bar_tools(3, 3, true), [Add, Reply, More]);
+        assert_eq!(bar_tools(2, 3, true), [Add, More]);
+        assert_eq!(bar_tools(1, 3, true), [More]);
+        assert_eq!(bar_tools(0, 3, true), []);
+        assert_eq!(bar_tools(5, 3, false), [Recent(0), Recent(1), Add, Save, More]); // no thread: no reply
+        assert_eq!(bar_tools(20, 0, true), [Add, Save, Reply, More]);
     }
 
     #[test]
