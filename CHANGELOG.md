@@ -4,6 +4,13 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+### Admin console shell (spec 060, bead mtl-b37.1)
+- New **Admin console** window (profile menu at the bottom of the sidebar, shown only when your server roles allow it): a fixed-size window like Settings, with a left menu of collapsible categories (About, Reporting, User Management, Environment, Site Configuration, Authentication, Integrations, Plugins, Experimental) and one scrolling page on the right. Folding a category or changing page, text size or screen never resizes it. Up/Down move in the menu; the fold state is remembered in the settings file. Enterprise-only pages are not listed.
+- What you see follows the server's `sysconsole_read_*` and `sysconsole_write_*` permissions (the system administrator sees everything); a page you can read but not change says so. Roles are read from `GET /users/me` and `POST /roles/names` on a worker thread at sign-in and when the console opens; permission names are kept in memory only, and a late answer after sign-out is dropped.
+- The pages are placeholders for now (each says what will be there and its bead). Nothing in the console changes the server yet.
+- A shared confirmation dialog for the admin writes to come: names the server, object and effect, the button repeats the verb, Esc or Cancel do nothing, Enter confirms only when the Confirm button has the keyboard focus, optional "type the name to confirm". Not used by any page yet.
+- Settings and the Admin console now share one fixed-size window frame (`settings::shell`).
+
 ### Channel management (spec 061, beads mtl-7c6, mtl-3pp.2)
 - **Rename**: the channel Details window has a Name and type section: change the display name (2 to 64 characters) and the web name (2 to 64 of lowercase letters, digits, `-`, `_`), checked before anything is sent; **Rename...** asks first and names what changes.
 - **Make private / Make public** in the same window, with a confirmation (`PUT /channels/{id}/privacy`). The server's refusal (no permission, default channel) is shown in the window.
