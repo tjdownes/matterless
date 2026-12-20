@@ -1323,6 +1323,8 @@ struct App {
     unread_state: UnreadState,
     /// A jump to a message in progress (link, search result, pinned or saved message).
     jump: Option<permalink::Jump>,
+    /// my own reply just landed in the open thread: scroll its list to the bottom once
+    thread_jump: bool,
     confirm_chan: Option<ChanConfirm>,
     /// Teams (spec 053): the "Join a team" window, the leave confirmation, other teams' (unread, mentions), when they were asked, whether a post in
     /// an unknown channel wants them sooner, and the team to open once the list that holds it arrives (after a join).
@@ -1643,6 +1645,7 @@ impl App {
             notif: NotifState::default(),
             unread_state: UnreadState::default(),
             jump: None,
+            thread_jump: false,
             confirm_chan: None,
             teams_dlg: None,
             confirm_team: None,
@@ -2920,6 +2923,7 @@ impl App {
             {
                 let at = th.posts.partition_point(|x| x.create_at <= p.create_at);
                 th.posts.insert(at, p.clone());
+                self.thread_jump |= mine; // sending jumps to the bottom, even from further up
             }
             apply_reply(&mut self.posts, &mut self.counted_replies, &p);
         }
@@ -2942,6 +2946,7 @@ impl App {
                 }
                 let at = self.posts.partition_point(|x| x.create_at <= p.create_at);
                 self.posts.insert(at, p);
+                self.unread_state.jump |= mine; // sending jumps to the bottom, even from further up (others' posts only stick when already there)
                 if self.posts.len() > self.post_cap {
                     self.posts.remove(0);
                 }
@@ -4340,6 +4345,9 @@ impl App {
                             actions.push(draw_post(ui, p, grouped, &view, &mut ask, false));
                             ui.add_space(self.settings.density.gap(grouped, 12.0));
                             prev = Some(p);
+                        }
+                        if std::mem::take(&mut self.thread_jump) {
+                            ui.scroll_to_cursor(Some(egui::Align::BOTTOM));
                         }
                     });
                 });
