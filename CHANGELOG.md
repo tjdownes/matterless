@@ -5,7 +5,7 @@ All notable changes. Newest first. Update this in every commit that changes beha
 ## Unreleased
 
 ### Transitions (spec 068)
-- Subtle fades: the login and main screens, the message list when you switch channel or team, the thread panel, and dialogs and menus (egui's fade, now 160 ms); the category arrow turns when it folds. Nothing repaints unless a transition is running. New setting Display > **Reduce motion** (off by default) makes all of it instant.
+- Subtle fades: the login and main screens, the message list when you switch channel or team, the thread panel, and dialogs and menus (egui's fade, now 160 ms); the category arrow turns when it folds. Nothing repaints unless a transition is running. New setting Display > **Reduce motion** (off by default) makes all of it instant. Also: dialogs fade their backdrop in and rise 8 px, category folding animates the rows' height, new attachment cards and command notices fade in, a single new message at the bottom fades in, and sidebar rows and the top icons fade their hover highlight.
 
 ### Saved and Pinned windows (spec 066, bead mtl-8k8)
 - Fixed: the Saved window showed rows without content (a message with only a video or picture was an empty line, and nothing but the first line of text was ever shown). The window now draws every message with the same code as the channel (formatted text, pictures, video posters, files, link previews).
