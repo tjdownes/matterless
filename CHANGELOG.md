@@ -14,6 +14,10 @@ All notable changes. Newest first. Update this in every commit that changes beha
 - A **Favorites** section at the top of the sidebar. Right-click a channel or direct message in the sidebar, or use **Favorite** in the channel's top bar. Shared with the web app (the `favorite_channel` preference), loaded once per session (retried at the next refresh if that failed).
 - **Mute** / **Unmute** (same places): a muted channel is dimmed, raises an unread mark only for mentions and sends no desktop notifications. Shared with the web app (the channel's `mark_unread` notification setting). Both changes show at once and are undone, with the server's reason, if it refuses.
 
+### Added (new-messages line, mark as unread)
+- Opening a channel with unread messages shows a **New messages** line before the first one you have not seen and starts the list there, with a **Jump to latest** button. The line stays until you switch channel.
+- **More actions** -> **Mark as unread** makes a message and the newer ones unread; the channel stays unread (badge, line) until you leave it, even while new messages arrive. Marking unread on another device is picked up live.
+
 ### Added (logo)
 - Logo assets in `assets/logo/`: a dashed speech-bubble mark, wordmark (light and dark), one-colour mark, 1024 px app icon master, PNGs from 1024 to 16 px and a macOS `.icns`, with a README on the design, colours and licence. Not yet used by the app itself.
 
