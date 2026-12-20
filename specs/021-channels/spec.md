@@ -1,0 +1,36 @@
+# Feature Specification: Channels and group messages
+
+**Feature Branch**: `feat/channels` (bead `mtl-3pp`)
+**Status**: Implemented, not yet run against a real server (the GUI and the API calls are unchecked end to end).
+
+## User Scenarios & Testing
+
+### User Story 1 - Find and join a channel (Priority: P1)
+Ctrl/Cmd+Shift+L or the sidebar button opens a window listing public channels of this team that I have not joined, with their purpose. Typing filters (server search after a 350 ms pause). **Join** joins, opens the channel and refreshes the sidebar.
+
+**Acceptance Scenarios**:
+1. **Given** the window opens, **Then** "Loading…", then the channels (up to 1000, sorted by name), "No channels to join", or the server's reason.
+2. **Given** I type, **When** I stop for 350 ms, **Then** the server's search for those words replaces the list; an answer for older words or another team is dropped.
+3. **Given** I click Join, **Then** buttons are off until the answer; on success the window closes and the channel opens; on failure the reason shows in the window.
+
+### User Story 2 - Create a channel (P1)
+A tab with name, optional purpose and a Private box. The web name is derived from the name. Success opens the channel; failure (name taken, no permission) shows the server's reason and keeps the form.
+
+### User Story 3 - Leave or archive (P1)
+**Leave** and **Archive** in the top bar of a public or private channel, each behind a confirmation window. Archive asks for the channel's name to be typed. Afterwards the channel leaves the sidebar and town square (else another channel) opens.
+
+### User Story 4 - Group message (P1)
+A tab to search people, pick 2 to 7, and open the group message (`POST /channels/group`, which returns the existing one for the same people).
+
+## Requirements
+
+- **FR-001**: `GET /teams/{t}/channels?page&per_page=200` (up to 5 pages, on its own thread so the worker is not held), `POST /teams/{t}/channels/search`, `POST /channels/{id}/members` then `GET /channels/{id}`, `POST /channels`, `DELETE /channels/{id}/members/{me}`, `DELETE /channels/{id}`, `POST /channels/group`. Ids are checked with `safe_id`; refusals carry the server's `message` (`Client::explain`).
+- **FR-002**: The URL name (`slug`): lowercase `a-z 0-9 _ -`, other runs become one `-`, trimmed of `-` and `_`, 64 characters at most, 2 at least; otherwise a made-up `channel-<hex>`. Display name 1 to 64 characters, purpose at most 250. A name that is taken is refused by the server and shown.
+- **FR-003**: Server text (names, purposes, errors, usernames) is cleaned and length-capped (`clean_to`) and drawn as plain text.
+- **FR-004**: Browse answers are keyed by (team, terms); people answers by the typed words; both dropped if they do not match the window's current ask. Answers after sign-out are ignored; a team switch closes the windows.
+- **FR-005**: Both windows are modals: they are in `chan_modal()`, which feeds `other_modal`, `sw_open` and the posts' `modal_open`, so composer keys, Cmd+K and Cmd+Shift+F do not act through them.
+- **FR-006**: Requests run on the single worker (FIFO), so a channel-list refresh sent earlier is always answered before the answer to a join/leave and cannot bring a left channel back. Leave/Archive removes the channel locally, then refreshes from the server.
+
+## Out of scope (beads)
+
+Archived channels (list, unarchive), live updates of other people's joins/leaves/archives (WebSocket `user_added`, `user_removed`, `channel_deleted` events: the sidebar refreshes on its next reload), adding people to a channel, editing a channel, private channel browsing for admins, more than 1000 channels without a filter, group members shown by name in the sidebar label (the server's display name is used).

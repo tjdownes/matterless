@@ -11,13 +11,16 @@ use tungstenite::{Message, stream::MaybeTlsStream};
 type R<T> = Result<T, Box<dyn Error>>;
 
 /// Ids from the server are 26 letters/digits; refuse anything else before putting it in a URL path or query.
-fn safe_id(id: &str) -> R<&str> {
+pub fn safe_id(id: &str) -> R<&str> {
     if !id.is_empty() && id.len() <= 64 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
         Ok(id)
     } else {
         Err(format!("unexpected id {id:?} from the server").into())
     }
 }
+
+/// How many public channels the browser lists at most (the filter box asks the server beyond that).
+pub const BROWSE_MAX: usize = 1000;
 
 /// Posts per request; a full page means there may be more.
 pub const PAGE: usize = 60;
@@ -424,6 +427,75 @@ impl Client {
         let r = self.agent.delete(format!("{}/api/v4{}", self.base, reaction_path(user, post, emoji)?)).config().http_status_as_error(false).build().header("Authorization", format!("Bearer {}", self.token)).call()?;
         Self::explain(r)?;
         Ok(())
+    }
+
+    /// Send a request that has (`Some`) or has no JSON body and return the JSON answer; a refusal carries the server's own reason.
+    fn call(&self, method: &str, path: &str, body: Option<Value>) -> R<Value> {
+        let url = format!("{}/api/v4{path}", self.base);
+        let auth = format!("Bearer {}", self.token);
+        let r = match (method, body) {
+            ("POST", Some(b)) => self.agent.post(url).config().http_status_as_error(false).build().header("Authorization", auth).send_json(b)?,
+            ("DELETE", None) => self.agent.delete(url).config().http_status_as_error(false).build().header("Authorization", auth).call()?,
+            _ => self.agent.get(url).config().http_status_as_error(false).build().header("Authorization", auth).call()?,
+        };
+        Ok(Self::explain(r)?.body_mut().read_json().unwrap_or_default())
+    }
+
+    /// Public channels of a team (the first `BROWSE_MAX` when `term` is empty, else the server's search for `term`), joined or not.
+    pub fn browse_channels(&self, team: &str, term: &str) -> R<Vec<Channel>> {
+        let team = safe_id(team)?;
+        if !term.is_empty() {
+            return Ok(serde_json::from_value(self.call("POST", &format!("/teams/{team}/channels/search"), Some(json!({"term": term})))?)?);
+        }
+        let mut all: Vec<Channel> = vec![];
+        for page in 0..BROWSE_MAX / 200 {
+            let got: Vec<Channel> = serde_json::from_value(self.call("GET", &format!("/teams/{team}/channels?page={page}&per_page=200"), None)?)?;
+            let full = got.len() >= 200;
+            all.extend(got);
+            if !full {
+                break;
+            }
+        }
+        Ok(all)
+    }
+
+    pub fn join_channel(&self, channel: &str) -> R<Channel> {
+        let channel = safe_id(channel)?;
+        let me = self.me()?;
+        self.call("POST", &format!("/channels/{channel}/members"), Some(json!({"user_id": safe_id(&me.id)?})))?;
+        Ok(serde_json::from_value(self.call("GET", &format!("/channels/{channel}"), None)?)?)
+    }
+
+    pub fn create_channel(&self, team: &str, name: &str, display_name: &str, purpose: &str, private: bool) -> R<Channel> {
+        let body = json!({"team_id": safe_id(team)?, "name": name, "display_name": display_name, "purpose": purpose, "type": if private { "P" } else { "O" }});
+        Ok(serde_json::from_value(self.call("POST", "/channels", Some(body))?)?)
+    }
+
+    pub fn leave_channel(&self, channel: &str) -> R<()> {
+        let me = self.me()?;
+        self.call("DELETE", &format!("/channels/{}/members/{}", safe_id(channel)?, safe_id(&me.id)?), None)?;
+        Ok(())
+    }
+
+    /// Archive (the server's "delete") a channel for everyone.
+    pub fn archive_channel(&self, channel: &str) -> R<()> {
+        self.call("DELETE", &format!("/channels/{}", safe_id(channel)?), None)?;
+        Ok(())
+    }
+
+    /// Open (creating if needed) a group message with 2 to 7 other people.
+    pub fn group_channel(&self, others: &[String]) -> R<Channel> {
+        let me = self.me()?.id;
+        let mut ids: Vec<&str> = vec![safe_id(&me)?];
+        for o in others {
+            if !ids.contains(&safe_id(o)?) {
+                ids.push(o);
+            }
+        }
+        if !(3..=8).contains(&ids.len()) {
+            return Err("A group message needs 2 to 7 other people.".into());
+        }
+        Ok(serde_json::from_value(self.call("POST", "/channels/group", Some(json!(ids)))?)?)
     }
 
     pub fn users_by_ids(&self, ids: &[String]) -> R<Vec<Me>> {

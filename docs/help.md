@@ -92,6 +92,16 @@ In the message box, type `@` and the start of a name (people you have seen in th
 
 Drag files from Finder onto the window: each shows as a chip above the message box (click a chip to remove it). Press **Send** or Enter and the files upload, then the message is posted with them (the text may be empty). Up to 5 files of at most 50 MB each; the server may set a lower limit and will say so. Folders cannot be attached. While files upload (it can take a while for big ones) the message box says so, and you can keep using the app; one file send runs at a time. If something fails, your text and files come back to that channel's message box so you can send again. Files cannot be added to replies in a thread yet, and there is no button or paste for it yet.
 
+## Channels and group messages
+
+Press **Ctrl+Shift+L** (**Cmd+Shift+L** on a Mac) or click **Browse channels…** in the sidebar. The window has three tabs.
+
+- **Browse channels**: public channels of this team that you have not joined, with their purpose. Type to filter (the server searches after a short pause); click **Join** to join and open the channel. Only the first 1000 channels are listed without a filter. Archived channels and private channels you are not in are not shown.
+- **Create a channel**: a name, an optional purpose and a **Private** box. The channel's web name is made from the name (lowercase letters, digits, `-` and `_`; accents and other scripts are dropped, and a name with nothing usable gets a made-up web name). If the name is taken or you may not create channels, the server's reason is shown and your form stays. On success the new channel opens.
+- **New group message**: search people (two or more letters), click to add 2 to 7, then **Start group message**. Starting the same group again opens the existing conversation. A group cannot gain or lose members later.
+
+**Leave** and **Archive** are in the channel's top bar (public and private channels only, not direct or group messages). Leaving asks first and then opens town square (or another channel); a public channel can be joined again from **Browse channels**, a private one only if someone adds you. The server refuses to let you leave the team's default channels (such as town square): its reason is shown. **Archive** closes the channel for everyone and needs the channel's name typed to confirm; you may not have permission, and then the server says so. Un-archiving is not possible from this app. If a request fails, the reason is shown in the window and nothing changes. Other people's joins, leaves and archives show up in your sidebar the next time the list is refreshed (after a reconnect, a switch of team, or your own action).
+
 ## Searching messages
 
 Press **Ctrl+Shift+F** (**Cmd+Shift+F** on a Mac), type what you are looking for and press **Enter**. Results (up to 50, newest first) show the channel, who wrote it, when, and the start of the message. Click one to open its channel (it does not yet scroll to the message). The server understands: `"exact phrase"`, `-word` (leave out), `from:name`, `in:channel-name`, `on:2026-12-19`, `before:2026-12-19` and `after:2026-12-19`. Only channels you are a member of in the current team are searched. **Esc** or a click outside the window closes it. `in:` takes the channel's short name (the part in its address), so a display name with spaces will not match. Press Enter again to repeat a search, for example after an error.
@@ -142,7 +152,7 @@ If the live connection drops (your laptop slept, Wi-Fi changed, the server resta
 
 ## Not supported yet
 
-Sending and saving files, pictures that are only linked in message text, custom server emoji and the emoji picker in the message box, `@mention` highlighting, a notification for messages that arrived while you were offline (they do raise the unread badge), working live updates behind a web proxy (normal requests honour it, the live connection does not yet), a dock/taskbar badge, clicking a notification to open the channel, presence, multiple servers and a light theme. The plan is tracked in beads (`bd list`).
+Sending and saving files, pictures that are only linked in message text, custom server emoji and the emoji picker in the message box, `@mention` highlighting, a notification for messages that arrived while you were offline (they do raise the unread badge), working live updates behind a web proxy (normal requests honour it, the live connection does not yet), a dock/taskbar badge, clicking a notification to open the channel, presence, multiple servers, a light theme, un-archiving or browsing archived channels, and adding or removing people in a channel. The plan is tracked in beads (`bd list`).
 
 ## Troubleshooting
 
