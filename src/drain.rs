@@ -46,7 +46,7 @@ impl App {
                 Evt::Statuses(list) => self.on_statuses(list),
                 Evt::Typing(channel, user, arrived) => self.on_typing(channel, user, arrived),
                 Evt::Caps(c) => self.caps = c,
-                Evt::ActDone(id, what) => { self.act_busy.remove(&(id, what)); }
+                Evt::ActDone(id, what) => { self.burn.act_busy.remove(&(id, what)); }
                 Evt::Revealed(p, server_now) => self.on_revealed(p, server_now),
                 Evt::Notice(text) => self.status = text,
                 Evt::AckChanged(add, a) => self.on_ack_changed(add, a),

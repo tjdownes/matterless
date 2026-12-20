@@ -85,12 +85,12 @@ impl App {
                     let keep_keys = self.comp.as_ref().is_some_and(|c| !c.thread);
                     let env = composer::Env { known: &self.known, md: &self.md, guard: &self.guard };
                     if let Some(ch) = &self.current {
-                        self.send_opts.for_channel(ch);
-                        if !self.send_opts.is_set() && let Some(o) = self.parked_opts.remove(ch) {
-                            self.send_opts = o;
+                        self.send.opts.for_channel(ch);
+                        if !self.send.opts.is_set() && let Some(o) = self.send.parked.remove(ch) {
+                            self.send.opts = o;
                         }
                     }
-                    let mut core = composer::Core { id, draft: &mut self.draft, atts: &mut self.attachments, hint: &hint, preview: self.preview[0], format_on: self.settings.format_bar, keep_keys, modal: any_modal || self.pickers > 0, focused, compact: false, env, send: (self.caps.priority_or_burn() || self.send_opts.is_set()).then_some((&self.caps, &mut self.send_opts)) };
+                    let mut core = composer::Core { id, draft: &mut self.draft, atts: &mut self.attachments, hint: &hint, preview: self.preview[0], format_on: self.settings.format_bar, keep_keys, modal: any_modal || self.pickers > 0, focused, compact: false, env, send: (self.caps.priority_or_burn() || self.send.opts.is_set()).then_some((&self.caps, &mut self.send.opts)) };
                     let shown = composer::show(ui, &mut core);
                     fa.retry.extend(shown.retry);
                     let bar = shown.bar;
@@ -177,9 +177,9 @@ impl App {
             self.status = if gate == attach::Gate::Uploading { attach::STILL } else { attach::FAILED_FILE }.into();
         } else if send && !self.attachments.is_empty() && self.cmdst.is_command(&self.draft) {
             self.status = "A command cannot carry files. Remove the attachments first.".into();
-        } else if send && let Some(why) = self.send_opts.missing(&self.caps) {
+        } else if send && let Some(why) = self.send.opts.missing(&self.caps) {
             self.status = why.into(); // nothing is sent, the text and the chips stay
-        } else if send && self.current.as_ref().is_some_and(|ch| self.in_flight_opts.values().any(|(c, o, at)| c == ch && o.burn && at.elapsed() < std::time::Duration::from_secs(60))) {
+        } else if send && self.current.as_ref().is_some_and(|ch| self.send.in_flight.values().any(|(c, o, at)| c == ch && o.burn && at.elapsed() < std::time::Duration::from_secs(60))) {
             self.status = "Wait for the burn-on-read message to be sent first.".into();
         } else if send && (!self.draft.trim().is_empty() || !self.attachments.is_empty())
             && let Some(ch) = self.current.clone() {
@@ -190,11 +190,11 @@ impl App {
                 if files.is_empty() && self.try_command(&ch, "", &msg) {
                     // sent as a command, not as a post
                 } else {
-                    let opts = std::mem::take(&mut self.send_opts);
-                    self.next_send_id += 1;
-                    let send_id = self.next_send_id;
+                    let opts = std::mem::take(&mut self.send.opts);
+                    self.send.next_id += 1;
+                    let send_id = self.send.next_id;
                     if opts.is_set() {
-                        self.in_flight_opts.insert(send_id, (ch.clone(), opts.clone(), std::time::Instant::now()));
+                        self.send.in_flight.insert(send_id, (ch.clone(), opts.clone(), std::time::Instant::now()));
                     }
                     self.cmd(Cmd::Send { channel: ch, root: String::new(), msg, files, opts, send_id });
                 }

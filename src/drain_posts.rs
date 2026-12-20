@@ -7,7 +7,7 @@ use super::*;
 
 impl App {
     pub(crate) fn on_post_sent(&mut self, p: Post, send_id: u64) {
-        if let Some((_, o, _)) = self.in_flight_opts.remove(&send_id)
+        if let Some((_, o, _)) = self.send.in_flight.remove(&send_id)
             && let Some(warn) = priority::unapplied(&o, &p)
         {
             self.status = warn;
@@ -22,7 +22,7 @@ impl App {
         // the configured duration); only for a post that is still here and not burned already
         let here = self.posts.iter().chain(self.thread.iter().flat_map(|t| t.posts.iter())).any(|x| x.id == p.id);
         let left = priority::remaining_ms(p.metadata.expire_at, server_now, i64::from(self.caps.burn_secs) * 1000);
-        if here && !self.burned.contains(&p.id) && self.start_burn(&p.id, left) {
+        if here && !self.burn.burned.contains(&p.id) && self.start_burn(&p.id, left) {
             self.on_edited(*p);
         }
     }

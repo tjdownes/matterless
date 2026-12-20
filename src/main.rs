@@ -568,21 +568,10 @@ struct App {
     preview: [bool; 2],
     box_ids: [Option<egui::Id>; 2],
     reactions_in_flight: ReactionTracker,
-    /// What the server offers for priority and burn-on-read, what the channel box will send with its text, and what the last send carried
-    /// (put back when the send fails, so a burn-on-read message is never quietly sent as a plain one).
+    /// What the server offers for priority and burn-on-read.
     caps: priority::Caps,
-    send_opts: priority::SendOpts,
-    /// Sends not yet answered: the channel and the settings of each, by send number (so each failure restores exactly its own).
-    in_flight_opts: HashMap<u64, (String, priority::SendOpts, std::time::Instant)>,
-    next_send_id: u64,
-    /// Burn-on-read messages burned or timed out this session: a refetch must not show them again.
-    burned: HashSet<String>,
-    /// Settings of sends that failed, per channel: they come back when that channel's box is shown again.
-    parked_opts: HashMap<String, priority::SendOpts>,
-    /// Burn-on-read messages I opened here: when each burns for me (a local monotonic deadline), and the posts whose acknowledge / reveal /
-    /// burn request is still out (a second click is ignored).
-    burns: HashMap<String, priority::Deadline>,
-    act_busy: HashMap<(String, &'static str), std::time::Instant>,
+    send: priority::SendState,
+    burn: priority::BurnState,
     /// The text of messages with an edit in flight, to put back if the server refuses.
     edit_backup: HashMap<String, String>,
     /// Unsaved editor text kept when the channel or team is switched, by post id, offered again when that message is edited.
@@ -762,7 +751,7 @@ enum Hit {
 /// place (the main list only).
 macro_rules! post_view {
     ($app:ident, $modal_open:expr, $inline_ok:expr, $inline:expr) => {
-        PostView { twelve: $app.settings.is_12h(&$app.lang), always_time: $app.settings.always_timestamps, names: &$app.names, me: $app.me.as_ref().map_or("", |m| m.id.as_str()), md: &$app.md, prepared: &$app.prepared, known: &$app.known, known_gen: $app.known_gen, guard: &$app.guard, avatars: &$app.avatars, want_avatars: &$app.want_avatars, files: &$app.files, want_files: &$app.want_files, now: $app.now, video_len: &$app.video_len, video_ok: $app.video_ok, seen_files: &$app.seen_files, previews: &$app.preview_ok, custom: &$app.custom, editing: &$app.editing, flags: &$app.pins.flags, recent: &$app.recent_top, modal_open: $modal_open, permalink: permalink::parts(&$app.server, $app.teams.get($app.team)), reveal: $app.jump.as_ref().and_then(|j| j.mark($app.now)), inline_ok: $inline_ok, inline: $inline, lean: false, burns: &$app.burns }
+        PostView { twelve: $app.settings.is_12h(&$app.lang), always_time: $app.settings.always_timestamps, names: &$app.names, me: $app.me.as_ref().map_or("", |m| m.id.as_str()), md: &$app.md, prepared: &$app.prepared, known: &$app.known, known_gen: $app.known_gen, guard: &$app.guard, avatars: &$app.avatars, want_avatars: &$app.want_avatars, files: &$app.files, want_files: &$app.want_files, now: $app.now, video_len: &$app.video_len, video_ok: $app.video_ok, seen_files: &$app.seen_files, previews: &$app.preview_ok, custom: &$app.custom, editing: &$app.editing, flags: &$app.pins.flags, recent: &$app.recent_top, modal_open: $modal_open, permalink: permalink::parts(&$app.server, $app.teams.get($app.team)), reveal: $app.jump.as_ref().and_then(|j| j.mark($app.now)), inline_ok: $inline_ok, inline: $inline, lean: false, burns: &$app.burn.burns }
     };
 }
 pub(crate) use post_view as view_of; // for `pins.rs`, declared before the macro (the module `post_view` has the same name)
@@ -952,13 +941,8 @@ impl App {
             box_ids: [None; 2],
             reactions_in_flight: ReactionTracker::default(),
             caps: Default::default(),
-            send_opts: Default::default(),
-            in_flight_opts: HashMap::new(),
-            parked_opts: HashMap::new(),
-            burns: HashMap::new(),
-            act_busy: HashMap::new(),
-            next_send_id: 0,
-            burned: HashSet::new(),
+            send: Default::default(),
+            burn: Default::default(),
             edit_backup: HashMap::new(),
             edit_stash: HashMap::new(),
             deleted: Default::default(),
@@ -1091,8 +1075,10 @@ impl App {
         self.comp_dismissed = None;
         (self.comp_remote, self.comp_sent, self.comp_due) = (None, None, None);
         self.announce = Default::default();
-        (self.caps, self.send_opts) = Default::default();
-        (self.in_flight_opts, self.parked_opts, self.burns, self.act_busy, self.burned, self.unburned, self.burn_files) = Default::default();
+        self.caps = Default::default();
+        (self.send.opts, self.send.in_flight, self.send.parked) = Default::default(); // (`next_id` goes on counting)
+        self.burn = Default::default();
+        (self.unburned, self.burn_files) = Default::default();
         self.typing_sent = (String::new(), -100.0);
         self.jump = None;
         self.confirm_chan = None;
@@ -2185,12 +2171,12 @@ impl App {
     /// A post is gone (deleted, burned, or its time ran out): out of every list and cache. A burn-on-read message I had opened is announced.
     fn drop_post(&mut self, id: String, event_root: String) {
         let gone = self.posts.iter().chain(self.thread.iter().flat_map(|t| t.posts.iter())).find(|p| p.id == id).cloned();
-        let was_open = self.burns.remove(&id).is_some();
+        let was_open = self.burn.burns.remove(&id).is_some();
         if let Some(p) = gone.filter(priority::is_burn) {
-            if self.burned.len() > 5000 {
-                self.burned.clear();
+            if self.burn.burned.len() > 5000 {
+                self.burn.burned.clear();
             }
-            self.burned.insert(id.clone());
+            self.burn.burned.insert(id.clone());
             if was_open {
                 self.announce_flip = !self.announce_flip;
                 self.announce = (p.channel_id.clone(), format!("Message burned{}", if self.announce_flip { "\u{200b}" } else { "" }));
@@ -2236,25 +2222,25 @@ impl App {
 
     /// Messages whose time ran out are dropped, and a repaint is asked for the next one.
     fn sweep_burns(&mut self, ctx: &egui::Context) {
-        let gone: Vec<String> = self.burns.iter().filter(|(_, d)| d.left_ms() <= 0).map(|(k, _)| k.clone()).collect();
+        let gone: Vec<String> = self.burn.burns.iter().filter(|(_, d)| d.left_ms() <= 0).map(|(k, _)| k.clone()).collect();
         for id in gone {
             self.drop_post(id, String::new());
         }
-        if let Some(next) = self.burns.values().map(priority::Deadline::left_ms).min() {
+        if let Some(next) = self.burn.burns.values().map(priority::Deadline::left_ms).min() {
             ctx.request_repaint_after(std::time::Duration::from_millis(next.unsigned_abs().min(1000)));
         }
     }
 
     /// Start the clock of a message I opened. False (and nothing shown) when too many are open: expired ones are cleared first.
     fn start_burn(&mut self, id: &str, left_ms: i64) -> bool {
-        if self.burns.len() >= 500 {
-            self.burns.retain(|_, d| d.left_ms() > 0);
+        if self.burn.burns.len() >= 500 {
+            self.burn.burns.retain(|_, d| d.left_ms() > 0);
         }
-        if self.burns.len() >= 500 {
+        if self.burn.burns.len() >= 500 {
             self.status = "Too many burn-on-read messages are open: wait for some to burn.".into();
             return false;
         }
-        self.burns.insert(id.to_string(), priority::Deadline::after_ms(left_ms));
+        self.burn.burns.insert(id.to_string(), priority::Deadline::after_ms(left_ms));
         true
     }
 
@@ -2262,10 +2248,10 @@ impl App {
     fn begin_act(&mut self, post: &str, what: &'static str) -> bool {
         let now = std::time::Instant::now();
         let key = (post.to_string(), what);
-        if self.act_busy.get(&key).is_some_and(|t| now.duration_since(*t) < std::time::Duration::from_secs(30)) {
+        if self.burn.act_busy.get(&key).is_some_and(|t| now.duration_since(*t) < std::time::Duration::from_secs(30)) {
             return false;
         }
-        self.act_busy.insert(key, now);
+        self.burn.act_busy.insert(key, now);
         true
     }
 
@@ -2307,10 +2293,10 @@ impl App {
         let me = self.my_id().to_string();
         let seal = |p: &mut Post| {
             self.note_burn_files(p);
-            priority::seal_if_burn(p, &me, &self.burns);
+            priority::seal_if_burn(p, &me, &self.burn.burns);
         };
         let list = |v: &mut Vec<Post>| {
-            v.retain(|p| !self.burned.contains(&p.id));
+            v.retain(|p| !self.burn.burned.contains(&p.id));
             v.iter_mut().for_each(seal);
         };
         match e {
@@ -2986,11 +2972,11 @@ mod tests {
             assert_eq!(text(e), (String::new(), 0));
         }
         // open here: kept; burned this session: not listed again
-        app.burns.insert("a".into(), priority::Deadline::after_ms(60_000));
+        app.burn.burns.insert("a".into(), priority::Deadline::after_ms(60_000));
         let mut e = Evt::Posts("c".into(), vec![burn_post("a", "u-ann", "secret")]);
         app.seal_event(&mut e);
         assert_eq!(text(&e).0, "secret");
-        app.burned.insert("a".into());
+        app.burn.burned.insert("a".into());
         let mut e = Evt::Posts("c".into(), vec![burn_post("a", "u-ann", "secret")]);
         app.seal_event(&mut e);
         assert!(matches!(e, Evt::Posts(_, v) if v.is_empty()));
@@ -2999,7 +2985,7 @@ mod tests {
     #[test]
     fn dropping_a_burn_post_clears_the_viewer_the_player_and_the_caches() {
         let mut app = burn_app();
-        app.burns.insert("a".into(), priority::Deadline::after_ms(60_000));
+        app.burn.burns.insert("a".into(), priority::Deadline::after_ms(60_000));
         app.posts = vec![burn_post("a", "u-ann", "secret")];
         let file = app.posts[0].metadata.files[0].clone();
         app.viewer = Some(file.clone());
@@ -3009,7 +2995,7 @@ mod tests {
         app.drop_post("a".into(), String::new());
         assert!(app.posts.is_empty() && app.viewer.is_none() && app.player.is_none());
         assert!(!app.files.contains_key("f-1") && app.prepared.borrow().is_empty());
-        assert!(app.burned.contains("a") && !app.burns.contains_key("a"));
+        assert!(app.burn.burned.contains("a") && !app.burn.burns.contains_key("a"));
         assert!(app.announce.1.starts_with("Message burned"));
         // a second drop (the live echo) announces nothing new
         app.announce = Default::default();
@@ -3055,10 +3041,10 @@ mod tests {
         app.current = Some("c-engineering".into());
         let opts = priority::SendOpts { channel: "c-engineering".into(), burn: true, ..Default::default() };
         let old = std::time::Instant::now().checked_sub(std::time::Duration::from_secs(61)).unwrap();
-        app.in_flight_opts.insert(1, ("c-engineering".into(), opts, old));
-        let blocked = |a: &App| a.current.as_ref().is_some_and(|ch| a.in_flight_opts.values().any(|(c, o, at)| c == ch && o.burn && at.elapsed() < std::time::Duration::from_secs(60)));
+        app.send.in_flight.insert(1, ("c-engineering".into(), opts, old));
+        let blocked = |a: &App| a.current.as_ref().is_some_and(|ch| a.send.in_flight.values().any(|(c, o, at)| c == ch && o.burn && at.elapsed() < std::time::Duration::from_secs(60)));
         assert!(!blocked(&app), "an answer that never came stops blocking after 60 s");
-        app.in_flight_opts.get_mut(&1).unwrap().2 = std::time::Instant::now();
+        app.send.in_flight.get_mut(&1).unwrap().2 = std::time::Instant::now();
         assert!(blocked(&app));
     }
 
@@ -3067,7 +3053,7 @@ mod tests {
         let mut app = burn_app();
         let burn = priority::SendOpts { channel: "c-engineering".into(), burn: true, ..Default::default() };
         let plain: Post = serde_json::from_value(serde_json::json!({"id": "n1", "user_id": "u-tj", "channel_id": "c-engineering", "message": "secret"})).unwrap();
-        app.in_flight_opts.insert(7, ("c-engineering".into(), burn.clone(), std::time::Instant::now()));
+        app.send.in_flight.insert(7, ("c-engineering".into(), burn.clone(), std::time::Instant::now()));
         app.events.send(Evt::Posted(plain, 7));
         app.drain();
         assert!(app.status.contains("did not apply burn-on-read"));
@@ -3075,7 +3061,7 @@ mod tests {
         // an honoured send says nothing
         app.status.clear();
         app.unburned = None;
-        app.in_flight_opts.insert(8, ("c-engineering".into(), burn, std::time::Instant::now()));
+        app.send.in_flight.insert(8, ("c-engineering".into(), burn, std::time::Instant::now()));
         app.events.send(Evt::Posted(burn_post("n2", "u-tj", "x"), 8));
         app.drain();
         assert!(app.status.is_empty() && app.unburned.is_none());
@@ -3091,22 +3077,22 @@ mod tests {
         app.current = Some("c-engineering".into());
         let burn = priority::SendOpts { channel: "c-engineering".into(), burn: true, ..Default::default() };
         let urgent = priority::SendOpts { channel: "c-engineering".into(), prio: priority::Prio { level: priority::Level::Urgent, ..Default::default() }, ..Default::default() };
-        app.in_flight_opts.insert(1, ("c-engineering".into(), burn.clone(), std::time::Instant::now()));
-        app.in_flight_opts.insert(2, ("c-design".into(), urgent.clone(), std::time::Instant::now()));
+        app.send.in_flight.insert(1, ("c-engineering".into(), burn.clone(), std::time::Instant::now()));
+        app.send.in_flight.insert(2, ("c-design".into(), urgent.clone(), std::time::Instant::now()));
         let fail = |id| Evt::SendFailed { channel: if id == 1 { "c-engineering" } else { "c-design" }.into(), root: String::new(), msg: "x".into(), files: vec![], error: "no".into(), send_id: id };
         // the first failure goes back into the open box, the second (another channel) is parked for it
         app.events.send(fail(2));
         app.events.send(fail(1));
         app.drain();
-        assert!(app.send_opts.burn);
-        assert_eq!(app.parked_opts.get("c-design"), Some(&urgent));
-        assert!(app.in_flight_opts.is_empty());
+        assert!(app.send.opts.burn);
+        assert_eq!(app.send.parked.get("c-design"), Some(&urgent));
+        assert!(app.send.in_flight.is_empty());
         // a post answered for one send leaves the other alone
-        app.in_flight_opts.insert(3, ("c-engineering".into(), burn, std::time::Instant::now()));
-        app.in_flight_opts.insert(4, ("c-engineering".into(), urgent, std::time::Instant::now()));
+        app.send.in_flight.insert(3, ("c-engineering".into(), burn, std::time::Instant::now()));
+        app.send.in_flight.insert(4, ("c-engineering".into(), urgent, std::time::Instant::now()));
         app.events.send(Evt::Posted(burn_post("n", "u-tj", "x"), 3));
         app.drain();
-        assert!(app.in_flight_opts.contains_key(&4) && !app.in_flight_opts.contains_key(&3));
+        assert!(app.send.in_flight.contains_key(&4) && !app.send.in_flight.contains_key(&3));
     }
 
     /// Row and section menus stay shut under any window; a closed conversation leaves the categories' rows too, and a message opens it again.
@@ -3372,7 +3358,7 @@ mod tests {
                 for (what, o) in [("burn", a), ("priority", b)] {
                     let (on, off) = (o.clone(), priority::SendOpts { channel: demo::MAIN.into(), ..Default::default() });
                     let (from, to) = if set { (off, on) } else { (on, off) };
-                    let (rec, busy) = toggle_run(up, |a| a.send_opts = from.clone(), |a| a.send_opts = to.clone());
+                    let (rec, busy) = toggle_run(up, |a| a.send.opts = from.clone(), |a| a.send.opts = to.clone());
                     smooth(&format!("{what} chip {} scrolled_up={up}", if set { "set" } else { "cleared" }), &rec, busy, up);
                 }
             }
