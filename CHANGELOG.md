@@ -4,6 +4,9 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+### Added (own status)
+- Click the dot on your picture (bottom of the sidebar) to set Online, Away, Do not disturb or Offline.
+
 ### Added (presence)
 - Direct-message rows show whether the person is online (green), away (amber), do not disturb (red) or offline (grey ring), refreshed every minute and when the server pushes a change; hover a dot for its meaning.
 

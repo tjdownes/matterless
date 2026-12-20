@@ -22,4 +22,4 @@ Each direct-message row in the sidebar shows a dot: green filled = online, amber
 
 ## Out of scope
 
-Presence in the message list, in the people search and the quick switcher, setting my own status, custom status, "last seen".
+Presence in the message list, in the people search and the quick switcher, setting my own status (done: spec 021), custom status, "last seen".
