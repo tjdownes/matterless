@@ -196,3 +196,27 @@ fn thread_lays_out_only_nearby_replies() {
     let laid = app.thread_heights.laid;
     assert!(laid > 0 && laid <= 60, "{laid} of 600 replies laid out");
 }
+
+/// The sidebar paints only the rows near the view: shapes in the frame do not grow with the number of channels.
+#[test]
+fn sidebar_paints_only_nearby_rows() {
+    let shapes = |extra: usize| {
+        let ctx = egui::Context::default();
+        let mut app = app_with(&ctx, 0);
+        app.current = None;
+        for n in 0..extra {
+            app.channels.push(serde_json::from_value(serde_json::json!({"id": id("x", n), "display_name": format!("Extra {n}"), "name": format!("ex{n}"), "type": "O"})).unwrap());
+        }
+        let mut t = 1.0;
+        let mut count = 0;
+        for _ in 0..3 {
+            t += 0.016;
+            let mut out = ctx.run_ui(input(t, 1280.0), |ui| app.main_ui(ui));
+            out.textures_delta.clear();
+            count = out.shapes.len();
+        }
+        count
+    };
+    let (small, big) = (shapes(0), shapes(3000));
+    assert!(big < small + 40, "{small} shapes with 800 channels, {big} with 3800");
+}
