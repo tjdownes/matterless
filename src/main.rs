@@ -1835,8 +1835,8 @@ impl App {
         let mut more = false;
         let resp = crate::dialog::Dialog::new("post-search", "Search messages").size(crate::dialog::Size::Large).show(ui, |ui, dlg| {
             dlg.body(ui, |ui, _| {
-                let r = crate::kit::search_field(ui, edit_id, &mut s.query, "Search messages", 200);
-                r.request_focus();
+                let r = crate::kit::search_field(ui, edit_id, &mut s.query, "Search messages", usize::MAX);
+                crate::kit::focus_if_free(ui, &r);
                 ui.label(crate::kit::caption("from:user  in:channel  on: before: after: (YYYY-MM-DD)  -exclude  \"phrase\"  word*  #tag"));
                 if let Some(p) = searchq::problem(&s.query) {
                     crate::kit::banner(ui, crate::kit::Tone::Warn, &p);
@@ -1988,10 +1988,10 @@ impl App {
         sw.sel = sw.sel.min(rows.len().saturating_sub(1));
         let mut chosen = enter.then(|| rows.get(sw.sel).copied()).flatten();
 
-        let resp = crate::dialog::Dialog::new("switcher", "Jump to").subtitle("Up and Down move, Enter opens").show(ui, |ui, dlg| {
+        let resp = crate::dialog::Dialog::new("switcher", "Find channels").subtitle("Type to find a channel or person. Up and Down browse, Enter opens.").show(ui, |ui, dlg| {
             dlg.body(ui, |ui, _| {
-                let r = crate::kit::search_field(ui, ui.make_persistent_id("switcher-q"), &mut sw.query, "Jump to a channel or person", 100);
-                r.request_focus();
+                let r = crate::kit::search_field(ui, ui.make_persistent_id("switcher-q"), &mut sw.query, "Jump to a channel or person", usize::MAX);
+                crate::kit::focus_if_free(ui, &r);
                 for (n, h) in rows.iter().enumerate() {
                     let first_person = matches!(h, Hit::Person(_)) && (n == 0 || matches!(rows[n - 1], Hit::Chan(_)));
                     if first_person {

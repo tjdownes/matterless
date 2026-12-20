@@ -400,7 +400,7 @@ impl App {
             _ => String::new(),
         };
         let sub = format!("{}{count}", kind_text(&ch.kind));
-        let resp = crate::dialog::Dialog::new("details", &title).subtitle(&sub).size(crate::dialog::Size::Large).show(ui, |ui, dlg| {
+        let resp = crate::dialog::Dialog::new("details", &title).keep_on_backdrop().subtitle(&sub).size(crate::dialog::Size::Large).show(ui, |ui, dlg| {
             dlg.body(ui, |ui, area| {
                 egui::ScrollArea::vertical().max_height(area.y).auto_shrink([false, false]).show(ui, |ui| {
                 ui.set_width(area.x - 12.0);
@@ -430,7 +430,15 @@ impl App {
                     Some(Ok(r)) => {
                         egui::ScrollArea::vertical().id_salt("details-members").max_height(220.0).auto_shrink([false, true]).show(ui, |ui| {
                             for p in &r.rows {
-                                crate::kit::list_row(ui, &p.name, 36.0, false, |ui| {
+                                crate::kit::list_row(ui, &p.name, 36.0, false, |ui, row| {
+                                    row.actions(ui, |ui| {
+                                        if p.id == me {
+                                            ui.label(RichText::new("(you)").size(12.0).color(pal().faint));
+                                        } else if editable && crate::kit::secondary(ui, "Remove", !d.member_busy) {
+                                            ask_remove = Some(p.clone());
+                                        }
+                                    });
+                                    row.text(ui, |ui| {
                                     let (rect, _) = ui.allocate_exact_size(vec2(12.0, 12.0), Sense::hover());
                                     let (c, dot) = (rect.center(), ui.painter());
                                     match presence.get(&p.id) {
@@ -445,15 +453,7 @@ impl App {
                                     if who.clicked() {
                                         view_profile = Some(p.id.clone());
                                     }
-                                    if p.id == me {
-                                        ui.label(RichText::new("(you)").size(12.0).color(pal().faint));
-                                    } else if editable {
-                                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                            if crate::kit::secondary(ui, "Remove", !d.member_busy) {
-                                                ask_remove = Some(p.clone());
-                                            }
-                                        });
-                                    }
+                                    });
                                 });
                             }
                         });
@@ -527,13 +527,13 @@ impl App {
                         _ => HashSet::new(),
                     };
                     for u in d.found.iter().filter(|u| u.id != me && !listed.contains(u.id.as_str()) && safe_id(&u.id).is_ok()).take(6) {
-                        crate::kit::list_row(ui, &u.username, 36.0, false, |ui| {
-                            ui.add(egui::Label::new(RichText::new(clean_name(&u.username)).color(pal().text)).truncate());
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        crate::kit::list_row(ui, &u.username, 36.0, false, |ui, row| {
+                            row.actions(ui, |ui| {
                                 if crate::kit::secondary(ui, "Add", !d.member_busy) {
                                     add = Some(u.clone());
                                 }
                             });
+                            row.text(ui, |ui| drop(ui.add(egui::Label::new(RichText::new(clean_name(&u.username)).color(pal().text)).truncate())));
                         });
                     }
                 }

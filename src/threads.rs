@@ -374,24 +374,26 @@ impl App {
                 } else if t.rows.is_empty() {
                     crate::kit::empty_state(ui, crate::icons::Icon::Threads, "You follow no threads. Open a thread and click Follow, or reply in one.");
                 } else {
-                    egui::ScrollArea::vertical().max_height(area.y).auto_shrink([false, true]).show(ui, |ui| {
+                    egui::ScrollArea::vertical().max_height(crate::kit::list_height(ui, if t.error.is_some() { crate::kit::BANNER_H } else { 0.0 }).min(area.y)).auto_shrink([false, true]).show(ui, |ui| {
                         for r in &t.rows {
                             let who = self.names.get(&r.author).map_or_else(|| "…".to_string(), |n| clean_name(n));
                             let chan = self.channels.iter().find(|c| c.id == r.channel).map_or_else(|| "another channel".to_string(), |c| clean_name(&self.label(c)));
                             let time = when(r.last_reply_at).map(|d| crate::settings::format_date_time(&d, self.settings.is_12h(&self.lang), false)).unwrap_or_default();
                             let replies = if r.replies == 1 { "1 reply".to_string() } else { format!("{} replies", r.replies) };
                             let mark = if r.unread > 0 { "● " } else { "" };
-                            let hit = crate::kit::list_row(ui, &clean_to(&r.text, 80), 56.0, false, |ui| {
-                                ui.vertical(|ui| {
-                                    ui.spacing_mut().item_spacing.y = 2.0;
-                                    let head = format!("{mark}{who}  ·  {chan}  ·  {replies}  ·  {time}");
-                                    ui.add(egui::Label::new(RichText::new(head).size(crate::kit::CAPTION).color(if r.unread > 0 { pal().accent } else { pal().muted })).truncate());
-                                    ui.add(egui::Label::new(RichText::new(&r.text).color(pal().text)).truncate());
-                                });
-                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                    if crate::kit::secondary(ui, "Unfollow", true) {
+                            let hit = crate::kit::list_row(ui, &clean_to(&r.text, 80), 56.0, false, |ui, row| {
+                                row.actions(ui, |ui| {
+                                    if crate::kit::secondary_tip(ui, "Unfollow", true, "Stop following this thread") {
                                         unfollow = Some(r.id.clone());
                                     }
+                                });
+                                row.text(ui, |ui| {
+                                    ui.vertical(|ui| {
+                                        ui.spacing_mut().item_spacing.y = 2.0;
+                                        let head = format!("{mark}{who}  ·  {chan}  ·  {replies}  ·  {time}");
+                                        ui.add(egui::Label::new(RichText::new(head).size(crate::kit::CAPTION).color(if r.unread > 0 { pal().accent } else { pal().muted })).truncate());
+                                        ui.add(egui::Label::new(RichText::new(&r.text).color(pal().text)).truncate());
+                                    });
                                 });
                             });
                             hit.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{}{who}, {chan}, {replies}, {time}: {}", if r.unread > 0 { "unread, " } else { "" }, clean_to(&r.text, 160))));

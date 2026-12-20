@@ -396,7 +396,7 @@ impl App {
         let recent = self.cstat.recent.clone();
         let (mut save, mut pick, mut cancel) = (false, false, false);
         let picking = self.picker.is_some();
-        let resp = crate::dialog::Dialog::new("custom-status", "Set a custom status").actions().show(ui, |ui, dlg| {
+        let resp = crate::dialog::Dialog::new("custom-status", "Set a custom status").keep_on_backdrop().actions().show(ui, |ui, dlg| {
             dlg.body(ui, |ui, _| {
                 ui.label(crate::kit::caption("Status"));
                 ui.horizontal(|ui| {
@@ -420,7 +420,7 @@ impl App {
                     crate::kit::section_header(ui, "Recent");
                     for (e, t) in &recent {
                         let l = [glyph(e), t.as_str()].iter().filter(|s| !s.is_empty()).copied().collect::<Vec<_>>().join(" ");
-                        if crate::kit::list_row(ui, &l, 36.0, false, |ui| drop(ui.add(egui::Label::new(l.as_str()).truncate()))).clicked() && !d.saving {
+                        if crate::kit::list_row(ui, &l, 36.0, false, |ui, row| row.text(ui, |ui| drop(ui.add(egui::Label::new(l.as_str()).truncate())))).clicked() && !d.saving {
                             d.emoji = e.clone();
                             d.text = t.clone();
                         }

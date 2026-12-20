@@ -69,7 +69,7 @@ impl App {
                     ui.add_space(4.0);
                 }
                 ui.label(RichText::new(if from_command { "It would open this site in your browser:" } else { "But it opens this site:" }).color(pal().muted));
-                ui.label(RichText::new(clean_to(&site, 120)).strong().color(pal().warn_text));
+                ui.label(RichText::new(crate::kit::middle(&clean_to(&site, 400), 60)).strong().color(pal().warn_text));
                 ui.add(egui::Label::new(RichText::new(clean_to(&dest, 400)).size(12.0).color(pal().faint)).wrap());
             });
             dlg.footer(ui, |ui| {

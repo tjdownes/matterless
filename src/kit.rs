@@ -37,24 +37,30 @@ pub fn rule(ui: &mut egui::Ui, width: f32) {
     ui.painter().rect_filled(r, 0.0, pal().border);
 }
 
-fn action(ui: &mut egui::Ui, label: &str, enabled: bool, fill: Color32, text: Color32, stroke: Stroke) -> bool {
+fn action(ui: &mut egui::Ui, label: &str, enabled: bool, fill: Color32, text: Color32, stroke: Stroke, tip: &str) -> bool {
     let b = egui::Button::new(RichText::new(label).color(text).strong()).fill(fill).stroke(stroke).corner_radius(RADIUS).min_size(vec2(72.0, CONTROL_H));
-    ui.add_enabled(enabled, b).clicked()
+    let r = ui.add_enabled(enabled, b);
+    if tip.is_empty() { r.clicked() } else { r.on_hover_text(tip).clicked() }
 }
 
 /// The main action of a dialog (one per dialog, the rightmost).
 pub fn primary(ui: &mut egui::Ui, label: &str, enabled: bool) -> bool {
-    action(ui, label, enabled, pal().accent, pal().on_accent, Stroke::NONE)
+    action(ui, label, enabled, pal().accent, pal().on_accent, Stroke::NONE, "")
 }
 
 /// Cancel and other non-committing actions.
 pub fn secondary(ui: &mut egui::Ui, label: &str, enabled: bool) -> bool {
-    action(ui, label, enabled, pal().raised, pal().text, Stroke::new(1.0, pal().border))
+    action(ui, label, enabled, pal().raised, pal().text, Stroke::new(1.0, pal().border), "")
+}
+
+/// `secondary` with a tooltip.
+pub fn secondary_tip(ui: &mut egui::Ui, label: &str, enabled: bool, tip: &str) -> bool {
+    action(ui, label, enabled, pal().raised, pal().text, Stroke::new(1.0, pal().border), tip)
 }
 
 /// The main action when it destroys or sends something away (delete, leave, archive).
 pub fn danger(ui: &mut egui::Ui, label: &str, enabled: bool) -> bool {
-    action(ui, label, enabled, pal().badge_bg, pal().on_badge, Stroke::NONE)
+    action(ui, label, enabled, pal().badge_bg, pal().on_badge, Stroke::NONE, "")
 }
 
 /// A text box with its label above, an optional helper line and an error line (which replaces the helper and outlines the box).
@@ -102,9 +108,7 @@ impl<'a> Field<'a> {
         let p = pal();
         let bad = !self.error.is_empty();
         let gap = std::mem::replace(&mut ui.spacing_mut().item_spacing.y, sp::S1);
-        if !self.label.is_empty() {
-            ui.label(caption(self.label));
-        }
+        let label_id = (!self.label.is_empty()).then(|| ui.label(caption(self.label)).id);
         let r = ui
             .scope(|ui| {
                 let v = ui.visuals_mut();
@@ -116,7 +120,7 @@ impl<'a> Field<'a> {
                 ui.add_enabled(self.enabled, edit.char_limit(self.max).hint_text(self.hint).desired_width(f32::INFINITY).margin(Margin::symmetric(sp::S3 as i8, 7)))
             })
             .inner;
-        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, self.enabled, if self.label.is_empty() { self.hint } else { self.label }));
+        let r = if let Some(id) = label_id { r.labelled_by(id) } else { r }; // the caption names the box; the box keeps reporting its own text
         if bad {
             ui.label(RichText::new(self.error).size(CAPTION).color(p.error));
         } else if !self.help.is_empty() {
@@ -248,9 +252,32 @@ pub fn tabs<T: PartialEq + Copy>(ui: &mut egui::Ui, value: &mut T, options: &[(T
     changed
 }
 
-/// One clickable list row (`label`: its screen-reader name), `height` high (44 for two lines, 36 for one): hover and selected fills, content laid out left to right
-/// and centred, `add` draws it. The row's own response is the click target; buttons inside it take their own clicks.
-pub fn list_row(ui: &mut egui::Ui, label: &str, height: f32, selected: bool, add: impl FnOnce(&mut egui::Ui)) -> Response {
+/// The two halves of a `list_row`: call `actions` first (they are laid out at the right and their width is reserved), then `text`
+/// (which truncates inside what is left), so a long text never runs under a button.
+pub struct RowParts {
+    rect: egui::Rect,
+    reserved: std::cell::Cell<f32>,
+}
+
+impl RowParts {
+    pub fn actions(&self, ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(self.rect).layout(egui::Layout::right_to_left(egui::Align::Center)));
+        child.spacing_mut().item_spacing.x = sp::S2;
+        add(&mut child);
+        self.reserved.set(child.min_rect().width() + sp::S2);
+    }
+
+    /// Leading picture, name and so on, left to right and centred; `ui.available_width()` is what the actions left.
+    pub fn text(&self, ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
+        let rect = egui::Rect::from_min_max(self.rect.min, egui::pos2((self.rect.right() - self.reserved.get()).max(self.rect.left() + 20.0), self.rect.bottom()));
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(egui::Layout::left_to_right(egui::Align::Center)));
+        add(&mut child);
+    }
+}
+
+/// One clickable list row (`label`: its screen-reader name), `height` high (44 for two lines, 36 for one): hover and selected fills.
+/// `add` draws it with `RowParts`. The row's own response is the click target; buttons inside it take their own clicks.
+pub fn list_row(ui: &mut egui::Ui, label: &str, height: f32, selected: bool, add: impl FnOnce(&mut egui::Ui, &RowParts)) -> Response {
     let p = pal();
     let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click());
     r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, selected, label));
@@ -260,10 +287,34 @@ pub fn list_row(ui: &mut egui::Ui, label: &str, height: f32, selected: bool, add
         if r.has_focus() {
             ui.painter().rect_stroke(rect.shrink(1.0), RADIUS, Stroke::new(2.0, p.accent), egui::StrokeKind::Inside);
         }
-        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink2(vec2(sp::S3, 0.0))).layout(egui::Layout::left_to_right(egui::Align::Center)));
-        add(&mut child);
+        add(ui, &RowParts { rect: rect.shrink2(vec2(sp::S3, 0.0)), reserved: std::cell::Cell::new(0.0) });
     }
     r
+}
+
+/// The height a list may take in a fixed-size body: what is left, minus `reserve` for what is drawn after it (a banner is `BANNER_H`,
+/// a caption `CAPTION_H`), so nothing after the list runs into the footer.
+pub fn list_height(ui: &egui::Ui, reserve: f32) -> f32 {
+    (ui.available_height() - reserve).max(80.0)
+}
+pub const BANNER_H: f32 = 52.0;
+pub const CAPTION_H: f32 = 24.0;
+
+/// `s` cut in the middle with an ellipsis to at most `max` characters (the end of a host name is the part that matters).
+pub fn middle(s: &str, max: usize) -> String {
+    let n = s.chars().count();
+    if n <= max || max < 3 {
+        return s.chars().take(max).collect();
+    }
+    let (head, tail) = ((max - 1) / 2, max - 1 - (max - 1) / 2);
+    format!("{}…{}", s.chars().take(head).collect::<String>(), s.chars().skip(n - tail).collect::<String>())
+}
+
+/// Ask for the keyboard focus only when nothing has it (a dialog that just opened), so Tab can leave the box.
+pub fn focus_if_free(ui: &egui::Ui, r: &Response) {
+    if ui.memory(|m| m.focused().is_none()) {
+        r.request_focus();
+    }
 }
 
 /// A small heading between blocks of a dialog body.
@@ -304,4 +355,44 @@ pub fn banner(ui: &mut egui::Ui, tone: Tone, text: &str) {
         ui.set_width(ui.available_width());
         ui.add(egui::Label::new(RichText::new(text).color(p.body)).wrap());
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_long_name_is_cut_in_the_middle_and_keeps_its_end() {
+        let host = format!("{}.evil.example.com", "a".repeat(200));
+        let m = middle(&host, 40);
+        assert_eq!(m.chars().count(), 40);
+        assert!(m.ends_with("evil.example.com") && m.contains('…'));
+        assert_eq!(middle("short", 40), "short");
+        assert_eq!(middle("abcdef", 2), "ab");
+    }
+
+    #[test]
+    fn a_row_keeps_its_text_clear_of_its_buttons() {
+        let ctx = egui::Context::default();
+        let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(600.0, 300.0))), ..Default::default() };
+        let (mut text_right, mut button_left) = (0.0, f32::MAX);
+        for _ in 0..2 {
+            let mut out = ctx.run_ui(input.clone(), |ui| {
+                ui.set_width(400.0);
+                list_row(ui, "row", 44.0, false, |ui, row| {
+                    row.actions(ui, |ui| {
+                        let r = secondary(ui, "Join", true);
+                        let _ = r;
+                        button_left = ui.min_rect().left();
+                    });
+                    row.text(ui, |ui| {
+                        ui.add(egui::Label::new("x".repeat(250)).truncate());
+                        text_right = ui.min_rect().right();
+                    });
+                });
+            });
+            out.textures_delta.clear();
+        }
+        assert!(text_right <= button_left, "250 characters end at {text_right}, the button starts at {button_left}");
+    }
 }

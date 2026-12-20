@@ -38,7 +38,7 @@ impl App {
         let recent: Vec<&'static emoji::Emoji> = self.recent.iter().filter_map(|(n, _)| emoji::lookup(n)).take(RECENT_SHOWN).collect();
         let width = COLS as f32 * CELL + 16.0;
         let title = if matches!(post, PickFor::Reaction(_)) { "Add a reaction" } else { "Choose an emoji" };
-        let resp = crate::dialog::Dialog::new("emoji_picker", title).width(width).show(ui, |ui, dlg| {
+        let resp = crate::dialog::Dialog::new("emoji_picker", title).width(width).height((screen.y * 0.55).clamp(200.0, 430.0) + 190.0).show(ui, |ui, dlg| {
             dlg.body(ui, |ui, _| {
                 let r = crate::kit::search_field(ui, ui.make_persistent_id("picker-q"), &mut query, "Search emoji by name", 64);
                 if std::mem::take(&mut needs_focus) {
@@ -100,7 +100,7 @@ impl App {
                 }
                 ui.add_space(4.0);
 
-                let height = (screen.y * 0.55).clamp(200.0, 430.0);
+                let height = (ui.available_height() - 26.0).max(120.0); // what the dialog leaves (it is as high as the window allows)
                 let mut area = egui::ScrollArea::vertical().max_height(height).auto_shrink([false, false]);
                 // a different query is a different list: start it at the top (browsing and searching share one scroll position)
                 let qid = ui.make_persistent_id("picker-last-query");

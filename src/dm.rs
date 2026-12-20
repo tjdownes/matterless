@@ -288,7 +288,7 @@ impl App {
                 if let Some(t) = empty_text {
                     ui.label(crate::kit::muted(&t));
                 }
-                egui::ScrollArea::vertical().max_height(ui.available_height().max(120.0)).auto_shrink([false, true]).show(ui, |ui| {
+                egui::ScrollArea::vertical().max_height(crate::kit::list_height(ui, if d.error.is_empty() { 0.0 } else { crate::kit::BANNER_H })).auto_shrink([false, true]).show(ui, |ui| {
                     for (n, row) in rows.iter().enumerate() {
                         let rid = match row { Recent::Person(u) => u.id.as_str(), Recent::Group { id, .. } => id.as_str() };
                         ui.push_id(rid, |ui| {

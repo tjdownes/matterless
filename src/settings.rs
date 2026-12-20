@@ -681,7 +681,10 @@ pub fn shell(host: &egui::Ui, id: &'static str, title: &str, body: impl FnOnce(&
 pub fn shell_sized(host: &egui::Ui, id: &'static str, title: &str, size: crate::dialog::Size, body: impl FnOnce(&mut egui::Ui, egui::Vec2)) -> (bool, egui::Vec2) {
     let out = crate::dialog::Dialog::new(id, title).size(size).show(host, |ui, d| {
         // side by side: a menu column and a page
-        d.body(ui, |ui, area| drop(ui.allocate_ui_with_layout(area, egui::Layout::left_to_right(egui::Align::Min), |ui| body(ui, area))))
+        d.body(ui, |ui, area| {
+            ui.spacing_mut().item_spacing = egui::vec2(8.0, 3.0); // the pages were laid out with egui's own spacing
+            drop(ui.allocate_ui_with_layout(area, egui::Layout::left_to_right(egui::Align::Min), |ui| body(ui, area)))
+        })
     });
     (out.close, out.rect.size())
 }
