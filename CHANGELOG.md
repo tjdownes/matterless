@@ -4,6 +4,11 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+### Release-prep fixes
+- **Admin console hidden by default**: its pages are placeholders, so the account menu entry shows only after Settings > Advanced > **Show the admin console preview** is on.
+- **Regenerate invite link and Restore channel work**: a POST or PUT without a body was sent as a GET; it now goes out as a POST or PUT.
+- The macOS bundle build no longer embeds the build user's home path; `open` is run by absolute path; the team list is capped at 200.
+
 ### Fixes: team windows
 - **Section titles keep both buttons**: on the Direct messages title the **+** no longer disappears when the pointer moves onto the **...** (the button over the title took the hover from the title). Both buttons now show while the pointer is anywhere on the title row, a button has the keyboard focus, or the menu is open (Tab from the **+** reaches the **...**); same rule for the Favorites and Channels titles (their **...**). Test: the real sidebar with the pointer on the title, on the **...** and on the **+**, in both sidebar modes.
 - **Team icons are shown** (the rail showed initials only, because the app never loaded them). A team with `last_team_icon_update` above 0 has its picture fetched (`GET /teams/{id}/image`, through the avatar thread, the 1 MB cap and the avatar decoder limits: checked size, dimension limit before decoding, crop to a square, shrunk to 96 px) and drawn in the rail square (1 px border) and in Team settings > Info. A failure or a team without an icon keeps the initials (a changed icon keeps the old picture until the new one arrives); one entry per team, asked again only when the stamp changes (the `update_team` live event now carries it). The active team on the rail has a 2 px accent ring (the bar at the left is easy to miss on a picture) and a hovered one a darker border. Not in the Join team list (it has no stamp). Tests: which icons are asked, the changed-icon key and event; demo team has a generated icon.

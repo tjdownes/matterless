@@ -100,9 +100,9 @@ impl App {
         self.admin.access.as_ref().is_none_or(|a| a.can_create_channel(private))
     }
 
-    /// The "Admin console" menu entry is shown.
+    /// The "Admin console" menu entry is shown (the preview switch is on and my roles allow something).
     pub fn admin_entry(&self) -> bool {
-        self.admin.access.as_ref().is_some_and(Access::any)
+        self.settings.show_admin_preview && self.admin.access.as_ref().is_some_and(Access::any)
     }
 
     /// The console (or its confirmation) is open: it counts as a modal for the keyboard shortcuts and the composer.
