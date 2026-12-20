@@ -501,6 +501,8 @@ struct App {
     want_avatars: std::cell::RefCell<Vec<String>>,
     /// Heights of message rows from the last frame, so rows far off screen are skipped instead of laid out.
     row_heights: HashMap<String, f32>,
+    /// The one post that just arrived at the bottom, for its fade-in (`motion::Fresh`).
+    fresh: motion::Fresh,
     row_width: f32,
     /// Live connection attempts in a row that failed; the banner shows from `desktop::FAILS_BEFORE_BANNER` on.
     ws_fails: u32,
@@ -808,6 +810,7 @@ impl App {
             frame: 0,
             want_avatars: Default::default(),
             row_heights: HashMap::new(),
+            fresh: motion::Fresh::default(),
             row_width: 0.0,
             ws_fails: 0,
             announce: Default::default(),
@@ -3689,6 +3692,8 @@ impl App {
                     self.row_width = ui.available_width();
                 }
                 let scroll_to = self.jump.as_ref().and_then(|j| j.scroll(self.now));
+                let ids = (shown.last().map(|p| p.id.as_str()), shown.len().checked_sub(2).map(|i| shown[i].id.as_str()));
+                self.fresh.see(self.current.as_deref().unwrap_or(""), ids.0, ids.1, ui.input(|i| i.time));
                 for (n, p) in shown.iter().copied().enumerate() {
                     let row_top = ui.cursor().top();
                     if let Some(&h) = self.row_heights.get(&p.id)
@@ -3715,7 +3720,10 @@ impl App {
                     }
                     let grouped = !new_day && !(line_at == Some(n)) && prev.is_some_and(|q| q.user_id == p.user_id && p.create_at.saturating_sub(q.create_at) < 300_000);
                     // a stable id per post, so widget state (code-block scrolling, copy buttons) does not shift when rows are culled
+                    let (open, fade) = (ui.opacity(), self.fresh.alpha(ui.ctx(), &p.id, ui.input(|i| i.time)));
+                    ui.set_opacity(open * fade);
                     actions.push(ui.push_id(&p.id, |ui| draw_post(ui, p, grouped, &view, &mut ask, true)).inner);
+                    ui.set_opacity(open);
                     ui.add_space(self.settings.density.gap(grouped, 14.0));
                     self.row_heights.insert(p.id.clone(), ui.cursor().top() - row_top);
                     if scroll_to == Some(p.id.as_str()) {
