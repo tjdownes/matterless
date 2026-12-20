@@ -356,6 +356,20 @@ impl Client {
         Ok(())
     }
 
+    /// The slash commands I can use in a team (built-in and custom, those that offer autocomplete): the server's raw list, read by `commands.rs`.
+    pub fn commands(&self, team: &str) -> R<Value> {
+        self.call("GET", &format!("/teams/{}/commands/autocomplete", safe_id(team)?), None)
+    }
+
+    /// Run a slash command typed in a channel (or a thread: `root` is its root post id, "" for none). The answer is the server's raw response.
+    pub fn execute_command(&self, team: &str, channel: &str, root: &str, command: &str) -> R<Value> {
+        let mut body = json!({"channel_id": safe_id(channel)?, "team_id": safe_id(team)?, "command": command});
+        if !root.is_empty() {
+            body["root_id"] = json!(safe_id(root)?);
+        }
+        self.call("POST", "/commands/execute", Some(body))
+    }
+
     /// Tell the server I am typing in a channel (best effort; the caller ignores failure).
     pub fn typing(&self, channel: &str) -> R<()> {
         let _: Value = self.post("/users/me/typing", json!({"channel_id": channel, "parent_id": ""}))?;
@@ -662,6 +676,8 @@ pub enum WsEvent {
     Typing(String, String),
     /// My read mark of a channel moved back ("mark as unread", here or on another device): the channel and where it stands now.
     Unread(String, UnreadAt),
+    /// The server wants to show a dialog (a slash command or an app asked for one); dialogs are not supported.
+    Dialog,
     /// The socket dropped and came back (or came up late): anything sent in between was missed, so refetch.
     Reconnected,
     /// The server rejected the token; retrying would never work.
@@ -761,6 +777,9 @@ fn post_change_event(v: &Value) -> Option<WsEvent> {
         let (user, channel) = (v["data"]["user_id"].as_str()?, v["broadcast"]["channel_id"].as_str()?);
         let in_thread = v["data"]["parent_id"].as_str().is_some_and(|p| !p.is_empty());
         return (!in_thread && safe_id(user).is_ok() && safe_id(channel).is_ok()).then(|| WsEvent::Typing(channel.to_string(), user.to_string()));
+    }
+    if v["event"] == "open_dialog" {
+        return Some(WsEvent::Dialog);
     }
     if v["event"] == "post_unread" {
         let channel = v["broadcast"]["channel_id"].as_str()?;
@@ -971,6 +990,7 @@ mod tests {
             Some(super::WsEvent::Unread(c, at)) => assert_eq!((c.as_str(), at.last_viewed_at, at.msg_count, at.mention_count), ("c1", 99, 4, 1)),
             _ => panic!("no unread event"),
         }
+        assert!(matches!(super::post_change_event(&serde_json::from_str(r#"{"event":"open_dialog","data":{"dialog":"{}"}}"#).unwrap()), Some(super::WsEvent::Dialog)));
         assert!(super::post_change_event(&serde_json::from_str(r#"{"event":"post_unread","data":{},"broadcast":{"channel_id":"../x"}}"#).unwrap()).is_none());
         for not_typing in [r#"{"event":"typing","data":{"user_id":"u1","parent_id":"root"},"broadcast":{"channel_id":"c1"}}"#, r#"{"event":"typing","data":{"user_id":"u1"},"broadcast":{}}"#, r#"{"event":"typing","data":{"user_id":"../x"},"broadcast":{"channel_id":"c1"}}"#] {
             assert!(super::post_change_event(&serde_json::from_str(not_typing).unwrap()).is_none(), "{not_typing}");

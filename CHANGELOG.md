@@ -4,6 +4,10 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+### Added (slash commands, ~channel completion)
+- A message that starts with a command the server lists (or a built-in one: `/me`, `/shrug`, `/away`, `/dnd`, `/online`, `/offline`, `/join`, `/leave`, `/msg`, `/header`, `/purpose`, ...) is run with `POST /commands/execute` instead of being posted, in the channel box and the thread reply box. `//...`, a leading space and paths such as `/usr/bin` are posted as text; any other `/word` is sent to the server (unknown ones come back with its reason and your text). Ephemeral answers show above the message box; a refused command shows the server's reason and gives the text back; `goto_location` only opens pages of this server or https links; status commands refresh the status dot; join/leave/msg refresh the channel list. Commands that need a dialog are not supported (the status line says so).
+- Completion: `/` at the start of the message suggests commands (trigger, hint, description from `GET /teams/{id}/commands/autocomplete`, loaded once per team); `~` suggests the team's channels you are in. Same keys as the other suggestions. The thread reply box does not complete yet.
+
 ### Added (macOS app)
 - `tools/bundle-macos.sh` builds `target/bundle/matterless.app` (icon, bundle id, video helper inside, ad-hoc signed) for local use on Apple silicon. Desktop notifications still show macOS's generic sender.
 

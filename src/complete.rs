@@ -8,6 +8,10 @@
 pub enum Kind {
     Mention,
     Emoji,
+    /// `~channel`
+    Channel,
+    /// `/command`, only as the first word of the message.
+    Command,
 }
 
 /// A word being completed: its kind, where it starts (in characters, at the `@` or `:`), and what follows the marker so far.
@@ -37,13 +41,21 @@ pub fn token_at(text: &str, cursor: usize) -> Option<Token> {
     let kind = match chars[i - 1] {
         '@' => Kind::Mention,
         ':' => Kind::Emoji,
+        '~' => Kind::Channel,
+        '/' => Kind::Command,
         _ => return None,
     };
     let start = i - 1;
+    if kind == Kind::Command && start != 0 {
+        return None; // a command is the first word of the message ("/usr/bin", "and/or" are not)
+    }
     if start > 0 && !chars[start - 1].is_whitespace() && !matches!(chars[start - 1], '(' | '"' | '\'') {
         return None; // in the middle of a word or an address ("name@host", "12:30")
     }
     let prefix: String = chars[i..cursor].iter().collect();
+    if kind == Kind::Channel && prefix.is_empty() {
+        return None; // a lone "~" ("about ~5") must not take Enter
+    }
     if kind == Kind::Emoji && prefix.chars().count() < 2 {
         return None;
     }
@@ -53,6 +65,9 @@ pub fn token_at(text: &str, cursor: usize) -> Option<Token> {
 /// Up to `max` suggestions (`specials`: offer @channel, @all and @here, which make no sense in a direct message): (text to insert, label). Prefix matches first, then others containing the prefix; case-insensitive.
 pub fn suggest(kind: Kind, prefix: &str, people: &[&str], specials: bool, max: usize) -> Vec<(String, String)> {
     let p = prefix.to_lowercase();
+    if matches!(kind, Kind::Channel | Kind::Command) {
+        return Vec::new(); // see `suggest_channels` and `suggest_commands`: they need other data
+    }
     if kind == Kind::Emoji {
         // every emoji, found by its GitHub name or its Unicode name; the name inserted is the one Mattermost most likely knows
         return crate::emoji::search(&p, max)
@@ -62,7 +77,7 @@ pub fn suggest(kind: Kind, prefix: &str, people: &[&str], specials: bool, max: u
     }
     let mut names: Vec<(String, String)> = match kind {
         Kind::Mention => ["channel", "all", "here"].iter().copied().filter(|_| specials).chain(people.iter().copied()).map(|n| (format!("@{n} "), format!("@{n}"))).collect(),
-        Kind::Emoji => Vec::new(), // handled above
+        Kind::Emoji | Kind::Channel | Kind::Command => Vec::new(), // handled above
     };
     let key = |s: &(String, String)| s.0.trim().trim_matches(':').trim_start_matches('@').to_lowercase();
     names.retain(|n| key(n).contains(&p));
@@ -70,6 +85,41 @@ pub fn suggest(kind: Kind, prefix: &str, people: &[&str], specials: bool, max: u
     names.dedup_by(|a, b| a.0 == b.0);
     names.truncate(max);
     names
+}
+
+/// Up to `max` channels for `~prefix` from (URL name, display name) pairs: (text to insert, label). Prefix matches (of either name) first.
+pub fn suggest_channels(prefix: &str, channels: &[(String, String)], max: usize) -> Vec<(String, String)> {
+    let p = prefix.to_lowercase();
+    let mut hits: Vec<(bool, usize, &(String, String))> = channels
+        .iter()
+        .filter(|(n, d)| n.to_lowercase().contains(&p) || d.to_lowercase().contains(&p))
+        .map(|c| (!(c.0.to_lowercase().starts_with(&p) || c.1.to_lowercase().starts_with(&p)), c.0.len(), c))
+        .collect();
+    hits.sort_by(|a, b| (a.0, a.1, &a.2.0).cmp(&(b.0, b.1, &b.2.0)));
+    hits.dedup_by(|a, b| a.2.0 == b.2.0);
+    hits.into_iter().take(max).map(|(_, _, (n, d))| (format!("~{n} "), if d.eq_ignore_ascii_case(n) || d.is_empty() { format!("~{n}") } else { format!("~{n}  {d}") })).collect()
+}
+
+/// Up to `max` commands for `/prefix` from (trigger, hint, description): (text to insert, label). Prefix matches first, then the rest of the
+/// triggers that contain the prefix, each alphabetical.
+pub fn suggest_commands(prefix: &str, commands: &[(String, String, String)], max: usize) -> Vec<(String, String)> {
+    let p = prefix.to_lowercase();
+    let mut hits: Vec<&(String, String, String)> = commands.iter().filter(|c| c.0.contains(&p)).collect();
+    hits.sort_by_key(|c| (!c.0.starts_with(&p), c.0.clone()));
+    hits.dedup_by(|a, b| a.0 == b.0);
+    let label = |(t, h, d): &(String, String, String)| {
+        let mut l = format!("/{t}");
+        if !h.is_empty() {
+            l.push(' ');
+            l.push_str(h);
+        }
+        if !d.is_empty() {
+            l.push_str("  -  ");
+            l.push_str(d);
+        }
+        l
+    };
+    hits.into_iter().take(max).map(|c| (format!("/{} ", c.0), label(c))).collect()
 }
 
 /// Replace the token that ends at `cursor` with `insert`; returns the new text and the cursor (in characters) after it.
@@ -123,6 +173,37 @@ mod tests {
         assert!(suggest(Kind::Emoji, "zzzzqq", &[], true, 5).is_empty());
         let r = suggest(Kind::Emoji, "rolling on the", &[], true, 3);
         assert_eq!(r.first().map(|x| x.0.as_str()), Some(":rolling_on_the_floor_laughing: ")); // found by its Unicode name, inserted as Mattermost names it
+    }
+
+    #[test]
+    fn finds_channel_and_command_words() {
+        assert_eq!(token_at("see ~tow", 8), Some(Token { kind: Kind::Channel, start: 4, prefix: "tow".into() }));
+        assert_eq!(token_at("~", 1), None);
+        assert_eq!(token_at("/sh", 3), Some(Token { kind: Kind::Command, start: 0, prefix: "sh".into() }));
+        assert_eq!(token_at("/", 1).map(|t| t.kind), Some(Kind::Command));
+        for (t, c) in [("a /sh", 5), ("/usr/bin", 8), ("//sh", 4), ("and/or", 6), (" /sh", 4), ("/sh ", 4), ("x~y", 3), ("/shrug hi", 9)] {
+            assert_eq!(token_at(t, c), None, "{t:?}");
+        }
+        assert_eq!(token_at("/shrug hi", 3).map(|t| t.prefix), Some("sh".into())); // cursor in the first word of a longer message
+        assert_eq!(token_at("hi (~ab", 7).map(|t| t.start), Some(4));
+    }
+
+    #[test]
+    fn suggests_channels_and_commands() {
+        let ch: Vec<(String, String)> = [("town-square", "Town Square"), ("off-topic", "Off-Topic"), ("tools", "Tools"), ("t", "T")].iter().map(|(a, b)| (a.to_string(), b.to_string())).collect();
+        let s = suggest_channels("to", &ch, 5);
+        assert_eq!(s.iter().map(|x| x.0.as_str()).collect::<Vec<_>>(), ["~tools ", "~town-square ", "~off-topic "]); // prefix matches, shortest first; "off-topic" contains "to"
+        assert_eq!(s[1].1, "~town-square  Town Square");
+        assert_eq!(suggest_channels("", &ch, 2).len(), 2); // capped
+        assert_eq!(suggest_channels("t", &ch, 5)[0].1, "~t"); // same name and display: no repeat
+        assert!(suggest_channels("zzz", &ch, 5).is_empty());
+        let c: Vec<(String, String, String)> = [("shrug", "[message]", "Adds a shrug"), ("away", "", "Set away"), ("search", "", ""), ("msg", "@user", "DM")].iter().map(|(a, b, c)| (a.to_string(), b.to_string(), c.to_string())).collect();
+        let s = suggest_commands("s", &c, 8);
+        assert_eq!(s.iter().map(|x| x.0.as_str()).collect::<Vec<_>>(), ["/search ", "/shrug ", "/msg "]); // prefix matches first, then others containing it
+        assert_eq!(suggest_commands("sh", &c, 8)[0].1, "/shrug [message]  -  Adds a shrug");
+        assert_eq!(suggest_commands("", &c, 2).len(), 2);
+        assert_eq!(suggest_commands("away", &c, 8)[0].1, "/away  -  Set away");
+        assert!(suggest(Kind::Command, "s", &[], true, 5).is_empty());
     }
 
     #[test]
