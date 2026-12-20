@@ -13,6 +13,7 @@ mod media;
 mod notify;
 mod player;
 mod recent;
+mod permalink;
 mod pins;
 mod unread;
 mod store;
@@ -70,6 +71,8 @@ enum Cmd {
     Pin { id: String, pin: bool },
     /// Save or unsave a message for me (my id, post id, on).
     Flag { me: String, id: String, on: bool },
+    /// Which channel a message is in (for a jump to it).
+    Resolve(String),
     /// The pinned messages of a channel.
     PinnedList(String),
     /// My saved messages in a team.
@@ -156,6 +159,8 @@ enum Evt {
     /// A pin or unpin request ended: `error` is the server's reason when it was refused.
     PinResult { id: String, pin: bool, error: Option<String> },
     FlagResult { id: String, on: bool, error: Option<String> },
+    /// The message a jump asked for, or the server's reason.
+    Resolved { post: String, result: Result<Post, String> },
     PinnedList { channel: String, result: Result<Vec<Post>, String> },
     SavedList { team: String, result: Result<Vec<Post>, String> },
     Flags(Result<Vec<String>, String>),
@@ -569,6 +574,7 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
             let (c, out) = (c.clone(), out.clone());
             thread::spawn(move || out.send(Evt::Favs(c.favorite_ids().map_err(|e| e.to_string()))));
         }
+        Cmd::Resolve(id) => out.send(Evt::Resolved { result: c.post_by_id(&id).map_err(|e| e.to_string()), post: id }),
         Cmd::Flags => {
             let (c, out) = (c.clone(), out.clone());
             thread::spawn(move || out.send(Evt::Flags(c.flagged_ids().map_err(|e| e.to_string()))));
@@ -975,6 +981,10 @@ struct PostView<'a> {
     recent: &'a [String],
     /// A modal window (switcher, picture viewer, delete confirmation) is open: keys belong to it.
     modal_open: bool,
+    /// Server address and team URL name, when a link to a message can be copied.
+    permalink: Option<(&'a str, &'a str)>,
+    /// The messages a jump has just arrived at (marked for a moment).
+    reveal: Option<(&'a str, &'a str)>,
 }
 
 /// Draw one message. With `threads`, show the "N replies" chip and a Reply button on hover; returns the thread to open if one was clicked.
@@ -1219,6 +1229,9 @@ fn draw_post(ui: &mut egui::Ui, p: &Post, grouped: bool, v: &PostView, ask: &mut
             });
         }
     });
+    if v.reveal.is_some_and(|(a, b)| p.id == a || p.id == b) {
+        ui.painter().rect_filled(row.response.rect.expand2(vec2(8.0, 3.0)), CornerRadius::same(6), ACCENT.gamma_multiply(0.16));
+    }
     let mine = p.user_id == v.me && !p.is_system();
     let saved = v.flags.contains(&p.id);
     if !p.is_system() && !editing_this {
@@ -1351,6 +1364,11 @@ fn quick_bar(ui: &mut egui::Ui, p: &Post, rect: egui::Rect, v: &PostView, q: Qui
             }
             if !p.message.is_empty() && ui.button("Copy text").clicked() {
                 ui.ctx().copy_text(p.message.clone());
+            }
+            if let Some(url) = v.permalink.and_then(|(server, team)| permalink::link(server, team, &p.id))
+                && ui.button("Copy link").clicked()
+            {
+                ui.ctx().copy_text(url);
             }
             if q.mine && ui.add(egui::Button::new(RichText::new("Delete").color(Color32::from_rgb(0xe5, 0x73, 0x73)))).clicked() {
                 action.delete = Some(p.id.clone());
@@ -1630,6 +1648,8 @@ struct App {
     fav: FavState,
     /// The "New messages" line and "Mark as unread" of the open channel (spec 028).
     unread_state: UnreadState,
+    /// A jump to a message in progress (link, search result, pinned or saved message).
+    jump: Option<permalink::Jump>,
     confirm_chan: Option<ChanConfirm>,
     /// Files dropped on the window, waiting to be sent with the next message in this channel: path, name, size.
     attachments: Vec<(std::path::PathBuf, String, u64)>,
@@ -1705,7 +1725,6 @@ struct PostSearch {
 /// One result, prepared once when the answer arrives (cleaned text, channel name) so drawing it is cheap.
 struct SearchRow {
     post_id: String,
-    channel_id: String,
     channel: Option<String>,
     user_id: String,
     when: String,
@@ -1790,6 +1809,7 @@ impl App {
             pins: PinState::default(),
             fav: FavState::default(),
             unread_state: UnreadState::default(),
+            jump: None,
             confirm_chan: None,
             attachments: Vec::new(),
             attach_stash: HashMap::new(),
@@ -1887,6 +1907,7 @@ impl App {
         self.about = false;
         self.pins = PinState::default();
         self.fav = FavState::default();
+        self.jump = None;
         self.confirm_chan = None;
         self.attachments.clear();
         self.attach_stash.clear();
@@ -2189,6 +2210,9 @@ impl App {
         self.search = None;
         self.chans = None;
         self.pins.close_lists();
+        if self.jump.take().is_some() && self.status.ends_with('…') {
+            self.status.clear();
+        }
         self.confirm_chan = None;
         self.attachments.clear();
         self.attach_stash.clear();
@@ -2306,17 +2330,17 @@ impl App {
                                 });
                                 let r = ui.interact(r.response.rect, ui.make_persistent_id(("search-hit", &p.post_id)), Sense::click());
                                 if r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() && p.channel.is_some() {
-                                    open = Some(p.channel_id.clone());
+                                    open = Some(p.post_id.clone());
                                 }
                                 ui.separator();
                             }
                         });
                     }
                 }
-                ui.label(RichText::new("Enter to search, click a result to open its channel, Esc to close").size(12.0).color(FAINT));
+                ui.label(RichText::new("Enter to search, click a result to jump to the message, Esc to close").size(12.0).color(FAINT));
             });
         match open {
-            Some(id) => self.open_channel(id),
+            Some(id) => self.jump_to(id), // the window is closed: it was taken out above
             None if !resp.should_close() => self.search = Some(s),
             None => {}
         }
@@ -2844,7 +2868,6 @@ impl App {
                                     when: when(p.create_at).map(|d| d.format("%b %-d, %Y %H:%M").to_string()).unwrap_or_default(),
                                     text: clean_to(&p.message.chars().take(400).collect::<String>().split_whitespace().collect::<Vec<_>>().join(" "), 160),
                                     post_id: p.id,
-                                    channel_id: p.channel_id,
                                     user_id: p.user_id,
                                 })
                                 .collect::<Vec<_>>()
@@ -2859,6 +2882,7 @@ impl App {
                         }
                     }
                 }
+                Evt::Resolved { post, result } => self.on_resolved(post, result),
                 Evt::PinResult { id, pin, error } => self.on_pin_result(id, pin, error),
                 Evt::FlagResult { id, on, error } => self.on_flag_result(id, on, error),
                 Evt::PinnedList { channel, result } => self.on_pinned_list(channel, result),
@@ -2970,6 +2994,9 @@ impl App {
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
         self.main_ui(ui);
+        for l in permalink::take_links(ui.ctx(), &self.server) {
+            self.open_link(l); // links into this server open here, before the filter below sees them
+        }
         markdown::filter_open_url(ui.ctx()); // message links may only open web pages
     }
 
@@ -2985,6 +3012,7 @@ impl App {
         self.now = ui.input(|i| i.time);
         self.window_focused = ui.input(|i| i.focused);
         self.drain();
+        self.jump_tick();
         if self.refresh_channels && self.now - self.refreshed_at > 5.0 {
             self.refresh_channels = false;
             self.refreshed_at = self.now;
@@ -3240,7 +3268,7 @@ impl App {
                 });
                 egui::ScrollArea::vertical().id_salt("thread_scroll").stick_to_bottom(true).auto_shrink(false).show(ui, |ui| {
                     egui::Frame::new().inner_margin(Margin::symmetric(18, 12)).show(ui, |ui| {
-                        let view = PostView { names: &self.names, me: &me_id, md: &self.md, prepared: &self.prepared, avatars: &self.avatars, want_avatars: &self.want_avatars, files: &self.files, want_files: &self.want_files, video_len: &self.video_len, video_ok: self.video_ok, seen_files: &self.seen_files, editing: &self.editing, flags: &self.pins.flags, recent: &self.recent_top, modal_open: sw_open };
+                        let view = PostView { names: &self.names, me: &me_id, md: &self.md, prepared: &self.prepared, avatars: &self.avatars, want_avatars: &self.want_avatars, files: &self.files, want_files: &self.want_files, video_len: &self.video_len, video_ok: self.video_ok, seen_files: &self.seen_files, editing: &self.editing, flags: &self.pins.flags, recent: &self.recent_top, modal_open: sw_open, permalink: permalink::parts(&self.server, self.teams.get(self.team)), reveal: self.jump.as_ref().and_then(|j| j.mark(self.now)) };
                         let mut prev: Option<&Post> = None;
                         for p in th.posts.iter().filter(|p| !p.is_system()) {
                             let grouped = prev.is_some_and(|q| q.user_id == p.user_id && p.create_at.saturating_sub(q.create_at) < 300_000);
@@ -3313,7 +3341,7 @@ impl App {
         let mut edit_last: Option<(String, String)> = None;
         egui::Panel::bottom("compose").frame(egui::Frame::new().fill(GROUND).inner_margin(Margin { left: 24, right: 24, top: 0, bottom: 20 })).show(ui, |ui| {
             if !self.status.is_empty() {
-                ui.colored_label(Color32::from_rgb(0xff, 0x8f, 0x8f), &self.status);
+                ui.colored_label(if self.status.ends_with('…') { MUTED } else { Color32::from_rgb(0xff, 0x8f, 0x8f) }, &self.status);
             }
             // a row that is always there (empty when nobody types), so the message list does not jump when someone starts or stops
             let who: Vec<String> = self.current.as_ref().and_then(|c| self.typing.get(c)).map_or_else(Vec::new, |list| list.iter().filter(|(_, t)| self.now - t < TYPING_SHOWN).map(|(u, _)| self.names.get(u).map_or_else(|| "Someone".to_string(), |n| clean_name(n))).collect());
@@ -3467,7 +3495,7 @@ impl App {
                 ui.centered_and_justified(|ui| ui.label(RichText::new("Pick a channel to start").size(18.0).color(MUTED)));
                 return;
             }
-            let view = PostView { names: &self.names, me: self.me.as_ref().map_or("", |m| m.id.as_str()), md: &self.md, prepared: &self.prepared, avatars: &self.avatars, want_avatars: &self.want_avatars, files: &self.files, want_files: &self.want_files, video_len: &self.video_len, video_ok: self.video_ok, seen_files: &self.seen_files, editing: &self.editing, flags: &self.pins.flags, recent: &self.recent_top, modal_open: self.switcher.is_some() || self.viewer.is_some() || self.confirm_delete.is_some() || self.picker.is_some() || self.search.is_some() || self.chan_modal() || self.pins_modal() || self.player.is_some() };
+            let view = PostView { names: &self.names, me: self.me.as_ref().map_or("", |m| m.id.as_str()), md: &self.md, prepared: &self.prepared, avatars: &self.avatars, want_avatars: &self.want_avatars, files: &self.files, want_files: &self.want_files, video_len: &self.video_len, video_ok: self.video_ok, seen_files: &self.seen_files, editing: &self.editing, flags: &self.pins.flags, recent: &self.recent_top, modal_open: self.switcher.is_some() || self.viewer.is_some() || self.confirm_delete.is_some() || self.picker.is_some() || self.search.is_some() || self.chan_modal() || self.pins_modal() || self.player.is_some(), permalink: permalink::parts(&self.server, self.teams.get(self.team)), reveal: self.jump.as_ref().and_then(|j| j.mark(self.now)) };
             let me_line = self.my_id().to_string();
             let line = self.unread_state.line;
             let shown = channel_posts(&self.posts);
@@ -3494,9 +3522,11 @@ impl App {
                     self.row_heights.clear(); // heights depend on the width
                     self.row_width = ui.available_width();
                 }
+                let scroll_to = self.jump.as_ref().and_then(|j| j.scroll(self.now));
                 for (n, p) in shown.iter().copied().enumerate() {
                     let row_top = ui.cursor().top();
                     if let Some(&h) = self.row_heights.get(&p.id)
+                        && scroll_to != Some(p.id.as_str())
                         && (row_top + h < clip.top() - 400.0 || row_top > clip.bottom() + 400.0)
                     {
                         ui.allocate_space(vec2(1.0, (h - ui.spacing().item_spacing.y).max(0.0))); // allocate_space adds item spacing itself
@@ -3522,6 +3552,9 @@ impl App {
                     actions.push(ui.push_id(&p.id, |ui| draw_post(ui, p, grouped, &view, &mut ask, true)).inner);
                     ui.add_space(if grouped { 2.0 } else { 14.0 });
                     self.row_heights.insert(p.id.clone(), ui.cursor().top() - row_top);
+                    if scroll_to == Some(p.id.as_str()) {
+                        ui.scroll_to_rect(egui::Rect::from_x_y_ranges(ui.min_rect().x_range(), row_top..=ui.cursor().top()), Some(egui::Align::Center));
+                    }
                     prev = Some(p);
                 }
                 if std::mem::take(&mut self.unread_state.jump) {

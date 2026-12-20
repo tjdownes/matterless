@@ -7,7 +7,7 @@
 
 ### User Story 1 - Find a message (Priority: P1)
 
-Ctrl/Cmd+Shift+F opens a search window. I type words and press Enter; matching messages from this team's channels I belong to are listed newest first with channel, author, time and the start of the text. Clicking a result opens its channel.
+Ctrl/Cmd+Shift+F opens a search window. I type words and press Enter; matching messages from this team's channels I belong to are listed newest first with channel, author, time and the start of the text. Clicking a result jumps to the message (spec 030).
 
 **Acceptance Scenarios**:
 1. **Given** the window, **When** I press Enter with text, **Then** "Searching…" shows, then up to 50 results, "No messages found", or the server's reason for failing.
@@ -25,4 +25,4 @@ Ctrl/Cmd+Shift+F opens a search window. I type words and press Enter; matching m
 
 ## Out of scope
 
-Jumping to the exact message in the channel (needs loading history around a post: separate bead), search for files, highlighting the match, paging beyond 50, searching other teams.
+Search for files, highlighting the match, paging beyond 50, searching other teams.
