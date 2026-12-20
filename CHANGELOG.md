@@ -6,6 +6,10 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 > Upgrading note: this version stores new settings, drafts and recent searches in `config.json`. Going back to 0.3.0 keeps working, but 0.3.0 drops those fields the next time it saves.
 
+### Added (autocomplete, spec 057, bead mtl-7ct)
+- The thread reply box completes `@name`, `~channel`, `:emoji:` and `/command` like the channel box (spec 017 left it out).
+- `@` and `~` also ask the server (`/users/autocomplete` with the channel and team, `/teams/{id}/channels/autocomplete`) after a 150 ms pause, on their own thread; people of the channel come first, then people seen so far, then others. Late answers are dropped (request number), a failure keeps the local list, names that are not plain words are skipped, at most 20 per answer and 8 rows. The list is 8 rows (was 6), screen readers hear the count and the highlighted row.
+
 ### Changed (whole-release review fixes)
 - Recent searches are tied to the server and user (claimed at sign-in, after both are known), and are not written to disk when drafts are not kept (**Keep drafts between runs** off or **Stay signed in** off). Constitution Principle II and the help say so.
 - `config.json` is no longer flushed with fsync on every write (it is still written to a temp file and renamed): the UI thread no longer waits for F_FULLFSYNC. The sign-in file keeps its fsync. A power cut can lose the last seconds of settings or an unsent draft.

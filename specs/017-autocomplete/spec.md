@@ -1,7 +1,7 @@
 # Feature Specification: Autocomplete in the message box
 
 **Feature Branch**: `feat/autocomplete` (bead `mtl-7ct`)
-**Status**: Implemented for `@name` and `:emoji:` in the channel message box. `~channel`, slash commands and thread replies are not done yet.
+**Status**: Extended by spec 057 (thread reply box, server search). Implemented for `@name` and `:emoji:` in the channel message box. `~channel`, slash commands and thread replies are not done yet.
 
 ## User Scenarios & Testing
 
