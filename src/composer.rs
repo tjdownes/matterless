@@ -39,6 +39,9 @@ pub fn cards(ui: &mut egui::Ui, list: &[Att], compact: bool) -> Option<CardAct> 
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = vec2(8.0, 6.0);
             for a in list {
+                // a new card fades in (the state is one small entry per attachment)
+                let prev = ui.opacity();
+                ui.set_opacity(prev * crate::motion::appear(ui.ctx(), egui::Id::NULL.with(("att_card", a.uid)), crate::motion::BASE));
                 let failed = matches!(a.up, Up::Failed(_));
                 let (rect, r) = ui.allocate_exact_size(vec2(w, h), if failed { Sense::click() } else { Sense::hover() });
                 let state = match &a.up {
@@ -118,6 +121,7 @@ pub fn cards(ui: &mut egui::Ui, list: &[Att], compact: bool) -> Option<CardAct> 
                 if x.on_hover_text("Remove").clicked() {
                     act = Some(CardAct::Remove(a.uid));
                 }
+                ui.set_opacity(prev);
             }
         });
     });

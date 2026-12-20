@@ -60,7 +60,7 @@ impl App {
         let Some((shown, dest)) = self.link_ask.clone() else { return };
         let mut decision = None;
         let site = url::Url::parse(&dest).ok().and_then(|u| u.host_str().map(str::to_string)).unwrap_or_default();
-        let resp = egui::Modal::new(ui.make_persistent_id("confirm_link"))
+        let resp = crate::motion::modal(ui.ctx(), ui.make_persistent_id("confirm_link"))
             .frame(egui::Frame::new().fill(pal().panel).stroke(Stroke::new(1.0, pal().border)).corner_radius(12).inner_margin(Margin::same(16)))
             .show(ui.ctx(), |ui| {
                 ui.set_max_width(460.0);

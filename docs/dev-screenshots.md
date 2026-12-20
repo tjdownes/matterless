@@ -44,3 +44,5 @@ either). Read the PNG to see it, or open it. The pictures in `docs/screenshots/`
 A toy `Ui` is not the real sidebar: a row can fit in one and still land on a divider in the other. `the_real_sidebar_top_row_clears_the_header_divider`
 (`src/main.rs`) builds the app in demo mode, runs the real `main_ui` headlessly and checks geometry recorded by the real frame
 (`icons::geom_id`). Extend it the same way for the next layout bug.
+
+The `splash` scene is the real start-up splash (`boot::Boot` in its restoring phase, spec 068); `login` is the real form (`Boot` in its login phase).
