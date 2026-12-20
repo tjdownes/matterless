@@ -115,6 +115,9 @@ pub struct Settings {
     /// Folded sidebar sections of the app's own grouping, one bit each (see `FOLD_*`).
     #[serde(deserialize_with = "lenient")]
     pub fold_mask: u8,
+    /// The message box shows its formatting bar (Markdown buttons and Preview; spec 062).
+    #[serde(deserialize_with = "lenient")]
+    pub format_bar: bool,
 }
 
 /// Bits of `Settings::fold_mask`: the sections in the order the sidebar draws them (Unreads is never folded: all its channels are unread).
