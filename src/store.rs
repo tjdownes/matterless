@@ -17,6 +17,11 @@ pub struct Config {
     /// The last sign-in used a personal access token (not a password), so a saved token must not be revoked on sign-out.
     #[serde(default)]
     pub token_login: bool,
+    /// The team and, per team, the channel that were open when the app was last used: the next launch opens them again (ids only).
+    #[serde(default)]
+    pub last_team: String,
+    #[serde(default)]
+    pub last_channels: std::collections::HashMap<String, String>,
 }
 
 fn yes() -> bool {
@@ -25,7 +30,7 @@ fn yes() -> bool {
 
 impl Default for Config {
     fn default() -> Self {
-        Self { server: String::new(), username: String::new(), stay_signed_in: true, notifications: true, token_login: false }
+        Self { server: String::new(), username: String::new(), stay_signed_in: true, notifications: true, token_login: false, last_team: String::new(), last_channels: Default::default() }
     }
 }
 
@@ -288,7 +293,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("matterless-test-{}", std::process::id()));
         let file = dir.join("nested").join("config.json");
         assert_eq!(Config::load_from(&file), Config::default()); // missing file
-        let c = Config { server: "https://chat.example.com".into(), username: "tj".into(), stay_signed_in: false, notifications: false, token_login: true };
+        let c = Config { server: "https://chat.example.com".into(), username: "tj".into(), stay_signed_in: false, notifications: false, token_login: true, last_team: "t1".into(), last_channels: [("t1".to_string(), "c1".to_string())].into() };
         c.save_to(&file).unwrap();
         assert_eq!(Config::load_from(&file), c);
         // a config written before notifications existed still loads, with alerts on
