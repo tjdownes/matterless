@@ -152,7 +152,14 @@ pub fn collapse(ui: &mut egui::Ui, id: Id, open: f32, content: impl FnOnce(&mut 
             h
         }
     };
-    ui.allocate_space(egui::vec2(rect.width(), ((h + s) * open - s).max(0.0)));
+    let total = (h + s) * open;
+    if total >= s {
+        ui.allocate_space(egui::vec2(rect.width(), total - s));
+    } else {
+        // allocate_space would add the whole spacing at once: a jump of `s` as the group ends or starts
+        ui.skip_ahead_auto_ids(1);
+        ui.add_space(total);
+    }
 }
 
 /// Notices when exactly one post arrives at the bottom of the open channel (a live message or my own send), so only that row fades in.

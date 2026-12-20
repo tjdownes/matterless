@@ -1181,6 +1181,8 @@ pub enum WsEvent {
     Typing(String, String),
     /// My read mark of a channel moved back ("mark as unread", here or on another device): the channel and where it stands now.
     Unread(String, UnreadAt),
+    /// My preferences changed (here or on another device): the ones the app knows, at most `PREFS_LIVE_MAX`; `true` when they were deleted.
+    Prefs(Vec<Value>, bool),
     /// The server wants to show a dialog (a slash command or an app asked for one); dialogs are not supported.
     Dialog,
     /// My sidebar categories changed (here or elsewhere) in this team: refetch them.
@@ -1282,6 +1284,20 @@ pub fn ws_loop(c: Client, stop: Arc<AtomicBool>, mut on: impl FnMut(WsEvent)) {
     }
 }
 
+/// Most preferences one live event may carry into the app.
+const PREFS_LIVE_MAX: usize = 100;
+
+/// `preferences_changed` and `preferences_deleted` carry a JSON list in `data.preferences`, `preference_changed` one object in `data.preference`
+/// (both as strings). Only the sidebar's preferences are kept; anything else (or an unreadable value) is ignored.
+fn prefs_event(v: &Value) -> Option<WsEvent> {
+    let one = v["event"] == "preference_changed";
+    let text = v["data"][if one { "preference" } else { "preferences" }].as_str()?;
+    let parsed: Value = serde_json::from_str(text).ok()?;
+    let items = if one { vec![parsed] } else { parsed.as_array()?.iter().take(PREFS_LIVE_MAX).cloned().collect() };
+    let keep: Vec<Value> = items.into_iter().filter(|p| matches!(p["category"].as_str(), Some("direct_channel_show" | "group_channel_show" | "sidebar_settings"))).collect();
+    (!keep.is_empty()).then(|| WsEvent::Prefs(keep, v["event"] == "preferences_deleted"))
+}
+
 /// `post_edited` / `post_deleted` events: `data.post` is the whole post as a JSON string. Anything else (or an unreadable post) is ignored.
 fn post_change_event(v: &Value) -> Option<WsEvent> {
     if matches!(v["event"].as_str(), Some("channel_updated" | "channel_converted" | "channel_restored")) {
@@ -1317,6 +1333,9 @@ fn post_change_event(v: &Value) -> Option<WsEvent> {
     }
     if v["event"] == "open_dialog" {
         return Some(WsEvent::Dialog);
+    }
+    if matches!(v["event"].as_str(), Some("preferences_changed" | "preference_changed" | "preferences_deleted")) {
+        return prefs_event(v);
     }
     if v["event"] == "post_unread" {
         let channel = v["broadcast"]["channel_id"].as_str()?;
@@ -1659,6 +1678,23 @@ mod tests {
         assert!(super::post_change_event(&ev("post_acknowledgement_added", r#"{"acknowledgement":"{\"user_id\":\"../x\",\"post_id\":\"p\"}"}"#)).is_none());
         assert!(matches!(super::post_change_event(&ev("post_burned", &format!(r#"{{"post_id":"{id}"}}"#))), Some(super::WsEvent::PostDeleted(p, r)) if p == id && r.is_empty()));
         assert!(super::post_change_event(&ev("post_burned", r#"{"post_id":"../x"}"#)).is_none());
+    }
+
+    #[test]
+    fn live_preference_events_keep_only_the_sidebar_ones_and_are_bounded() {
+        let ev = |name: &str, key: &str, text: String| serde_json::json!({"event": name, "data": {key: text}});
+        let list = r#"[{"category":"direct_channel_show","name":"u1","value":"false"},{"category":"theme","name":"","value":"x"}]"#;
+        match super::post_change_event(&ev("preferences_changed", "preferences", list.into())) {
+            Some(super::WsEvent::Prefs(l, false)) => assert_eq!(l.len(), 1),
+            _ => panic!("changed"),
+        }
+        assert!(matches!(super::post_change_event(&ev("preferences_deleted", "preferences", list.into())), Some(super::WsEvent::Prefs(_, true))));
+        let one = r#"{"category":"sidebar_settings","name":"limit_visible_dms_gms","value":"40"}"#;
+        assert!(matches!(super::post_change_event(&ev("preference_changed", "preference", one.into())), Some(super::WsEvent::Prefs(l, false)) if l.len() == 1));
+        assert!(super::post_change_event(&ev("preferences_changed", "preferences", r#"[{"category":"theme"}]"#.into())).is_none());
+        assert!(super::post_change_event(&ev("preferences_changed", "preferences", "not json".into())).is_none());
+        let many = format!("[{}]", vec![r#"{"category":"sidebar_settings","name":"a","value":"1"}"#; 500].join(","));
+        assert!(matches!(super::post_change_event(&ev("preferences_changed", "preferences", many)), Some(super::WsEvent::Prefs(l, _)) if l.len() == super::PREFS_LIVE_MAX));
     }
 
     #[test]

@@ -130,6 +130,24 @@ pub struct Settings {
     /// Collapsed categories of the Admin console's menu, one bit per category (not secret).
     #[serde(deserialize_with = "lenient")]
     pub admin_fold: u16,
+    /// Sidebar sort of the app's own Channels and Direct messages sections: most recent activity first instead of by name (spec 069).
+    #[serde(deserialize_with = "lenient")]
+    pub sort_channels_recent: bool,
+    #[serde(deserialize_with = "lenient")]
+    pub sort_dms_recent: bool,
+    /// How many direct messages the sidebar lists (10, 15, 20 or 40; 0 = the server's default, 20): `sidebar_settings.limit_visible_dms_gms`.
+    #[serde(deserialize_with = "lenient")]
+    pub dm_limit: u8,
+}
+
+/// The numbers the "Show" menu of the Direct messages section offers.
+pub const DM_LIMITS: [u8; 4] = [10, 15, 20, 40];
+
+impl Settings {
+    /// The direct messages shown: the saved limit when it is one of the offered numbers, else 20 (what the web app does).
+    pub fn dm_shown(&self) -> usize {
+        if DM_LIMITS.contains(&self.dm_limit) { self.dm_limit as usize } else { 20 }
+    }
 }
 
 /// Bits of `Settings::fold_mask`: the sections in the order the sidebar draws them (Unreads is never folded: all its channels are unread).
