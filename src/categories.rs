@@ -1093,6 +1093,30 @@ mod tests {
     }
 
     #[test]
+    fn the_direct_category_hides_closed_conversations_and_obeys_the_limit_but_a_custom_one_does_not() {
+        let ctx = egui::Context::default();
+        let mut app = crate::App::new(ctx, Default::default(), Some(crate::demo::Run::for_scene("main")));
+        let me = crate::demo::me();
+        app.me = Some(me.clone());
+        let dm = |i: usize| -> crate::api::Channel { serde_json::from_value(json!({"id": format!("d{i:02}"), "display_name": "", "name": format!("{}__u{i}", me.id), "type": "D", "last_post_at": i + 1})).unwrap() };
+        app.channels = (0..28).map(dm).collect();
+        let ids = |r: std::ops::Range<usize>| -> Vec<String> { r.map(|i| format!("d{i:02}")).collect() };
+        let direct = ids(0..25);
+        let mine = ids(25..28);
+        app.cats.list = vec![cat("dms", Kind::Direct, Sort::Recent, &direct.iter().map(String::as_str).collect::<Vec<_>>()), cat("mine", Kind::Custom, Sort::Alpha, &mine.iter().map(String::as_str).collect::<Vec<_>>())];
+        app.current = Some("d00".into()); // the oldest: open, so exempt
+        app.unread.insert("d01".into(), (1, 0)); // unread, so exempt
+        app.close_conversation("d24"); // the newest, closed
+        let rows = app.cat_rows();
+        let got: Vec<&str> = rows[0].iter().map(|(_, c)| c.id.as_str()).collect();
+        assert!(!got.contains(&"d24"), "closed");
+        assert!(got.contains(&"d00") && got.contains(&"d01"), "open and unread stay");
+        assert!(!got.contains(&"d02") && !got.contains(&"d03"), "older than the 20 most recent: {got:?}");
+        assert_eq!(got.len(), 22);
+        assert_eq!(rows[1].len(), 3, "a custom category is not limited");
+    }
+
+    #[test]
     fn parse_reads_the_servers_answer_in_its_order() {
         let v = json!({"order": ["b", "a"], "categories": [
             {"id": "a", "type": "channels", "display_name": "Channels", "sorting": "alpha", "channel_ids": ["x", "y", "x"], "collapsed": true},

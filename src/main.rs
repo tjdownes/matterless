@@ -1086,7 +1086,7 @@ impl App {
     }
 
     /// Whether a modal window is open: keys and clicks belong to it, not to the message boxes and lists behind it.
-    fn any_modal(&self) -> bool {
+    pub(crate) fn any_modal(&self) -> bool {
         self.pickers > 0 || self.link_ask.is_some() || self.switcher.is_some() || self.viewer.is_some() || self.confirm_delete.is_some() || self.picker.is_some() || self.search.is_some() || self.chan_modal() || self.player.is_some() || self.yt.is_some() || self.pins_modal() || self.files_modal() || self.threads_modal() || self.profile_modal() || self.notif_modal() || self.settings_modal() || self.admin_modal()
     }
 
@@ -4569,6 +4569,13 @@ mod tests {
         app.rows.confirm_read = Some(("Channels".into(), vec![], 0));
         assert!(app.menus_blocked(), "the mark-as-read question");
         app.rows.confirm_read = None;
+        app.open_my_profile();
+        assert!(app.menus_blocked(), "the profile window");
+        app.profile = Default::default();
+        app.threads.open = true;
+        assert!(app.menus_blocked(), "the threads list");
+        app.threads.open = false;
+        assert!(!app.menus_blocked());
         let dm = app.channels.iter().find(|c| c.kind == "D" && app.current.as_deref() != Some(c.id.as_str()) && !app.unread.contains_key(&c.id)).cloned().expect("a quiet DM in the demo");
         let shown = |a: &App| a.sidebar_lists().iter().flatten().any(|(_, c)| c.id == dm.id);
         assert!(shown(&app));
@@ -4576,6 +4583,15 @@ mod tests {
         assert!(!shown(&app) && app.dm_hidden(&dm), "closed: gone from the list (and from the categories' rows, which use the same test)");
         app.reopen_conversation(&dm.id);
         assert!(shown(&app));
+        // a message in a closed conversation asks for the reopen once
+        app.close_conversation(&dm.id);
+        let key = dm.name.split("__").nth(1).unwrap().to_string();
+        let post: Post = serde_json::from_value(serde_json::json!({"id": "p1", "user_id": key, "channel_id": dm.id, "message": "hi", "create_at": 5})).unwrap();
+        app.on_posted(post.clone(), None);
+        let first = app.rows.pending(&key).expect("the reopen is waiting for its answer");
+        assert!(!app.dm_hidden(&dm) || app.unread.contains_key(&dm.id));
+        app.on_posted(post, None);
+        assert_eq!(app.rows.pending(&key), Some(first), "a second message writes nothing more");
     }
 
     /// The whole window, as `MATTERLESS_DEMO` shows it, drawn headlessly: the sidebar's top row must clear the header's divider. A toy `Ui`

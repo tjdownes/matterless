@@ -126,9 +126,8 @@ pub fn read_needs_ask(n: usize) -> bool {
 pub struct RowState {
     /// Conversations I closed (see `closed_key`).
     pub closed: HashSet<String>,
-    /// My own changes the server has not confirmed: key -> (closed, write number). They win over what the server says meanwhile.
-    want: HashMap<String, (bool, u64)>,
-    seq: u64,
+    /// My own changes the server has not confirmed: key -> (closed, write number, when). They win over what the server says meanwhile.
+    want: HashMap<String, (bool, u64, std::time::Instant)>,
     /// Channels still to mark read, and when the last burst went.
     queue: VecDeque<String>,
     sent_at: Option<std::time::Instant>,
@@ -136,37 +135,60 @@ pub struct RowState {
     pub confirm_read: Option<(String, Vec<String>, usize)>,
 }
 
+/// Write numbers never repeat in a run, also across sign-outs, so a late answer of an earlier session cannot match a new write.
+static WRITE_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// How long my unconfirmed change outranks the server's word (a lost answer must not pin the state for good).
+// shortcut: a timer, not "the first list requested after the write"; fine while the list is read at sign-in only, revisit if it is re-read.
+const WANT_FOR: std::time::Duration = std::time::Duration::from_secs(60);
+
 impl RowState {
     /// Close or show a conversation here; the number of the write (its answer carries it back).
     fn set(&mut self, key: &str, closed: bool) -> u64 {
-        self.seq += 1;
+        let seq = WRITE_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
         if closed { self.closed.insert(key.to_string()) } else { self.closed.remove(key) };
-        self.want.insert(key.to_string(), (closed, self.seq));
-        self.seq
+        self.want.insert(key.to_string(), (closed, seq, std::time::Instant::now()));
+        seq
+    }
+
+    /// Forget changes nobody answered for `WANT_FOR`; how many.
+    fn expire(&mut self, after: std::time::Duration) -> usize {
+        let before = self.want.len();
+        self.want.retain(|_, (_, _, at)| at.elapsed() < after);
+        before - self.want.len()
+    }
+
+    /// The write number of my unconfirmed change to a conversation, if any.
+    #[cfg(test)]
+    pub fn pending(&self, key: &str) -> Option<u64> {
+        self.want.get(key).map(|w| w.1)
     }
 
     /// Take the server's list of closed conversations; what I changed and the server has not confirmed yet stays as I set it.
-    pub fn adopt(&mut self, server: HashSet<String>) {
+    pub fn adopt(&mut self, server: HashSet<String>) -> usize {
+        let lost = self.expire(WANT_FOR);
         self.closed = server;
         self.keep_wanted();
+        lost
     }
 
     /// Take one conversation's state from the server (a live event), unless my own change to it is still on its way.
-    pub fn adopt_one(&mut self, key: &str, closed: bool) {
+    pub fn adopt_one(&mut self, key: &str, closed: bool) -> usize {
+        let lost = self.expire(WANT_FOR);
         if !self.want.contains_key(key) {
             if closed { self.closed.insert(key.to_string()) } else { self.closed.remove(key) };
         }
+        lost
     }
 
     fn keep_wanted(&mut self) {
-        for (k, (closed, _)) in &self.want {
+        for (k, (closed, ..)) in &self.want {
             if *closed { self.closed.insert(k.clone()) } else { self.closed.remove(k) };
         }
     }
 
     /// A write ended. An older write's answer changes nothing; the newest one's refusal puts the old state back.
     fn done(&mut self, key: &str, seq: u64, failed: bool) -> bool {
-        let Some(&(closed, n)) = self.want.get(key) else { return false };
+        let Some(&(closed, n, _)) = self.want.get(key) else { return false };
         if n != seq {
             return false;
         }
@@ -237,7 +259,7 @@ impl App {
 
     /// A window is open: rows and titles show no "…" and open no menu under it.
     pub fn menus_blocked(&self) -> bool {
-        self.chan_modal() || self.notif_modal() || self.settings_modal() || self.admin_modal() || self.search.is_some() || self.switcher.is_some() || self.picker.is_some()
+        self.any_modal()
     }
 
     /// The lines of a row's menu.
@@ -428,12 +450,21 @@ impl App {
 
     /// A preference changed elsewhere (`preferences_changed`, `preference_changed`; `deleted` for `preferences_deleted`): conversations I
     /// closed or opened on another device, and the sidebar settings. My own unconfirmed changes win.
+    /// Say so when a change of mine was never answered and the server's state took over.
+    pub fn note_lost(&mut self, lost: usize) {
+        if lost > 0 {
+            self.status = "The server never confirmed closing or opening a conversation; showing what it has.".into();
+        }
+    }
+
     pub fn on_prefs_live(&mut self, list: Vec<serde_json::Value>, deleted: bool) {
+        let mut lost = 0;
         for p in &list {
             if let Some((name, closed)) = serverprefs::conversation_pref(p) {
-                self.rows.adopt_one(name, closed && !deleted);
+                lost += self.rows.adopt_one(name, closed && !deleted);
             }
         }
+        self.note_lost(lost);
         if !deleted {
             let skip = serverprefs::inflight(&self.sp);
             let new = serverprefs::merged(&self.settings, &list, &skip);
@@ -608,6 +639,26 @@ mod tests {
     }
 
     #[test]
+    fn an_unanswered_change_stops_outranking_the_server_after_a_while() {
+        let mut s = RowState::default();
+        s.set("u1", true);
+        assert_eq!(s.expire(std::time::Duration::from_secs(60)), 0);
+        s.adopt(HashSet::new());
+        assert!(s.closed.contains("u1"));
+        assert_eq!(s.expire(std::time::Duration::ZERO), 1, "dropped once old enough");
+        assert_eq!(s.adopt(HashSet::new()), 0);
+        assert!(!s.closed.contains("u1"), "the server's list now rules");
+    }
+
+    #[test]
+    fn write_numbers_never_repeat_across_a_reset() {
+        let mut s = RowState::default();
+        let a = s.set("u1", true);
+        s = RowState::default();
+        assert_ne!(s.set("u1", true), a);
+    }
+
+    #[test]
     fn the_status_says_when_the_cap_left_some_unread() {
         assert_eq!(read_status(1, 1), "Marked 1 channel as read");
         assert_eq!(read_status(200, 300), "Marked 200 of 300 channels as read; run it again for the rest");
@@ -623,6 +674,6 @@ mod tests {
         }
         s.dm_limit = 7;
         assert_eq!(s.dm_shown(), 20, "a hand-edited value falls back");
-        assert_eq!(serverprefs::render(&s, "limit_visible_dms"), Some("20"));
+        assert_eq!(serverprefs::render(&s, "limit_visible_dms_gms"), Some("20"));
     }
 }

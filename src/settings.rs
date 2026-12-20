@@ -135,7 +135,7 @@ pub struct Settings {
     pub sort_channels_recent: bool,
     #[serde(deserialize_with = "lenient")]
     pub sort_dms_recent: bool,
-    /// How many direct messages the sidebar lists (10, 15, 20 or 40; 0 = the server's default, 20): `sidebar_settings.limit_visible_dms`.
+    /// How many direct messages the sidebar lists (10, 15, 20 or 40; 0 = the server's default, 20): `sidebar_settings.limit_visible_dms_gms`.
     #[serde(deserialize_with = "lenient")]
     pub dm_limit: u8,
 }
