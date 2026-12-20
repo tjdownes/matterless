@@ -2,11 +2,23 @@
 // Copyright (C) 2026 TJ Downes
 
 mod api;
+mod channels;
+mod audio;
+mod complete;
+mod emoji;
 mod markdown;
 mod media;
 mod notify;
+mod player;
+mod recent;
+mod pins;
 mod store;
+mod video;
+#[path = "video_proto.rs"]
+mod video_proto;
 use api::*;
+use channels::{ChanAct, ChanConfirm, ChanDlg};
+use pins::PinState;
 use store::Config;
 use chrono::{Local, TimeZone};
 use eframe::egui::{self, Align2, Color32, CornerRadius, FontId, Margin, RichText, Sense, Stroke, StrokeKind, vec2};
@@ -28,18 +40,48 @@ enum Cmd {
     Logout,
     Channels(String),
     Posts(String),
-    Send { channel: String, root: String, msg: String },
+    Send { channel: String, root: String, msg: String, files: Vec<std::path::PathBuf> },
     Thread(String),
     Older { channel: String, before: String },
     Media(Key),
+    /// Fetch the whole video (or take it from the cache) for the player.
+    PlayVideo(String),
     EditPost { id: String, message: String },
     DeletePost(String),
     /// Add or remove my reaction.
     React { reaction: Reaction, add: bool },
     Users(Vec<String>),
     Read(String),
+    /// Tell the server I am typing in this channel.
+    Typing(String),
+    /// Ask for the presence of these people.
+    Statuses(Vec<String>),
+    /// Set my own presence (my id, "online" / "away" / "dnd" / "offline").
+    SetStatus(String, String),
     Search(String),
+    /// Pin (`true`) or unpin a message.
+    Pin { id: String, pin: bool },
+    /// Save or unsave a message for me (my id, post id, on).
+    Flag { me: String, id: String, on: bool },
+    /// The pinned messages of a channel.
+    PinnedList(String),
+    /// My saved messages in a team.
+    SavedList(String),
+    /// The ids of my saved messages.
+    Flags,
+    /// My recently used emoji / store them (best effort, own threads).
+    Recent,
+    SaveRecent(String, String),
+    /// Search messages: team id and the terms exactly as typed.
+    SearchPosts { team: String, terms: String },
     Dm(String),
+    BrowseChannels { team: String, term: String },
+    Join { team: String, id: String },
+    CreateChannel { team: String, name: String, display: String, purpose: String, private: bool },
+    Leave { team: String, id: String },
+    Archive { team: String, id: String },
+    /// Open a group message with these people (2 to 7 besides me).
+    Group(Vec<String>),
 }
 
 enum Evt {
@@ -47,11 +89,17 @@ enum Evt {
     /// A saved token was rejected (`expired`) or could not be tried (offline etc.).
     ResumeFailed { url: String, error: String, expired: bool, pat: bool },
     /// The server accepted nothing: give the text back so it is not lost.
-    SendFailed { channel: String, root: String, msg: String, error: String },
+    /// A send that carried files has finished (well or not): another may start.
+    UploadDone,
+    SendFailed { channel: String, root: String, msg: String, files: Vec<std::path::PathBuf>, error: String },
     ThreadPosts(String, Vec<Post>),
     ThreadFailed(String, String),
     /// A decoded profile picture (None: could not be fetched or decoded).
     Picture(Key, Option<media::Rgba>),
+    /// The whole file of the video in the player (or why it could not be fetched).
+    VideoBytes(String, Result<Arc<Vec<u8>>, String>),
+    /// A video's poster frame and length (the length is sent first, the poster follows as `Picture`).
+    VideoLength(String, i64),
     /// A post changed text (our own edit, or anyone's, live).
     PostEdited(Post),
     /// (post id, thread root id or "" when not known)
@@ -59,6 +107,14 @@ enum Evt {
     EditFailed { id: String, message: String, error: String },
     /// Someone (maybe me) added (`true`) or removed a reaction.
     ReactionChanged(bool, Reaction),
+    /// My recently used emoji from the server.
+    Recent(Vec<(String, u32)>),
+    /// The server refused my status change.
+    StatusFailed(String),
+    /// Presence answers and live changes: (user id, status text).
+    Statuses(Vec<(String, String)>),
+    /// Someone is typing in a channel (channel id, user id, when the event arrived).
+    Typing(String, String, std::time::Instant),
     ReactionFailed { reaction: Reaction, add: bool, error: String },
     /// A reaction request was accepted by the server.
     ReactionDone(Reaction),
@@ -78,6 +134,18 @@ enum Evt {
     Channels(String, Vec<Channel>),
     Members(String, Vec<Member>),
     People(String, Vec<Me>),
+    /// A pin or unpin request ended: `error` is the server's reason when it was refused.
+    PinResult { id: String, pin: bool, error: Option<String> },
+    FlagResult { id: String, on: bool, error: Option<String> },
+    PinnedList { channel: String, result: Result<Vec<Post>, String> },
+    SavedList { team: String, result: Result<Vec<Post>, String> },
+    Flags(Result<Vec<String>, String>),
+    /// Message search answer for these terms.
+    SearchResults { team: String, terms: String, result: Result<Vec<Post>, String> },
+    /// Public channels of `team` matching `term` ("" = the list), for the browse window.
+    Browse { team: String, term: String, result: Result<Vec<Channel>, String> },
+    /// A join/create/leave/archive/group request finished: the channel (join, create, group) or nothing (leave, archive).
+    ChanDone { team: String, act: ChanAct, id: String, result: Result<Option<Channel>, String> },
     Dm(Channel),
     Posts(String, Vec<Post>),
     Posted(Post),
@@ -88,12 +156,20 @@ enum Evt {
 }
 
 #[derive(Clone)]
-struct Out(Sender<Evt>, egui::Context);
+struct Out(Sender<Evt>, egui::Context, Option<Arc<AtomicBool>>);
 
 impl Out {
     fn send(&self, e: Evt) {
+        if self.2.as_ref().is_some_and(|stop| stop.load(Ordering::Relaxed)) {
+            return; // the session that asked has ended: a late answer must not reach the next one
+        }
         let _ = self.0.send(e);
         self.1.request_repaint();
+    }
+
+    /// The same channel, but silent once `stop` is set (the session was signed out).
+    fn gated(&self, stop: &Arc<AtomicBool>) -> Out {
+        Out(self.0.clone(), self.1.clone(), Some(stop.clone()))
     }
 }
 
@@ -109,6 +185,10 @@ struct Session {
     /// reads, and a slow picture never holds up the avatars.
     media: Sender<Key>,
     media_pictures: Sender<Key>,
+    /// Videos are big downloads and slow decodes: their own thread, so pictures never wait behind them.
+    media_video: Sender<Key>,
+    /// The video the player wants (it must not wait behind posters).
+    play_video: Sender<String>,
 }
 
 fn worker(rx: Receiver<Cmd>, out: Out) {
@@ -129,10 +209,52 @@ fn stop_session(sess: &mut Option<Session>) {
     }
 }
 
+/// The last few whole videos downloaded (a poster needs the whole file, and so does the player): clicking play on a video whose poster was
+/// just made needs no second download. Bounded: a video is at most `video::MAX_PREVIEW_BYTES`.
+type VideoCache = Arc<std::sync::Mutex<std::collections::VecDeque<(String, Arc<Vec<u8>>)>>>;
+const VIDEO_CACHE_LEN: usize = 2;
+
+/// Keep `bytes` for `id` (the newest `VIDEO_CACHE_LEN` are kept) and hand back the shared copy.
+fn cache_video(cache: &VideoCache, id: &str, bytes: &[u8]) -> Arc<Vec<u8>> {
+    let b = Arc::new(bytes.to_vec());
+    let mut c = cache.lock().unwrap_or_else(|e| e.into_inner());
+    c.retain(|(i, _)| i != id);
+    c.push_back((id.to_string(), b.clone()));
+    while c.len() > VIDEO_CACHE_LEN {
+        c.pop_front();
+    }
+    b
+}
+
+/// A thread that fetches the whole video for the player. Only the newest request matters: a click on another video while this one is
+/// still downloading replaces it.
+fn spawn_play_thread(c: Client, out: Out, stop: Arc<AtomicBool>, cache: VideoCache) -> Sender<String> {
+    let (tx, rx) = channel::<String>();
+    thread::spawn(move || {
+        while let Ok(mut id) = rx.recv() {
+            while let Ok(newer) = rx.try_recv() {
+                id = newer;
+            }
+            if stop.load(Ordering::Relaxed) {
+                break;
+            }
+            let hit = cache.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|(i, _)| *i == id).map(|(_, b)| b.clone());
+            let bytes = match hit {
+                Some(b) => Ok(b),
+                None => c.file_bytes(&id, video::MAX_PREVIEW_BYTES).map(|b| cache_video(&cache, &id, &b)).map_err(|e| e.to_string()),
+            };
+            if !stop.load(Ordering::Relaxed) {
+                out.send(Evt::VideoBytes(id, bytes));
+            }
+        }
+    });
+    tx
+}
+
 /// A thread that fetches and decodes pictures one at a time. Any failure (network, status, size, format, decoder limits) just means "no
 /// picture": the initials or file line stay. One retry for a network hiccup (not for a 4xx, which answers the same way again); a decoder
 /// panic (a bug in a library) counts as a failed picture, not a dead thread.
-fn spawn_media_thread(c: Client, out: Out, stop: Arc<AtomicBool>) -> Sender<Key> {
+fn spawn_media_thread(c: Client, out: Out, stop: Arc<AtomicBool>, cache: VideoCache) -> Sender<Key> {
     let (tx, rx) = channel::<Key>();
     thread::spawn(move || {
         for key in rx {
@@ -142,9 +264,10 @@ fn spawn_media_thread(c: Client, out: Out, stop: Arc<AtomicBool>) -> Sender<Key>
             let fetch = |key: &Key| match key {
                 Key::Avatar(id) => c.avatar(id),
                 Key::Picture(id) => c.file_preview(id),
+                Key::Video(id) => c.file_bytes(id, video::MAX_PREVIEW_BYTES),
             };
             let fetched = fetch(&key).or_else(|e| {
-                if is_client_error(e.as_ref()) || is_unauthorized(e.as_ref()) {
+                if matches!(key, Key::Video(_)) || is_client_error(e.as_ref()) || is_unauthorized(e.as_ref()) { // a second 30 MB download is not worth it
                     return Err(e);
                 }
                 thread::sleep(std::time::Duration::from_secs(1));
@@ -153,6 +276,13 @@ fn spawn_media_thread(c: Client, out: Out, stop: Arc<AtomicBool>) -> Sender<Key>
             let decode = |bytes: &[u8]| match &key {
                 Key::Avatar(_) => media::decode_avatar(bytes),
                 Key::Picture(_) => media::decode_picture(bytes),
+                Key::Video(id) => match video::poster(cache_video(&cache, id, bytes)) {
+                    Ok(p) => {
+                        out.send(Evt::VideoLength(id.clone(), p.duration_ms));
+                        Ok(p.picture)
+                    }
+                    Err(e) => Err(e),
+                },
             };
             let picture = fetched.ok().and_then(|bytes| std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| decode(&bytes))).ok().and_then(Result::ok));
             if !stop.load(Ordering::Relaxed) {
@@ -161,6 +291,39 @@ fn spawn_media_thread(c: Client, out: Out, stop: Arc<AtomicBool>) -> Sender<Key>
         }
     });
     tx
+}
+
+/// Largest file we upload (the server has its own limit, 100 MB by default, and says so if it is lower).
+const MAX_UPLOAD: u64 = 50 << 20;
+/// At most this many files go with one message (the server's limit is 10).
+const MAX_ATTACH: usize = 5;
+
+/// A file's name for the server: just the last path part, never a directory.
+fn upload_name(p: &std::path::Path) -> String {
+    p.file_name().map(|n| n.to_string_lossy().into_owned()).filter(|n| !n.is_empty()).unwrap_or_else(|| "file".into())
+}
+
+/// Upload files one after the other; the first failure stops it (nothing is posted then, the files can be sent again).
+fn upload_all(c: &Client, channel: &str, files: &[std::path::PathBuf], stop: &AtomicBool) -> Result<Vec<String>, Box<dyn Error>> {
+    use std::io::Read;
+    let mut ids = Vec::new();
+    for p in files {
+        if stop.load(Ordering::Relaxed) {
+            return Err("signed out".into()); // nothing more is uploaded after sign-out
+        }
+        let f = std::fs::File::open(p).map_err(|e| format!("cannot read {}: {e}", upload_name(p)))?;
+        let meta = f.metadata()?;
+        if !meta.is_file() || meta.len() > MAX_UPLOAD {
+            return Err(format!("{} is not a file or is bigger than {}", upload_name(p), media::human_size(MAX_UPLOAD as i64)).into());
+        }
+        let mut bytes = Vec::with_capacity(meta.len() as usize);
+        f.take(MAX_UPLOAD + 1).read_to_end(&mut bytes)?; // the file may have grown since the check
+        if bytes.len() as u64 > MAX_UPLOAD {
+            return Err(format!("{} is bigger than {}", upload_name(p), media::human_size(MAX_UPLOAD as i64)).into());
+        }
+        ids.push(c.upload(channel, &upload_name(p), bytes)?);
+    }
+    Ok(ids)
 }
 
 /// Load the account, then start the live connection. Fails on an expired token before anything is shown.
@@ -198,6 +361,8 @@ fn start_inner(c: Client, pat: bool, sess: &mut Option<Session>, out: &Out) -> R
                 WsEvent::PostEdited(p) => o2.send(Evt::PostEdited(*p)),
                 WsEvent::PostDeleted(id, root) => o2.send(Evt::PostDeleted(id, root)),
                 WsEvent::Reaction(add, r) => o2.send(Evt::ReactionChanged(add, r)),
+                WsEvent::Status(u, s) => o2.send(Evt::Statuses(vec![(u, s)])),
+                WsEvent::Typing(c, u) => o2.send(Evt::Typing(c, u, std::time::Instant::now())),
                 WsEvent::Reconnected => o2.send(Evt::Resync),
                 WsEvent::AuthFailed => o2.send(Evt::SessionEnded),
                 WsEvent::Connected => o2.send(Evt::Live(true)),
@@ -207,9 +372,12 @@ fn start_inner(c: Client, pat: bool, sess: &mut Option<Session>, out: &Out) -> R
     });
     out.send(Evt::Session { server: c.base().to_string(), token: c.token().to_string() });
     // Avatars are small and many; attached pictures are big and slow. Separate threads so a slow picture never holds up the avatars.
-    let media = spawn_media_thread(c.clone(), out.clone(), stop.clone());
-    let media_pictures = spawn_media_thread(c.clone(), out.clone(), stop.clone());
-    *sess = Some(Session { client: c, stop, pat, media, media_pictures });
+    let cache = VideoCache::default();
+    let media = spawn_media_thread(c.clone(), out.clone(), stop.clone(), cache.clone());
+    let media_pictures = spawn_media_thread(c.clone(), out.clone(), stop.clone(), cache.clone());
+    let media_video = spawn_media_thread(c.clone(), out.clone(), stop.clone(), cache.clone());
+    let play_video = spawn_play_thread(c.clone(), out.clone(), stop.clone(), cache);
+    *sess = Some(Session { client: c, stop, pat, media, media_pictures, media_video, play_video });
     Ok(())
 }
 
@@ -241,10 +409,22 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
     }
     let session = sess.as_ref().ok_or("not logged in")?;
     let c = &session.client;
+    // everything below answers through a gate that closes at sign-out, so the answers of background threads that outlive the session
+    // (uploads, presence, browsing...) are dropped instead of reaching the next sign-in
+    let gated = out.gated(&session.stop);
+    let out = &gated;
+    let stop = session.stop.clone();
     match cmd {
         Cmd::Media(key) => {
-            let queue = if matches!(key, Key::Avatar(_)) { &session.media } else { &session.media_pictures };
+            let queue = match key {
+                Key::Avatar(_) => &session.media,
+                Key::Picture(_) => &session.media_pictures,
+                Key::Video(_) => &session.media_video,
+            };
             let _ = queue.send(key);
+        }
+        Cmd::PlayVideo(id) => {
+            let _ = session.play_video.send(id);
         }
         Cmd::EditPost { id, message } => match c.edit_post(&id, &message) {
             Ok(p) => out.send(Evt::PostEdited(p)),
@@ -266,13 +446,132 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
             out.send(Evt::Members(t.clone(), c.members(&t)?));
         }
         Cmd::Read(ch) => c.mark_read(&ch)?,
+        Cmd::SetStatus(me, status) => {
+            // not through `?`: a refused status must not reset the busy flags of a send or a page load that is in flight
+            if let Err(e) = c.set_status(&me, &status) {
+                out.send(Evt::StatusFailed(e.to_string()));
+            }
+        }
+        Cmd::Statuses(ids) => {
+            // best effort, on its own thread: a failure must neither show an error nor cancel a real action, nor wait behind an upload
+            let (c, out) = (c.clone(), out.clone());
+            thread::spawn(move || {
+                let s = c.statuses(&ids);
+                if !s.is_empty() {
+                    out.send(Evt::Statuses(s));
+                }
+            });
+        }
+        Cmd::Typing(ch) => {
+            // best effort, and on its own thread so a slow server cannot hold up real work
+            let c = c.clone();
+            thread::spawn(move || {
+                let _ = c.typing(&ch);
+            });
+        }
         Cmd::Search(q) => out.send(Evt::People(q.clone(), c.search_users(&q)?)),
+        Cmd::SearchPosts { team, terms } => {
+            let result = c.search_posts(&team, &terms).map_err(|e| e.to_string());
+            out.send(Evt::SearchResults { team, terms, result });
+        }
+        // pins and saves: user-triggered and possibly slow, so on their own threads with their own failure events (a refusal must
+        // never reset the busy flags of a send or a page load that is in flight, nor wait behind an upload)
+        Cmd::Pin { id, pin } => {
+            let (c, out) = (c.clone(), out.clone());
+            thread::spawn(move || {
+                let error = c.pin_post(&id, pin).err().map(|e| e.to_string());
+                out.send(Evt::PinResult { id, pin, error });
+            });
+        }
+        Cmd::Flag { me, id, on } => {
+            let (c, out) = (c.clone(), out.clone());
+            thread::spawn(move || {
+                let error = c.set_flag(&me, &id, on).err().map(|e| e.to_string());
+                out.send(Evt::FlagResult { id, on, error });
+            });
+        }
+        Cmd::PinnedList(channel) => {
+            let (c, out) = (c.clone(), out.clone());
+            thread::spawn(move || {
+                let result = c.pinned_posts(&channel).map_err(|e| e.to_string());
+                out.send(Evt::PinnedList { channel, result });
+            });
+        }
+        Cmd::SavedList(team) => {
+            let (c, out) = (c.clone(), out.clone());
+            thread::spawn(move || {
+                let result = c.flagged_posts(&team).map_err(|e| e.to_string());
+                out.send(Evt::SavedList { team, result });
+            });
+        }
+        Cmd::Recent => {
+            let (c, out) = (c.clone(), out.clone());
+            thread::spawn(move || {
+                if let Ok(l) = c.recent_emojis() {
+                    out.send(Evt::Recent(l));
+                }
+            });
+        }
+        Cmd::SaveRecent(me, json) => {
+            let c = c.clone();
+            thread::spawn(move || {
+                let _ = c.save_recent_emojis(&me, &json); // a missed save only means the web app does not see it
+            });
+        }
+        Cmd::Flags => {
+            let (c, out) = (c.clone(), out.clone());
+            thread::spawn(move || out.send(Evt::Flags(c.flagged_ids().map_err(|e| e.to_string()))));
+        }
         Cmd::Dm(id) => out.send(Evt::Dm(c.direct(&id)?)),
+        Cmd::BrowseChannels { team, term } => {
+            // up to five requests: not on the worker, which must keep serving everything else
+            let (c, out) = (c.clone(), out.clone());
+            thread::spawn(move || {
+                let result = c.browse_channels(&team, &term).map_err(|e| e.to_string());
+                out.send(Evt::Browse { team, term, result });
+            });
+        }
+        Cmd::Join { team, id } => {
+            let result = c.join_channel(&id).map(Some).map_err(|e| e.to_string());
+            out.send(Evt::ChanDone { team, act: ChanAct::Join, id, result });
+        }
+        Cmd::CreateChannel { team, name, display, purpose, private } => {
+            let result = c.create_channel(&team, &name, &display, &purpose, private).map(Some).map_err(|e| e.to_string());
+            out.send(Evt::ChanDone { team, act: ChanAct::Create, id: String::new(), result });
+        }
+        Cmd::Leave { team, id } => {
+            let result = c.leave_channel(&id).map(|()| None).map_err(|e| e.to_string());
+            out.send(Evt::ChanDone { team, act: ChanAct::Leave, id, result });
+        }
+        Cmd::Archive { team, id } => {
+            let result = c.archive_channel(&id).map(|()| None).map_err(|e| e.to_string());
+            out.send(Evt::ChanDone { team, act: ChanAct::Archive, id, result });
+        }
+        Cmd::Group(ids) => {
+            let result = c.group_channel(&ids).map(Some).map_err(|e| e.to_string());
+            out.send(Evt::ChanDone { team: String::new(), act: ChanAct::Group, id: String::new(), result });
+        }
         Cmd::Posts(ch) => out.send(Evt::Posts(ch.clone(), c.posts(&ch)?)),
-        Cmd::Send { channel, root, msg } => match c.send(&channel, &root, &msg) {
-            Ok(p) => out.send(Evt::Posted(p)),
-            Err(e) => out.send(Evt::SendFailed { channel, root, msg, error: e.to_string() }),
-        },
+        Cmd::Send { channel, root, msg, files } => {
+            let has_files = !files.is_empty();
+            let run = move |c: &Client, out: &Out| {
+                let sent = upload_all(c, &channel, &files, &stop).and_then(|ids| if stop.load(Ordering::Relaxed) { Err("signed out".into()) } else { c.send(&channel, &root, &msg, &ids) });
+                if !files.is_empty() {
+                    out.send(Evt::UploadDone);
+                }
+                match sent {
+                    Ok(p) => out.send(Evt::Posted(p)),
+                    Err(e) => out.send(Evt::SendFailed { channel: channel.clone(), root: root.clone(), msg: msg.clone(), files: files.clone(), error: e.to_string() }),
+                }
+            };
+            if !has_files {
+                run(c, out);
+            } else {
+                // uploads can take minutes: not on the worker, which must keep serving everything else (and sign-out)
+                let (c, out) = (c.clone(), out.clone());
+                thread::spawn(move || run(&c, &out));
+            }
+        }
         Cmd::Older { channel, before } => match c.posts_before(&channel, &before) {
             Ok(p) => out.send(Evt::Older(channel, before, p)),
             Err(e) => out.send(Evt::OlderFailed(channel, before, e.to_string())),
@@ -396,6 +695,37 @@ fn mentions(msg: &str, name: &str) -> bool {
     })
 }
 
+/// How long "is typing" stays after the last sign of it (the server sends one about every 5 seconds while someone types).
+const TYPING_SHOWN: f64 = 6.0;
+
+/// "alice is typing…", "alice and bob are typing…", "Several people are typing…".
+fn typing_line(names: &[&str]) -> String {
+    match names {
+        [] => String::new(),
+        [a] => format!("{a} is typing…"),
+        [a, b] => format!("{a} and {b} are typing…"),
+        _ => "Several people are typing…".into(),
+    }
+}
+
+/// Sidebar rows: label and channel.
+type Rows<'a> = Vec<(String, &'a Channel)>;
+
+/// The channel to switch to from `current` among `ids` (id, has unread) in sidebar order, wrapping around; None if there is nowhere to go.
+fn step_target(ids: &[(String, bool)], current: Option<&str>, forward: bool, unread_only: bool) -> Option<String> {
+    let n = ids.len();
+    let at = current.and_then(|c| ids.iter().position(|(id, _)| id == c));
+    (1..=n)
+        .map(|k| match (at, forward) {
+            (Some(i), true) => (i + k) % n,
+            (Some(i), false) => (i + n - k % n) % n,
+            (None, true) => k - 1,
+            (None, false) => n - k,
+        })
+        .find(|&j| ids[j].0.as_str() != current.unwrap_or("") && (!unread_only || ids[j].1))
+        .map(|j| ids[j].0.clone())
+}
+
 /// Id of the oldest loaded post (the list is kept sorted oldest first): where the next page of history starts.
 fn oldest_id(posts: &[Post]) -> Option<&str> {
     posts.first().map(|p| p.id.as_str())
@@ -467,11 +797,19 @@ fn gap_survivors(held: &[Post], fetched: &[Post]) -> Option<Vec<Post>> {
 
 /// Apply an edit that arrived (ours or someone else's) to a list of posts. Only the text and edit time change: the server's copy of an
 /// edited post may lack things we hold (reply count). Returns whether the post is in the list. Applying twice changes nothing more.
-fn apply_edit(posts: &mut [Post], edited: &Post) -> bool {
+/// A pin or unpin arrives as an edit event with the same text: it only moves the pinned flag and never the edit time (no bogus "(edited)").
+/// While my own pin request for the post is in flight (`pin_locked`) the flag is left alone, so a live echo cannot undo the click.
+fn apply_edit(posts: &mut [Post], edited: &Post, pin_locked: bool) -> bool {
     match posts.iter_mut().find(|p| p.id == edited.id) {
         Some(p) => {
-            p.message = edited.message.clone();
-            p.edit_at = edited.edit_at;
+            let pin_event = p.message == edited.message && (p.is_pinned != edited.is_pinned || pin_locked);
+            if !pin_event {
+                p.message = edited.message.clone();
+                p.edit_at = p.edit_at.max(edited.edit_at); // edit times only grow: a late copy without one must not clear "(edited)"
+            }
+            if !pin_locked {
+                p.is_pinned = edited.is_pinned;
+            }
             true
         }
         None => false,
@@ -573,10 +911,17 @@ struct PostView<'a> {
     want_avatars: &'a std::cell::RefCell<Vec<String>>,
     /// Attached pictures by file id: what is loaded, which are wanted, and which were drawn this frame (so they are not evicted).
     files: &'a HashMap<String, PicState>,
-    want_files: &'a std::cell::RefCell<Vec<String>>,
+    want_files: &'a std::cell::RefCell<Vec<(String, bool)>>,
+    /// Length of each video whose poster is known (milliseconds), and whether video previews work at all.
+    video_len: &'a HashMap<String, i64>,
+    video_ok: bool,
     seen_files: &'a std::cell::RefCell<Vec<String>>,
     /// The message being edited: (post id, text so far, still needs keyboard focus).
     editing: &'a std::cell::RefCell<Option<(String, String, bool)>>,
+    /// Ids of the messages I saved.
+    flags: &'a HashSet<String>,
+    /// The three emoji the quick bar offers.
+    recent: &'a [String],
     /// A modal window (switcher, picture viewer, delete confirmation) is open: keys belong to it.
     modal_open: bool,
 }
@@ -604,7 +949,7 @@ fn draw_reactions(ui: &mut egui::Ui, p: &Post, me: &str, action: &mut PostAction
     ui.horizontal_wrapped(|ui| {
         for (name, count, mine) in groups {
             // an emoji this app does not know (a custom one from the server) is shown by name
-            let glyph = emojis::get_by_shortcode(&name).map_or_else(|| format!(":{name}:"), |e| e.as_str().to_string());
+            let glyph = emoji::lookup(&name).map_or_else(|| format!(":{name}:"), |e| e.glyph.clone());
             let (fill, edge) = if mine { (ACCENT.gamma_multiply(0.22), ACCENT) } else { (PANEL, BORDER) };
             let chip = egui::Button::new(RichText::new(format!("{glyph} {count}")).size(13.0)).fill(fill).stroke(Stroke::new(1.0, edge)).corner_radius(10);
             if ui.add(chip).on_hover_text(format!(":{name}:  {count}")).clicked() {
@@ -621,6 +966,8 @@ struct PostAction {
     thread: Option<String>,
     /// Show this attached picture larger.
     image: Option<FileInfo>,
+    /// Play this attached video in the player.
+    video: Option<FileInfo>,
     /// Start editing this message: (id, text).
     edit_start: Option<(String, String)>,
     /// Send this edit: (id, new text).
@@ -632,15 +979,23 @@ struct PostAction {
     react: Option<(String, String)>,
     /// Open the emoji picker for this post.
     pick_reaction: Option<String>,
+    /// Pin or unpin (toggle) / save or unsave (toggle) this message.
+    pin: Option<String>,
+    save: Option<String>,
 }
 
 /// File names come from other people: show them as plain text without control characters.
 fn clean_name(name: &str) -> String {
+    clean_to(name, 120)
+}
+
+/// `clean_name` with a chosen length cap (message text in search results).
+fn clean_to(name: &str, max: usize) -> String {
     // Control characters and invisible formatting (bidi overrides that make "report\u{202E}fdp.exe" read backwards, zero-width marks,
     // line/paragraph separators) are dropped, and a name is cut to 120 characters so a huge one cannot slow the layout.
     let invisible = |c: char| matches!(c, '\u{AD}' | '\u{200B}'..='\u{200F}' | '\u{2028}'..='\u{202E}' | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{2069}' | '\u{FEFF}');
     let clean: String = name.chars().filter(|c| !c.is_control() && !invisible(*c)).collect();
-    if clean.chars().count() > 120 { format!("{}…", clean.chars().take(120).collect::<String>()) } else { clean }
+    if clean.chars().count() > max { format!("{}…", clean.chars().take(max).collect::<String>()) } else { clean }
 }
 
 /// Attachments under a message: pictures the server made a preview for are drawn (and open larger when clicked); everything else is a
@@ -670,11 +1025,55 @@ fn draw_files(ui: &mut egui::Ui, p: &Post, v: &PostView, action: &mut PostAction
                 Some(PicState::Missing) => {} // fall through to the file line
                 _ => {
                     if !v.files.contains_key(&f.id) {
-                        v.want_files.borrow_mut().push(f.id.clone());
+                        v.want_files.borrow_mut().push((f.id.clone(), false));
                     }
                     let (rect, _) = ui.allocate_exact_size(vec2(w, h), Sense::hover());
                     ui.painter().rect_filled(rect, CornerRadius::same(8), PANEL);
                     ui.painter().text(rect.center(), Align2::CENTER_CENTER, "Loading picture…", FontId::proportional(12.0), FAINT);
+                    continue;
+                }
+            }
+        }
+        if f.mime_type.starts_with("video/") && v.video_ok && (1..=video::MAX_PREVIEW_BYTES as i64).contains(&f.size) {
+            let (w, h) = (ui.available_width().clamp(48.0, 360.0), 200.0);
+            let slot = egui::Rect::from_min_size(ui.cursor().min, vec2(w, h));
+            if !ui.is_rect_visible(slot) {
+                ui.allocate_space(vec2(w, h));
+                continue;
+            }
+            v.seen_files.borrow_mut().push(f.id.clone());
+            match v.files.get(&f.id) {
+                Some(PicState::Ready(t)) => {
+                    // the box keeps its size whatever the poster's shape, so nothing jumps when it arrives
+                    let (rect, r) = ui.allocate_exact_size(vec2(w, h), Sense::click());
+                    ui.painter().rect_filled(rect, CornerRadius::same(8), Color32::BLACK);
+                    let nat = t.resolution_vec2();
+                    let k = (w / nat.x.max(1.0)).min(h / nat.y.max(1.0));
+                    let shown = egui::Rect::from_center_size(rect.center(), nat * k);
+                    ui.put(shown, egui::Image::new((t.id(), nat)).fit_to_exact_size(shown.size()).corner_radius(8));
+                    let c = rect.center();
+                    ui.painter().circle_filled(c, 22.0, Color32::from_black_alpha(150));
+                    ui.painter().add(egui::Shape::convex_polygon(vec![c + vec2(-7.0, -12.0), c + vec2(-7.0, 12.0), c + vec2(13.0, 0.0)], Color32::WHITE, Stroke::NONE));
+                    let secs = v.video_len.get(&f.id).copied().unwrap_or(0) / 1000;
+                    if secs > 0 {
+                        let g = ui.painter().layout_no_wrap(format!("{}:{:02}", secs / 60, secs % 60), FontId::proportional(11.5), Color32::WHITE);
+                        let pos = rect.right_bottom() - g.size() - vec2(8.0, 6.0);
+                        ui.painter().rect_filled(egui::Rect::from_min_size(pos, g.size()).expand2(vec2(4.0, 2.0)), CornerRadius::same(4), Color32::from_black_alpha(170));
+                        ui.painter().galley(pos, g, Color32::WHITE);
+                    }
+                    if r.on_hover_text(format!("{name} ({}). Click to play.", media::human_size(f.size))).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                        action.video = Some(f.clone());
+                    }
+                    continue;
+                }
+                Some(PicState::Missing) => {} // unreadable or unsupported: fall through to the file line
+                _ => {
+                    if !v.files.contains_key(&f.id) {
+                        v.want_files.borrow_mut().push((f.id.clone(), true));
+                    }
+                    let (rect, _) = ui.allocate_exact_size(vec2(w, h), Sense::hover());
+                    ui.painter().rect_filled(rect, CornerRadius::same(8), PANEL);
+                    ui.painter().text(rect.center(), Align2::CENTER_CENTER, "Loading video…", FontId::proportional(12.0), FAINT);
                     continue;
                 }
             }
@@ -731,6 +1130,16 @@ fn draw_post(ui: &mut egui::Ui, p: &Post, grouped: bool, v: &PostView, ask: &mut
             if p.edit_at > 0 && !editing_this {
                 ui.label(RichText::new("(edited)").size(11.0).color(FAINT));
             }
+            if p.is_pinned || v.flags.contains(&p.id) {
+                ui.horizontal(|ui| {
+                    if p.is_pinned {
+                        ui.label(RichText::new("Pinned").size(11.0).color(ACCENT));
+                    }
+                    if v.flags.contains(&p.id) {
+                        ui.label(RichText::new("Saved").size(11.0).color(Color32::from_rgb(0xe0, 0xa8, 0x3a)));
+                    }
+                });
+            }
             draw_files(ui, p, v, &mut action);
             draw_reactions(ui, p, v.me, &mut action);
             if threads
@@ -758,42 +1167,178 @@ fn draw_post(ui: &mut egui::Ui, p: &Post, grouped: bool, v: &PostView, ask: &mut
         }
     });
     let mine = p.user_id == v.me && !p.is_system();
+    let saved = v.flags.contains(&p.id);
     if !p.is_system() && !editing_this {
         let rect = egui::Rect::from_min_size(row.response.rect.left_top(), vec2(width, row.response.rect.height()));
-        if ui.rect_contains_pointer(rect) {
-            let h = rect.height().clamp(1.0, 22.0);
-            let mut x = rect.right() - 6.0;
-            // right to left: Reply, React, Edit, Delete; only as many as fit (a narrow thread panel has room for fewer)
-            let mut room = ((rect.width() - 12.0) / 58.0).floor().max(0.0) as usize;
-            let mut hover_button = |ui: &mut egui::Ui, label: &str| {
-                let at = egui::Rect::from_min_size(egui::pos2(x - 54.0, rect.top()), vec2(54.0, h));
-                x -= 58.0;
-                let color = if label == "Delete" { Color32::from_rgb(0xe5, 0x73, 0x73) } else { MUTED }; // the destructive one is tinted
-                ui.put(at, egui::Button::new(RichText::new(label).size(12.0).color(color)).fill(PANEL)).clicked()
-            };
-            let mut take = |wanted: bool| {
-                let ok = wanted && room > 0;
-                if ok {
-                    room -= 1;
-                }
-                ok
-            };
-            if take(threads) && hover_button(ui, "Reply") {
-                open = Some(thread_root(p).to_string());
-            }
-            if take(true) && hover_button(ui, "React") {
-                action.pick_reaction = Some(p.id.clone());
-            }
-            if take(mine) && hover_button(ui, "Edit") {
-                action.edit_start = Some((p.id.clone(), p.message.clone()));
-            }
-            if take(mine) && hover_button(ui, "Delete") {
-                action.delete = Some(p.id.clone());
-            }
+        // the bar stays while its "more" menu is open, even when the pointer is over the menu
+        let menu_id = ui.make_persistent_id(("more-menu", &p.id));
+        let flagged = ui.data(|d| d.get_temp::<bool>(menu_id)).unwrap_or(false);
+        let menu_open = flagged && egui::Popup::is_any_open(ui.ctx());
+        if flagged && !menu_open {
+            ui.data_mut(|d| d.insert_temp(menu_id, false)); // the menu closed
+        }
+        if ui.rect_contains_pointer(rect) || menu_open {
+            quick_bar(ui, p, rect, v, QuickBar { threads, mine, saved, menu_id }, &mut action, &mut open);
         }
     }
     action.thread = open;
     action
+}
+
+/// What the quick bar needs to know about the message.
+struct QuickBar {
+    threads: bool,
+    mine: bool,
+    saved: bool,
+    menu_id: egui::Id,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Tool {
+    Recent(usize),
+    Add,
+    Save,
+    Reply,
+    More,
+}
+
+/// Which tools fit in `room` slots, in the order they are shown: the three most used emoji, add reaction, save, reply, more.
+/// When space is short, the least important go first (recent emoji from the last one, then save, then reply, then add reaction).
+fn bar_tools(room: usize, recent: usize, threads: bool) -> Vec<Tool> {
+    let mut by_priority = vec![Tool::More, Tool::Add];
+    if threads {
+        by_priority.push(Tool::Reply);
+    }
+    by_priority.push(Tool::Save);
+    by_priority.extend((0..recent).map(Tool::Recent));
+    let keep: Vec<Tool> = by_priority.into_iter().take(room).collect();
+    let mut shown: Vec<Tool> = (0..recent).map(Tool::Recent).chain([Tool::Add, Tool::Save, Tool::Reply, Tool::More]).filter(|t| keep.contains(t)).collect();
+    shown.dedup();
+    shown
+}
+
+const BAR_BUTTON: f32 = 28.0;
+
+/// The quick bar that appears on a message under the pointer: most used emoji, add reaction, save, reply, more.
+fn quick_bar(ui: &mut egui::Ui, p: &Post, rect: egui::Rect, v: &PostView, q: QuickBar, action: &mut PostAction, open: &mut Option<String>) {
+    let room = ((rect.width() - 16.0) / BAR_BUTTON).floor().max(0.0) as usize;
+    let tools = bar_tools(room, v.recent.len().min(3), q.threads);
+    if tools.is_empty() {
+        return;
+    }
+    // as tall as the message row allows (a one-line message is short), so the pointer stays inside the row while on the bar
+    let inner = (rect.height() - 2.0).clamp(18.0, 28.0);
+    let size = vec2(tools.len() as f32 * BAR_BUTTON + 6.0, inner + 2.0);
+    let pill = egui::Rect::from_min_size(egui::pos2(rect.right() - 8.0 - size.x, rect.top() + 1.0), size);
+    ui.painter().rect(pill, CornerRadius::same(8), PANEL, Stroke::new(1.0, BORDER), StrokeKind::Inside);
+    let mut more: Option<egui::Response> = None;
+    for (i, tool) in tools.iter().enumerate() {
+        let slot = egui::Rect::from_min_size(pill.min + vec2(3.0 + i as f32 * BAR_BUTTON, 1.0), vec2(BAR_BUTTON, inner));
+        let r = ui.interact(slot, ui.make_persistent_id(("quick", &p.id, i)), Sense::click());
+        if r.hovered() {
+            ui.painter().rect_filled(slot.shrink(1.0), CornerRadius::same(6), RAISED);
+        }
+        let c = slot.center();
+        let ink = if r.hovered() { TEXT } else { MUTED };
+        let hint = match *tool {
+            Tool::Recent(n) => {
+                let name = &v.recent[n];
+                let glyph = emoji::lookup(name).map_or("?", |e| e.glyph.as_str());
+                ui.painter().text(c, Align2::CENTER_CENTER, glyph, FontId::proportional(16.0), TEXT);
+                if r.clicked() {
+                    action.react = Some((p.id.clone(), name.clone()));
+                }
+                format!("React with :{name}:")
+            }
+            Tool::Add => {
+                icon_smile(ui.painter(), c, ink);
+                if r.clicked() {
+                    action.pick_reaction = Some(p.id.clone());
+                }
+                "Add a reaction".to_string()
+            }
+            Tool::Save => {
+                icon_star(ui.painter(), c, if q.saved { ACCENT } else { ink }, q.saved);
+                if r.clicked() {
+                    action.save = Some(p.id.clone());
+                }
+                if q.saved { "Unsave" } else { "Save" }.to_string()
+            }
+            Tool::Reply => {
+                icon_reply(ui.painter(), c, ink);
+                if r.clicked() {
+                    *open = Some(thread_root(p).to_string());
+                }
+                "Reply".to_string()
+            }
+            Tool::More => {
+                icon_dots(ui.painter(), c, ink);
+                if r.clicked() {
+                    ui.data_mut(|d| d.insert_temp(q.menu_id, true));
+                }
+                "More actions".to_string()
+            }
+        };
+        let r = r.on_hover_text(hint);
+        if *tool == Tool::More {
+            more = Some(r);
+        }
+    }
+    if let Some(r) = more {
+        egui::Popup::menu(&r).show(|ui| {
+            ui.set_min_width(150.0);
+            if q.mine && ui.button("Edit").clicked() {
+                action.edit_start = Some((p.id.clone(), p.message.clone()));
+            }
+            if ui.button(if p.is_pinned { "Unpin from channel" } else { "Pin to channel" }).clicked() {
+                action.pin = Some(p.id.clone());
+            }
+            if !p.message.is_empty() && ui.button("Copy text").clicked() {
+                ui.ctx().copy_text(p.message.clone());
+            }
+            if q.mine && ui.add(egui::Button::new(RichText::new("Delete").color(Color32::from_rgb(0xe5, 0x73, 0x73)))).clicked() {
+                action.delete = Some(p.id.clone());
+            }
+        });
+    }
+}
+
+fn icon_smile(p: &egui::Painter, c: egui::Pos2, ink: Color32) {
+    p.circle_stroke(c, 7.0, Stroke::new(1.4, ink));
+    p.circle_filled(c + vec2(-2.6, -1.8), 1.0, ink);
+    p.circle_filled(c + vec2(2.6, -1.8), 1.0, ink);
+    let arc: Vec<egui::Pos2> = (0..=6).map(|i| {
+        let t = i as f32 / 6.0 * std::f32::consts::PI;
+        c + vec2(-t.cos() * 3.8, 1.2 + t.sin() * 2.6)
+    }).collect();
+    p.add(egui::Shape::line(arc, Stroke::new(1.3, ink)));
+}
+
+fn icon_star(p: &egui::Painter, c: egui::Pos2, ink: Color32, filled: bool) {
+    let pts: Vec<egui::Pos2> = (0..10).map(|i| {
+        let a = -std::f32::consts::FRAC_PI_2 + i as f32 * std::f32::consts::PI / 5.0;
+        let r = if i % 2 == 0 { 7.5 } else { 3.2 };
+        c + vec2(a.cos() * r, a.sin() * r + 0.5)
+    }).collect();
+    p.add(egui::Shape::convex_polygon(pts.clone(), if filled { ink } else { Color32::TRANSPARENT }, Stroke::new(1.3, ink)));
+    if !filled {
+        // a star is not convex: draw its outline as a closed line as well so the hollow one is complete
+        let mut closed = pts;
+        closed.push(closed[0]);
+        p.add(egui::Shape::line(closed, Stroke::new(1.3, ink)));
+    }
+}
+
+fn icon_reply(p: &egui::Painter, c: egui::Pos2, ink: Color32) {
+    let s = Stroke::new(1.5, ink);
+    p.add(egui::Shape::line(vec![c + vec2(-3.0, -5.0), c + vec2(-7.0, -1.0), c + vec2(-3.0, 3.0)], s));
+    p.add(egui::Shape::line(vec![c + vec2(-7.0, -1.0), c + vec2(1.0, -1.0), c + vec2(6.0, 1.5), c + vec2(6.5, 6.0)], s));
+}
+
+fn icon_dots(p: &egui::Painter, c: egui::Pos2, ink: Color32) {
+    for dx in [-5.5, 0.0, 5.5] {
+        p.circle_filled(c + vec2(dx, 0.0), 1.6, ink);
+    }
 }
 
 const MAX_POSTS: usize = 500;
@@ -809,6 +1354,28 @@ enum Glyph {
     Hash,
     Ring,
     Dot,
+    /// A person's presence (direct messages).
+    Person(Presence),
+}
+
+/// Whether someone is around. Anything the server says that we do not know counts as offline.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Presence {
+    Online,
+    Away,
+    Dnd,
+    Offline,
+}
+
+impl Presence {
+    fn parse(s: &str) -> Presence {
+        match s {
+            "online" => Presence::Online,
+            "away" => Presence::Away,
+            "dnd" => Presence::Dnd,
+            _ => Presence::Offline,
+        }
+    }
 }
 
 /// One 32px sidebar row, painted by hand to match the mock-up. True when clicked.
@@ -822,6 +1389,10 @@ fn sidebar_row(ui: &mut egui::Ui, label: &str, glyph: Glyph, active: bool, unrea
         Glyph::Hash => drop(p.text(c, Align2::CENTER_CENTER, "#", FontId::proportional(15.0), FAINT)),
         Glyph::Ring => drop(p.circle_stroke(c, 4.0, Stroke::new(1.5, FAINT))),
         Glyph::Dot => drop(p.circle_filled(c, 4.5, FAINT)),
+        Glyph::Person(Presence::Online) => drop(p.circle_filled(c, 4.5, Color32::from_rgb(0x4c, 0xc3, 0x6b))),
+        Glyph::Person(Presence::Away) => drop(p.circle_filled(c, 4.5, Color32::from_rgb(0xe0, 0xa8, 0x3a))),
+        Glyph::Person(Presence::Dnd) => drop(p.circle_filled(c, 4.5, Color32::from_rgb(0xe0, 0x5a, 0x5a))),
+        Glyph::Person(Presence::Offline) => drop(p.circle_stroke(c, 4.0, Stroke::new(1.5, FAINT))),
     }
     let col = if active || unread { TEXT } else { MUTED };
     p.text(rect.left_center() + vec2(34.0, 0.0), Align2::LEFT_CENTER, label, FontId::proportional(14.0), col);
@@ -830,6 +1401,15 @@ fn sidebar_row(ui: &mut egui::Ui, label: &str, glyph: Glyph, active: bool, unrea
         let pill = egui::Rect::from_center_size(rect.right_center() - vec2(10.0 + g.size().x / 2.0 + 6.0, 0.0), vec2(g.size().x + 14.0, 17.0));
         p.rect_filled(pill, CornerRadius::same(9), ACCENT);
         p.galley(pill.center() - g.size() / 2.0, g, ON_ACCENT);
+    }
+    if let Glyph::Person(p) = glyph {
+        let what = match p {
+            Presence::Online => "Online",
+            Presence::Away => "Away",
+            Presence::Dnd => "Do not disturb",
+            Presence::Offline => "Offline",
+        };
+        return resp.on_hover_text(what).clicked();
     }
     resp.clicked()
 }
@@ -849,6 +1429,8 @@ enum Key {
     Avatar(String),
     /// The preview of an attached image (by file id).
     Picture(String),
+    /// The poster frame of an attached video (by file id): fetched whole, decoded in the sandboxed helper process.
+    Video(String),
 }
 
 /// Where a picture stands (avatars: initials are drawn until, and unless, it is `Ready`).
@@ -954,15 +1536,50 @@ struct App {
     /// Attached pictures by file id; at most `MAX_PICTURES` kept, least recently drawn dropped first.
     files: HashMap<String, PicState>,
     file_last_drawn: HashMap<String, u64>,
-    want_files: std::cell::RefCell<Vec<String>>,
+    want_files: std::cell::RefCell<Vec<(String, bool)>>,
+    video_len: HashMap<String, i64>,
+    video_ok: bool,
     seen_files: std::cell::RefCell<Vec<String>>,
     /// The picture shown larger, if any.
     viewer: Option<FileInfo>,
+    /// The video player over the window, if open (one video at a time), and the volume it keeps between videos.
+    player: Option<player::Player>,
+    video_prefs: player::VideoPrefs,
     /// The message being edited (post id, text so far), and the message waiting for a delete confirmation.
     editing: std::cell::RefCell<Option<(String, String, bool)>>,
     confirm_delete: Option<String>,
     /// The emoji picker for a reaction: (post id, search text, needs focus).
     picker: Option<(String, String, bool)>,
+    /// The message search window (Ctrl/Cmd+Shift+F).
+    search: Option<PostSearch>,
+    /// The browse / create channel / group message window (Ctrl/Cmd+Shift+L), and the leave / archive confirmation.
+    chans: Option<ChanDlg>,
+    /// Pinned and saved messages: saved ids, the two list windows, requests in flight.
+    pins: PinState,
+    confirm_chan: Option<ChanConfirm>,
+    /// Files dropped on the window, waiting to be sent with the next message in this channel: path, name, size.
+    attachments: Vec<(std::path::PathBuf, String, u64)>,
+    /// Attachments of other channels (like drafts), and how many file sends are still uploading.
+    attach_stash: HashMap<String, Vec<(std::path::PathBuf, String, u64)>>,
+    /// When I last chose a status myself (an answer that was already on its way must not undo it).
+    my_status_set: Option<std::time::Instant>,
+    /// My recently used emoji (name, count) and the three the quick bar shows.
+    recent: Vec<(String, u32)>,
+    recent_top: Vec<String>,
+    /// The server's list has been read (only then do we write ours: never overwrite what we have not seen), and a save is waiting.
+    recent_loaded: bool,
+    recent_dirty: bool,
+    recent_saved_at: f64,
+    /// Presence of the people I have direct messages with (and anyone the server tells us about, bounded), and when I last asked.
+    presence: HashMap<String, Presence>,
+    presence_asked: f64,
+    /// Who is typing where: channel id -> (user id, time it was last seen); and where and when I last told the server I am typing.
+    typing: HashMap<String, Vec<(String, f64)>>,
+    typing_sent: (String, f64),
+    /// Autocomplete in the message box: the open suggestion list, and a word the user dismissed with Esc.
+    comp: Option<Comp>,
+    comp_dismissed: Option<complete::Token>,
+    uploading: usize,
     reactions_in_flight: ReactionTracker,
     /// The text of messages with an edit in flight, to put back if the server refuses.
     edit_backup: HashMap<String, String>,
@@ -994,6 +1611,33 @@ struct App {
     server: String,
 }
 
+/// The open autocomplete list: the word, the cursor (characters), what to insert for each choice with its label, and the highlighted one.
+struct Comp {
+    token: complete::Token,
+    cursor: usize,
+    items: Vec<(String, String)>,
+    sel: usize,
+}
+
+#[derive(Default)]
+struct PostSearch {
+    query: String,
+    /// The team and terms of the request in flight or answered: an answer for anything else is dropped.
+    asked: (String, String),
+    /// None while loading or before the first search.
+    results: Option<Result<Vec<SearchRow>, String>>,
+}
+
+/// One result, prepared once when the answer arrives (cleaned text, channel name) so drawing it is cheap.
+struct SearchRow {
+    post_id: String,
+    channel_id: String,
+    channel: Option<String>,
+    user_id: String,
+    when: String,
+    text: String,
+}
+
 #[derive(Default)]
 struct Switcher {
     query: String,
@@ -1013,7 +1657,7 @@ impl App {
         theme(&ctx);
         let (ctx_tx, rx) = channel();
         let (tx, cmd_rx) = channel();
-        let out = Out(ctx_tx, ctx.clone());
+        let out = Out(ctx_tx, ctx.clone(), None);
         thread::spawn(move || worker(cmd_rx, out));
         let cfg = Config::load();
         let mut app = Self {
@@ -1055,11 +1699,34 @@ impl App {
             files: HashMap::new(),
             file_last_drawn: HashMap::new(),
             want_files: Default::default(),
+            video_len: Default::default(),
+            video_ok: video::helper_path().is_some(),
             seen_files: Default::default(),
             viewer: None,
+            player: None,
+            video_prefs: Default::default(),
             editing: Default::default(),
             confirm_delete: None,
             picker: None,
+            search: None,
+            chans: None,
+            pins: PinState::default(),
+            confirm_chan: None,
+            attachments: Vec::new(),
+            attach_stash: HashMap::new(),
+            recent: Vec::new(),
+            recent_top: recent::top(&[], 3),
+            recent_loaded: false,
+            recent_dirty: false,
+            recent_saved_at: -100.0,
+            my_status_set: None,
+            presence: HashMap::new(),
+            presence_asked: -1000.0,
+            typing: HashMap::new(),
+            typing_sent: (String::new(), -100.0),
+            comp: None,
+            comp_dismissed: None,
+            uploading: 0,
             reactions_in_flight: ReactionTracker::default(),
             edit_backup: HashMap::new(),
             edit_stash: HashMap::new(),
@@ -1126,13 +1793,29 @@ impl App {
         self.prepared.borrow_mut().clear();
         self.avatars.clear(); // drops the textures
         self.files.clear();
+        self.video_len.clear();
         self.file_last_drawn.clear();
         self.want_files.borrow_mut().clear();
         self.seen_files.borrow_mut().clear();
         self.viewer = None;
+        self.player = None; // stops the helper and the sound
         *self.editing.borrow_mut() = None;
         self.confirm_delete = None;
         self.picker = None;
+        self.search = None;
+        self.chans = None;
+        self.pins = PinState::default();
+        self.confirm_chan = None;
+        self.attachments.clear();
+        self.attach_stash.clear();
+        self.typing.clear();
+        self.presence.clear();
+        self.presence_asked = -1000.0;
+        self.recent.clear();
+        self.recent_top = recent::top(&[], 3);
+        self.recent_loaded = false;
+        self.recent_dirty = false;
+        self.uploading = 0;
         self.reactions_in_flight = ReactionTracker::default();
         self.row_heights.clear();
         self.row_width = 0.0;
@@ -1220,7 +1903,12 @@ impl App {
     fn toggle_reaction(&mut self, post: String, emoji: String) {
         let me = self.my_id().to_string();
         let mine = self.posts.iter().chain(self.thread.iter().flat_map(|t| t.posts.iter())).find(|p| p.id == post).is_some_and(|p| p.metadata.reactions.iter().any(|r| r.user_id == me && r.emoji_name == emoji));
-        let reaction = Reaction { user_id: me, post_id: post, emoji_name: emoji };
+        let reaction = Reaction { user_id: me.clone(), post_id: post, emoji_name: emoji };
+        if !mine {
+            recent::bump(&mut self.recent, &reaction.emoji_name);
+            self.recent_top = recent::top(&self.recent, 3);
+            self.recent_dirty = true; // saved a moment later, once, if the server's list was read
+        }
         self.apply_reaction_everywhere(&reaction, !mine);
         self.reactions_in_flight.begin(&reaction);
         self.cmd(Cmd::React { reaction, add: !mine });
@@ -1247,18 +1935,18 @@ impl App {
                     r.request_focus();
                 }
                 let q = query.trim().trim_matches(':').to_lowercase();
-                let list: Vec<&'static emojis::Emoji> = if q.is_empty() {
-                    COMMON_REACTIONS.iter().filter_map(|n| emojis::get_by_shortcode(n)).collect()
+                let list: Vec<&'static emoji::Emoji> = if q.is_empty() {
+                    COMMON_REACTIONS.iter().filter_map(|n| emoji::lookup(n)).collect()
                 } else {
-                    emojis::iter().filter(|e| e.shortcodes().any(|s| s.contains(q.as_str()))).take(80).collect()
+                    emoji::search(&q, 80)
                 };
                 ui.add_space(6.0);
                 egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
                     ui.set_width(320.0);
                     ui.horizontal_wrapped(|ui| {
                         for e in list {
-                            let name = e.shortcode().unwrap_or("");
-                            if ui.add(egui::Button::new(RichText::new(e.as_str()).size(22.0)).frame(false).min_size(vec2(34.0, 34.0))).on_hover_text(format!(":{name}:")).clicked() {
+                            let name = e.send.clone();
+                            if ui.add(egui::Button::new(RichText::new(e.glyph.as_str()).size(22.0)).frame(false).min_size(vec2(34.0, 34.0))).on_hover_text(format!(":{name}:")).clicked() {
                                 chosen = Some(name.to_string());
                             }
                         }
@@ -1335,6 +2023,14 @@ impl App {
         }
     }
 
+    /// The video player, a window over everything: Esc or a click outside closes it (and stops the helper and the sound).
+    fn show_player(&mut self, ui: &mut egui::Ui) {
+        let Some(p) = self.player.as_mut() else { return };
+        if p.show(ui, &mut self.video_prefs) {
+            self.player = None;
+        }
+    }
+
     fn flush_lookups(&mut self) {
         if !self.pending.is_empty() {
             let ids = std::mem::take(&mut self.pending);
@@ -1354,6 +2050,49 @@ impl App {
         if c.display_name.is_empty() { c.name.clone() } else { c.display_name.clone() }
     }
 
+    /// The sidebar's three lists in display order: unread channels, other channels, direct and group messages (each sorted by name).
+    fn sidebar_lists(&self) -> (Rows<'_>, Rows<'_>, Rows<'_>) {
+        let mut chans: Vec<(String, &Channel)> = self.channels.iter().filter(|c| c.kind == "O" || c.kind == "P").map(|c| (self.label(c), c)).collect();
+        let mut dms: Vec<(String, &Channel)> = self.channels.iter().filter(|c| c.kind == "D" || c.kind == "G").map(|c| (self.label(c), c)).collect();
+        let mut unreads: Vec<(String, &Channel)> = vec![];
+        for list in [&mut chans, &mut dms] {
+            let (u, rest): (Vec<_>, Vec<_>) = list.drain(..).partition(|(_, c)| self.unread.contains_key(&c.id));
+            unreads.extend(u);
+            *list = rest;
+        }
+        for list in [&mut unreads, &mut chans, &mut dms] {
+            list.sort_by_key(|(l, _)| l.to_lowercase());
+        }
+        (unreads, chans, dms)
+    }
+
+    /// Alt+Up / Alt+Down: the previous / next channel as the sidebar shows them; with `unread_only` (Alt+Shift) the next one with unread messages.
+    fn step_channel(&mut self, forward: bool, unread_only: bool) {
+        // Plain stepping walks channels then direct messages by name, ignoring the Unreads section: opening a channel clears its unread
+        // mark, which would move it between sections and make the order jump under the key.
+        let (u, c, d) = self.sidebar_lists();
+        let by_name = |kinds: &[&str]| {
+            let mut v: Vec<(String, String, bool)> = u.iter().chain(c.iter()).chain(d.iter()).filter(|(_, ch)| kinds.contains(&ch.kind.as_str())).map(|(l, ch)| (l.to_lowercase(), ch.id.clone(), self.unread.contains_key(&ch.id))).collect();
+            v.sort();
+            v
+        };
+        let ids: Vec<(String, bool)> = by_name(&["O", "P"]).into_iter().chain(by_name(&["D", "G"])).map(|(_, id, unread)| (id, unread)).collect();
+        if let Some(id) = step_target(&ids, self.current.as_deref(), forward, unread_only) {
+            self.open_channel(id);
+        }
+    }
+
+    /// Start editing one of my messages (shared by the Edit button and the Up key in an empty message box).
+    fn begin_edit(&mut self, id: String, text: String) {
+        let busy_with_other = self.editing.borrow().as_ref().is_some_and(|(open, ..)| *open != id);
+        if busy_with_other {
+            self.status = "Save or cancel the message you are editing first.".into(); // never throw away what the user typed
+        } else {
+            let text = self.edit_stash.remove(&id).unwrap_or(text); // unsaved text from before a channel switch comes back
+            *self.editing.borrow_mut() = Some((id, text, true));
+        }
+    }
+
     fn select_team(&mut self, i: usize) {
         if let Some(cur) = self.current.take() {
             self.drafts.insert(cur, std::mem::take(&mut self.draft));
@@ -1363,7 +2102,14 @@ impl App {
         self.close_thread();
         self.confirm_delete = None;
         self.picker = None;
+        self.search = None;
+        self.chans = None;
+        self.pins.close_lists();
+        self.confirm_chan = None;
+        self.attachments.clear();
+        self.attach_stash.clear();
         self.viewer = None;
+        self.player = None;
         self.team = i;
         self.channels.clear();
         self.current = None;
@@ -1403,13 +2149,18 @@ impl App {
         self.drop_editor();
         self.close_thread();
         self.confirm_delete = None;
+        self.player = None; // another channel: the video stops
         self.edit_backup.clear();
         self.deleted.clear();
         self.picker = None;
+        self.pins.close_lists();
         self.counted_replies.clear();
+        self.comp = None;
         if let Some(cur) = self.current.take() {
-            self.drafts.insert(cur, std::mem::take(&mut self.draft));
+            self.drafts.insert(cur.clone(), std::mem::take(&mut self.draft));
+            self.attach_stash.insert(cur, std::mem::take(&mut self.attachments));
         }
+        self.attachments = self.attach_stash.remove(&id).unwrap_or_default();
         self.draft = self.drafts.remove(&id).unwrap_or_default();
         self.current = Some(id.clone());
         self.posts.clear();
@@ -1422,6 +2173,67 @@ impl App {
         self.unread.remove(&id);
         self.cmd(Cmd::Read(id.clone()));
         self.cmd(Cmd::Posts(id));
+    }
+
+    /// Ctrl/Cmd+Shift+F: search messages on the server (it understands `from:`, `in:`, `on:`, `before:`, `after:`, "quotes" and `-word`).
+    fn search_ui(&mut self, ui: &mut egui::Ui) {
+        let Some(mut s) = self.search.take() else { return };
+        let enter = ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
+        let terms = s.query.trim().to_string();
+        let team = self.team_id().map(str::to_string);
+        // Enter searches again unless this very search is still in flight (so an error can be retried)
+        let busy = s.results.is_none() && team.as_ref().is_some_and(|t| s.asked == (t.clone(), terms.clone()));
+        if enter && !terms.is_empty() && !busy && let Some(team) = team {
+            s.asked = (team.clone(), terms.clone());
+            s.results = None;
+            self.cmd(Cmd::SearchPosts { team, terms });
+        }
+        let mut open: Option<String> = None;
+        let resp = egui::Modal::new(ui.make_persistent_id("post-search"))
+            .frame(egui::Frame::new().fill(PANEL).stroke(Stroke::new(1.0, Color32::from_rgb(0x3a, 0x40, 0x4c))).corner_radius(12).inner_margin(Margin::same(8)))
+            .show(ui.ctx(), |ui| {
+                ui.set_width(620.0);
+                let r = ui.add(egui::TextEdit::singleline(&mut s.query).frame(egui::Frame::NONE).desired_width(f32::INFINITY).margin(Margin::symmetric(10, 10)).hint_text("Search messages…  (from:name in:channel on:/before:/after:YYYY-MM-DD)"));
+                r.request_focus();
+                ui.separator();
+                match &s.results {
+                    None if s.asked.1.is_empty() => {
+                        ui.label(RichText::new("Type your words and press Enter. Use \"quotes\" for a phrase and -word to leave one out.").size(12.0).color(FAINT));
+                    }
+                    None => {
+                        ui.label(RichText::new("Searching…").color(FAINT));
+                    }
+                    Some(Err(e)) => {
+                        ui.label(RichText::new(format!("The search failed: {e}")).color(Color32::from_rgb(0xe0, 0x6c, 0x6c)));
+                    }
+                    Some(Ok(posts)) if posts.is_empty() => {
+                        ui.label(RichText::new("No messages found").color(FAINT));
+                    }
+                    Some(Ok(posts)) => {
+                        egui::ScrollArea::vertical().max_height(420.0).auto_shrink([false, true]).show(ui, |ui| {
+                            for p in posts {
+                                let who = self.names.get(&p.user_id).map_or_else(|| "…".to_string(), |n| clean_name(n));
+                                let head = format!("{}  ·  {who}  ·  {}", p.channel.as_deref().unwrap_or("another channel"), p.when);
+                                let r = ui.scope(|ui| {
+                                    ui.label(RichText::new(head).size(11.5).color(FAINT));
+                                    ui.label(RichText::new(&p.text).size(13.5).color(TEXT));
+                                });
+                                let r = ui.interact(r.response.rect, ui.make_persistent_id(("search-hit", &p.post_id)), Sense::click());
+                                if r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() && p.channel.is_some() {
+                                    open = Some(p.channel_id.clone());
+                                }
+                                ui.separator();
+                            }
+                        });
+                    }
+                }
+                ui.label(RichText::new("Enter to search, click a result to open its channel, Esc to close").size(12.0).color(FAINT));
+            });
+        match open {
+            Some(id) => self.open_channel(id),
+            None if !resp.should_close() => self.search = Some(s),
+            None => {}
+        }
     }
 
     /// Ctrl/Cmd+K: filter this team's channels and DMs by name, and search the server for people to message.
@@ -1521,6 +2333,12 @@ impl App {
 
     /// A new post arrived live (or as the echo of our own send). `channel_type` is only known for live posts.
     fn on_posted(&mut self, p: Post, channel_type: Option<String>) {
+        if let Some(list) = self.typing.get_mut(&p.channel_id) {
+            list.retain(|(u, _)| *u != p.user_id); // a message ends "is typing"
+            if list.is_empty() {
+                self.typing.remove(&p.channel_id);
+            }
+        }
         let Some(channel) = self.channels.iter().find(|c| c.id == p.channel_id).cloned() else {
             // Another team's channel, or a new DM/channel we have not loaded: reload the list soon (see ui()).
             // The server tells us a post's channel type even for channels we do not know, so a first DM still notifies.
@@ -1600,7 +2418,19 @@ impl App {
                         self.status = error;
                     }
                 }
-                Evt::SendFailed { channel, root, msg, error } => {
+                Evt::SendFailed { channel, root, msg, files, error } => {
+                    // Files that were going with it come back too (a root-less send is a channel message; for another channel they wait with its draft).
+                    let mut skipped = 0;
+                    if root.is_empty() && !files.is_empty() {
+                        let list = if self.current.as_deref() == Some(&channel) { &mut self.attachments } else { self.attach_stash.entry(channel.clone()).or_default() };
+                        for p in files {
+                            match std::fs::metadata(&p) {
+                                Ok(m) if m.is_file() && list.len() < MAX_ATTACH && !list.iter().any(|a| a.0 == p) => list.push((p.clone(), clean_name(&upload_name(&p)), m.len())),
+                                Ok(m) if m.is_file() && list.iter().any(|a| a.0 == p) => {}
+                                _ => skipped += 1,
+                            }
+                        }
+                    }
                     // Put the text back where it was written; if something new was typed there already, keep both.
                     let draft = match self.thread.as_mut() {
                         Some(th) if !root.is_empty() && th.root == root => Some(&mut th.draft),
@@ -1612,11 +2442,15 @@ impl App {
                         Some(d) => {
                             *d = if d.is_empty() { msg } else { format!("{msg}\n{d}") };
                             self.status = format!("Message not sent: {error}");
+                            if skipped > 0 {
+                                self.status.push_str(&format!(" ({skipped} file(s) could not be put back.)"));
+                            }
                         }
                         None => self.status = format!("Reply not sent: {error}. Your text was: {msg}"),
                     }
                 }
                 Evt::Resync => {
+                    self.presence_asked = -1000.0; // events may have been missed: ask again now
                     if let Some(t) = self.team_id().map(String::from) {
                         self.cmd(Cmd::Channels(t));
                     }
@@ -1649,21 +2483,33 @@ impl App {
                             let state = picture.map_or(PicState::Missing, |p| PicState::Ready(texture(format!("avatar-{id}"), p, &self.ctx)));
                             self.avatars.insert(id, state);
                         }
-                        Key::Picture(id) => {
+                        Key::Picture(id) | Key::Video(id) => {
                             let state = picture.map_or(PicState::Missing, |p| PicState::Ready(texture(format!("file-{id}"), p, &self.ctx)));
                             self.files.insert(id, state);
                         }
                     }
                 }
+                Evt::VideoBytes(id, bytes) => {
+                    if let Some(p) = self.player.as_mut().filter(|p| p.file_id() == id) {
+                        p.on_bytes(&self.ctx, bytes);
+                    }
+                }
+                Evt::VideoLength(id, ms) => {
+                    self.video_len.insert(id, ms);
+                }
                 Evt::PostEdited(p) => {
-                    self.edit_backup.remove(&p.id); // confirmed
+                    // confirmed: only by an event that carries the text we hold (a pin echo of the old text, while my edit is in flight, is not)
+                    if self.posts.iter().chain(self.thread.iter().flat_map(|t| t.posts.iter())).find(|x| x.id == p.id).is_none_or(|x| x.message == p.message) {
+                        self.edit_backup.remove(&p.id);
+                    }
                     // someone else changed the message that is open in the editor: say so, the user's text is kept
                     let others_edit = self.editing.borrow().as_ref().is_some_and(|(id, ..)| *id == p.id) && self.posts.iter().chain(self.thread.iter().flat_map(|t| t.posts.iter())).any(|x| x.id == p.id && x.edit_at != p.edit_at && x.message != p.message);
                     if others_edit {
                         self.status = "This message was changed by someone else while you were editing it; saving will replace their change.".into();
                     }
-                    let in_channel = apply_edit(&mut self.posts, &p);
-                    let in_thread = self.thread.as_mut().is_some_and(|t| apply_edit(&mut t.posts, &p));
+                    let locked = self.pin_busy(&p.id);
+                    let in_channel = apply_edit(&mut self.posts, &p, locked);
+                    let in_thread = self.thread.as_mut().is_some_and(|t| apply_edit(&mut t.posts, &p, locked));
                     if in_channel || in_thread {
                         self.row_heights.remove(&p.id);
                     }
@@ -1702,6 +2548,56 @@ impl App {
                     }
                 }
                 Evt::ReactionChanged(add, r) => self.apply_reaction_everywhere(&r, add),
+                Evt::Recent(l) if self.logged_in => {
+                    self.recent_loaded = true;
+                    // what I used in this session before the answer came is kept on top
+                    let mut merged = l;
+                    for (n, _) in self.recent.iter().rev() {
+                        recent::bump(&mut merged, n);
+                    }
+                    self.recent_dirty |= !self.recent.is_empty(); // what I used before the answer came is saved too
+                    self.recent = merged;
+                    self.recent_top = recent::top(&self.recent, 3);
+                }
+                Evt::Recent(_) => {}
+                Evt::StatusFailed(e) => {
+                    self.status = format!("Could not change your status: {e}");
+                    self.my_status_set = None;
+                    self.presence_asked = -1000.0; // ask now so the dot shows the real one
+                }
+                Evt::Statuses(list) => {
+                    let mine_recent = self.my_status_set.is_some_and(|t| t.elapsed().as_secs() < 5);
+                    let me = self.my_id().to_string();
+                    let list: Vec<_> = list.into_iter().filter(|(u, _)| !(mine_recent && *u == me)).collect(); // an older answer must not undo my click
+                    let polled = list.len() > 1; // a poll answer (more than one person) is always kept; single live changes are bounded
+                    for (user, status) in list {
+                        if polled || self.presence.len() < 2000 || self.presence.contains_key(&user) {
+                            self.presence.insert(user, Presence::parse(&status));
+                        }
+                    }
+                }
+                Evt::Typing(channel, user, arrived) => {
+                    // stamped with when it arrived (not when the window got around to drawing it), and forgotten when stale
+                    let age = arrived.elapsed().as_secs_f64();
+                    if user != self.my_id() && age < TYPING_SHOWN {
+                        let now = self.now;
+                        self.typing.retain(|_, l| {
+                            l.retain(|(_, t)| now - t < TYPING_SHOWN);
+                            !l.is_empty()
+                        });
+                        if self.typing.contains_key(&channel) || self.typing.len() < 200 {
+                            if !self.names.contains_key(&user) {
+                                self.lookup(&user);
+                            }
+                            let list = self.typing.entry(channel).or_default();
+                            list.retain(|(u, _)| *u != user);
+                            list.push((user, now - age));
+                            if list.len() > 20 {
+                                list.remove(0); // the oldest goes, never the newest
+                            }
+                        }
+                    }
+                }
                 Evt::ReactionDone(r) => {
                     self.reactions_in_flight.finish(&r);
                 }
@@ -1751,6 +2647,8 @@ impl App {
                     self.logged_in = true;
                     self.status.clear();
                     self.teams = t;
+                    self.load_flags();
+                    self.cmd(Cmd::Recent);
                     if !self.teams.is_empty() {
                         self.select_team(0);
                     }
@@ -1826,13 +2724,47 @@ impl App {
                         }
                     }
                 }
+                Evt::UploadDone => self.uploading = self.uploading.saturating_sub(1),
                 Evt::Posted(p) => self.on_posted(p, None),
                 Evt::PostedLive(p, kind) => self.on_posted(p, Some(kind)),
                 Evt::People(q, users) => {
+                    self.on_people(&q, users.clone());
                     if let Some(sw) = self.switcher.as_mut().filter(|sw| sw.asked == q) {
                         sw.people = users;
                     }
                 }
+                Evt::SearchResults { team, terms, result } => {
+                    if self.search.as_ref().is_some_and(|s| s.asked == (team.clone(), terms.clone())) {
+                        let rows = result.map(|posts| {
+                            posts
+                                .into_iter()
+                                .map(|p| SearchRow {
+                                    channel: self.channels.iter().find(|c| c.id == p.channel_id).map(|c| clean_name(&self.label(c))),
+                                    when: when(p.create_at).map(|d| d.format("%b %-d, %Y %H:%M").to_string()).unwrap_or_default(),
+                                    text: clean_to(&p.message.chars().take(400).collect::<String>().split_whitespace().collect::<Vec<_>>().join(" "), 160),
+                                    post_id: p.id,
+                                    channel_id: p.channel_id,
+                                    user_id: p.user_id,
+                                })
+                                .collect::<Vec<_>>()
+                        });
+                        if let Ok(rows) = &rows {
+                            for id in rows.iter().map(|r| r.user_id.clone()).collect::<Vec<_>>() {
+                                self.lookup(&id);
+                            }
+                        }
+                        if let Some(s) = self.search.as_mut() {
+                            s.results = Some(rows.map_err(|e| clean_to(&e, 200)));
+                        }
+                    }
+                }
+                Evt::PinResult { id, pin, error } => self.on_pin_result(id, pin, error),
+                Evt::FlagResult { id, on, error } => self.on_flag_result(id, on, error),
+                Evt::PinnedList { channel, result } => self.on_pinned_list(channel, result),
+                Evt::SavedList { team, result } => self.on_saved_list(team, result),
+                Evt::Flags(r) => self.on_flags(r),
+                Evt::Browse { team, term, result } => self.on_browse(team, term, result),
+                Evt::ChanDone { team, act, id, result } => self.on_chan_done(team, act, id, result),
                 Evt::Dm(c) => {
                     if !self.channels.iter().any(|x| x.id == c.id) {
                         self.channels.push(c.clone());
@@ -1847,6 +2779,12 @@ impl App {
                 }
                 _ => {}
             }
+        }
+        if self.recent_dirty && self.recent_loaded && self.now - self.recent_saved_at > 2.0 {
+            self.recent_dirty = false;
+            self.recent_saved_at = self.now;
+            let me = self.my_id().to_string();
+            self.cmd(Cmd::SaveRecent(me, recent::to_json(&self.recent)));
         }
         self.flush_lookups();
     }
@@ -1920,6 +2858,11 @@ impl eframe::App for App {
         self.main_ui(ui);
         markdown::filter_open_url(ui.ctx()); // message links may only open web pages
     }
+
+    /// Only the window's size and position are remembered between runs, never the interface state.
+    fn persist_egui_memory(&self) -> bool {
+        false
+    }
 }
 
 impl App {
@@ -1948,7 +2891,27 @@ impl App {
         if !self.logged_in {
             return self.login_screen(ui);
         }
-        let other_modal = self.picker.is_some() || self.viewer.is_some() || self.confirm_delete.is_some();
+        let other_modal = self.picker.is_some() || self.viewer.is_some() || self.confirm_delete.is_some() || self.chan_modal() || self.player.is_some() || self.pins_modal();
+        if !other_modal && self.switcher.is_none() && self.search.is_none() && !self.teams.is_empty() && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::F)) {
+            self.search = Some(PostSearch::default());
+        }
+        if !other_modal && self.switcher.is_none() && self.search.is_none() && !self.teams.is_empty() && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::L)) {
+            self.open_chans();
+        }
+        if !other_modal && self.switcher.is_none() && self.search.is_none() && !self.teams.is_empty() && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::S)) {
+            self.open_saved();
+        }
+        let other_modal = other_modal || self.search.is_some() || self.chan_modal();
+        if !other_modal && self.switcher.is_none() {
+            let (up, down, shift) = ui.input_mut(|i| {
+                let shift = i.modifiers.shift;
+                let m = if shift { egui::Modifiers::ALT | egui::Modifiers::SHIFT } else { egui::Modifiers::ALT };
+                (i.consume_key(m, egui::Key::ArrowUp), i.consume_key(m, egui::Key::ArrowDown), shift)
+            });
+            if up || down {
+                self.step_channel(down, shift);
+            }
+        }
         if !other_modal && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::K)) {
             self.switcher = if self.switcher.is_some() { None } else { Some(Switcher::default()) };
         }
@@ -1966,6 +2929,10 @@ impl App {
         let mut pick_team = None;
         let mut sign_out = false;
         let mut toggle_alerts = false;
+        let mut open_chans = false;
+        let mut open_pinned = false;
+        let mut open_saved = false;
+        let mut ask_leave: Option<bool> = None;
         let mut pick_channel = None;
 
         egui::Panel::left("rail")
@@ -2004,17 +2971,23 @@ impl App {
                     self.switcher = Some(Switcher::default());
                 }
             });
-            let mut chans: Vec<(String, &Channel)> = self.channels.iter().filter(|c| c.kind == "O" || c.kind == "P").map(|c| (self.label(c), c)).collect();
-            let mut dms: Vec<(String, &Channel)> = self.channels.iter().filter(|c| c.kind == "D" || c.kind == "G").map(|c| (self.label(c), c)).collect();
-            let mut unreads: Vec<(String, &Channel)> = vec![];
-            for list in [&mut chans, &mut dms] {
-                let (u, rest): (Vec<_>, Vec<_>) = list.drain(..).partition(|(_, c)| self.unread.contains_key(&c.id));
-                unreads.extend(u);
-                *list = rest;
-            }
-            for list in [&mut unreads, &mut chans, &mut dms] {
-                list.sort_by_key(|(l, _)| l.to_lowercase());
-            }
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                ui.add_space(12.0);
+                let browse = egui::Button::new(RichText::new("Browse channels…  +").color(FAINT).size(13.0)).fill(GROUND).stroke(Stroke::new(1.0, BORDER)).min_size(vec2(ui.available_width() - 12.0, 30.0));
+                if ui.add(browse).on_hover_text("Join, create or start a group message (Ctrl/Cmd+Shift+L)").clicked() {
+                    open_chans = true;
+                }
+            });
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                ui.add_space(12.0);
+                let saved = egui::Button::new(RichText::new("Saved messages").color(FAINT).size(13.0)).fill(GROUND).stroke(Stroke::new(1.0, BORDER)).min_size(vec2(ui.available_width() - 12.0, 30.0));
+                if ui.add(saved).on_hover_text("Messages you saved (Ctrl/Cmd+Shift+S)").clicked() {
+                    open_saved = true;
+                }
+            });
+            let (unreads, chans, dms) = self.sidebar_lists();
 
             egui::ScrollArea::vertical().max_height(ui.available_height() - 52.0).show(ui, |ui| {
                 ui.add_space(2.0);
@@ -2028,6 +3001,7 @@ impl App {
                         let g = match c.kind.as_str() {
                             "P" => Glyph::Ring,
                             "O" => Glyph::Hash,
+                            "D" => dm_other(&c.name, self.my_id()).map_or(Glyph::Dot, |u| Glyph::Person(self.presence.get(u).copied().unwrap_or(Presence::Offline))),
                             _ => Glyph::Dot,
                         };
                         let (n, m) = self.unread.get(&c.id).copied().unwrap_or_default();
@@ -2042,11 +3016,44 @@ impl App {
             ui.painter().hline(foot.x_range(), foot.top(), Stroke::new(1.0, BORDER));
             let name = self.me.as_ref().map_or("", |m| m.username.as_str());
             let a = egui::Rect::from_min_size(foot.left_top() + vec2(14.0, 12.0), vec2(28.0, 28.0));
+            let mut new_status: Option<&str> = None;
             if !self.avatars.contains_key(self.my_id()) {
                 self.want_avatars.borrow_mut().push(self.my_id().to_string());
             }
             avatar_at(ui, a, self.my_id(), name, avatar_texture(&self.avatars, self.my_id()));
+            // my own presence: a dot on the picture that opens a small menu
+            let mine = self.presence.get(self.my_id()).copied().unwrap_or(Presence::Online);
+            let dot = a.right_bottom() - vec2(3.0, 3.0);
+            let (fill, label) = match mine {
+                Presence::Online => (Color32::from_rgb(0x4c, 0xc3, 0x6b), "Online"),
+                Presence::Away => (Color32::from_rgb(0xe0, 0xa8, 0x3a), "Away"),
+                Presence::Dnd => (Color32::from_rgb(0xe0, 0x5a, 0x5a), "Do not disturb"),
+                Presence::Offline => (FAINT, "Offline"),
+            };
+            ui.painter().circle_filled(dot, 6.0, PANEL);
+            if mine == Presence::Offline {
+                ui.painter().circle_stroke(dot, 4.0, Stroke::new(1.5, fill));
+            } else {
+                ui.painter().circle_filled(dot, 4.5, fill);
+            }
+            let hit = egui::Rect::from_center_size(dot, vec2(18.0, 18.0));
+            let r = ui.interact(hit, ui.make_persistent_id("my-status"), Sense::click()).on_hover_text(format!("{label}. Click to change"));
+            if self.me.is_some() {
+              egui::Popup::menu(&r).show(|ui| {
+                for (text, value) in [("Online", "online"), ("Away", "away"), ("Do not disturb", "dnd"), ("Offline", "offline")] {
+                    if ui.button(text).clicked() {
+                        new_status = Some(value);
+                    }
+                }
+              });
+            }
             ui.painter().text(foot.left_center() + vec2(52.0, 0.0), Align2::LEFT_CENTER, name, FontId::proportional(13.0), TEXT);
+            if let Some(s) = new_status {
+                self.my_status_set = Some(std::time::Instant::now());
+                self.presence.insert(self.my_id().to_string(), Presence::parse(s)); // shown at once; the server's answer or a refresh corrects it
+                let me = self.my_id().to_string();
+                self.cmd(Cmd::SetStatus(me, s.to_string()));
+            }
             let out_btn = egui::Button::new(RichText::new("Sign out").size(12.0).color(FAINT)).frame(false);
             if ui.put(egui::Rect::from_min_size(foot.right_top() + vec2(-86.0, 13.0), vec2(72.0, 26.0)), out_btn).clicked() {
                 sign_out = true;
@@ -2060,11 +3067,12 @@ impl App {
         let mut ask = vec![];
         let mut open_thread = None;
         let mut view_image: Option<FileInfo> = None;
+        let mut play_video: Option<FileInfo> = None;
         let mut actions: Vec<PostAction> = vec![];
         let mut close_thread = false;
         let mut load_older = false;
         let mut reply: Option<(String, String, String)> = None;
-        let sw_open = self.switcher.is_some() || self.viewer.is_some() || self.confirm_delete.is_some() || self.picker.is_some();
+        let sw_open = self.switcher.is_some() || self.viewer.is_some() || self.confirm_delete.is_some() || self.picker.is_some() || self.search.is_some() || self.chan_modal() || self.player.is_some() || self.pins_modal();
         let any_modal = sw_open;
         let me_id = self.my_id().to_string();
         let chan_label = self.thread.as_ref().and_then(|th| self.channels.iter().find(|c| c.id == th.channel)).map(|c| format!("# {}", self.label(c))).unwrap_or_default();
@@ -2099,7 +3107,7 @@ impl App {
                 });
                 egui::ScrollArea::vertical().id_salt("thread_scroll").stick_to_bottom(true).auto_shrink(false).show(ui, |ui| {
                     egui::Frame::new().inner_margin(Margin::symmetric(18, 12)).show(ui, |ui| {
-                        let view = PostView { names: &self.names, me: &me_id, md: &self.md, prepared: &self.prepared, avatars: &self.avatars, want_avatars: &self.want_avatars, files: &self.files, want_files: &self.want_files, seen_files: &self.seen_files, editing: &self.editing, modal_open: self.switcher.is_some() || self.viewer.is_some() || self.confirm_delete.is_some() || self.picker.is_some() };
+                        let view = PostView { names: &self.names, me: &me_id, md: &self.md, prepared: &self.prepared, avatars: &self.avatars, want_avatars: &self.want_avatars, files: &self.files, want_files: &self.want_files, video_len: &self.video_len, video_ok: self.video_ok, seen_files: &self.seen_files, editing: &self.editing, flags: &self.pins.flags, recent: &self.recent_top, modal_open: sw_open };
                         let mut prev: Option<&Post> = None;
                         for p in th.posts.iter().filter(|p| !p.is_system()) {
                             let grouped = prev.is_some_and(|q| q.user_id == p.user_id && p.create_at.saturating_sub(q.create_at) < 300_000);
@@ -2115,6 +3123,8 @@ impl App {
         let cur = self.current.as_ref().and_then(|id| self.channels.iter().find(|c| &c.id == id));
         let title = cur.map(|c| format!("{} {}", if c.kind == "D" { "@" } else { "#" }, self.label(c)));
         let purpose = cur.map(|c| c.purpose.clone()).unwrap_or_default();
+        // public and private channels can be left or archived (never direct or group messages)
+        let leavable = cur.filter(|c| c.kind == "O" || c.kind == "P").map(|c| (c.id.clone(), clean_name(&self.label(c)), c.kind == "P"));
 
         egui::Panel::top("chead")
             .exact_size(56.0)
@@ -2124,23 +3134,166 @@ impl App {
                     ui.label(RichText::new(title.as_deref().unwrap_or("matterless")).size(16.0).strong());
                     ui.add_space(6.0);
                     ui.label(RichText::new(&purpose).size(13.0).color(FAINT));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if leavable.is_some() {
+                            if ui.button("Archive").on_hover_text("Archive this channel for everyone").clicked() {
+                                ask_leave = Some(true);
+                            }
+                            if ui.button("Leave").on_hover_text("Leave this channel").clicked() {
+                                ask_leave = Some(false);
+                            }
+                        }
+                        if cur.is_some() && ui.button("Pinned").on_hover_text("Pinned messages in this channel").clicked() {
+                            open_pinned = true;
+                        }
+                    });
                 });
             });
 
+        // Files dropped on the window join the next message of this channel.
+        let dropped: Vec<_> = ui.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).filter(|p| !p.as_os_str().is_empty()).collect());
+        for path in dropped {
+            if any_modal || self.current.is_none() {
+                continue;
+            }
+            match std::fs::metadata(&path) {
+                Ok(m) if m.is_file() && m.len() <= MAX_UPLOAD && self.attachments.len() < MAX_ATTACH => {
+                    if !self.attachments.iter().any(|a| a.0 == path) {
+                        self.attachments.push((path.clone(), clean_name(&upload_name(&path)), m.len()));
+                    }
+                }
+                Ok(m) if m.is_file() && m.len() > MAX_UPLOAD => self.status = format!("{} is bigger than {}.", clean_name(&upload_name(&path)), media::human_size(MAX_UPLOAD as i64)),
+                Ok(m) if m.is_file() => self.status = format!("At most {MAX_ATTACH} files go with one message."),
+                _ => self.status = "Only files can be attached (not folders).".into(),
+            }
+        }
         let mut send = false;
+        let mut edit_last: Option<(String, String)> = None;
         egui::Panel::bottom("compose").frame(egui::Frame::new().fill(GROUND).inner_margin(Margin { left: 24, right: 24, top: 0, bottom: 20 })).show(ui, |ui| {
             if !self.status.is_empty() {
                 ui.colored_label(Color32::from_rgb(0xff, 0x8f, 0x8f), &self.status);
             }
+            // a row that is always there (empty when nobody types), so the message list does not jump when someone starts or stops
+            let who: Vec<String> = self.current.as_ref().and_then(|c| self.typing.get(c)).map_or_else(Vec::new, |list| list.iter().filter(|(_, t)| self.now - t < TYPING_SHOWN).map(|(u, _)| self.names.get(u).map_or_else(|| "Someone".to_string(), |n| clean_name(n))).collect());
+            ui.label(RichText::new(if who.is_empty() { " ".to_string() } else { typing_line(&who.iter().map(String::as_str).collect::<Vec<_>>()) }).size(12.0).color(FAINT));
+            if !who.is_empty() {
+                ui.ctx().request_repaint_after(std::time::Duration::from_secs(1)); // so the line goes away by itself
+            }
+            let mut accept: Option<usize> = None;
+            if !any_modal && let Some(c) = self.comp.as_ref() {
+                for (n, (_, label)) in c.items.iter().enumerate() {
+                    if ui.selectable_label(n == c.sel, label).clicked() {
+                        accept = Some(n);
+                    }
+                }
+            }
             egui::Frame::new().fill(PANEL).stroke(Stroke::new(1.0, BORDER)).corner_radius(10).inner_margin(Margin::symmetric(16, 10)).show(ui, |ui| {
                 ui.add_enabled_ui(self.current.is_some(), |ui| {
+                    let mut remove = None;
+                    if !self.attachments.is_empty() {
+                        ui.horizontal_wrapped(|ui| {
+                            for (n, (_, name, size)) in self.attachments.iter().enumerate() {
+                                if ui.add(egui::Button::new(RichText::new(format!("{name} ({})  ✕", media::human_size(*size as i64))).size(12.5).color(MUTED)).fill(GROUND)).on_hover_text("Click to remove").clicked() {
+                                    remove = Some(n);
+                                }
+                            }
+                        });
+                    }
+                    if let Some(n) = remove {
+                        self.attachments.remove(n);
+                    }
                     ui.horizontal(|ui| {
                         let hint = format!("Message {}", title.as_deref().unwrap_or(""));
                         let w = (ui.available_width() - 70.0).max(40.0);
                         // Enter sends, Shift+Enter is a newline.
                         let id = ui.make_persistent_id("composer");
-                        let enter = !any_modal && ui.memory(|m| m.has_focus(id)) && ui.input_mut(|i| !i.modifiers.shift && i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
-                        let r = ui.add(egui::TextEdit::multiline(&mut self.draft).id(id).frame(egui::Frame::NONE).desired_width(w).desired_rows(1).hint_text(hint));
+                        let focused = ui.memory(|m| m.has_focus(id));
+                        // While suggestions are open, the arrows, Tab and Enter belong to them and Esc closes them.
+                        if !any_modal && focused && let Some(c) = self.comp.as_mut() {
+                            // Shift+Enter stays a new line; (Tab and Esc are ours while the list is open: see the event filter below)
+                            let (down, up, tab, esc, ent) = ui.input_mut(|i| {
+                                let plain = !i.modifiers.shift && !i.modifiers.alt;
+                                (
+                                    i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown),
+                                    i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp),
+                                    plain && i.consume_key(egui::Modifiers::NONE, egui::Key::Tab),
+                                    i.consume_key(egui::Modifiers::NONE, egui::Key::Escape),
+                                    plain && i.consume_key(egui::Modifiers::NONE, egui::Key::Enter),
+                                )
+                            });
+                            let n = c.items.len();
+                            if down {
+                                c.sel = (c.sel + 1) % n;
+                            }
+                            if up {
+                                c.sel = (c.sel + n - 1) % n;
+                            }
+                            if tab || ent {
+                                accept = Some(c.sel);
+                            }
+                            if esc {
+                                self.comp_dismissed = Some(c.token.clone());
+                                self.comp = None;
+                            }
+                        }
+                        if let Some(n) = accept.take()
+                            && let Some(c) = self.comp.take()
+                            && let Some((insert, _)) = c.items.get(n)
+                        {
+                            let (text, pos) = complete::apply(&self.draft, &c.token, c.cursor, insert);
+                            self.draft = text;
+                            let mut st = egui::TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
+                            st.cursor.set_char_range(Some(egui::text::CCursorRange::one(egui::text::CCursor::new(pos))));
+                            st.store(ui.ctx(), id);
+                            ui.memory_mut(|m| m.request_focus(id));
+                        }
+                        if !any_modal && focused && self.comp.is_none() && self.draft.is_empty() && self.attachments.is_empty() && self.editing.borrow().is_none() && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp)) {
+                            // my newest message among the ones the list really shows (not join notices, not replies hidden under a loaded root)
+                            let me = self.my_id();
+                            if let Some(p) = channel_posts(&self.posts).into_iter().rev().find(|p| !me.is_empty() && p.user_id == me && !p.id.is_empty()) {
+                                if p.message.is_empty() {
+                                    self.status = "Your last message has no text to edit.".into();
+                                } else {
+                                    edit_last = Some((p.id.clone(), p.message.clone()));
+                                }
+                            }
+                        }
+                        let enter = !any_modal && focused && ui.input_mut(|i| !i.modifiers.shift && i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
+                        let mut edit = egui::TextEdit::multiline(&mut self.draft).id(id).frame(egui::Frame::NONE).desired_width(w).desired_rows(1).hint_text(hint);
+                        if self.comp.is_some() {
+                            // While the list is open egui must not treat Tab and Esc as "move focus" / "leave the box" before we see them.
+                            edit = edit.event_filter(egui::EventFilter { tab: true, horizontal_arrows: true, vertical_arrows: true, escape: true });
+                        }
+                        let out = edit.show(ui);
+                        let r = out.response;
+                        // tell the others I am typing (at most every 4 seconds, never for an empty box)
+                        if r.changed() && !self.draft.trim().is_empty() && let Some(ch) = self.current.clone() && (self.typing_sent.0 != ch || self.now - self.typing_sent.1 > 4.0) {
+                            self.typing_sent = (ch.clone(), self.now);
+                            self.cmd(Cmd::Typing(ch));
+                        }
+                        // Work out the suggestions for the word at the cursor (a new list only when the word changed).
+                        let cursor: Option<usize> = out.cursor_range.map(|c| c.primary.index.into());
+                        let selecting = out.cursor_range.is_some_and(|c| c.primary.index != c.secondary.index);
+                        let token = if !any_modal && !selecting && r.has_focus() { cursor.and_then(|c| complete::token_at(&self.draft, c).map(|t| (t, c))) } else { None };
+                        self.comp = match token {
+                            Some((t, c)) if self.comp_dismissed.as_ref() != Some(&t) => match self.comp.take().filter(|o| o.token == t) {
+                                Some(mut o) => {
+                                    o.cursor = c;
+                                    Some(o)
+                                }
+                                None => {
+                                    let people: Vec<&str> = self.names.values().map(String::as_str).collect();
+                                    let specials = self.current.as_deref().and_then(|id| self.channels.iter().find(|c| c.id == id)).is_some_and(|c| matches!(c.kind.as_str(), "O" | "P"));
+                                    let items = complete::suggest(t.kind, &t.prefix, &people, specials, 6);
+                                    (!items.is_empty()).then_some(Comp { token: t, cursor: c, items, sel: 0 })
+                                }
+                            },
+                            Some(_) => None,
+                            None => {
+                                self.comp_dismissed = None;
+                                None
+                            }
+                        };
                         let btn = egui::Button::new(RichText::new("Send").color(ON_ACCENT).strong()).fill(ACCENT);
                         if ui.add(btn).clicked() || enter {
                             send = true;
@@ -2150,11 +3303,21 @@ impl App {
                 });
             });
         });
-        if send && !self.draft.trim().is_empty()
+        if let Some((id, text)) = edit_last {
+            self.begin_edit(id, text);
+        }
+        if send && !self.attachments.is_empty() && self.uploading > 0 {
+            self.status = "Still uploading the last files. Wait for it to finish.".into();
+        } else if send && (!self.draft.trim().is_empty() || !self.attachments.is_empty())
             && let Some(ch) = self.current.clone() {
                 let msg = std::mem::take(&mut self.draft);
+                let files: Vec<_> = std::mem::take(&mut self.attachments).into_iter().map(|a| a.0).collect();
                 self.status.clear();
-                self.cmd(Cmd::Send { channel: ch, root: String::new(), msg });
+                if !files.is_empty() {
+                    self.uploading += 1;
+                    self.status = format!("Uploading {} file(s)… the message appears when they are done.", files.len());
+                }
+                self.cmd(Cmd::Send { channel: ch, root: String::new(), msg, files });
             }
 
         egui::CentralPanel::default().frame(egui::Frame::new().fill(GROUND).inner_margin(Margin::symmetric(24, 12))).show(ui, |ui| {
@@ -2162,7 +3325,7 @@ impl App {
                 ui.centered_and_justified(|ui| ui.label(RichText::new("Pick a channel to start").size(18.0).color(MUTED)));
                 return;
             }
-            let view = PostView { names: &self.names, me: self.me.as_ref().map_or("", |m| m.id.as_str()), md: &self.md, prepared: &self.prepared, avatars: &self.avatars, want_avatars: &self.want_avatars, files: &self.files, want_files: &self.want_files, seen_files: &self.seen_files, editing: &self.editing, modal_open: self.switcher.is_some() || self.viewer.is_some() || self.confirm_delete.is_some() || self.picker.is_some() };
+            let view = PostView { names: &self.names, me: self.me.as_ref().map_or("", |m| m.id.as_str()), md: &self.md, prepared: &self.prepared, avatars: &self.avatars, want_avatars: &self.want_avatars, files: &self.files, want_files: &self.want_files, video_len: &self.video_len, video_ok: self.video_ok, seen_files: &self.seen_files, editing: &self.editing, flags: &self.pins.flags, recent: &self.recent_top, modal_open: self.switcher.is_some() || self.viewer.is_some() || self.confirm_delete.is_some() || self.picker.is_some() || self.search.is_some() || self.chan_modal() || self.pins_modal() || self.player.is_some() };
             egui::ScrollArea::vertical().id_salt("channel_scroll").stick_to_bottom(true).auto_shrink(false).show(ui, |ui| {
                 if self.more_history {
                     ui.vertical_centered(|ui| {
@@ -2212,14 +3375,11 @@ impl App {
             if a.image.is_some() {
                 view_image = a.image;
             }
+            if a.video.is_some() {
+                play_video = a.video;
+            }
             if let Some((id, text)) = a.edit_start {
-                let busy_with_other = self.editing.borrow().as_ref().is_some_and(|(open, ..)| *open != id);
-                if busy_with_other {
-                    self.status = "Save or cancel the message you are editing first.".into(); // never throw away what the user typed
-                } else {
-                    let text = self.edit_stash.remove(&id).unwrap_or(text); // unsaved text from before a channel switch comes back
-                    *self.editing.borrow_mut() = Some((id, text, true));
-                }
+                self.begin_edit(id, text);
             }
             if a.edit_cancel {
                 *self.editing.borrow_mut() = None;
@@ -2235,6 +3395,12 @@ impl App {
             }
             if let Some(post) = a.pick_reaction {
                 self.picker = Some((post, String::new(), true));
+            }
+            if let Some(post) = a.pin {
+                self.toggle_pin(post);
+            }
+            if let Some(post) = a.save {
+                self.toggle_save(post);
             }
         }
         if load_older
@@ -2253,12 +3419,21 @@ impl App {
         }
         if let Some((channel, root, msg)) = reply {
             self.status.clear();
-            self.cmd(Cmd::Send { channel, root, msg });
+            self.cmd(Cmd::Send { channel, root, msg, files: Vec::new() });
         }
         for id in ask {
             self.lookup(&id);
         }
         self.lookup_dm_names();
+        // presence of my direct-message partners: ask now and then (live changes arrive as events after the first answer)
+        if self.now - self.presence_asked > 60.0 && !self.channels.is_empty() {
+            self.presence_asked = self.now;
+            let me = self.my_id().to_string();
+            let ids: Vec<String> = std::iter::once(me.as_str()).chain(self.channels.iter().filter(|c| c.kind == "D").filter_map(|c| dm_other(&c.name, &me))).map(String::from).take(500).collect(); // me and 499 partners
+            if !ids.is_empty() {
+                self.cmd(Cmd::Statuses(ids));
+            }
+        }
         self.flush_lookups();
         // Ask once for each picture that is not known yet.
         for id in std::mem::take(&mut *self.want_avatars.borrow_mut()) {
@@ -2267,11 +3442,11 @@ impl App {
                 self.cmd(Cmd::Media(Key::Avatar(id)));
             }
         }
-        for id in std::mem::take(&mut *self.want_files.borrow_mut()) {
+        for (id, is_video) in std::mem::take(&mut *self.want_files.borrow_mut()) {
             if let std::collections::hash_map::Entry::Vacant(e) = self.files.entry(id.clone()) {
                 e.insert(PicState::Loading);
                 self.file_last_drawn.insert(id.clone(), self.frame);
-                self.cmd(Cmd::Media(Key::Picture(id)));
+                self.cmd(Cmd::Media(if is_video { Key::Video(id) } else { Key::Picture(id) }));
             }
         }
         for id in std::mem::take(&mut *self.seen_files.borrow_mut()) {
@@ -2280,14 +3455,38 @@ impl App {
         self.evict_pictures();
         if let Some(f) = view_image {
             if !self.files.contains_key(&f.id) {
-                self.want_files.borrow_mut().push(f.id.clone());
+                self.want_files.borrow_mut().push((f.id.clone(), false));
             }
             self.viewer = Some(f);
         }
+        if let Some(f) = play_video {
+            self.viewer = None;
+            ui.ctx().memory_mut(|m| {
+                if let Some(id) = m.focused() {
+                    m.surrender_focus(id); // the message box must not take the space bar meant for the player
+                }
+            });
+            self.player = Some(player::Player::new(&f));
+            self.cmd(Cmd::PlayVideo(f.id));
+        }
         self.show_viewer(ui);
+        self.show_player(ui);
         self.show_delete_confirm(ui);
+        self.chan_confirm_ui(ui);
         self.show_picker(ui);
 
+        if open_chans {
+            self.open_chans();
+        }
+        if open_pinned {
+            self.open_pinned();
+        }
+        if open_saved {
+            self.open_saved();
+        }
+        if let (Some(archive), Some((id, name, private))) = (ask_leave, leavable) {
+            self.ask_leave(id, name, private, archive);
+        }
         if toggle_alerts {
             self.alerts = !self.alerts;
             if let Err(e) = self.config(&self.server).save() {
@@ -2305,11 +3504,14 @@ impl App {
             self.open_channel(id);
         }
         self.switcher_ui(ui);
+        self.search_ui(ui);
+        self.chans_ui(ui);
+        self.pins_ui(ui);
     }
 }
 
 fn main() -> eframe::Result {
-    let opts = eframe::NativeOptions { viewport: egui::ViewportBuilder::default().with_inner_size([1280.0, 800.0]).with_min_inner_size([900.0, 500.0]), ..Default::default() };
+    let opts = eframe::NativeOptions { viewport: egui::ViewportBuilder::default().with_inner_size([1280.0, 800.0]).with_min_inner_size([900.0, 500.0]), persist_window: true, ..Default::default() };
     eframe::run_native("matterless", opts, Box::new(|cc| Ok(Box::new(App::new(cc.egui_ctx.clone())))))
 }
 
@@ -2432,10 +3634,10 @@ mod tests {
         edited.message = "changed".into();
         edited.edit_at = 99;
         edited.reply_count = 0; // the server copy may lack what we hold
-        assert!(apply_edit(&mut posts, &edited));
-        assert!(apply_edit(&mut posts, &edited)); // our own request and the live echo: same result
+        assert!(apply_edit(&mut posts, &edited, false));
+        assert!(apply_edit(&mut posts, &edited, false)); // our own request and the live echo: same result
         assert_eq!((posts[0].message.as_str(), posts[0].edit_at, posts[0].reply_count), ("changed", 99, 4));
-        assert!(!apply_edit(&mut posts, &post("zzz", "", 5))); // not in this list
+        assert!(!apply_edit(&mut posts, &post("zzz", "", 5), false)); // not in this list
         assert!(apply_delete(&mut posts, "b"));
         assert!(!apply_delete(&mut posts, "b"));
         assert!(apply_delete(&mut posts, "a")); // a deleted root takes its replies with it
@@ -2481,7 +3683,7 @@ mod tests {
         assert!(!apply_reaction(&mut posts, &reaction("me", "nobody", "x"), true)); // not in this list
         // the picker's first row only offers emoji this app can show and Mattermost can accept
         for name in COMMON_REACTIONS {
-            assert!(emojis::get_by_shortcode(name).is_some(), "{name}");
+            assert!(emoji::lookup(name).is_some(), "{name}");
             assert!(valid_emoji_name(name), "{name}");
         }
     }
@@ -2552,6 +3754,69 @@ mod tests {
         assert!(!mentions("ask @tj.smith", "tj"));
         assert!(mentions("Hey @TJ!", "tj"));
         assert!(!mentions("anything", ""));
+    }
+
+    #[test]
+    fn search_text_is_capped_and_stripped_of_invisible_formatting() {
+        assert_eq!(clean_to("paid \u{202E}fdp.exe\u{200B}", 160), "paid fdp.exe");
+        assert_eq!(clean_to(&"x".repeat(300), 160).chars().count(), 161);
+        assert_eq!(clean_to("", 160), "");
+    }
+
+    #[test]
+    fn upload_names_are_only_the_last_path_part() {
+        assert_eq!(upload_name(std::path::Path::new("/a/b/report.pdf")), "report.pdf");
+        assert_eq!(upload_name(std::path::Path::new("/")), "file");
+        assert_eq!(upload_name(std::path::Path::new("")), "file");
+        assert_eq!(upload_name(std::path::Path::new("../..")), "file");
+    }
+
+    #[test]
+    fn stepping_between_channels_wraps_and_can_skip_to_unread() {
+        let ids: Vec<(String, bool)> = [("a", false), ("b", true), ("c", false), ("d", true)].iter().map(|(i, u)| (i.to_string(), *u)).collect();
+        assert_eq!(step_target(&ids, Some("a"), true, false).as_deref(), Some("b"));
+        assert_eq!(step_target(&ids, Some("d"), true, false).as_deref(), Some("a")); // wraps
+        assert_eq!(step_target(&ids, Some("a"), false, false).as_deref(), Some("d"));
+        assert_eq!(step_target(&ids, Some("b"), true, true).as_deref(), Some("d")); // next unread
+        assert_eq!(step_target(&ids, Some("b"), false, true).as_deref(), Some("d")); // wraps back to the only other unread
+        assert_eq!(step_target(&ids, None, true, false).as_deref(), Some("a"));
+        assert_eq!(step_target(&ids, None, false, false).as_deref(), Some("d"));
+        assert_eq!(step_target(&ids, Some("zzz"), true, false).as_deref(), Some("a")); // current not in the list
+        assert_eq!(step_target(&[], Some("a"), true, false), None);
+        assert_eq!(step_target(&ids[..1], Some("a"), true, false), None); // nowhere else to go
+        assert_eq!(step_target(&ids[..1], Some("a"), true, true), None);
+    }
+
+    #[test]
+    fn typing_line_names_one_two_or_several() {
+        assert_eq!(typing_line(&[]), "");
+        assert_eq!(typing_line(&["al"]), "al is typing…");
+        assert_eq!(typing_line(&["al", "bo"]), "al and bo are typing…");
+        assert_eq!(typing_line(&["al", "bo", "cy"]), "Several people are typing…");
+    }
+
+    #[test]
+    fn presence_text_maps_to_four_states() {
+        assert_eq!(Presence::parse("online"), Presence::Online);
+        assert_eq!(Presence::parse("away"), Presence::Away);
+        assert_eq!(Presence::parse("dnd"), Presence::Dnd);
+        assert_eq!(Presence::parse("offline"), Presence::Offline);
+        assert_eq!(Presence::parse("something new"), Presence::Offline);
+        assert_eq!(Presence::parse(""), Presence::Offline);
+    }
+
+    #[test]
+    fn quick_bar_drops_the_least_important_tools_first() {
+        use Tool::*;
+        assert_eq!(bar_tools(7, 3, true), [Recent(0), Recent(1), Recent(2), Add, Save, Reply, More]);
+        assert_eq!(bar_tools(6, 3, true), [Recent(0), Recent(1), Add, Save, Reply, More]);
+        assert_eq!(bar_tools(4, 3, true), [Add, Save, Reply, More]);
+        assert_eq!(bar_tools(3, 3, true), [Add, Reply, More]);
+        assert_eq!(bar_tools(2, 3, true), [Add, More]);
+        assert_eq!(bar_tools(1, 3, true), [More]);
+        assert_eq!(bar_tools(0, 3, true), []);
+        assert_eq!(bar_tools(5, 3, false), [Recent(0), Recent(1), Add, Save, More]); // no thread: no reply
+        assert_eq!(bar_tools(20, 0, true), [Add, Save, Reply, More]);
     }
 
     #[test]

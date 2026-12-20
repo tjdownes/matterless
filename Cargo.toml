@@ -1,16 +1,21 @@
 [package]
 name = "matterless"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 description = "A native desktop client for Mattermost"
 rust-version = "1.96" # the locked dependencies (egui 0.38, parlance) need it; re-check after `cargo update`
 license = "GPL-3.0-or-later"
 publish = false
 
+# video-helper needs FFmpeg to build, so it is a separate crate: `cargo build` of the app never needs it
+[workspace]
+members = ["video-helper"]
+
 [dependencies]
+cpal = "0.18.2" # sound output for the video player (Apache-2.0); no optional backends
 chrono = { version = "0.4.46", default-features = false, features = ["clock"] }
 dirs = "7.0.0"
-eframe = "0.38.1"
+eframe = { version = "0.38.1", features = ["persistence"] }
 egui_commonmark = { version = "0.27.0", default-features = false, features = ["pulldown_cmark"] }
 emojis = "0.9.1"
 epaint = { version = "0.38", features = ["color_fonts"] }

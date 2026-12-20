@@ -11,13 +11,25 @@ use tungstenite::{Message, stream::MaybeTlsStream};
 type R<T> = Result<T, Box<dyn Error>>;
 
 /// Ids from the server are 26 letters/digits; refuse anything else before putting it in a URL path or query.
-fn safe_id(id: &str) -> R<&str> {
+pub fn safe_id(id: &str) -> R<&str> {
     if !id.is_empty() && id.len() <= 64 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
         Ok(id)
     } else {
         Err(format!("unexpected id {id:?} from the server").into())
     }
 }
+
+/// Most posts a pinned list keeps, and most saved-post ids kept from my preferences.
+pub const LIST_MAX: usize = 100;
+pub const FLAGS_MAX: usize = 5000;
+
+/// The body that saves or unsaves one post: my preference list `[{user_id, category, name, value}]`. Both ids are checked.
+fn flag_body(me: &str, post: &str) -> R<Value> {
+    Ok(json!([{"user_id": safe_id(me)?, "category": "flagged_post", "name": safe_id(post)?, "value": "true"}]))
+}
+
+/// How many public channels the browser lists at most (the filter box asks the server beyond that).
+pub const BROWSE_MAX: usize = 1000;
 
 /// Posts per request; a full page means there may be more.
 pub const PAGE: usize = 60;
@@ -130,6 +142,9 @@ pub struct Post {
     /// When the post was last edited (milliseconds; 0 = never).
     #[serde(default)]
     pub edit_at: i64,
+    /// Pinned to its channel (the server's own flag; some events and old servers may lack it).
+    #[serde(default)]
+    pub is_pinned: bool,
     /// "" for a normal message; "system_join_channel" etc. for notices.
     #[serde(default, rename = "type")]
     pub kind: String,
@@ -147,6 +162,26 @@ impl Post {
 struct PostList {
     order: Vec<String>,
     posts: HashMap<String, Post>,
+}
+
+/// The listed posts (each once; the ones listed but not sent are skipped), in the server's order.
+fn listed(mut l: PostList) -> Vec<Post> {
+    l.order.iter().filter_map(|id| l.posts.remove(id)).collect()
+}
+
+/// The posts of a search answer in the server's order (newest first), at most 50.
+fn newest_first(l: PostList) -> Vec<Post> {
+    let mut out = listed(l);
+    out.truncate(50);
+    out
+}
+
+/// Listed posts newest first by their own time (the lists of pinned and saved posts), at most `cap`.
+fn newest_of(l: PostList, cap: usize) -> Vec<Post> {
+    let mut out = listed(l);
+    out.sort_by_key(|p| std::cmp::Reverse(p.create_at));
+    out.truncate(cap);
+    out
 }
 
 /// The server sends `order` newest-first; the UI wants oldest-first.
@@ -264,9 +299,87 @@ impl Client {
         self.get(&format!("/users/me/teams/{team}/channels/members"))
     }
 
+    /// Presence of these users: (user id, status text), asked 100 at a time. Ids that are not valid are skipped (one odd id must not cost everyone
+    /// their dot); a request that fails just leaves out its part.
+    pub fn statuses(&self, ids: &[String]) -> Vec<(String, String)> {
+        let ids: Vec<&str> = ids.iter().filter_map(|i| safe_id(i).ok()).collect();
+        let mut out = Vec::new();
+        for chunk in ids.chunks(100) {
+            if let Ok(v) = self.post::<Value>("/users/status/ids", json!(chunk)) {
+                out.extend(v.as_array().into_iter().flatten().filter_map(|s| Some((s["user_id"].as_str()?.to_string(), s["status"].as_str()?.chars().take(16).collect::<String>()))));
+            }
+        }
+        out
+    }
+
+    /// Set my own presence: "online", "away", "dnd" or "offline" (kept until I change it; the server may also set away by itself).
+    pub fn set_status(&self, my_id: &str, status: &str) -> R<()> {
+        if !["online", "away", "dnd", "offline"].contains(&status) {
+            return Err("unknown status".into());
+        }
+        let r = self.agent.put(format!("{}/api/v4/users/{}/status", self.base, safe_id(my_id)?)).config().http_status_as_error(false).build().header("Authorization", format!("Bearer {}", self.token)).send_json(json!({"user_id": my_id, "status": status}))?;
+        Self::explain(r)?;
+        Ok(())
+    }
+
+    /// Tell the server I am typing in a channel (best effort; the caller ignores failure).
+    pub fn typing(&self, channel: &str) -> R<()> {
+        let _: Value = self.post("/users/me/typing", json!({"channel_id": channel, "parent_id": ""}))?;
+        Ok(())
+    }
+
     pub fn mark_read(&self, channel: &str) -> R<()> {
         let _: Value = self.post("/channels/members/me/view", json!({"channel_id": channel}))?;
         Ok(())
+    }
+
+    /// Posts matching `terms` in the team's channels I can see, newest first, at most 50. The server understands `from:`, `in:`, `on:`,
+    /// `before:`, `after:`, quotes and `-` (exclude) itself.
+    pub fn search_posts(&self, team: &str, terms: &str) -> R<Vec<Post>> {
+        let l: PostList = self.post(&format!("/teams/{}/posts/search", safe_id(team)?), json!({"terms": terms, "is_or_search": false, "per_page": 50}))?;
+        Ok(newest_first(l))
+    }
+
+    /// Pin (`true`) or unpin one post. The server decides who may; a refusal carries its reason.
+    pub fn pin_post(&self, post: &str, pin: bool) -> R<()> {
+        self.call("POST", &format!("/posts/{}/{}", safe_id(post)?, if pin { "pin" } else { "unpin" }), Some(json!({})))?;
+        Ok(())
+    }
+
+    /// The pinned posts of a channel, newest first, at most `LIST_MAX`.
+    pub fn pinned_posts(&self, channel: &str) -> R<Vec<Post>> {
+        let l: PostList = self.get(&format!("/channels/{}/pinned", safe_id(channel)?))?;
+        Ok(newest_of(l, LIST_MAX))
+    }
+
+    /// The ids of the posts I have saved (flagged), from my preferences; unusable ids are dropped and the list is capped at `FLAGS_MAX`.
+    pub fn flagged_ids(&self) -> R<Vec<String>> {
+        let prefs: Vec<Value> = self.get("/users/me/preferences/flagged_post")?;
+        Ok(prefs.iter().filter(|p| p["value"] == "true").filter_map(|p| p["name"].as_str()).filter(|n| safe_id(n).is_ok()).take(FLAGS_MAX).map(String::from).collect())
+    }
+
+    /// My recently used emoji (most used first is decided by the caller): the `recent_emojis` preference, see `recent.rs`.
+    pub fn recent_emojis(&self) -> R<Vec<(String, u32)>> {
+        let prefs: Vec<Value> = self.get("/users/me/preferences/recent_emojis")?;
+        Ok(prefs.iter().filter_map(|p| p["value"].as_str()).map(crate::recent::from_json).find(|l| !l.is_empty()).unwrap_or_default())
+    }
+
+    pub fn save_recent_emojis(&self, me: &str, json: &str) -> R<()> {
+        self.call("PUT", "/users/me/preferences", Some(json!([{"user_id": safe_id(me)?, "category": "recent_emojis", "name": me, "value": json}])))?;
+        Ok(())
+    }
+
+    /// Save (`true`) or unsave one post for me: a `flagged_post` preference, set or deleted.
+    pub fn set_flag(&self, me: &str, post: &str, on: bool) -> R<()> {
+        let body = flag_body(me, post)?;
+        self.call(if on { "PUT" } else { "POST" }, &format!("/users/me/preferences{}", if on { "" } else { "/delete" }), Some(body))?;
+        Ok(())
+    }
+
+    /// My saved posts (newest first, at most 50) in this team's channels and my direct messages.
+    pub fn flagged_posts(&self, team: &str) -> R<Vec<Post>> {
+        let l: PostList = self.get(&format!("/users/me/posts/flagged?per_page=50&team_id={}", safe_id(team)?))?;
+        Ok(newest_of(l, 50))
     }
 
     pub fn search_users(&self, term: &str) -> R<Vec<Me>> {
@@ -304,9 +417,26 @@ impl Client {
         oldest_first(&r.body_mut().read_to_string()?)
     }
 
-    /// `root` is the thread's root post id, or "" for a new top-level post.
-    pub fn send(&self, channel: &str, root: &str, message: &str) -> R<Post> {
-        self.post("/posts", json!({"channel_id": channel, "root_id": root, "message": message}))
+    /// `root` is the thread's root post id, or "" for a new top-level post. `file_ids` are files already uploaded to this channel.
+    pub fn send(&self, channel: &str, root: &str, message: &str, file_ids: &[String]) -> R<Post> {
+        self.post("/posts", json!({"channel_id": channel, "root_id": root, "message": message, "file_ids": file_ids}))
+    }
+
+    /// Upload one file to a channel (the raw-body form of `POST /files`) and return its id. The caller has checked the size.
+    pub fn upload(&self, channel: &str, name: &str, bytes: Vec<u8>) -> R<String> {
+        let url = url::Url::parse_with_params(&format!("{}/api/v4/files", self.base), [("channel_id", safe_id(channel)?), ("filename", name)])?;
+        let r = self
+            .agent
+            .post(url.as_str())
+            .config()
+            .timeout_global(Some(Duration::from_secs(600)))
+            .http_status_as_error(false)
+            .build()
+            .header("Authorization", format!("Bearer {}", self.token))
+            .header("Content-Type", "application/octet-stream")
+            .send(&bytes[..])?;
+        let v: Value = Self::explain(r)?.body_mut().read_json()?;
+        v["file_infos"][0]["id"].as_str().filter(|id| safe_id(id).is_ok()).map(str::to_string).ok_or_else(|| "the server did not accept the file".into())
     }
 
     /// The root post and all its replies, oldest first.
@@ -327,6 +457,13 @@ impl Client {
     pub fn file_preview(&self, file: &str) -> R<Vec<u8>> {
         let mut r = self.agent.get(format!("{}/api/v4/files/{}/preview", self.base, safe_id(file)?)).header("Authorization", format!("Bearer {}", self.token)).call()?;
         Ok(r.body_mut().with_config().limit(crate::media::PICTURE.max_bytes).read_to_vec()?)
+    }
+
+    /// The whole file, at most `max` bytes (a longer one is an error, never a truncated success).
+    pub fn file_bytes(&self, file: &str, max: u64) -> R<Vec<u8>> {
+        // a big file on a slow link needs more than the usual 30 s
+        let mut r = self.agent.get(format!("{}/api/v4/files/{}", self.base, safe_id(file)?)).config().timeout_global(Some(Duration::from_secs(120))).build().header("Authorization", format!("Bearer {}", self.token)).call()?;
+        Ok(r.body_mut().with_config().limit(max).read_to_vec()?)
     }
 
     /// Turn a non-2xx answer into an error carrying the server's own explanation ("edit time limit exceeded", "no permission"...).
@@ -369,6 +506,76 @@ impl Client {
         Ok(())
     }
 
+    /// Send a request that has (`Some`) or has no JSON body and return the JSON answer; a refusal carries the server's own reason.
+    fn call(&self, method: &str, path: &str, body: Option<Value>) -> R<Value> {
+        let url = format!("{}/api/v4{path}", self.base);
+        let auth = format!("Bearer {}", self.token);
+        let r = match (method, body) {
+            ("POST", Some(b)) => self.agent.post(url).config().http_status_as_error(false).build().header("Authorization", auth).send_json(b)?,
+            ("PUT", Some(b)) => self.agent.put(url).config().http_status_as_error(false).build().header("Authorization", auth).send_json(b)?,
+            ("DELETE", None) => self.agent.delete(url).config().http_status_as_error(false).build().header("Authorization", auth).call()?,
+            _ => self.agent.get(url).config().http_status_as_error(false).build().header("Authorization", auth).call()?,
+        };
+        Ok(Self::explain(r)?.body_mut().read_json().unwrap_or_default())
+    }
+
+    /// Public channels of a team (the first `BROWSE_MAX` when `term` is empty, else the server's search for `term`), joined or not.
+    pub fn browse_channels(&self, team: &str, term: &str) -> R<Vec<Channel>> {
+        let team = safe_id(team)?;
+        if !term.is_empty() {
+            return Ok(serde_json::from_value(self.call("POST", &format!("/teams/{team}/channels/search"), Some(json!({"term": term})))?)?);
+        }
+        let mut all: Vec<Channel> = vec![];
+        for page in 0..BROWSE_MAX / 200 {
+            let got: Vec<Channel> = serde_json::from_value(self.call("GET", &format!("/teams/{team}/channels?page={page}&per_page=200"), None)?)?;
+            let full = got.len() >= 200;
+            all.extend(got);
+            if !full {
+                break;
+            }
+        }
+        Ok(all)
+    }
+
+    pub fn join_channel(&self, channel: &str) -> R<Channel> {
+        let channel = safe_id(channel)?;
+        let me = self.me()?;
+        self.call("POST", &format!("/channels/{channel}/members"), Some(json!({"user_id": safe_id(&me.id)?})))?;
+        Ok(serde_json::from_value(self.call("GET", &format!("/channels/{channel}"), None)?)?)
+    }
+
+    pub fn create_channel(&self, team: &str, name: &str, display_name: &str, purpose: &str, private: bool) -> R<Channel> {
+        let body = json!({"team_id": safe_id(team)?, "name": name, "display_name": display_name, "purpose": purpose, "type": if private { "P" } else { "O" }});
+        Ok(serde_json::from_value(self.call("POST", "/channels", Some(body))?)?)
+    }
+
+    pub fn leave_channel(&self, channel: &str) -> R<()> {
+        let me = self.me()?;
+        self.call("DELETE", &format!("/channels/{}/members/{}", safe_id(channel)?, safe_id(&me.id)?), None)?;
+        Ok(())
+    }
+
+    /// Archive (the server's "delete") a channel for everyone.
+    pub fn archive_channel(&self, channel: &str) -> R<()> {
+        self.call("DELETE", &format!("/channels/{}", safe_id(channel)?), None)?;
+        Ok(())
+    }
+
+    /// Open (creating if needed) a group message with 2 to 7 other people.
+    pub fn group_channel(&self, others: &[String]) -> R<Channel> {
+        let me = self.me()?.id;
+        let mut ids: Vec<&str> = vec![safe_id(&me)?];
+        for o in others {
+            if !ids.contains(&safe_id(o)?) {
+                ids.push(o);
+            }
+        }
+        if !(3..=8).contains(&ids.len()) {
+            return Err("A group message needs 2 to 7 other people.".into());
+        }
+        Ok(serde_json::from_value(self.call("POST", "/channels/group", Some(json!(ids)))?)?)
+    }
+
     pub fn users_by_ids(&self, ids: &[String]) -> R<Vec<Me>> {
         self.post("/users/ids", json!(ids))
     }
@@ -383,6 +590,10 @@ pub enum WsEvent {
     PostDeleted(String, String),
     /// Someone added (`true`) or removed (`false`) a reaction.
     Reaction(bool, Reaction),
+    /// Someone's presence changed: (user id, status text).
+    Status(String, String),
+    /// Someone is typing in a channel: (channel id, user id). Typing in a thread (reply box) is ignored.
+    Typing(String, String),
     /// The socket dropped and came back (or came up late): anything sent in between was missed, so refetch.
     Reconnected,
     /// The server rejected the token; retrying would never work.
@@ -473,6 +684,15 @@ fn post_change_event(v: &Value) -> Option<WsEvent> {
     if v["event"] == "reaction_added" || v["event"] == "reaction_removed" {
         let r: Reaction = serde_json::from_str(v["data"]["reaction"].as_str()?).ok()?;
         return (!r.post_id.is_empty() && valid_emoji_name(&r.emoji_name)).then_some(WsEvent::Reaction(v["event"] == "reaction_added", r));
+    }
+    if v["event"] == "status_change" {
+        let (user, status) = (v["data"]["user_id"].as_str()?, v["data"]["status"].as_str()?);
+        return safe_id(user).is_ok().then(|| WsEvent::Status(user.to_string(), status.chars().take(16).collect()));
+    }
+    if v["event"] == "typing" {
+        let (user, channel) = (v["data"]["user_id"].as_str()?, v["broadcast"]["channel_id"].as_str()?);
+        let in_thread = v["data"]["parent_id"].as_str().is_some_and(|p| !p.is_empty());
+        return (!in_thread && safe_id(user).is_ok() && safe_id(channel).is_ok()).then(|| WsEvent::Typing(channel.to_string(), user.to_string()));
     }
     let edited = v["event"] == "post_edited";
     if !edited && v["event"] != "post_deleted" {
@@ -665,6 +885,18 @@ mod tests {
         }
         assert!(matches!(super::post_change_event(&ev("reaction_removed", r#"{"reaction":"{\"user_id\":\"u\",\"post_id\":\"p1\",\"emoji_name\":\"x\"}"}"#)), Some(super::WsEvent::Reaction(false, _))));
         assert!(super::post_change_event(&ev("reaction_added", r#"{"reaction":"{}"}"#)).is_none()); // no post or emoji: ignored
+        match super::post_change_event(&serde_json::from_str(r#"{"event":"typing","data":{"user_id":"u1","parent_id":""},"broadcast":{"channel_id":"c1"}}"#).unwrap()) {
+            Some(super::WsEvent::Typing(c, u)) => assert_eq!((c.as_str(), u.as_str()), ("c1", "u1")),
+            _ => panic!("expected Typing"),
+        }
+        match super::post_change_event(&serde_json::from_str(r#"{"event":"status_change","data":{"user_id":"u1","status":"dnd"}}"#).unwrap()) {
+            Some(super::WsEvent::Status(u, s)) => assert_eq!((u.as_str(), s.as_str()), ("u1", "dnd")),
+            _ => panic!("expected Status"),
+        }
+        assert!(super::post_change_event(&serde_json::from_str(r#"{"event":"status_change","data":{"user_id":"../","status":"away"}}"#).unwrap()).is_none());
+        for not_typing in [r#"{"event":"typing","data":{"user_id":"u1","parent_id":"root"},"broadcast":{"channel_id":"c1"}}"#, r#"{"event":"typing","data":{"user_id":"u1"},"broadcast":{}}"#, r#"{"event":"typing","data":{"user_id":"../x"},"broadcast":{"channel_id":"c1"}}"#] {
+            assert!(super::post_change_event(&serde_json::from_str(not_typing).unwrap()).is_none(), "{not_typing}");
+        }
         for junk in [ev("post_edited", r#"{}"#), ev("post_edited", r#"{"post":"not json"}"#), ev("post_edited", r#"{"post":5}"#), ev("typing", r#"{}"#), ev("post_deleted", r#"{"post":"{}"}"#)] {
             assert!(super::post_change_event(&junk).is_none());
         }
@@ -715,6 +947,42 @@ mod tests {
         assert!(n("https://chat.example.com/?x=1").is_err());
         assert!(n("https://chat.example.com/#f").is_err());
         assert!(n("").is_err());
+    }
+
+    #[test]
+    fn pinned_and_saved_lists_are_newest_first_once_and_capped_and_flag_bodies_use_safe_ids() {
+        let p = |id: &str, at: i64| format!(r#""{id}":{{"id":"{id}","channel_id":"c","user_id":"u","message":"m","create_at":{at},"is_pinned":true}}"#);
+        let body = format!(r#"{{"order":["a","gone","b","a"],"posts":{{{},{}}}}}"#, p("a", 1), p("b", 5));
+        let l: super::PostList = serde_json::from_str(&body).unwrap();
+        let got = super::newest_of(l, 10);
+        assert_eq!(got.iter().map(|x| x.id.as_str()).collect::<Vec<_>>(), ["b", "a"]);
+        assert!(got.iter().all(|x| x.is_pinned));
+        let l: super::PostList = serde_json::from_str(&body).unwrap();
+        assert_eq!(super::newest_of(l, 1).len(), 1);
+        let v = super::flag_body("me1", "post1").unwrap();
+        assert_eq!(v, serde_json::json!([{"user_id": "me1", "category": "flagged_post", "name": "post1", "value": "true"}]));
+        assert!(super::flag_body("", "post1").is_err());
+        assert!(super::flag_body("me1", "../x").is_err());
+    }
+
+    #[test]
+    fn search_results_keep_the_servers_order_skip_unsent_posts_and_are_capped() {
+        let p = |id: &str| format!(r#""{id}":{{"id":"{id}","channel_id":"c","user_id":"u","message":"m","create_at":1}}"#);
+        let body = format!(r#"{{"order":["b","gone","a"],"posts":{{{},{}}}}}"#, p("a"), p("b"));
+        let l: super::PostList = serde_json::from_str(&body).unwrap();
+        assert_eq!(super::newest_first(l).iter().map(|x| x.id.as_str()).collect::<Vec<_>>(), ["b", "a"]);
+        let ids: Vec<String> = (0..80).map(|i| format!("p{i}")).collect();
+        let body = format!(r#"{{"order":{},"posts":{{{}}}}}"#, serde_json::to_string(&ids).unwrap(), ids.iter().map(|i| p(i)).collect::<Vec<_>>().join(","));
+        assert_eq!(super::newest_first(serde_json::from_str(&body).unwrap()).len(), 50);
+        assert!(super::newest_first(serde_json::from_str(r#"{"order":[],"posts":{}}"#).unwrap()).is_empty());
+    }
+
+    #[test]
+    fn only_the_four_known_statuses_can_be_sent() {
+        let c = super::Client::from_token("https://localhost:1", "t").unwrap();
+        for bad in ["", "Online", "busy", "online\n", "dnd; drop"] {
+            assert_eq!(c.set_status("abc123", bad).unwrap_err().to_string(), "unknown status", "{bad:?}");
+        }
     }
 
     #[test]

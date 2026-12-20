@@ -67,13 +67,79 @@ You get a desktop notification when someone sends you a direct or group message 
 
 Not mirrored from the server: `@channel`/`@here`, custom keywords, per-channel mute. On macOS, notifications from the development build (`cargo run`) are attributed to Finder, because the app has no bundle identity yet; a packaged app will carry its own name and icon. If notifications are blocked or unavailable, nothing appears and the app is otherwise unaffected. On Linux, message text is shown as plain text, never as links or formatting.
 
+## The window
+
+matterless remembers the size and position of its window between runs (only that; nothing about your account or messages is stored this way). To forget it, quit the app and delete the file `app.ron` in the matterless data folder (on a Mac: `~/Library/Application Support/matterless/app.ron`). Delete only that file: the same folder also holds your saved server and sign-in (`config.json`, `session.json`).
+
+## Emoji names
+
+Emoji can be written as `:name:` using either the short GitHub-style name (`:rofl:`) or the full Unicode name that Mattermost uses (`:rolling_on_the_floor_laughing:`). Names the app does not know (custom emoji of your server) show as text. Choosing an emoji from a list sends Mattermost's own name for it. Skin-tone variants are not offered yet.
+
+## Presence dots
+
+Each direct message in the sidebar has a dot in front of the person: green filled is online, amber is away, red is do not disturb, a grey ring is offline (or unknown). They are fetched at sign-in and after a reconnect, refreshed every minute, and change sooner when your server pushes the change. Hover a dot for its meaning. Only your first 499 direct-message partners are tracked. To set your own status, click the dot on your picture at the bottom of the sidebar and choose Online, Away, Do not disturb or Offline (custom status text is not supported yet).
+
+## Typing indicators
+
+Above the message box you see who is typing in the open channel ("alice is typing…"); it fades after a few seconds or when their message arrives. While you type, others see the same about you (the app tells the server at most every 4 seconds, and never for an empty box). Typing in a thread's reply box is not shown or sent yet.
+
+## The message bar
+
+Hover over a message and a small bar appears at its right: your **three most used reaction emoji** (one click reacts), the smiley to **add a reaction** (opens the picker), a star to **save** the message (click again to unsave), a reply arrow to **reply** in a thread (in the channel list), and **More actions** (three dots) with Edit and Delete (your own messages), Pin to channel / Unpin, and Copy text. In a narrow panel the least important buttons drop out first (the emoji, then save, then reply, then add reaction; More actions always stays). Your most used emoji follow you: matterless reads and updates the same "recent emoji" list as the Mattermost web app where the server allows it, and starts with a thumbs up, a grinning face and a check mark.
+
+## Keyboard shortcuts
+
+- **Cmd+K** (Ctrl+K): jump to a channel or person.
+- **Cmd+Shift+F** (Ctrl+Shift+F): search messages.
+- **Cmd+Shift+S** (Ctrl+Shift+S): your saved messages.
+- **Alt+Up / Alt+Down**: previous / next channel (channels by name, then direct messages by name). These keys also move the cursor by paragraph in the message box on a Mac; the app takes them first.
+- **Alt+Shift+Up / Alt+Shift+Down**: previous / next channel with unread messages.
+- **Up** in an empty message box: edit your last message in this channel (a message that only has an attachment cannot be edited this way).
+- **Enter** sends, **Shift+Enter** is a new line, **Esc** closes windows and cancels an edit.
+
+## Mentions and emoji suggestions
+
+In the message box, type `@` and the start of a name (people you have seen in this session, plus `@channel`, `@all` and `@here` in channels, not in direct messages), or `:` and at least two letters of an emoji name. A list of up to 6 suggestions appears above the box: **Up/Down** to move, **Tab** or **Enter** to insert, **Esc** to close (or click one). The reply box in a thread does not suggest yet, and `~channel` and `/commands` are not completed yet.
+
+## Sending files
+
+Drag files from Finder onto the window: each shows as a chip above the message box (click a chip to remove it). Press **Send** or Enter and the files upload, then the message is posted with them (the text may be empty). Up to 5 files of at most 50 MB each; the server may set a lower limit and will say so. Folders cannot be attached. While files upload (it can take a while for big ones) the message box says so, and you can keep using the app; one file send runs at a time. If something fails, your text and files come back to that channel's message box so you can send again. Files cannot be added to replies in a thread yet, and there is no button or paste for it yet.
+
+## Channels and group messages
+
+Press **Ctrl+Shift+L** (**Cmd+Shift+L** on a Mac) or click **Browse channels…** in the sidebar. The window has three tabs.
+
+- **Browse channels**: public channels of this team that you have not joined, with their purpose. Type to filter (the server searches after a short pause); click **Join** to join and open the channel. Only the first 1000 channels are listed without a filter. Archived channels and private channels you are not in are not shown.
+- **Create a channel**: a name, an optional purpose and a **Private** box. The channel's web name is made from the name (lowercase letters, digits, `-` and `_`; accents and other scripts are dropped, and a name with nothing usable gets a made-up web name). If the name is taken or you may not create channels, the server's reason is shown and your form stays. On success the new channel opens.
+- **New group message**: search people (two or more letters), click to add 2 to 7, then **Start group message**. Starting the same group again opens the existing conversation. A group cannot gain or lose members later.
+
+**Leave** and **Archive** are in the channel's top bar (public and private channels only, not direct or group messages). Leaving asks first and then opens town square (or another channel); a public channel can be joined again from **Browse channels**, a private one only if someone adds you. The server refuses to let you leave the team's default channels (such as town square): its reason is shown. **Archive** closes the channel for everyone and needs the channel's name typed to confirm; you may not have permission, and then the server says so. Un-archiving is not possible from this app. If a request fails, the reason is shown in the window and nothing changes. Other people's joins, leaves and archives show up in your sidebar the next time the list is refreshed (after a reconnect, a switch of team, or your own action).
+
+## Pinned and saved messages
+
+Hover a message and use **More actions** (the three dots) → **Pin to channel** (or **Unpin from channel**), or click the star to save it for yourself (or unsave it). Pinned messages show "Pinned", saved ones show "Saved" (only you see that). If the server refuses a pin, for example because you may not pin here, the reason is shown and the change is undone. In a narrow thread panel there may be no room for these buttons; use the channel view.
+
+Click **Pinned** in the channel's top bar to list its pinned messages (up to 100, newest first); a click on one, or **Esc**, closes the list. Click **Saved messages** in the sidebar (or press **Ctrl+Shift+S**, **Cmd+Shift+S** on a Mac) to list up to 50 messages you saved in this team and in your direct messages; a click opens that message's channel (it does not yet scroll to the message). Saves made on another device show up after you sign in again.
+
+## Searching messages
+
+Press **Ctrl+Shift+F** (**Cmd+Shift+F** on a Mac), type what you are looking for and press **Enter**. Results (up to 50, newest first) show the channel, who wrote it, when, and the start of the message. Click one to open its channel (it does not yet scroll to the message). The server understands: `"exact phrase"`, `-word` (leave out), `from:name`, `in:channel-name`, `on:2026-12-19`, `before:2026-12-19` and `after:2026-12-19`. Only channels you are a member of in the current team are searched. **Esc** or a click outside the window closes it. `in:` takes the channel's short name (the part in its address), so a display name with spaces will not match. Press Enter again to repeat a search, for example after an error.
+
+## Playing videos
+
+Click a video's poster to open the player over the window: **Space** plays or pauses, the bar underneath seeks (click, or drag: while you drag it shows the nearest keyframes, and it jumps to the exact spot when you let go), **Left/Right** skip 5 seconds, **Mute** and the slider set the volume (kept until you quit), and **Esc** or a click outside closes it and stops everything. Only one video plays at a time, and changing channel or team closes the player. Sound goes to the default output device; if there is none (or it fails) the video plays silently and says why under the picture. The player downloads the whole video again unless it was just fetched for its poster (the last two are kept in memory). Decoding runs in the same sandboxed `video-helper` as the poster frames, now with sound and a pause/seek channel; it is stopped if it says nothing for 15 seconds while it should, if it uses more than 1.5 GB, or when you close the player. Known limits: the picture is decoded at up to 960x540 and enlarged to fit; HDR video is shown without tone mapping (washed out); a file that stores its sound and picture many seconds apart stops with a message instead of playing; if the sound ends before the picture, the picture carries on without it.
+
+## Video previews
+
+To show a video's poster frame, matterless downloads the whole file automatically (at most 16 MB; larger videos stay file lines) as soon as the message is on screen and decodes one frame in a separate helper program, `video-helper`, which runs in a macOS sandbox with no access to your files or the network, one helper per video, with a 20 second limit and a memory limit (the helper is stopped above 1.5 GB). If the helper is not installed next to the app, or the video is damaged, too big or in an unsupported format (allowed: MP4/MOV/WebM/MKV with H.264, HEVC, VP8, VP9 or AV1), you just see the plain file line. To build the helper (needs FFmpeg, for example `brew install ffmpeg`): `export PKG_CONFIG_PATH=/opt/homebrew/opt/ffmpeg/lib/pkgconfig; cargo build -p video-helper`. Video previews work on macOS only for now.
+
 ## Profile pictures
 
 People's profile pictures appear next to their messages, in threads and at the bottom of the sidebar. Until a picture arrives, or if it cannot be loaded, you see coloured initials instead. Pictures are fetched only from your own server, with your sign-in, at most 1 MB each, and only PNG or JPEG; anything else (or anything that claims to be enormous) is ignored and the initials stay. A picture is tried twice (once more after a second if the network hiccupped) and then left as initials until you sign in again; a changed picture also shows up the next time you sign in. Wide or tall pictures are cropped to a square.
 
 ## Attachments and pictures
 
-Pictures attached to a message are shown under it, scaled to fit (space is reserved straight away, with a "Loading picture…" box until the image arrives). Click a picture to see it larger; **Esc** or a click outside closes it. Other attachments (documents, archives, even videos for now) are listed as a plain line such as `File: report.pdf (1.2 MB)`; there is no download or upload button yet.
+Pictures attached to a message are shown under it, scaled to fit (space is reserved straight away, with a "Loading picture…" box until the image arrives). Click a picture to see it larger; **Esc** or a click outside closes it. Videos up to 16 MB show a poster frame (taken near the start) with a play badge and the length; click one to play it (see Playing videos). Other attachments (documents, archives, larger videos) are listed as a plain line such as `File: report.pdf (1.2 MB)`; there is no download button yet (see Sending files for uploads).
 
 Pictures are fetched only from your own server, with your sign-in, and only for pictures that are actually visible (scrolling away stops requests that have not been sent yet; one that is already downloading finishes). They must be PNG or JPEG previews, at most 8 MB and 4096 pixels a side, and are shrunk to at most 1024 pixels. Anything else, or a failed load, falls back to the file line. The app keeps at most 16 decoded pictures in memory (pictures on screen are never dropped). Pictures that are only linked inside message text are never loaded automatically; they stay links.
 
@@ -91,15 +157,15 @@ A channel opens with its newest 60 messages. If there may be more, **Load earlie
 
 ## Editing and deleting your messages
 
-Hover over one of your own messages and use **Edit** or **Delete** (next to **Reply**). Edit turns the message into a text box: **Enter** saves, **Shift+Enter** adds a line, **Esc** cancels. The new text shows at once. If the server refuses the change, the old text comes back, your text returns to the box (when the message is still on screen) and the reason is shown. You can edit only one message at a time: start another and you are asked to save or cancel the first. Unsaved changes survive switching channels and come back the next time you edit that message. A message you changed is marked "(edited)". Delete asks for confirmation first and cannot be undone. When someone else edits or deletes a message, you see it change or disappear straight away, in the channel and in an open thread (deleting the first message of the open thread closes the panel). Editing other people's messages, even as an administrator, is not supported yet.
+Hover over one of your own messages, click **More actions** (the three dots) and choose **Edit** or **Delete**. Edit turns the message into a text box: **Enter** saves, **Shift+Enter** adds a line, **Esc** cancels. The new text shows at once. If the server refuses the change, the old text comes back, your text returns to the box (when the message is still on screen) and the reason is shown. You can edit only one message at a time: start another and you are asked to save or cancel the first. Unsaved changes survive switching channels and come back the next time you edit that message. A message you changed is marked "(edited)". Delete asks for confirmation first and cannot be undone. When someone else edits or deletes a message, you see it change or disappear straight away, in the channel and in an open thread (deleting the first message of the open thread closes the panel). Editing other people's messages, even as an administrator, is not supported yet.
 
 ## Reactions
 
-Reactions show under a message as small chips (the emoji and how many people used it); a chip with a teal outline includes yours. Click a chip to add or remove your reaction. Hover over a message and click **React** (next to Reply, Edit and Delete; a narrow panel shows fewer buttons) to open the picker: it offers common emoji, and typing searches every standard emoji by name (**Esc** closes it). Others' reactions appear live. Emoji that only your server knows (custom emoji) are shown by name as `:name:`; you can still click them to toggle. There is no list of who reacted yet. If a click fails (for example the server refuses), your chip is put back and the reason is shown, and the message is refreshed from the server. After a long disconnect, reactions on messages far above the newest ones are refreshed when you reopen the channel.
+Reactions show under a message as small chips (the emoji and how many people used it); a chip with a teal outline includes yours. Click a chip to add or remove your reaction. Hover over a message and click the smiley (**Add a reaction**) in the bar to open the picker: it offers common emoji, and typing searches every standard emoji by name (**Esc** closes it). Others' reactions appear live. Emoji that only your server knows (custom emoji) are shown by name as `:name:`; you can still click them to toggle. There is no list of who reacted yet. If a click fails (for example the server refuses), your chip is put back and the reason is shown, and the message is refreshed from the server. After a long disconnect, reactions on messages far above the newest ones are refreshed when you reopen the channel.
 
 ## Threads
 
-A message with replies shows **N replies** under it. Click that, or hover over any message and click **Reply**, to open the thread in a panel on the right. The panel shows the original message and every reply, with a reply box at the bottom (Enter sends, Shift+Enter is a new line). New replies appear live. Close it with the **x**, or by switching channel; an unsent reply is kept for next time you open that thread. If the thread cannot be loaded, the panel says so, and it refreshes after a reconnect.
+A message with replies shows **N replies** under it. Click that, or hover over any message and click the reply arrow, to open the thread in a panel on the right. The panel shows the original message and every reply, with a reply box at the bottom (Enter sends, Shift+Enter is a new line). New replies appear live. Close it with the **x**, or by switching channel; an unsent reply is kept for next time you open that thread. If the thread cannot be loaded, the panel says so, and it refreshes after a reconnect.
 
 Replies are shown in their thread, not in the channel, so the channel stays readable. If a reply belongs to a thread that started above the messages the app has loaded, it still appears in the channel, marked **Reply in a thread**, so you don't miss it.
 
@@ -109,7 +175,7 @@ If the live connection drops (your laptop slept, Wi-Fi changed, the server resta
 
 ## Not supported yet
 
-Sending and saving files, pictures that are only linked in message text, custom server emoji and the emoji picker in the message box, `@mention` highlighting, a notification for messages that arrived while you were offline (they do raise the unread badge), working live updates behind a web proxy (normal requests honour it, the live connection does not yet), a dock/taskbar badge, clicking a notification to open the channel, presence, multiple servers and a light theme. The plan is tracked in beads (`bd list`).
+Downloading and saving received files, an attach button or pasting an image to send one (dropping files works), files in thread replies, pictures that are only linked in message text, custom server emoji (and skin-tone emoji), `@mention` highlighting, `~channel` and `/command` completion, jumping to the exact message from a search result, a notification for messages that arrived while you were offline (they do raise the unread badge), working live updates behind a web proxy (normal requests honour it, the live connection does not yet), a dock/taskbar badge, clicking a notification to open the channel, custom status text, multiple servers, a light theme, un-archiving or browsing archived channels, adding or removing people in a channel, and video on systems other than macOS. The plan is tracked in beads (`bd list`).
 
 ## Troubleshooting
 
