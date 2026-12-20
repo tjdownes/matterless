@@ -57,6 +57,7 @@ cargo clippy    # lints
 | `src/video.rs`, `src/video_proto.rs`, `video-helper/` | Video: the app side (sandboxed helper process, watchdogs, reply validation), the wire format, and the FFmpeg helper crate (poster frames and playback decoding) |
 | `src/player.rs`, `src/audio.rs` | The in-window video player (clock, picture choice, seek bar) and the sound output (cpal, a ring buffer, volume) |
 | `src/admin/` | Admin console shell (spec 060): the left-menu window, permission gating from the server's roles, and the shared confirmation dialog; the pages come with their own beads |
+| `src/boot.rs` | Start-up state machine (spec 068): splash while a saved sign-in is restored, never the login form |
 | `src/attach.rs` | Attaching files: the shared checks, the early upload state of each file, thumbnails, the native file picker on its own thread, a pasted picture made into a PNG |
 | `src/composer.rs`, `src/icons.rs`, `src/format.rs` | The message box (spec 062): file cards, text area or Markdown preview, the icon toolbar; painter-drawn icons; the pure Markdown-source edits of the formatting bar |
 | `src/media.rs` | Safe decoding and sizing of pictures that come from the network (avatars, attached images) |

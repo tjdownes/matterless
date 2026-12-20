@@ -1,0 +1,171 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 TJ Downes
+//! Start-up state machine (spec 068): with a saved sign-in the login form is never drawn; a splash covers the read of the keychain,
+//! the resume and the wait for the first channel list. Pure, so the transitions are unit-tested.
+
+/// Seconds before the splash offers "Use a different account".
+pub const CANCEL_AFTER: f64 = 3.0;
+/// Seconds the splash waits for the first channel list before showing the normal loading view.
+pub const LOADING_TIMEOUT: f64 = 10.0;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Phase {
+    /// The login form (first run, nothing saved, a failure, a cancel, or after sign-out).
+    Login,
+    /// A saved sign-in is being read and tried.
+    Restoring,
+    /// Signed in, the first channel list has not arrived.
+    Loading,
+    /// The normal UI.
+    Ready,
+}
+
+#[derive(Debug)]
+pub struct Boot {
+    phase: Phase,
+    /// When the current phase was first drawn (the app's clock).
+    since: Option<f64>,
+}
+
+impl Boot {
+    /// `maybe_saved`: "Stay signed in" is on and a server is known, so a saved token may exist.
+    pub fn new(maybe_saved: bool) -> Self {
+        Self { phase: if maybe_saved { Phase::Restoring } else { Phase::Login }, since: None }
+    }
+
+    pub fn phase(&self) -> Phase {
+        self.phase
+    }
+
+    fn go(&mut self, p: Phase) {
+        self.phase = p;
+        self.since = None;
+    }
+
+    /// The keychain answered: nothing saved means the login form.
+    pub fn stored(&mut self, found: bool) {
+        if self.phase == Phase::Restoring && !found {
+            self.go(Phase::Login);
+        }
+    }
+
+    /// The resume failed (401 or network) or the keychain could not be read; the caller shows the message.
+    pub fn failed(&mut self) {
+        if self.phase == Phase::Restoring {
+            self.go(Phase::Login);
+        }
+    }
+
+    /// The user gave up waiting.
+    pub fn cancel(&mut self) {
+        self.failed();
+    }
+
+    /// The team list arrived. A fresh login goes straight to the app; a restore waits for the channels.
+    pub fn teams(&mut self, any: bool) {
+        self.go(if self.phase == Phase::Restoring && any { Phase::Loading } else { Phase::Ready });
+    }
+
+    pub fn channels(&mut self) {
+        if self.phase == Phase::Loading {
+            self.go(Phase::Ready);
+        }
+    }
+
+    pub fn sign_out(&mut self) {
+        self.go(Phase::Login);
+    }
+
+    /// Call once per frame with the app's clock; ends a wait that took too long.
+    pub fn tick(&mut self, now: f64) {
+        let since = *self.since.get_or_insert(now);
+        if self.phase == Phase::Loading && now - since >= LOADING_TIMEOUT {
+            self.go(Phase::Ready);
+        }
+    }
+
+    pub fn splash(&self) -> bool {
+        matches!(self.phase, Phase::Restoring | Phase::Loading)
+    }
+
+    pub fn can_cancel(&self, now: f64) -> bool {
+        self.phase == Phase::Restoring && self.since.is_some_and(|s| now - s >= CANCEL_AFTER)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn restoring() -> Boot {
+        let mut b = Boot::new(true);
+        b.tick(0.0);
+        b
+    }
+
+    #[test]
+    fn nothing_saved_shows_the_form_at_once() {
+        assert_eq!(Boot::new(false).phase(), Phase::Login);
+        let mut b = Boot::new(true);
+        assert!(b.splash());
+        b.stored(false);
+        assert_eq!(b.phase(), Phase::Login);
+    }
+
+    #[test]
+    fn saved_and_accepted_goes_splash_loading_ready() {
+        let mut b = restoring();
+        b.stored(true);
+        assert_eq!(b.phase(), Phase::Restoring);
+        b.teams(true);
+        assert_eq!(b.phase(), Phase::Loading);
+        assert!(b.splash());
+        b.channels();
+        assert_eq!(b.phase(), Phase::Ready);
+        assert!(!b.splash());
+    }
+
+    #[test]
+    fn rejected_or_unreachable_shows_the_form() {
+        let mut b = restoring();
+        b.failed(); // 401 and network errors alike; the message differs, the screen does not
+        assert_eq!(b.phase(), Phase::Login);
+        b.failed();
+        assert_eq!(b.phase(), Phase::Login);
+    }
+
+    #[test]
+    fn no_channel_list_in_time_shows_the_normal_view() {
+        let mut b = restoring();
+        b.teams(true);
+        b.tick(1.0);
+        b.tick(1.0 + LOADING_TIMEOUT - 0.1);
+        assert!(b.splash());
+        b.tick(1.0 + LOADING_TIMEOUT);
+        assert_eq!(b.phase(), Phase::Ready);
+    }
+
+    #[test]
+    fn cancel_is_offered_after_a_while_and_leaves_the_splash() {
+        let mut b = restoring();
+        assert!(!b.can_cancel(CANCEL_AFTER - 0.1));
+        assert!(b.can_cancel(CANCEL_AFTER));
+        b.cancel();
+        assert_eq!(b.phase(), Phase::Login);
+        assert!(!b.can_cancel(100.0));
+    }
+
+    #[test]
+    fn a_typed_login_and_no_teams_skip_the_splash() {
+        let mut b = Boot::new(false);
+        b.teams(true);
+        assert_eq!(b.phase(), Phase::Ready);
+        let mut b = restoring();
+        b.teams(false); // a member of no team: nothing to wait for
+        assert_eq!(b.phase(), Phase::Ready);
+        b.sign_out();
+        assert_eq!(b.phase(), Phase::Login);
+        b.channels();
+        assert_eq!(b.phase(), Phase::Login);
+    }
+}

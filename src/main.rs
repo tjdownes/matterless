@@ -5,6 +5,7 @@ mod a11y;
 mod about;
 mod admin;
 mod attach;
+mod boot;
 mod api;
 mod channels;
 mod details;
@@ -128,6 +129,12 @@ fn theme(ctx: &egui::Context) {
     ctx.set_visuals_of(egui::Theme::Dark, settings::visuals(false));
     ctx.set_visuals_of(egui::Theme::Light, settings::visuals(true));
     ctx.all_styles_mut(|s| s.url_in_tooltip = true); // hovering a link shows where it really goes
+}
+
+/// The host part of a server address, for "Signing in to <host>…".
+fn boot_host(url: &str) -> String {
+    let u = url.trim().trim_start_matches("https://").trim_start_matches("http://");
+    u.split('/').next().unwrap_or(u).to_string()
 }
 
 /// A direct channel is named "<id>__<id>"; return the id that isn't mine (mine if it's a note-to-self).
@@ -297,6 +304,8 @@ struct App {
     pass: String,
     mfa: String,
     logged_in: bool,
+    /// Start-up phase: the splash instead of the login form while a saved sign-in is restored (spec 068).
+    boot: boot::Boot,
     /// `mattermost://` links from outside the app (macOS Apple event), and the latest one that waits for a signed-in app.
     ext_rx: Receiver<String>,
     ext_pending: extlink::Pending,
@@ -678,7 +687,13 @@ impl App {
         let logo = about::logo_image().map(|i| ctx.load_texture("logo", i, egui::TextureOptions::LINEAR));
         thread::spawn(files::sweep_stale);
         let cfg = Config::load();
-        let mut app = Self {
+        ctx.set_theme(cfg.settings.theme.preference()); // the first frame's background is the saved theme's, not a white flash
+        if cfg.stay_signed_in && !cfg.server.is_empty() && store::storage() != store::Storage::Off {
+            // the keychain can take a moment (or ask for a password): never on the thread that paints the first frame
+            let (out, server) = (out2.clone(), cfg.server.clone());
+            thread::spawn(move || out.send(Evt::Stored(store::token_get(&server))));
+        }
+        Self {
             tx,
             rx,
             url: cfg.server.clone(),
@@ -686,6 +701,7 @@ impl App {
             pass: String::new(),
             mfa: String::new(),
             logged_in: false,
+            boot: boot::Boot::new(cfg.stay_signed_in && !cfg.server.is_empty() && store::storage() != store::Storage::Off),
             ext_rx,
             ext_pending: Default::default(),
             ext_focus: None,
@@ -839,21 +855,7 @@ impl App {
             refreshed_at: -100.0,
             pending: vec![],
             server: String::new(),
-        };
-        if cfg.stay_signed_in {
-            match store::token_get(&cfg.server) {
-                Ok(Some((token, pat))) => {
-                    app.busy = true;
-                    app.status = "signing in…".into();
-                    app.use_token = pat;
-                    app.token_login = pat;
-                    app.cmd(Cmd::Resume { url: cfg.server, token, pat });
-                }
-                Ok(None) => {}
-                Err(e) => app.status = e,
-            }
         }
-        app
     }
 
     fn sign_out(&mut self) {
@@ -876,6 +878,7 @@ impl App {
         // `server` is empty if we are signed out before the session was fully established; fall back to the saved one.
         let server = if self.server.is_empty() { Config::load().server } else { self.server.clone() };
         self.logged_in = false;
+        self.boot.sign_out();
         self.ext_pending.clear(); // a link that waited for the old session is not for the next one
         self.me = None;
         self.teams.clear();
@@ -2165,7 +2168,11 @@ impl App {
         self.pump_uploads();
         while let Ok(e) = self.rx.try_recv() {
             // Late events from a session that was just signed out must not repopulate the UI.
-            if !self.logged_in && !matches!(e, Evt::Me(_) | Evt::Teams(_) | Evt::Err(_) | Evt::ResumeFailed { .. }) {
+            if !self.logged_in && !matches!(e, Evt::Me(_) | Evt::Teams(_) | Evt::Err(_) | Evt::ResumeFailed { .. } | Evt::Stored(_)) {
+                continue;
+            }
+            // an answer to a sign-in the user gave up on ("Use a different account") is dropped: `busy` is off then
+            if !self.logged_in && !self.busy && matches!(e, Evt::Me(_) | Evt::Teams(_)) {
                 continue;
             }
             match e {
@@ -2185,8 +2192,28 @@ impl App {
                     self.claim_recent_searches();
                     self.restore_drafts(); // before the first channel opens: it takes its draft from here
                 }
+                Evt::Stored(r) => {
+                    if self.boot.phase() != boot::Phase::Restoring {
+                        continue; // the user already chose the form
+                    }
+                    match r {
+                        Ok(Some((token, pat))) => {
+                            self.busy = true;
+                            self.status = "signing in…".into();
+                            self.use_token = pat;
+                            self.token_login = pat;
+                            self.cmd(Cmd::Resume { url: self.url.clone(), token, pat });
+                        }
+                        Ok(None) => self.boot.stored(false),
+                        Err(e) => {
+                            self.status = e;
+                            self.boot.failed();
+                        }
+                    }
+                }
                 Evt::ResumeFailed { url, error, expired, pat } => {
                     self.busy = false;
+                    self.boot.failed();
                     if expired && pat {
                         // A personal access token does not expire: 401 means revoked, tokens switched off, or a proxy hiccup.
                         // Keep it (Mattermost shows a token only once); entering a new one replaces it.
@@ -2194,7 +2221,7 @@ impl App {
                     } else if expired {
                         self.status = store::token_clear(&url).err().unwrap_or_else(|| "Your session expired. Please log in again.".into());
                     } else {
-                        self.status = error;
+                        self.status = format!("Could not reach {}: {error}", boot_host(&url)); // the saved sign-in is kept
                     }
                 }
                 Evt::SendFailed { channel, root, msg, files, error } => {
@@ -2515,6 +2542,7 @@ impl App {
                     self.logged_in = true;
                     self.status.clear();
                     self.teams = t;
+                    self.boot.teams(!self.teams.is_empty());
                     self.load_flags();
                     self.load_favs();
                     self.load_prefs();
@@ -2541,6 +2569,7 @@ impl App {
                         self.close_notif_dialog_for(Some(g));
                     }
                     self.channels = c;
+                    self.boot.channels();
                     self.chan_rev = self.chan_rev.wrapping_add(1);
                     self.cats_watch_channels();
                     if !self.cats.active() {
@@ -2800,6 +2829,37 @@ impl App {
         self.flush_lookups();
     }
 
+    /// Shown instead of the login form while a saved sign-in is restored, and until the first channel list arrives.
+    fn splash_screen(&mut self, ui: &mut egui::Ui) {
+        let host = boot_host(&self.url);
+        let mut cancel = false;
+        egui::CentralPanel::default().show(ui, |ui| {
+            ui.vertical_centered(|ui| {
+                ui.add_space((ui.available_height() - 190.0).max(0.0) / 2.0);
+                if let Some(t) = &self.logo {
+                    ui.add(egui::Image::new((t.id(), vec2(64.0, 64.0))));
+                }
+                ui.label(RichText::new("matterless").size(26.0).strong());
+                ui.add_space(14.0);
+                ui.add(egui::Spinner::new().size(18.0).color(pal().muted));
+                ui.add_space(8.0);
+                let r = ui.label(RichText::new(format!("Signing in to {host}…")).color(pal().muted));
+                a11y::live(&r, ui.ctx(), egui::accesskit::Live::Polite);
+                if self.boot.can_cancel(self.now) {
+                    ui.add_space(10.0);
+                    cancel = ui.link("Use a different account").clicked();
+                }
+            });
+        });
+        // the link appears and the loading wait ends by the clock, not by input
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
+        if cancel {
+            self.busy = false;
+            self.status.clear();
+            self.boot.cancel();
+        }
+    }
+
     fn login_screen(&mut self, ui: &mut egui::Ui) {
         egui::CentralPanel::default().show(ui, |ui| {
             ui.vertical_centered(|ui| {
@@ -2968,6 +3028,10 @@ impl App {
         // The setting is the only zoom (egui's Cmd+/- zoom is off, see `setup`), so it is compared with what egui has, not with the last choice.
         if (ui.ctx().zoom_factor() - self.settings.text_size.zoom()).abs() > 1e-3 {
             ui.ctx().set_zoom_factor(self.settings.text_size.zoom());
+        }
+        self.boot.tick(self.now);
+        if self.boot.splash() {
+            return self.splash_screen(ui);
         }
         if !self.logged_in {
             return self.login_screen(ui);
@@ -4005,6 +4069,12 @@ fn main() -> eframe::Result {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn boot_host_is_the_bare_host() {
+        assert_eq!(boot_host(" https://chat.example.com/team "), "chat.example.com");
+        assert_eq!(boot_host("localhost:8065"), "localhost:8065");
+    }
 
     #[test]
     fn filter_is_case_insensitive_and_prefix_first() {
