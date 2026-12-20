@@ -1,0 +1,51 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 TJ Downes
+#
+# Build matterless as a macOS app bundle: target/bundle/matterless.app (own icon, bundle id, notification identity).
+# Needs: Apple silicon with Homebrew in /opt/homebrew, Rust, FFmpeg for the video helper (brew install ffmpeg), and the macOS tools
+# plutil/codesign. (The video sandbox profile only allows /opt/homebrew, so an Intel Mac would build but could not play video.)
+# The bundle is signed ad hoc ("-"): good for running on this Mac, not for handing to others (that needs a developer certificate
+# and notarisation, which this script does not do).
+set -eu
+
+cd -P "$(dirname "$0")/.."
+VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+APP=target/bundle/matterless.app
+
+export PKG_CONFIG_PATH="${PKG_CONFIG_PATH:-/opt/homebrew/opt/ffmpeg/lib/pkgconfig}"
+pkg-config --exists libavformat || { echo "FFmpeg not found: run  brew install ffmpeg  first" >&2; exit 1; }
+cargo build --release --locked --workspace
+
+rm -rf "$APP"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+cp target/release/matterless "$APP/Contents/MacOS/matterless"
+cp target/release/video-helper "$APP/Contents/MacOS/video-helper" # the app looks for it next to itself
+cp assets/logo/app-icon.icns "$APP/Contents/Resources/matterless.icns"
+cp LICENSE "$APP/Contents/Resources/LICENSE"
+
+cat > "$APP/Contents/Info.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleName</key><string>matterless</string>
+  <key>CFBundleDisplayName</key><string>matterless</string>
+  <key>CFBundleIdentifier</key><string>io.github.tjdownes.matterless</string>
+  <key>CFBundleExecutable</key><string>matterless</string>
+  <key>CFBundleIconFile</key><string>matterless</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleShortVersionString</key><string>${VERSION}</string>
+  <key>CFBundleVersion</key><string>${VERSION}</string>
+  <key>LSMinimumSystemVersion</key><string>11.0</string>
+  <key>NSHighResolutionCapable</key><true/>
+  <key>NSHumanReadableCopyright</key><string>Copyright (C) 2026 TJ Downes. GPL-3.0-or-later.</string>
+  <key>LSApplicationCategoryType</key><string>public.app-category.social-networking</string>
+</dict>
+</plist>
+PLIST
+
+plutil -lint "$APP/Contents/Info.plist"
+codesign --force --sign - "$APP/Contents/MacOS/video-helper"
+codesign --force --sign - "$APP"
+echo "Built $APP (version $VERSION). Open it with: open $APP"

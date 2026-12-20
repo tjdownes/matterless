@@ -4,6 +4,9 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+### Added (macOS app)
+- `tools/bundle-macos.sh` builds `target/bundle/matterless.app` (icon, bundle id, video helper inside, ad-hoc signed) for local use on Apple silicon. Desktop notifications still show macOS's generic sender.
+
 ### Added (logo in the app, About)
 - The window uses the matterless icon and the login screen shows the logo. **About** (top of the sidebar, or the link on the login screen) shows the version, licence notice, third-party notices and the source address.
 
