@@ -680,7 +680,10 @@ impl Client {
             return Err("the server's image proxy is switched off (it answered with a redirect)".into());
         }
         if !status.is_success() {
-            return Err(format!("the server's image proxy answered {status}").into());
+            // the server's own words, if it gave any (a JSON {"message": ...} or a short text)
+            let body = r.body_mut().with_config().limit(4096).read_to_string().unwrap_or_default();
+            let said = serde_json::from_str::<Value>(&body).ok().and_then(|v| v["message"].as_str().map(String::from)).unwrap_or_else(|| body.trim().chars().take(160).collect());
+            return Err(format!("the server's image proxy answered {status}{}", if said.is_empty() { String::new() } else { format!(": {said}") }).into());
         }
         Ok(r.body_mut().with_config().limit(crate::media::PICTURE.max_bytes).read_to_vec()?)
     }
