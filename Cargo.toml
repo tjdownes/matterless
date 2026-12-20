@@ -7,6 +7,10 @@ rust-version = "1.96" # the locked dependencies (egui 0.38, parlance) need it; r
 license = "GPL-3.0-or-later"
 publish = false
 
+# video-helper needs FFmpeg to build, so it is a separate crate: `cargo build` of the app never needs it
+[workspace]
+members = ["video-helper"]
+
 [dependencies]
 chrono = { version = "0.4.46", default-features = false, features = ["clock"] }
 dirs = "7.0.0"

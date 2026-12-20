@@ -2,7 +2,7 @@
 
 A native desktop client for [Mattermost](https://mattermost.com), written in Rust with [egui](https://github.com/emilk/egui). It talks to your server's REST API and WebSocket directly and does not embed the web app.
 
-Status: early (0.2). It covers sign-in (password with MFA, or a personal access token), channels and direct messages, live messages with an offline banner, unread badges, threads, loading earlier messages, avatars, attached pictures, formatted messages with color emoji, reactions, editing and deleting your own messages, desktop notifications, a quick switcher and sending. See [docs/help.md](docs/help.md) for how to use it. Planned work (including video, search, file upload and channel management) is tracked with beads (`bd list`, needs the maintainer's local beads database).
+Status: early (0.2). It covers sign-in (password with MFA, or a personal access token), channels and direct messages, live messages with an offline banner, unread badges, threads, loading earlier messages, avatars, attached pictures, formatted messages with color emoji, reactions, editing and deleting your own messages, desktop notifications, a quick switcher and sending. See [docs/help.md](docs/help.md) for how to use it. Videos show a poster frame (playback is next). Planned work (including video playback, search, file upload and channel management) is tracked with beads (`bd list`, needs the maintainer's local beads database).
 
 ## Build and run
 
@@ -10,6 +10,12 @@ You need a recent stable Rust toolchain (1.96 or newer) and a C compiler (and `c
 
 ```bash
 cargo run
+```
+
+Optional, for video poster frames (needs FFmpeg, e.g. `brew install ffmpeg`; the app works without it):
+
+```bash
+PKG_CONFIG_PATH=/opt/homebrew/opt/ffmpeg/lib/pkgconfig cargo build -p video-helper
 ```
 
 Other commands:
@@ -29,6 +35,7 @@ cargo clippy    # lints
 | `src/api.rs` | Mattermost REST and WebSocket client, data types |
 | `src/markdown.rs` | Message formatting: markdown, emoji, safe links |
 | `src/notify.rs` | Desktop notifications |
+| `src/video.rs`, `src/video_proto.rs`, `video-helper/` | Video poster frames: the app side (sandboxed helper process, timeouts, reply validation), the wire format, and the FFmpeg helper crate |
 | `src/media.rs` | Safe decoding and sizing of pictures that come from the network (avatars, attached images) |
 | `src/store.rs` | Saved settings (config file) and the saved sign-in (OS keychain; optional development file) |
 | `assets/` | Bundled Inter font and its license |
