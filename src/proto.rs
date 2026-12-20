@@ -141,6 +141,8 @@ pub(crate) enum Cmd {
 
 pub(crate) enum Evt {
     Session { server: String, token: String },
+    /// What the keychain (or the development session file) holds for the saved server: read off the UI thread at start-up.
+    Stored(Result<Option<(String, bool)>, String>),
     /// A saved token was rejected (`expired`) or could not be tried (offline etc.).
     ResumeFailed { url: String, error: String, expired: bool, pat: bool },
     /// The server accepted nothing: give the text back so it is not lost.

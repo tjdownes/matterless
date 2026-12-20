@@ -4,6 +4,10 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+### No login flash at start-up (spec 068)
+- Fixed: with a saved sign-in the login form was drawn from the first frame until the sign-in finished. Now a splash (logo, "Signing in to <server>…", spinner) covers the keychain read, the resume and the wait for the first channel list (at most 10 seconds). After 3 seconds a "Use a different account" link appears. A rejected or unreachable server shows the login form with the usual message ("Could not reach <server>" keeps the saved sign-in). First run, or "Stay signed in" off, shows the form at once.
+- The keychain is read off the thread that paints, and the saved theme is applied before the first frame (no white flash for dark theme).
+
 ### Saved and Pinned windows (spec 066, bead mtl-8k8)
 - Fixed: the Saved window showed rows without content (a message with only a video or picture was an empty line, and nothing but the first line of text was ever shown). The window now draws every message with the same code as the channel (formatted text, pictures, video posters, files, link previews).
 - The window is bigger and has search (text, author, channel, file name; capitals and accents ignored, all words must match), filters (channel, person, files, pictures, videos, links, date), sort, "12 of 47", Load more (50 at a time, newest 500), Jump to message, Open thread, Copy link, Unsave with Undo, keyboard (Up/Down, Enter, Delete, Cmd+F, Esc), empty states, and live updates for edited and deleted messages. The same window serves Pinned.
