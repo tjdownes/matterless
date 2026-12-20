@@ -71,6 +71,10 @@ Not mirrored from the server: `@channel`/`@here`, custom keywords, per-channel m
 
 matterless remembers the size and position of its window between runs (only that; nothing about your account or messages is stored this way). To forget it, quit the app and delete the file `app.ron` in the matterless data folder (on a Mac: `~/Library/Application Support/matterless/app.ron`). Delete only that file: the same folder also holds your saved server and sign-in (`config.json`, `session.json`).
 
+## Emoji names
+
+Emoji can be written as `:name:` using either the short GitHub-style name (`:rofl:`) or the full Unicode name that Mattermost uses (`:rolling_on_the_floor_laughing:`). Names the app does not know (custom emoji of your server) show as text. Choosing an emoji from a list sends Mattermost's own name for it. Skin-tone variants are not offered yet.
+
 ## Presence dots
 
 Each direct message in the sidebar has a dot in front of the person: green filled is online, amber is away, red is do not disturb, a grey ring is offline (or unknown). They are fetched at sign-in and after a reconnect, refreshed every minute, and change sooner when your server pushes the change. Hover a dot for its meaning. Only your first 499 direct-message partners are tracked. To set your own status, click the dot on your picture at the bottom of the sidebar and choose Online, Away, Do not disturb or Offline (custom status text is not supported yet).

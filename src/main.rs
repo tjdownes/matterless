@@ -5,6 +5,7 @@ mod api;
 mod channels;
 mod audio;
 mod complete;
+mod emoji;
 mod markdown;
 mod media;
 mod notify;
@@ -848,7 +849,7 @@ fn draw_reactions(ui: &mut egui::Ui, p: &Post, me: &str, action: &mut PostAction
     ui.horizontal_wrapped(|ui| {
         for (name, count, mine) in groups {
             // an emoji this app does not know (a custom one from the server) is shown by name
-            let glyph = emojis::get_by_shortcode(&name).map_or_else(|| format!(":{name}:"), |e| e.as_str().to_string());
+            let glyph = emoji::lookup(&name).map_or_else(|| format!(":{name}:"), |e| e.glyph.clone());
             let (fill, edge) = if mine { (ACCENT.gamma_multiply(0.22), ACCENT) } else { (PANEL, BORDER) };
             let chip = egui::Button::new(RichText::new(format!("{glyph} {count}")).size(13.0)).fill(fill).stroke(Stroke::new(1.0, edge)).corner_radius(10);
             if ui.add(chip).on_hover_text(format!(":{name}:  {count}")).clicked() {
@@ -1660,18 +1661,18 @@ impl App {
                     r.request_focus();
                 }
                 let q = query.trim().trim_matches(':').to_lowercase();
-                let list: Vec<&'static emojis::Emoji> = if q.is_empty() {
-                    COMMON_REACTIONS.iter().filter_map(|n| emojis::get_by_shortcode(n)).collect()
+                let list: Vec<&'static emoji::Emoji> = if q.is_empty() {
+                    COMMON_REACTIONS.iter().filter_map(|n| emoji::lookup(n)).collect()
                 } else {
-                    emojis::iter().filter(|e| e.shortcodes().any(|s| s.contains(q.as_str()))).take(80).collect()
+                    emoji::search(&q, 80)
                 };
                 ui.add_space(6.0);
                 egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
                     ui.set_width(320.0);
                     ui.horizontal_wrapped(|ui| {
                         for e in list {
-                            let name = e.shortcode().unwrap_or("");
-                            if ui.add(egui::Button::new(RichText::new(e.as_str()).size(22.0)).frame(false).min_size(vec2(34.0, 34.0))).on_hover_text(format!(":{name}:")).clicked() {
+                            let name = e.send.clone();
+                            if ui.add(egui::Button::new(RichText::new(e.glyph.as_str()).size(22.0)).frame(false).min_size(vec2(34.0, 34.0))).on_hover_text(format!(":{name}:")).clicked() {
                                 chosen = Some(name.to_string());
                             }
                         }
@@ -3348,7 +3349,7 @@ mod tests {
         assert!(!apply_reaction(&mut posts, &reaction("me", "nobody", "x"), true)); // not in this list
         // the picker's first row only offers emoji this app can show and Mattermost can accept
         for name in COMMON_REACTIONS {
-            assert!(emojis::get_by_shortcode(name).is_some(), "{name}");
+            assert!(emoji::lookup(name).is_some(), "{name}");
             assert!(valid_emoji_name(name), "{name}");
         }
     }

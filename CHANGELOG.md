@@ -4,6 +4,9 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+### Fixed (emoji names)
+- The emoji list now uses Mattermost's own names (bundled list from iamcal/emoji-data, MIT). Emoji such as `:rolling_on_the_floor_laughing:` now show as emoji in messages and reactions; the picker and `:` suggestions search both kinds of name and can pick any emoji.
+
 ### Added (window memory)
 - The window opens at the size and position you left it. Only window geometry is stored.
 
