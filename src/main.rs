@@ -31,7 +31,7 @@ enum Cmd {
     Logout,
     Channels(String),
     Posts(String),
-    Send { channel: String, root: String, msg: String },
+    Send { channel: String, root: String, msg: String, files: Vec<std::path::PathBuf> },
     Thread(String),
     Older { channel: String, before: String },
     Media(Key),
@@ -52,7 +52,9 @@ enum Evt {
     /// A saved token was rejected (`expired`) or could not be tried (offline etc.).
     ResumeFailed { url: String, error: String, expired: bool, pat: bool },
     /// The server accepted nothing: give the text back so it is not lost.
-    SendFailed { channel: String, root: String, msg: String, error: String },
+    /// A send that carried files has finished (well or not): another may start.
+    UploadDone,
+    SendFailed { channel: String, root: String, msg: String, files: Vec<std::path::PathBuf>, error: String },
     ThreadPosts(String, Vec<Post>),
     ThreadFailed(String, String),
     /// A decoded profile picture (None: could not be fetched or decoded).
@@ -182,6 +184,36 @@ fn spawn_media_thread(c: Client, out: Out, stop: Arc<AtomicBool>) -> Sender<Key>
     tx
 }
 
+/// Largest file we upload (the server has its own limit, 100 MB by default, and says so if it is lower).
+const MAX_UPLOAD: u64 = 50 << 20;
+/// At most this many files go with one message (the server's limit is 10).
+const MAX_ATTACH: usize = 5;
+
+/// A file's name for the server: just the last path part, never a directory.
+fn upload_name(p: &std::path::Path) -> String {
+    p.file_name().map(|n| n.to_string_lossy().into_owned()).filter(|n| !n.is_empty()).unwrap_or_else(|| "file".into())
+}
+
+/// Upload files one after the other; the first failure stops it (nothing is posted then, the files can be sent again).
+fn upload_all(c: &Client, channel: &str, files: &[std::path::PathBuf]) -> Result<Vec<String>, Box<dyn Error>> {
+    use std::io::Read;
+    let mut ids = Vec::new();
+    for p in files {
+        let f = std::fs::File::open(p).map_err(|e| format!("cannot read {}: {e}", upload_name(p)))?;
+        let meta = f.metadata()?;
+        if !meta.is_file() || meta.len() > MAX_UPLOAD {
+            return Err(format!("{} is not a file or is bigger than {}", upload_name(p), media::human_size(MAX_UPLOAD as i64)).into());
+        }
+        let mut bytes = Vec::with_capacity(meta.len() as usize);
+        f.take(MAX_UPLOAD + 1).read_to_end(&mut bytes)?; // the file may have grown since the check
+        if bytes.len() as u64 > MAX_UPLOAD {
+            return Err(format!("{} is bigger than {}", upload_name(p), media::human_size(MAX_UPLOAD as i64)).into());
+        }
+        ids.push(c.upload(channel, &upload_name(p), bytes)?);
+    }
+    Ok(ids)
+}
+
 /// Load the account, then start the live connection. Fails on an expired token before anything is shown.
 fn start(c: Client, revoke_on_failure: bool, pat: bool, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn Error>> {
     let r = start_inner(c.clone(), pat, sess, out);
@@ -297,10 +329,26 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
         }
         Cmd::Dm(id) => out.send(Evt::Dm(c.direct(&id)?)),
         Cmd::Posts(ch) => out.send(Evt::Posts(ch.clone(), c.posts(&ch)?)),
-        Cmd::Send { channel, root, msg } => match c.send(&channel, &root, &msg) {
-            Ok(p) => out.send(Evt::Posted(p)),
-            Err(e) => out.send(Evt::SendFailed { channel, root, msg, error: e.to_string() }),
-        },
+        Cmd::Send { channel, root, msg, files } => {
+            let has_files = !files.is_empty();
+            let run = move |c: &Client, out: &Out| {
+                let sent = upload_all(c, &channel, &files).and_then(|ids| c.send(&channel, &root, &msg, &ids));
+                if !files.is_empty() {
+                    out.send(Evt::UploadDone);
+                }
+                match sent {
+                    Ok(p) => out.send(Evt::Posted(p)),
+                    Err(e) => out.send(Evt::SendFailed { channel: channel.clone(), root: root.clone(), msg: msg.clone(), files: files.clone(), error: e.to_string() }),
+                }
+            };
+            if !has_files {
+                run(c, out);
+            } else {
+                // uploads can take minutes: not on the worker, which must keep serving everything else (and sign-out)
+                let (c, out) = (c.clone(), out.clone());
+                thread::spawn(move || run(&c, &out));
+            }
+        }
         Cmd::Older { channel, before } => match c.posts_before(&channel, &before) {
             Ok(p) => out.send(Evt::Older(channel, before, p)),
             Err(e) => out.send(Evt::OlderFailed(channel, before, e.to_string())),
@@ -1047,6 +1095,11 @@ struct App {
     picker: Option<(String, String, bool)>,
     /// The message search window (Ctrl/Cmd+Shift+F).
     search: Option<PostSearch>,
+    /// Files dropped on the window, waiting to be sent with the next message in this channel: path, name, size.
+    attachments: Vec<(std::path::PathBuf, String, u64)>,
+    /// Attachments of other channels (like drafts), and how many file sends are still uploading.
+    attach_stash: HashMap<String, Vec<(std::path::PathBuf, String, u64)>>,
+    uploading: usize,
     reactions_in_flight: ReactionTracker,
     /// The text of messages with an edit in flight, to put back if the server refuses.
     edit_backup: HashMap<String, String>,
@@ -1166,6 +1219,9 @@ impl App {
             confirm_delete: None,
             picker: None,
             search: None,
+            attachments: Vec::new(),
+            attach_stash: HashMap::new(),
+            uploading: 0,
             reactions_in_flight: ReactionTracker::default(),
             edit_backup: HashMap::new(),
             edit_stash: HashMap::new(),
@@ -1241,6 +1297,9 @@ impl App {
         self.confirm_delete = None;
         self.picker = None;
         self.search = None;
+        self.attachments.clear();
+        self.attach_stash.clear();
+        self.uploading = 0;
         self.reactions_in_flight = ReactionTracker::default();
         self.row_heights.clear();
         self.row_width = 0.0;
@@ -1472,6 +1531,8 @@ impl App {
         self.confirm_delete = None;
         self.picker = None;
         self.search = None;
+        self.attachments.clear();
+        self.attach_stash.clear();
         self.viewer = None;
         self.team = i;
         self.channels.clear();
@@ -1517,8 +1578,10 @@ impl App {
         self.picker = None;
         self.counted_replies.clear();
         if let Some(cur) = self.current.take() {
-            self.drafts.insert(cur, std::mem::take(&mut self.draft));
+            self.drafts.insert(cur.clone(), std::mem::take(&mut self.draft));
+            self.attach_stash.insert(cur, std::mem::take(&mut self.attachments));
         }
+        self.attachments = self.attach_stash.remove(&id).unwrap_or_default();
         self.draft = self.drafts.remove(&id).unwrap_or_default();
         self.current = Some(id.clone());
         self.posts.clear();
@@ -1770,7 +1833,19 @@ impl App {
                         self.status = error;
                     }
                 }
-                Evt::SendFailed { channel, root, msg, error } => {
+                Evt::SendFailed { channel, root, msg, files, error } => {
+                    // Files that were going with it come back too (a root-less send is a channel message; for another channel they wait with its draft).
+                    let mut skipped = 0;
+                    if root.is_empty() && !files.is_empty() {
+                        let list = if self.current.as_deref() == Some(&channel) { &mut self.attachments } else { self.attach_stash.entry(channel.clone()).or_default() };
+                        for p in files {
+                            match std::fs::metadata(&p) {
+                                Ok(m) if m.is_file() && list.len() < MAX_ATTACH && !list.iter().any(|a| a.0 == p) => list.push((p.clone(), clean_name(&upload_name(&p)), m.len())),
+                                Ok(m) if m.is_file() && list.iter().any(|a| a.0 == p) => {}
+                                _ => skipped += 1,
+                            }
+                        }
+                    }
                     // Put the text back where it was written; if something new was typed there already, keep both.
                     let draft = match self.thread.as_mut() {
                         Some(th) if !root.is_empty() && th.root == root => Some(&mut th.draft),
@@ -1782,6 +1857,9 @@ impl App {
                         Some(d) => {
                             *d = if d.is_empty() { msg } else { format!("{msg}\n{d}") };
                             self.status = format!("Message not sent: {error}");
+                            if skipped > 0 {
+                                self.status.push_str(&format!(" ({skipped} file(s) could not be put back.)"));
+                            }
                         }
                         None => self.status = format!("Reply not sent: {error}. Your text was: {msg}"),
                     }
@@ -1999,6 +2077,7 @@ impl App {
                         }
                     }
                 }
+                Evt::UploadDone => self.uploading = self.uploading.saturating_sub(1),
                 Evt::Posted(p) => self.on_posted(p, None),
                 Evt::PostedLive(p, kind) => self.on_posted(p, Some(kind)),
                 Evt::People(q, users) => {
@@ -2329,6 +2408,23 @@ impl App {
                 });
             });
 
+        // Files dropped on the window join the next message of this channel.
+        let dropped: Vec<_> = ui.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).filter(|p| !p.as_os_str().is_empty()).collect());
+        for path in dropped {
+            if any_modal || self.current.is_none() {
+                continue;
+            }
+            match std::fs::metadata(&path) {
+                Ok(m) if m.is_file() && m.len() <= MAX_UPLOAD && self.attachments.len() < MAX_ATTACH => {
+                    if !self.attachments.iter().any(|a| a.0 == path) {
+                        self.attachments.push((path.clone(), clean_name(&upload_name(&path)), m.len()));
+                    }
+                }
+                Ok(m) if m.is_file() && m.len() > MAX_UPLOAD => self.status = format!("{} is bigger than {}.", clean_name(&upload_name(&path)), media::human_size(MAX_UPLOAD as i64)),
+                Ok(m) if m.is_file() => self.status = format!("At most {MAX_ATTACH} files go with one message."),
+                _ => self.status = "Only files can be attached (not folders).".into(),
+            }
+        }
         let mut send = false;
         egui::Panel::bottom("compose").frame(egui::Frame::new().fill(GROUND).inner_margin(Margin { left: 24, right: 24, top: 0, bottom: 20 })).show(ui, |ui| {
             if !self.status.is_empty() {
@@ -2336,6 +2432,19 @@ impl App {
             }
             egui::Frame::new().fill(PANEL).stroke(Stroke::new(1.0, BORDER)).corner_radius(10).inner_margin(Margin::symmetric(16, 10)).show(ui, |ui| {
                 ui.add_enabled_ui(self.current.is_some(), |ui| {
+                    let mut remove = None;
+                    if !self.attachments.is_empty() {
+                        ui.horizontal_wrapped(|ui| {
+                            for (n, (_, name, size)) in self.attachments.iter().enumerate() {
+                                if ui.add(egui::Button::new(RichText::new(format!("{name} ({})  ✕", media::human_size(*size as i64))).size(12.5).color(MUTED)).fill(GROUND)).on_hover_text("Click to remove").clicked() {
+                                    remove = Some(n);
+                                }
+                            }
+                        });
+                    }
+                    if let Some(n) = remove {
+                        self.attachments.remove(n);
+                    }
                     ui.horizontal(|ui| {
                         let hint = format!("Message {}", title.as_deref().unwrap_or(""));
                         let w = (ui.available_width() - 70.0).max(40.0);
@@ -2352,11 +2461,18 @@ impl App {
                 });
             });
         });
-        if send && !self.draft.trim().is_empty()
+        if send && !self.attachments.is_empty() && self.uploading > 0 {
+            self.status = "Still uploading the last files. Wait for it to finish.".into();
+        } else if send && (!self.draft.trim().is_empty() || !self.attachments.is_empty())
             && let Some(ch) = self.current.clone() {
                 let msg = std::mem::take(&mut self.draft);
+                let files: Vec<_> = std::mem::take(&mut self.attachments).into_iter().map(|a| a.0).collect();
                 self.status.clear();
-                self.cmd(Cmd::Send { channel: ch, root: String::new(), msg });
+                if !files.is_empty() {
+                    self.uploading += 1;
+                    self.status = format!("Uploading {} file(s)… the message appears when they are done.", files.len());
+                }
+                self.cmd(Cmd::Send { channel: ch, root: String::new(), msg, files });
             }
 
         egui::CentralPanel::default().frame(egui::Frame::new().fill(GROUND).inner_margin(Margin::symmetric(24, 12))).show(ui, |ui| {
@@ -2455,7 +2571,7 @@ impl App {
         }
         if let Some((channel, root, msg)) = reply {
             self.status.clear();
-            self.cmd(Cmd::Send { channel, root, msg });
+            self.cmd(Cmd::Send { channel, root, msg, files: Vec::new() });
         }
         for id in ask {
             self.lookup(&id);
@@ -2762,6 +2878,14 @@ mod tests {
         assert_eq!(clean_to("paid \u{202E}fdp.exe\u{200B}", 160), "paid fdp.exe");
         assert_eq!(clean_to(&"x".repeat(300), 160).chars().count(), 161);
         assert_eq!(clean_to("", 160), "");
+    }
+
+    #[test]
+    fn upload_names_are_only_the_last_path_part() {
+        assert_eq!(upload_name(std::path::Path::new("/a/b/report.pdf")), "report.pdf");
+        assert_eq!(upload_name(std::path::Path::new("/")), "file");
+        assert_eq!(upload_name(std::path::Path::new("")), "file");
+        assert_eq!(upload_name(std::path::Path::new("../..")), "file");
     }
 
     #[test]
