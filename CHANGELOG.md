@@ -4,6 +4,13 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+### Added (received files, spec 054)
+- **Save** on every attachment (file lines, right-click on pictures and videos, the larger picture view): saves to Downloads on click only, streamed to disk (at most 100 MB), temp file then rename, never overwrites (` (1)`), mode 0644. The server's file name is sanitised (one path part, no control, hidden or bidi characters, no leading dots, no Windows device names, at most 120 characters, extension kept). A result line above the message box shows the path with **Show in Finder** (`open -R`, no shell).
+- **Open** for an allow-list of types (pictures, PDF, text, audio, video, docx/xlsx/pptx; older Office formats, RTF, CSV, Pages and Numbers are Save-only) by the name's extension only: saved to a private (0700) per-session temp folder and opened with the system; programs, scripts, app bundles, disk images, installers, shortcuts, SVG/HTML and macro documents only get Save, with a warning. The folder is removed at sign-out and exit.
+- **Files** button in the channel top bar: the channel's files newest first (picture thumbnails, size, uploader, date), Save/Open per row, Load more (`POST /teams/{team}/files/search`).
+- Hardening: a save never recreates the private open folder, leftovers older than a day are swept at startup, answers carry a session number, Retry in the Files window, a note when a save is refused. Known gap: saved files have no quarantine attribute.
+- New module `src/files.rs` (pure logic with unit tests). No new dependency: there is no save-as dialog (`rfd` is not in the tree and would add a platform toolkit), files go to Downloads.
+
 ### Added (sidebar categories, spec 050)
 - The sidebar now shows your Mattermost categories (Favorites, Channels, Direct messages and custom ones) from `GET /users/{me}/teams/{team}/channels/categories`, in the server's order, and keeps them live through the `sidebar_category_*` events (any event, a reconnect or one of my own changes makes the app fetch the list again). If the server has no categories or the call fails, the old grouping is used.
 - Fold or unfold a category (saved as `collapsed`; unread channels and the open channel stay listed), sort alphabetically, by recent activity or manually, create, rename and delete custom categories, **Move to…** from a channel's menu, Move up / Move down for channels and categories. No drag and drop: egui drag handling could not be checked by eye here, so the menu items are the way to reorder (follow-up bead).
