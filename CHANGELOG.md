@@ -4,6 +4,11 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+### Added (accessibility pass, spec 055)
+- Contrast: `src/a11y.rs` has WCAG 2.x luminance and contrast math, and a test that checks every text/background pairing of both palettes against AA (4.5:1 text, 3:1 status dots). Fixed what failed: dark `faint` text (on raised surfaces), light `faint` and `accent` (on the rail and raised surfaces). Links now use the accent colour (egui's default light link blue failed on white).
+- Screen-reader names for the painted widgets: sidebar rows (name, presence, unread or mention count, muted, draft, selected), message avatars and names, quick-bar buttons, reply chips, pictures, the status dot, your profile, emoji picker cells, search, pinned/saved and thread list rows; each message is a keyboard stop. A new message in the open channel and the connection-lost banner are announced (AccessKit live regions).
+- Keyboard: Tab to a message shows its action bar and the bar's buttons are the next Tab stops (Space or Enter presses). **Cmd+/** opens Settings on the new **Keyboard shortcuts** tab, which lists every shortcut.
+- Settings: **Text size** (Small, Default, Large, Extra large; scales the whole window) and **Play animations** (off: animated emoji and GIFs show their first frame only).
 ### Added (received files, spec 054)
 - **Save** on every attachment (file lines, right-click on pictures and videos, the larger picture view): saves to Downloads on click only, streamed to disk (at most 100 MB), temp file then rename, never overwrites (` (1)`), mode 0644. The server's file name is sanitised (one path part, no control, hidden or bidi characters, no leading dots, no Windows device names, at most 120 characters, extension kept). A result line above the message box shows the path with **Show in Finder** (`open -R`, no shell).
 - **Open** for an allow-list of types (pictures, PDF, text, audio, video, docx/xlsx/pptx; older Office formats, RTF, CSV, Pages and Numbers are Save-only) by the name's extension only: saved to a private (0700) per-session temp folder and opened with the system; programs, scripts, app bundles, disk images, installers, shortcuts, SVG/HTML and macro documents only get Save, with a warning. The folder is removed at sign-out and exit.

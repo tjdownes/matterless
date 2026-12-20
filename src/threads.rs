@@ -395,6 +395,7 @@ impl App {
                             });
                             let rect = scope.response.rect;
                             let hit = ui.interact(rect, ui.make_persistent_id(("thread-hit", &r.id)), Sense::click());
+                            hit.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{}{who}, {chan}, {replies}, {time}: {}", if r.unread > 0 { "unread, " } else { "" }, clean_to(&r.text, 160))));
                             if hit.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                                 open = Some((r.id.clone(), r.channel.clone()));
                             }

@@ -203,5 +203,6 @@ fn cell(ui: &mut egui::Ui, draw: impl FnOnce(&egui::Painter, egui::Pos2), tip: &
         ui.painter().rect_filled(rect.shrink(2.0), CornerRadius::same(6), pal().raised);
     }
     draw(ui.painter(), rect.center());
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tip));
     r.on_hover_text(tip).on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
 }
