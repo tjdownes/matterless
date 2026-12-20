@@ -46,7 +46,7 @@ impl Out {
 const POOL_THREADS: usize = 6;
 const POOL_QUEUE: usize = 256;
 
-/// A job, and what to do if it panics.
+/// One boxed job (the pool takes two per submission: the job and what to do if it panics).
 type Task = Box<dyn FnOnce() + Send>;
 
 /// A fixed set of threads fed by one bounded queue: the OS thread count is capped, a panic in a job costs that job only, and with one
@@ -129,28 +129,61 @@ fn bg(c: &Client, out: &Out, fail: Fail, f: impl FnOnce(&Client, &Out) + Send + 
     submit(POOL.get_or_init(|| Pool::new(POOL_THREADS, POOL_QUEUE)), out, fail, Box::new(run));
 }
 
-/// `bg` for best-effort pings, dropped while one of the same kind (`kind`) is still queued or running, so a hung server cannot fill the
-/// queue with them. shortcut: the newer ping is the one dropped; fine for typing and presence, which are sent again, and a recent-emoji
-/// save is rewritten by the next change.
-fn bg_once(kind: &'static AtomicBool, c: &Client, out: &Out, f: impl FnOnce(&Client, &Out) + Send + 'static) {
+/// `task`, unless one of the same kind (`kind`) is still queued or running; the kind is free again when the task ends, panics, is
+/// skipped or is refused (its `Reset` is dropped).
+fn once(kind: &'static AtomicBool, task: Task) -> Option<Task> {
     struct Reset(&'static AtomicBool);
     impl Drop for Reset {
         fn drop(&mut self) {
-            self.0.store(false, Ordering::SeqCst); // runs when the job ends, panics, is skipped or is refused
+            self.0.store(false, Ordering::SeqCst);
         }
     }
     if kind.swap(true, Ordering::SeqCst) {
-        return;
+        return None;
     }
     let reset = Reset(kind);
-    bg(c, out, Fail::Silent, move |c, out| {
+    Some(Box::new(move || {
         let _reset = reset;
-        f(c, out);
-    });
+        task();
+    }))
+}
+
+/// `bg` for best-effort pings, dropped while one of the same kind is waiting, so a hung server cannot fill the queue with them.
+/// shortcut: the newer ping is the one dropped; fine for typing and presence, which are sent again.
+fn bg_once(kind: &'static AtomicBool, c: &Client, out: &Out, f: impl FnOnce(&Client, &Out) + Send + 'static) {
+    let (c2, out2) = (c.clone(), out.clone());
+    if let Some(run) = once(kind, Box::new(move || f(&c2, &out2))) {
+        bg(c, out, Fail::Silent, move |_, _| run());
+    }
 }
 static TYPING: AtomicBool = AtomicBool::new(false);
 static STATUSES: AtomicBool = AtomicBool::new(false);
-static SAVE_RECENT: AtomicBool = AtomicBool::new(false);
+
+/// The recent-emoji save: the newest payload, and whether a job is queued to send it.
+struct Recent {
+    pending: Option<(String, String)>,
+    queued: bool,
+}
+static RECENT: Mutex<Recent> = Mutex::new(Recent { pending: None, queued: false });
+
+fn lock(m: &Mutex<Recent>) -> std::sync::MutexGuard<'_, Recent> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Frees the `queued` mark if the save job never finishes its loop (it panicked, was skipped at sign-out or was refused).
+struct RecentDone(bool);
+impl RecentDone {
+    fn disarm(&mut self) {
+        self.0 = false;
+    }
+}
+impl Drop for RecentDone {
+    fn drop(&mut self) {
+        if self.0 {
+            lock(&RECENT).queued = false;
+        }
+    }
+}
 
 /// Start of the message shown for a rejected personal access token (also how a resume tells "rejected" from "network error").
 const TOKEN_REJECTED: &str = "Token rejected";
@@ -177,8 +210,11 @@ struct Session {
 pub(crate) fn worker(rx: Receiver<Cmd>, out: Out) {
     let mut sess = None;
     for cmd in rx {
-        if let Err(e) = handle(cmd, &mut sess, &out) {
-            out.send(Evt::Err(e.to_string()));
+        // a panic in any inline arm must not end the one ordered worker: report it (the user interface clears its busy flags on `Evt::Err`)
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| handle(cmd, &mut sess, &out))) {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => out.send(Evt::Err(e.to_string())),
+            Err(_) => out.send(Evt::Err(PANICKED.to_string())),
         }
     }
 }
@@ -336,7 +372,6 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
             out.send(Evt::Members(t.clone(), c.members(&t)?));
         }
         Cmd::Read(ch) => out.send(Evt::Viewed(ch.clone(), c.mark_read(&ch)?)),
-        // user-triggered: in the pool, with its own failure event (a refusal must not reset the busy flags of a send or a page load)
         // inline, so it is ordered after the `Read` before it (a read mark must not overtake a mark as unread); own result event
         Cmd::SetUnread { me, id, channel } => {
             let result = c.set_unread(&me, &id).map_err(|e| e.to_string());
@@ -367,12 +402,19 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
         }
         Cmd::Statuses(ids) => {
             // best effort, in the pool: a failure must neither show an error nor cancel a real action, nor wait behind an upload
-            bg_once(&STATUSES, c, out, move |c, out| {
+            let many = ids.len() > 1;
+            let poll = move |c: &Client, out: &Out| {
                 let s = c.statuses(&ids);
                 if !s.is_empty() {
                     out.send(Evt::Statuses(s));
                 }
-            });
+            };
+            // only the big poll is coalesced; a refresh of one person (profile card, details) is never dropped for another
+            if many {
+                bg_once(&STATUSES, c, out, poll);
+            } else {
+                bg(c, out, Fail::Silent, poll);
+            }
         }
         Cmd::Typing(ch) => {
             // best effort, and in the pool so a slow server cannot hold up real work
@@ -482,7 +524,7 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
             });
         }
         Cmd::ThreadInfo { team, id } => {
-            bg(c, out, fail!(team, id; |_e| Evt::ThreadInfo { team, id, following: None }), move |c, out| {
+            bg(c, out, fail!(team, id; |_e| Evt::ThreadInfo { team, id, following: Some(false) }) /* a failed marker: not probed again in a loop */, move |c, out| {
                 let following = match c.thread_info(&team, &id) {
                     Ok(v) => Some(threads::parse_following(&v)),
                     Err(e) if e.to_string().starts_with("404") => Some(false),
@@ -517,9 +559,25 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
             });
         }
         Cmd::SaveRecent(me, json) => {
-            bg_once(&SAVE_RECENT, c, out, move |c, _| {
-                let _ = c.save_recent_emojis(&me, &json); // a missed save only means the web app does not see it
-            });
+            // latest wins: the newest list replaces one still waiting, and nothing is dropped (the save at exit included)
+            let first = {
+                let mut r = lock(&RECENT);
+                r.pending = Some((me, json));
+                !std::mem::replace(&mut r.queued, true)
+            };
+            if first {
+                let mut done = RecentDone(true);
+                bg(c, out, Fail::Silent, move |c, _| loop {
+                    let mut r = lock(&RECENT);
+                    let Some((me, json)) = r.pending.take() else {
+                        r.queued = false; // decided under the lock, so a save stored now starts a new job
+                        done.disarm();
+                        return;
+                    };
+                    drop(r);
+                    let _ = c.save_recent_emojis(&me, &json); // a missed save only means the web app does not see it
+                });
+            }
         }
         // favorites and mute: like pins, in the pool with their own failure events
         Cmd::Favorite { me, id, on } => {
@@ -855,6 +913,30 @@ mod tests {
         assert!(matches!(rx.try_recv(), Ok(Evt::PinResult { id, error: Some(e), .. }) if id == "p2" && e == QUEUE_FULL));
         assert!(rx.try_recv().is_err());
         drop(hold_tx);
+    }
+
+    #[test]
+    fn a_kind_is_free_again_after_a_panic_a_refusal_and_a_normal_end() {
+        static K: AtomicBool = AtomicBool::new(false);
+        let pool = Pool::new(1, 2);
+        let (out, _rx) = out();
+        let (go_tx, go_rx) = channel::<()>();
+        let (done_tx, done_rx) = channel();
+        let t = once(&K, task(|| panic!("boom"))).unwrap();
+        assert!(once(&K, task(|| {})).is_none()); // one is waiting: the second is dropped
+        submit(&pool, &out, Fail::Silent, t);
+        assert!(pool.submit(task(move || done_tx.send(()).unwrap()), task(|| {})));
+        done_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(!K.load(Ordering::SeqCst)); // freed by the panic
+        // refused: the one thread is held, the queue (2) is full
+        let (started_tx, started_rx) = channel();
+        submit(&pool, &out, Fail::Silent, task(move || { started_tx.send(()).unwrap(); let _ = go_rx.recv(); }));
+        started_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        submit(&pool, &out, Fail::Silent, task(|| {}));
+        submit(&pool, &out, Fail::Silent, task(|| {}));
+        submit(&pool, &out, Fail::Silent, once(&K, task(|| {})).unwrap());
+        assert!(!K.load(Ordering::SeqCst)); // freed by the refusal
+        drop(go_tx);
     }
 
     #[test]
