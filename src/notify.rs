@@ -24,23 +24,63 @@ pub fn escape_markup(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
 }
 
+/// A function to run when the user clicks the notification (macOS only: see `show`).
+pub type OnClick = Box<dyn FnOnce() + Send + 'static>;
+
 /// Queue a notification. One background thread delivers them in order, so a flood cannot spawn a flood of threads.
-pub fn show(title: String, body: String) {
+///
+/// `on_click` runs when the user clicks the notification, on macOS only: notify-rust reports the click there through
+/// `wait_for_action`, which blocks until the notification is clicked or closed, so each such wait gets its own thread, at most
+/// `MAX_WAITERS` at once (beyond that the notification is still shown, just without the click). Elsewhere it is dropped unused: the
+/// Linux server would need an action button, and Windows toasts have no callback in this library.
+pub fn show(title: String, body: String, on_click: impl FnOnce() + Send + 'static) {
     use std::sync::{OnceLock, mpsc};
-    static TX: OnceLock<mpsc::Sender<(String, String)>> = OnceLock::new();
+    static TX: OnceLock<mpsc::Sender<(String, String, OnClick)>> = OnceLock::new();
     let tx = TX.get_or_init(|| {
-        let (tx, rx) = mpsc::channel::<(String, String)>();
+        let (tx, rx) = mpsc::channel::<(String, String, OnClick)>();
         std::thread::spawn(move || {
-            for (title, body) in rx {
+            for (title, body, on_click) in rx {
                 // Only the freedesktop (Linux/BSD) servers interpret markup; macOS and Windows would show the escapes literally.
                 #[cfg(all(unix, not(target_os = "macos")))]
                 let body = escape_markup(&body); // only the body is markup in the freedesktop spec; the title is plain text
-                let _ = notify_rust::Notification::new().summary(&title).body(&body).show();
+                deliver(title, body, on_click);
             }
         });
         tx
     });
-    let _ = tx.send((title, body));
+    let _ = tx.send((title, body, Box::new(on_click)));
+}
+
+#[cfg(target_os = "macos")]
+const MAX_WAITERS: usize = 8;
+
+#[cfg(target_os = "macos")]
+fn deliver(title: String, body: String, on_click: OnClick) {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static WAITING: AtomicUsize = AtomicUsize::new(0);
+    if WAITING.fetch_add(1, Ordering::SeqCst) >= MAX_WAITERS {
+        WAITING.fetch_sub(1, Ordering::SeqCst);
+        let _ = notify_rust::Notification::new().summary(&title).body(&body).show(); // the handle is dropped: sent without waiting
+        return;
+    }
+    let spawned = std::thread::Builder::new().name("notification-wait".into()).spawn(move || {
+        if let Ok(h) = notify_rust::Notification::new().summary(&title).body(&body).show() {
+            h.wait_for_action(|action| {
+                if action == "default" {
+                    on_click();
+                }
+            });
+        }
+        WAITING.fetch_sub(1, Ordering::SeqCst);
+    });
+    if spawned.is_err() {
+        WAITING.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn deliver(title: String, body: String, _on_click: OnClick) {
+    let _ = notify_rust::Notification::new().summary(&title).body(&body).show();
 }
 
 #[cfg(test)]
