@@ -46,6 +46,8 @@ enum Cmd {
     Typing(String),
     /// Ask for the presence of these people.
     Statuses(Vec<String>),
+    /// Set my own presence (my id, "online" / "away" / "dnd" / "offline").
+    SetStatus(String, String),
     Search(String),
     /// Search messages: team id and the terms exactly as typed.
     SearchPosts { team: String, terms: String },
@@ -73,6 +75,8 @@ enum Evt {
     EditFailed { id: String, message: String, error: String },
     /// Someone (maybe me) added (`true`) or removed a reaction.
     ReactionChanged(bool, Reaction),
+    /// The server refused my status change.
+    StatusFailed(String),
     /// Presence answers and live changes: (user id, status text).
     Statuses(Vec<(String, String)>),
     /// Someone is typing in a channel (channel id, user id, when the event arrived).
@@ -333,6 +337,12 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
             out.send(Evt::Members(t.clone(), c.members(&t)?));
         }
         Cmd::Read(ch) => c.mark_read(&ch)?,
+        Cmd::SetStatus(me, status) => {
+            // not through `?`: a refused status must not reset the busy flags of a send or a page load that is in flight
+            if let Err(e) = c.set_status(&me, &status) {
+                out.send(Evt::StatusFailed(e.to_string()));
+            }
+        }
         Cmd::Statuses(ids) => {
             // best effort, on its own thread: a failure must neither show an error nor cancel a real action, nor wait behind an upload
             let (c, out) = (c.clone(), out.clone());
@@ -1193,6 +1203,8 @@ struct App {
     attachments: Vec<(std::path::PathBuf, String, u64)>,
     /// Attachments of other channels (like drafts), and how many file sends are still uploading.
     attach_stash: HashMap<String, Vec<(std::path::PathBuf, String, u64)>>,
+    /// When I last chose a status myself (an answer that was already on its way must not undo it).
+    my_status_set: Option<std::time::Instant>,
     /// Presence of the people I have direct messages with (and anyone the server tells us about, bounded), and when I last asked.
     presence: HashMap<String, Presence>,
     presence_asked: f64,
@@ -1332,6 +1344,7 @@ impl App {
             search: None,
             attachments: Vec::new(),
             attach_stash: HashMap::new(),
+            my_status_set: None,
             presence: HashMap::new(),
             presence_asked: -1000.0,
             typing: HashMap::new(),
@@ -2124,7 +2137,15 @@ impl App {
                     }
                 }
                 Evt::ReactionChanged(add, r) => self.apply_reaction_everywhere(&r, add),
+                Evt::StatusFailed(e) => {
+                    self.status = format!("Could not change your status: {e}");
+                    self.my_status_set = None;
+                    self.presence_asked = -1000.0; // ask now so the dot shows the real one
+                }
                 Evt::Statuses(list) => {
+                    let mine_recent = self.my_status_set.is_some_and(|t| t.elapsed().as_secs() < 5);
+                    let me = self.my_id().to_string();
+                    let list: Vec<_> = list.into_iter().filter(|(u, _)| !(mine_recent && *u == me)).collect(); // an older answer must not undo my click
                     let polled = list.len() > 1; // a poll answer (more than one person) is always kept; single live changes are bounded
                     for (user, status) in list {
                         if polled || self.presence.len() < 2000 || self.presence.contains_key(&user) {
@@ -2525,11 +2546,44 @@ impl App {
             ui.painter().hline(foot.x_range(), foot.top(), Stroke::new(1.0, BORDER));
             let name = self.me.as_ref().map_or("", |m| m.username.as_str());
             let a = egui::Rect::from_min_size(foot.left_top() + vec2(14.0, 12.0), vec2(28.0, 28.0));
+            let mut new_status: Option<&str> = None;
             if !self.avatars.contains_key(self.my_id()) {
                 self.want_avatars.borrow_mut().push(self.my_id().to_string());
             }
             avatar_at(ui, a, self.my_id(), name, avatar_texture(&self.avatars, self.my_id()));
+            // my own presence: a dot on the picture that opens a small menu
+            let mine = self.presence.get(self.my_id()).copied().unwrap_or(Presence::Online);
+            let dot = a.right_bottom() - vec2(3.0, 3.0);
+            let (fill, label) = match mine {
+                Presence::Online => (Color32::from_rgb(0x4c, 0xc3, 0x6b), "Online"),
+                Presence::Away => (Color32::from_rgb(0xe0, 0xa8, 0x3a), "Away"),
+                Presence::Dnd => (Color32::from_rgb(0xe0, 0x5a, 0x5a), "Do not disturb"),
+                Presence::Offline => (FAINT, "Offline"),
+            };
+            ui.painter().circle_filled(dot, 6.0, PANEL);
+            if mine == Presence::Offline {
+                ui.painter().circle_stroke(dot, 4.0, Stroke::new(1.5, fill));
+            } else {
+                ui.painter().circle_filled(dot, 4.5, fill);
+            }
+            let hit = egui::Rect::from_center_size(dot, vec2(18.0, 18.0));
+            let r = ui.interact(hit, ui.make_persistent_id("my-status"), Sense::click()).on_hover_text(format!("{label}. Click to change"));
+            if self.me.is_some() {
+              egui::Popup::menu(&r).show(|ui| {
+                for (text, value) in [("Online", "online"), ("Away", "away"), ("Do not disturb", "dnd"), ("Offline", "offline")] {
+                    if ui.button(text).clicked() {
+                        new_status = Some(value);
+                    }
+                }
+              });
+            }
             ui.painter().text(foot.left_center() + vec2(52.0, 0.0), Align2::LEFT_CENTER, name, FontId::proportional(13.0), TEXT);
+            if let Some(s) = new_status {
+                self.my_status_set = Some(std::time::Instant::now());
+                self.presence.insert(self.my_id().to_string(), Presence::parse(s)); // shown at once; the server's answer or a refresh corrects it
+                let me = self.my_id().to_string();
+                self.cmd(Cmd::SetStatus(me, s.to_string()));
+            }
             let out_btn = egui::Button::new(RichText::new("Sign out").size(12.0).color(FAINT)).frame(false);
             if ui.put(egui::Rect::from_min_size(foot.right_top() + vec2(-86.0, 13.0), vec2(72.0, 26.0)), out_btn).clicked() {
                 sign_out = true;
@@ -2880,7 +2934,7 @@ impl App {
         if self.now - self.presence_asked > 60.0 && !self.channels.is_empty() {
             self.presence_asked = self.now;
             let me = self.my_id().to_string();
-            let ids: Vec<String> = self.channels.iter().filter(|c| c.kind == "D").filter_map(|c| dm_other(&c.name, &me)).map(String::from).take(500).collect();
+            let ids: Vec<String> = std::iter::once(me.as_str()).chain(self.channels.iter().filter(|c| c.kind == "D").filter_map(|c| dm_other(&c.name, &me))).map(String::from).take(500).collect(); // me and 499 partners
             if !ids.is_empty() {
                 self.cmd(Cmd::Statuses(ids));
             }
