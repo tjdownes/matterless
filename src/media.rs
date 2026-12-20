@@ -61,6 +61,98 @@ pub fn decode(bytes: &[u8], lim: &Limits) -> Result<Rgba, String> {
     Ok(Rgba { width: small.width() as usize, height: small.height() as usize, data: small.into_raw() })
 }
 
+/// An animated GIF: its frames (all the same size) and how long each one shows, in milliseconds.
+pub struct Animation {
+    pub frames: Vec<(Rgba, u32)>,
+}
+
+/// Largest GIF file we fetch and decode.
+pub const GIF_MAX_BYTES: u64 = 8 << 20;
+const GIF_MAX_SIDE: u32 = 2048;
+const GIF_MAX_FRAMES: usize = 150;
+/// All the decoded frames together stay below this many bytes (the pictures are shrunk to fit).
+const GIF_MAX_TOTAL: u64 = 32 << 20;
+const GIF_OUT_SIDE: u32 = 480;
+const GIF_MIN_SIDE: u32 = 96;
+
+/// The side that keeps `frames` pictures of that size within `GIF_MAX_TOTAL`, between a floor and `GIF_OUT_SIDE`.
+fn gif_side(frames: usize) -> u32 {
+    let per_frame = GIF_MAX_TOTAL as f64 / (frames.max(1) as f64 * 4.0);
+    (per_frame.sqrt() as u32).clamp(GIF_MIN_SIDE, GIF_OUT_SIDE)
+}
+
+/// How long a GIF frame shows: browsers treat anything under 20 ms as 100 ms; the longest we honour is 10 s.
+fn gif_delay_ms(numer: u32, denom: u32) -> u32 {
+    let ms = numer.checked_div(denom).unwrap_or(100);
+    if ms < 20 { 100 } else { ms.min(10_000) }
+}
+
+/// Decode an animated GIF with hard limits (file size, canvas size, frame count, total memory). A one-frame GIF is fine: it is just a picture.
+pub fn decode_gif(bytes: &[u8]) -> Result<Animation, String> {
+    use image::{AnimationDecoder, ImageDecoder};
+    if bytes.is_empty() || bytes.len() as u64 > GIF_MAX_BYTES {
+        return Err("GIF is empty or too large".into());
+    }
+    let mut dec = image::codecs::gif::GifDecoder::new(Cursor::new(bytes)).map_err(|e| e.to_string())?;
+    let (w, h) = dec.dimensions();
+    if w == 0 || h == 0 || w > GIF_MAX_SIDE || h > GIF_MAX_SIDE {
+        return Err("GIF canvas is too large".into());
+    }
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(GIF_MAX_SIDE);
+    limits.max_image_height = Some(GIF_MAX_SIDE);
+    limits.max_alloc = Some(96 << 20);
+    dec.set_limits(limits).map_err(|e| e.to_string())?;
+    // every frame the decoder gives is a full canvas (up to 16 MB): shrink each one at once, so the peak is the shrunk frames
+    // plus one canvas, not 150 canvases
+    let mut raw: Vec<(image::RgbaImage, u32)> = Vec::new();
+    for frame in dec.into_frames().take(GIF_MAX_FRAMES) {
+        let frame = frame.map_err(|e| e.to_string())?;
+        let (n, d) = frame.delay().numer_denom_ms();
+        raw.push((shrink(frame.into_buffer(), GIF_OUT_SIDE), gif_delay_ms(n, d)));
+    }
+    if raw.is_empty() {
+        return Err("GIF has no frames".into());
+    }
+    // then as small as the whole animation needs to stay within the memory budget
+    let side = gif_side(raw.len());
+    let frames = raw
+        .into_iter()
+        .map(|(img, ms)| {
+            let img = shrink(img, side);
+            (Rgba { width: img.width() as usize, height: img.height() as usize, data: img.into_raw() }, ms)
+        })
+        .collect();
+    Ok(Animation { frames })
+}
+
+/// Shrink a picture to fit `side` pixels (never enlarge it).
+fn shrink(img: image::RgbaImage, side: u32) -> image::RgbaImage {
+    if img.width() <= side && img.height() <= side {
+        return img;
+    }
+    let k = f64::from(side) / f64::from(img.width().max(img.height()));
+    let (nw, nh) = (((f64::from(img.width()) * k) as u32).max(1), ((f64::from(img.height()) * k) as u32).max(1));
+    image::imageops::resize(&img, nw, nh, image::imageops::FilterType::Triangle)
+}
+
+/// Which frame shows `t` seconds after the animation began (it loops), and how long until the next one: `delays` in milliseconds.
+pub fn frame_at(delays: &[u32], t: f64) -> (usize, f64) {
+    let total: f64 = delays.iter().map(|d| f64::from(*d)).sum::<f64>() / 1000.0;
+    if delays.is_empty() || total <= 0.0 {
+        return (0, 1.0);
+    }
+    let mut at = t.max(0.0) % total;
+    for (i, d) in delays.iter().enumerate() {
+        let d = f64::from(*d) / 1000.0;
+        if at < d {
+            return (i, d - at);
+        }
+        at -= d;
+    }
+    (delays.len() - 1, 0.1)
+}
+
 /// The size to draw a picture at: scaled to fit inside `max_w` x `max_h`, keeping the aspect ratio, never enlarged beyond its own size
 /// (and at least 1 px). The width and height come from the server, so they are
 /// untrusted: zero, negative or absurd values give a fixed placeholder shape instead of a huge or invalid area.
@@ -87,6 +179,78 @@ pub fn human_size(bytes: i64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A tiny two-frame GIF made by hand: 2x2, red then blue, 100 ms each.
+    fn gif_two_frames() -> Vec<u8> {
+        let mut out = Vec::new();
+        {
+            let mut enc = image::codecs::gif::GifEncoder::new(&mut out);
+            for color in [[255u8, 0, 0, 255], [0, 0, 255, 255]] {
+                let img = image::RgbaImage::from_pixel(2, 2, image::Rgba(color));
+                let frame = image::Frame::from_parts(img, 0, 0, image::Delay::from_numer_denom_ms(100, 1));
+                enc.encode_frame(frame).unwrap();
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn a_gif_decodes_into_frames_with_delays() {
+        let a = decode_gif(&gif_two_frames()).unwrap();
+        assert_eq!(a.frames.len(), 2);
+        assert_eq!((a.frames[0].0.width, a.frames[0].0.height, a.frames[0].1), (2, 2, 100));
+        assert_eq!(&a.frames[0].0.data[..4], &[255, 0, 0, 255]);
+        assert_eq!(&a.frames[1].0.data[..4], &[0, 0, 255, 255]);
+    }
+
+    #[test]
+    fn a_big_canvas_gif_is_shrunk_frame_by_frame() {
+        // 1024x1024, 30 frames: every frame ends up within the output side, memory use stays small
+        let mut out = Vec::new();
+        {
+            let mut enc = image::codecs::gif::GifEncoder::new(&mut out);
+            for i in 0..30u8 {
+                let img = image::RgbaImage::from_pixel(1024, 1024, image::Rgba([i * 8, 0, 0, 255]));
+                enc.encode_frame(image::Frame::from_parts(img, 0, 0, image::Delay::from_numer_denom_ms(50, 1))).unwrap();
+            }
+        }
+        let a = decode_gif(&out).unwrap();
+        assert_eq!(a.frames.len(), 30);
+        assert!(a.frames.iter().all(|(f, ms)| f.width <= GIF_OUT_SIDE as usize && f.height <= GIF_OUT_SIDE as usize && *ms == 50));
+    }
+
+    #[test]
+    fn hostile_gifs_are_refused_not_crashed() {
+        assert!(decode_gif(&[]).is_err());
+        assert!(decode_gif(b"GIF89a").is_err());
+        assert!(decode_gif(b"not a gif at all").is_err());
+        let mut cut = gif_two_frames();
+        cut.truncate(cut.len() / 2);
+        let _ = decode_gif(&cut); // must not panic
+        assert!(decode_gif(&vec![0u8; (GIF_MAX_BYTES + 1) as usize]).is_err());
+    }
+
+    #[test]
+    fn gif_memory_and_timing_rules() {
+        assert_eq!(gif_side(1), GIF_OUT_SIDE);
+        assert!(gif_side(150) < GIF_OUT_SIDE && gif_side(150) >= GIF_MIN_SIDE);
+        assert_eq!(gif_side(100_000), GIF_MIN_SIDE);
+        assert!(u64::from(gif_side(150)).pow(2) * 4 * 150 <= GIF_MAX_TOTAL);
+        assert_eq!((gif_delay_ms(0, 1), gif_delay_ms(10, 1), gif_delay_ms(50, 1), gif_delay_ms(1, 0), gif_delay_ms(999_999, 1)), (100, 100, 50, 100, 10_000));
+    }
+
+    #[test]
+    fn frames_are_picked_by_time_and_loop() {
+        let d = [100, 200, 100];
+        assert_eq!(frame_at(&d, 0.0).0, 0);
+        assert_eq!(frame_at(&d, 0.15).0, 1);
+        assert_eq!(frame_at(&d, 0.35).0, 2);
+        assert_eq!(frame_at(&d, 0.4).0, 0); // looped
+        assert!((frame_at(&d, 0.05).1 - 0.05).abs() < 1e-9);
+        assert_eq!(frame_at(&[], 3.0), (0, 1.0));
+        assert_eq!(frame_at(&d, -5.0).0, 0);
+    }
+
     use image::{ColorType, ImageEncoder, codecs::png::PngEncoder};
 
     fn png(w: u32, h: u32, color: ColorType, fill: u8) -> Vec<u8> {

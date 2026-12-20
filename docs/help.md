@@ -65,7 +65,7 @@ Type in the box at the bottom and press **Enter** (or click **Send**). Press **S
 
 ## Notifications
 
-You get a desktop notification when someone sends you a direct or group message or mentions you (`@yourname`, as a whole word), unless you are already looking at that channel with the window in front. The notification shows the sender and the first part of the message, so anyone who can see your screen or lock screen can read it; use **Alerts on/off** (bottom of the sidebar, saved between launches) to switch them off. At most one notification per channel appears every three seconds. The window title shows `(N) matterless` while N mentions are waiting.
+You get a desktop notification when someone sends you a direct or group message or mentions you (`@yourname`, as a whole word), unless you are already looking at that channel with the window in front. The notification shows the sender and the first part of the message, so anyone who can see your screen or lock screen can read it; use the **Alerts** switch (bottom of the sidebar, saved between launches) to switch them off. The bottom of the sidebar always stays in place: your picture and name (click for your profile; the dot sets your status), then the Alerts switch and **Sign out**. At most one notification per channel appears every three seconds. The window title shows `(N) matterless` while N mentions are waiting.
 
 Not mirrored from the server: `@channel`/`@here`, custom keywords, per-channel mute. On macOS, notifications from the development build (`cargo run`) are attributed to Finder, because the app has no bundle identity yet; a packaged app will carry its own name and icon. If notifications are blocked or unavailable, nothing appears and the app is otherwise unaffected. On Linux, message text is shown as plain text, never as links or formatting.
 
@@ -90,6 +90,14 @@ Emoji can be written as `:name:` using either the short GitHub-style name (`:rof
 Click a person's picture or name in a message (also in the thread panel) to open their profile card: picture, name, `@username`, nickname, position, email and presence. The server decides what you may see: a field it does not send (often the email) is simply not shown. **Message** opens the direct message, **Mention** puts `@username ` at the end of the message box in the open channel, **Copy @username** copies it. Esc closes the card. Mention always goes to the message box of the open channel, also when the card was opened from the thread panel.
 
 To edit your own profile, click your name at the bottom of the sidebar (or the status dot, then **Your profile...**) and change first name, last name, nickname or position, then **Save**. If the server refuses (some fields are locked when accounts come from LDAP or SSO) its reason is shown. Your picture is changed in the server's website; local time is not shown yet. Profile text from the server is shown as plain text, cleaned and cut to a sensible length.
+
+## The video player
+
+Click a video to open the player. Controls under the picture: play / pause (Space), back and forward 10 seconds (the Left and Right keys skip 5), the time, the seek bar (drag to scrub), a speaker button to mute and a volume slider, and full screen (or double-click the picture; Esc leaves full screen first and then closes the player). A click on the picture plays or pauses; the round button on the picture's corner closes the player.
+
+## Animated pictures
+
+GIF attachments play in the message list and in the larger view. matterless fetches the original file (at most 8 MB), plays at most the first 150 frames, and shrinks the frames (each as it is read) so they take at most about 32 MB together; the larger view shows the same shrunk frames, a little softer than a still. A GIF that is too big or damaged is shown as the server's still preview instead, and only a few animations are kept decoded at once.
 
 ## Presence dots
 

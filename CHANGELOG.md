@@ -4,6 +4,11 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+### Changed (UI polish)
+- **Video player**: standard controls drawn as icons: play/pause/replay, back and forward 10 seconds, time, volume slider with a mute speaker, full screen (also a double-click on the picture; Esc leaves it first), a close button on the picture, and a click on the picture plays or pauses.
+- **Animated GIFs** now show and play (in the message list and the larger view). The original file (at most 8 MB, 150 frames) is fetched and shrunk to fit memory; only the first 150 frames play; if it is too big or damaged the still preview is shown as before.
+- **Sidebar footer**: your picture, name and status are pinned to the bottom of the left panel; **Alerts** is now a switch; **Sign out** has its own place on the second row.
+
 ### Added (profiles)
 - Click a person's picture or name in the message list (or the thread panel) for a **profile card**: large picture, name, `@username`, nickname, position, email (only if the server shows it to you) and presence, with **Message** (opens the direct message), **Mention** (adds `@username ` to the message box) and **Copy @username**. Clicking your own name opens your profile instead.
 - **Your profile** (click your name at the bottom of the sidebar, or the status menu): edit first name, last name, nickname and position (`PUT /users/me/patch`, only the changed fields are sent). The server's reason is shown if it refuses. Changing the picture and local time on the card are not done.
