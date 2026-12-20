@@ -19,6 +19,8 @@ pub fn safe_id(id: &str) -> R<&str> {
     }
 }
 
+/// Longest server error text shown (characters): the status line is laid out every frame.
+pub const ERR_MAX: usize = 300;
 /// Most posts a pinned list keeps, and most saved-post ids kept from my preferences.
 pub const LIST_MAX: usize = 100;
 pub const FLAGS_MAX: usize = 5000;
@@ -419,7 +421,7 @@ impl Client {
         if !resp.status().is_success() {
             // Mattermost explains failures in a JSON body: {"id": "...", "message": "..."}
             let v: Value = resp.body_mut().read_json().unwrap_or_default();
-            return Err(format!("{}: {} ({})", resp.status(), v["message"].as_str().unwrap_or("login failed"), v["id"].as_str().unwrap_or("?")).into());
+            return Err(crate::clean_to(&format!("{}: {} ({})", resp.status(), v["message"].as_str().unwrap_or("login failed"), v["id"].as_str().unwrap_or("?")), ERR_MAX).into());
         }
         let token = resp.headers().get("Token").ok_or("no token in login response")?.to_str()?.to_string();
         Ok(Self { base, token, agent })
@@ -876,7 +878,7 @@ impl Client {
             return Ok(r);
         }
         let v: Value = r.body_mut().read_json().unwrap_or_default();
-        Err(format!("{}: {}", r.status(), v["message"].as_str().unwrap_or("the server refused the request")).into())
+        Err(crate::clean_to(&format!("{}: {}", r.status(), v["message"].as_str().unwrap_or("the server refused the request")), ERR_MAX).into()) // the server's words: one clean line
     }
 
     /// Change the text of one of my posts.
@@ -1655,6 +1657,13 @@ mod tests {
             }
         });
         url
+    }
+
+    #[test]
+    fn server_error_text_is_one_short_clean_line() {
+        let hostile = format!("500: a\u{202e}b\nc\u{200b}d{}", "x".repeat(10_000));
+        let shown = crate::clean_to(&hostile, crate::ERR_MAX);
+        assert!(shown.chars().count() <= crate::ERR_MAX + 1 && shown.starts_with("500: abcd") && !shown.contains(['\n', '\u{202e}', '\u{200b}']));
     }
 
     fn saved_names(dir: &std::path::Path) -> Vec<String> {

@@ -298,7 +298,7 @@ struct App {
     mfa: String,
     logged_in: bool,
     /// `mattermost://` links from outside the app (macOS Apple event), and the latest one that waits for a signed-in app.
-    ext_rx: Receiver<String>,
+    ext_inbox: extlink::Inbox,
     ext_pending: extlink::Pending,
     ext_focus: Option<std::time::Instant>,
     me: Option<Me>,
@@ -666,7 +666,7 @@ macro_rules! post_view {
 pub(crate) use post_view as view_of; // for `pins.rs`, declared before the macro (the module `post_view` has the same name)
 
 impl App {
-    fn new(ctx: egui::Context, ext_rx: Receiver<String>) -> Self {
+    fn new(ctx: egui::Context, ext_inbox: extlink::Inbox) -> Self {
         theme(&ctx);
         let (ctx_tx, rx) = channel();
         let (tx, cmd_rx) = channel();
@@ -686,7 +686,7 @@ impl App {
             pass: String::new(),
             mfa: String::new(),
             logged_in: false,
-            ext_rx,
+            ext_inbox,
             ext_pending: Default::default(),
             ext_focus: None,
             me: None,
@@ -1928,7 +1928,7 @@ impl App {
     /// click on such a link in a message: only this server's links open, any other host gets a status note).
     fn open_external_links(&mut self, ctx: &egui::Context) {
         let debug = std::env::var_os("MATTERLESS_DEBUG").is_some();
-        while let Ok(raw) = self.ext_rx.try_recv() {
+        if let Some(raw) = extlink::take_inbox(&self.ext_inbox) {
             let now = std::time::Instant::now();
             let ok = self.ext_pending.push(&raw, now);
             if debug {
@@ -2784,7 +2784,7 @@ impl App {
                 Evt::Err(e) => {
                     self.busy = false;
                     self.loading_older = None; // the request may have failed before reaching the server
-                    self.status = e;
+                    self.status = clean_to(&e, api::ERR_MAX); // every error text, whatever its source, is one clean short line before it is drawn
                 }
                 _ => {}
             }
@@ -3990,15 +3990,16 @@ fn main() -> eframe::Result {
     }
     let opts = eframe::NativeOptions { viewport, persist_window: true, ..Default::default() };
     // Before the event loop exists: a launch by link delivers its Apple event right after start-up, long before the first frame. The URLs
-    // wait in the channel; the window's context (for waking an idle app) is known later.
-    let (ext_tx, ext_rx) = channel();
+    // wait in a one-link slot; the window's context (for waking an idle app) is known later.
+    let ext_inbox = extlink::Inbox::default();
+    let inbox = ext_inbox.clone();
     let wake = Arc::new(std::sync::OnceLock::<egui::Context>::new());
     let wake2 = wake.clone();
     url_handler::install(move |u| {
         if std::env::var_os("MATTERLESS_DEBUG").is_some() {
             eprintln!("[matterless] open-URL event received ({} bytes)", u.len());
         }
-        let _ = ext_tx.send(u);
+        extlink::offer(&inbox, u);
         if let Some(ctx) = wake2.get() {
             ctx.request_repaint(); // wakes an idle (or hidden) app so `logic` runs
         }
@@ -4008,7 +4009,7 @@ fn main() -> eframe::Result {
         opts,
         Box::new(move |cc| {
             let _ = wake.set(cc.egui_ctx.clone());
-            Ok(Box::new(App::new(cc.egui_ctx.clone(), ext_rx)))
+            Ok(Box::new(App::new(cc.egui_ctx.clone(), ext_inbox)))
         }),
     )
 }

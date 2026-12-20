@@ -162,6 +162,13 @@ pub fn draw(ui: &mut egui::Ui, p: &Post, v: &PostView) {
                     }
                     match (title.is_empty(), url) {
                         (false, Some(u)) => {
+                            // the title is the third party's words: a title that names another site than the link goes to is asked about, like a message link
+                            if markdown::disguises(title, u) {
+                                let mut g = v.guard.borrow_mut();
+                                if g.len() < 4000 {
+                                    g.insert(u.clone(), title.clone());
+                                }
+                            }
                             ui.hyperlink_to(RichText::new(title).strong(), u);
                         }
                         (false, None) => {

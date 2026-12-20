@@ -10,6 +10,11 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ### Security (audit 2026-12-20, `docs/audits/2026-12-20-security-audit.md`)
 - Finding 3: on macOS the download (quarantine) flag is now set on the temporary file before it is renamed into place, so the final name never exists without it. If the flag cannot be set, **Open** is refused with a message in the status line (Save and Show in Finder still work, and Save says the file could not be marked).
+- Finding 13: server error text is cleaned (hidden and control characters removed) and cut to 300 characters, once where it is made (`explain`, sign-in) and once where it reaches the status line, so a hostile server cannot freeze the window with a huge message.
+- Finding 12: the "this link goes somewhere else" check now also catches link text that carries a login (`https://paypal.com@evil.example`) and text whose first word is an address followed by more words.
+- Finding 7: a link-preview card whose title names another site than the link goes to is asked about before it opens, like a link in a message.
+- Finding 4: an attached file is opened for upload with `O_NOFOLLOW`, so a path swapped for a link after attaching is refused.
+- Finding 5: links handed over by the system (`mattermost://`) wait in a single slot (newest wins) and anything over 2048 bytes is dropped at once, instead of an unbounded queue.
 
 ### Changed
 - The four big buttons at the top of the sidebar (Jump to, Threads, Browse channels, Saved messages) are one row of small icons (magnifier, speech bubbles, compass, bookmark) with an immediate tooltip naming each and its keys, a tint while its window is open, and the Threads unread count as a pill on its icon. The channel list gets the room. New setting Sidebar > **Show text labels on the top buttons** (off by default) puts a word under each icon (spec 067).
