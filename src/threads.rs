@@ -113,7 +113,7 @@ pub enum Act {
 /// Everything about collapsed reply threads that lives for one team of one session.
 #[derive(Default)]
 pub struct ThreadsState {
-    open: bool,
+    pub(crate) open: bool,
     rows: Vec<Row>,
     total_unread: i64,
     /// The first answer came (rows may still be empty).

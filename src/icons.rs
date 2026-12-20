@@ -30,6 +30,10 @@ pub enum Icon {
     Lock,
     Archive,
     People,
+    Search,
+    Threads,
+    Compass,
+    Bookmark,
 }
 
 impl From<format::Kind> for Icon {
@@ -186,10 +190,125 @@ pub fn paint(p: &Painter, rect: Rect, icon: Icon, color: Color32) {
             p.circle_stroke(at(12.0, 8.0), 3.5 * u, st);
             line(&arc((12.0, 21.0), 8.0, 195.0, 345.0));
         }
+        Icon::Search => {
+            p.circle_stroke(at(10.0, 10.0), 6.5 * u, st);
+            line(&[(15.0, 15.0), (21.0, 21.0)]);
+        }
+        Icon::Threads => {
+            // two speech bubbles: the front one whole, the one behind it showing its top left corner
+            line(&[(9.0, 14.0), (3.0, 14.0), (3.0, 3.5), (15.0, 3.5), (15.0, 9.0)]);
+            poly(&[(9.0, 9.0), (21.0, 9.0), (21.0, 18.0), (18.0, 18.0), (18.0, 21.5), (14.0, 18.0), (9.0, 18.0)]);
+        }
+        Icon::Compass => {
+            p.circle_stroke(at(12.0, 12.0), 9.0 * u, st);
+            poly(&[(15.5, 8.5), (13.2, 13.2), (8.5, 15.5), (10.8, 10.8)]);
+        }
+        Icon::Bookmark => {
+            poly(&[(6.0, 3.0), (18.0, 3.0), (18.0, 21.0), (12.0, 16.5), (6.0, 21.0)]);
+        }
         Icon::File => {
             line(&[(14.0, 3.0), (6.0, 3.0), (6.0, 21.0), (19.0, 21.0), (19.0, 8.0), (14.0, 3.0), (14.0, 8.0), (19.0, 8.0)]);
         }
     }
+}
+
+/// The four buttons under the team name (spec 067).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Top {
+    Jump,
+    Threads,
+    Browse,
+    Saved,
+}
+
+pub const TOPS: [Top; 4] = [Top::Jump, Top::Threads, Top::Browse, Top::Saved];
+
+/// The modifier key the shortcuts name on this platform.
+pub const MOD: &str = if cfg!(target_os = "macos") { "Cmd" } else { "Ctrl" };
+
+impl Top {
+    pub fn icon(self) -> Icon {
+        match self {
+            Top::Jump => Icon::Search,
+            Top::Threads => Icon::Threads,
+            Top::Browse => Icon::Compass,
+            Top::Saved => Icon::Bookmark,
+        }
+    }
+
+    /// The short word under the icon when the user asks for text labels.
+    pub fn short(self) -> &'static str {
+        match self {
+            Top::Jump => "Jump to",
+            Top::Threads => "Threads",
+            Top::Browse => "Browse",
+            Top::Saved => "Saved",
+        }
+    }
+
+    /// What a screen reader reads: the full name, and the unread count for Threads.
+    pub fn name(self, unread: i64) -> String {
+        match self {
+            Top::Jump => "Jump to…".into(),
+            Top::Threads if unread > 0 => format!("Threads, {unread} unread"),
+            Top::Threads => "Threads".into(),
+            Top::Browse => "Browse channels".into(),
+            Top::Saved => "Saved messages".into(),
+        }
+    }
+
+    /// The tooltip: the name and the keys (`m` is the modifier name, "Cmd" or "Ctrl").
+    pub fn tip(self, unread: i64, m: &str) -> String {
+        match self {
+            Top::Jump => format!("Jump to… ({m} K)"),
+            Top::Threads => self.name(unread),
+            Top::Browse => format!("Browse channels ({m}+Shift+L)"),
+            Top::Saved => format!("Saved messages ({m}+Shift+S)"),
+        }
+    }
+}
+
+/// The unread pill's text: nothing for none, "99+" above 99.
+pub fn badge_text(n: i64) -> Option<String> {
+    (n > 0).then(|| if n > 99 { "99+".into() } else { n.to_string() })
+}
+
+/// One of the four top buttons, `w` wide: the icon (with an unread pill), and under it the short label when `text` is on. The height
+/// depends only on `text`. `on`: its window is open. The tooltip shows at once, because the icon alone must be obvious.
+pub fn top_button(ui: &mut egui::Ui, which: Top, unread: i64, on: bool, text: bool, w: f32) -> egui::Response {
+    let (rect, r) = ui.allocate_exact_size(vec2(w, if text { 46.0 } else { 30.0 }), Sense::click());
+    let name = which.name(unread);
+    r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, &name));
+    if ui.is_rect_visible(rect) {
+        let p = ui.painter();
+        let hit = rect.shrink2(vec2(2.0, 0.0));
+        let fill = if on { pal().accent.gamma_multiply(0.22) } else if r.hovered() { pal().strong.gamma_multiply(0.10) } else { Color32::TRANSPARENT };
+        p.rect_filled(hit, 6, fill);
+        if r.has_focus() {
+            p.rect_stroke(hit.shrink(1.0), 6, Stroke::new(2.0, pal().accent), egui::StrokeKind::Inside);
+        }
+        let color = if on { pal().accent } else if r.hovered() { pal().text } else { pal().muted };
+        let icon_rect = Rect::from_center_size(egui::pos2(rect.center().x, rect.top() + 15.0), vec2(22.0, 22.0));
+        paint(p, icon_rect, which.icon(), color);
+        if text {
+            p.text(egui::pos2(rect.center().x, rect.bottom() - 9.0), Align2::CENTER_CENTER, which.short(), FontId::proportional(11.0), color);
+        }
+        if let (Top::Threads, Some(t)) = (which, badge_text(unread)) {
+            let galley = p.layout_no_wrap(t, FontId::proportional(9.5), pal().on_accent);
+            let pill = Rect::from_min_size(egui::pos2(icon_rect.right() - 6.0, rect.top() + 1.0), vec2((galley.size().x + 7.0).max(14.0), 13.0));
+            p.rect_filled(pill, 6.5, pal().accent);
+            p.galley(pill.center() - galley.size() / 2.0, galley, pal().on_accent);
+        }
+    }
+    if r.hovered() {
+        // egui reads the delay from the global style at the moment the tooltip is requested: zero for this one call, then back
+        let delay = ui.ctx().global_style().interaction.tooltip_delay;
+        ui.ctx().global_style_mut(|s| s.interaction.tooltip_delay = 0.0);
+        let r = r.on_hover_text(which.tip(unread, MOD));
+        ui.ctx().global_style_mut(|s| s.interaction.tooltip_delay = delay);
+        return r;
+    }
+    r
 }
 
 /// A square icon button. `on`: drawn pressed (a toggle that is on). Disabled ones look faint and do nothing. The tooltip says what
@@ -273,6 +392,21 @@ pub fn lead(kind: &str, archived: bool, label: &str, me: &str) -> Option<Lead> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn top_button_texts() {
+        assert_eq!(badge_text(0), None);
+        assert_eq!(badge_text(-1), None);
+        assert_eq!(badge_text(7).as_deref(), Some("7"));
+        assert_eq!(badge_text(99).as_deref(), Some("99"));
+        assert_eq!(badge_text(100).as_deref(), Some("99+"));
+        assert_eq!(Top::Threads.name(3), "Threads, 3 unread");
+        assert_eq!(Top::Threads.tip(0, "Cmd"), "Threads");
+        assert_eq!(Top::Jump.tip(0, "Ctrl"), "Jump to… (Ctrl K)");
+        assert_eq!(Top::Browse.tip(0, "Cmd"), "Browse channels (Cmd+Shift+L)");
+        assert_eq!(Top::Saved.tip(0, "Ctrl"), "Saved messages (Ctrl+Shift+S)");
+        assert_eq!(TOPS.map(Top::short), ["Jump to", "Threads", "Browse", "Saved"]);
+    }
 
     #[test]
     fn lead_by_kind() {
