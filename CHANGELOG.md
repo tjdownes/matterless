@@ -4,6 +4,9 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+### Sidebar pictures and icons (spec 065)
+- Each direct message row shows the person's round profile picture (their coloured initials until it loads, or if there is none) with the presence dot at its bottom right (green online, amber away, red do not disturb, hollow grey offline). Group messages show a round badge with the number of other people (9+ above 9); public channels a globe, private channels a lock, archived channels a box. Pictures are fetched only for the rows that are drawn, through the same picture loader as messages. A screen reader hears "direct message with Ann, online", "private channel ops" and so on. Settings > Sidebar > **Show profile pictures and icons in the sidebar** (on by default) goes back to the plain list.
+
 ### Jumbo emoji (spec 063)
 - A message that is only emoji (unicode, or `:name:` of a built-in or server emoji, with spaces or new lines between) is drawn about 2.2 times larger, like Mattermost. Server emoji show as their pictures there (animated ones too). Up to 27 emoji; any other text, a link, code, a mention, an unknown `:name:` or an attached file keeps the normal size. It follows the Text size setting. Main message list and thread panel only.
 ### Message box redesign (spec 062, bead mtl-y2k)

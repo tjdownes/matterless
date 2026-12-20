@@ -2280,11 +2280,22 @@ impl Presence {
 struct RowFlags {
     muted: bool,
     draft: bool,
+    /// Picture or icon in front of the name instead of the plain glyph (spec 065).
+    art: Option<RowArt>,
+}
+
+/// What `sidebar_row` needs to paint a row's lead: its kind, and for a direct message the picture (if loaded) and the fallback colour.
+#[derive(Clone, Copy)]
+struct RowArt {
+    lead: icons::Lead,
+    pic: Option<egui::TextureId>,
+    color: Color32,
+    muted: bool,
 }
 
 /// One 32px sidebar row, painted by hand to match the mock-up. True when clicked.
 fn sidebar_row(ui: &mut egui::Ui, label: &str, glyph: Glyph, active: bool, unread: bool, badge: i64, flags: RowFlags) -> egui::Response {
-    let RowFlags { muted, draft } = flags;
+    let RowFlags { muted, draft, art } = flags;
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::click());
     let presence = match glyph {
         Glyph::Person(Presence::Online) => ", online",
@@ -2293,22 +2304,33 @@ fn sidebar_row(ui: &mut egui::Ui, label: &str, glyph: Glyph, active: bool, unrea
         Glyph::Person(Presence::Offline) => ", offline",
         _ => "",
     };
+    let kind = match art.map(|a| a.lead) {
+        Some(icons::Lead::Person) => "direct message with ",
+        Some(icons::Lead::Group(_)) => "group message with ",
+        Some(icons::Lead::Icon(icons::Icon::Lock)) => "private channel ",
+        Some(icons::Lead::Icon(icons::Icon::Globe)) => "public channel ",
+        Some(icons::Lead::Icon(icons::Icon::Archive)) => "archived channel ",
+        _ => "",
+    };
     resp.widget_info(|| {
         let count = if badge > 0 { format!(", {badge} mentions") } else if unread { ", unread".into() } else { String::new() };
-        egui::WidgetInfo::selected(egui::Role::Button, true, active, format!("{label}{presence}{count}{}{}", if muted { ", muted" } else { "" }, if draft { ", draft" } else { "" }))
+        egui::WidgetInfo::selected(egui::Role::Button, true, active, format!("{kind}{label}{presence}{count}{}{}", if muted { ", muted" } else { "" }, if draft { ", draft" } else { "" }))
     });
     let bg = if active { pal().raised } else if resp.hovered() { pal().raised.gamma_multiply(0.5) } else { Color32::TRANSPARENT };
     let p = ui.painter_at(rect);
     p.rect_filled(rect, CornerRadius::same(6), bg);
     let c = rect.left_center() + vec2(18.0, 0.0);
-    match glyph {
-        Glyph::Hash => drop(p.text(c, Align2::CENTER_CENTER, "#", FontId::proportional(15.0), pal().faint)),
-        Glyph::Ring => drop(p.circle_stroke(c, 4.0, Stroke::new(1.5, pal().faint))),
-        Glyph::Dot => drop(p.circle_filled(c, 4.5, pal().faint)),
-        Glyph::Person(Presence::Online) => drop(p.circle_filled(c, 4.5, pal().online)),
-        Glyph::Person(Presence::Away) => drop(p.circle_filled(c, 4.5, pal().away)),
-        Glyph::Person(Presence::Dnd) => drop(p.circle_filled(c, 4.5, pal().busy)),
-        Glyph::Person(Presence::Offline) => drop(p.circle_stroke(c, 4.0, Stroke::new(1.5, pal().faint))),
+    match art {
+        Some(a) => paint_lead(ui, &p, c, a, label, glyph, if active { pal().raised } else if resp.hovered() { pal().raised.gamma_multiply(0.5) } else { pal().panel }),
+        None => match glyph {
+            Glyph::Hash => drop(p.text(c, Align2::CENTER_CENTER, "#", FontId::proportional(15.0), pal().faint)),
+            Glyph::Ring => drop(p.circle_stroke(c, 4.0, Stroke::new(1.5, pal().faint))),
+            Glyph::Dot => drop(p.circle_filled(c, 4.5, pal().faint)),
+            Glyph::Person(Presence::Online) => drop(p.circle_filled(c, 4.5, pal().online)),
+            Glyph::Person(Presence::Away) => drop(p.circle_filled(c, 4.5, pal().away)),
+            Glyph::Person(Presence::Dnd) => drop(p.circle_filled(c, 4.5, pal().busy)),
+            Glyph::Person(Presence::Offline) => drop(p.circle_stroke(c, 4.0, Stroke::new(1.5, pal().faint))),
+        },
     }
     let col = if active || (unread && (!muted || badge > 0)) { pal().text } else if muted { pal().faint } else { pal().muted };
     p.text(rect.left_center() + vec2(34.0, 0.0), Align2::LEFT_CENTER, label, FontId::proportional(14.0), col);
@@ -2333,6 +2355,39 @@ fn sidebar_row(ui: &mut egui::Ui, label: &str, glyph: Glyph, active: bool, unrea
         return resp.on_hover_text(what);
     }
     resp
+}
+
+/// A sidebar row's lead (spec 065): a 20 px round picture (initials on a colour until it loads) with the presence dot, a drawn icon,
+/// or the member count of a group. `ring` is the row's colour behind the dot.
+fn paint_lead(ui: &egui::Ui, p: &egui::Painter, c: egui::Pos2, art: RowArt, label: &str, glyph: Glyph, ring: Color32) {
+    let muted = art.muted;
+    let rect = egui::Rect::from_center_size(c, vec2(20.0, 20.0));
+    let ink = if muted { pal().faint.gamma_multiply(0.6) } else { pal().faint };
+    match art.lead {
+        icons::Lead::Icon(i) => icons::paint(p, egui::Rect::from_center_size(c, vec2(16.0, 16.0)), i, ink),
+        icons::Lead::Group(n) => {
+            p.circle_filled(c, 10.0, pal().raised);
+            p.text(c, Align2::CENTER_CENTER, if n > 9 { "9+".to_string() } else { n.to_string() }, FontId::proportional(11.0), ink);
+        }
+        icons::Lead::Dot => drop(p.circle_filled(c, 4.5, pal().faint)),
+        icons::Lead::Person => {
+            match art.pic {
+                Some(t) => egui::Image::new((t, rect.size())).corner_radius(10).tint(if muted { Color32::from_white_alpha(130) } else { Color32::WHITE }).paint_at(ui, rect),
+                None => {
+                    p.circle_filled(c, 10.0, art.color);
+                    p.text(c, Align2::CENTER_CENTER, initials(label), FontId::proportional(8.0), Color32::from_rgb(0x0d, 0x10, 0x14));
+                }
+            }
+            let dot = rect.right_bottom() - vec2(1.5, 1.5);
+            p.circle_filled(dot, 5.5, ring);
+            match glyph {
+                Glyph::Person(Presence::Online) => drop(p.circle_filled(dot, 4.0, pal().online)),
+                Glyph::Person(Presence::Away) => drop(p.circle_filled(dot, 4.0, pal().away)),
+                Glyph::Person(Presence::Dnd) => drop(p.circle_filled(dot, 4.0, pal().busy)),
+                _ => drop(p.circle_stroke(dot, 3.2, Stroke::new(1.4, pal().faint))),
+            }
+        }
+    }
 }
 
 fn section(ui: &mut egui::Ui, title: &str) {
@@ -6150,6 +6205,12 @@ fn main() -> eframe::Result {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn avatar_colour_is_stable_per_id() {
+        assert_eq!(avatar_color("abc"), avatar_color("abc"));
+        assert_eq!(avatar_color(""), AVATARS[0]);
+    }
 
     #[test]
     fn initials_from_names_and_usernames() {

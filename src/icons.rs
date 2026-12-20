@@ -26,6 +26,9 @@ pub enum Icon {
     Eye,
     Close,
     File,
+    Globe,
+    Lock,
+    Archive,
 }
 
 impl From<format::Kind> for Icon {
@@ -160,6 +163,24 @@ pub fn paint(p: &Painter, rect: Rect, icon: Icon, color: Color32) {
             line(&[(6.0, 6.0), (18.0, 18.0)]);
             line(&[(18.0, 6.0), (6.0, 18.0)]);
         }
+        Icon::Globe => {
+            p.circle_stroke(at(12.0, 12.0), 9.0 * u, st);
+            line(&[(3.0, 12.0), (21.0, 12.0)]);
+            line(&arc((12.0, 12.0), 9.0, -90.0, 90.0).into_iter().map(|(x, y)| (12.0 + (x - 12.0) * 0.45, y)).collect::<Vec<_>>());
+            line(&arc((12.0, 12.0), 9.0, 90.0, 270.0).into_iter().map(|(x, y)| (12.0 + (x - 12.0) * 0.45, y)).collect::<Vec<_>>());
+        }
+        Icon::Lock => {
+            poly(&[(5.5, 11.0), (18.5, 11.0), (18.5, 21.0), (5.5, 21.0)]);
+            let mut hook = vec![(8.5, 11.0), (8.5, 8.0)];
+            hook.extend(arc((12.0, 8.0), 3.5, 180.0, 360.0));
+            hook.push((15.5, 11.0));
+            line(&hook);
+        }
+        Icon::Archive => {
+            poly(&[(3.0, 4.0), (21.0, 4.0), (21.0, 9.0), (3.0, 9.0)]);
+            line(&[(5.0, 9.0), (5.0, 20.0), (19.0, 20.0), (19.0, 9.0)]);
+            line(&[(10.0, 13.0), (14.0, 13.0)]);
+        }
         Icon::File => {
             line(&[(14.0, 3.0), (6.0, 3.0), (6.0, 21.0), (19.0, 21.0), (19.0, 8.0), (14.0, 3.0), (14.0, 8.0), (19.0, 8.0)]);
         }
@@ -198,4 +219,42 @@ pub fn send_button(ui: &mut egui::Ui, enabled: bool, tip: &str) -> egui::Respons
         paint(p, rect.shrink(8.0), Icon::Send, if enabled { pal().on_accent } else { pal().faint });
     }
     if tip.is_empty() { r } else { r.on_hover_text(tip) }
+}
+
+/// What a sidebar row shows in front of its name (spec 065).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Lead {
+    Icon(Icon),
+    /// A group message with this many other people (the badge shows at most 9).
+    Group(usize),
+    /// A direct message: the person's picture and presence.
+    Person,
+    Dot,
+}
+
+/// The lead of a channel row: public globe, private lock, archived box (either kind), people for direct and group messages.
+pub fn lead(kind: &str, archived: bool, label: &str) -> Lead {
+    match kind {
+        _ if archived => Lead::Icon(Icon::Archive),
+        "O" => Lead::Icon(Icon::Globe),
+        "P" => Lead::Icon(Icon::Lock),
+        "D" => Lead::Person,
+        "G" => Lead::Group(label.split(',').count()), // "ann, bob, cy": the names of the others
+        _ => Lead::Dot,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lead_by_kind() {
+        assert_eq!(lead("O", false, "town"), Lead::Icon(Icon::Globe));
+        assert_eq!(lead("P", false, "ops"), Lead::Icon(Icon::Lock));
+        assert_eq!(lead("P", true, "ops"), Lead::Icon(Icon::Archive));
+        assert_eq!(lead("D", false, "ann"), Lead::Person);
+        assert_eq!(lead("G", false, "ann, bob, cy"), Lead::Group(3));
+        assert_eq!(lead("?", false, "x"), Lead::Dot);
+    }
 }
