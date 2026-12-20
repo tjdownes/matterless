@@ -8,6 +8,7 @@ mod details;
 mod audio;
 mod commands;
 mod complete;
+mod custom_emoji;
 mod emoji;
 mod favorites;
 mod markdown;
@@ -119,6 +120,8 @@ enum Cmd {
     CommandList(String),
     /// Run a slash command typed in a channel or a thread (`root` is "" in a channel).
     Command { team: String, channel: String, root: String, command: String },
+    /// Read the server's custom emoji list (once per session; again when the picker finds it failed).
+    CustomEmoji,
 }
 
 enum Evt {
@@ -137,6 +140,8 @@ enum Evt {
     VideoBytes(String, Result<Arc<Vec<u8>>, String>),
     /// A video's poster frame and length (the length is sent first, the poster follows as `Picture`).
     VideoLength(String, i64),
+    /// The server's custom emoji list, or the server's reason it could not be read.
+    CustomEmoji(Result<Vec<custom_emoji::Emoji>, String>),
     /// A post changed text (our own edit, or anyone's, live).
     PostEdited(Post),
     /// (post id, thread root id or "" when not known)
@@ -251,6 +256,8 @@ struct Session {
     media_pictures: Sender<Key>,
     /// Videos are big downloads and slow decodes: their own thread, so pictures never wait behind them.
     media_video: Sender<Key>,
+    /// Custom emoji pictures: small, and never queued behind big pictures.
+    media_emoji: Sender<Key>,
     /// The video the player wants (it must not wait behind posters).
     play_video: Sender<String>,
 }
@@ -328,6 +335,7 @@ fn spawn_media_thread(c: Client, out: Out, stop: Arc<AtomicBool>, cache: VideoCa
             let fetch = |key: &Key| match key {
                 Key::Avatar(id) => c.avatar(id),
                 Key::Picture(id) => c.file_preview(id),
+                Key::Emoji(id) => c.emoji_image(id),
                 Key::Video(id) => c.file_bytes(id, video::MAX_PREVIEW_BYTES),
             };
             let fetched = fetch(&key).or_else(|e| {
@@ -340,6 +348,7 @@ fn spawn_media_thread(c: Client, out: Out, stop: Arc<AtomicBool>, cache: VideoCa
             let decode = |bytes: &[u8]| match &key {
                 Key::Avatar(_) => media::decode_avatar(bytes),
                 Key::Picture(_) => media::decode_picture(bytes),
+                Key::Emoji(_) => media::decode(bytes, &media::EMOJI),
                 Key::Video(id) => match video::poster(cache_video(&cache, id, bytes)) {
                     Ok(p) => {
                         out.send(Evt::VideoLength(id.clone(), p.duration_ms));
@@ -442,8 +451,9 @@ fn start_inner(c: Client, pat: bool, sess: &mut Option<Session>, out: &Out) -> R
     let media = spawn_media_thread(c.clone(), out.clone(), stop.clone(), cache.clone());
     let media_pictures = spawn_media_thread(c.clone(), out.clone(), stop.clone(), cache.clone());
     let media_video = spawn_media_thread(c.clone(), out.clone(), stop.clone(), cache.clone());
+    let media_emoji = spawn_media_thread(c.clone(), out.clone(), stop.clone(), cache.clone());
     let play_video = spawn_play_thread(c.clone(), out.clone(), stop.clone(), cache);
-    *sess = Some(Session { client: c, stop, pat, media, media_pictures, media_video, play_video });
+    *sess = Some(Session { client: c, stop, pat, media, media_pictures, media_video, media_emoji, play_video });
     Ok(())
 }
 
@@ -486,6 +496,7 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
                 Key::Avatar(_) => &session.media,
                 Key::Picture(_) => &session.media_pictures,
                 Key::Video(_) => &session.media_video,
+                Key::Emoji(_) => &session.media_emoji,
             };
             let _ = queue.send(key);
         }
@@ -577,6 +588,10 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
                 let result = c.flagged_posts(&team).map_err(|e| e.to_string());
                 out.send(Evt::SavedList { team, result });
             });
+        }
+        Cmd::CustomEmoji => {
+            let (c, out) = (c.clone(), out.clone());
+            thread::spawn(move || out.send(Evt::CustomEmoji(c.custom_emojis().map_err(|e| e.to_string()))));
         }
         Cmd::Recent => {
             let (c, out) = (c.clone(), out.clone());
@@ -994,6 +1009,32 @@ fn group_reactions(reactions: &[Reaction], me: &str) -> Vec<(String, usize, bool
     groups
 }
 
+/// The hover text of a reaction chip: `:name:  count`, the first `REACTORS_SHOWN` people (me as "You"; names are cleaned, as they come from
+/// the server) and "and N more"; also the ids of people whose names are not known yet (shown as "...").
+const REACTORS_SHOWN: usize = 10;
+fn reactors_text(name: &str, users: &[&str], me: &str, names: &HashMap<String, String>) -> (String, Vec<String>) {
+    let mut missing = vec![];
+    // I come first, so "You" is listed even when many others reacted before me
+    let ordered: Vec<&str> = users.iter().copied().filter(|u| *u == me).chain(users.iter().copied().filter(|u| *u != me)).collect();
+    let who: Vec<String> = ordered
+        .iter()
+        .take(REACTORS_SHOWN)
+        .map(|u| match names.get(*u) {
+            _ if *u == me => "You".to_string(),
+            Some(n) => clean_name(n),
+            None => {
+                missing.push(u.to_string());
+                "…".to_string()
+            }
+        })
+        .collect();
+    let mut text = format!(":{name}:  {}\n{}", users.len(), who.join(", "));
+    if users.len() > REACTORS_SHOWN {
+        text.push_str(&format!("\nand {} more", users.len() - REACTORS_SHOWN));
+    }
+    (text, missing)
+}
+
 /// Apply a reaction change to a list of posts. Idempotent (our own request and the live echo both arrive). Returns whether the post is here.
 fn apply_reaction(posts: &mut [Post], r: &Reaction, add: bool) -> bool {
     let Some(p) = posts.iter_mut().find(|p| p.id == r.post_id) else { return false };
@@ -1084,6 +1125,8 @@ struct PostView<'a> {
     permalink: Option<(&'a str, &'a str)>,
     /// The messages a jump has just arrived at (marked for a moment).
     reveal: Option<(&'a str, &'a str)>,
+    /// The server's custom emoji (reaction chips).
+    custom: &'a custom_emoji::State,
 }
 
 /// Draw one message. With `threads`, show the "N replies" chip and a Reply button on hover; returns the thread to open if one was clicked.
@@ -1101,18 +1144,33 @@ fn pictures_to_evict(ready: &[(String, u64)], max: usize, frame: u64, viewing: O
 }
 
 /// The reaction chips under a message: emoji and count, highlighted when I reacted; a click toggles mine.
-fn draw_reactions(ui: &mut egui::Ui, p: &Post, me: &str, action: &mut PostAction) {
+fn draw_reactions(ui: &mut egui::Ui, p: &Post, v: &PostView, ask: &mut Vec<String>, action: &mut PostAction) {
+    let me = v.me;
     let groups = group_reactions(&p.metadata.reactions, me);
     if groups.is_empty() {
         return;
     }
     ui.horizontal_wrapped(|ui| {
         for (name, count, mine) in groups {
-            // an emoji this app does not know (a custom one from the server) is shown by name
-            let glyph = emoji::lookup(&name).map_or_else(|| format!(":{name}:"), |e| e.glyph.clone());
+            // a custom emoji of the server is its picture once loaded; until then (and when it cannot be shown) it is shown by name
+            let std = emoji::lookup(&name);
+            let glyph = std.map_or_else(|| format!(":{name}:"), |e| e.glyph.clone());
             let (fill, edge) = if mine { (ACCENT.gamma_multiply(0.22), ACCENT) } else { (PANEL, BORDER) };
-            let chip = egui::Button::new(RichText::new(format!("{glyph} {count}")).size(13.0)).fill(fill).stroke(Stroke::new(1.0, edge)).corner_radius(10);
-            if ui.add(chip).on_hover_text(format!(":{name}:  {count}")).clicked() {
+            let label = |t: String| RichText::new(t).size(13.0);
+            let chip = match std.is_none().then(|| v.custom.texture(&name)).flatten() {
+                Some(t) => {
+                    let (w, h) = media::fit_size(t.resolution()[0] as i64, t.resolution()[1] as i64, 18.0, 18.0);
+                    egui::Button::image_and_text(egui::Image::new(t).fit_to_exact_size(vec2(w, h)), label(count.to_string()))
+                }
+                None => egui::Button::new(label(format!("{glyph} {count}"))),
+            };
+            let resp = ui.add(chip.fill(fill).stroke(Stroke::new(1.0, edge)).corner_radius(10)).on_hover_ui(|ui| {
+                let users: Vec<&str> = p.metadata.reactions.iter().filter(|r| r.emoji_name == name).map(|r| r.user_id.as_str()).collect();
+                let (text, missing) = reactors_text(&name, &users, me, v.names);
+                ask.extend(missing); // unknown names are looked up (once) when someone hovers
+                ui.label(text);
+            });
+            if resp.clicked() {
                 action.react = Some((p.id.clone(), name));
             }
         }
@@ -1306,7 +1364,7 @@ fn draw_post(ui: &mut egui::Ui, p: &Post, grouped: bool, v: &PostView, ask: &mut
                 });
             }
             draw_files(ui, p, v, &mut action);
-            draw_reactions(ui, p, v.me, &mut action);
+            draw_reactions(ui, p, v, ask, &mut action);
             if threads
                 && let Some(chip) = reply_chip(p)
                     && ui.add(egui::Label::new(RichText::new(chip).size(12.0).color(ACCENT)).sense(Sense::click())).clicked()
@@ -1526,6 +1584,8 @@ fn icon_dots(p: &egui::Painter, c: egui::Pos2, ink: Color32) {
 const MAX_POSTS: usize = 500;
 /// Attached pictures kept as textures (about 4 MB each at most).
 const MAX_PICTURES: usize = 16;
+/// Custom emoji pictures the picker asks for at once.
+const CUSTOM_SHOWN: usize = 48;
 
 fn when(ms: i64) -> Option<chrono::DateTime<Local>> {
     Local.timestamp_millis_opt(ms).single()
@@ -1611,6 +1671,8 @@ enum Key {
     Avatar(String),
     /// The preview of an attached image (by file id).
     Picture(String),
+    /// A custom emoji's picture (by emoji id).
+    Emoji(String),
     /// The poster frame of an attached video (by file id): fetched whole, decoded in the sandboxed helper process.
     Video(String),
 }
@@ -1785,6 +1847,8 @@ struct App {
     /// Autocomplete in the message box: the open suggestion list, and a word the user dismissed with Esc.
     comp: Option<Comp>,
     comp_dismissed: Option<complete::Token>,
+    /// The server's custom emoji and their pictures (spec 037).
+    custom: custom_emoji::State,
     /// Slash commands of this team and the answer of the last one (spec 033).
     cmdst: commands::State,
     uploading: usize,
@@ -1942,6 +2006,7 @@ impl App {
             typing_sent: (String::new(), -100.0),
             comp: None,
             comp_dismissed: None,
+            custom: Default::default(),
             cmdst: Default::default(),
             uploading: 0,
             reactions_in_flight: ReactionTracker::default(),
@@ -2039,6 +2104,7 @@ impl App {
         self.recent_top = recent::top(&[], 3);
         self.recent_loaded = false;
         self.recent_dirty = false;
+        self.custom = Default::default(); // drops the textures
         self.uploading = 0;
         self.reactions_in_flight = ReactionTracker::default();
         self.row_heights.clear();
@@ -2150,6 +2216,10 @@ impl App {
     fn show_picker(&mut self, ui: &mut egui::Ui) {
         let Some((post, mut query, mut needs_focus)) = self.picker.take() else { return };
         let mut chosen: Option<String> = None;
+        if needs_focus && self.custom.retry() {
+            self.cmd(Cmd::CustomEmoji); // the list failed earlier: try again now that someone looks at it
+        }
+        let custom = &self.custom;
         let resp = egui::Modal::new(ui.make_persistent_id("emoji_picker"))
             .frame(egui::Frame::new().fill(PANEL).stroke(Stroke::new(1.0, BORDER)).corner_radius(12).inner_margin(Margin::same(14)))
             .show(ui.ctx(), |ui| {
@@ -2175,6 +2245,32 @@ impl App {
                             }
                         }
                     });
+                    // the server's own emoji: the first few, or the name search hits (at most CUSTOM_SHOWN pictures are asked for)
+                    let found = if q.is_empty() { custom.first(CUSTOM_SHOWN) } else { custom.search(&q, CUSTOM_SHOWN) };
+                    if !found.is_empty() || custom.error().is_some() || (custom.loading() && q.is_empty()) {
+                        ui.add_space(6.0);
+                        ui.label(RichText::new("Custom").size(12.0).color(MUTED));
+                    }
+                    if let Some(e) = custom.error() {
+                        ui.label(RichText::new(format!("Custom emoji could not be loaded: {}", clean_name(e))).size(11.0).color(FAINT));
+                    } else if custom.loading() && q.is_empty() {
+                        ui.label(RichText::new("Loading...").size(11.0).color(FAINT));
+                    }
+                    ui.horizontal_wrapped(|ui| {
+                        for e in found {
+                            let tip = format!(":{}:", e.name);
+                            let btn = match custom.texture(&e.name) {
+                                Some(t) => {
+                                    let (w, h) = media::fit_size(t.resolution()[0] as i64, t.resolution()[1] as i64, 26.0, 26.0);
+                                    egui::Button::image(egui::Image::new(t).fit_to_exact_size(vec2(w, h)))
+                                }
+                                None => egui::Button::new(RichText::new("…").size(14.0).color(FAINT)), // loading, or no picture (an animated GIF): hover shows the name
+                            };
+                            if ui.add(btn.frame(false).min_size(vec2(34.0, 34.0))).on_hover_text(tip).clicked() {
+                                chosen = Some(e.name.clone());
+                            }
+                        }
+                    });
                 });
                 if q.is_empty() {
                     ui.label(RichText::new("Type to search every emoji").size(11.0).color(FAINT));
@@ -2185,6 +2281,9 @@ impl App {
             Some(_) => self.status = "That emoji cannot be used as a reaction.".into(),
             None if resp.should_close() => {}
             None => self.picker = Some((post, query, needs_focus)),
+        }
+        if self.custom.has_wants() {
+            ui.ctx().request_repaint(); // the pictures are asked for after this frame; make sure there is one
         }
     }
 
@@ -2723,6 +2822,11 @@ impl App {
                             let state = picture.map_or(PicState::Missing, |p| PicState::Ready(texture(format!("avatar-{id}"), p, &self.ctx)));
                             self.avatars.insert(id, state);
                         }
+                        Key::Emoji(id) if self.logged_in => {
+                            let t = picture.map(|p| texture(format!("emoji-{id}"), p, &self.ctx));
+                            self.custom.on_picture(id, t);
+                        }
+                        Key::Emoji(_) => {}
                         Key::Picture(id) | Key::Video(id) => {
                             let state = picture.map_or(PicState::Missing, |p| PicState::Ready(texture(format!("file-{id}"), p, &self.ctx)));
                             self.files.insert(id, state);
@@ -2734,6 +2838,8 @@ impl App {
                         p.on_bytes(&self.ctx, bytes);
                     }
                 }
+                Evt::CustomEmoji(r) if self.logged_in => self.custom.set_list(r),
+                Evt::CustomEmoji(_) => {}
                 Evt::VideoLength(id, ms) => {
                     self.video_len.insert(id, ms);
                 }
@@ -2890,6 +2996,10 @@ impl App {
                     self.load_flags();
                     self.load_favs();
                     self.cmd(Cmd::Recent);
+                    if self.custom.needs_load() {
+                        self.custom.started();
+                        self.cmd(Cmd::CustomEmoji);
+                    }
                     if !self.teams.is_empty() {
                         self.select_team(0);
                     }
@@ -3422,7 +3532,7 @@ impl App {
                 });
                 egui::ScrollArea::vertical().id_salt("thread_scroll").stick_to_bottom(true).auto_shrink(false).show(ui, |ui| {
                     egui::Frame::new().inner_margin(Margin::symmetric(18, 12)).show(ui, |ui| {
-                        let view = PostView { names: &self.names, me: &me_id, md: &self.md, prepared: &self.prepared, avatars: &self.avatars, want_avatars: &self.want_avatars, files: &self.files, want_files: &self.want_files, video_len: &self.video_len, video_ok: self.video_ok, seen_files: &self.seen_files, editing: &self.editing, flags: &self.pins.flags, recent: &self.recent_top, modal_open: sw_open, permalink: permalink::parts(&self.server, self.teams.get(self.team)), reveal: self.jump.as_ref().and_then(|j| j.mark(self.now)) };
+                        let view = PostView { names: &self.names, me: &me_id, md: &self.md, prepared: &self.prepared, avatars: &self.avatars, want_avatars: &self.want_avatars, files: &self.files, want_files: &self.want_files, video_len: &self.video_len, video_ok: self.video_ok, seen_files: &self.seen_files, editing: &self.editing, flags: &self.pins.flags, recent: &self.recent_top, modal_open: sw_open, permalink: permalink::parts(&self.server, self.teams.get(self.team)), reveal: self.jump.as_ref().and_then(|j| j.mark(self.now)), custom: &self.custom };
                         let mut prev: Option<&Post> = None;
                         for p in th.posts.iter().filter(|p| !p.is_system()) {
                             let grouped = prev.is_some_and(|q| q.user_id == p.user_id && p.create_at.saturating_sub(q.create_at) < 300_000);
@@ -3618,6 +3728,11 @@ impl App {
                                     let items = match t.kind {
                                         complete::Kind::Command => self.cmdst.suggest(&t.prefix),
                                         complete::Kind::Channel => self.channel_items(&t.prefix),
+                                        complete::Kind::Emoji => {
+                                            let std = complete::suggest(t.kind, &t.prefix, &people, specials, 6);
+                                            let custom = self.custom.suggest(&t.prefix, 6);
+                                            if custom.is_empty() { std } else { complete::merge_emoji(std, custom, &t.prefix, 6) } // the standard ranking is kept when there is nothing to merge
+                                        }
                                         _ => complete::suggest(t.kind, &t.prefix, &people, specials, 6),
                                     };
                                     (!items.is_empty()).then_some(Comp { token: t, cursor: c, items, sel: 0 })
@@ -3666,7 +3781,7 @@ impl App {
                 ui.centered_and_justified(|ui| ui.label(RichText::new("Pick a channel to start").size(18.0).color(MUTED)));
                 return;
             }
-            let view = PostView { names: &self.names, me: self.me.as_ref().map_or("", |m| m.id.as_str()), md: &self.md, prepared: &self.prepared, avatars: &self.avatars, want_avatars: &self.want_avatars, files: &self.files, want_files: &self.want_files, video_len: &self.video_len, video_ok: self.video_ok, seen_files: &self.seen_files, editing: &self.editing, flags: &self.pins.flags, recent: &self.recent_top, modal_open: self.switcher.is_some() || self.viewer.is_some() || self.confirm_delete.is_some() || self.picker.is_some() || self.search.is_some() || self.chan_modal() || self.pins_modal() || self.profile_modal() || self.player.is_some(), permalink: permalink::parts(&self.server, self.teams.get(self.team)), reveal: self.jump.as_ref().and_then(|j| j.mark(self.now)) };
+            let view = PostView { names: &self.names, me: self.me.as_ref().map_or("", |m| m.id.as_str()), md: &self.md, prepared: &self.prepared, avatars: &self.avatars, want_avatars: &self.want_avatars, files: &self.files, want_files: &self.want_files, video_len: &self.video_len, video_ok: self.video_ok, seen_files: &self.seen_files, editing: &self.editing, flags: &self.pins.flags, recent: &self.recent_top, modal_open: self.switcher.is_some() || self.viewer.is_some() || self.confirm_delete.is_some() || self.picker.is_some() || self.search.is_some() || self.chan_modal() || self.pins_modal() || self.profile_modal() || self.player.is_some(), permalink: permalink::parts(&self.server, self.teams.get(self.team)), reveal: self.jump.as_ref().and_then(|j| j.mark(self.now)), custom: &self.custom };
             let me_line = self.my_id().to_string();
             let line = self.unread_state.line;
             let shown = channel_posts(&self.posts);
@@ -3837,6 +3952,9 @@ impl App {
             self.file_last_drawn.insert(id, self.frame);
         }
         self.evict_pictures();
+        for id in self.custom.tick(self.frame) {
+            self.cmd(Cmd::Media(Key::Emoji(id)));
+        }
         if let Some(f) = view_image {
             if !self.files.contains_key(&f.id) {
                 self.want_files.borrow_mut().push((f.id.clone(), false));
@@ -4203,6 +4321,19 @@ mod tests {
         assert_eq!(Presence::parse("offline"), Presence::Offline);
         assert_eq!(Presence::parse("something new"), Presence::Offline);
         assert_eq!(Presence::parse(""), Presence::Offline);
+    }
+
+    #[test]
+    fn reactor_tooltip_names_up_to_ten_and_counts_the_rest() {
+        let names: HashMap<String, String> = [("u1", "alice"), ("u2", "bo\u{202E}b")].iter().map(|(a, b)| (a.to_string(), b.to_string())).collect();
+        let (t, missing) = reactors_text("+1", &["u1", "me", "u2", "u3"], "me", &names);
+        assert_eq!(t, ":+1:  4\nYou, alice, bob, …");
+        assert_eq!(missing, ["u3"]);
+        let many: Vec<String> = (0..13).map(|i| format!("x{i}")).collect();
+        let ids: Vec<&str> = many.iter().map(String::as_str).collect();
+        let (t, missing) = reactors_text("tada", &ids, "me", &names);
+        assert!(t.ends_with("\nand 3 more") && t.starts_with(":tada:  13\n"));
+        assert_eq!(missing.len(), 10); // only the ones shown are looked up
     }
 
     #[test]
