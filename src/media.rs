@@ -147,10 +147,17 @@ pub fn decode_gif(bytes: &[u8]) -> Result<Animation, String> {
     // every frame the decoder gives is a full canvas (up to 16 MB): shrink each one at once, so the peak is the shrunk frames
     // plus one canvas, not 150 canvases
     let mut raw: Vec<(image::RgbaImage, u32)> = Vec::new();
+    let mut cur = GIF_OUT_SIDE;
     for frame in dec.into_frames().take(GIF_MAX_FRAMES) {
         let frame = frame.map_err(|e| e.to_string())?;
         let (n, d) = frame.delay().numer_denom_ms();
-        raw.push((shrink(frame.into_buffer(), GIF_OUT_SIDE), gif_delay_ms(n, d)));
+        raw.push((shrink(frame.into_buffer(), cur), gif_delay_ms(n, d)));
+        // what is held never passes the budget: when it would, every frame so far goes to the side that fits twice as many (so this
+        // happens a few times, not at every frame)
+        if cur > gif_side(raw.len()) {
+            cur = gif_side((raw.len() * 2).min(GIF_MAX_FRAMES));
+            raw = raw.into_iter().map(|(img, ms)| (shrink(img, cur), ms)).collect();
+        }
     }
     if raw.is_empty() {
         return Err("GIF has no frames".into());
@@ -330,6 +337,22 @@ mod tests {
         let a = decode_gif(&out).unwrap();
         assert_eq!(a.frames.len(), 30);
         assert!(a.frames.iter().all(|(f, ms)| f.width <= GIF_OUT_SIDE as usize && f.height <= GIF_OUT_SIDE as usize && *ms == 50));
+    }
+
+    #[test]
+    fn a_long_gif_stays_within_the_memory_budget() {
+        let mut out = Vec::new();
+        {
+            let mut enc = image::codecs::gif::GifEncoder::new(&mut out);
+            for i in 0..GIF_MAX_FRAMES as u32 + 20 {
+                let img = image::RgbaImage::from_fn(480, 480, |x, y| image::Rgba([(x + i) as u8, y as u8, 7, 255]));
+                enc.encode_frame(image::Frame::from_parts(img, 0, 0, image::Delay::from_numer_denom_ms(40, 1))).unwrap();
+            }
+        }
+        let a = decode_gif(&out).unwrap();
+        assert_eq!(a.frames.len(), GIF_MAX_FRAMES);
+        let total: u64 = a.frames.iter().map(|(f, _)| f.data.len() as u64).sum();
+        assert!(total <= GIF_MAX_TOTAL, "{total} bytes");
     }
 
     #[test]

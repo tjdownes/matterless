@@ -444,9 +444,26 @@ pub fn safe_url(url: &str) -> bool {
     }
 }
 
-/// Drop any "open this URL" request that is not a safe web link. Call once per frame after drawing messages.
+/// The address as the opener should get it: the parsed, normalised form (tabs, newlines and control characters the parser drops are gone,
+/// so the opener sees exactly what `safe_url` checked), or None for anything that is not a safe web link.
+pub fn opener_url(url: &str) -> Option<String> {
+    safe_url(url).then(|| url::Url::parse(url).ok().map(String::from))?
+}
+
+/// Drop any "open this URL" request that is not a safe web link, and hand the others on in their normalised form. Call once per frame after drawing messages.
 pub fn filter_open_url(ctx: &eframe::egui::Context) {
-    ctx.output_mut(|o| o.commands.retain(|c| !matches!(c, eframe::egui::OutputCommand::OpenUrl(u) if !safe_url(&u.url))));
+    ctx.output_mut(|o| {
+        o.commands.retain_mut(|c| match c {
+            eframe::egui::OutputCommand::OpenUrl(u) => match opener_url(&u.url) {
+                Some(n) => {
+                    u.url = n;
+                    true
+                }
+                None => false,
+            },
+            _ => true,
+        })
+    });
 }
 
 #[cfg(test)]
@@ -459,6 +476,16 @@ mod tests {
 
     fn has_image(text: &str) -> bool {
         Parser::new_ext(text, opts()).any(|e| matches!(e, Event::Start(Tag::Image { .. })))
+    }
+
+    #[test]
+    fn the_opener_gets_the_normalised_address() {
+        assert_eq!(opener_url("https://example.com/a b").as_deref(), Some("https://example.com/a%20b"));
+        assert_eq!(opener_url("ht\ttps://exa\nmple.com/\tx").as_deref(), Some("https://example.com/x"));
+        assert_eq!(opener_url("\u{1}\u{2} https://example.com").as_deref(), Some("https://example.com/"));
+        assert_eq!(opener_url("HTTPS://EXAMPLE.com").as_deref(), Some("https://example.com/"));
+        assert_eq!(opener_url("javascript:alert(1)"), None);
+        assert_eq!(opener_url("https://a@evil.example/"), None);
     }
 
     #[test]
@@ -793,6 +820,19 @@ mod tests {
         assert_eq!(d("[bank.com][r]\n\n[r]: https://evil.example").len(), 1);
         // an image that was turned into a link is a link like any other
         assert_eq!(d("![bank.com](https://evil.example/x.png)").len(), 1);
+    }
+
+    #[test]
+    fn a_destination_with_percent_encoding_or_a_trailing_slash_is_still_matched() {
+        // the watched key is the destination exactly as the parser reports it, which is what the renderer hands to the opener
+        for dest in ["https://evil.example/a%20b/", "https://evil.example/p%C3%A4th?q=%2F#x", "https://evil.example", "https://evil.example/dir/"] {
+            let found = disguised_links(&prep(&format!("[bank.com]({dest})")));
+            assert_eq!(found.len(), 1, "{dest}");
+            let ctx = eframe::egui::Context::default();
+            let watched: std::collections::HashMap<String, String> = found.into_iter().collect();
+            ctx.output_mut(|o| o.commands.push(eframe::egui::OutputCommand::OpenUrl(eframe::egui::OpenUrl::new_tab(dest))));
+            assert!(take_disguised(&ctx, &watched, None).is_some(), "{dest}");
+        }
     }
 
     #[test]

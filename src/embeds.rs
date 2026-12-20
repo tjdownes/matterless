@@ -275,6 +275,8 @@ pub enum Plan {
     Fetch(String),
     /// Nothing is fetched until the user clicks (the "Load preview image" button).
     Ask,
+    /// Same, for a server without an image proxy: the click loads the picture straight from its site.
+    AskDirect,
     /// The server's proxy could not give it. `can_direct`: the host is on the allow-list for a direct load (a click).
     ProxyFailed { can_direct: bool },
     DirectFailed,
@@ -282,7 +284,8 @@ pub enum Plan {
 
 /// The state machine of a link picture, pure. `proxy` and `direct` are the states under the two keys; `proxy_click` and `direct_click`
 /// say whether the user chose a proxied or a direct load; `auto` loads through the proxy without a click, and straight from the image host if the proxy fails (YouTube cards).
-/// A direct load only ever starts from a click on an allow-listed host.
+/// A direct load never starts for an address that `direct_ok` refuses (only public `https` domain names); it starts by itself only for a YouTube card
+/// whose proxy failed, or when the server has no proxy and the user left "Load link pictures straight from their sites" on; otherwise from a click.
 pub fn plan(url: &str, proxy: Option<Pic>, direct: Option<Pic>, proxy_click: bool, direct_click: bool, auto: bool) -> Plan {
     let can_direct = direct_ok(url).is_some();
     match direct {
@@ -303,6 +306,18 @@ pub fn plan(url: &str, proxy: Option<Pic>, direct: Option<Pic>, proxy_click: boo
     }
 }
 
+/// The plan when the server has no image proxy. `auto_direct`: the setting "Load link pictures straight from their sites" (default on).
+pub fn plan_no_proxy(url: &str, direct: Option<Pic>, direct_click: bool, auto_direct: bool) -> Plan {
+    match direct {
+        Some(Pic::Ready) => Plan::Show(direct_key(url)),
+        Some(Pic::Loading) => Plan::Wait(direct_key(url)),
+        Some(Pic::Missing) => Plan::DirectFailed,
+        None if direct_ok(url).is_none() => Plan::ProxyFailed { can_direct: false },
+        None if auto_direct || direct_click => Plan::Fetch(direct_key(url)),
+        None => Plan::AskDirect,
+    }
+}
+
 fn pic_of(s: Option<&PicState>) -> Option<Pic> {
     s.map(|s| match s {
         PicState::Loading => Pic::Loading,
@@ -315,7 +330,7 @@ fn plan_for(v: &PostView, url: &str, auto: bool) -> Plan {
     let clicks = v.previews.borrow();
     if NO_PROXY.load(std::sync::atomic::Ordering::Relaxed) {
         // nothing to ask the proxy: go directly (a failed direct load stays failed until "Try again")
-        return plan(url, Some(Pic::Missing), pic_of(v.files.get(&direct_key(url))), true, clicks.contains(&direct_key(url)), true);
+        return plan_no_proxy(url, pic_of(v.files.get(&direct_key(url))), clicks.contains(&direct_key(url)), DIRECT_AUTO.load(std::sync::atomic::Ordering::Relaxed));
     }
     plan(url, pic_of(v.files.get(&key(url))), pic_of(v.files.get(&direct_key(url))), clicks.contains(url), clicks.contains(&direct_key(url)), auto)
 }
@@ -342,6 +357,13 @@ pub fn forget(url: &str, files: &mut HashMap<String, PicState>, clicks: &mut Has
 /// The server has no image proxy (`HasImageProxy` is false): link pictures load straight from their sites, like the official web app does.
 static NO_PROXY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// Mirrors `!Settings::ask_before_direct_pictures` for the drawing code.
+static DIRECT_AUTO: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+pub fn set_direct_auto(v: bool) {
+    DIRECT_AUTO.store(v, std::sync::atomic::Ordering::Relaxed);
+}
+
 pub fn set_no_proxy(v: bool) {
     NO_PROXY.store(v, std::sync::atomic::Ordering::Relaxed);
 }
@@ -350,7 +372,9 @@ static REASONS: std::sync::Mutex<Vec<(String, String)>> = std::sync::Mutex::new(
 
 pub fn note_failure(key: &str, why: &str) {
     if std::env::var_os("MATTERLESS_DEBUG").is_some() {
-        eprintln!("matterless: picture {key} failed: {why}"); // development aid: `MATTERLESS_DEBUG=1 cargo run`
+        // development aid: `MATTERLESS_DEBUG=1 cargo run`; the host only (an address is taken from message text)
+        let host = target_of(key).or_else(|| direct_target(key)).and_then(|t| url::Url::parse(t).ok()).and_then(|u| u.host_str().map(str::to_string));
+        eprintln!("matterless: picture from {} failed: {why}", host.as_deref().unwrap_or("(not a link)"));
     }
     let mut r = REASONS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     r.retain(|(k, _)| k != key);
@@ -426,6 +450,17 @@ fn picture(ui: &mut egui::Ui, v: &PostView, url: &str, w: i64, h: i64) {
                 let mut set = v.previews.borrow_mut();
                 if set.len() < MAX_ALLOWED {
                     set.insert(url.to_string());
+                }
+            }
+        }
+        Plan::AskDirect => {
+            let host = url::Url::parse(url).ok().and_then(|u| u.host_str().map(|h| clean_to(h, 60))).unwrap_or_default();
+            let r = ui.add_sized([w, h], egui::Button::new(RichText::new("Load preview image").color(pal().body)).fill(pal().panel).stroke(Stroke::new(1.0, pal().border)).corner_radius(8));
+            ui.label(RichText::new(format!("Your server has no image proxy: loaded straight from {host}, which will see your address.")).size(11.0).color(pal().faint));
+            if r.clicked() && !v.modal_open {
+                let mut set = v.previews.borrow_mut();
+                if set.len() < MAX_ALLOWED {
+                    set.insert(direct_key(url));
                 }
             }
         }
@@ -621,6 +656,18 @@ mod tests {
         assert_eq!((files.len(), clicks.len()), (1, 2));
         assert_eq!(plan(other, None, None, true, false, false), Plan::Fetch(key(other))); // a card picture refetches at once
         assert_eq!(plan(yt, None, None, false, false, true), Plan::Fetch(key(yt)));
+    }
+
+    #[test]
+    fn without_a_proxy_the_setting_decides_between_loading_and_asking() {
+        let u = "https://img.example.com/p.png";
+        assert_eq!(plan_no_proxy(u, None, false, true), Plan::Fetch(direct_key(u)));
+        assert_eq!(plan_no_proxy(u, None, false, false), Plan::AskDirect);
+        assert_eq!(plan_no_proxy(u, None, true, false), Plan::Fetch(direct_key(u)));
+        assert_eq!(plan_no_proxy(u, Some(Pic::Missing), true, true), Plan::DirectFailed);
+        assert_eq!(plan_no_proxy(u, Some(Pic::Ready), false, false), Plan::Show(direct_key(u)));
+        // an address that may not be loaded directly is never fetched, whatever the setting says
+        assert_eq!(plan_no_proxy("https://127.0.0.1/p.png", None, true, true), Plan::ProxyFailed { can_direct: false });
     }
 
     #[test]
