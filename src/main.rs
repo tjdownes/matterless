@@ -14,6 +14,7 @@ mod notify;
 mod player;
 mod recent;
 mod pins;
+mod unread;
 mod store;
 mod video;
 #[path = "video_proto.rs"]
@@ -22,6 +23,7 @@ use api::*;
 use channels::{ChanAct, ChanConfirm, ChanDlg};
 use favorites::{FavState, Section};
 use pins::PinState;
+use unread::UnreadState;
 use store::Config;
 use chrono::{Local, TimeZone};
 use eframe::egui::{self, Align2, Color32, CornerRadius, FontId, Margin, RichText, Sense, Stroke, StrokeKind, vec2};
@@ -55,6 +57,8 @@ enum Cmd {
     React { reaction: Reaction, add: bool },
     Users(Vec<String>),
     Read(String),
+    /// Make this message and the newer ones unread for me (my id, post id, its channel).
+    SetUnread { me: String, id: String, channel: String },
     /// Tell the server I am typing in this channel.
     Typing(String),
     /// Ask for the presence of these people.
@@ -142,6 +146,12 @@ enum Evt {
     Teams(Vec<Team>),
     Channels(String, Vec<Channel>),
     Members(String, Vec<Member>),
+    /// A channel was marked read: where my read mark stood before (None if the server did not say).
+    Viewed(String, Option<i64>),
+    /// My read mark of a channel moved back (live, from any device).
+    UnreadAt(String, UnreadAt),
+    /// "Mark as unread" ended: (post id, channel, where the read mark stands now or the server's reason).
+    UnreadResult { id: String, channel: String, result: Result<UnreadAt, String> },
     People(String, Vec<Me>),
     /// A pin or unpin request ended: `error` is the server's reason when it was refused.
     PinResult { id: String, pin: bool, error: Option<String> },
@@ -375,6 +385,7 @@ fn start_inner(c: Client, pat: bool, sess: &mut Option<Session>, out: &Out) -> R
                 WsEvent::PostDeleted(id, root) => o2.send(Evt::PostDeleted(id, root)),
                 WsEvent::Reaction(add, r) => o2.send(Evt::ReactionChanged(add, r)),
                 WsEvent::Status(u, s) => o2.send(Evt::Statuses(vec![(u, s)])),
+                WsEvent::Unread(c, at) => o2.send(Evt::UnreadAt(c, at)),
                 WsEvent::Typing(c, u) => o2.send(Evt::Typing(c, u, std::time::Instant::now())),
                 WsEvent::Reconnected => o2.send(Evt::Resync),
                 WsEvent::AuthFailed => o2.send(Evt::SessionEnded),
@@ -458,7 +469,15 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
             out.send(Evt::Channels(t.clone(), c.channels(&t)?));
             out.send(Evt::Members(t.clone(), c.members(&t)?));
         }
-        Cmd::Read(ch) => c.mark_read(&ch)?,
+        Cmd::Read(ch) => out.send(Evt::Viewed(ch.clone(), c.mark_read(&ch)?)),
+        // user-triggered: its own thread and its own failure event (a refusal must not reset the busy flags of a send or a page load)
+        Cmd::SetUnread { me, id, channel } => {
+            let (c, out) = (c.clone(), out.clone());
+            thread::spawn(move || {
+                let result = c.set_unread(&me, &id).map_err(|e| e.to_string());
+                out.send(Evt::UnreadResult { id, channel, result });
+            });
+        }
         Cmd::SetStatus(me, status) => {
             // not through `?`: a refused status must not reset the busy flags of a send or a page load that is in flight
             if let Err(e) = c.set_status(&me, &status) {
@@ -1014,6 +1033,8 @@ struct PostAction {
     /// Pin or unpin (toggle) / save or unsave (toggle) this message.
     pin: Option<String>,
     save: Option<String>,
+    /// Make this message and the newer ones unread.
+    unread: Option<String>,
 }
 
 /// File names come from other people: show them as plain text without control characters.
@@ -1325,6 +1346,9 @@ fn quick_bar(ui: &mut egui::Ui, p: &Post, rect: egui::Rect, v: &PostView, q: Qui
             if ui.button(if p.is_pinned { "Unpin from channel" } else { "Pin to channel" }).clicked() {
                 action.pin = Some(p.id.clone());
             }
+            if ui.button("Mark as unread").clicked() {
+                action.unread = Some(p.id.clone());
+            }
             if !p.message.is_empty() && ui.button("Copy text").clicked() {
                 ui.ctx().copy_text(p.message.clone());
             }
@@ -1509,6 +1533,18 @@ fn day_divider(ui: &mut egui::Ui, text: &str) {
     ui.painter().text(rect.center(), Align2::CENTER_CENTER, text, FontId::proportional(12.0), FAINT);
 }
 
+/// The "New messages" line: like a day divider, in the accent color.
+fn new_messages_line(ui: &mut egui::Ui) {
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 20.0), Sense::hover());
+    let font = FontId::proportional(12.0);
+    let w = ui.painter().layout_no_wrap("New messages".into(), font.clone(), ACCENT).size().x;
+    let (y, mid) = (rect.center().y, rect.center().x);
+    let line = Stroke::new(1.0, ACCENT);
+    ui.painter().line_segment([egui::pos2(rect.left(), y), egui::pos2(mid - w / 2.0 - 12.0, y)], line);
+    ui.painter().line_segment([egui::pos2(mid + w / 2.0 + 12.0, y), egui::pos2(rect.right(), y)], line);
+    ui.painter().text(rect.center(), Align2::CENTER_CENTER, "New messages", font, ACCENT);
+}
+
 fn field(ui: &mut egui::Ui, label: &str, text: &mut String, password: bool) -> egui::Response {
     ui.label(RichText::new(label).size(12.0).color(MUTED));
     let r = ui.add(egui::TextEdit::singleline(text).id_salt(label).password(password).desired_width(f32::INFINITY).margin(Margin::symmetric(12, 11)));
@@ -1592,6 +1628,8 @@ struct App {
     /// Pinned and saved messages: saved ids, the two list windows, requests in flight.
     pins: PinState,
     fav: FavState,
+    /// The "New messages" line and "Mark as unread" of the open channel (spec 028).
+    unread_state: UnreadState,
     confirm_chan: Option<ChanConfirm>,
     /// Files dropped on the window, waiting to be sent with the next message in this channel: path, name, size.
     attachments: Vec<(std::path::PathBuf, String, u64)>,
@@ -1751,6 +1789,7 @@ impl App {
             chans: None,
             pins: PinState::default(),
             fav: FavState::default(),
+            unread_state: UnreadState::default(),
             confirm_chan: None,
             attachments: Vec::new(),
             attach_stash: HashMap::new(),
@@ -1822,6 +1861,7 @@ impl App {
         self.current = None;
         self.posts.clear();
         self.unread.clear();
+        self.unread_state.reset(false);
         self.names.clear();
         self.asked.clear();
         self.switcher = None;
@@ -2158,6 +2198,7 @@ impl App {
         self.channels.clear();
         self.current = None;
         self.posts.clear();
+        self.unread_state.reset(false);
         self.cmd(Cmd::Channels(self.teams[i].id.clone()));
     }
 
@@ -2215,6 +2256,7 @@ impl App {
         self.history_known = false;
         self.post_cap = MAX_POSTS;
         self.unread.remove(&id);
+        self.unread_opened();
         self.cmd(Cmd::Read(id.clone()));
         self.cmd(Cmd::Posts(id));
     }
@@ -2412,7 +2454,12 @@ impl App {
         }
         if self.current.as_deref() == Some(&p.channel_id) {
             if !mine {
-                self.cmd(Cmd::Read(p.channel_id.clone()));
+                if self.unread_state.hold {
+                    let e = self.unread.entry(p.channel_id.clone()).or_default(); // marked unread by me: it stays unread, and grows
+                    e.0 = e.0.saturating_add(1);
+                } else {
+                    self.cmd(Cmd::Read(p.channel_id.clone()));
+                }
             }
             let hidden_in_thread = !p.root_id.is_empty() && self.posts.iter().any(|x| x.id == p.root_id);
             if !hidden_in_thread && !self.posts.iter().any(|x| x.id == p.id) {
@@ -2499,7 +2546,7 @@ impl App {
                         self.cmd(Cmd::Channels(t));
                     }
                     if let Some(ch) = self.current.clone() {
-                        self.cmd(Cmd::Read(ch.clone()));
+                        self.auto_read(&ch);
                         self.cmd(Cmd::Posts(ch));
                     }
                     if let Some(th) = &self.thread {
@@ -2729,6 +2776,7 @@ impl App {
                     // keep live posts that arrived while the list was loading, drop ones deleted while we were disconnected
                     let held = reconcile(std::mem::take(&mut self.posts), &p);
                     self.posts = merge_posts(p, held, self.post_cap);
+                    self.unread_posts_in();
                 }
                 // Only the answer to the request we are waiting for: a late page from before a channel switch would leave a hole.
                 Evt::Older(ch, before, p) if self.loading_older.as_deref() == Some(before.as_str()) && self.current.as_deref() == Some(&ch) => {
@@ -2763,7 +2811,8 @@ impl App {
                     self.unread.clear(); // rebuilt from the server, so reads on other devices are picked up
                     self.fav.apply_members(&ms);
                     self.load_favs(); // a retry after a failed first ask
-                    for m in ms.into_iter().filter(|m| self.current.as_deref() != Some(&m.channel_id)) {
+                    let held = self.unread_state.hold.then(|| self.current.clone()).flatten();
+                    for m in ms.into_iter().filter(|m| self.current.as_deref() != Some(&m.channel_id) || held.as_deref() == Some(&m.channel_id)) {
                         let chan = self.channels.iter().find(|c| c.id == m.channel_id);
                         let total = chan.map_or(0, |c| c.total_msg_count);
                         let is_dm = chan.is_some_and(|c| c.kind == "D" || c.kind == "G"); // the server counts every direct message as a mention
@@ -2773,6 +2822,9 @@ impl App {
                         }
                     }
                 }
+                Evt::Viewed(channel, prev) => self.on_viewed(&channel, prev),
+                Evt::UnreadAt(channel, at) => self.on_unread_at(&channel, at, false),
+                Evt::UnreadResult { id, channel, result } => self.on_unread_result(id, channel, result),
                 Evt::UploadDone => self.uploading = self.uploading.saturating_sub(1),
                 Evt::Posted(p) => self.on_posted(p, None),
                 Evt::PostedLive(p, kind) => self.on_posted(p, Some(kind)),
@@ -3416,7 +3468,16 @@ impl App {
                 return;
             }
             let view = PostView { names: &self.names, me: self.me.as_ref().map_or("", |m| m.id.as_str()), md: &self.md, prepared: &self.prepared, avatars: &self.avatars, want_avatars: &self.want_avatars, files: &self.files, want_files: &self.want_files, video_len: &self.video_len, video_ok: self.video_ok, seen_files: &self.seen_files, editing: &self.editing, flags: &self.pins.flags, recent: &self.recent_top, modal_open: self.switcher.is_some() || self.viewer.is_some() || self.confirm_delete.is_some() || self.picker.is_some() || self.search.is_some() || self.chan_modal() || self.pins_modal() || self.player.is_some() };
-            egui::ScrollArea::vertical().id_salt("channel_scroll").stick_to_bottom(true).auto_shrink(false).show(ui, |ui| {
+            let me_line = self.my_id().to_string();
+            let line = self.unread_state.line;
+            let shown = channel_posts(&self.posts);
+            let line_at = line.and_then(|l| unread::line_index(&shown, &me_line, l.boundary, l.mine));
+            let line_id = line_at.map(|n| shown[n].id.clone());
+            if line_id != self.unread_state.line_id {
+                self.row_heights.clear(); // the line is part of its row's height: cached heights are wrong once it moves
+                self.unread_state.line_id = line_id;
+            }
+            let scroll = egui::ScrollArea::vertical().id_salt("channel_scroll").stick_to_bottom(true).auto_shrink(false).show(ui, |ui| {
                 if self.more_history {
                     ui.vertical_centered(|ui| {
                         if self.loading_older.is_some() {
@@ -3433,7 +3494,7 @@ impl App {
                     self.row_heights.clear(); // heights depend on the width
                     self.row_width = ui.available_width();
                 }
-                for p in channel_posts(&self.posts) {
+                for (n, p) in shown.iter().copied().enumerate() {
                     let row_top = ui.cursor().top();
                     if let Some(&h) = self.row_heights.get(&p.id)
                         && (row_top + h < clip.top() - 400.0 || row_top > clip.bottom() + 400.0)
@@ -3449,14 +3510,35 @@ impl App {
                         day_divider(ui, &t.map(|d| d.format("%a, %b %-d").to_string()).unwrap_or_default());
                         ui.add_space(8.0);
                     }
-                    let grouped = !new_day && prev.is_some_and(|q| q.user_id == p.user_id && p.create_at.saturating_sub(q.create_at) < 300_000);
+                    if line_at == Some(n) {
+                        if std::mem::take(&mut self.unread_state.scroll) {
+                            ui.scroll_to_cursor(Some(egui::Align::TOP)); // the channel opened with unread messages: start at the first one
+                        }
+                        new_messages_line(ui);
+                        ui.add_space(4.0);
+                    }
+                    let grouped = !new_day && !(line_at == Some(n)) && prev.is_some_and(|q| q.user_id == p.user_id && p.create_at.saturating_sub(q.create_at) < 300_000);
                     // a stable id per post, so widget state (code-block scrolling, copy buttons) does not shift when rows are culled
                     actions.push(ui.push_id(&p.id, |ui| draw_post(ui, p, grouped, &view, &mut ask, true)).inner);
                     ui.add_space(if grouped { 2.0 } else { 14.0 });
                     self.row_heights.insert(p.id.clone(), ui.cursor().top() - row_top);
                     prev = Some(p);
                 }
+                if std::mem::take(&mut self.unread_state.jump) {
+                    ui.scroll_to_cursor(Some(egui::Align::BOTTOM));
+                }
             });
+            // with a "New messages" line, a way back down once the list is not at the bottom
+            let at_bottom = scroll.state.unclamped_offset().y + scroll.inner_rect.height() >= scroll.content_size.y - 8.0;
+            if line_at.is_some() && !at_bottom {
+                let size = vec2(120.0, 28.0);
+                let rect = egui::Rect::from_min_size(egui::pos2(scroll.inner_rect.center().x - size.x / 2.0, scroll.inner_rect.bottom() - size.y - 10.0), size);
+                let btn = egui::Button::new(RichText::new("Jump to latest").color(ON_ACCENT).strong().size(12.5)).fill(ACCENT).corner_radius(14);
+                if ui.put(rect, btn).clicked() {
+                    self.unread_state.jump = true;
+                    ui.ctx().request_repaint();
+                }
+            }
         });
         for a in actions {
             if a.thread.is_some() {
@@ -3491,6 +3573,9 @@ impl App {
             }
             if let Some(post) = a.save {
                 self.toggle_save(post);
+            }
+            if let Some(post) = a.unread {
+                self.mark_unread(post);
             }
         }
         if load_older

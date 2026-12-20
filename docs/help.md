@@ -47,7 +47,9 @@ System notices (people joining or leaving, renames, header changes) are hidden.
 
 ## Unread messages
 
-Channels and direct messages with new messages move into **Unreads** and appear brighter. A teal number means you were mentioned, or it is a direct message. The count comes from the server when the app loads. For messages that arrive while it is open, the app counts a whole-word `@yourname` (not `@channel`, `@here` or keywords) and any direct message. Opening a channel marks it read, on the server as well.
+Channels and direct messages with new messages move into **Unreads** and appear brighter. A teal number means you were mentioned, or it is a direct message. The count comes from the server when the app loads. For messages that arrive while it is open, the app counts a whole-word `@yourname` (not `@channel`, `@here` or keywords) and any direct message. Opening a channel marks it read, on the server as well. If there were unread messages, a **New messages** line shows before the first one you had not seen (not your own, not notices) and the list starts there; **Jump to latest** takes you to the bottom. The line stays until you switch channel. If you have not loaded far enough back to reach the first unread message, the line is above the oldest loaded one.
+
+To keep a message for later, hover it, open **More actions** and choose **Mark as unread**: that message and all newer ones become unread, the channel shows its unread badge and the line moves to that message, and it stays unread while you keep it open (new messages do not mark it read). Leave it and open it again to see the line (it goes before the first message of someone else after that point, so it can be missing if everything after is yours). Marking unread in another app or device shows up here live.
 
 ## Quick switcher
 
@@ -93,7 +95,7 @@ Above the message box you see who is typing in the open channel ("alice is typin
 
 ## The message bar
 
-Hover over a message and a small bar appears at its right: your **three most used reaction emoji** (one click reacts), the smiley to **add a reaction** (opens the picker), a star to **save** the message (click again to unsave), a reply arrow to **reply** in a thread (in the channel list), and **More actions** (three dots) with Edit and Delete (your own messages), Pin to channel / Unpin, and Copy text. In a narrow panel the least important buttons drop out first (the emoji, then save, then reply, then add reaction; More actions always stays). Your most used emoji follow you: matterless reads and updates the same "recent emoji" list as the Mattermost web app where the server allows it, and starts with a thumbs up, a grinning face and a check mark.
+Hover over a message and a small bar appears at its right: your **three most used reaction emoji** (one click reacts), the smiley to **add a reaction** (opens the picker), a star to **save** the message (click again to unsave), a reply arrow to **reply** in a thread (in the channel list), and **More actions** (three dots) with Edit and Delete (your own messages), Pin to channel / Unpin, Mark as unread, and Copy text. In a narrow panel the least important buttons drop out first (the emoji, then save, then reply, then add reaction; More actions always stays). Your most used emoji follow you: matterless reads and updates the same "recent emoji" list as the Mattermost web app where the server allows it, and starts with a thumbs up, a grinning face and a check mark.
 
 ## Keyboard shortcuts
 
