@@ -430,12 +430,12 @@ impl Client {
 
     /// Presence of these users: (user id, status text), asked 100 at a time. Ids that are not valid are skipped (one odd id must not cost everyone
     /// their dot); a request that fails just leaves out its part.
-    pub fn statuses(&self, ids: &[String]) -> Vec<(String, String)> {
+    pub fn statuses(&self, ids: &[String]) -> Vec<(String, String, Option<i64>)> {
         let ids: Vec<&str> = ids.iter().filter_map(|i| safe_id(i).ok()).collect();
         let mut out = Vec::new();
         for chunk in ids.chunks(100) {
             if let Ok(v) = self.post::<Value>("/users/status/ids", json!(chunk)) {
-                out.extend(v.as_array().into_iter().flatten().filter_map(|s| Some((s["user_id"].as_str()?.to_string(), s["status"].as_str()?.chars().take(16).collect::<String>()))));
+                out.extend(v.as_array().into_iter().flatten().filter_map(|s| Some((s["user_id"].as_str()?.to_string(), s["status"].as_str()?.chars().take(16).collect::<String>(), s["dnd_end_time"].as_i64()))));
             }
         }
         out
@@ -948,7 +948,7 @@ pub enum WsEvent {
     /// Someone added (`true`) or removed (`false`) a reaction.
     Reaction(bool, Reaction),
     /// Someone's presence changed: (user id, status text).
-    Status(String, String),
+    Status(String, String, Option<i64>),
     /// A user object with `props` arrived (`user_updated`): the user's id and custom status.
     UserProps(String, Option<crate::custom_status::CustomStatus>),
     /// Someone is typing in a channel: (channel id, user id). Typing in a thread (reply box) is ignored.
@@ -1058,7 +1058,7 @@ fn post_change_event(v: &Value) -> Option<WsEvent> {
     }
     if v["event"] == "status_change" {
         let (user, status) = (v["data"]["user_id"].as_str()?, v["data"]["status"].as_str()?);
-        return safe_id(user).is_ok().then(|| WsEvent::Status(user.to_string(), status.chars().take(16).collect()));
+        return safe_id(user).is_ok().then(|| WsEvent::Status(user.to_string(), status.chars().take(16).collect(), v["data"]["dnd_end_time"].as_i64()));
     }
     if v["event"] == "user_updated" {
         // only a user object that carries `props` says anything about the custom status (a trimmed one must not clear it)
@@ -1306,7 +1306,7 @@ mod tests {
             _ => panic!("expected Typing"),
         }
         match super::post_change_event(&serde_json::from_str(r#"{"event":"status_change","data":{"user_id":"u1","status":"dnd"}}"#).unwrap()) {
-            Some(super::WsEvent::Status(u, s)) => assert_eq!((u.as_str(), s.as_str()), ("u1", "dnd")),
+            Some(super::WsEvent::Status(u, s, e)) => assert_eq!((u.as_str(), s.as_str(), e), ("u1", "dnd", None)),
             _ => panic!("expected Status"),
         }
         assert!(super::post_change_event(&serde_json::from_str(r#"{"event":"status_change","data":{"user_id":"../","status":"away"}}"#).unwrap()).is_none());

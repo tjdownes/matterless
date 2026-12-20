@@ -92,7 +92,7 @@ enum Cmd {
     /// Do Not Disturb (my id, end in unix seconds or None), spec 051.
     SetDnd(String, Option<i64>),
     /// Set my custom status (the request body, and the emoji and text for "recent"), then read me again.
-    SetCustom { body: serde_json::Value, remember: (String, String) },
+    SetCustom(serde_json::Value),
     ClearCustom,
     Search(String),
     /// Pin (`true`) or unpin a message.
@@ -193,9 +193,9 @@ enum Evt {
     /// The server refused my status change.
     StatusFailed(String),
     /// A custom status set or cleared: me as the server has it now, or the reason it refused.
-    CustomDone { result: Result<Me, String>, set: Option<(String, String)> },
+    CustomDone { result: Result<Option<Me>, String>, set: Option<serde_json::Value> },
     /// Presence answers and live changes: (user id, status text).
-    Statuses(Vec<(String, String)>),
+    Statuses(Vec<(String, String, Option<i64>)>),
     /// A live user update carrying `props`: (user id, custom status).
     UserProps(String, Option<custom_status::CustomStatus>),
     /// Someone is typing in a channel (channel id, user id, when the event arrived).
@@ -561,7 +561,7 @@ fn start_inner(c: Client, pat: bool, sess: &mut Option<Session>, out: &Out) -> R
                 WsEvent::PostEdited(p) => o2.send(Evt::PostEdited(*p)),
                 WsEvent::PostDeleted(id, root) => o2.send(Evt::PostDeleted(id, root)),
                 WsEvent::Reaction(add, r) => o2.send(Evt::ReactionChanged(add, r)),
-                WsEvent::Status(u, s) => o2.send(Evt::Statuses(vec![(u, s)])),
+                WsEvent::Status(u, s, e) => o2.send(Evt::Statuses(vec![(u, s, e)])),
                 WsEvent::UserProps(u, c) => o2.send(Evt::UserProps(u, c)),
                 WsEvent::Unread(c, at) => o2.send(Evt::UnreadAt(c, at)),
                 WsEvent::Typing(c, u) => o2.send(Evt::Typing(c, u, std::time::Instant::now())),
@@ -674,13 +674,14 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
                 }
             });
         }
-        Cmd::SetCustom { body, remember } => {
+        Cmd::SetCustom(body) => {
             let (c, out) = (c.clone(), out.clone());
-            thread::spawn(move || out.send(Evt::CustomDone { result: c.set_custom(Some(body)).and_then(|_| c.me()).map_err(|e| e.to_string()), set: Some(remember) }));
+            // the PUT is the success signal; reading me again is a bonus
+            thread::spawn(move || out.send(Evt::CustomDone { result: c.set_custom(Some(body.clone())).map(|_| c.me().ok()).map_err(|e| e.to_string()), set: Some(body) }));
         }
         Cmd::ClearCustom => {
             let (c, out) = (c.clone(), out.clone());
-            thread::spawn(move || out.send(Evt::CustomDone { result: c.set_custom(None).and_then(|_| c.me()).map_err(|e| e.to_string()), set: None }));
+            thread::spawn(move || out.send(Evt::CustomDone { result: c.set_custom(None).map(|_| c.me().ok()).map_err(|e| e.to_string()), set: None }));
         }
         Cmd::Statuses(ids) => {
             // best effort, on its own thread: a failure must neither show an error nor cancel a real action, nor wait behind an upload
@@ -3712,9 +3713,12 @@ impl App {
                 Evt::Statuses(list) => {
                     let mine_recent = self.my_status_set.is_some_and(|t| t.elapsed().as_secs() < 5);
                     let me = self.my_id().to_string();
-                    let list: Vec<_> = list.into_iter().filter(|(u, _)| !(mine_recent && *u == me)).collect(); // an older answer must not undo my click
+                    let list: Vec<_> = list.into_iter().filter(|(u, _, _)| !(mine_recent && *u == me)).collect(); // an older answer must not undo my click
                     let polled = list.len() > 1; // a poll answer (more than one person) is always kept; single live changes are bounded
-                    for (user, status) in list {
+                    for (user, status, end) in list {
+                        if user == me {
+                            self.cstat.dnd_until = custom_status::dnd_end_after(&status, end); // the server's word: never a stale end
+                        }
                         if polled || self.presence.len() < 2000 || self.presence.contains_key(&user) {
                             self.presence.insert(user, Presence::parse(&status));
                         }
@@ -4341,6 +4345,7 @@ impl App {
             let mut open_profile = false;
             let (mut new_dnd, mut open_custom, mut clear_custom) = (None, false, false);
             let my_custom = self.my_custom().map(custom_status::line).unwrap_or_default();
+            let has_custom = self.my_custom().is_some();
             let dnd_end = self.dnd_label().unwrap_or_default();
             if !self.avatars.contains_key(self.my_id()) {
                 self.want_avatars.borrow_mut().push(self.my_id().to_string());
@@ -4379,11 +4384,11 @@ impl App {
                     }
                 });
                 ui.separator();
-                if ui.button(if my_custom.is_empty() { "Set a custom status…".to_string() } else { format!("{my_custom}  (change)") }).clicked() {
+                if ui.button(if !has_custom { "Set a custom status…".to_string() } else { format!("{my_custom}  (change)") }).clicked() {
                     open_custom = true;
                     ui.close();
                 }
-                if !my_custom.is_empty() && ui.button("Clear custom status").clicked() {
+                if has_custom && ui.button("Clear custom status").clicked() {
                     clear_custom = true;
                     ui.close();
                 }
@@ -4396,14 +4401,14 @@ impl App {
             }
             let name_rect = ui.painter().text(foot.left_top() + vec2(52.0, 24.0), Align2::LEFT_CENTER, name, FontId::proportional(13.0), pal().text);
             let my_emoji = self.my_custom().map_or("", |c| custom_status::glyph(&c.emoji));
-            if !my_emoji.is_empty() {
+            if !my_emoji.is_empty() && name_rect.right() + 22.0 < foot.right() - 10.0 {
                 ui.painter().text(name_rect.right_center() + vec2(5.0, 0.0), Align2::LEFT_CENTER, my_emoji, FontId::proportional(13.0), pal().text);
             }
             if let Some(end) = self.my_custom().and_then(|c| c.expires) {
                 ui.ctx().request_repaint_after(std::time::Duration::from_secs((end - chrono::Utc::now().timestamp()).clamp(1, 60) as u64)); // so it disappears when it ends
             }
             let who = egui::Rect::from_min_max(foot.left_top() + vec2(50.0, 4.0), egui::pos2(foot.right() - 10.0, foot.top() + 44.0));
-            if self.me.is_some() && ui.interact(who, ui.make_persistent_id("my-profile-link"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(if my_custom.is_empty() { "Your profile".to_string() } else { format!("{my_custom}\nYour profile") }).clicked() {
+            if self.me.is_some() && ui.interact(who, ui.make_persistent_id("my-profile-link"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(if !has_custom { "Your profile".to_string() } else { format!("{my_custom}\nYour profile") }).clicked() {
                 open_profile = true;
             }
             if open_profile {

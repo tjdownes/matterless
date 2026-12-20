@@ -17,6 +17,11 @@ From the status menu (dot on my picture) I choose **Set a custom status...**, pi
 ### User Story 2 - Timed Do Not Disturb (Priority: P2)
 The menu entry **Do not disturb** has Don't clear, 30 minutes, 1 hour, 2 hours, Tomorrow (9:00 next morning, local). It sends `PUT /users/{me}/status` `{"user_id","status":"dnd","dnd_end_time":<unix seconds>}`; the menu shows "until HH:MM". While on, no desktop notification is shown; unread marks and badges still count.
 
+5. "This week" ends at the end of the coming Sunday (23:59:59 local; on a Sunday, that day). The web app uses the end of the week per locale, so for some locales it may differ.
+6. A status that is only a custom emoji (no text) shows as `:name:` and can be changed or cleared from the menu. Names like `wave::skin-tone-3` (as the web app stores them) are read and shown as the base emoji.
+7. After a set, the PUT is the success signal; reading me again is best-effort (otherwise the status sent is shown). The dialog opens with "Don't clear" for an existing status that never expires, else "Today".
+8. Do Not Disturb follows the server: the presence poll and `status_change` carry `dnd_end_time` for my own status; a non-DND answer clears the end; DND with no known end never expires locally and keeps silencing popups.
+
 ## Requirements
 - **FR-001**: Text from the server is cleaned (`clean_to`) and bounded; the emoji name must pass `valid_emoji_name`; the props string over 4096 bytes is ignored.
 - **FR-002**: A `user_updated` without `props` never clears a status.

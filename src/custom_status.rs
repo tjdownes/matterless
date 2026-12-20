@@ -95,6 +95,16 @@ fn end_of_day<Tz: TimeZone>(now: &DateTime<Tz>, days: i64) -> DateTime<Tz> {
     now.timezone().from_local_datetime(&at).latest().unwrap_or_else(|| now.clone() + Span::days(days.max(1)))
 }
 
+/// The base name of an emoji name as the web client stores it: `name` or `name::skin-tone-N` (N 2 to 6); None when it is neither.
+/// Each part is path-safe, so the base name is all that is ever looked up.
+pub fn base_emoji(name: &str) -> Option<&str> {
+    let (base, tone) = match name.split_once("::skin-tone-") {
+        Some((b, t)) => (b, Some(t)),
+        None => (name, None),
+    };
+    (valid_emoji_name(base) && tone.is_none_or(|t| matches!(t, "2" | "3" | "4" | "5" | "6"))).then_some(base)
+}
+
 /// Read `props.customStatus`: the server stores it as a JSON string (an object is accepted too). Odd, huge or empty input is None; the
 /// emoji must be a real name, the text is cleaned and cut to `TEXT_MAX`.
 pub fn parse(raw: &Value) -> Option<CustomStatus> {
@@ -107,7 +117,7 @@ pub fn parse(raw: &Value) -> Option<CustomStatus> {
         Value::Object(_) => raw,
         _ => return None,
     };
-    let emoji = v["emoji"].as_str().filter(|e| valid_emoji_name(e)).unwrap_or_default().to_string();
+    let emoji = v["emoji"].as_str().filter(|e| base_emoji(e).is_some()).unwrap_or_default().to_string();
     let text = crate::clean_to(v["text"].as_str().unwrap_or_default(), usize::MAX).trim().chars().take(TEXT_MAX).collect::<String>();
     // Go's zero time ("0001-01-01…", what a status that never expires carries) and anything unreadable count as "no time"
     let expires = v["expires_at"].as_str().and_then(|s| DateTime::parse_from_rfc3339(s).ok()).map(|d| d.timestamp()).filter(|t| *t > 0);
@@ -125,7 +135,7 @@ pub fn from_props(props: &Value) -> Option<CustomStatus> {
 pub fn set_body<Tz: TimeZone>(emoji: &str, text: &str, clear: Clear, now: &DateTime<Tz>) -> Option<Value> {
     let text: String = crate::clean_to(text, usize::MAX).trim().chars().take(TEXT_MAX).collect();
     let emoji = emoji.trim();
-    if text.is_empty() && emoji.is_empty() || !emoji.is_empty() && !valid_emoji_name(emoji) {
+    if text.is_empty() && emoji.is_empty() || !emoji.is_empty() && base_emoji(emoji).is_none() {
         return None;
     }
     let mut body = serde_json::json!({"emoji": if emoji.is_empty() { DEFAULT_EMOJI } else { emoji }, "text": text, "duration": clear.api()});
@@ -183,6 +193,30 @@ pub fn dnd_body(me: &str, end: Option<i64>) -> Value {
     body
 }
 
+/// My Do Not Disturb end after the server said my status is `status` (with `dnd_end_time` `end`, unix seconds, when it has one): no end
+/// unless it is Do Not Disturb with a real time. An unknown end means no expiry, and the presence itself keeps silencing popups.
+pub fn dnd_end_after(status: &str, end: Option<i64>) -> Option<i64> {
+    if status == "dnd" { end.filter(|e| *e > 0) } else { None }
+}
+
+/// The custom status I have after a set (`set` is its body) or clear (`None`) finished: the server's own answer when the re-read worked,
+/// else what was sent (nothing for a clear); or the server's reason.
+pub fn settled(my_id: &str, result: Result<Option<&Me>, &str>, set: Option<&Value>) -> Result<Option<CustomStatus>, String> {
+    match result {
+        Err(e) => Err(e.to_string()),
+        Ok(Some(u)) if u.id == my_id => Ok(u.custom_status.clone()),
+        Ok(_) => Ok(set.and_then(parse)),
+    }
+}
+
+/// The "clear after" a dialog starts with: the status I already have keeps not expiring if it does not, a new one ends today.
+pub fn default_clear(existing: Option<&CustomStatus>) -> Clear {
+    match existing {
+        Some(c) if c.expires.is_none() => Clear::Never,
+        _ => Clear::Today,
+    }
+}
+
 /// Whether Do Not Disturb holds now: the server says so, and the end time I know of (if any) has not passed.
 pub fn dnd_active(server_says_dnd: bool, end: Option<i64>, now: i64) -> bool {
     server_says_dnd && end.is_none_or(|e| e > now)
@@ -205,7 +239,7 @@ pub struct State {
     /// Other people's statuses, from profile fetches and live updates (None: known to have none). Bounded.
     others: HashMap<String, Option<CustomStatus>>,
     /// When my Do Not Disturb ends, if I set it here with an end.
-    dnd_until: Option<i64>,
+    pub dnd_until: Option<i64>,
     /// Statuses I set in this session (not stored anywhere), newest first.
     recent: Vec<(String, String)>,
 }
@@ -221,8 +255,11 @@ struct Dialog {
 impl State {
     /// Remember what the server says about someone (a full user object arrived).
     pub fn note(&mut self, id: &str, c: Option<CustomStatus>) {
-        if self.others.len() >= OTHERS_MAX && !self.others.contains_key(id) {
-            self.others.clear();
+        if self.others.len() >= OTHERS_MAX
+            && !self.others.contains_key(id)
+            && let Some(k) = self.others.keys().next().cloned()
+        {
+            self.others.remove(&k);
         }
         self.others.insert(id.to_string(), c);
     }
@@ -236,12 +273,16 @@ impl State {
 
 /// The emoji as a character, or nothing when the name is not a standard emoji (a custom one has no picture here).
 pub fn glyph(name: &str) -> &'static str {
-    emoji::lookup(name).map_or("", |e| e.glyph.as_str())
+    base_emoji(name).and_then(emoji::lookup).map_or("", |e| e.glyph.as_str())
 }
 
 /// "😀 In a meeting" (the emoji only when it is a standard one).
 pub fn line(c: &CustomStatus) -> String {
-    [glyph(&c.emoji), c.text.as_str()].iter().filter(|s| !s.is_empty()).copied().collect::<Vec<_>>().join(" ")
+    let e = match glyph(&c.emoji) {
+        "" if !c.emoji.is_empty() => format!(":{}:", c.emoji), // a custom emoji has no picture here
+        g => g.to_string(),
+    };
+    [e.as_str(), c.text.as_str()].iter().filter(|s| !s.is_empty()).copied().collect::<Vec<_>>().join(" ")
 }
 
 fn now_unix() -> i64 {
@@ -278,13 +319,14 @@ impl App {
             return;
         }
         let (emoji, text) = self.my_custom().map(|c| (c.emoji.clone(), c.text.clone())).unwrap_or_default();
-        self.cstat.dialog = Some(Dialog { emoji, text, clear: Clear::Hour1, saving: false, error: String::new() });
+        let clear = default_clear(self.my_custom());
+        self.cstat.dialog = Some(Dialog { emoji, text, clear, saving: false, error: String::new() });
     }
 
     /// The emoji picker chose a name for the open dialog.
     pub fn cstat_emoji_picked(&mut self, name: String) {
         match self.cstat.dialog.as_mut() {
-            Some(d) if valid_emoji_name(&name) => d.emoji = name,
+            Some(d) if base_emoji(&name).is_some() => d.emoji = name,
             Some(d) => d.error = "That emoji cannot be used in a status.".into(),
             None => {}
         }
@@ -313,16 +355,17 @@ impl App {
     }
 
     /// The answer to a set or clear: the user as the server has it now, or the reason it said no.
-    pub fn on_custom_result(&mut self, r: Result<Me, String>, set: Option<(String, String)>) {
-        match r {
-            Ok(u) if u.id == self.my_id() => {
-                self.me = Some(u);
-                if let Some((e, t)) = set {
-                    self.cstat.remember(&e, &t);
+    pub fn on_custom_result(&mut self, r: Result<Option<Me>, String>, set: Option<Value>) {
+        match settled(self.my_id(), r.as_ref().map(Option::as_ref).map_err(String::as_str), set.as_ref()) {
+            Ok(c) => {
+                if let Some(m) = self.me.as_mut() {
+                    m.custom_status = c.clone();
+                }
+                if let (Some(c), Some(_)) = (c, set) {
+                    self.cstat.remember(&c.emoji, &c.text);
                     self.cstat.dialog = None;
                 }
             }
-            Ok(_) => {}
             Err(e) => {
                 let e = clean_to(&e, 200);
                 match self.cstat.dialog.as_mut() {
@@ -413,7 +456,7 @@ impl App {
                 Some(body) => {
                     d.saving = true;
                     d.error.clear();
-                    self.cmd(Cmd::SetCustom { body, remember: (d.emoji.clone(), crate::clean_to(&d.text, TEXT_MAX)) });
+                    self.cmd(Cmd::SetCustom(body));
                 }
                 None => d.error = "That status cannot be used.".into(),
             }
@@ -550,6 +593,7 @@ mod tests {
             s.note(&format!("u{i}"), None);
             assert!(s.others.len() <= OTHERS_MAX);
         }
+        assert_eq!(s.others.len(), OTHERS_MAX, "one entry goes at a time, not everyone");
         s.note("me", parse(&json!({"text": "x"})));
         assert!(s.others["me"].is_some());
     }
@@ -571,6 +615,62 @@ mod tests {
         let c = parse(&json!({"emoji": "calendar", "text": "Busy"})).unwrap();
         assert!(line(&c).ends_with(" Busy") && line(&c).chars().count() > 5);
         let custom = parse(&json!({"emoji": "my_custom", "text": "Busy"})).unwrap();
-        assert_eq!(line(&custom), "Busy");
+        assert_eq!(line(&custom), ":my_custom: Busy");
+        assert_eq!(line(&parse(&json!({"emoji": "my_custom"})).unwrap()), ":my_custom:", "a custom emoji alone can still be seen and cleared");
+    }
+
+    #[test]
+    fn the_servers_dnd_end_replaces_mine_and_never_goes_stale() {
+        assert_eq!(dnd_end_after("dnd", Some(500)), Some(500), "set elsewhere or with /dnd");
+        assert_eq!(dnd_end_after("dnd", None), None, "an unknown end means no expiry");
+        assert_eq!(dnd_end_after("dnd", Some(0)), None);
+        for s in ["online", "away", "offline", ""] {
+            assert_eq!(dnd_end_after(s, Some(500)), None, "{s}");
+        }
+        // an unknown end keeps silencing popups; a known one stops at its time
+        assert!(dnd_active(true, dnd_end_after("dnd", None), 1_000_000));
+        assert!(!dnd_active(true, dnd_end_after("dnd", Some(500)), 1_000_000));
+    }
+
+    #[test]
+    fn a_finished_set_or_clear_settles_what_i_have() {
+        let body = json!({"emoji": "calendar", "text": "Busy", "duration": "dont_clear"});
+        let mut u = Me { id: "me".into(), ..Default::default() };
+        u.custom_status = parse(&json!({"text": "from the server"}));
+        assert_eq!(settled("me", Ok(Some(&u)), Some(&body)).unwrap().unwrap().text, "from the server");
+        assert_eq!(settled("me", Ok(None), Some(&body)).unwrap().unwrap().text, "Busy", "the PUT is the success signal, the re-read failed");
+        assert_eq!(settled("me", Ok(None), None).unwrap(), None, "a clear without a re-read");
+        let other = Me { id: "x".into(), ..Default::default() };
+        assert_eq!(settled("me", Ok(Some(&other)), Some(&body)).unwrap().unwrap().text, "Busy", "an answer about someone else is not used");
+        assert_eq!(settled("me", Err("no"), Some(&body)), Err("no".to_string()));
+    }
+
+    #[test]
+    fn the_dialog_starts_with_a_sensible_clear_after() {
+        assert_eq!(default_clear(None), Clear::Today);
+        assert_eq!(default_clear(parse(&json!({"text": "x"})).as_ref()), Clear::Never);
+        assert_eq!(default_clear(parse(&json!({"text": "x", "duration": "today", "expires_at": "2026-12-19T23:59:59Z"})).as_ref()), Clear::Today);
+    }
+
+    #[test]
+    fn skin_tone_names_from_the_web_client_are_accepted() {
+        assert_eq!(base_emoji("wave::skin-tone-3"), Some("wave"));
+        assert_eq!(base_emoji("wave"), Some("wave"));
+        for bad in ["wave::skin-tone-1", "wave::skin-tone-7", "wave::skin-tone-", "::skin-tone-2", "a/b::skin-tone-2", "wave::skin-tone-2::skin-tone-2", "wave:", ""] {
+            assert_eq!(base_emoji(bad), None, "{bad}");
+        }
+        let c = parse(&json!({"emoji": "+1::skin-tone-4", "text": "ok"})).unwrap();
+        assert_eq!(c.emoji, "+1::skin-tone-4");
+        assert_eq!(glyph("+1::skin-tone-4"), glyph("+1"));
+        assert!(!glyph("+1").is_empty());
+        assert!(set_body("wave::skin-tone-2", "", Clear::Never, &at(2026, 1, 1, 0, 0)).is_some());
+    }
+
+    #[test]
+    fn live_props_update_me_or_the_cache() {
+        let mut s = State::default();
+        s.note("u2", parse(&json!({"text": "a"})));
+        s.note("u2", None);
+        assert!(s.others["u2"].is_none(), "a newer user object without a status clears it");
     }
 }
