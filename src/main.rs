@@ -42,6 +42,8 @@ enum Cmd {
     React { reaction: Reaction, add: bool },
     Users(Vec<String>),
     Read(String),
+    /// Tell the server I am typing in this channel.
+    Typing(String),
     Search(String),
     /// Search messages: team id and the terms exactly as typed.
     SearchPosts { team: String, terms: String },
@@ -69,6 +71,8 @@ enum Evt {
     EditFailed { id: String, message: String, error: String },
     /// Someone (maybe me) added (`true`) or removed a reaction.
     ReactionChanged(bool, Reaction),
+    /// Someone is typing in a channel (channel id, user id, when the event arrived).
+    Typing(String, String, std::time::Instant),
     ReactionFailed { reaction: Reaction, add: bool, error: String },
     /// A reaction request was accepted by the server.
     ReactionDone(Reaction),
@@ -250,6 +254,7 @@ fn start_inner(c: Client, pat: bool, sess: &mut Option<Session>, out: &Out) -> R
                 WsEvent::PostEdited(p) => o2.send(Evt::PostEdited(*p)),
                 WsEvent::PostDeleted(id, root) => o2.send(Evt::PostDeleted(id, root)),
                 WsEvent::Reaction(add, r) => o2.send(Evt::ReactionChanged(add, r)),
+                WsEvent::Typing(c, u) => o2.send(Evt::Typing(c, u, std::time::Instant::now())),
                 WsEvent::Reconnected => o2.send(Evt::Resync),
                 WsEvent::AuthFailed => o2.send(Evt::SessionEnded),
                 WsEvent::Connected => o2.send(Evt::Live(true)),
@@ -323,6 +328,13 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
             out.send(Evt::Members(t.clone(), c.members(&t)?));
         }
         Cmd::Read(ch) => c.mark_read(&ch)?,
+        Cmd::Typing(ch) => {
+            // best effort, and on its own thread so a slow server cannot hold up real work
+            let c = c.clone();
+            thread::spawn(move || {
+                let _ = c.typing(&ch);
+            });
+        }
         Cmd::Search(q) => out.send(Evt::People(q.clone(), c.search_users(&q)?)),
         Cmd::SearchPosts { team, terms } => {
             let result = c.search_posts(&team, &terms).map_err(|e| e.to_string());
@@ -471,6 +483,19 @@ fn mentions(msg: &str, name: &str) -> bool {
         };
         !before.is_some_and(char::is_alphanumeric) && !continues
     })
+}
+
+/// How long "is typing" stays after the last sign of it (the server sends one about every 5 seconds while someone types).
+const TYPING_SHOWN: f64 = 6.0;
+
+/// "alice is typing…", "alice and bob are typing…", "Several people are typing…".
+fn typing_line(names: &[&str]) -> String {
+    match names {
+        [] => String::new(),
+        [a] => format!("{a} is typing…"),
+        [a, b] => format!("{a} and {b} are typing…"),
+        _ => "Several people are typing…".into(),
+    }
 }
 
 /// Sidebar rows: label and channel.
@@ -1118,6 +1143,9 @@ struct App {
     attachments: Vec<(std::path::PathBuf, String, u64)>,
     /// Attachments of other channels (like drafts), and how many file sends are still uploading.
     attach_stash: HashMap<String, Vec<(std::path::PathBuf, String, u64)>>,
+    /// Who is typing where: channel id -> (user id, time it was last seen); and where and when I last told the server I am typing.
+    typing: HashMap<String, Vec<(String, f64)>>,
+    typing_sent: (String, f64),
     /// Autocomplete in the message box: the open suggestion list, and a word the user dismissed with Esc.
     comp: Option<Comp>,
     comp_dismissed: Option<complete::Token>,
@@ -1251,6 +1279,8 @@ impl App {
             search: None,
             attachments: Vec::new(),
             attach_stash: HashMap::new(),
+            typing: HashMap::new(),
+            typing_sent: (String::new(), -100.0),
             comp: None,
             comp_dismissed: None,
             uploading: 0,
@@ -1331,6 +1361,7 @@ impl App {
         self.search = None;
         self.attachments.clear();
         self.attach_stash.clear();
+        self.typing.clear();
         self.uploading = 0;
         self.reactions_in_flight = ReactionTracker::default();
         self.row_heights.clear();
@@ -1830,6 +1861,12 @@ impl App {
 
     /// A new post arrived live (or as the echo of our own send). `channel_type` is only known for live posts.
     fn on_posted(&mut self, p: Post, channel_type: Option<String>) {
+        if let Some(list) = self.typing.get_mut(&p.channel_id) {
+            list.retain(|(u, _)| *u != p.user_id); // a message ends "is typing"
+            if list.is_empty() {
+                self.typing.remove(&p.channel_id);
+            }
+        }
         let Some(channel) = self.channels.iter().find(|c| c.id == p.channel_id).cloned() else {
             // Another team's channel, or a new DM/channel we have not loaded: reload the list soon (see ui()).
             // The server tells us a post's channel type even for channels we do not know, so a first DM still notifies.
@@ -2029,6 +2066,28 @@ impl App {
                     }
                 }
                 Evt::ReactionChanged(add, r) => self.apply_reaction_everywhere(&r, add),
+                Evt::Typing(channel, user, arrived) => {
+                    // stamped with when it arrived (not when the window got around to drawing it), and forgotten when stale
+                    let age = arrived.elapsed().as_secs_f64();
+                    if user != self.my_id() && age < TYPING_SHOWN {
+                        let now = self.now;
+                        self.typing.retain(|_, l| {
+                            l.retain(|(_, t)| now - t < TYPING_SHOWN);
+                            !l.is_empty()
+                        });
+                        if self.typing.contains_key(&channel) || self.typing.len() < 200 {
+                            if !self.names.contains_key(&user) {
+                                self.lookup(&user);
+                            }
+                            let list = self.typing.entry(channel).or_default();
+                            list.retain(|(u, _)| *u != user);
+                            list.push((user, now - age));
+                            if list.len() > 20 {
+                                list.remove(0); // the oldest goes, never the newest
+                            }
+                        }
+                    }
+                }
                 Evt::ReactionDone(r) => {
                     self.reactions_in_flight.finish(&r);
                 }
@@ -2507,6 +2566,12 @@ impl App {
             if !self.status.is_empty() {
                 ui.colored_label(Color32::from_rgb(0xff, 0x8f, 0x8f), &self.status);
             }
+            // a row that is always there (empty when nobody types), so the message list does not jump when someone starts or stops
+            let who: Vec<String> = self.current.as_ref().and_then(|c| self.typing.get(c)).map_or_else(Vec::new, |list| list.iter().filter(|(_, t)| self.now - t < TYPING_SHOWN).map(|(u, _)| self.names.get(u).map_or_else(|| "Someone".to_string(), |n| clean_name(n))).collect());
+            ui.label(RichText::new(if who.is_empty() { " ".to_string() } else { typing_line(&who.iter().map(String::as_str).collect::<Vec<_>>()) }).size(12.0).color(FAINT));
+            if !who.is_empty() {
+                ui.ctx().request_repaint_after(std::time::Duration::from_secs(1)); // so the line goes away by itself
+            }
             let mut accept: Option<usize> = None;
             if !any_modal && let Some(c) = self.comp.as_ref() {
                 for (n, (_, label)) in c.items.iter().enumerate() {
@@ -2594,6 +2659,11 @@ impl App {
                         }
                         let out = edit.show(ui);
                         let r = out.response;
+                        // tell the others I am typing (at most every 4 seconds, never for an empty box)
+                        if r.changed() && !self.draft.trim().is_empty() && let Some(ch) = self.current.clone() && (self.typing_sent.0 != ch || self.now - self.typing_sent.1 > 4.0) {
+                            self.typing_sent = (ch.clone(), self.now);
+                            self.cmd(Cmd::Typing(ch));
+                        }
                         // Work out the suggestions for the word at the cursor (a new list only when the word changed).
                         let cursor: Option<usize> = out.cursor_range.map(|c| c.primary.index.into());
                         let selecting = out.cursor_range.is_some_and(|c| c.primary.index != c.secondary.index);
@@ -3064,6 +3134,14 @@ mod tests {
         assert_eq!(step_target(&[], Some("a"), true, false), None);
         assert_eq!(step_target(&ids[..1], Some("a"), true, false), None); // nowhere else to go
         assert_eq!(step_target(&ids[..1], Some("a"), true, true), None);
+    }
+
+    #[test]
+    fn typing_line_names_one_two_or_several() {
+        assert_eq!(typing_line(&[]), "");
+        assert_eq!(typing_line(&["al"]), "al is typing…");
+        assert_eq!(typing_line(&["al", "bo"]), "al and bo are typing…");
+        assert_eq!(typing_line(&["al", "bo", "cy"]), "Several people are typing…");
     }
 
     #[test]

@@ -271,6 +271,12 @@ impl Client {
         self.get(&format!("/users/me/teams/{team}/channels/members"))
     }
 
+    /// Tell the server I am typing in a channel (best effort; the caller ignores failure).
+    pub fn typing(&self, channel: &str) -> R<()> {
+        let _: Value = self.post("/users/me/typing", json!({"channel_id": channel, "parent_id": ""}))?;
+        Ok(())
+    }
+
     pub fn mark_read(&self, channel: &str) -> R<()> {
         let _: Value = self.post("/channels/members/me/view", json!({"channel_id": channel}))?;
         Ok(())
@@ -421,6 +427,8 @@ pub enum WsEvent {
     PostDeleted(String, String),
     /// Someone added (`true`) or removed (`false`) a reaction.
     Reaction(bool, Reaction),
+    /// Someone is typing in a channel: (channel id, user id). Typing in a thread (reply box) is ignored.
+    Typing(String, String),
     /// The socket dropped and came back (or came up late): anything sent in between was missed, so refetch.
     Reconnected,
     /// The server rejected the token; retrying would never work.
@@ -511,6 +519,11 @@ fn post_change_event(v: &Value) -> Option<WsEvent> {
     if v["event"] == "reaction_added" || v["event"] == "reaction_removed" {
         let r: Reaction = serde_json::from_str(v["data"]["reaction"].as_str()?).ok()?;
         return (!r.post_id.is_empty() && valid_emoji_name(&r.emoji_name)).then_some(WsEvent::Reaction(v["event"] == "reaction_added", r));
+    }
+    if v["event"] == "typing" {
+        let (user, channel) = (v["data"]["user_id"].as_str()?, v["broadcast"]["channel_id"].as_str()?);
+        let in_thread = v["data"]["parent_id"].as_str().is_some_and(|p| !p.is_empty());
+        return (!in_thread && safe_id(user).is_ok() && safe_id(channel).is_ok()).then(|| WsEvent::Typing(channel.to_string(), user.to_string()));
     }
     let edited = v["event"] == "post_edited";
     if !edited && v["event"] != "post_deleted" {
@@ -703,6 +716,13 @@ mod tests {
         }
         assert!(matches!(super::post_change_event(&ev("reaction_removed", r#"{"reaction":"{\"user_id\":\"u\",\"post_id\":\"p1\",\"emoji_name\":\"x\"}"}"#)), Some(super::WsEvent::Reaction(false, _))));
         assert!(super::post_change_event(&ev("reaction_added", r#"{"reaction":"{}"}"#)).is_none()); // no post or emoji: ignored
+        match super::post_change_event(&serde_json::from_str(r#"{"event":"typing","data":{"user_id":"u1","parent_id":""},"broadcast":{"channel_id":"c1"}}"#).unwrap()) {
+            Some(super::WsEvent::Typing(c, u)) => assert_eq!((c.as_str(), u.as_str()), ("c1", "u1")),
+            _ => panic!("expected Typing"),
+        }
+        for not_typing in [r#"{"event":"typing","data":{"user_id":"u1","parent_id":"root"},"broadcast":{"channel_id":"c1"}}"#, r#"{"event":"typing","data":{"user_id":"u1"},"broadcast":{}}"#, r#"{"event":"typing","data":{"user_id":"../x"},"broadcast":{"channel_id":"c1"}}"#] {
+            assert!(super::post_change_event(&serde_json::from_str(not_typing).unwrap()).is_none(), "{not_typing}");
+        }
         for junk in [ev("post_edited", r#"{}"#), ev("post_edited", r#"{"post":"not json"}"#), ev("post_edited", r#"{"post":5}"#), ev("typing", r#"{}"#), ev("post_deleted", r#"{"post":"{}"}"#)] {
             assert!(super::post_change_event(&junk).is_none());
         }
