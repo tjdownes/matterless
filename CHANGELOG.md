@@ -4,6 +4,8 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+### Added (threads view)
+- **Threads** at the top of the sidebar (with the number of unread threads) opens a window listing the threads you follow in this team: author, channel, number of replies, time of the last reply, the first line of the first message, and a dot for unread replies. Click one to open its channel and the thread panel; **Unfollow** stops following it; **Mark all read**, **Refresh** and **Load more** (up to 200 threads) are in the window. The thread panel has a **Follow** / **Unfollow** button, and opening a thread with unread replies marks it read. Live `thread_updated`, `thread_follow_changed` and `thread_read_changed` events refresh the list and count (at most every 3 seconds). A server without collapsed reply threads gets a short notice and nothing else changes. The thread panel and channel view are unchanged: replies are still shown under their message.
 ### Added (profiles)
 - Click a person's picture or name in the message list (or the thread panel) for a **profile card**: large picture, name, `@username`, nickname, position, email (only if the server shows it to you) and presence, with **Message** (opens the direct message), **Mention** (adds `@username ` to the message box) and **Copy @username**. Clicking your own name opens your profile instead.
 - **Your profile** (click your name at the bottom of the sidebar, or the status menu): edit first name, last name, nickname and position (`PUT /users/me/patch`, only the changed fields are sent). The server's reason is shown if it refuses. Changing the picture and local time on the card are not done.
