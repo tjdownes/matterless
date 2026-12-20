@@ -945,17 +945,23 @@ impl App {
             _ => Glyph::Dot,
         };
         let (n, m) = self.unread.get(&c.id).copied().unwrap_or_default();
-        let art = (!self.settings.plain_sidebar).then(|| {
-            let lead = icons::lead(&c.kind, c.delete_at > 0, label);
-            let person = if lead == icons::Lead::Person { dm_other(&c.name, self.my_id()) } else { None };
-            if let Some(u) = person
-                && !self.avatars.contains_key(u)
-            {
-                self.want_avatars.borrow_mut().push(u.to_string()); // only rows that are drawn ask, so only the shown people are fetched
-            }
-            RowArt { lead, pic: person.and_then(|u| avatar_texture(&self.avatars, u)).map(|t| t.id()), color: avatar_color(person.unwrap_or("")), muted: self.fav.muted.contains(&c.id) }
+        let lead = if self.settings.plain_sidebar { None } else { icons::lead(&c.kind, c.delete_at > 0, label, self.me.as_ref().map_or("", |m| m.username.as_str())) };
+        let person = if lead == Some(icons::Lead::Person) { dm_other(&c.name, self.my_id()) } else { None };
+        let art = lead.map(|lead| RowArt {
+            lead,
+            pic: person.and_then(|u| avatar_texture(&self.avatars, u)).map(|t| t.id()),
+            color: avatar_color(person.unwrap_or("")),
+            presence: person.and_then(|u| self.presence.get(u).copied()).unwrap_or(Presence::Offline),
         });
         let r = sidebar_row(ui, label, g, self.current.as_deref() == Some(&c.id), n > 0, m, RowFlags { muted: self.fav.muted.contains(&c.id), draft: self.current.as_deref() != Some(c.id.as_str()) && self.drafts.get(&c.id).is_some_and(|d| !d.trim().is_empty()), art });
+        if let Some(u) = person
+            && ui.is_rect_visible(r.rect)
+        {
+            self.avatar_drawn.borrow_mut().insert(u.to_string(), self.frame);
+            if !self.avatars.contains_key(u) {
+                self.want_avatars.borrow_mut().push(u.to_string()); // only rows on screen ask, so only the people shown are fetched
+            }
+        }
         if r.clicked() {
             acts.pick = Some(c.id.clone());
         }
