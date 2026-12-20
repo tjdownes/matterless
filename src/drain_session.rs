@@ -63,14 +63,14 @@ impl App {
     }
 
     pub(crate) fn on_send_failed(&mut self, channel: String, root: String, msg: String, files: Vec<Att>, error: String, send_id: u64) {
-        if let Some((_, o, _)) = self.in_flight_opts.remove(&send_id) {
-            if self.current.as_deref() == Some(&channel) && !self.send_opts.is_set() {
-                self.send_opts = o;
+        if let Some((_, o, _)) = self.send.in_flight.remove(&send_id) {
+            if self.current.as_deref() == Some(&channel) && !self.send.opts.is_set() {
+                self.send.opts = o;
             } else {
-                if self.parked_opts.len() > 64 {
-                    self.parked_opts.clear();
+                if self.send.parked.len() > 64 {
+                    self.send.parked.clear();
                 }
-                self.parked_opts.insert(channel.clone(), o); // comes back when that channel's box is shown
+                self.send.parked.insert(channel.clone(), o); // comes back when that channel's box is shown
             }
         }
         // Files that were going with it come back too (a root-less send is a channel message; for another channel they wait with its draft).

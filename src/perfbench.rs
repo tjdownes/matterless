@@ -726,11 +726,11 @@ fn perf_priority_burn() {
     }
     for (n, p) in posts.iter().enumerate() {
         if n % 8 == 0 {
-            app.burns.insert(p.id.clone(), priority::Deadline::after_ms(600_000));
+            app.burn.burns.insert(p.id.clone(), priority::Deadline::after_ms(600_000));
         }
     }
     for p in &mut posts {
-        priority::seal_if_burn(p, &me, &app.burns);
+        priority::seal_if_burn(p, &me, &app.burn.burns);
     }
     app.posts = posts;
     app.history_known = true;
@@ -742,7 +742,7 @@ fn perf_priority_burn() {
     }
     let sweep = t0.elapsed().as_secs_f64() * 1e3 / 1000.0;
     let (_, d) = frame_ev(&ctx, &mut app, t + 0.016, 1280.0, vec![]);
-    println!("1000 priority/ack posts, 250 burn-on-read, {} timers: steady frame {base:.2} ms; sweep_burns {sweep:.4} ms per call; repaint delay {d:?}", app.burns.len());
+    println!("1000 priority/ack posts, 250 burn-on-read, {} timers: steady frame {base:.2} ms; sweep_burns {sweep:.4} ms per call; repaint delay {d:?}", app.burn.burns.len());
     app.posts.clear();
     let mut plain = app_with(&ctx, 1000);
     let mut t2 = 1.0;
