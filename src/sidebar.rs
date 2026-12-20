@@ -1,0 +1,214 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 TJ Downes
+
+//! The sidebar: the channel rows (`sidebar_row`, its lead picture or icon and presence dot), section titles, the order of the four lists,
+//! and the footer height.
+
+use crate::api::Channel;
+use crate::favorites::{self, Section};
+use crate::settings::pal;
+use crate::{App, icons};
+use eframe::egui::{self, Align2, Color32, CornerRadius, FontId, RichText, Sense, Stroke, vec2};
+
+/// Height of the sidebar footer: your picture and name, then the alerts switch and sign out.
+pub(crate) const SIDEBAR_FOOT: f32 = 86.0;
+
+#[derive(PartialEq, Clone, Copy)]
+pub(crate) enum Glyph {
+    Hash,
+    Ring,
+    Dot,
+    /// A person's presence (direct messages).
+    Person(Presence),
+}
+
+/// Whether someone is around. Anything the server says that we do not know counts as offline.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Presence {
+    Online,
+    Away,
+    Dnd,
+    Offline,
+}
+
+impl Presence {
+    pub(crate) fn parse(s: &str) -> Presence {
+        match s {
+            "online" => Presence::Online,
+            "away" => Presence::Away,
+            "dnd" => Presence::Dnd,
+            _ => Presence::Offline,
+        }
+    }
+}
+
+/// What a sidebar row marks besides its name: a muted channel, and an unsent message waiting in it.
+#[derive(Default, Clone, Copy)]
+pub(crate) struct RowFlags {
+    pub(crate) muted: bool,
+    pub(crate) draft: bool,
+    /// Picture or icon in front of the name instead of the plain glyph (spec 065).
+    pub(crate) art: Option<RowArt>,
+}
+
+/// What `sidebar_row` needs to paint a row's lead: its kind, and for a direct message the picture (if loaded) and the fallback colour.
+#[derive(Clone, Copy)]
+pub(crate) struct RowArt {
+    pub(crate) lead: icons::Lead,
+    pub(crate) pic: Option<egui::TextureId>,
+    pub(crate) color: Color32,
+    pub(crate) presence: Presence,
+}
+
+/// One 32px sidebar row, painted by hand to match the mock-up. True when clicked.
+pub(crate) fn sidebar_row(ui: &mut egui::Ui, label: &str, glyph: Glyph, active: bool, unread: bool, badge: i64, flags: RowFlags) -> egui::Response {
+    let RowFlags { muted, draft, art } = flags;
+    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::click());
+    let presence = match glyph {
+        Glyph::Person(Presence::Online) => ", online",
+        Glyph::Person(Presence::Away) => ", away",
+        Glyph::Person(Presence::Dnd) => ", do not disturb",
+        Glyph::Person(Presence::Offline) => ", offline",
+        _ => "",
+    };
+    let kind = art.map_or("", |a| a.lead.prefix());
+    resp.widget_info(|| {
+        let count = if badge > 0 { format!(", {badge} mentions") } else if unread { ", unread".into() } else { String::new() };
+        egui::WidgetInfo::selected(egui::Role::Button, true, active, format!("{kind}{label}{presence}{count}{}{}", if muted { ", muted" } else { "" }, if draft { ", draft" } else { "" }))
+    });
+    let bg = if active { pal().raised } else if resp.hovered() { pal().raised.gamma_multiply(0.5) } else { Color32::TRANSPARENT };
+    let p = ui.painter_at(rect);
+    p.rect_filled(rect, CornerRadius::same(6), bg);
+    let c = rect.left_center() + vec2(18.0, 0.0);
+    match art {
+        Some(a) => paint_lead(ui, &p, c, a, label, pal().panel.blend(bg), muted), // the dot's ring is the row's colour, opaque
+        None => match glyph {
+            Glyph::Hash => drop(p.text(c, Align2::CENTER_CENTER, "#", FontId::proportional(15.0), pal().faint)),
+            Glyph::Ring => drop(p.circle_stroke(c, 4.0, Stroke::new(1.5, pal().faint))),
+            Glyph::Dot => drop(p.circle_filled(c, 4.5, pal().faint)),
+            Glyph::Person(Presence::Online) => drop(p.circle_filled(c, 4.5, pal().online)),
+            Glyph::Person(Presence::Away) => drop(p.circle_filled(c, 4.5, pal().away)),
+            Glyph::Person(Presence::Dnd) => drop(p.circle_filled(c, 4.5, pal().busy)),
+            Glyph::Person(Presence::Offline) => drop(p.circle_stroke(c, 4.0, Stroke::new(1.5, pal().faint))),
+        },
+    }
+    let col = if active || (unread && (!muted || badge > 0)) { pal().text } else if muted { pal().faint } else { pal().muted };
+    p.text(rect.left_center() + vec2(34.0, 0.0), Align2::LEFT_CENTER, label, FontId::proportional(14.0), col);
+    let mut right = rect.right() - 10.0;
+    if badge > 0 {
+        let g = p.layout_no_wrap(badge.to_string(), FontId::proportional(11.0), pal().on_accent);
+        let pill = egui::Rect::from_center_size(rect.right_center() - vec2(10.0 + g.size().x / 2.0 + 6.0, 0.0), vec2(g.size().x + 14.0, 17.0));
+        p.rect_filled(pill, CornerRadius::same(9), pal().accent);
+        p.galley(pill.center() - g.size() / 2.0, g, pal().on_accent);
+        right = pill.left() - 6.0;
+    }
+    if draft {
+        p.text(egui::pos2(right, rect.center().y), Align2::RIGHT_CENTER, "Draft", FontId::proportional(11.0), pal().faint); // an unsent message waits here
+    }
+    if let Glyph::Person(p) = glyph {
+        let what = match p {
+            Presence::Online => "Online",
+            Presence::Away => "Away",
+            Presence::Dnd => "Do not disturb",
+            Presence::Offline => "Offline",
+        };
+        return resp.on_hover_text(what);
+    }
+    resp
+}
+
+/// A sidebar row's lead (spec 065): a 20 px round picture (initials on a colour until it loads) with the presence dot, a drawn icon,
+/// or the member count of a group. `ring` is the row's colour behind the dot.
+pub(crate) fn paint_lead(ui: &egui::Ui, p: &egui::Painter, c: egui::Pos2, art: RowArt, label: &str, ring: Color32, muted: bool) {
+    let rect = egui::Rect::from_center_size(c, vec2(20.0, 20.0));
+    let ink = if muted { pal().faint.gamma_multiply(0.6) } else { pal().faint };
+    match art.lead {
+        icons::Lead::Icon(i) => icons::paint(p, egui::Rect::from_center_size(c, vec2(16.0, 16.0)), i, ink),
+        icons::Lead::Group(n) => {
+            p.circle_filled(c, 10.0, pal().raised);
+            p.text(c, Align2::CENTER_CENTER, if n > 9 { "9+".to_string() } else { n.to_string() }, FontId::proportional(11.0), ink);
+        }
+        icons::Lead::Person => {
+            match art.pic {
+                Some(t) => egui::Image::new((t, rect.size())).corner_radius(10).tint(if muted { Color32::from_white_alpha(130) } else { Color32::WHITE }).paint_at(ui, rect),
+                None => {
+                    p.circle_filled(c, 10.0, art.color);
+                    p.text(c, Align2::CENTER_CENTER, sidebar_initial(label).encode_utf8(&mut [0; 4]), FontId::proportional(11.0), Color32::from_rgb(0x0d, 0x10, 0x14));
+                }
+            }
+            let dot = rect.right_bottom() - vec2(1.5, 1.5);
+            p.circle_filled(dot, 5.5, ring);
+            match art.presence {
+                Presence::Online => drop(p.circle_filled(dot, 4.0, pal().online)),
+                Presence::Away => drop(p.circle_filled(dot, 4.0, pal().away)),
+                Presence::Dnd => drop(p.circle_filled(dot, 4.0, pal().busy)),
+                Presence::Offline => drop(p.circle_stroke(dot, 3.2, Stroke::new(1.4, pal().faint))),
+            }
+        }
+    }
+}
+
+/// The one letter on a person's circle: the first letter or digit of the name, else its first character (an emoji), else "?".
+pub(crate) fn sidebar_initial(label: &str) -> char {
+    let c = label.chars().find(|c| c.is_alphanumeric()).or_else(|| label.chars().next()).unwrap_or('?');
+    c.to_uppercase().next().unwrap_or(c)
+}
+
+pub(crate) fn section(ui: &mut egui::Ui, title: &str) {
+    ui.add_space(10.0);
+    ui.horizontal(|ui| {
+        ui.add_space(10.0);
+        ui.label(RichText::new(title.to_uppercase()).size(11.0).color(pal().faint).strong());
+    });
+}
+
+/// Sidebar rows: label and channel.
+pub(crate) type Rows<'a> = Vec<(String, &'a Channel)>;
+
+impl App {
+    /// The sidebar's four lists in display order: favorites, unread channels, other channels, direct and group messages (each sorted by name).
+    pub(crate) fn sidebar_lists(&self) -> [Rows<'_>; 4] {
+        let mut lists: [Rows<'_>; 4] = Default::default();
+        for c in &self.channels {
+            let at = match favorites::section_of(&c.kind, self.fav.favs.contains(&c.id), !self.settings.ungroup_unreads && self.unread.contains_key(&c.id)) {
+                Section::Favorites => 0,
+                Section::Unreads => 1,
+                Section::Channels => 2,
+                Section::Direct => 3,
+            };
+            lists[at].push((self.label(c), c));
+        }
+        for list in &mut lists {
+            list.sort_by_cached_key(|(l, _)| l.to_lowercase());
+        }
+        lists
+    }
+
+    /// A channel of a folded section of the app's own grouping stays hidden, unless it is unread or open (as Mattermost does).
+    pub(crate) fn fold_hides(&self, bit: u8, id: &str) -> bool {
+        bit != 0 && self.settings.fold_mask & bit != 0 && !self.unread.contains_key(id) && self.current.as_deref() != Some(id)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sidebar_initial_prefers_letters() {
+        assert_eq!(sidebar_initial("ann"), 'A');
+        assert_eq!(sidebar_initial("😀 bob"), 'B');
+        assert_eq!(sidebar_initial("😀"), '😀');
+        assert_eq!(sidebar_initial(""), '?');
+    }
+
+    #[test]
+    fn presence_text_maps_to_four_states() {
+        assert_eq!(Presence::parse("online"), Presence::Online);
+        assert_eq!(Presence::parse("away"), Presence::Away);
+        assert_eq!(Presence::parse("dnd"), Presence::Dnd);
+        assert_eq!(Presence::parse("offline"), Presence::Offline);
+        assert_eq!(Presence::parse("something new"), Presence::Offline);
+        assert_eq!(Presence::parse(""), Presence::Offline);
+    }
+}
