@@ -237,7 +237,7 @@ pub fn code_block<'t>(
 
     // Check if we should show ✔ instead of 🗐 if the text was copied and the mouse is hovered
     let persistent_id = ui.make_persistent_id(output.response.id);
-    let copied_icon = ui.memory_mut(|m| *m.data.get_temp_mut_or_default::<bool>(persistent_id));
+    let copied_icon = ui.memory(|m| m.data.get_temp::<bool>(persistent_id)).unwrap_or(false);
 
     // matterless: the stock button draws U+1F5D0, which no bundled font has (a missing-glyph box): draw the icon instead.
     let copy_button = ui.put(egui::Rect::from_min_size(egui::pos2(button_area.right() - 28.0, button_area.top() - 2.0), egui::vec2(28.0, 28.0)), |ui: &mut Ui| {
@@ -260,7 +260,7 @@ pub fn code_block<'t>(
 
     // Update icon state in persistent memory
     if copied_icon && !copy_button.hovered() {
-        ui.memory_mut(|m| *m.data.get_temp_mut_or_default(persistent_id) = false);
+        ui.memory_mut(|m| m.data.remove::<bool>(persistent_id)); // matterless: no entry per code block ever drawn
     }
     if !copied_icon && copy_button.clicked() {
         ui.memory_mut(|m| *m.data.get_temp_mut_or_default(persistent_id) = true);

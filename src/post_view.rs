@@ -107,7 +107,7 @@ fn folded(ui: &mut egui::Ui, post_id: &str, text: &str, body: impl FnOnce(&mut e
         out.content_size.y > out.inner_rect.height() + 1.0
     };
     if overflow && ui.add(egui::Button::new(RichText::new(if open { "Show less" } else { "Show more…" }).size(12.0).color(pal().accent)).frame(false)).clicked() {
-        ui.data_mut(|d| d.insert_temp(key, !open));
+        ui.data_mut(|d| if open { d.remove::<bool>(key); } else { d.insert_temp(key, true); });
     }
 }
 
@@ -550,7 +550,7 @@ pub(crate) fn draw_post(ui: &mut egui::Ui, p: &Post, grouped: bool, v: &PostView
         let flagged = ui.data(|d| d.get_temp::<bool>(menu_id)).unwrap_or(false);
         let menu_open = flagged && egui::Popup::is_any_open(ui.ctx());
         if flagged && !menu_open {
-            ui.data_mut(|d| d.insert_temp(menu_id, false)); // the menu closed
+            ui.data_mut(|d| d.remove_temp::<bool>(menu_id)); // the menu closed
         }
         if let Some(s) = v.inline.filter(|s| s.post == p.id) {
             s.avoid(egui::Rect::from_min_size(egui::pos2(rect.right() - 240.0, rect.top()), vec2(240.0, 34.0))); // the hover bar: the web view must not hide it
@@ -572,7 +572,10 @@ pub(crate) fn draw_post(ui: &mut egui::Ui, p: &Post, grouped: bool, v: &PostView
         if ui.rect_contains_pointer(rect) || menu_open || kbd {
             inside = quick_bar(ui, p, rect, v, QuickBar { threads, mine, saved, menu_id }, &mut action, &mut open);
         }
-        ui.data_mut(|d| d.insert_temp(focus_id, inside));
+        if inside != bar_focus {
+            // only a post whose bar holds the focus keeps an entry (egui never trims its memory: one per post ever drawn would pile up)
+            ui.data_mut(|d| if inside { d.insert_temp(focus_id, true); } else { d.remove::<bool>(focus_id); });
+        }
     }
     action.thread = open;
     action
