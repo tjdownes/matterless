@@ -289,6 +289,7 @@ pub fn should_show(v: Verdict, alerts: bool, channel_is_open: bool, window_focus
 
 /// First `max` characters of `text`, with an ellipsis if cut; newlines become spaces.
 pub fn preview(text: &str, max: usize) -> String {
+    let text = crate::text::clean(text);
     let flat: String = text.chars().map(|c| if c == '\n' || c == '\r' { ' ' } else { c }).collect();
     let mut out: String = flat.chars().take(max).collect();
     if flat.chars().count() > max {

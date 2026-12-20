@@ -65,22 +65,25 @@ pub const PAGE: usize = 60;
 pub struct Team {
     pub id: String,
     /// The name in the team's URLs (`{server}/{name}/channels/...`).
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::text::de_name")]
     pub name: String,
+    #[serde(deserialize_with = "crate::text::de_name")]
     pub display_name: String,
 }
 
 #[derive(Deserialize, Clone, Debug)]
 pub struct Channel {
     pub id: String,
+    #[serde(deserialize_with = "crate::text::de_name")]
     pub display_name: String,
+    #[serde(deserialize_with = "crate::text::de_name")]
     pub name: String,
     /// "O" public, "P" private, "D" direct, "G" group
     #[serde(rename = "type")]
     pub kind: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::text::de")]
     pub purpose: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::text::de")]
     pub header: String,
     #[serde(default)]
     pub total_msg_count: i64,
@@ -122,6 +125,7 @@ pub struct UnreadAt {
 #[derive(Deserialize, Clone, Debug, Default)]
 pub struct Me {
     pub id: String,
+    #[serde(deserialize_with = "crate::text::de_name")]
     pub username: String,
     #[serde(default, deserialize_with = "text")]
     pub first_name: String,
@@ -143,7 +147,7 @@ const TEXT_MAX: usize = 300;
 
 fn text<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
     let v = Value::deserialize(d)?;
-    Ok(v.as_str().unwrap_or_default().chars().take(TEXT_MAX).collect())
+    Ok(crate::text::clean_name(v.as_str().unwrap_or_default()).chars().take(TEXT_MAX).collect())
 }
 
 /// A props object that is not an object (or has too many entries) reads as absent.
@@ -261,7 +265,7 @@ fn listed(mut l: PostList) -> Vec<Post> {
 /// The posts of a search answer in the server's order (newest first), at most 50.
 fn newest_first(l: PostList) -> Vec<Post> {
     let mut out = listed(l);
-    out.truncate(50);
+    out.truncate(crate::searchq::PER_PAGE as usize);
     out
 }
 
@@ -475,11 +479,18 @@ impl Client {
         Ok(serde_json::from_value(v)?)
     }
 
-    /// Posts matching `terms` in the team's channels I can see, newest first, at most 50. The server understands `from:`, `in:`, `on:`,
-    /// `before:`, `after:`, quotes and `-` (exclude) itself.
-    pub fn search_posts(&self, team: &str, terms: &str) -> R<Vec<Post>> {
-        let l: PostList = self.post(&format!("/teams/{}/posts/search", safe_id(team)?), json!({"terms": terms, "is_or_search": false, "per_page": 50}))?;
-        Ok(newest_first(l))
+    /// One page (from 0) of posts matching `terms`, newest first, at most `PER_PAGE`, and whether the page was full. With a team: its
+    /// channels I am in; with none: all my teams (and archived channels when `include_deleted`). The server understands `from:`, `in:`,
+    /// `on:`, `before:`, `after:`, quotes, `-` and `*` itself.
+    pub fn search_posts(&self, team: Option<&str>, terms: &str, page: u32, include_deleted: bool) -> R<(Vec<Post>, bool)> {
+        // no team: the search across all my teams (newer servers); an older one answers with an error, which the window shows
+        let path = match team {
+            Some(t) => format!("/teams/{}/posts/search", safe_id(t)?),
+            None => "/posts/search".to_string(),
+        };
+        let l: PostList = self.post(&path, crate::searchq::request_body(terms, page, include_deleted, chrono::Local::now().offset().local_minus_utc()))?;
+        let full = l.order.len() >= crate::searchq::PER_PAGE as usize;
+        Ok((newest_first(l), full))
     }
 
     /// Pin (`true`) or unpin one post. The server decides who may; a refusal carries its reason.
@@ -586,6 +597,11 @@ impl Client {
     pub fn threads_read_all(&self, team: &str) -> R<()> {
         self.call("PUT", &format!("/users/me/teams/{}/threads/read", safe_id(team)?), Some(json!({})))?;
         Ok(())
+    }
+
+    /// A few people whose names start with `term` (for `from:` suggestions).
+    pub fn suggest_users(&self, term: &str) -> R<Vec<Me>> {
+        self.post("/users/search", json!({"term": term, "limit": 20}))
     }
 
     pub fn search_users(&self, term: &str) -> R<Vec<Me>> {

@@ -64,6 +64,8 @@ pub struct Settings {
     pub sound: bool,
     /// Experimental, off by default: use the server's sidebar categories (reads them and writes changes back to the server).
     pub server_categories: bool,
+    /// Do not keep unsent drafts on the disk (off by default: drafts are kept between runs, see `store::Drafts`).
+    pub forget_drafts: bool,
 }
 
 impl Theme {
@@ -298,6 +300,11 @@ pub fn show(host: &egui::Ui, s: &mut Settings, tab: &mut Tab) -> (bool, bool) {
                     changed |= ui.checkbox(&mut s.always_timestamps, "Show the time on every message").changed();
                     changed |= ui.checkbox(&mut s.server_categories, "Use my server's sidebar categories (experimental)").changed();
                     ui.label(RichText::new("Shows the categories you set in Mattermost, and writes changes you make here (fold, sort, move, create, rename, delete, order) back to your account on the server. Not yet tested against every server. Off: the app's own grouping, and nothing is read or written.").size(12.0).color(p.faint));
+                    let mut keep = !s.forget_drafts;
+                    if ui.checkbox(&mut keep, "Keep drafts between runs").on_hover_text("Unsent text is saved in your settings file. Off: it is never written, and what was saved is deleted. It is also not kept when \"Stay signed in\" is off.").changed() {
+                        s.forget_drafts = !keep;
+                        changed = true;
+                    }
                 }
                 Tab::Notifications => {
                     changed |= choice(ui, "Desktop notifications for", &mut s.notify, &[(NotifyMode::All, "All messages"), (NotifyMode::Mentions, "As my account is set"), (NotifyMode::Nothing, "Nothing")]);
