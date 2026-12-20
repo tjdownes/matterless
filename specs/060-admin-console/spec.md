@@ -2,7 +2,7 @@
 
 **Feature Branch**: `docs/admin-plan` (planning only), then `feat/admin-*` per bead
 **Epic bead**: `mtl-b37` (children `mtl-b37.1` to `mtl-b37.22`); non-admin gaps are separate beads (listed at the end)
-**Status**: Plan. Nothing is built. Companion: `parity-matrix.md` (every feature found, with endpoints).
+**Status**: Plan. The console shell (mtl-b37.1: window, left menu, permission gating, confirm dialog) is built; no page does anything yet. Companion: `parity-matrix.md` (every feature found, with endpoints).
 
 ## Background
 

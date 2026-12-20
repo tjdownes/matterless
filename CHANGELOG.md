@@ -4,6 +4,13 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+### Admin console shell (spec 060, bead mtl-b37.1)
+- New **Admin console** window (profile menu at the bottom of the sidebar, shown only when your server roles allow it): a fixed-size window like Settings, with a left menu of collapsible categories (About, Reporting, User Management, Environment, Site Configuration, Authentication, Integrations, Plugins, Experimental) and one scrolling page on the right. Folding a category or changing page, text size or screen never resizes it. Up/Down move in the menu; the fold state is remembered in the settings file. Enterprise-only pages are not listed.
+- What you see follows the server's `sysconsole_read_*` and `sysconsole_write_*` permissions (the system administrator sees everything); a page you can read but not change says so. Roles are read from `GET /users/me` and `POST /roles/names` on a worker thread at sign-in and when the console opens; permission names are kept in memory only, and a late answer after sign-out is dropped.
+- The pages are placeholders for now (each says what will be there and its bead). Nothing in the console changes the server yet.
+- A shared confirmation dialog for the admin writes to come: names the server, object and effect, the button repeats the verb, Esc or Cancel do nothing, optional "type the name to confirm". Not used by any page yet.
+- Settings and the Admin console now share one fixed-size window frame (`settings::shell`).
+
 ### Settings parity (spec 059)
 - The Settings window keeps one size whatever section is shown, with the sections in a menu on the left and a scrolling page on the right (it was resizing, with the sections across the top).
 - The sidebar sections (Favorites, Channels, Direct messages) can be folded; unread and open channels stay visible and a folded header shows its mentions. Up/Down move in the Settings menu, and the window no longer resizes with Text size.
