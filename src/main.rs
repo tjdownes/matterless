@@ -33,6 +33,7 @@ mod permalink;
 mod picker;
 mod format;
 mod icons;
+mod jumbo;
 mod composer;
 mod pins;
 mod profile;
@@ -1926,6 +1927,11 @@ fn draw_post(ui: &mut egui::Ui, p: &Post, grouped: bool, v: &PostView, ask: &mut
                         ui.label(RichText::new("Enter saves, Shift+Enter adds a line, Esc cancels (while the box is focused)").size(11.0).color(pal().faint));
                     });
                 }
+            } else if p.metadata.files.is_empty()
+                && !p.is_system()
+                && let Some(pieces) = jumbo::is_emoji_only(&p.message, |n| v.custom.id(n).is_some())
+            {
+                jumbo::draw(ui, &pieces, v.custom, v.now);
             } else if markdown::is_plain(&p.message) && !text::dirty(&p.message) {
                 folded(ui, &p.id, &p.message, |ui| {
                     ui.add(egui::Label::new(RichText::new(&p.message).color(pal().body)).wrap());

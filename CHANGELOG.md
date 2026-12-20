@@ -4,6 +4,8 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+### Jumbo emoji (spec 063)
+- A message that is only emoji (unicode, or `:name:` of a built-in or server emoji, with spaces or new lines between) is drawn about 2.2 times larger, like Mattermost. Server emoji show as their pictures there (animated ones too). Up to 27 emoji; any other text, a link, code, a mention, an unknown `:name:` or an attached file keeps the normal size. It follows the Text size setting. Main message list and thread panel only.
 ### Message box redesign (spec 062, bead mtl-y2k)
 - The message box (channel and thread reply) is rebuilt like the Mattermost web one: rounded box, text on top, a row of icon buttons below (**Aa**, emoji, paperclip, round **Send**). Everything lines up (the old Attach button, text and Send sat on different baselines), and the icons are drawn by the app (no new dependency).
 - Files **upload as soon as they are attached** (picker, drop or paste), shown as cards with a thumbnail for pictures, a spinner and a moving bar while uploading, an error with retry, and an x to remove. Send waits until every file is on the server, then posts them without uploading again. Fixes the red "Uploading 1 file(s)... the message appears when they are done." line that stayed after the message was posted (there is no such line any more; the "Still uploading" note clears itself).
