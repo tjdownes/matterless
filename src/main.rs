@@ -151,6 +151,8 @@ enum Evt {
     Picture(Key, Option<media::Rgba>),
     /// An animated GIF decoded (or not: then the still preview is asked for instead).
     Animation(String, Result<media::Animation, String>),
+    /// An animated custom emoji (by emoji id).
+    EmojiAnim(String, media::Animation),
     /// The whole file of the video in the player (or why it could not be fetched).
     VideoBytes(String, Result<Arc<Vec<u8>>, String>),
     /// A video's poster frame and length (the length is sent first, the poster follows as `Picture`).
@@ -355,6 +357,31 @@ fn spawn_media_thread(c: Client, out: Out, stop: Arc<AtomicBool>, cache: VideoCa
             if stop.load(Ordering::Relaxed) {
                 break;
             }
+            if let Key::Emoji(id) = &key {
+                // a custom emoji: still or animated (GIF, WebP); a failure says why (the picker's hover text)
+                let fetched = c.emoji_image(id).or_else(|e| {
+                    if is_client_error(e.as_ref()) || is_unauthorized(e.as_ref()) {
+                        return Err(e);
+                    }
+                    thread::sleep(std::time::Duration::from_secs(1));
+                    c.emoji_image(id)
+                });
+                let result = fetched.map_err(|e| e.to_string()).and_then(|b| {
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| media::decode_emoji(&b).map_err(|e| format!("the answer ({} bytes) could not be read as a picture: {e}", b.len()))))
+                        .unwrap_or_else(|_| Err("the picture reader crashed on this file".into()))
+                });
+                if !stop.load(Ordering::Relaxed) {
+                    match result {
+                        Ok(media::EmojiPicture::Still(p)) => out.send(Evt::Picture(key.clone(), Some(p))),
+                        Ok(media::EmojiPicture::Animated(a)) => out.send(Evt::EmojiAnim(id.clone(), a)),
+                        Err(e) => {
+                            embeds::note_failure(&format!("emoji:{id}"), &e);
+                            out.send(Evt::Picture(key.clone(), None));
+                        }
+                    }
+                }
+                continue;
+            }
             if let Key::Gif(id) = &key {
                 // the original file, all frames; any failure falls back to the still preview (see `Evt::Animation`)
                 let anim = c
@@ -373,7 +400,7 @@ fn spawn_media_thread(c: Client, out: Out, stop: Arc<AtomicBool>, cache: VideoCa
                     (_, Some(url)) => api::direct_image(url), // only after an explicit click, only a few thumbnail hosts, no token
                     _ => c.file_preview(id),
                 },
-                Key::Emoji(id) => c.emoji_image(id),
+                Key::Emoji(_) => unreachable!("handled above"),
                 Key::Video(id) => c.file_bytes(id, video::MAX_PREVIEW_BYTES),
                 Key::Gif(_) => unreachable!("handled above"),
             };
@@ -388,7 +415,7 @@ fn spawn_media_thread(c: Client, out: Out, stop: Arc<AtomicBool>, cache: VideoCa
                 Key::Avatar(_) => media::decode_avatar(bytes),
                 Key::Picture(_) => media::decode_picture(bytes),
                 Key::Gif(_) => unreachable!("handled above"),
-                Key::Emoji(_) => media::decode(bytes, &media::EMOJI),
+                Key::Emoji(_) => unreachable!("handled above"),
                 Key::Video(id) => match video::poster(cache_video(&cache, id, bytes)) {
                     Ok(p) => {
                         out.send(Evt::VideoLength(id.clone(), p.duration_ms));
@@ -1288,7 +1315,7 @@ fn draw_reactions(ui: &mut egui::Ui, p: &Post, v: &PostView, ask: &mut Vec<Strin
             let std = emoji::lookup(&name);
             let glyph = std.map_or_else(|| format!(":{name}:"), |e| e.glyph.clone());
             let (fill, edge) = if mine { (ACCENT.gamma_multiply(0.22), ACCENT) } else { (PANEL, BORDER) };
-            let picture = std.is_none().then(|| v.custom.texture(&name)).flatten();
+            let picture = std.is_none().then(|| v.custom.texture_at(&name, v.now, ui.is_rect_visible(egui::Rect::from_min_size(ui.cursor().min, vec2(40.0, 26.0))))).flatten();
             let text = if picture.is_some() { count.to_string() } else { format!("{glyph} {count}") };
             let resp = chip(ui, &text, picture, fill, edge).on_hover_ui(|ui| {
                 let users: Vec<&str> = p.metadata.reactions.iter().filter(|r| r.emoji_name == name).map(|r| r.user_id.as_str()).collect();
@@ -3058,6 +3085,12 @@ impl App {
                     };
                     self.status = if self.status.is_empty() { note.into() } else { format!("{note} ({})", self.status) };
                 }
+                Evt::EmojiAnim(id, a) if self.logged_in => {
+                    let delays: Vec<u32> = a.frames.iter().map(|f| f.1).collect();
+                    let frames = a.frames.into_iter().enumerate().map(|(n, (p, _))| self.ctx.load_texture(format!("emoji-{id}-{n}"), egui::ColorImage::from_rgba_unmultiplied([p.width, p.height], &p.data), egui::TextureOptions::LINEAR)).collect();
+                    self.custom.on_animation(id, frames, delays);
+                }
+                Evt::EmojiAnim(..) => {}
                 Evt::Animation(id, anim) => match anim {
                     Ok(mut a) if a.frames.len() == 1 => {
                         // a one-frame GIF is just a picture: no repaint timer
@@ -3533,6 +3566,9 @@ impl App {
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         self.main_ui(ui);
+        if let Some(w) = self.custom.take_repaint() {
+            ui.ctx().request_repaint_after(w); // an animated custom emoji is on screen: draw its next frame
+        }
         self.youtube_sync(ui.ctx(), frame);
         for l in permalink::take_links(ui.ctx(), &self.server) {
             self.open_link(l); // links into this server open here, before the filter below sees them

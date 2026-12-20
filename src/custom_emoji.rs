@@ -15,6 +15,10 @@ pub const PER_PAGE: usize = 200;
 pub const MAX_PAGES: usize = 10;
 /// Decoded pictures kept in memory (64 x 64 RGBA at most, 16 KB each); the least recently drawn go first.
 const MAX_TEXTURES: usize = 128;
+/// Of those, about this many may be animations (up to 40 frames of 16 KB each): the ones not drawn in the last frames are dropped first, so
+/// animations that are on screen are never dropped for newer ones (which would fetch and drop each other endlessly); never more than `HARD_ANIMATED`.
+const MAX_ANIMATED: usize = 32;
+const HARD_ANIMATED: usize = 96;
 
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Emoji {
@@ -36,6 +40,8 @@ pub fn parse(v: &serde_json::Value) -> Vec<Emoji> {
 enum Pic {
     Loading,
     Ready(egui::TextureHandle),
+    /// The frames of an animated emoji and how long each shows (milliseconds).
+    Animated(Vec<egui::TextureHandle>, Vec<u32>),
     Missing,
 }
 
@@ -48,9 +54,13 @@ pub struct State {
     /// By emoji id.
     pics: HashMap<String, Pic>,
     drawn: HashMap<String, u64>,
+    /// The frame number of the last `tick` (how recent "drawn" is).
+    frame: u64,
     /// Ids met while drawing this frame (wanted if not known yet / drawn now), handled by `tick`.
     want: RefCell<Vec<String>>,
     seen: RefCell<Vec<String>>,
+    /// The soonest an animated emoji drawn this frame needs its next frame (seconds), for the app to ask for a repaint.
+    repaint: std::cell::Cell<Option<f64>>,
 }
 
 impl State {
@@ -98,11 +108,31 @@ impl State {
         self.id_of.get(name).map(String::as_str)
     }
 
+    /// Like `texture`, but an animated emoji gives the frame for `now` (egui seconds) and notes when the next one is due.
+    pub fn texture_at(&self, name: &str, now: f64, visible: bool) -> Option<&egui::TextureHandle> {
+        let id = self.id_of.get(name)?;
+        if let Some(Pic::Animated(frames, delays)) = self.pics.get(id) {
+            self.seen.borrow_mut().push(id.clone());
+            let (i, wait) = crate::media::frame_at(delays, now);
+            if visible {
+                self.repaint.set(Some(self.repaint.get().map_or(wait, |w| w.min(wait)))); // only a drawn one asks for its next frame
+            }
+            return frames.get(i.min(frames.len().saturating_sub(1)));
+        }
+        self.texture(name)
+    }
+
+    /// When the app should draw again for the animated emoji of the last frame (taken once).
+    pub fn take_repaint(&self) -> Option<std::time::Duration> {
+        self.repaint.take().map(|w| std::time::Duration::from_secs_f64(w.clamp(0.02, 5.0)))
+    }
+
     pub fn texture(&self, name: &str) -> Option<&egui::TextureHandle> {
         let id = self.id_of.get(name)?;
         self.seen.borrow_mut().push(id.clone());
         match self.pics.get(id) {
             Some(Pic::Ready(t)) => Some(t),
+            Some(Pic::Animated(frames, _)) => frames.first(), // (a caller without a clock sees the first frame)
             Some(_) => None,
             None => {
                 self.want.borrow_mut().push(id.clone());
@@ -117,6 +147,7 @@ impl State {
 
     /// Once per frame: the ids whose pictures must be fetched now; marks the drawn ones and drops the least recently drawn pictures.
     pub fn tick(&mut self, frame: u64) -> Vec<String> {
+        self.frame = frame;
         let mut fetch = vec![];
         for id in std::mem::take(&mut *self.want.borrow_mut()) {
             if let std::collections::hash_map::Entry::Vacant(e) = self.pics.entry(id.clone()) {
@@ -128,7 +159,7 @@ impl State {
         for id in std::mem::take(&mut *self.seen.borrow_mut()) {
             self.drawn.insert(id, frame);
         }
-        let ready: Vec<(String, u64)> = self.pics.iter().filter(|(_, p)| matches!(p, Pic::Ready(_))).map(|(id, _)| (id.clone(), self.drawn.get(id).copied().unwrap_or(0))).collect();
+        let ready: Vec<(String, u64)> = self.pics.iter().filter(|(_, p)| matches!(p, Pic::Ready(_) | Pic::Animated(..))).map(|(id, _)| (id.clone(), self.drawn.get(id).copied().unwrap_or(0))).collect();
         for id in crate::pictures_to_evict(&ready, MAX_TEXTURES, frame, None) {
             self.pics.remove(&id);
             self.drawn.remove(&id);
@@ -141,6 +172,28 @@ impl State {
         if let Some(slot) = self.pics.get_mut(&id) {
             *slot = texture.map_or(Pic::Missing, Pic::Ready);
         }
+    }
+
+    /// A fetched animated emoji. Only a few animations are kept (they are heavier than a picture): the least recently drawn go first.
+    pub fn on_animation(&mut self, id: String, frames: Vec<egui::TextureHandle>, delays: Vec<u32>) {
+        if !self.pics.contains_key(&id) || frames.is_empty() {
+            return;
+        }
+        let mut animated: Vec<(u64, String)> = self.pics.iter().filter(|(_, p)| matches!(p, Pic::Animated(..))).map(|(k, _)| (self.drawn.get(k).copied().unwrap_or(0), k.clone())).collect();
+        animated.sort();
+        // drop the oldest ones that are no longer drawn; never one that is on screen
+        while animated.len() >= MAX_ANIMATED && animated.first().is_some_and(|(last, _)| last + 3 < self.frame) {
+            let (_, k) = animated.remove(0);
+            self.pics.remove(&k);
+            self.drawn.remove(&k);
+        }
+        if animated.len() >= HARD_ANIMATED {
+            // too many on screen at once: this one stands still (its first frame)
+            let first = frames.into_iter().next();
+            self.pics.insert(id, first.map_or(Pic::Missing, Pic::Ready));
+            return;
+        }
+        self.pics.insert(id, Pic::Animated(frames, delays));
     }
 
     fn all(&self) -> &[Emoji] {
