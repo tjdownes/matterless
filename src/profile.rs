@@ -348,7 +348,7 @@ mod tests {
     use super::*;
 
     fn user(first: &str, last: &str, nick: &str, pos: &str, email: &str) -> Me {
-        Me { id: "u".into(), username: "jdoe".into(), first_name: first.into(), last_name: last.into(), nickname: nick.into(), position: pos.into(), email: email.into(), notify_props: None, custom_status: None }
+        Me { id: "u".into(), username: "jdoe".into(), first_name: first.into(), last_name: last.into(), nickname: nick.into(), position: pos.into(), email: email.into(), notify_props: None, custom_status: None, delete_at: 0 }
     }
 
     #[test]

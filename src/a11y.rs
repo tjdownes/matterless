@@ -37,6 +37,8 @@ pub const SHORTCUTS: &[(&str, &str)] = &[
     ("Alt+Shift+Up / Down", "previous / next channel with unread messages"),
     ("Up (empty message box)", "edit your last message"),
     ("Enter / Shift+Enter", "send / new line"),
+    ("Cmd+B / Cmd+I / Cmd+Shift+X", "bold / italic / strikethrough in the message box"),
+    ("Cmd+Alt+K / Cmd+Alt+E / Cmd+Alt+C", "link / inline code / code block in the message box"),
     ("Esc", "close the window on top, or cancel an edit"),
     ("Tab / Shift+Tab", "move between buttons; Space or Enter presses the focused one"),
     ("Space (player)", "play / pause; Left / Right seek, Esc leaves full screen"),

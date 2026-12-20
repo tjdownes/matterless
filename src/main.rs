@@ -2614,6 +2614,8 @@ struct App {
     comp_seq: u64,
     /// A row clicked in the floating list (thread box?, row), taken by its box on the next frame.
     comp_click: Option<(bool, usize)>,
+    /// Where the suggestion list was drawn last (see `pointer_on_list`).
+    comp_rect: Option<egui::Rect>,
     /// The server's custom emoji and their pictures (spec 037).
     custom: custom_emoji::State,
     /// Slash commands of this team and the answer of the last one (spec 033).
@@ -2688,9 +2690,9 @@ struct Remote {
 
 /// Draw the rows of an open list as a floating box just above `anchor` (the text box's frame), so the layout never moves when rows come or go;
 /// returns the one clicked. Screen readers hear the count and the highlighted row.
-fn comp_list(ui: &mut egui::Ui, c: &Comp, anchor: egui::Rect) -> Option<usize> {
+fn comp_list(ui: &mut egui::Ui, c: &Comp, anchor: egui::Rect) -> (Option<usize>, egui::Rect) {
     let mut hit = None;
-    egui::Area::new(ui.make_persistent_id(("comp_list", c.thread))).order(egui::Order::Foreground).fixed_pos(anchor.left_top() - vec2(0.0, 4.0)).pivot(Align2::LEFT_BOTTOM).show(ui.ctx(), |ui| {
+    let area = egui::Area::new(ui.make_persistent_id(("comp_list", c.thread))).order(egui::Order::Foreground).fixed_pos(anchor.left_top() - vec2(0.0, 4.0)).pivot(Align2::LEFT_BOTTOM).show(ui.ctx(), |ui| {
         egui::Frame::new().fill(pal().raised).stroke(Stroke::new(1.0, pal().border)).corner_radius(8).inner_margin(Margin::same(6)).show(ui, |ui| {
             ui.set_min_width((anchor.width() - 14.0).max(100.0));
             ui.set_max_width((anchor.width() - 14.0).max(100.0));
@@ -2702,7 +2704,13 @@ fn comp_list(ui: &mut egui::Ui, c: &Comp, anchor: egui::Rect) -> Option<usize> {
             a11y::announce(ui, &format!("{} suggestions, {}", c.items.len(), c.items.get(c.sel).map_or("", |i| i.1.as_str())));
         });
     });
-    hit
+    (hit, area.response.rect)
+}
+
+/// True while the pointer is pressed on, or was just released over, the open suggestion list. Pressing a row takes the focus from the
+/// text box; that must not close the list before the click on the row is complete.
+fn pointer_on_list(ctx: &egui::Context, list: Option<egui::Rect>) -> bool {
+    list.is_some_and(|r| ctx.input(|i| i.pointer.latest_pos().is_some_and(|p| r.contains(p)) && (i.pointer.any_down() || i.pointer.any_released())))
 }
 
 /// The keys of an open list (call before the text box sees them): arrows move, and returns (accept, close).
@@ -2909,6 +2917,7 @@ impl App {
             comp_due: None,
             comp_seq: 0,
             comp_click: None,
+            comp_rect: None,
             custom: Default::default(),
             cmdst: Default::default(),
             preview: [false; 2],
@@ -3587,6 +3596,9 @@ impl App {
     /// people and channels are asked from the server once typing has paused.
     fn comp_refresh(&mut self, ctx: &egui::Context, token: Option<Word>, thread: bool) {
         let Some((t, c)) = token else {
+            if self.comp.is_some() && pointer_on_list(ctx, self.comp_rect) {
+                return; // a row is being clicked: the box lost the focus, the list stays until the click has landed
+            }
             self.comp_dismissed = None;
             self.comp = None;
             self.comp_due = None;
@@ -5507,9 +5519,13 @@ impl App {
                             ui.memory_mut(|m| m.request_focus(id));
                         }
                     }).response.rect;
-                    if !sw_open && let Some(c) = self.comp.as_ref().filter(|c| c.thread) && let Some(n) = comp_list(ui, c, boxed) {
-                        self.comp_click = Some((true, n));
-                        ui.ctx().request_repaint();
+                    if !sw_open && let Some(c) = self.comp.as_ref().filter(|c| c.thread) {
+                        let (hit, rect) = comp_list(ui, c, boxed);
+                        self.comp_rect = Some(rect);
+                        if let Some(n) = hit {
+                            self.comp_click = Some((true, n));
+                            ui.ctx().request_repaint();
+                        }
                     }
                 });
                 egui::ScrollArea::vertical().id_salt("thread_scroll").stick_to_bottom(true).auto_shrink(false).show(ui, |ui| {
@@ -5707,9 +5723,13 @@ impl App {
                     }
                 });
             }).response.rect;
-            if !any_modal && let Some(c) = self.comp.as_ref().filter(|c| !c.thread) && let Some(n) = comp_list(ui, c, composer) {
-                self.comp_click = Some((false, n));
-                ui.ctx().request_repaint();
+            if !any_modal && let Some(c) = self.comp.as_ref().filter(|c| !c.thread) {
+                let (hit, rect) = comp_list(ui, c, composer);
+                self.comp_rect = Some(rect);
+                if let Some(n) = hit {
+                    self.comp_click = Some((false, n));
+                    ui.ctx().request_repaint();
+                }
             }
         });
         if let Some((id, text)) = edit_last {
@@ -6453,7 +6473,7 @@ mod tests {
         assert_eq!(pick_team("t2", &teams), 1);
         assert_eq!(pick_team("gone", &teams), 0);
         assert_eq!(pick_team("", &teams), 0);
-        let chan = |id: &str, name: &str, kind: &str| Channel { id: id.into(), display_name: name.into(), name: name.into(), kind: kind.into(), purpose: String::new(), header: String::new(), total_msg_count: 0, last_post_at: 0 };
+        let chan = |id: &str, name: &str, kind: &str| Channel { id: id.into(), display_name: name.into(), name: name.into(), kind: kind.into(), purpose: String::new(), header: String::new(), total_msg_count: 0, last_post_at: 0, delete_at: 0 };
         let list = [chan("c1", "general", "O"), chan("c2", "town-square", "O"), chan("c3", "secret", "P")];
         assert_eq!(pick_channel(Some("c3"), &list).as_deref(), Some("c3"));
         assert_eq!(pick_channel(Some("gone"), &list).as_deref(), Some("c2")); // the default channel
