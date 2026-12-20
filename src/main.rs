@@ -2,6 +2,7 @@
 // Copyright (C) 2026 TJ Downes
 
 mod api;
+mod complete;
 mod markdown;
 mod media;
 mod notify;
@@ -1099,6 +1100,9 @@ struct App {
     attachments: Vec<(std::path::PathBuf, String, u64)>,
     /// Attachments of other channels (like drafts), and how many file sends are still uploading.
     attach_stash: HashMap<String, Vec<(std::path::PathBuf, String, u64)>>,
+    /// Autocomplete in the message box: the open suggestion list, and a word the user dismissed with Esc.
+    comp: Option<Comp>,
+    comp_dismissed: Option<complete::Token>,
     uploading: usize,
     reactions_in_flight: ReactionTracker,
     /// The text of messages with an edit in flight, to put back if the server refuses.
@@ -1129,6 +1133,14 @@ struct App {
     pending: Vec<String>,
     /// Normalized server URL of the signed-in session (keychain key).
     server: String,
+}
+
+/// The open autocomplete list: the word, the cursor (characters), what to insert for each choice with its label, and the highlighted one.
+struct Comp {
+    token: complete::Token,
+    cursor: usize,
+    items: Vec<(String, String)>,
+    sel: usize,
 }
 
 #[derive(Default)]
@@ -1221,6 +1233,8 @@ impl App {
             search: None,
             attachments: Vec::new(),
             attach_stash: HashMap::new(),
+            comp: None,
+            comp_dismissed: None,
             uploading: 0,
             reactions_in_flight: ReactionTracker::default(),
             edit_backup: HashMap::new(),
@@ -1577,6 +1591,7 @@ impl App {
         self.deleted.clear();
         self.picker = None;
         self.counted_replies.clear();
+        self.comp = None;
         if let Some(cur) = self.current.take() {
             self.drafts.insert(cur.clone(), std::mem::take(&mut self.draft));
             self.attach_stash.insert(cur, std::mem::take(&mut self.attachments));
@@ -2430,6 +2445,14 @@ impl App {
             if !self.status.is_empty() {
                 ui.colored_label(Color32::from_rgb(0xff, 0x8f, 0x8f), &self.status);
             }
+            let mut accept: Option<usize> = None;
+            if !any_modal && let Some(c) = self.comp.as_ref() {
+                for (n, (_, label)) in c.items.iter().enumerate() {
+                    if ui.selectable_label(n == c.sel, label).clicked() {
+                        accept = Some(n);
+                    }
+                }
+            }
             egui::Frame::new().fill(PANEL).stroke(Stroke::new(1.0, BORDER)).corner_radius(10).inner_margin(Margin::symmetric(16, 10)).show(ui, |ui| {
                 ui.add_enabled_ui(self.current.is_some(), |ui| {
                     let mut remove = None;
@@ -2450,8 +2473,77 @@ impl App {
                         let w = (ui.available_width() - 70.0).max(40.0);
                         // Enter sends, Shift+Enter is a newline.
                         let id = ui.make_persistent_id("composer");
-                        let enter = !any_modal && ui.memory(|m| m.has_focus(id)) && ui.input_mut(|i| !i.modifiers.shift && i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
-                        let r = ui.add(egui::TextEdit::multiline(&mut self.draft).id(id).frame(egui::Frame::NONE).desired_width(w).desired_rows(1).hint_text(hint));
+                        let focused = ui.memory(|m| m.has_focus(id));
+                        // While suggestions are open, the arrows, Tab and Enter belong to them and Esc closes them.
+                        if !any_modal && focused && let Some(c) = self.comp.as_mut() {
+                            // Shift+Enter stays a new line; (Tab and Esc are ours while the list is open: see the event filter below)
+                            let (down, up, tab, esc, ent) = ui.input_mut(|i| {
+                                let plain = !i.modifiers.shift && !i.modifiers.alt;
+                                (
+                                    i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown),
+                                    i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp),
+                                    plain && i.consume_key(egui::Modifiers::NONE, egui::Key::Tab),
+                                    i.consume_key(egui::Modifiers::NONE, egui::Key::Escape),
+                                    plain && i.consume_key(egui::Modifiers::NONE, egui::Key::Enter),
+                                )
+                            });
+                            let n = c.items.len();
+                            if down {
+                                c.sel = (c.sel + 1) % n;
+                            }
+                            if up {
+                                c.sel = (c.sel + n - 1) % n;
+                            }
+                            if tab || ent {
+                                accept = Some(c.sel);
+                            }
+                            if esc {
+                                self.comp_dismissed = Some(c.token.clone());
+                                self.comp = None;
+                            }
+                        }
+                        if let Some(n) = accept.take()
+                            && let Some(c) = self.comp.take()
+                            && let Some((insert, _)) = c.items.get(n)
+                        {
+                            let (text, pos) = complete::apply(&self.draft, &c.token, c.cursor, insert);
+                            self.draft = text;
+                            let mut st = egui::TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
+                            st.cursor.set_char_range(Some(egui::text::CCursorRange::one(egui::text::CCursor::new(pos))));
+                            st.store(ui.ctx(), id);
+                            ui.memory_mut(|m| m.request_focus(id));
+                        }
+                        let enter = !any_modal && focused && ui.input_mut(|i| !i.modifiers.shift && i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
+                        let mut edit = egui::TextEdit::multiline(&mut self.draft).id(id).frame(egui::Frame::NONE).desired_width(w).desired_rows(1).hint_text(hint);
+                        if self.comp.is_some() {
+                            // While the list is open egui must not treat Tab and Esc as "move focus" / "leave the box" before we see them.
+                            edit = edit.event_filter(egui::EventFilter { tab: true, horizontal_arrows: true, vertical_arrows: true, escape: true });
+                        }
+                        let out = edit.show(ui);
+                        let r = out.response;
+                        // Work out the suggestions for the word at the cursor (a new list only when the word changed).
+                        let cursor: Option<usize> = out.cursor_range.map(|c| c.primary.index.into());
+                        let selecting = out.cursor_range.is_some_and(|c| c.primary.index != c.secondary.index);
+                        let token = if !any_modal && !selecting && r.has_focus() { cursor.and_then(|c| complete::token_at(&self.draft, c).map(|t| (t, c))) } else { None };
+                        self.comp = match token {
+                            Some((t, c)) if self.comp_dismissed.as_ref() != Some(&t) => match self.comp.take().filter(|o| o.token == t) {
+                                Some(mut o) => {
+                                    o.cursor = c;
+                                    Some(o)
+                                }
+                                None => {
+                                    let people: Vec<&str> = self.names.values().map(String::as_str).collect();
+                                    let specials = self.current.as_deref().and_then(|id| self.channels.iter().find(|c| c.id == id)).is_some_and(|c| matches!(c.kind.as_str(), "O" | "P"));
+                                    let items = complete::suggest(t.kind, &t.prefix, &people, specials, 6);
+                                    (!items.is_empty()).then_some(Comp { token: t, cursor: c, items, sel: 0 })
+                                }
+                            },
+                            Some(_) => None,
+                            None => {
+                                self.comp_dismissed = None;
+                                None
+                            }
+                        };
                         let btn = egui::Button::new(RichText::new("Send").color(ON_ACCENT).strong()).fill(ACCENT);
                         if ui.add(btn).clicked() || enter {
                             send = true;

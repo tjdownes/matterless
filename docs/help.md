@@ -67,6 +67,10 @@ You get a desktop notification when someone sends you a direct or group message 
 
 Not mirrored from the server: `@channel`/`@here`, custom keywords, per-channel mute. On macOS, notifications from the development build (`cargo run`) are attributed to Finder, because the app has no bundle identity yet; a packaged app will carry its own name and icon. If notifications are blocked or unavailable, nothing appears and the app is otherwise unaffected. On Linux, message text is shown as plain text, never as links or formatting.
 
+## Mentions and emoji suggestions
+
+In the message box, type `@` and the start of a name (people you have seen in this session, plus `@channel`, `@all` and `@here` in channels, not in direct messages), or `:` and at least two letters of an emoji name. A list of up to 6 suggestions appears above the box: **Up/Down** to move, **Tab** or **Enter** to insert, **Esc** to close (or click one). The reply box in a thread does not suggest yet, and `~channel` and `/commands` are not completed yet.
+
 ## Sending files
 
 Drag files from Finder onto the window: each shows as a chip above the message box (click a chip to remove it). Press **Send** or Enter and the files upload, then the message is posted with them (the text may be empty). Up to 5 files of at most 50 MB each; the server may set a lower limit and will say so. Folders cannot be attached. While files upload (it can take a while for big ones) the message box says so, and you can keep using the app; one file send runs at a time. If something fails, your text and files come back to that channel's message box so you can send again. Files cannot be added to replies in a thread yet, and there is no button or paste for it yet.
