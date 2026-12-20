@@ -1,18 +1,21 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 TJ Downes
 
-//! Video poster frames. The media is untrusted and FFmpeg's demuxers and decoders are large, so decoding happens in a separate process
+//! Video poster frames and playback. The media is untrusted and FFmpeg's demuxers and decoders are large, so decoding happens in a separate process
 //! (`video-helper`), one per file, under a deny-default macOS sandbox: no files, no network, no new processes. The helper gets the bytes on
 //! stdin (never a path or URL), runs against a wall-clock timeout, and everything it answers is validated before use. Without the helper
 //! binary next to the app, or off macOS, videos stay plain file lines.
 
+use crate::audio::{self, Push, Ring};
 use crate::media::Rgba;
 use crate::video_proto::*;
-use std::io::{Read, Write};
+use std::io::{BufReader, Read, Write};
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
-use std::sync::mpsc::{RecvTimeoutError, channel};
-use std::time::Duration;
+use std::process::{Child, Command as Process, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, SyncSender, TrySendError, channel, sync_channel};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 /// A video is only previewed when it is at most this big (the poster needs the whole file: the index of an mp4 is often at the end).
 pub const MAX_PREVIEW_BYTES: u64 = 16 << 20;
@@ -58,7 +61,7 @@ fn profile(helper: &str) -> String {
 
 /// Resident memory of a process in KiB, from `ps` (no unsafe code needed). None if it cannot be read.
 fn rss_kib(pid: u32) -> Option<u64> {
-    let o = Command::new("/bin/ps").args(["-o", "rss=", "-p", &pid.to_string()]).stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?;
+    let o = Process::new("/bin/ps").args(["-o", "rss=", "-p", &pid.to_string()]).stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?;
     String::from_utf8_lossy(&o.stdout).trim().parse().ok()
 }
 
@@ -71,7 +74,7 @@ fn read_replies<R: Read>(r: &mut R) -> Result<Poster, String> {
     let (mut duration_ms, mut frame) = (0, None);
     for _ in 0..4 {
         let (ty, p) = read_msg(r).map_err(|e| format!("the video helper stopped: {e}"))?;
-        validate_reply(ty, &p)?;
+        validate_reply(ty, &p, POSTER_SIDE, POSTER_SIDE)?;
         match ty {
             R_META => duration_ms = meta_value(&String::from_utf8_lossy(&p), "duration_ms").unwrap_or(0).clamp(0, 24 * 3600 * 1000),
             R_FRAME if frame.is_none() => {
@@ -86,17 +89,26 @@ fn read_replies<R: Read>(r: &mut R) -> Result<Poster, String> {
     Err("the video helper did not finish".into())
 }
 
+/// Start the helper in `mode` under the sandbox. Nothing of ours reaches it: a clean environment, no stderr, and Rust opens its own
+/// descriptors close-on-exec, so only 0, 1, 2 pass.
+fn spawn_helper(mode: &[&str]) -> Result<Child, String> {
+    let helper = helper_path().ok_or("video previews are not available")?;
+    let mut cmd = Process::new("/usr/bin/sandbox-exec");
+    cmd.env_clear().arg("-p").arg(profile(&helper.to_string_lossy())).arg(&helper).args(mode);
+    cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
+    cmd.spawn().map_err(|e| format!("cannot start the video helper: {e}"))
+}
+
+fn too_big(media: &[u8]) -> bool {
+    media.is_empty() || media.len() as u64 > MAX_MEDIA
+}
+
 /// Decode a poster frame from `media` in a sandboxed helper process. Blocking: call from a worker thread.
-pub fn poster(media: Vec<u8>) -> Result<Poster, String> {
-    if media.is_empty() || media.len() as u64 > MAX_MEDIA {
+pub fn poster(media: Arc<Vec<u8>>) -> Result<Poster, String> {
+    if too_big(&media) {
         return Err("the video is too big to preview".into());
     }
-    let helper = helper_path().ok_or("video previews are not available")?;
-    let mut cmd = Command::new("/usr/bin/sandbox-exec");
-    // a clean environment: nothing of ours (tokens, paths) reaches the helper; Rust opens its own descriptors close-on-exec, so only 0, 1, 2 pass
-    cmd.env_clear().arg("-p").arg(profile(&helper.to_string_lossy())).arg(&helper).arg(POSTER_SIDE.to_string());
-    cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
-    let mut child = cmd.spawn().map_err(|e| format!("cannot start the video helper: {e}"))?;
+    let mut child = spawn_helper(&["poster", &POSTER_SIDE.to_string()])?;
     let (mut stdin, mut stdout) = (child.stdin.take().ok_or("no pipe")?, child.stdout.take().ok_or("no pipe")?);
     std::thread::spawn(move || {
         let _ = stdin.write_all(&(media.len() as u64).to_le_bytes()).and_then(|()| stdin.write_all(&media)); // a helper that exits early is reported by the reader
@@ -106,7 +118,7 @@ pub fn poster(media: Vec<u8>) -> Result<Poster, String> {
         let _ = tx.send(read_replies(&mut stdout));
     });
     // wait in short steps so memory can be watched: av_max_alloc limits one allocation, not the total
-    let start = std::time::Instant::now();
+    let start = Instant::now();
     let result = loop {
         match rx.recv_timeout(Duration::from_millis(250)) {
             Ok(r) => break r,
@@ -124,6 +136,308 @@ pub fn poster(media: Vec<u8>) -> Result<Poster, String> {
     let _ = child.kill(); // also the normal end: the helper is single-use
     let _ = child.wait();
     result
+}
+
+// ---- playback ----
+
+/// Frames and sound are asked of the helper at this size at most (the picture is enlarged on screen).
+pub const PLAY_W: u32 = 960;
+pub const PLAY_H: u32 = 540;
+/// The video queue holds about this much pixel data: a bit under two seconds, enough for files that store a second of picture before
+/// the matching second of sound.
+const FRAME_QUEUE_BYTES: usize = 96 << 20;
+/// A helper that says nothing for this long, while it owes us something, is killed.
+const STALL: Duration = Duration::from_secs(15);
+
+/// One decoded picture (already validated).
+pub struct VFrame {
+    /// Which seek this belongs to: pictures of an older seek are dropped.
+    pub seq: u32,
+    pub pts_ms: i64,
+    pub w: usize,
+    pub h: usize,
+    pub rgba: Vec<u8>,
+}
+
+pub enum Event {
+    Meta { duration_ms: i64, has_audio: bool },
+    /// The media ended (after the seek with this number).
+    Eof(u32),
+    /// Playback cannot go on; the helper is gone or about to be.
+    Failed(String),
+}
+
+#[derive(Default)]
+struct Shared {
+    /// The newest seek number the app asked for; the reader drops everything from before its marker.
+    want: AtomicU32,
+    /// The app is not expecting anything (paused, or at the end): silence from the helper is fine.
+    idle: AtomicBool,
+    /// The app paused the helper: after a seek it owes one picture, then it may be silent again.
+    paused: AtomicBool,
+    /// The reader waits for room in a queue: silence from the helper is the app's own doing.
+    blocked: AtomicBool,
+    /// Milliseconds since `t0` of the last message (or command) that should make the helper answer.
+    last_reply: AtomicU64,
+    stop: AtomicBool,
+}
+
+/// A playing video: the helper process and the threads around it. Dropping it stops everything (the helper is killed and reaped).
+pub struct Session {
+    shared: Arc<Shared>,
+    t0: Instant,
+    cmd: Sender<Command>,
+    kill: Sender<()>,
+    pub frames: Receiver<VFrame>,
+    pub events: Receiver<Event>,
+    seq: u32,
+}
+
+impl Session {
+    /// Start the helper on `media`. Sound goes into `ring` (if any; it must be at the rate the helper is asked for).
+    /// `wake` is called whenever something new may be waiting (it must be cheap and never block).
+    pub fn start(media: Arc<Vec<u8>>, ring: Option<(Arc<Mutex<Ring>>, u32)>, wake: impl Fn() + Send + Sync + 'static) -> Result<Session, String> {
+        if too_big(&media) {
+            return Err("the video is too big to play".into());
+        }
+        let mut child = spawn_helper(&["play"])?;
+        let (mut stdin, stdout) = (child.stdin.take().ok_or("no pipe")?, child.stdout.take().ok_or("no pipe")?);
+        let (shared, t0) = (Arc::new(Shared::default()), Instant::now());
+        let (cmd, cmd_rx) = channel::<Command>();
+        let (kill, kill_rx) = channel::<()>();
+        let (ev_tx, events) = channel();
+        let (frame_tx, frames) = sync_channel((FRAME_QUEUE_BYTES / (PLAY_W * PLAY_H * 4) as usize).clamp(4, 90));
+        let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(wake);
+        let audio_rate = ring.as_ref().map_or(0, |r| r.1);
+        // writer: the media first, then the commands. The app never blocks on the pipe.
+        std::thread::spawn(move || {
+            if stdin.write_all(&(media.len() as u64).to_le_bytes()).and_then(|()| stdin.write_all(&media)).is_err() {
+                return;
+            }
+            drop(media);
+            for c in cmd_rx {
+                let (ty, p) = c.encode();
+                if write_msg(&mut stdin, ty, &[&p]).is_err() || c == Command::Stop {
+                    break;
+                }
+            }
+        });
+        let reader = Reader { sh: shared.clone(), t0, frames: frame_tx, events: ev_tx.clone(), kill: kill.clone(), ring: ring.map(|r| r.0), wake: wake.clone() };
+        std::thread::spawn(move || reader.run(BufReader::with_capacity(1 << 20, stdout)));
+        // watchdog: the only owner of the child. It ends it on request, on a stall, on too much memory, or when the helper is gone.
+        let sh = shared.clone();
+        std::thread::spawn(move || {
+            let mut ticks = 0u32;
+            let why = loop {
+                match kill_rx.recv_timeout(Duration::from_millis(250)) {
+                    Ok(()) | Err(RecvTimeoutError::Disconnected) => break None,
+                    Err(RecvTimeoutError::Timeout) => {}
+                }
+                if sh.stop.load(Ordering::Relaxed) || child.try_wait().ok().flatten().is_some() {
+                    break None;
+                }
+                ticks += 1;
+                let quiet = (t0.elapsed().as_millis() as u64).saturating_sub(sh.last_reply.load(Ordering::Relaxed));
+                if !sh.idle.load(Ordering::Relaxed) && !sh.blocked.load(Ordering::Relaxed) && quiet > STALL.as_millis() as u64 {
+                    break Some("The video player stopped responding.");
+                }
+                if ticks.is_multiple_of(4) && rss_kib(child.id()).is_some_and(|k| k > MAX_RSS_KIB) {
+                    break Some("This video needs too much memory.");
+                }
+            };
+            if let Some(w) = why {
+                let _ = ev_tx.send(Event::Failed(w.into()));
+                wake();
+            }
+            let _ = child.kill();
+            let _ = child.wait();
+        });
+        let s = Session { shared, t0, cmd, kill, frames, events, seq: 0 };
+        s.touch();
+        let _ = s.cmd.send(Command::Play { max_w: PLAY_W, max_h: PLAY_H, start_ms: 0, audio_rate });
+        Ok(s)
+    }
+
+    fn touch(&self) {
+        self.shared.last_reply.store(self.t0.elapsed().as_millis() as u64, Ordering::Relaxed);
+    }
+
+    /// Jump to `ms`; returns the seek's number. `exact: false` is for scrubbing: the nearest keyframe, quickly. `before_send` gets the
+    /// number and must flush whatever the caller keeps of the old position (the sound ring): it runs before the helper is asked, so
+    /// the new position's sound can never meet a ring that still wants the old generation.
+    pub fn seek(&mut self, ms: i64, exact: bool, before_send: impl FnOnce(u32)) -> u32 {
+        self.seq = self.seq.wrapping_add(1);
+        self.shared.want.store(self.seq, Ordering::SeqCst); // the reader must stop keeping old output at once
+        self.shared.idle.store(false, Ordering::Relaxed); // a picture (at least) is owed now
+        self.touch();
+        before_send(self.seq);
+        let _ = self.cmd.send(Command::Seek { ms, exact, seq: self.seq });
+        self.seq
+    }
+
+    pub fn seq(&self) -> u32 {
+        self.seq
+    }
+
+    /// Pause or resume decoding. A paused helper is allowed to be silent.
+    pub fn set_paused(&self, paused: bool) {
+        self.shared.paused.store(paused, Ordering::Relaxed);
+        self.shared.idle.store(paused, Ordering::Relaxed);
+        self.touch();
+        let _ = self.cmd.send(if paused { Command::Pause } else { Command::Resume });
+    }
+
+    /// The media ended or is shown to the end: silence is expected.
+    pub fn set_idle(&self, idle: bool) {
+        self.shared.idle.store(idle, Ordering::Relaxed);
+        self.touch();
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        self.shared.stop.store(true, Ordering::SeqCst);
+        let _ = self.cmd.send(Command::Stop);
+        let _ = self.kill.send(()); // the watchdog kills and reaps the helper; the reader and writer end with the pipes
+    }
+}
+
+/// The thread that reads, validates and sorts the helper's replies.
+struct Reader {
+    sh: Arc<Shared>,
+    t0: Instant,
+    frames: SyncSender<VFrame>,
+    events: Sender<Event>,
+    kill: Sender<()>,
+    ring: Option<Arc<Mutex<Ring>>>,
+    wake: Arc<dyn Fn() + Send + Sync>,
+}
+
+impl Reader {
+    fn stopped(&self, seen: u32) -> bool {
+        self.sh.stop.load(Ordering::Relaxed) || seen != self.sh.want.load(Ordering::SeqCst)
+    }
+
+    /// Wait for room in the frame queue, unless the frame goes stale (a seek) or the player closes. This is the backpressure: while
+    /// we wait nothing is read, the pipe fills and the helper blocks in its write.
+    fn push_frame(&self, seen: u32, mut f: VFrame) {
+        loop {
+            if self.stopped(seen) {
+                break;
+            }
+            match self.frames.try_send(f) {
+                Ok(()) | Err(TrySendError::Disconnected(_)) => break,
+                Err(TrySendError::Full(back)) => {
+                    f = back;
+                    self.sh.blocked.store(true, Ordering::Relaxed);
+                    std::thread::sleep(Duration::from_millis(3));
+                }
+            }
+        }
+        self.sh.last_reply.store(self.t0.elapsed().as_millis() as u64, Ordering::Relaxed); // waiting for room was our doing, not the helper's silence
+        self.sh.blocked.store(false, Ordering::Relaxed);
+    }
+
+    fn push_audio(&self, ring: &Mutex<Ring>, seen: u32, pts_ms: i64, mut rest: &[f32]) {
+        while !rest.is_empty() && !self.stopped(seen) {
+            match audio::lock(ring).push(seen, pts_ms, rest) {
+                Push::Stale => break,
+                Push::Took(n) => {
+                    rest = &rest[n..];
+                    if !rest.is_empty() {
+                        self.sh.blocked.store(true, Ordering::Relaxed);
+                        std::thread::sleep(Duration::from_millis(3));
+                    }
+                }
+            }
+        }
+        self.sh.last_reply.store(self.t0.elapsed().as_millis() as u64, Ordering::Relaxed);
+        self.sh.blocked.store(false, Ordering::Relaxed);
+    }
+
+    fn fail(&self, why: String) {
+        let _ = self.events.send(Event::Failed(why));
+        (self.wake)();
+    }
+
+    fn run<R: Read>(self, mut r: R) {
+        let mut seen = 0u32; // the newest seek marker read: output is current only when it equals `want`
+        let mut got_meta = false;
+        loop {
+            let (ty, p) = match read_msg(&mut r) {
+                Ok(m) => m,
+                Err(e) => {
+                    if !self.sh.stop.load(Ordering::Relaxed) {
+                        self.fail(format!("The video helper stopped: {e}"));
+                    }
+                    break;
+                }
+            };
+            self.sh.last_reply.store(self.t0.elapsed().as_millis() as u64, Ordering::Relaxed);
+            if let Err(e) = validate_reply(ty, &p, PLAY_W, PLAY_H) {
+                self.fail(format!("The video helper sent bad data: {e}"));
+                break;
+            }
+            match ty {
+                R_META if !got_meta => {
+                    got_meta = true;
+                    let text = String::from_utf8_lossy(&p);
+                    let duration_ms = meta_value(&text, "duration_ms").unwrap_or(0).clamp(0, 24 * 3600 * 1000);
+                    let has_audio = meta_value(&text, "has_audio") == Some(1);
+                    let _ = self.events.send(Event::Meta { duration_ms, has_audio });
+                }
+                R_FRAME if got_meta => {
+                    if seen == self.sh.want.load(Ordering::SeqCst) {
+                        let (w, h) = (u32::from_le_bytes([p[0], p[1], p[2], p[3]]) as usize, u32::from_le_bytes([p[4], p[5], p[6], p[7]]) as usize);
+                        let pts_ms = i64::from_le_bytes([p[8], p[9], p[10], p[11], p[12], p[13], p[14], p[15]]);
+                        let mut rgba = p;
+                        rgba.drain(..16);
+                        if self.sh.paused.load(Ordering::Relaxed) {
+                            self.sh.idle.store(true, Ordering::Relaxed); // the picture a paused seek was owed
+                        }
+                        self.push_frame(seen, VFrame { seq: seen, pts_ms, w, h, rgba });
+                    }
+                }
+                R_AUDIO if got_meta => {
+                    if let (Some(ring), true) = (&self.ring, seen == self.sh.want.load(Ordering::SeqCst)) {
+                        let pts_ms = i64::from_le_bytes([p[0], p[1], p[2], p[3], p[4], p[5], p[6], p[7]]);
+                        let samples: Vec<f32> = p[8..].as_chunks::<4>().0.iter().map(|c| f32::from_le_bytes(*c)).collect();
+                        self.push_audio(ring, seen, pts_ms, &samples);
+                    }
+                }
+                R_EOF if got_meta => {
+                    if seen == self.sh.want.load(Ordering::SeqCst) {
+                        self.sh.idle.store(true, Ordering::Relaxed);
+                        let _ = self.events.send(Event::Eof(seen));
+                    }
+                }
+                R_DONE if got_meta => {
+                    if let Some(seq) = parse_marker(&p) {
+                        if seq > self.sh.want.load(Ordering::SeqCst) {
+                            self.fail("The video helper answered a seek that was never asked for.".into());
+                            break;
+                        }
+                        seen = seq;
+                    }
+                }
+                R_ERROR => {
+                    // the text comes from the helper: label it, strip control characters, cut it short
+                    let t: String = String::from_utf8_lossy(&p).chars().filter(|c| !c.is_control()).take(200).collect();
+                    self.fail(format!("The video helper said: {t}"));
+                    break;
+                }
+                _ => {
+                    self.fail("The video helper sent a reply out of turn.".into());
+                    break;
+                }
+            }
+            if ty != R_DONE {
+                (self.wake)(); // a flood of empty end markers must not keep the window redrawing
+            }
+        }
+        let _ = self.kill.send(()); // whatever the reason, the helper is of no use now
+        (self.wake)();
+    }
 }
 
 #[cfg(test)]
@@ -188,9 +502,238 @@ mod tests {
     #[ignore]
     fn real_helper_makes_a_poster() {
         let media = std::fs::read(std::env::var("VIDEO_TEST_FILE").expect("set VIDEO_TEST_FILE")).unwrap();
-        let p = poster(media).unwrap();
+        let p = poster(Arc::new(media)).unwrap();
         assert!(p.picture.width > 0 && p.duration_ms > 0);
-        assert!(poster(vec![0u8; 1000]).is_err());
-        assert!(poster(b"\x00\x00\x00\x18ftypmp42garbage".to_vec()).is_err());
+        assert!(poster(Arc::new(vec![0u8; 1000])).is_err());
+        assert!(poster(Arc::new(b"\x00\x00\x00\x18ftypmp42garbage".to_vec())).is_err());
+    }
+
+    // ---- the reader of a playing helper ----
+
+    struct Rig {
+        reader: Reader,
+        frames: Receiver<VFrame>,
+        events: Receiver<Event>,
+        kill: Receiver<()>,
+        ring: Arc<Mutex<Ring>>,
+        sh: Arc<Shared>,
+    }
+
+    fn rig(frame_cap: usize) -> Rig {
+        let sh = Arc::new(Shared::default());
+        let (ftx, frames) = sync_channel(frame_cap);
+        let (etx, events) = channel();
+        let (ktx, kill) = channel();
+        let ring = Arc::new(Mutex::new(Ring::new(1000)));
+        let reader = Reader { sh: sh.clone(), t0: Instant::now(), frames: ftx, events: etx, kill: ktx, ring: Some(ring.clone()), wake: Arc::new(|| {}) };
+        Rig { reader, frames, events, kill, ring, sh }
+    }
+
+    fn audio_msg(pts: i64, frames: usize) -> Vec<u8> {
+        let mut p = pts.to_le_bytes().to_vec();
+        p.extend(vec![0u8; frames * 8]);
+        msg(R_AUDIO, &[&p])
+    }
+
+    const META: &[u8] = b"duration_ms=3000\nhas_audio=1\n";
+
+    #[test]
+    fn the_reader_sorts_a_good_stream() {
+        let r = rig(4);
+        let s = [msg(R_META, &[META]), msg(R_FRAME, &[&frame(4, 2, 0)]), audio_msg(40, 10), msg(R_EOF, &[]), msg(R_DONE, &[])].concat();
+        r.reader.run(s.as_slice());
+        assert!(matches!(r.events.try_recv(), Ok(Event::Meta { duration_ms: 3000, has_audio: true })));
+        let f = r.frames.try_recv().unwrap();
+        assert_eq!((f.seq, f.w, f.h, f.rgba.len()), (0, 4, 2, 32));
+        assert_eq!(crate::audio::lock(&r.ring).buffered_frames(), 10);
+        assert!(matches!(r.events.try_recv(), Ok(Event::Eof(0))));
+        // the stream ended without a stop: that is reported, and the helper is told to go
+        assert!(matches!(r.events.try_recv(), Ok(Event::Failed(_))));
+        assert!(r.kill.try_recv().is_ok());
+    }
+
+    #[test]
+    fn output_from_before_a_seek_marker_is_dropped() {
+        let r = rig(4);
+        r.sh.want.store(1, Ordering::SeqCst); // the app has asked for seek 1
+        let s = [
+            msg(R_META, &[META]),
+            msg(R_FRAME, &[&frame(2, 2, 0)]), // old position
+            audio_msg(0, 10),
+            msg(R_EOF, &[]),
+            msg(R_DONE, &[&seek_marker(1)]),
+            msg(R_FRAME, &[&frame(4, 2, 0)]), // new position
+        ]
+        .concat();
+        r.reader.run(s.as_slice());
+        let f = r.frames.try_recv().unwrap();
+        assert_eq!((f.seq, f.w), (1, 4));
+        assert!(r.frames.try_recv().is_err());
+        assert_eq!(crate::audio::lock(&r.ring).buffered_frames(), 0);
+        assert!(!r.events.try_iter().any(|e| matches!(e, Event::Eof(_))));
+    }
+
+    #[test]
+    fn a_paused_helper_may_fall_silent_once_its_picture_is_in() {
+        let r = rig(4);
+        r.sh.paused.store(true, Ordering::Relaxed);
+        let s = [msg(R_META, &[META]), msg(R_FRAME, &[&frame(4, 2, 0)])].concat();
+        r.reader.run(s.as_slice());
+        assert!(r.sh.idle.load(Ordering::Relaxed));
+        let r = rig(4); // playing: silence is never fine
+        let s = [msg(R_META, &[META]), msg(R_FRAME, &[&frame(4, 2, 0)])].concat();
+        r.reader.run(s.as_slice());
+        assert!(!r.sh.idle.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn a_marker_for_a_seek_never_asked_is_a_failure() {
+        let r = rig(4);
+        let s = [msg(R_META, &[META]), msg(R_DONE, &[&seek_marker(5)])].concat();
+        r.reader.run(s.as_slice());
+        assert!(r.events.try_iter().any(|e| matches!(e, Event::Failed(m) if m.contains("never asked"))));
+    }
+
+    #[test]
+    fn bad_or_misplaced_replies_end_the_session() {
+        let bad: Vec<Vec<u8>> = vec![
+            msg(R_FRAME, &[&frame(4, 2, 0)]),                                           // a frame before the metadata
+            [msg(R_META, &[META]), msg(R_META, &[META])].concat(),                      // metadata twice
+            [msg(R_META, &[META]), msg(R_FRAME, &[&frame(4, 2, 3)])].concat(),          // length does not match
+            [msg(R_META, &[META]), msg(R_FRAME, &[&frame(PLAY_W + 2, 2, 0)])].concat(), // bigger than asked for
+            [msg(R_META, &[META]), audio_msg(0, 0)].concat(),                           // empty sound
+            [msg(R_META, &[META]), msg(77, &[])].concat(),                              // unknown type
+            [msg(R_META, &[META]), msg(R_ERROR, &[b"decoder fell over"])].concat(),
+        ];
+        for s in bad {
+            let r = rig(4);
+            r.reader.run(s.as_slice());
+            assert!(r.events.try_iter().any(|e| matches!(e, Event::Failed(_))), "{s:?}");
+            assert!(r.frames.try_recv().is_err());
+        }
+    }
+
+    #[test]
+    fn a_full_queue_blocks_the_reader_until_room_or_a_seek() {
+        let r = rig(1);
+        let s = [msg(R_META, &[META]), msg(R_FRAME, &[&frame(2, 2, 0)]), msg(R_FRAME, &[&frame(2, 2, 0)]), msg(R_FRAME, &[&frame(2, 2, 0)])].concat();
+        let (sh, frames) = (r.sh.clone(), r.frames);
+        let t = std::thread::spawn(move || r.reader.run(s.as_slice()));
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(!t.is_finished() && sh.blocked.load(Ordering::Relaxed)); // stuck behind the full queue
+        assert!(frames.try_recv().is_ok()); // the consumer takes one: the reader moves on, and blocks again on the third
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(!t.is_finished());
+        sh.want.store(1, Ordering::SeqCst); // a seek makes what it holds stale: it lets go and reads on to the end
+        t.join().unwrap();
+    }
+
+    #[test]
+    fn a_full_ring_blocks_the_reader_and_closing_frees_it() {
+        let r = rig(1);
+        // the ring holds 8 s at 1 kHz = 8000 frames, so one big message does not fit
+        let big = [msg(R_META, &[META]), audio_msg(0, MAX_AUDIO_FRAMES), audio_msg(0, 1000)].concat();
+        let sh = r.sh.clone();
+        let t = std::thread::spawn(move || r.reader.run(big.as_slice()));
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(!t.is_finished() && sh.blocked.load(Ordering::Relaxed));
+        sh.stop.store(true, Ordering::SeqCst);
+        t.join().unwrap();
+    }
+
+    #[test]
+    fn the_seek_number_the_session_reports_counts_up() {
+        // no helper needed: only the bookkeeping
+        let (cmd, cmd_rx) = channel();
+        let (kill, _kill_rx) = channel();
+        let (_ftx, frames) = sync_channel(1);
+        let (_etx, events) = channel();
+        let mut s = Session { shared: Arc::new(Shared::default()), t0: Instant::now(), cmd, kill, frames, events, seq: 0 };
+        let mut flushed = vec![];
+        assert_eq!((s.seek(1000, false, |q| flushed.push(q)), s.seek(2000, true, |q| flushed.push(q))), (1, 2));
+        assert_eq!(flushed, [1, 2]);
+        assert_eq!(s.shared.want.load(Ordering::SeqCst), 2);
+        assert_eq!(cmd_rx.try_recv(), Ok(Command::Seek { ms: 1000, exact: false, seq: 1 }));
+        assert_eq!(cmd_rx.try_recv(), Ok(Command::Seek { ms: 2000, exact: true, seq: 2 }));
+        s.set_paused(true);
+        assert!(s.shared.idle.load(Ordering::Relaxed));
+        assert_eq!(cmd_rx.try_recv(), Ok(Command::Pause));
+        s.seek(0, true, |_| {});
+        assert!(!s.shared.idle.load(Ordering::Relaxed)); // a seek wakes a paused helper's duty to answer
+        drop(s);
+        assert_eq!(cmd_rx.try_recv(), Ok(Command::Seek { ms: 0, exact: true, seq: 3 }));
+        assert_eq!(cmd_rx.try_recv(), Ok(Command::Stop));
+    }
+
+    /// Needs `cargo build -p video-helper` (and FFmpeg) first and a file with sound; run with --ignored.
+    #[test]
+    #[ignore]
+    fn real_helper_plays_seeks_and_stops() {
+        let media = Arc::new(std::fs::read(std::env::var("VIDEO_TEST_FILE").expect("set VIDEO_TEST_FILE")).unwrap());
+        let ring = Arc::new(Mutex::new(Ring::new(48000)));
+        let mut s = Session::start(media, Some((ring.clone(), 48000)), || {}).unwrap();
+        let wait = |s: &Session, what: &str| match s.events.recv_timeout(Duration::from_secs(15)) {
+            Ok(e) => e,
+            Err(_) => panic!("no {what}"),
+        };
+        let Event::Meta { duration_ms, has_audio } = wait(&s, "metadata") else { panic!("metadata first") };
+        assert!(duration_ms > 1000 && has_audio, "{duration_ms} {has_audio}");
+        let next = |s: &Session| s.frames.recv_timeout(Duration::from_secs(15)).expect("a frame");
+        let f = next(&s);
+        assert!(f.seq == 0 && f.w <= PLAY_W as usize && f.h <= PLAY_H as usize && f.pts_ms <= 100, "{} {}x{}", f.pts_ms, f.w, f.h);
+        // pictures come in time order
+        let mut last = f.pts_ms;
+        for _ in 0..30 {
+            let f = next(&s);
+            assert!(f.pts_ms > last);
+            last = f.pts_ms;
+        }
+        let t = Instant::now();
+        while audio::lock(&ring).buffered_frames() == 0 && t.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(audio::lock(&ring).buffered_frames() > 0, "no sound arrived");
+        // exact seek: nothing older than the target comes back, and nothing of the old position
+        let target = duration_ms / 2;
+        let seq = s.seek(target, true, |q| audio::lock(&ring).flush(q, target));
+        let f = loop {
+            let f = next(&s);
+            if f.seq == seq {
+                break f;
+            }
+        };
+        assert!((target..target + 100).contains(&f.pts_ms), "first picture after seeking to {target} is at {}", f.pts_ms);
+        // pause, seek while paused: still one picture to show
+        s.set_paused(true);
+        let seq = s.seek(1000, false, |q| audio::lock(&ring).flush(q, 1000));
+        let f = loop {
+            let f = next(&s);
+            if f.seq == seq {
+                break f;
+            }
+        };
+        assert!(f.pts_ms <= 1000);
+        // to the end
+        s.set_paused(false);
+        let seq = s.seek(duration_ms - 300, true, |q| audio::lock(&ring).flush(q, duration_ms - 300));
+        let t = Instant::now();
+        loop {
+            while s.frames.try_recv().is_ok() {}
+            match s.events.try_recv() {
+                Ok(Event::Eof(q)) if q == seq => break,
+                Ok(Event::Failed(e)) => panic!("{e}"),
+                _ => {}
+            }
+            assert!(t.elapsed() < Duration::from_secs(15), "no end of stream");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        // and again from the start after the end
+        let seq = s.seek(0, true, |q| audio::lock(&ring).flush(q, 0));
+        assert_eq!(loop { let f = next(&s); if f.seq == seq { break f; } }.pts_ms.max(0) / 100, 0);
+        // closing kills the helper
+        drop(s);
+        std::thread::sleep(Duration::from_millis(800));
+        let alive = Process::new("/usr/bin/pgrep").args(["-f", "video-helper play"]).output().unwrap();
+        assert!(alive.stdout.is_empty(), "the helper is still running: {}", String::from_utf8_lossy(&alive.stdout));
     }
 }

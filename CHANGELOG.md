@@ -25,8 +25,16 @@ All notable changes. Newest first. Update this in every commit that changes beha
 ### Added (message search)
 - Ctrl/Cmd+Shift+F opens message search: words, "phrases", `-word`, `from:`, `in:`, `on:`, `before:`, `after:` (the server's own syntax); up to 50 results, click one to open its channel.
 
+### Added (video playback, phase 2)
+- Click a video's poster to play it in a window over the app: picture, sound through the default output device (cpal), play/pause (Space), a seek bar (click or drag; dragging shows keyframes, release seeks exactly), Left/Right to skip 5 s, volume and mute, elapsed/total time, Esc or a click outside closes it and stops the helper. One video at a time; a channel or team switch and sign-out close it. Without sound hardware the video plays silently on a wall clock and says so.
+- The sound is the master clock; of the pictures that are due the newest is shown and late ones are dropped. A seek flushes stale pictures and sound by a generation number (a `Done('S')` marker with the seek's number). Backpressure is the pipe: bounded queues stop the reader, which stops the helper.
+- `video-helper` has a `play` mode: the media still arrives first on stdin, then framed commands (Play, Seek, Pause, Resume, Stop) on the same pipe; replies (Meta, Frame, Audio, Eof, Done, Error) are validated by the app (frame size against the size asked for, sound in whole stereo f32 frames, time ranges, marker numbers, order). The helper exits when stdin ends. Watchdog: killed on 15 s of silence while a reply is owed, on 1.5 GB resident memory, or when the player closes; the helper is always reaped.
+- The last two downloaded videos are kept in memory (at most 16 MiB each) so playing a video whose poster was just made needs no second download.
+- Phase 3 gaps closed in the helper: rotation from the display matrix (phone videos), sample aspect ratio, BT.601/709/2020 color matrix and full/limited range. HDR tone mapping is still missing (known limit, tracked in beads).
+- New dependency: `cpal` 0.18 (Apache-2.0, no optional backends); the lockfile gains its platform audio crates.
+
 ### Added (video previews, phase 1)
-- Videos up to 16 MB show a poster frame with a play badge and the length. Decoding runs in a separate `video-helper` process (FFmpeg) under a deny-default macOS sandbox, with the media passed on stdin, a 20 s limit, a 1.5 GB memory watch and validated replies. The download has no retry and a 120 s limit. Playing videos in the window is the next step (spec `specs/014-video`).
+- Videos up to 16 MB show a poster frame with a play badge and the length. Decoding runs in a separate `video-helper` process (FFmpeg) under a deny-default macOS sandbox, with the media passed on stdin, a 20 s limit, a 1.5 GB memory watch and validated replies. The download has no retry and a 120 s limit. Playing is in the next entry (spec `specs/014-video`).
 
 ## 0.2.0 (2026-12-19)
 
