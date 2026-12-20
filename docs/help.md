@@ -67,13 +67,17 @@ You get a desktop notification when someone sends you a direct or group message 
 
 Not mirrored from the server: `@channel`/`@here`, custom keywords, per-channel mute. On macOS, notifications from the development build (`cargo run`) are attributed to Finder, because the app has no bundle identity yet; a packaged app will carry its own name and icon. If notifications are blocked or unavailable, nothing appears and the app is otherwise unaffected. On Linux, message text is shown as plain text, never as links or formatting.
 
+## Video previews
+
+To show a video's poster frame, matterless downloads the whole file automatically (at most 16 MB; larger videos stay file lines) as soon as the message is on screen and decodes one frame in a separate helper program, `video-helper`, which runs in a macOS sandbox with no access to your files or the network, one helper per video, with a 20 second limit and a memory limit (the helper is stopped above 1.5 GB). If the helper is not installed next to the app, or the video is damaged, too big or in an unsupported format (allowed: MP4/MOV/WebM/MKV with H.264, HEVC, VP8, VP9 or AV1), you just see the plain file line. To build the helper (needs FFmpeg, for example `brew install ffmpeg`): `export PKG_CONFIG_PATH=/opt/homebrew/opt/ffmpeg/lib/pkgconfig; cargo build -p video-helper`. Video previews work on macOS only for now.
+
 ## Profile pictures
 
 People's profile pictures appear next to their messages, in threads and at the bottom of the sidebar. Until a picture arrives, or if it cannot be loaded, you see coloured initials instead. Pictures are fetched only from your own server, with your sign-in, at most 1 MB each, and only PNG or JPEG; anything else (or anything that claims to be enormous) is ignored and the initials stay. A picture is tried twice (once more after a second if the network hiccupped) and then left as initials until you sign in again; a changed picture also shows up the next time you sign in. Wide or tall pictures are cropped to a square.
 
 ## Attachments and pictures
 
-Pictures attached to a message are shown under it, scaled to fit (space is reserved straight away, with a "Loading picture…" box until the image arrives). Click a picture to see it larger; **Esc** or a click outside closes it. Other attachments (documents, archives, even videos for now) are listed as a plain line such as `File: report.pdf (1.2 MB)`; there is no download or upload button yet.
+Pictures attached to a message are shown under it, scaled to fit (space is reserved straight away, with a "Loading picture…" box until the image arrives). Click a picture to see it larger; **Esc** or a click outside closes it. Videos up to 16 MB show a poster frame (taken near the start) with a play badge and the length; playing them in the window is not built yet. Other attachments (documents, archives, larger videos) are listed as a plain line such as `File: report.pdf (1.2 MB)`; there is no download or upload button yet.
 
 Pictures are fetched only from your own server, with your sign-in, and only for pictures that are actually visible (scrolling away stops requests that have not been sent yet; one that is already downloading finishes). They must be PNG or JPEG previews, at most 8 MB and 4096 pixels a side, and are shrunk to at most 1024 pixels. Anything else, or a failed load, falls back to the file line. The app keeps at most 16 decoded pictures in memory (pictures on screen are never dropped). Pictures that are only linked inside message text are never loaded automatically; they stay links.
 
