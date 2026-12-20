@@ -277,7 +277,7 @@ pub fn badge_text(n: i64) -> Option<String> {
 /// the first cell, the space between cells, the minimum cell width, the icon size, and the row height without / with labels.
 pub const TOP_PAD: f32 = 4.0;
 pub const TOP_PAD_BELOW: f32 = 6.0;
-pub const TOP_LEFT: f32 = 10.0;
+pub const TOP_LEFT: f32 = 6.0;
 pub const TOP_GAP: f32 = 4.0;
 pub const TOP_CELL: f32 = 34.0;
 pub const TOP_ICON: f32 = 22.0;
@@ -287,6 +287,7 @@ pub const TOP_H: [f32; 2] = [32.0, 46.0];
 /// needs it), so the row stays inside the sidebar. The height depends only on `text`. Returns the one clicked, and the cells' rects.
 pub fn top_row(ui: &mut egui::Ui, unread: i64, open: [bool; 4], text: bool) -> (Option<Top>, [Rect; 4]) {
     ui.add_space(TOP_PAD);
+    let entry = ui.cursor().top();
     let h = TOP_H[text as usize];
     let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::hover());
     ui.add_space(TOP_PAD_BELOW);
@@ -303,7 +304,14 @@ pub fn top_row(ui: &mut egui::Ui, unread: i64, open: [bool; 4], text: bool) -> (
             clicked = Some(which);
         }
     }
+    ui.ctx().data_mut(|d| d.insert_temp(geom_id(), (entry, rects))); // for the test of the real window (`Geom`)
     (clicked, rects)
+}
+
+/// Where the last frame put the row: the cursor where the row's own gap above it ended, and the four cells (read by the test that runs the
+/// whole window; a row that is laid out right in a toy `Ui` can still land on the header's divider in the real sidebar).
+pub fn geom_id() -> egui::Id {
+    egui::Id::NULL.with("top_row_geometry")
 }
 
 /// The unread pill's width.
@@ -490,9 +498,9 @@ mod tests {
         for text in [false, true] {
             let (header, rects, after) = row_in_sidebar(0, text);
             let top = rects[0].top();
-            assert!(top >= header + 6.0, "row top {top} too close to the header bottom {header}");
+            assert!(top >= header + 8.0, "row top {top} too close to the header bottom {header}");
             assert!(after - rects[0].bottom() >= 6.0, "first section too close to the row");
-            assert!(rects[0].left() >= 8.0 && rects[0].left() + (TOP_CELL - TOP_ICON) / 2.0 == 16.0, "first icon is not on the channel margin");
+            assert!(rects[0].left() >= 4.0 && rects[0].left() + (TOP_CELL - TOP_ICON) / 2.0 == 12.0, "first icon is not on the channel rows' icon margin");
             for (i, r) in rects.iter().enumerate() {
                 assert!(r.right() <= 260.0 - 8.0, "button {i} runs past the right margin: {r:?}");
                 assert_eq!((r.top(), r.height()), (top, TOP_H[text as usize]));

@@ -401,7 +401,7 @@ impl App {
                             }
                             // drawn after the hit area, so it is on top of it
                             let btn = egui::Button::new(RichText::new("Unfollow").size(11.5).color(pal().faint)).frame(false);
-                            if ui.put(egui::Rect::from_min_size(egui::pos2(rect.right() - 70.0, rect.top()), vec2(70.0, 16.0)), btn).on_hover_text("Stop following this thread").clicked() {
+                            if widgets::put_at(ui, egui::Rect::from_min_size(egui::pos2(rect.right() - 70.0, rect.top()), vec2(70.0, 16.0)), btn).on_hover_text("Stop following this thread").clicked() {
                                 unfollow = Some(r.id.clone());
                             }
                             ui.separator();
