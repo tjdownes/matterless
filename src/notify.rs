@@ -3,7 +3,9 @@
 
 //! Desktop notifications. Failures are ignored: a missing permission or daemon must never affect the app.
 
-use serde_json::{Value, json};
+use serde_json::Value;
+#[cfg(test)]
+use serde_json::json;
 use std::collections::{HashMap, HashSet};
 
 /// Limits for text from the server and from messages (both are untrusted).
@@ -80,14 +82,24 @@ impl ChannelProps {
         self.mark_mentions_only
     }
 
-    /// The body of the request that saves these settings.
-    pub fn json(&self) -> Value {
-        let ignore = match self.ignore {
-            Ignore::Default => "default",
-            Ignore::On => "on",
-            Ignore::Off => "off",
-        };
-        json!({"desktop": self.desktop.as_str(), "mark_unread": if self.mark_mentions_only { "mention" } else { "all" }, "ignore_channel_mentions": ignore})
+    /// The body of the request that saves what differs from `orig` (what the dialog opened with); `None` if nothing does. Keys the user
+    /// did not touch are not sent, so a stale copy of them can never overwrite a change made elsewhere.
+    pub fn diff(&self, orig: &ChannelProps) -> Option<Value> {
+        let mut b = serde_json::Map::new();
+        if self.desktop != orig.desktop {
+            b.insert("desktop".into(), self.desktop.as_str().into());
+        }
+        if self.mark_mentions_only != orig.mark_mentions_only {
+            b.insert("mark_unread".into(), if self.mark_mentions_only { "mention" } else { "all" }.into());
+        }
+        if self.ignore != orig.ignore {
+            b.insert("ignore_channel_mentions".into(), match self.ignore {
+                Ignore::Default => "default",
+                Ignore::On => "on",
+                Ignore::Off => "off",
+            }.into());
+        }
+        (!b.is_empty()).then_some(Value::Object(b))
     }
 
     fn ignores_channel_mentions(&self) -> bool {
@@ -128,7 +140,16 @@ impl Default for Prefs {
 
 /// Characters of a word for mention matching.
 fn word_char(c: char) -> bool {
-    c.is_alphanumeric() || matches!(c, '_' | '-' | '@' | '.')
+    c.is_alphanumeric() || is_mark(c) || matches!(c, '_' | '-' | '@' | '.')
+}
+
+/// Combining marks (Unicode categories Mn and Mc, the main blocks): they belong to the letter before them, as in decomposed accents,
+/// Thai vowels and tone marks, and Devanagari vowel signs. `char::is_alphanumeric` does not cover them.
+fn is_mark(c: char) -> bool {
+    matches!(c as u32,
+        0x0300..=0x036F | 0x0483..=0x0489 | 0x0591..=0x05BD | 0x05BF | 0x05C1..=0x05C2 | 0x05C4..=0x05C5 | 0x05C7 | 0x0610..=0x061A | 0x064B..=0x065F | 0x0670
+        | 0x06D6..=0x06DC | 0x06DF..=0x06E4 | 0x06E7..=0x06E8 | 0x06EA..=0x06ED | 0x0900..=0x0903 | 0x093A..=0x093C | 0x093E..=0x094F | 0x0951..=0x0957 | 0x0962..=0x0963
+        | 0x0E31 | 0x0E34..=0x0E3A | 0x0E47..=0x0E4E | 0x1AB0..=0x1AFF | 0x1DC0..=0x1DFF | 0x20D0..=0x20FF | 0xFE20..=0xFE2F)
 }
 
 /// A word as compared: lowercase, no dots or dashes at its ends (so "@tj." at the end of a sentence still matches).
@@ -424,6 +445,18 @@ mod tests {
     }
 
     #[test]
+    fn combining_marks_belong_to_their_word() {
+        let p = prefs(r#"{"mention_keys":"cafe\u0301,\u0e2a\u0e27\u0e31\u0e2a\u0e14\u0e35,\u0928\u092e\u0938\u094d\u0924\u0947"}"#);
+        assert!(decide(&post("un CAFE\u{301}!"), &NONE, &p).mention); // decomposed é
+        assert!(!decide(&post("cafe"), &NONE, &p).mention);
+        assert!(!decide(&post("cafe\u{301}s"), &NONE, &p).mention); // a longer word
+        assert!(decide(&post("\u{e2a}\u{e27}\u{e31}\u{e2a}\u{e14}\u{e35} ครับ"), &NONE, &p).mention); // Thai, with vowel marks
+        assert!(!decide(&post("\u{e2a}\u{e27}\u{e31}\u{e2a}\u{e14}\u{e35}ครับ"), &NONE, &p).mention);
+        assert!(decide(&post("\u{928}\u{92e}\u{938}\u{94d}\u{924}\u{947}, friend"), &NONE, &p).mention); // Devanagari
+        assert!(!decide(&post("\u{928}\u{92e}\u{938}\u{94d}\u{924}\u{947}\u{92f}"), &NONE, &p).mention);
+    }
+
+    #[test]
     fn my_own_posts_do_nothing() {
         let mut p = post("@tj @channel");
         p.mine = true;
@@ -454,11 +487,13 @@ mod tests {
         let m: HashMap<String, Value> = serde_json::from_str(r#"{"desktop":"none","mark_unread":"mention","ignore_channel_mentions":"on","push":"all"}"#).unwrap();
         let c = ChannelProps::from_map(Some(&m));
         assert_eq!(c, ChannelProps { desktop: Level::Nothing, mark_mentions_only: true, ignore: Ignore::On });
-        assert_eq!(c.json(), json!({"desktop": "none", "mark_unread": "mention", "ignore_channel_mentions": "on"}));
+        assert_eq!(c.diff(&ChannelProps::default()), Some(json!({"desktop": "none", "mark_unread": "mention", "ignore_channel_mentions": "on"})));
+        assert_eq!(c.diff(&ChannelProps { desktop: Level::All, ..c }), Some(json!({"desktop": "none"}))); // untouched keys are not sent
+        assert_eq!(c.diff(&c), None);
         assert_eq!(ChannelProps::from_map(None), ChannelProps::default());
         let odd: HashMap<String, Value> = serde_json::from_str(r#"{"desktop":3,"mark_unread":null}"#).unwrap();
         assert_eq!(ChannelProps::from_map(Some(&odd)), ChannelProps::default());
-        assert_eq!(ChannelProps::default().json()["desktop"], "default");
+        assert_eq!(ChannelProps { ignore: Ignore::Default, ..c }.diff(&c), Some(json!({"ignore_channel_mentions": "default"})));
     }
 
     #[test]

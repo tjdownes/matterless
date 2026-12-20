@@ -98,7 +98,9 @@ enum Cmd {
     /// Mute or unmute a channel (channel id, on).
     Mute { id: String, on: bool },
     /// Save my notification settings for a channel (`prev` is what to show again if the server refuses).
-    NotifyProps { id: String, props: notify::ChannelProps, prev: notify::ChannelProps },
+    NotifyProps { id: String, body: serde_json::Value, prev: notify::ChannelProps },
+    /// My notification settings for one channel, asked before its dialog shows them.
+    NotifyLoad(String),
     /// The ids of my favorite channels.
     Favs,
     /// My recently used emoji / store them (best effort, own threads).
@@ -215,6 +217,7 @@ enum Evt {
     FavoriteResult { id: String, on: bool, error: Option<String> },
     MuteResult { id: String, on: bool, error: Option<String> },
     NotifyResult { id: String, prev: notify::ChannelProps, error: Option<String> },
+    NotifyLoaded { id: String, result: Result<notify::ChannelProps, String> },
     Favs(Result<Vec<String>, String>),
     /// Message search answer for these terms.
     SearchResults { team: String, terms: String, result: Result<Vec<Post>, String> },
@@ -764,12 +767,16 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
                 out.send(Evt::MuteResult { id, on, error });
             });
         }
-        Cmd::NotifyProps { id, props, prev } => {
+        Cmd::NotifyProps { id, body, prev } => {
             let (c, out) = (c.clone(), out.clone());
             thread::spawn(move || {
-                let error = c.set_notify_props(&id, &props).err().map(|e| e.to_string());
+                let error = c.set_notify_props(&id, &body).err().map(|e| e.to_string());
                 out.send(Evt::NotifyResult { id, prev, error });
             });
+        }
+        Cmd::NotifyLoad(id) => {
+            let (c, out) = (c.clone(), out.clone());
+            thread::spawn(move || out.send(Evt::NotifyLoaded { result: c.my_notify_props(&id).map_err(|e| e.to_string()), id }));
         }
         Cmd::Favs => {
             let (c, out) = (c.clone(), out.clone());
@@ -2556,7 +2563,7 @@ impl App {
 
     /// Any window or picker over the message list (not the YouTube player window itself).
     fn other_windows(&self) -> bool {
-        self.switcher.is_some() || self.viewer.is_some() || self.confirm_delete.is_some() || self.picker.is_some() || self.search.is_some() || self.chan_modal() || self.player.is_some() || self.pins_modal() || self.threads_modal() || self.profile_modal()
+        self.switcher.is_some() || self.viewer.is_some() || self.confirm_delete.is_some() || self.picker.is_some() || self.search.is_some() || self.chan_modal() || self.player.is_some() || self.pins_modal() || self.threads_modal() || self.profile_modal() || self.notif_modal()
     }
 
     /// Clicks on YouTube cards: play in place in the list, open the player window ("Larger", or a card outside the main list), stop.
@@ -3566,6 +3573,7 @@ impl App {
                 Evt::FavoriteResult { id, on, error } => self.on_favorite_result(id, on, error),
                 Evt::MuteResult { id, on, error } => self.on_mute_result(id, on, error),
                 Evt::NotifyResult { id, prev, error } => self.on_notify_result(id, prev, error),
+                Evt::NotifyLoaded { id, result } => self.on_notify_loaded(id, result),
                 Evt::Favs(r) => self.on_favs(r),
                 Evt::Browse { team, term, result } => self.on_browse(team, term, result),
                 Evt::ChanDone { team, act, id, result } => self.on_chan_done(team, act, id, result),
@@ -3729,7 +3737,7 @@ impl App {
         if !self.logged_in {
             return self.login_screen(ui);
         }
-        let other_modal = self.picker.is_some() || self.viewer.is_some() || self.confirm_delete.is_some() || self.chan_modal() || self.player.is_some() || self.yt.is_some() || self.pins_modal() || self.threads_modal() || self.profile_modal();
+        let other_modal = self.picker.is_some() || self.viewer.is_some() || self.confirm_delete.is_some() || self.chan_modal() || self.player.is_some() || self.yt.is_some() || self.pins_modal() || self.threads_modal() || self.profile_modal() || self.notif_modal();
         if !other_modal && self.switcher.is_none() && self.search.is_none() && !self.teams.is_empty() && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::F)) {
             self.search = Some(PostSearch::default());
         }
@@ -3739,7 +3747,7 @@ impl App {
         if !other_modal && self.switcher.is_none() && self.search.is_none() && !self.teams.is_empty() && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::S)) {
             self.open_saved();
         }
-        let other_modal = other_modal || self.search.is_some() || self.chan_modal();
+        let other_modal = other_modal || self.search.is_some() || self.chan_modal() || self.notif_modal();
         if !other_modal && self.switcher.is_none() {
             let (up, down, shift) = ui.input_mut(|i| {
                 let shift = i.modifiers.shift;
@@ -3971,7 +3979,7 @@ impl App {
         let follow_now = self.thread.as_ref().and_then(|t| self.threads.follow_label(&t.root));
         let mut load_older = false;
         let mut reply: Option<(String, String, String)> = None;
-        let sw_open = self.switcher.is_some() || self.viewer.is_some() || self.confirm_delete.is_some() || self.picker.is_some() || self.search.is_some() || self.chan_modal() || self.player.is_some() || self.yt.is_some() || self.pins_modal() || self.threads_modal() || self.profile_modal();
+        let sw_open = self.switcher.is_some() || self.viewer.is_some() || self.confirm_delete.is_some() || self.picker.is_some() || self.search.is_some() || self.chan_modal() || self.player.is_some() || self.yt.is_some() || self.pins_modal() || self.threads_modal() || self.profile_modal() || self.notif_modal();
         let any_modal = sw_open;
         let me_id = self.my_id().to_string();
         let chan_label = self.thread.as_ref().and_then(|th| self.channels.iter().find(|c| c.id == th.channel)).map(|c| format!("# {}", self.label(c))).unwrap_or_default();
@@ -4265,7 +4273,7 @@ impl App {
                 ui.centered_and_justified(|ui| ui.label(RichText::new("Pick a channel to start").size(18.0).color(MUTED)));
                 return;
             }
-            let view = PostView { names: &self.names, me: self.me.as_ref().map_or("", |m| m.id.as_str()), md: &self.md, prepared: &self.prepared, avatars: &self.avatars, want_avatars: &self.want_avatars, files: &self.files, want_files: &self.want_files, now: self.now, video_len: &self.video_len, video_ok: self.video_ok, seen_files: &self.seen_files, previews: &self.preview_ok, custom: &self.custom, editing: &self.editing, flags: &self.pins.flags, recent: &self.recent_top, modal_open: self.switcher.is_some() || self.viewer.is_some() || self.confirm_delete.is_some() || self.picker.is_some() || self.search.is_some() || self.chan_modal() || self.pins_modal() || self.profile_modal() || self.threads_modal() || self.player.is_some() || self.yt.is_some(), permalink: permalink::parts(&self.server, self.teams.get(self.team)), reveal: self.jump.as_ref().and_then(|j| j.mark(self.now)), inline_ok: true, inline: slot.as_ref() };
+            let view = PostView { names: &self.names, me: self.me.as_ref().map_or("", |m| m.id.as_str()), md: &self.md, prepared: &self.prepared, avatars: &self.avatars, want_avatars: &self.want_avatars, files: &self.files, want_files: &self.want_files, now: self.now, video_len: &self.video_len, video_ok: self.video_ok, seen_files: &self.seen_files, previews: &self.preview_ok, custom: &self.custom, editing: &self.editing, flags: &self.pins.flags, recent: &self.recent_top, modal_open: self.switcher.is_some() || self.viewer.is_some() || self.confirm_delete.is_some() || self.picker.is_some() || self.search.is_some() || self.chan_modal() || self.pins_modal() || self.profile_modal() || self.threads_modal() || self.notif_modal() || self.player.is_some() || self.yt.is_some(), permalink: permalink::parts(&self.server, self.teams.get(self.team)), reveal: self.jump.as_ref().and_then(|j| j.mark(self.now)), inline_ok: true, inline: slot.as_ref() };
             let me_line = self.my_id().to_string();
             let line = self.unread_state.line;
             let shown = channel_posts(&self.posts);
