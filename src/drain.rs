@@ -1,0 +1,147 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 TJ Downes
+
+//! `App::drain`: the events of the worker, applied one by one. Each family has its handlers in `drain_*.rs`; this is the receive loop, the
+//! gate that drops late events of a session that ended, and the dispatch.
+
+use super::*;
+
+impl App {
+    pub(crate) fn drain(&mut self) {
+        self.drain_attach();
+        self.pump_uploads();
+        while let Ok(mut e) = self.rx.try_recv() {
+            self.seal_event(&mut e);
+            // Late events from a session that was just signed out must not repopulate the UI.
+            // Late events of a session that was signed out, and of a sign-in the user gave up on or replaced, are dropped.
+            if !self.gate.admit(self.logged_in, ev_kind(&e)) {
+                continue;
+            }
+            match e {
+                Evt::Session { server, token } => self.on_session(server, token),
+                Evt::Attempt(_) => {} // recorded by `gate.admit`
+                Evt::Stored(r) => self.on_stored(r),
+                Evt::ResumeFailed { url, error, expired, pat, unreachable } => self.on_resume_failed(url, error, expired, pat, unreachable),
+                Evt::SendFailed { channel, root, msg, files, error, send_id } => self.on_send_failed(channel, root, msg, files, error, send_id),
+                Evt::Resync => self.on_resync(),
+                Evt::Retry(n) => self.ws_fails = n,
+                Evt::OpenChannel { user, channel } => self.on_open_channel(user, channel),
+                Evt::SessionEnded => self.on_session_ended(),
+                Evt::EmojiAnim(id, a) if self.logged_in => self.on_emoji_anim(id, a),
+                Evt::EmojiAnim(..) => {}
+                Evt::Animation(id, anim) => self.on_animation(id, anim),
+                Evt::Picture(key, picture) => self.on_picture(key, picture),
+                Evt::VideoBytes(id, bytes) => self.on_video_bytes(id, bytes),
+                Evt::CustomEmoji(r) if self.logged_in => self.custom.set_list(r),
+                Evt::CustomEmoji(_) => {}
+                Evt::VideoLength(id, ms) => { self.video_len.insert(id, ms); }
+                Evt::PostEdited(p) => self.on_edited(p),
+                Evt::PostDeleted(id, event_root) => self.drop_post(id, event_root),
+                Evt::ReactionChanged(add, r) => self.apply_reaction_everywhere(&r, add),
+                Evt::Recent(l) if self.logged_in => self.on_recent(l),
+                Evt::Recent(_) => {}
+                Evt::StatusFailed(e) => self.on_status_failed(e),
+                Evt::UserProps(id, c) => self.on_user_props(id, c),
+                Evt::CustomDone { result, set } => self.on_custom_result(result, set),
+                Evt::Statuses(list) => self.on_statuses(list),
+                Evt::Typing(channel, user, arrived) => self.on_typing(channel, user, arrived),
+                Evt::Caps(c) => self.caps = c,
+                Evt::ActDone(id, what) => { self.act_busy.remove(&(id, what)); }
+                Evt::Revealed(p, server_now) => self.on_revealed(p, server_now),
+                Evt::Notice(text) => self.status = text,
+                Evt::AckChanged(add, a) => self.on_ack_changed(add, a),
+                Evt::ReactionDone(r) => { self.reactions_in_flight.finish(&r); }
+                Evt::ReactionFailed { reaction, add, error } => self.on_reaction_failed(reaction, add, error),
+                Evt::EditFailed { id, message, error } => self.on_edit_failed(id, message, error),
+                Evt::NamesFailed(ids) => self.on_names_failed(ids),
+                Evt::Me(m) => self.on_me(m),
+                Evt::AdminAccess { epoch, result } => self.on_admin_access(epoch, result),
+                Evt::Teams(t) => self.on_teams(t),
+                Evt::Channels(team, c) if self.team_id() == Some(team.as_str()) => self.on_channels(c),
+                Evt::CommandList(team, list) => self.on_command_list(team, list),
+                Evt::CommandDone(team, channel, trigger, out) => self.on_command_done(team, channel, trigger, out),
+                Evt::Dialog if self.logged_in => self.status = "The server asked for a dialog, which this app does not support yet.".into(),
+                Evt::Posts(ch, p) if self.current.as_deref() == Some(&ch) => self.on_posts(p),
+                // Only the answer to the request we are waiting for: a late page from before a channel switch would leave a hole.
+                Evt::Older(ch, before, p) if self.loading_older.as_deref() == Some(before.as_str()) && self.current.as_deref() == Some(&ch) => self.on_older(p),
+                Evt::OlderFailed(ch, before, error) if self.loading_older.as_deref() == Some(before.as_str()) && self.current.as_deref() == Some(&ch) => self.on_older_failed(error),
+                Evt::ThreadPosts(root, cap, fetch) => self.on_thread_posts(root, cap, fetch),
+                Evt::ThreadFailed(root, error) => self.on_thread_failed(root, error),
+                Evt::Members(team, ms) if self.team_id() == Some(team.as_str()) => self.on_members(ms),
+                Evt::Viewed(channel, prev) => self.on_viewed(&channel, prev),
+                Evt::UnreadAt(channel, at) => self.on_unread_at(&channel, at, false),
+                Evt::UnreadResult { id, channel, result } => self.on_unread_result(id, channel, result),
+                Evt::Uploaded { uid, attempt, result } => self.on_uploaded(uid, attempt, result),
+                Evt::Thumb { uid, image } => self.on_thumb(uid, image),
+                Evt::Posted(p, send_id) => self.on_post_sent(p, send_id),
+                Evt::PostedLive(p, kind) => self.on_posted(p, Some(kind)),
+                Evt::People(q, users) => self.on_people(q, users),
+                Evt::Completed { seq, first, second } => self.on_completed(seq, first, second),
+                Evt::SuggestedPeople(prefix, users) => self.on_suggested_people(prefix, users),
+                Evt::SearchResults { team, terms, all, page, result } => self.on_search_results(team, terms, all, page, result),
+                Evt::Names(ns) => self.names.extend(ns),
+                Evt::Err(e) => self.on_err(e),
+                other => self.on_window_event(other),
+            }
+        }
+        self.sync_drafts();
+        self.flush_remembered(false);
+        self.flush_prefs(false);
+        if self.recent_dirty && self.recent_loaded && self.now - self.recent_saved_at > 2.0 {
+            self.recent_dirty = false;
+            self.recent_saved_at = self.now;
+            let me = self.my_id().to_string();
+            self.cmd(Cmd::SaveRecent(me, recent::to_json(&self.recent)));
+        }
+        self.flush_lookups();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::{atomic::{AtomicBool, Ordering}, mpsc::sync_channel};
+
+    fn state(app: &App) -> (usize, Option<String>, String, usize) {
+        (app.channels.len(), app.current.clone(), app.status.clone(), app.posts.len())
+    }
+
+    /// mtl-3pp.3: a late answer of a session that was signed out must not change a later session. Two layers hold it: the worker's channel
+    /// of a session goes silent when the session stops (`Out::gated`), and the gate here drops what is still queued while nobody is signed in.
+    #[test]
+    fn a_late_answer_of_an_ended_session_is_dropped_and_the_next_session_is_heard() {
+        let mut app = App::new(egui::Context::default(), Default::default(), Some(demo::Run::for_scene("main")));
+        let (tx, rx) = sync_channel(16);
+        app.rx = rx;
+        app.logged_in = false; // what `sign_out_keeping` leaves
+        let before = state(&app);
+        let late = demo::channels().remove(0);
+        tx.send(Evt::Dm(late.clone())).unwrap();
+        tx.send(Evt::Notice("late".into())).unwrap();
+        app.drain();
+        assert_eq!(state(&app), before, "signed out: nothing of the old session applies");
+        // the next sign-in: its marker passes, and until its first answer arrives the old session's stragglers are still dropped
+        let n = app.gate.next();
+        tx.send(Evt::Attempt(n)).unwrap();
+        tx.send(Evt::Dm(late)).unwrap();
+        app.drain();
+        assert_eq!(state(&app), before, "a sign-in that has not answered yet is not signed in");
+        tx.send(Evt::Teams(vec![])).unwrap();
+        tx.send(Evt::Notice("fresh".into())).unwrap();
+        app.drain();
+        assert!(app.logged_in);
+        assert_eq!(app.status, "fresh", "the new session is heard");
+    }
+
+    #[test]
+    fn the_channel_of_a_stopped_session_goes_silent() {
+        let (tx, rx) = sync_channel(4);
+        let stop = Arc::new(AtomicBool::new(false));
+        let out = worker::Out(tx, egui::Context::default(), None).gated(&stop);
+        out.send(Evt::Notice("live".into()));
+        assert!(matches!(rx.try_recv(), Ok(Evt::Notice(t)) if t == "live"));
+        stop.store(true, Ordering::Relaxed);
+        out.send(Evt::Notice("late".into()));
+        assert!(rx.try_recv().is_err(), "a late answer must not reach the next session");
+    }
+}
