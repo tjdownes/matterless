@@ -16,6 +16,7 @@ mod favorites;
 mod markdown;
 mod media;
 mod notify;
+mod notifprefs;
 mod player;
 mod recent;
 mod permalink;
@@ -34,6 +35,7 @@ use api::*;
 use channels::{ChanAct, ChanConfirm, ChanDlg};
 use details::{Details, Loaded};
 use favorites::{FavState, Section};
+use notifprefs::NotifState;
 use pins::PinState;
 use threads::ThreadsState;
 use profile::ProfileState;
@@ -96,6 +98,10 @@ enum Cmd {
     Favorite { me: String, id: String, on: bool },
     /// Mute or unmute a channel (channel id, on).
     Mute { id: String, on: bool },
+    /// Save my notification settings for a channel (`prev` is what to show again if the server refuses).
+    NotifyProps { id: String, body: serde_json::Value, prev: notify::ChannelProps },
+    /// My notification settings for one channel, asked before its dialog shows them.
+    NotifyLoad(String),
     /// The ids of my favorite channels.
     Favs,
     /// My recently used emoji / store them (best effort, own threads).
@@ -213,6 +219,8 @@ enum Evt {
     /// A favorite or mute request ended: `error` is the server's reason when it was refused.
     FavoriteResult { id: String, on: bool, error: Option<String> },
     MuteResult { id: String, on: bool, error: Option<String> },
+    NotifyResult { id: String, prev: notify::ChannelProps, error: Option<String> },
+    NotifyLoaded { id: String, result: Result<notify::ChannelProps, String> },
     Favs(Result<Vec<String>, String>),
     /// Message search answer for these terms.
     SearchResults { team: String, terms: String, result: Result<Vec<Post>, String> },
@@ -762,6 +770,17 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
                 out.send(Evt::MuteResult { id, on, error });
             });
         }
+        Cmd::NotifyProps { id, body, prev } => {
+            let (c, out) = (c.clone(), out.clone());
+            thread::spawn(move || {
+                let error = c.set_notify_props(&id, &body).err().map(|e| e.to_string());
+                out.send(Evt::NotifyResult { id, prev, error });
+            });
+        }
+        Cmd::NotifyLoad(id) => {
+            let (c, out) = (c.clone(), out.clone());
+            thread::spawn(move || out.send(Evt::NotifyLoaded { result: c.my_notify_props(&id).map_err(|e| e.to_string()), id }));
+        }
         Cmd::Favs => {
             let (c, out) = (c.clone(), out.clone());
             thread::spawn(move || out.send(Evt::Favs(c.favorite_ids().map_err(|e| e.to_string()))));
@@ -988,25 +1007,6 @@ fn filter(labels: &[String], query: &str, limit: usize) -> Vec<usize> {
     hits.sort_by_key(|&i| !labels[i].to_lowercase().starts_with(&q));
     hits.truncate(limit);
     hits
-}
-
-/// True if `msg` mentions @name as a whole word, ignoring case (so @tj does not match @tjohnson, @tj.smith or an email address).
-fn mentions(msg: &str, name: &str) -> bool {
-    if name.is_empty() {
-        return false;
-    }
-    // ASCII-only lowercasing keeps byte offsets identical to the original string.
-    let (msg_l, tag) = (msg.to_ascii_lowercase(), format!("@{}", name.to_ascii_lowercase()));
-    msg_l.match_indices(&tag).any(|(i, _)| {
-        let before = msg_l[..i].chars().next_back();
-        let mut after = msg_l[i + tag.len()..].chars();
-        let continues = match after.next() {
-            Some(c) if c.is_alphanumeric() || c == '_' || c == '-' => true,
-            Some('.') => after.next().is_some_and(char::is_alphanumeric), // "@tj." ends a sentence, "@tj.smith" is another user
-            _ => false,
-        };
-        !before.is_some_and(char::is_alphanumeric) && !continues
-    })
 }
 
 /// How long "is typing" stays after the last sign of it (the server sends one about every 5 seconds while someone types).
@@ -2082,6 +2082,8 @@ struct App {
     threads: ThreadsState,
     profile: ProfileState,
     fav: FavState,
+    /// Notification settings: mine, per channel, and the dialog (spec 043).
+    notif: NotifState,
     /// The "New messages" line and "Mark as unread" of the open channel (spec 028).
     unread_state: UnreadState,
     /// A jump to a message in progress (link, search result, pinned or saved message).
@@ -2264,6 +2266,7 @@ impl App {
             threads: ThreadsState::default(),
             profile: ProfileState::default(),
             fav: FavState::default(),
+            notif: NotifState::default(),
             unread_state: UnreadState::default(),
             jump: None,
             confirm_chan: None,
@@ -2379,6 +2382,7 @@ impl App {
         self.threads.reset();
         self.profile = ProfileState::default();
         self.fav = FavState::default();
+        self.notif = NotifState::default();
         self.jump = None;
         self.confirm_chan = None;
         self.attachments.clear();
@@ -2577,7 +2581,7 @@ impl App {
 
     /// Any window or picker over the message list (not the YouTube player window itself).
     fn other_windows(&self) -> bool {
-        self.switcher.is_some() || self.viewer.is_some() || self.confirm_delete.is_some() || self.picker.is_some() || self.search.is_some() || self.chan_modal() || self.player.is_some() || self.pins_modal() || self.threads_modal() || self.profile_modal()
+        self.switcher.is_some() || self.viewer.is_some() || self.confirm_delete.is_some() || self.picker.is_some() || self.search.is_some() || self.chan_modal() || self.player.is_some() || self.pins_modal() || self.threads_modal() || self.profile_modal() || self.notif_modal()
     }
 
     /// Clicks on YouTube cards: play in place in the list, open the player window ("Larger", or a card outside the main list), stop.
@@ -3052,11 +3056,10 @@ impl App {
         }
     }
 
-    /// Raise a desktop notification for `p` if the rules say so (see `notify::should_notify`), at most once per channel every 3 s.
-    fn maybe_notify(&mut self, p: &Post, channel: Option<&Channel>, is_dm: bool, mentioned: bool) {
-        let mine = p.user_id == self.my_id();
+    /// Raise a desktop notification for `p` if the rules say so (see `notify::decide`), at most once per channel every 3 s.
+    fn maybe_notify(&mut self, p: &Post, channel: Option<&Channel>, is_dm: bool, v: notify::Verdict) {
         let open = self.current.as_deref() == Some(&p.channel_id);
-        if !notify::should_notify(self.alerts, self.fav.muted.contains(&p.channel_id), mine, is_dm, mentioned, open, self.window_focused) || self.now - self.last_notified.get(&p.channel_id).copied().unwrap_or(-100.0) < 3.0 {
+        if !notify::should_show(v, self.alerts, open, self.window_focused) || self.now - self.last_notified.get(&p.channel_id).copied().unwrap_or(-100.0) < 3.0 {
             return;
         }
         self.last_notified.insert(p.channel_id.clone(), self.now);
@@ -3087,7 +3090,8 @@ impl App {
             // Another team's channel, or a new DM/channel we have not loaded: reload the list soon (see ui()).
             // The server tells us a post's channel type even for channels we do not know, so a first DM still notifies.
             if matches!(channel_type.as_deref(), Some("D" | "G")) && !p.is_system() {
-                self.maybe_notify(&p, None, true, false);
+                let v = self.verdict(&p, true);
+                self.maybe_notify(&p, None, true, v);
             }
             self.refresh_channels |= self.unknown_channels.insert(p.channel_id);
             return;
@@ -3096,10 +3100,9 @@ impl App {
             return; // joins/leaves are not messages
         }
         let mine = p.user_id == self.my_id();
-        // shortcut: a mention is a whole-word "@username"; direct and group messages always count. The server's own rules (@channel, keywords) are not mirrored.
         let is_dm = channel.kind == "D" || channel.kind == "G";
-        let mentioned = mentions(&p.message, self.me.as_ref().map_or("", |m| m.username.as_str()));
-        self.maybe_notify(&p, Some(&channel), is_dm, mentioned);
+        let v = self.verdict(&p, is_dm); // the channel's settings, then mine (spec 043)
+        self.maybe_notify(&p, Some(&channel), is_dm, v);
         if !p.root_id.is_empty() {
             // A reply: show it in its open thread, and bump the chip on its root once.
             if let Some(th) = self.thread.as_mut().filter(|t| t.root == p.root_id)
@@ -3127,10 +3130,10 @@ impl App {
                     self.posts.remove(0);
                 }
             }
-        } else if !mine && favorites::counts_unread(self.fav.muted.contains(&p.channel_id), mentioned) {
+        } else if !mine && v.unread {
             let e = self.unread.entry(p.channel_id).or_default();
             e.0 = e.0.saturating_add(1);
-            e.1 += i64::from(is_dm || mentioned);
+            e.1 += i64::from(v.mention);
         }
     }
 
@@ -3448,6 +3451,7 @@ impl App {
                 Evt::Me(m) => {
                     self.asked.insert(m.id.clone());
                     self.names.insert(m.id.clone(), m.username.clone());
+                    self.notif.prefs = notify::Prefs::of(&m);
                     self.me = Some(m);
                 }
                 Evt::Teams(t) => {
@@ -3544,6 +3548,7 @@ impl App {
                 Evt::Members(team, ms) if self.team_id() == Some(team.as_str()) => {
                     self.unread.clear(); // rebuilt from the server, so reads on other devices are picked up
                     self.fav.apply_members(&ms);
+                    self.notif_apply_members(&ms);
                     self.load_favs(); // a retry after a failed first ask
                     let held = self.unread_state.hold.then(|| self.current.clone()).flatten();
                     for m in ms.into_iter().filter(|m| self.current.as_deref() != Some(&m.channel_id) || held.as_deref() == Some(&m.channel_id)) {
@@ -3605,6 +3610,8 @@ impl App {
                 Evt::ThreadsStale => self.threads_stale(),
                 Evt::FavoriteResult { id, on, error } => self.on_favorite_result(id, on, error),
                 Evt::MuteResult { id, on, error } => self.on_mute_result(id, on, error),
+                Evt::NotifyResult { id, prev, error } => self.on_notify_result(id, prev, error),
+                Evt::NotifyLoaded { id, result } => self.on_notify_loaded(id, result),
                 Evt::Favs(r) => self.on_favs(r),
                 Evt::Browse { team, term, result } => self.on_browse(team, term, result),
                 Evt::ChanDone { team, act, id, result } => self.on_chan_done(team, act, id, result),
@@ -3786,7 +3793,7 @@ impl App {
         if !self.logged_in {
             return self.login_screen(ui);
         }
-        let other_modal = self.picker.is_some() || self.viewer.is_some() || self.confirm_delete.is_some() || self.chan_modal() || self.player.is_some() || self.yt.is_some() || self.pins_modal() || self.threads_modal() || self.profile_modal();
+        let other_modal = self.picker.is_some() || self.viewer.is_some() || self.confirm_delete.is_some() || self.chan_modal() || self.player.is_some() || self.yt.is_some() || self.pins_modal() || self.threads_modal() || self.profile_modal() || self.notif_modal();
         if !other_modal && self.switcher.is_none() && self.search.is_none() && !self.teams.is_empty() && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::F)) {
             self.search = Some(PostSearch::default());
         }
@@ -3796,7 +3803,7 @@ impl App {
         if !other_modal && self.switcher.is_none() && self.search.is_none() && !self.teams.is_empty() && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::S)) {
             self.open_saved();
         }
-        let other_modal = other_modal || self.search.is_some() || self.chan_modal();
+        let other_modal = other_modal || self.search.is_some() || self.chan_modal() || self.notif_modal();
         if !other_modal && self.switcher.is_none() {
             let (up, down, shift) = ui.input_mut(|i| {
                 let shift = i.modifiers.shift;
@@ -3833,6 +3840,7 @@ impl App {
         let mut pick_channel = None;
         let mut toggle_fav: Option<String> = None;
         let mut toggle_muted: Option<String> = None;
+        let mut open_notif: Option<String> = None;
 
         egui::Panel::left("rail")
             .exact_size(64.0)
@@ -3931,7 +3939,11 @@ impl App {
                             if mu {
                                 toggle_muted = Some(c.id.clone());
                             }
-                            if f || mu {
+                            let np = ui.button("Notification preferences…").clicked();
+                            if np {
+                                open_notif = Some(c.id.clone());
+                            }
+                            if f || mu || np {
                                 ui.close();
                             }
                         });
@@ -4023,7 +4035,7 @@ impl App {
         let follow_now = self.thread.as_ref().and_then(|t| self.threads.follow_label(&t.root));
         let mut load_older = false;
         let mut reply: Option<(String, String, String)> = None;
-        let sw_open = self.switcher.is_some() || self.viewer.is_some() || self.confirm_delete.is_some() || self.picker.is_some() || self.search.is_some() || self.chan_modal() || self.player.is_some() || self.yt.is_some() || self.pins_modal() || self.threads_modal() || self.profile_modal();
+        let sw_open = self.switcher.is_some() || self.viewer.is_some() || self.confirm_delete.is_some() || self.picker.is_some() || self.search.is_some() || self.chan_modal() || self.player.is_some() || self.yt.is_some() || self.pins_modal() || self.threads_modal() || self.profile_modal() || self.notif_modal();
         let any_modal = sw_open;
         let me_id = self.my_id().to_string();
         let chan_label = self.thread.as_ref().and_then(|th| self.channels.iter().find(|c| c.id == th.channel)).map(|c| format!("# {}", self.label(c))).unwrap_or_default();
@@ -4104,6 +4116,9 @@ impl App {
                         }
                         if let Some(id) = self.current.as_deref() {
                             let (f, mu) = (self.fav.favs.contains(id), self.fav.muted.contains(id));
+                            if ui.button("Notifications").on_hover_text("Desktop notifications and unread marks for this channel").clicked() {
+                                open_notif = Some(id.to_string());
+                            }
                             if ui.button(if mu { "Unmute" } else { "Mute" }).on_hover_text("Muted channels only show unread marks for mentions and send no desktop notifications").clicked() {
                                 toggle_muted = Some(id.to_string());
                             }
@@ -4314,7 +4329,7 @@ impl App {
                 ui.centered_and_justified(|ui| ui.label(RichText::new("Pick a channel to start").size(18.0).color(MUTED)));
                 return;
             }
-            let view = PostView { names: &self.names, me: self.me.as_ref().map_or("", |m| m.id.as_str()), md: &self.md, prepared: &self.prepared, avatars: &self.avatars, want_avatars: &self.want_avatars, files: &self.files, want_files: &self.want_files, now: self.now, video_len: &self.video_len, video_ok: self.video_ok, seen_files: &self.seen_files, previews: &self.preview_ok, custom: &self.custom, editing: &self.editing, flags: &self.pins.flags, recent: &self.recent_top, modal_open: self.switcher.is_some() || self.viewer.is_some() || self.confirm_delete.is_some() || self.picker.is_some() || self.search.is_some() || self.chan_modal() || self.pins_modal() || self.profile_modal() || self.threads_modal() || self.player.is_some() || self.yt.is_some(), permalink: permalink::parts(&self.server, self.teams.get(self.team)), reveal: self.jump.as_ref().and_then(|j| j.mark(self.now)), inline_ok: true, inline: slot.as_ref() };
+            let view = PostView { names: &self.names, me: self.me.as_ref().map_or("", |m| m.id.as_str()), md: &self.md, prepared: &self.prepared, avatars: &self.avatars, want_avatars: &self.want_avatars, files: &self.files, want_files: &self.want_files, now: self.now, video_len: &self.video_len, video_ok: self.video_ok, seen_files: &self.seen_files, previews: &self.preview_ok, custom: &self.custom, editing: &self.editing, flags: &self.pins.flags, recent: &self.recent_top, modal_open: self.switcher.is_some() || self.viewer.is_some() || self.confirm_delete.is_some() || self.picker.is_some() || self.search.is_some() || self.chan_modal() || self.pins_modal() || self.profile_modal() || self.threads_modal() || self.notif_modal() || self.player.is_some() || self.yt.is_some(), permalink: permalink::parts(&self.server, self.teams.get(self.team)), reveal: self.jump.as_ref().and_then(|j| j.mark(self.now)), inline_ok: true, inline: slot.as_ref() };
             let me_line = self.my_id().to_string();
             let line = self.unread_state.line;
             let shown = channel_posts(&self.posts);
@@ -4519,6 +4534,7 @@ impl App {
             embeds::forget(&url, &mut self.files, &mut self.preview_ok.borrow_mut()); // "Try again" on a preview picture
         }
         self.show_delete_confirm(ui);
+        self.show_notif_dialog(ui);
         self.chan_confirm_ui(ui);
         self.show_picker(ui);
 
@@ -4545,6 +4561,9 @@ impl App {
         }
         if let Some(id) = toggle_muted {
             self.toggle_mute(id);
+        }
+        if let Some(id) = open_notif {
+            self.open_notif_dialog(id);
         }
         if toggle_alerts {
             self.alerts = !self.alerts;
@@ -4809,19 +4828,6 @@ mod tests {
         assert_eq!(merged.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(), ["a", "c", "b"]);
         let capped = merge_posts(vec![post("a", "", 1), post("b", "", 2), post("c", "", 3)], vec![], 2);
         assert_eq!(capped.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(), ["b", "c"]); // newest kept
-    }
-
-    #[test]
-    fn mentions_match_whole_words_only() {
-        assert!(mentions("hi @tj, ready?", "tj"));
-        assert!(mentions("@tj", "tj"));
-        assert!(mentions("thanks @tj.", "tj"));
-        assert!(!mentions("hi @tjohnson", "tj"));
-        assert!(!mentions("mail me at a@tj.com", "tj"));
-        assert!(!mentions("@tj_2 here", "tj"));
-        assert!(!mentions("ask @tj.smith", "tj"));
-        assert!(mentions("Hey @TJ!", "tj"));
-        assert!(!mentions("anything", ""));
     }
 
     #[test]

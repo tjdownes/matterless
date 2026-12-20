@@ -3,9 +3,277 @@
 
 //! Desktop notifications. Failures are ignored: a missing permission or daemon must never affect the app.
 
-/// Whether a new post should raise a notification.
-pub fn should_notify(enabled: bool, muted: bool, mine: bool, is_dm: bool, mentioned: bool, channel_is_open: bool, window_focused: bool) -> bool {
-    enabled && !muted && !mine && (is_dm || mentioned) && !(channel_is_open && window_focused)
+use serde_json::Value;
+#[cfg(test)]
+use serde_json::json;
+use std::collections::{HashMap, HashSet};
+
+/// Limits for text from the server and from messages (both are untrusted).
+const KEYS_MAX: usize = 50;
+const KEY_LEN: usize = 64;
+/// Only the start of a message is searched for mentions.
+const SCAN_MAX: usize = 20_000;
+
+/// A desktop notification level (`desktop` in Mattermost's notify props).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Level {
+    /// Channel: use my global setting.
+    #[default]
+    Default,
+    All,
+    Mention,
+    Nothing,
+}
+
+impl Level {
+    fn parse(v: Option<&Value>) -> Level {
+        match v.and_then(Value::as_str) {
+            Some("all") => Level::All,
+            Some("mention") => Level::Mention,
+            Some("none") => Level::Nothing,
+            _ => Level::Default,
+        }
+    }
+
+    fn as_str(self) -> &'static str {
+        match self {
+            Level::Default => "default",
+            Level::All => "all",
+            Level::Mention => "mention",
+            Level::Nothing => "none",
+        }
+    }
+}
+
+/// `ignore_channel_mentions`: Default means "ignored exactly when the channel is muted", as on the server.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Ignore {
+    #[default]
+    Default,
+    On,
+    Off,
+}
+
+/// My notification settings for one channel (the parts this app uses). `mark_mentions_only` is `mark_unread: "mention"`, which is what Mute sets.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct ChannelProps {
+    pub desktop: Level,
+    pub mark_mentions_only: bool,
+    pub ignore: Ignore,
+}
+
+impl ChannelProps {
+    /// From a member's `notify_props`; anything absent or odd means the default.
+    pub fn from_map(p: Option<&HashMap<String, Value>>) -> ChannelProps {
+        let Some(p) = p else { return ChannelProps::default() };
+        ChannelProps {
+            desktop: Level::parse(p.get("desktop")),
+            mark_mentions_only: p.get("mark_unread").and_then(Value::as_str) == Some("mention"),
+            ignore: match p.get("ignore_channel_mentions").and_then(Value::as_str) {
+                Some("on") => Ignore::On,
+                Some("off") => Ignore::Off,
+                _ => Ignore::Default,
+            },
+        }
+    }
+
+    /// Muted, as the sidebar shows it.
+    pub fn muted(&self) -> bool {
+        self.mark_mentions_only
+    }
+
+    /// The body of the request that saves what differs from `orig` (what the dialog opened with); `None` if nothing does. Keys the user
+    /// did not touch are not sent, so a stale copy of them can never overwrite a change made elsewhere.
+    pub fn diff(&self, orig: &ChannelProps) -> Option<Value> {
+        let mut b = serde_json::Map::new();
+        if self.desktop != orig.desktop {
+            b.insert("desktop".into(), self.desktop.as_str().into());
+        }
+        if self.mark_mentions_only != orig.mark_mentions_only {
+            b.insert("mark_unread".into(), if self.mark_mentions_only { "mention" } else { "all" }.into());
+        }
+        if self.ignore != orig.ignore {
+            b.insert("ignore_channel_mentions".into(), match self.ignore {
+                Ignore::Default => "default",
+                Ignore::On => "on",
+                Ignore::Off => "off",
+            }.into());
+        }
+        (!b.is_empty()).then_some(Value::Object(b))
+    }
+
+    fn ignores_channel_mentions(&self) -> bool {
+        match self.ignore {
+            Ignore::On => true,
+            Ignore::Off => false,
+            Ignore::Default => self.mark_mentions_only,
+        }
+    }
+}
+
+/// Which replies in a thread count as mentions of me (`comments`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Comments {
+    #[default]
+    Never,
+    /// Replies to threads I started.
+    Root,
+    /// Replies to threads I started or took part in.
+    Any,
+}
+
+/// My global notification settings (`notify_props` of my user), compiled once so that matching a message costs one pass over its words.
+#[derive(Clone, Debug)]
+pub struct Prefs {
+    desktop: Level,
+    channel: bool,
+    comments: Comments,
+    /// Lowercase words that mention me: "@username", my first name if enabled, my own keywords.
+    keys: HashSet<String>,
+}
+
+impl Default for Prefs {
+    fn default() -> Self {
+        Prefs { desktop: Level::Mention, channel: true, comments: Comments::Never, keys: HashSet::new() }
+    }
+}
+
+/// Characters of a word for mention matching.
+fn word_char(c: char) -> bool {
+    c.is_alphanumeric() || is_mark(c) || matches!(c, '_' | '-' | '@' | '.')
+}
+
+/// Combining marks (Unicode categories Mn and Mc, the main blocks): they belong to the letter before them, as in decomposed accents,
+/// Thai vowels and tone marks, and Devanagari vowel signs. `char::is_alphanumeric` does not cover them.
+fn is_mark(c: char) -> bool {
+    matches!(c as u32,
+        0x0300..=0x036F | 0x0483..=0x0489 | 0x0591..=0x05BD | 0x05BF | 0x05C1..=0x05C2 | 0x05C4..=0x05C5 | 0x05C7 | 0x0610..=0x061A | 0x064B..=0x065F | 0x0670
+        | 0x06D6..=0x06DC | 0x06DF..=0x06E4 | 0x06E7..=0x06E8 | 0x06EA..=0x06ED | 0x0900..=0x0903 | 0x093A..=0x093C | 0x093E..=0x094F | 0x0951..=0x0957 | 0x0962..=0x0963
+        | 0x0E31 | 0x0E34..=0x0E3A | 0x0E47..=0x0E4E | 0x1AB0..=0x1AFF | 0x1DC0..=0x1DFF | 0x20D0..=0x20FF | 0xFE20..=0xFE2F)
+}
+
+/// A word as compared: lowercase, no dots or dashes at its ends (so "@tj." at the end of a sentence still matches).
+fn norm(w: &str) -> Option<String> {
+    let w = w.trim_matches(['.', '-']);
+    (w.chars().any(char::is_alphanumeric) && w.chars().count() <= KEY_LEN && w.chars().all(word_char)).then(|| w.to_lowercase())
+}
+
+impl Prefs {
+    /// From my user. A keyword that could never match a whole word (spaces, symbols, too long) is dropped; at most `KEYS_MAX` are kept.
+    pub fn of(me: &crate::api::Me) -> Prefs {
+        let p = me.notify_props.as_ref();
+        let get = |k: &str| p.and_then(|p| p.get(k)).and_then(Value::as_str).unwrap_or_default();
+        let mut keys = HashSet::new();
+        if !me.username.is_empty() {
+            keys.extend(norm(&format!("@{}", me.username)));
+        }
+        if get("first_name") == "true" {
+            keys.extend(norm(&me.first_name));
+        }
+        for k in get("mention_keys").split(',').take(KEYS_MAX * 2) {
+            if keys.len() >= KEYS_MAX {
+                break;
+            }
+            keys.extend(norm(k.trim()));
+        }
+        Prefs {
+            desktop: match Level::parse(p.and_then(|p| p.get("desktop"))) {
+                Level::Default => Level::Mention,
+                l => l,
+            },
+            channel: get("channel") != "false",
+            comments: match get("comments") {
+                "any" => Comments::Any,
+                "root" => Comments::Root,
+                _ => Comments::Never,
+            },
+            keys,
+        }
+    }
+
+    /// My global desktop level, for the dialog's "Default" line.
+    pub fn desktop(&self) -> Level {
+        self.desktop
+    }
+
+    /// Whether `msg` names me: a keyword as a whole word, or @channel / @all / @here when those count.
+    fn names_me(&self, msg: &str, ignore_channel: bool) -> bool {
+        let channel = self.channel && !ignore_channel;
+        let mut word = String::new();
+        let mut long = false;
+        let hit = |w: &mut String, long: &mut bool| {
+            let found = !*long && norm(w).is_some_and(|w| self.keys.contains(&w) || (channel && matches!(w.as_str(), "@channel" | "@all" | "@here")));
+            w.clear();
+            *long = false;
+            found
+        };
+        for c in msg.chars().take(SCAN_MAX) {
+            if word_char(c) {
+                if word.len() < KEY_LEN * 4 {
+                    word.push(c);
+                } else {
+                    long = true; // longer than any keyword
+                }
+            } else if !word.is_empty() && hit(&mut word, &mut long) {
+                return true;
+            }
+        }
+        !word.is_empty() && hit(&mut word, &mut long)
+    }
+}
+
+/// My part in the thread a reply belongs to.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Thread {
+    #[default]
+    None,
+    /// The thread's first post is mine.
+    Mine,
+    /// I have written in it.
+    Joined,
+}
+
+/// A new post, as far as the decision needs it.
+pub struct Incoming<'a> {
+    pub message: &'a str,
+    pub mine: bool,
+    /// A direct or group message.
+    pub direct: bool,
+    pub thread: Thread,
+}
+
+/// What a new post does for me.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct Verdict {
+    /// Raise a desktop notification (before the "you are looking at it" and rate checks).
+    pub desktop: bool,
+    /// Raise the channel's unread mark.
+    pub unread: bool,
+    /// Count as a mention (the red badge): a direct message, or my name, keywords, @channel or a reply as I asked for.
+    pub mention: bool,
+}
+
+/// The rules: the channel's settings first, then my global ones. A muted channel (`mark_unread: mention`) sends no notification unless
+/// its desktop level was set on purpose; my own posts do nothing.
+pub fn decide(post: &Incoming, channel: &ChannelProps, prefs: &Prefs) -> Verdict {
+    if post.mine {
+        return Verdict::default();
+    }
+    let by_thread = matches!((prefs.comments, post.thread), (Comments::Any, Thread::Mine | Thread::Joined) | (Comments::Root, Thread::Mine));
+    let named = by_thread || prefs.names_me(post.message, channel.ignores_channel_mentions());
+    let level = if channel.desktop == Level::Default { prefs.desktop } else { channel.desktop };
+    let desktop = match level {
+        Level::All => true,
+        Level::Mention | Level::Default => post.direct || named,
+        Level::Nothing => false,
+    } && !(channel.muted() && channel.desktop == Level::Default);
+    // a muted direct message stays quiet: only being named brings the unread mark back (as before this module)
+    Verdict { desktop, unread: !channel.mark_mentions_only || named, mention: post.direct || named }
+}
+
+/// Whether the app may show a notification now: the verdict says yes, alerts are on, and I am not looking at that channel.
+pub fn should_show(v: Verdict, alerts: bool, channel_is_open: bool, window_focused: bool) -> bool {
+    alerts && v.desktop && !(channel_is_open && window_focused)
 }
 
 /// First `max` characters of `text`, with an ellipsis if cut; newlines become spaces.
@@ -112,15 +380,195 @@ fn deliver(title: String, body: String, _on_click: OnClick) {
 mod tests {
     use super::*;
 
+    fn me(props: &str, first: &str) -> crate::api::Me {
+        serde_json::from_str(&format!(r#"{{"id":"u1","username":"tj","first_name":"{first}","notify_props":{props}}}"#)).unwrap()
+    }
+
+    fn post<'a>(message: &'a str) -> Incoming<'a> {
+        Incoming { message, mine: false, direct: false, thread: Thread::None }
+    }
+
+    fn prefs(props: &str) -> Prefs {
+        Prefs::of(&me(props, "Timothy"))
+    }
+
+    const NONE: ChannelProps = ChannelProps { desktop: Level::Default, mark_mentions_only: false, ignore: Ignore::Default };
+
     #[test]
-    fn notifies_for_dms_and_mentions_you_are_not_looking_at() {
-        assert!(should_notify(true, false, false, true, false, false, true)); // DM in another channel
-        assert!(should_notify(true, false, false, false, true, true, false)); // mention in the open channel but window in background
-        assert!(!should_notify(true, false, false, false, true, true, true)); // you are looking right at it
-        assert!(!should_notify(true, false, true, true, true, false, false)); // your own message
-        assert!(!should_notify(true, false, false, false, false, false, false)); // ordinary chatter
-        assert!(!should_notify(false, false, false, true, true, false, false)); // alerts off
-        assert!(!should_notify(true, true, false, true, true, false, false)); // muted channel, even a mention
+    fn username_matches_as_a_whole_word_only() {
+        let p = prefs("{}");
+        for (msg, want) in [
+            ("hi @tj, ready?", true),
+            ("@tj", true),
+            ("thanks @tj.", true),
+            ("Hey @TJ!", true),
+            ("(@tj)", true),
+            ("hi @tjohnson", false),
+            ("mail me at a@tj.com", false),
+            ("@tj_2 here", false),
+            ("ask @tj.smith", false),
+            ("tj without the at sign", false),
+            ("anything", false),
+        ] {
+            assert_eq!(decide(&post(msg), &NONE, &p).mention, want, "{msg}");
+        }
+    }
+
+    #[test]
+    fn first_name_and_custom_keywords_need_to_be_enabled_and_match_whole_words() {
+        let off = prefs(r#"{"first_name":"false","mention_keys":""}"#);
+        assert!(!decide(&post("Timothy, are you there"), &NONE, &off).mention);
+        let on = prefs(r#"{"first_name":"true","mention_keys":"deploy, Release-Day ,not a word,,c++"}"#);
+        assert!(decide(&post("timothy, are you there"), &NONE, &on).mention);
+        assert!(decide(&post("the DEPLOY failed"), &NONE, &on).mention);
+        assert!(decide(&post("it is release-day!"), &NONE, &on).mention);
+        assert!(!decide(&post("redeploy it"), &NONE, &on).mention);
+        assert!(!decide(&post("timothys cat"), &NONE, &on).mention);
+        assert!(!decide(&post("not a word"), &NONE, &on).mention); // keywords with spaces can never match
+    }
+
+    #[test]
+    fn channel_mentions_follow_the_setting_and_the_channel_override() {
+        let on = prefs(r#"{"channel":"true"}"#);
+        for m in ["@channel look", "hey @all", "@here now", "@HERE."] {
+            assert!(decide(&post(m), &NONE, &on).mention, "{m}");
+        }
+        assert!(!decide(&post("@channelx"), &NONE, &on).mention);
+        assert!(!decide(&post("@channel"), &NONE, &prefs(r#"{"channel":"false"}"#)).mention);
+        let ignore = ChannelProps { ignore: Ignore::On, ..NONE };
+        assert!(!decide(&post("@channel"), &ignore, &on).mention);
+        assert!(decide(&post("@channel @tj"), &ignore, &on).mention); // my name still counts
+        // default: ignored exactly when muted
+        let muted = ChannelProps { mark_mentions_only: true, ..NONE };
+        assert!(!decide(&post("@all"), &muted, &on).mention);
+        assert!(decide(&post("@all"), &ChannelProps { ignore: Ignore::Off, ..muted }, &on).mention);
+    }
+
+    #[test]
+    fn threads_count_as_mentions_as_the_comments_setting_says() {
+        let mut p = post("a reply");
+        p.thread = Thread::Joined;
+        assert!(!decide(&p, &NONE, &prefs(r#"{"comments":"never"}"#)).mention);
+        assert!(!decide(&p, &NONE, &prefs(r#"{"comments":"root"}"#)).mention);
+        assert!(decide(&p, &NONE, &prefs(r#"{"comments":"any"}"#)).mention);
+        p.thread = Thread::Mine;
+        assert!(decide(&p, &NONE, &prefs(r#"{"comments":"root"}"#)).mention);
+        p.thread = Thread::None;
+        assert!(!decide(&p, &NONE, &prefs(r#"{"comments":"any"}"#)).mention);
+    }
+
+    #[test]
+    fn desktop_level_is_the_channels_then_the_global_one() {
+        let chatter = post("ordinary chatter");
+        let named = post("hi @tj");
+        let mut dm = post("ordinary chatter");
+        dm.direct = true;
+        let global = |d: &str| prefs(&format!(r#"{{"desktop":"{d}"}}"#));
+        // global levels (and a missing one means mentions)
+        assert!(!decide(&chatter, &NONE, &global("mention")).desktop);
+        assert!(decide(&named, &NONE, &global("mention")).desktop);
+        assert!(decide(&dm, &NONE, &global("mention")).desktop);
+        assert!(decide(&chatter, &NONE, &global("all")).desktop);
+        assert!(!decide(&named, &NONE, &global("none")).desktop);
+        assert!(!decide(&dm, &NONE, &global("none")).desktop);
+        assert!(decide(&named, &NONE, &prefs("{}")).desktop);
+        // the channel wins over the global one
+        let all = ChannelProps { desktop: Level::All, ..NONE };
+        let mention = ChannelProps { desktop: Level::Mention, ..NONE };
+        let nothing = ChannelProps { desktop: Level::Nothing, ..NONE };
+        assert!(decide(&chatter, &all, &global("none")).desktop);
+        assert!(!decide(&chatter, &mention, &global("all")).desktop);
+        assert!(decide(&named, &mention, &global("none")).desktop);
+        assert!(!decide(&dm, &nothing, &global("all")).desktop);
+        assert!(!decide(&named, &nothing, &global("all")).desktop);
+    }
+
+    #[test]
+    fn muted_channels_are_quiet_unless_the_desktop_level_was_set_on_purpose() {
+        let muted = ChannelProps { mark_mentions_only: true, ..NONE };
+        let p = prefs("{}");
+        let named = decide(&post("hi @tj"), &muted, &p);
+        assert!(!named.desktop && named.unread && named.mention);
+        let chatter = decide(&post("chatter"), &muted, &prefs(r#"{"desktop":"all"}"#));
+        assert!(!chatter.desktop && !chatter.unread && !chatter.mention);
+        let mut dm = post("hello");
+        dm.direct = true;
+        let v = decide(&dm, &muted, &p);
+        assert!(!v.desktop && !v.unread && v.mention); // muted DM: no popup, no unread mark
+        let on_purpose = ChannelProps { desktop: Level::All, ..muted };
+        let v = decide(&post("chatter"), &on_purpose, &p);
+        assert!(v.desktop && !v.unread); // popups for everything, but the mark only for mentions
+    }
+
+    #[test]
+    fn unread_follows_mark_unread() {
+        let p = prefs("{}");
+        assert!(decide(&post("chatter"), &NONE, &p).unread);
+        let mentions_only = ChannelProps { mark_mentions_only: true, ..NONE };
+        assert!(!decide(&post("chatter"), &mentions_only, &p).unread);
+        assert!(decide(&post("@tj"), &mentions_only, &p).unread);
+    }
+
+    #[test]
+    fn combining_marks_belong_to_their_word() {
+        let p = prefs(r#"{"mention_keys":"cafe\u0301,\u0e2a\u0e27\u0e31\u0e2a\u0e14\u0e35,\u0928\u092e\u0938\u094d\u0924\u0947"}"#);
+        assert!(decide(&post("un CAFE\u{301}!"), &NONE, &p).mention); // decomposed é
+        assert!(!decide(&post("cafe"), &NONE, &p).mention);
+        assert!(!decide(&post("cafe\u{301}s"), &NONE, &p).mention); // a longer word
+        assert!(decide(&post("\u{e2a}\u{e27}\u{e31}\u{e2a}\u{e14}\u{e35} ครับ"), &NONE, &p).mention); // Thai, with vowel marks
+        assert!(!decide(&post("\u{e2a}\u{e27}\u{e31}\u{e2a}\u{e14}\u{e35}ครับ"), &NONE, &p).mention);
+        assert!(decide(&post("\u{928}\u{92e}\u{938}\u{94d}\u{924}\u{947}, friend"), &NONE, &p).mention); // Devanagari
+        assert!(!decide(&post("\u{928}\u{92e}\u{938}\u{94d}\u{924}\u{947}\u{92f}"), &NONE, &p).mention);
+    }
+
+    #[test]
+    fn my_own_posts_do_nothing() {
+        let mut p = post("@tj @channel");
+        p.mine = true;
+        assert_eq!(decide(&p, &ChannelProps { desktop: Level::All, ..NONE }, &prefs("{}")), Verdict::default());
+    }
+
+    #[test]
+    fn hostile_input_is_bounded() {
+        let many: String = (0..500).map(|i| format!("k{i}")).collect::<Vec<_>>().join(",");
+        let p = prefs(&format!(r#"{{"mention_keys":"{many}"}}"#));
+        assert_eq!(p.keys.len(), KEYS_MAX);
+        assert!(decide(&post("k3"), &NONE, &p).mention);
+        assert!(!decide(&post("k400"), &NONE, &p).mention);
+        let huge = "x".repeat(1_000_000);
+        assert!(!decide(&post(&huge), &NONE, &p).mention);
+        let late = format!("{} @tj", "a ".repeat(SCAN_MAX)); // past the scanned part
+        assert!(!decide(&post(&late), &NONE, &p).mention);
+        let long_key = "a".repeat(KEY_LEN + 1);
+        assert!(prefs(&format!(r#"{{"mention_keys":"{long_key}"}}"#)).keys.len() == 1); // only @tj
+        assert!(!decide(&post(&long_key), &NONE, &prefs(&format!(r#"{{"mention_keys":"{long_key}"}}"#))).mention);
+        // odd types in the props mean defaults
+        let odd = prefs(r#"{"desktop":5,"channel":[],"comments":null,"mention_keys":7,"first_name":true}"#);
+        assert!(odd.desktop() == Level::Mention && decide(&post("@all"), &NONE, &odd).mention);
+    }
+
+    #[test]
+    fn channel_props_read_and_write_the_servers_names() {
+        let m: HashMap<String, Value> = serde_json::from_str(r#"{"desktop":"none","mark_unread":"mention","ignore_channel_mentions":"on","push":"all"}"#).unwrap();
+        let c = ChannelProps::from_map(Some(&m));
+        assert_eq!(c, ChannelProps { desktop: Level::Nothing, mark_mentions_only: true, ignore: Ignore::On });
+        assert_eq!(c.diff(&ChannelProps::default()), Some(json!({"desktop": "none", "mark_unread": "mention", "ignore_channel_mentions": "on"})));
+        assert_eq!(c.diff(&ChannelProps { desktop: Level::All, ..c }), Some(json!({"desktop": "none"}))); // untouched keys are not sent
+        assert_eq!(c.diff(&c), None);
+        assert_eq!(ChannelProps::from_map(None), ChannelProps::default());
+        let odd: HashMap<String, Value> = serde_json::from_str(r#"{"desktop":3,"mark_unread":null}"#).unwrap();
+        assert_eq!(ChannelProps::from_map(Some(&odd)), ChannelProps::default());
+        assert_eq!(ChannelProps { ignore: Ignore::Default, ..c }.diff(&c), Some(json!({"ignore_channel_mentions": "default"})));
+    }
+
+    #[test]
+    fn nothing_shows_while_you_look_at_the_channel_or_with_alerts_off() {
+        let v = Verdict { desktop: true, unread: true, mention: true };
+        assert!(should_show(v, true, false, true));
+        assert!(should_show(v, true, true, false));
+        assert!(!should_show(v, true, true, true));
+        assert!(!should_show(v, false, false, false));
+        assert!(!should_show(Verdict::default(), true, false, false));
     }
 
     #[test]
