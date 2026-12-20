@@ -1,0 +1,255 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 TJ Downes
+
+//! What `App::main_ui` applies after drawing its panels.
+
+use super::*;
+
+impl App {
+    /// What the rows of the lists asked for: open a thread or a picture, edit, delete, react, pin, save, and so on.
+    pub(crate) fn apply_post_actions(&mut self, fa: &mut FrameActs) {
+        for a in std::mem::take(&mut fa.actions) {
+            if a.thread.is_some() {
+                fa.open_thread = a.thread;
+            }
+            if a.image.is_some() {
+                fa.view_image = a.image;
+            }
+            if a.video.is_some() {
+                fa.play_video = a.video;
+            }
+            if let Some((id, name, open)) = a.file {
+                self.file_action(&id, &name, open);
+            }
+            if let Some((id, text)) = a.edit_start {
+                self.begin_edit(id, text);
+            }
+            if a.edit_cancel {
+                *self.editing.borrow_mut() = None;
+            }
+            if let Some((id, text)) = a.edit_save {
+                self.finish_edit(id, text);
+            }
+            if let Some(id) = a.delete {
+                self.confirm_delete = Some(id);
+            }
+            if let Some((post, emoji)) = a.react {
+                self.toggle_reaction(post, emoji);
+            }
+            if let Some(post) = a.pick_reaction {
+                self.picker = Some((PickFor::Reaction(post), String::new(), true));
+            }
+            if let Some((post, add)) = a.ack && self.begin_act(&post, "ack") {
+                let me = self.my_id().to_string();
+                self.cmd(Cmd::Ack { me, post, add });
+            }
+            if let Some(post) = a.reveal && self.begin_act(&post, "reveal") {
+                self.cmd(Cmd::Reveal(post));
+            }
+            if let Some(post) = a.burn && self.begin_act(&post, "burn") {
+                self.cmd(Cmd::Burn(post));
+            }
+            if let Some(post) = a.pin {
+                self.toggle_pin(post);
+            }
+            if let Some(post) = a.save {
+                self.toggle_save(post);
+            }
+            if let Some(post) = a.unread {
+                self.mark_unread(post);
+            }
+            if let Some(id) = a.profile {
+                self.open_profile(id);
+            }
+        }
+    }
+
+    /// Older messages, the thread and its reply box, the send of a reply, name lookups and the presence of my direct-message partners.
+    pub(crate) fn apply_requests(&mut self, ui: &mut egui::Ui, fa: &mut FrameActs) {
+        if fa.load_older
+            && self.loading_older.is_none()
+            && let (Some(channel), Some(before)) = (self.current.clone(), oldest_id(&self.posts).map(String::from))
+        {
+            self.loading_older = Some(before.clone());
+            self.post_cap = usize::MAX; // live posts must not trim the oldest one while we wait: the answer is matched to it
+            self.cmd(Cmd::Older { channel, before });
+        }
+        if let Some(root) = fa.open_thread.take() {
+            self.open_thread(root);
+        }
+        if fa.close_thread {
+            self.close_thread();
+        }
+        if let Some(root) = fa.toggle_follow.take() {
+            self.toggle_follow(root);
+        }
+        if let Some(id) = fa.th_id.take() {
+            if let Some(n) = fa.th_accept.take() {
+                self.comp_accept(ui.ctx(), id, n, true);
+            } else if fa.th_focus || self.comp.as_ref().is_some_and(|c| c.thread) {
+                self.comp_refresh(ui.ctx(), fa.th_word.take(), true);
+            }
+        }
+        if let Some(n) = fa.thread_note.take() {
+            self.status = n.into();
+        }
+        if let Some((root, channel)) = fa.thread_pick.take() {
+            self.pickers += 1;
+            attach::pick(ui.ctx(), &self.attach_tx, Dest::Thread(root, channel), self.attach_gen);
+        }
+        if let Some((root, cap)) = fa.earlier_replies.take() {
+            self.cmd(Cmd::Thread(root, cap));
+            ui.ctx().request_repaint();
+        }
+        if let Some((channel, root, msg, files)) = fa.reply.take() {
+            self.status.clear();
+            if files.is_empty() && self.try_command(&channel, &root, &msg) {
+                // sent as a command, not as a post
+            } else {
+                self.cmd(Cmd::Send { channel, root, msg, files, opts: Default::default(), send_id: 0 });
+            }
+        }
+        for id in std::mem::take(&mut fa.ask) {
+            self.lookup(&id);
+        }
+        self.lookup_dm_names();
+        // presence of my direct-message partners: ask now and then (live changes arrive as events after the first answer)
+        if self.now - self.presence_asked > 60.0 && !self.channels.is_empty() {
+            self.presence_asked = self.now;
+            let me = self.my_id().to_string();
+            let ids: Vec<String> = std::iter::once(me.as_str()).chain(self.channels.iter().filter(|c| c.kind == "D").filter_map(|c| dm_other(&c.name, &me))).map(String::from).take(500).collect(); // me and 499 partners
+            if !ids.is_empty() {
+                self.cmd(Cmd::Statuses(ids));
+            }
+        }
+    }
+
+    /// Pictures asked for by what was drawn this frame (avatars, team icons, files, custom emoji), their eviction, and the viewer or player a click opened.
+    pub(crate) fn media_requests(&mut self, ui: &mut egui::Ui, fa: &mut FrameActs) {
+        let (shown, played) = self.pins_ui(ui); // before the picture requests below, so what it draws is asked for in this frame
+        fa.view_image = fa.view_image.take().or(shown);
+        fa.play_video = fa.play_video.take().or(played);
+        self.flush_lookups();
+        // Ask once for each picture that is not known yet.
+        // at most NEW_AVATARS a frame: the rest are asked again by the next frame (their rows still lack the picture)
+        for id in std::mem::take(&mut *self.want_avatars.borrow_mut()).into_iter().take(NEW_AVATARS) {
+            if let std::collections::hash_map::Entry::Vacant(e) = self.avatars.entry(id.clone()) {
+                e.insert(PicState::Loading);
+                self.cmd(Cmd::Media(Key::Avatar(id)));
+            }
+        }
+        self.evict_avatars();
+        self.ask_team_icons();
+        for (id, want) in std::mem::take(&mut *self.want_files.borrow_mut()) {
+            if let std::collections::hash_map::Entry::Vacant(e) = self.files.entry(id.clone()) {
+                e.insert(PicState::Loading);
+                self.file_last_drawn.insert(id.clone(), self.frame);
+                self.cmd(Cmd::Media(match want {
+                    Want::Video => Key::Video(id),
+                    Want::Gif => Key::Gif(id),
+                    Want::Picture => Key::Picture(id),
+                }));
+            }
+        }
+        for id in std::mem::take(&mut *self.seen_files.borrow_mut()) {
+            self.file_last_drawn.insert(id, self.frame);
+        }
+        self.evict_pictures();
+        for id in self.custom.tick(self.frame) {
+            self.cmd(Cmd::Media(Key::Emoji(id)));
+        }
+        if let Some(f) = fa.view_image.take() {
+            if !self.files.contains_key(&f.id) {
+                self.want_files.borrow_mut().push((f.id.clone(), Want::Picture));
+            }
+            self.viewer = Some(f);
+        }
+        if let Some(f) = fa.play_video.take() {
+            self.viewer = None;
+            ui.ctx().memory_mut(|m| {
+                if let Some(id) = m.focused() {
+                    m.surrender_focus(id); // the message box must not take the space bar meant for the player
+                }
+            });
+            self.player = Some(player::Player::new(&f));
+            self.cmd(Cmd::PlayVideo(f.id));
+        }
+    }
+
+    /// What the panels asked for, applied in the order of `main_ui`. False after a sign-out: nothing else is drawn this frame.
+    pub(crate) fn apply_acts(&mut self, ui: &mut egui::Ui, fa: &mut FrameActs) -> bool {
+        if let Some(p) = fa.plus_act.take() {
+            self.plus_apply(p);
+        }
+        if fa.open_dm {
+            self.open_dm();
+        }
+        if fa.open_chans {
+            self.open_chans();
+        }
+        if fa.open_details {
+            self.open_details();
+        }
+        if fa.open_files {
+            self.open_files();
+        }
+        if fa.open_pinned {
+            self.open_pinned();
+        }
+        if fa.open_saved {
+            self.open_saved();
+        }
+        if fa.open_threads {
+            self.open_threads();
+        }
+        if let (Some(archive), Some((id, name, private))) = (fa.ask_leave.take(), fa.leavable.take()) {
+            self.ask_leave(id, name, private, archive);
+        }
+        if let Some(id) = fa.toggle_fav.take() {
+            self.toggle_favorite(id);
+        }
+        if let Some(id) = fa.toggle_muted.take() {
+            self.toggle_mute(id);
+        }
+        if let Some(id) = fa.open_notif.take() {
+            self.open_notif_dialog(id);
+        }
+        if let Some(a) = fa.cat_act.take() {
+            self.cats_apply(a);
+        }
+        if let Some(a) = fa.row_act.take() {
+            self.row_apply(ui.ctx(), a);
+        }
+        if let Some(a) = fa.sec_act.take() {
+            self.sec_apply(a);
+        }
+        self.drain_reads(ui.ctx());
+        self.read_confirm_ui(ui);
+        if fa.toggle_alerts {
+            self.alerts = !self.alerts;
+            if self.alerts {
+                notify::clear_failed();
+            }
+            if let Err(e) = self.config(&self.server).save() {
+                self.status = e;
+            }
+        }
+        if fa.sign_out {
+            self.sign_out();
+            return false;
+        }
+        if let Some(i) = fa.pick_team.take() {
+            self.select_team(i);
+        }
+        if let Some(i) = fa.ask_role.take() {
+            self.team_role_ask(i);
+        }
+        if let Some((i, a)) = fa.team_menu_act.take() {
+            self.team_act(i, a);
+        }
+        if let Some(id) = fa.pick_channel.take() {
+            self.open_channel(id);
+        }
+        true
+    }
+}

@@ -1,0 +1,182 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 TJ Downes
+
+//! Events about messages and the channel list: a sent post, edits and reactions that failed, a page of posts or threads, the channel list and its members.
+
+use super::*;
+
+impl App {
+    pub(crate) fn on_post_sent(&mut self, p: Post, send_id: u64) {
+        if let Some((_, o, _)) = self.send.in_flight.remove(&send_id)
+            && let Some(warn) = priority::unapplied(&o, &p)
+        {
+            self.status = warn;
+            self.unburned = (o.burn && !p.id.is_empty()).then(|| (p.channel_id.clone(), p.id.clone())); // a plain post that was meant to burn: offer to take it back
+        }
+        self.on_posted(p, None);
+    }
+
+    pub(crate) fn on_revealed(&mut self, p: Box<Post>, server_now: Option<i64>) {
+        self.note_burn_files(&p);
+        // the time left is the server's `expire_at` against the server's own clock, kept as a deadline (and never more than
+        // the configured duration); only for a post that is still here and not burned already
+        let here = self.posts.iter().chain(self.thread.iter().flat_map(|t| t.posts.iter())).any(|x| x.id == p.id);
+        let left = priority::remaining_ms(p.metadata.expire_at, server_now, i64::from(self.caps.burn_secs) * 1000);
+        if here && !self.burn.burned.contains(&p.id) && self.start_burn(&p.id, left) {
+            self.on_edited(*p);
+        }
+    }
+
+    pub(crate) fn on_ack_changed(&mut self, add: bool, a: priority::Ack) {
+        let in_channel = posts::apply_ack(&mut self.posts, &a, add);
+        let in_thread = self.thread.as_mut().is_some_and(|t| posts::apply_ack(&mut t.posts, &a, add));
+        if in_channel || in_thread {
+            self.row_heights.remove(&a.post_id);
+        }
+    }
+
+    pub(crate) fn on_reaction_failed(&mut self, reaction: Reaction, add: bool, error: String) {
+        self.status = format!("Could not change your reaction: {error}");
+        if self.reactions_in_flight.finish(&reaction) {
+            self.apply_reaction_everywhere(&reaction, !add); // undo what was shown optimistically
+            // and ask the server what the truth is, in case quick clicks left the screen guessing
+            if let Some(ch) = self.current.clone() {
+                self.cmd(Cmd::Posts(ch));
+            }
+            if let Some(th) = &self.thread {
+                self.cmd(Cmd::Thread(th.root.clone(), th.cap));
+            }
+        }
+    }
+
+    pub(crate) fn on_edit_failed(&mut self, id: String, message: String, error: String) {
+        // put the old text back (the new one was shown optimistically)
+        if let Some(original) = self.edit_backup.remove(&id) {
+            set_message(&mut self.posts, &id, &original);
+            if let Some(t) = self.thread.as_mut() {
+                set_message(&mut t.posts, &id, &original);
+            }
+        }
+        let on_screen = self.posts.iter().chain(self.thread.iter().flat_map(|t| t.posts.iter())).any(|p| p.id == id);
+        let reopen = on_screen && self.editing.borrow().is_none();
+        if reopen {
+            *self.editing.borrow_mut() = Some((id, message.clone(), true)); // give the user's text back
+        }
+        self.status = edit_failure_message(&error, &message, reopen);
+    }
+
+    pub(crate) fn on_channels(&mut self, c: Vec<Channel>) {
+        let me = self.my_id().to_string();
+        for ch in c.iter().filter(|c| c.kind == "D") {
+            if let Some(o) = dm_other(&ch.name, &me) {
+                self.lookup(o);
+            }
+        }
+        let gone: Vec<String> = self.channels.iter().filter(|o| !c.iter().any(|n| n.id == o.id)).map(|o| o.id.clone()).collect();
+        for g in &gone {
+            self.close_notif_dialog_for(Some(g));
+        }
+        self.channels = c;
+        self.boot.channels();
+        self.chan_rev = self.chan_rev.wrapping_add(1);
+        self.cats_watch_channels();
+        if !self.cats.active() {
+            self.cats_request(); // a retry after a failed first ask (an old server answers each time; that is one cheap request per refresh)
+        }
+        self.after_channels();
+        // the first list after sign-in: back to where I was (or the default channel)
+        if std::mem::take(&mut self.restore) && self.current.is_none() {
+            let last = self.team_id().and_then(|t| self.last_channels.get(t)).cloned();
+            if let Some(id) = pick_channel(last.as_deref(), &self.channels) {
+                self.open_channel(id);
+            }
+        }
+    }
+
+    pub(crate) fn on_posts(&mut self, p: Vec<Post>) {
+        // The server's reply_count already includes the replies it sent us; don't count them again when they echo live.
+        self.counted_replies.extend(p.iter().filter(|x| !x.root_id.is_empty()).map(|x| x.id.clone()));
+        if !self.history_known {
+            self.history_known = true;
+            self.more_history = p.len() >= PAGE;
+        }
+        // After a long disconnect the newest page can start after everything we hold: the middle is missing and
+        // "Load earlier" (which pages back from the oldest loaded post) could never fill it. Start over from the new page.
+        if let Some(keep) = gap_survivors(&self.posts, &p) {
+            self.posts = keep;
+            self.more_history = p.len() >= PAGE;
+            self.loading_older = None;
+            self.post_cap = MAX_POSTS;
+            self.row_heights.clear();
+        }
+        // posts deleted meanwhile must not come back from a fetch that started before the delete
+        let mut p = p;
+        p.retain(|x| !self.deleted.contains(&x.id));
+        // keep live posts that arrived while the list was loading, drop ones deleted while we were disconnected
+        let held = reconcile(std::mem::take(&mut self.posts), &p);
+        self.posts = merge_posts(p, held, self.post_cap);
+        self.unread_posts_in();
+    }
+
+    pub(crate) fn on_older(&mut self, p: Vec<Post>) {
+        self.loading_older = None;
+        self.more_history = p.len() >= PAGE;
+        self.counted_replies.extend(p.iter().filter(|x| !x.root_id.is_empty()).map(|x| x.id.clone()));
+        if let Some(first) = channel_posts(&self.posts).first() {
+            self.row_heights.remove(&first.id); // it may have gained or lost a day divider or its grouping
+        }
+        self.post_cap = usize::MAX; // never trim away what the user asked for (bounded by how far they scroll back)
+        let mut p = p;
+        p.retain(|x| !self.deleted.contains(&x.id));
+        self.posts = merge_posts(p, std::mem::take(&mut self.posts), self.post_cap);
+    }
+
+    pub(crate) fn on_older_failed(&mut self, error: String) {
+        self.loading_older = None;
+        self.status = format!("Could not load earlier messages: {error}");
+    }
+
+    pub(crate) fn on_thread_posts(&mut self, root: String, cap: usize, fetch: crate::api::ThreadFetch) {
+        // an answer for a smaller cap than the panel now asks for (a slow earlier request) must not replace a newer one
+        if let Some(th) = self.thread.as_mut().filter(|t| t.root == root && t.cap == cap) {
+            th.error.clear();
+            (th.cut, th.newest_missing) = (fetch.cut, fetch.newest_missing);
+            let mut p = fetch.posts;
+            p.retain(|x| !self.deleted.contains(&x.id));
+            let held = reconcile(std::mem::take(&mut th.posts), &p);
+            th.posts = merge_posts(p, held, usize::MAX);
+        }
+    }
+
+    pub(crate) fn on_thread_failed(&mut self, root: String, error: String) {
+        if let Some(th) = self.thread.as_mut().filter(|t| t.root == root) {
+            th.error = format!("Could not load this thread: {error}");
+        }
+    }
+
+    pub(crate) fn on_members(&mut self, ms: Vec<Member>) {
+        self.unread.clear(); // rebuilt from the server, so reads on other devices are picked up
+        self.fav.apply_members(&ms);
+        self.notif_apply_members(&ms);
+        self.load_favs(); // a retry after a failed first ask
+        let held = self.unread_state.hold.then(|| self.current.clone()).flatten();
+        for m in ms.into_iter().filter(|m| self.current.as_deref() != Some(&m.channel_id) || held.as_deref() == Some(&m.channel_id)) {
+            let chan = self.channels.iter().find(|c| c.id == m.channel_id);
+            let total = chan.map_or(0, |c| c.total_msg_count);
+            let is_dm = chan.is_some_and(|c| c.kind == "D" || c.kind == "G"); // the server counts every direct message as a mention
+            let unread = total.saturating_sub(m.msg_count).max(0);
+            if unread > 0 && favorites::counts_unread(self.fav.muted.contains(&m.channel_id), m.mention_count > 0 && !is_dm) {
+                self.unread.insert(m.channel_id, (unread, m.mention_count));
+            }
+        }
+    }
+
+    pub(crate) fn on_dm_opened(&mut self, c: Channel) {
+        self.close_card();
+        if !self.channels.iter().any(|x| x.id == c.id) {
+            self.channels.push(c.clone());
+            self.chan_rev = self.chan_rev.wrapping_add(1);
+        }
+        self.open_channel(c.id);
+    }
+}

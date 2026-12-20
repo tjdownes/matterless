@@ -6,6 +6,9 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 - **Secrets guard**: `.gitignore` blocks secret file names and keys; `tools/check-secrets.sh` (pre-commit hook and CI) refuses staged secrets; a scan of the whole history found none.
 
+### Changed (internal)
+- `main.rs` is split (beads mtl-zmt.8, .9, .10 in part): `main_ui` is a short orchestrator over per-panel methods (`ui_*.rs`, what flows between panels is one `FrameActs`), `drain` is the receive loop over per-family handlers (`drain*.rs`), and the send and burn-on-read state of `App` are two small structs (`SendState`, `BurnState`). No change in behaviour: every demo screenshot renders identically. New test: a late answer of an ended session is dropped (mtl-3pp.3).
+
 ### Release-prep fixes
 - **Admin console hidden by default**: its pages are placeholders, so the account menu entry shows only after Settings > Advanced > **Show the admin console preview** is on.
 - **Regenerate invite link and Restore channel work**: a POST or PUT without a body was sent as a GET; it now goes out as a POST or PUT.
