@@ -1259,6 +1259,9 @@ struct PostView<'a> {
     reveal: Option<(&'a str, &'a str)>,
     /// The server's custom emoji (reaction chips).
     custom: &'a custom_emoji::State,
+    /// YouTube cards may play in place (the main list only), and the card that does, if any (spec 042).
+    inline_ok: bool,
+    inline: Option<&'a youtube::Slot>,
 }
 
 /// Draw one message. With `threads`, show the "N replies" chip and a Reply button on hover; returns the thread to open if one was clicked.
@@ -1582,6 +1585,9 @@ fn draw_post(ui: &mut egui::Ui, p: &Post, grouped: bool, v: &PostView, ask: &mut
         let menu_open = flagged && egui::Popup::is_any_open(ui.ctx());
         if flagged && !menu_open {
             ui.data_mut(|d| d.insert_temp(menu_id, false)); // the menu closed
+        }
+        if let Some(s) = v.inline.filter(|s| s.post == p.id) {
+            s.avoid(egui::Rect::from_min_size(egui::pos2(rect.right() - 240.0, rect.top()), vec2(240.0, 34.0))); // the hover bar: the web view must not hide it
         }
         if ui.rect_contains_pointer(rect) || menu_open {
             quick_bar(ui, p, rect, v, QuickBar { threads, mine, saved, menu_id }, &mut action, &mut open);
@@ -2016,6 +2022,9 @@ struct App {
     /// The YouTube player window, if open, and its native web view (spec 039; the view exists only while the window is drawn).
     yt: Option<youtube::Open>,
     web: webplayer::WebPlayer,
+    /// The video playing in place in the message list (spec 042), and where its card was drawn this frame.
+    inline: Option<youtube::Inline>,
+    placed: Option<youtube::Placed>,
     /// The message being edited (post id, text so far), and the message waiting for a delete confirmation.
     editing: std::cell::RefCell<Option<(String, String, bool)>>,
     confirm_delete: Option<String>,
@@ -2196,6 +2205,8 @@ impl App {
             player: None,
             video_prefs: Default::default(),
             yt: None,
+            inline: None,
+            placed: None,
             web: Default::default(),
             editing: Default::default(),
             confirm_delete: None,
@@ -2518,22 +2529,92 @@ impl App {
         }
     }
 
-    /// A click on a YouTube card opens the player window (only when no other window is open).
+    /// Any window or picker over the message list (not the YouTube player window itself).
+    fn other_windows(&self) -> bool {
+        self.switcher.is_some() || self.viewer.is_some() || self.confirm_delete.is_some() || self.picker.is_some() || self.search.is_some() || self.chan_modal() || self.player.is_some() || self.pins_modal() || self.threads_modal() || self.profile_modal()
+    }
+
+    /// Clicks on YouTube cards: play in place in the list, open the player window ("Larger", or a card outside the main list), stop.
+    /// Never both at once, never over another window; the single web view is destroyed whenever the video no longer has a place.
     fn show_youtube(&mut self, ui: &mut egui::Ui) {
         let click = youtube::take_click(ui.ctx());
-        let other = self.switcher.is_some() || self.viewer.is_some() || self.confirm_delete.is_some() || self.picker.is_some() || self.search.is_some() || self.chan_modal() || self.player.is_some() || self.pins_modal() || self.threads_modal() || self.profile_modal();
-        if other || !self.logged_in {
+        let other = self.other_windows();
+        if !self.logged_in {
+            self.close_youtube();
+            return;
+        }
+        if other && self.yt.is_some() {
             self.close_youtube(); // never a native view above another window
             return;
         }
-        if let Some((video, title)) = click.filter(|_| self.yt.is_none()) {
+        if self.player.is_some() {
+            self.close_youtube(); // the attachment player has sound too: never two at once
+        }
+        // the message is gone or no longer has the link (deleted, edited, another channel): the video stops
+        if let Some(i) = &self.inline
+            && !self.posts.iter().any(|p| p.id == i.post && youtube::find(&p.message, &p.metadata.embeds).iter().any(|v| v.id == i.video.id))
+        {
+            self.close_youtube();
+        }
+        let give_up_keyboard = |ui: &egui::Ui| {
             ui.ctx().memory_mut(|m| {
                 if let Some(id) = m.focused() {
-                    m.surrender_focus(id); // the message box must not take keys meant for the player window
+                    m.surrender_focus(id); // the message box must not take keys meant for the player
                 }
             });
-            self.web.close();
-            self.yt = Some(youtube::Open::new(video, title));
+        };
+        match click {
+            Some(youtube::Click::Inline { post, video, title }) if !other && self.yt.is_none() => {
+                give_up_keyboard(ui);
+                self.web.close(); // one web view only: a video already playing in place is replaced
+                self.inline = Some(youtube::Inline::new(post, video, title));
+            }
+            Some(youtube::Click::Modal { video, title }) if !other && self.yt.is_none() => {
+                give_up_keyboard(ui);
+                self.inline = None;
+                self.web.close();
+                self.yt = Some(youtube::Open::new(video, title));
+            }
+            Some(youtube::Click::Stop) => self.close_youtube(),
+            Some(youtube::Click::Larger) if !other => {
+                if let Some(i) = self.inline.as_mut()
+                    && i.larger.is_none()
+                {
+                    i.larger = Some((self.web.ask_time(), std::time::Instant::now())); // the page's current time, then the player window starts there
+                }
+            }
+            _ => {}
+        }
+        // "Larger": wait (briefly) for the time, then hand the video over to the player window
+        let mut hand_over = None;
+        if let Some(i) = &self.inline
+            && let Some((rx, asked)) = &i.larger
+        {
+            let time = match rx.try_recv() {
+                Ok(t) => Some(t),
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => Some(None),
+                Err(std::sync::mpsc::TryRecvError::Empty) if asked.elapsed() > youtube::TIME_WAIT => Some(None),
+                Err(std::sync::mpsc::TryRecvError::Empty) => {
+                    ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
+                    None
+                }
+            };
+            if let Some(t) = time {
+                let mut video = i.video.clone();
+                video.start = t.filter(|&t| t > 0).unwrap_or(video.start); // not readable, or not started: the card's own start
+                hand_over = Some((video, i.title.clone()));
+            }
+        }
+        if let Some((video, title)) = hand_over {
+            if other {
+                if let Some(i) = self.inline.as_mut() {
+                    i.larger = None; // a window opened meanwhile: the video stays where it is
+                }
+            } else {
+                self.inline = None;
+                self.web.close();
+                self.yt = Some(youtube::Open::new(video, title));
+            }
         }
         if let Some(y) = self.yt.as_mut()
             && y.show(ui.ctx())
@@ -2542,21 +2623,52 @@ impl App {
         }
     }
 
-    /// Close the player window and destroy its web view (stops the video).
+    /// Close the player window and the in-place player and destroy the web view (stops the video and the sound).
     fn close_youtube(&mut self) {
         self.yt = None;
+        self.inline = None;
         self.web.close();
     }
 
-    /// After the frame is drawn: put the web view over the player's picture, or destroy it when the window was not drawn.
+    /// After the frame is drawn: put the web view over the player's picture (window or in place), hide it, or destroy it.
     fn youtube_sync(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
-        let placed = self.yt.as_mut().and_then(|y| y.rect.take());
         let zoom = ctx.zoom_factor();
-        let want = self.yt.as_ref().zip(placed).and_then(|(y, r)| youtube::bounds((r.min.x, r.min.y), (r.width(), r.height()), zoom).map(|b| (&y.video, b)));
-        if let Err(why) = self.web.sync(frame, want)
-            && let Some(y) = self.yt.as_mut()
-        {
-            y.error = Some(clean_to(&why, 120));
+        let placed = self.placed.take();
+        if self.yt.is_some() || self.inline.is_none() {
+            let placed = self.yt.as_mut().and_then(|y| y.rect.take());
+            let want = self.yt.as_ref().zip(placed).and_then(|(y, r)| youtube::bounds((r.min.x, r.min.y), (r.width(), r.height()), zoom).map(|b| (&y.video, b)));
+            if let Err(why) = self.web.sync(frame, want.map_or(webplayer::Place::Gone, |(v, b)| webplayer::Place::Show(v, b)))
+                && let Some(y) = self.yt.as_mut()
+            {
+                y.error = Some(clean_to(&why, 120));
+            }
+            return;
+        }
+        let other = self.other_windows();
+        let Some(i) = self.inline.as_mut() else { return };
+        if i.error.is_some() {
+            self.web.close();
+            return;
+        }
+        if ctx.input(|inp| inp.pointer.any_pressed()) {
+            self.web.give_back_keyboard(); // a click that reached egui was not meant for the video: the composer gets its keys
+        }
+        // the picture's place this frame (None: its row was not drawn, so the web view is hidden, not destroyed)
+        let bounds = placed.as_ref().and_then(|p| youtube::bounds((p.rect.min.x, p.rect.min.y), (p.rect.width(), p.rect.height()), zoom));
+        let show = match (&placed, bounds) {
+            (Some(p), Some(_)) => !other && youtube::shown(p.rect, p.clip, i.last, &p.avoid) && !youtube::covered(ctx, p.rect),
+            _ => false,
+        };
+        if placed.as_ref().is_some_and(|p| !youtube::same(i.last, p.rect)) {
+            ctx.request_repaint(); // the picture moved: look again next frame, to show the view once it holds still
+        }
+        i.last = placed.as_ref().map(|p| p.rect);
+        let place = match bounds {
+            Some(b) if show => webplayer::Place::Show(&i.video, b),
+            _ => webplayer::Place::Hide(&i.video),
+        };
+        if let Err(why) = self.web.sync(frame, place) {
+            i.error = Some(clean_to(&why, 120));
         }
     }
 
@@ -3859,7 +3971,7 @@ impl App {
                 });
                 egui::ScrollArea::vertical().id_salt("thread_scroll").stick_to_bottom(true).auto_shrink(false).show(ui, |ui| {
                     egui::Frame::new().inner_margin(Margin::symmetric(18, 12)).show(ui, |ui| {
-                        let view = PostView { names: &self.names, me: &me_id, md: &self.md, prepared: &self.prepared, avatars: &self.avatars, want_avatars: &self.want_avatars, files: &self.files, want_files: &self.want_files, now: self.now, video_len: &self.video_len, video_ok: self.video_ok, seen_files: &self.seen_files, previews: &self.preview_ok, custom: &self.custom, editing: &self.editing, flags: &self.pins.flags, recent: &self.recent_top, modal_open: sw_open, permalink: permalink::parts(&self.server, self.teams.get(self.team)), reveal: self.jump.as_ref().and_then(|j| j.mark(self.now)) };
+                        let view = PostView { names: &self.names, me: &me_id, md: &self.md, prepared: &self.prepared, avatars: &self.avatars, want_avatars: &self.want_avatars, files: &self.files, want_files: &self.want_files, now: self.now, video_len: &self.video_len, video_ok: self.video_ok, seen_files: &self.seen_files, previews: &self.preview_ok, custom: &self.custom, editing: &self.editing, flags: &self.pins.flags, recent: &self.recent_top, modal_open: sw_open, permalink: permalink::parts(&self.server, self.teams.get(self.team)), reveal: self.jump.as_ref().and_then(|j| j.mark(self.now)), inline_ok: false, inline: None };
                         let mut prev: Option<&Post> = None;
                         for p in th.posts.iter().filter(|p| !p.is_system()) {
                             let grouped = prev.is_some_and(|q| q.user_id == p.user_id && p.create_at.saturating_sub(q.create_at) < 300_000);
@@ -4103,12 +4215,13 @@ impl App {
                 }
             }
 
+        let slot = self.inline.as_ref().map(youtube::Slot::new);
         egui::CentralPanel::default().frame(egui::Frame::new().fill(GROUND).inner_margin(Margin::symmetric(24, 12))).show(ui, |ui| {
             if self.current.is_none() {
                 ui.centered_and_justified(|ui| ui.label(RichText::new("Pick a channel to start").size(18.0).color(MUTED)));
                 return;
             }
-            let view = PostView { names: &self.names, me: self.me.as_ref().map_or("", |m| m.id.as_str()), md: &self.md, prepared: &self.prepared, avatars: &self.avatars, want_avatars: &self.want_avatars, files: &self.files, want_files: &self.want_files, now: self.now, video_len: &self.video_len, video_ok: self.video_ok, seen_files: &self.seen_files, previews: &self.preview_ok, custom: &self.custom, editing: &self.editing, flags: &self.pins.flags, recent: &self.recent_top, modal_open: self.switcher.is_some() || self.viewer.is_some() || self.confirm_delete.is_some() || self.picker.is_some() || self.search.is_some() || self.chan_modal() || self.pins_modal() || self.profile_modal() || self.threads_modal() || self.player.is_some() || self.yt.is_some(), permalink: permalink::parts(&self.server, self.teams.get(self.team)), reveal: self.jump.as_ref().and_then(|j| j.mark(self.now)) };
+            let view = PostView { names: &self.names, me: self.me.as_ref().map_or("", |m| m.id.as_str()), md: &self.md, prepared: &self.prepared, avatars: &self.avatars, want_avatars: &self.want_avatars, files: &self.files, want_files: &self.want_files, now: self.now, video_len: &self.video_len, video_ok: self.video_ok, seen_files: &self.seen_files, previews: &self.preview_ok, custom: &self.custom, editing: &self.editing, flags: &self.pins.flags, recent: &self.recent_top, modal_open: self.switcher.is_some() || self.viewer.is_some() || self.confirm_delete.is_some() || self.picker.is_some() || self.search.is_some() || self.chan_modal() || self.pins_modal() || self.profile_modal() || self.threads_modal() || self.player.is_some() || self.yt.is_some(), permalink: permalink::parts(&self.server, self.teams.get(self.team)), reveal: self.jump.as_ref().and_then(|j| j.mark(self.now)), inline_ok: true, inline: slot.as_ref() };
             let me_line = self.my_id().to_string();
             let line = self.unread_state.line;
             let shown = channel_posts(&self.posts);
@@ -4186,6 +4299,7 @@ impl App {
                 }
             }
         });
+        self.placed = slot.and_then(youtube::Slot::take); // where the playing card was drawn (None: its row was not drawn)
         for a in actions {
             if a.thread.is_some() {
                 open_thread = a.thread;
@@ -4742,7 +4856,7 @@ mod tests {
         let flags: HashSet<String> = Default::default();
         let recent = vec!["+1".to_string(), "grinning".to_string(), "white_check_mark".to_string()];
         let custom = custom_emoji::State::default();
-        let view = PostView { names: &names, me: "me", md: &md, prepared: &prepared, avatars: &avatars, want_avatars: &want_avatars, files: &files, want_files: &want_files, now: 0.0, video_len: &video_len, video_ok: false, seen_files: &seen, previews: &previews, editing: &editing, flags: &flags, recent: &recent, modal_open: false, permalink: None, reveal: None, custom: &custom };
+        let view = PostView { names: &names, me: "me", md: &md, prepared: &prepared, avatars: &avatars, want_avatars: &want_avatars, files: &files, want_files: &want_files, now: 0.0, video_len: &video_len, video_ok: false, seen_files: &seen, previews: &previews, editing: &editing, flags: &flags, recent: &recent, modal_open: false, permalink: None, reveal: None, custom: &custom, inline_ok: false, inline: None };
 
         let ctx = egui::Context::default();
         theme(&ctx);

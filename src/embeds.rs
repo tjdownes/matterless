@@ -133,7 +133,7 @@ const MAX_ALLOWED: usize = 256;
 pub fn draw(ui: &mut egui::Ui, p: &Post, v: &PostView) {
     // YouTube videos get their own card (spec 039); the server's plain preview of the same link is not drawn twice
     let videos = youtube::find(&p.message, &p.metadata.embeds);
-    youtube::draw(ui, &videos, &p.metadata.embeds, v);
+    youtube::draw(ui, &p.id, &videos, &p.metadata.embeds, v);
     for e in &p.metadata.embeds {
         if let Embed::Card { url: Some(u), .. } = e
             && youtube::parse(u).is_some_and(|x| videos.iter().any(|y| y.id == x.id))
