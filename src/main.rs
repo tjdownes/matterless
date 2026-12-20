@@ -171,6 +171,9 @@ enum Cmd {
     Details { id: String, seq: u64 },
     /// Change a channel's header and/or purpose (the patch body).
     Patch { id: String, win: u64, body: serde_json::Value },
+    Privacy { id: String, win: u64, private: bool },
+    ArchivedChannels { team: String, seq: u64 },
+    Restore { team: String, id: String, win: u64 },
     AddMember { channel: String, win: u64, user: Me },
     RemoveMember { channel: String, win: u64, user: Me },
     /// The slash commands of a team (best effort).
@@ -304,6 +307,10 @@ enum Evt {
     /// The details window's channel and members (or the server's reason), for the request with this number.
     Details { id: String, seq: u64, result: Result<Loaded, String> },
     Patched { id: String, win: u64, result: Result<Channel, String> },
+    Converted { id: String, win: u64, result: Result<Channel, String> },
+    Archived { team: String, seq: u64, result: Result<Vec<Channel>, String> },
+    Restored { team: String, id: String, win: u64, result: Result<Channel, String> },
+    ChannelsStale,
     /// An add (`true`) or remove of a channel member ended: `error` is the server's reason when it was refused.
     MemberDone { channel: String, win: u64, user: Me, add: bool, error: Option<String> },
     Dm(Channel),
@@ -664,6 +671,7 @@ fn start_inner(c: Client, pat: bool, sess: &mut Option<Session>, out: &Out) -> R
                 WsEvent::Dialog => o2.send(Evt::Dialog),
                 WsEvent::Threads => o2.send(Evt::ThreadsStale),
                 WsEvent::Team(t) => o2.send(Evt::TeamEvent(t)),
+                WsEvent::ChannelChanged => o2.send(Evt::ChannelsStale),
                 WsEvent::Categories(t) => o2.send(Evt::CatsStale(t)),
                 WsEvent::Reconnected => o2.send(Evt::Resync),
                 WsEvent::AuthFailed => o2.send(Evt::SessionEnded),
@@ -1119,6 +1127,27 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
             thread::spawn(move || {
                 let result = c.patch_channel(&id, body).map_err(|e| e.to_string());
                 out.send(Evt::Patched { id, win, result });
+            });
+        }
+        Cmd::Privacy { id, win, private } => {
+            let (c, out) = (c.clone(), out.clone());
+            thread::spawn(move || {
+                let result = c.convert_channel(&id, private).map_err(|e| e.to_string());
+                out.send(Evt::Converted { id, win, result });
+            });
+        }
+        Cmd::ArchivedChannels { team, seq } => {
+            let (c, out) = (c.clone(), out.clone());
+            thread::spawn(move || {
+                let result = c.archived_channels(&team).map_err(|e| e.to_string());
+                out.send(Evt::Archived { team, seq, result });
+            });
+        }
+        Cmd::Restore { team, id, win } => {
+            let (c, out) = (c.clone(), out.clone());
+            thread::spawn(move || {
+                let result = c.restore_channel(&id).map_err(|e| e.to_string());
+                out.send(Evt::Restored { team, id, win, result });
             });
         }
         Cmd::AddMember { channel, win, user } => {
@@ -2526,6 +2555,9 @@ struct App {
     /// The channel details window, and the number of the last load asked for.
     details: Option<Details>,
     details_seq: u64,
+    /// Channel events owe a refetch of the list; at most one per second (`chan_refetch_tick`).
+    chan_owed: bool,
+    chan_fetched_at: f64,
     /// Pinned and saved messages: saved ids, the two list windows, requests in flight.
     pins: PinState,
     /// Saving, opening and listing received files (spec 054).
@@ -2839,6 +2871,8 @@ impl App {
             chans: None,
             details: None,
             details_seq: 0,
+            chan_owed: false,
+            chan_fetched_at: -1000.0,
             pins: PinState::default(),
             fl: FileState::default(),
             threads: ThreadsState::default(),
@@ -4749,6 +4783,10 @@ impl App {
                 Evt::MyProfile(r) => self.on_my_profile(r),
                 Evt::Details { id, seq, result } => self.on_details(id, seq, result),
                 Evt::Patched { id, win, result } => self.on_patched(id, win, result),
+                Evt::Converted { id, win, result } => self.on_converted(id, win, result),
+                Evt::Archived { team, seq, result } => self.on_archived(team, seq, result),
+                Evt::Restored { team, id, win, result } => self.on_restored(team, id, win, result),
+                Evt::ChannelsStale => self.chan_owed = true,
                 Evt::MemberDone { channel, win, user, add, error } => self.on_member_done(channel, win, user, add, error),
                 Evt::Dm(c) => {
                     self.close_card();
@@ -4912,6 +4950,7 @@ impl App {
         self.now = ui.input(|i| i.time);
         self.window_focused = ui.input(|i| i.focused);
         self.drain();
+        self.chan_refetch_tick(ui.ctx());
         self.refresh_known();
         self.jump_tick();
         self.threads_tick();

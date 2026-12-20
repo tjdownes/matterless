@@ -4,6 +4,12 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+### Channel management (spec 061, beads mtl-7c6, mtl-3pp.2)
+- **Rename**: the channel Details window has a Name and type section: change the display name (2 to 64 characters) and the web name (2 to 64 of lowercase letters, digits, `-`, `_`), checked before anything is sent; **Rename...** asks first and names what changes.
+- **Make private / Make public** in the same window, with a confirmation (`PUT /channels/{id}/privacy`). The server's refusal (no permission, default channel) is shown in the window.
+- **Archived channels** tab in the channel browser lists archived channels the server shows you; **Restore...** asks, then restores (`POST /channels/{id}/restore`). Permanent delete is not offered.
+- The sidebar follows `channel_updated`, `channel_converted` and `channel_restored` events by refetching the channel list.
+
 ### Settings parity (spec 059)
 - The Settings window keeps one size whatever section is shown, with the sections in a menu on the left and a scrolling page on the right (it was resizing, with the sections across the top).
 - The sidebar sections (Favorites, Channels, Direct messages) can be folded; unread and open channels stay visible and a folded header shows its mentions. Up/Down move in the Settings menu, and the window no longer resizes with Text size.
