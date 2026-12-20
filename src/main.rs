@@ -799,7 +799,21 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
         // its own thread, best effort: a failure just leaves the local suggestions
         Cmd::Complete { seq, kind, team, channel, prefix } => {
             let (c, out) = (c.clone(), out.clone());
+            // at most 2 at once; a request over that is answered empty at once (the next pause in typing asks again for the newer word)
+            static BUSY: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+            struct Slot;
+            impl Drop for Slot {
+                fn drop(&mut self) {
+                    BUSY.fetch_sub(1, Ordering::SeqCst);
+                }
+            }
+            if BUSY.fetch_add(1, Ordering::SeqCst) >= 2 {
+                BUSY.fetch_sub(1, Ordering::SeqCst);
+                out.send(Evt::Completed { seq, first: Vec::new(), second: Vec::new() });
+                return Ok(());
+            }
             thread::spawn(move || {
+                let _slot = Slot;
                 let people = |l: Vec<Me>| l.iter().filter_map(|u| complete::person_item(&u.username, &format!("{} {}", u.first_name, u.last_name))).collect::<Vec<_>>();
                 let (first, second) = match kind {
                     complete::Kind::Mention => c.autocomplete_users(&team, &channel, &prefix).map(|(a, b)| (people(a), people(b))),
@@ -2522,6 +2536,8 @@ struct App {
     comp_sent: Option<(u64, RemoteKey)>,
     comp_due: Option<(RemoteKey, f64)>,
     comp_seq: u64,
+    /// A row clicked in the floating list (thread box?, row), taken by its box on the next frame.
+    comp_click: Option<(bool, usize)>,
     /// The server's custom emoji and their pictures (spec 037).
     custom: custom_emoji::State,
     /// Slash commands of this team and the answer of the last one (spec 033).
@@ -2591,15 +2607,22 @@ struct Remote {
     second: Vec<(String, String)>,
 }
 
-/// Draw the rows of an open list; returns the one clicked. Screen readers hear the count and the highlighted row.
-fn comp_list(ui: &mut egui::Ui, c: &Comp) -> Option<usize> {
+/// Draw the rows of an open list as a floating box just above `anchor` (the text box's frame), so the layout never moves when rows come or go;
+/// returns the one clicked. Screen readers hear the count and the highlighted row.
+fn comp_list(ui: &mut egui::Ui, c: &Comp, anchor: egui::Rect) -> Option<usize> {
     let mut hit = None;
-    for (n, (_, label)) in c.items.iter().enumerate() {
-        if ui.selectable_label(n == c.sel, label).clicked() {
-            hit = Some(n);
-        }
-    }
-    a11y::announce(ui, &format!("{} suggestions, {}", c.items.len(), c.items.get(c.sel).map_or("", |i| i.1.as_str())));
+    egui::Area::new(ui.make_persistent_id(("comp_list", c.thread))).order(egui::Order::Foreground).fixed_pos(anchor.left_top() - vec2(0.0, 4.0)).pivot(Align2::LEFT_BOTTOM).show(ui.ctx(), |ui| {
+        egui::Frame::new().fill(pal().raised).stroke(Stroke::new(1.0, pal().border)).corner_radius(8).inner_margin(Margin::same(6)).show(ui, |ui| {
+            ui.set_min_width((anchor.width() - 14.0).max(100.0));
+            ui.set_max_width((anchor.width() - 14.0).max(100.0));
+            for (n, (_, label)) in c.items.iter().enumerate() {
+                if ui.selectable_label(n == c.sel, label).clicked() {
+                    hit = Some(n);
+                }
+            }
+            a11y::announce(ui, &format!("{} suggestions, {}", c.items.len(), c.items.get(c.sel).map_or("", |i| i.1.as_str())));
+        });
+    });
     hit
 }
 
@@ -2793,6 +2816,7 @@ impl App {
             comp_sent: None,
             comp_due: None,
             comp_seq: 0,
+            comp_click: None,
             custom: Default::default(),
             cmdst: Default::default(),
             uploading: 0,
@@ -3372,6 +3396,8 @@ impl App {
     /// Drop everything that belongs to the open team (before another team opens, or when none is left). Unsent text and attachments of the
     /// open channel are kept per channel, like on a channel switch.
     fn drop_team_view(&mut self) {
+        self.comp = None;
+        (self.comp_remote, self.comp_sent, self.comp_due) = (None, None, None);
         if let Some(cur) = self.current.take() {
             if !self.draft.is_empty() {
                 self.drafts.insert(cur.clone(), std::mem::take(&mut self.draft));
@@ -3482,7 +3508,7 @@ impl App {
                 }
             }
         }
-        let mut sel = 0;
+        let mut keep: Option<(Vec<(String, String)>, usize)> = None;
         if let Some(mut o) = self.comp.take()
             && o.token == t
             && o.thread == thread
@@ -3492,7 +3518,7 @@ impl App {
                 self.comp = Some(o);
                 return;
             }
-            sel = o.sel; // the server's answer came: same word, new rows, keep the highlight
+            keep = Some((o.items, o.sel)); // the server's answer came: same word, new rows, the highlight stays on the same row
         }
         let people: Vec<&str> = self.names.values().map(String::as_str).collect();
         let specials = channel.as_deref().and_then(|id| self.channels.iter().find(|c| c.id == id)).is_some_and(|c| matches!(c.kind.as_str(), "O" | "P"));
@@ -3508,7 +3534,8 @@ impl App {
             }
             complete::Kind::Mention => complete::mention_items(&t.prefix, specials, &people, first, second, max),
         };
-        self.comp = (!items.is_empty()).then(|| Comp { sel: sel.min(items.len() - 1), token: t, thread, remote: have, cursor: c, items });
+        let sel = keep.map_or(0, |(old, sel)| complete::keep_selection(&old, sel, &items));
+        self.comp = (!items.is_empty()).then_some(Comp { sel, token: t, thread, remote: have, cursor: c, items });
     }
 
     /// Close the thread panel, keeping any unsent reply.
@@ -5074,7 +5101,7 @@ impl App {
         let mut load_older = false;
         let mut reply: Option<(String, String, String)> = None;
         // thread reply box: the choice taken from the list, the word at the cursor, the box's id and whether it has focus
-        let (mut th_accept, mut th_word, mut th_id, mut th_focus): (Option<usize>, Option<Word>, Option<egui::Id>, bool) = (None, None, None, false);
+        let (mut th_accept, mut th_word, mut th_id, mut th_focus): (Option<usize>, Option<Word>, Option<egui::Id>, bool) = (self.comp_click.take_if(|c| c.0).map(|c| c.1), None, None, false);
         let sw_open = self.link_ask.is_some() || self.switcher.is_some() || self.viewer.is_some() || self.confirm_delete.is_some() || self.picker.is_some() || self.search.is_some() || self.chan_modal() || self.player.is_some() || self.yt.is_some() || self.pins_modal() || self.files_modal() || self.threads_modal() || self.profile_modal() || self.notif_modal() || self.settings_modal();
         let any_modal = sw_open;
         let me_id = self.my_id().to_string();
@@ -5100,10 +5127,7 @@ impl App {
                     if !th.error.is_empty() {
                         ui.colored_label(pal().error, &th.error);
                     }
-                    if !sw_open && let Some(c) = self.comp.as_ref().filter(|c| c.thread) {
-                        th_accept = comp_list(ui, c);
-                    }
-                    egui::Frame::new().fill(pal().ground).stroke(Stroke::new(1.0, pal().border)).corner_radius(10).inner_margin(Margin::symmetric(14, 8)).show(ui, |ui| {
+                    let boxed = egui::Frame::new().fill(pal().ground).stroke(Stroke::new(1.0, pal().border)).corner_radius(10).inner_margin(Margin::symmetric(14, 8)).show(ui, |ui| {
                         ui.horizontal(|ui| {
                             let id = ui.make_persistent_id("thread_composer");
                             th_id = Some(id);
@@ -5136,7 +5160,11 @@ impl App {
                                 r.request_focus();
                             }
                         });
-                    });
+                    }).response.rect;
+                    if !sw_open && let Some(c) = self.comp.as_ref().filter(|c| c.thread) && let Some(n) = comp_list(ui, c, boxed) {
+                        self.comp_click = Some((true, n));
+                        ui.ctx().request_repaint();
+                    }
                 });
                 egui::ScrollArea::vertical().id_salt("thread_scroll").stick_to_bottom(true).auto_shrink(false).show(ui, |ui| {
                     egui::Frame::new().inner_margin(Margin::symmetric(18, 12)).show(ui, |ui| {
@@ -5235,11 +5263,8 @@ impl App {
             }
             self.notice_ui(ui);
             self.file_note_ui(ui);
-            let mut accept: Option<usize> = None;
-            if !any_modal && let Some(c) = self.comp.as_ref().filter(|c| !c.thread) {
-                accept = comp_list(ui, c);
-            }
-            egui::Frame::new().fill(pal().panel).stroke(Stroke::new(1.0, pal().border)).corner_radius(10).inner_margin(Margin::symmetric(16, 10)).show(ui, |ui| {
+            let mut accept: Option<usize> = self.comp_click.take_if(|c| !c.0).map(|c| c.1);
+            let composer = egui::Frame::new().fill(pal().panel).stroke(Stroke::new(1.0, pal().border)).corner_radius(10).inner_margin(Margin::symmetric(16, 10)).show(ui, |ui| {
                 ui.add_enabled_ui(self.current.is_some(), |ui| {
                     let mut remove = None;
                     if !self.attachments.is_empty() {
@@ -5312,7 +5337,11 @@ impl App {
                         }
                     });
                 });
-            });
+            }).response.rect;
+            if !any_modal && let Some(c) = self.comp.as_ref().filter(|c| !c.thread) && let Some(n) = comp_list(ui, c, composer) {
+                self.comp_click = Some((false, n));
+                ui.ctx().request_repaint();
+            }
         });
         if let Some((id, text)) = edit_last {
             self.begin_edit(id, text);
