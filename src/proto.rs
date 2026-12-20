@@ -157,8 +157,8 @@ pub(crate) enum Evt {
     Uploaded { uid: u64, attempt: u32, result: Result<String, String> },
     /// The thumbnail of an attached picture.
     Thumb { uid: u64, image: media::Rgba },
-    /// The posts of a thread, and whether older replies were left out.
-    ThreadPosts(String, Vec<Post>, bool),
+    /// A thread as fetched for this root and this cap (an answer for a cap that is no longer the panel's is stale).
+    ThreadPosts(String, usize, crate::api::ThreadFetch),
     ThreadFailed(String, String),
     /// A decoded profile picture (None: could not be fetched or decoded).
     Picture(Key, Option<media::Rgba>),

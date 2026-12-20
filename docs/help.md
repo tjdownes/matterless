@@ -304,7 +304,7 @@ Supported, as in Mattermost: headings (`#`), **bold**, *italic*, ~~strikethrough
 
 A channel opens with its newest 60 messages. If there may be more, **Load earlier messages** appears above the oldest one; each click adds the 60 before it. The new messages appear above; scroll up to read them. The button disappears when there is nothing earlier. (Right at the start of a long history, one click may find nothing.) Once you have loaded earlier messages, they stay in the list while the channel is open. When you send a message (or a thread reply) the list scrolls to the bottom so you see it, even if you were reading further up; other people's new messages do not move you unless you are already at the bottom.
 
-A thread opens with its first post and (at most) its newest 999 replies. If it is longer, **Load earlier replies** appears at the top of the thread panel; each click keeps 1 000 more.
+A thread opens with its first post and (at most) its newest 999 replies. If it is longer, **Load earlier replies** appears at the top of the thread panel; each click keeps 1 000 more. A thread of over about 10 000 replies shows a note instead: its newest replies could not be loaded.
 
 ## Editing and deleting your messages
 

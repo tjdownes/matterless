@@ -44,6 +44,14 @@ pub const SHORTCUTS: &[(&str, &str)] = &[
     ("Space (player)", "play / pause; Left / Right seek, Esc leaves full screen"),
 ];
 
+/// Is a screen reader connected? Culled list rows are not in its tree, so lists of up to `KEEP_ALL_ROWS` rows are then drawn in full.
+pub fn tree_on(ctx: &egui::Context) -> bool {
+    ctx.has_accesskit_node(egui::accesskit_root_id())
+}
+
+/// A list this short is drawn in full while a screen reader is connected.
+pub const KEEP_ALL_ROWS: usize = 2000;
+
 #[cfg(test)]
 fn channel(c: u8) -> f32 {
     let c = c as f32 / 255.0;

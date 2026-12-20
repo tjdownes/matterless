@@ -841,7 +841,7 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
             Err(e) => out.send(Evt::OlderFailed(channel, before, e.to_string())),
         },
         Cmd::Thread(root, cap) => match c.thread(&root, cap) {
-            Ok((p, cut)) => out.send(Evt::ThreadPosts(root, p, cut)),
+            Ok(f) => out.send(Evt::ThreadPosts(root, cap, f)),
             Err(e) => out.send(Evt::ThreadFailed(root, e.to_string())),
         },
         Cmd::Users(ids) => {
