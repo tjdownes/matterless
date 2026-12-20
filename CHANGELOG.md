@@ -4,6 +4,9 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+### Added (remember where you were)
+- At the next start (and when you switch team) matterless reopens the team and channel you were in, or the default channel (town-square) if that one is gone. Only the ids are kept, in the settings file.
+
 ### Changed (UI polish)
 - **Video player**: standard controls drawn as icons: play/pause/replay, back and forward 10 seconds, time, volume slider with a mute speaker, full screen (also a double-click on the picture; Esc leaves it first), a close button on the picture, and a click on the picture plays or pauses.
 - **Animated GIFs** now show and play (in the message list and the larger view). The original file (at most 8 MB, 150 frames) is fetched and shrunk to fit memory; only the first 150 frames play; if it is too big or damaged the still preview is shown as before.
