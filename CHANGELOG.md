@@ -15,6 +15,7 @@ All notable changes. Newest first. Update this in every commit that changes beha
 - Finding 7: a link-preview card whose title names another site than the link goes to is asked about before it opens, like a link in a message.
 - Finding 4: an attached file is opened for upload with `O_NOFOLLOW`, so a path swapped for a link after attaching is refused.
 - Finding 5: links handed over by the system (`mattermost://`) wait in a single slot (newest wins) and anything over 2048 bytes is dropped at once, instead of an unbounded queue.
+- Findings 6 and 11 (part): the queue of live events to the window holds at most 4096; typing and single-person presence events are dropped when it is full, any other event makes the sender wait. Name lookups go out in batches of at most 200 ids, at most 1000 ids wait, and the set of ids already asked is emptied at 5000 (ids with a known name are never asked again).
 
 ### Changed
 - The four big buttons at the top of the sidebar (Jump to, Threads, Browse channels, Saved messages) are one row of small icons (magnifier, speech bubbles, compass, bookmark) with an immediate tooltip naming each and its keys, a tint while its window is open, and the Threads unread count as a pill on its icon. The channel list gets the room. New setting Sidebar > **Show text labels on the top buttons** (off by default) puts a word under each icon (spec 067).
