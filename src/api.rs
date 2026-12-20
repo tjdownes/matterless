@@ -47,6 +47,9 @@ pub const PAGE: usize = 60;
 #[derive(Deserialize, Clone, Debug)]
 pub struct Team {
     pub id: String,
+    /// The name in the team's URLs (`{server}/{name}/channels/...`).
+    #[serde(default)]
+    pub name: String,
     pub display_name: String,
 }
 
@@ -463,6 +466,11 @@ impl Client {
 
     pub fn posts(&self, channel: &str) -> R<Vec<Post>> {
         self.fetch_posts(&format!("/channels/{}/posts?per_page={PAGE}", safe_id(channel)?))
+    }
+
+    /// One post by id (the server refuses with its own reason when I may not read its channel).
+    pub fn post_by_id(&self, id: &str) -> R<Post> {
+        Ok(serde_json::from_value(self.call("GET", &format!("/posts/{}", safe_id(id)?), None)?)?)
     }
 
     /// The page of posts just before the post with id `before`.

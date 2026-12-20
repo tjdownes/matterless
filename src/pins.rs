@@ -165,7 +165,6 @@ impl App {
             when: when(p.create_at).map(|d| d.format("%b %-d, %Y %H:%M").to_string()).unwrap_or_default(),
             text: one_line(&p.message),
             post_id: p.id,
-            channel_id: p.channel_id,
             user_id: p.user_id,
         }
     }
@@ -217,7 +216,7 @@ impl App {
         }
     }
 
-    /// Draw the pinned and saved windows. A click on a saved message opens its channel; one on a pinned message just closes the window.
+    /// Draw the pinned and saved windows. A click on a message jumps to it in its channel and closes the window.
     pub fn pins_ui(&mut self, ui: &mut egui::Ui) {
         for saved in [false, true] {
             let Some(dlg) = (if saved { self.pins.saved.take() } else { self.pins.pinned.take() }) else { continue };
@@ -253,18 +252,17 @@ impl App {
                                     });
                                     let r = ui.interact(r.response.rect, ui.make_persistent_id(("list-hit", saved, &p.post_id)), Sense::click());
                                     if r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() && p.channel.is_some() {
-                                        open = Some(p.channel_id.clone());
+                                        open = Some(p.post_id.clone());
                                     }
                                     ui.separator();
                                 }
                             });
                         }
                     }
-                    ui.label(RichText::new(if saved { "Click a message to open its channel, Esc to close" } else { "Click a message or press Esc to close" }).size(12.0).color(FAINT));
+                    ui.label(RichText::new("Click a message to jump to it, Esc to close").size(12.0).color(FAINT));
                 });
             match open {
-                Some(id) if saved => self.open_channel(id), // closes the window too: it was taken out above
-                Some(_) => {}
+                Some(id) => self.jump_to(id), // closes the window too: it was taken out above
                 None if !resp.should_close() => {
                     if saved {
                         self.pins.saved = Some(dlg);
