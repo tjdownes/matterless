@@ -4544,7 +4544,8 @@ mod tests {
                 assert!(r.top() >= SIDEBAR_HEAD + 8.0, "button {i} (top {}) is closer than 8 pt to the divider at {SIDEBAR_HEAD}", r.top());
                 assert!(r.right() <= side + 260.0 - 8.0, "button {i} runs past the sidebar's right margin");
             }
-            assert_eq!(rects[0].left() - side + (icons::TOP_CELL - icons::TOP_ICON) / 2.0, 12.0, "the first icon is not on the channel rows' icon margin");
+            let (l, r) = (rects[0].left() - side, side + 260.0 - rects[3].right());
+            assert!((l - r).abs() <= 1.0, "the icon group is not centred in the sidebar: left margin {l}, right margin {r}");
         }
     }
 
