@@ -55,6 +55,7 @@ fn hard_breaks(text: &str) -> String {
         let next_start = start + line.len() + 1;
         let breaks = !line.trim().is_empty()
             && !line.ends_with("  ")
+            && (line.len() - line.trim_end_matches('\\').len()) % 2 == 0 // an odd run of trailing backslashes is already a hard break
             && !in_code(start)
             && lines.get(i + 1).is_some_and(|n| !n.trim().is_empty())
             && !in_code(next_start);
@@ -159,7 +160,7 @@ fn emoji_in(s: &str, prev: Option<char>) -> String {
 }
 
 /// Deepest nesting of quotes and lists drawn as such; each level is a nested egui frame, so a hostile `>>>>>>…` must not recurse deeply.
-const MAX_DEPTH: usize = 8;
+const MAX_DEPTH: usize = 12;
 /// Largest table drawn as a table (cells, and cells in one row): every cell is its own laid-out widget each frame.
 const MAX_CELLS: usize = 300;
 const MAX_COLS: usize = 20;
@@ -169,13 +170,13 @@ fn too_complex(text: &str) -> bool {
     let (mut depth, mut cells, mut cols_now) = (0usize, 0usize, 0usize);
     for ev in Parser::new_ext(text, opts()) {
         match ev {
-            Event::Start(Tag::BlockQuote(_) | Tag::List(_) | Tag::Item) => {
+            Event::Start(Tag::BlockQuote(_) | Tag::List(_)) => {
                 depth += 1;
                 if depth > MAX_DEPTH {
                     return true;
                 }
             }
-            Event::End(TagEnd::BlockQuote(_) | TagEnd::List(_) | TagEnd::Item) => depth = depth.saturating_sub(1),
+            Event::End(TagEnd::BlockQuote(_) | TagEnd::List(_)) => depth = depth.saturating_sub(1),
             Event::Start(Tag::TableRow | Tag::TableHead) => cols_now = 0,
             Event::Start(Tag::TableCell) => {
                 cells += 1;
@@ -337,6 +338,28 @@ mod tests {
         assert!(Parser::new_ext(&prepare("- [ ] a\n- [x] b"), opts()).any(|e| matches!(e, Event::TaskListMarker(true))));
         assert_eq!(prepare("- [ ] a\n- [x] b"), "- [ ] a  \n- [x] b"); // task markers survive (hard break after the first line)
         assert_eq!(prepare("```rust\nfn main() {}\n```"), "```rust\nfn main() {}\n```");
+    }
+
+    #[test]
+    fn depth_limit_counts_levels_not_items() {
+        let list = |n: usize| (0..n).map(|i| format!("{}- x", "  ".repeat(i))).collect::<Vec<_>>().join("\n");
+        let quote = |n: usize| format!("{} q", "> ".repeat(n));
+        for n in [5, 6, 10, 12] {
+            assert!(!too_complex(&list(n)), "list {n}");
+            assert!(!too_complex(&quote(n)), "quote {n}");
+        }
+        for n in [13, 20] {
+            assert!(too_complex(&list(n)), "list {n}");
+            assert!(too_complex(&quote(n)), "quote {n}");
+        }
+        assert!(!prepare(&list(6)).starts_with("```"));
+        assert!(prepare(&list(13)).starts_with("```"));
+    }
+
+    #[test]
+    fn trailing_backslash_is_not_given_spaces() {
+        assert_eq!(prepare("a\\\nb"), "a\\\nb");
+        assert_eq!(prepare("a\\\\\nb"), "a\\\\  \nb"); // escaped backslash: a normal line, gets the break
     }
 
     #[test]

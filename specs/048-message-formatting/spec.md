@@ -15,6 +15,6 @@
 2. State is per post id, for the session only (egui memory), shared by the channel and thread views.
 
 ### User Story 3 - Hostile messages (P1)
-1. Quotes/lists nested deeper than 8, or a table of more than 300 cells or 20 columns, are shown verbatim in a code block instead of being laid out.
+1. Quotes/lists nested deeper than 12 levels, or a table of more than 300 cells or 20 columns, are shown verbatim in a code block instead of being laid out.
 2. Messages over 8000 characters stay plain text (existing). Images stay links, links open only through `safe_url`.
 3. Tests: 1 MB of backticks, brackets, `![`, `>`, tables with thousands of columns, 200-deep lists; each under 2 s and image-free.
