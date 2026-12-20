@@ -128,7 +128,7 @@ pub fn take_foreign(ctx: &egui::Context, server: &str) -> Option<String> {
 }
 
 /// "That link is for <host>, not this server": names the other host (plain letters, digits, `.`, `-`, `:` only, cut short).
-fn foreign_note(server: &str, url: &str) -> String {
+pub fn foreign_note(server: &str, url: &str) -> String {
     let host: String = url[MM_SCHEME.len()..].split(['/', '?', '#']).next().unwrap_or("").chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | ':')).take(60).collect();
     let this = Url::parse(server).ok().and_then(|u| u.host_str().map(String::from)).unwrap_or_default();
     if host.is_empty() || this.is_empty() || host.eq_ignore_ascii_case(&this) {

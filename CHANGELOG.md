@@ -4,6 +4,9 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+### Added (macOS)
+- **`mattermost://` links from outside the app** (spec 056): the app bundle (which already declared the `mattermost` scheme) now handles the system's open-URL event (a new small crate, `url-handler/`, holds the only Objective-C glue and `unsafe`). The link is length-capped and scheme-checked, kept (newest only, for 5 minutes) until you are signed in with channels loaded, and then opens like a link in a message: your server only, another host gets a status note, nothing goes to the system. The official Mattermost Desktop also claims this scheme, so macOS may keep it as the default: use `open -a matterless 'mattermost://…'` or set the default with a tool like `duti`; to undo, set another default or delete the app (see help).
+
 > Upgrading note: this version stores new settings, drafts and recent searches in `config.json`. Going back to 0.3.0 keeps working, but 0.3.0 drops those fields the next time it saves.
 
 ### Changed (whole-release review fixes)
@@ -78,7 +81,7 @@ All notable changes. Newest first. Update this in every commit that changes beha
 ### Added (desktop integration, spec 043)
 - **Dock badge (macOS)**: the Dock icon shows the number of unread mentions (`99+` past 99), or a dot when only unread messages wait, and clears at sign-out. Uses `objc2`, `objc2-app-kit` and `objc2-foundation` (MIT or Apache-2.0, already in the tree through winit); the app crate has no `unsafe`. Other systems: nothing.
 - **Clicking a notification opens its channel** and brings the window forward (macOS; notify-rust reports a click there only). Other systems show the notification as before.
-- **`mattermost://` links**: a `mattermost://host/team/channels/name` or `.../pl/<post>` link in a message opens in the app when `host` is the server you are signed in to (same checks as an https link: host, port, path). A link for another host is not opened and the status line says so. The macOS bundle does not register the scheme (that waits for a handler for links opened from outside the app, see spec 043), so the official Mattermost Desktop keeps its links.
+- **`mattermost://` links**: a `mattermost://host/team/channels/name` or `.../pl/<post>` link in a message opens in the app when `host` is the server you are signed in to (same checks as an https link: host, port, path). A link for another host is not opened and the status line says so. (Opening them from outside the app is covered in the 056 entry above.)
 
 ### Changed (connection notice and hidden window)
 - The amber banner now shows after 3 failed reconnect attempts in a row, and reads "Connection lost, retrying…" (a one-off blip no longer flashes it). It goes away when the link is back.
