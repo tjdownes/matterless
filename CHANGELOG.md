@@ -4,6 +4,9 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+### Added (presence)
+- Direct-message rows show whether the person is online (green), away (amber), do not disturb (red) or offline (grey ring), refreshed every minute and when the server pushes a change; hover a dot for its meaning.
+
 ### Added (typing indicators)
 - "alice is typing…" above the message box, and the others see when you type.
 

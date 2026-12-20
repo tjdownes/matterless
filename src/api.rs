@@ -271,6 +271,19 @@ impl Client {
         self.get(&format!("/users/me/teams/{team}/channels/members"))
     }
 
+    /// Presence of these users: (user id, status text), asked 100 at a time. Ids that are not valid are skipped (one odd id must not cost everyone
+    /// their dot); a request that fails just leaves out its part.
+    pub fn statuses(&self, ids: &[String]) -> Vec<(String, String)> {
+        let ids: Vec<&str> = ids.iter().filter_map(|i| safe_id(i).ok()).collect();
+        let mut out = Vec::new();
+        for chunk in ids.chunks(100) {
+            if let Ok(v) = self.post::<Value>("/users/status/ids", json!(chunk)) {
+                out.extend(v.as_array().into_iter().flatten().filter_map(|s| Some((s["user_id"].as_str()?.to_string(), s["status"].as_str()?.chars().take(16).collect::<String>()))));
+            }
+        }
+        out
+    }
+
     /// Tell the server I am typing in a channel (best effort; the caller ignores failure).
     pub fn typing(&self, channel: &str) -> R<()> {
         let _: Value = self.post("/users/me/typing", json!({"channel_id": channel, "parent_id": ""}))?;
@@ -427,6 +440,8 @@ pub enum WsEvent {
     PostDeleted(String, String),
     /// Someone added (`true`) or removed (`false`) a reaction.
     Reaction(bool, Reaction),
+    /// Someone's presence changed: (user id, status text).
+    Status(String, String),
     /// Someone is typing in a channel: (channel id, user id). Typing in a thread (reply box) is ignored.
     Typing(String, String),
     /// The socket dropped and came back (or came up late): anything sent in between was missed, so refetch.
@@ -519,6 +534,10 @@ fn post_change_event(v: &Value) -> Option<WsEvent> {
     if v["event"] == "reaction_added" || v["event"] == "reaction_removed" {
         let r: Reaction = serde_json::from_str(v["data"]["reaction"].as_str()?).ok()?;
         return (!r.post_id.is_empty() && valid_emoji_name(&r.emoji_name)).then_some(WsEvent::Reaction(v["event"] == "reaction_added", r));
+    }
+    if v["event"] == "status_change" {
+        let (user, status) = (v["data"]["user_id"].as_str()?, v["data"]["status"].as_str()?);
+        return safe_id(user).is_ok().then(|| WsEvent::Status(user.to_string(), status.chars().take(16).collect()));
     }
     if v["event"] == "typing" {
         let (user, channel) = (v["data"]["user_id"].as_str()?, v["broadcast"]["channel_id"].as_str()?);
@@ -720,6 +739,11 @@ mod tests {
             Some(super::WsEvent::Typing(c, u)) => assert_eq!((c.as_str(), u.as_str()), ("c1", "u1")),
             _ => panic!("expected Typing"),
         }
+        match super::post_change_event(&serde_json::from_str(r#"{"event":"status_change","data":{"user_id":"u1","status":"dnd"}}"#).unwrap()) {
+            Some(super::WsEvent::Status(u, s)) => assert_eq!((u.as_str(), s.as_str()), ("u1", "dnd")),
+            _ => panic!("expected Status"),
+        }
+        assert!(super::post_change_event(&serde_json::from_str(r#"{"event":"status_change","data":{"user_id":"../","status":"away"}}"#).unwrap()).is_none());
         for not_typing in [r#"{"event":"typing","data":{"user_id":"u1","parent_id":"root"},"broadcast":{"channel_id":"c1"}}"#, r#"{"event":"typing","data":{"user_id":"u1"},"broadcast":{}}"#, r#"{"event":"typing","data":{"user_id":"../x"},"broadcast":{"channel_id":"c1"}}"#] {
             assert!(super::post_change_event(&serde_json::from_str(not_typing).unwrap()).is_none(), "{not_typing}");
         }
