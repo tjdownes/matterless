@@ -133,6 +133,8 @@ enum Evt {
     ThreadFailed(String, String),
     /// A decoded profile picture (None: could not be fetched or decoded).
     Picture(Key, Option<media::Rgba>),
+    /// An animated GIF decoded (or not: then the still preview is asked for instead).
+    Animation(String, Result<media::Animation, String>),
     /// The whole file of the video in the player (or why it could not be fetched).
     VideoBytes(String, Result<Arc<Vec<u8>>, String>),
     /// A video's poster frame and length (the length is sent first, the poster follows as `Picture`).
@@ -325,10 +327,22 @@ fn spawn_media_thread(c: Client, out: Out, stop: Arc<AtomicBool>, cache: VideoCa
             if stop.load(Ordering::Relaxed) {
                 break;
             }
+            if let Key::Gif(id) = &key {
+                // the original file, all frames; any failure falls back to the still preview (see `Evt::Animation`)
+                let anim = c
+                    .file_bytes(id, media::GIF_MAX_BYTES)
+                    .map_err(|e| format!("download failed: {e}"))
+                    .and_then(|b| std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| media::decode_gif(&b))).unwrap_or_else(|_| Err("the decoder crashed".into())));
+                if !stop.load(Ordering::Relaxed) {
+                    out.send(Evt::Animation(id.clone(), anim));
+                }
+                continue;
+            }
             let fetch = |key: &Key| match key {
                 Key::Avatar(id) => c.avatar(id),
                 Key::Picture(id) => c.file_preview(id),
                 Key::Video(id) => c.file_bytes(id, video::MAX_PREVIEW_BYTES),
+                Key::Gif(_) => unreachable!("handled above"),
             };
             let fetched = fetch(&key).or_else(|e| {
                 if matches!(key, Key::Video(_)) || is_client_error(e.as_ref()) || is_unauthorized(e.as_ref()) { // a second 30 MB download is not worth it
@@ -340,6 +354,7 @@ fn spawn_media_thread(c: Client, out: Out, stop: Arc<AtomicBool>, cache: VideoCa
             let decode = |bytes: &[u8]| match &key {
                 Key::Avatar(_) => media::decode_avatar(bytes),
                 Key::Picture(_) => media::decode_picture(bytes),
+                Key::Gif(_) => unreachable!("handled above"),
                 Key::Video(id) => match video::poster(cache_video(&cache, id, bytes)) {
                     Ok(p) => {
                         out.send(Evt::VideoLength(id.clone(), p.duration_ms));
@@ -484,7 +499,7 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
         Cmd::Media(key) => {
             let queue = match key {
                 Key::Avatar(_) => &session.media,
-                Key::Picture(_) => &session.media_pictures,
+                Key::Picture(_) | Key::Gif(_) => &session.media_pictures,
                 Key::Video(_) => &session.media_video,
             };
             let _ = queue.send(key);
@@ -1067,7 +1082,9 @@ struct PostView<'a> {
     want_avatars: &'a std::cell::RefCell<Vec<String>>,
     /// Attached pictures by file id: what is loaded, which are wanted, and which were drawn this frame (so they are not evicted).
     files: &'a HashMap<String, PicState>,
-    want_files: &'a std::cell::RefCell<Vec<(String, bool)>>,
+    want_files: &'a std::cell::RefCell<Vec<(String, Want)>>,
+    /// The time now (egui seconds), for animated pictures.
+    now: f64,
     /// Length of each video whose poster is known (milliseconds), and whether video previews work at all.
     video_len: &'a HashMap<String, i64>,
     video_ok: bool,
@@ -1167,7 +1184,9 @@ fn clean_to(name: &str, max: usize) -> String {
 fn draw_files(ui: &mut egui::Ui, p: &Post, v: &PostView, action: &mut PostAction) {
     for f in &p.metadata.files {
         let name = clean_name(&f.name);
-        if f.has_preview_image && f.mime_type.starts_with("image/") {
+        // a GIF is recognised by its type or its name (servers differ), and needs no server preview: we fetch the original
+        let gif = f.mime_type.eq_ignore_ascii_case("image/gif") || (f.mime_type.starts_with("application/octet-stream") && name.to_ascii_lowercase().ends_with(".gif"));
+        if gif || (f.has_preview_image && f.mime_type.starts_with("image/")) {
             // At most the width that is really available (a thread panel is narrower than the channel).
             let (w, h) = media::fit_size(f.width, f.height, ui.available_width().clamp(48.0, 360.0), 280.0);
             let slot = egui::Rect::from_min_size(ui.cursor().min, vec2(w, h));
@@ -1177,9 +1196,21 @@ fn draw_files(ui: &mut egui::Ui, p: &Post, v: &PostView, action: &mut PostAction
             }
             // Everything drawn is marked as seen, whatever its state, so it is never evicted and refetched while it is on screen.
             v.seen_files.borrow_mut().push(f.id.clone());
+            let animated = gif && f.size <= media::GIF_MAX_BYTES as i64; // (an unknown size is fine: the download itself is capped)
             match v.files.get(&f.id) {
-                Some(PicState::Ready(t)) => {
+                Some(PicState::Ready(_) | PicState::Animated(_)) => {
+                    let t = match v.files.get(&f.id) {
+                        Some(PicState::Animated(a)) => {
+                            let (t, wait) = a.at(v.now);
+                            ui.ctx().request_repaint_after(wait); // the next frame
+                            t
+                        }
+                        Some(PicState::Ready(t)) => t,
+                        _ => continue,
+                    };
                     let natural = t.resolution_vec2();
+                    // the server's size is missing for a file without a preview (an animated GIF): use the picture's own shape then
+                    let (w, h) = if f.width > 0 && f.height > 0 { (w, h) } else { media::fit_size(natural.x as i64, natural.y as i64, ui.available_width().clamp(48.0, 360.0), 280.0) };
                     let r = ui.add(egui::Image::new((t.id(), natural)).fit_to_exact_size(vec2(w, h)).corner_radius(8).sense(Sense::click()));
                     if r.on_hover_text(format!("{name} ({})", media::human_size(f.size))).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                         action.image = Some(f.clone());
@@ -1189,7 +1220,7 @@ fn draw_files(ui: &mut egui::Ui, p: &Post, v: &PostView, action: &mut PostAction
                 Some(PicState::Missing) => {} // fall through to the file line
                 _ => {
                     if !v.files.contains_key(&f.id) {
-                        v.want_files.borrow_mut().push((f.id.clone(), false));
+                        v.want_files.borrow_mut().push((f.id.clone(), if animated { Want::Gif } else { Want::Picture }));
                     }
                     let (rect, _) = ui.allocate_exact_size(vec2(w, h), Sense::hover());
                     ui.painter().rect_filled(rect, CornerRadius::same(8), PANEL);
@@ -1233,7 +1264,7 @@ fn draw_files(ui: &mut egui::Ui, p: &Post, v: &PostView, action: &mut PostAction
                 Some(PicState::Missing) => {} // unreadable or unsupported: fall through to the file line
                 _ => {
                     if !v.files.contains_key(&f.id) {
-                        v.want_files.borrow_mut().push((f.id.clone(), true));
+                        v.want_files.borrow_mut().push((f.id.clone(), Want::Video));
                     }
                     let (rect, _) = ui.allocate_exact_size(vec2(w, h), Sense::hover());
                     ui.painter().rect_filled(rect, CornerRadius::same(8), PANEL);
@@ -1523,6 +1554,12 @@ fn icon_dots(p: &egui::Painter, c: egui::Pos2, ink: Color32) {
     }
 }
 
+/// Height of the sidebar footer: your picture and name, then the alerts switch and sign out.
+const SIDEBAR_FOOT: f32 = 86.0;
+
+/// Animated pictures kept decoded at once (each can hold up to 32 MB of textures).
+const MAX_ANIMATED: usize = 4;
+
 const MAX_POSTS: usize = 500;
 /// Attached pictures kept as textures (about 4 MB each at most).
 const MAX_PICTURES: usize = 16;
@@ -1613,12 +1650,38 @@ enum Key {
     Picture(String),
     /// The poster frame of an attached video (by file id): fetched whole, decoded in the sandboxed helper process.
     Video(String),
+    /// An animated GIF (by file id): the original file is fetched and every frame decoded, with hard limits.
+    Gif(String),
+}
+
+/// What to fetch for a file that is shown.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Want {
+    Picture,
+    Video,
+    Gif,
+}
+
+/// A decoded animation: one texture per frame, how long each shows, and when it started (egui time) so it plays in a loop.
+struct Anim {
+    frames: Vec<egui::TextureHandle>,
+    delays: Vec<u32>,
+    born: f64,
+}
+
+impl Anim {
+    /// The frame to show at `now` and when to draw again.
+    fn at(&self, now: f64) -> (&egui::TextureHandle, std::time::Duration) {
+        let (i, wait) = media::frame_at(&self.delays, now - self.born);
+        (&self.frames[i.min(self.frames.len() - 1)], std::time::Duration::from_secs_f64(wait.clamp(0.01, 10.0)))
+    }
 }
 
 /// Where a picture stands (avatars: initials are drawn until, and unless, it is `Ready`).
 enum PicState {
     Loading,
     Ready(egui::TextureHandle),
+    Animated(Anim),
     Missing,
 }
 
@@ -1730,7 +1793,7 @@ struct App {
     /// Attached pictures by file id; at most `MAX_PICTURES` kept, least recently drawn dropped first.
     files: HashMap<String, PicState>,
     file_last_drawn: HashMap<String, u64>,
-    want_files: std::cell::RefCell<Vec<(String, bool)>>,
+    want_files: std::cell::RefCell<Vec<(String, Want)>>,
     video_len: HashMap<String, i64>,
     video_ok: bool,
     seen_files: std::cell::RefCell<Vec<String>>,
@@ -2092,7 +2155,7 @@ impl App {
 
     /// Keep at most `MAX_PICTURES` decoded pictures in memory (see `pictures_to_evict`).
     fn evict_pictures(&mut self) {
-        let ready: Vec<(String, u64)> = self.files.iter().filter(|(_, st)| matches!(st, PicState::Ready(_))).map(|(id, _)| (id.clone(), self.file_last_drawn.get(id).copied().unwrap_or(0))).collect();
+        let ready: Vec<(String, u64)> = self.files.iter().filter(|(_, st)| matches!(st, PicState::Ready(_) | PicState::Animated(_))).map(|(id, _)| (id.clone(), self.file_last_drawn.get(id).copied().unwrap_or(0))).collect();
         let viewing = self.viewer.as_ref().map(|f| f.id.as_str());
         for id in pictures_to_evict(&ready, MAX_PICTURES, self.frame, viewing) {
             self.files.remove(&id);
@@ -2228,7 +2291,17 @@ impl App {
         let resp = egui::Modal::new(ui.make_persistent_id("picture_viewer"))
             .frame(egui::Frame::new().fill(PANEL).stroke(Stroke::new(1.0, BORDER)).corner_radius(12).inner_margin(Margin::same(12)))
             .show(ui.ctx(), |ui| match self.files.get(&f.id) {
-                Some(PicState::Ready(t)) => {
+                Some(PicState::Ready(_) | PicState::Animated(_)) => {
+                    let now = self.now;
+                    let t = match self.files.get(&f.id) {
+                        Some(PicState::Animated(a)) => {
+                            let (t, wait) = a.at(now);
+                            ui.ctx().request_repaint_after(wait);
+                            t
+                        }
+                        Some(PicState::Ready(t)) => t,
+                        _ => return,
+                    };
                     let natural = t.resolution_vec2();
                     // fit the window, enlarging a small picture by at most 2x
                     let scale = ((screen.x * 0.8) / natural.x.max(1.0)).min((screen.y * 0.75) / natural.y.max(1.0)).clamp(0.01, 2.0);
@@ -2716,6 +2789,42 @@ impl App {
                     };
                     self.status = if self.status.is_empty() { note.into() } else { format!("{note} ({})", self.status) };
                 }
+                Evt::Animation(id, anim) => match anim {
+                    Ok(mut a) if a.frames.len() == 1 => {
+                        // a one-frame GIF is just a picture: no repaint timer
+                        let (p, _) = a.frames.remove(0);
+                        let t = self.ctx.load_texture(format!("file-{id}"), egui::ColorImage::from_rgba_unmultiplied([p.width, p.height], &p.data), egui::TextureOptions::LINEAR);
+                        self.files.insert(id, PicState::Ready(t));
+                    }
+                    Ok(a) if !a.frames.is_empty() => {
+                        // animated pictures are heavy (up to 32 MB of textures each): keep at most a few
+                        let viewing = self.viewer.as_ref().map(|f| f.id.clone());
+                        let mut animated: Vec<(u64, String)> = self.files.iter().filter(|(_, s)| matches!(s, PicState::Animated(_))).map(|(k, _)| (self.file_last_drawn.get(k).copied().unwrap_or(0), k.clone())).collect();
+                        animated.sort();
+                        while animated.len() >= MAX_ANIMATED {
+                            let (_, k) = animated.remove(0);
+                            if viewing.as_deref() != Some(k.as_str()) {
+                                self.files.remove(&k);
+                                self.file_last_drawn.remove(&k);
+                            }
+                        }
+                        let delays = a.frames.iter().map(|f| f.1).collect();
+                        let frames = a
+                            .frames
+                            .into_iter()
+                            .enumerate()
+                            .map(|(n, (p, _))| self.ctx.load_texture(format!("file-{id}-{n}"), egui::ColorImage::from_rgba_unmultiplied([p.width, p.height], &p.data), egui::TextureOptions::LINEAR))
+                            .collect();
+                        self.files.insert(id, PicState::Animated(Anim { frames, delays, born: self.now }));
+                    }
+                    other => {
+                        // too big, odd or refused: show the server's still preview as before, and say why
+                        let why = other.err().unwrap_or_else(|| "no frames".into());
+                        self.status = format!("An animated picture could not be shown ({}), showing the still one instead.", clean_to(&why, 120));
+                        self.files.insert(id.clone(), PicState::Loading);
+                        self.cmd(Cmd::Media(Key::Picture(id)));
+                    }
+                },
                 Evt::Picture(key, picture) => {
                     let texture = |name: String, p: media::Rgba, ctx: &egui::Context| ctx.load_texture(name, egui::ColorImage::from_rgba_unmultiplied([p.width, p.height], &p.data), egui::TextureOptions::LINEAR);
                     match key {
@@ -2723,7 +2832,7 @@ impl App {
                             let state = picture.map_or(PicState::Missing, |p| PicState::Ready(texture(format!("avatar-{id}"), p, &self.ctx)));
                             self.avatars.insert(id, state);
                         }
-                        Key::Picture(id) | Key::Video(id) => {
+                        Key::Picture(id) | Key::Video(id) | Key::Gif(id) => {
                             let state = picture.map_or(PicState::Missing, |p| PicState::Ready(texture(format!("file-{id}"), p, &self.ctx)));
                             self.files.insert(id, state);
                         }
@@ -3278,7 +3387,8 @@ impl App {
             });
             let [favs, unreads, chans, dms] = self.sidebar_lists();
 
-            egui::ScrollArea::vertical().max_height(ui.available_height() - 52.0).show(ui, |ui| {
+            // the list takes all the room that is left above the footer, so the footer sits at the bottom whatever the list length
+            egui::ScrollArea::vertical().max_height((ui.available_height() - SIDEBAR_FOOT).max(40.0)).auto_shrink([false, false]).show(ui, |ui| {
                 ui.add_space(2.0);
                 let groups = [("Favorites", &favs), ("Unreads", &unreads), ("Channels", &chans), ("Direct messages", &dms)];
                 for (title, list) in groups {
@@ -3314,10 +3424,10 @@ impl App {
                 }
             });
 
-            let (foot, _) = ui.allocate_exact_size(vec2(ui.available_width(), 52.0), Sense::hover());
+            let (foot, _) = ui.allocate_exact_size(vec2(ui.available_width(), SIDEBAR_FOOT), Sense::hover());
             ui.painter().hline(foot.x_range(), foot.top(), Stroke::new(1.0, BORDER));
             let name = self.me.as_ref().map_or("", |m| m.username.as_str());
-            let a = egui::Rect::from_min_size(foot.left_top() + vec2(14.0, 12.0), vec2(28.0, 28.0));
+            let a = egui::Rect::from_min_size(foot.left_top() + vec2(14.0, 10.0), vec2(28.0, 28.0));
             let mut new_status: Option<&str> = None;
             let mut open_profile = false;
             if !self.avatars.contains_key(self.my_id()) {
@@ -3355,8 +3465,8 @@ impl App {
                 }
               });
             }
-            ui.painter().text(foot.left_center() + vec2(52.0, 0.0), Align2::LEFT_CENTER, name, FontId::proportional(13.0), TEXT);
-            let who = egui::Rect::from_min_max(foot.left_top() + vec2(50.0, 6.0), foot.right_bottom() - vec2(172.0, 6.0));
+            ui.painter().text(foot.left_top() + vec2(52.0, 24.0), Align2::LEFT_CENTER, name, FontId::proportional(13.0), TEXT);
+            let who = egui::Rect::from_min_max(foot.left_top() + vec2(50.0, 4.0), egui::pos2(foot.right() - 10.0, foot.top() + 44.0));
             if self.me.is_some() && ui.interact(who, ui.make_persistent_id("my-profile-link"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Your profile").clicked() {
                 open_profile = true;
             }
@@ -3369,13 +3479,22 @@ impl App {
                 let me = self.my_id().to_string();
                 self.cmd(Cmd::SetStatus(me, s.to_string()));
             }
-            let out_btn = egui::Button::new(RichText::new("Sign out").size(12.0).color(FAINT)).frame(false);
-            if ui.put(egui::Rect::from_min_size(foot.right_top() + vec2(-86.0, 13.0), vec2(72.0, 26.0)), out_btn).clicked() {
-                sign_out = true;
-            }
-            let bell = egui::Button::new(RichText::new(if self.alerts { "Alerts on" } else { "Alerts off" }).size(12.0).color(FAINT)).frame(false);
-            if ui.put(egui::Rect::from_min_size(foot.right_top() + vec2(-166.0, 13.0), vec2(76.0, 26.0)), bell).on_hover_text("Desktop notifications for direct messages and mentions").clicked() {
+            // second row: the alerts switch on the left, sign out on the right
+            let row2 = egui::Rect::from_min_size(foot.left_top() + vec2(0.0, 50.0), vec2(foot.width(), 30.0));
+            ui.painter().hline(egui::Rangef::new(foot.left() + 14.0, foot.right() - 14.0), foot.top() + 47.0, Stroke::new(1.0, BORDER));
+            ui.painter().text(egui::pos2(row2.left() + 14.0, row2.center().y), Align2::LEFT_CENTER, "Alerts", FontId::proportional(12.5), MUTED);
+            let sw = egui::Rect::from_center_size(egui::pos2(row2.left() + 74.0, row2.center().y), vec2(34.0, 18.0));
+            let r = ui.interact(sw.expand2(vec2(4.0, 6.0)), ui.make_persistent_id("alerts-switch"), Sense::click()).on_hover_text("Desktop notifications for direct messages and mentions").on_hover_cursor(egui::CursorIcon::PointingHand);
+            ui.painter().rect_filled(sw, CornerRadius::same(9), if self.alerts { ACCENT } else { RAISED });
+            let knob_x = if self.alerts { sw.right() - 9.0 } else { sw.left() + 9.0 };
+            ui.painter().circle_filled(egui::pos2(knob_x, sw.center().y), 7.0, if self.alerts { ON_ACCENT } else { MUTED });
+            r.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, self.alerts, "Alerts"));
+            if r.clicked() {
                 toggle_alerts = true;
+            }
+            let out_btn = egui::Button::new(RichText::new("Sign out").size(12.5).color(MUTED)).frame(false);
+            if ui.put(egui::Rect::from_min_size(egui::pos2(row2.right() - 82.0, row2.top() + 2.0), vec2(70.0, 26.0)), out_btn).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                sign_out = true;
             }
         });
 
@@ -3422,7 +3541,7 @@ impl App {
                 });
                 egui::ScrollArea::vertical().id_salt("thread_scroll").stick_to_bottom(true).auto_shrink(false).show(ui, |ui| {
                     egui::Frame::new().inner_margin(Margin::symmetric(18, 12)).show(ui, |ui| {
-                        let view = PostView { names: &self.names, me: &me_id, md: &self.md, prepared: &self.prepared, avatars: &self.avatars, want_avatars: &self.want_avatars, files: &self.files, want_files: &self.want_files, video_len: &self.video_len, video_ok: self.video_ok, seen_files: &self.seen_files, editing: &self.editing, flags: &self.pins.flags, recent: &self.recent_top, modal_open: sw_open, permalink: permalink::parts(&self.server, self.teams.get(self.team)), reveal: self.jump.as_ref().and_then(|j| j.mark(self.now)) };
+                        let view = PostView { names: &self.names, me: &me_id, md: &self.md, prepared: &self.prepared, avatars: &self.avatars, want_avatars: &self.want_avatars, files: &self.files, want_files: &self.want_files, now: self.now, video_len: &self.video_len, video_ok: self.video_ok, seen_files: &self.seen_files, editing: &self.editing, flags: &self.pins.flags, recent: &self.recent_top, modal_open: sw_open, permalink: permalink::parts(&self.server, self.teams.get(self.team)), reveal: self.jump.as_ref().and_then(|j| j.mark(self.now)) };
                         let mut prev: Option<&Post> = None;
                         for p in th.posts.iter().filter(|p| !p.is_system()) {
                             let grouped = prev.is_some_and(|q| q.user_id == p.user_id && p.create_at.saturating_sub(q.create_at) < 300_000);
@@ -3666,7 +3785,7 @@ impl App {
                 ui.centered_and_justified(|ui| ui.label(RichText::new("Pick a channel to start").size(18.0).color(MUTED)));
                 return;
             }
-            let view = PostView { names: &self.names, me: self.me.as_ref().map_or("", |m| m.id.as_str()), md: &self.md, prepared: &self.prepared, avatars: &self.avatars, want_avatars: &self.want_avatars, files: &self.files, want_files: &self.want_files, video_len: &self.video_len, video_ok: self.video_ok, seen_files: &self.seen_files, editing: &self.editing, flags: &self.pins.flags, recent: &self.recent_top, modal_open: self.switcher.is_some() || self.viewer.is_some() || self.confirm_delete.is_some() || self.picker.is_some() || self.search.is_some() || self.chan_modal() || self.pins_modal() || self.profile_modal() || self.player.is_some(), permalink: permalink::parts(&self.server, self.teams.get(self.team)), reveal: self.jump.as_ref().and_then(|j| j.mark(self.now)) };
+            let view = PostView { names: &self.names, me: self.me.as_ref().map_or("", |m| m.id.as_str()), md: &self.md, prepared: &self.prepared, avatars: &self.avatars, want_avatars: &self.want_avatars, files: &self.files, want_files: &self.want_files, now: self.now, video_len: &self.video_len, video_ok: self.video_ok, seen_files: &self.seen_files, editing: &self.editing, flags: &self.pins.flags, recent: &self.recent_top, modal_open: self.switcher.is_some() || self.viewer.is_some() || self.confirm_delete.is_some() || self.picker.is_some() || self.search.is_some() || self.chan_modal() || self.pins_modal() || self.profile_modal() || self.player.is_some(), permalink: permalink::parts(&self.server, self.teams.get(self.team)), reveal: self.jump.as_ref().and_then(|j| j.mark(self.now)) };
             let me_line = self.my_id().to_string();
             let line = self.unread_state.line;
             let shown = channel_posts(&self.posts);
@@ -3826,11 +3945,15 @@ impl App {
                 self.cmd(Cmd::Media(Key::Avatar(id)));
             }
         }
-        for (id, is_video) in std::mem::take(&mut *self.want_files.borrow_mut()) {
+        for (id, want) in std::mem::take(&mut *self.want_files.borrow_mut()) {
             if let std::collections::hash_map::Entry::Vacant(e) = self.files.entry(id.clone()) {
                 e.insert(PicState::Loading);
                 self.file_last_drawn.insert(id.clone(), self.frame);
-                self.cmd(Cmd::Media(if is_video { Key::Video(id) } else { Key::Picture(id) }));
+                self.cmd(Cmd::Media(match want {
+                    Want::Video => Key::Video(id),
+                    Want::Gif => Key::Gif(id),
+                    Want::Picture => Key::Picture(id),
+                }));
             }
         }
         for id in std::mem::take(&mut *self.seen_files.borrow_mut()) {
@@ -3839,7 +3962,7 @@ impl App {
         self.evict_pictures();
         if let Some(f) = view_image {
             if !self.files.contains_key(&f.id) {
-                self.want_files.borrow_mut().push((f.id.clone(), false));
+                self.want_files.borrow_mut().push((f.id.clone(), Want::Picture));
             }
             self.viewer = Some(f);
         }
