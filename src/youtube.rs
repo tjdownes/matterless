@@ -238,44 +238,171 @@ impl Open {
     }
 }
 
-/// A click on a card leaves the video here for the app to pick up (the cards are drawn deep inside the message list).
+/// What a click inside a card or its button row asks for. The cards are drawn deep inside the message list, so the answer is left in
+/// the context for the app to pick up.
+#[derive(Clone, Debug, Default)]
+pub enum Click {
+    /// Play in place in the message list (`post` is the message the card is under).
+    Inline { post: String, video: Video, title: String },
+    /// Open the player window (cards outside the main list, e.g. in the thread panel).
+    Modal { video: Video, title: String },
+    /// The in-place player's "Larger" button.
+    Larger,
+    /// The in-place player's "Stop" button.
+    #[default]
+    Stop,
+}
+
 fn click_id() -> egui::Id {
     egui::Id::NULL.with("youtube_play_click")
 }
 
-pub fn take_click(ctx: &egui::Context) -> Option<(Video, String)> {
-    ctx.data_mut(|d| d.remove_temp::<(String, u32, String)>(click_id())).map(|(id, start, title)| (Video { id, start }, title))
+pub fn take_click(ctx: &egui::Context) -> Option<Click> {
+    ctx.data_mut(|d| d.remove_temp::<Click>(click_id()))
 }
 
-/// The preview cards for the videos in this message. A server preview card for the same video is replaced by these.
-pub fn draw(ui: &mut egui::Ui, videos: &[Video], embeds: &[Embed], v: &PostView) {
+fn send(ctx: &egui::Context, c: Click) {
+    ctx.data_mut(|d| d.insert_temp(click_id(), c));
+}
+
+// ---- the in-place player (spec 042) ----
+
+/// Space kept free at the edges of the visible list for the web view to show: it is a native layer and would paint over the scroll bar.
+const EDGE: f32 = 4.0;
+const SCROLL_BAR: f32 = 12.0;
+/// How long "Larger" waits for the page to tell the current time.
+pub const TIME_WAIT: std::time::Duration = std::time::Duration::from_millis(1500);
+
+/// The in-place player: which message's card it sits in, the video, and the state of the hand-over to the player window.
+pub struct Inline {
+    pub post: String,
+    pub video: Video,
+    pub title: String,
+    pub error: Option<String>,
+    /// Where the picture was last frame: the web view is only shown once the picture has stood still for a frame.
+    pub last: Option<egui::Rect>,
+    /// "Larger" was pressed: the answer to "what time is it at" and when it was asked.
+    pub larger: Option<(std::sync::mpsc::Receiver<Option<u32>>, std::time::Instant)>,
+}
+
+impl Inline {
+    pub fn new(post: String, video: Video, title: String) -> Inline {
+        Inline { post, video, title, error: None, last: None, larger: None }
+    }
+}
+
+/// What the message list is told about the in-place player while it draws (the draw code only has `&PostView`, hence the cells).
+pub struct Slot {
+    pub post: String,
+    pub video: String,
+    pub error: Option<String>,
+    /// The picture and the visible part of the list, if the card was drawn this frame.
+    seen: std::cell::RefCell<Option<(egui::Rect, egui::Rect)>>,
+    /// Places in the same row where egui draws something the web view must not cover (the hover bar).
+    avoid: std::cell::RefCell<Vec<egui::Rect>>,
+}
+
+/// Where the in-place picture is this frame (None when its row was not drawn).
+pub struct Placed {
+    pub rect: egui::Rect,
+    pub clip: egui::Rect,
+    pub avoid: Vec<egui::Rect>,
+}
+
+impl Slot {
+    pub fn new(i: &Inline) -> Slot {
+        Slot { post: i.post.clone(), video: i.video.id.clone(), error: i.error.clone(), seen: Default::default(), avoid: Default::default() }
+    }
+    pub fn avoid(&self, r: egui::Rect) {
+        self.avoid.borrow_mut().push(r);
+    }
+    pub fn take(self) -> Option<Placed> {
+        let (rect, clip) = self.seen.into_inner()?;
+        Some(Placed { rect, clip, avoid: self.avoid.into_inner() })
+    }
+}
+
+/// Is the picture where it was last frame (to within half a pixel)?
+pub fn same(last: Option<egui::Rect>, rect: egui::Rect) -> bool {
+    last.is_some_and(|l| (l.min - rect.min).abs().max_elem() < 0.5 && (l.max - rect.max).abs().max_elem() < 0.5)
+}
+
+/// Is the picture of the in-place player to be covered by the web view this frame? Only when all of it is inside the visible part of
+/// the list (less a margin and the scroll bar), it has not moved since last frame (while the list scrolls or the window resizes the
+/// native view would trail the picture by a frame, so it hides until things hold still), and nothing egui draws above it overlaps.
+pub fn shown(rect: egui::Rect, clip: egui::Rect, last: Option<egui::Rect>, covers: &[egui::Rect]) -> bool {
+    let safe = egui::Rect::from_min_max(clip.min + vec2(EDGE, EDGE), clip.max - vec2(EDGE + SCROLL_BAR, EDGE));
+    safe.contains_rect(rect) && same(last, rect) && !covers.iter().any(|c| c.intersects(rect))
+}
+
+/// Is something egui draws above the list over this rectangle: a menu, a tooltip, a window, a picker? (Layers other than the panels.)
+pub fn covered(ctx: &egui::Context, rect: egui::Rect) -> bool {
+    egui::Popup::is_any_open(ctx)
+        || ctx.memory(|m| m.layer_ids().any(|l| l.order != egui::Order::Background && m.areas().is_visible(&l) && m.area_rect(l.id).is_some_and(|a| a.intersects(rect))))
+}
+
+/// The seconds the page reports ("123.456"): a finite number from 0 to 12 hours, else None (the page is not trusted).
+pub fn parse_time(reply: &str) -> Option<u32> {
+    let t: f64 = reply.trim().trim_matches('"').parse().ok()?;
+    (t.is_finite() && (0.0..=f64::from(MAX_START)).contains(&t)).then_some(t as u32)
+}
+
+/// The preview cards for the videos in this message. A server preview card for the same video is replaced by these. The card whose video
+/// is playing in place (`v.inline`) shows its picture as the place for the web view, with a row of buttons under it.
+pub fn draw(ui: &mut egui::Ui, post: &str, videos: &[Video], embeds: &[Embed], v: &PostView) {
     for video in videos {
         let (site, title) = card_text(&video.id, embeds).unwrap_or(("", ""));
         let title = if title.is_empty() { "YouTube video".to_string() } else { title.to_string() };
         let width = ui.available_width().clamp(120.0, 360.0);
+        let playing = v.inline.filter(|s| s.post == post && s.video == video.id);
         crate::embeds::frame().show(ui, |ui| {
             ui.set_max_width(width);
             ui.label(RichText::new(if site.is_empty() { "YouTube".to_string() } else { format!("{site} (youtube.com)") }).size(11.0).color(FAINT));
             ui.label(RichText::new(&title).strong().color(BODY));
             let size = vec2(width - 16.0, (width - 16.0) * 9.0 / 16.0);
-            let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+            let (rect, resp) = ui.allocate_exact_size(size, if playing.is_some() { Sense::hover() } else { Sense::click() });
             let mut shown = None;
             ui.painter().rect_filled(rect, CornerRadius::same(8), Color32::BLACK);
             if ui.is_rect_visible(rect) {
                 shown = Some(crate::embeds::thumbnail(ui, v, &thumbnail(&video.id), rect));
             }
-            let hot = resp.hovered();
-            ui.painter().circle_filled(rect.center(), 24.0, Color32::from_black_alpha(if hot { 220 } else { 160 }));
-            let c = rect.center();
-            ui.painter().add(egui::Shape::convex_polygon(vec![c + vec2(-7.0, -11.0), c + vec2(-7.0, 11.0), c + vec2(11.0, 0.0)], Color32::WHITE, Stroke::NONE));
-            let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(if crate::webplayer::SUPPORTED { "Play here" } else { "Open in browser" });
-            resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Play video"));
-            if resp.clicked() && !v.modal_open {
-                if crate::webplayer::SUPPORTED {
-                    let ctx = ui.ctx().clone();
-                    ctx.data_mut(|d| d.insert_temp(click_id(), (video.id.clone(), video.start, title.clone())));
-                } else {
-                    ui.ctx().open_url(egui::OpenUrl::new_tab(watch_url(video)));
+            if let Some(s) = playing {
+                // the web view covers this rectangle when it can; this is what shows while it cannot (scrolled partly out, covered, starting)
+                *s.seen.borrow_mut() = Some((rect, ui.clip_rect()));
+                let text = match &s.error {
+                    Some(why) => format!("Could not start the player. {why}"),
+                    None => "Playing (the picture is hidden while the list moves or something covers it)".into(),
+                };
+                let at = rect.center_bottom() - vec2(0.0, 14.0);
+                ui.painter().text(at, Align2::CENTER_CENTER, text, FontId::proportional(12.0), Color32::from_rgb(0xe0, 0xe0, 0xe0));
+                ui.horizontal_wrapped(|ui| {
+                    let btn = |t: &str, c: Color32| egui::Button::new(RichText::new(t).color(c)).fill(RAISED);
+                    if ui.add(btn("Larger", BODY)).on_hover_text("Open the bigger player window").clicked() && !v.modal_open {
+                        send(ui.ctx(), Click::Larger);
+                    }
+                    if ui.add(btn("Open in browser", ACCENT)).clicked() {
+                        ui.ctx().open_url(egui::OpenUrl::new_tab(watch_url(video))); // checked by `markdown::filter_open_url` like every link
+                    }
+                    if ui.add(btn("Stop", BODY)).on_hover_text("Stop the video and its sound").clicked() && !v.modal_open {
+                        send(ui.ctx(), Click::Stop);
+                    }
+                });
+                ui.label(RichText::new("Playing contacts YouTube and Google. Over the video the wheel scrolls the video, not the list.").size(11.0).color(MUTED));
+            } else {
+                let hot = resp.hovered();
+                ui.painter().circle_filled(rect.center(), 24.0, Color32::from_black_alpha(if hot { 220 } else { 160 }));
+                let c = rect.center();
+                ui.painter().add(egui::Shape::convex_polygon(vec![c + vec2(-7.0, -11.0), c + vec2(-7.0, 11.0), c + vec2(11.0, 0.0)], Color32::WHITE, Stroke::NONE));
+                let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(if crate::webplayer::SUPPORTED { "Play here" } else { "Open in browser" });
+                resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Play video"));
+                if resp.clicked() && !v.modal_open {
+                    if !crate::webplayer::SUPPORTED {
+                        ui.ctx().open_url(egui::OpenUrl::new_tab(watch_url(video)));
+                    } else if v.inline_ok {
+                        send(ui.ctx(), Click::Inline { post: post.to_string(), video: video.clone(), title: title.clone() });
+                    } else {
+                        send(ui.ctx(), Click::Modal { video: video.clone(), title: title.clone() });
+                    }
                 }
             }
             // a failed thumbnail never spoils the card: it still plays; this line says why there is no picture
@@ -485,5 +612,47 @@ mod tests {
         assert_eq!(bounds((0.0, 0.0), (0.0, 10.0), 1.0), None);
         assert_eq!(bounds((0.0, 0.0), (10.0, 10.0), 0.0), None);
         assert_eq!(bounds((-5.0, -5.0), (10.0, 10.0), 1.0), Some([-5.0, -5.0, 10.0, 10.0]));
+    }
+
+    #[test]
+    fn the_web_view_shows_only_when_the_picture_is_whole_still_and_uncovered() {
+        use egui::{Rect, pos2};
+        let clip = Rect::from_min_max(pos2(0.0, 100.0), pos2(800.0, 600.0));
+        let pic = Rect::from_min_size(pos2(60.0, 200.0), vec2(320.0, 180.0));
+        assert!(shown(pic, clip, Some(pic), &[]));
+        assert!(!shown(pic, clip, None, &[]), "first frame: not yet");
+        assert!(!shown(pic, clip, Some(pic.translate(vec2(0.0, 3.0))), &[]), "moved since last frame (scrolling)");
+        assert!(shown(pic, clip, Some(pic.translate(vec2(0.0, 0.2))), &[]), "sub-pixel noise is still");
+        let high = Rect::from_min_size(pos2(60.0, 102.0), vec2(320.0, 180.0));
+        assert!(!shown(high, clip, Some(high), &[]), "touches the top edge: partly scrolled out");
+        let low = Rect::from_min_size(pos2(60.0, 430.0), vec2(320.0, 180.0));
+        assert!(!shown(low, clip, Some(low), &[]), "partly below the list");
+        let wide = Rect::from_min_size(pos2(500.0, 200.0), vec2(300.0, 180.0));
+        assert!(!shown(wide, clip, Some(wide), &[]), "under the scroll bar");
+        let bar = Rect::from_min_size(pos2(300.0, 150.0), vec2(240.0, 60.0));
+        assert!(!shown(pic, clip, Some(pic), &[bar]), "the hover bar is over it");
+        let far = Rect::from_min_size(pos2(300.0, 500.0), vec2(40.0, 20.0));
+        assert!(shown(pic, clip, Some(pic), &[far]));
+        let none = Rect::from_min_max(pos2(0.0, 0.0), pos2(5.0, 5.0));
+        assert!(!shown(pic, none, Some(pic), &[]), "a list too small to hold it");
+    }
+
+    #[test]
+    fn the_page_time_is_a_bounded_number() {
+        assert_eq!(parse_time("123.456"), Some(123));
+        assert_eq!(parse_time("0"), Some(0));
+        assert_eq!(parse_time(" 59.9 "), Some(59));
+        assert_eq!(parse_time("43200"), Some(43200));
+        for bad in ["", "undefined", "null", "NaN", "inf", "-1", "43201", "1e9", "12;alert(1)", "\"x\"", "0x10"] {
+            assert_eq!(parse_time(bad), None, "{bad}");
+        }
+        let v = Video { id: "dQw4w9WgXcQ".into(), start: parse_time("95.2").unwrap() };
+        assert!(embed_url(&v).ends_with("&start=95"));
+    }
+
+    #[test]
+    fn the_in_place_picture_follows_the_zoom() {
+        // an interface zoom of 1.25: egui point 100 is logical window point 125
+        assert_eq!(bounds((100.0, 40.0), (320.0, 180.0), 1.25), Some([125.0, 50.0, 400.0, 225.0]));
     }
 }
