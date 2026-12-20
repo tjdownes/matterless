@@ -1313,6 +1313,28 @@ fn pictures_to_evict(ready: &[(String, u64)], max: usize, frame: u64, viewing: O
     candidates.into_iter().take(ready.len() - max).map(|(id, _)| id.clone()).collect()
 }
 
+/// Draw a message body, folded behind "Show more" when it is long (see `markdown::should_fold`). Whether a post is expanded is kept
+/// in egui's memory for this session only. The button appears only if something is actually hidden.
+fn folded(ui: &mut egui::Ui, post_id: &str, text: &str, body: impl FnOnce(&mut egui::Ui)) {
+    const FOLDED_HEIGHT: f32 = 260.0;
+    if !markdown::should_fold(text) {
+        return body(ui);
+    }
+    let key = egui::Id::NULL.with(("fold-open", post_id));
+    let open = ui.data(|d| d.get_temp::<bool>(key)).unwrap_or(false);
+    let overflow = if open {
+        let top = ui.cursor().top();
+        body(ui);
+        ui.min_rect().bottom() - top > FOLDED_HEIGHT
+    } else {
+        let out = egui::ScrollArea::vertical().id_salt(("fold", post_id)).max_height(FOLDED_HEIGHT).auto_shrink([false, true]).scroll_source(egui::scroll_area::ScrollSource::NONE).show(ui, body);
+        out.content_size.y > out.inner_rect.height() + 1.0
+    };
+    if overflow && ui.add(egui::Button::new(RichText::new(if open { "Show less" } else { "Show more…" }).size(12.0).color(pal().accent)).frame(false)).clicked() {
+        ui.data_mut(|d| d.insert_temp(key, !open));
+    }
+}
+
 /// The reaction chips under a message: emoji and count, highlighted when I reacted; a click toggles mine.
 fn draw_reactions(ui: &mut egui::Ui, p: &Post, v: &PostView, ask: &mut Vec<String>, action: &mut PostAction) {
     let me = v.me;
@@ -1566,14 +1588,18 @@ fn draw_post(ui: &mut egui::Ui, p: &Post, grouped: bool, v: &PostView, ask: &mut
                     });
                 }
             } else if markdown::is_plain(&p.message) {
-                ui.add(egui::Label::new(RichText::new(&p.message).color(pal().body)).wrap());
+                folded(ui, &p.id, &p.message, |ui| {
+                    ui.add(egui::Label::new(RichText::new(&p.message).color(pal().body)).wrap());
+                });
             } else {
                 let mut cache = v.prepared.borrow_mut();
                 // keyed by post id, valid while the message text is unchanged (an edit with the same length must still re-render)
                 if cache.get(&p.id).is_none_or(|(text, _)| *text != p.message) {
                     cache.insert(p.id.clone(), (p.message.clone(), markdown::prepare(&p.message)));
                 }
-                egui_commonmark::CommonMarkViewer::new().show(ui, &mut v.md.borrow_mut(), &cache[&p.id].1);
+                folded(ui, &p.id, &p.message, |ui| {
+                    egui_commonmark::CommonMarkViewer::new().show(ui, &mut v.md.borrow_mut(), &cache[&p.id].1);
+                });
             }
             if p.edit_at > 0 && !editing_this {
                 ui.label(RichText::new("(edited)").size(11.0).color(pal().faint));
