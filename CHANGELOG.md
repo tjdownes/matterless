@@ -4,6 +4,9 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+### Added (keyboard shortcuts)
+- Alt+Up/Down switch to the previous/next channel; Alt+Shift+Up/Down to the previous/next one with unread messages. Up in an empty message box edits your last message.
+
 ### Added (autocomplete)
 - Typing `@name` or `:emoji` in the message box suggests matches; Up/Down, Tab or Enter to insert, Esc to close.
 
