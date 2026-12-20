@@ -138,6 +138,41 @@ pub fn collapse(ui: &mut egui::Ui, id: Id, open: f32, content: impl FnOnce(&mut 
     ui.allocate_space(rect.size());
 }
 
+/// Notices when exactly one post arrives at the bottom of the open channel (a live message or my own send), so only that row fades in.
+/// Batches (a first load, newer pages, older pages that change nothing at the tail) and channel switches never count.
+#[derive(Default)]
+pub struct Fresh {
+    chan: String,
+    tail: Option<String>,
+    post: Option<(String, f64)>,
+}
+
+impl Fresh {
+    /// Call once per frame with the channel, the last post id and the one before it.
+    pub fn see(&mut self, chan: &str, last: Option<&str>, before_last: Option<&str>, now: f64) {
+        if chan != self.chan {
+            *self = Fresh { chan: chan.to_string(), tail: last.map(str::to_string), post: None };
+        } else if last != self.tail.as_deref() {
+            if self.tail.is_some() && before_last == self.tail.as_deref() && let Some(l) = last {
+                self.post = Some((l.to_string(), now));
+            }
+            self.tail = last.map(str::to_string);
+        }
+    }
+
+    /// The opacity for post `id` this frame (1 for every other post); asks for a repaint while it fades.
+    pub fn alpha(&mut self, ctx: &egui::Context, id: &str, now: f64) -> f32 {
+        let secs = dur(BASE) as f64;
+        match &self.post {
+            Some((p, at)) if p == id && secs > 0.0 && now - at < secs => {
+                ctx.request_repaint();
+                ease_out_cubic(((now - at) / secs) as f32)
+            }
+            _ => 1.0,
+        }
+    }
+}
+
 /// A stable key for `enter` from anything hashable (a channel id, a thread root).
 pub fn key(v: &impl std::hash::Hash) -> u64 {
     use std::hash::Hasher;
@@ -253,6 +288,27 @@ mod tests {
             out.textures_delta.clear();
         }
         assert!(used[0] >= 100.0 && (used[1] - used[0] / 2.0).abs() < 6.0 /* item spacing */ && used[2] == 0.0, "{used:?}");
+    }
+
+    #[test]
+    fn only_a_single_post_at_the_tail_is_fresh() {
+        set_reduced(false);
+        let ctx = egui::Context::default();
+        let mut f = Fresh::default();
+        f.see("c", Some("a"), None, 0.0);
+        f.see("c", Some("b"), Some("a"), 1.0);
+        assert!(f.alpha(&ctx, "b", 1.0) < 0.01 && f.alpha(&ctx, "a", 1.0) == 1.0 && f.alpha(&ctx, "b", 2.0) == 1.0);
+        f.see("c", Some("e"), Some("d"), 3.0); // a batch
+        assert_eq!(f.alpha(&ctx, "e", 3.0), 1.0);
+        f.see("other", Some("x"), Some("w"), 4.0); // another channel
+        f.see("other", Some("y"), Some("x"), 5.0);
+        assert!(f.alpha(&ctx, "y", 5.0) < 0.01);
+        f.see("c", Some("e"), Some("d"), 6.0);
+        assert_eq!(f.alpha(&ctx, "e", 6.0), 1.0);
+        set_reduced(true);
+        f.see("c", Some("f"), Some("e"), 7.0);
+        assert_eq!(f.alpha(&ctx, "f", 7.0), 1.0);
+        set_reduced(false);
     }
 
     #[test]
