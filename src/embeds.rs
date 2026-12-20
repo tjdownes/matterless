@@ -427,29 +427,6 @@ fn picture(ui: &mut egui::Ui, v: &PostView, url: &str, w: i64, h: i64) {
     }
 }
 
-/// The picture of a YouTube card, drawn into `rect`: loaded by itself, but through the server's image proxy only (never from YouTube or
-/// Google directly unless the user clicks "Load directly"). The card works without it. A 4:3 thumbnail has bars above and below the
-/// 16:9 picture: they are cropped. Returns what happened, so the card can show a failure line.
-pub fn thumbnail(ui: &mut egui::Ui, v: &PostView, url: &str, rect: egui::Rect) -> Plan {
-    let plan = plan_for(v, url, true);
-    match &plan {
-        Plan::Show(k) => {
-            v.seen_files.borrow_mut().push(k.clone());
-            if let Some(PicState::Ready(t)) = v.files.get(k) {
-                let uv = egui::Rect::from_min_max(egui::pos2(0.0, 0.125), egui::pos2(1.0, 0.875));
-                egui::Image::new((t.id(), t.resolution_vec2())).uv(uv).corner_radius(8).paint_at(ui, rect);
-            }
-        }
-        Plan::Wait(k) => v.seen_files.borrow_mut().push(k.clone()),
-        Plan::Fetch(k) => {
-            v.seen_files.borrow_mut().push(k.clone());
-            v.want_files.borrow_mut().push((k.clone(), Want::Picture));
-        }
-        _ => {}
-    }
-    plan
-}
-
 fn placeholder(ui: &mut egui::Ui, w: f32, h: f32, text: &str) {
     let (rect, _) = ui.allocate_exact_size(vec2(w, h), Sense::hover());
     ui.painter().rect_filled(rect, CornerRadius::same(8), PANEL);
