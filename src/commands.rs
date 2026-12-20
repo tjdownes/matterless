@@ -146,7 +146,7 @@ impl State {
     /// Suggestions for `/prefix`: the server's list, or the built-ins until it has come.
     pub fn suggest(&self, prefix: &str) -> Vec<(String, String)> {
         let list: Vec<(String, String, String)> = if self.list.is_empty() { BUILTIN.iter().map(|b| (b.to_string(), String::new(), String::new())).collect() } else { self.list.iter().map(|c| (c.trigger.clone(), c.hint.clone(), c.desc.clone())).collect() };
-        complete::suggest_commands(prefix, &list, 8)
+        complete::suggest_commands(prefix, &list, complete::MAX_ROWS)
     }
 }
 
@@ -170,7 +170,7 @@ impl App {
     /// Suggestions for `~prefix` from the channels of this team I am in (public and private).
     pub fn channel_items(&self, prefix: &str) -> Vec<(String, String)> {
         let list: Vec<(String, String)> = self.channels.iter().filter(|c| matches!(c.kind.as_str(), "O" | "P") && api::safe_id(&c.name).is_ok()).map(|c| (c.name.clone(), clean_name(&c.display_name))).collect();
-        complete::suggest_channels(prefix, &list, 6)
+        complete::suggest_channels(prefix, &list, complete::MAX_ROWS)
     }
 
     /// Run `msg` as a command if it is one (returns true: it is on its way and the caller must not send it as a post).
