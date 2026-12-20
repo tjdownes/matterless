@@ -41,7 +41,7 @@ impl App {
             .show(ui.ctx(), |ui| {
                 let width = COLS as f32 * CELL + 16.0;
                 ui.set_width(width);
-                ui.label(RichText::new("Add a reaction").strong().size(15.0));
+                ui.label(RichText::new(if post.is_empty() { "Choose an emoji" } else { "Add a reaction" }).strong().size(15.0));
                 let r = ui.add(egui::TextEdit::singleline(&mut query).hint_text("Search emoji by name").desired_width(width));
                 if std::mem::take(&mut needs_focus) {
                     r.request_focus();
@@ -184,6 +184,7 @@ impl App {
                 }
             });
         match chosen {
+            Some(Pick::Name(name)) if post.is_empty() => self.cstat_emoji_picked(name), // an empty post id: the custom status window asked
             Some(Pick::Name(name)) if valid_emoji_name(&name) => self.toggle_reaction(post, name),
             Some(Pick::Name(_)) => self.status = "That emoji cannot be used as a reaction.".into(),
             None if resp.should_close() => {}
