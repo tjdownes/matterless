@@ -7,7 +7,9 @@
 //! destroyed when the video stops, the channel or team changes, or the user signs out. One web view at a time.
 //! macOS only (WKWebView through `wry`); elsewhere `SUPPORTED` is false and a card's click opens the browser.
 
-use crate::youtube::{self, Video};
+#[cfg(target_os = "macos")]
+use crate::youtube;
+use crate::youtube::Video;
 
 #[cfg(target_os = "macos")]
 pub const SUPPORTED: bool = true;
@@ -20,6 +22,7 @@ pub const SUPPORTED: bool = false;
 const REFERER: &str = "https://github.com/tjdownes/matterless";
 
 /// What the app wants of the web view this frame.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))] // the web view exists on macOS only
 pub enum Place<'a> {
     /// No web view: destroy it.
     Gone,
