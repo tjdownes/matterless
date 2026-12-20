@@ -563,6 +563,8 @@ struct App {
     thread_heights: rowcache::Heights,
     /// Keeps the first visible message in place when rows above it are re-measured.
     anchor: rowcache::Anchor,
+    /// The channel list ended last frame at its bottom (a cold list then lays out its newest rows first).
+    list_at_bottom: bool,
     /// The one post that just arrived at the bottom, for its fade-in (`motion::Fresh`).
     fresh: motion::Fresh,
     /// Live connection attempts in a row that failed; the banner shows from `desktop::FAILS_BEFORE_BANNER` on.
@@ -919,6 +921,7 @@ impl App {
             row_heights: Default::default(),
             thread_heights: Default::default(),
             anchor: Default::default(),
+            list_at_bottom: true,
             fresh: motion::Fresh::default(),
             ws_fails: 0,
             announce: Default::default(),
@@ -1739,6 +1742,7 @@ impl App {
         self.posts.clear();
         self.row_heights.clear();
         self.anchor.reset();
+        self.list_at_bottom = true;
         self.prepared.borrow_mut().clear();
         self.guard.borrow_mut().clear();
         self.more_history = false;
@@ -3810,12 +3814,17 @@ impl App {
                         }
                         let mut prev: Option<&Post> = None;
                         // Same cull as the channel list: replies far outside the view are a gap of their measured height.
-                        let (clip, th_heights) = (ui.clip_rect(), &mut self.thread_heights);
+                        let (mut clip, th_heights) = (ui.clip_rect(), &mut self.thread_heights);
+                        let width = ui.available_width();
+                        let visible = || th.posts.iter().filter(|p| !p.is_system());
+                        if th_heights.is_empty() {
+                            clip = rowcache::bottom_window(clip, ui.cursor().top(), visible(), width); // a thread opens at its newest reply
+                        }
                         let keep_all = th.posts.len() < a11y::KEEP_ALL_ROWS && a11y::tree_on(ui.ctx());
                         let margin = if th_heights.begin(ui.available_width(), keep_all) { rowcache::MARGIN_RESIZING } else { rowcache::MARGIN };
-                        for p in th.posts.iter().filter(|p| !p.is_system()) {
+                        for p in visible() {
                             let row_top = ui.cursor().top();
-                            if let Some(h) = th_heights.gap(&p.id, row_top, clip, margin) {
+                            if let Some(h) = th_heights.gap(&p.id, row_top, clip, margin, || rowcache::estimate(p, width)) {
                                 ui.allocate_space(vec2(1.0, (h - ui.spacing().item_spacing.y).max(0.0))); // allocate_space adds item spacing itself
                                 prev = Some(p);
                                 continue;
@@ -4156,7 +4165,12 @@ impl App {
                 }
                 let mut prev: Option<&Post> = None;
                 // Laying out formatted text is not free: rows well outside the visible area are replaced by a gap of their last known height.
-                let clip = ui.clip_rect();
+                let mut clip = ui.clip_rect();
+                let width = ui.available_width();
+                // A cold list that sticks to the bottom (a channel just opened) starts from its newest rows, with the rest estimated.
+                if self.row_heights.is_empty() && self.list_at_bottom {
+                    clip = rowcache::bottom_window(clip, ui.cursor().top(), shown.iter().copied(), width);
+                }
                 // A width change keeps the old heights as estimates: only rows near the view are measured again (see `rowcache`).
                 let keep_all = shown.len() < a11y::KEEP_ALL_ROWS && a11y::tree_on(ui.ctx());
                 let margin = if self.row_heights.begin(ui.available_width(), keep_all) { rowcache::MARGIN_RESIZING } else { rowcache::MARGIN };
@@ -4170,8 +4184,9 @@ impl App {
                     if let Some(d) = self.anchor.shift(&p.id, row_top - content_top) {
                         shift = d;
                     }
-                    if scroll_to != Some(p.id.as_str())
-                        && let Some(h) = self.row_heights.gap(&p.id, row_top, clip, margin)
+                    let wanted = scroll_to == Some(p.id.as_str()) || (line_at == Some(n) && self.unread_state.scroll); // a jump needs its row drawn
+                    if !wanted
+                        && let Some(h) = self.row_heights.gap(&p.id, row_top, clip, margin, || rowcache::estimate(p, width))
                     {
                         ui.allocate_space(vec2(1.0, (h - ui.spacing().item_spacing.y).max(0.0))); // allocate_space adds item spacing itself
                         prev = Some(p);
@@ -4223,6 +4238,7 @@ impl App {
             ui.ctx().data_mut(|d| d.insert_temp(egui::Id::NULL.with("t_list"), (scroll.inner_rect, scroll.state.unclamped_offset().y, scroll.content_size.y))); // the bounce test reads it
             // with a "New messages" line, a way back down once the list is not at the bottom
             let at_bottom = scroll.state.unclamped_offset().y + scroll.inner_rect.height() >= scroll.content_size.y - 8.0;
+            self.list_at_bottom = at_bottom;
             if shift.abs() > 0.5 && !at_bottom && !jumped {
                 self.anchor.fix = Some((scroll.state.unclamped_offset().y + shift).max(0.0));
                 ui.ctx().request_repaint();

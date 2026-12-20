@@ -185,6 +185,52 @@ fn resize_lays_out_only_nearby_rows() {
     }
 }
 
+/// The first frame of a channel (no row measured yet) lays out the newest rows only, not every loaded one, and the view is at the bottom.
+#[test]
+fn cold_channel_lays_out_only_the_newest_rows() {
+    for posts in [500usize, 3000] {
+        let ctx = egui::Context::default();
+        let mut app = app_with(&ctx, posts);
+        frame(&ctx, &mut app, 1.0, 1280.0);
+        assert!(app.row_heights.total <= 70, "{posts} posts: {} rows laid out in the first frame", app.row_heights.total);
+        for k in 1..4 {
+            frame(&ctx, &mut app, 1.0 + 0.016 * k as f64, 1280.0);
+        }
+        let last = app.posts.last().unwrap().id.clone();
+        assert!(app.row_heights.get(&last).is_some(), "the newest post is on screen");
+        let (rect, off, h): (egui::Rect, f32, f32) = ctx.data(|d| d.get_temp(egui::Id::NULL.with("t_list"))).expect("the list was drawn");
+        assert!(off + rect.height() >= h - 8.0, "{posts} posts: the list ends at the bottom ({off} + {} of {h})", rect.height());
+    }
+}
+
+/// A channel that opens with unread messages still scrolls to the "New messages" line when its row was never measured (cold list).
+#[test]
+fn cold_channel_still_jumps_to_the_unread_line() {
+    let ctx = egui::Context::default();
+    let mut app = app_with(&ctx, 500);
+    app.unread_state.line = Some(unread::Line { boundary: 1_700_000_000_000 + 99 * 40_000, mine: true });
+    app.unread_state.scroll = true;
+    for k in 0..5 {
+        frame(&ctx, &mut app, 1.0 + 0.016 * k as f64, 1280.0);
+    }
+    assert!(!app.unread_state.scroll, "the line was drawn");
+    let (rect, off, h): (egui::Rect, f32, f32) = ctx.data(|d| d.get_temp(egui::Id::NULL.with("t_list"))).expect("the list was drawn");
+    assert!(off + rect.height() < h - 1000.0, "the view went to the line, not the bottom ({off} + {} of {h})", rect.height());
+    assert!(app.row_heights.get(&id("p", 100)).is_some(), "the row after the line is on screen");
+}
+
+/// A thread opens at its newest reply and lays out only those first.
+#[test]
+fn cold_thread_lays_out_only_the_newest_replies() {
+    let ctx = egui::Context::default();
+    let mut app = app_with(&ctx, 20);
+    frame(&ctx, &mut app, 0.9, 1280.0);
+    thread_panel(&mut app, 1000);
+    let before = app.thread_heights.total;
+    frame(&ctx, &mut app, 1.0, 1280.0);
+    assert!(app.thread_heights.total - before <= 70, "{} replies laid out in the first frame", app.thread_heights.total - before);
+}
+
 /// The thread panel lays out only replies near the view, however many are loaded.
 #[test]
 fn thread_lays_out_only_nearby_replies() {
@@ -727,7 +773,7 @@ fn perf_cold_rows() {
         let ctx = egui::Context::default();
         let mut app = app_with(&ctx, posts);
         let ms = frame(&ctx, &mut app, 1.0, 1280.0);
-        let first = app.row_heights.laid;
+        let first = app.row_heights.total;
         let ms2 = frame(&ctx, &mut app, 1.016, 1280.0);
         println!("cold channel of {posts} posts: first frame {ms:.1} ms laid out {first} rows; second {ms2:.1} ms laid out {}", app.row_heights.laid);
     }

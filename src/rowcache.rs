@@ -24,6 +24,8 @@ pub struct Heights {
     all: bool,
     /// Rows laid out (not culled) since the last `begin`; the regression test and the benchmark read it.
     pub laid: usize,
+    /// Rows laid out since the start, over every pass of every frame (the cold-frame test counts the first frame's work).
+    pub total: usize,
 }
 
 impl Heights {
@@ -36,9 +38,10 @@ impl Heights {
         moved
     }
 
-    /// `Some(height)` when the row at `top` is far enough outside `clip` to be replaced by a gap of that height.
-    pub fn gap(&self, id: &str, top: f32, clip: egui::Rect, margin: f32) -> Option<f32> {
-        let h = *self.map.get(id)?;
+    /// `Some(height)` when the row at `top` is far enough outside `clip` to be replaced by a gap: its measured height, or `est()` when
+    /// it was never measured (so the first frame of a channel does not lay out every row).
+    pub fn gap(&self, id: &str, top: f32, clip: egui::Rect, margin: f32, est: impl FnOnce() -> f32) -> Option<f32> {
+        let h = self.map.get(id).copied().unwrap_or_else(est);
         (!self.all && (top + h < clip.top() - margin || top > clip.bottom() + margin)).then_some(h)
     }
 
@@ -49,6 +52,7 @@ impl Heights {
 
     pub fn insert(&mut self, id: String, h: f32) {
         self.laid += 1;
+        self.total += 1;
         self.map.insert(id, h);
     }
 
@@ -56,10 +60,30 @@ impl Heights {
         self.map.remove(id);
     }
 
+    /// Nothing measured yet: a channel or thread just opened.
+    pub fn is_empty(&self) -> bool {
+        self.map.is_empty()
+    }
+
     pub fn clear(&mut self) {
         self.map.clear();
         self.width = 0.0;
     }
+}
+
+/// A row's height before anyone measured it, in points, from its text and attachments. It leans low on purpose: the window of rows laid out
+/// from the bottom of a cold list is chosen by these numbers, and real rows that are taller than their estimate only cover more.
+pub fn estimate(p: &crate::api::Post, width: f32) -> f32 {
+    let per_line = (width / 7.0).max(20.0) as usize; // characters per wrapped line (a glyph is 7 points or more)
+    let lines = p.message.split('\n').map(|l| l.len().div_ceil(per_line).max(1)).sum::<usize>().min(100);
+    30.0 + 17.0 * lines as f32 + 40.0 * p.metadata.files.len() as f32
+}
+
+/// The window a cold list that sticks to the bottom lays out: the last `clip.height()` points of the estimated content, so the newest
+/// rows come first. `top` is where the first row starts.
+pub fn bottom_window<'a>(clip: egui::Rect, top: f32, posts: impl Iterator<Item = &'a crate::api::Post>, width: f32) -> egui::Rect {
+    let total: f32 = posts.map(|p| estimate(p, width)).sum();
+    egui::Rect::from_min_size(egui::pos2(clip.left(), top + total - clip.height()), clip.size())
 }
 
 /// Keeps the first visible row where it is when rows above it change height (a stale estimate was replaced by a measurement).
@@ -96,12 +120,13 @@ mod tests {
     fn gap_only_outside_margin_and_only_when_measured() {
         let clip = egui::Rect::from_min_max(egui::pos2(0.0, 1000.0), egui::pos2(100.0, 1600.0));
         let mut h = Heights::default();
-        assert_eq!(h.gap("a", 0.0, clip, MARGIN), None, "unmeasured rows are laid out");
+        assert_eq!(h.gap("a", 0.0, clip, MARGIN, || 50.0), Some(50.0), "unmeasured rows far from the view are an estimate");
+        assert_eq!(h.gap("a", 900.0, clip, MARGIN, || 50.0), None, "unmeasured rows near the view are laid out");
         h.insert("a".into(), 50.0);
-        assert_eq!(h.gap("a", 0.0, clip, MARGIN), Some(50.0));
-        assert_eq!(h.gap("a", 700.0, clip, MARGIN), None, "within the margin above the view");
-        assert_eq!(h.gap("a", 2100.0, clip, MARGIN), Some(50.0));
-        assert_eq!(h.gap("a", 2100.0, clip, 600.0), None);
+        assert_eq!(h.gap("a", 0.0, clip, MARGIN, || 99.0), Some(50.0));
+        assert_eq!(h.gap("a", 700.0, clip, MARGIN, || 99.0), None, "within the margin above the view");
+        assert_eq!(h.gap("a", 2100.0, clip, MARGIN, || 99.0), Some(50.0));
+        assert_eq!(h.gap("a", 2100.0, clip, 600.0, || 99.0), None);
     }
 
     #[test]
@@ -110,7 +135,7 @@ mod tests {
         let mut h = Heights::default();
         h.begin(800.0, true);
         h.insert("a".into(), 50.0);
-        assert_eq!(h.gap("a", 5000.0, clip, MARGIN), None);
+        assert_eq!(h.gap("a", 5000.0, clip, MARGIN, || 99.0), None);
     }
 
     #[test]
