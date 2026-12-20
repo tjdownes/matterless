@@ -786,6 +786,10 @@ impl App {
         }
     }
 
+    pub(crate) fn demo_cat(&mut self, delete: bool) {
+        self.cats_dialog(if delete { DlgKind::Delete("c1".into()) } else { DlgKind::New }, "Projects".into(), if delete { String::new() } else { "Projects".into() });
+    }
+
     fn cats_dialog(&mut self, kind: DlgKind, name: String, text: String) {
         if !self.other_windows() {
             self.cats.dialog = Some(CatDlg { kind, name, text, focus: true });
@@ -836,49 +840,55 @@ impl App {
         let Some(mut d) = self.cats.dialog.take() else { return };
         let mut decision = None;
         let mut problem: Option<&'static str> = None;
-        crate::motion::modal(ui.ctx(), ui.make_persistent_id("cat_dialog"))
-            .frame(egui::Frame::new().fill(pal().panel).stroke(Stroke::new(1.0, pal().border)).corner_radius(12).inner_margin(Margin::same(16)))
-            .show(ui.ctx(), |ui| {
-                ui.set_width(320.0);
+        let title = match d.kind {
+            DlgKind::Delete(_) => "Delete category",
+            DlgKind::New => "New category",
+            DlgKind::Rename(_) => "Rename category",
+        };
+        let dirty = match d.kind {
+            DlgKind::New => !d.text.trim().is_empty(),
+            DlgKind::Rename(_) => d.text.trim() != d.name.trim(),
+            DlgKind::Delete(_) => false,
+        };
+        let out = crate::dialog::Dialog::new("cat_dialog", title).keep_on_backdrop().dirty(dirty).actions().show(ui, |ui, dlg| {
+            dlg.body(ui, |ui, _| {
                 if let DlgKind::Delete(_) = d.kind {
-                    ui.label(RichText::new("Delete category").strong().size(16.0));
-                    ui.add_space(6.0);
-                    ui.add(egui::Label::new(RichText::new(format!("Delete \"{}\"? Its channels move back to Channels or Direct messages. Nothing else is deleted.", d.name)).color(pal().muted)).wrap());
+                    ui.add(egui::Label::new(crate::kit::muted(&format!("Delete \"{}\"? Its channels move back to Channels or Direct messages. Nothing else is deleted.", d.name))).wrap());
                 } else {
-                    ui.label(RichText::new(if matches!(d.kind, DlgKind::New) { "New category" } else { "Rename category" }).strong().size(16.0));
-                    ui.add_space(6.0);
-                    let r = ui.add(egui::TextEdit::singleline(&mut d.text).char_limit(NAME_INPUT).hint_text("Category name").desired_width(f32::INFINITY));
+                    let own = if let DlgKind::Rename(id) = &d.kind { Some(id.as_str()) } else { None };
+                    problem = name_error(&d.text, &self.cats.list, own, &self.cats.pending_names());
+                    let note = if d.text.trim().is_empty() { String::new() } else { problem.map_or_else(|| format!("{}/{NAME_INPUT}", d.text.trim().chars().count()), String::from) };
+                    let shown = problem.filter(|_| !d.text.trim().is_empty()).unwrap_or("");
+                    let r = crate::kit::Field::new("Category name", &mut d.text).max(NAME_INPUT).hint("Category name").help(&note).error(shown).show(ui);
+                    problem = name_error(&d.text, &self.cats.list, own, &self.cats.pending_names()); // again: the text of this frame decides Enter and the button
                     if std::mem::take(&mut d.focus) {
                         r.request_focus();
                     }
-                    let own = if let DlgKind::Rename(id) = &d.kind { Some(id.as_str()) } else { None };
-                    problem = name_error(&d.text, &self.cats.list, own, &self.cats.pending_names());
-                    let note = problem.map_or_else(|| format!("{}/{NAME_INPUT}", d.text.trim().chars().count()), String::from);
-                    ui.label(RichText::new(note).size(12.0).color(if problem.is_some() && !d.text.trim().is_empty() { pal().error_dialog } else { pal().faint }));
                     if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) && problem.is_none() {
                         decision = Some(true);
                     }
                 }
-                ui.add_space(10.0);
-                ui.horizontal(|ui| {
-                    if ui.button("Cancel").clicked() {
-                        decision = Some(false);
-                    }
-                    let (label, ok) = match d.kind {
-                        DlgKind::Delete(_) => ("Delete", true),
-                        DlgKind::New => ("Create", problem.is_none()),
-                        DlgKind::Rename(_) => ("Rename", problem.is_none()),
-                    };
-                    if ui.add_enabled(ok, egui::Button::new(RichText::new(label).color(pal().on_accent).strong()).fill(pal().accent)).clicked() {
-                        decision = Some(true);
-                    }
-                });
             });
+            dlg.footer(ui, |ui| {
+                let (label, ok) = match d.kind {
+                    DlgKind::Delete(_) => ("Delete", true),
+                    DlgKind::New => ("Create", problem.is_none()),
+                    DlgKind::Rename(_) => ("Rename", problem.is_none()),
+                };
+                let go = if matches!(d.kind, DlgKind::Delete(_)) { crate::kit::danger(ui, label, ok) } else { crate::kit::primary(ui, label, ok) };
+                if go {
+                    decision = Some(true);
+                }
+                if crate::kit::secondary(ui, "Cancel", true) {
+                    decision = Some(false);
+                }
+            });
+        });
         match decision {
             Some(true) if !self.cats_edit_ok() => self.cats.dialog = Some(d), // keep what was typed
             Some(true) => self.cats_confirm(d),
             Some(false) => {}
-            None if ui.input(|i| i.key_pressed(egui::Key::Escape)) => {}
+            None if out.close => {}
             None => self.cats.dialog = Some(d),
         }
     }

@@ -396,58 +396,52 @@ impl App {
         let recent = self.cstat.recent.clone();
         let (mut save, mut pick, mut cancel) = (false, false, false);
         let picking = self.picker.is_some();
-        let resp = crate::motion::modal(ui.ctx(), ui.make_persistent_id("custom-status"))
-            .frame(egui::Frame::new().fill(pal().panel).stroke(Stroke::new(1.0, pal().border)).corner_radius(12).inner_margin(Margin::same(20)))
-            .show(ui.ctx(), |ui| {
-                ui.set_width(380.0);
-                ui.label(RichText::new("Set a custom status").size(18.0).strong());
-                ui.add_space(8.0);
+        let (e0, t0) = self.my_custom().map(|c| (c.emoji.clone(), c.text.clone())).unwrap_or_default();
+        let dirty = d.emoji != e0 || d.text.trim() != t0.trim();
+        let resp = crate::dialog::Dialog::new("custom-status", "Set a custom status").keep_on_backdrop().dirty(dirty).actions().show(ui, |ui, dlg| {
+            dlg.body(ui, |ui, _| {
+                ui.label(crate::kit::caption("Status"));
                 ui.horizontal(|ui| {
                     let g = glyph(&d.emoji);
                     let label = if g.is_empty() { if d.emoji.is_empty() { "🙂".to_string() } else { format!(":{}:", d.emoji) } } else { g.to_string() };
-                    if ui.add_enabled(!d.saving, egui::Button::new(RichText::new(label).size(18.0))).on_hover_text("Choose an emoji").clicked() {
+                    if ui.add_enabled(!d.saving, egui::Button::new(RichText::new(label).size(18.0)).min_size(vec2(32.0, 32.0))).on_hover_text("Choose an emoji").clicked() {
                         pick = true;
                     }
-                    let r = ui.add_enabled(!d.saving, egui::TextEdit::singleline(&mut d.text).char_limit(TEXT_MAX).hint_text("What's your status?").desired_width(300.0));
+                    let r = crate::kit::Field::new("", &mut d.text).hint("What's your status?").max(TEXT_MAX).enabled(!d.saving).show(ui);
                     if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) && !d.saving {
                         save = true;
                     }
                 });
-                ui.add_space(6.0);
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("Clear after").color(pal().muted));
-                    egui::ComboBox::from_id_salt("custom-status-clear").selected_text(d.clear.label()).show_ui(ui, |ui| {
-                        for c in Clear::ALL {
-                            ui.selectable_value(&mut d.clear, c, c.label());
-                        }
-                    });
+                ui.label(crate::kit::caption("Clear after"));
+                egui::ComboBox::from_id_salt("custom-status-clear").selected_text(d.clear.label()).show_ui(ui, |ui| {
+                    for c in Clear::ALL {
+                        ui.selectable_value(&mut d.clear, c, c.label());
+                    }
                 });
                 if !recent.is_empty() {
-                    ui.add_space(6.0);
-                    ui.label(RichText::new("Recent").size(12.0).color(pal().faint));
+                    crate::kit::section_header(ui, "Recent");
                     for (e, t) in &recent {
                         let l = [glyph(e), t.as_str()].iter().filter(|s| !s.is_empty()).copied().collect::<Vec<_>>().join(" ");
-                        if ui.add_enabled(!d.saving, egui::Button::new(l).frame(false)).clicked() {
+                        if crate::kit::list_row(ui, &l, 36.0, false, |ui, row| row.text(ui, |ui| drop(ui.add(egui::Label::new(l.as_str()).truncate())))).clicked() && !d.saving {
                             d.emoji = e.clone();
                             d.text = t.clone();
                         }
                     }
                 }
                 if !d.error.is_empty() {
-                    ui.add_space(4.0);
-                    ui.colored_label(pal().error, &d.error);
+                    crate::kit::banner(ui, crate::kit::Tone::Error, &d.error);
                 }
-                ui.add_space(10.0);
-                ui.horizontal(|ui| {
-                    let ok = !d.saving && (!d.text.trim().is_empty() || !d.emoji.is_empty());
-                    if ui.add_enabled(ok, egui::Button::new(RichText::new(if d.saving { "Saving…" } else { "Set status" }).color(pal().on_accent).strong()).fill(pal().accent)).clicked() {
-                        save = true;
-                    }
-                    if ui.add_enabled(!d.saving, egui::Button::new("Cancel")).clicked() {
-                        cancel = true;
-                    }
-                });
             });
+            dlg.footer(ui, |ui| {
+                let ok = !d.saving && (!d.text.trim().is_empty() || !d.emoji.is_empty());
+                if crate::kit::primary(ui, if d.saving { "Saving…" } else { "Set status" }, ok) {
+                    save = true;
+                }
+                if crate::kit::secondary(ui, "Cancel", !d.saving) {
+                    cancel = true;
+                }
+            });
+        });
         if pick {
             self.picker = Some((PickFor::Status, String::new(), true));
         }
@@ -462,7 +456,7 @@ impl App {
             }
         }
         // Esc while the picker is open closes the picker only; a save in flight keeps the window until it answers
-        if !cancel && (d.saving || picking || pick || !resp.should_close()) {
+        if !cancel && (d.saving || picking || pick || !resp.close) {
             self.cstat.dialog = Some(d);
         }
     }

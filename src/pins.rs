@@ -375,7 +375,7 @@ impl App {
             }
             let mut out = Out::default();
             let title = d.title.clone();
-            let (closed, _) = settings::shell_sized(ui, if saved { "saved-list" } else { "pinned-list" }, &title, egui::vec2(1000.0, 760.0), |ui, _| self.panel(ui, &mut d, top && !(both && !saved), &mut out));
+            let (closed, _) = settings::shell_sized(ui, if saved { "saved-list" } else { "pinned-list" }, &title, crate::dialog::Size::Xl, |ui, _| self.panel(ui, &mut d, top && !(both && !saved), &mut out));
             for id in std::mem::take(&mut out.ask) {
                 self.lookup(&id);
             }

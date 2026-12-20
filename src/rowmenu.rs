@@ -523,21 +523,18 @@ impl App {
     pub fn read_confirm_ui(&mut self, ui: &mut egui::Ui) {
         let Some((title, ids, total)) = self.rows.confirm_read.take() else { return };
         let (mut go, mut cancel) = (false, false);
-        let resp = crate::motion::modal(ui.ctx(), ui.make_persistent_id("confirm_read"))
-            .frame(egui::Frame::new().fill(pal().panel).stroke(Stroke::new(1.0, pal().border)).corner_radius(12).inner_margin(Margin::same(16)))
-            .show(ui.ctx(), |ui| {
-                ui.set_width(380.0);
-                ui.label(RichText::new(format!("Mark {} channels as read?", ids.len())).strong().size(16.0));
-                ui.label(RichText::new(format!("Every unread channel in {} loses its unread mark. You can mark one unread again from its menu.", clean_to(&title, 40))).color(pal().muted));
-                ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    cancel = ui.button("Cancel").clicked();
-                    go = ui.button(RichText::new("Mark as read").strong()).clicked();
-                });
+        let resp = crate::dialog::Dialog::new("confirm_read", &format!("Mark {} channels as read?", ids.len())).actions().show(ui, |ui, dlg| {
+            dlg.body(ui, |ui, _| {
+                ui.label(crate::kit::muted(&format!("Every unread channel in {} loses its unread mark. You can mark one unread again from its menu.", clean_to(&title, 40))));
             });
+            dlg.footer(ui, |ui| {
+                go = crate::kit::primary(ui, "Mark as read", true);
+                cancel = crate::kit::secondary(ui, "Cancel", true);
+            });
+        });
         if go {
             self.mark_all_read(ids, total);
-        } else if !cancel && !resp.should_close() {
+        } else if !cancel && !resp.close {
             self.rows.confirm_read = Some((title, ids, total));
         }
     }

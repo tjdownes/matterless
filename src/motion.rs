@@ -110,7 +110,7 @@ pub fn modal(ctx: &egui::Context, id: Id) -> egui::Modal {
     let area = egui::Modal::default_area(id).anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, (1.0 - t) * 8.0));
     let mut m = egui::Modal::new(id).area(area);
     // every large dialog (Settings, Admin, Saved, Pinned, ...) goes through here, so they all dim the same; black on the white theme needs less
-    let top = if ctx.theme() == egui::Theme::Dark { 110.0 } else { 70.0 };
+    let top = if ctx.theme() == egui::Theme::Dark { 150.0 } else { 70.0 };
     m.backdrop_color = egui::Color32::from_black_alpha((top * t) as u8);
     m
 }
