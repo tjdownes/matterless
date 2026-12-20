@@ -4,6 +4,10 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+### Added (search parity, spec 047)
+- Search window: matched words are highlighted in each result (case-insensitive, whole words, `word*` prefixes, safe for emoji, combining marks and `İ`); "Load more" pages through up to 200 results; `from:` and `in:` suggestions (people from the server, channels you are in; click or Tab); a hint line with the operators and a warning for a bad `on:`/`before:`/`after:` date; the toggle "Include other teams and archived channels" (`POST /posts/search` with `include_deleted_channels`).
+- The last 10 searches are remembered (config file, `recent_searches`, plain text, 256 characters each) and shown as chips when the box is empty, with Clear.
+- New module `src/searchq.rs` (pure logic with unit tests). Searches now run on their own thread.
 ### Added (settings and light theme)
 - Settings window (button next to Alerts at the bottom of the sidebar, or Cmd/Ctrl+,): Display (dark, light or follow system theme; 12-hour, 24-hour or follow-system clock; standard or compact message spacing; time on every message) and Notifications (an app-wide mode and an optional sound). Saved in the config file; older config files still load.
 - The app-wide mode sits on top of the account and per-channel notification rules: "As my account is set" changes nothing, "All messages" also notifies for ordinary messages but never in a muted channel, in a channel whose own level you set, or for your own posts, and "Nothing" silences desktop notifications everywhere (unread badges are unaffected).
