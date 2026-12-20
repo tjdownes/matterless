@@ -62,6 +62,8 @@ pub struct Settings {
     #[serde(deserialize_with = "lenient")]
     pub notify: NotifyMode,
     pub sound: bool,
+    /// Experimental, off by default: use the server's sidebar categories (reads them and writes changes back to the server).
+    pub server_categories: bool,
     /// Do not keep unsent drafts on the disk (off by default: drafts are kept between runs, see `store::Drafts`).
     pub forget_drafts: bool,
 }
@@ -296,6 +298,8 @@ pub fn show(host: &egui::Ui, s: &mut Settings, tab: &mut Tab) -> (bool, bool) {
                     changed |= choice(ui, "Clock", &mut s.clock, &[(Clock::System, "Follow system"), (Clock::H12, "12-hour"), (Clock::H24, "24-hour")]);
                     changed |= choice(ui, "Message density", &mut s.density, &[(Density::Standard, "Standard"), (Density::Compact, "Compact")]);
                     changed |= ui.checkbox(&mut s.always_timestamps, "Show the time on every message").changed();
+                    changed |= ui.checkbox(&mut s.server_categories, "Use my server's sidebar categories (experimental)").changed();
+                    ui.label(RichText::new("Shows the categories you set in Mattermost, and writes changes you make here (fold, sort, move, create, rename, delete, order) back to your account on the server. Not yet tested against every server. Off: the app's own grouping, and nothing is read or written.").size(12.0).color(p.faint));
                     let mut keep = !s.forget_drafts;
                     if ui.checkbox(&mut keep, "Keep drafts between runs").on_hover_text("Unsent text is saved in your settings file. Off: it is never written, and what was saved is deleted. It is also not kept when \"Stay signed in\" is off.").changed() {
                         s.forget_drafts = !keep;
