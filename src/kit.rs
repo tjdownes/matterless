@@ -310,11 +310,24 @@ pub fn middle(s: &str, max: usize) -> String {
     format!("{}…{}", s.chars().take(head).collect::<String>(), s.chars().skip(n - tail).collect::<String>())
 }
 
-/// Ask for the keyboard focus only when nothing has it (a dialog that just opened), so Tab can leave the box.
-pub fn focus_if_free(ui: &egui::Ui, r: &Response) {
-    if ui.memory(|m| m.focused().is_none()) {
+/// A box that takes the keyboard focus when its dialog opens (`first`: `Parts::first_frame`), even from the message box behind it, so the
+/// first keystroke lands here; on later frames it asks only if nothing has the focus, so Tab can leave it.
+pub fn focus_open(ui: &egui::Ui, r: &Response, first: bool) {
+    if first {
+        ui.memory_mut(|m| {
+            if let Some(old) = m.focused() {
+                m.surrender_focus(old);
+            }
+        });
+        r.request_focus();
+    } else if ui.memory(|m| m.focused().is_none()) {
         r.request_focus();
     }
+}
+
+/// A list's scroll area, back at the top on the first frame of an opening.
+pub fn scroll_top(area: egui::ScrollArea, first: bool) -> egui::ScrollArea {
+    if first { area.vertical_scroll_offset(0.0) } else { area }
 }
 
 /// A small heading between blocks of a dialog body.
@@ -381,8 +394,7 @@ mod tests {
                 ui.set_width(400.0);
                 list_row(ui, "row", 44.0, false, |ui, row| {
                     row.actions(ui, |ui| {
-                        let r = secondary(ui, "Join", true);
-                        let _ = r;
+                        secondary(ui, "Join", true);
                         button_left = ui.min_rect().left();
                     });
                     row.text(ui, |ui| {

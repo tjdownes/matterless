@@ -396,7 +396,9 @@ impl App {
         let recent = self.cstat.recent.clone();
         let (mut save, mut pick, mut cancel) = (false, false, false);
         let picking = self.picker.is_some();
-        let resp = crate::dialog::Dialog::new("custom-status", "Set a custom status").keep_on_backdrop().actions().show(ui, |ui, dlg| {
+        let (e0, t0) = self.my_custom().map(|c| (c.emoji.clone(), c.text.clone())).unwrap_or_default();
+        let dirty = d.emoji != e0 || d.text.trim() != t0.trim();
+        let resp = crate::dialog::Dialog::new("custom-status", "Set a custom status").keep_on_backdrop().dirty(dirty).actions().show(ui, |ui, dlg| {
             dlg.body(ui, |ui, _| {
                 ui.label(crate::kit::caption("Status"));
                 ui.horizontal(|ui| {

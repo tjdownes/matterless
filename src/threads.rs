@@ -364,6 +364,7 @@ impl App {
         let t = &self.threads;
         let title = if t.badge() > 0 { format!("Threads ({} unread)", t.badge()) } else { "Threads".to_string() };
         let resp = crate::dialog::Dialog::new("threads-list", &title).size(crate::dialog::Size::Large).actions().show(ui, |ui, dlg| {
+            let first = dlg.first_frame;
             dlg.body(ui, |ui, area| {
                 if t.disabled {
                     crate::kit::empty_state(ui, crate::icons::Icon::Threads, "Your server does not use collapsed reply threads");
@@ -374,7 +375,7 @@ impl App {
                 } else if t.rows.is_empty() {
                     crate::kit::empty_state(ui, crate::icons::Icon::Threads, "You follow no threads. Open a thread and click Follow, or reply in one.");
                 } else {
-                    egui::ScrollArea::vertical().max_height(crate::kit::list_height(ui, if t.error.is_some() { crate::kit::BANNER_H } else { 0.0 }).min(area.y)).auto_shrink([false, true]).show(ui, |ui| {
+                    crate::kit::scroll_top(egui::ScrollArea::vertical().max_height(crate::kit::list_height(ui, if t.error.is_some() { crate::kit::BANNER_H } else { 0.0 }).min(area.y)).auto_shrink([false, true]), first).show(ui, |ui| {
                         for r in &t.rows {
                             let who = self.names.get(&r.author).map_or_else(|| "…".to_string(), |n| clean_name(n));
                             let chan = self.channels.iter().find(|c| c.id == r.channel).map_or_else(|| "another channel".to_string(), |c| clean_name(&self.label(c)));

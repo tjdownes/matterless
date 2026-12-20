@@ -100,7 +100,7 @@ impl App {
                 }
                 ui.add_space(4.0);
 
-                let height = (ui.available_height() - 26.0).max(120.0); // what the dialog leaves (it is as high as the window allows)
+                let height = (ui.available_height() - 26.0).max(60.0); // what the dialog leaves (it is as high as the window allows)
                 let mut area = egui::ScrollArea::vertical().max_height(height).auto_shrink([false, false]);
                 // a different query is a different list: start it at the top (browsing and searching share one scroll position)
                 let qid = ui.make_persistent_id("picker-last-query");

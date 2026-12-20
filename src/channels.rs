@@ -65,7 +65,7 @@ pub(crate) fn next_seq() -> u64 {
 /// The word to type to archive a channel: its name, or `ARCHIVE` when the name is empty or has characters nobody can see or type.
 pub(crate) fn confirm_word(name: &str) -> String {
     let n = name.trim();
-    let odd = |c: char| c.is_control() || matches!(c, '\u{200B}'..='\u{200F}' | '\u{2028}'..='\u{202E}' | '\u{2060}'..='\u{206F}' | '\u{FEFF}');
+    let odd = |c: char| c.is_control() || matches!(c, '\u{200B}'..='\u{200F}' | '\u{2028}'..='\u{202E}' | '\u{2060}'..='\u{206F}' | '\u{FEFF}' | '\u{061C}' | '\u{00AD}' | '\u{FE00}'..='\u{FE0F}' | '\u{E0100}'..='\u{E01EF}');
     if n.is_empty() || n.chars().any(odd) { "ARCHIVE".into() } else { n.into() }
 }
 
@@ -414,6 +414,7 @@ impl App {
         let (mut ask_restore, mut cancel_restore) = (None::<String>, false);
         let display = d.name.trim().to_string();
         let resp = crate::dialog::Dialog::new("chans", "Channels").keep_on_backdrop().size(crate::dialog::Size::Medium).height(520.0).actions().show(ui, |ui, dlg| {
+            let first = dlg.first_frame;
             dlg.body(ui, |ui, _| {
                 let before = d.mode;
                 crate::kit::tabs(ui, &mut d.mode, &[(Mode::Browse, "Browse"), (Mode::Create, "Create"), (Mode::Archived, "Archived")]);
@@ -446,7 +447,7 @@ impl App {
                                 if rows.is_empty() {
                                     crate::kit::empty_state(ui, Icon::Compass, "No channels to join");
                                 }
-                                egui::ScrollArea::vertical().max_height(list_h).auto_shrink([false, true]).show(ui, |ui| {
+                                crate::kit::scroll_top(egui::ScrollArea::vertical().max_height(list_h).auto_shrink([false, true]), first).show(ui, |ui| {
                                     for r in rows {
                                         crate::kit::list_row(ui, &r.title, 44.0, false, |ui, row| {
                                             row.actions(ui, |ui| {
@@ -479,7 +480,7 @@ impl App {
                             Some(Err(e)) => crate::kit::banner(ui, crate::kit::Tone::Error, &format!("Could not list archived channels: {e}")),
                             Some(Ok(rows)) if rows.is_empty() => crate::kit::empty_state(ui, Icon::Archive, "No archived channels"),
                             Some(Ok(rows)) => {
-                                egui::ScrollArea::vertical().max_height(list_h).auto_shrink([false, true]).show(ui, |ui| {
+                                crate::kit::scroll_top(egui::ScrollArea::vertical().max_height(list_h).auto_shrink([false, true]), first).show(ui, |ui| {
                                     for r in rows {
                                         let asking = d.confirm_restore.as_deref() == Some(r.id.as_str());
                                         crate::kit::list_row(ui, &r.title, 44.0, false, |ui, row| {
@@ -609,6 +610,9 @@ mod tests {
         assert_eq!(confirm_word(" design "), "design");
         assert_eq!(confirm_word(""), "ARCHIVE");
         assert_eq!(confirm_word("de\u{200B}sign"), "ARCHIVE");
+        for c in ['\u{061C}', '\u{00AD}', '\u{FE0F}', '\u{E0100}'] {
+            assert_eq!(confirm_word(&format!("a{c}b")), "ARCHIVE", "{c:?}");
+        }
     }
 
     #[test]
