@@ -51,15 +51,15 @@ Web defaults: **Favorites**, **Channels**, **Direct messages** (plus custom). Th
 |---|---|---|---|---|---|
 | Fold / unfold by clicking the title (folded still shows unread and the open channel) | have | `PUT /users/{u}/teams/{t}/channels/categories/{c}` (`collapsed`) | | | 050 |
 | Unread count shown on a folded header | have | | | | 050 |
-| Hover "..." button on every header | missing (right-click only, and only in experimental categories mode) | | | P1 | `.5` |
-| Mark category as read | missing | `POST /channels/members/{me}/view` per unread channel | member | P1 | `.5` |
+| Hover "..." button on every header | built in feat/left-panel-rows (was: missing (right-click only, and only in experimental categories mode)) | | | P1 | `.5` |
+| Mark category as read | built in feat/left-panel-rows (was: missing) | `POST /channels/members/{me}/view` per unread channel | member | P1 | `.5` |
 | Mute / Unmute category | missing (title shows "(muted)" only) | `PUT .../categories/{c}` (`muted`) | | P1 | `.5` (absorbs mtl-r41) |
-| Sort: Alphabetically, Recent activity, Manually (check on the active one) | partial (right-click, experimental mode) | `PUT .../categories/{c}` (`sorting`) | | P1 | `.5` |
-| Sort for Direct messages: Alphabetically, Recent activity (no Manually) | partial | same | | P1 | `.5` |
-| Direct messages "Show": 10, 15, 20, 40 (how many recent DMs) | missing | `PUT /users/me/preferences` (`sidebar_settings`/`limit_visible_dms_gms`) | | P2 | `.5` |
-| Create New Category (name dialog "Name your category", hint "Drag channels into this category", Cancel/Create) | partial (right-click, experimental) | `POST .../categories` | | P1 | `.5` |
-| Rename category (custom only) | partial | `PUT .../categories/{c}` | | P1 | `.5` |
-| Delete category (custom only; channels go back home) | partial (confirm exists) | `DELETE .../categories/{c}` | | P1 | `.5` |
+| Sort: Alphabetically, Recent activity, Manually (check on the active one) | built in feat/left-panel-rows (was: partial (right-click, experimental mode)) | `PUT .../categories/{c}` (`sorting`) | | P1 | `.5` |
+| Sort for Direct messages: Alphabetically, Recent activity (no Manually) | built in feat/left-panel-rows (was: partial) | same | | P1 | `.5` |
+| Direct messages "Show": 10, 15, 20, 40 (how many recent DMs) | built in feat/left-panel-rows (was: missing) | `PUT /users/me/preferences` (`sidebar_settings`/`limit_visible_dms_gms`) | | P2 | `.5` |
+| Create New Category (name dialog "Name your category", hint "Drag channels into this category", Cancel/Create) | built in feat/left-panel-rows (was: partial (right-click, experimental)) | `POST .../categories` | | P1 | `.5` |
+| Rename category (custom only) | built in feat/left-panel-rows (was: partial) | `PUT .../categories/{c}` | | P1 | `.5` |
+| Delete category (custom only; channels go back home) | built in feat/left-panel-rows (was: partial (confirm exists)) | `DELETE .../categories/{c}` | | P1 | `.5` |
 | "Open a direct message" item in the DM header menu | partial: the "+" on the title and Cmd+Shift+K open the window; the menu itself comes with `.7` | | | P1 | `.2` |
 | Hover "+" on the Direct messages header ("Write a direct message", Cmd+Shift+K) | have (tooltip "Create a direct message (Cmd+Shift+K)") | | | P1 | `.2` |
 | Drag and drop channels between and inside categories; drag categories | missing | `PUT .../categories`, `PUT .../categories/order` | | P3 | `.14` (mtl-8b1) |
@@ -73,16 +73,16 @@ Hover "..." (tooltip "Channel options") and, in web, no custom right-click menu.
 | Feature | Status | Endpoint(s) | Perm | Phase | Bead |
 |---|---|---|---|---|---|
 | Right-click menu | have (Favorite, Mute, Notification preferences, Move to, Move up/down) | | | | 029, 044, 050 |
-| Hover "..." button | missing | | | P1 | `.4` |
+| Hover "..." button | built in feat/left-panel-rows (was: missing) | | | P1 | `.4` |
 | Favorite / Unfavorite | have | `PUT .../categories` (Favorites) / `PUT /users/me/preferences` | | | 029 |
 | Mute / Unmute channel | have | `PUT /channels/{c}/members/{u}/notify_props` | member | | 029 |
-| Mark as Unread / Mark as read | partial (mark unread on a message; mark read on open) | `POST /channels/members/{me}/view`, `POST /users/{u}/posts/{p}/set_unread` | member | P1 | `.4` |
+| Mark as Unread / Mark as read | built in feat/left-panel-rows (was: partial (mark unread on a message; mark read on open)) | `POST /channels/members/{me}/view`, `POST /users/{u}/posts/{p}/set_unread` | member | P1 | `.4` |
 | Move to... incl. New Category | have (experimental mode) / New Category missing in submenu | `PUT .../categories` | | P1 | `.4` |
-| Copy Link | missing | none (builds `<site>/<team>/channels/<name>`) | | P1 | `.4` |
+| Copy Link | built in feat/left-panel-rows (was: missing) | none (builds `<site>/<team>/channels/<name>`) | | P1 | `.4` |
 | Add Members | partial (details window) | `POST /channels/{c}/members` | manage_*_channel_members | P2 | `.4`, `.8` |
 | Notification preferences | have | `PUT /channels/{c}/members/{u}/notify_props` | | | 044 |
 | Open in new window | out (web-only) | | | | |
-| Leave channel (confirm) | partial (top bar only) | `DELETE /channels/{c}/members/{u}` | | P1 | `.4` |
+| Leave channel (confirm) | built in feat/left-panel-rows (was: partial (top bar only)) | `DELETE /channels/{c}/members/{u}` | | P1 | `.4` |
 | Unread badge, mention count, bold when unread, muted dimmed | have | | | | 028 |
 | Channel icons (globe public, lock private, archive box) | have | | | | 065 |
 
@@ -92,13 +92,13 @@ Menu seen on a DM: **Open in new window**, **Mark as Unread**, **Favorite**, **M
 
 | Feature | Status | Endpoint(s) | Perm | Phase | Bead |
 |---|---|---|---|---|---|
-| Presence dot, custom status emoji, "(you)" | partial (dot yes; emoji and "(you)" no) | `POST /users/status/ids`, custom status in profile | | P3 | `.4` |
+| Presence dot, custom status emoji, "(you)" | built in feat/left-panel-rows (was: partial (dot yes; emoji and "(you)" no)) | `POST /users/status/ids`, custom status in profile | | P3 | `.4` |
 | Favorite / Mute / Move to | have / have / have | as above | | | |
 | Mark as unread | see section 4 | | | P1 | `.4` |
-| Close Conversation | missing | `PUT /users/me/preferences` (`direct_channel_show` / `group_channel_show` false); reopens on new message or opening | | P1 | `.4` |
+| Close Conversation | built in feat/left-panel-rows (was: missing) | `PUT /users/me/preferences` (`direct_channel_show` / `group_channel_show` false); reopens on new message or opening | | P1 | `.4` |
 | View profile (from row) | missing (not in web's row menu either; web opens the card from the avatar elsewhere) | `GET /users/{id}` | | P1 | `.3` |
 | Group message rows (numbered badge) | have | | | | 023 |
-| Sort Recent activity / Alphabetical; Show N | partial | | | | `.5` |
+| Sort Recent activity / Alphabetical; Show N | built in feat/left-panel-rows (was: partial) | | | | `.5` |
 
 ## 6. Channel header (reachable from the panel)
 
@@ -112,7 +112,7 @@ Menu seen on a DM: **Open in new window**, **Mark as Unread**, **Favorite**, **M
 | Channel Settings (rename, URL, header, purpose, privacy, archive, bookmarks) | partial | `PUT /channels/{c}/patch`, `PUT /channels/{c}/privacy` | manage_*_channel_properties | P2 | mtl-7c6 |
 | Bookmarks Bar submenu | missing | `/channels/{c}/bookmarks` | | P3 | mtl-1y6 |
 | Members (side panel: Channel admins / Members, Manage, Add) | partial (Details window, up to 200) | `GET /channels/{c}/members` | | P2 | `.3`, mtl-1b1 |
-| Move to... (from the header) | missing | | | P2 | `.4` |
+| Move to... (from the header) | built in feat/left-panel-rows (was: missing) | | | P2 | `.4` |
 | More actions > Enable calls | out (Calls plugin) | | | | |
 | Leave Channel / Archive Channel (red) | have | `DELETE /channels/{c}/members/{u}`, `DELETE /channels/{c}` | | | 023 |
 | Member count button, pinned, files, "Start call" | partial (pins have; files via search; call out) | | | | |

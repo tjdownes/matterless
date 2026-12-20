@@ -556,6 +556,8 @@ pub struct SideActs {
     pub toggle_muted: Option<String>,
     pub open_notif: Option<String>,
     pub cat: Option<CatAct>,
+    pub row: Option<crate::rowmenu::RowAct>,
+    pub sec: Option<crate::rowmenu::SecAct>,
     /// The "+" on the Direct messages title was clicked.
     pub open_dm: bool,
 }
@@ -567,6 +569,8 @@ pub enum CatAct {
     Rename(String),
     Delete(String),
     MoveCat(String, i32),
+    /// Mute or unmute the whole category (its `muted` flag).
+    Mute(String),
     MoveChan { channel: String, to: String },
     Shift { cat: String, channel: String, delta: i32 },
 }
@@ -710,7 +714,20 @@ impl App {
     fn cat_rows(&self) -> Vec<Vec<(String, &Channel)>> {
         let labels: Vec<String> = self.channels.iter().map(|c| self.label(c)).collect();
         let chans: Vec<Chan> = self.channels.iter().zip(&labels).map(|(c, l)| Chan { id: &c.id, kind: &c.kind, key: l.to_lowercase(), recent: c.last_post_at }).collect();
-        layout(&self.cats.list, &chans).into_iter().map(|m| m.into_iter().map(|i| (labels[i].clone(), &self.channels[i])).collect()).collect()
+        let (cur, shown) = (self.current.as_deref(), self.settings.dm_shown());
+        let keep = |c: &Channel| cur == Some(c.id.as_str()) || self.unread.contains_key(&c.id);
+        layout(&self.cats.list, &chans)
+            .into_iter()
+            .zip(&self.cats.list)
+            .map(|(m, cat)| {
+                // closed conversations and the "Show N" limit apply here too
+                let mut rows: crate::sidebar::Rows = m.into_iter().filter(|&i| !self.dm_hidden(&self.channels[i])).map(|i| (labels[i].clone(), &self.channels[i])).collect();
+                if cat.kind == Kind::Direct {
+                    crate::rowmenu::limit_recent(&mut rows, shown, keep);
+                }
+                rows
+            })
+            .collect()
     }
 
     pub fn cats_apply(&mut self, a: CatAct) {
@@ -729,6 +746,12 @@ impl App {
                     && self.cats.list[i].sort != s
                 {
                     self.cats.list[i].sort = s;
+                    self.cats_save(vec![i]);
+                }
+            }
+            CatAct::Mute(id) => {
+                if let Some(i) = self.cat_index(&id) {
+                    self.cats.list[i].muted = !self.cats.list[i].muted;
                     self.cats_save(vec![i]);
                 }
             }
@@ -866,13 +889,24 @@ impl App {
         let names: Vec<(&str, &str, Kind)> = self.cats.list.iter().map(|c| (c.id.as_str(), c.name.as_str(), c.kind)).collect();
         for (i, (cat, list)) in self.cats.list.iter().zip(&rows).enumerate() {
             let title = if cat.muted { format!("{} (muted)", cat.name) } else { cat.name.clone() };
-            let (r, open_t, plus) = cat_header_plus(ui, &title, cat.collapsed, 0, (cat.kind == Kind::Direct).then_some(DM_PLUS));
+            let (r, open_t, plus, more) = cat_header_plus(ui, &title, cat.collapsed, 0, (cat.kind == Kind::Direct).then_some(DM_PLUS), !self.menus_blocked());
             acts.open_dm |= plus;
             let run_id = r.id;
             if r.clicked() {
                 acts.cat = Some(CatAct::Collapse(cat.id.clone()));
             }
-            r.context_menu(|ui| {
+            let mut menu = |ui: &mut egui::Ui| {
+                let all: Vec<&str> = list.iter().filter(|(_, c)| self.unread.contains_key(&c.id)).map(|(_, c)| c.id.as_str()).collect();
+                let unread = crate::rowmenu::read_batch(all.iter().copied());
+                if ui.add_enabled(!unread.is_empty(), egui::Button::new("Mark category as read")).on_disabled_hover_text("Nothing here is unread").clicked() {
+                    acts.sec = Some(crate::rowmenu::SecAct::MarkRead(cat.name.clone(), unread, all.len()));
+                    ui.close();
+                }
+                if ui.button(if cat.muted { "Unmute category" } else { "Mute category" }).clicked() {
+                    acts.cat = Some(CatAct::Mute(cat.id.clone()));
+                    ui.close();
+                }
+                ui.separator();
                 for (s, text) in [(Sort::Alpha, "Sort alphabetically"), (Sort::Recent, "Sort by recent activity"), (Sort::Manual, "Sort manually")] {
                     if ui.radio(cat.sort == s, text).clicked() {
                         acts.cat = Some(CatAct::Sort(cat.id.clone(), s));
@@ -903,7 +937,14 @@ impl App {
                         ui.close();
                     }
                 }
-            });
+            };
+            if let Some(b) = more {
+                egui::Popup::menu(&b).id(crate::sidebar::menu_id(r.id)).show(&mut menu);
+            }
+            if !self.menus_blocked() {
+                crate::rowmenu::key_opens(ui, &r);
+                r.context_menu(&mut menu);
+            }
             let current = self.current.as_deref();
             fold_list(ui, run_id, open_t, list, |(_, c)| self.unread.contains_key(&c.id) || current == Some(&c.id), |(_, c)| &c.id, |ui, (label, c)| self.chan_row(ui, label, c, Some((cat.id.as_str(), names.as_slice())), acts));
         }
@@ -933,7 +974,7 @@ pub fn fold_list<T>(ui: &mut egui::Ui, base: egui::Id, open_t: f32, rows: &[T], 
 pub const DM_PLUS: &str = "Create a direct message (Cmd+Shift+K)";
 
 /// A category title row, and how open the category is (0 folded, 1 open, between while it moves) for the rows below it, with an optional "+" button at the right (shown while the title is hovered); true when it was clicked. `plus` is its tooltip.
-pub fn cat_header_plus(ui: &mut egui::Ui, title: &str, collapsed: bool, mentions: i64, plus: Option<&str>) -> (egui::Response, f32, bool) {
+pub fn cat_header_plus(ui: &mut egui::Ui, title: &str, collapsed: bool, mentions: i64, plus: Option<&str>, menu: bool) -> (egui::Response, f32, bool, Option<egui::Response>) {
     ui.add_space(8.0);
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::click());
     let c = rect.left_center() + vec2(18.0, 0.0);
@@ -946,7 +987,7 @@ pub fn cat_header_plus(ui: &mut egui::Ui, title: &str, collapsed: bool, mentions
     // a folded section keeps its mentions in view
     let label = if collapsed && mentions > 0 {
         let text = if mentions > 99 { "99+".to_string() } else { mentions.to_string() };
-        let pill = egui::Rect::from_center_size(rect.right_center() - vec2(if plus.is_some() { 46.0 } else { 22.0 }, 0.0), vec2(26.0, 16.0));
+        let pill = egui::Rect::from_center_size(rect.right_center() - vec2(22.0 + 24.0 * (plus.is_some() as u8 + menu as u8) as f32, 0.0), vec2(26.0, 16.0));
         ui.painter().rect_filled(pill, 8.0, pal().badge_bg);
         ui.painter().text(pill.center(), Align2::CENTER_CENTER, text, FontId::proportional(10.5), pal().on_badge);
         format!("{title}, collapsed, {mentions} mentions")
@@ -968,11 +1009,13 @@ pub fn cat_header_plus(ui: &mut egui::Ui, title: &str, collapsed: bool, mentions
         }
         plus_clicked = pr.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tip).clicked();
     }
-    (resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Click to fold or unfold. Right-click for sorting and more."), t, plus_clicked)
+    // the "…" sits left of the "+"; it is a later widget too, so the title folds everywhere else
+    let more = (menu && crate::sidebar::row_hot(ui, &resp)).then(|| crate::rowmenu::more_button(ui, &resp, rect.right_center() - vec2(if plus.is_some() { 44.0 } else { 20.0 }, 0.0), title, pal().panel));
+    (resp, t, plus_clicked, more)
 }
 
 /// (this category's id, every category as (id, name, kind)) for a channel's menu.
-type CatMenu<'a> = (&'a str, &'a [(&'a str, &'a str, Kind)]);
+pub type CatMenu<'a> = (&'a str, &'a [(&'a str, &'a str, Kind)]);
 
 impl App {
     /// One channel row of the sidebar with its right-click menu. `cat` is (category id, all categories as (id, name)) while categories are in use.
@@ -999,7 +1042,8 @@ impl App {
             color: avatar_color(person.unwrap_or("")),
             presence: person.and_then(|u| self.presence.get(u).copied()).unwrap_or(Presence::Offline),
         });
-        let r = sidebar_row(ui, label, g, self.current.as_deref() == Some(&c.id), n > 0, m, RowFlags { muted: self.fav.muted.contains(&c.id), draft: self.current.as_deref() != Some(c.id.as_str()) && self.drafts.get(&c.id).is_some_and(|d| !d.trim().is_empty()), art });
+        let blocked = self.menus_blocked();
+        let (r, hot) = crate::sidebar::sidebar_row_hot(ui, label, g, self.current.as_deref() == Some(&c.id), n > 0, m, RowFlags { muted: self.fav.muted.contains(&c.id), draft: self.current.as_deref() != Some(c.id.as_str()) && self.drafts.get(&c.id).is_some_and(|d| !d.trim().is_empty()), art, more: !blocked });
         if let Some(u) = person
             && ui.is_rect_visible(r.rect)
         {
@@ -1011,39 +1055,20 @@ impl App {
         if r.clicked() {
             acts.pick = Some(c.id.clone());
         }
-        r.context_menu(|ui| {
-            let (f, mu) = self.fav_menu(ui, &c.id);
-            if f {
-                acts.toggle_fav = Some(c.id.clone());
-            }
-            if mu {
-                acts.toggle_muted = Some(c.id.clone());
-            }
-            let np = ui.button("Notification preferences…").clicked();
-            if np {
-                acts.open_notif = Some(c.id.clone());
-            }
-            let mut close = f || mu || np;
-            if let Some((here, all)) = cat {
-                ui.menu_button("Move to…", |ui| {
-                    for (id, name, _) in all.iter().filter(|(id, _, k)| *id != here && can_move_to(*k, &c.kind)) {
-                        if ui.button(*name).clicked() {
-                            acts.cat = Some(CatAct::MoveChan { channel: c.id.clone(), to: id.to_string() });
-                            ui.close();
-                        }
-                    }
-                });
-                for (text, delta) in [("Move up", -1), ("Move down", 1)] {
-                    if ui.button(text).on_hover_text("Puts this category in manual order").clicked() {
-                        acts.cat = Some(CatAct::Shift { cat: here.to_string(), channel: c.id.clone(), delta });
-                        close = true;
-                    }
-                }
-            }
-            if close {
-                ui.close();
-            }
-        });
+        if (self.demo_opens("rowmenu") && c.id == "c-design") || (self.demo_opens("dmmenu") && c.id == "d-ann") {
+            egui::Popup::open_id(ui.ctx(), crate::sidebar::menu_id(r.id)); // (a screenshot scene)
+        }
+        let mut menu = |ui: &mut egui::Ui| self.row_menu(ui, c, label, cat, acts);
+        if blocked {
+            return;
+        }
+        crate::rowmenu::key_opens(ui, &r);
+        if hot {
+            let bg = if self.current.as_deref() == Some(&c.id) { pal().raised } else { pal().panel.blend(pal().raised.gamma_multiply(0.5)) };
+            let b = crate::rowmenu::more_button(ui, &r, r.rect.right_center() - vec2(16.0, 0.0), label, bg);
+            egui::Popup::menu(&b).id(crate::sidebar::menu_id(r.id)).show(&mut menu);
+        }
+        r.context_menu(&mut menu);
     }
 }
 
@@ -1065,6 +1090,30 @@ mod tests {
 
     fn names(l: &[Vec<usize>], chans: &[Chan], i: usize) -> Vec<String> {
         l[i].iter().map(|&j| chans[j].id.to_string()).collect()
+    }
+
+    #[test]
+    fn the_direct_category_hides_closed_conversations_and_obeys_the_limit_but_a_custom_one_does_not() {
+        let ctx = egui::Context::default();
+        let mut app = crate::App::new(ctx, Default::default(), Some(crate::demo::Run::for_scene("main")));
+        let me = crate::demo::me();
+        app.me = Some(me.clone());
+        let dm = |i: usize| -> crate::api::Channel { serde_json::from_value(json!({"id": format!("d{i:02}"), "display_name": "", "name": format!("{}__u{i}", me.id), "type": "D", "last_post_at": i + 1})).unwrap() };
+        app.channels = (0..28).map(dm).collect();
+        let ids = |r: std::ops::Range<usize>| -> Vec<String> { r.map(|i| format!("d{i:02}")).collect() };
+        let direct = ids(0..25);
+        let mine = ids(25..28);
+        app.cats.list = vec![cat("dms", Kind::Direct, Sort::Recent, &direct.iter().map(String::as_str).collect::<Vec<_>>()), cat("mine", Kind::Custom, Sort::Alpha, &mine.iter().map(String::as_str).collect::<Vec<_>>())];
+        app.current = Some("d00".into()); // the oldest: open, so exempt
+        app.unread.insert("d01".into(), (1, 0)); // unread, so exempt
+        app.close_conversation("d24"); // the newest, closed
+        let rows = app.cat_rows();
+        let got: Vec<&str> = rows[0].iter().map(|(_, c)| c.id.as_str()).collect();
+        assert!(!got.contains(&"d24"), "closed");
+        assert!(got.contains(&"d00") && got.contains(&"d01"), "open and unread stay");
+        assert!(!got.contains(&"d02") && !got.contains(&"d03"), "older than the 20 most recent: {got:?}");
+        assert_eq!(got.len(), 22);
+        assert_eq!(rows[1].len(), 3, "a custom category is not limited");
     }
 
     #[test]
