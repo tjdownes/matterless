@@ -83,6 +83,10 @@ Each direct message in the sidebar has a dot in front of the person: green fille
 
 Above the message box you see who is typing in the open channel ("alice is typing…"); it fades after a few seconds or when their message arrives. While you type, others see the same about you (the app tells the server at most every 4 seconds, and never for an empty box). Typing in a thread's reply box is not shown or sent yet.
 
+## The message bar
+
+Hover over a message and a small bar appears at its right: your **three most used reaction emoji** (one click reacts), the smiley to **add a reaction** (opens the picker), a star to **save** the message (click again to unsave), a reply arrow to **reply** in a thread (in the channel list), and **More actions** (three dots) with Edit and Delete (your own messages), Pin to channel / Unpin, and Copy text. In a narrow panel the least important buttons drop out first (the emoji, then save, then reply, then add reaction; More actions always stays). Your most used emoji follow you: matterless reads and updates the same "recent emoji" list as the Mattermost web app where the server allows it, and starts with a thumbs up, a grinning face and a check mark.
+
 ## Keyboard shortcuts
 
 - **Cmd+K** (Ctrl+K): jump to a channel or person.
@@ -113,7 +117,7 @@ Press **Ctrl+Shift+L** (**Cmd+Shift+L** on a Mac) or click **Browse channels…*
 
 ## Pinned and saved messages
 
-Hover a message and click **Pin** to pin it to the channel (or **Unpin**), or **Save** to keep it for yourself (or **Unsave**). Pinned messages show "Pinned", saved ones show "Saved" (only you see that). If the server refuses a pin, for example because you may not pin here, the reason is shown and the change is undone. In a narrow thread panel there may be no room for these buttons; use the channel view.
+Hover a message and use **More actions** (the three dots) → **Pin to channel** (or **Unpin from channel**), or click the star to save it for yourself (or unsave it). Pinned messages show "Pinned", saved ones show "Saved" (only you see that). If the server refuses a pin, for example because you may not pin here, the reason is shown and the change is undone. In a narrow thread panel there may be no room for these buttons; use the channel view.
 
 Click **Pinned** in the channel's top bar to list its pinned messages (up to 100, newest first); a click on one, or **Esc**, closes the list. Click **Saved messages** in the sidebar (or press **Ctrl+Shift+S**, **Cmd+Shift+S** on a Mac) to list up to 50 messages you saved in this team and in your direct messages; a click opens that message's channel (it does not yet scroll to the message). Saves made on another device show up after you sign in again.
 
@@ -153,15 +157,15 @@ A channel opens with its newest 60 messages. If there may be more, **Load earlie
 
 ## Editing and deleting your messages
 
-Hover over one of your own messages and use **Edit** or **Delete** (next to **Reply**). Edit turns the message into a text box: **Enter** saves, **Shift+Enter** adds a line, **Esc** cancels. The new text shows at once. If the server refuses the change, the old text comes back, your text returns to the box (when the message is still on screen) and the reason is shown. You can edit only one message at a time: start another and you are asked to save or cancel the first. Unsaved changes survive switching channels and come back the next time you edit that message. A message you changed is marked "(edited)". Delete asks for confirmation first and cannot be undone. When someone else edits or deletes a message, you see it change or disappear straight away, in the channel and in an open thread (deleting the first message of the open thread closes the panel). Editing other people's messages, even as an administrator, is not supported yet.
+Hover over one of your own messages, click **More actions** (the three dots) and choose **Edit** or **Delete**. Edit turns the message into a text box: **Enter** saves, **Shift+Enter** adds a line, **Esc** cancels. The new text shows at once. If the server refuses the change, the old text comes back, your text returns to the box (when the message is still on screen) and the reason is shown. You can edit only one message at a time: start another and you are asked to save or cancel the first. Unsaved changes survive switching channels and come back the next time you edit that message. A message you changed is marked "(edited)". Delete asks for confirmation first and cannot be undone. When someone else edits or deletes a message, you see it change or disappear straight away, in the channel and in an open thread (deleting the first message of the open thread closes the panel). Editing other people's messages, even as an administrator, is not supported yet.
 
 ## Reactions
 
-Reactions show under a message as small chips (the emoji and how many people used it); a chip with a teal outline includes yours. Click a chip to add or remove your reaction. Hover over a message and click **React** (next to Reply, Edit and Delete; a narrow panel shows fewer buttons) to open the picker: it offers common emoji, and typing searches every standard emoji by name (**Esc** closes it). Others' reactions appear live. Emoji that only your server knows (custom emoji) are shown by name as `:name:`; you can still click them to toggle. There is no list of who reacted yet. If a click fails (for example the server refuses), your chip is put back and the reason is shown, and the message is refreshed from the server. After a long disconnect, reactions on messages far above the newest ones are refreshed when you reopen the channel.
+Reactions show under a message as small chips (the emoji and how many people used it); a chip with a teal outline includes yours. Click a chip to add or remove your reaction. Hover over a message and click the smiley (**Add a reaction**) in the bar to open the picker: it offers common emoji, and typing searches every standard emoji by name (**Esc** closes it). Others' reactions appear live. Emoji that only your server knows (custom emoji) are shown by name as `:name:`; you can still click them to toggle. There is no list of who reacted yet. If a click fails (for example the server refuses), your chip is put back and the reason is shown, and the message is refreshed from the server. After a long disconnect, reactions on messages far above the newest ones are refreshed when you reopen the channel.
 
 ## Threads
 
-A message with replies shows **N replies** under it. Click that, or hover over any message and click **Reply**, to open the thread in a panel on the right. The panel shows the original message and every reply, with a reply box at the bottom (Enter sends, Shift+Enter is a new line). New replies appear live. Close it with the **x**, or by switching channel; an unsent reply is kept for next time you open that thread. If the thread cannot be loaded, the panel says so, and it refreshes after a reconnect.
+A message with replies shows **N replies** under it. Click that, or hover over any message and click the reply arrow, to open the thread in a panel on the right. The panel shows the original message and every reply, with a reply box at the bottom (Enter sends, Shift+Enter is a new line). New replies appear live. Close it with the **x**, or by switching channel; an unsent reply is kept for next time you open that thread. If the thread cannot be loaded, the panel says so, and it refreshes after a reconnect.
 
 Replies are shown in their thread, not in the channel, so the channel stays readable. If a reply belongs to a thread that started above the messages the app has loaded, it still appears in the channel, marked **Reply in a thread**, so you don't miss it.
 
