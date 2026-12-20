@@ -93,6 +93,9 @@ pub struct Channel {
     /// Time of the last post (ms); sorts "recent" sidebar categories.
     #[serde(default)]
     pub last_post_at: i64,
+    /// When the channel was archived (milliseconds), 0 while it is live.
+    #[serde(default)]
+    pub delete_at: i64,
 }
 
 #[derive(Deserialize, Clone, Debug)]
@@ -146,6 +149,9 @@ pub struct Me {
     /// The custom status inside `props` (spec 051); not checked for expiry here (see `CustomStatus::active`).
     #[serde(default, rename = "props", deserialize_with = "custom_status")]
     pub custom_status: Option<crate::custom_status::CustomStatus>,
+    /// When the account was deactivated (milliseconds), 0 while it is active.
+    #[serde(default)]
+    pub delete_at: i64,
 }
 
 /// Longest profile text kept from the server (characters); the windows cut further.
@@ -481,15 +487,14 @@ impl Client {
     pub fn autocomplete_users(&self, team: &str, channel: &str, name: &str) -> R<(Vec<Me>, Vec<Me>)> {
         let q = url::form_urlencoded::byte_serialize(name.as_bytes()).collect::<String>();
         let v: Value = self.get(&format!("/users/autocomplete?in_team={}&in_channel={}&name={q}", safe_id(team)?, safe_id(channel)?))?;
-        let list = |k: &str| v.get(k).and_then(Value::as_array).map(|a| a.iter().filter_map(|u| serde_json::from_value::<Me>(u.clone()).ok()).take(20).collect()).unwrap_or_default();
-        Ok((list("users"), list("out_of_channel")))
+        Ok((parse_people(&v, "users"), parse_people(&v, "out_of_channel")))
     }
 
     /// Channels of a team matching `name` for `~` completion (public ones, and private ones I am in), at most 20.
     pub fn autocomplete_channels(&self, team: &str, name: &str) -> R<Vec<Channel>> {
         let q = url::form_urlencoded::byte_serialize(name.as_bytes()).collect::<String>();
         let v: Value = self.get(&format!("/teams/{}/channels/autocomplete?name={q}", safe_id(team)?))?;
-        Ok(v.as_array().map(|a| a.iter().filter_map(|c| serde_json::from_value::<Channel>(c.clone()).ok()).filter(|c| matches!(c.kind.as_str(), "O" | "P")).take(20).collect()).unwrap_or_default())
+        Ok(parse_completable_channels(&v))
     }
 
     /// Run a slash command typed in a channel (or a thread: `root` is its root post id, "" for none). The answer is the server's raw response.
@@ -1317,8 +1322,37 @@ fn ws_once(c: &Client, url: &str, stop: &AtomicBool, later: bool, link: &mut Lin
     Ok(())
 }
 
+/// The people of one list of the server's `@` answer: at most 20, entries that do not parse and deactivated accounts are left out.
+fn parse_people(v: &Value, key: &str) -> Vec<Me> {
+    v.get(key).and_then(Value::as_array).map(|a| a.iter().filter_map(|u| serde_json::from_value::<Me>(u.clone()).ok()).filter(|u| u.delete_at == 0).take(20).collect()).unwrap_or_default()
+}
+
+/// The channels of the server's `~` answer. The server only lists what I may see (public channels, and private ones I am in; see spec 057);
+/// still only public and private channels that are not archived are taken, at most 20.
+fn parse_completable_channels(v: &Value) -> Vec<Channel> {
+    v.as_array().map(|a| a.iter().filter_map(|c| serde_json::from_value::<Channel>(c.clone()).ok()).filter(|c| matches!(c.kind.as_str(), "O" | "P") && c.delete_at == 0).take(20).collect()).unwrap_or_default()
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn completion_answers_drop_archived_channels_deactivated_people_and_other_kinds() {
+        let v = serde_json::json!([
+            {"id": "a", "display_name": "A", "name": "a", "type": "O"},
+            {"id": "b", "display_name": "B", "name": "b", "type": "P"},
+            {"id": "c", "display_name": "C", "name": "c", "type": "O", "delete_at": 5},
+            {"id": "d", "display_name": "D", "name": "d", "type": "D"},
+            {"id": "e", "display_name": "E", "name": "e", "type": "G"},
+            "junk"
+        ]);
+        let names: Vec<String> = super::parse_completable_channels(&v).into_iter().map(|c| c.name).collect();
+        assert_eq!(names, ["a", "b"]);
+        let people = serde_json::json!({"users": [{"id": "1", "username": "al"}, {"id": "2", "username": "gone", "delete_at": 9}], "out_of_channel": [{"id": "3", "username": "bo", "delete_at": 0}]});
+        assert_eq!(super::parse_people(&people, "users").len(), 1);
+        assert_eq!(super::parse_people(&people, "out_of_channel").len(), 1);
+        assert!(super::parse_people(&people, "missing").is_empty());
+    }
+
     #[test]
     fn the_websocket_refuses_big_messages_and_frames() {
         let c = super::ws_config();

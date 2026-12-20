@@ -31,6 +31,9 @@ mod recent;
 mod searchq;
 mod permalink;
 mod picker;
+mod format;
+mod icons;
+mod composer;
 mod pins;
 mod profile;
 mod unread;
@@ -81,7 +84,10 @@ enum Cmd {
     Logout,
     Channels(String),
     Posts(String),
-    Send { channel: String, root: String, msg: String, files: Vec<std::path::PathBuf> },
+    /// `files` are all uploaded already (their ids go with the post).
+    Send { channel: String, root: String, msg: String, files: Vec<Att> },
+    /// Upload one attached file now (spec 062): `uid` names it in the answers.
+    Upload { uid: u64, attempt: u32, channel: String, path: std::path::PathBuf, name: String },
     Thread(String),
     Older { channel: String, before: String },
     Media(Key),
@@ -203,9 +209,11 @@ enum Evt {
     /// A saved token was rejected (`expired`) or could not be tried (offline etc.).
     ResumeFailed { url: String, error: String, expired: bool, pat: bool },
     /// The server accepted nothing: give the text back so it is not lost.
-    /// A send that carried files has finished (well or not): another may start.
-    UploadDone,
-    SendFailed { channel: String, root: String, msg: String, files: Vec<std::path::PathBuf>, error: String },
+    SendFailed { channel: String, root: String, msg: String, files: Vec<Att>, error: String },
+    /// An attached file reached the server (its id) or did not (why).
+    Uploaded { uid: u64, attempt: u32, result: Result<String, String> },
+    /// The thumbnail of an attached picture.
+    Thumb { uid: u64, image: media::Rgba },
     ThreadPosts(String, Vec<Post>),
     ThreadFailed(String, String),
     /// A decoded profile picture (None: could not be fetched or decoded).
@@ -603,33 +611,19 @@ fn spawn_media_thread(c: Client, out: Out, stop: Arc<AtomicBool>, cache: VideoCa
 const MAX_UPLOAD: u64 = 50 << 20;
 /// At most this many files go with one message (the server's limit is 10).
 const MAX_ATTACH: usize = 5;
+/// What the emoji picker was opened for.
+enum PickFor {
+    /// A reaction on this post.
+    Reaction(String),
+    /// The custom status window's emoji.
+    Status,
+    /// The text of the channel box or the thread box (spec 062).
+    Box { thread: bool },
+}
 
 /// A file's name for the server: just the last path part, never a directory.
 fn upload_name(p: &std::path::Path) -> String {
     p.file_name().map(|n| n.to_string_lossy().into_owned()).filter(|n| !n.is_empty()).unwrap_or_else(|| "file".into())
-}
-
-/// Upload files one after the other; the first failure stops it (nothing is posted then, the files can be sent again).
-fn upload_all(c: &Client, channel: &str, files: &[std::path::PathBuf], stop: &AtomicBool) -> Result<Vec<String>, Box<dyn Error>> {
-    use std::io::Read;
-    let mut ids = Vec::new();
-    for p in files {
-        if stop.load(Ordering::Relaxed) {
-            return Err("signed out".into()); // nothing more is uploaded after sign-out
-        }
-        let f = std::fs::File::open(p).map_err(|e| format!("cannot read {}: {e}", upload_name(p)))?;
-        let meta = f.metadata()?;
-        if !meta.is_file() || meta.len() > MAX_UPLOAD {
-            return Err(format!("{} is not a file or is bigger than {}", upload_name(p), media::human_size(MAX_UPLOAD as i64)).into());
-        }
-        let mut bytes = Vec::with_capacity(meta.len() as usize);
-        f.take(MAX_UPLOAD + 1).read_to_end(&mut bytes)?; // the file may have grown since the check
-        if bytes.len() as u64 > MAX_UPLOAD {
-            return Err(format!("{} is bigger than {}", upload_name(p), media::human_size(MAX_UPLOAD as i64)).into());
-        }
-        ids.push(c.upload(channel, &clean_name(&upload_name(p)), bytes)?); // what the chip showed is what is sent
-    }
-    Ok(ids)
 }
 
 /// Load the account, then start the live connection. Fails on an expired token before anything is shown.
@@ -719,6 +713,12 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
         }
         Cmd::Logout => {
             stop_session(sess);
+            return Ok(());
+        }
+        // an upload asked for without a session still gets its answer, or its card would wait for ever
+        Cmd::Upload { uid, attempt, .. } if sess.is_none() => {
+            drop(attach::Slot);
+            out.send(Evt::Uploaded { uid, attempt, result: Err("not signed in".into()) });
             return Ok(());
         }
         _ => {}
@@ -1190,28 +1190,28 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
             });
         }
         Cmd::Posts(ch) => out.send(Evt::Posts(ch.clone(), c.posts(&ch)?)),
-        Cmd::Send { channel, root, msg, files } => {
-            let has_files = !files.is_empty();
-            let run = move |c: &Client, out: &Out| {
-                let sent = upload_all(c, &channel, &files, &stop).and_then(|ids| if stop.load(Ordering::Relaxed) { Err("signed out".into()) } else { c.send(&channel, &root, &msg, &ids) });
-                if !files.is_empty() {
-                    out.send(Evt::UploadDone);
-                }
-                match sent {
-                    Ok(p) => {
-                        files.iter().for_each(|f| attach::forget(f)); // a pasted picture is not kept once it is sent
-                        out.send(Evt::Posted(p));
+        Cmd::Send { channel, root, msg, files } => match c.send(&channel, &root, &msg, &attach::ids(&files)) {
+            Ok(p) => out.send(Evt::Posted(p)),
+            Err(e) => out.send(Evt::SendFailed { channel, root, msg, files, error: e.to_string() }),
+        },
+        // slow (a file can be 50 MB): its own thread, so the worker keeps serving everything else (and sign-out). The answer is always sent,
+        // even when the thread panics.
+        Cmd::Upload { uid, attempt, channel, path, name } => {
+            let (c, out, stop) = (c.clone(), out.clone(), stop.clone());
+            thread::spawn(move || {
+                let _slot = attach::Slot; // the caller reserved it
+                let work = || {
+                    let bytes = attach::read_file(&path)?;
+                    if stop.load(Ordering::Relaxed) {
+                        return Err("signed out".to_string());
                     }
-                    Err(e) => out.send(Evt::SendFailed { channel: channel.clone(), root: root.clone(), msg: msg.clone(), files: files.clone(), error: e.to_string() }),
-                }
-            };
-            if !has_files {
-                run(c, out);
-            } else {
-                // uploads can take minutes: not on the worker, which must keep serving everything else (and sign-out)
-                let (c, out) = (c.clone(), out.clone());
-                thread::spawn(move || run(&c, &out));
-            }
+                    let o2 = out.clone();
+                    attach::spawn_thumbnail(&name, &bytes, move |image| o2.send(Evt::Thumb { uid, image })); // does not hold the upload back
+                    c.upload(&channel, &name, bytes).map_err(|e| e.to_string()) // what the card showed is what is sent
+                };
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).unwrap_or_else(|_| Err("the upload stopped unexpectedly".into()));
+                out.send(Evt::Uploaded { uid, attempt, result });
+            });
         }
         Cmd::Older { channel, before } => match c.posts_before(&channel, &before) {
             Ok(p) => out.send(Evt::Older(channel, before, p)),
@@ -2424,12 +2424,6 @@ fn day_divider(ui: &mut egui::Ui, text: &str) {
 }
 
 /// The "New messages" line: like a day divider, in the accent color.
-/// The Attach button next to a message box (the word, not a symbol: every bundled font has it). True when it was clicked.
-fn attach_button(ui: &mut egui::Ui, enabled: bool) -> bool {
-    let b = egui::Button::new(RichText::new("Attach").size(13.0).color(pal().muted)).fill(pal().panel);
-    ui.add_enabled(enabled, b).on_hover_text("Attach files (you can also drop files on the window, or paste a picture)").clicked()
-}
-
 fn new_messages_line(ui: &mut egui::Ui) {
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 20.0), Sense::hover());
     let font = FontId::proportional(12.0);
@@ -2553,7 +2547,7 @@ struct App {
     editing: std::cell::RefCell<Option<(String, String, bool)>>,
     confirm_delete: Option<String>,
     /// The emoji picker for a reaction: (post id, search text, needs focus).
-    picker: Option<(String, String, bool)>,
+    picker: Option<(PickFor, String, bool)>,
     /// The message search window (Ctrl/Cmd+Shift+F).
     search: Option<PostSearch>,
     /// The About window is open, and the logo picture it and the login screen show.
@@ -2595,9 +2589,9 @@ struct App {
     team_unread_soon: bool,
     open_team_after: Option<(String, f64)>,
     /// Files dropped on the window, waiting to be sent with the next message in this channel: path, name, size.
-    attachments: Vec<(std::path::PathBuf, String, u64)>,
+    attachments: Vec<Att>,
     /// Attachments of other channels (like drafts), and how many file sends are still uploading.
-    attach_stash: HashMap<String, Vec<(std::path::PathBuf, String, u64)>>,
+    attach_stash: HashMap<String, Vec<Att>>,
     /// Attachments of thread replies that are not open now (like `thread_drafts`), by root id.
     thread_attach: HashMap<String, Vec<Att>>,
     /// Answers of the file picker and of picture pastes (spec 058), the sign-in they belong to, and the pickers still open (each is a modal).
@@ -2634,11 +2628,16 @@ struct App {
     comp_seq: u64,
     /// A row clicked in the floating list (thread box?, row), taken by its box on the next frame.
     comp_click: Option<(bool, usize)>,
+    /// Where the suggestion list was drawn last (see `pointer_on_list`).
+    comp_rect: Option<egui::Rect>,
     /// The server's custom emoji and their pictures (spec 037).
     custom: custom_emoji::State,
     /// Slash commands of this team and the answer of the last one (spec 033).
     cmdst: commands::State,
-    uploading: usize,
+    /// Preview instead of editor in the channel box and the thread box, and the ids of their text boxes (the emoji picker and the
+    /// formatting bar edit them from outside).
+    preview: [bool; 2],
+    box_ids: [Option<egui::Id>; 2],
     reactions_in_flight: ReactionTracker,
     /// The text of messages with an edit in flight, to put back if the server refuses.
     edit_backup: HashMap<String, String>,
@@ -2705,9 +2704,9 @@ struct Remote {
 
 /// Draw the rows of an open list as a floating box just above `anchor` (the text box's frame), so the layout never moves when rows come or go;
 /// returns the one clicked. Screen readers hear the count and the highlighted row.
-fn comp_list(ui: &mut egui::Ui, c: &Comp, anchor: egui::Rect) -> Option<usize> {
+fn comp_list(ui: &mut egui::Ui, c: &Comp, anchor: egui::Rect) -> (Option<usize>, egui::Rect) {
     let mut hit = None;
-    egui::Area::new(ui.make_persistent_id(("comp_list", c.thread))).order(egui::Order::Foreground).fixed_pos(anchor.left_top() - vec2(0.0, 4.0)).pivot(Align2::LEFT_BOTTOM).show(ui.ctx(), |ui| {
+    let area = egui::Area::new(ui.make_persistent_id(("comp_list", c.thread))).order(egui::Order::Foreground).fixed_pos(anchor.left_top() - vec2(0.0, 4.0)).pivot(Align2::LEFT_BOTTOM).show(ui.ctx(), |ui| {
         egui::Frame::new().fill(pal().raised).stroke(Stroke::new(1.0, pal().border)).corner_radius(8).inner_margin(Margin::same(6)).show(ui, |ui| {
             ui.set_min_width((anchor.width() - 14.0).max(100.0));
             ui.set_max_width((anchor.width() - 14.0).max(100.0));
@@ -2719,7 +2718,13 @@ fn comp_list(ui: &mut egui::Ui, c: &Comp, anchor: egui::Rect) -> Option<usize> {
             a11y::announce(ui, &format!("{} suggestions, {}", c.items.len(), c.items.get(c.sel).map_or("", |i| i.1.as_str())));
         });
     });
-    hit
+    (hit, area.response.rect)
+}
+
+/// True while the pointer is pressed on, or was just released over, the open suggestion list. Pressing a row takes the focus from the
+/// text box; that must not close the list before the click on the row is complete.
+fn pointer_on_list(ctx: &egui::Context, list: Option<egui::Rect>) -> bool {
+    list.is_some_and(|r| ctx.input(|i| i.pointer.latest_pos().is_some_and(|p| r.contains(p)) && (i.pointer.any_down() || i.pointer.any_released())))
 }
 
 /// The keys of an open list (call before the text box sees them): arrows move, and returns (accept, close).
@@ -2926,9 +2931,11 @@ impl App {
             comp_due: None,
             comp_seq: 0,
             comp_click: None,
+            comp_rect: None,
             custom: Default::default(),
             cmdst: Default::default(),
-            uploading: 0,
+            preview: [false; 2],
+            box_ids: [None; 2],
             reactions_in_flight: ReactionTracker::default(),
             edit_backup: HashMap::new(),
             edit_stash: HashMap::new(),
@@ -3019,8 +3026,8 @@ impl App {
         self.drafts.clear();
         self.draft.clear();
         self.pending.clear();
-        for a in self.attachments.iter().chain(self.attach_stash.values().flatten()).chain(self.thread_attach.values().flatten()).chain(self.thread.iter().flat_map(|t| t.attachments.iter())) {
-            attach::forget(&a.0); // pasted pictures do not outlive the sign-in
+        for a in self.all_atts() {
+            attach::forget(&a.path); // pasted pictures do not outlive the sign-in
         }
         self.thread = None;
         self.thread_drafts.clear();
@@ -3085,7 +3092,11 @@ impl App {
         self.recent_loaded = false;
         self.recent_dirty = false;
         self.custom = Default::default(); // drops the textures
-        self.uploading = 0;
+        for id in self.box_ids.into_iter().flatten() {
+            self.ctx.data_mut(|d| d.remove::<(u64, String)>(id.with("prepared"))); // the cached preview of a draft
+        }
+        self.preview = [false; 2];
+        self.box_ids = [None; 2];
         self.reactions_in_flight = ReactionTracker::default();
         self.row_heights.clear();
         self.row_width = 0.0;
@@ -3522,6 +3533,7 @@ impl App {
     /// open channel are kept per channel, like on a channel switch.
     fn drop_team_view(&mut self) {
         self.comp = None;
+        self.preview = [false; 2];
         (self.comp_remote, self.comp_sent, self.comp_due) = (None, None, None);
         if let Some(cur) = self.current.take() {
             if !self.draft.is_empty() {
@@ -3577,6 +3589,7 @@ impl App {
         let seed: Vec<Post> = self.posts.iter().filter(|p| p.id == root).cloned().collect();
         self.close_thread();
         let draft = self.thread_drafts.remove(&root).unwrap_or_default();
+        self.preview[1] = false;
         let attachments = self.thread_attach.remove(&root).unwrap_or_default();
         self.thread = Some(Thread { root: root.clone(), channel, posts: seed, draft, attachments, error: String::new() });
         self.cmd(Cmd::Thread(root.clone()));
@@ -3602,6 +3615,9 @@ impl App {
     /// people and channels are asked from the server once typing has paused.
     fn comp_refresh(&mut self, ctx: &egui::Context, token: Option<Word>, thread: bool) {
         let Some((t, c)) = token else {
+            if self.comp.is_some() && pointer_on_list(ctx, self.comp_rect) {
+                return; // a row is being clicked: the box lost the focus, the list stays until the click has landed
+            }
             self.comp_dismissed = None;
             self.comp = None;
             self.comp_due = None;
@@ -3669,6 +3685,7 @@ impl App {
         if self.comp.as_ref().is_some_and(|c| c.thread) {
             self.comp = None;
         }
+        self.preview[1] = false;
         if let Some(th) = self.thread.take() {
             if !th.attachments.is_empty() {
                 self.thread_attach.insert(th.root.clone(), th.attachments);
@@ -3748,6 +3765,7 @@ impl App {
             }
         }
         self.attachments = self.attach_stash.remove(&id).unwrap_or_default();
+        self.preview = [false; 2];
         self.draft = self.drafts.remove(&id).unwrap_or_default();
         self.current = Some(id.clone());
         self.posts.clear();
@@ -4190,21 +4208,29 @@ impl App {
                 }
             };
             // Where it belongs now: the composer it was started for, whichever is open at this moment. An answer of an older sign-in is dropped.
-            let open_thread = matches!(&d.dest, Dest::Thread(r) if self.thread.as_ref().is_some_and(|t| t.root == *r));
-            let list = match &d.dest {
-                _ if d.epoch != self.attach_gen => None,
-                Dest::Channel(c) if self.current.as_ref() == Some(c) => Some(&mut self.attachments),
-                Dest::Channel(c) => Some(self.attach_stash.entry(c.clone()).or_default()),
-                Dest::Thread(_) if open_thread => self.thread.as_mut().map(|t| &mut t.attachments),
-                Dest::Thread(r) => Some(self.thread_attach.entry(r.clone()).or_default()),
+            let open_thread = matches!(&d.dest, Dest::Thread(r, _) if self.thread.as_ref().is_some_and(|t| t.root == *r));
+            let mut room = attach::MAX_PENDING_ALL.saturating_sub(self.all_atts().map(|a| a.size).sum());
+            let (list, channel) = match &d.dest {
+                _ if d.epoch != self.attach_gen => (None, String::new()),
+                Dest::Channel(c) if self.current.as_ref() == Some(c) => (Some(&mut self.attachments), c.clone()),
+                Dest::Channel(c) => (Some(self.attach_stash.entry(c.clone()).or_default()), c.clone()),
+                Dest::Thread(_, ch) if open_thread => (self.thread.as_mut().map(|t| &mut t.attachments), ch.clone()),
+                Dest::Thread(r, ch) => (Some(self.thread_attach.entry(r.clone()).or_default()), ch.clone()),
             };
             let mut note = None;
             if let Some(list) = list {
                 for p in &paths {
-                    if let Err(e) = attach::add(list, p) {
-                        note = Some(e);
-                        if d.ours {
-                            attach::forget(p);
+                    let held = |l: &[Att]| l.iter().map(|a| a.size).sum::<u64>();
+                    let before = held(list);
+                    let added = attach::add(list, p, &channel, room);
+                    room = room.saturating_sub(held(list) - before); // one pick cannot overshoot
+                    match added {
+                        Ok(()) => {}
+                        Err(e) => {
+                            note = Some(e);
+                            if d.ours {
+                                attach::forget(p);
+                            }
                         }
                     }
                 }
@@ -4217,8 +4243,64 @@ impl App {
         }
     }
 
+    /// Every attached file, wherever its box is (open, or kept with another channel's or thread's draft).
+    fn all_atts(&self) -> impl Iterator<Item = &Att> {
+        self.attachments.iter().chain(self.attach_stash.values().flatten()).chain(self.thread_attach.values().flatten()).chain(self.thread.iter().flat_map(|t| t.attachments.iter()))
+    }
+
+    fn all_atts_mut(&mut self) -> impl Iterator<Item = &mut Att> {
+        self.attachments.iter_mut().chain(self.attach_stash.values_mut().flatten()).chain(self.thread_attach.values_mut().flatten()).chain(self.thread.iter_mut().flat_map(|t| t.attachments.iter_mut()))
+    }
+
+    fn find_att(&mut self, uid: u64) -> Option<&mut Att> {
+        self.all_atts_mut().find(|a| a.uid == uid)
+    }
+
+    /// Start waiting uploads while fewer than `MAX_ACTIVE` upload threads exist, and fail a card whose thread got no answer for `STUCK`.
+    fn pump_uploads(&mut self) {
+        use std::sync::atomic::Ordering::Relaxed;
+        for a in self.all_atts_mut().filter(|a| a.up == attach::Up::Uploading && a.since.is_some_and(|s| s.elapsed() > attach::STUCK)) {
+            a.up = attach::Up::Failed("timed out".into());
+        }
+        let mut start = vec![];
+        for a in self.all_atts_mut().filter(|a| a.up == attach::Up::Waiting) {
+            if attach::IN_FLIGHT.load(Relaxed) >= attach::MAX_ACTIVE {
+                break;
+            }
+            attach::IN_FLIGHT.fetch_add(1, Relaxed); // released by the thread's `Slot`
+            (a.up, a.since, a.attempt) = (attach::Up::Uploading, Some(std::time::Instant::now()), a.attempt + 1);
+            start.push(Cmd::Upload { uid: a.uid, attempt: a.attempt, channel: a.channel.clone(), path: a.path.clone(), name: a.name.clone() });
+        }
+        start.into_iter().for_each(|c| self.cmd(c));
+    }
+
+    /// Put `:name:` into the channel box or the thread box, at the cursor.
+    fn emoji_into_box(&mut self, ctx: &egui::Context, thread: bool, name: &str) {
+        let Some(id) = self.box_ids[usize::from(thread)] else { return };
+        let piece = format!(":{name}: ");
+        match (thread, self.thread.as_mut()) {
+            (true, Some(th)) => composer::insert_at(ctx, id, &mut th.draft, &piece),
+            (false, _) => composer::insert_at(ctx, id, &mut self.draft, &piece),
+            _ => {}
+        }
+    }
+
+    /// Upload a file that failed once more.
+    fn retry_upload(&mut self, uid: u64) {
+        let Some(a) = self.find_att(uid).filter(|a| matches!(a.up, attach::Up::Failed(_))) else { return };
+        a.up = attach::Up::Waiting; // `pump_uploads` starts it
+        if self.status == attach::FAILED_FILE {
+            self.status.clear();
+        }
+    }
+
+    fn any_uploading(&self) -> bool {
+        self.all_atts().any(|a| matches!(a.up, attach::Up::Waiting | attach::Up::Uploading))
+    }
+
     fn drain(&mut self) {
         self.drain_attach();
+        self.pump_uploads();
         while let Ok(e) = self.rx.try_recv() {
             // Late events from a session that was just signed out must not repopulate the UI.
             if !self.logged_in && !matches!(e, Evt::Me(_) | Evt::Teams(_) | Evt::Err(_) | Evt::ResumeFailed { .. }) {
@@ -4267,10 +4349,13 @@ impl App {
                         } else {
                             self.attach_stash.entry(channel.clone()).or_default()
                         };
-                        for p in files {
-                            if attach::add(list, &p).is_err() {
+                        // they are on the server already (their ids are kept): sending again posts them without a new upload
+                        for f in files {
+                            if list.len() >= MAX_ATTACH || list.iter().any(|x| x.uid == f.uid || x.path == f.path) {
                                 skipped += 1;
-                                attach::forget(&p);
+                                attach::forget(&f.path);
+                            } else {
+                                list.push(f);
                             }
                         }
                     }
@@ -4681,7 +4766,29 @@ impl App {
                 Evt::Viewed(channel, prev) => self.on_viewed(&channel, prev),
                 Evt::UnreadAt(channel, at) => self.on_unread_at(&channel, at, false),
                 Evt::UnreadResult { id, channel, result } => self.on_unread_result(id, channel, result),
-                Evt::UploadDone => self.uploading = self.uploading.saturating_sub(1),
+                Evt::Uploaded { uid, attempt, result } => {
+                    // a chip that was removed (or of an earlier sign-in) is not found, and an earlier try is not the current one: dropped
+                    if let Some(a) = self.find_att(uid).filter(|a| a.attempt == attempt) {
+                        a.up = match result {
+                            Ok(id) => {
+                                attach::forget(&a.path); // a pasted picture is on the server now: the temporary file goes
+                                attach::Up::Done(id)
+                            }
+                            Err(e) => attach::Up::Failed(e),
+                        };
+                    }
+                    // the hints of a send that had to wait are out of date once nothing waits
+                    if (self.status == attach::STILL || self.status == attach::FAILED_FILE) && !self.any_uploading() {
+                        self.status.clear();
+                    }
+                }
+                Evt::Thumb { uid, image } => {
+                    let img = egui::ColorImage::from_rgba_unmultiplied([image.width, image.height], &image.data);
+                    let ctx = self.ctx.clone();
+                    if let Some(a) = self.find_att(uid) {
+                        a.thumb = Some(ctx.load_texture(format!("att-{uid}"), img, egui::TextureOptions::LINEAR));
+                    }
+                }
                 Evt::Posted(p) => self.on_posted(p, None),
                 Evt::PostedLive(p, kind) => self.on_posted(p, Some(kind)),
                 Evt::People(q, users) => {
@@ -5031,7 +5138,7 @@ impl App {
         if !other_modal && self.switcher.is_none() && self.search.is_none() && let Some(i) = self.team_shortcut(ui) {
             self.select_team(i);
         }
-        if !other_modal && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::K)) {
+        if !other_modal && ui.input_mut(|i| !i.modifiers.alt && !i.modifiers.shift && i.consume_key(egui::Modifiers::COMMAND, egui::Key::K)) { // (Cmd+Alt+K / Ctrl+Shift+K is the link button)
             self.switcher = if self.switcher.is_some() { None } else { Some(Switcher::default()) };
         }
         if desktop::connection_lost(self.ws_fails) {
@@ -5351,10 +5458,13 @@ impl App {
         let mut toggle_follow: Option<String> = None;
         let follow_now = self.thread.as_ref().and_then(|t| self.threads.follow_label(&t.root));
         let mut load_older = false;
-        let mut reply: Option<(String, String, String, Vec<std::path::PathBuf>)> = None;
+        let mut reply: Option<(String, String, String, Vec<Att>)> = None;
         // thread reply box: the choice taken from the list, the word at the cursor, the box's id and whether it has focus
         let (mut th_accept, mut th_word, mut th_id, mut th_focus): (Option<usize>, Option<Word>, Option<egui::Id>, bool) = (self.comp_click.take_if(|c| c.0).map(|c| c.1), None, None, false);
-        let mut thread_pick: Option<String> = None;
+        let mut thread_pick: Option<(String, String)> = None;
+        let mut retry: Vec<u64> = vec![];
+        let mut emoji_into: Option<bool> = None; // the emoji button of a box was pressed (true: the thread box)
+        let mut toggle_format = false;
         let mut thread_note: Option<&'static str> = None;
         let mut thread_focus = false;
         let mut composer_focus = false;
@@ -5383,68 +5493,65 @@ impl App {
                     if !th.error.is_empty() {
                         ui.colored_label(pal().error, &th.error);
                     }
-                    let boxed = egui::Frame::new().fill(pal().ground).stroke(Stroke::new(1.0, pal().border)).corner_radius(10).inner_margin(Margin::symmetric(14, 8)).show(ui, |ui| {
-                        let mut remove = None;
-                        if !th.attachments.is_empty() {
-                            ui.horizontal_wrapped(|ui| {
-                                for (n, (_, name, size)) in th.attachments.iter().enumerate() {
-                                    if ui.add(egui::Button::new(RichText::new(format!("{name} ({})  ✕", media::human_size(*size as i64))).size(12.5).color(pal().muted)).fill(pal().panel)).on_hover_text("Click to remove").clicked() {
-                                        remove = Some(n);
-                                    }
-                                }
-                            });
+                    let boxed = egui::Frame::new().fill(pal().ground).stroke(Stroke::new(1.0, pal().border)).corner_radius(10).inner_margin(Margin::same(12)).show(ui, |ui| {
+                        let id = ui.make_persistent_id("thread_composer");
+                        th_id = Some(id);
+                        self.box_ids[1] = Some(id);
+                        if !sw_open && ui.memory(|m| m.has_focus(id)) && let Some(c) = self.comp.as_mut().filter(|c| c.thread) {
+                            let (take, esc) = comp_keys(ui, c);
+                            if take {
+                                th_accept = Some(c.sel);
+                            }
+                            if esc {
+                                self.comp_dismissed = Some(c.token.clone());
+                                self.comp = None;
+                            }
                         }
-                        if let Some(n) = remove {
-                            attach::forget(&th.attachments.remove(n).0);
-                        }
-                        ui.horizontal(|ui| {
-                            if attach_button(ui, self.pickers == 0 && !sw_open) {
-                                thread_pick = Some(th.root.clone());
-                            }
-                            let id = ui.make_persistent_id("thread_composer");
-                            th_id = Some(id);
-                            if !sw_open && ui.memory(|m| m.has_focus(id)) && let Some(c) = self.comp.as_mut().filter(|c| c.thread) {
-                                let (take, esc) = comp_keys(ui, c);
-                                if take {
-                                    th_accept = Some(c.sel);
-                                }
-                                if esc {
-                                    self.comp_dismissed = Some(c.token.clone());
-                                    self.comp = None;
-                                }
-                            }
-                            thread_focus = ui.memory(|m| m.has_focus(id));
-                            let enter = !sw_open && ui.memory(|m| m.has_focus(id)) && ui.input_mut(|i| settings::send_pressed(i, settings::send_mode(), &th.draft));
-                            let w = (ui.available_width() - 64.0).max(40.0);
-                            let mut edit = egui::TextEdit::multiline(&mut th.draft).id(id).frame(egui::Frame::NONE).desired_width(w).desired_rows(1).hint_text("Reply…");
-                            if self.comp.as_ref().is_some_and(|c| c.thread) {
-                                edit = edit.event_filter(egui::EventFilter { tab: true, horizontal_arrows: true, vertical_arrows: true, escape: true });
-                            }
-                            let out = edit.show(ui);
-                            let r = out.response;
-                            th_focus = r.has_focus();
+                        thread_focus = ui.memory(|m| m.has_focus(id));
+                        let enter = !sw_open && thread_focus && ui.input_mut(|i| settings::send_pressed(i, settings::send_mode(), &th.draft));
+                        let keep_keys = self.comp.as_ref().is_some_and(|c| c.thread);
+                        let env = composer::Env { known: &self.known, md: &self.md, guard: &self.guard };
+                        let mut core = composer::Core { id, draft: &mut th.draft, atts: &mut th.attachments, hint: "Reply…", preview: self.preview[1], format_on: self.settings.format_bar, keep_keys, modal: sw_open || self.pickers > 0, focused: thread_focus, compact: true, env };
+                        let shown = composer::show(ui, &mut core);
+                        retry.extend(shown.retry);
+                        let (bar, gate) = (shown.bar, shown.gate);
+                        if let Some(out) = shown.edit {
+                            th_focus = out.response.has_focus();
                             let selecting = out.cursor_range.is_some_and(|c| c.primary.index != c.secondary.index);
                             if !sw_open && !selecting && th_focus {
                                 th_word = out.cursor_range.map(|c| usize::from(c.primary.index)).and_then(|c| complete::token_at(&th.draft, c).map(|t| (t, c)));
                             }
-                            let send = egui::Button::new(RichText::new("Send").color(pal().on_accent).strong()).fill(pal().accent);
-                            if (ui.add(send).clicked() || enter) && (!th.draft.trim().is_empty() || !th.attachments.is_empty()) {
-                                let files = !th.attachments.is_empty();
-                                if files && self.uploading > 0 {
-                                    thread_note = Some("Still uploading the last files. Wait for it to finish.");
-                                } else if files && self.cmdst.is_command(&th.draft) {
-                                    thread_note = Some("A command cannot carry files. Remove the attachments first.");
-                                } else {
-                                    let sent: Vec<std::path::PathBuf> = std::mem::take(&mut th.attachments).into_iter().map(|a| a.0).collect();
-                                    reply = Some((th.channel.clone(), th.root.clone(), std::mem::take(&mut th.draft), sent));
-                                }
-                                r.request_focus();
+                        }
+                        toggle_format |= bar.toggle_format;
+                        if bar.toggle_preview {
+                            self.preview[1] = !self.preview[1];
+                        }
+                        if bar.attach {
+                            thread_pick = Some((th.root.clone(), th.channel.clone()));
+                        }
+                        if bar.emoji {
+                            emoji_into = Some(true);
+                        }
+                        if (bar.send || enter) && (!th.draft.trim().is_empty() || !th.attachments.is_empty()) {
+                            let files = !th.attachments.is_empty();
+                            if files && gate != attach::Gate::Ready {
+                                thread_note = Some(if gate == attach::Gate::Uploading { attach::STILL } else { attach::FAILED_FILE });
+                            } else if files && self.cmdst.is_command(&th.draft) {
+                                thread_note = Some("A command cannot carry files. Remove the attachments first.");
+                            } else {
+                                self.preview[1] = false;
+                                reply = Some((th.channel.clone(), th.root.clone(), std::mem::take(&mut th.draft), std::mem::take(&mut th.attachments)));
                             }
-                        });
+                            ui.memory_mut(|m| m.request_focus(id));
+                        }
                     }).response.rect;
-                    if !sw_open && let Some(c) = self.comp.as_ref().filter(|c| c.thread) && let Some(n) = comp_list(ui, c, boxed) {
-                        self.comp_click = Some((true, n));
-                        ui.ctx().request_repaint();
+                    if !sw_open && let Some(c) = self.comp.as_ref().filter(|c| c.thread) {
+                        let (hit, rect) = comp_list(ui, c, boxed);
+                        self.comp_rect = Some(rect);
+                        if let Some(n) = hit {
+                            self.comp_click = Some((true, n));
+                            ui.ctx().request_repaint();
+                        }
                     }
                 });
                 egui::ScrollArea::vertical().id_salt("thread_scroll").stick_to_bottom(true).auto_shrink(false).show(ui, |ui| {
@@ -5519,11 +5626,14 @@ impl App {
             if any_modal || self.current.is_none() {
                 continue;
             }
-            if let Err(e) = attach::add(&mut self.attachments, &path) {
+            let ch = self.current.clone().unwrap_or_default();
+            let room = attach::MAX_PENDING_ALL.saturating_sub(self.all_atts().map(|a| a.size).sum());
+            if let Err(e) = attach::add(&mut self.attachments, &path, &ch, room) {
                 self.status = e;
             }
         }
         let mut send = false;
+
         let mut edit_last: Option<(String, String)> = None;
         egui::Panel::bottom("compose").frame(egui::Frame::new().fill(pal().ground).inner_margin(Margin { left: 24, right: 24, top: 0, bottom: 20 })).show(ui, |ui| {
             if !self.status.is_empty() {
@@ -5538,65 +5648,50 @@ impl App {
             self.notice_ui(ui);
             self.file_note_ui(ui);
             let mut accept: Option<usize> = self.comp_click.take_if(|c| !c.0).map(|c| c.1);
-            let composer = egui::Frame::new().fill(pal().panel).stroke(Stroke::new(1.0, pal().border)).corner_radius(10).inner_margin(Margin::symmetric(16, 10)).show(ui, |ui| {
+            let composer = egui::Frame::new().fill(pal().panel).stroke(Stroke::new(1.0, pal().border)).corner_radius(10).inner_margin(Margin::same(12)).show(ui, |ui| {
                 ui.add_enabled_ui(self.current.is_some(), |ui| {
-                    let mut remove = None;
-                    if !self.attachments.is_empty() {
-                        ui.horizontal_wrapped(|ui| {
-                            for (n, (_, name, size)) in self.attachments.iter().enumerate() {
-                                if ui.add(egui::Button::new(RichText::new(format!("{name} ({})  ✕", media::human_size(*size as i64))).size(12.5).color(pal().muted)).fill(pal().ground)).on_hover_text("Click to remove").clicked() {
-                                    remove = Some(n);
-                                }
-                            }
-                        });
+                    let hint = format!("Message {}", title.as_deref().unwrap_or(""));
+                    // Enter sends, Shift+Enter is a newline.
+                    let id = ui.make_persistent_id("composer");
+                    self.box_ids[0] = Some(id);
+                    let focused = ui.memory(|m| m.has_focus(id));
+                    composer_focus = focused;
+                    // While suggestions are open, the arrows, Tab and Enter belong to them and Esc closes them.
+                    if !any_modal && focused && let Some(c) = self.comp.as_mut().filter(|c| !c.thread) {
+                        let (take, esc) = comp_keys(ui, c);
+                        if take {
+                            accept = Some(c.sel);
+                        }
+                        if esc {
+                            self.comp_dismissed = Some(c.token.clone());
+                            self.comp = None;
+                        }
                     }
-                    if let Some(n) = remove {
-                        attach::forget(&self.attachments.remove(n).0);
+                    if let Some(n) = accept.take() {
+                        self.comp_accept(ui.ctx(), id, n, false);
                     }
-                    ui.horizontal(|ui| {
-                        if attach_button(ui, self.pickers == 0 && !any_modal) && let Some(ch) = self.current.clone() {
-                            self.pickers += 1;
-                            attach::pick(ui.ctx(), &self.attach_tx, Dest::Channel(ch), self.attach_gen);
-                        }
-                        let hint = format!("Message {}", title.as_deref().unwrap_or(""));
-                        let w = (ui.available_width() - 70.0).max(40.0);
-                        // Enter sends, Shift+Enter is a newline.
-                        let id = ui.make_persistent_id("composer");
-                        let focused = ui.memory(|m| m.has_focus(id));
-                        composer_focus = focused;
-                        // While suggestions are open, the arrows, Tab and Enter belong to them and Esc closes them.
-                        if !any_modal && focused && let Some(c) = self.comp.as_mut().filter(|c| !c.thread) {
-                            let (take, esc) = comp_keys(ui, c);
-                            if take {
-                                accept = Some(c.sel);
-                            }
-                            if esc {
-                                self.comp_dismissed = Some(c.token.clone());
-                                self.comp = None;
+                    if !any_modal && focused && self.comp.is_none() && self.draft.is_empty() && self.attachments.is_empty() && self.editing.borrow().is_none() && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp)) {
+                        // my newest message among the ones the list really shows (not join notices, not replies hidden under a loaded root)
+                        let me = self.my_id();
+                        if let Some(p) = channel_posts(&self.posts).into_iter().rev().find(|p| !me.is_empty() && p.user_id == me && !p.id.is_empty()) {
+                            if p.message.is_empty() {
+                                self.status = "Your last message has no text to edit.".into();
+                            } else {
+                                edit_last = Some((p.id.clone(), p.message.clone()));
                             }
                         }
-                        if let Some(n) = accept.take() {
-                            self.comp_accept(ui.ctx(), id, n, false);
-                        }
-                        if !any_modal && focused && self.comp.is_none() && self.draft.is_empty() && self.attachments.is_empty() && self.editing.borrow().is_none() && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp)) {
-                            // my newest message among the ones the list really shows (not join notices, not replies hidden under a loaded root)
-                            let me = self.my_id();
-                            if let Some(p) = channel_posts(&self.posts).into_iter().rev().find(|p| !me.is_empty() && p.user_id == me && !p.id.is_empty()) {
-                                if p.message.is_empty() {
-                                    self.status = "Your last message has no text to edit.".into();
-                                } else {
-                                    edit_last = Some((p.id.clone(), p.message.clone()));
-                                }
-                            }
-                        }
-                        let enter = !any_modal && focused && ui.input_mut(|i| settings::send_pressed(i, self.settings.send_mode, &self.draft));
-                        let mut edit = egui::TextEdit::multiline(&mut self.draft).id(id).frame(egui::Frame::NONE).desired_width(w).desired_rows(1).hint_text(hint);
-                        if self.comp.as_ref().is_some_and(|c| !c.thread) {
-                            // While the list is open egui must not treat Tab and Esc as "move focus" / "leave the box" before we see them.
-                            edit = edit.event_filter(egui::EventFilter { tab: true, horizontal_arrows: true, vertical_arrows: true, escape: true });
-                        }
-                        let out = edit.show(ui);
+                    }
+                    let enter = !any_modal && focused && ui.input_mut(|i| settings::send_pressed(i, self.settings.send_mode, &self.draft));
+                    let keep_keys = self.comp.as_ref().is_some_and(|c| !c.thread);
+                    let env = composer::Env { known: &self.known, md: &self.md, guard: &self.guard };
+                    let mut core = composer::Core { id, draft: &mut self.draft, atts: &mut self.attachments, hint: &hint, preview: self.preview[0], format_on: self.settings.format_bar, keep_keys, modal: any_modal || self.pickers > 0, focused, compact: false, env };
+                    let shown = composer::show(ui, &mut core);
+                    retry.extend(shown.retry);
+                    let bar = shown.bar;
+                    let mut r_focus = false;
+                    if let Some(out) = shown.edit {
                         let r = out.response;
+                        r_focus = r.has_focus();
                         // tell the others I am typing (at most every 4 seconds, never for an empty box)
                         if r.changed() && !self.draft.trim().is_empty() && let Some(ch) = self.current.clone() && (self.typing_sent.0 != ch || self.now - self.typing_sent.1 > 4.0) {
                             self.typing_sent = (ch.clone(), self.now);
@@ -5609,17 +5704,33 @@ impl App {
                         if r.has_focus() || self.comp.as_ref().is_some_and(|c| !c.thread) {
                             self.comp_refresh(ui.ctx(), token, false);
                         }
-                        let btn = egui::Button::new(RichText::new("Send").color(pal().on_accent).strong()).fill(pal().accent);
-                        if ui.add(btn).clicked() || enter {
-                            send = true;
-                            r.request_focus();
+                    }
+                    toggle_format |= bar.toggle_format;
+                    if bar.toggle_preview {
+                        self.preview[0] = !self.preview[0];
+                    }
+                    if bar.attach && let Some(ch) = self.current.clone() {
+                        self.pickers += 1;
+                        attach::pick(ui.ctx(), &self.attach_tx, Dest::Channel(ch), self.attach_gen);
+                    }
+                    if bar.emoji {
+                        emoji_into = Some(false);
+                    }
+                    if bar.send || enter {
+                        send = true;
+                        if r_focus || enter {
+                            ui.memory_mut(|m| m.request_focus(id));
                         }
-                    });
+                    }
                 });
             }).response.rect;
-            if !any_modal && let Some(c) = self.comp.as_ref().filter(|c| !c.thread) && let Some(n) = comp_list(ui, c, composer) {
-                self.comp_click = Some((false, n));
-                ui.ctx().request_repaint();
+            if !any_modal && let Some(c) = self.comp.as_ref().filter(|c| !c.thread) {
+                let (hit, rect) = comp_list(ui, c, composer);
+                self.comp_rect = Some(rect);
+                if let Some(n) = hit {
+                    self.comp_click = Some((false, n));
+                    ui.ctx().request_repaint();
+                }
             }
         });
         if let Some((id, text)) = edit_last {
@@ -5629,7 +5740,7 @@ impl App {
         let pasted = ui.input(|i| i.events.iter().find_map(|e| if let egui::Event::PasteImage(img) = e { Some(img.clone()) } else { None }));
         if let Some(img) = pasted && !any_modal && self.current.is_some() && (thread_focus || composer_focus || ui.memory(|m| m.focused()).is_none()) {
             let (dest, full) = match (&self.thread, thread_focus) {
-                (Some(th), true) => (Dest::Thread(th.root.clone()), th.attachments.len() >= MAX_ATTACH),
+                (Some(th), true) => (Dest::Thread(th.root.clone(), th.channel.clone()), th.attachments.len() >= MAX_ATTACH),
                 _ => (Dest::Channel(self.current.clone().unwrap_or_default()), self.attachments.len() >= MAX_ATTACH),
             };
             if full {
@@ -5638,23 +5749,32 @@ impl App {
                 attach::paste(ui.ctx(), &self.attach_tx, dest, self.attach_gen, img);
             }
         }
-        if send && !self.attachments.is_empty() && self.uploading > 0 {
-            self.status = "Still uploading the last files. Wait for it to finish.".into();
+        if toggle_format {
+            self.settings.format_bar = !self.settings.format_bar;
+            self.preview = [false; 2]; // the preview is part of the formatting bar
+            self.save_settings();
+        }
+        if let Some(thread) = emoji_into {
+            self.picker = Some((PickFor::Box { thread }, String::new(), true));
+        }
+        for uid in std::mem::take(&mut retry) {
+            self.retry_upload(uid);
+        }
+        let gate = attach::gate(&self.attachments);
+        if send && !self.attachments.is_empty() && gate != attach::Gate::Ready {
+            self.status = if gate == attach::Gate::Uploading { attach::STILL } else { attach::FAILED_FILE }.into();
         } else if send && !self.attachments.is_empty() && self.cmdst.is_command(&self.draft) {
             self.status = "A command cannot carry files. Remove the attachments first.".into();
         } else if send && (!self.draft.trim().is_empty() || !self.attachments.is_empty())
             && let Some(ch) = self.current.clone() {
                 let msg = std::mem::take(&mut self.draft);
-                let files: Vec<_> = std::mem::take(&mut self.attachments).into_iter().map(|a| a.0).collect();
+                let files = std::mem::take(&mut self.attachments);
                 self.status.clear();
+                self.preview[0] = false;
                 if files.is_empty() && self.try_command(&ch, "", &msg) {
                     // sent as a command, not as a post
                 } else {
-                if !files.is_empty() {
-                    self.uploading += 1;
-                    self.status = format!("Uploading {} file(s)… the message appears when they are done.", files.len());
-                }
-                self.cmd(Cmd::Send { channel: ch, root: String::new(), msg, files });
+                    self.cmd(Cmd::Send { channel: ch, root: String::new(), msg, files });
                 }
             }
 
@@ -5772,7 +5892,7 @@ impl App {
                 self.toggle_reaction(post, emoji);
             }
             if let Some(post) = a.pick_reaction {
-                self.picker = Some((post, String::new(), true));
+                self.picker = Some((PickFor::Reaction(post), String::new(), true));
             }
             if let Some(post) = a.pin {
                 self.toggle_pin(post);
@@ -5814,19 +5934,15 @@ impl App {
         if let Some(n) = thread_note {
             self.status = n.into();
         }
-        if let Some(root) = thread_pick {
+        if let Some((root, channel)) = thread_pick {
             self.pickers += 1;
-            attach::pick(ui.ctx(), &self.attach_tx, Dest::Thread(root), self.attach_gen);
+            attach::pick(ui.ctx(), &self.attach_tx, Dest::Thread(root, channel), self.attach_gen);
         }
         if let Some((channel, root, msg, files)) = reply {
             self.status.clear();
             if files.is_empty() && self.try_command(&channel, &root, &msg) {
                 // sent as a command, not as a post
             } else {
-                if !files.is_empty() {
-                    self.uploading += 1;
-                    self.status = format!("Uploading {} file(s)… the reply appears when they are done.", files.len());
-                }
                 self.cmd(Cmd::Send { channel, root, msg, files });
             }
         }
@@ -6358,7 +6474,7 @@ mod tests {
         assert_eq!(pick_team("t2", &teams), 1);
         assert_eq!(pick_team("gone", &teams), 0);
         assert_eq!(pick_team("", &teams), 0);
-        let chan = |id: &str, name: &str, kind: &str| Channel { id: id.into(), display_name: name.into(), name: name.into(), kind: kind.into(), purpose: String::new(), header: String::new(), total_msg_count: 0, last_post_at: 0 };
+        let chan = |id: &str, name: &str, kind: &str| Channel { id: id.into(), display_name: name.into(), name: name.into(), kind: kind.into(), purpose: String::new(), header: String::new(), total_msg_count: 0, last_post_at: 0, delete_at: 0 };
         let list = [chan("c1", "general", "O"), chan("c2", "town-square", "O"), chan("c3", "secret", "P")];
         assert_eq!(pick_channel(Some("c3"), &list).as_deref(), Some("c3"));
         assert_eq!(pick_channel(Some("gone"), &list).as_deref(), Some("c2")); // the default channel

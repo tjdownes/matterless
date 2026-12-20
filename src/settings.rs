@@ -115,6 +115,9 @@ pub struct Settings {
     /// Folded sidebar sections of the app's own grouping, one bit each (see `FOLD_*`).
     #[serde(deserialize_with = "lenient")]
     pub fold_mask: u8,
+    /// The message box shows its formatting bar (Markdown buttons and Preview; spec 062).
+    #[serde(deserialize_with = "lenient")]
+    pub format_bar: bool,
     /// Collapsed categories of the Admin console's menu, one bit per category (not secret).
     #[serde(deserialize_with = "lenient")]
     pub admin_fold: u16,
@@ -713,6 +716,15 @@ pub fn show(host: &egui::Ui, s: &mut Settings, tab: &mut Tab, acct: &Account) ->
 }
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn an_old_config_without_the_formatting_bar_loads_with_it_off() {
+        let s: Settings = serde_json::from_str(r#"{"fold_mask": 3}"#).unwrap();
+        assert!(!s.format_bar);
+        assert_eq!(s.fold_mask, 3);
+        assert!(!serde_json::from_str::<Settings>("{}").unwrap().format_bar);
+        assert!(!serde_json::from_str::<Settings>(r#"{"format_bar": "odd"}"#).unwrap().format_bar, "a wrong type falls back to off");
+    }
+
     use super::*;
     use chrono::NaiveTime;
 

@@ -169,8 +169,7 @@ impl App {
 
     /// Suggestions for `~prefix` from the channels of this team I am in (public and private).
     pub fn channel_items(&self, prefix: &str) -> Vec<(String, String)> {
-        let list: Vec<(String, String)> = self.channels.iter().filter(|c| matches!(c.kind.as_str(), "O" | "P") && api::safe_id(&c.name).is_ok()).map(|c| (c.name.clone(), clean_name(&c.display_name))).collect();
-        complete::suggest_channels(prefix, &list, complete::MAX_ROWS)
+        complete::suggest_channels(prefix, &local_channels(&self.channels), complete::MAX_ROWS)
     }
 
     /// Run `msg` as a command if it is one (returns true: it is on its way and the caller must not send it as a post).
@@ -255,8 +254,23 @@ impl App {
     }
 }
 
+/// (URL name, display name) of the channels of my own list that `~` may offer: public and private ones that are not archived. Nothing
+/// outside my list is ever added here; the server's answer (which it limits to what I may see) is merged in by the caller.
+fn local_channels(channels: &[api::Channel]) -> Vec<(String, String)> {
+    channels.iter().filter(|c| matches!(c.kind.as_str(), "O" | "P") && c.delete_at == 0 && api::safe_id(&c.name).is_ok()).map(|c| (c.name.clone(), clean_name(&c.display_name))).collect()
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_local_channel_candidates_come_only_from_my_list_and_skip_archived_and_messages() {
+        let ch = |name: &str, kind: &str, del: i64| -> api::Channel { serde_json::from_value(serde_json::json!({"id": name, "display_name": name, "name": name, "type": kind, "delete_at": del})).unwrap() };
+        let mine = vec![ch("open", "O", 0), ch("secret", "P", 0), ch("old", "O", 3), ch("dm", "D", 0), ch("group", "G", 0)];
+        let names: Vec<String> = super::local_channels(&mine).into_iter().map(|c| c.0).collect();
+        assert_eq!(names, ["open", "secret"]);
+        assert!(super::local_channels(&[]).is_empty(), "a private channel that is not in my list is never produced");
+    }
+
     use super::*;
     use serde_json::json;
 

@@ -214,6 +214,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn accepting_a_row_replaces_the_word_for_every_kind_with_multibyte_neighbours() {
+        // (text, cursor in characters, row to insert, expected text, expected cursor)
+        for (text, cur, row, want, at) in [
+            ("héllo @al", 9, "@alice ", "héllo @alice ", 13),
+            ("日本 @al 語", 6, "@alice ", "日本 @alice 語", 9),
+            ("a 😀 :sm", 8, ":smile: ", "a 😀 :smile: ", 12),
+            ("😀 :sm x", 5, ":smile: ", "😀 :smile: x", 9),
+            ("go ~tow now", 7, "~town-square ", "go ~town-square now", 15),
+        ] {
+            let t = token_at(text, cur).unwrap_or_else(|| panic!("no word in {text:?}"));
+            assert_eq!(apply(text, &t, cur, row), (want.to_string(), at), "{text:?}");
+        }
+    }
+
+    #[test]
     fn finds_the_word_at_the_cursor() {
         assert_eq!(token_at("hi @al", 6), Some(Token { kind: Kind::Mention, start: 3, prefix: "al".into() }));
         assert_eq!(token_at("@", 1), Some(Token { kind: Kind::Mention, start: 0, prefix: String::new() }));
