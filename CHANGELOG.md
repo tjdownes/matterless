@@ -10,6 +10,7 @@ All notable changes. Newest first. Update this in every commit that changes beha
 - The thread panel's close button is an icon button; Follow / Unfollow is a compact outlined pill.
 - Code blocks show a drawn copy icon (egui_commonmark drew a glyph no bundled font has, a missing-glyph box). The crate is vendored in `vendor/egui_commonmark_backend` with that one change (MIT or Apache-2.0).
 - Every dialog already went through the same modal; the backdrop is now one strength per theme (lighter on the light theme). Placeholder (hint) text uses the palette's `faint` colour, checked at 4.5:1; the Log in button no longer fades its label while busy (it says "Logging in..." instead).
+- Accessibility: plain icon buttons are labelled buttons; true toggles (Favorite, Mute, Desktop alerts as a checkbox) keep one name and report their state; Tab follows the picture left to right in the header, footer and thread header; Notifications is a bell with a dot (unlike Mute's crossed bell); the code copy button is 28 pt.
 - Tests: the real window's header and footer buttons are checked at several widths (28 pt squares, no overlap, inside their bars); contrast of placeholders and icon tints.
 
 ### Performance (audit 2026-12-20, P1 fixes)
