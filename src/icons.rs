@@ -294,7 +294,9 @@ pub fn top_row(ui: &mut egui::Ui, unread: i64, open: [bool; 4], text: bool) -> (
     for (i, (which, on)) in TOPS.into_iter().zip(open).enumerate() {
         let lw = if text { ui.painter().layout_no_wrap(which.short().into(), FontId::proportional(11.0), Color32::WHITE).size().x + 10.0 } else { 0.0 };
         // the left edge of the cell is a whole pixel so the icon is not blurred
-        let rect = Rect::from_min_size(egui::pos2(x.round(), row.top()), vec2(TOP_CELL.max(lw.ceil()), h));
+        // the Threads cell grows by what its unread pill hangs out past the icon, so the pill never covers the icon or the next cell
+        let extra = if which == Top::Threads { badge_text(unread).map_or(0.0, |t| (pill_width(ui.painter(), &t) - 12.0).max(0.0).ceil()) } else { 0.0 };
+        let rect = Rect::from_min_size(egui::pos2(x.round(), row.top()), vec2(TOP_CELL.max(lw.ceil()) + extra, h));
         rects[i] = rect;
         x = rect.right() + TOP_GAP;
         if top_button(ui, rect, which, unread, on, text).clicked() {
@@ -302,6 +304,11 @@ pub fn top_row(ui: &mut egui::Ui, unread: i64, open: [bool; 4], text: bool) -> (
         }
     }
     (clicked, rects)
+}
+
+/// The unread pill's width.
+fn pill_width(p: &Painter, t: &str) -> f32 {
+    (p.layout_no_wrap(t.into(), FontId::proportional(9.5), Color32::WHITE).size().x + 7.0).max(14.0)
 }
 
 /// One top button in `rect`: the icon (with an unread pill), and under it the short label when `text` is on. `on`: its window is
@@ -317,7 +324,7 @@ fn top_button(ui: &mut egui::Ui, rect: Rect, which: Top, unread: i64, on: bool, 
             p.rect_stroke(rect.shrink(1.0), 6, Stroke::new(2.0, pal().accent), egui::StrokeKind::Inside);
         }
         let color = if on { pal().accent } else if r.hovered() { pal().text } else { pal().muted };
-        let cx = rect.center().x.round();
+        let cx = (rect.center().x - if which == Top::Threads { badge_text(unread).map_or(0.0, |t| (pill_width(p, &t) - 12.0).max(0.0).ceil()) } else { 0.0 } / 2.0).round();
         let icon_rect = Rect::from_center_size(egui::pos2(cx, rect.top() + 16.0), vec2(TOP_ICON, TOP_ICON));
         paint(p, icon_rect, which.icon(), color);
         if text {
@@ -325,9 +332,8 @@ fn top_button(ui: &mut egui::Ui, rect: Rect, which: Top, unread: i64, on: bool, 
         }
         if let (Top::Threads, Some(t)) = (which, badge_text(unread)) {
             let galley = p.layout_no_wrap(t, FontId::proportional(9.5), pal().on_accent);
-            let size = vec2((galley.size().x + 7.0).max(14.0), 13.0);
-            // never past the cell, so it stays inside the sidebar and does not run into the next button
-            let pill = Rect::from_min_size(egui::pos2((icon_rect.right() - 6.0).min(rect.right() - size.x), rect.top() + 1.0), size);
+            let size = vec2(pill_width(p, galley.text()), 13.0);
+            let pill = Rect::from_min_size(egui::pos2(icon_rect.right() - 6.0, rect.top() + 1.0), size);
             p.rect_filled(pill, 6.5, pal().accent);
             p.galley(pill.center() - galley.size() / 2.0, galley, pal().on_accent);
         }
@@ -467,16 +473,15 @@ mod tests {
         let ctx = egui::Context::default();
         let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(400.0, 600.0))), ..Default::default() };
         let (mut header, mut rects, mut after) = (0.0, [Rect::NOTHING; 4], 0.0);
-        ctx.run_ui(input, |ui| {
+        let mut out = ctx.run_ui(input, |ui| {
             ui.scope_builder(egui::UiBuilder::new().max_rect(Rect::from_min_size(Pos2::ZERO, vec2(260.0, 400.0))), |ui| {
                 let (h, _) = ui.allocate_exact_size(vec2(ui.available_width(), 56.0), Sense::hover());
                 header = h.bottom();
                 rects = top_row(ui, unread, [false; 4], text).1;
                 after = ui.cursor().top();
             });
-        })
-        .textures_delta
-        .clear();
+        });
+        out.textures_delta.clear(); // egui panics if a TexturesDelta is dropped unhandled
         (header, rects, after)
     }
 
@@ -497,6 +502,12 @@ mod tests {
             }
             // the height never depends on the unread count
             for n in [1, 99, 1000] {
+                let (_, r, _) = row_in_sidebar(n, text);
+                assert!(r[3].right() <= 252.0, "row runs past the margin with {n} unread");
+                if !text && n > 99 {
+                    // the pill (icon right - 6 .. +width) fits in the grown cell, so it covers 6 x 13 pt of the 22 x 22 icon (16%)
+                    assert!(r[1].width() > TOP_CELL && r[2].left() >= r[1].right() + TOP_GAP - 0.01);
+                }
                 let (_, r, a) = row_in_sidebar(n, text);
                 assert_eq!((r[0].height(), a), (rects[0].height(), after));
             }
