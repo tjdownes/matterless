@@ -4,6 +4,7 @@
 mod about;
 mod api;
 mod channels;
+mod details;
 mod audio;
 mod complete;
 mod emoji;
@@ -23,6 +24,7 @@ mod video;
 mod video_proto;
 use api::*;
 use channels::{ChanAct, ChanConfirm, ChanDlg};
+use details::{Details, Loaded};
 use favorites::{FavState, Section};
 use pins::PinState;
 use profile::ProfileState;
@@ -106,6 +108,12 @@ enum Cmd {
     Archive { team: String, id: String },
     /// Open a group message with these people (2 to 7 besides me).
     Group(Vec<String>),
+    /// Load the details window of a channel (channel id, request number).
+    Details { id: String, seq: u64 },
+    /// Change a channel's header and/or purpose (the patch body).
+    Patch { id: String, win: u64, body: serde_json::Value },
+    AddMember { channel: String, win: u64, user: Me },
+    RemoveMember { channel: String, win: u64, user: Me },
 }
 
 enum Evt {
@@ -182,6 +190,11 @@ enum Evt {
     Browse { team: String, term: String, result: Result<Vec<Channel>, String> },
     /// A join/create/leave/archive/group request finished: the channel (join, create, group) or nothing (leave, archive).
     ChanDone { team: String, act: ChanAct, id: String, result: Result<Option<Channel>, String> },
+    /// The details window's channel and members (or the server's reason), for the request with this number.
+    Details { id: String, seq: u64, result: Result<Loaded, String> },
+    Patched { id: String, win: u64, result: Result<Channel, String> },
+    /// An add (`true`) or remove of a channel member ended: `error` is the server's reason when it was refused.
+    MemberDone { channel: String, win: u64, user: Me, add: bool, error: Option<String> },
     Dm(Channel),
     /// A profile card's answer (user id, the user or the server's reason).
     Profile { id: String, result: Result<Me, String> },
@@ -636,6 +649,35 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
         Cmd::Group(ids) => {
             let result = c.group_channel(&ids).map(Some).map_err(|e| e.to_string());
             out.send(Evt::ChanDone { team: String::new(), act: ChanAct::Group, id: String::new(), result });
+        }
+        // channel details: user-triggered, on their own threads with their own failure events
+        Cmd::Details { id, seq } => {
+            let (c, out) = (c.clone(), out.clone());
+            thread::spawn(move || {
+                let result = details::load(&c, &id);
+                out.send(Evt::Details { id, seq, result });
+            });
+        }
+        Cmd::Patch { id, win, body } => {
+            let (c, out) = (c.clone(), out.clone());
+            thread::spawn(move || {
+                let result = c.patch_channel(&id, body).map_err(|e| e.to_string());
+                out.send(Evt::Patched { id, win, result });
+            });
+        }
+        Cmd::AddMember { channel, win, user } => {
+            let (c, out) = (c.clone(), out.clone());
+            thread::spawn(move || {
+                let error = c.add_channel_member(&channel, &user.id).err().map(|e| e.to_string());
+                out.send(Evt::MemberDone { channel, win, user, add: true, error });
+            });
+        }
+        Cmd::RemoveMember { channel, win, user } => {
+            let (c, out) = (c.clone(), out.clone());
+            thread::spawn(move || {
+                let error = c.remove_channel_member(&channel, &user.id).err().map(|e| e.to_string());
+                out.send(Evt::MemberDone { channel, win, user, add: false, error });
+            });
         }
         Cmd::Posts(ch) => out.send(Evt::Posts(ch.clone(), c.posts(&ch)?)),
         Cmd::Send { channel, root, msg, files } => {
@@ -1681,6 +1723,9 @@ struct App {
     logo: Option<egui::TextureHandle>,
     /// The browse / create channel / group message window (Ctrl/Cmd+Shift+L), and the leave / archive confirmation.
     chans: Option<ChanDlg>,
+    /// The channel details window, and the number of the last load asked for.
+    details: Option<Details>,
+    details_seq: u64,
     /// Pinned and saved messages: saved ids, the two list windows, requests in flight.
     pins: PinState,
     profile: ProfileState,
@@ -1845,6 +1890,8 @@ impl App {
             about: false,
             logo,
             chans: None,
+            details: None,
+            details_seq: 0,
             pins: PinState::default(),
             profile: ProfileState::default(),
             fav: FavState::default(),
@@ -1944,6 +1991,7 @@ impl App {
         self.picker = None;
         self.search = None;
         self.chans = None;
+        self.details = None;
         self.about = false;
         self.pins = PinState::default();
         self.profile = ProfileState::default();
@@ -2251,6 +2299,7 @@ impl App {
         self.search = None;
         self.chans = None;
         self.profile = ProfileState::default();
+        self.details = None;
         self.pins.close_lists();
         if self.jump.take().is_some() && self.status.ends_with('…') {
             self.status.clear();
@@ -2304,6 +2353,7 @@ impl App {
         self.edit_backup.clear();
         self.deleted.clear();
         self.picker = None;
+        self.details = None;
         self.pins.close_lists();
         self.counted_replies.clear();
         self.comp = None;
@@ -2896,6 +2946,7 @@ impl App {
                 Evt::PostedLive(p, kind) => self.on_posted(p, Some(kind)),
                 Evt::People(q, users) => {
                     self.on_people(&q, users.clone());
+                    self.on_details_people(&q, users.clone());
                     if let Some(sw) = self.switcher.as_mut().filter(|sw| sw.asked == q) {
                         sw.people = users;
                     }
@@ -2938,6 +2989,9 @@ impl App {
                 Evt::Profile { id, result } => self.on_profile(id, result),
                 Evt::ProfileDmFailed { id, error } => self.on_profile_dm_failed(id, error),
                 Evt::MyProfile(r) => self.on_my_profile(r),
+                Evt::Details { id, seq, result } => self.on_details(id, seq, result),
+                Evt::Patched { id, win, result } => self.on_patched(id, win, result),
+                Evt::MemberDone { channel, win, user, add, error } => self.on_member_done(channel, win, user, add, error),
                 Evt::Dm(c) => {
                     self.close_card();
                     if !self.channels.iter().any(|x| x.id == c.id) {
@@ -3119,6 +3173,7 @@ impl App {
         let mut toggle_alerts = false;
         let mut open_chans = false;
         let mut open_pinned = false;
+        let mut open_details = false;
         let mut open_saved = false;
         let mut ask_leave: Option<bool> = None;
         let mut pick_channel = None;
@@ -3342,7 +3397,7 @@ impl App {
 
         let cur = self.current.as_ref().and_then(|id| self.channels.iter().find(|c| &c.id == id));
         let title = cur.map(|c| format!("{} {}", if c.kind == "D" { "@" } else { "#" }, self.label(c)));
-        let purpose = cur.map(|c| c.purpose.clone()).unwrap_or_default();
+        let purpose = cur.map(details::top_text).unwrap_or_default();
         // public and private channels can be left or archived (never direct or group messages)
         let leavable = cur.filter(|c| c.kind == "O" || c.kind == "P").map(|c| (c.id.clone(), clean_name(&self.label(c)), c.kind == "P"));
 
@@ -3353,8 +3408,10 @@ impl App {
                 ui.horizontal_centered(|ui| {
                     ui.label(RichText::new(title.as_deref().unwrap_or("matterless")).size(16.0).strong());
                     ui.add_space(6.0);
-                    ui.label(RichText::new(&purpose).size(13.0).color(FAINT));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if cur.is_some() && ui.button("Details").on_hover_text("Header, purpose and members of this channel").clicked() {
+                            open_details = true;
+                        }
                         if leavable.is_some() {
                             if ui.button("Archive").on_hover_text("Archive this channel for everyone").clicked() {
                                 ask_leave = Some(true);
@@ -3375,6 +3432,10 @@ impl App {
                         if cur.is_some() && ui.button("Pinned").on_hover_text("Pinned messages in this channel").clicked() {
                             open_pinned = true;
                         }
+                        // the header (else the purpose) takes the room that is left, on one line
+                        ui.allocate_ui_with_layout(vec2(ui.available_width(), 20.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                            ui.add(egui::Label::new(RichText::new(&purpose).size(13.0).color(FAINT)).truncate());
+                        });
                     });
                 });
             });
@@ -3748,6 +3809,9 @@ impl App {
         if open_chans {
             self.open_chans();
         }
+        if open_details {
+            self.open_details();
+        }
         if open_pinned {
             self.open_pinned();
         }
@@ -3783,6 +3847,7 @@ impl App {
         self.search_ui(ui);
         self.about_ui(ui);
         self.chans_ui(ui);
+        self.details_ui(ui);
         self.pins_ui(ui);
         self.profile_ui(ui);
     }
