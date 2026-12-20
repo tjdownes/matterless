@@ -136,6 +136,7 @@ pub fn watch_url(v: &Video) -> String {
 }
 
 /// The address the player loads (YouTube's embedded player on its no-cookie host).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))] // only the macOS web view uses it
 pub fn embed_url(v: &Video) -> String {
     let mut s = format!("https://www.youtube-nocookie.com/embed/{}?autoplay=1&rel=0&playsinline=1", v.id);
     if v.start > 0 {
@@ -147,6 +148,7 @@ pub fn embed_url(v: &Video) -> String {
 /// May the player's web view go to this address? Only https on the hosts the embedded player needs: the player pages, its video and
 /// picture servers, and the one Google page it asks. Exact host names or `.suffix` of a name: `youtube.com.evil.com` and
 /// `evil.com/?x=youtube.com` are not YouTube. `about:blank` is what an empty frame starts as.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn nav_allowed(address: &str) -> bool {
     let Ok(u) = url::Url::parse(address) else { return false };
     if matches!(u.scheme(), "about") {
@@ -342,6 +344,7 @@ pub fn covered(ctx: &egui::Context, rect: egui::Rect) -> bool {
 }
 
 /// The seconds the page reports ("123.456"): a finite number from 0 to 12 hours, else None (the page is not trusted).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn parse_time(reply: &str) -> Option<u32> {
     let t: f64 = reply.trim().trim_matches('"').parse().ok()?;
     (t.is_finite() && (0.0..=f64::from(MAX_START)).contains(&t)).then_some(t as u32)

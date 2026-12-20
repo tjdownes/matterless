@@ -366,8 +366,10 @@ pub fn show_blocked_hint(alerts_on: bool, failed: bool) -> bool {
     alerts_on && failed
 }
 
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))] // click-waits exist on macOS only
 const MAX_WAITERS: usize = 8;
 /// A click-wait older than this stops counting against the cap (macOS may never return from it for an ignored banner).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 const SLOT_TTL: std::time::Duration = std::time::Duration::from_secs(300);
 
 /// Take a click-wait slot: drop the expired ones, then claim a new one unless `max` are in use. Returns its id.
