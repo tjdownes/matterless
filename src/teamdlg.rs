@@ -197,6 +197,39 @@ pub fn is_admin(member: &Value, user: &Value) -> bool {
     has_role(&member["roles"], "team_admin") || member["scheme_admin"] == true || has_role(&user["roles"], "system_admin")
 }
 
+/// My role in a team from the two answers: a system admin who is not a member (the server says 404) still manages it; anyone else without
+/// a member record is an error (so the entries stay hidden).
+pub fn role_answer(member: Result<Value, String>, user: &Value) -> Result<bool, String> {
+    match member {
+        Ok(m) => Ok(is_admin(&m, user)),
+        Err(_) if has_role(&user["roles"], "system_admin") => Ok(true),
+        Err(e) => Err(e),
+    }
+}
+
+/// Most members kept in "Manage members" (search finds the others).
+const MEMBERS_MAX: usize = 1000;
+
+/// Whether an admin change or removal is safe: the last team admin may not go (when the whole list is loaded), and an incomplete list warns.
+#[derive(Debug, PartialEq)]
+pub enum Guard {
+    Ok,
+    Refuse,
+    Warn,
+}
+
+pub fn last_admin(rows: &[MemberRow], row: &MemberRow, act: MemAct, complete: bool) -> Guard {
+    if act == MemAct::MakeAdmin || !row.admin {
+        Guard::Ok
+    } else if !complete {
+        Guard::Warn
+    } else if rows.iter().filter(|r| r.admin).count() <= 1 {
+        Guard::Refuse
+    } else {
+        Guard::Ok
+    }
+}
+
 /// One row of "Manage members", text already cleaned.
 #[derive(Clone, Debug, PartialEq)]
 pub struct MemberRow {
@@ -267,9 +300,9 @@ pub fn run(c: &Client, team: &str, req: &TeamReq) -> Result<Value, String> {
     match req {
         TeamReq::MyRole { me } => {
             let t = safe_id(team).map_err(|e| e.to_string())?;
-            let member = call("GET", &format!("/teams/{t}/members/{}", safe_id(me).map_err(|e| e.to_string())?), None)?;
-            let user = call("GET", "/users/me", None).unwrap_or_default();
-            Ok(json!({"admin": is_admin(&member, &user)}))
+            let user = call("GET", "/users/me", None)?;
+            let member = call("GET", &format!("/teams/{t}/members/{}", safe_id(me).map_err(|e| e.to_string())?), None);
+            role_answer(member, &user).map(|admin| json!({"admin": admin}))
         }
         TeamReq::Members { page, term } => {
             let t = safe_id(team).map_err(|e| e.to_string())?;
@@ -326,7 +359,6 @@ pub struct Settings {
     tab: Tab,
     orig: Fields,
     cur: Fields,
-    link: String,
     loaded: bool,
     busy: bool,
     regen: bool,
@@ -344,6 +376,8 @@ pub enum MemAct {
 #[derive(Default)]
 pub struct Members {
     term: String,
+    /// A search or page asked for while another was in flight: sent when that answer arrives (only the newest is kept).
+    queued: Option<(u32, String)>,
     /// The (page, term) the rows on screen answer; an older answer is dropped.
     want: (u32, String),
     rows: Vec<MemberRow>,
@@ -397,7 +431,7 @@ fn create_ui(ui: &egui::Ui, d: &mut Create) -> Out1 {
                 slug.make_ascii_lowercase();
                 *touched = !slug.is_empty();
             }
-            kit::switch_row(ui, "Allow anyone to join this team", "Anyone with an account on this server can join without an invitation.", open);
+            kit::switch_row(ui, "Public team", "Anyone with an account on this server can find and join it. Off: only people you invite can join.", open);
             if !err_msg.is_empty() {
                 kit::banner(ui, Tone::Error, &err_msg);
             }
@@ -423,7 +457,7 @@ fn invite_ui(ui: &egui::Ui, d: &mut Invite, team: &str, server: &str, copy: &mut
     let parsed = parse_emails(&d.text);
     let close = Dialog::new("invite_team", &format!("Invite people to {team}")).keep_on_backdrop().dirty(!d.text.trim().is_empty()).actions().show(ui, |ui, dlg| {
         dlg.body(ui, |ui, _| {
-            let r = Field::new("To", &mut d.text).rows(4).hint("name@example.com, other@example.com").help("Separate addresses with a comma, a space or a new line. Up to 20.").enabled(!d.busy).show(ui);
+            let r = Field::new("To", &mut d.text).rows(4).hint("Enter email addresses (names are not supported yet)").help("Separate addresses with a comma, a space or a new line. Up to 20.").enabled(!d.busy).show(ui);
             kit::focus_open(ui, &r, dlg.first_frame);
             if r.changed() {
                 (d.note, d.error) = Default::default();
@@ -435,7 +469,7 @@ fn invite_ui(ui: &egui::Ui, d: &mut Invite, team: &str, server: &str, copy: &mut
                 }
             });
             if d.loaded && !can_link {
-                ui.label(kit::caption("This server gave no invite link for you."));
+                ui.label(kit::caption("No link: the server gives it only to members who may invite people."));
             }
             if !d.error.is_empty() {
                 kit::banner(ui, Tone::Error, &d.error);
@@ -503,7 +537,7 @@ fn settings_ui(ui: &egui::Ui, d: &mut Settings, team: &str) -> SetOut {
                     let over = if d.cur.name.chars().count() > NAME_MAX { "At most 64 characters." } else { "" };
                     let r = Field::new("Team name", &mut d.cur.name).max(NAME_MAX).error(over).enabled(!off).show(ui);
                     kit::focus_open(ui, &r, dlg.first_frame);
-                    Field::new("Team description", &mut d.cur.desc).max(DESC_MAX).help("A line about the team, 50 characters at most.").enabled(!off).show(ui);
+                    Field::new("Description", &mut d.cur.desc).max(DESC_MAX).help("Helps people choose the right team. Maximum of 50 characters.").enabled(!off).show(ui);
                     ui.label(kit::caption("Team icon"));
                     ui.horizontal(|ui| {
                         let (rect, _) = ui.allocate_exact_size(egui::vec2(40.0, 40.0), Sense::hover());
@@ -513,7 +547,7 @@ fn settings_ui(ui: &egui::Ui, d: &mut Settings, team: &str) -> SetOut {
                     });
                 }
                 Tab::Access => {
-                    ui.add_enabled_ui(!off, |ui| kit::switch_row(ui, "Allow anyone to join this team", "Anyone with an account on this server can join without an invitation.", &mut d.cur.open));
+                    ui.add_enabled_ui(!off, |ui| kit::switch_row(ui, "Public team", "Anyone with an account on this server can find and join it. Making a public team private makes the server regenerate its invite link.", &mut d.cur.open));
                     let bad = parse_domains(&d.cur.domains).err().unwrap_or_default();
                     Field::new("Allowed email domains", &mut d.cur.domains).hint("example.com, example.org").help("Only people with an email address at these domains can join. Leave empty for no limit.").error(&bad).enabled(!off).show(ui);
                     ui.add_space(kit::sp::S2);
@@ -539,7 +573,7 @@ fn settings_ui(ui: &egui::Ui, d: &mut Settings, team: &str) -> SetOut {
     }
     if d.regen {
         let (mut yes, mut no) = (false, false);
-        let c = Dialog::new("confirm_regen", "Regenerate the invite link?").actions().show(ui, |ui, dlg| {
+        let c = Dialog::new("confirm_regen", &format!("Regenerate the invite link for {team}?")).actions().show(ui, |ui, dlg| {
             dlg.body(ui, |ui, _| drop(ui.label(kit::muted("The current invite link stops working at once. Anyone who has only that link can no longer join. Share the new link with the people you still want."))));
             dlg.footer(ui, |ui| {
                 yes = kit::danger(ui, "Regenerate", true);
@@ -574,24 +608,37 @@ fn members_ui(ui: &egui::Ui, d: &mut Members, team: &str, me: &str) -> MemOut {
                 out.load = Some((0, d.term.trim().to_string()));
             }
             let reserve = if d.error.is_empty() { 0.0 } else { kit::BANNER_H };
-            egui::ScrollArea::vertical().id_salt("team_members_list").max_height(kit::list_height(ui, reserve)).auto_shrink([false, false]).show(ui, |ui| {
-                if !d.loaded {
-                    ui.label(kit::muted("Loading…"));
-                } else if d.rows.is_empty() {
-                    kit::empty_state(ui, crate::icons::Icon::People, "No members found");
-                }
-                for r in &d.rows {
+            let can = !d.busy && !me.is_empty();
+            if !d.loaded {
+                ui.label(kit::muted("Loading…"));
+            } else if d.rows.is_empty() {
+                kit::empty_state(ui, crate::icons::Icon::People, "No members found");
+            }
+            let capped = d.rows.len() >= MEMBERS_MAX;
+            if capped {
+                ui.label(kit::caption("Showing the first 1000 members. Search to find others."));
+            }
+            let n = d.rows.len() + usize::from(d.more && d.want.1.is_empty() && !capped);
+            // only the rows in view are built (a team can have thousands of members)
+            egui::ScrollArea::vertical().id_salt("team_members_list").max_height(kit::list_height(ui, reserve)).auto_shrink([false, false]).show_rows(ui, 44.0, n, |ui, range| {
+                for i in range {
+                    let Some(r) = d.rows.get(i) else {
+                        if kit::secondary(ui, "Load more", can) {
+                            out.load = Some((d.want.0 + 1, String::new()));
+                        }
+                        continue;
+                    };
                     kit::list_row(ui, &r.user, 44.0, false, |ui, row| {
                         row.actions(ui, |ui| {
                             let mine = r.id == me;
-                            if kit::secondary(ui, "Remove", !d.busy && !mine) {
+                            if kit::secondary(ui, "Remove", can && !mine) {
                                 ask = Some((MemAct::Remove, r.clone()));
                             }
                             if r.admin {
-                                if kit::secondary(ui, "Remove admin", !d.busy && !mine) {
+                                if kit::secondary(ui, "Remove admin", can && !mine) {
                                     ask = Some((MemAct::DropAdmin, r.clone()));
                                 }
-                            } else if kit::secondary(ui, "Make admin", !d.busy) {
+                            } else if kit::secondary(ui, "Make admin", can) {
                                 ask = Some((MemAct::MakeAdmin, r.clone()));
                             }
                         });
@@ -611,9 +658,6 @@ fn members_ui(ui: &egui::Ui, d: &mut Members, team: &str, me: &str) -> MemOut {
                         });
                     });
                 }
-                if d.more && d.want.1.is_empty() && kit::secondary(ui, "Load more", !d.busy) {
-                    out.load = Some((d.want.0 + 1, String::new()));
-                }
             });
             if !d.error.is_empty() {
                 kit::banner(ui, Tone::Error, &d.error);
@@ -629,13 +673,22 @@ fn members_ui(ui: &egui::Ui, d: &mut Members, team: &str, me: &str) -> MemOut {
         let who = &row.user;
         let (title, body, label) = match act {
             MemAct::Remove => (format!("Remove {who} from {team}?"), "They lose access to the team's channels and leave every channel in it. Their messages stay. They can come back only if the team is open or someone invites them again.", "Remove from team"),
-            MemAct::MakeAdmin => (format!("Make {who} a team admin?"), "They will be able to change the team's settings and invite, remove and promote members.", "Make admin"),
-            MemAct::DropAdmin => (format!("Remove admin rights from {who}?"), "They stay in the team as an ordinary member and can no longer manage it.", "Remove admin"),
+            MemAct::MakeAdmin => (format!("Make {who} an admin of {team}?"), "They will be able to change the team's settings and invite, remove and promote members.", "Make admin"),
+            MemAct::DropAdmin => (format!("Remove {who} as admin of {team}?"), "They stay in the team as an ordinary member and can no longer manage it.", "Remove admin"),
         };
+        let guard = last_admin(&d.rows, &row, act, !d.more && d.want.1.is_empty());
         let c = Dialog::new("confirm_member", &title).actions().show(ui, |ui, dlg| {
-            dlg.body(ui, |ui, _| drop(ui.label(kit::muted(body))));
+            dlg.body(ui, |ui, _| {
+                ui.label(kit::muted(body));
+                match guard {
+                    Guard::Refuse => kit::banner(ui, Tone::Error, "This is the team's only admin. Make someone else an admin first."),
+                    Guard::Warn => kit::banner(ui, Tone::Warn, "Only part of the member list is loaded, so this may be the team's last admin. The team would be left with no admin."),
+                    Guard::Ok => {}
+                }
+            });
             dlg.footer(ui, |ui| {
-                yes = if act == MemAct::Remove { kit::danger(ui, label, !d.busy) } else { kit::primary(ui, label, !d.busy) };
+                let on = !d.busy && guard != Guard::Refuse && !me.is_empty();
+                yes = if act == MemAct::Remove { kit::danger(ui, label, on) } else { kit::primary(ui, label, on) };
                 no = kit::secondary(ui, "Cancel", true);
             });
         });
@@ -678,7 +731,7 @@ impl App {
             A::Leave => self.ask_leave_team(i),
             A::Invite => self.open_team_dlg(id.clone(), name, Kind::Invite(Invite::default()), Some(TeamReq::Info)),
             A::Settings => {
-                let s = Settings { tab: Tab::Info, orig: Fields::default(), cur: Fields::default(), link: String::new(), loaded: false, busy: false, regen: false, error: String::new(), note: String::new() };
+                let s = Settings { tab: Tab::Info, orig: Fields::default(), cur: Fields::default(), loaded: false, busy: false, regen: false, error: String::new(), note: String::new() };
                 self.open_team_dlg(id, name, Kind::Settings(s), Some(TeamReq::Info));
             }
             A::Members => self.open_team_dlg(id, name, Kind::Members(Members::default()), Some(TeamReq::Members { page: 0, term: String::new() })),
@@ -690,7 +743,7 @@ impl App {
         if let Some(t) = self.teams.get(i) {
             let (team, me) = (t.id.clone(), self.my_id().to_string());
             if !me.is_empty() {
-                self.cmd(Cmd::TeamReq { seq: 0, team, req: TeamReq::MyRole { me } });
+                self.cmd(Cmd::TeamReq { seq: self.team_epoch, team, req: TeamReq::MyRole { me } });
             }
         }
     }
@@ -704,14 +757,27 @@ impl App {
 
     pub fn on_team_ans(&mut self, seq: u64, team: String, req: TeamReq, result: Result<Value, String>) {
         if matches!(req, TeamReq::MyRole { .. }) {
-            if let Ok(v) = result && safe_id(&team).is_ok() && self.teams.iter().any(|t| t.id == team) {
-                self.team_admin.insert(team, v["admin"] == true);
+            // `seq` is the sign-in's number: an answer from an earlier session says nothing about this one. A failed read hides the entries.
+            if seq == self.team_epoch && self.teams.iter().any(|t| t.id == team) {
+                match result {
+                    Ok(v) => drop(self.team_admin.insert(team, v["admin"] == true)),
+                    Err(_) => drop(self.team_admin.remove(&team)),
+                }
             }
+            return;
+        }
+        if let (TeamReq::Create(_), Ok(v)) = (&req, &result)
+            && !self.team_dlg.as_ref().is_some_and(|t| t.seq == seq)
+            && v["id"].as_str().is_some_and(|i| safe_id(i).is_ok())
+        {
+            // the window was closed while the request ran: the team exists all the same
+            self.status = format!("Team {} was created.", clean_to(v["display_name"].as_str().unwrap_or(""), NAME_MAX));
+            self.cmd(Cmd::TeamsRefresh);
             return;
         }
         let Some(t) = self.team_dlg.as_mut().filter(|t| t.seq == seq && t.team == team) else { return };
         let result = result.map_err(|e| clean_to(&e, 240));
-        let (mut refresh, mut open_new, mut close) = (false, None, false);
+        let (mut refresh, mut open_new, mut close, mut follow) = (false, None, false, None);
         match (&mut t.kind, req, result) {
             (Kind::Create(d), TeamReq::Create(_), Ok(v)) => match v["id"].as_str().filter(|i| safe_id(i).is_ok()) {
                 Some(id) => open_new = Some(id.to_string()),
@@ -732,9 +798,8 @@ impl App {
                 }
             }
             (Kind::Settings(d), TeamReq::Info, Ok(v)) => {
-                let f = Fields { name: clean_to(v["display_name"].as_str().unwrap_or(""), NAME_MAX), desc: v["description"].as_str().unwrap_or("").chars().filter(|c| !c.is_control()).take(DESC_MAX).collect(), open: v["allow_open_invite"] == true, domains: v["allowed_domains"].as_str().unwrap_or("").split(',').map(str::trim).filter(|s| !s.is_empty()).collect::<Vec<_>>().join(", ") };
+                let f = Fields { name: clean_to(v["display_name"].as_str().unwrap_or(""), NAME_MAX), desc: clean_to(v["description"].as_str().unwrap_or(""), 4 * DESC_MAX).chars().take(DESC_MAX).collect(), open: v["allow_open_invite"] == true, domains: parse_domains(v["allowed_domains"].as_str().unwrap_or("")).unwrap_or_default().replace(',', ", ") };
                 (d.orig, d.cur, d.loaded) = (f.clone(), f, true);
-                d.link = v["invite_id"].as_str().unwrap_or_default().to_string();
             }
             (Kind::Settings(d), TeamReq::Info, Err(e)) => d.error = format!("Could not read the team: {e}"),
             (Kind::Settings(d), TeamReq::Patch(_), r) => {
@@ -765,9 +830,14 @@ impl App {
                         }
                         let have: HashSet<String> = d.rows.iter().map(|r| r.id.clone()).collect();
                         d.rows.extend(rows.into_iter().filter(|r| !have.contains(&r.id)));
+                        d.rows.truncate(MEMBERS_MAX);
                         (d.loaded, d.more, d.error) = (true, v["more"] == true, String::new());
                     }
                     Err(e) => (d.loaded, d.error) = (true, format!("Could not list members: {e}")),
+                }
+                if let Some((page, term)) = d.queued.take() {
+                    (d.want, d.busy) = ((page, term.clone()), true);
+                    follow = Some(TeamReq::Members { page, term });
                 }
             }
             (Kind::Members(d), TeamReq::SetAdmin { user, admin }, r) => {
@@ -780,7 +850,13 @@ impl App {
             (Kind::Members(d), TeamReq::Remove { user }, r) => {
                 d.busy = false;
                 match r {
-                    Ok(_) => d.rows.retain(|r| r.id != user),
+                    Ok(_) => {
+                        d.rows.retain(|r| r.id != user);
+                        // read the first page again: paging by position would skip a person now that the rows moved up
+                        let term = d.want.1.clone();
+                        (d.want, d.busy) = ((0, term.clone()), true);
+                        follow = Some(TeamReq::Members { page: 0, term });
+                    }
                     Err(e) => d.error = format!("Could not remove the member: {e}"),
                 }
             }
@@ -794,6 +870,9 @@ impl App {
         }
         if close {
             self.team_dlg = None;
+        }
+        if let Some(req) = follow {
+            self.cmd(Cmd::TeamReq { seq, team, req });
         }
         if refresh {
             self.cmd(Cmd::TeamsRefresh);
@@ -843,10 +922,14 @@ impl App {
             Kind::Members(d) => {
                 let o = members_ui(ui, d, &name, self.me.as_ref().map_or("", |m| m.id.as_str()));
                 close = o.close;
-                if let Some((page, term)) = o.load.filter(|_| !d.busy) {
-                    d.want = (page, term.clone());
-                    d.busy = true;
-                    send = Some(TeamReq::Members { page, term });
+                if let Some((page, term)) = o.load {
+                    if d.busy {
+                        d.queued = Some((page, term));
+                    } else {
+                        d.want = (page, term.clone());
+                        d.busy = true;
+                        send = Some(TeamReq::Members { page, term });
+                    }
                 }
                 if let Some((act, row)) = o.act {
                     d.busy = true;
@@ -1061,6 +1144,147 @@ mod tests {
         assert_eq!((rows[1].user.as_str(), rows[1].admin), ("zed", false));
     }
 
+    #[test]
+    fn a_system_admin_who_is_not_a_member_still_manages_the_team() {
+        let sys = json!({"roles": "system_user system_admin"});
+        let usr = json!({"roles": "system_user"});
+        assert_eq!(role_answer(Err("404".into()), &sys), Ok(true));
+        assert!(role_answer(Err("404".into()), &usr).is_err());
+        assert_eq!(role_answer(Ok(json!({"roles": "team_user"})), &usr), Ok(false));
+        assert_eq!(role_answer(Ok(json!({"roles": "team_admin"})), &usr), Ok(true));
+    }
+
+    fn row(id: &str, admin: bool) -> MemberRow {
+        MemberRow { id: id.into(), user: id.into(), full: String::new(), admin }
+    }
+
+    #[test]
+    fn the_last_team_admin_cannot_be_demoted_or_removed() {
+        let rows = vec![row("a", true), row("b", false)];
+        assert_eq!(last_admin(&rows, &rows[0], MemAct::DropAdmin, true), Guard::Refuse);
+        assert_eq!(last_admin(&rows, &rows[0], MemAct::Remove, true), Guard::Refuse);
+        assert_eq!(last_admin(&rows, &rows[0], MemAct::DropAdmin, false), Guard::Warn, "an incomplete list only warns");
+        assert_eq!(last_admin(&rows, &rows[1], MemAct::Remove, true), Guard::Ok);
+        assert_eq!(last_admin(&rows, &rows[1], MemAct::MakeAdmin, true), Guard::Ok);
+        let two = vec![row("a", true), row("b", true)];
+        assert_eq!(last_admin(&two, &two[0], MemAct::DropAdmin, true), Guard::Ok);
+    }
+
+    fn app() -> App {
+        let mut a = App::new(egui::Context::default(), Default::default(), None);
+        a.teams = vec![Team { id: "t1".into(), name: "t1".into(), display_name: "One".into(), delete_at: 0 }];
+        a
+    }
+
+    fn members_dlg(a: &mut App, rows: Vec<MemberRow>) {
+        a.open_team_dlg("t1".into(), "One".into(), Kind::Members(Members { rows, loaded: true, ..Default::default() }), None);
+    }
+
+    fn members(a: &App) -> &Members {
+        match &a.team_dlg.as_ref().expect("window").kind {
+            Kind::Members(m) => m,
+            _ => panic!("not the members window"),
+        }
+    }
+
+    fn page(users: &[&str]) -> Value {
+        json!({"members": [], "users": users.iter().map(|u| json!({"id": u, "username": u})).collect::<Vec<_>>(), "more": false})
+    }
+
+    #[test]
+    fn answers_for_another_window_team_or_page_are_dropped() {
+        let mut a = app();
+        members_dlg(&mut a, vec![row("u1", false)]);
+        let seq = a.team_seq;
+        let ask = |p, t: &str| TeamReq::Members { page: p, term: t.into() };
+        a.on_team_ans(seq + 1, "t1".into(), ask(0, ""), Ok(page(&["x"])));
+        a.on_team_ans(seq, "t2".into(), ask(0, ""), Ok(page(&["x"])));
+        a.on_team_ans(seq, "t1".into(), ask(3, ""), Ok(page(&["x"])));
+        a.on_team_ans(seq, "t1".into(), ask(0, "old search"), Ok(page(&["x"])));
+        assert_eq!(members(&a).rows.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), ["u1"], "none of the four stale answers changed the list");
+        a.on_team_ans(seq, "t1".into(), ask(0, ""), Ok(page(&["x", "y"])));
+        assert_eq!(members(&a).rows.len(), 2);
+        a.team_dlg = None;
+        a.on_team_ans(seq, "t1".into(), ask(0, ""), Ok(page(&["x"]))); // no window: nothing to do, no panic
+    }
+
+    #[test]
+    fn removing_a_member_drops_the_row_and_reads_the_first_page_again() {
+        let mut a = app();
+        members_dlg(&mut a, vec![row("u1", false), row("u2", false)]);
+        let seq = a.team_seq;
+        a.on_team_ans(seq, "t1".into(), TeamReq::Remove { user: "u1".into() }, Ok(Value::Null));
+        let m = members(&a);
+        assert_eq!(m.rows.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), ["u2"]);
+        assert!(m.busy && m.want == (0, String::new()), "the page is asked for again");
+        a.on_team_ans(seq, "t1".into(), TeamReq::Remove { user: "u2".into() }, Err("403 no".into()));
+        assert!(members(&a).error.contains("Could not remove"));
+    }
+
+    #[test]
+    fn a_search_asked_while_busy_is_sent_when_the_answer_arrives() {
+        let mut a = app();
+        members_dlg(&mut a, vec![]);
+        let seq = a.team_seq;
+        if let Some(TeamDlg { kind: Kind::Members(m), .. }) = a.team_dlg.as_mut() {
+            (m.busy, m.queued) = (true, Some((0, "ann".into())));
+        }
+        a.on_team_ans(seq, "t1".into(), TeamReq::Members { page: 0, term: String::new() }, Ok(page(&["x"])));
+        assert_eq!(members(&a).want, (0, "ann".into()));
+        assert!(members(&a).busy && members(&a).queued.is_none());
+    }
+
+    #[test]
+    fn the_member_list_is_capped() {
+        let mut a = app();
+        members_dlg(&mut a, (0..MEMBERS_MAX - 10).map(|i| row(&format!("r{i}"), false)).collect());
+        let seq = a.team_seq;
+        if let Some(TeamDlg { kind: Kind::Members(m), .. }) = a.team_dlg.as_mut() {
+            m.want = (5, String::new());
+        }
+        let ids: Vec<String> = (0..50).map(|i| format!("u{i}")).collect();
+        let refs: Vec<&str> = ids.iter().map(String::as_str).collect();
+        a.on_team_ans(seq, "t1".into(), TeamReq::Members { page: 5, term: String::new() }, Ok(page(&refs)));
+        assert_eq!(members(&a).rows.len(), MEMBERS_MAX);
+    }
+
+    #[test]
+    fn role_answers_belong_to_the_sign_in_and_a_failure_hides_the_entries() {
+        let mut a = app();
+        let role = |me: &str| TeamReq::MyRole { me: me.into() };
+        a.on_team_ans(a.team_epoch, "t1".into(), role("m"), Ok(json!({"admin": true})));
+        assert_eq!(a.team_admin.get("t1"), Some(&true));
+        a.on_team_ans(a.team_epoch + 1, "t1".into(), role("m"), Ok(json!({"admin": false})));
+        assert_eq!(a.team_admin.get("t1"), Some(&true), "an answer from another sign-in is ignored");
+        a.on_team_ans(a.team_epoch, "gone".into(), role("m"), Ok(json!({"admin": true})));
+        assert!(!a.team_admin.contains_key("gone"), "only my teams are remembered");
+        a.on_team_ans(a.team_epoch, "t1".into(), role("m"), Err("500".into()));
+        assert!(!a.team_admin.contains_key("t1"), "a failed read clears a stale yes");
+    }
+
+    #[test]
+    fn a_team_created_after_its_window_was_closed_is_told() {
+        let mut a = app();
+        a.on_team_ans(7, String::new(), TeamReq::Create(json!({})), Ok(json!({"id": "t9", "display_name": "Lab"})));
+        assert_eq!(a.status, "Team Lab was created.");
+        a.status.clear();
+        a.on_team_ans(7, String::new(), TeamReq::Create(json!({})), Ok(json!({"id": "../x"})));
+        assert!(a.status.is_empty(), "an unusable id says nothing");
+    }
+
+    #[test]
+    fn settings_text_from_the_server_is_cleaned_on_load() {
+        let mut a = app();
+        let s = Settings { tab: Tab::Info, orig: Fields::default(), cur: Fields::default(), loaded: false, busy: false, regen: false, error: String::new(), note: String::new() };
+        a.open_team_dlg("t1".into(), "One".into(), Kind::Settings(s), None);
+        let seq = a.team_seq;
+        a.on_team_ans(seq, "t1".into(), TeamReq::Info, Ok(json!({"display_name": "L\u{202e}ab", "description": "d\u{202e}x\n".to_string() + &"y".repeat(100), "allowed_domains": "A.com, evil\u{202e}.com,<b>", "allow_open_invite": true})));
+        let Kind::Settings(d) = &a.team_dlg.as_ref().unwrap().kind else { panic!() };
+        assert!(!d.cur.name.contains('\u{202e}') && !d.cur.desc.contains('\u{202e}') && d.cur.desc.chars().count() == DESC_MAX);
+        assert_eq!(d.cur.domains, "", "a list with a bad entry is not shown (and so not rewritten)");
+        assert!(d.cur.open && d.loaded);
+    }
+
     // ---- real window geometry ----
 
     /// Draws `f` three times in a window of `screen` points; returns the dialog's rect.
@@ -1087,7 +1311,7 @@ mod tests {
             fits(draw(screen, |ui| create_ui_rect(ui, &mut c)), "create");
             let mut i = Invite { text: "a@b.co\n".repeat(8), error: "This server cannot send email (it is not set up for it).".into(), loaded: true, link: "abc".into(), ..Default::default() };
             fits(draw(screen, |ui| invite_ui_rect(ui, &mut i)), "invite");
-            let mut s = Settings { tab: Tab::Access, orig: Fields::default(), cur: Fields { name: "Lab".into(), desc: "d".into(), open: true, domains: "a.com, b.org".into() }, link: String::new(), loaded: true, busy: false, regen: false, error: "Could not save: refused".into(), note: String::new() };
+            let mut s = Settings { tab: Tab::Access, orig: Fields::default(), cur: Fields { name: "Lab".into(), desc: "d".into(), open: true, domains: "a.com, b.org".into() }, loaded: true, busy: false, regen: false, error: "Could not save: refused".into(), note: String::new() };
             fits(draw(screen, |ui| settings_ui_rect(ui, &mut s)), "settings");
             let mut m = Members { rows: dummy_rows(120), more: true, loaded: true, error: "Could not list members: refused".into(), ..Default::default() };
             let one = draw(screen, |ui| members_ui_rect(ui, &mut m));
