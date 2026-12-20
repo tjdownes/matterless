@@ -575,8 +575,6 @@ struct App {
     anchor: rowcache::Anchor,
     /// The channel list ended last frame at its bottom (a cold list then lays out its newest rows first).
     list_at_bottom: bool,
-    /// Frames spent scrolling to the unread line.
-    seek: u8,
     /// The one post that just arrived at the bottom, for its fade-in (`motion::Fresh`).
     fresh: motion::Fresh,
     /// Live connection attempts in a row that failed; the banner shows from `desktop::FAILS_BEFORE_BANNER` on.
@@ -941,7 +939,6 @@ impl App {
             thread_heights: Default::default(),
             anchor: Default::default(),
             list_at_bottom: true,
-            seek: 0,
             fresh: motion::Fresh::default(),
             ws_fails: 0,
             announce: Default::default(),
@@ -4209,6 +4206,9 @@ impl App {
             // Switching channel fades the list in (opacity only: no layout moves, so the unread jump and stick-to-bottom are untouched).
             ui.multiply_opacity(motion::enter(ui.ctx(), egui::Id::NULL.with("m_chan"), motion::key(&(&self.current, !self.posts.is_empty())), motion::SWITCH));
             let mut area = egui::ScrollArea::vertical().id_salt("channel_scroll").stick_to_bottom(true).auto_shrink(false);
+            if line_at.is_none() && !shown.is_empty() {
+                self.unread_state.scroll = false; // no line to seek (it went away): the in-frame correction must not stay off
+            }
             if self.unread_state.scroll && line_at.is_some() {
                 ui.multiply_opacity(0.0); // the list is not shown while it searches for the unread line (a few frames): it would jump about
             }
@@ -4235,7 +4235,7 @@ impl App {
                 let mut clip = ui.clip_rect();
                 let width = ui.available_width();
                 // A cold list that sticks to the bottom (a channel just opened) starts from its newest rows, with the rest estimated.
-                let cold = self.row_heights.is_empty() && self.list_at_bottom;
+                let cold = self.row_heights.is_empty() && self.list_at_bottom && !shown.is_empty(); // an empty or loading channel has nothing to lay out
                 if cold {
                     clip = rowcache::bottom_window(clip, ui.cursor().top(), shown.iter().copied(), width);
                     ui.ctx().request_repaint(); // this frame was laid out before the scroll area went to the bottom: the next one follows at once
@@ -4250,19 +4250,23 @@ impl App {
                 let scroll_to = self.jump.as_ref().and_then(|j| j.scroll(self.now));
                 let ids = (shown.last().map(|p| p.id.as_str()), shown.len().checked_sub(2).map(|i| shown[i].id.as_str()));
                 self.fresh.see(self.current.as_deref().unwrap_or(""), ids.0, ids.1, ui.input(|i| i.time));
-                // Rows above the view that were estimated and are now measured change the height of everything below them. The change is taken
-                // out of the space before the first row in view, so nothing on screen moves this frame, and the scroll offset follows next frame.
+                // Rows above the view that were estimated and are now measured change the height of everything below them. The change is taken out
+                // of the space in front of the next row that starts above the view (the overlap or hole it makes is out of sight), so nothing on screen
+                // moves this frame, and the scroll offset follows next frame.
                 let wanted_jump = scroll_to.is_some() || self.unread_state.scroll;
                 let steady = !cold && !self.list_at_bottom && !wanted_jump;
-                let (mut drift, mut passed) = (0.0f32, false);
+                let mut drift = 0.0f32;
                 for (n, p) in shown.iter().copied().enumerate() {
                     let mut row_top = ui.cursor().top();
                     let old = self.row_heights.height(&p.id, || rowcache::raw(p, prev, width));
-                    if steady && !passed && row_top + old > clip.top() {
-                        passed = true;
-                        if drift != 0.0 {
-                            ui.add_space(-drift);
-                            (comp, row_top) = (drift, ui.cursor().top());
+                    let pending = drift - comp;
+                    if steady && pending != 0.0 {
+                        // a hole (negative) may reach only up to the top of the view; an overlap (positive) needs the row to start above it
+                        let room = clip.top() - row_top;
+                        let amount = if pending > 0.0 { if room >= 0.0 { pending } else { 0.0 } } else { pending.max(-room.max(0.0)) };
+                        if amount != 0.0 {
+                            ui.add_space(-amount);
+                            (comp, row_top) = (comp + amount, ui.cursor().top());
                         }
                     }
                     if let Some(d) = self.anchor.shift(&p.id, row_top - content_top + comp) {
@@ -4305,8 +4309,8 @@ impl App {
                     #[cfg(test)]
                     ui.ctx().data_mut(|d| d.get_temp_mut_or_default::<Vec<(String, f32)>>(egui::Id::NULL.with("t_rows")).push((p.id.clone(), row_top))); // the scroll-jolt test reads it
                     self.row_heights.insert(p.id.clone(), h);
-                    if steady && !passed {
-                        drift += h - old;
+                    if steady && ui.cursor().top() <= clip.top() {
+                        drift += h - old; // entirely above the view
                     }
                     if first_visible.is_none() && row_top + h > clip.top() {
                         first_visible = Some((p.id.clone(), row_top - content_top + comp));
@@ -4334,9 +4338,9 @@ impl App {
             if let Some((y, origin)) = line_at_y {
                 // done when the line was drawn at the top (egui leaves it 4 points below), is too near the end of the list to get there, or after
                 // 30 tries
-                self.seek += 1;
-                if (-1.0..=6.0).contains(&(y - scroll.inner_rect.top())) || (y - origin) + scroll.inner_rect.height() >= scroll.content_size.y || self.seek > 30 {
-                    (self.unread_state.scroll, self.seek) = (false, 0);
+                self.unread_state.seek += 1;
+                if (-1.0..=6.0).contains(&(y - scroll.inner_rect.top())) || (y - origin) + scroll.inner_rect.height() >= scroll.content_size.y || self.unread_state.seek > 30 {
+                    self.unread_state.scroll = false;
                 } else {
                     ui.ctx().request_repaint();
                 }

@@ -224,8 +224,9 @@ fn cold_channel_still_jumps_to_the_unread_line() {
 /// Scrolling up through rows nobody measured must not make the visible rows jump: the estimate of a row that comes into the margin is replaced by its
 /// real height above the view, and the view is kept where it was in the same frame. Measured as how far a visible row moves on screen from one
 /// frame to the next, against the steady movement of the wheel.
-#[test]
-fn scrolling_up_through_unmeasured_rows_does_not_jolt() {
+/// Wheels up through 500 mixed posts whose estimates are `scale` times what the code guesses (after the channel opened); returns (p95, max) of the
+/// jolt, and asserts the view is always covered by rows with no blank band.
+fn scroll_up(scale: f32) -> (f32, f32) {
     let ctx = egui::Context::default();
     let mut app = app_with(&ctx, 500);
     type Rows = (Vec<(String, f32)>, egui::Rect, f32); // each row's screen y, the list's rect, the scroll offset
@@ -238,6 +239,7 @@ fn scrolling_up_through_unmeasured_rows_does_not_jolt() {
         t += 0.016;
         frame(&ctx, &mut app, t, 1280.0);
     }
+    rowcache::TEST_SCALE.with(|c| c.set(scale));
     let mut before: Option<Rows> = None;
     let (mut jolts, mut moved, mut hitch, mut skipped) = (vec![], 0.0f32, [false; 2], 0);
     for _ in 0..400 {
@@ -246,6 +248,14 @@ fn scrolling_up_through_unmeasured_rows_does_not_jolt() {
         let passes = ctx.cumulative_pass_nr();
         frame_ev(&ctx, &mut app, t, 1280.0, vec![egui::Event::PointerMoved(egui::pos2(700.0, 400.0)), wheel]);
         let now = rows(&ctx);
+        // no blank band: a row spans the top of the view and the rows in view follow each other without a hole
+        let (r, rect, _) = &now;
+        let h = |id: &str| app.row_heights.get(id).unwrap_or(0.0);
+        assert!(r.iter().any(|(id, y)| *y <= rect.top() + 1.0 && y + h(id) >= rect.top()), "scale {scale}: nothing is drawn at the top of the view");
+        for w in r.windows(2).filter(|w| w[0].1 >= rect.top() - 50.0 && w[1].1 <= rect.bottom()) {
+            let hole = w[1].1 - (w[0].1 + h(&w[0].0));
+            assert!(hole.abs() <= 1.5, "scale {scale}: {hole} points between two rows in view");
+        }
         let two_passes = ctx.cumulative_pass_nr() - passes > 1;
         hitch = [two_passes, hitch[0]];
         if let Some((prev, rect, off)) = &before {
@@ -269,9 +279,31 @@ fn scrolling_up_through_unmeasured_rows_does_not_jolt() {
     let mut jolts: Vec<f32> = moves.iter().map(|m| (m - steady).abs()).collect();
     jolts.sort_by(|a, b| a.partial_cmp(b).unwrap());
     let (p95, max) = (jolts[jolts.len() * 95 / 100], *jolts.last().unwrap());
-    println!("scrolled up {moved:.0} points in {} frames ({skipped} two-pass frames left out): jolt of a visible row p50 {:.2} p95 {p95:.2} max {max:.2} points", moves.len(), jolts[jolts.len() / 2]);
+    println!("estimates x{scale}: scrolled up {moved:.0} points in {} frames ({skipped} two-pass frames left out): jolt of a visible row p50 {:.2} p95 {p95:.2} max {max:.2} points", moves.len(), jolts[jolts.len() / 2]);
     assert!(moved > 5000.0, "the list scrolled ({moved})");
-    assert!(p95 < 2.0 && max < 8.0, "p95 {p95}, max {max}");
+    (p95, max)
+}
+
+#[test]
+fn scrolling_up_through_unmeasured_rows_does_not_jolt() {
+    for scale in [1.0, 3.0, 0.5] {
+        let (p95, max) = scroll_up(scale);
+        assert!(p95 < 2.0 && max < 8.0, "estimates x{scale}: p95 {p95}, max {max}");
+    }
+}
+
+/// An empty channel (or one still loading) draws nothing and asks for no repaint: the idle rule.
+#[test]
+fn an_empty_channel_does_not_repaint() {
+    let ctx = egui::Context::default();
+    let mut app = app_with(&ctx, 0);
+    let mut t = 1.0;
+    for _ in 0..8 {
+        t += 0.016;
+        frame_ev(&ctx, &mut app, t, 1280.0, vec![]);
+    }
+    let (_, delay) = frame_ev(&ctx, &mut app, t + 3.0, 1280.0, vec![]);
+    assert_eq!(delay, Duration::MAX, "repaint delay in an empty channel: {delay:?}");
 }
 
 /// A thread opens at its newest reply and lays out only those first.
