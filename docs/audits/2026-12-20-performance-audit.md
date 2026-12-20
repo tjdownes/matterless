@@ -239,3 +239,16 @@ Re-run the harness (above) before and after each fix; the P1 beads should end wi
 - Linux and Windows. Slower machines: numbers scale by an unknown factor; the budgets above are for this one.
 - No sampling profile was taken with the final unique-text data (the profile shares come from the earlier loop); `cargo flamegraph` and
   `samply` are not installed, so macOS `sample` was used.
+
+## Fixes (2026-12-21, branch `fix/perf-p1`)
+
+Headless harness now committed (`src/perfbench.rs`, see `README.md`); numbers are medians in ms/frame, release, M5 Max, before = `next` at d4ccb43 and after = this branch, measured in the same sitting.
+
+| Scenario | Before | After |
+|---|---|---|
+| Window drag, 500 posts | 10.3 (max 14.0) | 0.88 (max 1.2) |
+| Window drag, 2 000 posts | 42.8 (max 52) | 0.99 (max 2.2) |
+| Window drag, 10 000 posts | 219.8 (max 239) | 1.79 (max 11.9) |
+| First (cold) frame, 10 000 posts | 260 | 285 (unchanged: nothing is cached yet; not part of mtl-eccr) |
+
+**mtl-eccr (finding 1):** `Heights` (`src/rowcache.rs`) keeps the measured heights across a width change as estimates; rows near the view (120 pt during a drag, 400 pt otherwise) measure themselves again. The first visible post is the anchor: when rows above it change height, the scroll offset is corrected on the next frame. The other `row_heights.clear()` sites that fired on a moving unread line and on "Load earlier" now remove only the rows whose height really changed. Known limit: an estimate is the height at the old width, so the scroll bar length is approximate until rows are visited.

@@ -4,6 +4,9 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+### Performance (audit 2026-12-20, P1 fixes)
+- Dragging the window edge, opening the thread panel, "Load earlier" and the "New messages" line moving no longer lay every loaded message out again each frame. Measured heights are kept as estimates and only messages near the view are measured again; the first visible message is held in place while that happens. A drag frame at 2 000 messages went from 43 ms to 1.0 ms, at 10 000 from 220 ms to 1.8 ms (headless, `docs/audits/README.md`).
+
 ### Transitions (spec 070)
 - Subtle fades: the login and main screens, the message list when you switch channel or team, the thread panel, and dialogs and menus (egui's fade, now 160 ms); the category arrow turns when it folds. Nothing repaints unless a transition is running. New setting Display > **Reduce motion** (off by default) makes all of it instant. Also: dialogs fade their backdrop in and rise 8 px, category folding (including Favorites, Channels and Direct messages) animates the rows' height, the splash fades into the main screen, new attachment cards and command notices fade in, a single new message at the bottom fades in, and sidebar rows and the top icons fade their hover highlight.
 
