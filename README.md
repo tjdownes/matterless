@@ -2,7 +2,7 @@
 
 A native desktop client for [Mattermost](https://mattermost.com), written in Rust with [egui](https://github.com/emilk/egui). It talks to your server's REST API and WebSocket directly and does not embed the web app.
 
-Status: early (0.3). It covers sign-in (password with MFA, or a personal access token), channels and direct messages, live messages with an offline banner, unread badges with a new-messages line and mark as unread, threads, loading earlier messages, avatars, attached pictures, formatted messages with color emoji, reactions, editing and deleting your own messages, desktop notifications, a quick switcher, message search, message links and jumping to a message, pinned and saved messages, a Threads list (threads you follow, follow and unfollow, unread count), favorite and muted channels, channel details (header, purpose, members, adding and removing people), browsing, creating, joining, leaving and archiving channels, group messages, sending text and dropped files, typing indicators, presence dots, profile cards and editing your own profile, custom emoji in reactions and the picker, who reacted (hover), autocomplete (people, emoji, channels, slash commands), running slash commands and keyboard shortcuts. See [docs/help.md](docs/help.md) for how to use it. Videos show a poster frame and play in the window with sound. YouTube links get a preview card and play in place in the message list (macOS). Planned work (including channel roles) is tracked with beads (`bd list`, needs the maintainer's local beads database).
+Status: early (0.3). It covers sign-in (password with MFA, or a personal access token), channels and direct messages, live messages with a connection-lost banner, a Dock badge, unread badges with a new-messages line and mark as unread, threads, loading earlier messages, avatars, attached pictures, formatted messages with color emoji, reactions, editing and deleting your own messages, desktop notifications, a quick switcher, message search, message links and jumping to a message, pinned and saved messages, a Threads list (threads you follow, follow and unfollow, unread count), favorite and muted channels, channel details (header, purpose, members, adding and removing people), browsing, creating, joining, leaving and archiving channels, group messages, sending text and dropped files, typing indicators, presence dots, profile cards and editing your own profile, custom emoji in reactions and the picker, who reacted (hover), autocomplete (people, emoji, channels, slash commands), running slash commands and keyboard shortcuts. See [docs/help.md](docs/help.md) for how to use it. Videos show a poster frame and play in the window with sound. YouTube links get a preview card and play in place in the message list (macOS). Planned work (including channel roles) is tracked with beads (`bd list`, needs the maintainer's local beads database).
 
 ## Build and run
 
@@ -40,7 +40,10 @@ cargo clippy    # lints
 | `src/main.rs` | The window: layout, theme, event loop, background worker |
 | `src/api.rs` | Mattermost REST and WebSocket client, data types |
 | `src/markdown.rs` | Message formatting: markdown, emoji, safe links |
-| `src/notify.rs` | Desktop notifications |
+| `src/notify.rs` | Desktop notifications (a click opens the channel on macOS) |
+| `src/desktop.rs` | Dock badge text and setter (macOS), the rule for the connection banner |
+| `src/notify.rs` | Desktop notifications, and the pure rules (`decide`) that turn a post, the channel's notify props and my global ones into "notify / mark unread / mention", with whole-word keyword matching compiled once |
+| `src/notifprefs.rs` | Notification preferences: per-channel settings state, the "Notification preferences" dialog, saving to the server, applying the rules to live posts |
 | `src/video.rs`, `src/video_proto.rs`, `video-helper/` | Video: the app side (sandboxed helper process, watchdogs, reply validation), the wire format, and the FFmpeg helper crate (poster frames and playback decoding) |
 | `src/player.rs`, `src/audio.rs` | The in-window video player (clock, picture choice, seek bar) and the sound output (cpal, a ring buffer, volume) |
 | `src/media.rs` | Safe decoding and sizing of pictures that come from the network (avatars, attached images) |
@@ -49,6 +52,7 @@ cargo clippy    # lints
 | `src/details.rs` | Channel details window: header, purpose, members, add and remove people |
 | `src/favorites.rs` | Favorite and muted channels: sidebar sections, mute rules, requests |
 | `src/permalink.rs` | Message links: building, recognising links to this server, jumping to a message |
+| `src/settings.rs` | Preferences (theme, clock, density, notifications), the dark and light palettes and the Settings window |
 | `src/store.rs` | Saved settings (config file, including unsent drafts) and the saved sign-in (OS keychain; optional development file) |
 | `src/text.rs` | Hostile text: removes reordering and hidden characters from names and messages, keeping emoji joiners |
 | `src/drafts.rs` | Drafts kept per channel and thread between switches and restarts (app side; the rules are in `store.rs`) |

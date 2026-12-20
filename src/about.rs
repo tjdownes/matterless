@@ -42,7 +42,7 @@ impl App {
             return;
         }
         let resp = egui::Modal::new(ui.make_persistent_id("about"))
-            .frame(egui::Frame::new().fill(PANEL).stroke(Stroke::new(1.0, BORDER)).corner_radius(12).inner_margin(Margin::same(20)))
+            .frame(egui::Frame::new().fill(pal().panel).stroke(Stroke::new(1.0, pal().border)).corner_radius(12).inner_margin(Margin::same(20)))
             .show(ui.ctx(), |ui| {
                 ui.set_width(460.0);
                 ui.horizontal(|ui| {
@@ -51,21 +51,21 @@ impl App {
                     }
                     ui.vertical(|ui| {
                         ui.label(RichText::new("matterless").size(24.0).strong());
-                        ui.label(RichText::new(format!("Version {}", env!("CARGO_PKG_VERSION"))).color(MUTED));
+                        ui.label(RichText::new(format!("Version {}", env!("CARGO_PKG_VERSION"))).color(pal().muted));
                     });
                 });
                 ui.add_space(10.0);
                 for line in NOTICES {
-                    ui.label(RichText::new(line).size(12.5).color(BODY));
+                    ui.label(RichText::new(line).size(12.5).color(pal().body));
                     ui.add_space(4.0);
                 }
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("Source code:").color(MUTED));
-                    ui.add(egui::Hyperlink::from_label_and_url(RichText::new(SOURCE_URL).color(ACCENT), SOURCE_URL));
+                    ui.label(RichText::new("Source code:").color(pal().muted));
+                    ui.add(egui::Hyperlink::from_label_and_url(RichText::new(SOURCE_URL).color(pal().accent), SOURCE_URL));
                 });
                 ui.add_space(8.0);
-                ui.label(RichText::new("Esc closes this window").size(12.0).color(FAINT));
+                ui.label(RichText::new("Esc closes this window").size(12.0).color(pal().faint));
             });
         if resp.should_close() {
             self.about = false;

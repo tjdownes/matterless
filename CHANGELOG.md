@@ -11,6 +11,24 @@ All notable changes. Newest first. Update this in every commit that changes beha
 - A link whose text looks like a web address that is a different site from where it goes asks for confirmation, showing the real destination. Closes mtl-6gr.
 - Already present, so unchanged: Copy text, Copy link and Mark as unread in a message's More actions menu (specs 026, 028, 030).
 
+### Added (settings and light theme)
+- Settings window (button next to Alerts at the bottom of the sidebar, or Cmd/Ctrl+,): Display (dark, light or follow system theme; 12-hour, 24-hour or follow-system clock; standard or compact message spacing; time on every message) and Notifications (an app-wide mode and an optional sound). Saved in the config file; older config files still load.
+- The app-wide mode sits on top of the account and per-channel notification rules: "As my account is set" changes nothing, "All messages" also notifies for ordinary messages but never in a muted channel, in a channel whose own level you set, or for your own posts, and "Nothing" silences desktop notifications everywhere (unread badges are unaffected).
+- "Follow system" is left to egui, so a change of the OS theme is picked up while the app runs. A setting value this version does not know (written by a newer one) falls back to its default instead of discarding the whole config file. Dates in the search, pins and threads lists follow the clock setting.
+- Light theme: all UI colors, including the notification dialog and the connection banner, now come from one palette chosen by the setting. Dark is unchanged.
+
+### Added (desktop integration, spec 043)
+- **Dock badge (macOS)**: the Dock icon shows the number of unread mentions (`99+` past 99), or a dot when only unread messages wait, and clears at sign-out. Uses `objc2`, `objc2-app-kit` and `objc2-foundation` (MIT or Apache-2.0, already in the tree through winit); the app crate has no `unsafe`. Other systems: nothing.
+- **Clicking a notification opens its channel** and brings the window forward (macOS; notify-rust reports a click there only). Other systems show the notification as before.
+- **`mattermost://` links**: a `mattermost://host/team/channels/name` or `.../pl/<post>` link in a message opens in the app when `host` is the server you are signed in to (same checks as an https link: host, port, path). A link for another host is not opened and the status line says so. The macOS bundle does not register the scheme (that waits for a handler for links opened from outside the app, see spec 043), so the official Mattermost Desktop keeps its links.
+
+### Changed (connection notice and hidden window)
+- The amber banner now shows after 3 failed reconnect attempts in a row, and reads "Connection lost, retrying…" (a one-off blip no longer flashes it). It goes away when the link is back.
+- Live events (new messages, unread counts, notifications, the Dock badge) are now applied while the window is minimised, hidden or covered; before, they waited until the window was drawn again.
+### Added (notification preferences, spec 044)
+- **Notification preferences** per channel (sidebar right-click, or **Notifications** in the top bar): desktop level (Default / All / Mentions / Nothing), unread marks for all messages or only mentions, and ignoring `@channel` / `@here` / `@all`. Saved to the server (`PUT /channels/{id}/members/me/notify_props`), undone with the reason if refused. Mute stays the same setting as "only mentions".
+- Desktop notifications, unread marks and the mention badge now follow your Mattermost settings: the channel's level first, then your global desktop level, first-name mentions, custom keywords (whole words, case-insensitive, at most 50), `@channel` / `@all` / `@here` and reply notifications. Before, only `@yourname` and direct messages counted. The rules are a pure, tested function (`notify::decide`); keywords are compiled once when your user is read, and only the first 20 000 characters of a message are scanned.
+
 ### Changed (link previews without an image proxy)
 - After signing in the app asks the server whether it has an image proxy (`HasImageProxy`, the same setting the official web app reads). When it has none (the proxy address then answers "cannot be parsed"), link preview pictures load straight from their sites, as the official client does: no "Load preview image" click, and each site sees your address. Public `https` hosts only, same size and format limits. A server with a proxy is unchanged: pictures go through it and a direct load needs your click.
 

@@ -134,6 +134,9 @@ pub struct Me {
     pub position: String,
     #[serde(default, deserialize_with = "text")]
     pub email: String,
+    /// My global notification settings (only present on my own user); read by `notify::Prefs::of`, odd values mean defaults.
+    #[serde(default, deserialize_with = "props")]
+    pub notify_props: Option<HashMap<String, Value>>,
 }
 
 /// Longest profile text kept from the server (characters); the windows cut further.
@@ -142,6 +145,14 @@ const TEXT_MAX: usize = 300;
 fn text<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
     let v = Value::deserialize(d)?;
     Ok(crate::text::clean(v.as_str().unwrap_or_default()).chars().take(TEXT_MAX).collect())
+}
+
+/// A props object that is not an object (or has too many entries) reads as absent.
+fn props<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<HashMap<String, Value>>, D::Error> {
+    Ok(match Value::deserialize(d)? {
+        Value::Object(m) if m.len() <= 100 => Some(m.into_iter().collect()),
+        _ => None,
+    })
 }
 
 /// An attachment, as the server describes it in a post's metadata.
@@ -508,6 +519,18 @@ impl Client {
     pub fn set_muted(&self, channel: &str, muted: bool) -> R<()> {
         self.call("PUT", &format!("/channels/{}/members/me/notify_props", safe_id(channel)?), Some(mute_props(muted)))?;
         Ok(())
+    }
+
+    /// Save my notification settings for a channel (the server merges them into the other props).
+    pub fn set_notify_props(&self, channel: &str, body: &Value) -> R<()> {
+        self.call("PUT", &format!("/channels/{}/members/me/notify_props", safe_id(channel)?), Some(body.clone()))?;
+        Ok(())
+    }
+
+    /// My settings for one channel.
+    pub fn my_notify_props(&self, channel: &str) -> R<crate::notify::ChannelProps> {
+        let m: Member = self.get(&format!("/channels/{}/members/me", safe_id(channel)?))?;
+        Ok(crate::notify::ChannelProps::from_map(m.notify_props.as_ref()))
     }
 
     /// My recently used emoji (most used first is decided by the caller): the `recent_emojis` preference, see `recent.rs`.
@@ -906,8 +929,9 @@ pub enum WsEvent {
     AuthFailed,
     /// The connection is up and answering.
     Connected,
-    /// The connection failed, dropped or went silent; we will retry.
-    Disconnected,
+    /// The connection failed, dropped or went silent; we will retry. The number of attempts in a row that failed so far (1 for a link
+    /// that just dropped, then +1 for each reconnect that did not come up).
+    Retry(u32),
 }
 
 #[derive(Debug)]
@@ -948,15 +972,20 @@ struct Link {
     /// Set by `ws_once` when the current connection was announced as working.
     announced: bool,
     owed_refetch: bool,
-    /// Whether the UI has been told the connection is down (so we say it once, not every retry).
-    down_sent: bool,
+}
+
+/// Failed attempts in a row after one more failure. A link that worked for at least `STABLE` and then dropped starts the count again at 1;
+/// one that came up and fell over at once (a flapping server) keeps counting.
+fn next_fails(prev: u32, announced: bool, uptime: Duration) -> u32 {
+    if announced && uptime >= STABLE { 1 } else { prev.saturating_add(1) }
 }
 
 /// Runs until `stop` is set or the server rejects the token. Reconnects every 3s.
 pub fn ws_loop(c: Client, stop: Arc<AtomicBool>, mut on: impl FnMut(WsEvent)) {
     let url = format!("{}/api/v4/websocket", c.base.replacen("http", "ws", 1));
     let mut attempts = 0u32;
-    let mut link = Link { previous_uptime: STABLE, announced: false, owed_refetch: false, down_sent: false };
+    let mut link = Link { previous_uptime: STABLE, announced: false, owed_refetch: false };
+    let mut fails = 0u32;
     while !stop.load(Ordering::Relaxed) {
         // Every connection after the first attempt may have missed posts.
         let later = attempts > 0;
@@ -975,9 +1004,9 @@ pub fn ws_loop(c: Client, stop: Arc<AtomicBool>, mut on: impl FnMut(WsEvent)) {
                 return;
             }
             _ => {
-                if !stop.load(Ordering::Relaxed) && !link.down_sent {
-                    link.down_sent = true;
-                    on(WsEvent::Disconnected);
+                fails = next_fails(fails, link.announced, started.elapsed());
+                if !stop.load(Ordering::Relaxed) {
+                    on(WsEvent::Retry(fails));
                 }
                 std::thread::sleep(Duration::from_secs(3));
             }
@@ -1085,7 +1114,6 @@ fn ws_once(c: &Client, url: &str, stop: &AtomicBool, later: bool, link: &mut Lin
                 if !announced {
                     announced = true;
                     link.announced = true;
-                    link.down_sent = false;
                     on(WsEvent::Connected);
                     match refetch_policy(later, link.previous_uptime) {
                         Refetch::Now => on(WsEvent::Reconnected),
@@ -1119,6 +1147,16 @@ fn ws_once(c: &Client, url: &str, stop: &AtomicBool, later: bool, link: &mut Lin
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_failure_count_restarts_only_after_a_stable_link() {
+        use std::time::Duration;
+        assert_eq!(super::next_fails(0, false, Duration::ZERO), 1);
+        assert_eq!(super::next_fails(2, false, Duration::from_secs(99)), 3);
+        assert_eq!(super::next_fails(5, true, Duration::from_secs(60)), 1);
+        assert_eq!(super::next_fails(5, true, Duration::from_secs(1)), 6); // flapping: keeps counting
+        assert_eq!(super::next_fails(u32::MAX, false, Duration::ZERO), u32::MAX);
+    }
+
     #[test]
     fn thread_urls_check_their_ids() {
         assert_eq!(super::threads_url("t1", "").unwrap(), "/users/me/teams/t1/threads?per_page=25&extended=true&unread=false");

@@ -10,11 +10,14 @@ mod commands;
 mod complete;
 mod embeds;
 mod custom_emoji;
+mod desktop;
 mod emoji;
 mod favorites;
 mod markdown;
 mod media;
 mod notify;
+mod settings;
+mod notifprefs;
 mod player;
 mod recent;
 mod permalink;
@@ -36,10 +39,12 @@ use api::*;
 use channels::{ChanAct, ChanConfirm, ChanDlg};
 use details::{Details, Loaded};
 use favorites::{FavState, Section};
+use notifprefs::NotifState;
 use pins::PinState;
 use threads::ThreadsState;
 use profile::ProfileState;
 use unread::UnreadState;
+use settings::{Settings, pal};
 use store::Config;
 use chrono::{Local, TimeZone};
 use eframe::egui::{self, Align2, Color32, CornerRadius, FontId, Margin, RichText, Sense, Stroke, StrokeKind, vec2};
@@ -98,6 +103,10 @@ enum Cmd {
     Favorite { me: String, id: String, on: bool },
     /// Mute or unmute a channel (channel id, on).
     Mute { id: String, on: bool },
+    /// Save my notification settings for a channel (`prev` is what to show again if the server refuses).
+    NotifyProps { id: String, body: serde_json::Value, prev: notify::ChannelProps },
+    /// My notification settings for one channel, asked before its dialog shows them.
+    NotifyLoad(String),
     /// The ids of my favorite channels.
     Favs,
     /// My recently used emoji / store them (best effort, own threads).
@@ -187,8 +196,10 @@ enum Evt {
     Resync,
     /// The live connection was refused by the server: the session is over.
     SessionEnded,
-    /// Whether the live connection is up.
-    Live(bool),
+    /// Live connection attempts in a row that failed (0 = it is up).
+    Retry(u32),
+    /// A desktop notification was clicked: open this channel and bring the window forward.
+    OpenChannel { user: String, channel: String },
     /// A batch of name lookups failed (offline, timeout): ask again later.
     NamesFailed(Vec<String>),
     Me(Me),
@@ -213,6 +224,8 @@ enum Evt {
     /// A favorite or mute request ended: `error` is the server's reason when it was refused.
     FavoriteResult { id: String, on: bool, error: Option<String> },
     MuteResult { id: String, on: bool, error: Option<String> },
+    NotifyResult { id: String, prev: notify::ChannelProps, error: Option<String> },
+    NotifyLoaded { id: String, result: Result<notify::ChannelProps, String> },
     Favs(Result<Vec<String>, String>),
     /// Message search answer for these terms.
     SearchResults { team: String, terms: String, result: Result<Vec<Post>, String> },
@@ -540,8 +553,8 @@ fn start_inner(c: Client, pat: bool, sess: &mut Option<Session>, out: &Out) -> R
                 WsEvent::Threads => o2.send(Evt::ThreadsStale),
                 WsEvent::Reconnected => o2.send(Evt::Resync),
                 WsEvent::AuthFailed => o2.send(Evt::SessionEnded),
-                WsEvent::Connected => o2.send(Evt::Live(true)),
-                WsEvent::Disconnected => o2.send(Evt::Live(false)),
+                WsEvent::Connected => o2.send(Evt::Retry(0)),
+                WsEvent::Retry(n) => o2.send(Evt::Retry(n)),
             }
         })
     });
@@ -762,6 +775,17 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
                 out.send(Evt::MuteResult { id, on, error });
             });
         }
+        Cmd::NotifyProps { id, body, prev } => {
+            let (c, out) = (c.clone(), out.clone());
+            thread::spawn(move || {
+                let error = c.set_notify_props(&id, &body).err().map(|e| e.to_string());
+                out.send(Evt::NotifyResult { id, prev, error });
+            });
+        }
+        Cmd::NotifyLoad(id) => {
+            let (c, out) = (c.clone(), out.clone());
+            thread::spawn(move || out.send(Evt::NotifyLoaded { result: c.my_notify_props(&id).map_err(|e| e.to_string()), id }));
+        }
         Cmd::Favs => {
             let (c, out) = (c.clone(), out.clone());
             thread::spawn(move || out.send(Evt::Favs(c.favorite_ids().map_err(|e| e.to_string()))));
@@ -911,18 +935,6 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
     Ok(())
 }
 
-// Palette from the design canvas ("matterless: wireframes and mock-ups").
-const GROUND: Color32 = Color32::from_rgb(0x14, 0x16, 0x1a);
-const PANEL: Color32 = Color32::from_rgb(0x1b, 0x1e, 0x24);
-const RAIL: Color32 = Color32::from_rgb(0x0f, 0x11, 0x15);
-const RAISED: Color32 = Color32::from_rgb(0x2a, 0x2f, 0x39);
-const BORDER: Color32 = Color32::from_rgb(0x2d, 0x32, 0x3c);
-const TEXT: Color32 = Color32::from_rgb(0xe6, 0xe8, 0xec);
-const BODY: Color32 = Color32::from_rgb(0xd5, 0xd9, 0xe0);
-const MUTED: Color32 = Color32::from_rgb(0x9a, 0xa1, 0xad);
-const FAINT: Color32 = Color32::from_rgb(0x8b, 0x93, 0xa1);
-const ACCENT: Color32 = Color32::from_rgb(0x3f, 0xd0, 0xb4);
-const ON_ACCENT: Color32 = Color32::from_rgb(0x06, 0x24, 0x1e);
 const AVATARS: [Color32; 6] = [
     Color32::from_rgb(0x7c, 0xc4, 0xff),
     Color32::from_rgb(0xff, 0xb8, 0x6b),
@@ -946,17 +958,9 @@ fn font_definitions() -> egui::FontDefinitions {
 
 fn theme(ctx: &egui::Context) {
     ctx.set_fonts(font_definitions());
-    let mut v = egui::Visuals::dark();
-    v.panel_fill = GROUND;
-    v.window_fill = PANEL;
-    v.extreme_bg_color = PANEL;
-    v.selection.bg_fill = ACCENT.gamma_multiply(0.35);
-    v.widgets.noninteractive.fg_stroke.color = TEXT;
-    v.widgets.noninteractive.bg_stroke = Stroke::new(1.0, BORDER);
-    // egui grows a hovered or pressed button by a pixel all round: on the small reaction chips that reads as the layout shifting
-    v.widgets.hovered.expansion = 0.0;
-    v.widgets.active.expansion = 0.0;
-    ctx.set_visuals(v);
+    // both looks are installed once; which one is used follows `ctx.theme()` (see `main_ui`)
+    ctx.set_visuals_of(egui::Theme::Dark, settings::visuals(false));
+    ctx.set_visuals_of(egui::Theme::Light, settings::visuals(true));
     ctx.all_styles_mut(|s| s.url_in_tooltip = true); // hovering a link shows where it really goes
 }
 
@@ -990,25 +994,6 @@ fn filter(labels: &[String], query: &str, limit: usize) -> Vec<usize> {
     hits
 }
 
-/// True if `msg` mentions @name as a whole word, ignoring case (so @tj does not match @tjohnson, @tj.smith or an email address).
-fn mentions(msg: &str, name: &str) -> bool {
-    if name.is_empty() {
-        return false;
-    }
-    // ASCII-only lowercasing keeps byte offsets identical to the original string.
-    let (msg_l, tag) = (msg.to_ascii_lowercase(), format!("@{}", name.to_ascii_lowercase()));
-    msg_l.match_indices(&tag).any(|(i, _)| {
-        let before = msg_l[..i].chars().next_back();
-        let mut after = msg_l[i + tag.len()..].chars();
-        let continues = match after.next() {
-            Some(c) if c.is_alphanumeric() || c == '_' || c == '-' => true,
-            Some('.') => after.next().is_some_and(char::is_alphanumeric), // "@tj." ends a sentence, "@tj.smith" is another user
-            _ => false,
-        };
-        !before.is_some_and(char::is_alphanumeric) && !continues
-    })
-}
-
 /// How long "is typing" stays after the last sign of it (the server sends one about every 5 seconds while someone types).
 const TYPING_SHOWN: f64 = 6.0;
 
@@ -1039,6 +1024,11 @@ fn pick_channel(last: Option<&str>, channels: &[Channel]) -> Option<String> {
 
 /// Sidebar rows: label and channel.
 type Rows<'a> = Vec<(String, &'a Channel)>;
+
+/// Whether a notification click belongs to the account that is signed in now.
+fn click_applies(clicked_user: &str, my_id: &str) -> bool {
+    !my_id.is_empty() && clicked_user == my_id
+}
 
 /// The channel to switch to from `current` among `ids` (id, has unread) in sidebar order, wrapping around; None if there is nowhere to go.
 fn step_target(ids: &[(String, bool)], current: Option<&str>, forward: bool, unread_only: bool) -> Option<String> {
@@ -1257,6 +1247,8 @@ struct Thread {
 }
 
 struct PostView<'a> {
+    twelve: bool,
+    always_time: bool,
     names: &'a HashMap<String, String>,
     me: &'a str,
     md: &'a std::cell::RefCell<egui_commonmark::CommonMarkCache>,
@@ -1265,7 +1257,7 @@ struct PostView<'a> {
     /// Names that `prepared` may rewrite as mentions and channel links, and a number that changes with them (a cached entry from an older one is redone).
     known: &'a markdown::Known,
     known_gen: u64,
-    /// Links whose text shows another address than where they go: destination -> the text. Filled when a message is prepared (spec 043).
+    /// Links whose text shows another address than where they go: destination -> the text. Filled when a message is prepared (spec 046).
     guard: &'a std::cell::RefCell<HashMap<String, String>>,
     avatars: &'a HashMap<String, PicState>,
     /// Users whose picture is not known yet; the app asks for them once per frame.
@@ -1326,7 +1318,7 @@ fn draw_reactions(ui: &mut egui::Ui, p: &Post, v: &PostView, ask: &mut Vec<Strin
             // a custom emoji of the server is its picture once loaded; until then (and when it cannot be shown) it is shown by name
             let std = emoji::lookup(&name);
             let glyph = std.map_or_else(|| format!(":{name}:"), |e| e.glyph.clone());
-            let (fill, edge) = if mine { (ACCENT.gamma_multiply(0.22), ACCENT) } else { (PANEL, BORDER) };
+            let (fill, edge) = if mine { (pal().accent.gamma_multiply(0.22), pal().accent) } else { (pal().panel, pal().border) };
             let picture = std.is_none().then(|| v.custom.texture_at(&name, v.now, ui.is_rect_visible(egui::Rect::from_min_size(ui.cursor().min, vec2(40.0, 26.0))))).flatten();
             let text = if picture.is_some() { count.to_string() } else { format!("{glyph} {count}") };
             let resp = chip(ui, &text, picture, fill, edge).on_hover_ui(|ui| {
@@ -1345,20 +1337,20 @@ fn draw_reactions(ui: &mut egui::Ui, p: &Post, v: &PostView, ask: &mut Vec<Strin
 /// A reaction chip drawn by hand at a size that depends only on what is in it, never on the pointer: egui's own buttons change their
 /// stroke and padding a little when hovered, which made the text creep by a pixel.
 fn chip(ui: &mut egui::Ui, text: &str, picture: Option<&egui::TextureHandle>, fill: Color32, edge: Color32) -> egui::Response {
-    let galley = ui.painter().layout_no_wrap(text.to_string(), FontId::proportional(13.0), TEXT);
+    let galley = ui.painter().layout_no_wrap(text.to_string(), FontId::proportional(13.0), pal().text);
     let image = picture.map(|t| media::fit_size(t.resolution()[0] as i64, t.resolution()[1] as i64, 18.0, 18.0));
     let inner_w = galley.size().x + image.map_or(0.0, |(w, _)| w + 4.0);
     let size = vec2(inner_w + 14.0, galley.size().y.max(image.map_or(0.0, |(_, h)| h)) + 8.0);
     let (rect, r) = ui.allocate_exact_size(size, Sense::click());
     if ui.is_rect_visible(rect) {
-        let fill = if r.hovered() { fill.lerp_to_gamma(Color32::WHITE, 0.08) } else { fill };
+        let fill = if r.hovered() { fill.lerp_to_gamma(pal().strong, 0.08) } else { fill };
         ui.painter().rect(rect, CornerRadius::same(10), fill, Stroke::new(1.0, edge), StrokeKind::Inside);
         let mut x = rect.left() + 7.0;
         if let (Some(t), Some((w, h))) = (picture, image) {
             ui.painter().image(t.id(), egui::Rect::from_min_size(egui::pos2(x, rect.center().y - h / 2.0), vec2(w, h)), egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
             x += w + 4.0;
         }
-        ui.painter().galley(egui::pos2(x, rect.center().y - galley.size().y / 2.0), galley, TEXT);
+        ui.painter().galley(egui::pos2(x, rect.center().y - galley.size().y / 2.0), galley, pal().text);
     }
     if r.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -1453,8 +1445,8 @@ fn draw_files(ui: &mut egui::Ui, p: &Post, v: &PostView, action: &mut PostAction
                         v.want_files.borrow_mut().push((f.id.clone(), if animated { Want::Gif } else { Want::Picture }));
                     }
                     let (rect, _) = ui.allocate_exact_size(vec2(w, h), Sense::hover());
-                    ui.painter().rect_filled(rect, CornerRadius::same(8), PANEL);
-                    ui.painter().text(rect.center(), Align2::CENTER_CENTER, "Loading picture…", FontId::proportional(12.0), FAINT);
+                    ui.painter().rect_filled(rect, CornerRadius::same(8), pal().panel);
+                    ui.painter().text(rect.center(), Align2::CENTER_CENTER, "Loading picture…", FontId::proportional(12.0), pal().faint);
                     continue;
                 }
             }
@@ -1497,14 +1489,14 @@ fn draw_files(ui: &mut egui::Ui, p: &Post, v: &PostView, action: &mut PostAction
                         v.want_files.borrow_mut().push((f.id.clone(), Want::Video));
                     }
                     let (rect, _) = ui.allocate_exact_size(vec2(w, h), Sense::hover());
-                    ui.painter().rect_filled(rect, CornerRadius::same(8), PANEL);
-                    ui.painter().text(rect.center(), Align2::CENTER_CENTER, "Loading video…", FontId::proportional(12.0), FAINT);
+                    ui.painter().rect_filled(rect, CornerRadius::same(8), pal().panel);
+                    ui.painter().text(rect.center(), Align2::CENTER_CENTER, "Loading video…", FontId::proportional(12.0), pal().faint);
                     continue;
                 }
             }
         }
         let kind = if f.mime_type.starts_with("video/") { "Video" } else { "File" };
-        ui.label(RichText::new(format!("{kind}: {name} ({})", media::human_size(f.size))).size(12.5).color(MUTED));
+        ui.label(RichText::new(format!("{kind}: {name} ({})", media::human_size(f.size))).size(12.5).color(pal().muted));
     }
 }
 
@@ -1540,11 +1532,11 @@ fn draw_post(ui: &mut egui::Ui, p: &Post, grouped: bool, v: &PostView, ask: &mut
                         if ui.button("Cancel").clicked() || esc {
                             action.edit_cancel = true;
                         }
-                        ui.label(RichText::new("Enter saves, Shift+Enter adds a line, Esc cancels (while the box is focused)").size(11.0).color(FAINT));
+                        ui.label(RichText::new("Enter saves, Shift+Enter adds a line, Esc cancels (while the box is focused)").size(11.0).color(pal().faint));
                     });
                 }
             } else if markdown::is_plain(&p.message) {
-                ui.add(egui::Label::new(RichText::new(text::clean(&p.message)).color(BODY)).wrap());
+                ui.add(egui::Label::new(RichText::new(text::clean(&p.message)).color(pal().body)).wrap());
             } else {
                 let mut cache = v.prepared.borrow_mut();
                 let mut guard = v.guard.borrow_mut();
@@ -1563,15 +1555,15 @@ fn draw_post(ui: &mut egui::Ui, p: &Post, grouped: bool, v: &PostView, ask: &mut
                 egui_commonmark::CommonMarkViewer::new().show(ui, &mut v.md.borrow_mut(), &cache[&p.id].2);
             }
             if p.edit_at > 0 && !editing_this {
-                ui.label(RichText::new("(edited)").size(11.0).color(FAINT));
+                ui.label(RichText::new("(edited)").size(11.0).color(pal().faint));
             }
             if p.is_pinned || v.flags.contains(&p.id) {
                 ui.horizontal(|ui| {
                     if p.is_pinned {
-                        ui.label(RichText::new("Pinned").size(11.0).color(ACCENT));
+                        ui.label(RichText::new("Pinned").size(11.0).color(pal().accent));
                     }
                     if v.flags.contains(&p.id) {
-                        ui.label(RichText::new("Saved").size(11.0).color(Color32::from_rgb(0xe0, 0xa8, 0x3a)));
+                        ui.label(RichText::new("Saved").size(11.0).color(pal().away));
                     }
                 });
             }
@@ -1581,11 +1573,11 @@ fn draw_post(ui: &mut egui::Ui, p: &Post, grouped: bool, v: &PostView, ask: &mut
             if threads
                 && let Some(chip) = reply_chip(p)
                     && {
-                        let r = ui.add(egui::Label::new(RichText::new(chip).size(12.0).color(ACCENT)).sense(Sense::click()));
+                        let r = ui.add(egui::Label::new(RichText::new(chip).size(12.0).color(pal().accent)).sense(Sense::click()));
                         if r.hovered() {
                             // it is a link: hand cursor and an underline
                             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                            ui.painter().hline(r.rect.x_range(), r.rect.bottom() - 1.0, Stroke::new(1.0, ACCENT));
+                            ui.painter().hline(r.rect.x_range(), r.rect.bottom() - 1.0, Stroke::new(1.0, pal().accent));
                         }
                         r.on_hover_text("Open the thread").clicked()
                     }
@@ -1594,7 +1586,12 @@ fn draw_post(ui: &mut egui::Ui, p: &Post, grouped: bool, v: &PostView, ask: &mut
                 }
         };
         if grouped {
-            ui.add_space(48.0);
+            if v.always_time {
+                // the time sits in the avatar gutter, which keeps its 48 points either way
+                ui.add_sized([48.0, 14.0], egui::Label::new(RichText::new(t.map(|d| settings::format_time(&d, v.twelve)).unwrap_or_default()).size(10.0).color(pal().faint)).truncate());
+            } else {
+                ui.add_space(48.0);
+            }
             ui.vertical(body);
         } else {
             if !v.avatars.contains_key(&p.user_id) {
@@ -1609,7 +1606,7 @@ fn draw_post(ui: &mut egui::Ui, p: &Post, grouped: bool, v: &PostView, ask: &mut
                     if (who.clicked() || pic_click.clicked()) && !v.modal_open {
                         who_clicked = Some(p.user_id.clone());
                     }
-                    ui.label(RichText::new(t.map(|d| d.format("%-I:%M %p").to_string()).unwrap_or_default()).size(12.0).color(FAINT));
+                    ui.label(RichText::new(t.map(|d| settings::format_time(&d, v.twelve)).unwrap_or_default()).size(12.0).color(pal().faint));
                 });
                 body(ui);
             });
@@ -1617,7 +1614,7 @@ fn draw_post(ui: &mut egui::Ui, p: &Post, grouped: bool, v: &PostView, ask: &mut
     });
     action.profile = who_clicked;
     if v.reveal.is_some_and(|(a, b)| p.id == a || p.id == b) {
-        ui.painter().rect_filled(row.response.rect.expand2(vec2(8.0, 3.0)), CornerRadius::same(6), ACCENT.gamma_multiply(0.16));
+        ui.painter().rect_filled(row.response.rect.expand2(vec2(8.0, 3.0)), CornerRadius::same(6), pal().accent.gamma_multiply(0.16));
     }
     let mine = p.user_id == v.me && !p.is_system();
     let saved = v.flags.contains(&p.id);
@@ -1686,21 +1683,21 @@ fn quick_bar(ui: &mut egui::Ui, p: &Post, rect: egui::Rect, v: &PostView, q: Qui
     let inner = (rect.height() - 2.0).clamp(18.0, 28.0);
     let size = vec2(tools.len() as f32 * BAR_BUTTON + 6.0, inner + 2.0);
     let pill = egui::Rect::from_min_size(egui::pos2(rect.right() - 8.0 - size.x, rect.top() + 1.0), size);
-    ui.painter().rect(pill, CornerRadius::same(8), PANEL, Stroke::new(1.0, BORDER), StrokeKind::Inside);
+    ui.painter().rect(pill, CornerRadius::same(8), pal().panel, Stroke::new(1.0, pal().border), StrokeKind::Inside);
     let mut more: Option<egui::Response> = None;
     for (i, tool) in tools.iter().enumerate() {
         let slot = egui::Rect::from_min_size(pill.min + vec2(3.0 + i as f32 * BAR_BUTTON, 1.0), vec2(BAR_BUTTON, inner));
         let r = ui.interact(slot, ui.make_persistent_id(("quick", &p.id, i)), Sense::click());
         if r.hovered() {
-            ui.painter().rect_filled(slot.shrink(1.0), CornerRadius::same(6), RAISED);
+            ui.painter().rect_filled(slot.shrink(1.0), CornerRadius::same(6), pal().raised);
         }
         let c = slot.center();
-        let ink = if r.hovered() { TEXT } else { MUTED };
+        let ink = if r.hovered() { pal().text } else { pal().muted };
         let hint = match *tool {
             Tool::Recent(n) => {
                 let name = &v.recent[n];
                 let glyph = emoji::lookup(name).map_or("?", |e| e.glyph.as_str());
-                ui.painter().text(c, Align2::CENTER_CENTER, glyph, FontId::proportional(16.0), TEXT);
+                ui.painter().text(c, Align2::CENTER_CENTER, glyph, FontId::proportional(16.0), pal().text);
                 if r.clicked() {
                     action.react = Some((p.id.clone(), name.clone()));
                 }
@@ -1714,7 +1711,7 @@ fn quick_bar(ui: &mut egui::Ui, p: &Post, rect: egui::Rect, v: &PostView, q: Qui
                 "Add a reaction".to_string()
             }
             Tool::Save => {
-                icon_star(ui.painter(), c, if q.saved { ACCENT } else { ink }, q.saved);
+                icon_star(ui.painter(), c, if q.saved { pal().accent } else { ink }, q.saved);
                 if r.clicked() {
                     action.save = Some(p.id.clone());
                 }
@@ -1760,7 +1757,7 @@ fn quick_bar(ui: &mut egui::Ui, p: &Post, rect: egui::Rect, v: &PostView, q: Qui
             {
                 ui.ctx().copy_text(url);
             }
-            if q.mine && ui.add(egui::Button::new(RichText::new("Delete").color(Color32::from_rgb(0xe5, 0x73, 0x73)))).clicked() {
+            if q.mine && ui.add(egui::Button::new(RichText::new("Delete").color(pal().danger))).clicked() {
                 action.delete = Some(p.id.clone());
             }
         });
@@ -1859,31 +1856,31 @@ struct RowFlags {
 fn sidebar_row(ui: &mut egui::Ui, label: &str, glyph: Glyph, active: bool, unread: bool, badge: i64, flags: RowFlags) -> egui::Response {
     let RowFlags { muted, draft } = flags;
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::click());
-    let bg = if active { RAISED } else if resp.hovered() { RAISED.gamma_multiply(0.5) } else { Color32::TRANSPARENT };
+    let bg = if active { pal().raised } else if resp.hovered() { pal().raised.gamma_multiply(0.5) } else { Color32::TRANSPARENT };
     let p = ui.painter_at(rect);
     p.rect_filled(rect, CornerRadius::same(6), bg);
     let c = rect.left_center() + vec2(18.0, 0.0);
     match glyph {
-        Glyph::Hash => drop(p.text(c, Align2::CENTER_CENTER, "#", FontId::proportional(15.0), FAINT)),
-        Glyph::Ring => drop(p.circle_stroke(c, 4.0, Stroke::new(1.5, FAINT))),
-        Glyph::Dot => drop(p.circle_filled(c, 4.5, FAINT)),
-        Glyph::Person(Presence::Online) => drop(p.circle_filled(c, 4.5, Color32::from_rgb(0x4c, 0xc3, 0x6b))),
-        Glyph::Person(Presence::Away) => drop(p.circle_filled(c, 4.5, Color32::from_rgb(0xe0, 0xa8, 0x3a))),
-        Glyph::Person(Presence::Dnd) => drop(p.circle_filled(c, 4.5, Color32::from_rgb(0xe0, 0x5a, 0x5a))),
-        Glyph::Person(Presence::Offline) => drop(p.circle_stroke(c, 4.0, Stroke::new(1.5, FAINT))),
+        Glyph::Hash => drop(p.text(c, Align2::CENTER_CENTER, "#", FontId::proportional(15.0), pal().faint)),
+        Glyph::Ring => drop(p.circle_stroke(c, 4.0, Stroke::new(1.5, pal().faint))),
+        Glyph::Dot => drop(p.circle_filled(c, 4.5, pal().faint)),
+        Glyph::Person(Presence::Online) => drop(p.circle_filled(c, 4.5, pal().online)),
+        Glyph::Person(Presence::Away) => drop(p.circle_filled(c, 4.5, pal().away)),
+        Glyph::Person(Presence::Dnd) => drop(p.circle_filled(c, 4.5, pal().busy)),
+        Glyph::Person(Presence::Offline) => drop(p.circle_stroke(c, 4.0, Stroke::new(1.5, pal().faint))),
     }
-    let col = if active || (unread && (!muted || badge > 0)) { TEXT } else if muted { FAINT } else { MUTED };
+    let col = if active || (unread && (!muted || badge > 0)) { pal().text } else if muted { pal().faint } else { pal().muted };
     p.text(rect.left_center() + vec2(34.0, 0.0), Align2::LEFT_CENTER, label, FontId::proportional(14.0), col);
     let mut right = rect.right() - 10.0;
     if badge > 0 {
-        let g = p.layout_no_wrap(badge.to_string(), FontId::proportional(11.0), ON_ACCENT);
+        let g = p.layout_no_wrap(badge.to_string(), FontId::proportional(11.0), pal().on_accent);
         let pill = egui::Rect::from_center_size(rect.right_center() - vec2(10.0 + g.size().x / 2.0 + 6.0, 0.0), vec2(g.size().x + 14.0, 17.0));
-        p.rect_filled(pill, CornerRadius::same(9), ACCENT);
-        p.galley(pill.center() - g.size() / 2.0, g, ON_ACCENT);
+        p.rect_filled(pill, CornerRadius::same(9), pal().accent);
+        p.galley(pill.center() - g.size() / 2.0, g, pal().on_accent);
         right = pill.left() - 6.0;
     }
     if draft {
-        p.text(egui::pos2(right, rect.center().y), Align2::RIGHT_CENTER, "Draft", FontId::proportional(11.0), FAINT); // an unsent message waits here
+        p.text(egui::pos2(right, rect.center().y), Align2::RIGHT_CENTER, "Draft", FontId::proportional(11.0), pal().faint); // an unsent message waits here
     }
     if let Glyph::Person(p) = glyph {
         let what = match p {
@@ -1901,7 +1898,7 @@ fn section(ui: &mut egui::Ui, title: &str) {
     ui.add_space(10.0);
     ui.horizontal(|ui| {
         ui.add_space(10.0);
-        ui.label(RichText::new(title.to_uppercase()).size(11.0).color(FAINT).strong());
+        ui.label(RichText::new(title.to_uppercase()).size(11.0).color(pal().faint).strong());
     });
 }
 
@@ -1980,28 +1977,28 @@ fn avatar_at(ui: &mut egui::Ui, rect: egui::Rect, id: &str, name: &str, picture:
 fn day_divider(ui: &mut egui::Ui, text: &str) {
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 20.0), Sense::hover());
     let font = FontId::proportional(12.0);
-    let w = ui.painter().layout_no_wrap(text.into(), font, FAINT).size().x;
+    let w = ui.painter().layout_no_wrap(text.into(), font, pal().faint).size().x;
     let (y, mid) = (rect.center().y, rect.center().x);
-    let line = Stroke::new(1.0, BORDER);
+    let line = Stroke::new(1.0, pal().border);
     ui.painter().line_segment([egui::pos2(rect.left(), y), egui::pos2(mid - w / 2.0 - 12.0, y)], line);
     ui.painter().line_segment([egui::pos2(mid + w / 2.0 + 12.0, y), egui::pos2(rect.right(), y)], line);
-    ui.painter().text(rect.center(), Align2::CENTER_CENTER, text, FontId::proportional(12.0), FAINT);
+    ui.painter().text(rect.center(), Align2::CENTER_CENTER, text, FontId::proportional(12.0), pal().faint);
 }
 
 /// The "New messages" line: like a day divider, in the accent color.
 fn new_messages_line(ui: &mut egui::Ui) {
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 20.0), Sense::hover());
     let font = FontId::proportional(12.0);
-    let w = ui.painter().layout_no_wrap("New messages".into(), font.clone(), ACCENT).size().x;
+    let w = ui.painter().layout_no_wrap("New messages".into(), font.clone(), pal().accent).size().x;
     let (y, mid) = (rect.center().y, rect.center().x);
-    let line = Stroke::new(1.0, ACCENT);
+    let line = Stroke::new(1.0, pal().accent);
     ui.painter().line_segment([egui::pos2(rect.left(), y), egui::pos2(mid - w / 2.0 - 12.0, y)], line);
     ui.painter().line_segment([egui::pos2(mid + w / 2.0 + 12.0, y), egui::pos2(rect.right(), y)], line);
-    ui.painter().text(rect.center(), Align2::CENTER_CENTER, "New messages", font, ACCENT);
+    ui.painter().text(rect.center(), Align2::CENTER_CENTER, "New messages", font, pal().accent);
 }
 
 fn field(ui: &mut egui::Ui, label: &str, text: &mut String, password: bool) -> egui::Response {
-    ui.label(RichText::new(label).size(12.0).color(MUTED));
+    ui.label(RichText::new(label).size(12.0).color(pal().muted));
     let r = ui.add(egui::TextEdit::singleline(text).id_salt(label).password(password).desired_width(f32::INFINITY).margin(Margin::symmetric(12, 11)));
     ui.add_space(8.0);
     r
@@ -2050,6 +2047,13 @@ struct App {
     counted_replies: HashSet<String>,
     /// Desktop notifications on/off (saved in the config).
     alerts: bool,
+    settings: Settings,
+    /// The Settings window, with the tab it shows; `None` when closed.
+    settings_open: Option<settings::Tab>,
+    /// Which palette egui was last set up for.
+    applied_theme: Option<settings::Theme>,
+    /// The locale as the environment gives it, read once.
+    lang: String,
     /// Where I was when the app was last used (see `Config`), and whether the next channel list should reopen it.
     last_team: String,
     last_channels: HashMap<String, String>,
@@ -2114,6 +2118,8 @@ struct App {
     threads: ThreadsState,
     profile: ProfileState,
     fav: FavState,
+    /// Notification settings: mine, per channel, and the dialog (spec 043).
+    notif: NotifState,
     /// The "New messages" line and "Mark as unread" of the open channel (spec 028).
     unread_state: UnreadState,
     /// A jump to a message in progress (link, search result, pinned or saved message).
@@ -2158,8 +2164,14 @@ struct App {
     /// Heights of message rows from the last frame, so rows far off screen are skipped instead of laid out.
     row_heights: HashMap<String, f32>,
     row_width: f32,
-    /// False while the live connection is down (the banner shows). Starts true so a normal login does not flash it.
-    live: bool,
+    /// Live connection attempts in a row that failed; the banner shows from `desktop::FAILS_BEFORE_BANNER` on.
+    ws_fails: u32,
+    /// What the Dock badge shows now (so it is only set when it changes).
+    badge_counts: (i64, usize),
+    /// Time of the last `logic` call, to advance `now` while the window is hidden (egui's clock stands still then).
+    last_tick: std::time::Instant,
+    /// Sender for events from desktop callbacks (a clicked notification).
+    events: Out,
     /// Channel ids seen in live posts that are not in our list (other teams); we reload the list once per id, not on every post.
     unknown_channels: HashSet<String>,
     /// Unsent text per channel, so a failed send or a channel switch never moves text to another channel.
@@ -2223,6 +2235,7 @@ impl App {
         let (ctx_tx, rx) = channel();
         let (tx, cmd_rx) = channel();
         let out = Out(ctx_tx, ctx.clone(), None);
+        let out2 = out.clone();
         thread::spawn(move || worker(cmd_rx, out));
         let logo = about::logo_image().map(|i| ctx.load_texture("logo", i, egui::TextureOptions::LINEAR));
         let cfg = Config::load();
@@ -2296,6 +2309,7 @@ impl App {
             threads: ThreadsState::default(),
             profile: ProfileState::default(),
             fav: FavState::default(),
+            notif: NotifState::default(),
             unread_state: UnreadState::default(),
             jump: None,
             confirm_chan: None,
@@ -2324,8 +2338,15 @@ impl App {
             want_avatars: Default::default(),
             row_heights: HashMap::new(),
             row_width: 0.0,
-            live: true,
+            ws_fails: 0,
+            badge_counts: (0, 0),
+            last_tick: std::time::Instant::now(),
+            events: out2,
             alerts: cfg.notifications,
+            settings: cfg.settings,
+            settings_open: None,
+            applied_theme: None,
+            lang: settings::system_lang(),
             last_team: remembered_id(&cfg.last_team),
             last_channels: cfg.last_channels.iter().filter(|(t, c)| api::safe_id(t).is_ok() && api::safe_id(c).is_ok()).take(50).map(|(t, c)| (t.clone(), c.clone())).collect(),
             restore: true,
@@ -2419,6 +2440,7 @@ impl App {
         self.threads.reset();
         self.profile = ProfileState::default();
         self.fav = FavState::default();
+        self.notif = NotifState::default();
         self.jump = None;
         self.confirm_chan = None;
         self.attachments.clear();
@@ -2441,7 +2463,7 @@ impl App {
         self.deleted.clear();
         self.want_avatars.borrow_mut().clear();
         *self.md.borrow_mut() = Default::default(); // the previous user's message text must not linger in memory
-        self.live = true;
+        self.ws_fails = 0;
         self.lookups_blocked_until = 0.0;
         self.refresh_channels = false;
         self.unknown_channels.clear();
@@ -2461,7 +2483,7 @@ impl App {
     }
 
     fn config(&self, server: &str) -> Config {
-        Config { server: server.to_string(), username: self.user.clone(), stay_signed_in: self.stay, notifications: self.alerts, token_login: self.token_login, last_team: self.last_team.clone(), last_channels: self.last_channels.clone(), drafts: self.draft_store.clone() }
+        Config { server: server.to_string(), username: self.user.clone(), stay_signed_in: self.stay, notifications: self.alerts, settings: self.settings, token_login: self.token_login, last_team: self.last_team.clone(), last_channels: self.last_channels.clone(), drafts: self.draft_store.clone() }
     }
 
     fn my_id(&self) -> &str {
@@ -2542,14 +2564,14 @@ impl App {
         let Some(id) = self.confirm_delete.clone() else { return };
         let mut decision = None;
         let resp = egui::Modal::new(ui.make_persistent_id("confirm_delete"))
-            .frame(egui::Frame::new().fill(PANEL).stroke(Stroke::new(1.0, BORDER)).corner_radius(12).inner_margin(Margin::same(16)))
+            .frame(egui::Frame::new().fill(pal().panel).stroke(Stroke::new(1.0, pal().border)).corner_radius(12).inner_margin(Margin::same(16)))
             .show(ui.ctx(), |ui| {
                 ui.label(RichText::new("Delete this message?").strong().size(16.0));
                 let preview = self.posts.iter().chain(self.thread.iter().flat_map(|t| t.posts.iter())).find(|p| p.id == id).map(|p| notify::preview(&p.message, 80));
                 if let Some(text) = preview {
-                    ui.label(RichText::new(format!("“{text}”")).color(BODY));
+                    ui.label(RichText::new(format!("“{text}”")).color(pal().body));
                 }
-                ui.label(RichText::new("It is removed for everyone and cannot be undone.").color(MUTED));
+                ui.label(RichText::new("It is removed for everyone and cannot be undone.").color(pal().muted));
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
                     if ui.button("Cancel").clicked() {
@@ -2576,7 +2598,7 @@ impl App {
         let Some(f) = self.viewer.clone() else { return };
         let screen = ui.ctx().content_rect().size();
         let resp = egui::Modal::new(ui.make_persistent_id("picture_viewer"))
-            .frame(egui::Frame::new().fill(PANEL).stroke(Stroke::new(1.0, BORDER)).corner_radius(12).inner_margin(Margin::same(12)))
+            .frame(egui::Frame::new().fill(pal().panel).stroke(Stroke::new(1.0, pal().border)).corner_radius(12).inner_margin(Margin::same(12)))
             .show(ui.ctx(), |ui| match self.files.get(&f.id) {
                 Some(PicState::Ready(_) | PicState::Animated(_)) => {
                     let now = self.now;
@@ -2593,13 +2615,13 @@ impl App {
                     // fit the window, enlarging a small picture by at most 2x
                     let scale = ((screen.x * 0.8) / natural.x.max(1.0)).min((screen.y * 0.75) / natural.y.max(1.0)).clamp(0.01, 2.0);
                     ui.add(egui::Image::new((t.id(), natural)).fit_to_exact_size(natural * scale).corner_radius(8));
-                    ui.label(RichText::new(format!("{} ({})", clean_name(&f.name), media::human_size(f.size))).color(MUTED));
+                    ui.label(RichText::new(format!("{} ({})", clean_name(&f.name), media::human_size(f.size))).color(pal().muted));
                 }
                 Some(PicState::Missing) => {
-                    ui.label(RichText::new("This picture could not be loaded.").color(MUTED));
+                    ui.label(RichText::new("This picture could not be loaded.").color(pal().muted));
                 }
                 _ => {
-                    ui.label(RichText::new("Loading picture…").color(MUTED));
+                    ui.label(RichText::new("Loading picture…").color(pal().muted));
                 }
             });
         if resp.should_close() {
@@ -2617,7 +2639,7 @@ impl App {
 
     /// Any window or picker over the message list (not the YouTube player window itself).
     fn other_windows(&self) -> bool {
-        self.link_ask.is_some() || self.switcher.is_some() || self.viewer.is_some() || self.confirm_delete.is_some() || self.picker.is_some() || self.search.is_some() || self.chan_modal() || self.player.is_some() || self.pins_modal() || self.threads_modal() || self.profile_modal()
+        self.link_ask.is_some() || self.switcher.is_some() || self.viewer.is_some() || self.confirm_delete.is_some() || self.picker.is_some() || self.search.is_some() || self.chan_modal() || self.player.is_some() || self.pins_modal() || self.threads_modal() || self.profile_modal() || self.notif_modal() || self.settings_modal()
     }
 
     /// Clicks on YouTube cards: play in place in the list, open the player window ("Larger", or a card outside the main list), stop.
@@ -2969,7 +2991,7 @@ impl App {
         }
         let mut open: Option<String> = None;
         let resp = egui::Modal::new(ui.make_persistent_id("post-search"))
-            .frame(egui::Frame::new().fill(PANEL).stroke(Stroke::new(1.0, Color32::from_rgb(0x3a, 0x40, 0x4c))).corner_radius(12).inner_margin(Margin::same(8)))
+            .frame(egui::Frame::new().fill(pal().panel).stroke(Stroke::new(1.0, pal().border_strong)).corner_radius(12).inner_margin(Margin::same(8)))
             .show(ui.ctx(), |ui| {
                 ui.set_width(620.0);
                 let r = ui.add(egui::TextEdit::singleline(&mut s.query).frame(egui::Frame::NONE).desired_width(f32::INFINITY).margin(Margin::symmetric(10, 10)).hint_text("Search messages…  (from:name in:channel on:/before:/after:YYYY-MM-DD)"));
@@ -2977,16 +2999,16 @@ impl App {
                 ui.separator();
                 match &s.results {
                     None if s.asked.1.is_empty() => {
-                        ui.label(RichText::new("Type your words and press Enter. Use \"quotes\" for a phrase and -word to leave one out.").size(12.0).color(FAINT));
+                        ui.label(RichText::new("Type your words and press Enter. Use \"quotes\" for a phrase and -word to leave one out.").size(12.0).color(pal().faint));
                     }
                     None => {
-                        ui.label(RichText::new("Searching…").color(FAINT));
+                        ui.label(RichText::new("Searching…").color(pal().faint));
                     }
                     Some(Err(e)) => {
-                        ui.label(RichText::new(format!("The search failed: {e}")).color(Color32::from_rgb(0xe0, 0x6c, 0x6c)));
+                        ui.label(RichText::new(format!("The search failed: {e}")).color(pal().error_soft));
                     }
                     Some(Ok(posts)) if posts.is_empty() => {
-                        ui.label(RichText::new("No messages found").color(FAINT));
+                        ui.label(RichText::new("No messages found").color(pal().faint));
                     }
                     Some(Ok(posts)) => {
                         egui::ScrollArea::vertical().max_height(420.0).auto_shrink([false, true]).show(ui, |ui| {
@@ -2994,8 +3016,8 @@ impl App {
                                 let who = self.names.get(&p.user_id).map_or_else(|| "…".to_string(), |n| clean_name(n));
                                 let head = format!("{}  ·  {who}  ·  {}", p.channel.as_deref().unwrap_or("another channel"), p.when);
                                 let r = ui.scope(|ui| {
-                                    ui.label(RichText::new(head).size(11.5).color(FAINT));
-                                    ui.label(RichText::new(&p.text).size(13.5).color(TEXT));
+                                    ui.label(RichText::new(head).size(11.5).color(pal().faint));
+                                    ui.label(RichText::new(&p.text).size(13.5).color(pal().text));
                                 });
                                 let r = ui.interact(r.response.rect, ui.make_persistent_id(("search-hit", &p.post_id)), Sense::click());
                                 if r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() && p.channel.is_some() {
@@ -3006,7 +3028,7 @@ impl App {
                         });
                     }
                 }
-                ui.label(RichText::new("Enter to search, click a result to jump to the message, Esc to close").size(12.0).color(FAINT));
+                ui.label(RichText::new("Enter to search, click a result to jump to the message, Esc to close").size(12.0).color(pal().faint));
             });
         match open {
             Some(id) => self.jump_to(id), // the window is closed: it was taken out above
@@ -3052,7 +3074,7 @@ impl App {
         let mut chosen = enter.then(|| rows.get(sw.sel).copied()).flatten();
 
         let resp = egui::Modal::new(ui.make_persistent_id("switcher"))
-            .frame(egui::Frame::new().fill(PANEL).stroke(Stroke::new(1.0, Color32::from_rgb(0x3a, 0x40, 0x4c))).corner_radius(12).inner_margin(Margin::same(8)))
+            .frame(egui::Frame::new().fill(pal().panel).stroke(Stroke::new(1.0, pal().border_strong)).corner_radius(12).inner_margin(Margin::same(8)))
             .show(ui.ctx(), |ui| {
                 ui.set_width(520.0);
                 let r = ui.add(egui::TextEdit::singleline(&mut sw.query).frame(egui::Frame::NONE).desired_width(f32::INFINITY).margin(Margin::symmetric(10, 10)).hint_text("Jump to a channel or person…"));
@@ -3072,10 +3094,10 @@ impl App {
                     }
                 }
                 if rows.is_empty() {
-                    ui.label(RichText::new("No matches").color(FAINT));
+                    ui.label(RichText::new("No matches").color(pal().faint));
                 }
                 ui.add_space(4.0);
-                ui.label(RichText::new("Up/Down to move, Enter to open, Esc to close").size(12.0).color(FAINT));
+                ui.label(RichText::new("Up/Down to move, Enter to open, Esc to close").size(12.0).color(pal().faint));
             });
         match chosen {
             Some(Hit::Chan(i)) => self.open_channel(items[i].1.clone()),
@@ -3088,11 +3110,19 @@ impl App {
         }
     }
 
-    /// Raise a desktop notification for `p` if the rules say so (see `notify::should_notify`), at most once per channel every 3 s.
-    fn maybe_notify(&mut self, p: &Post, channel: Option<&Channel>, is_dm: bool, mentioned: bool) {
-        let mine = p.user_id == self.my_id();
+    /// Keep the Dock badge in step with the unread counts (cleared at sign-out, which empties `unread`).
+    fn update_badge(&mut self) {
+        let counts = if self.logged_in { (self.unread.values().map(|u| u.1).sum::<i64>(), self.unread.len()) } else { (0, 0) };
+        if counts != self.badge_counts {
+            self.badge_counts = counts;
+            desktop::set_badge(&desktop::badge_label(counts.0, counts.1));
+        }
+    }
+
+    /// Raise a desktop notification for `p` if the rules say so (see `notify::decide`), at most once per channel every 3 s.
+    fn maybe_notify(&mut self, p: &Post, channel: Option<&Channel>, is_dm: bool, v: notify::Verdict) {
         let open = self.current.as_deref() == Some(&p.channel_id);
-        if !notify::should_notify(self.alerts, self.fav.muted.contains(&p.channel_id), mine, is_dm, mentioned, open, self.window_focused) || self.now - self.last_notified.get(&p.channel_id).copied().unwrap_or(-100.0) < 3.0 {
+        if !notify::should_show(v, self.alerts, open, self.window_focused) || self.now - self.last_notified.get(&p.channel_id).copied().unwrap_or(-100.0) < 3.0 {
             return;
         }
         self.last_notified.insert(p.channel_id.clone(), self.now);
@@ -3107,7 +3137,8 @@ impl App {
             Some(c) if !is_dm => format!("{who} in # {}", self.label(c)),
             _ => who,
         };
-        notify::show(title, notify::preview(&p.message, 120));
+        let (out, channel, user) = (self.events.clone(), p.channel_id.clone(), self.my_id().to_string());
+        notify::show(title, notify::preview(&p.message, 120), self.settings.sound, move || out.send(Evt::OpenChannel { user, channel }));
     }
 
     /// A new post arrived live (or as the echo of our own send). `channel_type` is only known for live posts.
@@ -3122,7 +3153,8 @@ impl App {
             // Another team's channel, or a new DM/channel we have not loaded: reload the list soon (see ui()).
             // The server tells us a post's channel type even for channels we do not know, so a first DM still notifies.
             if matches!(channel_type.as_deref(), Some("D" | "G")) && !p.is_system() {
-                self.maybe_notify(&p, None, true, false);
+                let v = self.verdict(&p, true);
+                self.maybe_notify(&p, None, true, v);
             }
             self.refresh_channels |= self.unknown_channels.insert(p.channel_id);
             return;
@@ -3131,10 +3163,9 @@ impl App {
             return; // joins/leaves are not messages
         }
         let mine = p.user_id == self.my_id();
-        // shortcut: a mention is a whole-word "@username"; direct and group messages always count. The server's own rules (@channel, keywords) are not mirrored.
         let is_dm = channel.kind == "D" || channel.kind == "G";
-        let mentioned = mentions(&p.message, self.me.as_ref().map_or("", |m| m.username.as_str()));
-        self.maybe_notify(&p, Some(&channel), is_dm, mentioned);
+        let v = self.verdict(&p, is_dm); // the channel's settings, then mine (spec 043)
+        self.maybe_notify(&p, Some(&channel), is_dm, v);
         if !p.root_id.is_empty() {
             // A reply: show it in its open thread, and bump the chip on its root once.
             if let Some(th) = self.thread.as_mut().filter(|t| t.root == p.root_id)
@@ -3162,10 +3193,10 @@ impl App {
                     self.posts.remove(0);
                 }
             }
-        } else if !mine && favorites::counts_unread(self.fav.muted.contains(&p.channel_id), mentioned) {
+        } else if !mine && v.unread {
             let e = self.unread.entry(p.channel_id).or_default();
             e.0 = e.0.saturating_add(1);
-            e.1 += i64::from(is_dm || mentioned);
+            e.1 += i64::from(v.mention);
         }
     }
 
@@ -3248,7 +3279,17 @@ impl App {
                         self.cmd(Cmd::Thread(th.root.clone()));
                     }
                 }
-                Evt::Live(up) => self.live = up,
+                Evt::Retry(n) => self.ws_fails = n,
+                Evt::OpenChannel { user, channel } => {
+                    // A click on a notification of an earlier sign-in (another account) must do nothing.
+                    if click_applies(&user, self.my_id()) && self.channels.iter().any(|c| c.id == channel) {
+                        if self.current.as_deref() != Some(&channel) {
+                            self.open_channel(channel);
+                        }
+                        self.ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                        self.ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                    }
+                }
                 Evt::SessionEnded => {
                     let pat = self.token_login;
                     let kept = pat && self.stay && store::storage() != store::Storage::Off; // is there a saved token that we are keeping?
@@ -3474,10 +3515,11 @@ impl App {
                 Evt::Me(m) => {
                     self.asked.insert(m.id.clone());
                     self.names.insert(m.id.clone(), m.username.clone());
+                    self.notif.prefs = notify::Prefs::of(&m);
                     self.me = Some(m);
                 }
                 Evt::Teams(t) => {
-                    self.live = true; // a new session starts connected; a stale Live(false) from before must not stick
+                    self.ws_fails = 0; // a new session starts connected; a stale count from before must not stick
                     self.busy = false;
                     self.logged_in = true;
                     self.status.clear();
@@ -3570,6 +3612,7 @@ impl App {
                 Evt::Members(team, ms) if self.team_id() == Some(team.as_str()) => {
                     self.unread.clear(); // rebuilt from the server, so reads on other devices are picked up
                     self.fav.apply_members(&ms);
+                    self.notif_apply_members(&ms);
                     self.load_favs(); // a retry after a failed first ask
                     let held = self.unread_state.hold.then(|| self.current.clone()).flatten();
                     for m in ms.into_iter().filter(|m| self.current.as_deref() != Some(&m.channel_id) || held.as_deref() == Some(&m.channel_id)) {
@@ -3602,7 +3645,7 @@ impl App {
                                 .into_iter()
                                 .map(|p| SearchRow {
                                     channel: self.channels.iter().find(|c| c.id == p.channel_id).map(|c| clean_name(&self.label(c))),
-                                    when: when(p.create_at).map(|d| d.format("%b %-d, %Y %H:%M").to_string()).unwrap_or_default(),
+                                    when: when(p.create_at).map(|d| settings::format_date_time(&d, self.settings.is_12h(&self.lang), true)).unwrap_or_default(),
                                     text: clean_to(&p.message.chars().take(400).collect::<String>().split_whitespace().collect::<Vec<_>>().join(" "), 160),
                                     post_id: p.id,
                                     user_id: p.user_id,
@@ -3631,6 +3674,8 @@ impl App {
                 Evt::ThreadsStale => self.threads_stale(),
                 Evt::FavoriteResult { id, on, error } => self.on_favorite_result(id, on, error),
                 Evt::MuteResult { id, on, error } => self.on_mute_result(id, on, error),
+                Evt::NotifyResult { id, prev, error } => self.on_notify_result(id, prev, error),
+                Evt::NotifyLoaded { id, result } => self.on_notify_loaded(id, result),
                 Evt::Favs(r) => self.on_favs(r),
                 Evt::Browse { team, term, result } => self.on_browse(team, term, result),
                 Evt::ChanDone { team, act, id, result } => self.on_chan_done(team, act, id, result),
@@ -3685,7 +3730,7 @@ impl App {
                         } else {
                             "Sign in to your Mattermost server. Your password is only sent to the server you enter."
                         };
-                        ui.label(RichText::new(intro).color(MUTED));
+                        ui.label(RichText::new(intro).color(pal().muted));
                         ui.add_space(18.0);
                         field(ui, "Server", &mut self.url, false);
                         let enter_field = if self.use_token {
@@ -3706,7 +3751,7 @@ impl App {
                         }
                         ui.add_space(8.0);
                         let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
-                        let btn = egui::Button::new(RichText::new("Log in").color(ON_ACCENT).strong()).fill(ACCENT).min_size(vec2(ui.available_width(), 44.0));
+                        let btn = egui::Button::new(RichText::new("Log in").color(pal().on_accent).strong()).fill(pal().accent).min_size(vec2(ui.available_width(), 44.0));
                         let pressed_enter = enter && enter_field.lost_focus() && !self.about;
                         if (ui.add_enabled(!self.busy, btn).clicked() || pressed_enter) && !self.busy {
                             self.busy = true;
@@ -3727,7 +3772,7 @@ impl App {
                             self.status.clear();
                         }
                         ui.add_space(8.0);
-                        let col = if self.status.ends_with('…') { MUTED } else { Color32::from_rgb(0xff, 0x8f, 0x8f) };
+                        let col = if self.status.ends_with('…') { pal().muted } else { pal().error };
                         ui.label(RichText::new(&self.status).color(col));
                         ui.add_space(8.0);
                         if ui.link("About matterless").clicked() {
@@ -3752,10 +3797,27 @@ impl eframe::App for App {
             self.open_link(l); // links into this server open here, before the filter below sees them
         }
         self.guard_links(ui.ctx()); // @name opens a card; a link that hides its address is asked about
+        if let Some(note) = permalink::take_foreign(ui.ctx(), &self.server) {
+            self.status = note;
+        }
         if let Some(u) = self.cmdst.open.take() {
             ui.ctx().open_url(egui::OpenUrl::new_tab(u)); // a command's answer pointed at a web page (https, checked); the filter below sees it too
         }
         markdown::filter_open_url(ui.ctx()); // message links may only open web pages
+    }
+
+    /// Runs before every frame, and alone (no egui pass) while the window is hidden, minimised or covered: the worker wakes egui with
+    /// `request_repaint` for every event, so this is where live events are applied then and the Dock badge and notifications keep up.
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        let dt = self.last_tick.elapsed().as_secs_f64();
+        self.last_tick = std::time::Instant::now();
+        let hidden = ctx.input(|i| i.viewport().occluded == Some(true) || i.viewport().minimized == Some(true));
+        if hidden {
+            self.now += dt; // egui's clock is that of the last drawn frame: keep the notification throttle moving
+            self.window_focused = false; // nobody is looking: notify even for the open channel
+            self.drain();
+            self.update_badge();
+        }
     }
 
     fn on_exit(&mut self) {
@@ -3795,10 +3857,19 @@ impl App {
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
             self.title = title;
         }
+        self.update_badge();
+        if self.applied_theme != Some(self.settings.theme) {
+            self.applied_theme = Some(self.settings.theme);
+            ui.ctx().set_theme(self.settings.theme.preference()); // "system" is left to egui, which follows the OS while running
+        }
+        settings::set_light(ui.ctx().theme() == egui::Theme::Light);
         if !self.logged_in {
             return self.login_screen(ui);
         }
-        let other_modal = self.link_ask.is_some() || self.picker.is_some() || self.viewer.is_some() || self.confirm_delete.is_some() || self.chan_modal() || self.player.is_some() || self.yt.is_some() || self.pins_modal() || self.threads_modal() || self.profile_modal();
+        let other_modal = self.link_ask.is_some() || self.picker.is_some() || self.viewer.is_some() || self.confirm_delete.is_some() || self.chan_modal() || self.player.is_some() || self.yt.is_some() || self.pins_modal() || self.threads_modal() || self.profile_modal() || self.notif_modal() || self.settings_modal();
+        if (self.settings_modal() || (!other_modal && self.switcher.is_none() && self.search.is_none())) && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Comma)) {
+            self.settings_open = if self.settings_open.is_some() { None } else { Some(settings::Tab::default()) };
+        }
         if !other_modal && self.switcher.is_none() && self.search.is_none() && !self.teams.is_empty() && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::F)) {
             self.search = Some(PostSearch::default());
         }
@@ -3808,7 +3879,7 @@ impl App {
         if !other_modal && self.switcher.is_none() && self.search.is_none() && !self.teams.is_empty() && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::S)) {
             self.open_saved();
         }
-        let other_modal = other_modal || self.search.is_some() || self.chan_modal();
+        let other_modal = other_modal || self.search.is_some() || self.chan_modal() || self.notif_modal() || self.settings_modal();
         if !other_modal && self.switcher.is_none() {
             let (up, down, shift) = ui.input_mut(|i| {
                 let shift = i.modifiers.shift;
@@ -3822,14 +3893,14 @@ impl App {
         if !other_modal && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::K)) {
             self.switcher = if self.switcher.is_some() { None } else { Some(Switcher::default()) };
         }
-        if !self.live {
+        if desktop::connection_lost(self.ws_fails) {
             egui::Panel::top("offline")
                 .exact_size(32.0)
                 .resizable(false)
-                .frame(egui::Frame::new().fill(Color32::from_rgb(0x3a, 0x2f, 0x12)).stroke(Stroke::new(1.0, Color32::from_rgb(0x5c, 0x4a, 0x1c))))
+                .frame(egui::Frame::new().fill(pal().warn_bg).stroke(Stroke::new(1.0, pal().warn_border)))
                 .show(ui, |ui| {
                     ui.centered_and_justified(|ui| {
-                        ui.label(RichText::new("Live updates paused. Reconnecting…").size(13.0).color(Color32::from_rgb(0xff, 0xd5, 0x8a)));
+                        ui.label(RichText::new("Connection lost, retrying…").size(13.0).color(pal().warn_text));
                     });
                 });
         }
@@ -3845,21 +3916,22 @@ impl App {
         let mut pick_channel = None;
         let mut toggle_fav: Option<String> = None;
         let mut toggle_muted: Option<String> = None;
+        let mut open_notif: Option<String> = None;
 
         egui::Panel::left("rail")
             .exact_size(64.0)
             .resizable(false)
-            .frame(egui::Frame::new().fill(RAIL).inner_margin(Margin::symmetric(12, 14)))
+            .frame(egui::Frame::new().fill(pal().rail).inner_margin(Margin::symmetric(12, 14)))
             .show(ui, |ui| {
                 for (i, t) in self.teams.iter().enumerate() {
                     let (rect, resp) = ui.allocate_exact_size(vec2(40.0, 40.0), Sense::click());
                     let active = i == self.team;
                     let p = ui.painter();
-                    p.rect_filled(rect, CornerRadius::same(10), if active { RAISED } else { PANEL });
-                    p.rect_stroke(rect, CornerRadius::same(10), Stroke::new(1.0, BORDER), StrokeKind::Inside);
-                    p.text(rect.center(), Align2::CENTER_CENTER, initials(&t.display_name), FontId::proportional(14.0), TEXT);
+                    p.rect_filled(rect, CornerRadius::same(10), if active { pal().raised } else { pal().panel });
+                    p.rect_stroke(rect, CornerRadius::same(10), Stroke::new(1.0, pal().border), StrokeKind::Inside);
+                    p.text(rect.center(), Align2::CENTER_CENTER, initials(&t.display_name), FontId::proportional(14.0), pal().text);
                     if active {
-                        p.rect_filled(egui::Rect::from_min_size(rect.left_top() + vec2(-10.0, 10.0), vec2(4.0, 20.0)), CornerRadius::same(2), ACCENT);
+                        p.rect_filled(egui::Rect::from_min_size(rect.left_top() + vec2(-10.0, 10.0), vec2(4.0, 20.0)), CornerRadius::same(2), pal().accent);
                     }
                     if resp.on_hover_text(&t.display_name).clicked() {
                         pick_team = Some(i);
@@ -3868,18 +3940,18 @@ impl App {
                 }
             });
 
-        egui::Panel::left("sidebar").exact_size(260.0).resizable(false).frame(egui::Frame::new().fill(PANEL)).show(ui, |ui| {
+        egui::Panel::left("sidebar").exact_size(260.0).resizable(false).frame(egui::Frame::new().fill(pal().panel)).show(ui, |ui| {
             let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 56.0), Sense::hover());
             let team = self.teams.get(self.team).map_or("", |t| t.display_name.as_str());
-            ui.painter().text(rect.left_center() + vec2(16.0, 0.0), Align2::LEFT_CENTER, team, FontId::proportional(15.0), TEXT);
-            let about_btn = egui::Button::new(RichText::new("About").size(12.0).color(FAINT)).frame(false);
+            ui.painter().text(rect.left_center() + vec2(16.0, 0.0), Align2::LEFT_CENTER, team, FontId::proportional(15.0), pal().text);
+            let about_btn = egui::Button::new(RichText::new("About").size(12.0).color(pal().faint)).frame(false);
             if ui.put(egui::Rect::from_min_size(rect.right_top() + vec2(-62.0, 15.0), vec2(52.0, 26.0)), about_btn).on_hover_text("Version, licence and notices").clicked() {
                 self.about = true;
             }
-            ui.painter().hline(rect.x_range(), rect.bottom(), Stroke::new(1.0, BORDER));
+            ui.painter().hline(rect.x_range(), rect.bottom(), Stroke::new(1.0, pal().border));
 
             ui.add_space(12.0);
-            let jump = egui::Button::new(RichText::new(if cfg!(target_os = "macos") { "Jump to…            Cmd K" } else { "Jump to…            Ctrl K" }).color(FAINT).size(13.0)).fill(GROUND).stroke(Stroke::new(1.0, BORDER)).min_size(vec2(ui.available_width() - 24.0, 34.0));
+            let jump = egui::Button::new(RichText::new(if cfg!(target_os = "macos") { "Jump to…            Cmd K" } else { "Jump to…            Ctrl K" }).color(pal().faint).size(13.0)).fill(pal().ground).stroke(Stroke::new(1.0, pal().border)).min_size(vec2(ui.available_width() - 24.0, 34.0));
             ui.horizontal(|ui| {
                 ui.add_space(12.0);
                 if ui.add(jump).clicked() {
@@ -3891,7 +3963,7 @@ impl App {
                 ui.add_space(12.0);
                 let n = self.threads.badge();
                 let label = if n > 0 { format!("Threads    {n} unread") } else { "Threads".to_string() };
-                let threads = egui::Button::new(RichText::new(label).color(if n > 0 { TEXT } else { FAINT }).size(13.0)).fill(GROUND).stroke(Stroke::new(1.0, BORDER)).min_size(vec2(ui.available_width() - 12.0, 30.0));
+                let threads = egui::Button::new(RichText::new(label).color(if n > 0 { pal().text } else { pal().faint }).size(13.0)).fill(pal().ground).stroke(Stroke::new(1.0, pal().border)).min_size(vec2(ui.available_width() - 12.0, 30.0));
                 if ui.add(threads).on_hover_text("Threads you follow").clicked() {
                     open_threads = true;
                 }
@@ -3899,7 +3971,7 @@ impl App {
             ui.add_space(6.0);
             ui.horizontal(|ui| {
                 ui.add_space(12.0);
-                let browse = egui::Button::new(RichText::new("Browse channels…  +").color(FAINT).size(13.0)).fill(GROUND).stroke(Stroke::new(1.0, BORDER)).min_size(vec2(ui.available_width() - 12.0, 30.0));
+                let browse = egui::Button::new(RichText::new("Browse channels…  +").color(pal().faint).size(13.0)).fill(pal().ground).stroke(Stroke::new(1.0, pal().border)).min_size(vec2(ui.available_width() - 12.0, 30.0));
                 if ui.add(browse).on_hover_text("Join, create or start a group message (Ctrl/Cmd+Shift+L)").clicked() {
                     open_chans = true;
                 }
@@ -3907,7 +3979,7 @@ impl App {
             ui.add_space(6.0);
             ui.horizontal(|ui| {
                 ui.add_space(12.0);
-                let saved = egui::Button::new(RichText::new("Saved messages").color(FAINT).size(13.0)).fill(GROUND).stroke(Stroke::new(1.0, BORDER)).min_size(vec2(ui.available_width() - 12.0, 30.0));
+                let saved = egui::Button::new(RichText::new("Saved messages").color(pal().faint).size(13.0)).fill(pal().ground).stroke(Stroke::new(1.0, pal().border)).min_size(vec2(ui.available_width() - 12.0, 30.0));
                 if ui.add(saved).on_hover_text("Messages you saved (Ctrl/Cmd+Shift+S)").clicked() {
                     open_saved = true;
                 }
@@ -3943,7 +4015,11 @@ impl App {
                             if mu {
                                 toggle_muted = Some(c.id.clone());
                             }
-                            if f || mu {
+                            let np = ui.button("Notification preferences…").clicked();
+                            if np {
+                                open_notif = Some(c.id.clone());
+                            }
+                            if f || mu || np {
                                 ui.close();
                             }
                         });
@@ -3952,7 +4028,7 @@ impl App {
             });
 
             let (foot, _) = ui.allocate_exact_size(vec2(ui.available_width(), SIDEBAR_FOOT), Sense::hover());
-            ui.painter().hline(foot.x_range(), foot.top(), Stroke::new(1.0, BORDER));
+            ui.painter().hline(foot.x_range(), foot.top(), Stroke::new(1.0, pal().border));
             let name = self.me.as_ref().map_or("", |m| m.username.as_str());
             let a = egui::Rect::from_min_size(foot.left_top() + vec2(14.0, 10.0), vec2(28.0, 28.0));
             let mut new_status: Option<&str> = None;
@@ -3965,12 +4041,12 @@ impl App {
             let mine = self.presence.get(self.my_id()).copied().unwrap_or(Presence::Online);
             let dot = a.right_bottom() - vec2(3.0, 3.0);
             let (fill, label) = match mine {
-                Presence::Online => (Color32::from_rgb(0x4c, 0xc3, 0x6b), "Online"),
-                Presence::Away => (Color32::from_rgb(0xe0, 0xa8, 0x3a), "Away"),
-                Presence::Dnd => (Color32::from_rgb(0xe0, 0x5a, 0x5a), "Do not disturb"),
-                Presence::Offline => (FAINT, "Offline"),
+                Presence::Online => (pal().online, "Online"),
+                Presence::Away => (pal().away, "Away"),
+                Presence::Dnd => (pal().busy, "Do not disturb"),
+                Presence::Offline => (pal().faint, "Offline"),
             };
-            ui.painter().circle_filled(dot, 6.0, PANEL);
+            ui.painter().circle_filled(dot, 6.0, pal().panel);
             if mine == Presence::Offline {
                 ui.painter().circle_stroke(dot, 4.0, Stroke::new(1.5, fill));
             } else {
@@ -3992,7 +4068,7 @@ impl App {
                 }
               });
             }
-            ui.painter().text(foot.left_top() + vec2(52.0, 24.0), Align2::LEFT_CENTER, name, FontId::proportional(13.0), TEXT);
+            ui.painter().text(foot.left_top() + vec2(52.0, 24.0), Align2::LEFT_CENTER, name, FontId::proportional(13.0), pal().text);
             let who = egui::Rect::from_min_max(foot.left_top() + vec2(50.0, 4.0), egui::pos2(foot.right() - 10.0, foot.top() + 44.0));
             if self.me.is_some() && ui.interact(who, ui.make_persistent_id("my-profile-link"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Your profile").clicked() {
                 open_profile = true;
@@ -4008,18 +4084,22 @@ impl App {
             }
             // second row: the alerts switch on the left, sign out on the right
             let row2 = egui::Rect::from_min_size(foot.left_top() + vec2(0.0, 50.0), vec2(foot.width(), 30.0));
-            ui.painter().hline(egui::Rangef::new(foot.left() + 14.0, foot.right() - 14.0), foot.top() + 47.0, Stroke::new(1.0, BORDER));
-            ui.painter().text(egui::pos2(row2.left() + 14.0, row2.center().y), Align2::LEFT_CENTER, "Alerts", FontId::proportional(12.5), MUTED);
+            ui.painter().hline(egui::Rangef::new(foot.left() + 14.0, foot.right() - 14.0), foot.top() + 47.0, Stroke::new(1.0, pal().border));
+            ui.painter().text(egui::pos2(row2.left() + 14.0, row2.center().y), Align2::LEFT_CENTER, "Alerts", FontId::proportional(12.5), pal().muted);
             let sw = egui::Rect::from_center_size(egui::pos2(row2.left() + 74.0, row2.center().y), vec2(34.0, 18.0));
             let r = ui.interact(sw.expand2(vec2(4.0, 6.0)), ui.make_persistent_id("alerts-switch"), Sense::click()).on_hover_text("Desktop notifications for direct messages and mentions").on_hover_cursor(egui::CursorIcon::PointingHand);
-            ui.painter().rect_filled(sw, CornerRadius::same(9), if self.alerts { ACCENT } else { RAISED });
+            ui.painter().rect_filled(sw, CornerRadius::same(9), if self.alerts { pal().accent } else { pal().raised });
             let knob_x = if self.alerts { sw.right() - 9.0 } else { sw.left() + 9.0 };
-            ui.painter().circle_filled(egui::pos2(knob_x, sw.center().y), 7.0, if self.alerts { ON_ACCENT } else { MUTED });
+            ui.painter().circle_filled(egui::pos2(knob_x, sw.center().y), 7.0, if self.alerts { pal().on_accent } else { pal().muted });
             r.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, self.alerts, "Alerts"));
             if r.clicked() {
                 toggle_alerts = true;
             }
-            let out_btn = egui::Button::new(RichText::new("Sign out").size(12.5).color(MUTED)).frame(false);
+            let gear = egui::Button::new(RichText::new("Settings").size(12.5).color(pal().muted)).frame(false);
+            if ui.put(egui::Rect::from_min_size(egui::pos2(row2.left() + 104.0, row2.top() + 2.0), vec2(64.0, 26.0)), gear).on_hover_text("Settings (Cmd/Ctrl+,)").on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                self.settings_open = Some(settings::Tab::default());
+            }
+            let out_btn = egui::Button::new(RichText::new("Sign out").size(12.5).color(pal().muted)).frame(false);
             if ui.put(egui::Rect::from_min_size(egui::pos2(row2.right() - 82.0, row2.top() + 2.0), vec2(70.0, 26.0)), out_btn).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                 sign_out = true;
             }
@@ -4035,38 +4115,38 @@ impl App {
         let follow_now = self.thread.as_ref().and_then(|t| self.threads.follow_label(&t.root));
         let mut load_older = false;
         let mut reply: Option<(String, String, String)> = None;
-        let sw_open = self.link_ask.is_some() || self.switcher.is_some() || self.viewer.is_some() || self.confirm_delete.is_some() || self.picker.is_some() || self.search.is_some() || self.chan_modal() || self.player.is_some() || self.yt.is_some() || self.pins_modal() || self.threads_modal() || self.profile_modal();
+        let sw_open = self.link_ask.is_some() || self.switcher.is_some() || self.viewer.is_some() || self.confirm_delete.is_some() || self.picker.is_some() || self.search.is_some() || self.chan_modal() || self.player.is_some() || self.yt.is_some() || self.pins_modal() || self.threads_modal() || self.profile_modal() || self.notif_modal() || self.settings_modal();
         let any_modal = sw_open;
         let me_id = self.my_id().to_string();
         let chan_label = self.thread.as_ref().and_then(|th| self.channels.iter().find(|c| c.id == th.channel)).map(|c| format!("# {}", self.label(c))).unwrap_or_default();
         if let Some(th) = self.thread.as_mut() {
-            egui::Panel::right("thread").exact_size(380.0).resizable(false).frame(egui::Frame::new().fill(PANEL)).show(ui, |ui| {
+            egui::Panel::right("thread").exact_size(380.0).resizable(false).frame(egui::Frame::new().fill(pal().panel)).show(ui, |ui| {
                 let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 56.0), Sense::hover());
-                ui.painter().text(rect.left_center() + vec2(18.0, -9.0), Align2::LEFT_CENTER, "Thread", FontId::proportional(15.0), TEXT);
-                ui.painter().text(rect.left_center() + vec2(18.0, 9.0), Align2::LEFT_CENTER, &chan_label, FontId::proportional(12.0), FAINT);
-                ui.painter().hline(rect.x_range(), rect.bottom(), Stroke::new(1.0, BORDER));
-                let x = egui::Button::new(RichText::new("x").color(MUTED)).fill(PANEL);
+                ui.painter().text(rect.left_center() + vec2(18.0, -9.0), Align2::LEFT_CENTER, "Thread", FontId::proportional(15.0), pal().text);
+                ui.painter().text(rect.left_center() + vec2(18.0, 9.0), Align2::LEFT_CENTER, &chan_label, FontId::proportional(12.0), pal().faint);
+                ui.painter().hline(rect.x_range(), rect.bottom(), Stroke::new(1.0, pal().border));
+                let x = egui::Button::new(RichText::new("x").color(pal().muted)).fill(pal().panel);
                 if ui.put(egui::Rect::from_min_size(rect.right_top() + vec2(-48.0, 13.0), vec2(30.0, 30.0)), x).on_hover_text("Close thread").clicked() {
                     close_thread = true;
                 }
                 if let Some(following) = follow_now {
-                    let b = egui::Button::new(RichText::new(if following { "Unfollow" } else { "Follow" }).size(12.5).color(MUTED)).fill(PANEL);
+                    let b = egui::Button::new(RichText::new(if following { "Unfollow" } else { "Follow" }).size(12.5).color(pal().muted)).fill(pal().panel);
                     if ui.put(egui::Rect::from_min_size(rect.right_top() + vec2(-130.0, 13.0), vec2(76.0, 30.0)), b).on_hover_text(if following { "Stop following this thread" } else { "Follow this thread" }).clicked() {
                         toggle_follow = Some(th.root.clone());
                     }
                 }
                 // The composer is a bottom panel of its own, so it keeps its place however many lines the reply grows to.
-                egui::Panel::bottom("thread_compose").frame(egui::Frame::new().fill(PANEL).inner_margin(Margin { left: 18, right: 18, top: 8, bottom: 14 })).show(ui, |ui| {
+                egui::Panel::bottom("thread_compose").frame(egui::Frame::new().fill(pal().panel).inner_margin(Margin { left: 18, right: 18, top: 8, bottom: 14 })).show(ui, |ui| {
                     if !th.error.is_empty() {
-                        ui.colored_label(Color32::from_rgb(0xff, 0x8f, 0x8f), &th.error);
+                        ui.colored_label(pal().error, &th.error);
                     }
-                    egui::Frame::new().fill(GROUND).stroke(Stroke::new(1.0, BORDER)).corner_radius(10).inner_margin(Margin::symmetric(14, 8)).show(ui, |ui| {
+                    egui::Frame::new().fill(pal().ground).stroke(Stroke::new(1.0, pal().border)).corner_radius(10).inner_margin(Margin::symmetric(14, 8)).show(ui, |ui| {
                         ui.horizontal(|ui| {
                             let id = ui.make_persistent_id("thread_composer");
                             let enter = !sw_open && ui.memory(|m| m.has_focus(id)) && ui.input_mut(|i| !i.modifiers.shift && i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
                             let w = (ui.available_width() - 64.0).max(40.0);
                             let r = ui.add(egui::TextEdit::multiline(&mut th.draft).id(id).frame(egui::Frame::NONE).desired_width(w).desired_rows(1).hint_text("Reply…"));
-                            let send = egui::Button::new(RichText::new("Send").color(ON_ACCENT).strong()).fill(ACCENT);
+                            let send = egui::Button::new(RichText::new("Send").color(pal().on_accent).strong()).fill(pal().accent);
                             if (ui.add(send).clicked() || enter) && !th.draft.trim().is_empty() {
                                 reply = Some((th.channel.clone(), th.root.clone(), std::mem::take(&mut th.draft)));
                                 r.request_focus();
@@ -4076,12 +4156,12 @@ impl App {
                 });
                 egui::ScrollArea::vertical().id_salt("thread_scroll").stick_to_bottom(true).auto_shrink(false).show(ui, |ui| {
                     egui::Frame::new().inner_margin(Margin::symmetric(18, 12)).show(ui, |ui| {
-                        let view = PostView { names: &self.names, me: &me_id, md: &self.md, prepared: &self.prepared, known: &self.known, known_gen: self.known_gen, guard: &self.guard, avatars: &self.avatars, want_avatars: &self.want_avatars, files: &self.files, want_files: &self.want_files, now: self.now, video_len: &self.video_len, video_ok: self.video_ok, seen_files: &self.seen_files, previews: &self.preview_ok, custom: &self.custom, editing: &self.editing, flags: &self.pins.flags, recent: &self.recent_top, modal_open: sw_open, permalink: permalink::parts(&self.server, self.teams.get(self.team)), reveal: self.jump.as_ref().and_then(|j| j.mark(self.now)), inline_ok: false, inline: None };
+                        let view = PostView { twelve: self.settings.is_12h(&self.lang), always_time: self.settings.always_timestamps, names: &self.names, me: &me_id, md: &self.md, prepared: &self.prepared, known: &self.known, known_gen: self.known_gen, guard: &self.guard, avatars: &self.avatars, want_avatars: &self.want_avatars, files: &self.files, want_files: &self.want_files, now: self.now, video_len: &self.video_len, video_ok: self.video_ok, seen_files: &self.seen_files, previews: &self.preview_ok, custom: &self.custom, editing: &self.editing, flags: &self.pins.flags, recent: &self.recent_top, modal_open: sw_open, permalink: permalink::parts(&self.server, self.teams.get(self.team)), reveal: self.jump.as_ref().and_then(|j| j.mark(self.now)), inline_ok: false, inline: None };
                         let mut prev: Option<&Post> = None;
                         for p in th.posts.iter().filter(|p| !p.is_system()) {
                             let grouped = prev.is_some_and(|q| q.user_id == p.user_id && p.create_at.saturating_sub(q.create_at) < 300_000);
                             actions.push(draw_post(ui, p, grouped, &view, &mut ask, false));
-                            ui.add_space(if grouped { 2.0 } else { 12.0 });
+                            ui.add_space(self.settings.density.gap(grouped, 12.0));
                             prev = Some(p);
                         }
                     });
@@ -4097,7 +4177,7 @@ impl App {
 
         egui::Panel::top("chead")
             .exact_size(56.0)
-            .frame(egui::Frame::new().fill(GROUND).inner_margin(Margin::symmetric(24, 0)))
+            .frame(egui::Frame::new().fill(pal().ground).inner_margin(Margin::symmetric(24, 0)))
             .show(ui, |ui| {
                 ui.horizontal_centered(|ui| {
                     ui.label(RichText::new(title.as_deref().unwrap_or("matterless")).size(16.0).strong());
@@ -4116,6 +4196,9 @@ impl App {
                         }
                         if let Some(id) = self.current.as_deref() {
                             let (f, mu) = (self.fav.favs.contains(id), self.fav.muted.contains(id));
+                            if ui.button("Notifications").on_hover_text("Desktop notifications and unread marks for this channel").clicked() {
+                                open_notif = Some(id.to_string());
+                            }
                             if ui.button(if mu { "Unmute" } else { "Mute" }).on_hover_text("Muted channels only show unread marks for mentions and send no desktop notifications").clicked() {
                                 toggle_muted = Some(id.to_string());
                             }
@@ -4128,7 +4211,7 @@ impl App {
                         }
                         // the header (else the purpose) takes the room that is left, on one line
                         ui.allocate_ui_with_layout(vec2(ui.available_width(), 20.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                            ui.add(egui::Label::new(RichText::new(&purpose).size(13.0).color(FAINT)).truncate());
+                            ui.add(egui::Label::new(RichText::new(&purpose).size(13.0).color(pal().faint)).truncate());
                         });
                     });
                 });
@@ -4153,13 +4236,13 @@ impl App {
         }
         let mut send = false;
         let mut edit_last: Option<(String, String)> = None;
-        egui::Panel::bottom("compose").frame(egui::Frame::new().fill(GROUND).inner_margin(Margin { left: 24, right: 24, top: 0, bottom: 20 })).show(ui, |ui| {
+        egui::Panel::bottom("compose").frame(egui::Frame::new().fill(pal().ground).inner_margin(Margin { left: 24, right: 24, top: 0, bottom: 20 })).show(ui, |ui| {
             if !self.status.is_empty() {
-                ui.colored_label(if self.status.ends_with('…') { MUTED } else { Color32::from_rgb(0xff, 0x8f, 0x8f) }, &self.status);
+                ui.colored_label(if self.status.ends_with('…') { pal().muted } else { pal().error }, &self.status);
             }
             // a row that is always there (empty when nobody types), so the message list does not jump when someone starts or stops
             let who: Vec<String> = self.current.as_ref().and_then(|c| self.typing.get(c)).map_or_else(Vec::new, |list| list.iter().filter(|(_, t)| self.now - t < TYPING_SHOWN).map(|(u, _)| self.names.get(u).map_or_else(|| "Someone".to_string(), |n| clean_name(n))).collect());
-            ui.label(RichText::new(if who.is_empty() { " ".to_string() } else { typing_line(&who.iter().map(String::as_str).collect::<Vec<_>>()) }).size(12.0).color(FAINT));
+            ui.label(RichText::new(if who.is_empty() { " ".to_string() } else { typing_line(&who.iter().map(String::as_str).collect::<Vec<_>>()) }).size(12.0).color(pal().faint));
             if !who.is_empty() {
                 ui.ctx().request_repaint_after(std::time::Duration::from_secs(1)); // so the line goes away by itself
             }
@@ -4172,13 +4255,13 @@ impl App {
                     }
                 }
             }
-            egui::Frame::new().fill(PANEL).stroke(Stroke::new(1.0, BORDER)).corner_radius(10).inner_margin(Margin::symmetric(16, 10)).show(ui, |ui| {
+            egui::Frame::new().fill(pal().panel).stroke(Stroke::new(1.0, pal().border)).corner_radius(10).inner_margin(Margin::symmetric(16, 10)).show(ui, |ui| {
                 ui.add_enabled_ui(self.current.is_some(), |ui| {
                     let mut remove = None;
                     if !self.attachments.is_empty() {
                         ui.horizontal_wrapped(|ui| {
                             for (n, (_, name, size)) in self.attachments.iter().enumerate() {
-                                if ui.add(egui::Button::new(RichText::new(format!("{name} ({})  ✕", media::human_size(*size as i64))).size(12.5).color(MUTED)).fill(GROUND)).on_hover_text("Click to remove").clicked() {
+                                if ui.add(egui::Button::new(RichText::new(format!("{name} ({})  ✕", media::human_size(*size as i64))).size(12.5).color(pal().muted)).fill(pal().ground)).on_hover_text("Click to remove").clicked() {
                                     remove = Some(n);
                                 }
                             }
@@ -4288,7 +4371,7 @@ impl App {
                                 None
                             }
                         };
-                        let btn = egui::Button::new(RichText::new("Send").color(ON_ACCENT).strong()).fill(ACCENT);
+                        let btn = egui::Button::new(RichText::new("Send").color(pal().on_accent).strong()).fill(pal().accent);
                         if ui.add(btn).clicked() || enter {
                             send = true;
                             r.request_focus();
@@ -4321,12 +4404,12 @@ impl App {
             }
 
         let slot = self.inline.as_ref().map(youtube::Slot::new);
-        egui::CentralPanel::default().frame(egui::Frame::new().fill(GROUND).inner_margin(Margin::symmetric(24, 12))).show(ui, |ui| {
+        egui::CentralPanel::default().frame(egui::Frame::new().fill(pal().ground).inner_margin(Margin::symmetric(24, 12))).show(ui, |ui| {
             if self.current.is_none() {
-                ui.centered_and_justified(|ui| ui.label(RichText::new("Pick a channel to start").size(18.0).color(MUTED)));
+                ui.centered_and_justified(|ui| ui.label(RichText::new("Pick a channel to start").size(18.0).color(pal().muted)));
                 return;
             }
-            let view = PostView { names: &self.names, me: self.me.as_ref().map_or("", |m| m.id.as_str()), md: &self.md, prepared: &self.prepared, known: &self.known, known_gen: self.known_gen, guard: &self.guard, avatars: &self.avatars, want_avatars: &self.want_avatars, files: &self.files, want_files: &self.want_files, now: self.now, video_len: &self.video_len, video_ok: self.video_ok, seen_files: &self.seen_files, previews: &self.preview_ok, custom: &self.custom, editing: &self.editing, flags: &self.pins.flags, recent: &self.recent_top, modal_open: self.link_ask.is_some() || self.switcher.is_some() || self.viewer.is_some() || self.confirm_delete.is_some() || self.picker.is_some() || self.search.is_some() || self.chan_modal() || self.pins_modal() || self.profile_modal() || self.threads_modal() || self.player.is_some() || self.yt.is_some(), permalink: permalink::parts(&self.server, self.teams.get(self.team)), reveal: self.jump.as_ref().and_then(|j| j.mark(self.now)), inline_ok: true, inline: slot.as_ref() };
+            let view = PostView { twelve: self.settings.is_12h(&self.lang), always_time: self.settings.always_timestamps, names: &self.names, me: self.me.as_ref().map_or("", |m| m.id.as_str()), md: &self.md, prepared: &self.prepared, known: &self.known, known_gen: self.known_gen, guard: &self.guard, avatars: &self.avatars, want_avatars: &self.want_avatars, files: &self.files, want_files: &self.want_files, now: self.now, video_len: &self.video_len, video_ok: self.video_ok, seen_files: &self.seen_files, previews: &self.preview_ok, custom: &self.custom, editing: &self.editing, flags: &self.pins.flags, recent: &self.recent_top, modal_open: self.link_ask.is_some() || self.switcher.is_some() || self.viewer.is_some() || self.confirm_delete.is_some() || self.picker.is_some() || self.search.is_some() || self.chan_modal() || self.pins_modal() || self.profile_modal() || self.threads_modal() || self.notif_modal() || self.settings_modal() || self.player.is_some() || self.yt.is_some(), permalink: permalink::parts(&self.server, self.teams.get(self.team)), reveal: self.jump.as_ref().and_then(|j| j.mark(self.now)), inline_ok: true, inline: slot.as_ref() };
             let me_line = self.my_id().to_string();
             let line = self.unread_state.line;
             let shown = channel_posts(&self.posts);
@@ -4340,7 +4423,7 @@ impl App {
                 if self.more_history {
                     ui.vertical_centered(|ui| {
                         if self.loading_older.is_some() {
-                            ui.label(RichText::new("Loading…").color(FAINT));
+                            ui.label(RichText::new("Loading…").color(pal().faint));
                         } else if ui.button("Load earlier messages").clicked() {
                             load_older = true;
                         }
@@ -4381,7 +4464,7 @@ impl App {
                     let grouped = !new_day && !(line_at == Some(n)) && prev.is_some_and(|q| q.user_id == p.user_id && p.create_at.saturating_sub(q.create_at) < 300_000);
                     // a stable id per post, so widget state (code-block scrolling, copy buttons) does not shift when rows are culled
                     actions.push(ui.push_id(&p.id, |ui| draw_post(ui, p, grouped, &view, &mut ask, true)).inner);
-                    ui.add_space(if grouped { 2.0 } else { 14.0 });
+                    ui.add_space(self.settings.density.gap(grouped, 14.0));
                     self.row_heights.insert(p.id.clone(), ui.cursor().top() - row_top);
                     if scroll_to == Some(p.id.as_str()) {
                         ui.scroll_to_rect(egui::Rect::from_x_y_ranges(ui.min_rect().x_range(), row_top..=ui.cursor().top()), Some(egui::Align::Center));
@@ -4397,7 +4480,7 @@ impl App {
             if line_at.is_some() && !at_bottom {
                 let size = vec2(120.0, 28.0);
                 let rect = egui::Rect::from_min_size(egui::pos2(scroll.inner_rect.center().x - size.x / 2.0, scroll.inner_rect.bottom() - size.y - 10.0), size);
-                let btn = egui::Button::new(RichText::new("Jump to latest").color(ON_ACCENT).strong().size(12.5)).fill(ACCENT).corner_radius(14);
+                let btn = egui::Button::new(RichText::new("Jump to latest").color(pal().on_accent).strong().size(12.5)).fill(pal().accent).corner_radius(14);
                 if ui.put(rect, btn).clicked() {
                     self.unread_state.jump = true;
                     ui.ctx().request_repaint();
@@ -4531,7 +4614,15 @@ impl App {
             embeds::forget(&url, &mut self.files, &mut self.preview_ok.borrow_mut()); // "Try again" on a preview picture
         }
         self.show_delete_confirm(ui);
+        self.show_notif_dialog(ui);
         self.link_confirm_ui(ui);
+        if let Some(mut tab) = self.settings_open {
+            let (changed, close) = settings::show(ui, &mut self.settings, &mut tab);
+            self.settings_open = if close { None } else { Some(tab) };
+            if changed && let Err(e) = self.config(&self.server).save() {
+                self.status = e;
+            }
+        }
         self.chan_confirm_ui(ui);
         self.show_picker(ui);
 
@@ -4558,6 +4649,9 @@ impl App {
         }
         if let Some(id) = toggle_muted {
             self.toggle_mute(id);
+        }
+        if let Some(id) = open_notif {
+            self.open_notif_dialog(id);
         }
         if toggle_alerts {
             self.alerts = !self.alerts;
@@ -4825,19 +4919,6 @@ mod tests {
     }
 
     #[test]
-    fn mentions_match_whole_words_only() {
-        assert!(mentions("hi @tj, ready?", "tj"));
-        assert!(mentions("@tj", "tj"));
-        assert!(mentions("thanks @tj.", "tj"));
-        assert!(!mentions("hi @tjohnson", "tj"));
-        assert!(!mentions("mail me at a@tj.com", "tj"));
-        assert!(!mentions("@tj_2 here", "tj"));
-        assert!(!mentions("ask @tj.smith", "tj"));
-        assert!(mentions("Hey @TJ!", "tj"));
-        assert!(!mentions("anything", ""));
-    }
-
-    #[test]
     fn search_text_is_capped_and_stripped_of_invisible_formatting() {
         assert_eq!(clean_to("paid \u{202E}fdp.exe\u{200B}", 160), "paid fdp.exe");
         assert_eq!(clean_to(&"x".repeat(300), 160).chars().count(), 161);
@@ -4850,6 +4931,14 @@ mod tests {
         assert_eq!(upload_name(std::path::Path::new("/")), "file");
         assert_eq!(upload_name(std::path::Path::new("")), "file");
         assert_eq!(upload_name(std::path::Path::new("../..")), "file");
+    }
+
+    #[test]
+    fn a_notification_click_only_counts_for_the_same_account() {
+        assert!(click_applies("u1", "u1"));
+        assert!(!click_applies("u1", "u2"));
+        assert!(!click_applies("u1", "")); // signed out
+        assert!(!click_applies("", ""));
     }
 
     #[test]
@@ -4949,6 +5038,22 @@ mod tests {
     /// reply link: nothing that was drawn without the pointer may move.
     #[test]
     fn hovering_a_message_never_moves_what_is_drawn() {
+        hover_check(false, false, false);
+    }
+
+    #[test]
+    fn hovering_never_moves_what_is_drawn_in_the_light_theme() {
+        hover_check(true, false, false);
+    }
+
+    #[test]
+    fn hovering_never_moves_a_grouped_message_with_its_time_shown() {
+        hover_check(false, true, true);
+        hover_check(true, true, true);
+    }
+
+    fn hover_check(light: bool, grouped: bool, always_time: bool) {
+        settings::set_light(light); // per thread, so the other tests are not disturbed
         let post: Post = serde_json::from_str(
             r#"{"id":"p1","user_id":"u2","channel_id":"c1","message":"hello there, this is a rather long message so that it wraps over more than one line in the six hundred pixel wide column of the test, and then goes on a little more to be sure","create_at":1700000000000,"reply_count":2,
                 "metadata":{"reactions":[{"user_id":"u3","post_id":"p1","emoji_name":"+1"},{"user_id":"me","post_id":"p1","emoji_name":"rofl"},{"user_id":"u3","post_id":"p1","emoji_name":"not_a_known_emoji"}]}}"#,
@@ -4963,10 +5068,11 @@ mod tests {
         let flags: HashSet<String> = Default::default();
         let recent = vec!["+1".to_string(), "grinning".to_string(), "white_check_mark".to_string()];
         let custom = custom_emoji::State::default();
-        let view = PostView { names: &names, me: "me", md: &md, prepared: &prepared, known: &known, known_gen: 0, guard: &guard, avatars: &avatars, want_avatars: &want_avatars, files: &files, want_files: &want_files, now: 0.0, video_len: &video_len, video_ok: false, seen_files: &seen, previews: &previews, editing: &editing, flags: &flags, recent: &recent, modal_open: false, permalink: None, reveal: None, custom: &custom, inline_ok: false, inline: None };
+        let view = PostView { twelve: true, always_time, names: &names, me: "me", md: &md, prepared: &prepared, known: &known, known_gen: 0, guard: &guard, avatars: &avatars, want_avatars: &want_avatars, files: &files, want_files: &want_files, now: 0.0, video_len: &video_len, video_ok: false, seen_files: &seen, previews: &previews, editing: &editing, flags: &flags, recent: &recent, modal_open: false, permalink: None, reveal: None, custom: &custom, inline_ok: false, inline: None };
 
         let ctx = egui::Context::default();
         theme(&ctx);
+        ctx.set_theme(if light { egui::Theme::Light } else { egui::Theme::Dark });
         let rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), vec2(900.0, 500.0));
         let frame = |pointer: Option<egui::Pos2>| {
             let mut ask = vec![];
@@ -4981,7 +5087,7 @@ mod tests {
                     ui.add_space(20.0);
                     ui.vertical(|ui| {
                         ui.set_width(600.0);
-                        draw_post(ui, &post, false, &view, &mut ask, true);
+                        draw_post(ui, &post, grouped, &view, &mut ask, true);
                     });
                 });
             });
@@ -4995,6 +5101,9 @@ mod tests {
         }
         let base = frame(None);
         assert!(base.iter().any(|(t, _)| t.contains("hello")) && base.len() >= 4, "nothing drawn: {base:?}");
+        if always_time {
+            assert!(base.iter().any(|(t, _)| t.contains("M") && t.contains(':')), "no time drawn on a grouped message: {base:?}");
+        }
         let mut worst: Option<(egui::Pos2, String, egui::Pos2, egui::Pos2)> = None;
         for y in (10..200).step_by(5) {
             for x in (10..700).step_by(15) {
