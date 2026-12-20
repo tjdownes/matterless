@@ -87,7 +87,7 @@ What counts as a mention follows your Mattermost settings (read when you sign in
 
 ## About, the logo and the licence
 
-The window and the login screen show the matterless logo. Click **About** at the top of the sidebar (or **About matterless** on the login screen) to see the version, the licence (GNU GPL version 3 or later, no warranty), that matterless is unofficial and not made by Mattermost, the notices for the parts it uses, and the address of the source code. **Esc** closes it.
+The window and the login screen show the matterless logo. Click **About** at the top of the sidebar (or **About matterless** on the login screen) to see the version, the licence (GNU GPL version 3 or later, no warranty), that matterless is unofficial and not made by Mattermost, the notices for the parts it uses, and the address of the source code. **Third-party licences** opens the licence text of every library and bundled font (scroll; very long lines are cut, the file `THIRD-PARTY-NOTICES.md` has them whole); **Back** or **Esc** returns to the About window, and **Esc** again closes it.
 
 ## Running as a Mac app
 
