@@ -2,10 +2,12 @@
 // Copyright (C) 2026 TJ Downes
 
 mod api;
+mod audio;
 mod complete;
 mod markdown;
 mod media;
 mod notify;
+mod player;
 mod store;
 mod video;
 #[path = "video_proto.rs"]
@@ -36,6 +38,8 @@ enum Cmd {
     Thread(String),
     Older { channel: String, before: String },
     Media(Key),
+    /// Fetch the whole video (or take it from the cache) for the player.
+    PlayVideo(String),
     EditPost { id: String, message: String },
     DeletePost(String),
     /// Add or remove my reaction.
@@ -66,6 +70,8 @@ enum Evt {
     ThreadFailed(String, String),
     /// A decoded profile picture (None: could not be fetched or decoded).
     Picture(Key, Option<media::Rgba>),
+    /// The whole file of the video in the player (or why it could not be fetched).
+    VideoBytes(String, Result<Arc<Vec<u8>>, String>),
     /// A video's poster frame and length (the length is sent first, the poster follows as `Picture`).
     VideoLength(String, i64),
     /// A post changed text (our own edit, or anyone's, live).
@@ -135,6 +141,8 @@ struct Session {
     media_pictures: Sender<Key>,
     /// Videos are big downloads and slow decodes: their own thread, so pictures never wait behind them.
     media_video: Sender<Key>,
+    /// The video the player wants (it must not wait behind posters).
+    play_video: Sender<String>,
 }
 
 fn worker(rx: Receiver<Cmd>, out: Out) {
@@ -155,10 +163,52 @@ fn stop_session(sess: &mut Option<Session>) {
     }
 }
 
+/// The last few whole videos downloaded (a poster needs the whole file, and so does the player): clicking play on a video whose poster was
+/// just made needs no second download. Bounded: a video is at most `video::MAX_PREVIEW_BYTES`.
+type VideoCache = Arc<std::sync::Mutex<std::collections::VecDeque<(String, Arc<Vec<u8>>)>>>;
+const VIDEO_CACHE_LEN: usize = 2;
+
+/// Keep `bytes` for `id` (the newest `VIDEO_CACHE_LEN` are kept) and hand back the shared copy.
+fn cache_video(cache: &VideoCache, id: &str, bytes: &[u8]) -> Arc<Vec<u8>> {
+    let b = Arc::new(bytes.to_vec());
+    let mut c = cache.lock().unwrap_or_else(|e| e.into_inner());
+    c.retain(|(i, _)| i != id);
+    c.push_back((id.to_string(), b.clone()));
+    while c.len() > VIDEO_CACHE_LEN {
+        c.pop_front();
+    }
+    b
+}
+
+/// A thread that fetches the whole video for the player. Only the newest request matters: a click on another video while this one is
+/// still downloading replaces it.
+fn spawn_play_thread(c: Client, out: Out, stop: Arc<AtomicBool>, cache: VideoCache) -> Sender<String> {
+    let (tx, rx) = channel::<String>();
+    thread::spawn(move || {
+        while let Ok(mut id) = rx.recv() {
+            while let Ok(newer) = rx.try_recv() {
+                id = newer;
+            }
+            if stop.load(Ordering::Relaxed) {
+                break;
+            }
+            let hit = cache.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|(i, _)| *i == id).map(|(_, b)| b.clone());
+            let bytes = match hit {
+                Some(b) => Ok(b),
+                None => c.file_bytes(&id, video::MAX_PREVIEW_BYTES).map(|b| cache_video(&cache, &id, &b)).map_err(|e| e.to_string()),
+            };
+            if !stop.load(Ordering::Relaxed) {
+                out.send(Evt::VideoBytes(id, bytes));
+            }
+        }
+    });
+    tx
+}
+
 /// A thread that fetches and decodes pictures one at a time. Any failure (network, status, size, format, decoder limits) just means "no
 /// picture": the initials or file line stay. One retry for a network hiccup (not for a 4xx, which answers the same way again); a decoder
 /// panic (a bug in a library) counts as a failed picture, not a dead thread.
-fn spawn_media_thread(c: Client, out: Out, stop: Arc<AtomicBool>) -> Sender<Key> {
+fn spawn_media_thread(c: Client, out: Out, stop: Arc<AtomicBool>, cache: VideoCache) -> Sender<Key> {
     let (tx, rx) = channel::<Key>();
     thread::spawn(move || {
         for key in rx {
@@ -180,7 +230,7 @@ fn spawn_media_thread(c: Client, out: Out, stop: Arc<AtomicBool>) -> Sender<Key>
             let decode = |bytes: &[u8]| match &key {
                 Key::Avatar(_) => media::decode_avatar(bytes),
                 Key::Picture(_) => media::decode_picture(bytes),
-                Key::Video(id) => match video::poster(bytes.to_vec()) {
+                Key::Video(id) => match video::poster(cache_video(&cache, id, bytes)) {
                     Ok(p) => {
                         out.send(Evt::VideoLength(id.clone(), p.duration_ms));
                         Ok(p.picture)
@@ -273,10 +323,12 @@ fn start_inner(c: Client, pat: bool, sess: &mut Option<Session>, out: &Out) -> R
     });
     out.send(Evt::Session { server: c.base().to_string(), token: c.token().to_string() });
     // Avatars are small and many; attached pictures are big and slow. Separate threads so a slow picture never holds up the avatars.
-    let media = spawn_media_thread(c.clone(), out.clone(), stop.clone());
-    let media_pictures = spawn_media_thread(c.clone(), out.clone(), stop.clone());
-    let media_video = spawn_media_thread(c.clone(), out.clone(), stop.clone());
-    *sess = Some(Session { client: c, stop, pat, media, media_pictures, media_video });
+    let cache = VideoCache::default();
+    let media = spawn_media_thread(c.clone(), out.clone(), stop.clone(), cache.clone());
+    let media_pictures = spawn_media_thread(c.clone(), out.clone(), stop.clone(), cache.clone());
+    let media_video = spawn_media_thread(c.clone(), out.clone(), stop.clone(), cache.clone());
+    let play_video = spawn_play_thread(c.clone(), out.clone(), stop.clone(), cache);
+    *sess = Some(Session { client: c, stop, pat, media, media_pictures, media_video, play_video });
     Ok(())
 }
 
@@ -316,6 +368,9 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
                 Key::Video(_) => &session.media_video,
             };
             let _ = queue.send(key);
+        }
+        Cmd::PlayVideo(id) => {
+            let _ = session.play_video.send(id);
         }
         Cmd::EditPost { id, message } => match c.edit_post(&id, &message) {
             Ok(p) => out.send(Evt::PostEdited(p)),
@@ -769,6 +824,8 @@ struct PostAction {
     thread: Option<String>,
     /// Show this attached picture larger.
     image: Option<FileInfo>,
+    /// Play this attached video in the player.
+    video: Option<FileInfo>,
     /// Start editing this message: (id, text).
     edit_start: Option<(String, String)>,
     /// Send this edit: (id, new text).
@@ -843,7 +900,7 @@ fn draw_files(ui: &mut egui::Ui, p: &Post, v: &PostView, action: &mut PostAction
             match v.files.get(&f.id) {
                 Some(PicState::Ready(t)) => {
                     // the box keeps its size whatever the poster's shape, so nothing jumps when it arrives
-                    let (rect, r) = ui.allocate_exact_size(vec2(w, h), Sense::hover());
+                    let (rect, r) = ui.allocate_exact_size(vec2(w, h), Sense::click());
                     ui.painter().rect_filled(rect, CornerRadius::same(8), Color32::BLACK);
                     let nat = t.resolution_vec2();
                     let k = (w / nat.x.max(1.0)).min(h / nat.y.max(1.0));
@@ -859,7 +916,9 @@ fn draw_files(ui: &mut egui::Ui, p: &Post, v: &PostView, action: &mut PostAction
                         ui.painter().rect_filled(egui::Rect::from_min_size(pos, g.size()).expand2(vec2(4.0, 2.0)), CornerRadius::same(4), Color32::from_black_alpha(170));
                         ui.painter().galley(pos, g, Color32::WHITE);
                     }
-                    r.on_hover_text(format!("{name} ({}). Playing videos in the window is coming.", media::human_size(f.size)));
+                    if r.on_hover_text(format!("{name} ({}). Click to play.", media::human_size(f.size))).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                        action.video = Some(f.clone());
+                    }
                     continue;
                 }
                 Some(PicState::Missing) => {} // unreadable or unsupported: fall through to the file line
@@ -1192,6 +1251,9 @@ struct App {
     seen_files: std::cell::RefCell<Vec<String>>,
     /// The picture shown larger, if any.
     viewer: Option<FileInfo>,
+    /// The video player over the window, if open (one video at a time), and the volume it keeps between videos.
+    player: Option<player::Player>,
+    video_prefs: player::VideoPrefs,
     /// The message being edited (post id, text so far), and the message waiting for a delete confirmation.
     editing: std::cell::RefCell<Option<(String, String, bool)>>,
     confirm_delete: Option<String>,
@@ -1338,6 +1400,8 @@ impl App {
             video_ok: video::helper_path().is_some(),
             seen_files: Default::default(),
             viewer: None,
+            player: None,
+            video_prefs: Default::default(),
             editing: Default::default(),
             confirm_delete: None,
             picker: None,
@@ -1423,6 +1487,7 @@ impl App {
         self.want_files.borrow_mut().clear();
         self.seen_files.borrow_mut().clear();
         self.viewer = None;
+        self.player = None; // stops the helper and the sound
         *self.editing.borrow_mut() = None;
         self.confirm_delete = None;
         self.picker = None;
@@ -1635,6 +1700,14 @@ impl App {
         }
     }
 
+    /// The video player, a window over everything: Esc or a click outside closes it (and stops the helper and the sound).
+    fn show_player(&mut self, ui: &mut egui::Ui) {
+        let Some(p) = self.player.as_mut() else { return };
+        if p.show(ui, &mut self.video_prefs) {
+            self.player = None;
+        }
+    }
+
     fn flush_lookups(&mut self) {
         if !self.pending.is_empty() {
             let ids = std::mem::take(&mut self.pending);
@@ -1710,6 +1783,7 @@ impl App {
         self.attachments.clear();
         self.attach_stash.clear();
         self.viewer = None;
+        self.player = None;
         self.team = i;
         self.channels.clear();
         self.current = None;
@@ -1749,6 +1823,7 @@ impl App {
         self.drop_editor();
         self.close_thread();
         self.confirm_delete = None;
+        self.player = None; // another channel: the video stops
         self.edit_backup.clear();
         self.deleted.clear();
         self.picker = None;
@@ -2085,6 +2160,11 @@ impl App {
                             let state = picture.map_or(PicState::Missing, |p| PicState::Ready(texture(format!("file-{id}"), p, &self.ctx)));
                             self.files.insert(id, state);
                         }
+                    }
+                }
+                Evt::VideoBytes(id, bytes) => {
+                    if let Some(p) = self.player.as_mut().filter(|p| p.file_id() == id) {
+                        p.on_bytes(&self.ctx, bytes);
                     }
                 }
                 Evt::VideoLength(id, ms) => {
@@ -2447,7 +2527,7 @@ impl App {
         if !self.logged_in {
             return self.login_screen(ui);
         }
-        let other_modal = self.picker.is_some() || self.viewer.is_some() || self.confirm_delete.is_some();
+        let other_modal = self.picker.is_some() || self.viewer.is_some() || self.confirm_delete.is_some() || self.player.is_some();
         if !other_modal && self.switcher.is_none() && self.search.is_none() && !self.teams.is_empty() && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::F)) {
             self.search = Some(PostSearch::default());
         }
@@ -2597,11 +2677,12 @@ impl App {
         let mut ask = vec![];
         let mut open_thread = None;
         let mut view_image: Option<FileInfo> = None;
+        let mut play_video: Option<FileInfo> = None;
         let mut actions: Vec<PostAction> = vec![];
         let mut close_thread = false;
         let mut load_older = false;
         let mut reply: Option<(String, String, String)> = None;
-        let sw_open = self.switcher.is_some() || self.viewer.is_some() || self.confirm_delete.is_some() || self.picker.is_some() || self.search.is_some();
+        let sw_open = self.switcher.is_some() || self.viewer.is_some() || self.confirm_delete.is_some() || self.picker.is_some() || self.search.is_some() || self.player.is_some();
         let any_modal = sw_open;
         let me_id = self.my_id().to_string();
         let chan_label = self.thread.as_ref().and_then(|th| self.channels.iter().find(|c| c.id == th.channel)).map(|c| format!("# {}", self.label(c))).unwrap_or_default();
@@ -2636,7 +2717,7 @@ impl App {
                 });
                 egui::ScrollArea::vertical().id_salt("thread_scroll").stick_to_bottom(true).auto_shrink(false).show(ui, |ui| {
                     egui::Frame::new().inner_margin(Margin::symmetric(18, 12)).show(ui, |ui| {
-                        let view = PostView { names: &self.names, me: &me_id, md: &self.md, prepared: &self.prepared, avatars: &self.avatars, want_avatars: &self.want_avatars, files: &self.files, want_files: &self.want_files, video_len: &self.video_len, video_ok: self.video_ok, seen_files: &self.seen_files, editing: &self.editing, modal_open: self.switcher.is_some() || self.viewer.is_some() || self.confirm_delete.is_some() || self.picker.is_some() || self.search.is_some() };
+                        let view = PostView { names: &self.names, me: &me_id, md: &self.md, prepared: &self.prepared, avatars: &self.avatars, want_avatars: &self.want_avatars, files: &self.files, want_files: &self.want_files, video_len: &self.video_len, video_ok: self.video_ok, seen_files: &self.seen_files, editing: &self.editing, modal_open: self.switcher.is_some() || self.viewer.is_some() || self.confirm_delete.is_some() || self.picker.is_some() || self.search.is_some() || self.player.is_some() };
                         let mut prev: Option<&Post> = None;
                         for p in th.posts.iter().filter(|p| !p.is_system()) {
                             let grouped = prev.is_some_and(|q| q.user_id == p.user_id && p.create_at.saturating_sub(q.create_at) < 300_000);
@@ -2839,7 +2920,7 @@ impl App {
                 ui.centered_and_justified(|ui| ui.label(RichText::new("Pick a channel to start").size(18.0).color(MUTED)));
                 return;
             }
-            let view = PostView { names: &self.names, me: self.me.as_ref().map_or("", |m| m.id.as_str()), md: &self.md, prepared: &self.prepared, avatars: &self.avatars, want_avatars: &self.want_avatars, files: &self.files, want_files: &self.want_files, video_len: &self.video_len, video_ok: self.video_ok, seen_files: &self.seen_files, editing: &self.editing, modal_open: self.switcher.is_some() || self.viewer.is_some() || self.confirm_delete.is_some() || self.picker.is_some() || self.search.is_some() };
+            let view = PostView { names: &self.names, me: self.me.as_ref().map_or("", |m| m.id.as_str()), md: &self.md, prepared: &self.prepared, avatars: &self.avatars, want_avatars: &self.want_avatars, files: &self.files, want_files: &self.want_files, video_len: &self.video_len, video_ok: self.video_ok, seen_files: &self.seen_files, editing: &self.editing, modal_open: self.switcher.is_some() || self.viewer.is_some() || self.confirm_delete.is_some() || self.picker.is_some() || self.search.is_some() || self.player.is_some() };
             egui::ScrollArea::vertical().id_salt("channel_scroll").stick_to_bottom(true).auto_shrink(false).show(ui, |ui| {
                 if self.more_history {
                     ui.vertical_centered(|ui| {
@@ -2888,6 +2969,9 @@ impl App {
             }
             if a.image.is_some() {
                 view_image = a.image;
+            }
+            if a.video.is_some() {
+                play_video = a.video;
             }
             if let Some((id, text)) = a.edit_start {
                 self.begin_edit(id, text);
@@ -2964,7 +3048,18 @@ impl App {
             }
             self.viewer = Some(f);
         }
+        if let Some(f) = play_video {
+            self.viewer = None;
+            ui.ctx().memory_mut(|m| {
+                if let Some(id) = m.focused() {
+                    m.surrender_focus(id); // the message box must not take the space bar meant for the player
+                }
+            });
+            self.player = Some(player::Player::new(&f));
+            self.cmd(Cmd::PlayVideo(f.id));
+        }
         self.show_viewer(ui);
+        self.show_player(ui);
         self.show_delete_confirm(ui);
         self.show_picker(ui);
 
