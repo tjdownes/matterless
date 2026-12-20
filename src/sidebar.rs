@@ -62,10 +62,13 @@ pub(crate) struct RowArt {
     pub(crate) presence: Presence,
 }
 
+/// Height of every sidebar row (`chan_row` replaces rows outside the view by a gap of this height).
+pub(crate) const ROW_H: f32 = 32.0;
+
 /// One 32px sidebar row, painted by hand to match the mock-up. True when clicked.
 pub(crate) fn sidebar_row(ui: &mut egui::Ui, label: &str, glyph: Glyph, active: bool, unread: bool, badge: i64, flags: RowFlags) -> egui::Response {
     let RowFlags { muted, draft, art } = flags;
-    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_H), Sense::click());
     let presence = match glyph {
         Glyph::Person(Presence::Online) => ", online",
         Glyph::Person(Presence::Away) => ", away",

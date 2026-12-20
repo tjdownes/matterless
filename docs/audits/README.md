@@ -25,3 +25,15 @@ A new audit starts by reading the previous reports and the open `audit` beads, e
 ## Tracking
 
 Findings are beads labelled `audit` (`bd list --label audit`). P1 = exploitable, data loss, measured jank over 16 ms or unbounded growth. A fix is not done until its test or measurement shows it.
+
+## Frame benchmark (headless)
+
+`src/perfbench.rs` builds the real `App` with synthetic state (300 channels, 500 DMs, thousands of posts, a thread of thousands of replies) and times `main_ui` plus tessellation with no window or GPU. The `perf_*` tests are `#[ignore]`d; `resize_lays_out_only_nearby_rows` is a normal test that counts the rows laid out after a width change. Run (release, Apple M-class numbers are in the audit):
+
+```text
+export PKG_CONFIG_PATH=/opt/homebrew/opt/ffmpeg/lib/pkgconfig
+cargo test --release --no-run          # prints the test binary path
+HOME=$(mktemp -d) MATTERLESS_NO_KEYCHAIN=1 target/release/deps/matterless-<hash> --ignored --nocapture --test-threads=1 perf_resize perf_thread perf_sidebar
+```
+
+Other sessions on the machine make timings swing up to 2x: compare before and after in the same sitting.
