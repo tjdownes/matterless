@@ -403,6 +403,30 @@ pub fn post_labels(ui: &mut egui::Ui, p: &Post, burn: &Burn) {
     });
 }
 
+/// What the channel box is about to send and the sends still out. Reset with the session, except `next_id` (a send number is never reused).
+#[derive(Default)]
+pub struct SendState {
+    /// What the channel box will send with its text, and what the last send carried (put back when the send fails, so a burn-on-read
+    /// message is never quietly sent as a plain one).
+    pub opts: SendOpts,
+    /// Sends not yet answered: the channel and the settings of each, by send number (so each failure restores exactly its own).
+    pub in_flight: std::collections::HashMap<u64, (String, SendOpts, std::time::Instant)>,
+    /// Settings of sends that failed, per channel: they come back when that channel's box is shown again.
+    pub parked: std::collections::HashMap<String, SendOpts>,
+    pub next_id: u64,
+}
+
+/// Burn-on-read this session. Reset with the session.
+#[derive(Default)]
+pub struct BurnState {
+    /// Messages I opened here: when each burns for me (a local monotonic deadline).
+    pub burns: std::collections::HashMap<String, Deadline>,
+    /// Messages burned or timed out this session: a refetch must not show them again.
+    pub burned: std::collections::HashSet<String>,
+    /// The posts whose acknowledge / reveal / burn request is still out (a second click is ignored).
+    pub act_busy: std::collections::HashMap<(String, &'static str), std::time::Instant>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
