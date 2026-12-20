@@ -171,6 +171,9 @@ enum Cmd {
     Details { id: String, seq: u64 },
     /// Change a channel's header and/or purpose (the patch body).
     Patch { id: String, win: u64, body: serde_json::Value },
+    Privacy { id: String, win: u64, private: bool },
+    ArchivedChannels { team: String },
+    Restore { team: String, id: String },
     AddMember { channel: String, win: u64, user: Me },
     RemoveMember { channel: String, win: u64, user: Me },
     /// The slash commands of a team (best effort).
@@ -304,6 +307,9 @@ enum Evt {
     /// The details window's channel and members (or the server's reason), for the request with this number.
     Details { id: String, seq: u64, result: Result<Loaded, String> },
     Patched { id: String, win: u64, result: Result<Channel, String> },
+    Converted { id: String, win: u64, result: Result<Channel, String> },
+    Archived { team: String, result: Result<Vec<Channel>, String> },
+    ChannelsStale,
     /// An add (`true`) or remove of a channel member ended: `error` is the server's reason when it was refused.
     MemberDone { channel: String, win: u64, user: Me, add: bool, error: Option<String> },
     Dm(Channel),
@@ -664,6 +670,7 @@ fn start_inner(c: Client, pat: bool, sess: &mut Option<Session>, out: &Out) -> R
                 WsEvent::Dialog => o2.send(Evt::Dialog),
                 WsEvent::Threads => o2.send(Evt::ThreadsStale),
                 WsEvent::Team(t) => o2.send(Evt::TeamEvent(t)),
+                WsEvent::ChannelChanged => o2.send(Evt::ChannelsStale),
                 WsEvent::Categories(t) => o2.send(Evt::CatsStale(t)),
                 WsEvent::Reconnected => o2.send(Evt::Resync),
                 WsEvent::AuthFailed => o2.send(Evt::SessionEnded),
@@ -1119,6 +1126,27 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
             thread::spawn(move || {
                 let result = c.patch_channel(&id, body).map_err(|e| e.to_string());
                 out.send(Evt::Patched { id, win, result });
+            });
+        }
+        Cmd::Privacy { id, win, private } => {
+            let (c, out) = (c.clone(), out.clone());
+            thread::spawn(move || {
+                let result = c.convert_channel(&id, private).map_err(|e| e.to_string());
+                out.send(Evt::Converted { id, win, result });
+            });
+        }
+        Cmd::ArchivedChannels { team } => {
+            let (c, out) = (c.clone(), out.clone());
+            thread::spawn(move || {
+                let result = c.archived_channels(&team).map_err(|e| e.to_string());
+                out.send(Evt::Archived { team, result });
+            });
+        }
+        Cmd::Restore { team, id } => {
+            let (c, out) = (c.clone(), out.clone());
+            thread::spawn(move || {
+                let result = c.restore_channel(&id).map(Some).map_err(|e| e.to_string());
+                out.send(Evt::ChanDone { team, act: ChanAct::Restore, id, result });
             });
         }
         Cmd::AddMember { channel, win, user } => {
@@ -4749,6 +4777,13 @@ impl App {
                 Evt::MyProfile(r) => self.on_my_profile(r),
                 Evt::Details { id, seq, result } => self.on_details(id, seq, result),
                 Evt::Patched { id, win, result } => self.on_patched(id, win, result),
+                Evt::Converted { id, win, result } => self.on_converted(id, win, result),
+                Evt::Archived { team, result } => self.on_archived(team, result),
+                Evt::ChannelsStale if self.logged_in => {
+                    if let Some(t) = self.team_id().map(String::from) {
+                        self.cmd(Cmd::Channels(t));
+                    }
+                }
                 Evt::MemberDone { channel, win, user, add, error } => self.on_member_done(channel, win, user, add, error),
                 Evt::Dm(c) => {
                     self.close_card();
