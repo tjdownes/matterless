@@ -40,6 +40,10 @@ pub(crate) enum Cmd {
     Read(String),
     /// Make this message and the newer ones unread for me (my id, post id, its channel).
     SetUnread { me: String, id: String, channel: String },
+    /// Mark the newest post of a channel (not the open one) and the posts after it unread: finds the post, then `SetUnread`.
+    SetUnreadLast { me: String, channel: String },
+    /// Show or hide a conversation in my sidebar: the `direct_channel_show` / `group_channel_show` preference (`name`: the other person's id, or the channel id).
+    ConvShow { me: String, cat: &'static str, name: String, show: bool },
     /// Tell the server I am typing in this channel.
     Typing(String),
     /// People (`@`) or channels (`~`) matching `prefix` for the message box; `seq` tells the answer apart from older ones.
@@ -244,6 +248,8 @@ pub(crate) enum Evt {
     PrefsPut { cat: &'static str, items: Vec<serverprefs::Item>, error: Option<String> },
     NotifyPatched { epoch: u64, result: Result<api::Me, String> },
     /// A favorite or mute request ended: `error` is the server's reason when it was refused.
+    /// `ConvShow` ended (`name`, `show` as asked; `error` is the server's reason when it was refused).
+    ConvShow { name: String, show: bool, error: Option<String> },
     FavoriteResult { id: String, on: bool, error: Option<String> },
     MuteResult { id: String, on: bool, error: Option<String> },
     NotifyResult { id: String, prev: notify::ChannelProps, error: Option<String> },

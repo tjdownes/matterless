@@ -43,7 +43,7 @@ pub struct UnreadState {
     /// The channel was marked unread by me: nothing may mark it read again until I leave it.
     pub hold: bool,
     /// "Mark as unread" requests in flight (post ids): a second click waits for the first answer.
-    busy: HashSet<String>,
+    pub busy: HashSet<String>,
 }
 
 impl UnreadState {

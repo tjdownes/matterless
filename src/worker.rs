@@ -330,7 +330,7 @@ fn start_inner(c: Client, pat: bool, attempt: u64, sess: &mut Option<Session>, o
 
 /// Which commands run where. Inline on the one worker thread (so they happen in the order the user gave them, and a later page load
 /// never overtakes the read mark or the send before it): `Send`, `EditPost`, `React`, `DeletePost`, `Posts`, `Older`, `Thread`, `Read`,
-/// `SetUnread` (after `Read`), `Channels`, `Users`, `Resolve`, `Dm`, `SetStatus`, `Join`, `Create`, `Leave`, `Archive`. Everything else is independent of
+/// `SetUnread` (after `Read`), `SetUnreadLast`, `ConvShow`, `Channels`, `Users`, `Resolve`, `Dm`, `SetStatus`, `Join`, `Create`, `Leave`, `Archive`. Everything else is independent of
 /// those and goes through `bg` (one-line arms), with its own result event, so a slow server never holds up a send; `Upload` has its own
 /// thread, as does `SaveFile` (a big file would hold one of the pool's few threads; at most 3 uploads run at once, see `attach::Slot`).
 fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn Error>> {
@@ -419,6 +419,16 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
         Cmd::SetUnread { me, id, channel } => {
             let result = c.set_unread(&me, &id).map_err(|e| e.to_string());
             out.send(Evt::UnreadResult { id, channel, result });
+        }
+        Cmd::SetUnreadLast { me, channel } => {
+            let id = format!("last:{channel}");
+            let result = c.posts(&channel).map_err(|e| e.to_string()).and_then(|p| p.last().map(|p| p.id.clone()).ok_or_else(|| "the channel has no messages".to_string())).and_then(|post| c.set_unread(&me, &post).map_err(|e| e.to_string()));
+            out.send(Evt::UnreadResult { id, channel, result });
+        }
+        // inline too: closing and opening a conversation again must reach the server in that order
+        Cmd::ConvShow { me, cat, name, show } => {
+            let error = c.put_preferences(&me, cat, &[(&name, if show { "true" } else { "false" })]).err().map(|e| e.to_string());
+            out.send(Evt::ConvShow { name, show, error });
         }
         Cmd::SetStatus(me, status) => {
             // not through `?`: a refused status must not reset the busy flags of a send or a page load that is in flight

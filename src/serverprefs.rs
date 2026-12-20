@@ -15,13 +15,14 @@ pub const KEYS_CHARS: usize = 200;
 /// Most preferences read from one answer (the list also holds every saved post and favorite).
 const SCAN_MAX: usize = 50_000;
 /// The preferences the app reads and writes: (category, name).
-const SYNCED: [(&str, &str); 6] = [
+const SYNCED: [(&str, &str); 7] = [
     ("display_settings", "military_time"),
     ("display_settings", "message_display"),
     ("display_settings", "link_previews"),
     ("display_settings", "collapse_previews"),
     ("advanced_settings", "send_on_ctrl_enter"),
     ("sidebar_settings", "show_unread_section"),
+    ("sidebar_settings", "limit_visible_dms"),
 ];
 
 /// What one setting is now, as the server writes it; `None` when this value has no server form (the clock that follows the system).
@@ -42,6 +43,12 @@ pub fn render(s: &Settings, name: &str) -> Option<&'static str> {
             SendMode::CtrlEnterInCode => "code_block_ctrl_enter",
         },
         "show_unread_section" => b(!s.ungroup_unreads),
+        "limit_visible_dms" => match s.dm_shown() {
+            10 => "10",
+            15 => "15",
+            40 => "40",
+            _ => "20",
+        },
         _ => return None,
     })
 }
@@ -71,6 +78,7 @@ pub fn apply(s: &mut Settings, cat: &str, name: &str, value: &str) -> bool {
         ("send_on_ctrl_enter", "true", _) => s.send_mode = SendMode::CtrlEnter,
         ("send_on_ctrl_enter", "code_block_ctrl_enter", _) => s.send_mode = SendMode::CtrlEnterInCode,
         ("show_unread_section", _, Some(f)) => s.ungroup_unreads = !f,
+        ("limit_visible_dms", "10" | "15" | "20" | "40", _) => s.dm_limit = value.parse().unwrap_or(20),
         _ => return false,
     }
     true
@@ -85,6 +93,7 @@ fn restore(s: &mut Settings, prev: &Settings, name: &str) {
         "collapse_previews" => s.hide_inline_images = prev.hide_inline_images,
         "send_on_ctrl_enter" => s.send_mode = prev.send_mode,
         "show_unread_section" => s.ungroup_unreads = prev.ungroup_unreads,
+        "limit_visible_dms" => s.dm_limit = prev.dm_limit,
         _ => {}
     }
 }
@@ -128,6 +137,16 @@ pub fn parse(list: &[Value]) -> Vec<(&'static str, &'static str, String)> {
         }
     }
     found
+}
+
+/// The conversations I closed: `direct_channel_show` (name = the other person's id) and `group_channel_show` (name = the channel id) set to
+/// "false". Only well-formed ids are kept, at most `FLAGS_MAX`.
+pub fn closed_conversations(list: &[Value]) -> HashSet<String> {
+    fn closed(p: &Value) -> Option<&str> {
+        let name = p["name"].as_str()?;
+        (p["value"] == "false" && matches!(p["category"].as_str()?, "direct_channel_show" | "group_channel_show") && safe_id(name).is_ok()).then_some(name)
+    }
+    list.iter().take(SCAN_MAX).filter_map(closed).take(FLAGS_MAX).map(String::from).collect()
 }
 
 /// The settings with the server's values applied (for the categories in `skip`, nothing: a save of ours is still on its way).
@@ -212,6 +231,7 @@ impl App {
     pub fn on_prefs(&mut self, r: Result<Vec<Value>, String>) {
         // a failure is not worth a message: the app keeps what it has, and the next sign-in asks again
         if let Ok(list) = r {
+            self.rows.closed = closed_conversations(&list);
             let skip: HashSet<&str> = self.sp.inflight.iter().copied().chain(self.sp.queued.keys().copied()).collect();
             let new = merged(&self.settings, &list, &skip);
             if new != self.settings {
@@ -305,7 +325,7 @@ mod tests {
                 let mut s = Settings::default();
                 let cat = SYNCED.iter().find(|k| k.1 == name).unwrap().0;
                 let before = render(&s, name);
-                let other = ["true", "false", "compact", "clean", "code_block_ctrl_enter"].iter().find(|v| apply(&mut s, cat, name, v) && render(&s, name) != before).copied().unwrap_or("");
+                let other = ["true", "false", "compact", "clean", "code_block_ctrl_enter", "10", "15"].iter().find(|v| apply(&mut s, cat, name, v) && render(&s, name) != before).copied().unwrap_or("");
                 assert!(!other.is_empty() || flip == 1, "{name}");
                 if !other.is_empty() {
                     assert_eq!(render(&s, name), Some(other));
@@ -392,5 +412,32 @@ mod tests {
         assert_eq!(notify_get(Some(&m), "desktop", LEVELS, "mention"), "all");
         assert_eq!(notify_get(Some(&me(serde_json::json!({"desktop": "bogus"}))), "desktop", LEVELS, "mention"), "mention");
         assert_eq!(notify_get(None, "channel", BOOLS, "true"), "true");
+    }
+
+    #[test]
+    fn closed_conversations_are_read_from_both_preferences_and_hostile_ones_are_ignored() {
+        let id = "a".repeat(26);
+        let list = serde_json::json!([
+            {"category": "direct_channel_show", "name": id, "value": "false"},
+            {"category": "group_channel_show", "name": "b".repeat(26), "value": "false"},
+            {"category": "direct_channel_show", "name": "c".repeat(26), "value": "true"},
+            {"category": "favorite_channel", "name": "d".repeat(26), "value": "false"},
+            {"category": "direct_channel_show", "name": "../x", "value": "false"},
+            {"category": "direct_channel_show", "value": "false"},
+        ]);
+        let got = closed_conversations(list.as_array().unwrap());
+        assert_eq!(got.len(), 2);
+        assert!(got.contains(&id) && got.contains(&"b".repeat(26)));
+    }
+
+    #[test]
+    fn the_dm_limit_is_a_synced_preference_with_allowed_values_only() {
+        let mut s = Settings::default();
+        assert!(apply(&mut s, "sidebar_settings", "limit_visible_dms", "40"));
+        assert_eq!(s.dm_limit, 40);
+        assert!(!apply(&mut s, "sidebar_settings", "limit_visible_dms", "9999"));
+        assert_eq!(s.dm_limit, 40);
+        let new = Settings { dm_limit: 10, ..s };
+        assert_eq!(diff(&s, &new).iter().map(|i| (i.name, i.value.as_str())).collect::<Vec<_>>(), [("limit_visible_dms", "10")]);
     }
 }
