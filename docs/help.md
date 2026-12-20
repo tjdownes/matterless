@@ -192,7 +192,8 @@ Messages are shown formatted: `**bold**`, `*italic*`, `` `code` ``, code blocks,
 
 - **Bold** is drawn brighter rather than heavier, because the app uses one font weight.
 - **Links** open in your browser, only for `http://` and `https://` addresses. Hover over a link to see where it really goes before you click; links to files, programs or anything else are ignored.
-- **Images** in a message appear as links; the app never loads anything from a message by itself.
+- **Images** in the text of a message appear as links; the app never loads anything from a message by itself.
+- **Link previews**: for a link in a message, your server may have fetched a preview (title, description, a picture). The app shows it as a small card under the message: site name, title (a link, opened in your browser like any other), and a few lines of plain text (cleaned, cut short; never formatted). At most 3 previews per message. A linked picture, and the picture of a card, show a **Load preview image** button: nothing is fetched until you click it. The picture is then fetched by *your server* through its own image proxy (`/api/v4/image`), so the other website sees your server and not you. If your server has no image proxy, or the picture is too big (over 8 MB or 4096 pixels) or not a PNG or JPEG, the card stays without a picture. Your choice is kept until you sign out. A link to another message shows a small quote (who, which channel, first line). Bot attachments (colored cards from integrations) are not shown yet.
 
 ## Earlier messages
 
@@ -218,7 +219,7 @@ If the live connection drops (your laptop slept, Wi-Fi changed, the server resta
 
 ## Not supported yet
 
-Downloading and saving received files, an attach button or pasting an image to send one (dropping files works), files in thread replies, pictures that are only linked in message text, custom server emoji (and skin-tone emoji), `@mention` highlighting, `~channel` and `/command` completion, a notification for messages that arrived while you were offline (they do raise the unread badge), working live updates behind a web proxy (normal requests honour it, the live connection does not yet), a dock/taskbar badge, clicking a notification to open the channel, custom status text, multiple servers, a light theme, un-archiving or browsing archived channels, channel roles, and video on systems other than macOS. The plan is tracked in beads (`bd list`).
+Downloading and saving received files, an attach button or pasting an image to send one (dropping files works), files in thread replies, pictures that are only linked in message text (previews the server made for them do show), custom server emoji (and skin-tone emoji), `@mention` highlighting, `~channel` and `/command` completion, a notification for messages that arrived while you were offline (they do raise the unread badge), working live updates behind a web proxy (normal requests honour it, the live connection does not yet), a dock/taskbar badge, clicking a notification to open the channel, custom status text, multiple servers, a light theme, un-archiving or browsing archived channels, channel roles, and video on systems other than macOS. The plan is tracked in beads (`bd list`).
 
 ## Troubleshooting
 

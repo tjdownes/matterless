@@ -8,6 +8,7 @@ mod details;
 mod audio;
 mod commands;
 mod complete;
+mod embeds;
 mod emoji;
 mod favorites;
 mod markdown;
@@ -327,11 +328,14 @@ fn spawn_media_thread(c: Client, out: Out, stop: Arc<AtomicBool>, cache: VideoCa
             }
             let fetch = |key: &Key| match key {
                 Key::Avatar(id) => c.avatar(id),
-                Key::Picture(id) => c.file_preview(id),
+                Key::Picture(id) => match embeds::target_of(id) {
+                    Some(url) => c.proxied_image(url), // a link preview picture: only through the server's image proxy
+                    None => c.file_preview(id),
+                },
                 Key::Video(id) => c.file_bytes(id, video::MAX_PREVIEW_BYTES),
             };
             let fetched = fetch(&key).or_else(|e| {
-                if matches!(key, Key::Video(_)) || is_client_error(e.as_ref()) || is_unauthorized(e.as_ref()) { // a second 30 MB download is not worth it
+                if matches!(key, Key::Video(_)) || matches!(&key, Key::Picture(id) if embeds::target_of(id).is_some()) || is_client_error(e.as_ref()) || is_unauthorized(e.as_ref()) { // a second 30 MB download is not worth it
                     return Err(e);
                 }
                 thread::sleep(std::time::Duration::from_secs(1));
@@ -960,6 +964,9 @@ fn apply_edit(posts: &mut [Post], edited: &Post, pin_locked: bool) -> bool {
         Some(p) => {
             let pin_event = p.message == edited.message && (p.is_pinned != edited.is_pinned || pin_locked);
             if !pin_event {
+                if p.message != edited.message {
+                    p.metadata.embeds = edited.metadata.embeds.clone(); // previews belong to the text they were made for
+                }
                 p.message = edited.message.clone();
                 p.edit_at = p.edit_at.max(edited.edit_at); // edit times only grow: a late copy without one must not clear "(edited)"
             }
@@ -1072,6 +1079,8 @@ struct PostView<'a> {
     video_len: &'a HashMap<String, i64>,
     video_ok: bool,
     seen_files: &'a std::cell::RefCell<Vec<String>>,
+    /// Link preview pictures the user clicked to load this session.
+    previews: &'a std::cell::RefCell<HashSet<String>>,
     /// The message being edited: (post id, text so far, still needs keyboard focus).
     editing: &'a std::cell::RefCell<Option<(String, String, bool)>>,
     /// Ids of the messages I saved.
@@ -1157,7 +1166,7 @@ fn clean_name(name: &str) -> String {
 fn clean_to(name: &str, max: usize) -> String {
     // Control characters and invisible formatting (bidi overrides that make "report\u{202E}fdp.exe" read backwards, zero-width marks,
     // line/paragraph separators) are dropped, and a name is cut to 120 characters so a huge one cannot slow the layout.
-    let invisible = |c: char| matches!(c, '\u{AD}' | '\u{200B}'..='\u{200F}' | '\u{2028}'..='\u{202E}' | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{2069}' | '\u{FEFF}');
+    let invisible = |c: char| matches!(c, '\u{AD}' | '\u{61C}' | '\u{180E}' | '\u{2800}' | '\u{3164}' | '\u{FFA0}' | '\u{FE00}'..='\u{FE0F}' | '\u{FFF9}'..='\u{FFFB}' | '\u{E0000}'..='\u{E007F}' | '\u{200B}'..='\u{200F}' | '\u{2028}'..='\u{202E}' | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{2069}' | '\u{FEFF}');
     let clean: String = name.chars().filter(|c| !c.is_control() && !invisible(*c)).collect();
     if clean.chars().count() > max { format!("{}…", clean.chars().take(max).collect::<String>()) } else { clean }
 }
@@ -1306,6 +1315,7 @@ fn draw_post(ui: &mut egui::Ui, p: &Post, grouped: bool, v: &PostView, ask: &mut
                 });
             }
             draw_files(ui, p, v, &mut action);
+            embeds::draw(ui, p, v);
             draw_reactions(ui, p, v.me, &mut action);
             if threads
                 && let Some(chip) = reply_chip(p)
@@ -1734,6 +1744,7 @@ struct App {
     video_len: HashMap<String, i64>,
     video_ok: bool,
     seen_files: std::cell::RefCell<Vec<String>>,
+    preview_ok: std::cell::RefCell<HashSet<String>>,
     /// The picture shown larger, if any.
     viewer: Option<FileInfo>,
     /// The video player over the window, if open (one video at a time), and the volume it keeps between videos.
@@ -1910,6 +1921,7 @@ impl App {
             video_len: Default::default(),
             video_ok: video::helper_path().is_some(),
             seen_files: Default::default(),
+            preview_ok: Default::default(),
             viewer: None,
             player: None,
             video_prefs: Default::default(),
@@ -2015,6 +2027,7 @@ impl App {
         self.file_last_drawn.clear();
         self.want_files.borrow_mut().clear();
         self.seen_files.borrow_mut().clear();
+        self.preview_ok.borrow_mut().clear();
         self.viewer = None;
         self.player = None; // stops the helper and the sound
         *self.editing.borrow_mut() = None;
@@ -3422,7 +3435,7 @@ impl App {
                 });
                 egui::ScrollArea::vertical().id_salt("thread_scroll").stick_to_bottom(true).auto_shrink(false).show(ui, |ui| {
                     egui::Frame::new().inner_margin(Margin::symmetric(18, 12)).show(ui, |ui| {
-                        let view = PostView { names: &self.names, me: &me_id, md: &self.md, prepared: &self.prepared, avatars: &self.avatars, want_avatars: &self.want_avatars, files: &self.files, want_files: &self.want_files, video_len: &self.video_len, video_ok: self.video_ok, seen_files: &self.seen_files, editing: &self.editing, flags: &self.pins.flags, recent: &self.recent_top, modal_open: sw_open, permalink: permalink::parts(&self.server, self.teams.get(self.team)), reveal: self.jump.as_ref().and_then(|j| j.mark(self.now)) };
+                        let view = PostView { names: &self.names, me: &me_id, md: &self.md, prepared: &self.prepared, avatars: &self.avatars, want_avatars: &self.want_avatars, files: &self.files, want_files: &self.want_files, video_len: &self.video_len, video_ok: self.video_ok, seen_files: &self.seen_files, previews: &self.preview_ok, editing: &self.editing, flags: &self.pins.flags, recent: &self.recent_top, modal_open: sw_open, permalink: permalink::parts(&self.server, self.teams.get(self.team)), reveal: self.jump.as_ref().and_then(|j| j.mark(self.now)) };
                         let mut prev: Option<&Post> = None;
                         for p in th.posts.iter().filter(|p| !p.is_system()) {
                             let grouped = prev.is_some_and(|q| q.user_id == p.user_id && p.create_at.saturating_sub(q.create_at) < 300_000);
@@ -3666,7 +3679,7 @@ impl App {
                 ui.centered_and_justified(|ui| ui.label(RichText::new("Pick a channel to start").size(18.0).color(MUTED)));
                 return;
             }
-            let view = PostView { names: &self.names, me: self.me.as_ref().map_or("", |m| m.id.as_str()), md: &self.md, prepared: &self.prepared, avatars: &self.avatars, want_avatars: &self.want_avatars, files: &self.files, want_files: &self.want_files, video_len: &self.video_len, video_ok: self.video_ok, seen_files: &self.seen_files, editing: &self.editing, flags: &self.pins.flags, recent: &self.recent_top, modal_open: self.switcher.is_some() || self.viewer.is_some() || self.confirm_delete.is_some() || self.picker.is_some() || self.search.is_some() || self.chan_modal() || self.pins_modal() || self.profile_modal() || self.player.is_some(), permalink: permalink::parts(&self.server, self.teams.get(self.team)), reveal: self.jump.as_ref().and_then(|j| j.mark(self.now)) };
+            let view = PostView { names: &self.names, me: self.me.as_ref().map_or("", |m| m.id.as_str()), md: &self.md, prepared: &self.prepared, avatars: &self.avatars, want_avatars: &self.want_avatars, files: &self.files, want_files: &self.want_files, video_len: &self.video_len, video_ok: self.video_ok, seen_files: &self.seen_files, previews: &self.preview_ok, editing: &self.editing, flags: &self.pins.flags, recent: &self.recent_top, modal_open: self.switcher.is_some() || self.viewer.is_some() || self.confirm_delete.is_some() || self.picker.is_some() || self.search.is_some() || self.chan_modal() || self.pins_modal() || self.profile_modal() || self.player.is_some(), permalink: permalink::parts(&self.server, self.teams.get(self.team)), reveal: self.jump.as_ref().and_then(|j| j.mark(self.now)) };
             let me_line = self.my_id().to_string();
             let line = self.unread_state.line;
             let shown = channel_posts(&self.posts);
