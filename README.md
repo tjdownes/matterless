@@ -49,7 +49,10 @@ cargo clippy    # lints
 | `src/details.rs` | Channel details window: header, purpose, members, add and remove people |
 | `src/favorites.rs` | Favorite and muted channels: sidebar sections, mute rules, requests |
 | `src/permalink.rs` | Message links: building, recognising links to this server, jumping to a message |
-| `src/store.rs` | Saved settings (config file) and the saved sign-in (OS keychain; optional development file) |
+| `src/store.rs` | Saved settings (config file, including unsent drafts) and the saved sign-in (OS keychain; optional development file) |
+| `src/text.rs` | Hostile text: removes reordering and hidden characters from names and messages, keeping emoji joiners |
+| `src/drafts.rs` | Drafts kept per channel and thread between switches and restarts (app side; the rules are in `store.rs`) |
+| `src/linkguard.rs` | `@mention` and `~channel` clicks, and the question before opening a link that shows another address than where it goes |
 | `tools/bundle-macos.sh` | Builds the macOS app bundle (icon, bundle id, helper inside) |
 | `src/about.rs` | The logo inside the app (window icon, login screen) and the About window with the legal notices |
 | `src/custom_emoji.rs` | The server's custom emoji: list, on-demand pictures with a bounded cache, name search |
