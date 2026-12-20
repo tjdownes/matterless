@@ -7,7 +7,7 @@
 
 use super::*;
 use serde_json::json;
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
 /// A saved name is at most this many characters and `NAME_BYTES` bytes (file systems count bytes: 255 on most).
@@ -176,13 +176,20 @@ fn flag_set(run: io::Result<std::process::ExitStatus>) -> bool {
 }
 
 /// Mark a file as downloaded from the internet, so macOS Gatekeeper checks it before it runs; true when it is set (always true off macOS).
-/// The program is called by its absolute path and the file name is a separate argument (no `libc` or `xattr` crate is a direct dependency).
+/// The program is called by its absolute path with an empty environment (`PATH=/usr/bin` only: a poisoned `PYTHONPATH` or `DYLD_*` cannot
+/// change what the launcher runs) and the absolute file name as a separate argument.
+/// shortcut: a child process, because the app crate has no unsafe code and `libc::setxattr` needs it; revisit if a safe xattr wrapper is allowed.
 fn quarantine(path: &Path) -> bool {
     if !cfg!(target_os = "macos") {
         return true;
     }
+    if !path.is_absolute() {
+        return false;
+    }
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-    flag_set(std::process::Command::new("/usr/bin/xattr").arg("-w").arg("com.apple.quarantine").arg(quarantine_value(now)).arg(path).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status())
+    let mut c = std::process::Command::new("/usr/bin/xattr");
+    c.env_clear().env("PATH", "/usr/bin").arg("-w").arg("com.apple.quarantine").arg(quarantine_value(now)).arg(path);
+    flag_set(c.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status())
 }
 
 /// Where "Save" puts files.
@@ -276,10 +283,28 @@ fn run_detached(mut cmd: std::process::Command) -> io::Result<()> {
     Ok(())
 }
 
-/// Open a saved file with the system's program, only when its name passes `can_open`. Arguments are an array: no shell is involved.
+/// Does the start of the content fit the extension? Office documents are ZIP files (`PK\x03\x04`) and a PDF begins `%PDF-` (a few readers
+/// accept junk before it, so look in the first KB). Other allow-listed types are not checked here. A file that is something else under
+/// this name (an old binary format, a script) is not handed to the program that its name would pick.
+fn content_fits(name: &str, head: &[u8]) -> bool {
+    match ext_of(&safe_name(name)).as_str() {
+        "docx" | "xlsx" | "pptx" => head.starts_with(b"PK\x03\x04"),
+        "pdf" => head.iter().take(1024).copied().collect::<Vec<u8>>().windows(5).any(|w| w == b"%PDF-"),
+        _ => true,
+    }
+}
+
+/// Open a saved file with the system's program, only when its name passes `can_open` and its content fits that name (`content_fits`).
+/// Arguments are an array: no shell is involved.
 pub fn open_with_system(path: &Path) -> io::Result<()> {
-    if !path.is_absolute() || !can_open(path.file_name().and_then(|n| n.to_str()).unwrap_or("")) {
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+    if !path.is_absolute() || !can_open(name) {
         return Err(io::Error::other("this kind of file is never opened from here"));
+    }
+    let mut head = Vec::new();
+    std::fs::File::open(path).and_then(|f| f.take(4096).read_to_end(&mut head))?;
+    if !content_fits(name, &head) {
+        return Err(io::Error::other("its content does not match its name, so it is not opened from here (Save it instead)"));
     }
     let mut c = if cfg!(target_os = "macos") {
         std::process::Command::new("open")
@@ -793,6 +818,22 @@ mod tests {
             assert!(can_open(&format!("x.{e}")) && can_open(&format!("X.{}", e.to_uppercase())), "{e}");
         }
         assert!(!is_risky("photo.png") && !is_risky("notes.txt"));
+    }
+
+    #[test]
+    fn content_must_fit_the_extension_before_open() {
+        assert!(content_fits("a.docx", b"PK\x03\x04rest") && content_fits("a.XLSX", b"PK\x03\x04") && content_fits("a.pptx", b"PK\x03\x04"));
+        assert!(!content_fits("a.docx", b"\xd0\xcf\x11\xe0old binary word") && !content_fits("a.xlsx", b"#!/bin/sh\n") && !content_fits("a.pptx", b""));
+        assert!(content_fits("a.pdf", b"%PDF-1.7\n") && content_fits("a.pdf", b"junk\n%PDF-1.4") && !content_fits("a.pdf", b"<html>"));
+        assert!(!content_fits("a.pdf", &[vec![b'x'; 1100], b"%PDF-".to_vec()].concat()), "only the first KB is searched");
+        assert!(content_fits("a.png", b"anything") && content_fits("a.txt", b""));
+        // end to end: a file named .docx that is not a ZIP is refused before any program is started
+        let d = tmp();
+        std::fs::create_dir_all(&d).unwrap();
+        let f = d.join("fake.docx");
+        std::fs::write(&f, "#!/bin/sh\necho hi\n").unwrap();
+        assert!(open_with_system(&f).unwrap_err().to_string().contains("does not match"));
+        std::fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]
