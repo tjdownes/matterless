@@ -4,6 +4,12 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+### Message priority, acknowledgements and burn-on-read (spec 071, bead mtl-h3d)
+- The channel message box gets a **Message priority** button (Standard / Important / Urgent, **Request acknowledgement**, and for Urgent **Send persistent notifications**) and a **Burn on read** flame toggle, each hidden when the server does not offer it (read from the client config). The choice shows as chips above the text (each with an x), is sent with the post (`metadata.priority`, or `type: burn_on_read`), is cleared on send, restored when the send fails, and reset when you switch channel. Replies in a thread have neither.
+- Messages show an **IMPORTANT** / **URGENT** tag; one that asks for acknowledgement has an **Acknowledge** button (click again to take it back) and "N acknowledged" with names on hover, kept live by the `post_acknowledgement_*` events.
+- Burn-on-read messages: the reader sees **Click to reveal**, then the text with a countdown and **Burn now**, then it is removed everywhere (channel, thread, Pinned, Saved) when its time runs out, on **Burn now** or on the server's `post_burned` event. The time left is taken from the server's clock and kept as a local deadline (never more than the configured duration), so a wrong computer clock cannot extend it (the text also hides if the wall clock passes it, e.g. after sleep). A message that asks for burn-on-read or priority is refused, not downgraded, when the server stops offering it (priority, acknowledgement, persistent notifications or burn-on-read). Followed-thread rows and link quotes never show a burn-on-read text. A burn-on-read message has no reply, reaction, edit or save; notifications say "New burn-on-read message" and never carry its text. Not tested against a live server.
+- Demo screenshot scenes `priority` and `priority2`.
+
 - **Formatting bar no longer makes the message list bounce**: turning the bar on or off grew or shrank the message box by a whole row in one frame, so the list jumped 36 pt. The bar now opens and folds over 160 ms (instant with Reduce motion), the list stays stuck to the bottom (or, scrolled up, does not move), and a test measures it. Also fixes a small jump of one item spacing at the end of every height-animated fold.
 
 ### Row and section menus (spec 069, beads mtl-yab0.4 and mtl-yab0.5)
