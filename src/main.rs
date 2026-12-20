@@ -2239,6 +2239,9 @@ const SIDEBAR_FOOT: f32 = 86.0;
 const MAX_ANIMATED: usize = 4;
 
 const MAX_POSTS: usize = 500;
+/// Avatars decoded at once, and most new avatar requests in one frame.
+const MAX_AVATARS: usize = 300;
+const NEW_AVATARS: usize = 20;
 /// Attached pictures kept as textures (about 4 MB each at most).
 const MAX_PICTURES: usize = 16;
 
@@ -2280,11 +2283,22 @@ impl Presence {
 struct RowFlags {
     muted: bool,
     draft: bool,
+    /// Picture or icon in front of the name instead of the plain glyph (spec 065).
+    art: Option<RowArt>,
+}
+
+/// What `sidebar_row` needs to paint a row's lead: its kind, and for a direct message the picture (if loaded) and the fallback colour.
+#[derive(Clone, Copy)]
+struct RowArt {
+    lead: icons::Lead,
+    pic: Option<egui::TextureId>,
+    color: Color32,
+    presence: Presence,
 }
 
 /// One 32px sidebar row, painted by hand to match the mock-up. True when clicked.
 fn sidebar_row(ui: &mut egui::Ui, label: &str, glyph: Glyph, active: bool, unread: bool, badge: i64, flags: RowFlags) -> egui::Response {
-    let RowFlags { muted, draft } = flags;
+    let RowFlags { muted, draft, art } = flags;
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::click());
     let presence = match glyph {
         Glyph::Person(Presence::Online) => ", online",
@@ -2293,22 +2307,26 @@ fn sidebar_row(ui: &mut egui::Ui, label: &str, glyph: Glyph, active: bool, unrea
         Glyph::Person(Presence::Offline) => ", offline",
         _ => "",
     };
+    let kind = art.map_or("", |a| a.lead.prefix());
     resp.widget_info(|| {
         let count = if badge > 0 { format!(", {badge} mentions") } else if unread { ", unread".into() } else { String::new() };
-        egui::WidgetInfo::selected(egui::Role::Button, true, active, format!("{label}{presence}{count}{}{}", if muted { ", muted" } else { "" }, if draft { ", draft" } else { "" }))
+        egui::WidgetInfo::selected(egui::Role::Button, true, active, format!("{kind}{label}{presence}{count}{}{}", if muted { ", muted" } else { "" }, if draft { ", draft" } else { "" }))
     });
     let bg = if active { pal().raised } else if resp.hovered() { pal().raised.gamma_multiply(0.5) } else { Color32::TRANSPARENT };
     let p = ui.painter_at(rect);
     p.rect_filled(rect, CornerRadius::same(6), bg);
     let c = rect.left_center() + vec2(18.0, 0.0);
-    match glyph {
-        Glyph::Hash => drop(p.text(c, Align2::CENTER_CENTER, "#", FontId::proportional(15.0), pal().faint)),
-        Glyph::Ring => drop(p.circle_stroke(c, 4.0, Stroke::new(1.5, pal().faint))),
-        Glyph::Dot => drop(p.circle_filled(c, 4.5, pal().faint)),
-        Glyph::Person(Presence::Online) => drop(p.circle_filled(c, 4.5, pal().online)),
-        Glyph::Person(Presence::Away) => drop(p.circle_filled(c, 4.5, pal().away)),
-        Glyph::Person(Presence::Dnd) => drop(p.circle_filled(c, 4.5, pal().busy)),
-        Glyph::Person(Presence::Offline) => drop(p.circle_stroke(c, 4.0, Stroke::new(1.5, pal().faint))),
+    match art {
+        Some(a) => paint_lead(ui, &p, c, a, label, pal().panel.blend(bg), muted), // the dot's ring is the row's colour, opaque
+        None => match glyph {
+            Glyph::Hash => drop(p.text(c, Align2::CENTER_CENTER, "#", FontId::proportional(15.0), pal().faint)),
+            Glyph::Ring => drop(p.circle_stroke(c, 4.0, Stroke::new(1.5, pal().faint))),
+            Glyph::Dot => drop(p.circle_filled(c, 4.5, pal().faint)),
+            Glyph::Person(Presence::Online) => drop(p.circle_filled(c, 4.5, pal().online)),
+            Glyph::Person(Presence::Away) => drop(p.circle_filled(c, 4.5, pal().away)),
+            Glyph::Person(Presence::Dnd) => drop(p.circle_filled(c, 4.5, pal().busy)),
+            Glyph::Person(Presence::Offline) => drop(p.circle_stroke(c, 4.0, Stroke::new(1.5, pal().faint))),
+        },
     }
     let col = if active || (unread && (!muted || badge > 0)) { pal().text } else if muted { pal().faint } else { pal().muted };
     p.text(rect.left_center() + vec2(34.0, 0.0), Align2::LEFT_CENTER, label, FontId::proportional(14.0), col);
@@ -2333,6 +2351,43 @@ fn sidebar_row(ui: &mut egui::Ui, label: &str, glyph: Glyph, active: bool, unrea
         return resp.on_hover_text(what);
     }
     resp
+}
+
+/// A sidebar row's lead (spec 065): a 20 px round picture (initials on a colour until it loads) with the presence dot, a drawn icon,
+/// or the member count of a group. `ring` is the row's colour behind the dot.
+fn paint_lead(ui: &egui::Ui, p: &egui::Painter, c: egui::Pos2, art: RowArt, label: &str, ring: Color32, muted: bool) {
+    let rect = egui::Rect::from_center_size(c, vec2(20.0, 20.0));
+    let ink = if muted { pal().faint.gamma_multiply(0.6) } else { pal().faint };
+    match art.lead {
+        icons::Lead::Icon(i) => icons::paint(p, egui::Rect::from_center_size(c, vec2(16.0, 16.0)), i, ink),
+        icons::Lead::Group(n) => {
+            p.circle_filled(c, 10.0, pal().raised);
+            p.text(c, Align2::CENTER_CENTER, if n > 9 { "9+".to_string() } else { n.to_string() }, FontId::proportional(11.0), ink);
+        }
+        icons::Lead::Person => {
+            match art.pic {
+                Some(t) => egui::Image::new((t, rect.size())).corner_radius(10).tint(if muted { Color32::from_white_alpha(130) } else { Color32::WHITE }).paint_at(ui, rect),
+                None => {
+                    p.circle_filled(c, 10.0, art.color);
+                    p.text(c, Align2::CENTER_CENTER, sidebar_initial(label).encode_utf8(&mut [0; 4]), FontId::proportional(11.0), Color32::from_rgb(0x0d, 0x10, 0x14));
+                }
+            }
+            let dot = rect.right_bottom() - vec2(1.5, 1.5);
+            p.circle_filled(dot, 5.5, ring);
+            match art.presence {
+                Presence::Online => drop(p.circle_filled(dot, 4.0, pal().online)),
+                Presence::Away => drop(p.circle_filled(dot, 4.0, pal().away)),
+                Presence::Dnd => drop(p.circle_filled(dot, 4.0, pal().busy)),
+                Presence::Offline => drop(p.circle_stroke(dot, 3.2, Stroke::new(1.4, pal().faint))),
+            }
+        }
+    }
+}
+
+/// The one letter on a person's circle: the first letter or digit of the name, else its first character (an emoji), else "?".
+fn sidebar_initial(label: &str) -> char {
+    let c = label.chars().find(|c| c.is_alphanumeric()).or_else(|| label.chars().next()).unwrap_or('?');
+    c.to_uppercase().next().unwrap_or(c)
 }
 
 fn section(ui: &mut egui::Ui, title: &str) {
@@ -2533,6 +2588,8 @@ struct App {
     /// Attached pictures by file id; at most `MAX_PICTURES` kept, least recently drawn dropped first.
     files: HashMap<String, PicState>,
     file_last_drawn: HashMap<String, u64>,
+    /// Frame each sidebar avatar was last drawn at (for dropping the least recent textures).
+    avatar_drawn: std::cell::RefCell<HashMap<String, u64>>,
     want_files: std::cell::RefCell<Vec<(String, Want)>>,
     video_len: HashMap<String, i64>,
     video_ok: bool,
@@ -2870,6 +2927,7 @@ impl App {
             avatars: HashMap::new(),
             files: HashMap::new(),
             file_last_drawn: HashMap::new(),
+            avatar_drawn: Default::default(),
             want_files: Default::default(),
             video_len: Default::default(),
             video_ok: video::helper_path().is_some(),
@@ -3044,6 +3102,7 @@ impl App {
         self.known = Default::default();
         self.known_key = (0, 0, 0, 0, 0);
         self.avatars.clear(); // drops the textures
+        self.avatar_drawn.borrow_mut().clear();
         self.files.clear();
         self.video_len.clear();
         self.file_last_drawn.clear();
@@ -3166,6 +3225,19 @@ impl App {
     }
 
     /// Keep at most `MAX_PICTURES` decoded pictures in memory (see `pictures_to_evict`).
+    /// Keep at most MAX_AVATARS decoded avatars: the sidebar's least recently drawn go first (see `pictures_to_evict`; pictures only the
+    /// message list draws carry no stamp and count as drawn now).
+    fn evict_avatars(&mut self) {
+        let drawn = self.avatar_drawn.borrow();
+        let ready: Vec<(String, u64)> = self.avatars.iter().filter(|(_, st)| matches!(st, PicState::Ready(_))).map(|(id, _)| (id.clone(), drawn.get(id).copied().unwrap_or(self.frame))).collect();
+        let drop_ids = pictures_to_evict(&ready, MAX_AVATARS, self.frame, Some(self.my_id()));
+        drop(drawn);
+        for id in drop_ids {
+            self.avatars.remove(&id);
+            self.avatar_drawn.borrow_mut().remove(&id);
+        }
+    }
+
     fn evict_pictures(&mut self) {
         let ready: Vec<(String, u64)> = self.files.iter().filter(|(_, st)| matches!(st, PicState::Ready(_) | PicState::Animated(_))).map(|(id, _)| (id.clone(), self.file_last_drawn.get(id).copied().unwrap_or(0))).collect();
         let viewing = self.viewer.as_ref().map(|f| f.id.as_str());
@@ -5985,12 +6057,14 @@ impl App {
         }
         self.flush_lookups();
         // Ask once for each picture that is not known yet.
-        for id in std::mem::take(&mut *self.want_avatars.borrow_mut()) {
+        // at most NEW_AVATARS a frame: the rest are asked again by the next frame (their rows still lack the picture)
+        for id in std::mem::take(&mut *self.want_avatars.borrow_mut()).into_iter().take(NEW_AVATARS) {
             if let std::collections::hash_map::Entry::Vacant(e) = self.avatars.entry(id.clone()) {
                 e.insert(PicState::Loading);
                 self.cmd(Cmd::Media(Key::Avatar(id)));
             }
         }
+        self.evict_avatars();
         for (id, want) in std::mem::take(&mut *self.want_files.borrow_mut()) {
             if let std::collections::hash_map::Entry::Vacant(e) = self.files.entry(id.clone()) {
                 e.insert(PicState::Loading);
@@ -6168,6 +6242,20 @@ fn main() -> eframe::Result {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sidebar_initial_prefers_letters() {
+        assert_eq!(sidebar_initial("ann"), 'A');
+        assert_eq!(sidebar_initial("😀 bob"), 'B');
+        assert_eq!(sidebar_initial("😀"), '😀');
+        assert_eq!(sidebar_initial(""), '?');
+    }
+
+    #[test]
+    fn avatar_colour_is_stable_per_id() {
+        assert_eq!(avatar_color("abc"), avatar_color("abc"));
+        assert_eq!(avatar_color(""), AVATARS[0]);
+    }
 
     #[test]
     fn initials_from_names_and_usernames() {
