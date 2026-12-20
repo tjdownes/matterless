@@ -1196,7 +1196,12 @@ impl App {
         let ask = teams::icons_to_ask(&self.teams, |id| self.team_icons.get(id).map(|e| e.0));
         self.team_icons.retain(|id, _| self.teams.iter().any(|t| t.id == *id && t.last_team_icon_update > 0));
         for (id, stamp) in ask {
-            self.team_icons.insert(id.clone(), (stamp, PicState::Loading));
+            // a changed icon keeps showing the old picture until the new one arrives (no flicker back to the initials)
+            let state = match self.team_icons.remove(&id) {
+                Some((_, PicState::Ready(old))) => PicState::Ready(old),
+                _ => PicState::Loading,
+            };
+            self.team_icons.insert(id.clone(), (stamp, state));
             self.cmd(Cmd::Media(Key::TeamIcon(id, stamp)));
         }
     }
@@ -3505,6 +3510,7 @@ impl App {
                             _ => None,
                         };
                         ui.painter().rect_filled(rect, CornerRadius::same(10), if active { pal().raised } else { pal().panel });
+                        let hovered = resp.hovered();
                         match icon {
                             Some(tex) => egui::Image::new((tex.id(), rect.size())).corner_radius(10).paint_at(ui, rect),
                             None => {
@@ -3512,7 +3518,9 @@ impl App {
                             }
                         }
                         let p = ui.painter();
-                        p.rect_stroke(rect, CornerRadius::same(10), Stroke::new(1.0, pal().border), StrokeKind::Inside);
+                        // the active team has a 2 px accent ring (with a picture the bar at the left is easy to miss); hover darkens the border
+                        let ring = if active { Stroke::new(2.0, pal().accent) } else if hovered { Stroke::new(1.5, pal().muted) } else { Stroke::new(1.0, pal().border) };
+                        p.rect_stroke(rect, CornerRadius::same(10), ring, StrokeKind::Inside);
                         if active {
                             p.rect_filled(egui::Rect::from_min_size(rect.left_top() + vec2(-10.0, 10.0), vec2(4.0, 20.0)), CornerRadius::same(2), pal().accent);
                         }
@@ -5205,6 +5213,24 @@ mod tests {
                 let on_more = side_hover(&mut app, &ctx, Some(more.center()));
                 assert!(get(&on_more, format!("more {title}")).is_some(), "{title}: the \"…\" vanished under the pointer");
                 assert_eq!(get(&on_more, format!("plus {title}")).is_some(), plus.is_some(), "{title} (categories {categories}): the \"+\" changed when the pointer reached the \"…\"");
+                // keyboard: Tab until the "+" has the focus; the "…" must exist then, and stay when Tab moves on to it
+                if plus.is_some() && !categories {
+                    side_hover(&mut app, &ctx, None);
+                    let tab = |pressed| egui::Event::Key { key: egui::Key::Tab, physical_key: None, pressed, repeat: false, modifiers: egui::Modifiers::NONE };
+                    let mut shown = None;
+                    for n in 0..800 {
+                        icons::SEEN.with(|s| s.borrow_mut().clear());
+                        let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(1280.0, 1800.0))), events: if n % 2 == 0 { vec![tab(true), tab(false)] } else { vec![] }, ..Default::default() }; // (a frame to draw in between)
+                        ctx.run_ui(input, |ui| app.main_ui(ui)).textures_delta.clear();
+                        let seen = icons::SEEN.with(|s| s.borrow().clone());
+                        if get(&seen, format!("focused plus {title}")).is_some() {
+                            shown = Some(seen);
+                            break;
+                        }
+                    }
+                    let seen = shown.unwrap_or_else(|| panic!("Tab never focused the \"+\" of {title}"));
+                    assert!(get(&seen, format!("more {title}")).is_some(), "{title}: the \"…\" is not drawn while the \"+\" has the focus, so Tab cannot reach it");
+                }
                 if let Some(plus) = plus {
                     let on_plus = side_hover(&mut app, &ctx, Some(plus.center()));
                     assert!(get(&on_plus, format!("more {title}")).is_some() && get(&on_plus, format!("plus {title}")).is_some(), "{title}: a button vanished when the pointer reached the \"+\"");
