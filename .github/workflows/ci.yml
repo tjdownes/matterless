@@ -1,0 +1,29 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 TJ Downes
+# Tests, lints and dependency checks on every push and pull request. No secrets are used. Actions are pinned by tag, not by commit.
+name: ci
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - name: FFmpeg for the video helper
+        run: brew install ffmpeg pkgconf
+      - name: Tests
+        run: cargo test --workspace
+        env:
+          PKG_CONFIG_PATH: /opt/homebrew/opt/ffmpeg/lib/pkgconfig
+      - name: Clippy
+        run: cargo clippy --all-targets --workspace -- -D warnings
+        env:
+          PKG_CONFIG_PATH: /opt/homebrew/opt/ffmpeg/lib/pkgconfig
+      - name: Dependency checks
+        run: |
+          cargo install --locked cargo-audit cargo-deny
+          tools/audit.sh
