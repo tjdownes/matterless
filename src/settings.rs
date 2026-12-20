@@ -121,6 +121,9 @@ pub struct Settings {
     /// Inverted, so that the default is on: the plain sidebar (no pictures or icons in front of the names; spec 065).
     #[serde(deserialize_with = "lenient")]
     pub plain_sidebar: bool,
+    /// The four buttons under the team name show a word under each icon (spec 067).
+    #[serde(deserialize_with = "lenient")]
+    pub top_labels: bool,
     /// Collapsed categories of the Admin console's menu, one bit per category (not secret).
     #[serde(deserialize_with = "lenient")]
     pub admin_fold: u16,
@@ -558,6 +561,8 @@ fn sidebar_tab(ui: &mut egui::Ui, s: &mut Settings, o: &mut Outcome) {
         o.changed = true;
     }
     ui.add_space(8.0);
+    o.changed |= ui.checkbox(&mut s.top_labels, "Show text labels on the top buttons").on_hover_text("Off: icons only (Jump to, Threads, Browse channels, Saved messages); hover one for its name.").changed();
+    ui.add_space(8.0);
     o.changed |= ui.checkbox(&mut s.server_categories, "Use my server's sidebar categories (experimental)").changed();
     note(ui, "Shows the categories you set in Mattermost, and writes changes you make here (fold, sort, move, create, rename, delete, order) back to your account on the server. Not yet tested against every server. Off: the app's own grouping, and nothing is read or written.");
     ui.add_space(8.0);
@@ -848,6 +853,7 @@ mod tests {
         assert!(s.text_size == TextSize::Default && !s.still_images);
         let s: Settings = serde_json::from_str(r#"{"text_size":"Large","still_images":true}"#).unwrap();
         assert!(s.text_size.zoom() > 1.0 && s.still_images);
+        assert!(!Settings::default().top_labels); // icons only unless asked
         assert!(!Settings::default().plain_sidebar); // pictures and icons in the sidebar are on by default
         assert!(!Settings::default().ask_before_direct_pictures); // link pictures load by themselves unless the user turns it off
         // one bad value falls back to its own default and leaves the other settings alone

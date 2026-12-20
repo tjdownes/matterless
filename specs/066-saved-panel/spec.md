@@ -25,8 +25,10 @@ The server answer was fine (`GET /users/me/posts/flagged` returns full posts wit
 - **FR-005** Saved shows only posts still marked (`pins.flags`), which gives optimistic unsave and rollback for free. Live `post_edited` and `post_deleted` update both windows; an unpin removes the row from Pinned.
 - **FR-006** Hostile input: ids pass `safe_id` before they are kept; names go through `clean_name`; the query is limited to 200 characters.
 
+- **FR-007** Keys act only while no dialog drawn above the window is open; Delete needs a chosen or clicked message and no focused text field. Undo only exists when an unsave request was sent, saves explicitly, and is dropped once the message is marked again. The list scroll is salted per opening and returns to the top when a filter changes.
+
 ## Out of scope / deferred
 - Highlighting matches inside the drawn text (the row is `draw_post`, which has no highlight hook).
-- Reactions and editing from the window (the quick bar's react buttons do nothing there).
+- Reactions, editing, pinning and deleting from the window: `PostView.lean` hides them (only Save, Reply, Copy text, Copy link remain).
 - Live add of a message saved elsewhere (`preferences_changed`, bead mtl-2u7 stays open for it).
 - Sorting by when saved (Mattermost keeps no such time).

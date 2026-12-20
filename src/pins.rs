@@ -72,11 +72,16 @@ pub struct ListDlg {
     focus_search: bool,
     /// The message I just unsaved here, so one click brings it back.
     undo: Option<String>,
+    /// The list (not the search box) has the keys: set by choosing or clicking a message.
+    list_focus: bool,
+    /// Tells this opening of the window from an earlier one (the scroll position is not carried over), and a filter change scrolls to the top.
+    salt: u64,
+    reset_scroll: bool,
 }
 
 impl ListDlg {
-    fn new(key: String, title: String, saved: bool) -> Self {
-        ListDlg { key, title, saved, posts: vec![], load: Load::Loading, next_page: 0, asking: true, more: false, note: String::new(), f: Filters::default(), rev: 0, cache: None, sel: None, scroll_to: false, heights: HashMap::new(), width: 0.0, offset: 0.0, view_h: 0.0, focus_search: true, undo: None }
+    fn new(key: String, title: String, saved: bool, salt: u64) -> Self {
+        ListDlg { key, title, saved, posts: vec![], load: Load::Loading, next_page: 0, asking: true, more: false, note: String::new(), f: Filters::default(), rev: 0, cache: None, sel: None, scroll_to: false, heights: HashMap::new(), width: 0.0, offset: 0.0, view_h: 0.0, focus_search: true, undo: None, list_focus: false, salt, reset_scroll: false }
     }
 }
 
@@ -114,12 +119,19 @@ pub struct PinState {
     /// Requests in flight, "pin:<id>" and "save:<id>": a second click on the same message waits for the first answer.
     busy: HashSet<String>,
     pinned: Option<ListDlg>,
-    saved: Option<ListDlg>,
+    pub(crate) saved: Option<ListDlg>,
     /// Changes when a saved mark does (the Saved window shows only posts that are still marked).
     rev: u64,
+    /// Windows opened so far.
+    opens: u64,
 }
 
 impl PinState {
+    fn next_open(&mut self) -> u64 {
+        self.opens += 1;
+        self.opens
+    }
+
     pub fn close_lists(&mut self) {
         self.pinned = None;
         self.saved = None;
@@ -199,12 +211,17 @@ impl App {
 
     /// Save the message for myself, or take it back. Shown at once, undone if the server refuses.
     pub fn toggle_save(&mut self, id: String) {
+        let on = !self.pins.flags.contains(&id);
+        self.save_to(id, on);
+    }
+
+    /// Make the message saved (`on`) or not. Returns whether a request was sent: false when it already is so, or a request for it is in flight.
+    fn save_to(&mut self, id: String, on: bool) -> bool {
         let key = format!("save:{id}");
         let me = self.my_id().to_string();
-        if me.is_empty() || self.pins.busy.contains(&key) || safe_id(&id).is_err() {
-            return;
+        if me.is_empty() || self.pins.busy.contains(&key) || safe_id(&id).is_err() || self.pins.flags.contains(&id) == on {
+            return false;
         }
-        let on = !self.pins.flags.contains(&id);
         self.pins.busy.insert(key);
         self.pins.touched.insert(id.clone());
         if on {
@@ -215,6 +232,7 @@ impl App {
         self.row_heights.remove(&id);
         self.pins.rev += 1;
         self.cmd(Cmd::Flag { me, id, on });
+        true
     }
 
     pub fn on_flag_result(&mut self, id: String, on: bool, error: Option<String>) {
@@ -249,14 +267,14 @@ impl App {
     pub fn open_pinned(&mut self) {
         let Some(channel) = self.current.clone() else { return };
         let title = self.channels.iter().find(|c| c.id == channel).map_or_else(|| "this channel".to_string(), |c| clean_name(&self.label(c)));
-        self.pins.pinned = Some(ListDlg::new(channel.clone(), format!("Pinned in {title}"), false));
+        self.pins.pinned = Some(ListDlg::new(channel.clone(), format!("Pinned in {title}"), false, self.pins.next_open()));
         self.cmd(Cmd::PinnedList(channel));
     }
 
     /// My saved messages (sidebar button, Ctrl/Cmd+Shift+S).
     pub fn open_saved(&mut self) {
         let Some(team) = self.team_id().map(str::to_string) else { return };
-        self.pins.saved = Some(ListDlg::new(team.clone(), "Saved messages".into(), true));
+        self.pins.saved = Some(ListDlg::new(team.clone(), "Saved messages".into(), true, self.pins.next_open()));
         self.load_flags();
         self.cmd(Cmd::SavedList { team, page: 0 });
     }
@@ -314,6 +332,7 @@ impl App {
         if d.cache.as_ref().is_some_and(|c| c.key == key) {
             return;
         }
+        d.reset_scroll |= d.cache.as_ref().is_some_and(|c| c.key.0 != key.0);
         let chans: HashMap<&str, String> = self.channels.iter().map(|c| (c.id.as_str(), clean_name(&self.label(c)))).collect();
         let author = |p: &Post| self.names.get(&p.user_id).map(|n| clean_name(n)).unwrap_or_default();
         let channel = |p: &Post| chans.get(p.channel_id.as_str()).cloned().unwrap_or_default();
@@ -338,18 +357,24 @@ impl App {
 
     /// The view the messages are drawn with (the same as the main list, without in-place video and with the keys left to the window).
     fn list_view(&self) -> PostView<'_> {
-        view_of!(self, true, false, None)
+        PostView { lean: true, ..view_of!(self, false, false, None) }
     }
 
     /// Draw the pinned and saved windows. Returns the picture and the video a click asked to open (the caller shows them above this window).
     pub fn pins_ui(&mut self, ui: &mut egui::Ui) -> (Option<FileInfo>, Option<FileInfo>) {
         let mut media = (None, None);
+        // the keys belong to this window only while nothing that is drawn above it is open
+        let top = !(self.pickers > 0 || self.link_ask.is_some() || self.picker.is_some() || self.viewer.is_some() || self.confirm_delete.is_some() || self.chan_modal() || self.player.is_some() || self.yt.is_some() || self.files_modal() || self.threads_modal() || self.profile_modal() || self.notif_modal() || self.settings_modal() || self.admin_modal() || self.switcher.is_some() || self.search.is_some());
+        let both = self.pins.pinned.is_some() && self.pins.saved.is_some();
         for saved in [false, true] {
             let Some(mut d) = (if saved { self.pins.saved.take() } else { self.pins.pinned.take() }) else { continue };
             self.refresh(&mut d);
+            if d.undo.as_ref().is_some_and(|id| self.pins.flags.contains(id)) {
+                d.undo = None; // saved again (here, elsewhere, or the unsave was refused)
+            }
             let mut out = Out::default();
             let title = d.title.clone();
-            let (closed, _) = settings::shell_sized(ui, if saved { "saved-list" } else { "pinned-list" }, &title, egui::vec2(1000.0, 760.0), |ui, _| self.panel(ui, &mut d, &mut out));
+            let (closed, _) = settings::shell_sized(ui, if saved { "saved-list" } else { "pinned-list" }, &title, egui::vec2(1000.0, 760.0), |ui, _| self.panel(ui, &mut d, top && !(both && !saved), &mut out));
             for id in std::mem::take(&mut out.ask) {
                 self.lookup(&id);
             }
@@ -357,7 +382,7 @@ impl App {
                 self.status = s.into();
             }
             let mut keep_open = !closed;
-            let mut act = out.act.take();
+            let act = out.act.take();
             for a in out.actions {
                 if a.image.is_some() || a.video.is_some() {
                     media = (a.image, a.video);
@@ -365,15 +390,11 @@ impl App {
                 if let Some((id, name, open)) = a.file {
                     self.file_action(&id, &name, open);
                 }
-                if let Some(root) = a.thread {
-                    act = d.posts.iter().find(|p| thread_root(p) == root).map(|p| Act::Thread(p.id.clone(), p.channel_id.clone(), root));
-                }
                 if let Some(id) = a.save {
-                    d.undo = (saved && self.pins.flags.contains(&id)).then(|| id.clone());
-                    self.toggle_save(id);
-                }
-                if let Some(id) = a.pin {
-                    self.toggle_pin(id);
+                    let was = self.pins.flags.contains(&id);
+                    if self.save_to(id.clone(), !was) && saved && was {
+                        d.undo = Some(id);
+                    }
                 }
                 if let Some(id) = a.profile {
                     self.open_profile(id);
@@ -393,12 +414,16 @@ impl App {
                     }
                 }
                 Some(Act::Unsave(id)) => {
-                    d.undo = Some(id.clone());
-                    self.toggle_save(id);
+                    if self.save_to(id.clone(), false) {
+                        d.undo = Some(id);
+                    }
                 }
                 Some(Act::Undo) => {
-                    if let Some(id) = d.undo.take() {
-                        self.toggle_save(id);
+                    // kept while the request for this message is still in flight, so the click is not lost
+                    if let Some(id) = d.undo.clone()
+                        && (self.pins.flags.contains(&id) || self.save_to(id, true))
+                    {
+                        d.undo = None;
                     }
                 }
                 Some(Act::More | Act::Retry) if keep_open => {
@@ -418,18 +443,18 @@ impl App {
     }
 
     /// The inside of one window: search and filters on top, the messages, then the hints and paging.
-    fn panel(&self, ui: &mut egui::Ui, d: &mut ListDlg, out: &mut Out) {
+    fn panel(&self, ui: &mut egui::Ui, d: &mut ListDlg, top: bool, out: &mut Out) {
         let search_id = ui.make_persistent_id("list-search");
         let focused = ui.memory(|m| m.focused());
         let nothing_focused = focused.is_none();
-        let keys_free = nothing_focused || focused == Some(search_id);
-        let cmd_f = ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::F));
+        let keys_free = top && (nothing_focused || focused == Some(search_id));
+        let cmd_f = top && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::F));
         let Some(cache) = d.cache.take() else { return };
         let rows = cache.rows.clone();
         let ready = matches!(d.load, Load::Ready);
         // keys: Up and Down choose, Enter jumps, Delete takes a message out of Saved
         if ready && keys_free && !rows.is_empty() {
-            let (dn, up, go, del) = ui.input_mut(|i| (i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown), i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp), i.consume_key(egui::Modifiers::NONE, egui::Key::Enter), nothing_focused && (i.consume_key(egui::Modifiers::NONE, egui::Key::Delete) || i.consume_key(egui::Modifiers::NONE, egui::Key::Backspace))));
+            let (dn, up, go, del) = ui.input_mut(|i| (i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown), i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp), i.consume_key(egui::Modifiers::NONE, egui::Key::Enter), nothing_focused && d.list_focus && i.consume_key(egui::Modifiers::NONE, egui::Key::Delete)));
             let pos = d.sel.as_ref().and_then(|s| rows.iter().position(|&i| d.posts[i].id == *s));
             let step = dn as i32 - up as i32;
             if step != 0 {
@@ -437,6 +462,7 @@ impl App {
                 if pos != Some(to) {
                     d.sel = Some(d.posts[rows[to]].id.clone());
                     d.scroll_to = true;
+                    d.list_focus = true;
                 }
             }
             if let Some(id) = pos.map(|p| d.posts[rows[p]].id.clone()) {
@@ -455,6 +481,9 @@ impl App {
                 let r = ui.add(egui::TextEdit::singleline(&mut d.f.query).id(search_id).hint_text("Search text, people, channels, file names").char_limit(QUERY_CHARS).desired_width(w));
                 if std::mem::take(&mut d.focus_search) || cmd_f {
                     r.request_focus();
+                }
+                if r.has_focus() {
+                    d.list_focus = false;
                 }
                 ui.label(RichText::new(count).color(pal().faint));
             });
@@ -501,6 +530,9 @@ impl App {
                     if ui.button("Try again").clicked() {
                         out.act = Some(Act::Retry);
                     }
+                }
+                Load::Ready if cache.total == 0 && d.more => {
+                    ui.label(RichText::new("No saved messages loaded yet. Use Load more below.").color(pal().faint));
                 }
                 Load::Ready if cache.total == 0 => {
                     ui.label(RichText::new(if d.saved { "No saved messages. Hover a message and click Save." } else { "No pinned messages in this channel." }).color(pal().faint));
@@ -555,8 +587,11 @@ impl App {
             y += d.heights.get(&d.posts[i].id).copied().unwrap_or(EST_ROW);
         }
         tops.push(y);
-        let mut area = egui::ScrollArea::vertical().id_salt("list-scroll").auto_shrink([false, false]).max_height(height);
-        if std::mem::take(&mut d.scroll_to)
+        let mut area = egui::ScrollArea::vertical().id_salt(("list-scroll", d.salt)).auto_shrink([false, false]).max_height(height);
+        if std::mem::take(&mut d.reset_scroll) {
+            area = area.vertical_scroll_offset(0.0);
+            d.offset = 0.0;
+        } else if std::mem::take(&mut d.scroll_to)
             && let Some(at) = d.sel.as_ref().and_then(|s| rows.iter().position(|&i| d.posts[i].id == *s))
         {
             let (top, bottom) = (tops[at], tops[at + 1]);
@@ -579,8 +614,15 @@ impl App {
                 let rect = self.post_row(ui, p, &view, selected, d.saved, out);
                 if ui.input(|i| i.pointer.primary_clicked()) && ui.rect_contains_pointer(rect) {
                     d.sel = Some(p.id.clone());
+                    d.list_focus = true;
                 }
-                d.heights.insert(p.id.clone(), ui.cursor().top() - y0);
+                let h = ui.cursor().top() - y0;
+                match d.heights.get_mut(&p.id) {
+                    Some(old) => *old = h,
+                    None => {
+                        d.heights.insert(p.id.clone(), h);
+                    }
+                }
             }
             ui.add_space((tops[rows.len()] - tops[end]).max(0.0));
         });
@@ -599,7 +641,11 @@ impl App {
             let chan = self.channels.iter().find(|c| c.id == p.channel_id).map_or_else(|| "another channel".to_string(), |c| clean_name(&self.label(c)));
             let time = when(p.create_at).map(|d| settings::format_date_time(&d, self.settings.is_12h(&self.lang), true)).unwrap_or_default();
             ui.label(RichText::new(format!("{chan}  ·  {time}")).size(11.5).color(pal().faint));
-            out.actions.push(ui.push_id(("list-post", &p.id), |ui| draw_post(ui, p, false, view, &mut out.ask, true)).inner);
+            let mut a = ui.push_id(("list-post", &p.id), |ui| draw_post(ui, p, false, view, &mut out.ask, true)).inner;
+            if let Some(root) = a.thread.take() {
+                out.act = Some(Act::Thread(p.id.clone(), p.channel_id.clone(), root)); // this message's own thread
+            }
+            out.actions.push(a);
             ui.horizontal(|ui| {
                 let link = |ui: &mut egui::Ui, text: &str, tip: &str| ui.add(egui::Button::new(RichText::new(text).size(12.0).color(pal().accent)).frame(false)).on_hover_text(tip).clicked();
                 if link(ui, "Jump to message", "Show it in its channel") {
