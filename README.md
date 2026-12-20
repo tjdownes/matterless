@@ -57,7 +57,7 @@ To see the real layout without a server, run the demo and take a picture of it: 
 | `src/proto.rs` | The messages between threads: `Cmd` (UI to worker), `Evt` (worker and WebSocket to UI), `Key` (a picture to fetch) |
 | `src/api.rs` | Mattermost REST and WebSocket client, data types |
 | `src/markdown.rs` | Message formatting: markdown, emoji, safe links |
-| `src/channels.rs`, `src/commands.rs`, `src/complete.rs` | Browse/create/join channels; slash commands; `@` `~` `:` `/` completion |
+| `src/channels.rs`, `src/commands.rs`, `src/complete.rs` | Browse/create/join channels and the sidebar "+" menus; slash commands; `@` `~` `:` `/` completion |
 | `src/picker.rs`, `src/pins.rs`, `src/profile.rs`, `src/threads.rs`, `src/unread.rs` | Emoji picker, pinned and saved windows (`src/savedlist.rs`: their search, filter and paging rules), profile card, threads view, unread line and counts |
 | `url-handler/` | macOS open-URL Apple event receiver for `mattermost://` links (the only crate with unsafe code) |
 | `src/extlink.rs` | accept rules and the pending slot for such links |

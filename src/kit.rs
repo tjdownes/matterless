@@ -200,6 +200,37 @@ pub fn switch_row(ui: &mut egui::Ui, label: &str, desc: &str, on: &mut bool) -> 
     r
 }
 
+/// One of a few exclusive options as a row: a radio circle, the label, a description under it. The whole row is the hit area.
+pub fn radio_row(ui: &mut egui::Ui, on: bool, label: &str, desc: &str) -> Response {
+    let p = pal();
+    let w = ui.available_width();
+    let text_w = w - 20.0 - sp::S3;
+    let title = ui.painter().layout(label.into(), FontId::proportional(14.0), p.text, text_w);
+    let sub = ui.painter().layout(desc.into(), FontId::proportional(CAPTION), p.muted, text_w);
+    let h = title.size().y + sub.size().y + 2.0 + 2.0 * sp::S2;
+    let (rect, r) = ui.allocate_exact_size(vec2(w, h), Sense::click());
+    r.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, on, format!("{label}, {desc}")));
+    if ui.is_rect_visible(rect) {
+        let g = ui.painter();
+        if r.hovered() {
+            g.rect_filled(rect.expand2(vec2(sp::S2, 0.0)), RADIUS, p.strong.gamma_multiply(0.07));
+        }
+        let c = egui::pos2(rect.left() + 10.0, rect.top() + sp::S2 + title.size().y / 2.0);
+        g.circle_stroke(c, 8.0, Stroke::new(1.5, if on { p.accent } else { p.border_strong }));
+        if on {
+            g.circle_filled(c, 4.5, p.accent);
+        }
+        let x = rect.left() + 20.0 + sp::S3;
+        let sub_y = rect.top() + sp::S2 + title.size().y + 2.0;
+        g.galley(egui::pos2(x, rect.top() + sp::S2), title, p.text);
+        g.galley(egui::pos2(x, sub_y), sub, p.muted);
+        if r.has_focus() {
+            g.rect_stroke(rect.shrink(1.0), RADIUS, Stroke::new(2.0, p.accent), egui::StrokeKind::Inside);
+        }
+    }
+    r
+}
+
 /// 2 to 4 exclusive options in one raised capsule. Returns whether the value changed.
 pub fn segmented<T: PartialEq + Copy>(ui: &mut egui::Ui, value: &mut T, options: &[(T, &str)]) -> bool {
     let p = pal();
