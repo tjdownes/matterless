@@ -18,6 +18,7 @@ mod notify;
 mod player;
 mod recent;
 mod permalink;
+mod picker;
 mod pins;
 mod profile;
 mod unread;
@@ -890,6 +891,9 @@ fn theme(ctx: &egui::Context) {
     v.selection.bg_fill = ACCENT.gamma_multiply(0.35);
     v.widgets.noninteractive.fg_stroke.color = TEXT;
     v.widgets.noninteractive.bg_stroke = Stroke::new(1.0, BORDER);
+    // egui grows a hovered or pressed button by a pixel all round: on the small reaction chips that reads as the layout shifting
+    v.widgets.hovered.expansion = 0.0;
+    v.widgets.active.expansion = 0.0;
     ctx.set_visuals(v);
     ctx.all_styles_mut(|s| s.url_in_tooltip = true); // hovering a link shows where it really goes
 }
@@ -1166,8 +1170,6 @@ impl ReactionTracker {
     }
 }
 
-/// The emoji people reach for first (names as Mattermost and gemoji know them).
-const COMMON_REACTIONS: [&str; 16] = ["+1", "heart", "smile", "tada", "joy", "open_mouth", "cry", "pray", "eyes", "white_check_mark", "x", "fire", "100", "clap", "thinking", "rocket"];
 
 /// Show new text for a post right away (before the server has confirmed it).
 fn set_message(posts: &mut [Post], id: &str, text: &str) {
@@ -1481,7 +1483,15 @@ fn draw_post(ui: &mut egui::Ui, p: &Post, grouped: bool, v: &PostView, ask: &mut
             draw_reactions(ui, p, v, ask, &mut action);
             if threads
                 && let Some(chip) = reply_chip(p)
-                    && ui.add(egui::Label::new(RichText::new(chip).size(12.0).color(ACCENT)).sense(Sense::click())).clicked()
+                    && {
+                        let r = ui.add(egui::Label::new(RichText::new(chip).size(12.0).color(ACCENT)).sense(Sense::click()));
+                        if r.hovered() {
+                            // it is a link: hand cursor and an underline
+                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                            ui.painter().hline(r.rect.x_range(), r.rect.bottom() - 1.0, Stroke::new(1.0, ACCENT));
+                        }
+                        r.on_hover_text("Open the thread").clicked()
+                    }
                 {
                     open = Some(thread_root(p).to_string());
                 }
@@ -1704,8 +1714,6 @@ const MAX_ANIMATED: usize = 4;
 const MAX_POSTS: usize = 500;
 /// Attached pictures kept as textures (about 4 MB each at most).
 const MAX_PICTURES: usize = 16;
-/// Custom emoji pictures the picker asks for at once.
-const CUSTOM_SHOWN: usize = 48;
 
 fn when(ms: i64) -> Option<chrono::DateTime<Local>> {
     Local.timestamp_millis_opt(ms).single()
@@ -2377,82 +2385,6 @@ impl App {
             self.row_heights.remove(&r.post_id); // chips change the row's height
         }
     }
-
-    /// The emoji picker: common ones, or a search over every standard emoji by name. Choosing one toggles my reaction.
-    fn show_picker(&mut self, ui: &mut egui::Ui) {
-        let Some((post, mut query, mut needs_focus)) = self.picker.take() else { return };
-        let mut chosen: Option<String> = None;
-        if needs_focus && self.custom.retry() {
-            self.cmd(Cmd::CustomEmoji); // the list failed earlier: try again now that someone looks at it
-        }
-        let custom = &self.custom;
-        let resp = egui::Modal::new(ui.make_persistent_id("emoji_picker"))
-            .frame(egui::Frame::new().fill(PANEL).stroke(Stroke::new(1.0, BORDER)).corner_radius(12).inner_margin(Margin::same(14)))
-            .show(ui.ctx(), |ui| {
-                ui.label(RichText::new("Add a reaction").strong().size(15.0));
-                let r = ui.add(egui::TextEdit::singleline(&mut query).hint_text("Search emoji by name").desired_width(320.0));
-                if std::mem::take(&mut needs_focus) {
-                    r.request_focus();
-                }
-                let q = query.trim().trim_matches(':').to_lowercase();
-                let list: Vec<&'static emoji::Emoji> = if q.is_empty() {
-                    COMMON_REACTIONS.iter().filter_map(|n| emoji::lookup(n)).collect()
-                } else {
-                    emoji::search(&q, 80)
-                };
-                ui.add_space(6.0);
-                egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
-                    ui.set_width(320.0);
-                    ui.horizontal_wrapped(|ui| {
-                        for e in list {
-                            let name = e.send.clone();
-                            if ui.add(egui::Button::new(RichText::new(e.glyph.as_str()).size(22.0)).frame(false).min_size(vec2(34.0, 34.0))).on_hover_text(format!(":{name}:")).clicked() {
-                                chosen = Some(name.to_string());
-                            }
-                        }
-                    });
-                    // the server's own emoji: the first few, or the name search hits (at most CUSTOM_SHOWN pictures are asked for)
-                    let found = if q.is_empty() { custom.first(CUSTOM_SHOWN) } else { custom.search(&q, CUSTOM_SHOWN) };
-                    if !found.is_empty() || custom.error().is_some() || (custom.loading() && q.is_empty()) {
-                        ui.add_space(6.0);
-                        ui.label(RichText::new("Custom").size(12.0).color(MUTED));
-                    }
-                    if let Some(e) = custom.error() {
-                        ui.label(RichText::new(format!("Custom emoji could not be loaded: {}", clean_name(e))).size(11.0).color(FAINT));
-                    } else if custom.loading() && q.is_empty() {
-                        ui.label(RichText::new("Loading...").size(11.0).color(FAINT));
-                    }
-                    ui.horizontal_wrapped(|ui| {
-                        for e in found {
-                            let tip = format!(":{}:", e.name);
-                            let btn = match custom.texture(&e.name) {
-                                Some(t) => {
-                                    let (w, h) = media::fit_size(t.resolution()[0] as i64, t.resolution()[1] as i64, 26.0, 26.0);
-                                    egui::Button::image(egui::Image::new(t).fit_to_exact_size(vec2(w, h)))
-                                }
-                                None => egui::Button::new(RichText::new("…").size(14.0).color(FAINT)), // loading, or no picture (an animated GIF): hover shows the name
-                            };
-                            if ui.add(btn.frame(false).min_size(vec2(34.0, 34.0))).on_hover_text(tip).clicked() {
-                                chosen = Some(e.name.clone());
-                            }
-                        }
-                    });
-                });
-                if q.is_empty() {
-                    ui.label(RichText::new("Type to search every emoji").size(11.0).color(FAINT));
-                }
-            });
-        match chosen {
-            Some(name) if valid_emoji_name(&name) => self.toggle_reaction(post, name),
-            Some(_) => self.status = "That emoji cannot be used as a reaction.".into(),
-            None if resp.should_close() => {}
-            None => self.picker = Some((post, query, needs_focus)),
-        }
-        if self.custom.has_wants() {
-            ui.ctx().request_repaint(); // the pictures are asked for after this frame; make sure there is one
-        }
-    }
-
     fn show_delete_confirm(&mut self, ui: &mut egui::Ui) {
         let Some(id) = self.confirm_delete.clone() else { return };
         let mut decision = None;
@@ -4504,10 +4436,11 @@ mod tests {
         assert!(apply_reaction(&mut posts, &r, false));
         assert!(posts[0].metadata.reactions.is_empty());
         assert!(!apply_reaction(&mut posts, &reaction("me", "nobody", "x"), true)); // not in this list
-        // the picker's first row only offers emoji this app can show and Mattermost can accept
-        for name in COMMON_REACTIONS {
-            assert!(emoji::lookup(name).is_some(), "{name}");
-            assert!(valid_emoji_name(name), "{name}");
+        // everything the picker offers can be shown and sent
+        for g in 0..emoji::GROUPS.len() {
+            for e in emoji::in_group(g) {
+                assert!(valid_emoji_name(&e.send), "{}", e.send);
+            }
         }
     }
 
