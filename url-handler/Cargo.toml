@@ -1,0 +1,12 @@
+[package]
+name = "url-handler"
+version = "0.3.0"
+edition = "2024"
+description = "macOS Apple-event (kAEGetURL) receiver for matterless; the only crate with unsafe code"
+license = "GPL-3.0-or-later"
+publish = false
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# both already in the tree through winit/eframe (MIT or Apache-2.0)
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = ["alloc", "NSObject", "NSString"] }

@@ -9,9 +9,10 @@ publish = false
 
 # video-helper needs FFmpeg to build, so it is a separate crate: `cargo build` of the app never needs it
 [workspace]
-members = ["video-helper"]
+members = ["video-helper", "url-handler"]
 
 [dependencies]
+url-handler = { path = "url-handler" } # macOS: links opened from outside the app (spec 056); the only crate with unsafe code
 cpal = "0.18.2" # sound output for the video player (Apache-2.0); no optional backends
 chrono = { version = "0.4.46", default-features = false, features = ["clock"] }
 dirs = "7.0.0"
