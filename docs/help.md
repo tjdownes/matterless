@@ -67,6 +67,10 @@ You get a desktop notification when someone sends you a direct or group message 
 
 Not mirrored from the server: `@channel`/`@here`, custom keywords, per-channel mute. On macOS, notifications from the development build (`cargo run`) are attributed to Finder, because the app has no bundle identity yet; a packaged app will carry its own name and icon. If notifications are blocked or unavailable, nothing appears and the app is otherwise unaffected. On Linux, message text is shown as plain text, never as links or formatting.
 
+## Searching messages
+
+Press **Ctrl+Shift+F** (**Cmd+Shift+F** on a Mac), type what you are looking for and press **Enter**. Results (up to 50, newest first) show the channel, who wrote it, when, and the start of the message. Click one to open its channel (it does not yet scroll to the message). The server understands: `"exact phrase"`, `-word` (leave out), `from:name`, `in:channel-name`, `on:2026-12-19`, `before:2026-12-19` and `after:2026-12-19`. Only channels you are a member of in the current team are searched. **Esc** or a click outside the window closes it. `in:` takes the channel's short name (the part in its address), so a display name with spaces will not match. Press Enter again to repeat a search, for example after an error.
+
 ## Video previews
 
 To show a video's poster frame, matterless downloads the whole file automatically (at most 16 MB; larger videos stay file lines) as soon as the message is on screen and decodes one frame in a separate helper program, `video-helper`, which runs in a macOS sandbox with no access to your files or the network, one helper per video, with a 20 second limit and a memory limit (the helper is stopped above 1.5 GB). If the helper is not installed next to the app, or the video is damaged, too big or in an unsupported format (allowed: MP4/MOV/WebM/MKV with H.264, HEVC, VP8, VP9 or AV1), you just see the plain file line. To build the helper (needs FFmpeg, for example `brew install ffmpeg`): `export PKG_CONFIG_PATH=/opt/homebrew/opt/ffmpeg/lib/pkgconfig; cargo build -p video-helper`. Video previews work on macOS only for now.

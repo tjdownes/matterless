@@ -149,6 +149,13 @@ struct PostList {
     posts: HashMap<String, Post>,
 }
 
+/// The posts of a search answer in the server's order (newest first), without the ones it listed but did not send.
+fn newest_first(mut l: PostList) -> Vec<Post> {
+    let mut out: Vec<Post> = l.order.iter().filter_map(|id| l.posts.remove(id)).collect();
+    out.truncate(50);
+    out
+}
+
 /// The server sends `order` newest-first; the UI wants oldest-first.
 pub fn oldest_first(body: &str) -> R<Vec<Post>> {
     let mut l: PostList = serde_json::from_str(body)?;
@@ -267,6 +274,13 @@ impl Client {
     pub fn mark_read(&self, channel: &str) -> R<()> {
         let _: Value = self.post("/channels/members/me/view", json!({"channel_id": channel}))?;
         Ok(())
+    }
+
+    /// Posts matching `terms` in the team's channels I can see, newest first, at most 50. The server understands `from:`, `in:`, `on:`,
+    /// `before:`, `after:`, quotes and `-` (exclude) itself.
+    pub fn search_posts(&self, team: &str, terms: &str) -> R<Vec<Post>> {
+        let l: PostList = self.post(&format!("/teams/{}/posts/search", safe_id(team)?), json!({"terms": terms, "is_or_search": false, "per_page": 50}))?;
+        Ok(newest_first(l))
     }
 
     pub fn search_users(&self, term: &str) -> R<Vec<Me>> {
@@ -722,6 +736,18 @@ mod tests {
         assert!(n("https://chat.example.com/?x=1").is_err());
         assert!(n("https://chat.example.com/#f").is_err());
         assert!(n("").is_err());
+    }
+
+    #[test]
+    fn search_results_keep_the_servers_order_skip_unsent_posts_and_are_capped() {
+        let p = |id: &str| format!(r#""{id}":{{"id":"{id}","channel_id":"c","user_id":"u","message":"m","create_at":1}}"#);
+        let body = format!(r#"{{"order":["b","gone","a"],"posts":{{{},{}}}}}"#, p("a"), p("b"));
+        let l: super::PostList = serde_json::from_str(&body).unwrap();
+        assert_eq!(super::newest_first(l).iter().map(|x| x.id.as_str()).collect::<Vec<_>>(), ["b", "a"]);
+        let ids: Vec<String> = (0..80).map(|i| format!("p{i}")).collect();
+        let body = format!(r#"{{"order":{},"posts":{{{}}}}}"#, serde_json::to_string(&ids).unwrap(), ids.iter().map(|i| p(i)).collect::<Vec<_>>().join(","));
+        assert_eq!(super::newest_first(serde_json::from_str(&body).unwrap()).len(), 50);
+        assert!(super::newest_first(serde_json::from_str(r#"{"order":[],"posts":{}}"#).unwrap()).is_empty());
     }
 
     #[test]
