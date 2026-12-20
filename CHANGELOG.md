@@ -7,7 +7,7 @@ All notable changes. Newest first. Update this in every commit that changes beha
 ### Added (desktop integration, spec 043)
 - **Dock badge (macOS)**: the Dock icon shows the number of unread mentions (`99+` past 99), or a dot when only unread messages wait, and clears at sign-out. Uses `objc2`, `objc2-app-kit` and `objc2-foundation` (MIT or Apache-2.0, already in the tree through winit); the app crate has no `unsafe`. Other systems: nothing.
 - **Clicking a notification opens its channel** and brings the window forward (macOS; notify-rust reports a click there only). Other systems show the notification as before.
-- **`mattermost://` links**: a `mattermost://host/team/channels/name` or `.../pl/<post>` link in a message opens in the app when `host` is the server you are signed in to (same checks as an https link: host, port, path). A link for another host is not opened and the status line says so. The macOS bundle now declares the `mattermost` scheme in its Info.plist, but opening such a link from outside the app does not do anything yet (see spec 043).
+- **`mattermost://` links**: a `mattermost://host/team/channels/name` or `.../pl/<post>` link in a message opens in the app when `host` is the server you are signed in to (same checks as an https link: host, port, path). A link for another host is not opened and the status line says so. The macOS bundle does not register the scheme (that waits for a handler for links opened from outside the app, see spec 043), so the official Mattermost Desktop keeps its links.
 
 ### Changed (connection notice and hidden window)
 - The amber banner now shows after 3 failed reconnect attempts in a row, and reads "Connection lost, retrying…" (a one-off blip no longer flashes it). It goes away when the link is back.

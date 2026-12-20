@@ -126,7 +126,7 @@ pub fn take_foreign(ctx: &egui::Context, server: &str) -> Option<String> {
 fn foreign_note(server: &str, url: &str) -> String {
     let host: String = url[MM_SCHEME.len()..].split(['/', '?', '#']).next().unwrap_or("").chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | ':')).take(60).collect();
     let this = Url::parse(server).ok().and_then(|u| u.host_str().map(String::from)).unwrap_or_default();
-    if host.is_empty() {
+    if host.is_empty() || this.is_empty() || host.eq_ignore_ascii_case(&this) {
         "That mattermost:// link is not one this app can open.".into()
     } else {
         format!("That link is for {host}, not {this}: mattermost:// links open only for the server you are signed in to.")
@@ -452,6 +452,8 @@ mod tests {
         assert!(note.contains("evil.example") && note.contains("chat.example.com"), "{note}");
         assert_eq!(ctx.output(|o| o.commands.len()), 1); // the https link stays for the usual filter
         assert!(take_foreign(&ctx, S).is_none());
+        assert!(foreign_note(S, "mattermost://chat.example.com/x").contains("not one this app can open")); // our own host: no "for X, not X"
+        assert!(foreign_note("", "mattermost://a.example/x").contains("not one this app can open"));
         assert!(foreign_note(S, "mattermost://<b>x</b>/").contains("bx") && !foreign_note(S, "mattermost://<b>x</b>/").contains('<'));
     }
 

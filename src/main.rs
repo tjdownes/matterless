@@ -188,7 +188,7 @@ enum Evt {
     /// Live connection attempts in a row that failed (0 = it is up).
     Retry(u32),
     /// A desktop notification was clicked: open this channel and bring the window forward.
-    OpenChannel(String),
+    OpenChannel { user: String, channel: String },
     /// A batch of name lookups failed (offline, timeout): ask again later.
     NamesFailed(Vec<String>),
     Me(Me),
@@ -1039,6 +1039,11 @@ fn pick_channel(last: Option<&str>, channels: &[Channel]) -> Option<String> {
 
 /// Sidebar rows: label and channel.
 type Rows<'a> = Vec<(String, &'a Channel)>;
+
+/// Whether a notification click belongs to the account that is signed in now.
+fn click_applies(clicked_user: &str, my_id: &str) -> bool {
+    !my_id.is_empty() && clicked_user == my_id
+}
 
 /// The channel to switch to from `current` among `ids` (id, has unread) in sidebar order, wrapping around; None if there is nowhere to go.
 fn step_target(ids: &[(String, bool)], current: Option<&str>, forward: bool, unread_only: bool) -> Option<String> {
@@ -2124,7 +2129,7 @@ struct App {
     /// Live connection attempts in a row that failed; the banner shows from `desktop::FAILS_BEFORE_BANNER` on.
     ws_fails: u32,
     /// What the Dock badge shows now (so it is only set when it changes).
-    badge: String,
+    badge_counts: (i64, usize),
     /// Time of the last `logic` call, to advance `now` while the window is hidden (egui's clock stands still then).
     last_tick: std::time::Instant,
     /// Sender for events from desktop callbacks (a clicked notification).
@@ -2288,7 +2293,7 @@ impl App {
             row_heights: HashMap::new(),
             row_width: 0.0,
             ws_fails: 0,
-            badge: String::new(),
+            badge_counts: (0, 0),
             last_tick: std::time::Instant::now(),
             events: out2,
             alerts: cfg.notifications,
@@ -3040,11 +3045,10 @@ impl App {
 
     /// Keep the Dock badge in step with the unread counts (cleared at sign-out, which empties `unread`).
     fn update_badge(&mut self) {
-        let mentions: i64 = if self.logged_in { self.unread.values().map(|u| u.1).sum() } else { 0 };
-        let label = desktop::badge_label(mentions, if self.logged_in { self.unread.len() } else { 0 });
-        if label != self.badge {
-            desktop::set_badge(&label);
-            self.badge = label;
+        let counts = if self.logged_in { (self.unread.values().map(|u| u.1).sum::<i64>(), self.unread.len()) } else { (0, 0) };
+        if counts != self.badge_counts {
+            self.badge_counts = counts;
+            desktop::set_badge(&desktop::badge_label(counts.0, counts.1));
         }
     }
 
@@ -3067,8 +3071,8 @@ impl App {
             Some(c) if !is_dm => format!("{who} in # {}", self.label(c)),
             _ => who,
         };
-        let (out, id) = (self.events.clone(), p.channel_id.clone());
-        notify::show(title, notify::preview(&p.message, 120), move || out.send(Evt::OpenChannel(id)));
+        let (out, channel, user) = (self.events.clone(), p.channel_id.clone(), self.my_id().to_string());
+        notify::show(title, notify::preview(&p.message, 120), move || out.send(Evt::OpenChannel { user, channel }));
     }
 
     /// A new post arrived live (or as the echo of our own send). `channel_type` is only known for live posts.
@@ -3209,13 +3213,15 @@ impl App {
                     }
                 }
                 Evt::Retry(n) => self.ws_fails = n,
-                Evt::OpenChannel(id) => {
-                    if self.channels.iter().any(|c| c.id == id) && self.current.as_deref() != Some(&id) {
-                        self.open_channel(id);
+                Evt::OpenChannel { user, channel } => {
+                    // A click on a notification of an earlier sign-in (another account) must do nothing.
+                    if click_applies(&user, self.my_id()) && self.channels.iter().any(|c| c.id == channel) {
+                        if self.current.as_deref() != Some(&channel) {
+                            self.open_channel(channel);
+                        }
+                        self.ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                        self.ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
                     }
-                    let ctx = &self.ctx;
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
                 }
                 Evt::SessionEnded => {
                     let pat = self.token_login;
@@ -4831,6 +4837,14 @@ mod tests {
         assert_eq!(upload_name(std::path::Path::new("/")), "file");
         assert_eq!(upload_name(std::path::Path::new("")), "file");
         assert_eq!(upload_name(std::path::Path::new("../..")), "file");
+    }
+
+    #[test]
+    fn a_notification_click_only_counts_for_the_same_account() {
+        assert!(click_applies("u1", "u1"));
+        assert!(!click_applies("u1", "u2"));
+        assert!(!click_applies("u1", "")); // signed out
+        assert!(!click_applies("", ""));
     }
 
     #[test]
