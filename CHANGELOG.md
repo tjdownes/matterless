@@ -10,6 +10,14 @@ All notable changes. Newest first. Update this in every commit that changes beha
 - Burn-on-read messages: the reader sees **Click to reveal**, then the text with a countdown and **Burn now**, then "This message has burned"; your own show a **BURN ON READ** tag. `post_burned` removes the message. Not tested against a live server.
 - Demo screenshot scenes `priority` and `priority2`.
 
+- **Formatting bar no longer makes the message list bounce**: turning the bar on or off grew or shrank the message box by a whole row in one frame, so the list jumped 36 pt. The bar now opens and folds over 160 ms (instant with Reduce motion), the list stays stuck to the bottom (or, scrolled up, does not move), and a test measures it. Also fixes a small jump of one item spacing at the end of every height-animated fold.
+
+### Row and section menus (spec 069, beads mtl-yab0.4 and mtl-yab0.5)
+- Every sidebar row has a hover **...** button (also Shift+F10 / Menu key on the focused row, and right-click): Mark as read / unread, Favorite, Mute, Notification preferences, Move to... (categories mode), Copy link, Add members..., Leave channel... (not town square) and Close conversation for direct and group messages (sets the `direct_channel_show` / `group_channel_show` preference; the closed conversation leaves the sidebar until opened or unread; refused writes are undone).
+- Section titles have a **...** menu in the default grouping too: Mark category as read (batched, at most 200 per click, asks above 20), sort alphabetically / by recent activity for Channels and Direct messages (settings file), and Show 10 / 15 / 20 / 40 direct messages (synced as `sidebar_settings.limit_visible_dms_gms`; default 20 now applies, as on the web). Categories mode gets Mark category as read and Mute category.
+- Closed conversations and the DM limit also apply in categories mode and to Alt+Up/Down; a message in a closed conversation re-opens it (one write); closed state and `limit_visible_dms_gms` follow live `preference(s)_changed` events; the app's own unconfirmed change wins over the server's list, and only the newest write's refusal is undone. Menus stay shut under any window. Mark category as read reports when the 200 cap left some.
+- Demo screenshot scenes `rowmenu`, `dmmenu`, `catmenu`, `catmenu2` open a menu by themselves. Not tested against a live server.
+
 - **Sidebar top icons centred**: the four icons under the team name are centred in the sidebar width (they were packed to the left).
 
 

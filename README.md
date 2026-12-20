@@ -73,6 +73,7 @@ To see the real layout without a server, run the demo and take a picture of it: 
 | `src/details.rs` | Channel details window: header, purpose, members, add and remove people |
 | `src/categories.rs` | Sidebar categories from the server: parsing (bounded, hostile-safe), layout and sort modes, moves, the request bodies, the refetch state, the category header and the name dialog |
 | `src/favorites.rs` | Favorite and muted channels: sidebar sections, mute rules, requests |
+| `src/rowmenu.rs` | Sidebar row menus (hover "..."), section title menus, close conversation, mark category as read |
 | `src/files.rs` | Received files (spec 054): hostile-name sanitising, saving to Downloads (never overwrites), opening with the system only for an allow-list of types, the channel Files window |
 | `src/permalink.rs` | Message links: building, recognising links to this server, jumping to a message |
 | `src/a11y.rs` | WCAG contrast math and its palette test, the shortcut list, screen-reader live-region helpers |

@@ -21,6 +21,7 @@ mod dm;
 mod emoji;
 mod extlink;
 mod categories;
+mod rowmenu;
 mod favorites;
 mod files;
 mod markdown;
@@ -458,6 +459,7 @@ struct App {
     threads: ThreadsState,
     profile: ProfileState,
     fav: FavState,
+    rows: rowmenu::RowState,
     sp: serverprefs::PrefsState,
     cats: CatState,
     /// Bumped wherever `channels` changes (the categories compare the channel set only then).
@@ -842,6 +844,7 @@ impl App {
             threads: ThreadsState::default(),
             profile: ProfileState::default(),
             fav: FavState::default(),
+            rows: Default::default(),
             sp: Default::default(),
             cats: CatState::default(),
             chan_rev: 0,
@@ -1010,6 +1013,7 @@ impl App {
         self.threads.reset();
         self.profile = ProfileState::default();
         self.fav = FavState::default();
+        self.rows = Default::default();
         self.sp = self.sp.next_session(); // an answer from before is told apart by its number
         self.cats.reset();
         self.notif = NotifState::default();
@@ -1091,7 +1095,7 @@ impl App {
     }
 
     /// Whether a modal window is open: keys and clicks belong to it, not to the message boxes and lists behind it.
-    fn any_modal(&self) -> bool {
+    pub(crate) fn any_modal(&self) -> bool {
         self.pickers > 0 || self.link_ask.is_some() || self.switcher.is_some() || self.viewer.is_some() || self.confirm_delete.is_some() || self.picker.is_some() || self.search.is_some() || self.chan_modal() || self.player.is_some() || self.yt.is_some() || self.pins_modal() || self.files_modal() || self.threads_modal() || self.profile_modal() || self.notif_modal() || self.settings_modal() || self.admin_modal()
     }
 
@@ -1686,6 +1690,7 @@ impl App {
     }
 
     fn open_channel(&mut self, id: String) {
+        self.reopen_conversation(&id);
         self.remember(None, Some(id.clone()));
         self.drop_editor();
         self.close_thread();
@@ -2106,6 +2111,9 @@ impl App {
         }
         let mine = p.user_id == self.my_id();
         let is_dm = channel.kind == "D" || channel.kind == "G";
+        if is_dm {
+            self.reopen_conversation(&p.channel_id); // a message shows a closed conversation again, as on the web (the write happens once)
+        }
         let v = self.verdict(&p, is_dm); // the channel's settings, then mine (spec 043)
         self.maybe_notify(&p, Some(&channel), is_dm, v);
         if !p.root_id.is_empty() {
@@ -2879,6 +2887,8 @@ impl App {
                 Evt::ThreadInfo { team, id, following } => self.on_thread_info(team, id, following),
                 Evt::ThreadDone { team, act, id, error } => self.on_thread_done(team, act, id, error),
                 Evt::ThreadsStale => self.threads_stale(),
+                Evt::ConvShow { name, show, seq, error } => self.on_conv_show(name, show, seq, error),
+                Evt::PrefsLive(list, deleted) => self.on_prefs_live(list, deleted),
                 Evt::FavoriteResult { id, on, error } => self.on_favorite_result(id, on, error),
                 Evt::MuteResult { id, on, error } => self.on_mute_result(id, on, error),
                 Evt::NotifyResult { id, prev, error } => self.on_notify_result(id, prev, error),
@@ -3256,6 +3266,7 @@ impl App {
         let mut toggle_muted: Option<String> = None;
         let mut open_notif: Option<String> = None;
         let mut cat_act: Option<categories::CatAct> = None;
+        let (mut row_act, mut sec_act) = (None, None);
 
         egui::Panel::left("rail")
             .exact_size(64.0)
@@ -3352,9 +3363,20 @@ impl App {
                         } else {
                             let folded = self.settings.fold_mask & bit != 0;
                             let mentions: i64 = list.iter().filter_map(|(_, c)| self.unread.get(&c.id)).map(|u| u.1).sum();
-                            let (r, t, plus) = categories::cat_header_plus(ui, title, folded, mentions, (title == "Direct messages").then_some(categories::DM_PLUS));
+                            let (r, t, plus, more) = categories::cat_header_plus(ui, title, folded, mentions, (title == "Direct messages").then_some(categories::DM_PLUS), !self.menus_blocked());
                             acts.open_dm |= plus;
                             open_t = t;
+                            if (self.demo_opens("catmenu") && title == "Direct messages") || (self.demo_opens("catmenu2") && title == "Channels") {
+                                egui::Popup::open_id(ui.ctx(), sidebar::menu_id(r.id)); // (a screenshot scene)
+                            }
+                            let mut menu = |ui: &mut egui::Ui| self.section_menu(ui, title, bit, list, &mut acts);
+                            if let Some(b) = more {
+                                egui::Popup::menu(&b).id(sidebar::menu_id(r.id)).show(&mut menu);
+                            }
+                            if !self.menus_blocked() {
+                                rowmenu::key_opens(ui, &r);
+                                r.context_menu(&mut menu);
+                            }
                             if r.on_hover_text("Click, or press Enter or Space, to fold or unfold").clicked() {
                                 fold_toggled = Some(bit);
                             }
@@ -3369,6 +3391,8 @@ impl App {
                 toggle_muted = acts.toggle_muted.or(toggle_muted.take());
                 open_notif = acts.open_notif.or(open_notif.take());
                 cat_act = acts.cat;
+                row_act = acts.row;
+                sec_act = acts.sec;
                 open_dm |= acts.open_dm;
             });
             if let Some(bit) = fold_toggled {
@@ -4052,6 +4076,8 @@ impl App {
                     _ => self.anchor.reset(), // a jump moves the view on purpose: no correction against the old place
                 }
             });
+            #[cfg(test)]
+            ui.ctx().data_mut(|d| d.insert_temp(egui::Id::NULL.with("t_list"), (scroll.inner_rect, scroll.state.unclamped_offset().y, scroll.content_size.y))); // the bounce test reads it
             // with a "New messages" line, a way back down once the list is not at the bottom
             let at_bottom = scroll.state.unclamped_offset().y + scroll.inner_rect.height() >= scroll.content_size.y - 8.0;
             if shift.abs() > 0.5 && !at_bottom && !jumped {
@@ -4304,6 +4330,14 @@ impl App {
         if let Some(a) = cat_act {
             self.cats_apply(a);
         }
+        if let Some(a) = row_act {
+            self.row_apply(ui.ctx(), a);
+        }
+        if let Some(a) = sec_act {
+            self.sec_apply(a);
+        }
+        self.drain_reads(ui.ctx());
+        self.read_confirm_ui(ui);
         if toggle_alerts {
             self.alerts = !self.alerts;
             if self.alerts {
@@ -4561,6 +4595,44 @@ mod tests {
         assert_eq!(remembered_id("../x"), "");
     }
 
+    /// Row and section menus stay shut under any window; a closed conversation leaves the categories' rows too, and a message opens it again.
+    #[test]
+    fn menus_wait_for_windows_and_closed_conversations_hide_in_both_groupings() {
+        let ctx = egui::Context::default();
+        let mut app = App::new(ctx.clone(), Default::default(), Some(demo::Run::for_scene("main")));
+        (app.me, app.channels) = (Some(demo::me()), demo::channels());
+        assert!(!app.menus_blocked());
+        app.about = true;
+        assert!(app.menus_blocked(), "the About window");
+        app.about = false;
+        app.rows.confirm_read = Some(("Channels".into(), vec![], 0));
+        assert!(app.menus_blocked(), "the mark-as-read question");
+        app.rows.confirm_read = None;
+        app.open_my_profile();
+        assert!(app.menus_blocked(), "the profile window");
+        app.profile = Default::default();
+        app.threads.open = true;
+        assert!(app.menus_blocked(), "the threads list");
+        app.threads.open = false;
+        assert!(!app.menus_blocked());
+        let dm = app.channels.iter().find(|c| c.kind == "D" && app.current.as_deref() != Some(c.id.as_str()) && !app.unread.contains_key(&c.id)).cloned().expect("a quiet DM in the demo");
+        let shown = |a: &App| a.sidebar_lists().iter().flatten().any(|(_, c)| c.id == dm.id);
+        assert!(shown(&app));
+        app.close_conversation(&dm.id);
+        assert!(!shown(&app) && app.dm_hidden(&dm), "closed: gone from the list (and from the categories' rows, which use the same test)");
+        app.reopen_conversation(&dm.id);
+        assert!(shown(&app));
+        // a message in a closed conversation asks for the reopen once
+        app.close_conversation(&dm.id);
+        let key = dm.name.split("__").nth(1).unwrap().to_string();
+        let post: Post = serde_json::from_value(serde_json::json!({"id": "p1", "user_id": key, "channel_id": dm.id, "message": "hi", "create_at": 5})).unwrap();
+        app.on_posted(post.clone(), None);
+        let first = app.rows.pending(&key).expect("the reopen is waiting for its answer");
+        assert!(!app.dm_hidden(&dm) || app.unread.contains_key(&dm.id));
+        app.on_posted(post, None);
+        assert_eq!(app.rows.pending(&key), Some(first), "a second message writes nothing more");
+    }
+
     /// The whole window, as `MATTERLESS_DEMO` shows it, drawn headlessly: the sidebar's top row must clear the header's divider. A toy `Ui`
     /// had passed while the real sidebar (where the About button's `put` moved the cursor up) drew the row on top of the divider.
     #[test]
@@ -4635,6 +4707,69 @@ mod tests {
                     for (n2, r2) in &foot[..i] {
                         assert!(!r.intersects(*r2), "{name} overlaps {n2}");
                     }
+                }
+            }
+        }
+    }
+
+    /// Draws the demo channel with the formatting bar toggled mid-run; returns per frame (viewport bottom, content bottom, scroll offset,
+    /// content height) of the message list, and whether the last frames asked for a repaint.
+    fn bar_toggle_run(scrolled_up: bool, on: bool) -> (Vec<(f32, f32, f32, f32)>, bool) {
+        let ctx = egui::Context::default();
+        let mut app = App::new(ctx.clone(), Default::default(), Some(demo::Run::for_scene("main")));
+        app.settings.format_bar = !on;
+        let mut t = 0.0f64;
+        let mut frame = |app: &mut App, events: Vec<egui::Event>| {
+            t += 1.0 / 60.0;
+            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(1280.0, 800.0))), time: Some(t), events, ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| app.main_ui(ui));
+            out.textures_delta.clear();
+            let again = out.viewport_output.values().any(|v| v.repaint_delay < std::time::Duration::from_secs(1));
+            let (r, off, h): (egui::Rect, f32, f32) = ctx.data(|d| d.get_temp(egui::Id::NULL.with("t_list"))).expect("the list was drawn");
+            ((r.bottom(), r.top() - off + h, off, h), again)
+        };
+        for _ in 0..40 {
+            frame(&mut app, vec![]);
+        }
+        if scrolled_up {
+            frame(&mut app, vec![egui::Event::PointerMoved(egui::pos2(700.0, 300.0)), egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: vec2(0.0, 500.0), phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Unknown, modifiers: Default::default() }]);
+            for _ in 0..30 {
+                frame(&mut app, vec![]);
+            }
+        }
+        let mut rec = vec![frame(&mut app, vec![]).0]; // the last frame before the toggle
+        app.settings.format_bar = on;
+        for _ in 0..30 {
+            rec.push(frame(&mut app, vec![]).0);
+        }
+        let mut busy = false;
+        for _ in 0..5 {
+            busy |= frame(&mut app, vec![]).1;
+        }
+        (rec, busy)
+    }
+
+    /// Turning the formatting bar on or off must move the message list smoothly, like a window resize from the bottom: the composer grows
+    /// over the animation (many small steps, never one jump), a list stuck to the bottom stays stuck (no frame where it is off by a step), a
+    /// list scrolled up does not move, and nothing repaints afterwards.
+    #[test]
+    fn the_real_format_bar_toggle_moves_the_list_smoothly() {
+        for on in [true, false] {
+            for up in [false, true] {
+                let (rec, busy) = bar_toggle_run(up, on);
+                let name = format!("bar {} scrolled_up={up}", if on { "on" } else { "off" });
+                assert!(!busy, "{name}: still repainting after the animation");
+                let total = rec[0].0 - rec[rec.len() - 1].0;
+                assert!(total.abs() > 20.0, "{name}: the viewport did not change height ({total})");
+                let steps: Vec<f32> = rec.windows(2).map(|w| w[1].0 - w[0].0).collect();
+                eprintln!("{name}: total {total:.1}, steps {steps:?}");
+                let max = steps.iter().fold(0.0f32, |m, s| m.max(s.abs()));
+                assert!(max <= total.abs() * 0.4, "{name}: the composer jumps by {max} of {total} in one frame: {steps:?}");
+                assert!(steps.iter().all(|s| s * total.signum() <= 0.01) && steps.iter().filter(|s| s.abs() > 0.01).count() >= 5, "{name}: not a smooth monotonic move: {steps:?}");
+                if up {
+                    assert!(rec.iter().all(|r| (r.2 - rec[0].2).abs() < 0.5), "{name}: the scroll offset moved: {rec:?}");
+                } else {
+                    assert!(rec.iter().all(|r| (r.1 - r.0).abs() < 1.5), "{name}: the list came off the bottom edge: {rec:?}");
                 }
             }
         }
