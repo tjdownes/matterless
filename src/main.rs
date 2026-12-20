@@ -473,6 +473,24 @@ fn mentions(msg: &str, name: &str) -> bool {
     })
 }
 
+/// Sidebar rows: label and channel.
+type Rows<'a> = Vec<(String, &'a Channel)>;
+
+/// The channel to switch to from `current` among `ids` (id, has unread) in sidebar order, wrapping around; None if there is nowhere to go.
+fn step_target(ids: &[(String, bool)], current: Option<&str>, forward: bool, unread_only: bool) -> Option<String> {
+    let n = ids.len();
+    let at = current.and_then(|c| ids.iter().position(|(id, _)| id == c));
+    (1..=n)
+        .map(|k| match (at, forward) {
+            (Some(i), true) => (i + k) % n,
+            (Some(i), false) => (i + n - k % n) % n,
+            (None, true) => k - 1,
+            (None, false) => n - k,
+        })
+        .find(|&j| ids[j].0.as_str() != current.unwrap_or("") && (!unread_only || ids[j].1))
+        .map(|j| ids[j].0.clone())
+}
+
 /// Id of the oldest loaded post (the list is kept sorted oldest first): where the next page of history starts.
 fn oldest_id(posts: &[Post]) -> Option<&str> {
     posts.first().map(|p| p.id.as_str())
@@ -1535,6 +1553,49 @@ impl App {
         if c.display_name.is_empty() { c.name.clone() } else { c.display_name.clone() }
     }
 
+    /// The sidebar's three lists in display order: unread channels, other channels, direct and group messages (each sorted by name).
+    fn sidebar_lists(&self) -> (Rows<'_>, Rows<'_>, Rows<'_>) {
+        let mut chans: Vec<(String, &Channel)> = self.channels.iter().filter(|c| c.kind == "O" || c.kind == "P").map(|c| (self.label(c), c)).collect();
+        let mut dms: Vec<(String, &Channel)> = self.channels.iter().filter(|c| c.kind == "D" || c.kind == "G").map(|c| (self.label(c), c)).collect();
+        let mut unreads: Vec<(String, &Channel)> = vec![];
+        for list in [&mut chans, &mut dms] {
+            let (u, rest): (Vec<_>, Vec<_>) = list.drain(..).partition(|(_, c)| self.unread.contains_key(&c.id));
+            unreads.extend(u);
+            *list = rest;
+        }
+        for list in [&mut unreads, &mut chans, &mut dms] {
+            list.sort_by_key(|(l, _)| l.to_lowercase());
+        }
+        (unreads, chans, dms)
+    }
+
+    /// Alt+Up / Alt+Down: the previous / next channel as the sidebar shows them; with `unread_only` (Alt+Shift) the next one with unread messages.
+    fn step_channel(&mut self, forward: bool, unread_only: bool) {
+        // Plain stepping walks channels then direct messages by name, ignoring the Unreads section: opening a channel clears its unread
+        // mark, which would move it between sections and make the order jump under the key.
+        let (u, c, d) = self.sidebar_lists();
+        let by_name = |kinds: &[&str]| {
+            let mut v: Vec<(String, String, bool)> = u.iter().chain(c.iter()).chain(d.iter()).filter(|(_, ch)| kinds.contains(&ch.kind.as_str())).map(|(l, ch)| (l.to_lowercase(), ch.id.clone(), self.unread.contains_key(&ch.id))).collect();
+            v.sort();
+            v
+        };
+        let ids: Vec<(String, bool)> = by_name(&["O", "P"]).into_iter().chain(by_name(&["D", "G"])).map(|(_, id, unread)| (id, unread)).collect();
+        if let Some(id) = step_target(&ids, self.current.as_deref(), forward, unread_only) {
+            self.open_channel(id);
+        }
+    }
+
+    /// Start editing one of my messages (shared by the Edit button and the Up key in an empty message box).
+    fn begin_edit(&mut self, id: String, text: String) {
+        let busy_with_other = self.editing.borrow().as_ref().is_some_and(|(open, ..)| *open != id);
+        if busy_with_other {
+            self.status = "Save or cancel the message you are editing first.".into(); // never throw away what the user typed
+        } else {
+            let text = self.edit_stash.remove(&id).unwrap_or(text); // unsaved text from before a channel switch comes back
+            *self.editing.borrow_mut() = Some((id, text, true));
+        }
+    }
+
     fn select_team(&mut self, i: usize) {
         if let Some(cur) = self.current.take() {
             self.drafts.insert(cur, std::mem::take(&mut self.draft));
@@ -2245,6 +2306,16 @@ impl App {
             self.search = Some(PostSearch::default());
         }
         let other_modal = other_modal || self.search.is_some();
+        if !other_modal && self.switcher.is_none() {
+            let (up, down, shift) = ui.input_mut(|i| {
+                let shift = i.modifiers.shift;
+                let m = if shift { egui::Modifiers::ALT | egui::Modifiers::SHIFT } else { egui::Modifiers::ALT };
+                (i.consume_key(m, egui::Key::ArrowUp), i.consume_key(m, egui::Key::ArrowDown), shift)
+            });
+            if up || down {
+                self.step_channel(down, shift);
+            }
+        }
         if !other_modal && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::K)) {
             self.switcher = if self.switcher.is_some() { None } else { Some(Switcher::default()) };
         }
@@ -2300,17 +2371,7 @@ impl App {
                     self.switcher = Some(Switcher::default());
                 }
             });
-            let mut chans: Vec<(String, &Channel)> = self.channels.iter().filter(|c| c.kind == "O" || c.kind == "P").map(|c| (self.label(c), c)).collect();
-            let mut dms: Vec<(String, &Channel)> = self.channels.iter().filter(|c| c.kind == "D" || c.kind == "G").map(|c| (self.label(c), c)).collect();
-            let mut unreads: Vec<(String, &Channel)> = vec![];
-            for list in [&mut chans, &mut dms] {
-                let (u, rest): (Vec<_>, Vec<_>) = list.drain(..).partition(|(_, c)| self.unread.contains_key(&c.id));
-                unreads.extend(u);
-                *list = rest;
-            }
-            for list in [&mut unreads, &mut chans, &mut dms] {
-                list.sort_by_key(|(l, _)| l.to_lowercase());
-            }
+            let (unreads, chans, dms) = self.sidebar_lists();
 
             egui::ScrollArea::vertical().max_height(ui.available_height() - 52.0).show(ui, |ui| {
                 ui.add_space(2.0);
@@ -2441,6 +2502,7 @@ impl App {
             }
         }
         let mut send = false;
+        let mut edit_last: Option<(String, String)> = None;
         egui::Panel::bottom("compose").frame(egui::Frame::new().fill(GROUND).inner_margin(Margin { left: 24, right: 24, top: 0, bottom: 20 })).show(ui, |ui| {
             if !self.status.is_empty() {
                 ui.colored_label(Color32::from_rgb(0xff, 0x8f, 0x8f), &self.status);
@@ -2513,6 +2575,17 @@ impl App {
                             st.store(ui.ctx(), id);
                             ui.memory_mut(|m| m.request_focus(id));
                         }
+                        if !any_modal && focused && self.comp.is_none() && self.draft.is_empty() && self.attachments.is_empty() && self.editing.borrow().is_none() && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp)) {
+                            // my newest message among the ones the list really shows (not join notices, not replies hidden under a loaded root)
+                            let me = self.my_id();
+                            if let Some(p) = channel_posts(&self.posts).into_iter().rev().find(|p| !me.is_empty() && p.user_id == me && !p.id.is_empty()) {
+                                if p.message.is_empty() {
+                                    self.status = "Your last message has no text to edit.".into();
+                                } else {
+                                    edit_last = Some((p.id.clone(), p.message.clone()));
+                                }
+                            }
+                        }
                         let enter = !any_modal && focused && ui.input_mut(|i| !i.modifiers.shift && i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
                         let mut edit = egui::TextEdit::multiline(&mut self.draft).id(id).frame(egui::Frame::NONE).desired_width(w).desired_rows(1).hint_text(hint);
                         if self.comp.is_some() {
@@ -2553,6 +2626,9 @@ impl App {
                 });
             });
         });
+        if let Some((id, text)) = edit_last {
+            self.begin_edit(id, text);
+        }
         if send && !self.attachments.is_empty() && self.uploading > 0 {
             self.status = "Still uploading the last files. Wait for it to finish.".into();
         } else if send && (!self.draft.trim().is_empty() || !self.attachments.is_empty())
@@ -2623,13 +2699,7 @@ impl App {
                 view_image = a.image;
             }
             if let Some((id, text)) = a.edit_start {
-                let busy_with_other = self.editing.borrow().as_ref().is_some_and(|(open, ..)| *open != id);
-                if busy_with_other {
-                    self.status = "Save or cancel the message you are editing first.".into(); // never throw away what the user typed
-                } else {
-                    let text = self.edit_stash.remove(&id).unwrap_or(text); // unsaved text from before a channel switch comes back
-                    *self.editing.borrow_mut() = Some((id, text, true));
-                }
+                self.begin_edit(id, text);
             }
             if a.edit_cancel {
                 *self.editing.borrow_mut() = None;
@@ -2978,6 +3048,22 @@ mod tests {
         assert_eq!(upload_name(std::path::Path::new("/")), "file");
         assert_eq!(upload_name(std::path::Path::new("")), "file");
         assert_eq!(upload_name(std::path::Path::new("../..")), "file");
+    }
+
+    #[test]
+    fn stepping_between_channels_wraps_and_can_skip_to_unread() {
+        let ids: Vec<(String, bool)> = [("a", false), ("b", true), ("c", false), ("d", true)].iter().map(|(i, u)| (i.to_string(), *u)).collect();
+        assert_eq!(step_target(&ids, Some("a"), true, false).as_deref(), Some("b"));
+        assert_eq!(step_target(&ids, Some("d"), true, false).as_deref(), Some("a")); // wraps
+        assert_eq!(step_target(&ids, Some("a"), false, false).as_deref(), Some("d"));
+        assert_eq!(step_target(&ids, Some("b"), true, true).as_deref(), Some("d")); // next unread
+        assert_eq!(step_target(&ids, Some("b"), false, true).as_deref(), Some("d")); // wraps back to the only other unread
+        assert_eq!(step_target(&ids, None, true, false).as_deref(), Some("a"));
+        assert_eq!(step_target(&ids, None, false, false).as_deref(), Some("d"));
+        assert_eq!(step_target(&ids, Some("zzz"), true, false).as_deref(), Some("a")); // current not in the list
+        assert_eq!(step_target(&[], Some("a"), true, false), None);
+        assert_eq!(step_target(&ids[..1], Some("a"), true, false), None); // nowhere else to go
+        assert_eq!(step_target(&ids[..1], Some("a"), true, true), None);
     }
 
     #[test]
