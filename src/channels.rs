@@ -99,9 +99,6 @@ pub enum Plus {
     Invite,
 }
 
-/// Team invites exist (the team menu's "Invite people", mtl-yab0.10): the "+" entry opens the same dialog.
-const INVITE_WIRED: bool = true;
-
 impl Plus {
     fn label(self) -> &'static str {
         match self {
@@ -348,13 +345,11 @@ impl App {
             if header && i == 3 {
                 ui.separator();
             }
-            let on = it != Plus::Invite || INVITE_WIRED;
             let mut b = egui::Button::new(it.label());
             if let Some(k) = it.shortcut() {
                 b = b.shortcut_text(RichText::new(k).color(pal().faint));
             }
-            let r = ui.add_enabled(on, b);
-            let r = if on { r } else { r.on_disabled_hover_text("Coming with team invites") };
+            let r = ui.add(b);
             if r.clicked() {
                 acts.plus = Some(it);
                 ui.close();
