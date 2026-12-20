@@ -137,6 +137,9 @@ pub struct Me {
     /// My global notification settings (only present on my own user); read by `notify::Prefs::of`, odd values mean defaults.
     #[serde(default, deserialize_with = "props")]
     pub notify_props: Option<HashMap<String, Value>>,
+    /// The custom status inside `props` (spec 051); not checked for expiry here (see `CustomStatus::active`).
+    #[serde(default, rename = "props", deserialize_with = "custom_status")]
+    pub custom_status: Option<crate::custom_status::CustomStatus>,
 }
 
 /// Longest profile text kept from the server (characters); the windows cut further.
@@ -145,6 +148,11 @@ const TEXT_MAX: usize = 300;
 fn text<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
     let v = Value::deserialize(d)?;
     Ok(crate::text::clean_name(v.as_str().unwrap_or_default()).chars().take(TEXT_MAX).collect())
+}
+
+/// `props.customStatus` of a user; anything unreadable is no status.
+fn custom_status<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<crate::custom_status::CustomStatus>, D::Error> {
+    Ok(crate::custom_status::from_props(&Value::deserialize(d)?))
 }
 
 /// A props object that is not an object (or has too many entries) reads as absent.
@@ -440,6 +448,21 @@ impl Client {
         }
         let r = self.agent.put(format!("{}/api/v4/users/{}/status", self.base, safe_id(my_id)?)).config().http_status_as_error(false).build().header("Authorization", format!("Bearer {}", self.token)).send_json(json!({"user_id": my_id, "status": status}))?;
         Self::explain(r)?;
+        Ok(())
+    }
+
+    /// Do Not Disturb until `end` (unix seconds), or until I change it.
+    pub fn set_dnd(&self, my_id: &str, end: Option<i64>) -> R<()> {
+        self.call("PUT", &format!("/users/{}/status", safe_id(my_id)?), Some(crate::custom_status::dnd_body(my_id, end)))?;
+        Ok(())
+    }
+
+    /// Set (`Some(body)`, built by `custom_status::set_body`) or clear my custom status.
+    pub fn set_custom(&self, body: Option<Value>) -> R<()> {
+        match body {
+            Some(b) => self.call("PUT", "/users/me/status/custom", Some(b)),
+            None => self.call("DELETE", "/users/me/status/custom", None),
+        }?;
         Ok(())
     }
 
@@ -926,6 +949,8 @@ pub enum WsEvent {
     Reaction(bool, Reaction),
     /// Someone's presence changed: (user id, status text).
     Status(String, String),
+    /// A user object with `props` arrived (`user_updated`): the user's id and custom status.
+    UserProps(String, Option<crate::custom_status::CustomStatus>),
     /// Someone is typing in a channel: (channel id, user id). Typing in a thread (reply box) is ignored.
     Typing(String, String),
     /// My read mark of a channel moved back ("mark as unread", here or on another device): the channel and where it stands now.
@@ -1034,6 +1059,12 @@ fn post_change_event(v: &Value) -> Option<WsEvent> {
     if v["event"] == "status_change" {
         let (user, status) = (v["data"]["user_id"].as_str()?, v["data"]["status"].as_str()?);
         return safe_id(user).is_ok().then(|| WsEvent::Status(user.to_string(), status.chars().take(16).collect()));
+    }
+    if v["event"] == "user_updated" {
+        // only a user object that carries `props` says anything about the custom status (a trimmed one must not clear it)
+        let u = v["data"]["user"].as_object()?;
+        let (id, props) = (u.get("id")?.as_str()?, u.get("props")?);
+        return (safe_id(id).is_ok() && props.is_object()).then(|| WsEvent::UserProps(id.to_string(), crate::custom_status::from_props(props)));
     }
     if v["event"] == "typing" {
         let (user, channel) = (v["data"]["user_id"].as_str()?, v["broadcast"]["channel_id"].as_str()?);
@@ -1369,6 +1400,22 @@ mod tests {
         let body = format!(r#"{{"order":{},"posts":{{{}}}}}"#, serde_json::to_string(&ids).unwrap(), ids.iter().map(|i| p(i)).collect::<Vec<_>>().join(","));
         assert_eq!(super::newest_first(serde_json::from_str(&body).unwrap()).len(), 50);
         assert!(super::newest_first(serde_json::from_str(r#"{"order":[],"posts":{}}"#).unwrap()).is_empty());
+    }
+
+    #[test]
+    fn user_updated_carries_a_custom_status_only_with_props() {
+        let ev = |j: &str| super::post_change_event(&serde_json::from_str(j).unwrap());
+        match ev(r#"{"event":"user_updated","data":{"user":{"id":"u1","props":{"customStatus":"{\"emoji\":\"calendar\",\"text\":\"Busy\"}"}}}}"#) {
+            Some(super::WsEvent::UserProps(u, Some(c))) => assert_eq!((u.as_str(), c.text.as_str()), ("u1", "Busy")),
+            _ => panic!("expected UserProps"),
+        }
+        assert!(matches!(ev(r#"{"event":"user_updated","data":{"user":{"id":"u1","props":{}}}}"#), Some(super::WsEvent::UserProps(_, None))), "props without a status clears it");
+        assert!(ev(r#"{"event":"user_updated","data":{"user":{"id":"u1"}}}"#).is_none(), "a trimmed user says nothing");
+        assert!(ev(r#"{"event":"user_updated","data":{"user":{"id":"../","props":{}}}}"#).is_none());
+        let me: super::Me = serde_json::from_str(r#"{"id":"u1","username":"a","props":{"customStatus":"{\"text\":\"x\"}"}}"#).unwrap();
+        assert_eq!(me.custom_status.unwrap().text, "x");
+        let odd: super::Me = serde_json::from_str(r#"{"id":"u1","username":"a","props":"junk"}"#).unwrap();
+        assert!(odd.custom_status.is_none());
     }
 
     #[test]
