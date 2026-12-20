@@ -4,6 +4,10 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+### Fixed (release review)
+- Uploads, presence and other background answers that outlive a sign-out no longer reach the next sign-in, and an upload stops (and nothing is posted) once you sign out.
+- Sound from the video helper is clamped (no NaN or louder-than-full-scale samples); archiving a channel with a long name can be confirmed.
+
 ### Changed (message bar)
 - Hovering a message shows a bar like Mattermost's: your three most used reaction emoji, add reaction, save, reply, and a "more actions" menu (Edit, Delete, Pin, Copy text). The text buttons Reply, React, Edit, Delete, Pin and Save are replaced by it. The recent-emoji list is shared with the web app through the `recent_emojis` preference (best effort).
 

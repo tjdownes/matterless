@@ -156,12 +156,20 @@ enum Evt {
 }
 
 #[derive(Clone)]
-struct Out(Sender<Evt>, egui::Context);
+struct Out(Sender<Evt>, egui::Context, Option<Arc<AtomicBool>>);
 
 impl Out {
     fn send(&self, e: Evt) {
+        if self.2.as_ref().is_some_and(|stop| stop.load(Ordering::Relaxed)) {
+            return; // the session that asked has ended: a late answer must not reach the next one
+        }
         let _ = self.0.send(e);
         self.1.request_repaint();
+    }
+
+    /// The same channel, but silent once `stop` is set (the session was signed out).
+    fn gated(&self, stop: &Arc<AtomicBool>) -> Out {
+        Out(self.0.clone(), self.1.clone(), Some(stop.clone()))
     }
 }
 
@@ -296,10 +304,13 @@ fn upload_name(p: &std::path::Path) -> String {
 }
 
 /// Upload files one after the other; the first failure stops it (nothing is posted then, the files can be sent again).
-fn upload_all(c: &Client, channel: &str, files: &[std::path::PathBuf]) -> Result<Vec<String>, Box<dyn Error>> {
+fn upload_all(c: &Client, channel: &str, files: &[std::path::PathBuf], stop: &AtomicBool) -> Result<Vec<String>, Box<dyn Error>> {
     use std::io::Read;
     let mut ids = Vec::new();
     for p in files {
+        if stop.load(Ordering::Relaxed) {
+            return Err("signed out".into()); // nothing more is uploaded after sign-out
+        }
         let f = std::fs::File::open(p).map_err(|e| format!("cannot read {}: {e}", upload_name(p)))?;
         let meta = f.metadata()?;
         if !meta.is_file() || meta.len() > MAX_UPLOAD {
@@ -398,6 +409,11 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
     }
     let session = sess.as_ref().ok_or("not logged in")?;
     let c = &session.client;
+    // everything below answers through a gate that closes at sign-out, so the answers of background threads that outlive the session
+    // (uploads, presence, browsing...) are dropped instead of reaching the next sign-in
+    let gated = out.gated(&session.stop);
+    let out = &gated;
+    let stop = session.stop.clone();
     match cmd {
         Cmd::Media(key) => {
             let queue = match key {
@@ -539,7 +555,7 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
         Cmd::Send { channel, root, msg, files } => {
             let has_files = !files.is_empty();
             let run = move |c: &Client, out: &Out| {
-                let sent = upload_all(c, &channel, &files).and_then(|ids| c.send(&channel, &root, &msg, &ids));
+                let sent = upload_all(c, &channel, &files, &stop).and_then(|ids| if stop.load(Ordering::Relaxed) { Err("signed out".into()) } else { c.send(&channel, &root, &msg, &ids) });
                 if !files.is_empty() {
                     out.send(Evt::UploadDone);
                 }
@@ -1641,7 +1657,7 @@ impl App {
         theme(&ctx);
         let (ctx_tx, rx) = channel();
         let (tx, cmd_rx) = channel();
-        let out = Out(ctx_tx, ctx.clone());
+        let out = Out(ctx_tx, ctx.clone(), None);
         thread::spawn(move || worker(cmd_rx, out));
         let cfg = Config::load();
         let mut app = Self {

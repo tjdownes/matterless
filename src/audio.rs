@@ -103,6 +103,11 @@ impl Ring {
     }
 }
 
+/// A sample that is safe to play: not-a-number and infinite values become silence, the rest stays within full scale.
+fn safe_sample(s: f32) -> f32 {
+    if s.is_finite() { s.clamp(-1.0, 1.0) } else { 0.0 }
+}
+
 pub fn lock(r: &Mutex<Ring>) -> MutexGuard<'_, Ring> {
     r.lock().unwrap_or_else(PoisonError::into_inner)
 }
@@ -151,6 +156,8 @@ impl AudioOut {
                     for fr in data.chunks_mut(ch) {
                         gain += (target - gain).clamp(-step, step);
                         let (l, r) = ring.pop_frame().unwrap_or((0.0, 0.0));
+                        // the samples come from the untrusted helper: never NaN, never louder than full scale
+                        let (l, r) = (safe_sample(l), safe_sample(r));
                         fr.fill(0.0);
                         match fr.len() {
                             1 => fr[0] = (l + r) * 0.5 * gain,
@@ -264,6 +271,16 @@ mod tests {
         assert_eq!(r.push(0, 0, &stereo(5000, 0.0)), Push::Took(10_000));
         assert_eq!(r.buffered_frames(), 0);
         assert_eq!(r.push(1, 0, &stereo(1, 0.0)), Push::Stale);
+    }
+
+    #[test]
+    fn samples_from_the_helper_are_made_safe() {
+        assert_eq!(safe_sample(0.5), 0.5);
+        assert_eq!(safe_sample(7.0), 1.0);
+        assert_eq!(safe_sample(-7.0), -1.0);
+        assert_eq!(safe_sample(f32::NAN), 0.0);
+        assert_eq!(safe_sample(f32::INFINITY), 0.0);
+        assert_eq!(safe_sample(f32::NEG_INFINITY), 0.0);
     }
 
     #[test]
