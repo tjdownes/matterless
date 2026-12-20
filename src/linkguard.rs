@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 TJ Downes
 
-//! Mentions, channel links and the check before opening a link that hides where it goes (spec 043). The rules that read the message are in
+//! Mentions, channel links and the check before opening a link that hides where it goes (spec 046). The rules that read the message are in
 //! `markdown`; this is the app side: the names the rewrite needs, what a click on a mention does, and the question window.
 //! (This module is a child of the crate root, so it can reach `App`'s private fields.)
 
@@ -49,17 +49,17 @@ impl App {
         let mut decision = None;
         let site = url::Url::parse(&dest).ok().and_then(|u| u.host_str().map(str::to_string)).unwrap_or_default();
         let resp = egui::Modal::new(ui.make_persistent_id("confirm_link"))
-            .frame(egui::Frame::new().fill(PANEL).stroke(Stroke::new(1.0, BORDER)).corner_radius(12).inner_margin(Margin::same(16)))
+            .frame(egui::Frame::new().fill(pal().panel).stroke(Stroke::new(1.0, pal().border)).corner_radius(12).inner_margin(Margin::same(16)))
             .show(ui.ctx(), |ui| {
                 ui.set_max_width(460.0);
                 ui.label(RichText::new("This link goes somewhere else than it says").strong().size(16.0));
                 ui.add_space(6.0);
-                ui.label(RichText::new("The link shows:").color(MUTED));
-                ui.label(RichText::new(clean_to(&shown, 120)).color(BODY));
+                ui.label(RichText::new("The link shows:").color(pal().muted));
+                ui.label(RichText::new(clean_to(&shown, 120)).color(pal().body));
                 ui.add_space(4.0);
-                ui.label(RichText::new("But it opens this site:").color(MUTED));
-                ui.label(RichText::new(clean_to(&site, 120)).strong().color(Color32::from_rgb(0xff, 0xd5, 0x8a)));
-                ui.add(egui::Label::new(RichText::new(clean_to(&dest, 400)).size(12.0).color(FAINT)).wrap());
+                ui.label(RichText::new("But it opens this site:").color(pal().muted));
+                ui.label(RichText::new(clean_to(&site, 120)).strong().color(pal().warn_text));
+                ui.add(egui::Label::new(RichText::new(clean_to(&dest, 400)).size(12.0).color(pal().faint)).wrap());
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
                     if ui.button("Cancel").clicked() {

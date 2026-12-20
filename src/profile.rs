@@ -63,14 +63,12 @@ fn patch_body(old: &Me, first: &str, last: &str, nickname: &str, position: &str)
 /// Colour and words for a presence (the words matter: colour alone is not enough).
 fn presence_look(p: Presence) -> (Color32, &'static str) {
     match p {
-        Presence::Online => (Color32::from_rgb(0x4c, 0xc3, 0x6b), "Online"),
-        Presence::Away => (Color32::from_rgb(0xe0, 0xa8, 0x3a), "Away"),
-        Presence::Dnd => (Color32::from_rgb(0xe0, 0x5a, 0x5a), "Do not disturb"),
-        Presence::Offline => (FAINT, "Offline"),
+        Presence::Online => (pal().online, "Online"),
+        Presence::Away => (pal().away, "Away"),
+        Presence::Dnd => (pal().busy, "Do not disturb"),
+        Presence::Offline => (pal().faint, "Offline"),
     }
 }
-
-const RED: Color32 = Color32::from_rgb(0xff, 0x8f, 0x8f);
 
 /// The card of someone else.
 struct Card {
@@ -155,6 +153,7 @@ impl App {
         match result {
             Ok(u) if u.id == self.my_id() => {
                 self.names.insert(u.id.clone(), u.username.clone());
+                self.notif.prefs = notify::Prefs::of(&u);
                 self.me = Some(u);
                 // only the window that is saving closes: one opened again after an Esc keeps its text
                 if self.profile.mine.as_ref().is_some_and(|d| d.saving) {
@@ -179,8 +178,8 @@ impl App {
     fn row(ui: &mut egui::Ui, label: &str, value: &str) {
         if !value.is_empty() {
             ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new(label).size(12.0).color(FAINT));
-                ui.label(RichText::new(value).size(13.0).color(BODY));
+                ui.label(RichText::new(label).size(12.0).color(pal().faint));
+                ui.label(RichText::new(value).size(13.0).color(pal().body));
             });
         }
     }
@@ -196,7 +195,7 @@ impl App {
         let presence = self.presence.get(&card.id).copied();
         let (mut message, mut mention, mut copy) = (false, false, false);
         let resp = egui::Modal::new(ui.make_persistent_id("profile-card"))
-            .frame(egui::Frame::new().fill(PANEL).stroke(Stroke::new(1.0, BORDER)).corner_radius(12).inner_margin(Margin::same(20)))
+            .frame(egui::Frame::new().fill(pal().panel).stroke(Stroke::new(1.0, pal().border)).corner_radius(12).inner_margin(Margin::same(20)))
             .show(ui.ctx(), |ui| {
                 ui.set_width(320.0);
                 let d = card.shown.as_ref().and_then(|r| r.as_ref().ok());
@@ -208,7 +207,7 @@ impl App {
                         if let Some(d) = d {
                             ui.label(RichText::new(&d.title).size(18.0).strong());
                             if d.title != d.username {
-                                ui.label(RichText::new(format!("@{}", d.username)).color(MUTED));
+                                ui.label(RichText::new(format!("@{}", d.username)).color(pal().muted));
                             }
                         } else if !name.is_empty() {
                             ui.label(RichText::new(format!("@{name}")).size(16.0).strong());
@@ -222,10 +221,10 @@ impl App {
                 ui.add_space(8.0);
                 match &card.shown {
                     None => {
-                        ui.label(RichText::new("Loading…").color(FAINT));
+                        ui.label(RichText::new("Loading…").color(pal().faint));
                     }
                     Some(Err(e)) => {
-                        ui.colored_label(RED, format!("Could not load the profile: {e}"));
+                        ui.colored_label(pal().error, format!("Could not load the profile: {e}"));
                     }
                     Some(Ok(d)) => {
                         Self::row(ui, "Nickname", &d.nickname);
@@ -234,12 +233,12 @@ impl App {
                     }
                 }
                 if !card.error.is_empty() {
-                    ui.colored_label(RED, format!("Could not open the conversation: {}", card.error));
+                    ui.colored_label(pal().error, format!("Could not open the conversation: {}", card.error));
                 }
                 ui.add_space(10.0);
                 let can_mention = !card.opening && card.shown.as_ref().and_then(|r| r.as_ref().ok()).is_some_and(|d| mentionable(&d.username));
                 ui.horizontal_wrapped(|ui| {
-                    if ui.add_enabled(!card.opening, egui::Button::new(RichText::new("Message").color(ON_ACCENT).strong()).fill(ACCENT)).clicked() {
+                    if ui.add_enabled(!card.opening, egui::Button::new(RichText::new("Message").color(pal().on_accent).strong()).fill(pal().accent)).clicked() {
                         message = true;
                     }
                     if ui.add_enabled(can_mention, egui::Button::new("Mention")).on_hover_text("Put @username in the message box").clicked() {
@@ -250,7 +249,7 @@ impl App {
                     }
                 });
                 ui.add_space(6.0);
-                ui.label(RichText::new("Esc closes this window").size(12.0).color(FAINT));
+                ui.label(RichText::new("Esc closes this window").size(12.0).color(pal().faint));
             });
         let username = card.shown.as_ref().and_then(|r| r.as_ref().ok()).map(|d| d.username.clone()).filter(|u| mentionable(u));
         let id = card.id.clone();
@@ -279,17 +278,17 @@ impl App {
         let Some(me) = self.me.clone() else { return };
         let (mut save, mut changed) = (false, false);
         let resp = egui::Modal::new(ui.make_persistent_id("my-profile"))
-            .frame(egui::Frame::new().fill(PANEL).stroke(Stroke::new(1.0, BORDER)).corner_radius(12).inner_margin(Margin::same(20)))
+            .frame(egui::Frame::new().fill(pal().panel).stroke(Stroke::new(1.0, pal().border)).corner_radius(12).inner_margin(Margin::same(20)))
             .show(ui.ctx(), |ui| {
                 ui.set_width(380.0);
                 ui.horizontal_top(|ui| {
                     avatar(ui, &me.id, &me.username, 56.0, avatar_texture(&self.avatars, &me.id));
                     ui.vertical(|ui| {
                         ui.label(RichText::new("Your profile").size(18.0).strong());
-                        ui.label(RichText::new(format!("@{}", field(&me.username, 64))).color(MUTED));
+                        ui.label(RichText::new(format!("@{}", field(&me.username, 64))).color(pal().muted));
                         let email = field(&me.email, 128);
                         if !email.is_empty() {
-                            ui.label(RichText::new(email).size(12.5).color(FAINT));
+                            ui.label(RichText::new(email).size(12.5).color(pal().faint));
                         }
                     });
                 });
@@ -297,7 +296,7 @@ impl App {
                 let mut enter = false;
                 egui::Grid::new("my-profile-fields").num_columns(2).spacing(vec2(10.0, 8.0)).show(ui, |ui| {
                     for (label, text, max) in [("First name", &mut d.first, NAME_MAX), ("Last name", &mut d.last, NAME_MAX), ("Nickname", &mut d.nickname, NAME_MAX), ("Position", &mut d.position, POSITION_MAX)] {
-                        ui.label(RichText::new(label).color(MUTED));
+                        ui.label(RichText::new(label).color(pal().muted));
                         let r = ui.add_enabled(!d.saving, egui::TextEdit::singleline(text).char_limit(max).desired_width(240.0));
                         enter |= r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                         ui.end_row();
@@ -306,17 +305,17 @@ impl App {
                 changed = patch_body(&me, &d.first, &d.last, &d.nickname, &d.position).is_some();
                 if !d.error.is_empty() {
                     ui.add_space(6.0);
-                    ui.colored_label(RED, format!("Could not save: {}", d.error));
+                    ui.colored_label(pal().error, format!("Could not save: {}", d.error));
                 }
                 ui.add_space(10.0);
                 ui.horizontal(|ui| {
-                    let b = egui::Button::new(RichText::new(if d.saving { "Saving…" } else { "Save" }).color(ON_ACCENT).strong()).fill(ACCENT);
+                    let b = egui::Button::new(RichText::new(if d.saving { "Saving…" } else { "Save" }).color(pal().on_accent).strong()).fill(pal().accent);
                     if (ui.add_enabled(changed && !d.saving, b).clicked() || enter) && changed && !d.saving {
                         save = true;
                     }
-                    ui.label(RichText::new("Esc closes without saving").size(12.0).color(FAINT));
+                    ui.label(RichText::new("Esc closes without saving").size(12.0).color(pal().faint));
                 });
-                ui.label(RichText::new("Your picture is changed on the server's website; the server may lock some fields.").size(11.5).color(FAINT));
+                ui.label(RichText::new("Your picture is changed on the server's website; the server may lock some fields.").size(11.5).color(pal().faint));
             });
         if save && let Some(body) = patch_body(&me, &d.first, &d.last, &d.nickname, &d.position) {
             d.saving = true;
@@ -334,7 +333,7 @@ mod tests {
     use super::*;
 
     fn user(first: &str, last: &str, nick: &str, pos: &str, email: &str) -> Me {
-        Me { id: "u".into(), username: "jdoe".into(), first_name: first.into(), last_name: last.into(), nickname: nick.into(), position: pos.into(), email: email.into() }
+        Me { id: "u".into(), username: "jdoe".into(), first_name: first.into(), last_name: last.into(), nickname: nick.into(), position: pos.into(), email: email.into(), notify_props: None }
     }
 
     #[test]

@@ -162,7 +162,7 @@ impl App {
     fn list_row(&self, p: Post) -> SearchRow {
         SearchRow {
             channel: self.channels.iter().find(|c| c.id == p.channel_id).map(|c| clean_name(&self.label(c))),
-            when: when(p.create_at).map(|d| d.format("%b %-d, %Y %H:%M").to_string()).unwrap_or_default(),
+            when: when(p.create_at).map(|d| crate::settings::format_date_time(&d, self.settings.is_12h(&self.lang), true)).unwrap_or_default(),
             text: one_line(&p.message),
             post_id: p.id,
             user_id: p.user_id,
@@ -222,7 +222,7 @@ impl App {
             let Some(dlg) = (if saved { self.pins.saved.take() } else { self.pins.pinned.take() }) else { continue };
             let mut open: Option<String> = None;
             let resp = egui::Modal::new(ui.make_persistent_id(if saved { "saved-list" } else { "pinned-list" }))
-                .frame(egui::Frame::new().fill(PANEL).stroke(Stroke::new(1.0, Color32::from_rgb(0x3a, 0x40, 0x4c))).corner_radius(12).inner_margin(Margin::same(12)))
+                .frame(egui::Frame::new().fill(pal().panel).stroke(Stroke::new(1.0, pal().border_strong)).corner_radius(12).inner_margin(Margin::same(12)))
                 .show(ui.ctx(), |ui| {
                     ui.set_width(620.0);
                     let title = match &dlg.rows {
@@ -233,13 +233,13 @@ impl App {
                     ui.separator();
                     match &dlg.rows {
                         None => {
-                            ui.label(RichText::new("Loading…").color(FAINT));
+                            ui.label(RichText::new("Loading…").color(pal().faint));
                         }
                         Some(Err(e)) => {
-                            ui.label(RichText::new(format!("Could not load the list: {e}")).color(Color32::from_rgb(0xe0, 0x6c, 0x6c)));
+                            ui.label(RichText::new(format!("Could not load the list: {e}")).color(pal().error_soft));
                         }
                         Some(Ok(rows)) if rows.is_empty() => {
-                            ui.label(RichText::new(if saved { "No saved messages. Hover a message and click Save." } else { "No pinned messages in this channel." }).color(FAINT));
+                            ui.label(RichText::new(if saved { "No saved messages. Hover a message and click Save." } else { "No pinned messages in this channel." }).color(pal().faint));
                         }
                         Some(Ok(rows)) => {
                             egui::ScrollArea::vertical().max_height(420.0).auto_shrink([false, true]).show(ui, |ui| {
@@ -247,8 +247,8 @@ impl App {
                                     let who = self.names.get(&p.user_id).map_or_else(|| "…".to_string(), |n| clean_name(n));
                                     let head = format!("{}  ·  {who}  ·  {}", p.channel.as_deref().unwrap_or("another channel"), p.when);
                                     let r = ui.scope(|ui| {
-                                        ui.label(RichText::new(head).size(11.5).color(FAINT));
-                                        ui.label(RichText::new(&p.text).size(13.5).color(TEXT));
+                                        ui.label(RichText::new(head).size(11.5).color(pal().faint));
+                                        ui.label(RichText::new(&p.text).size(13.5).color(pal().text));
                                     });
                                     let r = ui.interact(r.response.rect, ui.make_persistent_id(("list-hit", saved, &p.post_id)), Sense::click());
                                     if r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() && p.channel.is_some() {
@@ -259,7 +259,7 @@ impl App {
                             });
                         }
                     }
-                    ui.label(RichText::new("Click a message to jump to it, Esc to close").size(12.0).color(FAINT));
+                    ui.label(RichText::new("Click a message to jump to it, Esc to close").size(12.0).color(pal().faint));
                 });
             match open {
                 Some(id) => self.jump_to(id), // closes the window too: it was taken out above

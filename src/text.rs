@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 TJ Downes
 
-//! Hostile text (spec 043): names and messages come from other people and may hide characters that change how they read, such as
+//! Hostile text (spec 046): names and messages come from other people and may hide characters that change how they read, such as
 //! right-to-left overrides (`report\u{202E}fdp.exe`) or zero-width marks that make two different names look the same.
 //! `clean` removes those, but keeps what real text needs: a zero-width joiner inside an emoji sequence (family, flags, `❤️‍🔥`),
 //! emoji variation selectors, and a zero-width non-joiner between letters of scripts that use it (Persian, Indic).
