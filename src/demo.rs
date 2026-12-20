@@ -571,6 +571,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)] // the test paths are Unix-style
     fn a_build_without_the_demo_feature_ignores_the_demo_variables() {
         let get = |k: &str| match k {
             "MATTERLESS_DEMO" => Some("1".to_string()),
@@ -582,6 +583,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)] // the test paths are Unix-style
     fn screenshot_variables_are_checked() {
         assert_eq!(Shot::parse(env(&[])), Ok(None));
         let p = [("MATTERLESS_SCREENSHOT", "/tmp/a.png")];

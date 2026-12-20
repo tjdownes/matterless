@@ -144,7 +144,8 @@ pub fn save_with(dir: &Path, make_dir: bool, raw_name: &str, need_flag: bool, fi
     for n in 0..1000 {
         let dest = dir.join(candidate(&name, n));
         match create_new(&dest) {
-            Ok(_) => {
+            Ok(f) => {
+                drop(f); // an open handle on `dest` would make the rename fail on Windows
                 return match std::fs::rename(&tmp, &dest) {
                     Ok(()) => Ok((dest, flagged)),
                     Err(e) => {
@@ -172,7 +173,7 @@ pub fn quarantine_value(unix_secs: u64) -> String {
 }
 
 /// Did the `xattr` run succeed? Only a started program that exited with 0 counts.
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", all(unix, test)))]
 fn flag_set(run: io::Result<std::process::ExitStatus>) -> bool {
     run.is_ok_and(|s| s.success())
 }

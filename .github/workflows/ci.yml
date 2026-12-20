@@ -55,6 +55,7 @@ jobs:
       - name: The demo and screenshot variables are not in a release build
         run: |
           exe=target/release/matterless; [ "$RUNNER_OS" = Windows ] && exe=$exe.exe
+          [ -f "$exe" ] || { echo "no binary at $exe"; exit 1; }
           if grep -aq MATTERLESS_SCREENSHOT "$exe"; then echo "screenshot variable found in $exe"; exit 1; fi
       - name: Dependency checks
         if: runner.os == 'macOS' # the audit is about the lock file, not the platform; one run is enough (it also covers the other targets' crates)
