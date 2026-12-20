@@ -21,12 +21,16 @@ mod settings;
 mod notifprefs;
 mod player;
 mod recent;
+mod searchq;
 mod permalink;
 mod picker;
 mod pins;
 mod profile;
 mod unread;
 mod store;
+mod text;
+mod linkguard;
+mod drafts;
 mod threads;
 mod video;
 #[path = "video_proto.rs"]
@@ -115,8 +119,10 @@ enum Cmd {
     /// My recently used emoji / store them (best effort, own threads).
     Recent,
     SaveRecent(String, String),
-    /// Search messages: team id and the terms exactly as typed.
-    SearchPosts { team: String, terms: String },
+    /// Search messages: team id, the terms as typed, whether to search all teams and archived channels, and the page (from 0).
+    SearchPosts { team: String, terms: String, all: bool, page: u32 },
+    /// People for `from:` suggestions: best effort, an error is not shown.
+    SuggestPeople(String),
     Dm(String),
     /// A person's full profile for the card.
     Profile(String),
@@ -237,7 +243,8 @@ enum Evt {
     /// A category event arrived on the live connection for this team.
     CatsStale(String),
     /// Message search answer for these terms.
-    SearchResults { team: String, terms: String, result: Result<Vec<Post>, String> },
+    SuggestedPeople(String, Vec<Me>),
+    SearchResults { team: String, terms: String, all: bool, page: u32, result: Result<(Vec<Post>, bool), String> },
     /// Public channels of `team` matching `term` ("" = the list), for the browse window.
     Browse { team: String, term: String, result: Result<Vec<Channel>, String> },
     /// A join/create/leave/archive/group request finished: the channel (join, create, group) or nothing (leave, archive).
@@ -678,9 +685,20 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
             });
         }
         Cmd::Search(q) => out.send(Evt::People(q.clone(), c.search_users(&q)?)),
-        Cmd::SearchPosts { team, terms } => {
-            let result = c.search_posts(&team, &terms).map_err(|e| e.to_string());
-            out.send(Evt::SearchResults { team, terms, result });
+        Cmd::SuggestPeople(prefix) => {
+            let (c, out) = (c.clone(), out.clone());
+            thread::spawn(move || {
+                let users = c.suggest_users(&prefix).unwrap_or_default();
+                out.send(Evt::SuggestedPeople(prefix, users));
+            });
+        }
+        // user-triggered and possibly slow: its own thread and its own result event
+        Cmd::SearchPosts { team, terms, all, page } => {
+            let (c, out) = (c.clone(), out.clone());
+            thread::spawn(move || {
+                let result = c.search_posts(if all { None } else { Some(&team) }, &terms, page, all).map_err(|e| e.to_string());
+                out.send(Evt::SearchResults { team, terms, all, page, result });
+            });
         }
         // pins and saves: user-triggered and possibly slow, so on their own threads with their own failure events (a refusal must
         // never reset the busy flags of a send or a page load that is in flight, nor wait behind an upload)
@@ -1277,7 +1295,12 @@ struct PostView<'a> {
     me: &'a str,
     md: &'a std::cell::RefCell<egui_commonmark::CommonMarkCache>,
     /// `markdown::prepare` output per post, so a message is parsed and rewritten once, not every frame.
-    prepared: &'a std::cell::RefCell<HashMap<String, (String, String)>>,
+    prepared: &'a std::cell::RefCell<HashMap<String, (String, u64, String)>>,
+    /// Names that `prepared` may rewrite as mentions and channel links, and a number that changes with them (a cached entry from an older one is redone).
+    known: &'a markdown::Known,
+    known_gen: u64,
+    /// Links whose text shows another address than where they go: destination -> the text. Filled when a message is prepared (spec 049).
+    guard: &'a std::cell::RefCell<HashMap<String, String>>,
     avatars: &'a HashMap<String, PicState>,
     /// Users whose picture is not known yet; the app asks for them once per frame.
     want_avatars: &'a std::cell::RefCell<Vec<String>>,
@@ -1323,6 +1346,28 @@ fn pictures_to_evict(ready: &[(String, u64)], max: usize, frame: u64, viewing: O
     let mut candidates: Vec<&(String, u64)> = ready.iter().filter(|(id, last)| Some(id.as_str()) != viewing && last + 3 < frame).collect();
     candidates.sort_by_key(|(_, last)| *last);
     candidates.into_iter().take(ready.len() - max).map(|(id, _)| id.clone()).collect()
+}
+
+/// Draw a message body, folded behind "Show more" when it is long (see `markdown::should_fold`). Whether a post is expanded is kept
+/// in egui's memory for this session only. The button appears only if something is actually hidden.
+fn folded(ui: &mut egui::Ui, post_id: &str, text: &str, body: impl FnOnce(&mut egui::Ui)) {
+    const FOLDED_HEIGHT: f32 = 260.0;
+    if !markdown::should_fold(text) {
+        return body(ui);
+    }
+    let key = egui::Id::NULL.with(("fold-open", post_id));
+    let open = ui.data(|d| d.get_temp::<bool>(key)).unwrap_or(false);
+    let overflow = if open {
+        let top = ui.cursor().top();
+        body(ui);
+        ui.min_rect().bottom() - top > FOLDED_HEIGHT
+    } else {
+        let out = egui::ScrollArea::vertical().id_salt(("fold", post_id)).max_height(FOLDED_HEIGHT).auto_shrink([false, true]).scroll_source(egui::scroll_area::ScrollSource::NONE).show(ui, body);
+        out.content_size.y > out.inner_rect.height() + 1.0
+    };
+    if overflow && ui.add(egui::Button::new(RichText::new(if open { "Show less" } else { "Show more…" }).size(12.0).color(pal().accent)).frame(false)).clicked() {
+        ui.data_mut(|d| d.insert_temp(key, !open));
+    }
 }
 
 /// The reaction chips under a message: emoji and count, highlighted when I reacted; a click toggles mine.
@@ -1407,6 +1452,28 @@ struct PostAction {
     profile: Option<String>,
 }
 
+/// Search result text with the matching ranges (byte ranges on character boundaries, from `searchq::highlight`) drawn highlighted.
+fn marked_text(text: &str, marks: &[std::ops::Range<usize>], width: f32) -> egui::text::LayoutJob {
+    use egui::text::TextFormat;
+    let font = egui::FontId::proportional(13.5);
+    let plain = TextFormat { font_id: font.clone(), color: pal().text, ..Default::default() };
+    let hit = TextFormat { font_id: font, color: pal().on_accent, background: pal().accent, ..Default::default() };
+    let mut job = egui::text::LayoutJob::default();
+    job.wrap.max_width = width;
+    let mut at = 0;
+    for m in marks {
+        // ranges are checked again so a bad one can never slice inside a character
+        if m.start < at || m.end > text.len() || !text.is_char_boundary(m.start) || !text.is_char_boundary(m.end) {
+            continue;
+        }
+        job.append(&text[at..m.start], 0.0, plain.clone());
+        job.append(&text[m.clone()], 0.0, hit.clone());
+        at = m.end;
+    }
+    job.append(&text[at..], 0.0, plain);
+    job
+}
+
 /// File names come from other people: show them as plain text without control characters.
 fn clean_name(name: &str) -> String {
     clean_to(name, 120)
@@ -1414,10 +1481,9 @@ fn clean_name(name: &str) -> String {
 
 /// `clean_name` with a chosen length cap (message text in search results).
 fn clean_to(name: &str, max: usize) -> String {
-    // Control characters and invisible formatting (bidi overrides that make "report\u{202E}fdp.exe" read backwards, zero-width marks,
-    // line/paragraph separators) are dropped, and a name is cut to 120 characters so a huge one cannot slow the layout.
-    let invisible = |c: char| matches!(c, '\u{AD}' | '\u{61C}' | '\u{180E}' | '\u{2800}' | '\u{3164}' | '\u{FFA0}' | '\u{FE00}'..='\u{FE0F}' | '\u{FFF9}'..='\u{FFFB}' | '\u{E0000}'..='\u{E007F}' | '\u{200B}'..='\u{200F}' | '\u{2028}'..='\u{202E}' | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{2069}' | '\u{FEFF}');
-    let clean: String = name.chars().filter(|c| !c.is_control() && !invisible(*c)).collect();
+    // Hidden and reordering characters are dropped (see `text::clean`, which keeps emoji joiners), then every control character and line
+    // break, and the text is cut to `max` characters so a huge one cannot slow the layout.
+    let clean: String = text::clean_name(name).chars().filter(|c| !c.is_control()).collect();
     if clean.chars().count() > max { format!("{}…", clean.chars().take(max).collect::<String>()) } else { clean }
 }
 
@@ -1555,15 +1621,33 @@ fn draw_post(ui: &mut egui::Ui, p: &Post, grouped: bool, v: &PostView, ask: &mut
                         ui.label(RichText::new("Enter saves, Shift+Enter adds a line, Esc cancels (while the box is focused)").size(11.0).color(pal().faint));
                     });
                 }
-            } else if markdown::is_plain(&p.message) {
-                ui.add(egui::Label::new(RichText::new(&p.message).color(pal().body)).wrap());
+            } else if markdown::is_plain(&p.message) && !text::dirty(&p.message) {
+                folded(ui, &p.id, &p.message, |ui| {
+                    ui.add(egui::Label::new(RichText::new(&p.message).color(pal().body)).wrap());
+                });
             } else {
                 let mut cache = v.prepared.borrow_mut();
-                // keyed by post id, valid while the message text is unchanged (an edit with the same length must still re-render)
-                if cache.get(&p.id).is_none_or(|(text, _)| *text != p.message) {
-                    cache.insert(p.id.clone(), (p.message.clone(), markdown::prepare(&p.message)));
+                let mut guard = v.guard.borrow_mut();
+                if guard.len() > 4000 {
+                    // bounded: both are redone together, so no prepared message can be left without its links being watched
+                    guard.clear();
+                    cache.clear();
                 }
-                egui_commonmark::CommonMarkViewer::new().show(ui, &mut v.md.borrow_mut(), &cache[&p.id].1);
+                // keyed by post id, valid while the message text and the known names are unchanged (an edit with the same length must still re-render)
+                if cache.get(&p.id).is_none_or(|(text, gen_, _)| *text != p.message || *gen_ != v.known_gen) {
+                    // a plain message that holds hostile characters is cleaned once here (and drawn as plain text below), not every frame
+                    let prepared = if markdown::is_plain(&p.message) { text::clean(&p.message).into_owned() } else { markdown::prepare(&p.message, v.known) };
+                    guard.extend(markdown::disguised_links(&prepared));
+                    cache.insert(p.id.clone(), (p.message.clone(), v.known_gen, prepared));
+                }
+                drop(guard);
+                folded(ui, &p.id, &p.message, |ui| {
+                    if markdown::is_plain(&p.message) {
+                        ui.add(egui::Label::new(RichText::new(&cache[&p.id].2).color(pal().body)).wrap());
+                    } else {
+                        egui_commonmark::CommonMarkViewer::new().show(ui, &mut v.md.borrow_mut(), &cache[&p.id].2);
+                    }
+                });
             }
             if p.edit_at > 0 && !editing_this {
                 ui.label(RichText::new("(edited)").size(11.0).color(pal().faint));
@@ -1856,8 +1940,16 @@ impl Presence {
     }
 }
 
+/// What a sidebar row marks besides its name: a muted channel, and an unsent message waiting in it.
+#[derive(Default, Clone, Copy)]
+struct RowFlags {
+    muted: bool,
+    draft: bool,
+}
+
 /// One 32px sidebar row, painted by hand to match the mock-up. True when clicked.
-fn sidebar_row(ui: &mut egui::Ui, label: &str, glyph: Glyph, active: bool, unread: bool, badge: i64, muted: bool) -> egui::Response {
+fn sidebar_row(ui: &mut egui::Ui, label: &str, glyph: Glyph, active: bool, unread: bool, badge: i64, flags: RowFlags) -> egui::Response {
+    let RowFlags { muted, draft } = flags;
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::click());
     let bg = if active { pal().raised } else if resp.hovered() { pal().raised.gamma_multiply(0.5) } else { Color32::TRANSPARENT };
     let p = ui.painter_at(rect);
@@ -1874,11 +1966,16 @@ fn sidebar_row(ui: &mut egui::Ui, label: &str, glyph: Glyph, active: bool, unrea
     }
     let col = if active || (unread && (!muted || badge > 0)) { pal().text } else if muted { pal().faint } else { pal().muted };
     p.text(rect.left_center() + vec2(34.0, 0.0), Align2::LEFT_CENTER, label, FontId::proportional(14.0), col);
+    let mut right = rect.right() - 10.0;
     if badge > 0 {
         let g = p.layout_no_wrap(badge.to_string(), FontId::proportional(11.0), pal().on_accent);
         let pill = egui::Rect::from_center_size(rect.right_center() - vec2(10.0 + g.size().x / 2.0 + 6.0, 0.0), vec2(g.size().x + 14.0, 17.0));
         p.rect_filled(pill, CornerRadius::same(9), pal().accent);
         p.galley(pill.center() - g.size() / 2.0, g, pal().on_accent);
+        right = pill.left() - 6.0;
+    }
+    if draft {
+        p.text(egui::pos2(right, rect.center().y), Align2::RIGHT_CENTER, "Draft", FontId::proportional(11.0), pal().faint); // an unsent message waits here
     }
     if let Glyph::Person(p) = glyph {
         let what = match p {
@@ -2055,6 +2152,9 @@ struct App {
     /// Where I was when the app was last used (see `Config`), and whether the next channel list should reopen it.
     last_team: String,
     last_channels: HashMap<String, String>,
+    /// The last searches (bounded, see `searchq`), kept in the config file.
+    recent_searches: Vec<String>,
+    recent_owner: String,
     restore: bool,
     remember_dirty: bool,
     remember_saved_at: f64,
@@ -2063,7 +2163,18 @@ struct App {
     window_focused: bool,
     title: String,
     md: std::cell::RefCell<egui_commonmark::CommonMarkCache>,
-    prepared: std::cell::RefCell<HashMap<String, (String, String)>>,
+    prepared: std::cell::RefCell<HashMap<String, (String, u64, String)>>,
+    /// The names that messages are styled with, what they were built from, and a number that changes when they do (see `refresh_known`).
+    known: markdown::Known,
+    known_key: (usize, usize, usize, usize, usize),
+    known_gen: u64,
+    /// Links whose text shows another address than their destination (destination -> text), and the one being asked about (text, destination).
+    guard: std::cell::RefCell<HashMap<String, String>>,
+    link_ask: Option<(String, String)>,
+    /// The destination the user just confirmed: it passes the guard once.
+    link_ok: Option<String>,
+    /// Unsent text that is kept between runs (see `drafts`).
+    draft_store: store::Drafts,
     avatars: HashMap<String, PicState>,
     /// Attached pictures by file id; at most `MAX_PICTURES` kept, least recently drawn dropped first.
     files: HashMap<String, PicState>,
@@ -2188,8 +2299,25 @@ struct Comp {
 #[derive(Default)]
 struct PostSearch {
     query: String,
-    /// The team and terms of the request in flight or answered: an answer for anything else is dropped.
-    asked: (String, String),
+    /// The team, terms and scope of the request in flight or answered: an answer for anything else is dropped.
+    asked: (String, String, bool),
+    /// The page asked last (from 0); only its answer is taken.
+    page: u32,
+    /// The last page was full, so another may exist.
+    more: bool,
+    /// Search all teams and archived channels.
+    all: bool,
+    /// A "Load more" is in flight.
+    loading_more: bool,
+    /// A failed "Load more" (the results so far stay).
+    note: Option<String>,
+    /// The highlight terms of the search that was asked.
+    marks: Vec<(String, bool)>,
+    /// What `from:`/`in:` suggestions were last asked from the server (prefix), and the people it answered.
+    people_asked: String,
+    /// A people request is in flight (at most one).
+    people_busy: bool,
+    people: Vec<Me>,
     /// None while loading or before the first search.
     results: Option<Result<Vec<SearchRow>, String>>,
 }
@@ -2201,6 +2329,8 @@ struct SearchRow {
     user_id: String,
     when: String,
     text: String,
+    /// Byte ranges of `text` that match the search (on character boundaries).
+    marks: Vec<std::ops::Range<usize>>,
 }
 
 #[derive(Default)]
@@ -2262,6 +2392,13 @@ impl App {
             counted_replies: HashSet::new(),
             md: Default::default(),
             prepared: Default::default(),
+            known: Default::default(),
+            known_key: (0, 0, 0, 0, 0),
+            known_gen: 0,
+            guard: Default::default(),
+            link_ask: None,
+            link_ok: None,
+            draft_store: cfg.drafts,
             avatars: HashMap::new(),
             files: HashMap::new(),
             file_last_drawn: HashMap::new(),
@@ -2330,6 +2467,8 @@ impl App {
             applied_theme: None,
             lang: settings::system_lang(),
             last_team: remembered_id(&cfg.last_team),
+            recent_searches: searchq::clean_recent(cfg.recent_searches),
+            recent_owner: cfg.recent_owner,
             last_channels: cfg.last_channels.iter().filter(|(t, c)| api::safe_id(t).is_ok() && api::safe_id(c).is_ok()).take(50).map(|(t, c)| (t.clone(), c.clone())).collect(),
             restore: true,
             remember_dirty: false,
@@ -2364,12 +2503,21 @@ impl App {
     }
 
     fn sign_out(&mut self) {
+        let failed = self.wipe_drafts(); // signing out on purpose leaves no unsent text on the disk (a session that the server ended keeps it)
+        // an explicit sign-out forgets the search history too
+        self.recent_searches.clear();
+        self.recent_owner.clear();
         self.sign_out_keeping(false);
+        if failed.is_some() {
+            self.status = failed.unwrap_or_default();
+        }
     }
 
     /// `keep_saved`: leave the saved sign-in in place (a personal access token that the server rejected may only be a hiccup, and
     /// Mattermost shows a token only once).
     fn sign_out_keeping(&mut self, keep_saved: bool) {
+        self.sync_drafts(); // what is typed now is saved before the boxes are emptied below
+        self.flush_remembered(true);
         self.cmd(Cmd::Logout);
         // `server` is empty if we are signed out before the session was fully established; fall back to the saved one.
         let server = if self.server.is_empty() { Config::load().server } else { self.server.clone() };
@@ -2390,6 +2538,11 @@ impl App {
         self.thread = None;
         self.thread_drafts.clear();
         self.prepared.borrow_mut().clear();
+        self.guard.borrow_mut().clear();
+        self.link_ask = None;
+        self.link_ok = None;
+        self.known = Default::default();
+        self.known_key = (0, 0, 0, 0, 0);
         self.avatars.clear(); // drops the textures
         self.files.clear();
         self.video_len.clear();
@@ -2455,7 +2608,7 @@ impl App {
     }
 
     fn config(&self, server: &str) -> Config {
-        Config { server: server.to_string(), username: self.user.clone(), stay_signed_in: self.stay, notifications: self.alerts, settings: self.settings, token_login: self.token_login, last_team: self.last_team.clone(), last_channels: self.last_channels.clone() }
+        Config { server: server.to_string(), username: self.user.clone(), stay_signed_in: self.stay, notifications: self.alerts, settings: self.settings, token_login: self.token_login, last_team: self.last_team.clone(), last_channels: self.last_channels.clone(), drafts: if self.keeps_drafts() { self.draft_store.clone() } else { store::Drafts::default() }, recent_searches: self.recent_searches.clone(), recent_owner: self.recent_owner.clone() }
     }
 
     fn my_id(&self) -> &str {
@@ -2611,7 +2764,7 @@ impl App {
 
     /// Any window or picker over the message list (not the YouTube player window itself).
     fn other_windows(&self) -> bool {
-        self.switcher.is_some() || self.viewer.is_some() || self.confirm_delete.is_some() || self.picker.is_some() || self.search.is_some() || self.chan_modal() || self.player.is_some() || self.pins_modal() || self.threads_modal() || self.profile_modal() || self.notif_modal() || self.settings_modal()
+        self.link_ask.is_some() || self.switcher.is_some() || self.viewer.is_some() || self.confirm_delete.is_some() || self.picker.is_some() || self.search.is_some() || self.chan_modal() || self.player.is_some() || self.pins_modal() || self.threads_modal() || self.profile_modal() || self.notif_modal() || self.settings_modal()
     }
 
     /// Clicks on YouTube cards: play in place in the list, open the player window ("Larger", or a card outside the main list), stop.
@@ -2906,7 +3059,11 @@ impl App {
 
     /// Write the remembered team and channel if they changed and the last write was at least 2 seconds ago (or `force`).
     fn flush_remembered(&mut self, force: bool) {
-        if !self.remember_dirty || self.server.is_empty() || (!force && self.now - self.remember_saved_at < 2.0) {
+        if !self.remember_dirty || self.server.is_empty() {
+            return;
+        }
+        if !force && self.now - self.remember_saved_at < 5.0 {
+            self.ctx.request_repaint_after(std::time::Duration::from_millis(5100)); // the last change must not wait for the next key press
             return;
         }
         self.remember_dirty = false;
@@ -2942,6 +3099,7 @@ impl App {
         self.posts.clear();
         self.row_heights.clear();
         self.prepared.borrow_mut().clear();
+        self.guard.borrow_mut().clear();
         self.more_history = false;
         self.loading_older = None;
         self.history_known = false;
@@ -2952,60 +3110,199 @@ impl App {
         self.cmd(Cmd::Posts(id));
     }
 
-    /// Ctrl/Cmd+Shift+F: search messages on the server (it understands `from:`, `in:`, `on:`, `before:`, `after:`, "quotes" and `-word`).
+    /// Start (page 0) or continue (a later page) a search with the window's text and scope.
+    fn run_search(&mut self, s: &mut PostSearch, page: u32) {
+        let Some(team) = self.team_id().map(str::to_string) else { return };
+        // a later page continues the search that produced the results, not whatever is in the box now
+        let (team, terms, all) = if page > 0 {
+            s.asked.clone()
+        } else {
+            let terms = searchq::normalize(&s.query);
+            if terms.is_empty() {
+                return;
+            }
+            (team, terms, s.all)
+        };
+        s.asked = (team.clone(), terms.clone(), all);
+        s.page = page;
+        s.note = None;
+        if page == 0 {
+            s.results = None;
+            s.more = false;
+            s.loading_more = false;
+            s.marks = searchq::terms(&terms);
+            if searchq::push_recent(&mut self.recent_searches, &terms) {
+                let _ = self.config(&self.server).save(); // best effort: a recent-searches list is not worth an error
+            }
+        } else {
+            s.loading_more = true;
+        }
+        self.cmd(Cmd::SearchPosts { team, terms, all, page });
+    }
+
+    /// `from:` and `in:` suggestions for the word being typed: (value to insert, label). People come from the server's answer
+    /// (asked in `search_ui`), channels from the ones I am in. Values are checked so a hostile name cannot add words to the query.
+    fn search_suggestions(&self, s: &PostSearch) -> Vec<(String, String)> {
+        let safe = |v: &str| !v.is_empty() && v.len() <= 64 && v.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'));
+        let Some((op, prefix)) = searchq::completing(&s.query) else { return Vec::new() };
+        let p = prefix.to_lowercase();
+        match op {
+            searchq::Op::From => s.people.iter().filter(|u| safe(&u.username) && u.username.to_lowercase().starts_with(&p)).take(6).map(|u| (u.username.clone(), format!("{}  @{}", clean_name(format!("{} {}", u.first_name, u.last_name).trim()), u.username))).collect(),
+            _ => self
+                .channels
+                .iter()
+                .filter(|c| matches!(c.kind.as_str(), "O" | "P") && safe(&c.name) && (c.name.to_lowercase().starts_with(&p) || c.display_name.to_lowercase().contains(&p)))
+                .take(6)
+                .map(|c| (c.name.clone(), format!("{}  ~{}", clean_name(&c.display_name), c.name)))
+                .collect(),
+        }
+    }
+
+    /// Ctrl/Cmd+Shift+F: search messages on the server (it understands `from:`, `in:`, `on:`, `before:`, `after:`, "quotes", `-word`,
+    /// `word*` and `#tag`; see `searchq` for what is read locally).
     fn search_ui(&mut self, ui: &mut egui::Ui) {
         let Some(mut s) = self.search.take() else { return };
         let enter = ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
-        let terms = s.query.trim().to_string();
+        let terms = searchq::normalize(&s.query);
         let team = self.team_id().map(str::to_string);
         // Enter searches again unless this very search is still in flight (so an error can be retried)
-        let busy = s.results.is_none() && team.as_ref().is_some_and(|t| s.asked == (t.clone(), terms.clone()));
-        if enter && !terms.is_empty() && !busy && let Some(team) = team {
-            s.asked = (team.clone(), terms.clone());
-            s.results = None;
-            self.cmd(Cmd::SearchPosts { team, terms });
+        let busy = s.results.is_none() && team.as_ref().is_some_and(|t| s.asked == (t.clone(), terms.clone(), s.all));
+        if enter && !terms.is_empty() && !busy {
+            self.run_search(&mut s, 0);
         }
+        // people for `from:`: ask the server once per typed prefix
+        if let Some((searchq::Op::From, prefix)) = searchq::completing(&s.query)
+            && !prefix.is_empty()
+            && prefix.len() <= 32
+            && prefix != s.people_asked
+            && !s.people_busy
+        {
+            s.people_asked = prefix.to_string();
+            s.people_busy = true;
+            self.cmd(Cmd::SuggestPeople(prefix.to_string()));
+        }
+        let sugg = self.search_suggestions(&s);
+        // what the suggestions were built for: picking one edits that text, not whatever was typed since
+        let ctx = searchq::completing(&s.query).map(|(op, _)| (op, s.query.clone()));
+        let tab = !sugg.is_empty() && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Tab));
+        let edit_id = ui.make_persistent_id("post-search-text");
         let mut open: Option<String> = None;
+        let mut accept: Option<String> = tab.then(|| sugg[0].0.clone());
+        let mut rerun = false;
+        let mut chip_pick: Option<String> = None;
+        let mut clear_recent = false;
+        let mut more = false;
         let resp = egui::Modal::new(ui.make_persistent_id("post-search"))
             .frame(egui::Frame::new().fill(pal().panel).stroke(Stroke::new(1.0, pal().border_strong)).corner_radius(12).inner_margin(Margin::same(8)))
             .show(ui.ctx(), |ui| {
                 ui.set_width(620.0);
-                let r = ui.add(egui::TextEdit::singleline(&mut s.query).frame(egui::Frame::NONE).desired_width(f32::INFINITY).margin(Margin::symmetric(10, 10)).hint_text("Search messages…  (from:name in:channel on:/before:/after:YYYY-MM-DD)"));
+                let r = ui.add(egui::TextEdit::singleline(&mut s.query).id(edit_id).frame(egui::Frame::NONE).desired_width(f32::INFINITY).margin(Margin::symmetric(10, 10)).hint_text("Search messages…"));
                 r.request_focus();
+                ui.label(RichText::new("from:user  in:channel  on: before: after: (YYYY-MM-DD)  -exclude  \"phrase\"  word*  #tag").size(11.5).color(pal().faint));
+                if let Some(p) = searchq::problem(&s.query) {
+                    ui.label(RichText::new(p).size(12.0).color(pal().warn_text));
+                }
+                if !sugg.is_empty() {
+                    ui.horizontal_wrapped(|ui| {
+                        for (value, label) in &sugg {
+                            if ui.small_button(label).clicked() {
+                                accept = Some(value.clone());
+                            }
+                        }
+                        ui.label(RichText::new("Tab picks the first").size(11.5).color(pal().faint));
+                    });
+                }
+                if ui.checkbox(&mut s.all, "Include other teams and archived channels").changed() && !s.asked.1.is_empty() {
+                    rerun = true;
+                }
                 ui.separator();
-                match &s.results {
-                    None if s.asked.1.is_empty() => {
-                        ui.label(RichText::new("Type your words and press Enter. Use \"quotes\" for a phrase and -word to leave one out.").size(12.0).color(pal().faint));
-                    }
-                    None => {
-                        ui.label(RichText::new("Searching…").color(pal().faint));
-                    }
-                    Some(Err(e)) => {
-                        ui.label(RichText::new(format!("The search failed: {e}")).color(pal().error_soft));
-                    }
-                    Some(Ok(posts)) if posts.is_empty() => {
-                        ui.label(RichText::new("No messages found").color(pal().faint));
-                    }
-                    Some(Ok(posts)) => {
-                        egui::ScrollArea::vertical().max_height(420.0).auto_shrink([false, true]).show(ui, |ui| {
-                            for p in posts {
-                                let who = self.names.get(&p.user_id).map_or_else(|| "…".to_string(), |n| clean_name(n));
-                                let head = format!("{}  ·  {who}  ·  {}", p.channel.as_deref().unwrap_or("another channel"), p.when);
-                                let r = ui.scope(|ui| {
-                                    ui.label(RichText::new(head).size(11.5).color(pal().faint));
-                                    ui.label(RichText::new(&p.text).size(13.5).color(pal().text));
-                                });
-                                let r = ui.interact(r.response.rect, ui.make_persistent_id(("search-hit", &p.post_id)), Sense::click());
-                                if r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() && p.channel.is_some() {
-                                    open = Some(p.post_id.clone());
+                if s.query.trim().is_empty() {
+                    if self.recent_searches.is_empty() {
+                        ui.label(RichText::new("Type your words and press Enter.").size(12.0).color(pal().faint));
+                    } else {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(RichText::new("Recent").size(12.0).color(pal().faint));
+                            for q in &self.recent_searches {
+                                if ui.small_button(clean_name(&searchq::chip(q))).on_hover_text(clean_name(q)).clicked() {
+                                    chip_pick = Some(q.clone());
                                 }
-                                ui.separator();
+                            }
+                            if ui.small_button("Clear").clicked() {
+                                clear_recent = true;
                             }
                         });
+                    }
+                } else {
+                    match &s.results {
+                        None if s.asked.1.is_empty() => {
+                            ui.label(RichText::new("Press Enter to search.").size(12.0).color(pal().faint));
+                        }
+                        None => {
+                            ui.label(RichText::new("Searching…").color(pal().faint));
+                        }
+                        Some(Err(e)) => {
+                            ui.label(RichText::new(format!("The search failed: {e}")).color(pal().error_soft));
+                        }
+                        Some(Ok(posts)) if posts.is_empty() => {
+                            ui.label(RichText::new("No messages found").color(pal().faint));
+                        }
+                        Some(Ok(posts)) => {
+                            egui::ScrollArea::vertical().max_height(420.0).auto_shrink([false, true]).show(ui, |ui| {
+                                for p in posts {
+                                    let who = self.names.get(&p.user_id).map_or_else(|| "…".to_string(), |n| clean_name(n));
+                                    let head = format!("{}  ·  {who}  ·  {}", p.channel.as_deref().unwrap_or("another channel"), p.when);
+                                    let r = ui.scope(|ui| {
+                                        ui.label(RichText::new(head).size(11.5).color(pal().faint));
+                                        ui.label(marked_text(&p.text, &p.marks, ui.available_width()));
+                                    });
+                                    let r = ui.interact(r.response.rect, ui.make_persistent_id(("search-hit", &p.post_id)), Sense::click());
+                                    if r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() && p.channel.is_some() {
+                                        open = Some(p.post_id.clone());
+                                    }
+                                    ui.separator();
+                                }
+                                if s.loading_more {
+                                    ui.label(RichText::new("Loading…").color(pal().faint));
+                                } else if s.more && posts.len() < searchq::MAX_RESULTS {
+                                    if ui.button("Load more").clicked() {
+                                        more = true;
+                                    }
+                                } else if s.more {
+                                    ui.label(RichText::new(format!("Showing the first {} results: narrow the search to see others.", searchq::MAX_RESULTS)).size(12.0).color(pal().faint));
+                                }
+                                if let Some(n) = &s.note {
+                                    ui.label(RichText::new(format!("Could not load more: {n}")).size(12.0).color(pal().error_soft));
+                                }
+                            });
+                        }
                     }
                 }
                 ui.label(RichText::new("Enter to search, click a result to jump to the message, Esc to close").size(12.0).color(pal().faint));
             });
+        if let Some(v) = accept && let Some((op, base)) = ctx {
+            s.query = searchq::apply(&base, op, &v);
+            s.people.clear();
+            s.people_asked.clear();
+            // the cursor goes to the end of the completed text
+            let n = s.query.chars().count();
+            if let Some(mut st) = egui::TextEdit::load_state(ui.ctx(), edit_id) {
+                st.cursor.set_char_range(Some(egui::text::CCursorRange::one(egui::text::CCursor::new(n))));
+                st.store(ui.ctx(), edit_id);
+            }
+        }
+        if let Some(q) = chip_pick {
+            s.query = q;
+            self.run_search(&mut s, 0);
+        } else if rerun {
+            self.run_search(&mut s, 0);
+        } else if more && !s.loading_more {
+            let page = s.page + 1;
+            self.run_search(&mut s, page);
+        }
+        if clear_recent {
+            self.recent_searches.clear();
+            let _ = self.config(&self.server).save();
+        }
         match open {
             Some(id) => self.jump_to(id), // the window is closed: it was taken out above
             None if !resp.should_close() => self.search = Some(s),
@@ -3062,8 +3359,8 @@ impl App {
                         section(ui, "People");
                     }
                     let clicked = match h {
-                        Hit::Chan(i) => sidebar_row(ui, &items[*i].0, items[*i].2, n == sw.sel, false, 0, false).clicked(),
-                        Hit::Person(i) => sidebar_row(ui, &people[*i].username, Glyph::Dot, n == sw.sel, false, 0, false).clicked(),
+                        Hit::Chan(i) => sidebar_row(ui, &items[*i].0, items[*i].2, n == sw.sel, false, 0, RowFlags::default()).clicked(),
+                        Hit::Person(i) => sidebar_row(ui, &people[*i].username, Glyph::Dot, n == sw.sel, false, 0, RowFlags::default()).clicked(),
                     };
                     if clicked {
                         chosen = Some(*h);
@@ -3199,6 +3496,7 @@ impl App {
                         self.status = problems.join("; ");
                     }
                     self.server = server;
+                    self.restore_drafts(); // before the first channel opens: it takes its draft from here
                 }
                 Evt::ResumeFailed { url, error, expired, pat } => {
                     self.busy = false;
@@ -3495,6 +3793,10 @@ impl App {
                     self.asked.insert(m.id.clone());
                     self.names.insert(m.id.clone(), m.username.clone());
                     self.notif.prefs = notify::Prefs::of(&m);
+                    // the remembered searches belong to one server and user
+                    if !self.server.is_empty() && searchq::claim_recent(&mut self.recent_searches, &mut self.recent_owner, &format!("{}|{}", self.server, m.id)) {
+                        let _ = self.config(&self.server).save();
+                    }
                     self.me = Some(m);
                 }
                 Evt::Teams(t) => {
@@ -3620,27 +3922,61 @@ impl App {
                         sw.people = users;
                     }
                 }
-                Evt::SearchResults { team, terms, result } => {
-                    if self.search.as_ref().is_some_and(|s| s.asked == (team.clone(), terms.clone())) {
-                        let rows = result.map(|posts| {
-                            posts
+                Evt::SuggestedPeople(prefix, users) => {
+                    if let Some(s) = self.search.as_mut() {
+                        s.people_busy = false;
+                        if s.people_asked == prefix {
+                            let p = prefix.to_lowercase();
+                            s.people = users.into_iter().filter(|u| u.username.to_lowercase().starts_with(&p)).take(6).collect();
+                        }
+                    }
+                }
+                Evt::SearchResults { team, terms, all, page, result } => {
+                    if self.search.as_ref().is_some_and(|s| s.asked == (team.clone(), terms.clone(), all) && s.page == page) {
+                        let hour12 = self.settings.is_12h(&self.lang);
+                        let marks = self.search.as_ref().map(|s| s.marks.clone()).unwrap_or_default();
+                        let rows = result.map(|(posts, full)| {
+                            let rows = posts
                                 .into_iter()
-                                .map(|p| SearchRow {
-                                    channel: self.channels.iter().find(|c| c.id == p.channel_id).map(|c| clean_name(&self.label(c))),
-                                    when: when(p.create_at).map(|d| settings::format_date_time(&d, self.settings.is_12h(&self.lang), true)).unwrap_or_default(),
-                                    text: clean_to(&p.message.chars().take(400).collect::<String>().split_whitespace().collect::<Vec<_>>().join(" "), 160),
-                                    post_id: p.id,
-                                    user_id: p.user_id,
+                                .map(|p| {
+                                    let text = clean_to(&p.message.chars().take(400).collect::<String>().split_whitespace().collect::<Vec<_>>().join(" "), 160);
+                                    SearchRow {
+                                        channel: self.channels.iter().find(|c| c.id == p.channel_id).map(|c| clean_name(&self.label(c))),
+                                        when: when(p.create_at).map(|d| settings::format_date_time(&d, hour12, true)).unwrap_or_default(),
+                                        marks: searchq::highlight(&text, &marks),
+                                        text,
+                                        post_id: p.id,
+                                        user_id: p.user_id,
+                                    }
                                 })
-                                .collect::<Vec<_>>()
+                                .collect::<Vec<_>>();
+                            (rows, full)
                         });
-                        if let Ok(rows) = &rows {
+                        if let Ok((rows, _)) = &rows {
                             for id in rows.iter().map(|r| r.user_id.clone()).collect::<Vec<_>>() {
                                 self.lookup(&id);
                             }
                         }
                         if let Some(s) = self.search.as_mut() {
-                            s.results = Some(rows.map_err(|e| clean_to(&e, 200)));
+                            s.loading_more = false;
+                            match rows {
+                                Ok((rows, full)) => {
+                                    let mut all_rows = match s.results.take() {
+                                        Some(Ok(old)) if page > 0 => old,
+                                        _ => Vec::new(),
+                                    };
+                                    let known: HashSet<String> = all_rows.iter().map(|r| r.post_id.clone()).collect();
+                                    all_rows.extend(rows.into_iter().filter(|r| !known.contains(&r.post_id)));
+                                    all_rows.truncate(searchq::MAX_RESULTS);
+                                    s.more = full && all_rows.len() < searchq::MAX_RESULTS;
+                                    s.results = Some(Ok(all_rows));
+                                }
+                                Err(e) if page > 0 => {
+                                    s.page = page - 1; // the next click asks for this page again
+                                    s.note = Some(clean_to(&e, 200));
+                                }
+                                Err(e) => s.results = Some(Err(clean_to(&e, 200))),
+                            }
                         }
                     }
                 }
@@ -3690,6 +4026,7 @@ impl App {
                 _ => {}
             }
         }
+        self.sync_drafts();
         self.flush_remembered(false);
         if self.recent_dirty && self.recent_loaded && self.now - self.recent_saved_at > 2.0 {
             self.recent_dirty = false;
@@ -3784,6 +4121,7 @@ impl eframe::App for App {
         for l in permalink::take_links(ui.ctx(), &self.server) {
             self.open_link(l); // links into this server open here, before the filter below sees them
         }
+        self.guard_links(ui.ctx()); // @name opens a card; a link that hides its address is asked about
         if let Some(note) = permalink::take_foreign(ui.ctx(), &self.server) {
             self.status = note;
         }
@@ -3808,6 +4146,7 @@ impl eframe::App for App {
     }
 
     fn on_exit(&mut self) {
+        self.sync_drafts();
         self.flush_remembered(true); // the last channel change may still be waiting for its write
     }
 
@@ -3823,6 +4162,7 @@ impl App {
         self.now = ui.input(|i| i.time);
         self.window_focused = ui.input(|i| i.focused);
         self.drain();
+        self.refresh_known();
         self.jump_tick();
         self.threads_tick();
         if self.refresh_channels && self.now - self.refreshed_at > 5.0 {
@@ -3851,7 +4191,7 @@ impl App {
         if !self.logged_in {
             return self.login_screen(ui);
         }
-        let other_modal = self.picker.is_some() || self.viewer.is_some() || self.confirm_delete.is_some() || self.chan_modal() || self.player.is_some() || self.yt.is_some() || self.pins_modal() || self.threads_modal() || self.profile_modal() || self.notif_modal() || self.settings_modal();
+        let other_modal = self.link_ask.is_some() || self.picker.is_some() || self.viewer.is_some() || self.confirm_delete.is_some() || self.chan_modal() || self.player.is_some() || self.yt.is_some() || self.pins_modal() || self.threads_modal() || self.profile_modal() || self.notif_modal() || self.settings_modal();
         if (self.settings_modal() || (!other_modal && self.switcher.is_none() && self.search.is_none())) && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Comma)) {
             self.settings_open = if self.settings_open.is_some() { None } else { Some(settings::Tab::default()) };
         }
@@ -4085,7 +4425,7 @@ impl App {
         let follow_now = self.thread.as_ref().and_then(|t| self.threads.follow_label(&t.root));
         let mut load_older = false;
         let mut reply: Option<(String, String, String)> = None;
-        let sw_open = self.switcher.is_some() || self.viewer.is_some() || self.confirm_delete.is_some() || self.picker.is_some() || self.search.is_some() || self.chan_modal() || self.player.is_some() || self.yt.is_some() || self.pins_modal() || self.threads_modal() || self.profile_modal() || self.notif_modal() || self.settings_modal();
+        let sw_open = self.link_ask.is_some() || self.switcher.is_some() || self.viewer.is_some() || self.confirm_delete.is_some() || self.picker.is_some() || self.search.is_some() || self.chan_modal() || self.player.is_some() || self.yt.is_some() || self.pins_modal() || self.threads_modal() || self.profile_modal() || self.notif_modal() || self.settings_modal();
         let any_modal = sw_open;
         let me_id = self.my_id().to_string();
         let chan_label = self.thread.as_ref().and_then(|th| self.channels.iter().find(|c| c.id == th.channel)).map(|c| format!("# {}", self.label(c))).unwrap_or_default();
@@ -4126,7 +4466,7 @@ impl App {
                 });
                 egui::ScrollArea::vertical().id_salt("thread_scroll").stick_to_bottom(true).auto_shrink(false).show(ui, |ui| {
                     egui::Frame::new().inner_margin(Margin::symmetric(18, 12)).show(ui, |ui| {
-                        let view = PostView { twelve: self.settings.is_12h(&self.lang), always_time: self.settings.always_timestamps, names: &self.names, me: &me_id, md: &self.md, prepared: &self.prepared, avatars: &self.avatars, want_avatars: &self.want_avatars, files: &self.files, want_files: &self.want_files, now: self.now, video_len: &self.video_len, video_ok: self.video_ok, seen_files: &self.seen_files, previews: &self.preview_ok, custom: &self.custom, editing: &self.editing, flags: &self.pins.flags, recent: &self.recent_top, modal_open: sw_open, permalink: permalink::parts(&self.server, self.teams.get(self.team)), reveal: self.jump.as_ref().and_then(|j| j.mark(self.now)), inline_ok: false, inline: None };
+                        let view = PostView { twelve: self.settings.is_12h(&self.lang), always_time: self.settings.always_timestamps, names: &self.names, me: &me_id, md: &self.md, prepared: &self.prepared, known: &self.known, known_gen: self.known_gen, guard: &self.guard, avatars: &self.avatars, want_avatars: &self.want_avatars, files: &self.files, want_files: &self.want_files, now: self.now, video_len: &self.video_len, video_ok: self.video_ok, seen_files: &self.seen_files, previews: &self.preview_ok, custom: &self.custom, editing: &self.editing, flags: &self.pins.flags, recent: &self.recent_top, modal_open: sw_open, permalink: permalink::parts(&self.server, self.teams.get(self.team)), reveal: self.jump.as_ref().and_then(|j| j.mark(self.now)), inline_ok: false, inline: None };
                         let mut prev: Option<&Post> = None;
                         for p in th.posts.iter().filter(|p| !p.is_system()) {
                             let grouped = prev.is_some_and(|q| q.user_id == p.user_id && p.create_at.saturating_sub(q.create_at) < 300_000);
@@ -4379,7 +4719,7 @@ impl App {
                 ui.centered_and_justified(|ui| ui.label(RichText::new("Pick a channel to start").size(18.0).color(pal().muted)));
                 return;
             }
-            let view = PostView { twelve: self.settings.is_12h(&self.lang), always_time: self.settings.always_timestamps, names: &self.names, me: self.me.as_ref().map_or("", |m| m.id.as_str()), md: &self.md, prepared: &self.prepared, avatars: &self.avatars, want_avatars: &self.want_avatars, files: &self.files, want_files: &self.want_files, now: self.now, video_len: &self.video_len, video_ok: self.video_ok, seen_files: &self.seen_files, previews: &self.preview_ok, custom: &self.custom, editing: &self.editing, flags: &self.pins.flags, recent: &self.recent_top, modal_open: self.switcher.is_some() || self.viewer.is_some() || self.confirm_delete.is_some() || self.picker.is_some() || self.search.is_some() || self.chan_modal() || self.pins_modal() || self.profile_modal() || self.threads_modal() || self.notif_modal() || self.settings_modal() || self.player.is_some() || self.yt.is_some(), permalink: permalink::parts(&self.server, self.teams.get(self.team)), reveal: self.jump.as_ref().and_then(|j| j.mark(self.now)), inline_ok: true, inline: slot.as_ref() };
+            let view = PostView { twelve: self.settings.is_12h(&self.lang), always_time: self.settings.always_timestamps, names: &self.names, me: self.me.as_ref().map_or("", |m| m.id.as_str()), md: &self.md, prepared: &self.prepared, known: &self.known, known_gen: self.known_gen, guard: &self.guard, avatars: &self.avatars, want_avatars: &self.want_avatars, files: &self.files, want_files: &self.want_files, now: self.now, video_len: &self.video_len, video_ok: self.video_ok, seen_files: &self.seen_files, previews: &self.preview_ok, custom: &self.custom, editing: &self.editing, flags: &self.pins.flags, recent: &self.recent_top, modal_open: self.link_ask.is_some() || self.switcher.is_some() || self.viewer.is_some() || self.confirm_delete.is_some() || self.picker.is_some() || self.search.is_some() || self.chan_modal() || self.pins_modal() || self.profile_modal() || self.threads_modal() || self.notif_modal() || self.settings_modal() || self.player.is_some() || self.yt.is_some(), permalink: permalink::parts(&self.server, self.teams.get(self.team)), reveal: self.jump.as_ref().and_then(|j| j.mark(self.now)), inline_ok: true, inline: slot.as_ref() };
             let me_line = self.my_id().to_string();
             let line = self.unread_state.line;
             let shown = channel_posts(&self.posts);
@@ -4586,6 +4926,7 @@ impl App {
         self.show_delete_confirm(ui);
         self.show_notif_dialog(ui);
         self.show_cat_dialog(ui);
+        self.link_confirm_ui(ui);
         if let Some(mut tab) = self.settings_open {
             let (changed, close) = settings::show(ui, &mut self.settings, &mut tab);
             self.settings_open = if close { None } else { Some(tab) };
@@ -4734,6 +5075,19 @@ mod tests {
         assert!(pictures_to_evict(&ready(&[("a", 100), ("b", 99), ("c", 98)]), 1, 100, None).is_empty());
         // the picture in the viewer is never dropped
         assert_eq!(pictures_to_evict(&all, 2, 100, Some("d")), ["b", "a"]);
+    }
+
+    #[test]
+    fn a_message_is_kept_as_the_server_stores_it_and_cleaned_only_to_show() {
+        let raw = "שלום\u{200F} world \u{202E}evil\u{200B}";
+        let p: Post = serde_json::from_value(serde_json::json!({"id": "p", "user_id": "u", "channel_id": "c", "message": raw})).unwrap();
+        assert_eq!(p.message, raw); // edit, copy and search see the stored text, so an edit cannot change text the user did not touch
+        let shown = text::clean(&p.message);
+        assert_eq!(shown, "שלום\u{200F} world evil\u{200B}"); // marks for scripts stay, the override goes
+        assert_eq!(markdown::prepare("שלום\u{200F} *x*", &markdown::Known::default()), "שלום\u{200F} *x*");
+        // names are strict
+        let me: Me = serde_json::from_value(serde_json::json!({"id": "u", "username": "ad\u{200F}min\u{200D}"})).unwrap();
+        assert_eq!(me.username, "admin");
     }
 
     #[test]
@@ -5044,11 +5398,12 @@ mod tests {
         let md = std::cell::RefCell::new(egui_commonmark::CommonMarkCache::default());
         let (prepared, want_avatars, want_files, seen, previews, editing) = (Default::default(), Default::default(), Default::default(), Default::default(), Default::default(), Default::default());
         let (avatars, files): (HashMap<String, PicState>, HashMap<String, PicState>) = Default::default();
+        let (known, guard): (markdown::Known, std::cell::RefCell<HashMap<String, String>>) = Default::default();
         let video_len: HashMap<String, i64> = Default::default();
         let flags: HashSet<String> = Default::default();
         let recent = vec!["+1".to_string(), "grinning".to_string(), "white_check_mark".to_string()];
         let custom = custom_emoji::State::default();
-        let view = PostView { twelve: true, always_time, names: &names, me: "me", md: &md, prepared: &prepared, avatars: &avatars, want_avatars: &want_avatars, files: &files, want_files: &want_files, now: 0.0, video_len: &video_len, video_ok: false, seen_files: &seen, previews: &previews, editing: &editing, flags: &flags, recent: &recent, modal_open: false, permalink: None, reveal: None, custom: &custom, inline_ok: false, inline: None };
+        let view = PostView { twelve: true, always_time, names: &names, me: "me", md: &md, prepared: &prepared, known: &known, known_gen: 0, guard: &guard, avatars: &avatars, want_avatars: &want_avatars, files: &files, want_files: &want_files, now: 0.0, video_len: &video_len, video_ok: false, seen_files: &seen, previews: &previews, editing: &editing, flags: &flags, recent: &recent, modal_open: false, permalink: None, reveal: None, custom: &custom, inline_ok: false, inline: None };
 
         let ctx = egui::Context::default();
         theme(&ctx);

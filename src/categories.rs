@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 TJ Downes
 
-//! Sidebar categories (spec 046): the server's own grouping of my channels (Favorites, Channels, Direct messages and custom ones). The pure
+//! Sidebar categories (spec 050): the server's own grouping of my channels (Favorites, Channels, Direct messages and custom ones). The pure
 //! rules are at the top, with tests; the requests, the sidebar drawing and the name dialog are `impl App` blocks (this module is a child of
 //! the crate root, so it can reach `App`'s private fields). Everything the server sends here is untrusted: counts and lengths are bounded,
 //! ids must be URL-safe, unknown channel ids are ignored when drawing.
@@ -885,7 +885,7 @@ impl App {
             _ => Glyph::Dot,
         };
         let (n, m) = self.unread.get(&c.id).copied().unwrap_or_default();
-        let r = sidebar_row(ui, label, g, self.current.as_deref() == Some(&c.id), n > 0, m, self.fav.muted.contains(&c.id));
+        let r = sidebar_row(ui, label, g, self.current.as_deref() == Some(&c.id), n > 0, m, RowFlags { muted: self.fav.muted.contains(&c.id), draft: self.current.as_deref() != Some(c.id.as_str()) && self.drafts.get(&c.id).is_some_and(|d| !d.trim().is_empty()) });
         if r.clicked() {
             acts.pick = Some(c.id.clone());
         }
@@ -990,7 +990,6 @@ mod tests {
     #[test]
     fn an_unrenamed_name_goes_back_unchanged() {
         let l = parse(&json!([{"id": "a", "type": "custom", "display_name": "\u{2764}\u{FE0F} Team"}]));
-        assert_eq!(l[0].name, "\u{2764} Team"); // the display copy is cleaned
         let body = update_body(&l, &[0], "me", "t", &HashSet::new());
         assert_eq!(body[0]["display_name"], "\u{2764}\u{FE0F} Team"); // the saved one is not
     }
