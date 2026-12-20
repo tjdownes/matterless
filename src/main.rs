@@ -601,7 +601,7 @@ fn upload_all(c: &Client, channel: &str, files: &[std::path::PathBuf], stop: &At
         if bytes.len() as u64 > MAX_UPLOAD {
             return Err(format!("{} is bigger than {}", upload_name(p), media::human_size(MAX_UPLOAD as i64)).into());
         }
-        ids.push(c.upload(channel, &upload_name(p), bytes)?);
+        ids.push(c.upload(channel, &clean_name(&upload_name(p)), bytes)?); // what the chip showed is what is sent
     }
     Ok(ids)
 }
@@ -2833,6 +2833,9 @@ impl App {
         self.drafts.clear();
         self.draft.clear();
         self.pending.clear();
+        for a in self.attachments.iter().chain(self.attach_stash.values().flatten()).chain(self.thread_attach.values().flatten()).chain(self.thread.iter().flat_map(|t| t.attachments.iter())) {
+            attach::forget(&a.0); // pasted pictures do not outlive the sign-in
+        }
         self.thread = None;
         self.thread_drafts.clear();
         self.prepared.borrow_mut().clear();
@@ -2882,6 +2885,7 @@ impl App {
         self.attachments.clear();
         self.attach_stash.clear();
         self.thread_attach.clear();
+        self.pickers = 0;
         self.attach_gen += 1; // a picker or paste that is still running belongs to the old sign-in
         self.typing.clear();
         self.cmdst = Default::default();
@@ -3863,7 +3867,7 @@ impl App {
     /// Files chosen in the picker or made from a pasted picture arrive here (spec 058).
     fn drain_attach(&mut self) {
         while let Ok(d) = self.attach_rx.try_recv() {
-            if !d.ours {
+            if !d.ours && d.epoch == self.attach_gen {
                 self.pickers = self.pickers.saturating_sub(1);
             }
             let paths = match d.result {
@@ -3954,6 +3958,7 @@ impl App {
                         for p in files {
                             if attach::add(list, &p).is_err() {
                                 skipped += 1;
+                                attach::forget(&p);
                             }
                         }
                     }

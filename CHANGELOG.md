@@ -8,7 +8,7 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ### Added (more ways to send files, spec 058)
 - **Attach** button next to the message box and next to the thread reply box: opens the system file picker (new dependency `rfd`, MIT, with `objc2-uniform-type-identifiers`; the dialog runs on its own thread so the window never freezes, and counts as a modal window meanwhile).
-- **Paste a picture** (Cmd+V with a picture and no text on the clipboard): encoded to PNG on its own thread (refused over 64 megapixels or 50 MB), saved owner-only under the app's cache folder as `image-<date>-<time>.png`, shown as a chip, deleted after sending, on chip removal and at the next start.
+- **Paste a picture** (Cmd+V with a picture and no text on the clipboard): encoded to PNG on its own thread (refused over 32 megapixels or 50 MB), saved owner-only under the app's cache folder as `image-<date>-<time>.png`, shown as a chip, deleted after sending, on chip removal and at sign-out (leftovers over a day old are removed at start). Links (symlinks) are no longer attached, and the name sent is the cleaned one shown on the chip.
 - **Files in thread replies**: chips, upload and post with `root_id` and `file_ids`, same limits, same failure behaviour (text and files return to that reply box, or wait with the thread if it was closed).
 - Drop, picker and paste share one check (`attach::add`); a picker or paste started before sign-out is ignored when it finishes.
 

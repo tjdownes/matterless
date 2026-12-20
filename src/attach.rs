@@ -29,11 +29,12 @@ pub struct Done {
 }
 
 /// Images larger than this many pixels are refused before anything is encoded (a decompression-bomb guard for the clipboard).
-const MAX_PIXELS: u64 = 64_000_000;
+const MAX_PIXELS: u64 = 32_000_000;
 
 /// Add one file to a composer's list, or say why not. Used by drag and drop, the picker and paste alike.
 pub fn add(list: &mut Vec<Att>, path: &Path) -> Result<(), String> {
-    match std::fs::metadata(path) {
+    match std::fs::symlink_metadata(path) {
+        Ok(m) if m.file_type().is_symlink() => Err("Links are not attached; choose the file itself.".into()),
         Ok(m) if m.is_file() && m.len() <= MAX_UPLOAD && list.len() < MAX_ATTACH => {
             if !list.iter().any(|a| a.0 == path) {
                 list.push((path.to_path_buf(), clean_name(&upload_name(path)), m.len()));
@@ -53,7 +54,7 @@ fn paste_dir() -> Option<PathBuf> {
 
 /// True for a file in the paste folder (the only files the app deletes by itself).
 pub fn is_pasted(p: &Path) -> bool {
-    paste_dir().is_some_and(|d| p.starts_with(d))
+    paste_dir().is_some_and(|d| p.starts_with(d) && !p.components().any(|c| c == std::path::Component::ParentDir))
 }
 
 /// Delete a pasted file (not any other file).
@@ -63,10 +64,15 @@ pub fn forget(p: &Path) {
     }
 }
 
-/// At start: pasted images left over from an earlier run (a crash, a failed send) are removed.
+/// At start: pasted images left over from an earlier run (a crash, a failed send) are removed once a day old (another running copy of the
+/// app keeps its fresh ones).
 pub fn clean_stale() {
-    if let Some(d) = paste_dir() {
-        let _ = std::fs::remove_dir_all(d);
+    let Some(d) = paste_dir().and_then(|d| std::fs::read_dir(d).ok()) else { return };
+    let old = std::time::Duration::from_secs(24 * 3600);
+    for e in d.flatten() {
+        if e.metadata().ok().filter(|m| m.is_file()).and_then(|m| m.modified().ok()).and_then(|t| t.elapsed().ok()).is_some_and(|a| a > old) {
+            let _ = std::fs::remove_file(e.path());
+        }
     }
 }
 
@@ -98,7 +104,12 @@ fn save_png(dir: &Path, png: &[u8], stamp: &str) -> std::io::Result<PathBuf> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::DirBuilderExt;
+        use std::os::unix::fs::PermissionsExt;
         std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
+        // a folder that already existed with looser rights is tightened; if it is not ours this fails and nothing is saved
+        if std::fs::metadata(dir)?.permissions().mode() & 0o077 != 0 {
+            std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+        }
     }
     #[cfg(not(unix))]
     std::fs::create_dir_all(dir)?;
@@ -128,7 +139,8 @@ fn save_png(dir: &Path, png: &[u8], stamp: &str) -> std::io::Result<PathBuf> {
 pub fn pick(ctx: &egui::Context, tx: &Sender<Done>, dest: Dest, epoch: u64) {
     let (ctx, tx) = (ctx.clone(), tx.clone());
     std::thread::spawn(move || {
-        let files = rfd::FileDialog::new().set_title("Attach files").pick_files().unwrap_or_default();
+        // an answer is always sent, even if the dialog panics: the window counts open pickers
+        let files = std::panic::catch_unwind(|| rfd::FileDialog::new().set_title("Attach files").pick_files()).ok().flatten().unwrap_or_default();
         let _ = tx.send(Done { dest, epoch, result: Ok(files), ours: false });
         ctx.request_repaint();
     });
@@ -142,7 +154,8 @@ pub fn paste(ctx: &egui::Context, tx: &Sender<Done>, dest: Dest, epoch: u64, img
         let result = if (w as u64).saturating_mul(h as u64) > MAX_PIXELS {
             Err(encode_png(&[], w, h).unwrap_err()) // the one place that words the refusal
         } else {
-            let rgba: Vec<u8> = img.pixels().iter().flat_map(|c| c.to_srgba_unmultiplied()).collect();
+            let mut rgba: Vec<u8> = Vec::with_capacity(w * h * 4);
+            rgba.extend(img.pixels().iter().flat_map(|c| c.to_srgba_unmultiplied()));
             drop(img);
             let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S").to_string();
             encode_png(&rgba, w, h).and_then(|png| {
@@ -179,6 +192,12 @@ mod tests {
         assert_eq!(list[0].1, "a.txt");
         assert_eq!(list[0].2, 2);
         assert!(add(&mut list, &d).unwrap_err().contains("not folders"));
+        #[cfg(unix)]
+        {
+            let l = d.join("link");
+            std::os::unix::fs::symlink(&f, &l).unwrap();
+            assert!(add(&mut list, &l).unwrap_err().contains("Links"));
+        }
         assert!(add(&mut list, &d.join("missing")).is_err());
         for n in 0..MAX_ATTACH {
             let g = d.join(format!("f{n}"));
@@ -200,7 +219,7 @@ mod tests {
         assert!(encode_png(&px, 0, 2).is_err());
         assert!(encode_png(&px, 3, 3).is_err(), "wrong buffer length");
         // refused on size alone, before the buffer matters (no allocation of that many pixels here)
-        assert!(encode_png(&[], 9000, 9000).unwrap_err().contains("too big"));
+        assert!(encode_png(&[], 6000, 6000).unwrap_err().contains("too big"));
         assert!(encode_png(&[], usize::MAX, usize::MAX).is_err());
     }
 
@@ -229,5 +248,9 @@ mod tests {
         forget(&f);
         assert!(f.exists(), "a user's own file is never deleted");
         assert!(!is_pasted(&f));
+        if let Some(d) = paste_dir() {
+            assert!(is_pasted(&d.join("a.png")));
+            assert!(!is_pasted(&d.join("..").join("a.png")));
+        }
     }
 }
