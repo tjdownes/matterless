@@ -313,6 +313,10 @@ fn pic_of(s: Option<&PicState>) -> Option<Pic> {
 
 fn plan_for(v: &PostView, url: &str, auto: bool) -> Plan {
     let clicks = v.previews.borrow();
+    if NO_PROXY.load(std::sync::atomic::Ordering::Relaxed) {
+        // nothing to ask the proxy: go directly (a failed direct load stays failed until "Try again")
+        return plan(url, Some(Pic::Missing), pic_of(v.files.get(&direct_key(url))), true, clicks.contains(&direct_key(url)), true);
+    }
     plan(url, pic_of(v.files.get(&key(url))), pic_of(v.files.get(&direct_key(url))), clicks.contains(url), clicks.contains(&direct_key(url)), auto)
 }
 
@@ -335,6 +339,13 @@ pub fn forget(url: &str, files: &mut HashMap<String, PicState>, clicks: &mut Has
 
 /// Why the last load of a link picture failed, by picture key (a few dozen at most), for the card to show: without it a server that
 /// answers oddly is a mystery.
+/// The server has no image proxy (`HasImageProxy` is false): link pictures load straight from their sites, like the official web app does.
+static NO_PROXY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn set_no_proxy(v: bool) {
+    NO_PROXY.store(v, std::sync::atomic::Ordering::Relaxed);
+}
+
 static REASONS: std::sync::Mutex<Vec<(String, String)>> = std::sync::Mutex::new(Vec::new());
 
 pub fn note_failure(key: &str, why: &str) {
