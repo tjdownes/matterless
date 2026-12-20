@@ -186,6 +186,7 @@ fn tip(gate: attach::Gate, has: bool) -> &'static str {
 /// buttons and shortcuts to the draft. Sending, the file picker, the emoji picker and the toggles are for the caller (see `Out`).
 pub fn show(ui: &mut egui::Ui, c: &mut Core) -> Out {
     let mut retry = None;
+    let box_top = ui.cursor().top();
     if let Some((caps, o)) = c.send.as_mut() {
         crate::priority::chips(ui, caps, o);
     }
@@ -231,7 +232,7 @@ pub fn show(ui: &mut egui::Ui, c: &mut Core) -> Out {
             bar.toggle_preview = icons::button(ui, Icon::Eye, "Preview", "Preview the message (read only)", c.preview, true).clicked();
         }
         if let Some((caps, o)) = c.send.as_mut() {
-            crate::priority::buttons(ui, caps, o);
+            crate::priority::buttons(ui, caps, o, box_top);
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             bar.send = icons::send_button(ui, has && gate == attach::Gate::Ready, tip(gate, has)).clicked();

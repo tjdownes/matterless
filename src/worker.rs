@@ -409,18 +409,27 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
                 Err(e) => out.send(Evt::ReactionFailed { reaction, add, error: e.to_string() }),
             }
         }
-        Cmd::Ack { me, post, add } => match c.ack(&me, &post, add) {
-            Ok(()) => out.send(Evt::AckChanged(add, priority::Ack { user_id: me, post_id: post, acknowledged_at: 0 })),
-            Err(e) => out.send(Evt::Notice(format!("Could not change your acknowledgement: {e}"))),
-        },
-        Cmd::Reveal(id) => match c.reveal(&id) {
-            Ok(p) => out.send(Evt::PostEdited(p)),
-            Err(e) => out.send(Evt::Notice(format!("Could not open the message: {e}"))),
-        },
-        Cmd::Burn(id) => match c.burn(&id) {
-            Ok(()) => out.send(Evt::PostDeleted(id, String::new())),
-            Err(e) => out.send(Evt::Notice(format!("Could not burn the message: {e}"))),
-        },
+        Cmd::Ack { me, post, add } => {
+            match c.ack(&me, &post, add) {
+                Ok(()) => out.send(Evt::AckChanged(add, priority::Ack { user_id: me, post_id: post.clone(), acknowledged_at: 0 })),
+                Err(e) => out.send(Evt::Notice(format!("Could not change your acknowledgement: {e}"))),
+            }
+            out.send(Evt::ActDone(post));
+        }
+        Cmd::Reveal(id) => {
+            match c.reveal(&id) {
+                Ok((p, now)) => out.send(Evt::Revealed(Box::new(p), now)),
+                Err(e) => out.send(Evt::Notice(format!("Could not open the message: {e}"))),
+            }
+            out.send(Evt::ActDone(id));
+        }
+        Cmd::Burn(id) => {
+            match c.burn(&id) {
+                Ok(()) => out.send(Evt::PostDeleted(id.clone(), String::new())),
+                Err(e) => out.send(Evt::Notice(format!("Could not burn the message: {e}"))),
+            }
+            out.send(Evt::ActDone(id));
+        }
         Cmd::DeletePost(id) => match c.delete_post(&id) {
             Ok(()) => out.send(Evt::PostDeleted(id, String::new())),
             Err(e) => out.send(Evt::Err(format!("Could not delete the message: {e}"))),

@@ -85,6 +85,8 @@ pub(crate) struct PostView<'a> {
     pub(crate) inline: Option<&'a youtube::Slot>,
     /// The Saved and Pinned windows: no reactions, editing, pinning or deleting, only Save, Reply (open the thread), Copy text and Copy link.
     pub(crate) lean: bool,
+    /// Local deadlines of the burn-on-read messages I opened here (see `priority::burn_state`).
+    pub(crate) burns: &'a HashMap<String, std::time::Instant>,
 }
 
 /// Draw a message body, folded behind "Show more" when it is long (see `markdown::should_fold`). Whether a post is expanded is kept
@@ -395,7 +397,12 @@ pub(crate) fn draw_post(ui: &mut egui::Ui, p: &Post, grouped: bool, v: &PostView
     let mut who_clicked = None;
     let row = ui.horizontal_top(|ui| {
         let mut body = |ui: &mut egui::Ui| {
-            let burn = if v.lean { priority::Burn::No } else { priority::burn_state(p, v.me, priority::now_ms()) };
+            let burn = priority::burn_state(p, v.me, priority::left_ms(v.burns, &p.id));
+            // the Saved and Pinned windows never show a burn-on-read text; nor does a message I wrote once the server blanked it
+            let tomb = |ui: &mut egui::Ui, text: &str| drop(ui.label(RichText::new(text).italics().color(pal().faint)));
+            if v.lean && priority::is_burn(p) {
+                return tomb(ui, "Burn-on-read message");
+            }
             priority::post_labels(ui, p, &burn);
             match burn {
                 priority::Burn::Sealed => {
@@ -405,10 +412,8 @@ pub(crate) fn draw_post(ui: &mut egui::Ui, p: &Post, grouped: bool, v: &PostView
                     }
                     return;
                 }
-                priority::Burn::Gone => {
-                    ui.label(RichText::new("This message has burned.").italics().color(pal().faint));
-                    return;
-                }
+                priority::Burn::Gone => return tomb(ui, "This message has burned."),
+                priority::Burn::Mine if p.message.is_empty() && p.metadata.files.is_empty() => return tomb(ui, "This message has burned."),
                 priority::Burn::Open(_) if ui.add(egui::Label::new(RichText::new("Burn now").size(11.5).color(pal().accent)).sense(Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() => {
                     action.burn = Some(p.id.clone());
                 }
@@ -555,7 +560,7 @@ pub(crate) fn draw_post(ui: &mut egui::Ui, p: &Post, grouped: bool, v: &PostView
         let stop = ui.interact(rect, ui.make_persistent_id(("msg-focus", &p.id)), Sense::focusable_noninteractive());
         stop.widget_info(|| {
             let who = clean_to(v.names.get(&p.user_id).map_or("?", String::as_str), 40);
-            egui::WidgetInfo::labeled(egui::Role::Article, true, format!("Message from {who}: {}. Tab for actions", clean_to(&p.message, 160)))
+            egui::WidgetInfo::labeled(egui::Role::Article, true, format!("Message from {who}: {}. Tab for actions", if priority::is_burn(p) { "burn-on-read message".to_string() } else { clean_to(&p.message, 160) }))
         });
         let focus_id = ui.make_persistent_id(("bar-focus", &p.id));
         let bar_focus = ui.data(|d| d.get_temp::<bool>(focus_id)).unwrap_or(false);
@@ -614,6 +619,10 @@ fn quick_bar(ui: &mut egui::Ui, p: &Post, rect: egui::Rect, v: &PostView, q: Qui
     let mut tools = bar_tools(room, v.recent.len().min(3), q.threads);
     if v.lean {
         tools.retain(|t| matches!(t, Tool::Save | Tool::Reply | Tool::More));
+    }
+    let burn = priority::is_burn(p);
+    if burn {
+        tools.retain(|t| *t == Tool::More); // the server refuses reactions, replies and edits on it; saving would keep it around
     }
     if tools.is_empty() {
         return false;
@@ -680,18 +689,19 @@ fn quick_bar(ui: &mut egui::Ui, p: &Post, rect: egui::Rect, v: &PostView, q: Qui
         }
     }
     if let Some(r) = more {
+        let burn_hidden = burn && (!q.mine || v.lean); // only the author copies a burn-on-read text
         egui::Popup::menu(&r).show(|ui| {
             ui.set_min_width(150.0);
-            if !v.lean && q.mine && ui.button("Edit").clicked() {
+            if !v.lean && !burn && q.mine && ui.button("Edit").clicked() {
                 action.edit_start = Some((p.id.clone(), p.message.clone()));
             }
-            if !v.lean && ui.button(if p.is_pinned { "Unpin from channel" } else { "Pin to channel" }).clicked() {
+            if !v.lean && !burn && ui.button(if p.is_pinned { "Unpin from channel" } else { "Pin to channel" }).clicked() {
                 action.pin = Some(p.id.clone());
             }
             if !v.lean && ui.button("Mark as unread").clicked() {
                 action.unread = Some(p.id.clone());
             }
-            if !p.message.is_empty() && ui.button("Copy text").clicked() {
+            if !burn_hidden && !p.message.is_empty() && ui.button("Copy text").clicked() {
                 ui.ctx().copy_text(p.message.clone());
             }
             if let Some(url) = v.permalink.and_then(|(server, team)| permalink::link(server, team, &p.id))
@@ -843,7 +853,7 @@ mod tests {
         let flags: HashSet<String> = Default::default();
         let recent = vec!["+1".to_string(), "grinning".to_string(), "white_check_mark".to_string()];
         let custom = custom_emoji::State::default();
-        let view = PostView { twelve: true, always_time, names: &names, me: "me", md: &md, prepared: &prepared, known: &known, known_gen: 0, guard: &guard, avatars: &avatars, want_avatars: &want_avatars, files: &files, want_files: &want_files, now: 0.0, video_len: &video_len, video_ok: false, seen_files: &seen, previews: &previews, editing: &editing, flags: &flags, recent: &recent, modal_open: false, permalink: None, reveal: None, custom: &custom, inline_ok: false, inline: None, lean: false };
+        let view = PostView { twelve: true, always_time, names: &names, me: "me", md: &md, prepared: &prepared, known: &known, known_gen: 0, guard: &guard, avatars: &avatars, want_avatars: &want_avatars, files: &files, want_files: &want_files, now: 0.0, video_len: &video_len, video_ok: false, seen_files: &seen, previews: &previews, editing: &editing, flags: &flags, recent: &recent, modal_open: false, permalink: None, reveal: None, custom: &custom, inline_ok: false, inline: None, lean: false, burns: &Default::default() };
 
         let ctx = egui::Context::default();
         theme(&ctx);
