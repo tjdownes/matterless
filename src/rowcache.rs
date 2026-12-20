@@ -16,6 +16,9 @@ pub const MARGIN: f32 = 400.0;
 /// The same while the width is changing (a window drag): only what is nearly visible is measured.
 pub const MARGIN_RESIZING: f32 = 120.0;
 
+/// The kind of an estimate that is really an old measurement (not learned from).
+const EDITED: usize = usize::MAX;
+
 #[derive(Default)]
 pub struct Heights {
     map: HashMap<String, f32>,
@@ -56,7 +59,7 @@ impl Heights {
         }
         let (kind, e) = raw();
         let (real, guess, n) = self.learned.get(&kind).copied().unwrap_or_default();
-        let used = e * if n >= 3 && guess > 0.0 { (real / guess).clamp(0.5, 6.0) } else { 1.0 };
+        let used = e * if n >= 3 && guess > 0.0 { (real / guess).clamp(0.5, 3.0) } else { 1.0 };
         self.est.insert(id.to_string(), (kind, e, used));
         used
     }
@@ -81,16 +84,20 @@ impl Heights {
     pub fn insert(&mut self, id: String, h: f32) {
         self.laid += 1;
         self.total += 1;
-        if let Some((kind, e, _)) = self.est.remove(&id) {
+        if let Some((kind, e, _)) = self.est.remove(&id).filter(|v| v.0 != EDITED) {
             let l = self.learned.entry(kind).or_default();
             *l = (l.0 + h, l.1 + e, l.2 + 1);
         }
         self.map.insert(id, h);
     }
 
+    /// Forget a row's height because its content changed. The old height stays as its estimate until it is measured again, so the rows above
+    /// the view that change do not make everything below jump by the difference between a guess and the old height.
     pub fn remove(&mut self, id: &str) {
-        self.map.remove(id);
         self.est.remove(id);
+        if let Some(h) = self.map.remove(id) {
+            self.est.insert(id.to_string(), (EDITED, h, h));
+        }
     }
 
     /// Nothing measured yet: a channel or thread just opened.
@@ -110,6 +117,16 @@ impl Heights {
 /// opens a group (a row of the same author within 5 minutes has no avatar and header). It leans low on purpose: the window of rows laid
 /// out from the bottom of a cold list is chosen by these numbers, and rows that are taller than their estimate only cover more.
 pub fn raw(p: &crate::api::Post, prev: Option<&crate::api::Post>, width: f32) -> (usize, f32) {
+    let (kind, e) = raw_guess(p, prev, width);
+    #[cfg(test)]
+    let e = e * TEST_SCALE.with(std::cell::Cell::get); // a test makes every estimate too high or too low
+    (kind, e)
+}
+
+#[cfg(test)]
+thread_local!(pub static TEST_SCALE: std::cell::Cell<f32> = const { std::cell::Cell::new(1.0) });
+
+fn raw_guess(p: &crate::api::Post, prev: Option<&crate::api::Post>, width: f32) -> (usize, f32) {
     let grouped = prev.is_some_and(|q| q.user_id == p.user_id && p.create_at.saturating_sub(q.create_at) < 300_000);
     let per_line = (width / 7.0).max(20.0) as usize; // characters per wrapped line (a glyph is 7 points or more)
     let lines = p.message.split('\n').map(|l| l.chars().count().div_ceil(per_line).max(1)).sum::<usize>().min(100);
@@ -188,6 +205,17 @@ mod tests {
         assert!(h.begin(700.0, false));
         assert_eq!(h.get("a"), Some(50.0));
         assert_eq!(h.laid, 0, "the counter restarts each frame");
+    }
+
+    #[test]
+    fn an_edited_row_keeps_its_old_height_until_measured() {
+        let mut h = Heights::default();
+        h.insert("a".into(), 80.0);
+        h.remove("a");
+        assert_eq!(h.height("a", || (0, 20.0)), 80.0);
+        h.insert("a".into(), 95.0);
+        assert_eq!(h.height("a", || (0, 20.0)), 95.0);
+        assert!(h.learned.is_empty(), "an old measurement is not a sample of the estimate");
     }
 
     #[test]

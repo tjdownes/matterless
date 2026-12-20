@@ -38,6 +38,8 @@ pub struct UnreadState {
     pub line_id: Option<String>,
     /// Scroll to the line the next time it is drawn.
     pub scroll: bool,
+    /// Frames spent scrolling to it (it is asked again each frame until it is at the top).
+    pub seek: u8,
     /// Scroll to the newest message the next time the list is drawn ("Jump to latest").
     pub jump: bool,
     /// The channel was marked unread by me: nothing may mark it read again until I leave it.
