@@ -46,7 +46,7 @@ impl Out {
 const POOL_THREADS: usize = 6;
 const POOL_QUEUE: usize = 256;
 
-/// A job and what to do if it panics.
+/// A job, and what to do if it panics.
 type Task = Box<dyn FnOnce() + Send>;
 
 /// A fixed set of threads fed by one bounded queue: the OS thread count is capped, a panic in a job costs that job only, and with one
@@ -64,7 +64,7 @@ impl Pool {
                     let next = rx.lock().unwrap_or_else(PoisonError::into_inner).recv(); // (the lock is held only while waiting for the next job)
                     let Ok((run, on_panic)) = next else { break };
                     if std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)).is_err() {
-                        on_panic();
+                        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(on_panic)); // (a failing report must not kill the thread either)
                     }
                 }
             });
@@ -78,22 +78,79 @@ impl Pool {
     }
 }
 
-/// Run `f(client, out)` in the background pool: for the calls that are user-triggered or slow, so the worker keeps serving the ordered
-/// ones. `f` answers through `out` itself (each caller keeps its own result event); a panic in it is an `Evt::Err`, a full queue too, and
-/// a job still waiting when the session is signed out is dropped unrun.
-fn bg(c: &Client, out: &Out, f: impl FnOnce(&Client, &Out) + Send + 'static) {
-    static POOL: OnceLock<Pool> = OnceLock::new();
-    let (c, o_run, o_panic, o_full) = (c.clone(), out.clone(), out.clone(), out.clone());
-    let run = move || {
-        if !o_run.closed() {
-            f(&c, &o_run);
+/// What the user interface hears when a background job panics or is refused because the queue is full.
+enum Fail {
+    /// Best effort: nothing (a failed ping changes nothing on screen).
+    Silent,
+    /// The same event the job sends when its call fails, built from the reason: rollbacks, spinners and busy flags resolve as for any error.
+    Evt(Box<dyn Fn(String) -> Evt + Send + Sync>),
+}
+
+/// `fail!(names; |e| Evt::X { names, .. })`: a `Fail::Evt` that owns clones of the (non-`Copy`) `names` the event needs, taken before the job
+/// moves the originals.
+macro_rules! fail {
+    ($($v:ident),* ; |$e:ident| $ev:expr) => {{
+        $(let $v = $v.clone();)*
+        Fail::Evt(Box::new(move |$e: String| {
+            $(let $v = $v.clone();)*
+            $ev
+        }))
+    }};
+}
+
+const PANICKED: &str = "the request stopped unexpectedly";
+const QUEUE_FULL: &str = "too many requests are waiting: try again in a moment";
+
+/// Hand `run` to `pool`; a panic in it, or a full queue, is reported through `fail`.
+fn submit(pool: &Pool, out: &Out, fail: Fail, run: Task) {
+    let out = out.clone();
+    let report = Arc::new(move |why: &str| {
+        if let Fail::Evt(f) = &fail {
+            out.send(f(why.to_string()));
         }
-    };
-    let panicked = move || o_panic.send(Evt::Err("A background request stopped unexpectedly.".into()));
-    if !POOL.get_or_init(|| Pool::new(POOL_THREADS, POOL_QUEUE)).submit(Box::new(run), Box::new(panicked)) {
-        o_full.send(Evt::Err("Too many requests are waiting: try again in a moment.".into()));
+    });
+    let on_panic = report.clone();
+    if !pool.submit(run, Box::new(move || on_panic(PANICKED))) {
+        report(QUEUE_FULL);
     }
 }
+
+/// Run `f(client, out)` in the background pool: for the calls that are user-triggered or slow, so the worker keeps serving the ordered
+/// ones. `f` answers through `out` itself; `fail` says what is answered if it panics or the queue is full. A job still waiting when the
+/// session is signed out is dropped unrun.
+fn bg(c: &Client, out: &Out, fail: Fail, f: impl FnOnce(&Client, &Out) + Send + 'static) {
+    static POOL: OnceLock<Pool> = OnceLock::new();
+    let (c, out2) = (c.clone(), out.clone());
+    let run = move || {
+        if !out2.closed() {
+            f(&c, &out2);
+        }
+    };
+    submit(POOL.get_or_init(|| Pool::new(POOL_THREADS, POOL_QUEUE)), out, fail, Box::new(run));
+}
+
+/// `bg` for best-effort pings, dropped while one of the same kind (`kind`) is still queued or running, so a hung server cannot fill the
+/// queue with them. shortcut: the newer ping is the one dropped; fine for typing and presence, which are sent again, and a recent-emoji
+/// save is rewritten by the next change.
+fn bg_once(kind: &'static AtomicBool, c: &Client, out: &Out, f: impl FnOnce(&Client, &Out) + Send + 'static) {
+    struct Reset(&'static AtomicBool);
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            self.0.store(false, Ordering::SeqCst); // runs when the job ends, panics, is skipped or is refused
+        }
+    }
+    if kind.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let reset = Reset(kind);
+    bg(c, out, Fail::Silent, move |c, out| {
+        let _reset = reset;
+        f(c, out);
+    });
+}
+static TYPING: AtomicBool = AtomicBool::new(false);
+static STATUSES: AtomicBool = AtomicBool::new(false);
+static SAVE_RECENT: AtomicBool = AtomicBool::new(false);
 
 /// Start of the message shown for a rejected personal access token (also how a resume tells "rejected" from "network error").
 const TOKEN_REJECTED: &str = "Token rejected";
@@ -203,9 +260,9 @@ fn start_inner(c: Client, pat: bool, sess: &mut Option<Session>, out: &Out) -> R
 
 /// Which commands run where. Inline on the one worker thread (so they happen in the order the user gave them, and a later page load
 /// never overtakes the read mark or the send before it): `Send`, `EditPost`, `React`, `DeletePost`, `Posts`, `Older`, `Thread`, `Read`,
-/// `Channels`, `Users`, `Resolve`, `Dm`, `SetStatus`, `Join`, `Create`, `Leave`, `Archive`, `Group`. Everything else is independent of
+/// `SetUnread` (after `Read`), `Channels`, `Users`, `Resolve`, `Dm`, `SetStatus`, `Join`, `Create`, `Leave`, `Archive`, `Group`. Everything else is independent of
 /// those and goes through `bg` (one-line arms), with its own result event, so a slow server never holds up a send; `Upload` has its own
-/// thread (a big file would hold one of the pool's few threads; at most 3 run at once, see `attach::Slot`).
+/// thread, as does `SaveFile` (a big file would hold one of the pool's few threads; at most 3 uploads run at once, see `attach::Slot`).
 fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn Error>> {
     match cmd {
         Cmd::Login { url, user, pass, mfa } => return start(Client::login(&url, &user, &pass, &mfa)?, true, false, sess, out),
@@ -280,11 +337,10 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
         }
         Cmd::Read(ch) => out.send(Evt::Viewed(ch.clone(), c.mark_read(&ch)?)),
         // user-triggered: in the pool, with its own failure event (a refusal must not reset the busy flags of a send or a page load)
+        // inline, so it is ordered after the `Read` before it (a read mark must not overtake a mark as unread); own result event
         Cmd::SetUnread { me, id, channel } => {
-            bg(c, out, move |c, out| {
-                let result = c.set_unread(&me, &id).map_err(|e| e.to_string());
-                out.send(Evt::UnreadResult { id, channel, result });
-            });
+            let result = c.set_unread(&me, &id).map_err(|e| e.to_string());
+            out.send(Evt::UnreadResult { id, channel, result });
         }
         Cmd::SetStatus(me, status) => {
             // not through `?`: a refused status must not reset the busy flags of a send or a page load that is in flight
@@ -293,25 +349,25 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
             }
         }
         Cmd::SetDnd(me, end) => {
-            bg(c, out, move |c, out| {
+            bg(c, out, fail!(; |e| Evt::StatusFailed(e)), move |c, out| {
                 if let Err(e) = c.set_dnd(&me, end) {
                     out.send(Evt::StatusFailed(e.to_string()));
                 }
             });
         }
         Cmd::AdminAccess(epoch) => {
-            bg(c, out, move |c, out| out.send(Evt::AdminAccess { epoch, result: admin::load_access(c) }));
+            bg(c, out, fail!(; |e| Evt::AdminAccess { epoch, result: Err(e) }), move |c, out| out.send(Evt::AdminAccess { epoch, result: admin::load_access(c) }));
         }
         Cmd::SetCustom(body) => {
             // the PUT is the success signal; reading me again is a bonus
-            bg(c, out, move |c, out| out.send(Evt::CustomDone { result: c.set_custom(Some(body.clone())).map(|_| c.me().ok()).map_err(|e| e.to_string()), set: Some(body) }));
+            bg(c, out, fail!(body; |e| Evt::CustomDone { result: Err(e), set: Some(body) }), move |c, out| out.send(Evt::CustomDone { result: c.set_custom(Some(body.clone())).map(|_| c.me().ok()).map_err(|e| e.to_string()), set: Some(body) }));
         }
         Cmd::ClearCustom => {
-            bg(c, out, move |c, out| out.send(Evt::CustomDone { result: c.set_custom(None).map(|_| c.me().ok()).map_err(|e| e.to_string()), set: None }));
+            bg(c, out, fail!(; |e| Evt::CustomDone { result: Err(e), set: None }), move |c, out| out.send(Evt::CustomDone { result: c.set_custom(None).map(|_| c.me().ok()).map_err(|e| e.to_string()), set: None }));
         }
         Cmd::Statuses(ids) => {
             // best effort, in the pool: a failure must neither show an error nor cancel a real action, nor wait behind an upload
-            bg(c, out, move |c, out| {
+            bg_once(&STATUSES, c, out, move |c, out| {
                 let s = c.statuses(&ids);
                 if !s.is_empty() {
                     out.send(Evt::Statuses(s));
@@ -320,13 +376,13 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
         }
         Cmd::Typing(ch) => {
             // best effort, and in the pool so a slow server cannot hold up real work
-            bg(c, out, move |c, _| {
+            bg_once(&TYPING, c, out, move |c, _| {
                 let _ = c.typing(&ch);
             });
         }
         // in the pool (one request per pause in typing must not queue behind sends and page loads); a failure just shows no people
         Cmd::Search(q) => {
-            bg(c, out, move |c, out| {
+            bg(c, out, fail!(q; |_e| Evt::People(q, Vec::new())), move |c, out| {
                 if let Ok(users) = c.search_users(&q) {
                     out.send(Evt::People(q, users));
                 }
@@ -348,7 +404,7 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
                 return Ok(());
             }
             let slot = Slot; // given to the job, so it is released whether the job runs, is skipped or is refused
-            bg(c, out, move |c, out| {
+            bg(c, out, fail!(; |_e| Evt::Completed { seq, first: Vec::new(), second: Vec::new() }), move |c, out| {
                 let _slot = slot;
                 let people = |l: Vec<Me>| l.iter().filter_map(|u| complete::person_item(&u.username, &format!("{} {}", u.first_name, u.last_name))).collect::<Vec<_>>();
                 let (first, second) = match kind {
@@ -361,14 +417,14 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
             });
         }
         Cmd::SuggestPeople(prefix) => {
-            bg(c, out, move |c, out| {
+            bg(c, out, fail!(prefix; |_e| Evt::SuggestedPeople(prefix, Vec::new())), move |c, out| {
                 let users = c.suggest_users(&prefix).unwrap_or_default();
                 out.send(Evt::SuggestedPeople(prefix, users));
             });
         }
         // user-triggered and possibly slow: in the pool, with its own result event
         Cmd::SearchPosts { team, terms, all, page } => {
-            bg(c, out, move |c, out| {
+            bg(c, out, fail!(team, terms; |e| Evt::SearchResults { team, terms, all, page, result: Err(e) }), move |c, out| {
                 let result = c.search_posts(if all { None } else { Some(&team) }, &terms, page, all).map_err(|e| e.to_string());
                 out.send(Evt::SearchResults { team, terms, all, page, result });
             });
@@ -376,53 +432,57 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
         // pins and saves: user-triggered and possibly slow, so in the pool with their own failure events (a refusal must
         // never reset the busy flags of a send or a page load that is in flight)
         Cmd::Pin { id, pin } => {
-            bg(c, out, move |c, out| {
+            bg(c, out, fail!(id; |e| Evt::PinResult { id, pin, error: Some(e) }), move |c, out| {
                 let error = c.pin_post(&id, pin).err().map(|e| e.to_string());
                 out.send(Evt::PinResult { id, pin, error });
             });
         }
         Cmd::Flag { me, id, on } => {
-            bg(c, out, move |c, out| {
+            bg(c, out, fail!(id; |e| Evt::FlagResult { id, on, error: Some(e) }), move |c, out| {
                 let error = c.set_flag(&me, &id, on).err().map(|e| e.to_string());
                 out.send(Evt::FlagResult { id, on, error });
             });
         }
+        // a download can be big: its own thread (like `Upload`, so it never holds one of the pool's few threads); the user interface allows
+        // 4 at once. The answer is always sent, even when the thread panics.
         Cmd::SaveFile { id, name, dir, open, life } => {
-            bg(c, out, move |c, out| {
-                let result = files::download(c, &id, &name, dir.as_deref());
+            let (c, out) = (c.clone(), out.clone());
+            thread::spawn(move || {
+                let work = || files::download(&c, &id, &name, dir.as_deref());
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).unwrap_or_else(|_| Err("the download stopped unexpectedly".into()));
                 out.send(Evt::Saved { id, life, name, open, result });
             });
         }
         Cmd::ChannelFiles { team, channel, name, page, seq } => {
-            bg(c, out, move |c, out| {
+            bg(c, out, fail!(channel; |e| Evt::ChannelFiles { channel, page, seq, result: Err(e) }), move |c, out| {
                 let result = c.channel_files(&team, &channel, &name, page).map_err(|e| e.to_string());
                 out.send(Evt::ChannelFiles { channel, page, seq, result });
             });
         }
         Cmd::PinnedList(channel) => {
-            bg(c, out, move |c, out| {
+            bg(c, out, fail!(channel; |e| Evt::PinnedList { channel, result: Err(e) }), move |c, out| {
                 let result = c.pinned_posts(&channel).map_err(|e| e.to_string());
                 out.send(Evt::PinnedList { channel, result });
             });
         }
         Cmd::SavedList(team) => {
-            bg(c, out, move |c, out| {
+            bg(c, out, fail!(team; |e| Evt::SavedList { team, result: Err(e) }), move |c, out| {
                 let result = c.flagged_posts(&team).map_err(|e| e.to_string());
                 out.send(Evt::SavedList { team, result });
             });
         }
         Cmd::CustomEmoji => {
-            bg(c, out, move |c, out| out.send(Evt::CustomEmoji(c.custom_emojis().map_err(|e| e.to_string()))));
+            bg(c, out, fail!(; |e| Evt::CustomEmoji(Err(e))), move |c, out| out.send(Evt::CustomEmoji(c.custom_emojis().map_err(|e| e.to_string()))));
         }
         // collapsed reply threads: like pins, in the pool with their own result events
         Cmd::ThreadsList { team, seq, before } => {
-            bg(c, out, move |c, out| {
+            bg(c, out, fail!(team, before; |e| Evt::ThreadsList { team, seq, before, result: Err(e) }), move |c, out| {
                 let result = c.threads_page(&team, &before).map(|v| threads::parse(&v)).map_err(|e| e.to_string());
                 out.send(Evt::ThreadsList { team, seq, before, result });
             });
         }
         Cmd::ThreadInfo { team, id } => {
-            bg(c, out, move |c, out| {
+            bg(c, out, fail!(team, id; |_e| Evt::ThreadInfo { team, id, following: None }), move |c, out| {
                 let following = match c.thread_info(&team, &id) {
                     Ok(v) => Some(threads::parse_following(&v)),
                     Err(e) if e.to_string().starts_with("404") => Some(false),
@@ -432,115 +492,115 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
             });
         }
         Cmd::ThreadFollow { team, id, on } => {
-            bg(c, out, move |c, out| {
+            bg(c, out, fail!(team, id; |e| Evt::ThreadDone { team, act: threads::Act::Follow(on), id, error: Some(e) }), move |c, out| {
                 let error = c.thread_follow(&team, &id, on).err().map(|e| e.to_string());
                 out.send(Evt::ThreadDone { team, act: threads::Act::Follow(on), id, error });
             });
         }
         Cmd::ThreadRead { team, id, at } => {
-            bg(c, out, move |c, out| {
+            bg(c, out, fail!(team, id; |e| Evt::ThreadDone { team, act: threads::Act::Read, id, error: Some(e) }), move |c, out| {
                 let error = c.thread_read(&team, &id, at).err().map(|e| e.to_string());
                 out.send(Evt::ThreadDone { team, act: threads::Act::Read, id, error });
             });
         }
         Cmd::ThreadsReadAll(team) => {
-            bg(c, out, move |c, out| {
+            bg(c, out, fail!(team; |e| Evt::ThreadDone { team, act: threads::Act::ReadAll, id: String::new(), error: Some(e) }), move |c, out| {
                 let error = c.threads_read_all(&team).err().map(|e| e.to_string());
                 out.send(Evt::ThreadDone { team, act: threads::Act::ReadAll, id: String::new(), error });
             });
         }
         Cmd::Recent => {
-            bg(c, out, move |c, out| {
+            bg(c, out, Fail::Silent, move |c, out| {
                 if let Ok(l) = c.recent_emojis() {
                     out.send(Evt::Recent(l));
                 }
             });
         }
         Cmd::SaveRecent(me, json) => {
-            bg(c, out, move |c, _| {
+            bg_once(&SAVE_RECENT, c, out, move |c, _| {
                 let _ = c.save_recent_emojis(&me, &json); // a missed save only means the web app does not see it
             });
         }
         // favorites and mute: like pins, in the pool with their own failure events
         Cmd::Favorite { me, id, on } => {
-            bg(c, out, move |c, out| {
+            bg(c, out, fail!(id; |e| Evt::FavoriteResult { id, on, error: Some(e) }), move |c, out| {
                 let error = c.set_favorite(&me, &id, on).err().map(|e| e.to_string());
                 out.send(Evt::FavoriteResult { id, on, error });
             });
         }
         Cmd::Mute { id, on } => {
-            bg(c, out, move |c, out| {
+            bg(c, out, fail!(id; |e| Evt::MuteResult { id, on, error: Some(e) }), move |c, out| {
                 let error = c.set_muted(&id, on).err().map(|e| e.to_string());
                 out.send(Evt::MuteResult { id, on, error });
             });
         }
         Cmd::NotifyProps { id, body, prev } => {
-            bg(c, out, move |c, out| {
+            bg(c, out, fail!(id, prev; |e| Evt::NotifyResult { id, prev, error: Some(e) }), move |c, out| {
                 let error = c.set_notify_props(&id, &body).err().map(|e| e.to_string());
                 out.send(Evt::NotifyResult { id, prev, error });
             });
         }
         Cmd::NotifyLoad(id) => {
-            bg(c, out, move |c, out| out.send(Evt::NotifyLoaded { result: c.my_notify_props(&id).map_err(|e| e.to_string()), id }));
+            bg(c, out, fail!(id; |e| Evt::NotifyLoaded { result: Err(e), id }), move |c, out| out.send(Evt::NotifyLoaded { result: c.my_notify_props(&id).map_err(|e| e.to_string()), id }));
         }
         Cmd::Cats { me, team, life } => {
-            bg(c, out, move |c, out| {
+            bg(c, out, fail!(team; |e| Evt::Cats { team, life, result: Err(e) }), move |c, out| {
                 let result = categories::list_request(&me, &team).and_then(|p| c.category_request("GET", &p, None).map_err(|e| e.to_string())).map(|v| categories::parse_all(&v));
                 out.send(Evt::Cats { team, life, result });
             });
         }
         Cmd::CatWrite { me, team, op, life } => {
-            bg(c, out, move |c, out| {
+            bg(c, out, fail!(team; |e| Evt::CatDone { team, life, error: Some(e) }), move |c, out| {
                 let error = op.request(&me, &team).and_then(|(m, p, b)| c.category_request(m, &p, b).map(|_| ()).map_err(|e| e.to_string())).err();
                 out.send(Evt::CatDone { team, life, error });
             });
         }
         Cmd::Favs => {
-            bg(c, out, move |c, out| out.send(Evt::Favs(c.favorite_ids().map_err(|e| e.to_string()))));
+            bg(c, out, fail!(; |e| Evt::Favs(Err(e))), move |c, out| out.send(Evt::Favs(c.favorite_ids().map_err(|e| e.to_string()))));
         }
         Cmd::Resolve(id) => out.send(Evt::Resolved { result: c.post_by_id(&id).map_err(|e| e.to_string()), post: id }),
         Cmd::Prefs => {
-            bg(c, out, move |c, out| out.send(Evt::Prefs(c.preferences().map_err(|e| e.to_string()))));
+            bg(c, out, fail!(; |e| Evt::Prefs(Err(e))), move |c, out| out.send(Evt::Prefs(c.preferences().map_err(|e| e.to_string()))));
         }
         Cmd::PrefsPut { me, cat, items } => {
-            bg(c, out, move |c, out| {
+            bg(c, out, fail!(items; |e| Evt::PrefsPut { cat, items, error: Some(e) }), move |c, out| {
                 let error = c.put_preferences(&me, cat, &items.iter().map(|i| (i.name, i.value.as_str())).collect::<Vec<_>>()).err().map(|e| e.to_string());
                 out.send(Evt::PrefsPut { cat, items, error });
             });
         }
         Cmd::NotifyPatch { key, value, epoch } => {
             // the whole map is replaced by the server, so change one key of the fresh copy (another device may have changed the rest)
-            bg(c, out, move |c, out| {
+            bg(c, out, fail!(; |e| Evt::NotifyPatched { epoch, result: Err(e) }), move |c, out| {
                 let r = c.me().map_err(|e| e.to_string()).and_then(|m| serverprefs::notify_body(&m, &key, &value).ok_or_else(|| "the server did not give your current notification settings".to_string())).and_then(|body| c.patch_me(serde_json::json!({"notify_props": body})).map_err(|e| e.to_string()));
                 out.send(Evt::NotifyPatched { epoch, result: r });
             });
         }
         Cmd::Flags => {
-            bg(c, out, move |c, out| out.send(Evt::Flags(c.flagged_ids().map_err(|e| e.to_string()))));
+            bg(c, out, fail!(; |e| Evt::Flags(Err(e))), move |c, out| out.send(Evt::Flags(c.flagged_ids().map_err(|e| e.to_string()))));
         }
         Cmd::Dm(id) => out.send(Evt::Dm(c.direct(&id)?)),
         // the three profile requests are in the pool and report failure by their own events: they never touch the busy flags
         Cmd::Profile(id) => {
-            bg(c, out, move |c, out| out.send(Evt::Profile { result: c.user(&id).map_err(|e| e.to_string()), id }));
+            bg(c, out, fail!(id; |e| Evt::Profile { result: Err(e), id }), move |c, out| out.send(Evt::Profile { result: c.user(&id).map_err(|e| e.to_string()), id }));
         }
         Cmd::Direct(id) => {
-            bg(c, out, move |c, out| match c.direct(&id) {
+            bg(c, out, fail!(id; |e| Evt::ProfileDmFailed { id, error: e }), move |c, out| match c.direct(&id) {
                 Ok(ch) => out.send(Evt::Dm(ch)),
                 Err(e) => out.send(Evt::ProfileDmFailed { id, error: e.to_string() }),
             });
         }
         Cmd::PatchMe(body) => {
-            bg(c, out, move |c, out| out.send(Evt::MyProfile(c.patch_me(body).map_err(|e| e.to_string()))));
+            bg(c, out, fail!(; |e| Evt::MyProfile(Err(e))), move |c, out| out.send(Evt::MyProfile(c.patch_me(body).map_err(|e| e.to_string()))));
         }
         Cmd::TeamUnread => {
-            bg(c, out, move |c, out| {
+            bg(c, out, Fail::Silent, move |c, out| {
                 if let Ok(v) = c.team_unread() {
                     out.send(Evt::TeamUnread(teams::parse_unread(&v)));
                 }
             });
         }
         Cmd::TeamsRefresh => {
-            bg(c, out, move |c, out| match c.teams() {
+            bg(c, out, fail!(; |e| Evt::TeamsFailed(e)), move |c, out| match c.teams() {
                 Ok(t) => {
                     let (order, note) = match c.teams_order() {
                         Ok(o) => (o, None),
@@ -552,23 +612,23 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
             });
         }
         Cmd::BrowseTeams => {
-            bg(c, out, move |c, out| out.send(Evt::TeamBrowse(c.teams_pages().map(|p| teams::join_rows(&p)).map_err(|e| e.to_string()))));
+            bg(c, out, fail!(; |e| Evt::TeamBrowse(Err(e))), move |c, out| out.send(Evt::TeamBrowse(c.teams_pages().map(|p| teams::join_rows(&p)).map_err(|e| e.to_string()))));
         }
         Cmd::JoinTeam { team, user } => {
-            bg(c, out, move |c, out| {
+            bg(c, out, fail!(team; |e| Evt::TeamDone { act: TeamAct::Join, team, result: Err(e) }), move |c, out| {
                 let result = c.join_team(&team, &user).map_err(|e| e.to_string());
                 out.send(Evt::TeamDone { act: TeamAct::Join, team, result });
             });
         }
         Cmd::LeaveTeam { team, user } => {
-            bg(c, out, move |c, out| {
+            bg(c, out, fail!(team; |e| Evt::TeamDone { act: TeamAct::Leave, team, result: Err(e) }), move |c, out| {
                 let result = c.leave_team(&team, &user).map_err(|e| e.to_string());
                 out.send(Evt::TeamDone { act: TeamAct::Leave, team, result });
             });
         }
         Cmd::BrowseChannels { team, term } => {
             // up to five requests: not on the worker, which must keep serving everything else
-            bg(c, out, move |c, out| {
+            bg(c, out, fail!(team, term; |e| Evt::Browse { team, term, result: Err(e) }), move |c, out| {
                 let result = c.browse_channels(&team, &term).map_err(|e| e.to_string());
                 out.send(Evt::Browse { team, term, result });
             });
@@ -595,50 +655,50 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
         }
         // channel details: user-triggered, in the pool with their own failure events
         Cmd::Details { id, seq } => {
-            bg(c, out, move |c, out| {
+            bg(c, out, fail!(id; |e| Evt::Details { id, seq, result: Err(e) }), move |c, out| {
                 let result = details::load(c, &id);
                 out.send(Evt::Details { id, seq, result });
             });
         }
         Cmd::Patch { id, win, body } => {
-            bg(c, out, move |c, out| {
+            bg(c, out, fail!(id; |e| Evt::Patched { id, win, result: Err(e) }), move |c, out| {
                 let result = c.patch_channel(&id, body).map_err(|e| e.to_string());
                 out.send(Evt::Patched { id, win, result });
             });
         }
         Cmd::Privacy { id, win, private } => {
-            bg(c, out, move |c, out| {
+            bg(c, out, fail!(id; |e| Evt::Converted { id, win, result: Err(e) }), move |c, out| {
                 let result = c.convert_channel(&id, private).map_err(|e| e.to_string());
                 out.send(Evt::Converted { id, win, result });
             });
         }
         Cmd::ArchivedChannels { team, seq } => {
-            bg(c, out, move |c, out| {
+            bg(c, out, fail!(team; |e| Evt::Archived { team, seq, result: Err(e) }), move |c, out| {
                 let result = c.archived_channels(&team).map_err(|e| e.to_string());
                 out.send(Evt::Archived { team, seq, result });
             });
         }
         Cmd::Restore { team, id, win } => {
-            bg(c, out, move |c, out| {
+            bg(c, out, fail!(team, id; |e| Evt::Restored { team, id, win, result: Err(e) }), move |c, out| {
                 let result = c.restore_channel(&id).map_err(|e| e.to_string());
                 out.send(Evt::Restored { team, id, win, result });
             });
         }
         Cmd::AddMember { channel, win, user } => {
-            bg(c, out, move |c, out| {
+            bg(c, out, fail!(channel, user; |e| Evt::MemberDone { channel, win, user, add: true, error: Some(e) }), move |c, out| {
                 let error = c.add_channel_member(&channel, &user.id).err().map(|e| e.to_string());
                 out.send(Evt::MemberDone { channel, win, user, add: true, error });
             });
         }
         Cmd::RemoveMember { channel, win, user } => {
-            bg(c, out, move |c, out| {
+            bg(c, out, fail!(channel, user; |e| Evt::MemberDone { channel, win, user, add: false, error: Some(e) }), move |c, out| {
                 let error = c.remove_channel_member(&channel, &user.id).err().map(|e| e.to_string());
                 out.send(Evt::MemberDone { channel, win, user, add: false, error });
             });
         }
         Cmd::CommandList(team) => {
             // best effort, in the pool: without the list the built-in commands still work
-            bg(c, out, move |c, out| {
+            bg(c, out, Fail::Silent, move |c, out| {
                 if let Ok(v) = c.commands(&team) {
                     out.send(Evt::CommandList(team, commands::parse_list(&v)));
                 }
@@ -646,7 +706,7 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
         }
         // user-triggered and as slow as the integration behind it: in the pool, and a refusal gives the text back like a failed send
         Cmd::Command { team, channel, root, command } => {
-            bg(c, out, move |c, out| match c.execute_command(&team, &channel, &root, &command) {
+            bg(c, out, fail!(channel, root, command; |e| Evt::SendFailed { channel, root, msg: command, files: Vec::new(), error: e }), move |c, out| match c.execute_command(&team, &channel, &root, &command) {
                 Ok(v) => out.send(Evt::CommandDone(team, channel, commands::trigger_of(&command).unwrap_or_default(), commands::outcome(&v))),
                 Err(e) => out.send(Evt::SendFailed { channel, root, msg: command, files: Vec::new(), error: e.to_string() }),
             });
@@ -756,6 +816,45 @@ mod tests {
         assert!(pool.submit(task(move || tx.send("next job ran").unwrap()), task(|| {})));
         assert_eq!(rx.recv_timeout(Duration::from_secs(5)).unwrap(), "panicked");
         assert_eq!(rx.recv_timeout(Duration::from_secs(5)).unwrap(), "next job ran");
+    }
+
+    fn out() -> (Out, Receiver<Evt>) {
+        let (tx, rx) = channel();
+        (Out(tx, egui::Context::default(), None), rx)
+    }
+
+    fn pin_fail(id: &str) -> Fail {
+        let id = id.to_string();
+        fail!(id; |e| Evt::PinResult { id, pin: true, error: Some(e) })
+    }
+
+    #[test]
+    fn a_panicking_job_gives_its_failure_event_and_a_silent_one_nothing() {
+        let pool = Pool::new(1, 4);
+        let (out, rx) = out();
+        submit(&pool, &out, pin_fail("p1"), Box::new(|| panic!("boom")));
+        submit(&pool, &out, Fail::Silent, Box::new(|| panic!("boom")));
+        let (done_tx, done_rx) = channel();
+        assert!(pool.submit(Box::new(move || done_tx.send(()).unwrap()), task(|| {}))); // runs after both
+        done_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(matches!(rx.try_recv(), Ok(Evt::PinResult { id, error: Some(e), .. }) if id == "p1" && e == PANICKED));
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn a_full_queue_gives_the_same_failure_event() {
+        let pool = Pool::new(1, 1);
+        let (out, rx) = out();
+        let (hold_tx, hold_rx) = channel::<()>();
+        let (started_tx, started_rx) = channel();
+        submit(&pool, &out, Fail::Silent, Box::new(move || { started_tx.send(()).unwrap(); let _ = hold_rx.recv(); }));
+        started_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        submit(&pool, &out, Fail::Silent, Box::new(|| {})); // takes the one place in the queue
+        submit(&pool, &out, pin_fail("p2"), Box::new(|| {}));
+        submit(&pool, &out, Fail::Silent, Box::new(|| {})); // refused, but silent
+        assert!(matches!(rx.try_recv(), Ok(Evt::PinResult { id, error: Some(e), .. }) if id == "p2" && e == QUEUE_FULL));
+        assert!(rx.try_recv().is_err());
+        drop(hold_tx);
     }
 
     #[test]

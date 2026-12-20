@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 TJ Downes
 
-//! The threads that fetch and decode pictures, emoji and videos for a session (one queue and thread per kind, see `worker::Session`).
+//! The threads that fetch and decode pictures, emoji and videos for a session (one queue and thread per kind, a 3-thread pool for pictures from other sites, and the video player's download thread; see `worker::Session`).
 
 use crate::api::{self, *};
 use crate::proto::{Evt, Key};
