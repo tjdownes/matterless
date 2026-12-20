@@ -385,6 +385,15 @@ pub fn is_client_error(e: &(dyn Error + 'static)) -> bool {
     matches!(e.downcast_ref::<ureq::Error>(), Some(ureq::Error::StatusCode(s)) if (400..500).contains(s) && !matches!(s, 401 | 403 | 408 | 429))
 }
 
+/// Seconds each sign-in step (login, `me`, `teams`) may take. Worst case a new login waits this long behind a hung restore, which
+/// stops after its current call (`worker::stale`). shortcut: the steps still run on the one worker thread (bead mtl-st1q).
+const SIGN_IN_SECS: u64 = 10;
+
+/// True when the server could not be reached or its gateway failed (no route, DNS, refused, timed out, HTTP 5xx such as 502/503/504).
+pub fn is_unreachable(e: &(dyn Error + 'static)) -> bool {
+    matches!(e.downcast_ref::<ureq::Error>(), Some(ureq::Error::Io(_) | ureq::Error::Timeout(_) | ureq::Error::HostNotFound | ureq::Error::ConnectionFailed | ureq::Error::StatusCode(500..=599)))
+}
+
 /// True when the error is an HTTP 401 (bad or expired credentials).
 pub fn is_unauthorized(e: &(dyn Error + 'static)) -> bool {
     matches!(e.downcast_ref::<ureq::Error>(), Some(ureq::Error::StatusCode(401)))
@@ -416,6 +425,7 @@ impl Client {
             .post(format!("{base}/api/v4/users/login"))
             .config()
             .http_status_as_error(false)
+            .timeout_global(Some(Duration::from_secs(SIGN_IN_SECS)))
             .build()
             .send_json(json!({"login_id": user, "password": pass, "token": mfa.trim()}))?;
         if !resp.status().is_success() {
@@ -428,7 +438,12 @@ impl Client {
     }
 
     fn get<T: DeserializeOwned>(&self, path: &str) -> R<T> {
-        let mut r = self.agent.get(format!("{}/api/v4{path}", self.base)).header("Authorization", format!("Bearer {}", self.token)).call()?;
+        self.get_within(path, 30)
+    }
+
+    /// A GET that gives up after `secs` (the sign-in steps use `SIGN_IN_SECS`, so a hung server cannot hold up the next attempt for long).
+    fn get_within<T: DeserializeOwned>(&self, path: &str, secs: u64) -> R<T> {
+        let mut r = self.agent.get(format!("{}/api/v4{path}", self.base)).config().timeout_global(Some(Duration::from_secs(secs))).build().header("Authorization", format!("Bearer {}", self.token)).call()?;
         Ok(r.body_mut().read_json()?)
     }
 
@@ -668,7 +683,7 @@ impl Client {
     }
 
     pub fn me(&self) -> R<Me> {
-        self.get("/users/me")
+        self.get_within("/users/me", SIGN_IN_SECS)
     }
 
     /// A GET or POST answered as raw JSON, for the Admin console (which reads only the fields it needs and skips the rest).
@@ -681,7 +696,7 @@ impl Client {
     }
 
     pub fn teams(&self) -> R<Vec<Team>> {
-        self.get("/users/me/teams")
+        self.get_within("/users/me/teams", SIGN_IN_SECS)
     }
 
     /// My `teams_order` preference (comma-separated ids; "" when unset). Read only.

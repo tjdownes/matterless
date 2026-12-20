@@ -5,6 +5,7 @@ mod a11y;
 mod about;
 mod admin;
 mod attach;
+mod boot;
 mod api;
 mod channels;
 mod details;
@@ -128,6 +129,22 @@ fn theme(ctx: &egui::Context) {
     ctx.set_visuals_of(egui::Theme::Dark, settings::visuals(false));
     ctx.set_visuals_of(egui::Theme::Light, settings::visuals(true));
     ctx.all_styles_mut(|s| s.url_in_tooltip = true); // hovering a link shows where it really goes
+}
+
+/// How the drain loop's gate sees an event.
+fn ev_kind(e: &Evt) -> boot::Ev {
+    match e {
+        Evt::Attempt(n) => boot::Ev::Attempt(*n),
+        Evt::Stored(_) => boot::Ev::Stored,
+        Evt::Me(_) | Evt::Teams(_) | Evt::ResumeFailed { .. } | Evt::Err(_) => boot::Ev::Attempted,
+        _ => boot::Ev::Other,
+    }
+}
+
+/// The host part of a server address, for "Signing in to <host>…".
+fn boot_host(url: &str) -> String {
+    let u = url.trim().trim_start_matches("https://").trim_start_matches("http://");
+    u.split('/').next().unwrap_or(u).to_string()
 }
 
 /// A direct channel is named "<id>__<id>"; return the id that isn't mine (mine if it's a note-to-self).
@@ -297,6 +314,10 @@ struct App {
     pass: String,
     mfa: String,
     logged_in: bool,
+    /// Start-up phase: the splash instead of the login form while a saved sign-in is restored (spec 068).
+    boot: boot::Boot,
+    /// Number of the newest sign-in attempt, and of the one whose events the worker is delivering now (`Evt::Attempt`).
+    gate: boot::Gate,
     /// `mattermost://` links from outside the app (macOS Apple event), and the latest one that waits for a signed-in app.
     ext_inbox: extlink::Inbox,
     ext_pending: extlink::Pending,
@@ -700,7 +721,13 @@ impl App {
         let logo = about::logo_image().map(|i| ctx.load_texture("logo", i, egui::TextureOptions::LINEAR));
         thread::spawn(files::sweep_stale);
         let cfg = Config::load();
-        let mut app = Self {
+        ctx.set_theme(cfg.settings.theme.preference()); // the first frame's background is the saved theme's, not a white flash
+        if cfg.stay_signed_in && !cfg.server.is_empty() && store::storage() != store::Storage::Off {
+            // the keychain can take a moment (or ask for a password): never on the thread that paints the first frame
+            let (out, server) = (out2.clone(), cfg.server.clone());
+            thread::spawn(move || out.send(Evt::Stored(store::token_get(&server))));
+        }
+        Self {
             tx,
             rx,
             url: cfg.server.clone(),
@@ -708,6 +735,8 @@ impl App {
             pass: String::new(),
             mfa: String::new(),
             logged_in: false,
+            gate: Default::default(),
+            boot: boot::Boot::new(cfg.stay_signed_in && !cfg.server.is_empty() && store::storage() != store::Storage::Off),
             ext_inbox,
             ext_pending: Default::default(),
             ext_focus: None,
@@ -861,21 +890,7 @@ impl App {
             refreshed_at: -100.0,
             pending: vec![],
             server: String::new(),
-        };
-        if cfg.stay_signed_in {
-            match store::token_get(&cfg.server) {
-                Ok(Some((token, pat))) => {
-                    app.busy = true;
-                    app.status = "signing in…".into();
-                    app.use_token = pat;
-                    app.token_login = pat;
-                    app.cmd(Cmd::Resume { url: cfg.server, token, pat });
-                }
-                Ok(None) => {}
-                Err(e) => app.status = e,
-            }
         }
-        app
     }
 
     fn sign_out(&mut self) {
@@ -898,6 +913,7 @@ impl App {
         // `server` is empty if we are signed out before the session was fully established; fall back to the saved one.
         let server = if self.server.is_empty() { Config::load().server } else { self.server.clone() };
         self.logged_in = false;
+        self.boot.sign_out();
         self.ext_pending.clear(); // a link that waited for the old session is not for the next one
         self.me = None;
         self.teams.clear();
@@ -2186,7 +2202,8 @@ impl App {
         self.pump_uploads();
         while let Ok(e) = self.rx.try_recv() {
             // Late events from a session that was just signed out must not repopulate the UI.
-            if !self.logged_in && !matches!(e, Evt::Me(_) | Evt::Teams(_) | Evt::Err(_) | Evt::ResumeFailed { .. }) {
+            // Late events of a session that was signed out, and of a sign-in the user gave up on or replaced, are dropped.
+            if !self.gate.admit(self.logged_in, ev_kind(&e)) {
                 continue;
             }
             match e {
@@ -2206,8 +2223,31 @@ impl App {
                     self.claim_recent_searches();
                     self.restore_drafts(); // before the first channel opens: it takes its draft from here
                 }
-                Evt::ResumeFailed { url, error, expired, pat } => {
+                Evt::Attempt(_) => {} // recorded by `gate.admit`
+                Evt::Stored(r) => {
+                    if self.boot.phase() != boot::Phase::Restoring {
+                        continue; // the user already chose the form
+                    }
+                    match r {
+                        Ok(Some((token, pat))) => {
+                            self.busy = true;
+                            self.status = "signing in…".into();
+                            self.use_token = pat;
+                            self.token_login = pat;
+                            let attempt = self.next_gen();
+                            self.boot.resume_sent();
+                            self.cmd(Cmd::Resume { url: self.url.clone(), token, pat, attempt });
+                        }
+                        Ok(None) => self.boot.stored(false),
+                        Err(e) => {
+                            self.status = e;
+                            self.boot.failed();
+                        }
+                    }
+                }
+                Evt::ResumeFailed { url, error, expired, pat, unreachable } => {
                     self.busy = false;
+                    self.boot.failed();
                     if expired && pat {
                         // A personal access token does not expire: 401 means revoked, tokens switched off, or a proxy hiccup.
                         // Keep it (Mattermost shows a token only once); entering a new one replaces it.
@@ -2215,7 +2255,9 @@ impl App {
                     } else if expired {
                         self.status = store::token_clear(&url).err().unwrap_or_else(|| "Your session expired. Please log in again.".into());
                     } else {
-                        self.status = error;
+                        // the saved sign-in is kept
+                        let what = if unreachable { "reach" } else { "sign in to" };
+                        self.status = format!("Could not {what} {}: {error}", boot_host(&url));
                     }
                 }
                 Evt::SendFailed { channel, root, msg, files, error } => {
@@ -2536,6 +2578,7 @@ impl App {
                     self.logged_in = true;
                     self.status.clear();
                     self.teams = t;
+                    self.boot.teams(!self.teams.is_empty());
                     self.load_flags();
                     self.load_favs();
                     self.load_prefs();
@@ -2562,6 +2605,7 @@ impl App {
                         self.close_notif_dialog_for(Some(g));
                     }
                     self.channels = c;
+                    self.boot.channels();
                     self.chan_rev = self.chan_rev.wrapping_add(1);
                     self.cats_watch_channels();
                     if !self.cats.active() {
@@ -2821,6 +2865,50 @@ impl App {
         self.flush_lookups();
     }
 
+    fn next_gen(&mut self) -> u64 {
+        let n = self.gate.next();
+        worker::set_gen(n);
+        n
+    }
+
+    /// A restore the user left or that took too long: its late answers are dropped, a session it started is stopped (the saved token is kept).
+    fn give_up_restore(&mut self, status: String) {
+        self.next_gen();
+        self.busy = false;
+        self.status = status;
+        self.cmd(Cmd::Abandon);
+    }
+
+    /// Shown instead of the login form while a saved sign-in is restored, and until the first channel list arrives.
+    fn splash_screen(&mut self, ui: &mut egui::Ui) {
+        let host = boot_host(&self.url);
+        let mut cancel = false;
+        egui::CentralPanel::default().show(ui, |ui| {
+            ui.vertical_centered(|ui| {
+                ui.add_space((ui.available_height() - 190.0).max(0.0) / 2.0);
+                if let Some(t) = &self.logo {
+                    ui.add(egui::Image::new((t.id(), vec2(64.0, 64.0))));
+                }
+                ui.label(RichText::new("matterless").size(26.0).strong());
+                ui.add_space(14.0);
+                ui.add(egui::Spinner::new().size(18.0).color(pal().muted));
+                ui.add_space(8.0);
+                let r = ui.label(RichText::new(format!("Signing in to {host}…")).color(pal().muted));
+                a11y::live(&r, ui.ctx(), egui::accesskit::Live::Polite);
+                if self.boot.can_cancel(self.now) {
+                    ui.add_space(10.0);
+                    cancel = ui.link("Use a different account").clicked();
+                }
+            });
+        });
+        // the link appears and the loading wait ends by the clock, not by input
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
+        if cancel {
+            self.boot.cancel();
+            self.give_up_restore(String::new());
+        }
+    }
+
     fn login_screen(&mut self, ui: &mut egui::Ui) {
         egui::CentralPanel::default().show(ui, |ui| {
             ui.vertical_centered(|ui| {
@@ -2868,10 +2956,12 @@ impl App {
                             self.token_login = self.use_token;
                             if self.use_token {
                                 let token = std::mem::take(&mut self.pat);
-                                self.cmd(Cmd::LoginToken { url: self.url.clone(), token });
+                                let attempt = self.next_gen();
+                                self.cmd(Cmd::LoginToken { url: self.url.clone(), token, attempt });
                             } else {
                                 let (pass, mfa) = (std::mem::take(&mut self.pass), std::mem::take(&mut self.mfa));
-                                self.cmd(Cmd::Login { url: self.url.clone(), user: self.user.clone(), pass, mfa });
+                                let attempt = self.next_gen();
+                                self.cmd(Cmd::Login { url: self.url.clone(), user: self.user.clone(), pass, mfa, attempt });
                             }
                         }
                         ui.add_space(4.0);
@@ -2994,6 +3084,15 @@ impl App {
         // The setting is the only zoom (egui's Cmd+/- zoom is off, see `setup`), so it is compared with what egui has, not with the last choice.
         if (ui.ctx().zoom_factor() - self.settings.text_size.zoom()).abs() > 1e-3 {
             ui.ctx().set_zoom_factor(self.settings.text_size.zoom());
+        }
+        if let Some(why) = self.boot.tick(self.now) {
+            self.give_up_restore(match why {
+                boot::GaveUp::Keychain => "Waiting for the keychain timed out. Log in below, or unlock the keychain and restart matterless.".to_string(),
+                boot::GaveUp::Host => format!("Could not reach {}: no answer.", boot_host(&self.url)),
+            });
+        }
+        if self.boot.splash() {
+            return self.splash_screen(ui);
         }
         if !self.logged_in {
             return self.login_screen(ui);
@@ -4064,6 +4163,22 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn the_gate_sees_the_marker_and_the_attempt_events() {
+        // the marker must be let through while signed out, or no sign-in can complete (review 2)
+        assert_eq!(ev_kind(&Evt::Attempt(4)), boot::Ev::Attempt(4));
+        assert_eq!(ev_kind(&Evt::Stored(Ok(None))), boot::Ev::Stored);
+        assert_eq!(ev_kind(&Evt::Err(String::new())), boot::Ev::Attempted);
+        assert_eq!(ev_kind(&Evt::ResumeFailed { url: String::new(), error: String::new(), expired: false, pat: false, unreachable: false }), boot::Ev::Attempted);
+        assert_eq!(ev_kind(&Evt::Dialog), boot::Ev::Other);
+    }
+
+    #[test]
+    fn boot_host_is_the_bare_host() {
+        assert_eq!(boot_host(" https://chat.example.com/team "), "chat.example.com");
+        assert_eq!(boot_host("localhost:8065"), "localhost:8065");
+    }
 
     #[test]
     fn filter_is_case_insensitive_and_prefix_first() {
