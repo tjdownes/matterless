@@ -108,9 +108,7 @@ impl App {
     fn settle_line(&mut self) {
         let me = self.my_id().to_string();
         let shown = channel_posts(&self.posts);
-        if self.unread_state.settle(&shown, &me) {
-            self.row_heights.clear();
-        }
+        self.unread_state.settle(&shown, &me); // a moved line re-measures its two rows where it is drawn (main.rs)
     }
 
     /// Mark this message and all newer ones unread (the server decides which are newer). Shown when the answer comes.
@@ -148,7 +146,6 @@ impl App {
             st.wait = false; // a late answer to the open must not replace this
             st.hold = true;
             st.scroll = false;
-            self.row_heights.clear();
         }
     }
 
