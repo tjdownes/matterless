@@ -8,7 +8,7 @@
 .beads/proxieddb/
 *.gate.lock*
 /.cargo/
-/.claude/worktrees/
+/.claude/
 
 # stray backups from sed -i
 *-E

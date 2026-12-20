@@ -102,6 +102,9 @@ pub struct Settings {
     /// Off by default (so link pictures load by themselves): when the server has no image proxy, ask before loading a link picture straight from its site.
     #[serde(deserialize_with = "lenient")]
     pub ask_before_direct_pictures: bool,
+    /// Off by default: show the Admin console entry in the account menu (its pages are placeholders).
+    #[serde(deserialize_with = "lenient")]
+    pub show_admin_preview: bool,
     /// Account preferences kept on the server (see `serverprefs`), here as the app uses them. Inverted, so that the default is "on".
     #[serde(deserialize_with = "lenient")]
     pub hide_link_previews: bool,
@@ -634,6 +637,7 @@ fn advanced_tab(ui: &mut egui::Ui, s: &mut Settings, o: &mut Outcome) {
         s.ask_before_direct_pictures = !direct;
         o.changed = true;
     }
+    o.changed |= ui.checkbox(&mut s.show_admin_preview, "Show the admin console preview (pages are not built yet)").on_hover_text("Adds Admin console… to your account menu if your server account may use it. The pages only say what is planned.").changed();
     let mut keep = !s.forget_drafts;
     if ui.checkbox(&mut keep, "Keep drafts between runs").on_hover_text("Unsent text is saved in your settings file. Off: it is never written, and what was saved is deleted. It is also not kept when \"Stay signed in\" is off.").changed() {
         s.forget_drafts = !keep;
@@ -855,6 +859,7 @@ mod tests {
         assert!(s.text_size.zoom() > 1.0 && s.still_images);
         assert!(!Settings::default().top_labels); // icons only unless asked
         assert!(!Settings::default().plain_sidebar); // pictures and icons in the sidebar are on by default
+        assert!(!Settings::default().show_admin_preview); // the unfinished console stays hidden unless asked for
         assert!(!Settings::default().ask_before_direct_pictures); // link pictures load by themselves unless the user turns it off
         // one bad value falls back to its own default and leaves the other settings alone
         let s: Settings = serde_json::from_str(r#"{"theme":"Light","sound":true,"ask_before_direct_pictures":"banana"}"#).unwrap();
