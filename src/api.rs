@@ -1008,6 +1008,21 @@ impl Client {
         Ok(serde_json::from_value(self.call("PUT", &format!("/channels/{}/patch", safe_id(id)?), Some(body))?)?)
     }
 
+    /// Make a channel private (`true`) or public (`false`); the server answers with the changed channel.
+    pub fn convert_channel(&self, id: &str, private: bool) -> R<Channel> {
+        let body = json!({"privacy": if private { "P" } else { "O" }});
+        Ok(serde_json::from_value(self.call("PUT", &format!("/channels/{}/privacy", safe_id(id)?), Some(body))?)?)
+    }
+
+    /// Archived channels of a team that the server shows this user (the first 200).
+    pub fn archived_channels(&self, team: &str) -> R<Vec<Channel>> {
+        Ok(serde_json::from_value(self.call("GET", &format!("/teams/{}/channels/deleted?page=0&per_page=200", safe_id(team)?), None)?)?)
+    }
+
+    pub fn restore_channel(&self, id: &str) -> R<Channel> {
+        Ok(serde_json::from_value(self.call("POST", &format!("/channels/{}/restore", safe_id(id)?), None)?)?)
+    }
+
     pub fn add_channel_member(&self, channel: &str, user: &str) -> R<()> {
         self.call("POST", &format!("/channels/{}/members", safe_id(channel)?), Some(json!({"user_id": safe_id(user)?})))?;
         Ok(())
@@ -1046,6 +1061,8 @@ pub enum WsEvent {
     Categories(String),
     /// A followed thread changed (new reply, read, follow or unfollow, here or on another device): the thread list is out of date.
     Threads,
+    /// A channel was renamed, edited, converted or restored (`channel_updated`, `channel_converted`, `channel_restored`): refetch the list.
+    ChannelChanged,
     /// A team event (`added_to_team`, `leave_team`, `update_team`, `delete_team`, `restore_team`).
     Team(crate::teams::TeamEvent),
     /// The socket dropped and came back (or came up late): anything sent in between was missed, so refetch.
@@ -1141,6 +1158,9 @@ pub fn ws_loop(c: Client, stop: Arc<AtomicBool>, mut on: impl FnMut(WsEvent)) {
 
 /// `post_edited` / `post_deleted` events: `data.post` is the whole post as a JSON string. Anything else (or an unreadable post) is ignored.
 fn post_change_event(v: &Value) -> Option<WsEvent> {
+    if matches!(v["event"].as_str(), Some("channel_updated" | "channel_converted" | "channel_restored")) {
+        return Some(WsEvent::ChannelChanged);
+    }
     if v["event"] == "reaction_added" || v["event"] == "reaction_removed" {
         let r: Reaction = serde_json::from_str(v["data"]["reaction"].as_str()?).ok()?;
         return (!r.post_id.is_empty() && valid_emoji_name(&r.emoji_name)).then_some(WsEvent::Reaction(v["event"] == "reaction_added", r));
@@ -1313,6 +1333,14 @@ mod tests {
         assert!(super::threads_url("../x", "").is_err() && super::threads_url("t1", "a&b").is_err());
         assert_eq!(super::thread_path("t1", "r1", "/following").unwrap(), "/users/me/teams/t1/threads/r1/following");
         assert!(super::thread_path("t1", "r/1", "").is_err());
+    }
+
+    #[test]
+    fn channel_events_ask_for_a_refetch() {
+        for e in ["channel_updated", "channel_converted", "channel_restored"] {
+            let v = serde_json::from_str::<super::Value>(&format!(r#"{{"event":"{e}","data":{{}}}}"#)).unwrap();
+            assert!(matches!(super::post_change_event(&v), Some(super::WsEvent::ChannelChanged)), "{e}");
+        }
     }
 
     #[test]

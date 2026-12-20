@@ -58,6 +58,66 @@ fn browse_rows(list: Vec<Channel>) -> Vec<ChanRow> {
     rows
 }
 
+/// A display name as the server accepts it: trimmed, 2 to 64 characters.
+pub fn check_display_name(s: &str) -> Result<String, String> {
+    let t = s.trim();
+    match t.chars().count() {
+        0..=1 => Err("The display name needs at least 2 characters.".into()),
+        2..=64 => Ok(t.to_string()),
+        _ => Err("The display name can have at most 64 characters.".into()),
+    }
+}
+
+/// A URL name as the server accepts it: 2 to 64 of `a-z 0-9 _ -`, starting and ending with a letter or digit.
+pub fn check_url_name(s: &str) -> Result<String, String> {
+    let t = s.trim();
+    let ok = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit();
+    if !(2..=64).contains(&t.len()) {
+        return Err("The web name needs 2 to 64 characters.".into());
+    }
+    if !t.bytes().all(|b| ok(b) || b == b'-' || b == b'_') {
+        return Err("The web name can only have lowercase letters, digits, - and _.".into());
+    }
+    if !ok(t.as_bytes()[0]) || !ok(t.as_bytes()[t.len() - 1]) {
+        return Err("The web name must start and end with a letter or digit.".into());
+    }
+    Ok(t.to_string())
+}
+
+/// The body of a rename: only the names that changed, `None` when neither did, an error when one is not acceptable.
+pub fn rename_body(old_display: &str, old_name: &str, display: &str, name: &str) -> Result<Option<serde_json::Value>, String> {
+    let (display, name) = (check_display_name(display)?, check_url_name(name)?);
+    let mut m = serde_json::Map::new();
+    if display != old_display.trim() {
+        m.insert("display_name".into(), display.into());
+    }
+    if name != old_name.trim() {
+        m.insert("name".into(), name.into());
+    }
+    Ok((!m.is_empty()).then_some(serde_json::Value::Object(m)))
+}
+
+/// One archived channel in the browser, with server text already cleaned.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ArchRow {
+    pub id: String,
+    pub title: String,
+    pub private: bool,
+}
+
+/// The server's archived channels as rows: public and private ones, safe ids, each once, sorted by name, at most `BROWSE_MAX`.
+fn archived_rows(list: Vec<Channel>) -> Vec<ArchRow> {
+    let mut seen = HashSet::new();
+    let mut rows: Vec<ArchRow> = list
+        .into_iter()
+        .filter(|c| (c.kind == "O" || c.kind == "P") && safe_id(&c.id).is_ok() && seen.insert(c.id.clone()))
+        .map(|c| ArchRow { title: clean_to(if c.display_name.trim().is_empty() { &c.name } else { &c.display_name }, 64), private: c.kind == "P", id: c.id })
+        .take(BROWSE_MAX)
+        .collect();
+    rows.sort_by_key(|r| r.title.to_lowercase());
+    rows
+}
+
 /// Where to go after leaving `leaving`: town square if it is there, else the first public channel, private channel, or anything else.
 fn next_after_leave(channels: &[Channel], leaving: &str) -> Option<String> {
     let rank = |c: &Channel| match (c.name.as_str(), c.kind.as_str()) {
@@ -76,6 +136,7 @@ pub enum ChanAct {
     Leave,
     Archive,
     Group,
+    Restore,
 }
 
 impl ChanAct {
@@ -86,6 +147,7 @@ impl ChanAct {
             Self::Leave => "leave the channel",
             Self::Archive => "archive the channel",
             Self::Group => "start the group message",
+            Self::Restore => "restore the channel",
         }
     }
 }
@@ -96,6 +158,7 @@ enum Mode {
     Browse,
     Create,
     Group,
+    Archived,
 }
 
 /// The "Browse channels" window: three tabs sharing one state.
@@ -119,6 +182,10 @@ pub struct ChanDlg {
     people_asked: String,
     people: Vec<Me>,
     chosen: Vec<Me>,
+    /// Archived channels of this team (asked once per visit to the tab) and the one waiting for "Restore" to be confirmed.
+    arch: Option<Result<Vec<ArchRow>, String>>,
+    arch_asked: String,
+    confirm_restore: Option<String>,
 }
 
 /// The leave / archive confirmation.
@@ -155,6 +222,13 @@ impl App {
         }
     }
 
+    /// The answer to an archived-channels request (dropped unless the window is still asking for that team).
+    pub fn on_archived(&mut self, team: String, result: Result<Vec<Channel>, String>) {
+        if let Some(d) = self.chans.as_mut().filter(|d| d.arch_asked == team) {
+            d.arch = Some(result.map(archived_rows).map_err(|e| clean_to(&e, 200)));
+        }
+    }
+
     pub fn on_people(&mut self, q: &str, users: Vec<Me>) {
         if let Some(d) = self.chans.as_mut().filter(|d| d.people_asked == q) {
             d.people = users;
@@ -167,13 +241,39 @@ impl App {
             return; // an answer from a session that has ended
         }
         let here = self.team_id() == Some(team.as_str());
+        if act == ChanAct::Restore {
+            match result {
+                Err(e) => {
+                    let e = clean_to(&format!("Could not {}: {e}", act.verb()), 240);
+                    match self.chans.as_mut() {
+                        Some(d) => (d.busy, d.error) = (false, e),
+                        None => self.status = e,
+                    }
+                }
+                Ok(c) => {
+                    let name = c.as_ref().map_or_else(String::new, |c| clean_to(if c.display_name.is_empty() { &c.name } else { &c.display_name }, 64));
+                    if let Some(d) = self.chans.as_mut() {
+                        d.busy = false;
+                        d.confirm_restore = None;
+                        if let Some(Ok(rows)) = d.arch.as_mut() {
+                            rows.retain(|r| r.id != id);
+                        }
+                    }
+                    self.status = format!("Restored # {name}. It is back in the sidebar if you are a member.");
+                    if here {
+                        self.cmd(Cmd::Channels(team)); // the server's list decides
+                    }
+                }
+            }
+            return;
+        }
         match result {
             Err(e) => {
                 let e = clean_to(&format!("Could not {}: {e}", act.verb()), 240);
                 // each failure goes to the window that made the request, and to the status line if that is closed
                 let mut shown = false;
                 match act {
-                    ChanAct::Join | ChanAct::Create | ChanAct::Group => {
+                    ChanAct::Join | ChanAct::Create | ChanAct::Group | ChanAct::Restore => {
                         if let Some(d) = self.chans.as_mut() {
                             (d.busy, d.error, shown) = (false, e.clone(), true);
                         }
@@ -268,6 +368,13 @@ impl App {
                     self.cmd(Cmd::Search(q));
                 }
             }
+            Mode::Archived => {
+                if d.arch_asked != team {
+                    d.arch_asked = team.clone();
+                    d.arch = None;
+                    self.cmd(Cmd::ArchivedChannels { team: team.clone() });
+                }
+            }
             Mode::Create => {}
         }
         if d.query.trim() != d.asked.1 && d.mode == Mode::Browse || d.people_q.trim() != d.people_asked && d.people_q.trim().chars().count() >= 2 && d.mode == Mode::Group {
@@ -276,6 +383,7 @@ impl App {
         let joined: HashSet<&str> = self.channels.iter().map(|c| c.id.as_str()).collect();
         let mut act: Option<ChanAct> = None;
         let mut join_id = String::new();
+        let (mut ask_restore, mut cancel_restore) = (None::<String>, false);
         let resp = egui::Modal::new(ui.make_persistent_id("chans"))
             .frame(egui::Frame::new().fill(pal().panel).stroke(Stroke::new(1.0, pal().border_strong)).corner_radius(12).inner_margin(Margin::same(12)))
             .show(ui.ctx(), |ui| {
@@ -285,12 +393,15 @@ impl App {
                     ui.selectable_value(&mut d.mode, Mode::Browse, "Browse channels");
                     ui.selectable_value(&mut d.mode, Mode::Create, "Create a channel");
                     ui.selectable_value(&mut d.mode, Mode::Group, "New group message");
+                    ui.selectable_value(&mut d.mode, Mode::Archived, "Archived channels");
                 });
                 if d.mode != before {
                     (d.focus, d.error) = (true, String::new());
                     if matches!(d.list, Some(Err(_))) {
                         d.asked = Default::default(); // a failed list is asked again when the tab is shown again
                     }
+                    d.arch_asked.clear(); // the archived list is asked again each time its tab is shown
+                    d.confirm_restore = None;
                 }
                 ui.separator();
                 let focus = std::mem::take(&mut d.focus);
@@ -336,6 +447,36 @@ impl App {
                                 if d.asked.1.is_empty() && d.list.as_ref().is_some_and(|l| l.as_ref().is_ok_and(|l| l.len() >= BROWSE_MAX)) {
                                     ui.label(RichText::new(format!("Only the first {BROWSE_MAX} channels are listed: use the filter to search them all.")).size(12.0).color(pal().faint));
                                 }
+                            }
+                        }
+                    }
+                    Mode::Archived => {
+                        ui.label(RichText::new("Archived channels you are allowed to see. Restoring one needs permission; if the server refuses, its reason is shown.").size(12.0).color(pal().faint));
+                        match &d.arch {
+                            None => drop(ui.label(RichText::new("Loading…").color(pal().faint))),
+                            Some(Err(e)) => drop(ui.label(RichText::new(format!("Could not list archived channels: {e}")).color(pal().error_soft))),
+                            Some(Ok(rows)) if rows.is_empty() => drop(ui.label(RichText::new("No archived channels").color(pal().faint))),
+                            Some(Ok(rows)) => {
+                                egui::ScrollArea::vertical().max_height(320.0).auto_shrink([false, true]).show(ui, |ui| {
+                                    for r in rows {
+                                        ui.horizontal(|ui| {
+                                            ui.label(RichText::new(format!("{} {}", if r.private { "🔒" } else { "#" }, r.title)).strong().color(pal().text));
+                                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                                if d.confirm_restore.as_deref() == Some(r.id.as_str()) {
+                                                    if ui.add_enabled(!d.busy, egui::Button::new(RichText::new(format!("Restore # {}", r.title)).color(pal().on_accent).strong()).fill(pal().accent)).clicked() {
+                                                        (act, join_id) = (Some(ChanAct::Restore), r.id.clone());
+                                                    }
+                                                    if ui.button("Cancel").clicked() {
+                                                        cancel_restore = true;
+                                                    }
+                                                } else if ui.add_enabled(!d.busy, egui::Button::new("Restore…")).clicked() {
+                                                    ask_restore = Some(r.id.clone());
+                                                }
+                                            });
+                                        });
+                                        ui.separator();
+                                    }
+                                });
                             }
                         }
                     }
@@ -399,8 +540,15 @@ impl App {
                 ui.add_space(4.0);
                 ui.label(RichText::new("Esc to close").size(12.0).color(pal().faint));
             });
+        if ask_restore.is_some() {
+            d.confirm_restore = ask_restore;
+        }
+        if cancel_restore {
+            d.confirm_restore = None;
+        }
         match act {
             Some(ChanAct::Join) => self.cmd(Cmd::Join { team, id: join_id }),
+            Some(ChanAct::Restore) => self.cmd(Cmd::Restore { team, id: join_id }),
             Some(ChanAct::Create) => {
                 let display = d.name.trim().to_string();
                 let name = slug(&display).unwrap_or_else(made_up_name);
@@ -505,6 +653,36 @@ mod tests {
         }
         let m = made_up_name();
         assert!(slug(&m).as_deref() == Some(m.as_str()) && m.len() <= 64);
+    }
+
+    #[test]
+    fn names_are_checked_like_the_server() {
+        assert_eq!(check_display_name("  Ab ").as_deref(), Ok("Ab"));
+        assert!(check_display_name("a").is_err() && check_display_name("   ").is_err() && check_display_name(&"x".repeat(65)).is_err());
+        assert!(check_display_name(&"é".repeat(64)).is_ok()); // characters, not bytes
+        for ok in ["ab", "a-b_c9", &"x".repeat(64)] {
+            assert!(check_url_name(ok).is_ok(), "{ok}");
+        }
+        for bad in ["a", "Ab", "a b", "-ab", "ab_", "日本", "a/../b", &"x".repeat(65)] {
+            assert!(check_url_name(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_rename_sends_only_what_changed() {
+        assert_eq!(rename_body("Old", "old", " Old ", "old"), Ok(None));
+        assert_eq!(rename_body("Old", "old", "New", "old").unwrap().unwrap(), serde_json::json!({"display_name": "New"}));
+        assert_eq!(rename_body("Old", "old", "New", "new").unwrap().unwrap(), serde_json::json!({"display_name": "New", "name": "new"}));
+        assert!(rename_body("Old", "old", "N", "new").is_err() && rename_body("Old", "old", "New", "N e w").is_err());
+    }
+
+    #[test]
+    fn archived_rows_keep_public_and_private_safe_unique_sorted_clean() {
+        let mut evil = chan("e1", "x", "P");
+        evil.display_name = "Zeta\u{202E}\nchan".into();
+        let rows = archived_rows(vec![chan("b1", "beta", "O"), evil, chan("d1", "dm", "D"), chan("a1", "Alpha", "P"), chan("b1", "beta", "O"), chan("bad/id", "x", "O")]);
+        assert_eq!(rows.iter().map(|r| (r.id.as_str(), r.private)).collect::<Vec<_>>(), [("a1", true), ("b1", false), ("e1", true)]);
+        assert_eq!(rows[2].title, "Zetachan");
     }
 
     #[test]
