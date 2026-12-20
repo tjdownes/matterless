@@ -75,6 +75,7 @@ These come from the user and override the generic Beads text above where they di
 
 ```bash
 cargo run       # start the app
+cargo run --features demo   # also honours MATTERLESS_DEMO / MATTERLESS_SCREENSHOT* (docs/dev-screenshots.md); release builds never do
 cargo test      # unit tests
 cargo clippy    # lints
 ```

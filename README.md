@@ -31,7 +31,7 @@ MATTERLESS_NO_KEYCHAIN=1 cargo run   # never touch the system keychain (log in e
 MATTERLESS_TOKEN_FILE=1 cargo run    # development only: keep the sign-in in a private file instead of the keychain
 cargo test      # unit tests
 cargo clippy    # lints
-MATTERLESS_DEMO=1 cargo run   # offline demo with fixture data (nothing is read from or written to your config or keychain)
+MATTERLESS_DEMO=1 cargo run --features demo   # offline demo (the demo and screenshot variables exist only in builds with the `demo` feature; tools/screenshots.sh uses it) with fixture data (nothing is read from or written to your config or keychain)
 ```
 
 To see the real layout without a server, run the demo and take a picture of it: see [docs/dev-screenshots.md](docs/dev-screenshots.md). The pictures in `docs/screenshots/` (a curated set, dark and light, under 3 MB; `SCENES="..." tools/screenshots.sh` makes any other scene) come from it:

@@ -11,6 +11,11 @@ publish = false
 [workspace]
 members = ["video-helper", "url-handler"]
 
+[features]
+# The offline demo and the screenshot harness (MATTERLESS_DEMO, MATTERLESS_SCREENSHOT*, see docs/dev-screenshots.md). Off in release and bundle builds:
+# without it those variables do nothing. Always on in tests.
+demo = []
+
 [dependencies]
 url-handler = { path = "url-handler" } # macOS: links opened from outside the app (spec 056); the only crate with unsafe code
 cpal = "0.18.2" # sound output for the video player (Apache-2.0); no optional backends

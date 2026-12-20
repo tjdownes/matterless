@@ -4554,15 +4554,15 @@ impl App {
 
 fn main() -> eframe::Result {
     let demo = demo::Run::from_env();
-    let demo_on = demo.is_some();
     let size = demo.as_ref().and_then(|d| d.shot.as_ref()).map_or([1280.0, 800.0], |s| [s.size.0, s.size.1]);
     let mut viewport = egui::ViewportBuilder::default().with_inner_size(size).with_min_inner_size([900.0f32.min(size[0]), 500.0f32.min(size[1])]);
     if let Some(icon) = about::window_icon() {
         viewport = viewport.with_icon(std::sync::Arc::new(icon));
     }
-    // Demo mode keeps the window's size and place out of the real settings: eframe's own file goes to the temp folder instead.
-    let opts = if demo.is_some() {
-        eframe::NativeOptions { viewport, persist_window: false, persistence_path: Some(demo_state_file()), ..Default::default() }
+    // Demo mode keeps the window's size and place out of the real settings: eframe's own file goes to a private folder in the temp folder.
+    let demo_dir = demo.is_some().then(|| files::make_open_dir().unwrap_or_else(|e| panic!("matterless: no private folder for the demo: {e}")));
+    let opts = if let Some(dir) = &demo_dir {
+        eframe::NativeOptions { viewport, persist_window: false, persistence_path: Some(dir.join("state.ron")), ..Default::default() }
     } else {
         eframe::NativeOptions { viewport, persist_window: true, ..Default::default() }
     };
@@ -4589,17 +4589,10 @@ fn main() -> eframe::Result {
             Ok(Box::new(App::new(cc.egui_ctx.clone(), ext_inbox, demo)))
         }),
     );
-    if demo_on {
-        let f = demo_state_file();
-        let _ = std::fs::remove_file(&f); // eframe's own state file of a demo run is not kept
-        let _ = std::fs::remove_file(f.with_extension("ron.tmp"));
+    if let Some(dir) = demo_dir {
+        let _ = std::fs::remove_dir_all(dir); // eframe's own state file of a demo run is not kept
     }
     run
-}
-
-/// Where a demo run lets eframe keep its state (deleted when the window closes).
-fn demo_state_file() -> std::path::PathBuf {
-    std::env::temp_dir().join(format!("matterless-demo-{}.ron", std::process::id()))
 }
 
 #[cfg(test)]

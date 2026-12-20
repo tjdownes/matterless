@@ -6,7 +6,7 @@ set -eu
 cd "$(dirname "$0")/.."
 out="$PWD/docs/screenshots"
 mkdir -p "$out"
-cargo build --quiet
+cargo build --quiet --features demo
 if command -v timeout >/dev/null; then limit() { timeout 30 "$@"; }
 elif command -v gtimeout >/dev/null; then limit() { gtimeout 30 "$@"; }
 elif command -v perl >/dev/null; then limit() { perl -e 'alarm 30; exec @ARGV' -- "$@"; }
