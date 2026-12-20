@@ -557,6 +557,35 @@ impl Client {
         Ok(r.body_mut().with_config().limit(crate::media::AVATAR.max_bytes).read_to_vec()?)
     }
 
+    /// The server's custom emoji (names and ids): pages of `PER_PAGE` sorted by name, at most `MAX_PAGES`. A page that fails after the first
+    /// only ends the list early.
+    pub fn custom_emojis(&self) -> R<Vec<crate::custom_emoji::Emoji>> {
+        use crate::custom_emoji::{MAX_PAGES, PER_PAGE, parse};
+        let mut all = vec![];
+        for page in 0..MAX_PAGES {
+            let v = match self.call("GET", &format!("/emoji?page={page}&per_page={PER_PAGE}&sort=name"), None) {
+                Ok(v) => v,
+                // custom emoji switched off on the server (501) or no such endpoint: an empty list, not an error
+                Err(e) if page == 0 && (e.to_string().starts_with("501") || e.to_string().starts_with("404")) => return Ok(vec![]),
+                Err(e) if page == 0 => return Err(e),
+                Err(_) => break,
+            };
+            all.extend(parse(&v));
+            if v.as_array().map_or(0, Vec::len) < PER_PAGE {
+                break;
+            }
+        }
+        let mut seen = std::collections::HashSet::new();
+        all.retain(|e| seen.insert(e.name.clone()));
+        Ok(all)
+    }
+
+    /// The picture of a custom emoji (at most `media::EMOJI.max_bytes`); the caller decodes it with strict limits.
+    pub fn emoji_image(&self, id: &str) -> R<Vec<u8>> {
+        let mut r = self.agent.get(format!("{}/api/v4/emoji/{}/image", self.base, safe_id(id)?)).header("Authorization", format!("Bearer {}", self.token)).call()?;
+        Ok(r.body_mut().with_config().limit(crate::media::EMOJI.max_bytes).read_to_vec()?)
+    }
+
     /// The server-made preview (a JPEG, at most 1920 px wide) of an attached image; the caller decodes it with strict limits.
     pub fn file_preview(&self, file: &str) -> R<Vec<u8>> {
         let mut r = self.agent.get(format!("{}/api/v4/files/{}/preview", self.base, safe_id(file)?)).header("Authorization", format!("Bearer {}", self.token)).call()?;
