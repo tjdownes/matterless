@@ -4,6 +4,7 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+- **Formatting bar no longer makes the message list bounce**: turning the bar on or off grew or shrank the message box by a whole row in one frame, so the list jumped 36 pt. The bar now opens and folds over 160 ms (instant with Reduce motion), the list stays stuck to the bottom (or, scrolled up, does not move), and a test measures it. Also fixes a small jump of one item spacing at the end of every height-animated fold.
 - **Sidebar top icons centred**: the four icons under the team name are centred in the sidebar width (they were packed to the left).
 
 
