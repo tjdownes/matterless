@@ -72,6 +72,7 @@ fn hard_breaks(text: &str) -> String {
         let next_start = start + line.len() + 1;
         let breaks = !line.trim().is_empty()
             && !line.ends_with("  ")
+            && (line.len() - line.trim_end_matches('\\').len()) % 2 == 0 // an odd run of trailing backslashes is already a hard break
             && !in_code(start)
             && lines.get(i + 1).is_some_and(|n| !n.trim().is_empty())
             && !in_code(next_start);
@@ -175,9 +176,64 @@ fn emoji_in(s: &str, prev: Option<char>) -> String {
     out
 }
 
+/// Deepest nesting of quotes and lists drawn as such; each level is a nested egui frame, so a hostile `>>>>>>…` must not recurse deeply.
+const MAX_DEPTH: usize = 12;
+/// Largest table drawn as a table (cells, and cells in one row): every cell is its own laid-out widget each frame.
+const MAX_CELLS: usize = 300;
+const MAX_COLS: usize = 20;
+
+/// True when the message nests quotes/lists deeper than `MAX_DEPTH` or holds a table beyond the cell limits.
+fn too_complex(text: &str) -> bool {
+    let (mut depth, mut cells, mut cols_now) = (0usize, 0usize, 0usize);
+    for ev in Parser::new_ext(text, opts()) {
+        match ev {
+            Event::Start(Tag::BlockQuote(_) | Tag::List(_)) => {
+                depth += 1;
+                if depth > MAX_DEPTH {
+                    return true;
+                }
+            }
+            Event::End(TagEnd::BlockQuote(_) | TagEnd::List(_)) => depth = depth.saturating_sub(1),
+            Event::Start(Tag::TableRow | Tag::TableHead) => cols_now = 0,
+            Event::Start(Tag::TableCell) => {
+                cells += 1;
+                cols_now += 1;
+                if cells > MAX_CELLS || cols_now > MAX_COLS {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+/// `text` as one fenced code block (the fence is longer than any run of backticks inside), so it is shown verbatim and selectable.
+fn as_code_block(text: &str) -> String {
+    let (mut longest, mut run) = (0, 0);
+    for c in text.chars() {
+        run = if c == '`' { run + 1 } else { 0 };
+        longest = longest.max(run);
+    }
+    let fence = "`".repeat((longest + 1).max(3));
+    format!("{fence}\n{text}\n{fence}")
+}
+
+/// Messages longer than this many characters (or with this many lines) start folded behind "Show more".
+const FOLD_CHARS: usize = 700;
+const FOLD_LINES: usize = 15;
+
+/// True when a message is long enough to fold. Decided on the text, not on layout, so it never flips between frames.
+pub fn should_fold(text: &str) -> bool {
+    text.chars().nth(FOLD_CHARS).is_some() || text.lines().nth(FOLD_LINES).is_some()
+}
+
 /// Turn a Mattermost message into the CommonMark the viewer should see.
 pub fn prepare(text: &str, known: &Known) -> String {
     let text = crate::text::clean(text).replace("\r\n", "\n").replace('\r', "\n");
+    if too_complex(&text) {
+        return as_code_block(&text);
+    }
     // Names are rewritten before the image pass, which is LAST on purpose: any later change to the text (an emoji replacing `:name:`, a
     // mention becoming a link: `!@bob` would become the image `![@bob](..)`) could change how it parses and bring an image back
     // (`[ref]:pizza:![a](u)` is a reference definition until the emoji breaks it).
@@ -480,6 +536,101 @@ mod tests {
         assert_eq!(prep("![](https://x.example/a.png)"), "[image](https://x.example/a.png)");
         assert_eq!(prep("```\n![a](b)\n```"), "```\n![a](b)\n```");
         assert_eq!(prep("`![a](b)`"), "`![a](b)`");
+    }
+
+    fn quick(f: impl FnOnce() -> String) -> String {
+        let t = std::time::Instant::now();
+        let out = f();
+        assert!(t.elapsed().as_secs_f32() < 2.0, "too slow: {:?}", t.elapsed());
+        out
+    }
+
+    #[test]
+    fn supported_constructs_pass_through_unchanged() {
+        for s in ["# Title", "~~gone~~ **b** *i*", "- [ ] a\n- [x] b", "> quote", "1. a\n2. b", "---", "<https://a.example>", "```rust\nfn main() {}\n```"] {
+            assert!(!too_complex(s), "{s}");
+        }
+        let table = "| a | b |\n|---|---|\n| 1 | 2 |";
+        // the hard-break spaces added to each row must not stop it being a table
+        assert!(Parser::new_ext(&prep(table), opts()).any(|e| matches!(e, Event::Start(Tag::Table(_)))));
+        assert!(Parser::new_ext(&prep("- [ ] a\n- [x] b"), opts()).any(|e| matches!(e, Event::TaskListMarker(true))));
+        assert_eq!(prep("- [ ] a\n- [x] b"), "- [ ] a  \n- [x] b"); // task markers survive (hard break after the first line)
+        assert_eq!(prep("```rust\nfn main() {}\n```"), "```rust\nfn main() {}\n```");
+    }
+
+    #[test]
+    fn depth_limit_counts_levels_not_items() {
+        let list = |n: usize| (0..n).map(|i| format!("{}- x", "  ".repeat(i))).collect::<Vec<_>>().join("\n");
+        let quote = |n: usize| format!("{} q", "> ".repeat(n));
+        for n in [5, 6, 10, 12] {
+            assert!(!too_complex(&list(n)), "list {n}");
+            assert!(!too_complex(&quote(n)), "quote {n}");
+        }
+        for n in [13, 20] {
+            assert!(too_complex(&list(n)), "list {n}");
+            assert!(too_complex(&quote(n)), "quote {n}");
+        }
+        assert!(!prep(&list(6)).starts_with("```"));
+        assert!(prep(&list(13)).starts_with("```"));
+    }
+
+    #[test]
+    fn trailing_backslash_is_not_given_spaces() {
+        assert_eq!(prep("a\\\nb"), "a\\\nb");
+        assert_eq!(prep("a\\\\\nb"), "a\\\\  \nb"); // escaped backslash: a normal line, gets the break
+    }
+
+    #[test]
+    fn hostile_nesting_and_tables_become_a_code_block() {
+        let quotes = format!("{} deep", ">".repeat(5000));
+        let nested = (0..200).map(|i| format!("{}- x", "  ".repeat(i))).collect::<Vec<_>>().join("\n");
+        let wide = format!("{}\n{}\n{}", "|a".repeat(2000) + "|", "|-".repeat(2000) + "|", "|b".repeat(2000) + "|");
+        let big = format!("|a|b|\n|-|-|\n{}", "|1|2|\n".repeat(2000));
+        for a in [quotes, nested, wide, big] {
+            let out = quick(|| prep(&a));
+            assert!(out.starts_with("```\n") && out.ends_with("\n```"), "{:?}", &out[..40.min(out.len())]);
+            assert!(!too_complex(&out));
+        }
+    }
+
+    #[test]
+    fn code_block_fence_outgrows_backticks_inside() {
+        let out = as_code_block("a ```` b");
+        assert!(out.starts_with("`````\n") && out.ends_with("\n`````"));
+        assert!(!has_image(&as_code_block("![a](https://x.example/a.png)")));
+    }
+
+    #[test]
+    fn pathological_inputs_stay_fast() {
+        let inputs = [
+            "`".repeat(1_000_000),
+            "``` ".repeat(250_000),
+            "*".repeat(1_000_000),
+            "[".repeat(500_000),
+            "![".repeat(300_000),
+            "_a".repeat(400_000),
+            "| a ".repeat(200_000),
+            "- [ ] ".repeat(100_000),
+            "> ".repeat(300_000),
+            "<".repeat(500_000),
+            ":a".repeat(500_000),
+        ];
+        for a in &inputs {
+            let out = quick(|| prep(a));
+            assert!(!has_image(&out));
+        }
+        // messages that reach the viewer are at most MAX_RICH characters, so also try a few at that size with the stricter whole-pipeline check
+        for a in ["[a](u) ".repeat(1000), "![a](u)".repeat(1000), "a\n".repeat(4000), "- a\n".repeat(2000)] {
+            quick(|| prep(&a));
+        }
+    }
+
+    #[test]
+    fn long_messages_fold() {
+        assert!(!should_fold(&"x".repeat(700)));
+        assert!(should_fold(&"x".repeat(701)));
+        assert!(should_fold(&"a\n".repeat(20)));
+        assert!(!should_fold("short"));
     }
 
     #[test]

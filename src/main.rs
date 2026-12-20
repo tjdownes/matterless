@@ -20,6 +20,7 @@ mod settings;
 mod notifprefs;
 mod player;
 mod recent;
+mod searchq;
 mod permalink;
 mod picker;
 mod pins;
@@ -112,8 +113,10 @@ enum Cmd {
     /// My recently used emoji / store them (best effort, own threads).
     Recent,
     SaveRecent(String, String),
-    /// Search messages: team id and the terms exactly as typed.
-    SearchPosts { team: String, terms: String },
+    /// Search messages: team id, the terms as typed, whether to search all teams and archived channels, and the page (from 0).
+    SearchPosts { team: String, terms: String, all: bool, page: u32 },
+    /// People for `from:` suggestions: best effort, an error is not shown.
+    SuggestPeople(String),
     Dm(String),
     /// A person's full profile for the card.
     Profile(String),
@@ -228,7 +231,8 @@ enum Evt {
     NotifyLoaded { id: String, result: Result<notify::ChannelProps, String> },
     Favs(Result<Vec<String>, String>),
     /// Message search answer for these terms.
-    SearchResults { team: String, terms: String, result: Result<Vec<Post>, String> },
+    SuggestedPeople(String, Vec<Me>),
+    SearchResults { team: String, terms: String, all: bool, page: u32, result: Result<(Vec<Post>, bool), String> },
     /// Public channels of `team` matching `term` ("" = the list), for the browse window.
     Browse { team: String, term: String, result: Result<Vec<Channel>, String> },
     /// A join/create/leave/archive/group request finished: the channel (join, create, group) or nothing (leave, archive).
@@ -668,9 +672,20 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
             });
         }
         Cmd::Search(q) => out.send(Evt::People(q.clone(), c.search_users(&q)?)),
-        Cmd::SearchPosts { team, terms } => {
-            let result = c.search_posts(&team, &terms).map_err(|e| e.to_string());
-            out.send(Evt::SearchResults { team, terms, result });
+        Cmd::SuggestPeople(prefix) => {
+            let (c, out) = (c.clone(), out.clone());
+            thread::spawn(move || {
+                let users = c.suggest_users(&prefix).unwrap_or_default();
+                out.send(Evt::SuggestedPeople(prefix, users));
+            });
+        }
+        // user-triggered and possibly slow: its own thread and its own result event
+        Cmd::SearchPosts { team, terms, all, page } => {
+            let (c, out) = (c.clone(), out.clone());
+            thread::spawn(move || {
+                let result = c.search_posts(if all { None } else { Some(&team) }, &terms, page, all).map_err(|e| e.to_string());
+                out.send(Evt::SearchResults { team, terms, all, page, result });
+            });
         }
         // pins and saves: user-triggered and possibly slow, so on their own threads with their own failure events (a refusal must
         // never reset the busy flags of a send or a page load that is in flight, nor wait behind an upload)
@@ -1257,7 +1272,7 @@ struct PostView<'a> {
     /// Names that `prepared` may rewrite as mentions and channel links, and a number that changes with them (a cached entry from an older one is redone).
     known: &'a markdown::Known,
     known_gen: u64,
-    /// Links whose text shows another address than where they go: destination -> the text. Filled when a message is prepared (spec 046).
+    /// Links whose text shows another address than where they go: destination -> the text. Filled when a message is prepared (spec 049).
     guard: &'a std::cell::RefCell<HashMap<String, String>>,
     avatars: &'a HashMap<String, PicState>,
     /// Users whose picture is not known yet; the app asks for them once per frame.
@@ -1304,6 +1319,28 @@ fn pictures_to_evict(ready: &[(String, u64)], max: usize, frame: u64, viewing: O
     let mut candidates: Vec<&(String, u64)> = ready.iter().filter(|(id, last)| Some(id.as_str()) != viewing && last + 3 < frame).collect();
     candidates.sort_by_key(|(_, last)| *last);
     candidates.into_iter().take(ready.len() - max).map(|(id, _)| id.clone()).collect()
+}
+
+/// Draw a message body, folded behind "Show more" when it is long (see `markdown::should_fold`). Whether a post is expanded is kept
+/// in egui's memory for this session only. The button appears only if something is actually hidden.
+fn folded(ui: &mut egui::Ui, post_id: &str, text: &str, body: impl FnOnce(&mut egui::Ui)) {
+    const FOLDED_HEIGHT: f32 = 260.0;
+    if !markdown::should_fold(text) {
+        return body(ui);
+    }
+    let key = egui::Id::NULL.with(("fold-open", post_id));
+    let open = ui.data(|d| d.get_temp::<bool>(key)).unwrap_or(false);
+    let overflow = if open {
+        let top = ui.cursor().top();
+        body(ui);
+        ui.min_rect().bottom() - top > FOLDED_HEIGHT
+    } else {
+        let out = egui::ScrollArea::vertical().id_salt(("fold", post_id)).max_height(FOLDED_HEIGHT).auto_shrink([false, true]).scroll_source(egui::scroll_area::ScrollSource::NONE).show(ui, body);
+        out.content_size.y > out.inner_rect.height() + 1.0
+    };
+    if overflow && ui.add(egui::Button::new(RichText::new(if open { "Show less" } else { "Show more…" }).size(12.0).color(pal().accent)).frame(false)).clicked() {
+        ui.data_mut(|d| d.insert_temp(key, !open));
+    }
 }
 
 /// The reaction chips under a message: emoji and count, highlighted when I reacted; a click toggles mine.
@@ -1386,6 +1423,28 @@ struct PostAction {
     unread: Option<String>,
     /// Open this person's profile card.
     profile: Option<String>,
+}
+
+/// Search result text with the matching ranges (byte ranges on character boundaries, from `searchq::highlight`) drawn highlighted.
+fn marked_text(text: &str, marks: &[std::ops::Range<usize>], width: f32) -> egui::text::LayoutJob {
+    use egui::text::TextFormat;
+    let font = egui::FontId::proportional(13.5);
+    let plain = TextFormat { font_id: font.clone(), color: pal().text, ..Default::default() };
+    let hit = TextFormat { font_id: font, color: pal().on_accent, background: pal().accent, ..Default::default() };
+    let mut job = egui::text::LayoutJob::default();
+    job.wrap.max_width = width;
+    let mut at = 0;
+    for m in marks {
+        // ranges are checked again so a bad one can never slice inside a character
+        if m.start < at || m.end > text.len() || !text.is_char_boundary(m.start) || !text.is_char_boundary(m.end) {
+            continue;
+        }
+        job.append(&text[at..m.start], 0.0, plain.clone());
+        job.append(&text[m.clone()], 0.0, hit.clone());
+        at = m.end;
+    }
+    job.append(&text[at..], 0.0, plain);
+    job
 }
 
 /// File names come from other people: show them as plain text without control characters.
@@ -1536,7 +1595,9 @@ fn draw_post(ui: &mut egui::Ui, p: &Post, grouped: bool, v: &PostView, ask: &mut
                     });
                 }
             } else if markdown::is_plain(&p.message) && !text::dirty(&p.message) {
-                ui.add(egui::Label::new(RichText::new(&p.message).color(pal().body)).wrap());
+                folded(ui, &p.id, &p.message, |ui| {
+                    ui.add(egui::Label::new(RichText::new(&p.message).color(pal().body)).wrap());
+                });
             } else {
                 let mut cache = v.prepared.borrow_mut();
                 let mut guard = v.guard.borrow_mut();
@@ -1553,11 +1614,13 @@ fn draw_post(ui: &mut egui::Ui, p: &Post, grouped: bool, v: &PostView, ask: &mut
                     cache.insert(p.id.clone(), (p.message.clone(), v.known_gen, prepared));
                 }
                 drop(guard);
-                if markdown::is_plain(&p.message) {
-                    ui.add(egui::Label::new(RichText::new(&cache[&p.id].2).color(pal().body)).wrap());
-                } else {
-                    egui_commonmark::CommonMarkViewer::new().show(ui, &mut v.md.borrow_mut(), &cache[&p.id].2);
-                }
+                folded(ui, &p.id, &p.message, |ui| {
+                    if markdown::is_plain(&p.message) {
+                        ui.add(egui::Label::new(RichText::new(&cache[&p.id].2).color(pal().body)).wrap());
+                    } else {
+                        egui_commonmark::CommonMarkViewer::new().show(ui, &mut v.md.borrow_mut(), &cache[&p.id].2);
+                    }
+                });
             }
             if p.edit_at > 0 && !editing_this {
                 ui.label(RichText::new("(edited)").size(11.0).color(pal().faint));
@@ -2062,6 +2125,9 @@ struct App {
     /// Where I was when the app was last used (see `Config`), and whether the next channel list should reopen it.
     last_team: String,
     last_channels: HashMap<String, String>,
+    /// The last searches (bounded, see `searchq`), kept in the config file.
+    recent_searches: Vec<String>,
+    recent_owner: String,
     restore: bool,
     remember_dirty: bool,
     remember_saved_at: f64,
@@ -2205,8 +2271,25 @@ struct Comp {
 #[derive(Default)]
 struct PostSearch {
     query: String,
-    /// The team and terms of the request in flight or answered: an answer for anything else is dropped.
-    asked: (String, String),
+    /// The team, terms and scope of the request in flight or answered: an answer for anything else is dropped.
+    asked: (String, String, bool),
+    /// The page asked last (from 0); only its answer is taken.
+    page: u32,
+    /// The last page was full, so another may exist.
+    more: bool,
+    /// Search all teams and archived channels.
+    all: bool,
+    /// A "Load more" is in flight.
+    loading_more: bool,
+    /// A failed "Load more" (the results so far stay).
+    note: Option<String>,
+    /// The highlight terms of the search that was asked.
+    marks: Vec<(String, bool)>,
+    /// What `from:`/`in:` suggestions were last asked from the server (prefix), and the people it answered.
+    people_asked: String,
+    /// A people request is in flight (at most one).
+    people_busy: bool,
+    people: Vec<Me>,
     /// None while loading or before the first search.
     results: Option<Result<Vec<SearchRow>, String>>,
 }
@@ -2218,6 +2301,8 @@ struct SearchRow {
     user_id: String,
     when: String,
     text: String,
+    /// Byte ranges of `text` that match the search (on character boundaries).
+    marks: Vec<std::ops::Range<usize>>,
 }
 
 #[derive(Default)]
@@ -2353,6 +2438,8 @@ impl App {
             applied_theme: None,
             lang: settings::system_lang(),
             last_team: remembered_id(&cfg.last_team),
+            recent_searches: searchq::clean_recent(cfg.recent_searches),
+            recent_owner: cfg.recent_owner,
             last_channels: cfg.last_channels.iter().filter(|(t, c)| api::safe_id(t).is_ok() && api::safe_id(c).is_ok()).take(50).map(|(t, c)| (t.clone(), c.clone())).collect(),
             restore: true,
             remember_dirty: false,
@@ -2388,6 +2475,9 @@ impl App {
 
     fn sign_out(&mut self) {
         let failed = self.wipe_drafts(); // signing out on purpose leaves no unsent text on the disk (a session that the server ended keeps it)
+        // an explicit sign-out forgets the search history too
+        self.recent_searches.clear();
+        self.recent_owner.clear();
         self.sign_out_keeping(false);
         if failed.is_some() {
             self.status = failed.unwrap_or_default();
@@ -2488,7 +2578,7 @@ impl App {
     }
 
     fn config(&self, server: &str) -> Config {
-        Config { server: server.to_string(), username: self.user.clone(), stay_signed_in: self.stay, notifications: self.alerts, settings: self.settings, token_login: self.token_login, last_team: self.last_team.clone(), last_channels: self.last_channels.clone(), drafts: if self.keeps_drafts() { self.draft_store.clone() } else { store::Drafts::default() } }
+        Config { server: server.to_string(), username: self.user.clone(), stay_signed_in: self.stay, notifications: self.alerts, settings: self.settings, token_login: self.token_login, last_team: self.last_team.clone(), last_channels: self.last_channels.clone(), drafts: if self.keeps_drafts() { self.draft_store.clone() } else { store::Drafts::default() }, recent_searches: self.recent_searches.clone(), recent_owner: self.recent_owner.clone() }
     }
 
     fn my_id(&self) -> &str {
@@ -2981,60 +3071,199 @@ impl App {
         self.cmd(Cmd::Posts(id));
     }
 
-    /// Ctrl/Cmd+Shift+F: search messages on the server (it understands `from:`, `in:`, `on:`, `before:`, `after:`, "quotes" and `-word`).
+    /// Start (page 0) or continue (a later page) a search with the window's text and scope.
+    fn run_search(&mut self, s: &mut PostSearch, page: u32) {
+        let Some(team) = self.team_id().map(str::to_string) else { return };
+        // a later page continues the search that produced the results, not whatever is in the box now
+        let (team, terms, all) = if page > 0 {
+            s.asked.clone()
+        } else {
+            let terms = searchq::normalize(&s.query);
+            if terms.is_empty() {
+                return;
+            }
+            (team, terms, s.all)
+        };
+        s.asked = (team.clone(), terms.clone(), all);
+        s.page = page;
+        s.note = None;
+        if page == 0 {
+            s.results = None;
+            s.more = false;
+            s.loading_more = false;
+            s.marks = searchq::terms(&terms);
+            if searchq::push_recent(&mut self.recent_searches, &terms) {
+                let _ = self.config(&self.server).save(); // best effort: a recent-searches list is not worth an error
+            }
+        } else {
+            s.loading_more = true;
+        }
+        self.cmd(Cmd::SearchPosts { team, terms, all, page });
+    }
+
+    /// `from:` and `in:` suggestions for the word being typed: (value to insert, label). People come from the server's answer
+    /// (asked in `search_ui`), channels from the ones I am in. Values are checked so a hostile name cannot add words to the query.
+    fn search_suggestions(&self, s: &PostSearch) -> Vec<(String, String)> {
+        let safe = |v: &str| !v.is_empty() && v.len() <= 64 && v.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'));
+        let Some((op, prefix)) = searchq::completing(&s.query) else { return Vec::new() };
+        let p = prefix.to_lowercase();
+        match op {
+            searchq::Op::From => s.people.iter().filter(|u| safe(&u.username) && u.username.to_lowercase().starts_with(&p)).take(6).map(|u| (u.username.clone(), format!("{}  @{}", clean_name(format!("{} {}", u.first_name, u.last_name).trim()), u.username))).collect(),
+            _ => self
+                .channels
+                .iter()
+                .filter(|c| matches!(c.kind.as_str(), "O" | "P") && safe(&c.name) && (c.name.to_lowercase().starts_with(&p) || c.display_name.to_lowercase().contains(&p)))
+                .take(6)
+                .map(|c| (c.name.clone(), format!("{}  ~{}", clean_name(&c.display_name), c.name)))
+                .collect(),
+        }
+    }
+
+    /// Ctrl/Cmd+Shift+F: search messages on the server (it understands `from:`, `in:`, `on:`, `before:`, `after:`, "quotes", `-word`,
+    /// `word*` and `#tag`; see `searchq` for what is read locally).
     fn search_ui(&mut self, ui: &mut egui::Ui) {
         let Some(mut s) = self.search.take() else { return };
         let enter = ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
-        let terms = s.query.trim().to_string();
+        let terms = searchq::normalize(&s.query);
         let team = self.team_id().map(str::to_string);
         // Enter searches again unless this very search is still in flight (so an error can be retried)
-        let busy = s.results.is_none() && team.as_ref().is_some_and(|t| s.asked == (t.clone(), terms.clone()));
-        if enter && !terms.is_empty() && !busy && let Some(team) = team {
-            s.asked = (team.clone(), terms.clone());
-            s.results = None;
-            self.cmd(Cmd::SearchPosts { team, terms });
+        let busy = s.results.is_none() && team.as_ref().is_some_and(|t| s.asked == (t.clone(), terms.clone(), s.all));
+        if enter && !terms.is_empty() && !busy {
+            self.run_search(&mut s, 0);
         }
+        // people for `from:`: ask the server once per typed prefix
+        if let Some((searchq::Op::From, prefix)) = searchq::completing(&s.query)
+            && !prefix.is_empty()
+            && prefix.len() <= 32
+            && prefix != s.people_asked
+            && !s.people_busy
+        {
+            s.people_asked = prefix.to_string();
+            s.people_busy = true;
+            self.cmd(Cmd::SuggestPeople(prefix.to_string()));
+        }
+        let sugg = self.search_suggestions(&s);
+        // what the suggestions were built for: picking one edits that text, not whatever was typed since
+        let ctx = searchq::completing(&s.query).map(|(op, _)| (op, s.query.clone()));
+        let tab = !sugg.is_empty() && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Tab));
+        let edit_id = ui.make_persistent_id("post-search-text");
         let mut open: Option<String> = None;
+        let mut accept: Option<String> = tab.then(|| sugg[0].0.clone());
+        let mut rerun = false;
+        let mut chip_pick: Option<String> = None;
+        let mut clear_recent = false;
+        let mut more = false;
         let resp = egui::Modal::new(ui.make_persistent_id("post-search"))
             .frame(egui::Frame::new().fill(pal().panel).stroke(Stroke::new(1.0, pal().border_strong)).corner_radius(12).inner_margin(Margin::same(8)))
             .show(ui.ctx(), |ui| {
                 ui.set_width(620.0);
-                let r = ui.add(egui::TextEdit::singleline(&mut s.query).frame(egui::Frame::NONE).desired_width(f32::INFINITY).margin(Margin::symmetric(10, 10)).hint_text("Search messages…  (from:name in:channel on:/before:/after:YYYY-MM-DD)"));
+                let r = ui.add(egui::TextEdit::singleline(&mut s.query).id(edit_id).frame(egui::Frame::NONE).desired_width(f32::INFINITY).margin(Margin::symmetric(10, 10)).hint_text("Search messages…"));
                 r.request_focus();
+                ui.label(RichText::new("from:user  in:channel  on: before: after: (YYYY-MM-DD)  -exclude  \"phrase\"  word*  #tag").size(11.5).color(pal().faint));
+                if let Some(p) = searchq::problem(&s.query) {
+                    ui.label(RichText::new(p).size(12.0).color(pal().warn_text));
+                }
+                if !sugg.is_empty() {
+                    ui.horizontal_wrapped(|ui| {
+                        for (value, label) in &sugg {
+                            if ui.small_button(label).clicked() {
+                                accept = Some(value.clone());
+                            }
+                        }
+                        ui.label(RichText::new("Tab picks the first").size(11.5).color(pal().faint));
+                    });
+                }
+                if ui.checkbox(&mut s.all, "Include other teams and archived channels").changed() && !s.asked.1.is_empty() {
+                    rerun = true;
+                }
                 ui.separator();
-                match &s.results {
-                    None if s.asked.1.is_empty() => {
-                        ui.label(RichText::new("Type your words and press Enter. Use \"quotes\" for a phrase and -word to leave one out.").size(12.0).color(pal().faint));
-                    }
-                    None => {
-                        ui.label(RichText::new("Searching…").color(pal().faint));
-                    }
-                    Some(Err(e)) => {
-                        ui.label(RichText::new(format!("The search failed: {e}")).color(pal().error_soft));
-                    }
-                    Some(Ok(posts)) if posts.is_empty() => {
-                        ui.label(RichText::new("No messages found").color(pal().faint));
-                    }
-                    Some(Ok(posts)) => {
-                        egui::ScrollArea::vertical().max_height(420.0).auto_shrink([false, true]).show(ui, |ui| {
-                            for p in posts {
-                                let who = self.names.get(&p.user_id).map_or_else(|| "…".to_string(), |n| clean_name(n));
-                                let head = format!("{}  ·  {who}  ·  {}", p.channel.as_deref().unwrap_or("another channel"), p.when);
-                                let r = ui.scope(|ui| {
-                                    ui.label(RichText::new(head).size(11.5).color(pal().faint));
-                                    ui.label(RichText::new(&p.text).size(13.5).color(pal().text));
-                                });
-                                let r = ui.interact(r.response.rect, ui.make_persistent_id(("search-hit", &p.post_id)), Sense::click());
-                                if r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() && p.channel.is_some() {
-                                    open = Some(p.post_id.clone());
+                if s.query.trim().is_empty() {
+                    if self.recent_searches.is_empty() {
+                        ui.label(RichText::new("Type your words and press Enter.").size(12.0).color(pal().faint));
+                    } else {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(RichText::new("Recent").size(12.0).color(pal().faint));
+                            for q in &self.recent_searches {
+                                if ui.small_button(clean_name(&searchq::chip(q))).on_hover_text(clean_name(q)).clicked() {
+                                    chip_pick = Some(q.clone());
                                 }
-                                ui.separator();
+                            }
+                            if ui.small_button("Clear").clicked() {
+                                clear_recent = true;
                             }
                         });
+                    }
+                } else {
+                    match &s.results {
+                        None if s.asked.1.is_empty() => {
+                            ui.label(RichText::new("Press Enter to search.").size(12.0).color(pal().faint));
+                        }
+                        None => {
+                            ui.label(RichText::new("Searching…").color(pal().faint));
+                        }
+                        Some(Err(e)) => {
+                            ui.label(RichText::new(format!("The search failed: {e}")).color(pal().error_soft));
+                        }
+                        Some(Ok(posts)) if posts.is_empty() => {
+                            ui.label(RichText::new("No messages found").color(pal().faint));
+                        }
+                        Some(Ok(posts)) => {
+                            egui::ScrollArea::vertical().max_height(420.0).auto_shrink([false, true]).show(ui, |ui| {
+                                for p in posts {
+                                    let who = self.names.get(&p.user_id).map_or_else(|| "…".to_string(), |n| clean_name(n));
+                                    let head = format!("{}  ·  {who}  ·  {}", p.channel.as_deref().unwrap_or("another channel"), p.when);
+                                    let r = ui.scope(|ui| {
+                                        ui.label(RichText::new(head).size(11.5).color(pal().faint));
+                                        ui.label(marked_text(&p.text, &p.marks, ui.available_width()));
+                                    });
+                                    let r = ui.interact(r.response.rect, ui.make_persistent_id(("search-hit", &p.post_id)), Sense::click());
+                                    if r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() && p.channel.is_some() {
+                                        open = Some(p.post_id.clone());
+                                    }
+                                    ui.separator();
+                                }
+                                if s.loading_more {
+                                    ui.label(RichText::new("Loading…").color(pal().faint));
+                                } else if s.more && posts.len() < searchq::MAX_RESULTS {
+                                    if ui.button("Load more").clicked() {
+                                        more = true;
+                                    }
+                                } else if s.more {
+                                    ui.label(RichText::new(format!("Showing the first {} results: narrow the search to see others.", searchq::MAX_RESULTS)).size(12.0).color(pal().faint));
+                                }
+                                if let Some(n) = &s.note {
+                                    ui.label(RichText::new(format!("Could not load more: {n}")).size(12.0).color(pal().error_soft));
+                                }
+                            });
+                        }
                     }
                 }
                 ui.label(RichText::new("Enter to search, click a result to jump to the message, Esc to close").size(12.0).color(pal().faint));
             });
+        if let Some(v) = accept && let Some((op, base)) = ctx {
+            s.query = searchq::apply(&base, op, &v);
+            s.people.clear();
+            s.people_asked.clear();
+            // the cursor goes to the end of the completed text
+            let n = s.query.chars().count();
+            if let Some(mut st) = egui::TextEdit::load_state(ui.ctx(), edit_id) {
+                st.cursor.set_char_range(Some(egui::text::CCursorRange::one(egui::text::CCursor::new(n))));
+                st.store(ui.ctx(), edit_id);
+            }
+        }
+        if let Some(q) = chip_pick {
+            s.query = q;
+            self.run_search(&mut s, 0);
+        } else if rerun {
+            self.run_search(&mut s, 0);
+        } else if more && !s.loading_more {
+            let page = s.page + 1;
+            self.run_search(&mut s, page);
+        }
+        if clear_recent {
+            self.recent_searches.clear();
+            let _ = self.config(&self.server).save();
+        }
         match open {
             Some(id) => self.jump_to(id), // the window is closed: it was taken out above
             None if !resp.should_close() => self.search = Some(s),
@@ -3521,6 +3750,10 @@ impl App {
                     self.asked.insert(m.id.clone());
                     self.names.insert(m.id.clone(), m.username.clone());
                     self.notif.prefs = notify::Prefs::of(&m);
+                    // the remembered searches belong to one server and user
+                    if !self.server.is_empty() && searchq::claim_recent(&mut self.recent_searches, &mut self.recent_owner, &format!("{}|{}", self.server, m.id)) {
+                        let _ = self.config(&self.server).save();
+                    }
                     self.me = Some(m);
                 }
                 Evt::Teams(t) => {
@@ -3643,27 +3876,61 @@ impl App {
                         sw.people = users;
                     }
                 }
-                Evt::SearchResults { team, terms, result } => {
-                    if self.search.as_ref().is_some_and(|s| s.asked == (team.clone(), terms.clone())) {
-                        let rows = result.map(|posts| {
-                            posts
+                Evt::SuggestedPeople(prefix, users) => {
+                    if let Some(s) = self.search.as_mut() {
+                        s.people_busy = false;
+                        if s.people_asked == prefix {
+                            let p = prefix.to_lowercase();
+                            s.people = users.into_iter().filter(|u| u.username.to_lowercase().starts_with(&p)).take(6).collect();
+                        }
+                    }
+                }
+                Evt::SearchResults { team, terms, all, page, result } => {
+                    if self.search.as_ref().is_some_and(|s| s.asked == (team.clone(), terms.clone(), all) && s.page == page) {
+                        let hour12 = self.settings.is_12h(&self.lang);
+                        let marks = self.search.as_ref().map(|s| s.marks.clone()).unwrap_or_default();
+                        let rows = result.map(|(posts, full)| {
+                            let rows = posts
                                 .into_iter()
-                                .map(|p| SearchRow {
-                                    channel: self.channels.iter().find(|c| c.id == p.channel_id).map(|c| clean_name(&self.label(c))),
-                                    when: when(p.create_at).map(|d| settings::format_date_time(&d, self.settings.is_12h(&self.lang), true)).unwrap_or_default(),
-                                    text: clean_to(&p.message.chars().take(400).collect::<String>().split_whitespace().collect::<Vec<_>>().join(" "), 160),
-                                    post_id: p.id,
-                                    user_id: p.user_id,
+                                .map(|p| {
+                                    let text = clean_to(&p.message.chars().take(400).collect::<String>().split_whitespace().collect::<Vec<_>>().join(" "), 160);
+                                    SearchRow {
+                                        channel: self.channels.iter().find(|c| c.id == p.channel_id).map(|c| clean_name(&self.label(c))),
+                                        when: when(p.create_at).map(|d| settings::format_date_time(&d, hour12, true)).unwrap_or_default(),
+                                        marks: searchq::highlight(&text, &marks),
+                                        text,
+                                        post_id: p.id,
+                                        user_id: p.user_id,
+                                    }
                                 })
-                                .collect::<Vec<_>>()
+                                .collect::<Vec<_>>();
+                            (rows, full)
                         });
-                        if let Ok(rows) = &rows {
+                        if let Ok((rows, _)) = &rows {
                             for id in rows.iter().map(|r| r.user_id.clone()).collect::<Vec<_>>() {
                                 self.lookup(&id);
                             }
                         }
                         if let Some(s) = self.search.as_mut() {
-                            s.results = Some(rows.map_err(|e| clean_to(&e, 200)));
+                            s.loading_more = false;
+                            match rows {
+                                Ok((rows, full)) => {
+                                    let mut all_rows = match s.results.take() {
+                                        Some(Ok(old)) if page > 0 => old,
+                                        _ => Vec::new(),
+                                    };
+                                    let known: HashSet<String> = all_rows.iter().map(|r| r.post_id.clone()).collect();
+                                    all_rows.extend(rows.into_iter().filter(|r| !known.contains(&r.post_id)));
+                                    all_rows.truncate(searchq::MAX_RESULTS);
+                                    s.more = full && all_rows.len() < searchq::MAX_RESULTS;
+                                    s.results = Some(Ok(all_rows));
+                                }
+                                Err(e) if page > 0 => {
+                                    s.page = page - 1; // the next click asks for this page again
+                                    s.note = Some(clean_to(&e, 200));
+                                }
+                                Err(e) => s.results = Some(Err(clean_to(&e, 200))),
+                            }
                         }
                     }
                 }

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 TJ Downes
 
-//! Mentions, channel links and the check before opening a link that hides where it goes (spec 046). The rules that read the message are in
+//! Mentions, channel links and the check before opening a link that hides where it goes (spec 049). The rules that read the message are in
 //! `markdown`; this is the app side: the names the rewrite needs, what a click on a mention does, and the question window.
 //! (This module is a child of the crate root, so it can reach `App`'s private fields.)
 
