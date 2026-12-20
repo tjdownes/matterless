@@ -2936,6 +2936,7 @@ impl App {
 
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        notify::set_repaint(ui.ctx());
         self.main_ui(ui);
         if let Some(w) = self.custom.take_repaint() {
             ui.ctx().request_repaint_after(w); // an animated custom emoji is on screen: draw its next frame
@@ -3156,6 +3157,8 @@ impl App {
                 });
             });
 
+        let blocked_hint = notify::show_blocked_hint(self.alerts, notify::delivery_failed());
+        let blocked_extra = if blocked_hint { 42.0 } else { 0.0 }; // room for the up to three-line hint under the Alerts switch
         egui::Panel::left("sidebar").exact_size(260.0).resizable(false).frame(egui::Frame::new().fill(pal().panel)).show(ui, |ui| {
             let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 56.0), Sense::hover());
             let team = self.teams.get(self.team).map_or("", |t| t.display_name.as_str());
@@ -3178,7 +3181,7 @@ impl App {
 
             let mut fold_toggled = None;
             // the list takes all the room that is left above the footer, so the footer sits at the bottom whatever the list length
-            egui::ScrollArea::vertical().max_height((ui.available_height() - SIDEBAR_FOOT).max(40.0)).auto_shrink([false, false]).show(ui, |ui| {
+            egui::ScrollArea::vertical().max_height((ui.available_height() - SIDEBAR_FOOT - blocked_extra).max(40.0)).auto_shrink([false, false]).show(ui, |ui| {
                 ui.add_space(2.0);
                 let mut acts = SideActs::default();
                 if self.cats.active() {
@@ -3218,7 +3221,7 @@ impl App {
                 self.save_settings();
             }
 
-            let (foot, _) = ui.allocate_exact_size(vec2(ui.available_width(), SIDEBAR_FOOT), Sense::hover());
+            let (foot, _) = ui.allocate_exact_size(vec2(ui.available_width(), SIDEBAR_FOOT + blocked_extra), Sense::hover());
             ui.painter().hline(foot.x_range(), foot.top(), Stroke::new(1.0, pal().border));
             let name = self.me.as_ref().map_or("", |m| m.username.as_str());
             let a = egui::Rect::from_min_size(foot.left_top() + vec2(14.0, 10.0), vec2(28.0, 28.0));
@@ -3331,22 +3334,30 @@ impl App {
             // second row: the alerts switch on the left, sign out on the right
             let row2 = egui::Rect::from_min_size(foot.left_top() + vec2(0.0, 50.0), vec2(foot.width(), 30.0));
             ui.painter().hline(egui::Rangef::new(foot.left() + 14.0, foot.right() - 14.0), foot.top() + 47.0, Stroke::new(1.0, pal().border));
-            ui.painter().text(egui::pos2(row2.left() + 14.0, row2.center().y), Align2::LEFT_CENTER, "Alerts", FontId::proportional(12.5), pal().muted);
-            let sw = egui::Rect::from_center_size(egui::pos2(row2.left() + 74.0, row2.center().y), vec2(34.0, 18.0));
-            let r = ui.interact(sw.expand2(vec2(4.0, 6.0)), ui.make_persistent_id("alerts-switch"), Sense::click()).on_hover_text("Desktop notifications for direct messages and mentions").on_hover_cursor(egui::CursorIcon::PointingHand);
+            ui.painter().text(egui::pos2(row2.left() + 14.0, row2.center().y), Align2::LEFT_CENTER, "Desktop alerts", FontId::proportional(12.5), pal().muted);
+            let sw = egui::Rect::from_center_size(egui::pos2(row2.left() + 126.0, row2.center().y), vec2(34.0, 18.0));
+            let r = ui.interact(egui::Rect::from_min_max(egui::pos2(row2.left() + 6.0, sw.top() - 6.0), sw.right_bottom() + vec2(2.0, 6.0)), ui.make_persistent_id("alerts-switch"), Sense::click()).on_hover_text("Show desktop notifications on this computer. Which messages notify you is set in Settings > Notifications and per channel. Unread badges are not affected.").on_hover_cursor(egui::CursorIcon::PointingHand);
             ui.painter().rect_filled(sw, CornerRadius::same(9), if self.alerts { pal().accent } else { pal().raised });
             let knob_x = if self.alerts { sw.right() - 9.0 } else { sw.left() + 9.0 };
             ui.painter().circle_filled(egui::pos2(knob_x, sw.center().y), 7.0, if self.alerts { pal().on_accent } else { pal().muted });
-            r.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, self.alerts, "Alerts"));
+            r.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, self.alerts, "Desktop alerts"));
+            if r.has_focus() {
+                ui.painter().rect_stroke(r.rect, CornerRadius::same(8), Stroke::new(2.0, pal().accent), egui::StrokeKind::Inside);
+            }
             if r.clicked() {
                 toggle_alerts = true;
             }
+            if blocked_hint {
+                let text = if cfg!(target_os = "macos") { "macOS may be blocking notifications: check System Settings > Notifications." } else { "Notifications may be blocked: check your system settings." };
+                let g = ui.painter().layout(text.to_string(), FontId::proportional(10.5), pal().muted, foot.width() - 28.0);
+                ui.painter().galley(egui::pos2(foot.left() + 14.0, row2.bottom() + 1.0), g, pal().muted);
+            }
             let gear = egui::Button::new(RichText::new("Settings").size(12.5).color(pal().muted)).frame(false);
-            if ui.put(egui::Rect::from_min_size(egui::pos2(row2.left() + 104.0, row2.top() + 2.0), vec2(64.0, 26.0)), gear).on_hover_text("Settings (Cmd/Ctrl+,)").on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+            if ui.put(egui::Rect::from_min_size(egui::pos2(row2.left() + 146.0, row2.top() + 2.0), vec2(52.0, 26.0)), gear).on_hover_text("Settings (Cmd/Ctrl+,)").on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                 self.settings_open = Some(settings::Tab::default());
             }
             let out_btn = egui::Button::new(RichText::new("Sign out").size(12.5).color(pal().muted)).frame(false);
-            if ui.put(egui::Rect::from_min_size(egui::pos2(row2.right() - 82.0, row2.top() + 2.0), vec2(70.0, 26.0)), out_btn).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+            if ui.put(egui::Rect::from_min_size(egui::pos2(row2.right() - 60.0, row2.top() + 2.0), vec2(52.0, 26.0)), out_btn).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                 sign_out = true;
             }
         });
@@ -4004,6 +4015,9 @@ impl App {
         }
         if toggle_alerts {
             self.alerts = !self.alerts;
+            if self.alerts {
+                notify::clear_failed();
+            }
             if let Err(e) = self.config(&self.server).save() {
                 self.status = e;
             }
