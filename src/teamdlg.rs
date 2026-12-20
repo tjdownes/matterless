@@ -524,7 +524,7 @@ struct SetOut {
     regen: bool,
 }
 
-fn settings_ui(ui: &egui::Ui, d: &mut Settings, team: &str) -> SetOut {
+fn settings_ui(ui: &egui::Ui, d: &mut Settings, team: &str, icon: Option<&egui::TextureHandle>) -> SetOut {
     let (mut save, mut cancel, mut ask_regen) = (false, false, false);
     let dirty = d.cur != d.orig;
     let ready = d.loaded && !d.busy && dirty;
@@ -542,8 +542,14 @@ fn settings_ui(ui: &egui::Ui, d: &mut Settings, team: &str) -> SetOut {
                     ui.horizontal(|ui| {
                         let (rect, _) = ui.allocate_exact_size(egui::vec2(40.0, 40.0), Sense::hover());
                         ui.painter().rect_filled(rect, CornerRadius::same(10), pal().raised);
-                        ui.painter().text(rect.center(), Align2::CENTER_CENTER, initials(&d.cur.name), FontId::proportional(14.0), pal().text);
-                        ui.label(kit::caption("The icon shows the team's initials. Uploading a picture is not available yet."));
+                        match icon {
+                            Some(t) => egui::Image::new((t.id(), rect.size())).corner_radius(10).paint_at(ui, rect),
+                            None => {
+                                ui.painter().text(rect.center(), Align2::CENTER_CENTER, initials(&d.cur.name), FontId::proportional(14.0), pal().text);
+                            }
+                        }
+                        ui.painter().rect_stroke(rect, CornerRadius::same(10), Stroke::new(1.0, pal().border), egui::StrokeKind::Inside);
+                        ui.label(kit::caption(if icon.is_some() { "The team's icon. Changing it is not available yet." } else { "The icon shows the team's initials. Uploading a picture is not available yet." }));
                     });
                 }
                 Tab::Access => {
@@ -913,7 +919,11 @@ impl App {
                 }
             }
             Kind::Settings(d) => {
-                let o = settings_ui(ui, d, &name);
+                let icon = match self.team_icons.get(&t.team) {
+                    Some((_, PicState::Ready(tex))) => Some(tex),
+                    _ => None,
+                };
+                let o = settings_ui(ui, d, &name, icon);
                 close = o.close;
                 if o.save {
                     match patch_body(&d.orig, &d.cur) {
@@ -1183,7 +1193,7 @@ mod tests {
 
     fn app() -> App {
         let mut a = App::new(egui::Context::default(), Default::default(), None);
-        a.teams = vec![Team { id: "t1".into(), name: "t1".into(), display_name: "One".into(), delete_at: 0 }];
+        a.teams = vec![Team { id: "t1".into(), name: "t1".into(), display_name: "One".into(), delete_at: 0, last_team_icon_update: 0 }];
         a
     }
 
@@ -1388,7 +1398,7 @@ mod tests {
         invite_ui(ui, d, "Team", "https://x.example", &mut None).1
     }
     fn settings_ui_rect(ui: &egui::Ui, d: &mut Settings) -> egui::Rect {
-        settings_ui(ui, d, "Team").rect
+        settings_ui(ui, d, "Team", None).rect
     }
     fn members_ui_rect(ui: &egui::Ui, d: &mut Members) -> egui::Rect {
         members_ui(ui, d, "Team", "me").rect

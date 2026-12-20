@@ -397,7 +397,7 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
     match cmd {
         Cmd::Media(key) => {
             let queue = match key {
-                Key::Avatar(_) => &session.media,
+                Key::Avatar(_) | Key::TeamIcon(..) => &session.media,
                 Key::Picture(ref id) if embeds::direct_target(id).is_some() => &session.media_direct,
                 Key::Picture(_) | Key::Gif(_) => &session.media_pictures,
                 Key::Video(_) => &session.media_video,

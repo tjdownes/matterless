@@ -416,6 +416,8 @@ struct App {
     /// Unsent text that is kept between runs (see `drafts`).
     draft_store: store::Drafts,
     avatars: HashMap<String, PicState>,
+    /// Team icons by team id: the `last_team_icon_update` each was asked for, and its picture. One entry per team (an old stamp is replaced).
+    team_icons: HashMap<String, (i64, PicState)>,
     /// Attached pictures by file id; at most `MAX_PICTURES` kept, least recently drawn dropped first.
     files: HashMap<String, PicState>,
     file_last_drawn: HashMap<String, u64>,
@@ -846,6 +848,7 @@ impl App {
             link_ok: None,
             draft_store: cfg.drafts,
             avatars: HashMap::new(),
+            team_icons: HashMap::new(),
             files: HashMap::new(),
             file_last_drawn: HashMap::new(),
             avatar_drawn: Default::default(),
@@ -1038,6 +1041,7 @@ impl App {
         self.known = Default::default();
         self.known_key = (0, 0, 0, 0, 0);
         self.avatars.clear(); // drops the textures
+        self.team_icons.clear();
         self.avatar_drawn.borrow_mut().clear();
         self.files.clear();
         self.video_len.clear();
@@ -1183,6 +1187,17 @@ impl App {
         for id in drop_ids {
             self.avatars.remove(&id);
             self.avatar_drawn.borrow_mut().remove(&id);
+        }
+    }
+
+    /// Ask once for the icon of each team that has one (`last_team_icon_update` > 0), and again when it changes; forget the pictures of
+    /// teams that are gone. One entry per team, so the cache is as small as the list of teams.
+    fn ask_team_icons(&mut self) {
+        let ask = teams::icons_to_ask(&self.teams, |id| self.team_icons.get(id).map(|e| e.0));
+        self.team_icons.retain(|id, _| self.teams.iter().any(|t| t.id == *id && t.last_team_icon_update > 0));
+        for (id, stamp) in ask {
+            self.team_icons.insert(id.clone(), (stamp, PicState::Loading));
+            self.cmd(Cmd::Media(Key::TeamIcon(id, stamp)));
         }
     }
 
@@ -2686,6 +2701,13 @@ impl App {
                             let state = picture.map_or(PicState::Missing, |p| PicState::Ready(texture(format!("avatar-{id}"), p, &self.ctx)));
                             self.avatars.insert(id, state);
                         }
+                        Key::TeamIcon(id, stamp) => {
+                            // an answer for an icon that has changed again since is dropped
+                            if self.teams.iter().any(|t| t.id == id && t.last_team_icon_update == stamp) {
+                                let state = picture.map_or(PicState::Missing, |p| PicState::Ready(texture(format!("team-{id}-{stamp}"), p, &self.ctx)));
+                                self.team_icons.insert(id, (stamp, state));
+                            }
+                        }
                         Key::Emoji(id) if self.logged_in => {
                             let t = picture.map(|p| texture(format!("emoji-{id}"), p, &self.ctx));
                             self.custom.on_picture(id, t);
@@ -3478,10 +3500,19 @@ impl App {
                         let (rect, resp) = ui.allocate_exact_size(vec2(40.0, 40.0), Sense::click());
                         let active = i == self.team;
                         let badge = if active { teams::Badge::None } else { teams::badge(self.team_unread.get(&t.id)) };
+                        let icon = match self.team_icons.get(&t.id) {
+                            Some((_, PicState::Ready(tex))) => Some(tex),
+                            _ => None,
+                        };
+                        ui.painter().rect_filled(rect, CornerRadius::same(10), if active { pal().raised } else { pal().panel });
+                        match icon {
+                            Some(tex) => egui::Image::new((tex.id(), rect.size())).corner_radius(10).paint_at(ui, rect),
+                            None => {
+                                ui.painter().text(rect.center(), Align2::CENTER_CENTER, initials(&t.display_name), FontId::proportional(14.0), pal().text);
+                            }
+                        }
                         let p = ui.painter();
-                        p.rect_filled(rect, CornerRadius::same(10), if active { pal().raised } else { pal().panel });
                         p.rect_stroke(rect, CornerRadius::same(10), Stroke::new(1.0, pal().border), StrokeKind::Inside);
-                        p.text(rect.center(), Align2::CENTER_CENTER, initials(&t.display_name), FontId::proportional(14.0), pal().text);
                         if active {
                             p.rect_filled(egui::Rect::from_min_size(rect.left_top() + vec2(-10.0, 10.0), vec2(4.0, 20.0)), CornerRadius::same(2), pal().accent);
                         }
@@ -4538,6 +4569,7 @@ impl App {
             }
         }
         self.evict_avatars();
+        self.ask_team_icons();
         for (id, want) in std::mem::take(&mut *self.want_files.borrow_mut()) {
             if let std::collections::hash_map::Entry::Vacant(e) = self.files.entry(id.clone()) {
                 e.insert(PicState::Loading);
@@ -4896,7 +4928,7 @@ mod tests {
 
     #[test]
     fn the_last_team_and_channel_come_back_when_they_still_exist() {
-        let team = |id: &str| Team { id: id.into(), display_name: id.into(), name: id.into(), delete_at: 0 };
+        let team = |id: &str| Team { id: id.into(), display_name: id.into(), name: id.into(), delete_at: 0, last_team_icon_update: 0 };
         let teams = [team("t1"), team("t2")];
         assert_eq!(pick_team("t2", &teams), 1);
         assert_eq!(pick_team("gone", &teams), 0);
