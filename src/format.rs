@@ -42,30 +42,35 @@ impl Kind {
         }
     }
 
-    /// The keys that do it, for the tooltip and the shortcut list ("" when there is none).
+    /// The keys that do it, for the tooltip and the shortcut list ("" when there is none: lists, quote and heading have no shortcut).
+    /// Cmd+Alt+letter on macOS; elsewhere Ctrl+Shift+letter (Ctrl+Alt is AltGr on many keyboards).
     pub fn keys(self) -> &'static str {
-        match self {
-            Kind::Bold => "Cmd+B",
-            Kind::Italic => "Cmd+I",
-            Kind::Strike => "Cmd+Shift+X",
-            Kind::Link => "Cmd+Alt+K",
-            Kind::Code => "Cmd+Alt+E",
-            Kind::CodeBlock => "Cmd+Alt+C",
-            Kind::Quote => "Cmd+Shift+9",
-            Kind::Bullets => "Cmd+Shift+8",
-            Kind::Numbers => "Cmd+Shift+7",
-            Kind::Heading => "",
+        let mac = cfg!(target_os = "macos");
+        match (self, mac) {
+            (Kind::Bold, true) => "Cmd+B",
+            (Kind::Bold, false) => "Ctrl+B",
+            (Kind::Italic, true) => "Cmd+I",
+            (Kind::Italic, false) => "Ctrl+I",
+            (Kind::Strike, true) => "Cmd+Shift+X",
+            (Kind::Strike, false) => "Ctrl+Shift+X",
+            (Kind::Link, true) => "Cmd+Alt+K",
+            (Kind::Link, false) => "Ctrl+Shift+K",
+            (Kind::Code, true) => "Cmd+Alt+E",
+            (Kind::Code, false) => "Ctrl+Shift+E",
+            (Kind::CodeBlock, true) => "Cmd+Alt+C",
+            (Kind::CodeBlock, false) => "Ctrl+Shift+C",
+            _ => "",
         }
     }
 
-    /// The marker of a kind that wraps the selection.
-    fn marker(self) -> Option<&'static str> {
+    /// The markers of a kind that wraps (the first is used; an italic next to a letter uses `*`, since `_` inside a word is no emphasis).
+    fn markers(self) -> &'static [&'static str] {
         match self {
-            Kind::Bold => Some("**"),
-            Kind::Italic => Some("_"),
-            Kind::Strike => Some("~~"),
-            Kind::Code => Some("`"),
-            _ => None,
+            Kind::Bold => &["**"],
+            Kind::Italic => &["_", "*"],
+            Kind::Strike => &["~~"],
+            Kind::Code => &["`"],
+            _ => &[],
         }
     }
 }
@@ -98,50 +103,81 @@ pub fn apply(kind: Kind, text: &str, sel: Sel) -> (String, Sel) {
         Kind::Link => link(&c, s, e),
         Kind::CodeBlock => code_block(&c, s, e),
         Kind::Heading | Kind::Quote | Kind::Bullets | Kind::Numbers => prefix_lines(kind, &c, s, e),
-        _ => wrap(kind.marker().unwrap_or(""), &c, s, e),
+        _ => wrap(kind, &c, s, e),
     }
 }
 
-fn wrap(m: &str, c: &[char], s: usize, e: usize) -> (String, Sel) {
-    let ml = m.chars().count();
+/// The markers stand just outside `s..e`. A one-character marker next to a second one of its own kind belongs to a longer marker
+/// (`*` inside `**`) and does not count.
+fn outside(c: &[char], s: usize, e: usize, m: &str) -> bool {
+    let ch = m.chars().next().unwrap_or(' ');
+    ends_before(c, s, m) && starts_with(c, e, m) && (m.chars().count() > 1 || (!(s >= 2 && c[s - 2] == ch) && c.get(e + 1) != Some(&ch)))
+}
+
+/// The selection holds its own markers.
+fn inside(c: &[char], s: usize, e: usize, m: &str) -> bool {
+    let (ml, ch) = (m.chars().count(), m.chars().next().unwrap_or(' '));
+    e - s >= 2 * ml && starts_with(c, s, m) && ends_before(c, e, m) && (ml > 1 || (c.get(s + 1) != Some(&ch) && c[e - 2] != ch))
+}
+
+fn wrap(kind: Kind, c: &[char], mut s: usize, mut e: usize) -> (String, Sel) {
     let mut out = c.to_vec();
-    if ml == 0 {
-        return (string(c), (s, e));
+    // spaces at the ends stay outside the markers (`** a**` is no bold)
+    while s < e && c[s].is_whitespace() {
+        s += 1;
     }
-    // the markers stand just outside the selection: take them away
-    if ends_before(c, s, m) && starts_with(c, e, m) {
-        out.drain(e..e + ml);
-        out.drain(s - ml..s);
-        return (string(&out), (s - ml, e - ml));
+    while e > s && c[e - 1].is_whitespace() {
+        e -= 1;
     }
-    // the selection includes its own markers
-    if e - s >= 2 * ml && starts_with(c, s, m) && ends_before(c, e, m) {
-        out.drain(e - ml..e);
-        out.drain(s..s + ml);
-        return (string(&out), (s, e - 2 * ml));
+    for m in kind.markers() {
+        let ml = m.chars().count();
+        if outside(c, s, e, m) {
+            out.drain(e..e + ml);
+            out.drain(s - ml..s);
+            return (string(&out), (s - ml, e - ml));
+        }
+        if inside(c, s, e, m) {
+            out.drain(e - ml..e);
+            out.drain(s..s + ml);
+            return (string(&out), (s, e - 2 * ml));
+        }
     }
-    let mv: Vec<char> = m.chars().collect();
-    out.splice(e..e, mv.iter().copied());
-    out.splice(s..s, mv.iter().copied());
+    let word = |i: Option<&char>| i.is_some_and(|x| x.is_alphanumeric());
+    let m = match kind.markers() {
+        [_, star] if e > s && (word(s.checked_sub(1).and_then(|i| c.get(i))) || word(c.get(e))) => star,
+        [first, ..] => first,
+        [] => return (string(c), (s, e)),
+    };
+    let ml = m.chars().count();
+    out.splice(e..e, m.chars());
+    out.splice(s..s, m.chars());
     (string(&out), (s + ml, e + ml))
 }
 
-/// True when the cursor or selection is inside text this button formats (the button is drawn pressed). Wrapping kinds only; a
-/// marker pair is looked for on the cursor's own line.
+/// Which buttons are drawn pressed: the cursor or selection is inside text that button formats. Wrapping kinds look for a marker pair on
+/// the cursor's own line; line kinds look at the prefix of every selected line.
+pub fn active_kinds(text: &str, sel: Sel) -> [(Kind, bool); 10] {
+    let (c, s, e) = chars_sel(text, sel);
+    Kind::ALL.map(|k| (k, active_in(k, &c, s, e)))
+}
+
+#[cfg(test)]
 pub fn active(kind: Kind, text: &str, sel: Sel) -> bool {
     let (c, s, e) = chars_sel(text, sel);
-    if let Some(m) = kind.marker() {
-        let ml = m.chars().count();
-        if (ends_before(&c, s, m) && starts_with(&c, e, m)) || (e - s >= 2 * ml && starts_with(&c, s, m) && ends_before(&c, e, m)) {
-            return true;
-        }
-        let (ls, le) = (line_start(&c, s), line_end(&c, e));
-        return count_markers(&c, ls, s, m) % 2 == 1 && count_markers(&c, e, le, m) >= 1;
+    active_in(kind, &c, s, e)
+}
+
+fn active_in(kind: Kind, c: &[char], s: usize, e: usize) -> bool {
+    if !kind.markers().is_empty() {
+        return kind.markers().iter().any(|m| {
+            let (ls, le) = (line_start(c, s), line_end(c, e));
+            outside(c, s, e, m) || inside(c, s, e, m) || (count_markers(c, ls, s, m) % 2 == 1 && count_markers(c, e, le, m) >= 1)
+        });
     }
     match kind {
         Kind::Heading | Kind::Quote | Kind::Bullets | Kind::Numbers => {
-            let (first, last) = line_span(&c, s, e);
-            lines_in(&c, first, last).iter().filter(|(a, b)| a < b || first == last).all(|&(a, b)| prefix_len(kind, &c[a..b]).is_some())
+            let (first, last) = line_span(c, s, e);
+            lines_in(c, first, last).iter().filter(|(a, b)| a < b || first == last).all(|&(a, b)| prefix_len(kind, &c[a..b]).is_some())
         }
         _ => false,
     }
@@ -166,13 +202,30 @@ fn line_start(c: &[char], pos: usize) -> usize {
     c[..pos].iter().rposition(|&x| x == '\n').map_or(0, |p| p + 1)
 }
 
+/// The end of the line that holds `pos` (before its `\n` or `\r\n`).
 fn line_end(c: &[char], pos: usize) -> usize {
-    c[pos..].iter().position(|&x| x == '\n').map_or(c.len(), |p| pos + p)
+    match c[pos..].iter().position(|&x| x == '\n') {
+        Some(p) if p > 0 && c[pos + p - 1] == '\r' => pos + p - 1,
+        Some(p) => pos + p,
+        None => c.len(),
+    }
+}
+
+/// How many characters the line break at `at` takes (2 for `\r\n`, 1 for `\n`, 0 at the end of the text).
+fn break_len(c: &[char], at: usize) -> usize {
+    match (c.get(at), c.get(at + 1)) {
+        (Some('\r'), Some('\n')) => 2,
+        (Some('\n'), _) => 1,
+        _ => 0,
+    }
 }
 
 /// (first line start, last line end) of the lines a selection touches; a selection that ends at the very start of a line does not touch it.
 fn line_span(c: &[char], s: usize, e: usize) -> (usize, usize) {
-    let e = if e > s && c[e - 1] == '\n' { e - 1 } else { e };
+    let mut e = e;
+    if e > s && c[e - 1] == '\n' {
+        e -= if e - 1 > s && c[e - 2] == '\r' { 2 } else { 1 };
+    }
     (line_start(c, s), line_end(c, e))
 }
 
@@ -186,7 +239,7 @@ fn lines_in(c: &[char], first: usize, last: usize) -> Vec<(usize, usize)> {
         if b >= last {
             break;
         }
-        a = b + 1;
+        a = b + break_len(c, b).max(1);
     }
     v
 }
@@ -276,6 +329,11 @@ fn link(c: &[char], s: usize, e: usize) -> (String, Sel) {
     (string(&out), (s + sel.0, s + sel.1))
 }
 
+/// The length of the line break just before the line that starts at `at` (at least 1).
+fn before(c: &[char], at: usize) -> usize {
+    if at >= 2 && c[at - 2] == '\r' { 2 } else { 1 }
+}
+
 fn is_fence(line: &[char]) -> bool {
     let t = string(line);
     let t = t.trim_end();
@@ -294,9 +352,10 @@ fn code_block(c: &[char], s: usize, e: usize) -> (String, Sel) {
         {
             if ob < first && last < a {
                 let mut out = c.to_vec();
-                out.drain(a - 1..b);
-                out.drain(oa..ob + 1);
-                let cut = ob + 1 - oa;
+                out.drain(a - before(c, a)..b);
+                let after = break_len(c, ob).max(1);
+                out.drain(oa..ob + after);
+                let cut = ob + after - oa;
                 return (string(&out), (s.saturating_sub(cut), e.saturating_sub(cut)));
             }
             open = None;
@@ -309,9 +368,10 @@ fn code_block(c: &[char], s: usize, e: usize) -> (String, Sel) {
         let (la, lb) = lines[lines.len() - 1];
         if is_fence(&c[fa..fb]) && string(&c[la..lb]).trim_end() == "```" {
             let mut out = c.to_vec();
-            out.drain(la - 1..lb);
-            out.drain(fa..fb + 1);
-            let end = out.len().min(e.saturating_sub(fb + 1 - fa).saturating_sub(lb - (la - 1)));
+            let after = break_len(c, fb).max(1);
+            out.drain(la - before(c, la)..lb);
+            out.drain(fa..fb + after);
+            let end = out.len().min(e.saturating_sub(fb + after - fa).saturating_sub(lb - (la - before(c, la))));
             return (string(&out), (fa, fa.max(end)));
         }
     }
@@ -458,6 +518,29 @@ mod tests {
         assert!(!active(Kind::Quote, "a", (0, 0)));
         assert!(active(Kind::Bullets, "- a\n- b", (0, 7)));
         assert!(!active(Kind::Bullets, "- a\nb", (0, 5)));
+    }
+
+    #[test]
+    fn italics_never_use_an_underscore_inside_a_word() {
+        assert_eq!(run(Kind::Italic, "a word here", (2, 6)).0, "a _word_ here");
+        assert_eq!(run(Kind::Italic, "unbelievable", (2, 5)).0, "un*bel*ievable");
+        assert_eq!(run(Kind::Italic, "un*bel*ievable", (3, 6)).0, "unbelievable");
+        assert_eq!(run(Kind::Italic, "**bold**", (2, 6)).0, "**_bold_**", "the stars of a bold are not an italic");
+        assert_eq!(run(Kind::Italic, "x", (1, 1)).0, "x__");
+    }
+
+    #[test]
+    fn spaces_stay_outside_the_markers() {
+        assert_eq!(run(Kind::Bold, "a  b c", (1, 5)), ("a  **b** c".into(), (5, 6)));
+        assert_eq!(run(Kind::Bold, "  ", (0, 2)).0, "  ****");
+    }
+
+    #[test]
+    fn windows_line_breaks_count_as_one_break() {
+        assert_eq!(run(Kind::Bullets, "a\r\nb\r\nc", (0, 8)).0, "- a\r\n- b\r\n- c");
+        assert_eq!(run(Kind::Bullets, "a\r\n\r\nb", (0, 7)).0, "- a\r\n\r\n- b");
+        assert_eq!(run(Kind::Quote, "a\r\nb", (0, 3)).0, "> a\r\nb");
+        assert_eq!(run(Kind::CodeBlock, "```\r\nx\r\n```", (5, 5)).0, "x");
     }
 
     #[test]

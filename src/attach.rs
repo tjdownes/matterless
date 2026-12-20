@@ -12,6 +12,8 @@ use std::sync::{Arc, mpsc::Sender};
 /// Where an attached file is: on its way to the server, there (with the id the post will carry), or refused.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Up {
+    /// Not started: at most `MAX_ACTIVE` files upload at once.
+    Waiting,
     Uploading,
     Done(String),
     Failed(String),
@@ -29,6 +31,8 @@ pub struct Att {
     pub uid: u64,
     pub channel: String,
     pub up: Up,
+    /// When the upload started (a file that gets no answer for `STUCK` is marked failed).
+    pub since: Option<std::time::Instant>,
     /// A small picture of an image file (96 px at most), made while it uploads.
     pub thumb: Option<egui::TextureHandle>,
 }
@@ -45,7 +49,7 @@ pub enum Gate {
 
 /// May the message go now? Only when every file is on the server.
 pub fn gate(list: &[Att]) -> Gate {
-    if list.iter().any(|a| a.up == Up::Uploading) {
+    if list.iter().any(|a| matches!(a.up, Up::Uploading | Up::Waiting)) {
         Gate::Uploading
     } else if list.iter().any(|a| matches!(a.up, Up::Failed(_))) {
         Gate::Failed
@@ -71,8 +75,10 @@ pub enum Dest {
     Thread(String, String),
 }
 
-/// A file that was just added and must be uploaded: (uid, channel, path, name).
-pub type Started = (u64, String, PathBuf, String);
+/// Uploads running at once (the others wait), the bytes that may wait in all boxes together, and how long an upload may stay unanswered.
+pub const MAX_ACTIVE: usize = 3;
+pub const MAX_PENDING: u64 = 200 << 20;
+pub const STUCK: std::time::Duration = std::time::Duration::from_secs(120);
 
 /// The answer of a picker or a paste job. `epoch` is the sign-in it started under: an answer from an older one is dropped.
 pub struct Done {
@@ -86,19 +92,22 @@ pub struct Done {
 /// Images larger than this many pixels are refused before anything is encoded (a decompression-bomb guard for the clipboard).
 const MAX_PIXELS: u64 = 32_000_000;
 
-/// Add one file to a composer's list, or say why not. Used by drag and drop, the picker and paste alike. A file that is new
-/// comes back as `Some`: the caller starts its upload.
-pub fn add(list: &mut Vec<Att>, path: &Path, channel: &str) -> Result<Option<Started>, String> {
+/// Add one file to a composer's list (it waits for its upload to start), or say why not. Used by drag and drop, the picker and paste
+/// alike. `room` is what is left of `MAX_PENDING` for all boxes together.
+pub fn add(list: &mut Vec<Att>, path: &Path, channel: &str, room: u64) -> Result<(), String> {
     match std::fs::symlink_metadata(path) {
         Ok(m) if m.file_type().is_symlink() => Err("Links are not attached; choose the file itself.".into()),
         Ok(m) if m.is_file() && m.len() <= MAX_UPLOAD && list.len() < MAX_ATTACH => {
             if list.iter().any(|a| a.path == path) {
-                return Ok(None);
+                return Ok(());
+            }
+            if m.len() > room {
+                return Err(format!("{} would take the files waiting to be sent over {} in all boxes: send some first.", clean_name(&upload_name(path)), media::human_size(MAX_PENDING as i64)));
             }
             let name = clean_name(&upload_name(path));
             let uid = UIDS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            list.push(Att { path: path.to_path_buf(), name: name.clone(), size: m.len(), uid, channel: channel.to_string(), up: Up::Uploading, thumb: None });
-            Ok(Some((uid, channel.to_string(), path.to_path_buf(), name)))
+            list.push(Att { path: path.to_path_buf(), name: name.clone(), size: m.len(), uid, channel: channel.to_string(), up: Up::Waiting, since: None, thumb: None });
+            Ok(())
         }
         Ok(m) if m.is_file() && m.len() > MAX_UPLOAD => Err(format!("{} is bigger than {}.", clean_name(&upload_name(path)), media::human_size(MAX_UPLOAD as i64))),
         Ok(m) if m.is_file() => Err(format!("At most {MAX_ATTACH} files go with one message.")),
@@ -106,19 +115,47 @@ pub fn add(list: &mut Vec<Att>, path: &Path, channel: &str) -> Result<Option<Sta
     }
 }
 
-/// What a thumbnail may cost: a picture over 24 MB or 8000 px a side gets the plain file card instead; the result is 96 px at most.
+/// What a thumbnail may cost: a picture over 24 MB or 8000 px a side (or needing more than 128 MB to decode) gets the plain file card instead;
+/// the result is 96 px at most.
 const THUMB: media::Limits = media::Limits { max_bytes: 24 << 20, max_side: 8000, max_alloc: 128 << 20, out_side: 96, square: false, gif: true, webp: true };
 
 /// The thumbnail of an image file's bytes (None for anything else or when it does not decode: the card shows a file icon then).
+#[cfg(test)]
 pub fn thumbnail(name: &str, bytes: &[u8]) -> Option<media::Rgba> {
+    is_picture_name(&name.to_ascii_lowercase()).then(|| media::decode(bytes, &THUMB).ok()).flatten()
+}
+
+/// Make the thumbnail on its own thread (a copy of the bytes, only for a picture that is small enough) and hand it to `done`; the upload
+/// does not wait for it.
+pub fn spawn_thumbnail(name: &str, bytes: &[u8], done: impl FnOnce(media::Rgba) + Send + 'static) {
     let n = name.to_ascii_lowercase();
-    [".png", ".jpg", ".jpeg", ".gif", ".webp"].iter().any(|e| n.ends_with(e)).then(|| media::decode(bytes, &THUMB).ok()).flatten()
+    if !is_picture_name(&n) || bytes.len() as u64 > THUMB.max_bytes {
+        return;
+    }
+    let bytes = bytes.to_vec();
+    std::thread::spawn(move || {
+        if let Ok(p) = std::panic::catch_unwind(|| media::decode(&bytes, &THUMB)).unwrap_or(Err(String::new())) {
+            done(p);
+        }
+    });
+}
+
+fn is_picture_name(lower: &str) -> bool {
+    [".png", ".jpg", ".jpeg", ".gif", ".webp"].iter().any(|e| lower.ends_with(e))
 }
 
 /// The bytes of a file to upload, with the size checks (the file may have changed since it was attached).
 pub fn read_file(p: &Path) -> Result<Vec<u8>, String> {
     use std::io::Read;
-    let f = std::fs::File::open(p).map_err(|e| format!("cannot read {}: {e}", upload_name(p)))?;
+    let mut o = std::fs::OpenOptions::new();
+    o.read(true);
+    #[cfg(unix)]
+    {
+        // never wait for a writer if the path was swapped for a named pipe since it was checked (the kind is checked on the open file)
+        use std::os::unix::fs::OpenOptionsExt;
+        o.custom_flags(if cfg!(target_os = "linux") { 0o4000 } else { 0x4 }); // O_NONBLOCK
+    }
+    let f = o.open(p).map_err(|e| format!("cannot read {}: {e}", upload_name(p)))?;
     let meta = f.metadata().map_err(|e| e.to_string())?;
     let big = || format!("{} is not a file or is bigger than {}", upload_name(p), media::human_size(MAX_UPLOAD as i64));
     if !meta.is_file() || meta.len() > MAX_UPLOAD {
@@ -271,34 +308,34 @@ mod tests {
         let f = d.join("a.txt");
         std::fs::write(&f, b"hi").unwrap();
         let mut list = Vec::new();
-        assert!(add(&mut list, &f, "c").unwrap().is_some());
-        assert!(add(&mut list, &f, "c").unwrap().is_none(), "no second upload of the same file");
+        assert!(add(&mut list, &f, "c", u64::MAX).is_ok());
+        assert!(add(&mut list, &f, "c", u64::MAX).is_ok());
         assert_eq!(list.len(), 1, "the same file is added once");
         assert_eq!(list[0].name, "a.txt");
         assert_eq!(list[0].size, 2);
-        assert_eq!(list[0].up, Up::Uploading);
-        assert!(add(&mut list, &d, "c").unwrap_err().contains("not folders"));
+        assert_eq!(list[0].up, Up::Waiting);
+        assert!(add(&mut list, &d, "c", u64::MAX).unwrap_err().contains("not folders"));
         #[cfg(unix)]
         {
             let l = d.join("link");
             std::os::unix::fs::symlink(&f, &l).unwrap();
-            assert!(add(&mut list, &l, "c").unwrap_err().contains("Links"));
+            assert!(add(&mut list, &l, "c", u64::MAX).unwrap_err().contains("Links"));
         }
-        assert!(add(&mut list, &d.join("missing"), "c").is_err());
+        assert!(add(&mut list, &d.join("missing"), "c", u64::MAX).is_err());
         for n in 0..MAX_ATTACH {
             let g = d.join(format!("f{n}"));
             std::fs::write(&g, b"x").unwrap();
-            let _ = add(&mut list, &g, "c");
+            let _ = add(&mut list, &g, "c", u64::MAX);
         }
         assert_eq!(list.len(), MAX_ATTACH);
         let extra = d.join("extra");
         std::fs::write(&extra, b"x").unwrap();
-        assert!(add(&mut list, &extra, "c").unwrap_err().contains("At most"));
+        assert!(add(&mut list, &extra, "c", u64::MAX).unwrap_err().contains("At most"));
         let _ = std::fs::remove_dir_all(d);
     }
 
     fn att(up: Up) -> Att {
-        Att { path: PathBuf::from("x"), name: "x".into(), size: 1, uid: 1, channel: "c".into(), up, thumb: None }
+        Att { path: PathBuf::from("x"), name: "x".into(), size: 1, uid: 1, channel: "c".into(), up, since: None, thumb: None }
     }
 
     #[test]
@@ -306,6 +343,7 @@ mod tests {
         assert_eq!(gate(&[]), Gate::Ready);
         assert_eq!(gate(&[att(Up::Done("a".into()))]), Gate::Ready);
         assert_eq!(gate(&[att(Up::Done("a".into())), att(Up::Uploading)]), Gate::Uploading);
+        assert_eq!(gate(&[att(Up::Waiting)]), Gate::Uploading);
         assert_eq!(gate(&[att(Up::Failed("no".into())), att(Up::Uploading)]), Gate::Uploading);
         assert_eq!(gate(&[att(Up::Failed("no".into())), att(Up::Done("a".into()))]), Gate::Failed);
         assert_eq!(ids(&[att(Up::Done("a".into())), att(Up::Failed("e".into())), att(Up::Done("b".into()))]), ["a", "b"]);
@@ -331,6 +369,28 @@ mod tests {
         assert_eq!(read_file(&f).unwrap(), b"abc");
         assert!(read_file(&d).is_err(), "a folder is not a file");
         assert!(read_file(&d.join("missing")).unwrap_err().contains("cannot read"));
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn the_pending_bytes_of_all_boxes_are_capped() {
+        let d = scratch("room");
+        let f = d.join("big");
+        std::fs::write(&f, vec![0u8; 100]).unwrap();
+        let mut list = Vec::new();
+        assert!(add(&mut list, &f, "c", 99).unwrap_err().contains("send some first"));
+        assert!(list.is_empty());
+        assert!(add(&mut list, &f, "c", 100).is_ok());
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_named_pipe_is_refused_without_waiting() {
+        let d = scratch("fifo");
+        let f = d.join("pipe");
+        assert!(std::process::Command::new("mkfifo").arg(&f).status().is_ok_and(|s| s.success()));
+        assert!(read_file(&f).is_err());
         let _ = std::fs::remove_dir_all(d);
     }
 
