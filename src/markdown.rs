@@ -306,6 +306,14 @@ pub fn disguised_links(prepared: &str) -> Vec<(String, String)> {
     found
 }
 
+/// Top-level domains that people really write in link texts, and file extensions that are never taken for one (`.sh`, `.rs`, `.md`...).
+const COMMON_TLDS: &[&str] = &[
+    "com", "net", "org", "io", "co", "app", "dev", "edu", "gov", "info", "biz", "us", "uk", "de", "fr", "nl", "ru", "cn", "jp", "ch", "se", "no", "it", "es", "eu", "me", "tv", "xyz", "online", "site", "cloud", "ai", "ca", "au", "br", "in", "pl", "be", "at", "dk", "fi", "ie", "pt", "gr", "cz", "kr", "nz", "za", "mx", "ar", "tech", "store", "shop", "blog", "page", "link", "live", "news", "top", "club", "pro", "mobi", "name", "ly", "gg", "fm", "cc", "to",
+];
+const FILE_EXTENSIONS: &[&str] = &[
+    "md", "rs", "py", "js", "ts", "sh", "txt", "rb", "go", "c", "h", "toml", "json", "yml", "yaml", "html", "css", "cpp", "java", "php", "so", "exe", "zip", "pl", "in", "cc", "to", "mp3", "mp4", "pdf", "png", "jpg", "gif", "log", "csv", "xml", "ini", "cfg", "lock", "mod", "sum", "bat", "ps1", "lua", "swift", "kt", "cs", "hs", "ml", "r", "m", "tar", "gz",
+];
+
 /// The host a visible link text names, when the text looks like an address: no spaces, a dotted host name with a letters-only ending
 /// (`google.com`, `www.example.org/page`, `https://x.example`) or an IP address.
 fn named_host(shown: &str) -> Option<String> {
@@ -320,8 +328,12 @@ fn named_host(shown: &str) -> Option<String> {
     match u.host()? {
         url::Host::Domain(d) => {
             let d = d.trim_end_matches('.');
-            let tld = d.rsplit_once('.')?.1;
-            (tld.len() >= 2 && tld.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') && !tld.bytes().all(|b| b.is_ascii_digit())).then(|| d.trim_start_matches("www.").to_string())
+            let tld = d.rsplit_once('.')?.1.to_ascii_lowercase();
+            // `main.rs`, `README.md`, `index.js` are file names: a text counts as an address when it says so (a scheme, `www.`, a path after
+            // a dotted host) or ends in a common real top-level domain that is not also a file extension
+            let says_so = t.contains("://") || t.to_ascii_lowercase().starts_with("www.") || t.split_once('/').is_some_and(|(h, _)| h.contains('.'));
+            let looks_real = COMMON_TLDS.contains(&tld.as_str()) && !FILE_EXTENSIONS.contains(&tld.as_str());
+            ((says_so || looks_real) && !tld.bytes().all(|b| b.is_ascii_digit())).then(|| d.trim_start_matches("www.").to_string())
         }
         // "1.5" and "0x7f.1" are numbers to the URL parser (old-style IPv4), not addresses someone would write: only the dotted form counts
         url::Host::Ipv4(ip) => t.split("://").last().is_some_and(|b| b.starts_with(&ip.to_string())).then(|| ip.to_string()),
@@ -614,9 +626,16 @@ mod tests {
         assert_eq!(d("[click here](https://evil.example)"), vec![]); // text that is not an address
         assert_eq!(d("[the docs for v1.2](https://x.example)"), vec![]);
         assert_eq!(d("[e.g.](https://x.example)"), vec![]);
+        // file names are not addresses; real ones still are
+        for f in ["main.rs", "README.md", "config.py", "index.js", "app.sh", "Cargo.toml", "run.pl", "notes.txt", "src/main.rs", "a.tar.gz"] {
+            assert_eq!(d(&format!("[{f}](https://github.com/x/y/blob/main/{f})")), vec![], "{f}");
+        }
+        for t in ["github.com", "example.io", "www.example.xyz", "x.example/page", "https://a.b", "site.dev"] {
+            assert_eq!(d(&format!("[{t}](https://evil.example)")).len(), 1, "{t}");
+        }
         assert_eq!(d("[1.5](https://x.example)"), vec![]);
         assert_eq!(d("[mailto me](mailto:a@b.example)"), vec![]);
-        assert_eq!(d("[good.example](https://good.example@evil.example/)").len(), 1); // login in the address: the host is evil.example
+        assert_eq!(d("[good.com](https://good.com@evil.example/)").len(), 1); // login in the address: the host is evil.example
         assert_eq!(d("[trusted.com@evil.example](https://evil.example)"), vec![]); // text shows the real host (an email-looking text)
         assert_eq!(d("[10.0.0.1](https://evil.example)").len(), 1);
         assert_eq!(d("[ref][r]\n\n[r]: https://evil.example").len(), 0);

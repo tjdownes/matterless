@@ -33,6 +33,10 @@ Copy text, Copy link and Mark as unread exist in More actions (specs 026, 028, 0
 - **FR-005**: `@name` links use the scheme `ml-user:` which is taken out of the frame's output (`take_mentions`) and would be dropped by `filter_open_url` anyway; channel chips are ordinary links into this server and go through `permalink::take_links`.
 - **FR-006** (`markdown::disguised_links`): computed on the prepared text; the watched destinations are kept in a map cleared with the prepared cache (both cleared together when it exceeds 4,000 entries). Held back in `ui()` after `take_links` and before `filter_open_url`; on Open anyway the URL is re-issued once and still goes through `filter_open_url` (https/http only).
 
+## Later changes
+
+Messages stay raw and are cleaned only for display (message mode keeps LRM/RLM/ALM, ZWSP, Mongolian and ideographic selectors, script joiners; name mode drops all of them and keeps joiners only in emoji). Link-text addresses need a scheme, `www.`, a path after a dotted host, or a common TLD that is not a file extension. Drafts: setting `forget_drafts`, 30-day age limit, no write without Stay signed in, 5 s write debounce. Known gap: private-use and unassigned code points are not filtered.
+
 ## Out of scope / follow-ups
 
 Joining a channel from a `~channel` chip (only channels I am in open; others are plain text), a distinct background for mentions (egui_commonmark cannot style a span), a draft marker for thread replies and for the open channel, saving attachments with a draft, mark-all-read, the bold font weight (rest of `mtl-8gj`).

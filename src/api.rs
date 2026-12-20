@@ -144,7 +144,7 @@ const TEXT_MAX: usize = 300;
 
 fn text<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
     let v = Value::deserialize(d)?;
-    Ok(crate::text::clean(v.as_str().unwrap_or_default()).chars().take(TEXT_MAX).collect())
+    Ok(crate::text::clean_name(v.as_str().unwrap_or_default()).chars().take(TEXT_MAX).collect())
 }
 
 /// A props object that is not an object (or has too many entries) reads as absent.
@@ -221,7 +221,6 @@ pub struct Post {
     pub id: String,
     pub user_id: String,
     pub channel_id: String,
-    #[serde(deserialize_with = "crate::text::de")]
     pub message: String,
     #[serde(default)]
     pub create_at: i64,
