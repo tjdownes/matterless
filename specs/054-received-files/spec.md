@@ -34,5 +34,7 @@ No save-as dialog (needs a new platform dependency; Downloads is used), no downl
 
 ## Known gaps
 - **The channel file search endpoint is unverified** against a real server (request and answer shape, `in:` term, `channel_ids`).
-- **No quarantine flag.** Files we write carry no `com.apple.quarantine` attribute, so a saved `.dmg`, `.app` or installer is not checked by Gatekeeper when the user later opens it from Finder. This is why such types are never opened by matterless and carry a warning. Setting the attribute needs `xattr` (a command or an unsafe call) and is not done yet.
+- **Quarantine flag.** On macOS the file we write gets `com.apple.quarantine` (see the update at the end). Such types are still never opened by matterless and carry a warning.
 - The download limit is a 600 s total time limit (the HTTP library has no idle timeout).
+
+**Update (release review):** on macOS the quarantine attribute is now set after the rename in `save_file` (also for Open's temporary copy), with `/usr/bin/xattr -w com.apple.quarantine "0081;<hex time>;Matterless;" <path>` (absolute path, the file as a separate argument), best effort. The "No quarantine flag" statement above no longer holds. Programs and disk images still are never opened by matterless.

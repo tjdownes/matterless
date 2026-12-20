@@ -7,11 +7,23 @@
 
 use super::*;
 
+/// The `shown` text of a `link_ask` that came from a slash command (there is no link text to compare): the window words itself differently.
+pub const COMMAND_ASK: &str = "A command asked to open this page";
+
 impl App {
     /// Rebuild the names `markdown::prepare` styles when something that feeds them changed (cheap test each frame). Bumping `known_gen`
     /// makes the prepared messages that were drawn with the old names redo themselves.
     pub fn refresh_known(&mut self) {
-        let key = (self.names.len(), self.channels.len(), self.team, self.server.len(), self.my_id().len());
+        // names are hashed (not just counted) so that a rename shows too; the sum does not depend on the map's order
+        let fp = |names: &mut dyn Iterator<Item = &str>| {
+            use std::hash::{Hash, Hasher};
+            names.fold(0u64, |a, n| {
+                let mut h = std::collections::hash_map::DefaultHasher::new();
+                n.hash(&mut h);
+                a.wrapping_add(h.finish())
+            })
+        };
+        let key = (fp(&mut self.names.values().map(String::as_str)), fp(&mut self.channels.iter().map(|c| c.name.as_str())), self.team, self.server.len(), self.my_id().len());
         if key == self.known_key {
             return;
         }
@@ -52,12 +64,15 @@ impl App {
             .frame(egui::Frame::new().fill(pal().panel).stroke(Stroke::new(1.0, pal().border)).corner_radius(12).inner_margin(Margin::same(16)))
             .show(ui.ctx(), |ui| {
                 ui.set_max_width(460.0);
-                ui.label(RichText::new("This link goes somewhere else than it says").strong().size(16.0));
+                let from_command = shown == COMMAND_ASK;
+                ui.label(RichText::new(if from_command { COMMAND_ASK } else { "This link goes somewhere else than it says" }).strong().size(16.0));
                 ui.add_space(6.0);
-                ui.label(RichText::new("The link shows:").color(pal().muted));
-                ui.label(RichText::new(clean_to(&shown, 120)).color(pal().body));
-                ui.add_space(4.0);
-                ui.label(RichText::new("But it opens this site:").color(pal().muted));
+                if !from_command {
+                    ui.label(RichText::new("The link shows:").color(pal().muted));
+                    ui.label(RichText::new(clean_to(&shown, 120)).color(pal().body));
+                    ui.add_space(4.0);
+                }
+                ui.label(RichText::new(if from_command { "It would open this site in your browser:" } else { "But it opens this site:" }).color(pal().muted));
                 ui.label(RichText::new(clean_to(&site, 120)).strong().color(pal().warn_text));
                 ui.add(egui::Label::new(RichText::new(clean_to(&dest, 400)).size(12.0).color(pal().faint)).wrap());
                 ui.add_space(8.0);

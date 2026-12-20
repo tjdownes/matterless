@@ -79,18 +79,26 @@ pub struct Settings {
     #[serde(deserialize_with = "lenient")]
     pub density: Density,
     /// Show the time on every message, not only on the first of a run by the same person.
+    #[serde(deserialize_with = "lenient")]
     pub always_timestamps: bool,
     #[serde(deserialize_with = "lenient")]
     pub notify: NotifyMode,
+    #[serde(deserialize_with = "lenient")]
     pub sound: bool,
     /// Experimental, off by default: use the server's sidebar categories (reads them and writes changes back to the server).
+    #[serde(deserialize_with = "lenient")]
     pub server_categories: bool,
     /// Do not keep unsent drafts on the disk (off by default: drafts are kept between runs, see `store::Drafts`).
+    #[serde(deserialize_with = "lenient")]
     pub forget_drafts: bool,
     #[serde(deserialize_with = "lenient")]
     pub text_size: TextSize,
     /// Show animated emoji and GIFs as their first frame only (off by default: they play).
+    #[serde(deserialize_with = "lenient")]
     pub still_images: bool,
+    /// Off by default (so link pictures load by themselves): when the server has no image proxy, ask before loading a link picture straight from its site.
+    #[serde(deserialize_with = "lenient")]
+    pub ask_before_direct_pictures: bool,
 }
 
 impl Theme {
@@ -351,6 +359,11 @@ pub fn show(host: &egui::Ui, s: &mut Settings, tab: &mut Tab) -> (bool, bool) {
                         s.still_images = !play;
                         changed = true;
                     }
+                    let mut direct = !s.ask_before_direct_pictures;
+                    if ui.checkbox(&mut direct, "Load link pictures straight from their sites when my server has no image proxy").on_hover_text("Like the official web app. Those sites see your address. Off: each picture waits for a click. With an image proxy your server always fetches them, after a click.").changed() {
+                        s.ask_before_direct_pictures = !direct;
+                        changed = true;
+                    }
                     changed |= ui.checkbox(&mut s.always_timestamps, "Show the time on every message").changed();
                     changed |= ui.checkbox(&mut s.server_categories, "Use my server's sidebar categories (experimental)").changed();
                     ui.label(RichText::new("Shows the categories you set in Mattermost, and writes changes you make here (fold, sort, move, create, rename, delete, order) back to your account on the server. Not yet tested against every server. Off: the app's own grouping, and nothing is read or written.").size(12.0).color(p.faint));
@@ -445,6 +458,10 @@ mod tests {
         assert!(s.text_size == TextSize::Default && !s.still_images);
         let s: Settings = serde_json::from_str(r#"{"text_size":"Large","still_images":true}"#).unwrap();
         assert!(s.text_size.zoom() > 1.0 && s.still_images);
+        assert!(!Settings::default().ask_before_direct_pictures); // link pictures load by themselves unless the user turns it off
+        // one bad value falls back to its own default and leaves the other settings alone
+        let s: Settings = serde_json::from_str(r#"{"theme":"Light","sound":true,"ask_before_direct_pictures":"banana"}"#).unwrap();
+        assert!(!s.ask_before_direct_pictures && s.sound && s.theme == Theme::Light);
     }
 
     #[test]

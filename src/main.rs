@@ -346,6 +346,8 @@ struct Session {
     /// reads, and a slow picture never holds up the avatars.
     media: Sender<Key>,
     media_pictures: Sender<Key>,
+    /// Pictures straight from other sites: their own small pool, so a slow site never holds up avatars, attachments and emoji.
+    media_direct: Sender<Key>,
     /// Videos are big downloads and slow decodes: their own thread, so pictures never wait behind them.
     media_video: Sender<Key>,
     /// Custom emoji pictures: small, and never queued behind big pictures.
@@ -414,6 +416,48 @@ fn spawn_play_thread(c: Client, out: Out, stop: Arc<AtomicBool>, cache: VideoCac
     tx
 }
 
+/// At most `DIRECT_FETCHES` pictures are fetched at once from other sites (no token, 8 s each, see `api::direct_image`).
+const DIRECT_FETCHES: usize = 3;
+
+fn spawn_direct_pool(out: Out, stop: Arc<AtomicBool>) -> Sender<Key> {
+    let (tx, rx) = channel::<Key>();
+    let rx = Arc::new(std::sync::Mutex::new(rx));
+    for _ in 0..DIRECT_FETCHES {
+        let (rx, out, stop) = (rx.clone(), out.clone(), stop.clone());
+        thread::spawn(move || {
+            loop {
+                let next = rx.lock().unwrap_or_else(std::sync::PoisonError::into_inner).recv(); // (the lock is held only while waiting for the next key)
+                let Ok(key) = next else { break };
+                if stop.load(Ordering::Relaxed) {
+                    break;
+                }
+                let Key::Picture(id) = &key else { continue };
+                let Some(url) = embeds::direct_target(id) else { continue };
+                // a panic anywhere in fetch or decode is a failed picture, not a dead worker
+                let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match api::direct_image(url) {
+                    Ok(bytes) => media::decode_picture(&bytes).map_err(|e| format!("the answer ({} bytes) could not be read as a picture: {e}", bytes.len())),
+                    Err(e) => Err(e.to_string()),
+                }));
+                let picture = match done {
+                    Ok(Ok(p)) => Some(p),
+                    Ok(Err(e)) => {
+                        embeds::note_failure(id, &e);
+                        None
+                    }
+                    Err(_) => {
+                        embeds::note_failure(id, "the picture reader crashed on this file");
+                        None
+                    }
+                };
+                if !stop.load(Ordering::Relaxed) {
+                    out.send(Evt::Picture(key, picture));
+                }
+            }
+        });
+    }
+    tx
+}
+
 /// A thread that fetches and decodes pictures one at a time. Any failure (network, status, size, format, decoder limits) just means "no
 /// picture": the initials or file line stay. One retry for a network hiccup (not for a 4xx, which answers the same way again); a decoder
 /// panic (a bug in a library) counts as a failed picture, not a dead thread.
@@ -462,10 +506,9 @@ fn spawn_media_thread(c: Client, out: Out, stop: Arc<AtomicBool>, cache: VideoCa
             }
             let fetch = |key: &Key| match key {
                 Key::Avatar(id) => c.avatar(id),
-                Key::Picture(id) => match (embeds::target_of(id), embeds::direct_target(id)) {
-                    (Some(url), _) => c.proxied_image(url), // a link preview picture: through the server's image proxy
-                    (_, Some(url)) => api::direct_image(url), // only after an explicit click, only a few thumbnail hosts, no token
-                    _ => c.file_preview(id),
+                Key::Picture(id) => match embeds::target_of(id) {
+                    Some(url) => c.proxied_image(url), // a link preview picture: through the server's image proxy (direct loads go to `spawn_direct_pool`)
+                    None => c.file_preview(id),
                 },
                 Key::Emoji(_) => unreachable!("handled above"),
                 Key::Video(id) => c.file_bytes(id, video::MAX_PREVIEW_BYTES),
@@ -617,10 +660,11 @@ fn start_inner(c: Client, pat: bool, sess: &mut Option<Session>, out: &Out) -> R
     let cache = VideoCache::default();
     let media = spawn_media_thread(c.clone(), out.clone(), stop.clone(), cache.clone());
     let media_pictures = spawn_media_thread(c.clone(), out.clone(), stop.clone(), cache.clone());
+    let media_direct = spawn_direct_pool(out.clone(), stop.clone());
     let media_video = spawn_media_thread(c.clone(), out.clone(), stop.clone(), cache.clone());
     let media_emoji = spawn_media_thread(c.clone(), out.clone(), stop.clone(), cache.clone());
     let play_video = spawn_play_thread(c.clone(), out.clone(), stop.clone(), cache);
-    *sess = Some(Session { client: c, stop, pat, media, media_pictures, media_video, media_emoji, play_video });
+    *sess = Some(Session { client: c, stop, pat, media, media_pictures, media_direct, media_video, media_emoji, play_video });
     Ok(())
 }
 
@@ -661,6 +705,7 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
         Cmd::Media(key) => {
             let queue = match key {
                 Key::Avatar(_) => &session.media,
+                Key::Picture(ref id) if embeds::direct_target(id).is_some() => &session.media_direct,
                 Key::Picture(_) | Key::Gif(_) => &session.media_pictures,
                 Key::Video(_) => &session.media_video,
                 Key::Emoji(_) => &session.media_emoji,
@@ -738,7 +783,15 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
                 let _ = c.typing(&ch);
             });
         }
-        Cmd::Search(q) => out.send(Evt::People(q.clone(), c.search_users(&q)?)),
+        // its own thread (one request per pause in typing must not queue behind sends and page loads); a failure just shows no people
+        Cmd::Search(q) => {
+            let (c, out) = (c.clone(), out.clone());
+            thread::spawn(move || {
+                if let Ok(users) = c.search_users(&q) {
+                    out.send(Evt::People(q, users));
+                }
+            });
+        }
         Cmd::SuggestPeople(prefix) => {
             let (c, out) = (c.clone(), out.clone());
             thread::spawn(move || {
@@ -2350,7 +2403,7 @@ struct App {
     prepared: std::cell::RefCell<HashMap<String, (String, u64, String)>>,
     /// The names that messages are styled with, what they were built from, and a number that changes when they do (see `refresh_known`).
     known: markdown::Known,
-    known_key: (usize, usize, usize, usize, usize),
+    known_key: (u64, u64, usize, usize, usize),
     known_gen: u64,
     /// Links whose text shows another address than their destination (destination -> text), and the one being asked about (text, destination).
     guard: std::cell::RefCell<HashMap<String, String>>,
@@ -2434,6 +2487,8 @@ struct App {
     /// The server's list has been read (only then do we write ours: never overwrite what we have not seen), and a save is waiting.
     recent_loaded: bool,
     recent_dirty: bool,
+    /// Fingerprint of the draft texts at the last `sync_drafts` (None: sync on the next call).
+    drafts_fp: Option<u64>,
     recent_saved_at: f64,
     /// Presence of the people I have direct messages with (and anyone the server tells us about, bounded), and when I last asked.
     presence: HashMap<String, Presence>,
@@ -2539,6 +2594,8 @@ struct Switcher {
     query: String,
     sel: usize,
     asked: String,
+    /// The text waiting for the typing to pause, and when it last changed.
+    typed: (String, f64),
     people: Vec<Me>,
 }
 
@@ -2648,6 +2705,7 @@ impl App {
             recent_top: recent::top(&[], 3),
             recent_loaded: false,
             recent_dirty: false,
+            drafts_fp: None,
             recent_saved_at: -100.0,
             my_status_set: None,
             cstat: CStatState::default(),
@@ -2782,6 +2840,11 @@ impl App {
         self.fav = FavState::default();
         self.cats.reset();
         self.notif = NotifState::default();
+        self.settings_open = None;
+        self.comp = None;
+        self.comp_dismissed = None;
+        self.announce = Default::default();
+        self.typing_sent = (String::new(), -100.0);
         self.jump = None;
         self.confirm_chan = None;
         self.teams_dlg = None;
@@ -2829,7 +2892,19 @@ impl App {
     }
 
     fn config(&self, server: &str) -> Config {
-        Config { server: server.to_string(), username: self.user.clone(), stay_signed_in: self.stay, notifications: self.alerts, settings: self.settings, token_login: self.token_login, last_team: self.last_team.clone(), last_channels: self.last_channels.clone(), drafts: if self.keeps_drafts() { self.draft_store.clone() } else { store::Drafts::default() }, recent_searches: self.recent_searches.clone(), recent_owner: self.recent_owner.clone() }
+        let recents = searchq::persisted(self.keeps_drafts(), &self.recent_searches, &self.recent_owner);
+        Config { server: server.to_string(), username: self.user.clone(), stay_signed_in: self.stay, notifications: self.alerts, settings: self.settings, token_login: self.token_login, last_team: self.last_team.clone(), last_channels: self.last_channels.clone(), drafts: if self.keeps_drafts() { self.draft_store.clone() } else { store::Drafts::default() }, recent_searches: recents.0, recent_owner: recents.1 }
+    }
+
+    /// The remembered searches belong to one server and user: for anyone else they are emptied (needs both to be known).
+    fn claim_recent_searches(&mut self) {
+        if self.server.is_empty() || self.my_id().is_empty() {
+            return;
+        }
+        let owner = format!("{}|{}", self.server, self.my_id());
+        if searchq::claim_recent(&mut self.recent_searches, &mut self.recent_owner, &owner) {
+            let _ = self.config(&self.server).save();
+        }
     }
 
     fn my_id(&self) -> &str {
@@ -3176,7 +3251,7 @@ impl App {
             lists[at].push((self.label(c), c));
         }
         for list in &mut lists {
-            list.sort_by_key(|(l, _)| l.to_lowercase());
+            list.sort_by_cached_key(|(l, _)| l.to_lowercase());
         }
         lists
     }
@@ -3219,12 +3294,16 @@ impl App {
     /// open channel are kept per channel, like on a channel switch.
     fn drop_team_view(&mut self) {
         if let Some(cur) = self.current.take() {
-            self.drafts.insert(cur.clone(), std::mem::take(&mut self.draft));
+            if !self.draft.is_empty() {
+                self.drafts.insert(cur.clone(), std::mem::take(&mut self.draft));
+            }
             if !self.attachments.is_empty() {
                 self.attach_stash.insert(cur, std::mem::take(&mut self.attachments));
             }
         }
         self.unknown_channels.clear();
+        self.close_notif_dialog_for(None); // its channel belongs to the team that is being left
+        self.unread.clear(); // counted for the old team's channels; the new team's member list rebuilds it (other teams' counts are on the rail)
         self.drop_editor();
         self.close_thread();
         self.confirm_delete = None;
@@ -3342,8 +3421,12 @@ impl App {
         self.counted_replies.clear();
         self.comp = None;
         if let Some(cur) = self.current.take() {
-            self.drafts.insert(cur.clone(), std::mem::take(&mut self.draft));
-            self.attach_stash.insert(cur, std::mem::take(&mut self.attachments));
+            if !self.draft.is_empty() {
+                self.drafts.insert(cur.clone(), std::mem::take(&mut self.draft));
+            }
+            if !self.attachments.is_empty() {
+                self.attach_stash.insert(cur, std::mem::take(&mut self.attachments));
+            }
         }
         self.attachments = self.attach_stash.remove(&id).unwrap_or_default();
         self.draft = self.drafts.remove(&id).unwrap_or_default();
@@ -3575,9 +3658,17 @@ impl App {
         let labels: Vec<String> = items.iter().map(|i| i.0.clone()).collect();
         let q = sw.query.trim().to_string();
         if q.len() >= 2 && q != sw.asked {
-            sw.asked = q.clone();
-            self.cmd(Cmd::Search(q.clone()));
+            if sw.typed.0 != q {
+                sw.typed = (q.clone(), self.now);
+            }
+            if self.now - sw.typed.1 >= 0.3 {
+                sw.asked = q.clone();
+                self.cmd(Cmd::Search(q.clone()));
+            } else {
+                self.ctx.request_repaint_after(std::time::Duration::from_millis(320)); // the pause must be noticed without another key press
+            }
         } else if q.len() < 2 {
+            sw.typed.0.clear();
             sw.asked.clear();
             sw.people.clear();
         }
@@ -3756,6 +3847,7 @@ impl App {
                         self.status = problems.join("; ");
                     }
                     self.server = server;
+                    self.claim_recent_searches();
                     self.restore_drafts(); // before the first channel opens: it takes its draft from here
                 }
                 Evt::ResumeFailed { url, error, expired, pat } => {
@@ -3823,7 +3915,12 @@ impl App {
                     // A click on a notification of an earlier sign-in (another account) must do nothing.
                     if click_applies(&user, self.my_id()) && self.channels.iter().any(|c| c.id == channel) {
                         if self.current.as_deref() != Some(&channel) {
-                            self.open_channel(channel);
+                            // a window with edits in it (details, delete, picker, files, notification settings, settings) is not thrown away by a click elsewhere
+                            if self.chan_modal() || self.files_modal() || self.notif_modal() || self.settings_modal() || self.confirm_delete.is_some() || self.picker.is_some() {
+                                self.status = "A notification was clicked: close this window first to open that channel.".into();
+                            } else {
+                                self.open_channel(channel);
+                            }
                         }
                         self.ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
                         self.ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
@@ -4060,11 +4157,8 @@ impl App {
                     self.asked.insert(m.id.clone());
                     self.names.insert(m.id.clone(), m.username.clone());
                     self.notif.prefs = notify::Prefs::of(&m);
-                    // the remembered searches belong to one server and user
-                    if !self.server.is_empty() && searchq::claim_recent(&mut self.recent_searches, &mut self.recent_owner, &format!("{}|{}", self.server, m.id)) {
-                        let _ = self.config(&self.server).save();
-                    }
                     self.me = Some(m);
+                    self.claim_recent_searches(); // (also done in `Session`: whichever of the two arrives second finds both known)
                 }
                 Evt::Teams(t) => {
                     self.ws_fails = 0; // a new session starts connected; a stale count from before must not stick
@@ -4090,6 +4184,10 @@ impl App {
                         if let Some(o) = dm_other(&ch.name, &me) {
                             self.lookup(o);
                         }
+                    }
+                    let gone: Vec<String> = self.channels.iter().filter(|o| !c.iter().any(|n| n.id == o.id)).map(|o| o.id.clone()).collect();
+                    for g in &gone {
+                        self.close_notif_dialog_for(Some(g));
                     }
                     self.channels = c;
                     self.chan_rev = self.chan_rev.wrapping_add(1);
@@ -4403,8 +4501,10 @@ impl eframe::App for App {
         if let Some(note) = permalink::take_foreign(ui.ctx(), &self.server) {
             self.status = note;
         }
-        if let Some(u) = self.cmdst.open.take() {
-            ui.ctx().open_url(egui::OpenUrl::new_tab(u)); // a command's answer pointed at a web page (https, checked); the filter below sees it too
+        // a command's answer pointed at a web page (https, checked): the user is asked first, like for a link that hides its address
+        if self.cmdst.open.is_some() && self.link_ask.is_none() && let Some(u) = self.cmdst.open.take() {
+            self.link_ask = Some((linkguard::COMMAND_ASK.into(), u));
+            ui.ctx().request_repaint(); // the modal must show now, not at the next input
         }
         markdown::filter_open_url(ui.ctx()); // message links may only open web pages
     }
@@ -4427,6 +4527,11 @@ impl eframe::App for App {
         self.clean_open_dir();
         self.sync_drafts();
         self.flush_remembered(true); // the last channel change may still be waiting for its write
+        if self.recent_dirty && self.recent_loaded {
+            self.recent_dirty = false;
+            let me = self.my_id().to_string();
+            self.cmd(Cmd::SaveRecent(me, recent::to_json(&self.recent))); // best effort: the worker may not finish before the process ends
+        }
     }
 
     /// Only the window's size and position are remembered between runs, never the interface state.
@@ -4469,6 +4574,7 @@ impl App {
         }
         settings::set_light(ui.ctx().theme() == egui::Theme::Light);
         settings::set_still(self.settings.still_images);
+        embeds::set_direct_auto(!self.settings.ask_before_direct_pictures);
         // The setting is the only zoom (egui's Cmd+/- zoom is off, see `setup`), so it is compared with what egui has, not with the last choice.
         if (ui.ctx().zoom_factor() - self.settings.text_size.zoom()).abs() > 1e-3 {
             ui.ctx().set_zoom_factor(self.settings.text_size.zoom());
