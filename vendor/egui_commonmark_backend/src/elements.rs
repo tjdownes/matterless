@@ -240,8 +240,8 @@ pub fn code_block<'t>(
     let copied_icon = ui.memory_mut(|m| *m.data.get_temp_mut_or_default::<bool>(persistent_id));
 
     // matterless: the stock button draws U+1F5D0, which no bundled font has (a missing-glyph box): draw the icon instead.
-    let copy_button = ui.put(egui::Rect::from_min_size(egui::pos2(button_area.right() - 22.0, button_area.top()), egui::vec2(22.0, 22.0)), |ui: &mut Ui| {
-        let (rect, r) = ui.allocate_exact_size(egui::vec2(22.0, 22.0), egui::Sense::click());
+    let copy_button = ui.put(egui::Rect::from_min_size(egui::pos2(button_area.right() - 28.0, button_area.top() - 2.0), egui::vec2(28.0, 28.0)), |ui: &mut Ui| {
+        let (rect, r) = ui.allocate_exact_size(egui::vec2(28.0, 28.0), egui::Sense::click());
         let r = r.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(if copied_icon { "Copied" } else { "Copy code" });
         r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Copy code"));
         let c = if r.hovered() { ui.visuals().strong_text_color() } else { ui.visuals().weak_text_color() };

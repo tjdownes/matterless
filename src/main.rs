@@ -3448,20 +3448,20 @@ impl App {
             let row2 = egui::Rect::from_min_size(foot.left_top() + vec2(0.0, 50.0), vec2(foot.width(), 30.0));
             ui.painter().hline(egui::Rangef::new(foot.left() + 14.0, foot.right() - 14.0), foot.top() + 47.0, Stroke::new(1.0, pal().border));
             {
-                let ui = &mut ui.new_child(egui::UiBuilder::new().max_rect(row2.shrink2(vec2(10.0, 1.0))).layout(egui::Layout::right_to_left(egui::Align::Center)));
+                // left to right in the order they are drawn, so Tab follows the picture; the group is pushed to the right edge
+                let group = egui::Rect::from_min_size(egui::pos2(row2.right() - 10.0 - 88.0, row2.top() + 1.0), vec2(88.0, 28.0));
+                let ui = &mut ui.new_child(egui::UiBuilder::new().max_rect(group).layout(egui::Layout::left_to_right(egui::Align::Center)));
                 ui.spacing_mut().item_spacing.x = 2.0;
-                let k = format!("Settings ({}+,)", icons::MOD);
-                if icons::button(ui, Icon::SignOut, "Sign out", "Sign out", false, true).clicked() {
-                    sign_out = true;
-                }
-                if icons::button(ui, Icon::Gear, "Settings", &k, false, true).clicked() {
-                    self.settings_open = Some(settings::Tab::default());
-                }
                 let tip = if self.alerts { "Desktop alerts are on. Click to turn them off" } else { "Desktop alerts are off. Click to turn them on" };
                 let tip = format!("{tip}. Which messages notify you is set in Settings > Notifications and per channel; unread badges are not affected.");
-                let r = icons::button(ui, if self.alerts { Icon::Bell } else { Icon::BellOff }, if self.alerts { "Desktop alerts, on" } else { "Desktop alerts, off" }, &tip, self.alerts, true);
-                if r.clicked() {
+                if icons::toggle(ui, if self.alerts { Icon::Bell } else { Icon::BellOff }, "Desktop alerts", &tip, self.alerts, egui::Role::CheckBox).clicked() {
                     toggle_alerts = true;
+                }
+                if icons::action(ui, Icon::Gear, "Settings", &format!("Settings ({}+,)", icons::MOD)).clicked() {
+                    self.settings_open = Some(settings::Tab::default());
+                }
+                if icons::action(ui, Icon::SignOut, "Sign out", "Sign out").clicked() {
+                    sign_out = true;
                 }
             }
             if blocked_hint {
@@ -3518,16 +3518,17 @@ impl App {
                 ui.painter().text(rect.left_center() + vec2(18.0, -9.0), Align2::LEFT_CENTER, "Thread", FontId::proportional(15.0), pal().text);
                 ui.painter().text(rect.left_center() + vec2(18.0, 9.0), Align2::LEFT_CENTER, &chan_label, FontId::proportional(12.0), pal().faint);
                 ui.painter().hline(rect.x_range(), rect.bottom(), Stroke::new(1.0, pal().border));
-                let at = egui::Rect::from_min_size(rect.right_top() + vec2(-46.0, 14.0), vec2(28.0, 28.0));
-                if icons::button(&mut ui.new_child(egui::UiBuilder::new().max_rect(at)), Icon::Close, "Close thread", "Close thread", false, true).clicked() { // new_child: the cursor stays below the header
-                    close_thread = true;
-                }
+                // created left to right (Follow, then Close) so Tab follows the picture
                 if let Some(following) = follow_now {
                     let (label, tip) = if following { ("Unfollow", "Stop following this thread") } else { ("Follow", "Follow this thread") };
                     let b = egui::Button::new(RichText::new(label).size(12.5).color(pal().muted)).fill(Color32::TRANSPARENT).stroke(Stroke::new(1.0, pal().border)).corner_radius(14);
                     if widgets::put_at(ui, egui::Rect::from_min_size(rect.right_top() + vec2(-134.0, 14.0), vec2(76.0, 28.0)), b).on_hover_text(tip).clicked() {
                         toggle_follow = Some(th.root.clone());
                     }
+                }
+                let at = egui::Rect::from_min_size(rect.right_top() + vec2(-46.0, 14.0), vec2(28.0, 28.0));
+                if icons::action(&mut ui.new_child(egui::UiBuilder::new().max_rect(at)), Icon::Close, "Close thread", "Close thread").clicked() { // new_child: the cursor stays below the header
+                    close_thread = true;
                 }
                 // The composer is a bottom panel of its own, so it keeps its place however many lines the reply grows to.
                 egui::Panel::bottom("thread_compose").frame(egui::Frame::new().fill(pal().panel).inner_margin(Margin { left: 18, right: 18, top: 8, bottom: 14 })).show(ui, |ui| {
@@ -3662,15 +3663,25 @@ impl App {
                     let room = ui.available_width() - if purpose.is_empty() { 0.0 } else { HEADER_PURPOSE_MIN };
                     let slots = ((room + 2.0) / (HEADER_BTN + 2.0)).floor().max(0.0) as usize;
                     let (fav, muted) = self.current.as_deref().map_or((false, false), |id| (self.fav.favs.contains(id), self.fav.muted.contains(id)));
-                    // left to right; the code says what a click does
-                    let prim: Vec<(Icon, &str, &str, bool, u8)> = if cur.is_some() {
+                    // left to right; the code says what a click does. The names are the same in every state (the state is in `on`).
+                    struct Item {
+                        icon: Icon,
+                        name: &'static str,
+                        menu: &'static str,
+                        tip: &'static str,
+                        on: bool,
+                        toggle: bool,
+                        code: u8,
+                    }
+                    let it = |icon, name, menu, tip, on, toggle, code| Item { icon, name, menu, tip, on, toggle, code };
+                    let prim: Vec<Item> = if cur.is_some() {
                         vec![
-                            (Icon::Bell, "Notifications", "Desktop notifications and unread marks for this channel", false, 2),
-                            (Icon::BellOff, if muted { "Unmute" } else { "Mute" }, "Muted channels only show unread marks for mentions and send no desktop notifications", muted, 1),
-                            (if fav { Icon::StarFill } else { Icon::Star }, if fav { "Unfavorite" } else { "Favorite" }, "Favorites are listed at the top of the sidebar", fav, 0),
-                            (Icon::Pin, "Pinned messages", "Pinned messages in this channel", false, 5),
-                            (Icon::File, "Files", "Files shared in this channel", false, 6),
-                            (Icon::Info, "Details", "Header, purpose and members of this channel", false, 7),
+                            it(Icon::BellDot, "Notifications", "Notifications…", "Desktop notifications and unread marks for this channel", false, false, 2),
+                            it(Icon::BellOff, "Mute", if muted { "Unmute" } else { "Mute" }, if muted { "Muted: only mentions mark it unread and nothing notifies. Click to unmute" } else { "Muted channels only show unread marks for mentions and send no desktop notifications" }, muted, true, 1),
+                            it(if fav { Icon::StarFill } else { Icon::Star }, "Favorite", if fav { "Unfavorite" } else { "Favorite" }, if fav { "A favorite: listed at the top of the sidebar. Click to remove" } else { "Favorites are listed at the top of the sidebar" }, fav, true, 0),
+                            it(Icon::Pin, "Pinned messages", "Pinned messages", "Pinned messages in this channel", false, false, 5),
+                            it(Icon::File, "Files", "Files", "Files shared in this channel", false, false, 6),
+                            it(Icon::Info, "Details", "Channel details", "Header, purpose and members of this channel", false, false, 7),
                         ]
                     } else {
                         vec![]
@@ -3678,38 +3689,47 @@ impl App {
                     let extra: Vec<(&str, u8)> = if leavable.is_some() { vec![("Leave channel", 3), ("Archive channel", 4)] } else { vec![] };
                     let shown_n = if slots >= prim.len() + usize::from(!extra.is_empty()) { prim.len() } else { prim.len().min(slots.saturating_sub(1)) };
                     let hidden = &prim[..prim.len() - shown_n];
+                    let has_menu = !hidden.is_empty() || !extra.is_empty();
+                    let n_btn = (shown_n + usize::from(has_menu)) as f32;
+                    let group_w = (n_btn * (HEADER_BTN + 2.0) - 2.0).max(0.0);
                     let mut picked = None;
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if !hidden.is_empty() || !extra.is_empty() {
-                            let id = ui.make_persistent_id("chead_more");
-                            let r = icons::button(ui, Icon::More, "More actions", "More actions", egui::Popup::is_id_open(ui.ctx(), id.with("p")), true);
-                            egui::Popup::menu(&r).id(id.with("p")).show(|ui| {
-                                for (_, label, tip, _, code) in hidden {
-                                    if ui.button(*label).on_hover_text(*tip).clicked() {
-                                        picked = Some(*code);
-                                    }
-                                }
-                                if !hidden.is_empty() && !extra.is_empty() {
-                                    ui.separator();
-                                }
-                                for (label, code) in &extra {
-                                    if ui.button(*label).clicked() {
-                                        picked = Some(*code);
-                                    }
-                                }
-                            });
-                        }
-                        for (icon, label, tip, on, code) in prim[prim.len() - shown_n..].iter().rev() {
-                            if icons::button(ui, *icon, label, &format!("{label}: {tip}"), *on, true).clicked() {
-                                picked = Some(*code);
-                            }
-                        }
-                        ui.add_space(6.0);
-                        // the header (else the purpose) takes the room that is left, on one line
-                        ui.allocate_ui_with_layout(vec2(ui.available_width(), 20.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                            ui.add(egui::Label::new(RichText::new(&purpose).size(13.0).color(pal().faint)).truncate().sense(Sense::hover())).on_hover_text(&purpose);
-                        });
+                    // The purpose first (it takes what the icons leave), then the icons left to right, so that Tab follows the picture.
+                    let purpose_w = (ui.available_width() - group_w - 8.0).max(0.0);
+                    ui.allocate_ui_with_layout(vec2(purpose_w, 20.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        ui.set_min_width(purpose_w); // else the box shrinks to its text and the icons would not sit at the right edge
+                        ui.add(egui::Label::new(RichText::new(&purpose).size(13.0).color(pal().faint)).truncate().sense(Sense::hover())).on_hover_text(&purpose);
                     });
+                    // the icons sit in a group of their own at the bar's right edge (exact, whatever the spacing before them)
+                    let bar = ui.max_rect();
+                    let group = egui::Rect::from_min_size(egui::pos2(bar.right() - group_w, bar.center().y - HEADER_BTN / 2.0), vec2(group_w, HEADER_BTN));
+                    let ui = &mut ui.new_child(egui::UiBuilder::new().max_rect(group).layout(egui::Layout::left_to_right(egui::Align::Center)));
+                    ui.spacing_mut().item_spacing.x = 2.0;
+                    for item in &prim[prim.len() - shown_n..] {
+                        let tip = format!("{}: {}", item.name, item.tip);
+                        let r = if item.toggle { icons::toggle(ui, item.icon, item.name, &tip, item.on, egui::Role::Button) } else { icons::action(ui, item.icon, item.name, &tip) };
+                        if r.clicked() {
+                            picked = Some(item.code);
+                        }
+                    }
+                    if has_menu {
+                        let id = ui.make_persistent_id("chead_more");
+                        let r = icons::toggle(ui, Icon::More, "More actions", "More actions", egui::Popup::is_id_open(ui.ctx(), id.with("p")), egui::Role::Button);
+                        egui::Popup::menu(&r).id(id.with("p")).show(|ui| {
+                            for item in hidden {
+                                if ui.button(item.menu).on_hover_text(item.tip).clicked() {
+                                    picked = Some(item.code);
+                                }
+                            }
+                            if !hidden.is_empty() && !extra.is_empty() {
+                                ui.separator();
+                            }
+                            for (label, code) in &extra {
+                                if ui.button(*label).clicked() {
+                                    picked = Some(*code);
+                                }
+                            }
+                        });
+                    }
                     let id = self.current.clone().unwrap_or_default();
                     match picked {
                         Some(0) => toggle_fav = Some(id),
@@ -4520,11 +4540,14 @@ mod tests {
                 assert_eq!(app.thread.is_some(), scene == "thread", "{scene}: the thread panel");
                 let seen = icons::SEEN.with(|s| s.borrow().clone());
                 let get = |n: &str| seen.iter().find(|(l, _)| l == n).map(|(_, r)| *r);
-                let head = ["Notifications", "Mute", "Favorite", "Unfavorite", "Pinned messages", "Files", "Details", "More actions"];
+                let head = ["Notifications", "Mute", "Favorite", "Pinned messages", "Files", "Details", "More actions"];
                 let btns: Vec<(String, egui::Rect)> = seen.iter().filter(|(l, _)| head.contains(&l.as_str())).cloned().collect();
+                assert!(btns.windows(2).all(|w| w[0].1.left() < w[1].1.left()), "{scene} {width}: header buttons are not created left to right (Tab order): {btns:?}");
                 let title = get("title").expect("the title was drawn");
                 assert!(get("More actions").is_some(), "{scene} {width}: a public channel can be left, so the menu is always there");
                 let right_edge = width - if scene == "thread" { 380.0 } else { 0.0 };
+                let more = get("More actions").unwrap();
+                assert!((more.right() - (right_edge - 24.0)).abs() < 1.0, "{scene} {width}: the icons are not at the right edge of the bar: {more:?}");
                 for (i, (name, r)) in btns.iter().enumerate() {
                     assert_eq!((r.width(), r.height()), (28.0, 28.0), "{scene} {width}: {name}");
                     assert!(r.top() >= 0.0 && r.bottom() <= 56.0, "{scene} {width}: {name} leaves the 56 pt header: {r:?}");
@@ -4539,8 +4562,9 @@ mod tests {
                 }
                 let side = 64.0;
                 let account_bottom = 800.0 - SIDEBAR_FOOT + 47.0;
-                let foot: Vec<(String, egui::Rect)> = seen.iter().filter(|(l, _)| ["Sign out", "Settings", "Desktop alerts, on", "Desktop alerts, off"].contains(&l.as_str())).cloned().collect();
+                let foot: Vec<(String, egui::Rect)> = seen.iter().filter(|(l, _)| ["Sign out", "Settings", "Desktop alerts"].contains(&l.as_str())).cloned().collect();
                 assert_eq!(foot.len(), 3, "{scene} {width}: footer buttons {foot:?}");
+                assert!(foot.windows(2).all(|w| w[0].1.left() < w[1].1.left()), "footer buttons are not created left to right (Tab order)");
                 for (i, (name, r)) in foot.iter().enumerate() {
                     assert_eq!((r.width(), r.height()), (28.0, 28.0), "{name}");
                     assert!(r.top() >= account_bottom && r.bottom() <= 800.0, "{scene} {width}: {name} is not in the footer's second row: {r:?}");

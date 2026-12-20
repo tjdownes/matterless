@@ -37,6 +37,7 @@ pub enum Icon {
     Star,
     StarFill,
     Bell,
+    BellDot,
     BellOff,
     Pin,
     Info,
@@ -231,7 +232,7 @@ pub fn paint(p: &Painter, rect: Rect, icon: Icon, color: Color32) {
                 }
             }
         }
-        Icon::Bell | Icon::BellOff => {
+        Icon::Bell | Icon::BellDot | Icon::BellOff => {
             let mut b = vec![(5.0, 17.0), (6.5, 15.0), (6.5, 10.0)];
             b.extend(arc((12.0, 10.0), 5.5, 180.0, 360.0));
             b.extend([(17.5, 15.0), (19.0, 17.0), (5.0, 17.0)]);
@@ -239,6 +240,9 @@ pub fn paint(p: &Painter, rect: Rect, icon: Icon, color: Color32) {
             line(&arc((12.0, 17.5), 2.2, 20.0, 160.0));
             if icon == Icon::BellOff {
                 line(&[(4.0, 4.0), (20.0, 20.0)]);
+            }
+            if icon == Icon::BellDot {
+                dot(18.5, 5.5, 3.0); // the dot says "settings for this channel's alerts", unlike the plain bell
             }
         }
         Icon::Pin => {
@@ -431,8 +435,27 @@ thread_local! {
 /// A square icon button. `on`: drawn pressed (a toggle that is on). Disabled ones look faint and do nothing. The tooltip says what
 /// it does (with the keys, if any); `label` is what a screen reader reads.
 pub fn button(ui: &mut egui::Ui, icon: Icon, label: &str, tip: &str, on: bool, enabled: bool) -> egui::Response {
+    button_as(ui, icon, label, tip, on, enabled, Some(egui::Role::Button))
+}
+
+/// A plain action (it has no on/off state): a screen reader says "name, button".
+pub fn action(ui: &mut egui::Ui, icon: Icon, label: &str, tip: &str) -> egui::Response {
+    button_as(ui, icon, label, tip, false, true, None)
+}
+
+/// A true toggle: `label` is the same whatever the state (the state is only in `on`, which a screen reader reads as selected or
+/// checked); `role` is Button or CheckBox. The tooltip may say the state.
+pub fn toggle(ui: &mut egui::Ui, icon: Icon, label: &str, tip: &str, on: bool, role: egui::Role) -> egui::Response {
+    button_as(ui, icon, label, tip, on, true, Some(role))
+}
+
+/// `toggle_role`: None for an action (labelled), else the role of a toggle (selected state).
+fn button_as(ui: &mut egui::Ui, icon: Icon, label: &str, tip: &str, on: bool, enabled: bool, toggle_role: Option<egui::Role>) -> egui::Response {
     let (rect, r) = ui.allocate_exact_size(vec2(28.0, 28.0), if enabled { Sense::click() } else { Sense::hover() });
-    r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, enabled, on, label));
+    match toggle_role {
+        Some(role) => r.widget_info(|| egui::WidgetInfo::selected(role, enabled, on, label)),
+        None => r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label)),
+    }
     #[cfg(test)]
     SEEN.with(|s| s.borrow_mut().push((label.to_string(), rect)));
     if ui.is_rect_visible(rect) {
