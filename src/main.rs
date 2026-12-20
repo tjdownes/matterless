@@ -1315,7 +1315,7 @@ fn folded(ui: &mut egui::Ui, post_id: &str, text: &str, body: impl FnOnce(&mut e
         let out = egui::ScrollArea::vertical().id_salt(("fold", post_id)).max_height(FOLDED_HEIGHT).auto_shrink([false, true]).scroll_source(egui::scroll_area::ScrollSource::NONE).show(ui, body);
         out.content_size.y > out.inner_rect.height() + 1.0
     };
-    if overflow && ui.add(egui::Label::new(RichText::new(if open { "Show less" } else { "Show more" }).size(12.0).color(pal().accent)).sense(Sense::click())).clicked() {
+    if overflow && ui.add(egui::Button::new(RichText::new(if open { "Show less" } else { "Show more…" }).size(12.0).color(pal().accent)).frame(false)).clicked() {
         ui.data_mut(|d| d.insert_temp(key, !open));
     }
 }
