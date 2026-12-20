@@ -1,0 +1,492 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 TJ Downes
+
+//! Demo mode and the screenshot harness (a developer tool, see docs/dev-screenshots.md).
+//!
+//! `MATTERLESS_DEMO=1` starts the app offline with built-in fixture data: nothing is read from or written to the config or the keychain,
+//! no worker thread runs, and every command is dropped. The fixtures are fed through the same `Evt` path the worker uses, so the real
+//! drawing code runs. `MATTERLESS_SCREENSHOT=/abs/path.png` (which implies demo mode) renders a scene, writes one PNG and exits.
+
+use crate::{
+    api::{Channel, Me, Member, Post, Team},
+    media::Rgba,
+    proto::{Evt, Key},
+};
+use eframe::egui;
+use serde_json::{Value, json};
+use std::path::PathBuf;
+
+/// 09:00 UTC of the demo's "today", in milliseconds (a fixed time keeps the pictures the same from run to run).
+const BASE: i64 = 1_797_584_400_000;
+const MIN: i64 = 60_000;
+pub const TEAM: &str = "team-america";
+pub const ME: &str = "u-tj";
+/// The channel that is open at start, the root of the demo thread, and the chart picture.
+pub const MAIN: &str = "c-engineering";
+pub const ROOT: &str = "p-thread";
+const CHART: &str = "f-chart";
+
+pub const SCENES: [&str; 9] = ["main", "settings", "saved", "admin", "thread", "switcher", "picker", "splash", "login"];
+
+/// What `MATTERLESS_SCREENSHOT*` asked for.
+#[derive(Debug, PartialEq)]
+pub struct Shot {
+    pub path: PathBuf,
+    pub scene: &'static str,
+    pub size: (f32, f32),
+    pub light: bool,
+    pub hover: Option<(f32, f32)>,
+    pub scale: f32,
+}
+
+impl Shot {
+    /// From a variable lookup (so tests need no environment). `Ok(None)`: no screenshot asked for.
+    pub fn parse(get: impl Fn(&str) -> Option<String>) -> Result<Option<Shot>, String> {
+        let Some(path) = get("MATTERLESS_SCREENSHOT").filter(|p| !p.is_empty()) else { return Ok(None) };
+        let path = PathBuf::from(path);
+        if !path.is_absolute() || path.extension().is_none_or(|e| e != "png") {
+            return Err("MATTERLESS_SCREENSHOT must be an absolute path ending in .png".into());
+        }
+        let scene = match get("MATTERLESS_SCREENSHOT_SCENE") {
+            None => "main",
+            Some(s) => SCENES.iter().copied().find(|k| *k == s).ok_or_else(|| format!("unknown scene {s:?}; one of {SCENES:?}"))?,
+        };
+        let size = match get("MATTERLESS_SCREENSHOT_SIZE") {
+            None => (1280.0, 800.0),
+            Some(s) => {
+                let (w, h) = s.split_once('x').ok_or("MATTERLESS_SCREENSHOT_SIZE is WIDTHxHEIGHT")?;
+                let n = |t: &str| t.trim().parse::<f32>().ok().filter(|v| (400.0..=4000.0).contains(v)).ok_or("MATTERLESS_SCREENSHOT_SIZE: 400 to 4000 each");
+                (n(w)?, n(h)?)
+            }
+        };
+        let light = match get("MATTERLESS_THEME").as_deref() {
+            None | Some("dark") => false,
+            Some("light") => true,
+            Some(t) => return Err(format!("MATTERLESS_THEME is dark or light, not {t:?}")),
+        };
+        let hover = match get("MATTERLESS_SCREENSHOT_HOVER") {
+            None => None,
+            Some(s) => {
+                let (x, y) = s.split_once(',').ok_or("MATTERLESS_SCREENSHOT_HOVER is X,Y")?;
+                let n = |t: &str| t.trim().parse::<f32>().ok().filter(|v| (0.0..=4000.0).contains(v)).ok_or("MATTERLESS_SCREENSHOT_HOVER: X,Y in points");
+                Some((n(x)?, n(y)?))
+            }
+        };
+        let scale = match get("MATTERLESS_SCREENSHOT_SCALE") {
+            None => 1.0,
+            Some(s) => s.trim().parse::<f32>().ok().filter(|v| (1.0..=3.0).contains(v)).ok_or("MATTERLESS_SCREENSHOT_SCALE: 1 to 3")?,
+        };
+        Ok(Some(Shot { path, scene, size, light, hover, scale }))
+    }
+}
+
+/// The demo's state, held by the app: the screenshot asked for (if any) and how far the run is.
+pub struct Run {
+    pub shot: Option<Shot>,
+    scene: &'static str,
+    /// Where the fixtures (and later the scene's own answers) are sent.
+    pub tx: Option<std::sync::mpsc::SyncSender<Evt>>,
+    frames: u32,
+    asked: bool,
+}
+
+/// Frames to let the layout settle before the scene is set up (in two steps, a few frames apart), and again before the picture is taken.
+const SETTLE: u32 = 6;
+
+impl Run {
+    /// `Some` when demo mode is on (`MATTERLESS_DEMO` set and not `0`, or a screenshot asked for). A bad screenshot variable is a hard stop.
+    pub fn from_env() -> Option<Run> {
+        let get = |k: &str| std::env::var(k).ok();
+        let shot = Shot::parse(get).unwrap_or_else(|e| {
+            eprintln!("matterless: {e}");
+            std::process::exit(2)
+        });
+        let demo = get("MATTERLESS_DEMO").is_some_and(|v| !v.is_empty() && v != "0");
+        if !(demo || shot.is_some()) {
+            return None;
+        }
+        crate::store::set_demo();
+        let scene = shot.as_ref().map_or("main", |s| s.scene);
+        Some(Run { shot, scene, tx: None, frames: 0, asked: false })
+    }
+
+    /// A demo run of one scene without a screenshot or any environment (for tests). Switches the config and keychain off like `from_env`.
+    #[cfg(test)]
+    pub fn for_scene(scene: &'static str) -> Run {
+        crate::store::set_demo();
+        Run { shot: None, scene, tx: None, frames: 0, asked: false }
+    }
+
+    pub fn scene(&self) -> &'static str {
+        self.scene
+    }
+
+    /// Counts a frame; `Some(0)` and `Some(1)` are the two moments the scene's set-up is due.
+    pub fn tick(&mut self) -> Option<u32> {
+        self.frames += 1;
+        [SETTLE + 1, SETTLE + 3].iter().position(|&f| f == self.frames).map(|i| i as u32)
+    }
+
+    /// Ask for the picture once the scene has settled; `true` while the run waits for it (frames keep coming until it is written).
+    pub fn step(&mut self, ctx: &egui::Context) -> bool {
+        let Some(shot) = &self.shot else { return false };
+        if !self.asked && self.frames >= 3 * SETTLE && ctx.input(|i| i.time) > 1.5 {
+            self.asked = true;
+            let (path, scale, wide) = (shot.path.clone(), shot.scale, shot.size.0);
+            ctx.request_screenshot(move |img| {
+                let code = match write_png(&path, &img, wide, scale) {
+                    Ok(()) => 0,
+                    Err(e) => {
+                        eprintln!("matterless: screenshot failed: {e}");
+                        1
+                    }
+                };
+                std::process::exit(code);
+            });
+        }
+        ctx.request_repaint();
+        true
+    }
+}
+
+/// Writes the picture; scaled down to `scale` times the window's size in points when the screen has more pixels than that.
+fn write_png(path: &std::path::Path, img: &egui::ColorImage, points_wide: f32, scale: f32) -> Result<(), String> {
+    let [w, h] = img.resolution();
+    let rgba: Vec<u8> = img.pixels().iter().flat_map(|p| p.to_array()).collect();
+    let mut out = image::RgbaImage::from_raw(w as u32, h as u32, rgba).ok_or("bad picture size")?;
+    let native = (w as f32 / points_wide).max(1.0);
+    if scale + 0.01 < native {
+        let f = scale / native;
+        out = image::imageops::resize(&out, ((w as f32 * f).round() as u32).max(1), ((h as f32 * f).round() as u32).max(1), image::imageops::FilterType::Lanczos3);
+    }
+    out.save_with_format(path, image::ImageFormat::Png).map_err(|e| e.to_string())
+}
+
+// ---- the app side ----
+
+impl crate::App {
+    /// Called once from `App::new` in demo mode: the theme asked for, the open channel, and the signed-in fixtures (not for the login scenes).
+    pub(crate) fn demo_start(&mut self, tx: std::sync::mpsc::SyncSender<Evt>) {
+        let Some(run) = self.demo.as_mut() else { return };
+        let scene = run.scene();
+        if run.shot.as_ref().is_some_and(|s| s.light) {
+            self.settings.theme = crate::settings::Theme::Light;
+        }
+        match scene {
+            "login" => {}
+            "splash" => {
+                self.busy = true;
+                self.status = "signing in…".into();
+            }
+            _ => {
+                self.last_channels.insert(team_id().into(), MAIN.into());
+                for e in events() {
+                    tx.try_send(e).expect("the queue holds the fixtures");
+                }
+            }
+        }
+        run.tx = Some(tx);
+    }
+
+    /// Once per frame, after the window is drawn: the scene's set-up and the screenshot. `true`: the run still needs frames.
+    pub(crate) fn demo_tick(&mut self, ctx: &egui::Context) -> bool {
+        let Some(run) = self.demo.as_mut() else { return false };
+        let (stage, scene, tx) = (run.tick(), run.scene(), run.tx.clone());
+        let send = |e: Evt| {
+            if let Some(t) = &tx {
+                let _ = t.try_send(e);
+            }
+        };
+        match (scene, stage) {
+            ("settings", Some(0)) => self.settings_open = Some(crate::settings::Tab::default()),
+            ("saved", Some(0)) => {
+                self.open_saved();
+                send(Evt::SavedList { team: team_id().into(), page: 0, result: Ok(saved_posts()) });
+            }
+            ("admin", Some(0)) => send(Evt::AdminAccess { epoch: 0, result: Ok(crate::admin::Access::from_roles(&["system_admin".to_string()], &json!([]))) }),
+            ("admin", Some(1)) => self.open_admin(),
+            ("thread", Some(0)) => self.open_thread(ROOT.into()),
+            ("thread", Some(1)) => send(Evt::ThreadPosts(ROOT.into(), thread_posts())),
+            ("switcher", Some(0)) => self.switcher = Some(crate::Switcher::default()),
+            ("picker", Some(0)) => self.picker = Some((crate::PickFor::Box { thread: false }, String::new(), true)),
+            _ => {}
+        }
+        if stage == Some(0) && self.demo.as_ref().is_some_and(|d| d.shot.is_none()) && self.status.is_empty() {
+            self.status = "Demo mode: no server".into(); // (commands are dropped)
+        }
+        self.demo.as_mut().is_some_and(|d| d.step(ctx))
+    }
+}
+
+// ---- fixtures ----
+
+/// People: (id suffix, username, first name, presence).
+const PEOPLE: [(&str, &str, &str, &str); 12] = [
+    ("ann", "ann", "Ann", "online"),
+    ("bob", "bob", "Bob", "away"),
+    ("cy", "cy", "Cy", "dnd"),
+    ("dee", "dee", "Dee", "online"),
+    ("eli", "eli", "Eli", "offline"),
+    ("fay", "fay", "Fay", "online"),
+    ("gus", "gus", "Gus", "away"),
+    ("hal", "hal", "Hal", "offline"),
+    ("ivy", "ivy", "Ivy", "online"),
+    ("jo", "jo", "Jo", "dnd"),
+    ("kai", "kai", "Kai", "offline"),
+    ("lee", "lee", "Lee", "online"),
+];
+
+fn uid(s: &str) -> String {
+    format!("u-{s}")
+}
+
+pub fn me() -> Me {
+    serde_json::from_value(json!({"id": ME, "username": "tj", "first_name": "TJ", "last_name": "Downes", "email": "tj@example.com", "position": "Maintainer"})).unwrap()
+}
+
+pub fn teams() -> Vec<Team> {
+    vec![
+        serde_json::from_value(json!({"id": "t-america", "name": TEAM, "display_name": "Team America"})).unwrap(),
+        serde_json::from_value(json!({"id": "t-ops", "name": "ops", "display_name": "Operations"})).unwrap(),
+    ]
+}
+
+pub fn team_id() -> &'static str {
+    "t-america"
+}
+
+/// (id, kind, name, display name, messages in total)
+fn channel_table() -> Vec<(String, &'static str, String, String, i64)> {
+    let o = [
+        ("town-square", "Town Square", 480), ("off-topic", "Off-Topic", 120), ("announcements", "Announcements", 40), ("engineering", "Engineering", 900),
+        ("design", "Design", 310), ("frontend", "Frontend", 260), ("backend", "Backend", 240), ("devops", "DevOps", 150), ("releases", "Releases", 90),
+        ("support", "Support", 700), ("sales", "Sales", 200), ("marketing", "Marketing", 180), ("random", "Random", 650), ("watercooler", "Watercooler", 330),
+        ("book-club", "Book Club", 75), ("music", "Music", 140), ("photography", "Photography", 60), ("running", "Running", 95),
+    ];
+    let p = [("incident-response", "Incident Response", 66), ("leadership", "Leadership", 210), ("security-team", "Security Team", 130), ("finance", "Finance", 85), ("board-prep", "Board Prep", 30)];
+    let mut v = vec![];
+    for (n, d, t) in o {
+        v.push((format!("c-{n}"), "O", n.to_string(), d.to_string(), t));
+    }
+    for (n, d, t) in p {
+        v.push((format!("c-{n}"), "P", n.to_string(), d.to_string(), t));
+    }
+    for (i, (s, _, _, _)) in PEOPLE.iter().take(10).enumerate() {
+        v.push((format!("d-{s}"), "D", format!("{ME}__{}", uid(s)), String::new(), 20 + i as i64 * 7));
+    }
+    v.push(("g-1".into(), "G", "g1hash".into(), "ann, bob, cy".into(), 44));
+    v.push(("g-2".into(), "G", "g2hash".into(), "dee, eli, fay, gus".into(), 12));
+    v
+}
+
+pub fn channels() -> Vec<Channel> {
+    channel_table()
+        .into_iter()
+        .enumerate()
+        .map(|(i, (id, kind, name, display, total))| {
+            serde_json::from_value(json!({"id": id, "type": kind, "name": name, "display_name": display, "total_msg_count": total, "last_post_at": BASE - i as i64 * 7 * MIN, "header": "", "purpose": ""})).unwrap()
+        })
+        .collect()
+}
+
+/// Read marks: channel id -> (messages unread, mentions); `muted` channels only count mentions.
+const UNREAD: [(&str, i64, i64); 7] = [("c-releases", 3, 1), ("c-support", 12, 0), ("d-ann", 2, 2), ("g-1", 5, 0), ("c-incident-response", 4, 2), ("c-design", 1, 0), ("c-random", 9, 0)];
+
+pub fn members() -> Vec<Member> {
+    let table = channel_table();
+    table
+        .iter()
+        .map(|(id, _, _, _, total)| {
+            let (unread, mentions) = UNREAD.iter().find(|u| u.0 == id).map_or((0, 0), |u| (u.1, u.2));
+            let muted = id == "c-random";
+            serde_json::from_value(json!({"channel_id": id, "msg_count": total - unread, "mention_count": mentions, "notify_props": {"mark_unread": if muted { "mention" } else { "all" }}})).unwrap()
+        })
+        .collect()
+}
+
+pub fn favorites() -> Vec<String> {
+    ["c-engineering", "c-design", "c-leadership", "d-ann"].map(String::from).into()
+}
+
+pub fn statuses() -> Vec<(String, String, Option<i64>)> {
+    let mut v: Vec<_> = PEOPLE.iter().map(|(s, _, _, st)| (uid(s), st.to_string(), None)).collect();
+    v.push((ME.into(), "online".into(), None));
+    v
+}
+
+pub fn names() -> Vec<(String, String)> {
+    let mut v: Vec<_> = PEOPLE.iter().map(|(s, n, _, _)| (uid(s), n.to_string())).collect();
+    v.push((ME.into(), "tj".into()));
+    v
+}
+
+fn post(id: &str, channel: &str, user: &str, at_min: i64, msg: &str, extra: Value) -> Value {
+    let mut p = json!({"id": id, "channel_id": channel, "user_id": uid(user), "create_at": BASE + at_min * MIN, "message": msg});
+    if let (Some(o), Some(e)) = (p.as_object_mut(), extra.as_object()) {
+        o.extend(e.clone());
+    }
+    p
+}
+
+const FILLER: [&str; 14] = [
+    "Looks good to me.", "I'll take a look after lunch.", "Can we get this into the next release?", "Merged. Thanks!", "Rebased on main, CI is running.", "Anyone seen the flaky test in `net::resume`?",
+    "Yes, it fails about one run in twenty.", "Pushed a fix, please re-run.", "That did it.", "Nice, the startup time dropped by a third.", "Lunch at noon?", "On my way.", "Reviewing now.", "Ship it.",
+];
+
+/// About 40 varied posts for the main channel, oldest first (two days, so there is a day divider).
+fn main_posts() -> Vec<Value> {
+    let c = MAIN;
+    let long = "Quick write-up of what we learned from the resume work. The session token is kept in the keychain and nothing else is, so a restart has to ask the server who we are before any channel can be drawn. \
+        That round trip used to block the first frame; now the window opens at once with the last layout and fills in when the answer arrives. The remaining cost is the first channel list, which on a large team is a few hundred rows, \
+        so we only lay out what is visible and keep the heights of the rest from the last frame. If you see the list jump while scrolling, tell me which channel it was.";
+    let mut v = vec![
+        json!({"id": "p-join", "channel_id": c, "user_id": uid("lee"), "create_at": BASE - 1500 * MIN, "message": "lee joined the channel.", "type": "system_join_channel"}),
+        post("p-1", c, "ann", -1490, "Morning all. Standup notes are in the thread below.", json!({})),
+        post("p-2", c, "bob", -1480, "**Release 0.4** is cut. Highlights:\n\n- faster startup\n- a *new* sidebar\n- `Cmd+K` switcher\n\nSee the [changelog](https://example.com/changelog) for the rest.", json!({"metadata": {"reactions": [{"user_id": uid("ann"), "post_id": "p-2", "emoji_name": "tada"}, {"user_id": uid("cy"), "post_id": "p-2", "emoji_name": "tada"}, {"user_id": ME, "post_id": "p-2", "emoji_name": "+1"}]}})),
+        post("p-3", c, "cy", -1470, "Here is the fix:\n\n```rust\nfn resume(token: &str) -> Result<Session, Error> {\n    let s = client.get(\"/users/me\").bearer(token).send()?;\n    Ok(Session::from(s))\n}\n```", json!({})),
+        post("p-4", c, "dee", -1460, "Timings from this morning:\n\n| Step | Before | After |\n|---|---|---|\n| Window up | 410 ms | 90 ms |\n| First channel | 1.2 s | 0.6 s |\n| Full list | 2.8 s | 1.1 s |", json!({})),
+        post("p-5", c, "eli", -1440, long, json!({})),
+        post("p-6", c, "fay", -1430, "🎉🎉🎉", json!({"metadata": {"reactions": [{"user_id": uid("eli"), "post_id": "p-6", "emoji_name": "rocket"}]}})),
+        post("p-7", c, "gus", -1420, "@tj can you review #214 when you have a minute? Also cc @ann, and see ~design for the mockups.", json!({})),
+        post("p-8", c, "hal", -1410, "Have you seen this? https://example.com/blog/zero-copy-parsing", json!({"metadata": {"embeds": [{"type": "opengraph", "url": "https://example.com/blog/zero-copy-parsing", "data": {"site_name": "Example Engineering", "title": "Zero-copy parsing in practice", "description": "How we cut allocations in the hot path by borrowing from the input buffer instead of copying it, and what it cost in lifetimes."}}]}})),
+        post("p-9", c, "ivy", -1400, "Throughput after the change (640x360):", json!({"metadata": {"files": [{"id": CHART, "name": "throughput.png", "size": 48211, "mime_type": "image/png", "width": 640, "height": 360, "has_preview_image": true}]}})),
+        post("p-10", c, "jo", -1390, "Design review is at 3. The agenda is in the pinned post.", json!({"is_pinned": true})),
+        post("p-11", c, "lee", -1380, "I wrote the report and attached it. Comments welcome.", json!({"metadata": {"files": [{"id": "f-report", "name": "q4-report.pdf", "size": 1_204_511, "mime_type": "application/pdf"}]}})),
+        post(ROOT, c, "ann", -1370, "Proposal: we freeze the sidebar layout for this release and only fix bugs. Thoughts?", json!({"reply_count": 3})),
+    ];
+    // today
+    let today = [
+        ("ann", "Morning! Anyone around?"), ("bob", "Here."), ("cy", "Same, coffee first."), ("dee", FILLER[0]), ("eli", FILLER[1]), ("tj", FILLER[2]), ("fay", FILLER[3]), ("gus", FILLER[4]), ("hal", FILLER[5]),
+        ("ivy", FILLER[6]), ("jo", FILLER[7]), ("lee", FILLER[8]), ("ann", FILLER[9]), ("tj", "I will cut the release branch at noon."), ("bob", FILLER[10]), ("cy", FILLER[11]), ("dee", FILLER[12]), ("eli", FILLER[13]),
+        ("tj", "Edited: the branch is cut."), ("fay", "Thanks everyone, that was a good week."), ("gus", "Typing indicators next, then notifications."),
+        ("hal", "Does the dark theme get the same contrast pass?"), ("ivy", "Yes, both themes, checked against the palette."), ("jo", "I will review the light one on Monday."), ("lee", "Thanks, that covers it."),
+        ("ann", "Reminder: demo at 4."), ("bob", "Will the screenshots be in the docs?"), ("tj", "That is the plan."), ("cy", "Great."),
+    ];
+    for (i, (u, m)) in today.iter().enumerate() {
+        let mut extra = json!({});
+        if *m == "Edited: the branch is cut." {
+            extra = json!({"edit_at": BASE + (i as i64 * 3) * MIN + 2 * MIN});
+        }
+        v.push(post(&format!("p-t{i}"), c, u, i as i64 * 3, m, extra));
+    }
+    v
+}
+
+/// The replies of the demo thread.
+pub fn thread_posts() -> Vec<Post> {
+    let c = MAIN;
+    let mut v = vec![post(ROOT, c, "ann", -1370, "Proposal: we freeze the sidebar layout for this release and only fix bugs. Thoughts?", json!({"reply_count": 3}))];
+    for (i, (u, m)) in [("bob", "+1 from me, the icon row still needs a pass first."), ("cy", "Agreed. I can do the pass today."), ("tj", "Fine by me. Freeze starts when the pass lands.")].iter().enumerate() {
+        let mut p = post(&format!("p-r{i}"), c, u, -1360 + i as i64 * 4, m, json!({"root_id": ROOT}));
+        p["root_id"] = json!(ROOT);
+        v.push(p);
+    }
+    v.into_iter().map(|p| serde_json::from_value(p).unwrap()).collect()
+}
+
+pub fn posts() -> Vec<Post> {
+    main_posts().into_iter().map(|p| serde_json::from_value(p).unwrap()).collect()
+}
+
+/// A few messages of other channels for the Saved window.
+pub fn saved_posts() -> Vec<Post> {
+    let v = [
+        post("p-s1", "c-design", "jo", -3000, "The spacing scale is 4, 8, 12, 16, 24. Anything else needs a reason.", json!({})),
+        post("p-s2", "c-releases", "bob", -2000, "Release checklist:\n\n1. Hostile review of the diff\n2. Changelog and docs\n3. Tag and sign", json!({})),
+        post("p-s3", MAIN, "ivy", -1400, "Throughput after the change (640x360):", json!({})),
+    ];
+    v.into_iter().map(|p| serde_json::from_value(p).unwrap()).collect()
+}
+
+/// A generated 640x360 chart (so no file is needed): a gradient with a few bars.
+pub fn chart() -> Rgba {
+    let (w, h) = (640usize, 360usize);
+    let mut data = vec![255u8; w * h * 4];
+    for y in 0..h {
+        for x in 0..w {
+            let i = (y * w + x) * 4;
+            let bar = (x / 64) % 2 == 0 && x % 64 > 8 && y > h - 40 - (x / 64) * 28 && y < h - 20;
+            let (r, g, b) = if bar { (70, 130, 220) } else { (24 + (y * 30 / h) as u8, 30 + (x * 24 / w) as u8, 48 + (y * 40 / h) as u8) };
+            data[i..i + 3].copy_from_slice(&[r, g, b]);
+        }
+    }
+    Rgba { width: w, height: h, data }
+}
+
+/// Everything the app needs to look like a signed-in session, in the order the worker would send it.
+pub fn events() -> Vec<Evt> {
+    vec![
+        Evt::Me(me()),
+        Evt::Teams(teams()),
+        Evt::Names(names()),
+        Evt::Channels(team_id().into(), channels()),
+        Evt::Members(team_id().into(), members()),
+        Evt::Favs(Ok(favorites())),
+        Evt::Statuses(statuses()),
+        Evt::Flags(Ok(vec!["p-s1".into(), "p-s2".into(), "p-s3".into()])),
+        Evt::Picture(Key::Picture(CHART.into()), Some(chart())),
+        Evt::Posts(MAIN.into(), posts()),
+    ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashSet;
+
+    fn env<'a>(pairs: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<String> + 'a {
+        move |k| pairs.iter().find(|(n, _)| *n == k).map(|(_, v)| v.to_string())
+    }
+
+    #[test]
+    fn screenshot_variables_are_checked() {
+        assert_eq!(Shot::parse(env(&[])), Ok(None));
+        let p = [("MATTERLESS_SCREENSHOT", "/tmp/a.png")];
+        let s = Shot::parse(env(&p)).unwrap().unwrap();
+        assert_eq!((s.scene, s.size, s.light, s.hover, s.scale), ("main", (1280.0, 800.0), false, None, 1.0));
+        let all = [("MATTERLESS_SCREENSHOT", "/tmp/a.png"), ("MATTERLESS_SCREENSHOT_SCENE", "settings"), ("MATTERLESS_SCREENSHOT_SIZE", "900x600"), ("MATTERLESS_THEME", "light"), ("MATTERLESS_SCREENSHOT_HOVER", "30,70"), ("MATTERLESS_SCREENSHOT_SCALE", "2")];
+        let s = Shot::parse(env(&all)).unwrap().unwrap();
+        assert_eq!((s.scene, s.size, s.light, s.hover, s.scale), ("settings", (900.0, 600.0), true, Some((30.0, 70.0)), 2.0));
+        for bad in [("MATTERLESS_SCREENSHOT", "rel.png"), ("MATTERLESS_SCREENSHOT", "/tmp/a.jpg"), ("MATTERLESS_SCREENSHOT", "/tmp/png")] {
+            assert!(Shot::parse(env(&[bad])).is_err(), "{bad:?}");
+        }
+        for bad in [("MATTERLESS_SCREENSHOT_SCENE", "nope"), ("MATTERLESS_SCREENSHOT_SIZE", "10x10"), ("MATTERLESS_SCREENSHOT_SIZE", "big"), ("MATTERLESS_THEME", "pink"), ("MATTERLESS_SCREENSHOT_HOVER", "a,b"), ("MATTERLESS_SCREENSHOT_SCALE", "9")] {
+            assert!(Shot::parse(env(&[p[0], bad])).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn fixtures_are_consistent() {
+        let ch = channels();
+        assert!(ch.len() >= 25);
+        let ids: HashSet<_> = ch.iter().map(|c| c.id.as_str()).collect();
+        assert_eq!(ids.len(), ch.len(), "channel ids are unique");
+        assert!(ids.contains(MAIN));
+        for kind in ["O", "P", "D", "G"] {
+            assert!(ch.iter().any(|c| c.kind == kind), "no channel of kind {kind}");
+        }
+        assert_eq!(ch.iter().filter(|c| c.kind == "D").count(), 10);
+        assert_eq!(ch.iter().filter(|c| c.kind == "G").count(), 2);
+        let who: HashSet<_> = statuses().into_iter().map(|s| s.1).collect();
+        assert_eq!(who.len(), 4, "every presence is there: {who:?}");
+        assert!(members().iter().all(|m| ids.contains(m.channel_id.as_str())));
+        assert!(favorites().iter().all(|f| ids.contains(f.as_str())));
+        let p = posts();
+        assert!(p.len() >= 35 && p.windows(2).all(|w| w[0].create_at <= w[1].create_at));
+        assert!(p.iter().any(|p| p.message.contains("```")) && p.iter().any(|p| p.message.contains("|---|")));
+        assert!(p.iter().any(|p| !p.metadata.embeds.is_empty()), "a link preview card");
+        assert!(p.iter().any(|p| !p.metadata.files.is_empty()) && p.iter().any(|p| !p.metadata.reactions.is_empty()));
+        assert!(p.iter().any(|p| p.reply_count == 3 && p.id == ROOT) && thread_posts().len() == 4);
+        let c = chart();
+        assert_eq!(c.data.len(), c.width * c.height * 4);
+    }
+
+    #[test]
+    fn dm_names_name_the_other_person() {
+        for c in channels().iter().filter(|c| c.kind == "D") {
+            let (a, b) = c.name.split_once("__").unwrap();
+            assert_eq!(a, ME);
+            assert!(names().iter().any(|n| n.0 == b), "{b} has a name");
+        }
+    }
+}
