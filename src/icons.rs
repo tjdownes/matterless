@@ -273,29 +273,67 @@ pub fn badge_text(n: i64) -> Option<String> {
     (n > 0).then(|| if n > 99 { "99+".into() } else { n.to_string() })
 }
 
-/// One of the four top buttons, `w` wide: the icon (with an unread pill), and under it the short label when `text` is on. The height
-/// depends only on `text`. `on`: its window is open. The tooltip shows at once, because the icon alone must be obvious.
-pub fn top_button(ui: &mut egui::Ui, which: Top, unread: i64, on: bool, text: bool, w: f32) -> egui::Response {
-    let (rect, r) = ui.allocate_exact_size(vec2(w, if text { 46.0 } else { 30.0 }), Sense::click());
-    let name = which.name(unread);
-    r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, &name));
+/// Geometry of the top row (spec 067), in points: the gap under the header's divider, the gap above the first section, the left margin of
+/// the first cell, the space between cells, the minimum cell width, the icon size, and the row height without / with labels.
+pub const TOP_PAD: f32 = 4.0;
+pub const TOP_PAD_BELOW: f32 = 6.0;
+pub const TOP_LEFT: f32 = 10.0;
+pub const TOP_GAP: f32 = 4.0;
+pub const TOP_CELL: f32 = 34.0;
+pub const TOP_ICON: f32 = 22.0;
+pub const TOP_H: [f32; 2] = [32.0, 46.0];
+
+/// The four top buttons as one left-aligned row, packed with `TOP_GAP` between them. A cell is `TOP_CELL` wide (wider when its label
+/// needs it), so the row stays inside the sidebar. The height depends only on `text`. Returns the one clicked, and the cells' rects.
+pub fn top_row(ui: &mut egui::Ui, unread: i64, open: [bool; 4], text: bool) -> (Option<Top>, [Rect; 4]) {
+    ui.add_space(TOP_PAD);
+    let h = TOP_H[text as usize];
+    let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::hover());
+    ui.add_space(TOP_PAD_BELOW);
+    let (mut x, mut clicked, mut rects) = (row.left() + TOP_LEFT, None, [Rect::NOTHING; 4]);
+    for (i, (which, on)) in TOPS.into_iter().zip(open).enumerate() {
+        let lw = if text { ui.painter().layout_no_wrap(which.short().into(), FontId::proportional(11.0), Color32::WHITE).size().x + 10.0 } else { 0.0 };
+        // the left edge of the cell is a whole pixel so the icon is not blurred
+        // the Threads cell grows by what its unread pill hangs out past the icon, so the pill never covers the icon or the next cell
+        let extra = if which == Top::Threads { badge_text(unread).map_or(0.0, |t| (pill_width(ui.painter(), &t) - 12.0).max(0.0).ceil()) } else { 0.0 };
+        let rect = Rect::from_min_size(egui::pos2(x.round(), row.top()), vec2(TOP_CELL.max(lw.ceil()) + extra, h));
+        rects[i] = rect;
+        x = rect.right() + TOP_GAP;
+        if top_button(ui, rect, which, unread, on, text).clicked() {
+            clicked = Some(which);
+        }
+    }
+    (clicked, rects)
+}
+
+/// The unread pill's width.
+fn pill_width(p: &Painter, t: &str) -> f32 {
+    (p.layout_no_wrap(t.into(), FontId::proportional(9.5), Color32::WHITE).size().x + 7.0).max(14.0)
+}
+
+/// One top button in `rect`: the icon (with an unread pill), and under it the short label when `text` is on. `on`: its window is
+/// open. The tooltip shows at once and opens below, because the icon alone must be obvious.
+fn top_button(ui: &mut egui::Ui, rect: Rect, which: Top, unread: i64, on: bool, text: bool) -> egui::Response {
+    let r = ui.interact(rect, ui.scope_id().with(("top", which.short())), Sense::click());
+    r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, which.name(unread)));
     if ui.is_rect_visible(rect) {
         let p = ui.painter();
-        let hit = rect.shrink2(vec2(2.0, 0.0));
         let fill = if on { pal().accent.gamma_multiply(0.22) } else if r.hovered() { pal().strong.gamma_multiply(0.10) } else { Color32::TRANSPARENT };
-        p.rect_filled(hit, 6, fill);
+        p.rect_filled(rect, 6, fill);
         if r.has_focus() {
-            p.rect_stroke(hit.shrink(1.0), 6, Stroke::new(2.0, pal().accent), egui::StrokeKind::Inside);
+            p.rect_stroke(rect.shrink(1.0), 6, Stroke::new(2.0, pal().accent), egui::StrokeKind::Inside);
         }
         let color = if on { pal().accent } else if r.hovered() { pal().text } else { pal().muted };
-        let icon_rect = Rect::from_center_size(egui::pos2(rect.center().x, rect.top() + 15.0), vec2(22.0, 22.0));
+        let cx = (rect.center().x - if which == Top::Threads { badge_text(unread).map_or(0.0, |t| (pill_width(p, &t) - 12.0).max(0.0).ceil()) } else { 0.0 } / 2.0).round();
+        let icon_rect = Rect::from_center_size(egui::pos2(cx, rect.top() + 16.0), vec2(TOP_ICON, TOP_ICON));
         paint(p, icon_rect, which.icon(), color);
         if text {
-            p.text(egui::pos2(rect.center().x, rect.bottom() - 9.0), Align2::CENTER_CENTER, which.short(), FontId::proportional(11.0), color);
+            p.text(egui::pos2(cx, rect.bottom() - 9.0), Align2::CENTER_CENTER, which.short(), FontId::proportional(11.0), color);
         }
         if let (Top::Threads, Some(t)) = (which, badge_text(unread)) {
             let galley = p.layout_no_wrap(t, FontId::proportional(9.5), pal().on_accent);
-            let pill = Rect::from_min_size(egui::pos2(icon_rect.right() - 6.0, rect.top() + 1.0), vec2((galley.size().x + 7.0).max(14.0), 13.0));
+            let size = vec2(pill_width(p, galley.text()), 13.0);
+            let pill = Rect::from_min_size(egui::pos2(icon_rect.right() - 6.0, rect.top() + 1.0), size);
             p.rect_filled(pill, 6.5, pal().accent);
             p.galley(pill.center() - galley.size() / 2.0, galley, pal().on_accent);
         }
@@ -428,5 +466,51 @@ mod tests {
         assert_eq!(lead("G", false, hash, "me"), Some(Lead::Icon(Icon::People)));
         assert_eq!(group_others("Ann, the Great, bob", "me"), Some(3)); // a comma in a nickname splits at ", " only; a miscount is the worst case
         assert_eq!(group_others("a,b, c", "me"), Some(2)); // a bare comma is not a separator
+    }
+
+    /// Runs the row in a 260 pt wide ui under a 56 pt header, as the sidebar does; returns the header bottom, the rects, the cursor after.
+    fn row_in_sidebar(unread: i64, text: bool) -> (f32, [Rect; 4], f32) {
+        let ctx = egui::Context::default();
+        let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(400.0, 600.0))), ..Default::default() };
+        let (mut header, mut rects, mut after) = (0.0, [Rect::NOTHING; 4], 0.0);
+        let mut out = ctx.run_ui(input, |ui| {
+            ui.scope_builder(egui::UiBuilder::new().max_rect(Rect::from_min_size(Pos2::ZERO, vec2(260.0, 400.0))), |ui| {
+                let (h, _) = ui.allocate_exact_size(vec2(ui.available_width(), 56.0), Sense::hover());
+                header = h.bottom();
+                rects = top_row(ui, unread, [false; 4], text).1;
+                after = ui.cursor().top();
+            });
+        });
+        out.textures_delta.clear(); // egui panics if a TexturesDelta is dropped unhandled
+        (header, rects, after)
+    }
+
+    #[test]
+    fn top_row_layout() {
+        for text in [false, true] {
+            let (header, rects, after) = row_in_sidebar(0, text);
+            let top = rects[0].top();
+            assert!(top >= header + 6.0, "row top {top} too close to the header bottom {header}");
+            assert!(after - rects[0].bottom() >= 6.0, "first section too close to the row");
+            assert!(rects[0].left() >= 8.0 && rects[0].left() + (TOP_CELL - TOP_ICON) / 2.0 == 16.0, "first icon is not on the channel margin");
+            for (i, r) in rects.iter().enumerate() {
+                assert!(r.right() <= 260.0 - 8.0, "button {i} runs past the right margin: {r:?}");
+                assert_eq!((r.top(), r.height()), (top, TOP_H[text as usize]));
+                if i > 0 {
+                    assert!(r.left() >= rects[i - 1].right() + TOP_GAP - 0.01, "buttons {} and {i} overlap or touch", i - 1);
+                }
+            }
+            // the height never depends on the unread count
+            for n in [1, 99, 1000] {
+                let (_, r, _) = row_in_sidebar(n, text);
+                assert!(r[3].right() <= 252.0, "row runs past the margin with {n} unread");
+                if !text && n > 99 {
+                    // the pill (icon right - 6 .. +width) fits in the grown cell, so it covers 6 x 13 pt of the 22 x 22 icon (16%)
+                    assert!(r[1].width() > TOP_CELL && r[2].left() >= r[1].right() + TOP_GAP - 0.01);
+                }
+                let (_, r, a) = row_in_sidebar(n, text);
+                assert_eq!((r[0].height(), a), (rects[0].height(), after));
+            }
+        }
     }
 }

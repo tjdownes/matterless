@@ -3102,25 +3102,14 @@ impl App {
             }
             ui.painter().hline(rect.x_range(), rect.bottom(), Stroke::new(1.0, pal().border));
 
-            ui.add_space(8.0);
-            let unread = self.threads.badge();
             let open = [self.switcher.is_some(), self.threads.open, self.chans.is_some(), self.pins.saved.is_some()];
-            let cell = (ui.available_width() - 16.0) / 4.0;
-            ui.horizontal(|ui| {
-                ui.add_space(8.0);
-                ui.spacing_mut().item_spacing.x = 0.0;
-                for (k, on) in icons::TOPS.into_iter().zip(open) {
-                    if icons::top_button(ui, k, unread, on, self.settings.top_labels, cell).clicked() {
-                        match k {
-                            icons::Top::Jump => self.switcher = Some(Switcher::default()),
-                            icons::Top::Threads => open_threads = true,
-                            icons::Top::Browse => open_chans = true,
-                            icons::Top::Saved => open_saved = true,
-                        }
-                    }
-                }
-            });
-            ui.add_space(4.0);
+            match icons::top_row(ui, self.threads.badge(), open, self.settings.top_labels).0 {
+                Some(icons::Top::Jump) => self.switcher = Some(Switcher::default()),
+                Some(icons::Top::Threads) => open_threads = true,
+                Some(icons::Top::Browse) => open_chans = true,
+                Some(icons::Top::Saved) => open_saved = true,
+                None => {}
+            }
             let [favs, unreads, chans, dms] = if self.cats.active() { Default::default() } else { self.sidebar_lists() };
 
             let mut fold_toggled = None;
