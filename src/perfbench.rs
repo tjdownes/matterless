@@ -779,6 +779,27 @@ fn perf_cold_rows() {
     }
 }
 
+/// egui never trims its memory, so no per-post state may be kept: 500 posts of every shape but tables (code blocks, attachments, reactions), all
+/// drawn (a screen reader is on), over 3 channels, must leave a bounded number of temp entries behind.
+#[test]
+fn drawing_posts_leaves_no_per_post_state_in_egui_memory() {
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    let mut app = app_with(&ctx, 0);
+    let mut counts = vec![];
+    for n in 1..4usize {
+        app.open_channel(id("c", n));
+        app.posts = (0..560).filter(|i| i % 10 != 3).map(|i| serde_json::from_value(post_json(i + n * 1000, &id("c", n), 50, "", false)).unwrap()).collect(); // no tables: egui's own grid state is one small entry each
+        app.history_known = true;
+        for k in 0..6 {
+            frame(&ctx, &mut app, 1.0 + (n * 10 + k) as f64 * 0.016, 1280.0);
+        }
+        assert!(app.row_heights.laid >= 450, "all posts were drawn ({})", app.row_heights.laid);
+        counts.push(ctx.data(|d| d.len() - d.count::<egui::scroll_area::State>() - d.count::<egui::text_edit::TextEditState>())); // shortcut: a code block's scroll area and text box keep one small egui entry each per block viewed (types private to egui widgets, not ours to trim); revisit if it shows in RSS
+    }
+    assert!(counts[2] <= counts[0] + 30 && counts[2] < 150, "egui temp entries after channel 1, 2, 3: {counts:?} (was 700 more per channel)");
+}
+
 /// egui keeps per-widget "temp" state in one map that it never trims: does it grow with every channel visited?
 #[test]
 #[ignore = "measurement, run by hand (see docs/audits/README.md)"]
