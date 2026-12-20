@@ -2871,7 +2871,8 @@ impl App {
                         let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
                         let btn = egui::Button::new(RichText::new("Log in").color(pal().on_accent).strong()).fill(pal().accent).min_size(vec2(ui.available_width(), 44.0));
                         let pressed_enter = enter && enter_field.lost_focus() && !self.about;
-                        if (ui.add_enabled(!self.busy, btn).clicked() || pressed_enter) && !self.busy {
+                        let clicked = ui.with_layout(egui::Layout::top_down_justified(egui::Align::Center), |ui| ui.add_enabled(!self.busy, btn).clicked()).inner; // (centred: the column's left alignment put the label at the left edge)
+                        if (clicked || pressed_enter) && !self.busy {
                             self.busy = true;
                             self.status = "logging in…".into();
                             self.token_login = self.use_token;
@@ -3491,31 +3492,52 @@ impl App {
             .frame(egui::Frame::new().fill(pal().ground).inner_margin(Margin::symmetric(24, 0)))
             .show(ui, |ui| {
                 ui.horizontal_centered(|ui| {
+                    // with the thread panel open the column is too narrow for eight buttons beside the title: the five that change something go into a menu
+                    let narrow = ui.available_width() < 720.0;
                     ui.label(RichText::new(title.as_deref().unwrap_or("matterless")).size(16.0).strong());
                     ui.add_space(6.0);
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if cur.is_some() && ui.button("Details").on_hover_text("Header, purpose and members of this channel").clicked() {
                             open_details = true;
                         }
-                        if leavable.is_some() {
-                            if ui.button("Archive").on_hover_text("Archive this channel for everyone").clicked() {
-                                ask_leave = Some(true);
-                            }
-                            if ui.button("Leave").on_hover_text("Leave this channel").clicked() {
-                                ask_leave = Some(false);
-                            }
-                        }
+                        let mut acts: Vec<(&str, &str, u8)> = vec![];
                         if let Some(id) = self.current.as_deref() {
                             let (f, mu) = (self.fav.favs.contains(id), self.fav.muted.contains(id));
-                            if ui.button("Notifications").on_hover_text("Desktop notifications and unread marks for this channel").clicked() {
-                                open_notif = Some(id.to_string());
+                            acts.push((if f { "Unfavorite" } else { "Favorite" }, "Favorites are listed at the top of the sidebar", 0));
+                            acts.push((if mu { "Unmute" } else { "Mute" }, "Muted channels only show unread marks for mentions and send no desktop notifications", 1));
+                            acts.push(("Notifications", "Desktop notifications and unread marks for this channel", 2));
+                        }
+                        if leavable.is_some() {
+                            acts.push(("Leave", "Leave this channel", 3));
+                            acts.push(("Archive", "Archive this channel for everyone", 4));
+                        }
+                        let mut picked = None;
+                        if narrow {
+                            if !acts.is_empty() {
+                                ui.menu_button("More", |ui| {
+                                    for (label, tip, code) in &acts {
+                                        if ui.button(*label).on_hover_text(*tip).clicked() {
+                                            picked = Some(*code);
+                                            ui.close();
+                                        }
+                                    }
+                                });
                             }
-                            if ui.button(if mu { "Unmute" } else { "Mute" }).on_hover_text("Muted channels only show unread marks for mentions and send no desktop notifications").clicked() {
-                                toggle_muted = Some(id.to_string());
+                        } else {
+                            for (label, tip, code) in acts.iter().rev() {
+                                if ui.button(*label).on_hover_text(*tip).clicked() {
+                                    picked = Some(*code);
+                                }
                             }
-                            if ui.button(if f { "Unfavorite" } else { "Favorite" }).on_hover_text("Favorites are listed at the top of the sidebar").clicked() {
-                                toggle_fav = Some(id.to_string());
-                            }
+                        }
+                        let id = self.current.clone().unwrap_or_default();
+                        match picked {
+                            Some(0) => toggle_fav = Some(id),
+                            Some(1) => toggle_muted = Some(id),
+                            Some(2) => open_notif = Some(id),
+                            Some(3) => ask_leave = Some(false),
+                            Some(4) => ask_leave = Some(true),
+                            _ => {}
                         }
                         if cur.is_some() && ui.button("Pinned").on_hover_text("Pinned messages in this channel").clicked() {
                             open_pinned = true;

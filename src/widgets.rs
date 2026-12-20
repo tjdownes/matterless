@@ -88,7 +88,15 @@ pub(crate) fn new_messages_line(ui: &mut egui::Ui) {
 
 pub(crate) fn field(ui: &mut egui::Ui, label: &str, text: &mut String, password: bool) -> egui::Response {
     ui.label(RichText::new(label).size(12.0).color(pal().muted));
-    let r = ui.add(egui::TextEdit::singleline(text).id_salt(label).password(password).desired_width(f32::INFINITY).margin(Margin::symmetric(12, 11)));
+    // an outline and the raised colour: in the light theme the page colour was the box's colour, so the box could not be seen at all
+    let r = ui
+        .scope(|ui| {
+            let v = ui.visuals_mut();
+            v.extreme_bg_color = pal().panel;
+            v.widgets.inactive.bg_stroke = Stroke::new(1.0, pal().border);
+            ui.add(egui::TextEdit::singleline(text).id_salt(label).password(password).desired_width(f32::INFINITY).margin(Margin::symmetric(12, 11)))
+        })
+        .inner;
     ui.add_space(8.0);
     r
 }

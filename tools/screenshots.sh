@@ -10,7 +10,7 @@ cargo build --quiet
 scratch=$(mktemp -d)
 trap 'rm -rf "$scratch"' EXIT
 for theme in dark light; do
-  for scene in main settings saved admin thread switcher picker splash login; do
+  for scene in main rich rich2 rich3 settings saved admin thread switcher picker splash login; do
     HOME="$scratch" MATTERLESS_NO_KEYCHAIN=1 MATTERLESS_THEME=$theme MATTERLESS_SCREENSHOT_SCENE=$scene \
       MATTERLESS_SCREENSHOT="$out/$scene-$theme.png" MATTERLESS_SCREENSHOT_SCALE=1 timeout 30 ./target/debug/matterless
   done

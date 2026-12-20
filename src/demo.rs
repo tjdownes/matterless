@@ -26,7 +26,7 @@ pub const MAIN: &str = "c-engineering";
 pub const ROOT: &str = "p-thread";
 const CHART: &str = "f-chart";
 
-pub const SCENES: [&str; 9] = ["main", "settings", "saved", "admin", "thread", "switcher", "picker", "splash", "login"];
+pub const SCENES: [&str; 12] = ["main", "rich", "rich2", "rich3", "settings", "saved", "admin", "thread", "switcher", "picker", "splash", "login"];
 
 /// What `MATTERLESS_SCREENSHOT*` asked for.
 #[derive(Debug, PartialEq)]
@@ -180,7 +180,7 @@ impl crate::App {
             }
             _ => {
                 self.last_channels.insert(team_id().into(), MAIN.into());
-                for e in events() {
+                for e in events(scene) {
                     tx.try_send(e).expect("the queue holds the fixtures");
                 }
             }
@@ -414,7 +414,7 @@ pub fn chart() -> Rgba {
 }
 
 /// Everything the app needs to look like a signed-in session, in the order the worker would send it.
-pub fn events() -> Vec<Evt> {
+pub fn events(scene: &str) -> Vec<Evt> {
     vec![
         Evt::Me(me()),
         Evt::Teams(teams()),
@@ -425,7 +425,8 @@ pub fn events() -> Vec<Evt> {
         Evt::Statuses(statuses()),
         Evt::Flags(Ok(vec!["p-s1".into(), "p-s2".into(), "p-s3".into()])),
         Evt::Picture(Key::Picture(CHART.into()), Some(chart())),
-        Evt::Posts(MAIN.into(), posts()),
+        // the "rich" scenes end the channel at the first posts, so the code, table, card and picture are in view instead of scrolled away
+        Evt::Posts(MAIN.into(), posts().into_iter().take(match scene { "rich" => 8, "rich2" => 10, "rich3" => 14, _ => usize::MAX }).collect()),
     ]
 }
 
