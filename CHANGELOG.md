@@ -4,6 +4,9 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+### Changed (animated custom emoji)
+- Animated custom emoji (GIF, animated WebP) now play in the picker and on reaction chips (the first 40 frames of each; about 32 animations are kept in memory, never dropping one that is on screen).
+
 ### Fixed (owner feedback, round 4)
 - **WebP custom emoji** (most of the ones that showed "…") now load, and link preview pictures and other attached-style pictures may be WebP too (an animated WebP shows its first frame). Adds the `image-webp` crate (MIT/Apache-2.0) through the `image` crate's `webp` feature.
 - **Link/YouTube pictures through the server's image proxy**: a server that answers "Requested image url cannot be parsed" gets the same request written two more ways before giving up (the web app's form first); `MATTERLESS_DEBUG=1` shows which.

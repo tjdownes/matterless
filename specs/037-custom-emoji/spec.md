@@ -21,6 +21,6 @@
 ## Decisions and limits
 
 - **Message text**: custom emoji stay `:name:` text. The egui markdown renderer has no inline images, and `markdown::emoji_outside_code` (fuzzed) turns text into text; a picture would need a second layout path. Not done.
-- **Animated GIF**: shown as their first frame (the `gif` feature of `image` is on since spec 038); they do not animate. Follow-up if wanted: animate them like attached GIFs, with care for the repaint cost of many on screen.
+- **Animated GIF/WebP**: they play (picker and chips): `media::decode_emoji` keeps up to 40 frames, each shrunk to 64 px; `custom_emoji::State` keeps at most 32 animations (`MAX_ANIMATED`), picks the frame by the clock (`texture_at`) and asks the app for a repaint when the next frame is due (`take_repaint`). Not animated: custom emoji in message text (they stay `:name:`).
 - The quick bar and the recent list offer standard emoji only (`recent::top`).
 - Not verified: behaviour against a real server, the look of chips and the picker, GIF emoji on screen.
