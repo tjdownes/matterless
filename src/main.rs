@@ -2716,10 +2716,10 @@ impl App {
     }
 
     fn sign_out(&mut self) {
-        let failed = self.wipe_drafts(); // signing out on purpose leaves no unsent text on the disk (a session that the server ended keeps it)
-        // an explicit sign-out forgets the search history too
+        // an explicit sign-out forgets the search history too (before the save inside `wipe_drafts`, so the file loses it as well)
         self.recent_searches.clear();
         self.recent_owner.clear();
+        let failed = self.wipe_drafts(); // signing out on purpose leaves no unsent text on the disk (a session that the server ended keeps it)
         self.sign_out_keeping(false);
         if failed.is_some() {
             self.status = failed.unwrap_or_default();
