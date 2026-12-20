@@ -95,6 +95,9 @@ impl App {
         }
         if let Ok(ids) = result {
             self.fav.loaded = true;
+            if self.cats.active() {
+                return; // the Favorites category says which channels are favorites
+            }
             merge_favs(&mut self.fav.favs, &self.fav.touched, ids);
         }
     }
@@ -105,6 +108,9 @@ impl App {
         let me = self.my_id().to_string();
         if me.is_empty() || self.fav.busy.contains(&key) || safe_id(&id).is_err() {
             return;
+        }
+        if self.cats.active() && self.cats_toggle_favorite(&id) {
+            return; // the server's Favorites category is the one source of truth (it keeps the preference in step)
         }
         let on = !self.fav.favs.contains(&id);
         self.fav.busy.insert(key);
