@@ -86,9 +86,12 @@ fn app_with(ctx: &egui::Context, posts: usize) -> App {
 
 fn input(t: f64, width: f32) -> egui::RawInput {
     let mut i = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(width, 800.0))), time: Some(t), ..Default::default() };
-    i.focused = true;
+    i.focused = FOCUSED.load(std::sync::atomic::Ordering::Relaxed);
     i
 }
+
+/// Whether the headless window has the keyboard focus (a focused text box blinks its cursor, which asks for a repaint twice a second).
+static FOCUSED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 
 /// One frame at this window width: layout (`main_ui`) plus tessellation, in milliseconds.
 fn frame(ctx: &egui::Context, app: &mut App, t: f64, width: f32) -> f64 {
@@ -219,4 +222,563 @@ fn sidebar_paints_only_nearby_rows() {
     };
     let (small, big) = (shapes(0), shapes(3000));
     assert!(big < small + 40, "{small} shapes with 800 channels, {big} with 3800");
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------
+// Second audit (2026-12-21): scenes, dialogs, composer, motion, burn/priority, events, memory, startup. All `#[ignore]`d measurements.
+// ---------------------------------------------------------------------------------------------------------------------------------
+
+use std::time::Duration;
+
+/// A frame with input events; returns (milliseconds, the shortest repaint delay egui reported).
+fn frame_ev(ctx: &egui::Context, app: &mut App, t: f64, width: f32, events: Vec<egui::Event>) -> (f64, Duration) {
+    let t0 = Instant::now();
+    let mut i = input(t, width);
+    i.events = events;
+    let mut out = ctx.run_ui(i, |ui| app.main_ui(ui));
+    out.textures_delta.clear();
+    let delay = out.viewport_output.values().map(|v| v.repaint_delay).min().unwrap_or(Duration::MAX);
+    SHAPES.store(out.shapes.len(), std::sync::atomic::Ordering::Relaxed);
+    let _ = ctx.tessellate(out.shapes, out.pixels_per_point);
+    (t0.elapsed().as_secs_f64() * 1e3, delay)
+}
+
+/// Shapes the last `frame_ev` painted (proof that a dialog really drew).
+static SHAPES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+fn stats(v: &[f64]) -> String {
+    format!("median {:.2} max {:.2}", median(v.to_vec()), v.iter().cloned().fold(0.0, f64::max))
+}
+
+/// Resident set size of this process in MB (macOS `ps`; no unsafe code needed).
+fn rss_mb() -> f64 {
+    let out = std::process::Command::new("ps").args(["-o", "rss=", "-p", &std::process::id().to_string()]).output().unwrap();
+    String::from_utf8_lossy(&out.stdout).trim().parse::<f64>().unwrap_or(0.0) / 1024.0
+}
+
+fn many_channels(app: &mut App, from: usize, to: usize) {
+    for n in from..to {
+        app.channels.push(serde_json::from_value(serde_json::json!({"id": id("x", n), "display_name": format!("Extra {n}"), "name": format!("ex{n}"), "type": "O"})).unwrap());
+    }
+}
+
+/// Every demo scene, headless for 3 simulated seconds at 60 Hz, once with the window focused and once without: cost of the frames that
+/// open it, steady cost, and the repaint egui asks for after 2.2 s. Unfocused, nothing may ask (except `ALLOWED_BUSY`); focused, a text box
+/// may blink its cursor (a wake-up twice a second) but must not ask for continuous frames (median delay under 50 ms).
+#[test]
+#[ignore = "measurement, run by hand (see docs/audits/README.md)"]
+fn perf_scenes_idle() {
+    const ALLOWED_BUSY: [(&str, &str); 2] = [("splash", "the boot splash animates until the sign-in answers"), ("priority2", "a burn-on-read countdown ticks once a second")];
+    let mut bad = vec![];
+    for scene in demo::SCENES {
+        let mut line = format!("scene {scene:<12}");
+        for focused in [true, false] {
+            FOCUSED.store(focused, std::sync::atomic::Ordering::Relaxed);
+            let ctx = egui::Context::default();
+            let mut app = App::new(ctx.clone(), Default::default(), Some(demo::Run::for_scene(scene)));
+            let (mut t, mut first, mut open, mut steady_ms, mut delays) = (0.0f64, 0.0, 0.0f64, vec![], vec![]);
+            for k in 0..180 {
+                t += 1.0 / 60.0;
+                let (ms, d) = frame_ev(&ctx, &mut app, t, 1280.0, vec![]);
+                app.demo_tick(&ctx);
+                if k == 0 {
+                    first = ms;
+                }
+                if (7..13).contains(&k) {
+                    open = open.max(ms);
+                }
+                if k >= 132 {
+                    steady_ms.push(ms);
+                    delays.push(d);
+                }
+            }
+            delays.sort();
+            let (min, med) = (delays[0], delays[delays.len() / 2]);
+            let verdict = if min >= Duration::from_secs(3600) { "none".to_string() } else if med < Duration::from_millis(50) { format!("CONTINUOUS (median delay {med:?})") } else { format!("wake-ups only (median delay {med:?})") };
+            if focused {
+                line += &format!(" first {first:5.1} ms, opening {open:4.1} ms, steady {:.2} ms; focused: {verdict}", median(steady_ms));
+            } else {
+                line += &format!("; unfocused: {verdict}");
+            }
+            let allowed = ALLOWED_BUSY.iter().any(|(s, _)| *s == scene);
+            if !allowed && ((focused && verdict.starts_with("CONT")) || (!focused && min < Duration::from_secs(3600))) {
+                bad.push(format!("{scene} (focused={focused})"));
+            }
+        }
+        println!("{line}");
+    }
+    FOCUSED.store(true, std::sync::atomic::Ordering::Relaxed);
+    assert!(bad.is_empty(), "scenes that keep asking for repaints when idle: {bad:?}");
+}
+
+/// Large dialogs on top of a 500-post channel with 800 sidebar rows: first frame after opening, first frame with the data, steady frames.
+fn dialog(name: &str, setup: impl FnOnce(&mut App), answer: impl Fn(&mut App, Cmd)) {
+    let ctx = egui::Context::default();
+    let mut app = app_with(&ctx, 500);
+    let mut t = 1.0;
+    let base = steady(&ctx, &mut app, &mut t, 20);
+    let (tx, rx) = std::sync::mpsc::channel();
+    app.tx = tx;
+    setup(&mut app);
+    t += 0.016;
+    let open = frame_ev(&ctx, &mut app, t, 1280.0, vec![]).0;
+    let mut cmds = 0;
+    for _ in 0..4 {
+        t += 0.3; // past the typing pause of the search boxes
+        frame_ev(&ctx, &mut app, t, 1280.0, vec![]);
+        while let Ok(c) = rx.try_recv() {
+            cmds += 1;
+            answer(&mut app, c);
+        }
+    }
+    t += 0.016;
+    let with_data = frame_ev(&ctx, &mut app, t, 1280.0, vec![]).0;
+    let ms: Vec<f64> = (0..40).map(|_| { t += 0.016; frame_ev(&ctx, &mut app, t, 1280.0, vec![]).0 }).collect();
+    let len = ctx.data(|d| d.len());
+    println!("dialog {name:<28} base {base:.2} | opening frame {open:6.1} | first frame with data {with_data:6.1} | steady {} | commands sent {cmds} | egui temp entries {len} | shapes {}", stats(&ms), SHAPES.load(std::sync::atomic::Ordering::Relaxed));
+}
+
+#[test]
+#[ignore = "measurement, run by hand (see docs/audits/README.md)"]
+fn perf_dialogs() {
+    let none = |_: &mut App, _: Cmd| {};
+    dialog("none (baseline)", |_| {}, none);
+    dialog("settings", |a| a.settings_open = Some(settings::Tab::default()), none);
+    dialog(
+        "admin console",
+        |a| {
+            a.on_admin_access(0, Ok(admin::Access::from_roles(&["system_admin".to_string()], &serde_json::json!([]))));
+            a.open_admin();
+        },
+        none,
+    );
+    dialog(
+        "saved, 500 posts",
+        |a| {
+            a.open_saved();
+            let team = a.team_id().unwrap().to_string();
+            let ch = id("c", 1);
+            for page in 0..5u32 {
+                let posts = (0..100).map(|i| serde_json::from_value(post_json(i + page as usize * 100, &ch, 50, "", false)).unwrap()).collect();
+                a.on_saved_list(team.clone(), page, Ok(posts));
+            }
+        },
+        none,
+    );
+    dialog(
+        "browse channels, 1000",
+        |a| a.open_chans(),
+        |a, c| {
+            if let Cmd::BrowseChannels { team, term } = c {
+                let list = (0..1000).map(|n| serde_json::from_value(serde_json::json!({"id": id("b", n), "display_name": format!("Browse {n}"), "name": format!("br{n}"), "type": "O", "purpose": format!("About {n}")})).unwrap()).collect();
+                a.on_browse(team, term, Ok(list));
+            }
+        },
+    );
+    dialog(
+        "dm window, 50 results",
+        |a| a.open_dm_with("us".into()),
+        |a, c| {
+            if let Cmd::DmSearch { seq, .. } = c {
+                let list = (0..50).map(|n| serde_json::from_value(serde_json::json!({"id": id("u", 100 + n), "username": format!("person{n}"), "first_name": "Person", "last_name": format!("N{n}")})).unwrap()).collect();
+                a.on_dm_people(seq, Ok(list));
+            }
+        },
+    );
+    dialog(
+        "switcher, 3500 channels",
+        |a| {
+            many_channels(a, 300, 3000);
+            a.switcher = Some(Switcher::default());
+        },
+        none,
+    );
+    dialog(
+        "switcher, query 'e'",
+        |a| {
+            many_channels(a, 300, 3000);
+            a.switcher = Some(Switcher { query: "e".into(), ..Default::default() });
+        },
+        none,
+    );
+    dialog("emoji picker", |a| a.picker = Some((PickFor::Box { thread: false }, String::new(), true)), none);
+    dialog(
+        "details, 500 members offered",
+        |a| {
+            a.open_details();
+            let users = (0..500).map(|n| serde_json::from_value(serde_json::json!({"id": id("u", n), "username": format!("user{n}"), "first_name": "U", "last_name": format!("{n}")})).unwrap()).collect();
+            a.demo_details(users);
+        },
+        none,
+    );
+}
+
+fn card(n: u64, up: attach::Up, thumb: Option<egui::TextureHandle>) -> attach::Att {
+    attach::Att { path: format!("/nonexistent/file{n}.png").into(), name: format!("file{n}.png"), size: 250_000, uid: 9000 + n, channel: id("c", 1), up, since: Some(Instant::now()), attempt: 1, thumb }
+}
+
+/// Composer with 5 attachment cards (3 done, 2 uploading) and the formatting bar toggled; motion on and off.
+#[test]
+#[ignore = "measurement, run by hand (see docs/audits/README.md)"]
+fn perf_composer() {
+    for reduce in [false, true] {
+        for cards in [0usize, 5] {
+            let ctx = egui::Context::default();
+            let mut app = app_with(&ctx, 500);
+            app.settings.reduce_motion = reduce;
+            app.settings.format_bar = false;
+            if cards > 0 {
+                for n in 0..5u64 {
+                    let up = if n < 3 { attach::Up::Done(format!("fid{n}")) } else { attach::Up::Uploading };
+                    let thumb = (n % 2 == 0).then(|| texture(&ctx, &format!("th{n}"), 64));
+                    app.attachments.push(card(n, up, thumb));
+                }
+            }
+            let mut t = 1.0;
+            let base = steady(&ctx, &mut app, &mut t, 20);
+            let (_, d) = frame_ev(&ctx, &mut app, t + 0.016, 1280.0, vec![]);
+            t += 0.016;
+            app.settings.format_bar = true;
+            let tog: Vec<f64> = (0..30).map(|_| { t += 1.0 / 60.0; frame_ev(&ctx, &mut app, t, 1280.0, vec![]).0 }).collect();
+            let (_, after) = frame_ev(&ctx, &mut app, t + 1.0, 1280.0, vec![]);
+            println!("composer reduce_motion={reduce} cards={cards}: steady {base:.2} ms; repaint delay while cards idle {d:?}; format bar toggle 30 frames {}; repaint delay 1 s after {after:?}", stats(&tog));
+        }
+    }
+}
+
+/// Transitions: per frame cost with motion on or off while a dialog opens, a channel switches and the thread panel opens; temp-state sizes.
+#[test]
+#[ignore = "measurement, run by hand (see docs/audits/README.md)"]
+fn perf_motion() {
+    for reduce in [false, true] {
+        let ctx = egui::Context::default();
+        let mut app = app_with(&ctx, 500);
+        app.settings.reduce_motion = reduce;
+        let mut t = 1.0;
+        let base = steady(&ctx, &mut app, &mut t, 30);
+        let n0 = ctx.data(|d| d.len());
+        // hover sweep over the sidebar rows and the message list
+        let mut sweep = vec![];
+        for k in 0..120 {
+            t += 1.0 / 60.0;
+            let p = if k < 60 { egui::pos2(150.0, 80.0 + k as f32 * 11.0) } else { egui::pos2(700.0, 60.0 + (k - 60) as f32 * 11.0) };
+            sweep.push(frame_ev(&ctx, &mut app, t, 1280.0, vec![egui::Event::PointerMoved(p)]).0);
+        }
+        let n1 = ctx.data(|d| d.len());
+        // channel switch (the content fades in): 20 frames
+        app.open_channel(id("c", 2));
+        app.posts = (0..500).map(|i| serde_json::from_value(post_json(i, &id("c", 2), 50, "", false)).unwrap()).collect();
+        app.history_known = true;
+        let sw: Vec<f64> = (0..20).map(|_| { t += 1.0 / 60.0; frame_ev(&ctx, &mut app, t, 1280.0, vec![]).0 }).collect();
+        // thread panel opens (slides/fades)
+        thread_panel(&mut app, 200);
+        let th: Vec<f64> = (0..20).map(|_| { t += 1.0 / 60.0; frame_ev(&ctx, &mut app, t, 1280.0, vec![]).0 }).collect();
+        // a live post arrives (fresh row fade)
+        let mut live = vec![];
+        for k in 0..10 {
+            t += 1.0 / 60.0;
+            if k == 2 {
+                app.events.send(Evt::PostedLive(serde_json::from_value(post_json(900, &id("c", 2), 50, "", false)).unwrap(), "O".into()));
+            }
+            live.push(frame_ev(&ctx, &mut app, t, 1280.0, vec![]).0);
+        }
+        let n2 = ctx.data(|d| d.len());
+        println!("motion reduce={reduce}: steady {base:.2} | hover sweep {} | channel switch 20 frames {} | thread open 20 frames {} | live post 10 frames {} | egui temp entries idle {n0}, after hover sweep {n1}, at the end {n2}", stats(&sweep), stats(&sw), stats(&th), stats(&live));
+    }
+}
+
+/// Sidebar with 500 DMs whose avatars are not loaded yet: requests per frame, then presence polling over 5 simulated minutes.
+#[test]
+#[ignore = "measurement, run by hand (see docs/audits/README.md)"]
+fn perf_sidebar_dms() {
+    let ctx = egui::Context::default();
+    let mut app = app_with(&ctx, 0);
+    app.current = None;
+    app.avatars.clear();
+    let (tx, rx) = std::sync::mpsc::channel();
+    app.tx = tx;
+    let mut t = 1.0;
+    let mut per_frame = vec![];
+    let mut ms = vec![];
+    for _ in 0..30 {
+        t += 1.0 / 60.0;
+        ms.push(frame_ev(&ctx, &mut app, t, 1280.0, vec![]).0);
+        per_frame.push(rx.try_iter().count());
+    }
+    println!("sidebar 500 DMs, no avatars loaded: frame {}; commands per frame (first 30 frames) {per_frame:?}; avatars wanted now {}", stats(&ms), app.avatars.len());
+    // five simulated minutes at 1 frame/s
+    let mut cmds = 0;
+    let mut statuses = 0;
+    for _ in 0..300 {
+        t += 1.0;
+        frame_ev(&ctx, &mut app, t, 1280.0, vec![]);
+        for c in rx.try_iter() {
+            cmds += 1;
+            statuses += matches!(c, Cmd::Statuses(_)) as usize;
+        }
+    }
+    println!("sidebar idle 300 s: {cmds} commands, of which presence polls {statuses}");
+    // scrolled: avatar requests per scroll step
+    let mut asked = 0;
+    for k in 0..40 {
+        t += 1.0 / 60.0;
+        frame_ev(&ctx, &mut app, t, 1280.0, vec![egui::Event::PointerMoved(egui::pos2(150.0, 300.0)), egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: vec2(0.0, -120.0 - k as f32), phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Unknown, modifiers: Default::default() }]);
+        asked += rx.try_iter().count();
+    }
+    println!("sidebar scrolled through 40 steps: {asked} commands, wanted avatars {}", app.avatars.len());
+}
+
+/// 1000 posts that all carry a priority label, acknowledgements and (a quarter) burn-on-read; 250 timers; the sweep itself.
+#[test]
+#[ignore = "measurement, run by hand (see docs/audits/README.md)"]
+fn perf_priority_burn() {
+    let ctx = egui::Context::default();
+    let mut app = app_with(&ctx, 0);
+    let ch = id("c", 1);
+    let me = app.my_id().to_string();
+    let mut posts = vec![];
+    for i in 0..1000 {
+        let mut v = post_json(i, &ch, 50, "", false);
+        let acks: Vec<_> = (0..(i % 20)).map(|k| serde_json::json!({"user_id": id("u", k), "post_id": id("p", i), "acknowledged_at": 1_700_000_000_000i64})).collect();
+        v["metadata"]["priority"] = serde_json::json!({"priority": if i % 2 == 0 { "urgent" } else { "important" }, "requested_ack": true, "persistent_notifications": i % 3 == 0});
+        v["metadata"]["acknowledgements"] = serde_json::json!(acks);
+        if i % 4 == 0 {
+            v["type"] = "burn_on_read".into();
+            v["metadata"]["expire_at"] = 1_700_000_900_000i64.into();
+        }
+        posts.push(serde_json::from_value::<api::Post>(v).unwrap());
+    }
+    for (n, p) in posts.iter().enumerate() {
+        if n % 8 == 0 {
+            app.burns.insert(p.id.clone(), priority::Deadline::after_ms(600_000));
+        }
+    }
+    for p in &mut posts {
+        priority::seal_if_burn(p, &me, &app.burns);
+    }
+    app.posts = posts;
+    app.history_known = true;
+    let mut t = 1.0;
+    let base = steady(&ctx, &mut app, &mut t, 30);
+    let t0 = Instant::now();
+    for _ in 0..1000 {
+        app.sweep_burns(&ctx);
+    }
+    let sweep = t0.elapsed().as_secs_f64() * 1e3 / 1000.0;
+    let (_, d) = frame_ev(&ctx, &mut app, t + 0.016, 1280.0, vec![]);
+    println!("1000 priority/ack posts, 250 burn-on-read, {} timers: steady frame {base:.2} ms; sweep_burns {sweep:.4} ms per call; repaint delay {d:?}", app.burns.len());
+    app.posts.clear();
+    let mut plain = app_with(&ctx, 1000);
+    let mut t2 = 1.0;
+    println!("same, 1000 plain posts: {:.2} ms", steady(&ctx, &mut plain, &mut t2, 30));
+}
+
+/// Saved window: typing a filter over 500 posts.
+#[test]
+#[ignore = "measurement, run by hand (see docs/audits/README.md)"]
+fn perf_saved_filter() {
+    let ctx = egui::Context::default();
+    let mut app = app_with(&ctx, 20);
+    app.open_saved();
+    let team = app.team_id().unwrap().to_string();
+    let ch = id("c", 1);
+    for page in 0..5u32 {
+        let posts = (0..100).map(|i| serde_json::from_value(post_json(i + page as usize * 100, &ch, 50, "", false)).unwrap()).collect();
+        app.on_saved_list(team.clone(), page, Ok(posts));
+    }
+    let mut t = 1.0;
+    let calm = steady(&ctx, &mut app, &mut t, 20);
+    let mut typed = vec![];
+    for c in "message report".chars() {
+        t += 0.016;
+        typed.push(frame_ev(&ctx, &mut app, t, 1280.0, vec![egui::Event::Text(c.to_string())]).0);
+    }
+    println!("saved, 500 posts: steady {calm:.2} ms; 14 frames that each type one letter: {} (first {:.2})", stats(&typed), typed[0]);
+}
+
+/// 10 000 posted events through the same queue the WebSocket thread uses, drained in one go per 4000.
+#[test]
+#[ignore = "measurement, run by hand (see docs/audits/README.md)"]
+fn perf_events() {
+    let ctx = egui::Context::default();
+    let mut app = app_with(&ctx, 500);
+    app.alerts = false; // no desktop notifications from a test
+    app.post_cap = MAX_POSTS; // the app's own cap while a channel is simply open (the other benchmarks lift it)
+    let mut t = 1.0;
+    steady(&ctx, &mut app, &mut t, 10);
+    let before = rss_mb();
+    let mut drain = Duration::ZERO;
+    let mut n = 0usize;
+    for batch in 0..10 {
+        for k in 0..1000 {
+            n += 1;
+            // half the events go to the open channel, half to the other 799 channels (unread counters)
+            let ch = if k % 2 == 0 { id("c", 1) } else if k % 4 == 1 { id("c", (n % 299) + 1) } else { id("d", n % 500) };
+            let mut v = post_json(1000 + n, &ch, 50, "", false);
+            v["id"] = format!("{:0>26}", format!("live{n}")).into();
+            app.events.send(Evt::PostedLive(serde_json::from_value(v).unwrap(), "O".into()));
+        }
+        let t0 = Instant::now();
+        app.drain();
+        drain += t0.elapsed();
+        t += 0.016;
+        let (ms, _) = frame_ev(&ctx, &mut app, t, 1280.0, vec![]);
+        if batch == 0 || batch == 9 {
+            println!("after {n} events: frame {ms:.2} ms, posts held {}", app.posts.len());
+        }
+    }
+    // a busy channel: one event per frame, 600 frames
+    let mut one = vec![];
+    for k in 0..600usize {
+        let mut v = post_json(20_000 + k, &id("c", 1), 50, "", false);
+        v["id"] = format!("{:0>26}", format!("busy{k}")).into();
+        app.events.send(Evt::PostedLive(serde_json::from_value(v).unwrap(), "O".into()));
+        t += 0.016;
+        one.push(frame_ev(&ctx, &mut app, t, 1280.0, vec![]).0);
+    }
+    println!("busy channel, one new message per frame for 600 frames: {} ms/frame", stats(&one));
+    println!("10000 PostedLive events: drain {:.1} ms total = {:.1} microseconds per event; posts held {}; rss {before:.0} -> {:.0} MB", drain.as_secs_f64() * 1e3, drain.as_secs_f64() * 1e6 / n as f64, app.posts.len(), rss_mb());
+}
+
+/// Process size at each step of the large demo: 10 000 posts, 800 + 2700 channels, 500 DMs, 300 avatars.
+#[test]
+#[ignore = "measurement, run by hand (see docs/audits/README.md)"]
+fn perf_memory() {
+    let start = rss_mb();
+    let ctx = egui::Context::default();
+    let mut app = app_with(&ctx, 10_000);
+    many_channels(&mut app, 300, 3000);
+    let built = rss_mb();
+    let mut t = 1.0;
+    let cold = frame_ev(&ctx, &mut app, t, 1280.0, vec![]).0;
+    let first = rss_mb();
+    for _ in 0..60 {
+        t += 0.016;
+        frame_ev(&ctx, &mut app, t, 1280.0, vec![]);
+    }
+    println!("rss: start {start:.0} MB, data built {built:.0}, after cold frame ({cold:.0} ms) {first:.0}, after 60 frames {:.0}", rss_mb());
+    app.posts.truncate(500);
+    app.row_heights = Default::default();
+    for _ in 0..30 {
+        t += 0.016;
+        frame_ev(&ctx, &mut app, t, 1280.0, vec![]);
+    }
+    println!("rss after cutting back to 500 posts: {:.0} MB (the allocator may keep freed blocks)", rss_mb());
+}
+
+/// Start-up: App::new, the first login frame, the splash, and the first frame of the signed-in window.
+#[test]
+#[ignore = "measurement, run by hand (see docs/audits/README.md)"]
+fn perf_startup() {
+    for run in 0..4 {
+        let ctx = egui::Context::default();
+        let t0 = Instant::now();
+        let mut app = App::new(ctx.clone(), Default::default(), None);
+        let new = t0.elapsed().as_secs_f64() * 1e3;
+        let login = frame_ev(&ctx, &mut app, 0.1, 1280.0, vec![]).0;
+        app.boot = boot::Boot::new(true);
+        let splash: Vec<f64> = (0..20).map(|k| frame_ev(&ctx, &mut app, 0.2 + k as f64 / 60.0, 1280.0, vec![]).0).collect();
+        // the demo's own signed-in session (a realistic first main frame: 12 people, 20 channels, 35 posts)
+        let t1 = Instant::now();
+        let mut demo = App::new(ctx.clone(), Default::default(), Some(demo::Run::for_scene("main")));
+        let demo_new = t1.elapsed().as_secs_f64() * 1e3;
+        let main_first = frame_ev(&ctx, &mut demo, 1.0, 1280.0, vec![]).0;
+        let main_second = frame_ev(&ctx, &mut demo, 1.016, 1280.0, vec![]).0;
+        // the big signed-in window (800 sidebar rows, 500 posts) from a cold App
+        let ctx2 = egui::Context::default();
+        let mut big = app_with(&ctx2, 500);
+        let big_first = frame_ev(&ctx2, &mut big, 1.0, 1280.0, vec![]).0;
+        println!("run {run}: App::new {new:.1} ms, first login frame {login:.1} ms, splash frames {}, demo App::new {demo_new:.1} ms, demo first main frame {main_first:.1} then {main_second:.1} ms, large first main frame {big_first:.1} ms", stats(&splash));
+    }
+}
+
+/// Commands the app sends for one channel switch (counted from its own queue; nothing reaches a server) and while it then sits idle.
+#[test]
+#[ignore = "measurement, run by hand (see docs/audits/README.md)"]
+fn perf_switch_requests() {
+    let ctx = egui::Context::default();
+    let mut app = app_with(&ctx, 500);
+    let mut t = 1.0;
+    steady(&ctx, &mut app, &mut t, 10);
+    let (tx, rx) = std::sync::mpsc::channel();
+    app.tx = tx;
+    app.open_channel(id("c", 2));
+    let mut by_frame = vec![];
+    for _ in 0..30 {
+        t += 1.0 / 60.0;
+        frame_ev(&ctx, &mut app, t, 1280.0, vec![]);
+        by_frame.push(rx.try_iter().count());
+    }
+    println!("channel switch: commands per frame over 30 frames {by_frame:?}");
+    let mut idle = 0;
+    for _ in 0..600 {
+        t += 1.0;
+        frame_ev(&ctx, &mut app, t, 1280.0, vec![]);
+        idle += rx.try_iter().count();
+    }
+    println!("then 10 simulated minutes idle (1 frame a second): {idle} commands");
+}
+
+/// How many rows the first frame of a freshly opened channel lays out (rows with no remembered height are never culled).
+#[test]
+#[ignore = "measurement, run by hand (see docs/audits/README.md)"]
+fn perf_cold_rows() {
+    for posts in [500usize, 2000] {
+        let ctx = egui::Context::default();
+        let mut app = app_with(&ctx, posts);
+        let ms = frame(&ctx, &mut app, 1.0, 1280.0);
+        let first = app.row_heights.laid;
+        let ms2 = frame(&ctx, &mut app, 1.016, 1280.0);
+        println!("cold channel of {posts} posts: first frame {ms:.1} ms laid out {first} rows; second {ms2:.1} ms laid out {}", app.row_heights.laid);
+    }
+}
+
+/// egui keeps per-widget "temp" state in one map that it never trims: does it grow with every channel visited?
+#[test]
+#[ignore = "measurement, run by hand (see docs/audits/README.md)"]
+fn perf_state_growth() {
+    let ctx = egui::Context::default();
+    let mut app = app_with(&ctx, 500);
+    let mut t = 1.0;
+    steady(&ctx, &mut app, &mut t, 10);
+    let mut line = format!("egui temp entries: start {}", ctx.data(|d| d.len()));
+    for n in 2..202usize {
+        app.open_channel(id("c", n));
+        app.posts = (0..500).map(|i| serde_json::from_value(post_json(i + n * 1000, &id("c", n), 50, "", false)).unwrap()).collect();
+        for _ in 0..6 {
+            t += 0.016;
+            frame_ev(&ctx, &mut app, t, 1280.0, vec![]);
+        }
+        if [2, 3, 11, 41, 101, 201].contains(&n) {
+            line += &format!(" | after {} channels {} (rss {:.0} MB)", n - 1, ctx.data(|d| d.len()), rss_mb());
+        }
+    }
+    println!("{line}");
+}
+
+/// Which post shape leaves the most egui state behind (500 posts of one shape each, a second channel visited after the first).
+#[test]
+#[ignore = "measurement, run by hand (see docs/audits/README.md)"]
+fn perf_state_by_shape() {
+    let names = ["plain", "long paragraph", "code block", "table", "mention+link+emoji codes", "unicode emoji", "bullet list", "image attachment", "pdf attachment", "reactions"];
+    for (k, shape) in names.iter().enumerate() {
+        let ctx = egui::Context::default();
+        let mut app = app_with(&ctx, 0);
+        let mut t = 1.0;
+        let mut counts = vec![];
+        for n in 1..4usize {
+            app.open_channel(id("c", n));
+            app.posts = (0..500).map(|i| serde_json::from_value(post_json(i * 10 + k + n * 10_000, &id("c", n), 50, "", false)).unwrap()).collect();
+            app.history_known = true;
+            for _ in 0..6 {
+                t += 0.016;
+                frame_ev(&ctx, &mut app, t, 1280.0, vec![]);
+            }
+            counts.push(ctx.data(|d| d.len()));
+        }
+        if k == 0 {
+            println!("types after 3 plain channels: f32 {}, bool {}, u64 {}, f64 {}, (u64,f64) {}, (u64,String) {}, String {}, usize {}, egui::Vec2 {}, egui::Rect {}", ctx.data(|d| d.count::<f32>()), ctx.data(|d| d.count::<bool>()), ctx.data(|d| d.count::<u64>()), ctx.data(|d| d.count::<f64>()), ctx.data(|d| d.count::<(u64, f64)>()), ctx.data(|d| d.count::<(u64, String)>()), ctx.data(|d| d.count::<String>()), ctx.data(|d| d.count::<usize>()), ctx.data(|d| d.count::<egui::Vec2>()), ctx.data(|d| d.count::<egui::Rect>()));
+        }
+        println!("shape {:<26} temp entries after channel 1, 2, 3: {counts:?}", shape);
+    }
 }
