@@ -509,6 +509,9 @@ struct App {
     /// Fingerprint of the draft texts at the last `sync_drafts` (None: sync on the next call).
     drafts_fp: Option<u64>,
     recent_saved_at: f64,
+    /// Settings changed by a live preference event and not yet written, and when the last such write went (see `flush_prefs`).
+    prefs_dirty: bool,
+    prefs_saved_at: f64,
     /// Presence of the people I have direct messages with (and anyone the server tells us about, bounded), and when I last asked.
     presence: HashMap<String, Presence>,
     presence_asked: f64,
@@ -887,6 +890,8 @@ impl App {
             recent_dirty: false,
             drafts_fp: None,
             recent_saved_at: -100.0,
+            prefs_dirty: false,
+            prefs_saved_at: -100.0,
             my_status_set: None,
             cstat: CStatState::default(),
             presence: HashMap::new(),
@@ -975,6 +980,7 @@ impl App {
     /// `keep_saved`: leave the saved sign-in in place (a personal access token that the server rejected may only be a hiccup, and
     /// Mattermost shows a token only once).
     fn sign_out_keeping(&mut self, keep_saved: bool) {
+        self.flush_prefs(true);
         self.sync_drafts(); // what is typed now is saved before the boxes are emptied below
         self.flush_remembered(true);
         self.cmd(Cmd::Logout);
@@ -3085,6 +3091,7 @@ impl App {
         }
         self.sync_drafts();
         self.flush_remembered(false);
+        self.flush_prefs(false);
         if self.recent_dirty && self.recent_loaded && self.now - self.recent_saved_at > 2.0 {
             self.recent_dirty = false;
             self.recent_saved_at = self.now;
@@ -3260,6 +3267,7 @@ impl eframe::App for App {
     }
 
     fn on_exit(&mut self) {
+        self.flush_prefs(true);
         self.clean_open_dir();
         self.sync_drafts();
         self.flush_remembered(true); // the last channel change may still be waiting for its write
