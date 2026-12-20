@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 TJ Downes
 
-//! The native web view that plays a YouTube video inside the window (spec 039). It is a child view of the window, drawn by the system
-//! web engine above everything egui paints, so it exists only while the player window is open and is moved to the player's rectangle
-//! every frame; the moment the window is not drawn (closed, covered, signed out, another channel) the web view is destroyed.
+//! The native web view that plays a YouTube video inside the window (specs 039 and 042). It is a child view of the window, drawn by the
+//! system web engine above everything egui paints. For the player window it exists only while the window is drawn; for the in-place
+//! player it is moved over the card every frame, hidden (not destroyed: the sound goes on) whenever the card cannot be covered, and
+//! destroyed when the video stops, the channel or team changes, or the user signs out. One web view at a time.
 //! macOS only (WKWebView through `wry`); elsewhere `SUPPORTED` is false and a card's click opens the browser.
 
 use crate::youtube::{self, Video};
@@ -18,10 +19,23 @@ pub const SUPPORTED: bool = false;
 #[cfg(target_os = "macos")]
 const REFERER: &str = "https://github.com/tjdownes/matterless";
 
+/// What the app wants of the web view this frame.
+pub enum Place<'a> {
+    /// No web view: destroy it.
+    Gone,
+    /// This video, visible, at these bounds (logical window coordinates). Made if it does not exist yet.
+    Show(&'a Video, [f64; 4]),
+    /// This video's view stays alive (the sound goes on) but is not drawn. Nothing is made.
+    Hide(&'a Video),
+}
+
 #[derive(Default)]
 pub struct WebPlayer {
     #[cfg(target_os = "macos")]
     view: Option<(String, wry::WebView)>,
+    /// The view is visible (not hidden by `Place::Hide`).
+    #[cfg(target_os = "macos")]
+    shown: bool,
 }
 
 impl WebPlayer {
@@ -36,33 +50,72 @@ impl WebPlayer {
         }
     }
 
-    /// Called once per frame. `want` is the video and the player's rectangle (logical window coordinates) when the player window was
-    /// drawn this frame, else None, which destroys the web view. Returns an error text when the web view could not be made; the
-    /// caller then stops asking for it.
-    pub fn sync(&mut self, frame: &eframe::Frame, want: Option<(&Video, [f64; 4])>) -> Result<(), String> {
-        let Some((video, b)) = want else {
-            self.close();
-            return Ok(());
+    /// The window gets the keyboard back (the user clicked something of ours while the video had it).
+    pub fn give_back_keyboard(&self) {
+        #[cfg(target_os = "macos")]
+        if let Some((_, v)) = &self.view {
+            let _ = v.focus_parent();
+        }
+    }
+
+    /// Ask the page how far the video has played. The answer (whole seconds, `youtube::parse_time`) arrives on the channel; if there
+    /// is no page, or it is destroyed first, the channel is closed. The page can only answer this question: it cannot call the program.
+    pub fn ask_time(&self) -> std::sync::mpsc::Receiver<Option<u32>> {
+        let (tx, rx) = std::sync::mpsc::channel::<Option<u32>>();
+        #[cfg(not(target_os = "macos"))]
+        drop(tx);
+        #[cfg(target_os = "macos")]
+        if let Some((_, v)) = &self.view {
+            let _ = v.evaluate_script_with_callback("(document.querySelector('video') || {}).currentTime", move |r| {
+                let _ = tx.send(youtube::parse_time(&r));
+            });
+        }
+        rx
+    }
+
+    /// Called once per frame. Returns an error text when the web view could not be made; the caller then stops asking for it.
+    pub fn sync(&mut self, frame: &eframe::Frame, want: Place) -> Result<(), String> {
+        let video = match want {
+            Place::Gone => {
+                self.close();
+                return Ok(());
+            }
+            Place::Hide(video) | Place::Show(video, _) => video,
         };
         #[cfg(target_os = "macos")]
         {
             if self.view.as_ref().is_some_and(|(id, _)| *id != video.id) {
-                self.view = None;
+                self.close();
             }
+            let Place::Show(_, b) = want else {
+                if self.shown
+                    && let Some((_, v)) = &self.view
+                {
+                    let _ = v.focus_parent(); // a hidden view must not keep the keyboard (the composer would stop typing)
+                    let _ = v.set_visible(false);
+                }
+                self.shown = false;
+                return Ok(());
+            };
             let rect = wry::Rect { position: wry::dpi::LogicalPosition::new(b[0], b[1]).into(), size: wry::dpi::LogicalSize::new(b[2], b[3]).into() };
             if let Some((_, v)) = &self.view {
-                return v.set_bounds(rect).map_err(|e| e.to_string());
+                v.set_bounds(rect).map_err(|e| e.to_string())?;
+                if !self.shown {
+                    v.set_visible(true).map_err(|e| e.to_string())?;
+                    self.shown = true;
+                }
+                return Ok(());
             }
             let view = build(frame, video, rect).map_err(|e| e.to_string())?;
             self.view = Some((video.id.clone(), view));
+            self.shown = true;
+            Ok(())
         }
         #[cfg(not(target_os = "macos"))]
         {
-            let _ = (frame, video, b);
-            return Err("not supported on this system".into());
+            let _ = (frame, video);
+            Err("not supported on this system".into())
         }
-        #[cfg(target_os = "macos")]
-        Ok(())
     }
 }
 
