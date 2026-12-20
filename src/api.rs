@@ -87,6 +87,9 @@ pub struct Channel {
     pub header: String,
     #[serde(default)]
     pub total_msg_count: i64,
+    /// Time of the last post (ms); sorts "recent" sidebar categories.
+    #[serde(default)]
+    pub last_post_at: i64,
 }
 
 #[derive(Deserialize, Clone, Debug)]
@@ -544,6 +547,11 @@ impl Client {
         Ok(())
     }
 
+    /// A request on my sidebar categories (`categories::CatOp::request` and `list_request` build the path and body; ids are checked there).
+    pub fn category_request(&self, method: &str, path: &str, body: Option<Value>) -> R<Value> {
+        self.call(method, path, body)
+    }
+
     /// Mute (`true`) or unmute a channel for me.
     pub fn set_muted(&self, channel: &str, muted: bool) -> R<()> {
         self.call("PUT", &format!("/channels/{}/members/me/notify_props", safe_id(channel)?), Some(mute_props(muted)))?;
@@ -957,6 +965,8 @@ pub enum WsEvent {
     Unread(String, UnreadAt),
     /// The server wants to show a dialog (a slash command or an app asked for one); dialogs are not supported.
     Dialog,
+    /// My sidebar categories changed (here or elsewhere) in this team: refetch them.
+    Categories(String),
     /// A followed thread changed (new reply, read, follow or unfollow, here or on another device): the thread list is out of date.
     Threads,
     /// The socket dropped and came back (or came up late): anything sent in between was missed, so refetch.
@@ -1078,6 +1088,10 @@ fn post_change_event(v: &Value) -> Option<WsEvent> {
         let channel = v["broadcast"]["channel_id"].as_str()?;
         let at: UnreadAt = serde_json::from_value(v["data"].clone()).ok()?;
         return safe_id(channel).is_ok().then(|| WsEvent::Unread(channel.to_string(), at));
+    }
+    if matches!(v["event"].as_str(), Some("sidebar_category_created" | "sidebar_category_updated" | "sidebar_category_deleted" | "sidebar_category_order_updated")) {
+        let team = v["broadcast"]["team_id"].as_str().unwrap_or("");
+        return (team.is_empty() || safe_id(team).is_ok()).then(|| WsEvent::Categories(team.to_string())); // no team id: it concerns every team I am in
     }
     if matches!(v["event"].as_str(), Some("thread_updated" | "thread_follow_changed" | "thread_read_changed")) {
         return Some(WsEvent::Threads);
@@ -1321,6 +1335,13 @@ mod tests {
         }
         for e in ["thread_updated", "thread_follow_changed", "thread_read_changed"] {
             assert!(matches!(super::post_change_event(&ev(e, r#"{}"#)), Some(super::WsEvent::Threads)), "{e}");
+        }
+        for e in ["sidebar_category_created", "sidebar_category_updated", "sidebar_category_deleted", "sidebar_category_order_updated"] {
+            let live: serde_json::Value = serde_json::from_str(&format!(r#"{{"event":"{e}","data":{{}},"broadcast":{{"team_id":"t1"}}}}"#)).unwrap();
+            assert!(matches!(super::post_change_event(&live), Some(super::WsEvent::Categories(t)) if t == "t1"), "{e}");
+            let bad: serde_json::Value = serde_json::from_str(&format!(r#"{{"event":"{e}","data":{{}},"broadcast":{{"team_id":"../x"}}}}"#)).unwrap();
+            assert!(super::post_change_event(&bad).is_none(), "{e}");
+            assert!(matches!(super::post_change_event(&ev(e, "{}")), Some(super::WsEvent::Categories(t)) if t.is_empty()), "{e}"); // no team: every team
         }
         for junk in [ev("post_edited", r#"{}"#), ev("post_edited", r#"{"post":"not json"}"#), ev("post_edited", r#"{"post":5}"#), ev("typing", r#"{}"#), ev("post_deleted", r#"{"post":"{}"}"#)] {
             assert!(super::post_change_event(&junk).is_none());
