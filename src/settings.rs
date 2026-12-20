@@ -118,6 +118,9 @@ pub struct Settings {
     /// The message box shows its formatting bar (Markdown buttons and Preview; spec 062).
     #[serde(deserialize_with = "lenient")]
     pub format_bar: bool,
+    /// Collapsed categories of the Admin console's menu, one bit per category (not secret).
+    #[serde(deserialize_with = "lenient")]
+    pub admin_fold: u16,
 }
 
 /// Bits of `Settings::fold_mask`: the sections in the order the sidebar draws them (Unreads is never folded: all its channels are unread).
@@ -633,58 +636,78 @@ fn shortcuts_tab(ui: &mut egui::Ui) {
     note(ui, "On Windows and Linux, use Ctrl where it says Cmd.");
 }
 
-/// The Settings window: a fixed-size frame with the sections down the left and one scrolling page on the right.
-pub fn show(host: &egui::Ui, s: &mut Settings, tab: &mut Tab, acct: &Account) -> Outcome {
+/// A fixed-size window (used by Settings and the Admin console): a title and Close button on top, then `body` gets the area below, of the
+/// size it is given. The size is the same for every page and text size, so switching pages never resizes the window.
+/// Returns (closed, size of the content, for the test that it never changes).
+pub fn shell(host: &egui::Ui, id: &str, title: &str, body: impl FnOnce(&mut egui::Ui, egui::Vec2)) -> (bool, egui::Vec2) {
     let p = pal();
-    let mut o = Outcome::default();
+    let (mut close, mut got) = (false, egui::Vec2::ZERO);
     // sized in the units of the default text size, so that changing Text size (egui's zoom) does not change the window
     let zoom = host.ctx().zoom_factor().max(0.5);
     let size = window_size(host.ctx().content_rect().size() * zoom) / zoom;
-    let resp = egui::Modal::new(host.make_persistent_id("settings"))
+    let resp = egui::Modal::new(host.make_persistent_id(id))
         .frame(egui::Frame::new().fill(p.panel).stroke(Stroke::new(1.0, p.border)).corner_radius(12).inner_margin(Margin::same(MARGIN as i8)))
         .show(host.ctx(), |ui| {
-            // one size for every section: the content is made exactly this big, and the page scrolls inside it
+            // one size for every page: the content is made exactly this big, and the page scrolls inside it
             ui.set_min_size(size);
             ui.set_max_size(size);
             let head = 28.0;
             ui.allocate_ui_with_layout(egui::vec2(size.x, head), egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                ui.label(RichText::new("Settings").strong().size(16.0));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| o.close = ui.button("Close").clicked());
+                ui.label(RichText::new(title).strong().size(16.0));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| close = ui.button("Close").clicked());
             });
             ui.separator();
-            let body = egui::vec2(size.x, size.y - head - 12.0);
-            ui.allocate_ui_with_layout(body, egui::Layout::left_to_right(egui::Align::Min), |ui| {
-                ui.allocate_ui_with_layout(egui::vec2(SIDEBAR_W, body.y), egui::Layout::top_down_justified(egui::Align::Min), |ui| {
-                    let rs: Vec<egui::Response> = TABS.iter().map(|(t, name)| ui.selectable_value(tab, *t, *name)).collect();
-                    // Up and Down move between the sections while the menu has the keyboard focus
-                    if let Some(at) = rs.iter().position(|r| r.has_focus()) {
-                        let step = ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown) as i32 - i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp) as i32);
-                        let to = (at as i32 + step).clamp(0, TABS.len() as i32 - 1) as usize;
-                        if to != at {
-                            *tab = TABS[to].0;
-                            rs[to].request_focus();
-                        }
-                    }
-                });
-                ui.separator();
-                let page = egui::vec2(body.x - SIDEBAR_W - 16.0, body.y);
-                ui.allocate_ui_with_layout(page, egui::Layout::top_down(egui::Align::Min), |ui| {
-                    egui::ScrollArea::vertical().id_salt(("settings_page", *tab as u8)).auto_shrink([false, false]).max_height(page.y).show(ui, |ui| {
-                        ui.set_width(page.x - 14.0);
-                        match *tab {
-                            Tab::Display => display_tab(ui, s, &mut o),
-                            Tab::Sidebar => sidebar_tab(ui, s, &mut o),
-                            Tab::Notifications => notifications_tab(ui, s, acct, &mut o),
-                            Tab::Advanced => advanced_tab(ui, s, &mut o),
-                            Tab::Security => security_tab(ui),
-                            Tab::Shortcuts => shortcuts_tab(ui),
-                        }
-                    });
-                });
-            });
-            o.size = ui.min_rect().size();
+            let area = egui::vec2(size.x, size.y - head - 12.0);
+            ui.allocate_ui_with_layout(area, egui::Layout::left_to_right(egui::Align::Min), |ui| body(ui, area));
+            got = ui.min_rect().size();
         });
-    o.close |= resp.should_close();
+    (close || resp.should_close(), got)
+}
+
+/// The left menu column of a `shell` body (`width` wide, as tall as the body).
+pub fn side_pane(ui: &mut egui::Ui, area: egui::Vec2, width: f32, add: impl FnOnce(&mut egui::Ui)) {
+    ui.allocate_ui_with_layout(egui::vec2(width, area.y), egui::Layout::top_down_justified(egui::Align::Min), add);
+}
+
+/// The right-hand page of a `shell` body: a separator, then one scrolling page (the scroll position is kept per `salt`).
+pub fn page_pane(ui: &mut egui::Ui, area: egui::Vec2, side_width: f32, salt: impl std::hash::Hash + std::fmt::Debug, add: impl FnOnce(&mut egui::Ui)) {
+    ui.separator();
+    let page = egui::vec2(area.x - side_width - 16.0, area.y);
+    ui.allocate_ui_with_layout(page, egui::Layout::top_down(egui::Align::Min), |ui| {
+        egui::ScrollArea::vertical().id_salt(salt).auto_shrink([false, false]).max_height(page.y).show(ui, |ui| {
+            ui.set_width(page.x - 14.0);
+            add(ui);
+        });
+    });
+}
+
+/// The Settings window: a fixed-size frame with the sections down the left and one scrolling page on the right.
+pub fn show(host: &egui::Ui, s: &mut Settings, tab: &mut Tab, acct: &Account) -> Outcome {
+    let mut o = Outcome::default();
+    let (close, size) = shell(host, "settings", "Settings", |ui, area| {
+        side_pane(ui, area, SIDEBAR_W, |ui| {
+            let rs: Vec<egui::Response> = TABS.iter().map(|(t, name)| ui.selectable_value(tab, *t, *name)).collect();
+            // Up and Down move between the sections while the menu has the keyboard focus
+            if let Some(at) = rs.iter().position(|r| r.has_focus()) {
+                let step = ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown) as i32 - i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp) as i32);
+                let to = (at as i32 + step).clamp(0, TABS.len() as i32 - 1) as usize;
+                if to != at {
+                    *tab = TABS[to].0;
+                    rs[to].request_focus();
+                }
+            }
+        });
+        page_pane(ui, area, SIDEBAR_W, ("settings_page", *tab as u8), |ui| match *tab {
+            Tab::Display => display_tab(ui, s, &mut o),
+            Tab::Sidebar => sidebar_tab(ui, s, &mut o),
+            Tab::Notifications => notifications_tab(ui, s, acct, &mut o),
+            Tab::Advanced => advanced_tab(ui, s, &mut o),
+            Tab::Security => security_tab(ui),
+            Tab::Shortcuts => shortcuts_tab(ui),
+        });
+    });
+    o.close |= close;
+    o.size = size;
     if o.close {
         let id = host.make_persistent_id(("mention_keys_buf", acct.me.map_or("", |m| m.id.as_str())));
         host.data_mut(|d| d.remove_temp::<String>(id)); // unsaved words do not linger for the next opening

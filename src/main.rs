@@ -3,6 +3,7 @@
 
 mod a11y;
 mod about;
+mod admin;
 mod attach;
 mod api;
 mod channels;
@@ -132,6 +133,8 @@ enum Cmd {
     LeaveTeam { team: String, user: String },
     /// The ids of my saved messages.
     Flags,
+    /// Read my roles and what they allow in the Admin console (the number of the sign-in that asked).
+    AdminAccess(u64),
     /// Favorite or unfavorite a channel (my id, channel id, on).
     Favorite { me: String, id: String, on: bool },
     /// Mute or unmute a channel (channel id, on).
@@ -177,6 +180,9 @@ enum Cmd {
     Details { id: String, seq: u64 },
     /// Change a channel's header and/or purpose (the patch body).
     Patch { id: String, win: u64, body: serde_json::Value },
+    Privacy { id: String, win: u64, private: bool },
+    ArchivedChannels { team: String, seq: u64 },
+    Restore { team: String, id: String, win: u64 },
     AddMember { channel: String, win: u64, user: Me },
     RemoveMember { channel: String, win: u64, user: Me },
     /// The slash commands of a team (best effort).
@@ -258,6 +264,7 @@ enum Evt {
     /// A batch of name lookups failed (offline, timeout): ask again later.
     NamesFailed(Vec<String>),
     Me(Me),
+    AdminAccess { epoch: u64, result: Result<admin::Access, String> },
     Teams(Vec<Team>),
     TeamUnread(HashMap<String, (i64, i64)>),
     TeamsNow(Vec<Team>, Option<String>),
@@ -312,6 +319,10 @@ enum Evt {
     /// The details window's channel and members (or the server's reason), for the request with this number.
     Details { id: String, seq: u64, result: Result<Loaded, String> },
     Patched { id: String, win: u64, result: Result<Channel, String> },
+    Converted { id: String, win: u64, result: Result<Channel, String> },
+    Archived { team: String, seq: u64, result: Result<Vec<Channel>, String> },
+    Restored { team: String, id: String, win: u64, result: Result<Channel, String> },
+    ChannelsStale,
     /// An add (`true`) or remove of a channel member ended: `error` is the server's reason when it was refused.
     MemberDone { channel: String, win: u64, user: Me, add: bool, error: Option<String> },
     Dm(Channel),
@@ -652,6 +663,7 @@ fn start_inner(c: Client, pat: bool, sess: &mut Option<Session>, out: &Out) -> R
                 WsEvent::Dialog => o2.send(Evt::Dialog),
                 WsEvent::Threads => o2.send(Evt::ThreadsStale),
                 WsEvent::Team(t) => o2.send(Evt::TeamEvent(t)),
+                WsEvent::ChannelChanged => o2.send(Evt::ChannelsStale),
                 WsEvent::Categories(t) => o2.send(Evt::CatsStale(t)),
                 WsEvent::Reconnected => o2.send(Evt::Resync),
                 WsEvent::AuthFailed => o2.send(Evt::SessionEnded),
@@ -761,6 +773,10 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
                     out.send(Evt::StatusFailed(e.to_string()));
                 }
             });
+        }
+        Cmd::AdminAccess(epoch) => {
+            let (c, out) = (c.clone(), out.clone());
+            thread::spawn(move || out.send(Evt::AdminAccess { epoch, result: admin::load_access(&c) }));
         }
         Cmd::SetCustom(body) => {
             let (c, out) = (c.clone(), out.clone());
@@ -1107,6 +1123,27 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
             thread::spawn(move || {
                 let result = c.patch_channel(&id, body).map_err(|e| e.to_string());
                 out.send(Evt::Patched { id, win, result });
+            });
+        }
+        Cmd::Privacy { id, win, private } => {
+            let (c, out) = (c.clone(), out.clone());
+            thread::spawn(move || {
+                let result = c.convert_channel(&id, private).map_err(|e| e.to_string());
+                out.send(Evt::Converted { id, win, result });
+            });
+        }
+        Cmd::ArchivedChannels { team, seq } => {
+            let (c, out) = (c.clone(), out.clone());
+            thread::spawn(move || {
+                let result = c.archived_channels(&team).map_err(|e| e.to_string());
+                out.send(Evt::Archived { team, seq, result });
+            });
+        }
+        Cmd::Restore { team, id, win } => {
+            let (c, out) = (c.clone(), out.clone());
+            thread::spawn(move || {
+                let result = c.restore_channel(&id).map_err(|e| e.to_string());
+                out.send(Evt::Restored { team, id, win, result });
             });
         }
         Cmd::AddMember { channel, win, user } => {
@@ -2441,6 +2478,7 @@ struct App {
     settings: Settings,
     /// The Settings window, with the tab it shows; `None` when closed.
     settings_open: Option<settings::Tab>,
+    admin: admin::AdminState,
     /// Which palette egui was last set up for.
     applied_theme: Option<settings::Theme>,
     /// The locale as the environment gives it, read once.
@@ -2506,6 +2544,9 @@ struct App {
     /// The channel details window, and the number of the last load asked for.
     details: Option<Details>,
     details_seq: u64,
+    /// Channel events owe a refetch of the list; at most one per second (`chan_refetch_tick`).
+    chan_owed: bool,
+    chan_fetched_at: f64,
     /// Pinned and saved messages: saved ids, the two list windows, requests in flight.
     pins: PinState,
     /// Saving, opening and listing received files (spec 054).
@@ -2822,6 +2863,8 @@ impl App {
             chans: None,
             details: None,
             details_seq: 0,
+            chan_owed: false,
+            chan_fetched_at: -1000.0,
             pins: PinState::default(),
             fl: FileState::default(),
             threads: ThreadsState::default(),
@@ -2887,6 +2930,7 @@ impl App {
             alerts: cfg.notifications,
             settings: cfg.settings,
             settings_open: None,
+            admin: Default::default(),
             applied_theme: None,
             lang: settings::system_lang(),
             last_team: remembered_id(&cfg.last_team),
@@ -2998,6 +3042,7 @@ impl App {
         self.cats.reset();
         self.notif = NotifState::default();
         self.settings_open = None;
+        self.admin = self.admin.next_session();
         self.comp = None;
         self.comp_dismissed = None;
         (self.comp_remote, self.comp_sent, self.comp_due) = (None, None, None);
@@ -3240,7 +3285,7 @@ impl App {
 
     /// Any window or picker over the message list (not the YouTube player window itself).
     fn other_windows(&self) -> bool {
-        self.pickers > 0 || self.link_ask.is_some() || self.switcher.is_some() || self.viewer.is_some() || self.confirm_delete.is_some() || self.picker.is_some() || self.search.is_some() || self.chan_modal() || self.player.is_some() || self.pins_modal() || self.files_modal() || self.threads_modal() || self.profile_modal() || self.notif_modal() || self.settings_modal()
+        self.pickers > 0 || self.link_ask.is_some() || self.switcher.is_some() || self.viewer.is_some() || self.confirm_delete.is_some() || self.picker.is_some() || self.search.is_some() || self.chan_modal() || self.player.is_some() || self.pins_modal() || self.files_modal() || self.threads_modal() || self.profile_modal() || self.notif_modal() || self.settings_modal() || self.admin_modal()
     }
 
     /// Clicks on YouTube cards: play in place in the list, open the player window ("Larger", or a card outside the main list), stop.
@@ -4296,7 +4341,7 @@ impl App {
                     if click_applies(&user, self.my_id()) && self.channels.iter().any(|c| c.id == channel) {
                         if self.current.as_deref() != Some(&channel) {
                             // a window with edits in it (details, delete, picker, files, notification settings, settings) is not thrown away by a click elsewhere
-                            if self.chan_modal() || self.files_modal() || self.notif_modal() || self.settings_modal() || self.confirm_delete.is_some() || self.picker.is_some() {
+                            if self.chan_modal() || self.files_modal() || self.notif_modal() || self.settings_modal() || self.admin_modal() || self.confirm_delete.is_some() || self.picker.is_some() {
                                 self.status = "A notification was clicked: close this window first to open that channel.".into();
                             } else {
                                 self.open_channel(channel);
@@ -4540,6 +4585,7 @@ impl App {
                     self.me = Some(m);
                     self.claim_recent_searches(); // (also done in `Session`: whichever of the two arrives second finds both known)
                 }
+                Evt::AdminAccess { epoch, result } => self.on_admin_access(epoch, result),
                 Evt::Teams(t) => {
                     self.ws_fails = 0; // a new session starts connected; a stale count from before must not stick
                     self.busy = false;
@@ -4549,6 +4595,7 @@ impl App {
                     self.load_flags();
                     self.load_favs();
                     self.load_prefs();
+                    self.load_admin_access();
                     self.cmd(Cmd::Recent);
                     if self.custom.needs_load() {
                         self.custom.started();
@@ -4799,6 +4846,10 @@ impl App {
                 Evt::MyProfile(r) => self.on_my_profile(r),
                 Evt::Details { id, seq, result } => self.on_details(id, seq, result),
                 Evt::Patched { id, win, result } => self.on_patched(id, win, result),
+                Evt::Converted { id, win, result } => self.on_converted(id, win, result),
+                Evt::Archived { team, seq, result } => self.on_archived(team, seq, result),
+                Evt::Restored { team, id, win, result } => self.on_restored(team, id, win, result),
+                Evt::ChannelsStale => self.chan_owed = true,
                 Evt::MemberDone { channel, win, user, add, error } => self.on_member_done(channel, win, user, add, error),
                 Evt::Dm(c) => {
                     self.close_card();
@@ -4962,6 +5013,7 @@ impl App {
         self.now = ui.input(|i| i.time);
         self.window_focused = ui.input(|i| i.focused);
         self.drain();
+        self.chan_refetch_tick(ui.ctx());
         self.refresh_known();
         self.jump_tick();
         self.threads_tick();
@@ -4999,7 +5051,7 @@ impl App {
         if !self.logged_in {
             return self.login_screen(ui);
         }
-        let other_modal = self.pickers > 0 || self.link_ask.is_some() || self.picker.is_some() || self.viewer.is_some() || self.confirm_delete.is_some() || self.chan_modal() || self.player.is_some() || self.yt.is_some() || self.pins_modal() || self.files_modal() || self.threads_modal() || self.profile_modal() || self.notif_modal() || self.settings_modal();
+        let other_modal = self.pickers > 0 || self.link_ask.is_some() || self.picker.is_some() || self.viewer.is_some() || self.confirm_delete.is_some() || self.chan_modal() || self.player.is_some() || self.yt.is_some() || self.pins_modal() || self.files_modal() || self.threads_modal() || self.profile_modal() || self.notif_modal() || self.settings_modal() || self.admin_modal();
         if (self.settings_modal() || (!other_modal && self.switcher.is_none() && self.search.is_none())) && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Comma)) {
             self.settings_open = if self.settings_open.is_some() { None } else { Some(settings::Tab::default()) };
         }
@@ -5015,7 +5067,7 @@ impl App {
         if !other_modal && self.switcher.is_none() && self.search.is_none() && !self.teams.is_empty() && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::S)) {
             self.open_saved();
         }
-        let other_modal = other_modal || self.search.is_some() || self.chan_modal() || self.notif_modal() || self.settings_modal();
+        let other_modal = other_modal || self.search.is_some() || self.chan_modal() || self.notif_modal() || self.settings_modal() || self.admin_modal();
         if !other_modal && self.switcher.is_none() {
             let (up, down, shift) = ui.input_mut(|i| {
                 let shift = i.modifiers.shift;
@@ -5213,6 +5265,7 @@ impl App {
             let a = egui::Rect::from_min_size(foot.left_top() + vec2(14.0, 10.0), vec2(28.0, 28.0));
             let mut new_status: Option<&str> = None;
             let mut open_profile = false;
+            let mut open_admin = false;
             let (mut new_dnd, mut open_custom, mut clear_custom) = (None, false, false);
             let my_custom = self.my_custom().map(custom_status::line).unwrap_or_default();
             let has_custom = self.my_custom().is_some();
@@ -5269,6 +5322,10 @@ impl App {
                     open_profile = true;
                     ui.close();
                 }
+                if self.admin_entry() && ui.button("Admin console…").clicked() {
+                    open_admin = true;
+                    ui.close();
+                }
               });
             }
             let name_rect = ui.painter().text(foot.left_top() + vec2(52.0, 24.0), Align2::LEFT_CENTER, name, FontId::proportional(13.0), pal().text);
@@ -5287,6 +5344,9 @@ impl App {
             }
             if open_profile {
                 self.open_my_profile();
+            }
+            if open_admin {
+                self.open_admin();
             }
             if open_custom {
                 self.open_cstat_dialog();
@@ -5346,7 +5406,7 @@ impl App {
         let mut thread_note: Option<&'static str> = None;
         let mut thread_focus = false;
         let mut composer_focus = false;
-        let sw_open = self.pickers > 0 || self.link_ask.is_some() || self.switcher.is_some() || self.viewer.is_some() || self.confirm_delete.is_some() || self.picker.is_some() || self.search.is_some() || self.chan_modal() || self.player.is_some() || self.yt.is_some() || self.pins_modal() || self.files_modal() || self.threads_modal() || self.profile_modal() || self.notif_modal() || self.settings_modal();
+        let sw_open = self.pickers > 0 || self.link_ask.is_some() || self.switcher.is_some() || self.viewer.is_some() || self.confirm_delete.is_some() || self.picker.is_some() || self.search.is_some() || self.chan_modal() || self.player.is_some() || self.yt.is_some() || self.pins_modal() || self.files_modal() || self.threads_modal() || self.profile_modal() || self.notif_modal() || self.settings_modal() || self.admin_modal();
         let any_modal = sw_open;
         let me_id = self.my_id().to_string();
         let chan_label = self.thread.as_ref().and_then(|th| self.channels.iter().find(|c| c.id == th.channel)).map(|c| format!("# {}", self.label(c))).unwrap_or_default();
@@ -5703,7 +5763,7 @@ impl App {
                 ui.centered_and_justified(|ui| ui.label(RichText::new("Pick a channel to start").size(18.0).color(pal().muted)));
                 return;
             }
-            let view = PostView { twelve: self.settings.is_12h(&self.lang), always_time: self.settings.always_timestamps, names: &self.names, me: self.me.as_ref().map_or("", |m| m.id.as_str()), md: &self.md, prepared: &self.prepared, known: &self.known, known_gen: self.known_gen, guard: &self.guard, avatars: &self.avatars, want_avatars: &self.want_avatars, files: &self.files, want_files: &self.want_files, now: self.now, video_len: &self.video_len, video_ok: self.video_ok, seen_files: &self.seen_files, previews: &self.preview_ok, custom: &self.custom, editing: &self.editing, flags: &self.pins.flags, recent: &self.recent_top, modal_open: self.pickers > 0 || self.link_ask.is_some() || self.switcher.is_some() || self.viewer.is_some() || self.confirm_delete.is_some() || self.picker.is_some() || self.search.is_some() || self.chan_modal() || self.pins_modal() || self.files_modal() || self.profile_modal() || self.threads_modal() || self.notif_modal() || self.settings_modal() || self.player.is_some() || self.yt.is_some(), permalink: permalink::parts(&self.server, self.teams.get(self.team)), reveal: self.jump.as_ref().and_then(|j| j.mark(self.now)), inline_ok: true, inline: slot.as_ref() };
+            let view = PostView { twelve: self.settings.is_12h(&self.lang), always_time: self.settings.always_timestamps, names: &self.names, me: self.me.as_ref().map_or("", |m| m.id.as_str()), md: &self.md, prepared: &self.prepared, known: &self.known, known_gen: self.known_gen, guard: &self.guard, avatars: &self.avatars, want_avatars: &self.want_avatars, files: &self.files, want_files: &self.want_files, now: self.now, video_len: &self.video_len, video_ok: self.video_ok, seen_files: &self.seen_files, previews: &self.preview_ok, custom: &self.custom, editing: &self.editing, flags: &self.pins.flags, recent: &self.recent_top, modal_open: self.pickers > 0 || self.link_ask.is_some() || self.switcher.is_some() || self.viewer.is_some() || self.confirm_delete.is_some() || self.picker.is_some() || self.search.is_some() || self.chan_modal() || self.pins_modal() || self.files_modal() || self.profile_modal() || self.threads_modal() || self.notif_modal() || self.settings_modal() || self.admin_modal() || self.player.is_some() || self.yt.is_some(), permalink: permalink::parts(&self.server, self.teams.get(self.team)), reveal: self.jump.as_ref().and_then(|j| j.mark(self.now)), inline_ok: true, inline: slot.as_ref() };
             let me_line = self.my_id().to_string();
             let line = self.unread_state.line;
             let shown = channel_posts(&self.posts);
@@ -5930,6 +5990,7 @@ impl App {
         self.show_notif_dialog(ui);
         self.show_cat_dialog(ui);
         self.link_confirm_ui(ui);
+        self.show_admin(ui);
         if let Some(mut tab) = self.settings_open {
             let before = self.settings;
             let o = settings::show(ui, &mut self.settings, &mut tab, &settings::Account { me: self.me.as_ref(), saving: self.sp.notify_busy });
