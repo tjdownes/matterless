@@ -11,6 +11,9 @@ use serde_json::{Value, json};
 pub const MAX_TEAMS: usize = 200;
 /// Teams per page when browsing (the server's own limit is 200; the list is read in pages of this size).
 pub const PAGE_SIZE: usize = 50;
+/// Longest team name drawn in the header, and the room kept at its right (About and the + menu).
+const NAME_SHOWN: usize = 40;
+const NAME_RIGHT: f32 = 120.0;
 /// Longest preference value or event payload that is looked at.
 const MAX_TEXT: usize = 16 * 1024;
 
@@ -246,6 +249,57 @@ pub enum TeamAct {
     Leave,
 }
 
+/// An entry of the team menu (the team name, the rail's right-click menu and its +).
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum MenuAct {
+    Invite,
+    Settings,
+    Members,
+    Create,
+    Join,
+    Leave,
+}
+
+/// The team menu's entries. `admin`: I manage the team (Settings and Manage members are hidden otherwise; the server still decides);
+/// `full`: the header menu, with Invite, Manage members and Create/Join (the rail's right-click menu has Settings and Leave only).
+pub fn team_menu(ui: &mut egui::Ui, admin: bool, full: bool) -> Option<MenuAct> {
+    let mut entries = vec![];
+    if full {
+        entries.push(("Invite people", MenuAct::Invite, true));
+    }
+    entries.push(("Team settings", MenuAct::Settings, admin));
+    if full {
+        entries.push(("Manage members", MenuAct::Members, admin));
+        entries.push(("", MenuAct::Create, true)); // a separator
+        entries.push(("Create a team", MenuAct::Create, true));
+        entries.push(("Join another team", MenuAct::Join, true));
+        entries.push(("", MenuAct::Leave, true));
+    }
+    entries.push(("Leave team", MenuAct::Leave, true));
+    let mut picked = None;
+    for (label, act, show) in entries {
+        if label.is_empty() {
+            ui.separator();
+        } else if show && ui.button(label).clicked() {
+            picked = Some(act);
+            ui.close();
+        }
+    }
+    picked
+}
+
+/// The "+" menu at the foot of the rail.
+pub fn plus_menu(ui: &mut egui::Ui) -> Option<MenuAct> {
+    let mut picked = None;
+    for (label, act) in [("Create a team", MenuAct::Create), ("Join another team", MenuAct::Join)] {
+        if ui.button(label).clicked() {
+            picked = Some(act);
+            ui.close();
+        }
+    }
+    picked
+}
+
 /// The "Join a team" window.
 #[derive(Default)]
 pub struct TeamsDlg {
@@ -313,6 +367,7 @@ impl App {
                 self.status = NO_TEAMS.into();
             }
         }
+        self.team_dlg_check();
         if self.status == NO_TEAMS && !self.teams.is_empty() {
             self.status.clear();
         }
@@ -376,6 +431,40 @@ impl App {
                     (c.busy, c.error) = (false, clean_to(&format!("Could not leave the team: {e}"), 240));
                 }
             }
+        }
+    }
+
+    /// The team name in the sidebar header: a button that opens the team menu.
+    pub fn team_name_menu(&mut self, ui: &mut egui::Ui, rect: egui::Rect) {
+        let name = clean_to(self.teams.get(self.team).map_or("", |t| t.display_name.as_str()), NAME_SHOWN);
+        let area = egui::Rect::from_min_max(rect.left_top() + vec2(8.0, 8.0), egui::pos2(rect.right() - NAME_RIGHT, rect.bottom() - 8.0));
+        let resp = ui.interact(area, egui::Id::NULL.with("team_name"), Sense::click());
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{name}, team menu")));
+        let g = ui.painter().layout_no_wrap(name, FontId::proportional(15.0), pal().text);
+        let (w, left) = (g.size().x.min(area.width() - 28.0), area.left() + 8.0);
+        let clip = ui.painter().with_clip_rect(egui::Rect::from_min_max(area.min, egui::pos2(left + w, area.max.y)));
+        if resp.hovered() || resp.has_focus() {
+            ui.painter().rect_filled(area.intersect(egui::Rect::from_min_max(area.min, egui::pos2(left + w + 28.0, area.max.y))), 6, pal().strong.gamma_multiply(0.07));
+        }
+        clip.galley(egui::pos2(left, area.center().y - g.size().y / 2.0), g, pal().text);
+        let c = egui::pos2(left + w + 12.0, area.center().y);
+        let line = Stroke::new(1.5, pal().muted);
+        ui.painter().line_segment([c + vec2(-4.0, -2.0), c + vec2(0.0, 2.0)], line);
+        ui.painter().line_segment([c + vec2(0.0, 2.0), c + vec2(4.0, -2.0)], line);
+        let resp = resp.on_hover_text("Team menu");
+        if resp.clicked() {
+            self.team_role_ask(self.team);
+        }
+        let admin = self.teams.get(self.team).is_some_and(|t| self.team_admin.get(&t.id) == Some(&true));
+        let mut act = None;
+        if !self.menus_blocked() {
+            egui::Popup::menu(&resp).id(egui::Id::NULL.with("team_menu")).show(|ui| act = team_menu(ui, admin, true));
+        }
+        if self.demo_opens("teammenu") {
+            egui::Popup::open_id(ui.ctx(), egui::Id::NULL.with("team_menu")); // (a screenshot scene)
+        }
+        if let Some(a) = act {
+            self.team_act(self.team, a);
         }
     }
 

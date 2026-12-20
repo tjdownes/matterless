@@ -4,6 +4,15 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+### Left panel: team menu, Create a team, Invite people, Team settings, Manage members (spec 069 `.10` `.11` `.12`, mtl-wbm)
+- **Team menu**: click the team name in the sidebar header (a small arrow marks it): Invite people, Team settings and Manage members (only shown when you are a team admin or system admin; the server still decides), Create a team, Join another team and Leave team. The rail's right-click menu has Team settings (admins) and Leave team; the **+** on the rail opens Create a team / Join another team.
+- **Create a team**: team name (up to 64), URL name (filled in from the name, editable; 2 to 64 lowercase letters, digits or hyphens; reserved names refused) and "Allow anyone to join this team"; the new team opens when created.
+- **Invite people**: several addresses at once (comma, space or new line; checked, deduplicated, at most 20; more than 5 asks to confirm), and **Copy invite link**. If the server cannot send email the window says so and points at the link. The invite code is never shown or logged.
+- **Team settings**: Info (name, description up to 50, initials as the icon; uploading a picture is not available) and Access (allow anyone to join, allowed email domains, Regenerate invite link with a confirm). Only the fields you changed are sent; closing with edits asks "Discard changes?".
+- **Manage members**: all members (50 per page, search), Make or Remove admin and Remove from team, each with a confirmation that names the person and the team.
+- Tests: slugs, addresses (including hostile ones), domains, request bodies, permissions, member rows, and real-window geometry of the four windows at two sizes. Screenshot scenes `teammenu`, `createteam`, `inviteteam`, `teamsettings`, `teammembers`.
+- Known limits: no team icon upload; "Join with an invite link" (mtl-bil) is still missing; whether you manage a team is read when its menu opens, so entries can appear a moment after.
+
 ### Fixes: priority button and jumping composer
 - The message-priority button opens its popover again (a click did nothing: the demo's "open it" override replaced egui's own click handling). Test: a simulated click opens it, Esc closes it.
 - Setting or clearing burn-on-read or a priority, and adding or removing file cards, no longer makes the message list jump: the chip row and the cards fold over 160 ms like the formatting bar (instant with Reduce motion). Test: real-window geometry for the chip row (burn and priority, set and clear, stuck to the bottom and scrolled up); the file-cards fold uses the same helper but has no geometry test of its own.

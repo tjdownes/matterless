@@ -780,6 +780,12 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
                 out.send(Evt::TeamDone { act: TeamAct::Leave, team, result });
             });
         }
+        Cmd::TeamReq { seq, team, req } => {
+            bg(c, out, fail!(team, req; |e| Evt::TeamAns { seq, team, req, result: Err(e) }), move |c, out| {
+                let result = crate::teamdlg::run(c, &team, &req);
+                out.send(Evt::TeamAns { seq, team, req, result });
+            });
+        }
         Cmd::BrowseChannels { team, term } => {
             // up to five requests: not on the worker, which must keep serving everything else
             bg(c, out, fail!(team, term; |e| Evt::Browse { team, term, result: Err(e) }), move |c, out| {
