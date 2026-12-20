@@ -31,7 +31,7 @@ cargo clippy    # lints
 | `src/notify.rs` | Desktop notifications |
 | `src/media.rs` | Safe decoding and sizing of pictures that come from the network (avatars, attached images) |
 | `src/store.rs` | Saved settings (config file) and the saved sign-in (OS keychain; optional development file) |
-| `assets/` | Bundled Inter font and its license |
+| `assets/` | Bundled Inter font and its license; `assets/logo/` holds the logo and app icon files |
 | `docs/` | User help |
 | `specs/` | One spec per feature (`001-…` onward) |
 | `.specify/` | Spec Kit: constitution, templates |
