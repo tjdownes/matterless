@@ -307,13 +307,14 @@ pub fn plan(url: &str, proxy: Option<Pic>, direct: Option<Pic>, proxy_click: boo
 }
 
 /// The plan when the server has no image proxy. `auto_direct`: the setting "Load link pictures straight from their sites" (default on).
-pub fn plan_no_proxy(url: &str, direct: Option<Pic>, direct_click: bool, auto_direct: bool) -> Plan {
+/// `card_auto`: a YouTube card's thumbnail, which always loads by itself (it did before the setting existed, and the help says so).
+pub fn plan_no_proxy(url: &str, direct: Option<Pic>, direct_click: bool, auto_direct: bool, card_auto: bool) -> Plan {
     match direct {
         Some(Pic::Ready) => Plan::Show(direct_key(url)),
         Some(Pic::Loading) => Plan::Wait(direct_key(url)),
         Some(Pic::Missing) => Plan::DirectFailed,
         None if direct_ok(url).is_none() => Plan::ProxyFailed { can_direct: false },
-        None if auto_direct || direct_click => Plan::Fetch(direct_key(url)),
+        None if auto_direct || card_auto || direct_click => Plan::Fetch(direct_key(url)),
         None => Plan::AskDirect,
     }
 }
@@ -330,7 +331,7 @@ fn plan_for(v: &PostView, url: &str, auto: bool) -> Plan {
     let clicks = v.previews.borrow();
     if NO_PROXY.load(std::sync::atomic::Ordering::Relaxed) {
         // nothing to ask the proxy: go directly (a failed direct load stays failed until "Try again")
-        return plan_no_proxy(url, pic_of(v.files.get(&direct_key(url))), clicks.contains(&direct_key(url)), DIRECT_AUTO.load(std::sync::atomic::Ordering::Relaxed));
+        return plan_no_proxy(url, pic_of(v.files.get(&direct_key(url))), clicks.contains(&direct_key(url)), DIRECT_AUTO.load(std::sync::atomic::Ordering::Relaxed), auto);
     }
     plan(url, pic_of(v.files.get(&key(url))), pic_of(v.files.get(&direct_key(url))), clicks.contains(url), clicks.contains(&direct_key(url)), auto)
 }
@@ -661,13 +662,16 @@ mod tests {
     #[test]
     fn without_a_proxy_the_setting_decides_between_loading_and_asking() {
         let u = "https://img.example.com/p.png";
-        assert_eq!(plan_no_proxy(u, None, false, true), Plan::Fetch(direct_key(u)));
-        assert_eq!(plan_no_proxy(u, None, false, false), Plan::AskDirect);
-        assert_eq!(plan_no_proxy(u, None, true, false), Plan::Fetch(direct_key(u)));
-        assert_eq!(plan_no_proxy(u, Some(Pic::Missing), true, true), Plan::DirectFailed);
-        assert_eq!(plan_no_proxy(u, Some(Pic::Ready), false, false), Plan::Show(direct_key(u)));
+        assert_eq!(plan_no_proxy(u, None, false, true, false), Plan::Fetch(direct_key(u)));
+        assert_eq!(plan_no_proxy(u, None, false, false, false), Plan::AskDirect);
+        assert_eq!(plan_no_proxy(u, None, true, false, false), Plan::Fetch(direct_key(u)));
+        assert_eq!(plan_no_proxy(u, Some(Pic::Missing), true, true, false), Plan::DirectFailed);
+        assert_eq!(plan_no_proxy(u, Some(Pic::Ready), false, false, false), Plan::Show(direct_key(u)));
+        // a YouTube card's thumbnail loads by itself even with the setting off; an ordinary card does not
+        let yt = "https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg";
+        assert_eq!(plan_no_proxy(yt, None, false, false, true), Plan::Fetch(direct_key(yt)));
         // an address that may not be loaded directly is never fetched, whatever the setting says
-        assert_eq!(plan_no_proxy("https://127.0.0.1/p.png", None, true, true), Plan::ProxyFailed { can_direct: false });
+        assert_eq!(plan_no_proxy("https://127.0.0.1/p.png", None, true, true, true), Plan::ProxyFailed { can_direct: false });
     }
 
     #[test]

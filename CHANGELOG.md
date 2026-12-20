@@ -14,8 +14,9 @@ All notable changes. Newest first. Update this in every commit that changes beha
 - Link guard rebuilds its names when a user or channel is renamed. The quick switcher's people search runs on its own thread after a 300 ms pause and a failure shows no people instead of an error. The emoji recents are queued for saving at exit. Sidebar sorting caches its lowercase keys.
 - **Link pictures without an image proxy**: new Settings option **Load link pictures straight from their sites when my server has no image proxy** (on by default, as before; off means a click per picture). Direct loads run on their own pool of 3 threads with an 8 s timeout, not on the shared picture thread. The help no longer claims the app never loads anything by itself.
 - macOS: saved files and Open's temporary copy get the `com.apple.quarantine` attribute (best effort, `/usr/bin/xattr`). The "known gap" below is closed.
+- `config.json` has a backup copy (`config.prev.json`, without drafts or searches) that is used when the file is empty or damaged. A wrong value for one setting no longer resets the other settings. A YouTube card's thumbnail always loads by itself, whatever the new picture setting says. The slash command page-open prompt has its own wording.
 - The help says what **Play here** contacts (YouTube and Google hosts, a fixed Referer).
-- GIFs are shrunk to the worst-case final size while decoding, so 150 frames stay within the promised memory.
+- GIFs stay within the promised 32 MB while decoding: frames are cut to 480 px as they are read, and when a GIF passes 36 frames, and again at 74, everything read so far is shrunk further (a few repeated resamplings, so long animations are a little softer); a final shrink fits the frame count.
 - `MATTERLESS_DEBUG` prints only the host of an address. The slash command that opens a location asks before opening the browser. Links that egui opens are rewritten to their normalised form. Ids in more API paths are validated. The WebSocket refuses messages over 4 MiB.
 
 ### Added (accessibility pass, spec 055)

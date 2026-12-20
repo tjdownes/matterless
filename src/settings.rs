@@ -79,19 +79,25 @@ pub struct Settings {
     #[serde(deserialize_with = "lenient")]
     pub density: Density,
     /// Show the time on every message, not only on the first of a run by the same person.
+    #[serde(deserialize_with = "lenient")]
     pub always_timestamps: bool,
     #[serde(deserialize_with = "lenient")]
     pub notify: NotifyMode,
+    #[serde(deserialize_with = "lenient")]
     pub sound: bool,
     /// Experimental, off by default: use the server's sidebar categories (reads them and writes changes back to the server).
+    #[serde(deserialize_with = "lenient")]
     pub server_categories: bool,
     /// Do not keep unsent drafts on the disk (off by default: drafts are kept between runs, see `store::Drafts`).
+    #[serde(deserialize_with = "lenient")]
     pub forget_drafts: bool,
     #[serde(deserialize_with = "lenient")]
     pub text_size: TextSize,
     /// Show animated emoji and GIFs as their first frame only (off by default: they play).
+    #[serde(deserialize_with = "lenient")]
     pub still_images: bool,
     /// Off by default (so link pictures load by themselves): when the server has no image proxy, ask before loading a link picture straight from its site.
+    #[serde(deserialize_with = "lenient")]
     pub ask_before_direct_pictures: bool,
 }
 
@@ -453,8 +459,9 @@ mod tests {
         let s: Settings = serde_json::from_str(r#"{"text_size":"Large","still_images":true}"#).unwrap();
         assert!(s.text_size.zoom() > 1.0 && s.still_images);
         assert!(!Settings::default().ask_before_direct_pictures); // link pictures load by themselves unless the user turns it off
-        let s: Settings = serde_json::from_str(r#"{"ask_before_direct_pictures":"banana"}"#).unwrap_or_default();
-        assert!(!s.ask_before_direct_pictures);
+        // one bad value falls back to its own default and leaves the other settings alone
+        let s: Settings = serde_json::from_str(r#"{"theme":"Light","sound":true,"ask_before_direct_pictures":"banana"}"#).unwrap();
+        assert!(!s.ask_before_direct_pictures && s.sound && s.theme == Theme::Light);
     }
 
     #[test]

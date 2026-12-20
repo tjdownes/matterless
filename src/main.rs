@@ -416,9 +416,6 @@ fn spawn_play_thread(c: Client, out: Out, stop: Arc<AtomicBool>, cache: VideoCac
     tx
 }
 
-/// A thread that fetches and decodes pictures one at a time. Any failure (network, status, size, format, decoder limits) just means "no
-/// picture": the initials or file line stay. One retry for a network hiccup (not for a 4xx, which answers the same way again); a decoder
-/// panic (a bug in a library) counts as a failed picture, not a dead thread.
 /// At most `DIRECT_FETCHES` pictures are fetched at once from other sites (no token, 8 s each, see `api::direct_image`).
 const DIRECT_FETCHES: usize = 3;
 
@@ -436,20 +433,19 @@ fn spawn_direct_pool(out: Out, stop: Arc<AtomicBool>) -> Sender<Key> {
                 }
                 let Key::Picture(id) = &key else { continue };
                 let Some(url) = embeds::direct_target(id) else { continue };
-                let picture = match api::direct_image(url) {
-                    Ok(bytes) => match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| media::decode_picture(&bytes))) {
-                        Ok(Ok(p)) => Some(p),
-                        Ok(Err(e)) => {
-                            embeds::note_failure(id, &format!("the answer ({} bytes) could not be read as a picture: {e}", bytes.len()));
-                            None
-                        }
-                        Err(_) => {
-                            embeds::note_failure(id, "the picture reader crashed on this file");
-                            None
-                        }
-                    },
-                    Err(e) => {
-                        embeds::note_failure(id, &e.to_string());
+                // a panic anywhere in fetch or decode is a failed picture, not a dead worker
+                let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match api::direct_image(url) {
+                    Ok(bytes) => media::decode_picture(&bytes).map_err(|e| format!("the answer ({} bytes) could not be read as a picture: {e}", bytes.len())),
+                    Err(e) => Err(e.to_string()),
+                }));
+                let picture = match done {
+                    Ok(Ok(p)) => Some(p),
+                    Ok(Err(e)) => {
+                        embeds::note_failure(id, &e);
+                        None
+                    }
+                    Err(_) => {
+                        embeds::note_failure(id, "the picture reader crashed on this file");
                         None
                     }
                 };
@@ -462,6 +458,9 @@ fn spawn_direct_pool(out: Out, stop: Arc<AtomicBool>) -> Sender<Key> {
     tx
 }
 
+/// A thread that fetches and decodes pictures one at a time. Any failure (network, status, size, format, decoder limits) just means "no
+/// picture": the initials or file line stay. One retry for a network hiccup (not for a 4xx, which answers the same way again); a decoder
+/// panic (a bug in a library) counts as a failed picture, not a dead thread.
 fn spawn_media_thread(c: Client, out: Out, stop: Arc<AtomicBool>, cache: VideoCache) -> Sender<Key> {
     let (tx, rx) = channel::<Key>();
     thread::spawn(move || {
@@ -507,10 +506,9 @@ fn spawn_media_thread(c: Client, out: Out, stop: Arc<AtomicBool>, cache: VideoCa
             }
             let fetch = |key: &Key| match key {
                 Key::Avatar(id) => c.avatar(id),
-                Key::Picture(id) => match (embeds::target_of(id), embeds::direct_target(id)) {
-                    (Some(url), _) => c.proxied_image(url), // a link preview picture: through the server's image proxy
-                    (_, Some(url)) => api::direct_image(url), // only after an explicit click, only a few thumbnail hosts, no token
-                    _ => c.file_preview(id),
+                Key::Picture(id) => match embeds::target_of(id) {
+                    Some(url) => c.proxied_image(url), // a link preview picture: through the server's image proxy (direct loads go to `spawn_direct_pool`)
+                    None => c.file_preview(id),
                 },
                 Key::Emoji(_) => unreachable!("handled above"),
                 Key::Video(id) => c.file_bytes(id, video::MAX_PREVIEW_BYTES),
@@ -2894,7 +2892,8 @@ impl App {
     }
 
     fn config(&self, server: &str) -> Config {
-        Config { server: server.to_string(), username: self.user.clone(), stay_signed_in: self.stay, notifications: self.alerts, settings: self.settings, token_login: self.token_login, last_team: self.last_team.clone(), last_channels: self.last_channels.clone(), drafts: if self.keeps_drafts() { self.draft_store.clone() } else { store::Drafts::default() }, recent_searches: if self.keeps_drafts() { self.recent_searches.clone() } else { Vec::new() }, recent_owner: if self.keeps_drafts() { self.recent_owner.clone() } else { String::new() } }
+        let recents = searchq::persisted(self.keeps_drafts(), &self.recent_searches, &self.recent_owner);
+        Config { server: server.to_string(), username: self.user.clone(), stay_signed_in: self.stay, notifications: self.alerts, settings: self.settings, token_login: self.token_login, last_team: self.last_team.clone(), last_channels: self.last_channels.clone(), drafts: if self.keeps_drafts() { self.draft_store.clone() } else { store::Drafts::default() }, recent_searches: recents.0, recent_owner: recents.1 }
     }
 
     /// The remembered searches belong to one server and user: for anyone else they are emptied (needs both to be known).
@@ -4504,7 +4503,8 @@ impl eframe::App for App {
         }
         // a command's answer pointed at a web page (https, checked): the user is asked first, like for a link that hides its address
         if self.cmdst.open.is_some() && self.link_ask.is_none() && let Some(u) = self.cmdst.open.take() {
-            self.link_ask = Some(("A slash command asked to open this page".into(), u));
+            self.link_ask = Some((linkguard::COMMAND_ASK.into(), u));
+            ui.ctx().request_repaint(); // the modal must show now, not at the next input
         }
         markdown::filter_open_url(ui.ctx()); // message links may only open web pages
     }
