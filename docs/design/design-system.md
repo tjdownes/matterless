@@ -58,14 +58,14 @@ Colours come only from `pal()` (`settings::Palette`); no `Color32` literals in d
 - **Footer.** Present when the dialog has a decision to make. Order, left to right: hint (caption, optional), secondary (Cancel),
   primary or danger. The primary is always last (rightmost). One primary per dialog. A dialog that applies changes at once (Settings, Saved,
   lists) has no footer.
-- **Sizes.** Small 420 wide (confirms, status, notifications), Medium 560 wide (forms, lists), Large 720 x 560 fixed (Settings, Admin,
+- **Sizes.** Small 420 wide (confirms, status, notifications), Medium 560 wide (forms, lists; the web client's are about 525), Large 720 x 560 fixed (Settings, Admin,
   Browse channels), Xl 1000 x 760 fixed (Saved, Pinned). Small and Medium are as high as their content up to the window (minus 40), or fixed
-  with `.height(h)` when the content changes (tabs, loading lists). All sizes shrink to a small window (never below 420 x 320) and are
+  with `.height(h)` when the content changes (tabs, loading lists). All sizes shrink to a small window (never narrower than 420; a fixed height may shrink to 200 so the footer stays on screen and the body scrolls) and are
   measured in the units of the default text size, so the Text size setting does not resize them.
-- **Behaviour.** Esc closes (and cancels: it never saves). A click on the backdrop closes unless the dialog holds unsaved edits
-  (`.keep_on_backdrop()`). Enter triggers the default action only when it is safe: never for a destructive action, and in a text field only
+- **Behaviour.** Esc closes (and cancels: it never saves). A click on the backdrop closes unless the dialog holds editable input or unsaved text
+  (`.keep_on_backdrop()`: channel details, Create channel, profile edit, custom status, category name, typed-name confirms, Notification preferences). Enter triggers the default action only when it is safe: never for a destructive action, and in a text field only
   where the field is the whole question (status text, search). Initial focus: the first text field, or nothing for confirms (so a stray
-  Enter does nothing). Tab order is visual order, the close button last. Focus stays inside the dialog (egui `Modal`).
+  Enter does nothing). Tab order is visual order, except that the close button comes first (it is first in the tree). Focus stays inside the dialog (egui `Modal`).
 - **Motion.** `motion::modal`: backdrop fades in and the frame rises 8 px in `BASE` (0.16 s); instant under Reduce motion; closing is
   instant. No other animation inside dialogs except hover fades (`motion::hover`).
 
@@ -102,3 +102,11 @@ Colours come only from `pal()` (`settings::Palette`); no `Color32` literals in d
 - A new dialog uses `Dialog` and the `kit` parts; no `egui::Modal` and no `Frame::new().fill(pal().panel)` in a feature file.
 - Modal guards stay state based (`xxx_modal()`); `Dialog` needs no registration.
 - Geometry tests use the real window (see `docs/dev-screenshots.md`): fixed size, footer inside, close button in the corner.
+
+## Rules found in the web-client pass (docs/design/web-reference.md)
+
+- A destructive confirmation names the object in its title and says what it does in the body, and its title wraps (never cut): "Leave private channel # name?". The destructive button repeats the verb.
+- Anything drawn after a scrolling list in a fixed dialog (a banner, a note) is reserved first (`kit::list_height`), so it never runs into the footer.
+- A list row reserves its action buttons first and truncates its text in what is left (`kit::list_row` with `RowParts`).
+- A search or Find box takes the keyboard focus only when the dialog opens (`kit::focus_if_free`), so Tab can leave it.
+- A long host or name in a warning is cut in the middle (`kit::middle`), so its end, the part that identifies it, stays visible.
