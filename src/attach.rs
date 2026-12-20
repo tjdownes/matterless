@@ -284,6 +284,20 @@ pub fn pick(ctx: &egui::Context, tx: &Sender<Done>, dest: Dest, epoch: u64) {
     });
 }
 
+/// The files on the clipboard (copied in Finder or Explorer): absolute paths only, and at most one more than a message may carry (so the
+/// surplus is reported by `add`) before the disk is touched. Empty when there are none, and always elsewhere than macOS and Windows.
+pub fn clipboard_files() -> Vec<PathBuf> {
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    if let Ok(list) = arboard::Clipboard::new().and_then(|mut c| c.get().file_list()) {
+        return only_absolute(list);
+    }
+    vec![]
+}
+
+fn only_absolute(list: Vec<PathBuf>) -> Vec<PathBuf> {
+    list.into_iter().filter(|p| p.is_absolute()).take(MAX_ATTACH + 1).collect()
+}
+
 /// Turn a pasted picture into a PNG file on its own thread (encoding a large one takes a moment).
 pub fn paste(ctx: &egui::Context, tx: &Sender<Done>, dest: Dest, epoch: u64, img: Arc<egui::ColorImage>) {
     let (ctx, tx) = (ctx.clone(), tx.clone());
@@ -310,6 +324,15 @@ pub fn paste(ctx: &egui::Context, tx: &Sender<Done>, dest: Dest, epoch: u64, img
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clipboard_paths_are_absolute_and_capped() {
+        let mut l: Vec<PathBuf> = vec!["relative.png".into(), "".into()];
+        l.extend((0..9).map(|n| PathBuf::from(format!("/tmp/f{n}"))));
+        let r = only_absolute(l);
+        assert_eq!(r.len(), MAX_ATTACH + 1);
+        assert!(r.iter().all(|p| p.is_absolute()));
+    }
 
     fn scratch(name: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("matterless-attach-{}-{name}", std::process::id()));
