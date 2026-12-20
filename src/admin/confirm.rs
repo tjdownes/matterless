@@ -81,7 +81,7 @@ impl Confirm {
     /// Draw the dialog over everything and say what was decided. Enter does not confirm unless the Confirm button has the keyboard focus; Esc cancels.
     pub fn show(&mut self, host: &egui::Ui) -> Answer {
         let mut answer = Answer::Pending;
-        let (title, verb, ready) = (self.title(), self.verb.clone(), self.ready());
+        let (title, verb) = (self.title(), self.verb.clone());
         let out = crate::dialog::Dialog::new("admin_confirm", &title).actions().show(host, |ui, dlg| {
             dlg.body(ui, |ui, _| {
                 for l in self.lines() {
@@ -96,7 +96,7 @@ impl Confirm {
                 }
             });
             dlg.footer(ui, |ui| {
-                if crate::kit::danger(ui, &verb, ready) {
+                if crate::kit::danger(ui, &verb, self.ready()) {
                     answer = Answer::Confirmed;
                 }
                 if crate::kit::secondary(ui, "Cancel", true) {

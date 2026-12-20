@@ -439,7 +439,7 @@ impl App {
                                 }
                                 egui::ScrollArea::vertical().max_height(list_h).auto_shrink([false, true]).show(ui, |ui| {
                                     for r in rows {
-                                        crate::kit::list_row(ui, 44.0, false, |ui| {
+                                        crate::kit::list_row(ui, &r.title, 44.0, false, |ui| {
                                             ui.vertical(|ui| {
                                                 ui.spacing_mut().item_spacing.y = 0.0;
                                                 ui.add(egui::Label::new(RichText::new(format!("# {}", r.title)).strong().color(pal().text)).truncate());
@@ -471,7 +471,7 @@ impl App {
                                 egui::ScrollArea::vertical().max_height(list_h).auto_shrink([false, true]).show(ui, |ui| {
                                     for r in rows {
                                         let asking = d.confirm_restore.as_deref() == Some(r.id.as_str());
-                                        crate::kit::list_row(ui, 44.0, false, |ui| {
+                                        crate::kit::list_row(ui, &r.title, 44.0, false, |ui| {
                                             ui.add(egui::Label::new(RichText::new(format!("{} {}", if r.private { "🔒" } else { "#" }, r.title)).strong().color(pal().text)).truncate());
                                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                                 if asking {
@@ -512,7 +512,7 @@ impl App {
                 }
             });
             dlg.footer(ui, |ui| {
-                if d.mode == Mode::Create && crate::kit::primary(ui, "Create channel", !display.is_empty() && !d.busy) {
+                if d.mode == Mode::Create && crate::kit::primary(ui, "Create channel", !d.name.trim().is_empty() && !d.busy) {
                     act = Some(ChanAct::Create);
                 }
                 // the old "New group message" tab: people are picked in the Direct Messages window now
@@ -529,7 +529,7 @@ impl App {
             Some(ChanAct::Join) => self.cmd(Cmd::Join { team, id: join_id }),
             Some(ChanAct::Restore) => self.cmd(Cmd::Restore { team, id: join_id, win: d.win }),
             
-            Some(ChanAct::Create) => {
+            Some(ChanAct::Create) if !d.name.trim().is_empty() => {
                 let display = d.name.trim().to_string();
                 let name = slug(&display).unwrap_or_else(made_up_name);
                 self.cmd(Cmd::CreateChannel { team, name, display, purpose: d.purpose.trim().to_string(), private: d.private });
@@ -553,7 +553,6 @@ impl App {
         let mut go = false;
         let mut cancel = false;
         let title = if c.archive { format!("Archive # {} for everyone?", c.name) } else { format!("Leave # {}?", c.name) };
-        let ready = !c.busy && (!c.archive || c.typed.trim() == c.name.trim());
         let out = crate::dialog::Dialog::new("confirm_chan", &title).actions().show(ui, |ui, dlg| {
             dlg.body(ui, |ui, _| {
                 if c.archive {
@@ -569,10 +568,12 @@ impl App {
                 }
             });
             dlg.footer(ui, |ui| {
+                let ready = !c.busy && (!c.archive || c.typed.trim() == c.name.trim()); // after the body: it has the text of this frame
                 go = crate::kit::danger(ui, if c.archive { "Archive channel" } else { "Leave channel" }, ready);
                 cancel = crate::kit::secondary(ui, "Cancel", true);
             });
         });
+        let go = go && !c.busy && (!c.archive || c.typed.trim() == c.name.trim());
         if go && let Some(team) = team {
             c.busy = true;
             c.error.clear();

@@ -101,7 +101,7 @@ impl<'a> Field<'a> {
     pub fn show(self, ui: &mut egui::Ui) -> Response {
         let p = pal();
         let bad = !self.error.is_empty();
-        ui.spacing_mut().item_spacing.y = sp::S1;
+        let gap = std::mem::replace(&mut ui.spacing_mut().item_spacing.y, sp::S1);
         if !self.label.is_empty() {
             ui.label(caption(self.label));
         }
@@ -116,13 +116,13 @@ impl<'a> Field<'a> {
                 ui.add_enabled(self.enabled, edit.char_limit(self.max).hint_text(self.hint).desired_width(f32::INFINITY).margin(Margin::symmetric(sp::S3 as i8, 7)))
             })
             .inner;
-        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, self.enabled, self.label));
+        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, self.enabled, if self.label.is_empty() { self.hint } else { self.label }));
         if bad {
             ui.label(RichText::new(self.error).size(CAPTION).color(p.error));
         } else if !self.help.is_empty() {
             ui.label(caption(self.help));
         }
-        ui.spacing_mut().item_spacing.y = sp::S2;
+        ui.spacing_mut().item_spacing.y = gap;
         r
     }
 }
@@ -248,11 +248,12 @@ pub fn tabs<T: PartialEq + Copy>(ui: &mut egui::Ui, value: &mut T, options: &[(T
     changed
 }
 
-/// One clickable list row, `height` high (44 for two lines, 36 for one): hover and selected fills, content laid out left to right
+/// One clickable list row (`label`: its screen-reader name), `height` high (44 for two lines, 36 for one): hover and selected fills, content laid out left to right
 /// and centred, `add` draws it. The row's own response is the click target; buttons inside it take their own clicks.
-pub fn list_row(ui: &mut egui::Ui, height: f32, selected: bool, add: impl FnOnce(&mut egui::Ui)) -> Response {
+pub fn list_row(ui: &mut egui::Ui, label: &str, height: f32, selected: bool, add: impl FnOnce(&mut egui::Ui)) -> Response {
     let p = pal();
     let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click());
+    r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, selected, label));
     if ui.is_rect_visible(rect) {
         let fill = if selected { p.accent.gamma_multiply(0.18) } else if ui.rect_contains_pointer(rect) { p.strong.gamma_multiply(0.07) } else { Color32::TRANSPARENT };
         ui.painter().rect_filled(rect, RADIUS, fill);

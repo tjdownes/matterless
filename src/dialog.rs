@@ -120,9 +120,9 @@ impl<'a> Dialog<'a> {
                         ui.vertical(|ui| {
                             ui.set_max_width(head_w - 28.0 - sp::S2);
                             ui.spacing_mut().item_spacing.y = 2.0;
-                            ui.add(egui::Label::new(RichText::new(self.title).size(crate::kit::TITLE).strong().color(p.text)).truncate());
+                            ui.add(egui::Label::new(RichText::new(self.title).size(crate::kit::TITLE).strong().color(p.text)).truncate()).on_hover_text(self.title);
                             if !self.subtitle.is_empty() {
-                                ui.add(egui::Label::new(crate::kit::caption(self.subtitle)).truncate());
+                                ui.add(egui::Label::new(crate::kit::caption(self.subtitle)).truncate()).on_hover_text(self.subtitle);
                             }
                         });
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| close |= icons::action(ui, Icon::Close, "Close", "Close (Esc)").clicked());

@@ -607,7 +607,7 @@ impl App {
                 let note_room = if self.fl.note.is_some() { 40.0 } else { 0.0 };
                 egui::ScrollArea::vertical().max_height((ui.available_height() - note_room).max(120.0)).auto_shrink([false, true]).show(ui, |ui| {
                     for r in &dlg.rows {
-                        crate::kit::list_row(ui, 56.0, false, |ui| {
+                        crate::kit::list_row(ui, &r.name, 56.0, false, |ui| {
                             let (rect, _) = ui.allocate_exact_size(vec2(44.0, 44.0), Sense::hover());
                             ui.painter().rect_filled(rect, CornerRadius::same(6), pal().ground);
                             if r.thumb && ui.is_rect_visible(rect) {
