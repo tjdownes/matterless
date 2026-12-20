@@ -19,7 +19,7 @@ eframe = { version = "0.38.1", features = ["persistence"] }
 egui_commonmark = { version = "0.27.0", default-features = false, features = ["pulldown_cmark"] }
 emojis = "0.9.1"
 epaint = { version = "0.38", features = ["color_fonts"] }
-image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif"] }
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 keyring = "4.2.0"
 notify-rust = "4.19.0"
 pulldown-cmark = { version = "0.13.6", default-features = false }
