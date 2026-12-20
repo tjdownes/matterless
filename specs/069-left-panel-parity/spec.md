@@ -1,7 +1,7 @@
 # Feature Specification: Left panel parity with the Mattermost web app
 
 **Feature Branch**: `feat/left-panel-*` (epic bead `mtl-yab0`, children `mtl-yab0.1` to `.16`)
-**Status**: In progress: `.1` Direct Messages window and `.2` its entry points are built (branch `feat/left-panel-dm`), `.3` profile card is partial (opens from the channel Details member list; local time, last seen, Add to channel and the DM header entry are open beads). Rule from the owner: parity except plugins and enterprise.
+**Status**: In progress: `.4` row menus and `.5` section menus are built (branch `feat/left-panel-rows`; Mark as unread works for any row, Move to > New category only opens the new-category dialog, Sort > Manually and Rename/Delete stay categories-mode only), `.1` Direct Messages window and `.2` its entry points are built (branch `feat/left-panel-dm`), `.3` profile card is partial (opens from the channel Details member list; local time, last seen, Add to channel and the DM header entry are open beads). Rule from the owner: parity except plugins and enterprise.
 **Source**: a read-only walk of the owner's own Mattermost web app (Entry edition, dark theme, one team, 4 sidebar categories) on 2026-12-20: menus, dialogs and popovers were opened and read, nothing was clicked that changes data. Matrix: `parity-matrix.md` (every row has a status, endpoint, permission, phase and bead).
 
 ## What the owner reported

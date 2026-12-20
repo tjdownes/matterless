@@ -27,7 +27,7 @@ pub const MAIN: &str = "c-engineering";
 pub const ROOT: &str = "p-thread";
 const CHART: &str = "f-chart";
 
-pub const SCENES: [&str; 14] = ["main", "rich", "rich2", "rich3", "settings", "saved", "admin", "thread", "switcher", "picker", "splash", "login", "dm", "dm2"];
+pub const SCENES: [&str; 18] = ["rowmenu", "dmmenu", "catmenu", "catmenu2", "main", "rich", "rich2", "rich3", "settings", "saved", "admin", "thread", "switcher", "picker", "splash", "login", "dm", "dm2"];
 
 /// What `MATTERLESS_SCREENSHOT*` asked for.
 #[derive(Debug, PartialEq)]
@@ -202,6 +202,11 @@ impl crate::App {
             }
         }
         run.tx = Some(tx);
+    }
+
+    /// The scene `name` opens a sidebar menu by itself (`rowmenu`, `dmmenu`: a row's; `catmenu`, `catmenu2`: a section title's).
+    pub(crate) fn demo_opens(&self, name: &str) -> bool {
+        self.demo.as_ref().is_some_and(|d| d.scene() == name)
     }
 
     /// Once per frame, after the window is drawn: the scene's set-up and the screenshot. `true`: the run still needs frames.

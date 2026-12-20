@@ -21,6 +21,7 @@ mod dm;
 mod emoji;
 mod extlink;
 mod categories;
+mod rowmenu;
 mod favorites;
 mod files;
 mod markdown;
@@ -457,6 +458,7 @@ struct App {
     threads: ThreadsState,
     profile: ProfileState,
     fav: FavState,
+    rows: rowmenu::RowState,
     sp: serverprefs::PrefsState,
     cats: CatState,
     /// Bumped wherever `channels` changes (the categories compare the channel set only then).
@@ -836,6 +838,7 @@ impl App {
             threads: ThreadsState::default(),
             profile: ProfileState::default(),
             fav: FavState::default(),
+            rows: Default::default(),
             sp: Default::default(),
             cats: CatState::default(),
             chan_rev: 0,
@@ -1001,6 +1004,7 @@ impl App {
         self.threads.reset();
         self.profile = ProfileState::default();
         self.fav = FavState::default();
+        self.rows = Default::default();
         self.sp = self.sp.next_session(); // an answer from before is told apart by its number
         self.cats.reset();
         self.notif = NotifState::default();
@@ -1677,6 +1681,7 @@ impl App {
     }
 
     fn open_channel(&mut self, id: String) {
+        self.reopen_conversation(&id);
         self.remember(None, Some(id.clone()));
         self.drop_editor();
         self.close_thread();
@@ -2858,6 +2863,7 @@ impl App {
                 Evt::ThreadInfo { team, id, following } => self.on_thread_info(team, id, following),
                 Evt::ThreadDone { team, act, id, error } => self.on_thread_done(team, act, id, error),
                 Evt::ThreadsStale => self.threads_stale(),
+                Evt::ConvShow { name, show, error } => self.on_conv_show(name, show, error),
                 Evt::FavoriteResult { id, on, error } => self.on_favorite_result(id, on, error),
                 Evt::MuteResult { id, on, error } => self.on_mute_result(id, on, error),
                 Evt::NotifyResult { id, prev, error } => self.on_notify_result(id, prev, error),
@@ -3235,6 +3241,7 @@ impl App {
         let mut toggle_muted: Option<String> = None;
         let mut open_notif: Option<String> = None;
         let mut cat_act: Option<categories::CatAct> = None;
+        let (mut row_act, mut sec_act) = (None, None);
 
         egui::Panel::left("rail")
             .exact_size(64.0)
@@ -3331,9 +3338,18 @@ impl App {
                         } else {
                             let folded = self.settings.fold_mask & bit != 0;
                             let mentions: i64 = list.iter().filter_map(|(_, c)| self.unread.get(&c.id)).map(|u| u.1).sum();
-                            let (r, t, plus) = categories::cat_header_plus(ui, title, folded, mentions, (title == "Direct messages").then_some(categories::DM_PLUS));
+                            let (r, t, plus, more) = categories::cat_header_plus(ui, title, folded, mentions, (title == "Direct messages").then_some(categories::DM_PLUS), true);
                             acts.open_dm |= plus;
                             open_t = t;
+                            if (self.demo_opens("catmenu") && title == "Direct messages") || (self.demo_opens("catmenu2") && title == "Channels") {
+                                egui::Popup::open_id(ui.ctx(), sidebar::menu_id(r.id)); // (a screenshot scene)
+                            }
+                            let mut menu = |ui: &mut egui::Ui| self.section_menu(ui, title, bit, list, &mut acts);
+                            if let Some(b) = more {
+                                egui::Popup::menu(&b).id(sidebar::menu_id(r.id)).show(&mut menu);
+                            }
+                            rowmenu::key_opens(ui, &r);
+                            r.context_menu(&mut menu);
                             if r.on_hover_text("Click, or press Enter or Space, to fold or unfold").clicked() {
                                 fold_toggled = Some(bit);
                             }
@@ -3348,6 +3364,8 @@ impl App {
                 toggle_muted = acts.toggle_muted.or(toggle_muted.take());
                 open_notif = acts.open_notif.or(open_notif.take());
                 cat_act = acts.cat;
+                row_act = acts.row;
+                sec_act = acts.sec;
                 open_dm |= acts.open_dm;
             });
             if let Some(bit) = fold_toggled {
@@ -4267,6 +4285,14 @@ impl App {
         if let Some(a) = cat_act {
             self.cats_apply(a);
         }
+        if let Some(a) = row_act {
+            self.row_apply(ui.ctx(), a);
+        }
+        if let Some(a) = sec_act {
+            self.sec_apply(a);
+        }
+        self.drain_reads(ui.ctx());
+        self.read_confirm_ui(ui);
         if toggle_alerts {
             self.alerts = !self.alerts;
             if self.alerts {
