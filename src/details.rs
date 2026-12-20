@@ -400,7 +400,8 @@ impl App {
             _ => String::new(),
         };
         let sub = format!("{}{count}", kind_text(&ch.kind));
-        let resp = crate::dialog::Dialog::new("details", &title).keep_on_backdrop().subtitle(&sub).size(crate::dialog::Size::Large).show(ui, |ui, dlg| {
+        let dirty = editable && (patch_body(&d.orig_header, &d.orig_purpose, &d.header, &d.purpose).is_some() || matches!(crate::channels::rename_body(&d.orig_display, &d.orig_name, &d.display, &d.name), Ok(Some(_))));
+        let resp = crate::dialog::Dialog::new("details", &title).keep_on_backdrop().dirty(dirty).subtitle(&sub).size(crate::dialog::Size::Large).show(ui, |ui, dlg| {
             dlg.body(ui, |ui, area| {
                 egui::ScrollArea::vertical().max_height(area.y).auto_shrink([false, false]).show(ui, |ui| {
                 ui.set_width(area.x - 12.0);

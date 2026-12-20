@@ -845,7 +845,12 @@ impl App {
             DlgKind::New => "New category",
             DlgKind::Rename(_) => "Rename category",
         };
-        let out = crate::dialog::Dialog::new("cat_dialog", title).keep_on_backdrop().actions().show(ui, |ui, dlg| {
+        let dirty = match d.kind {
+            DlgKind::New => !d.text.trim().is_empty(),
+            DlgKind::Rename(_) => d.text.trim() != d.name.trim(),
+            DlgKind::Delete(_) => false,
+        };
+        let out = crate::dialog::Dialog::new("cat_dialog", title).keep_on_backdrop().dirty(dirty).actions().show(ui, |ui, dlg| {
             dlg.body(ui, |ui, _| {
                 if let DlgKind::Delete(_) = d.kind {
                     ui.add(egui::Label::new(crate::kit::muted(&format!("Delete \"{}\"? Its channels move back to Channels or Direct messages. Nothing else is deleted.", d.name))).wrap());

@@ -1834,9 +1834,10 @@ impl App {
         let mut clear_recent = false;
         let mut more = false;
         let resp = crate::dialog::Dialog::new("post-search", "Search messages").size(crate::dialog::Size::Large).show(ui, |ui, dlg| {
+            let first = dlg.first_frame;
             dlg.body(ui, |ui, _| {
-                let r = crate::kit::search_field(ui, edit_id, &mut s.query, "Search messages", usize::MAX);
-                crate::kit::focus_if_free(ui, &r);
+                let r = crate::kit::search_field(ui, edit_id, &mut s.query, "Search messages", 512);
+                crate::kit::focus_open(ui, &r, first);
                 ui.label(crate::kit::caption("from:user  in:channel  on: before: after: (YYYY-MM-DD)  -exclude  \"phrase\"  word*  #tag"));
                 if let Some(p) = searchq::problem(&s.query) {
                     crate::kit::banner(ui, crate::kit::Tone::Warn, &p);
@@ -1877,7 +1878,7 @@ impl App {
                         Some(Err(e)) => crate::kit::banner(ui, crate::kit::Tone::Error, &format!("The search failed: {e}")),
                         Some(Ok(posts)) if posts.is_empty() => crate::kit::empty_state(ui, icons::Icon::Search, "No messages found"),
                         Some(Ok(posts)) => {
-                            egui::ScrollArea::vertical().max_height(ui.available_height().max(120.0)).auto_shrink([false, true]).show(ui, |ui| {
+                            crate::kit::scroll_top(egui::ScrollArea::vertical().max_height(ui.available_height().max(120.0)).auto_shrink([false, true]), first).show(ui, |ui| {
                                 for p in posts {
                                     let who = self.names.get(&p.user_id).map_or_else(|| "…".to_string(), |n| clean_name(n));
                                     let head = format!("{}  ·  {who}  ·  {}", p.channel.as_deref().unwrap_or("another channel"), p.when);
@@ -1989,9 +1990,10 @@ impl App {
         let mut chosen = enter.then(|| rows.get(sw.sel).copied()).flatten();
 
         let resp = crate::dialog::Dialog::new("switcher", "Find channels").subtitle("Type to find a channel or person. Up and Down browse, Enter opens.").show(ui, |ui, dlg| {
+            let first = dlg.first_frame;
             dlg.body(ui, |ui, _| {
-                let r = crate::kit::search_field(ui, ui.make_persistent_id("switcher-q"), &mut sw.query, "Jump to a channel or person", usize::MAX);
-                crate::kit::focus_if_free(ui, &r);
+                let r = crate::kit::search_field(ui, ui.make_persistent_id("switcher-q"), &mut sw.query, "Jump to a channel or person", 512);
+                crate::kit::focus_open(ui, &r, first);
                 for (n, h) in rows.iter().enumerate() {
                     let first_person = matches!(h, Hit::Person(_)) && (n == 0 || matches!(rows[n - 1], Hit::Chan(_)));
                     if first_person {

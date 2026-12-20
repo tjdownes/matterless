@@ -592,6 +592,7 @@ impl App {
         let (mut more, mut retry, mut show, mut close_note) = (false, false, false, false);
         let twelve = self.settings.is_12h(&self.lang);
         let resp = crate::dialog::Dialog::new("files-list", &dlg.title).size(crate::dialog::Size::Large).show(ui, |ui, dlg_parts| {
+            let first = dlg_parts.first_frame;
             dlg_parts.body(ui, |ui, _| {
                 if let Some(e) = &dlg.error {
                     crate::kit::banner(ui, crate::kit::Tone::Error, &format!("Could not load the list: {e}"));
@@ -605,7 +606,7 @@ impl App {
                     }
                 }
                 let note_room = if self.fl.note.is_some() { 40.0 } else { 0.0 };
-                egui::ScrollArea::vertical().max_height((ui.available_height() - note_room).max(120.0)).auto_shrink([false, true]).show(ui, |ui| {
+                crate::kit::scroll_top(egui::ScrollArea::vertical().max_height((ui.available_height() - note_room).max(120.0)).auto_shrink([false, true]), first).show(ui, |ui| {
                     for r in &dlg.rows {
                         crate::kit::list_row(ui, &r.name, 56.0, false, |ui, row| {
                             row.actions(ui, |ui| {

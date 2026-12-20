@@ -53,6 +53,7 @@ pub struct Dialog<'a> {
     keep_on_backdrop: bool,
     actions: bool,
     width: Option<f32>,
+    dirty: bool,
 }
 
 /// What a dialog frame reports: it was closed (close button, Esc or, unless kept, a click outside), and where its content is.
@@ -64,7 +65,7 @@ pub struct Outcome {
 
 impl<'a> Dialog<'a> {
     pub fn new(id: &'static str, title: &'a str) -> Self {
-        Self { id, title, subtitle: "", size: Size::Small, height: None, keep_on_backdrop: false, actions: false, width: None }
+        Self { id, title, subtitle: "", size: Size::Small, height: None, keep_on_backdrop: false, actions: false, width: None, dirty: false }
     }
     pub fn size(mut self, s: Size) -> Self {
         self.size = s;
@@ -91,6 +92,11 @@ impl<'a> Dialog<'a> {
         self
     }
 
+    /// It holds edits: closing it (x, Esc) first asks "Discard changes?".
+    pub fn dirty(mut self, d: bool) -> Self {
+        self.dirty = d;
+        self
+    }
     /// The dialog has a footer with actions (`Parts::footer`).
     pub fn actions(mut self) -> Self {
         self.actions = true;
@@ -100,6 +106,13 @@ impl<'a> Dialog<'a> {
     /// Draws the frame and calls `content` with the parts: `d.body(ui, ..)` and, with `.actions()`, `d.footer(ui, ..)`, in that order.
     /// The two parts are separate closures so that both can use the dialog's state.
     pub fn show(self, host: &egui::Ui, content: impl FnOnce(&mut egui::Ui, &Parts)) -> Outcome {
+        let mut out = self.frame(host, content);
+        out.close = self.discard_guard(host, out.close);
+        out
+    }
+
+    /// The frame alone: header, body, footer, and whether it was asked to close.
+    fn frame(&self, host: &egui::Ui, content: impl FnOnce(&mut egui::Ui, &Parts)) -> Outcome {
         let p = pal();
         let ctx = host.ctx();
         // sized in the units of the default text size, so that the Text size setting does not change a dialog
@@ -134,7 +147,7 @@ impl<'a> Dialog<'a> {
                 let foot_h = if self.actions { FOOT_H + 1.0 } else { 0.0 };
                 let fixed = size.y > 0.0;
                 let body_h = if fixed { size.y - head.response.rect.height() - foot_h - 1.0 } else { max_h - head.response.rect.height() - foot_h - 1.0 };
-                content(ui, &Parts { id: self.id, open: opening(ctx, self.id), width: size.x, body_h, fixed });
+                content(ui, &Parts { id: self.id, first_frame: opening(ctx, self.id), width: size.x, body_h, fixed });
                 got = ui.min_rect();
             });
         resp.response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Dialog, true, self.title));
@@ -142,26 +155,56 @@ impl<'a> Dialog<'a> {
         close |= esc || (resp.backdrop_response.clicked() && !self.keep_on_backdrop);
         Outcome { close, rect: got }
     }
+
+    /// A close request on a dirty dialog becomes the question "Discard changes?"; returns whether the dialog really closes.
+    fn discard_guard(&self, host: &egui::Ui, wants_close: bool) -> bool {
+        let ctx = host.ctx();
+        let mut close = wants_close;
+        // edits are never dropped by a stray Esc: ask first (only dialogs that say they are dirty)
+        let ask = egui::Id::NULL.with(("discard-ask", self.id));
+        let asking = ctx.data(|d| d.get_temp::<bool>(ask)).unwrap_or(false);
+        if asking {
+            close = false;
+        } else if close && self.dirty {
+            ctx.data_mut(|d| d.insert_temp(ask, true));
+            close = false;
+        }
+        if asking || ctx.data(|d| d.get_temp::<bool>(ask)).unwrap_or(false) {
+            let (mut discard, mut keep) = (false, false);
+            let o = Dialog::new("discard_changes", "Discard changes?").actions().frame(host, |ui, dlg| {
+                dlg.body(ui, |ui, _| drop(ui.label(crate::kit::muted("What you changed in this window will be lost."))));
+                dlg.footer(ui, |ui| {
+                    discard = crate::kit::danger(ui, "Discard", true);
+                    keep = crate::kit::secondary(ui, "Keep editing", true);
+                });
+            });
+            if discard {
+                close = true;
+            }
+            if discard || keep || o.close {
+                ctx.data_mut(|d| d.insert_temp(ask, false));
+            }
+        }
+        close
+    }
 }
 
-/// How many times the dialog `id` has been opened: it goes up when a frame passed without it being drawn.
-fn opening(ctx: &egui::Context, id: &str) -> u64 {
+/// True on the first frame of an opening of the dialog `id` (a frame passed without it being drawn, or it was never drawn).
+fn opening(ctx: &egui::Context, id: &str) -> bool {
     let pass = ctx.cumulative_pass_nr();
     ctx.data_mut(|d| {
-        let e = d.get_temp_mut_or_insert_with::<(u64, u64)>(egui::Id::NULL.with(("dialog-opened", id)), || (pass, 0));
-        if pass > e.0 + 1 {
-            e.1 += 1;
-        }
-        e.0 = pass;
-        e.1
+        let key = egui::Id::NULL.with(("dialog-last-pass", id));
+        let first = d.get_temp::<u64>(key).is_none_or(|last| pass > last + 1);
+        d.insert_temp(key, pass);
+        first
     })
 }
 
 /// The measurements `Dialog::show` hands to its content.
 pub struct Parts {
     id: &'static str,
-    /// Counts the times this dialog was opened, so a shared id starts at the top each time.
-    open: u64,
+    /// The first frame of an opening: a text box takes the focus now (`kit::focus_open`), a list starts at the top (`kit::scroll_top`).
+    pub first_frame: bool,
     width: f32,
     body_h: f32,
     fixed: bool,
@@ -186,7 +229,7 @@ impl Parts {
         } else {
             // the bottom padding is outside the scroll area: a body that is not as tall as it measured itself is never cut flush
             let top = egui::Frame::new().inner_margin(Margin { left: sp::S4 as i8, right: sp::S4 as i8, top: sp::S4 as i8, bottom: 0 });
-            egui::ScrollArea::vertical().id_salt((self.id, "body", self.open)).max_height(self.body_h - sp::S4).auto_shrink([false, true]).show(ui, |ui| {
+            crate::kit::scroll_top(egui::ScrollArea::vertical().id_salt((self.id, "body")).max_height(self.body_h - sp::S4).auto_shrink([false, true]), self.first_frame).show(ui, |ui| {
                 top.show(ui, |ui| {
                     ui.spacing_mut().item_spacing = vec2(sp::S2, sp::S2);
                     ui.set_width(area.x);
@@ -350,5 +393,80 @@ mod tests {
             }
         }
         assert!(found, "a node with the Dialog role and the title as its name");
+    }
+
+    fn run(ctx: &egui::Context, events: Vec<egui::Event>, f: impl FnMut(&mut egui::Ui)) {
+        let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(900.0, 700.0))), events, ..Default::default() };
+        let mut out = ctx.run_ui(input, f);
+        out.textures_delta.clear();
+    }
+
+    #[test]
+    fn opening_a_dialog_takes_the_focus_from_the_message_box_so_typing_lands_in_it() {
+        let ctx = egui::Context::default();
+        let (mut composer, mut query) = (String::new(), String::new());
+        let composer_id = egui::Id::NULL.with("composer");
+        let draw = |ui: &mut egui::Ui, composer: &mut String, query: &mut String, open: bool| {
+            let r = ui.add(egui::TextEdit::multiline(composer).id(composer_id));
+            if !open {
+                r.request_focus();
+                return;
+            }
+            Dialog::new("switcher", "Find").show(ui, |ui, dlg| {
+                let first = dlg.first_frame;
+                dlg.body(ui, |ui, _| {
+                    let r = crate::kit::search_field(ui, ui.make_persistent_id("q"), query, "find", 512);
+                    crate::kit::focus_open(ui, &r, first);
+                });
+            });
+        };
+        for _ in 0..3 {
+            run(&ctx, vec![], |ui| draw(ui, &mut composer, &mut query, false));
+        }
+        run(&ctx, vec![], |ui| draw(ui, &mut composer, &mut query, true)); // opens: surrenders the composer's focus
+        run(&ctx, vec![egui::Event::Text("a".into())], |ui| draw(ui, &mut composer, &mut query, true));
+        assert_eq!((query.as_str(), composer.as_str()), ("a", ""), "the keystroke went to the dialog, not behind it");
+    }
+
+    #[test]
+    fn widget_ids_inside_a_body_are_the_same_in_every_opening() {
+        let ctx = egui::Context::default();
+        let mut ids = vec![];
+        for round in 0..2 {
+            for _ in 0..3 {
+                run(&ctx, vec![], |ui| {
+                    Dialog::new("t", "T").show(ui, |ui, d| d.body(ui, |ui, _| {
+                        let id = ui.label("x").id;
+                        if ids.len() == round {
+                            ids.push(id);
+                        }
+                    }));
+                });
+            }
+            for _ in 0..3 {
+                run(&ctx, vec![], |_| {}); // closed for a few frames
+            }
+        }
+        assert_eq!(ids[0], ids[1]);
+    }
+
+    #[test]
+    fn closing_a_dirty_dialog_asks_before_discarding() {
+        let ctx = egui::Context::default();
+        let esc = || vec![egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE }];
+        let mut closed = vec![];
+        for (n, events) in [vec![], vec![], esc(), vec![]].into_iter().enumerate() {
+            run(&ctx, events, |ui| {
+                let o = Dialog::new("t", "T").dirty(true).show(ui, |ui, d| d.body(ui, |ui, _| drop(ui.label("x"))));
+                closed.push((n, o.close));
+            });
+        }
+        assert!(closed.iter().all(|(_, c)| !c), "Esc on edits asks first, it does not close: {closed:?}");
+        let ask = ctx.data(|d| d.get_temp::<bool>(egui::Id::NULL.with(("discard-ask", "t"))));
+        assert_eq!(ask, Some(true));
+        let mut clean = vec![];
+        run(&ctx, esc(), |ui| clean.push(Dialog::new("u", "U").show(ui, |ui, d| d.body(ui, |ui, _| drop(ui.label("x")))).close));
+        run(&ctx, esc(), |ui| clean.push(Dialog::new("u", "U").show(ui, |ui, d| d.body(ui, |ui, _| drop(ui.label("x")))).close));
+        assert!(clean.contains(&true), "a clean dialog closes at once");
     }
 }
