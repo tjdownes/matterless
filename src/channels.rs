@@ -212,6 +212,17 @@ impl App {
         self.chans = Some(ChanDlg { focus: true, win: next_seq(), ..Default::default() });
     }
 
+    /// Screenshot scenes: the window on its second or third tab, with a list of archived channels.
+    pub(crate) fn demo_chans(&mut self, archived: bool) {
+        self.open_chans();
+        if let Some(d) = self.chans.as_mut() {
+            d.mode = if archived { Mode::Archived } else { Mode::Create };
+            d.arch_asked = crate::demo::team_id().into();
+            d.arch = Some(Ok(vec![ArchRow { id: "c-old".into(), title: "launch-2025".into(), name: "launch-2025".into(), private: false }]));
+            d.name = "Design review".into();
+        }
+    }
+
     pub fn ask_leave(&mut self, id: String, name: String, private: bool, archive: bool) {
         self.confirm_chan = Some(ChanConfirm { id, name, private, archive, typed: String::new(), busy: false, error: String::new() });
     }

@@ -213,6 +213,14 @@ impl App {
         self.load_details();
     }
 
+    /// Screenshot scenes: the window as if the server had answered.
+    pub(crate) fn demo_details(&mut self, users: Vec<Me>) {
+        let Some(d) = self.details.as_mut() else { return };
+        let ids: Vec<String> = users.iter().map(|u| u.id.clone()).collect();
+        d.roster = Some(Ok(Roster::new(&ids, users, 0, MEMBERS_MAX)));
+        (d.header, d.purpose, d.edit_ready) = ("Sprint 42 board: https://example.com/board".into(), "Where engineering talks".into(), true);
+    }
+
     fn load_details(&mut self) {
         self.details_seq += 1;
         let seq = self.details_seq;

@@ -763,6 +763,10 @@ impl App {
         }
     }
 
+    pub(crate) fn demo_cat(&mut self, delete: bool) {
+        self.cats_dialog(if delete { DlgKind::Delete("c1".into()) } else { DlgKind::New }, "Projects".into(), if delete { String::new() } else { "Projects".into() });
+    }
+
     fn cats_dialog(&mut self, kind: DlgKind, name: String, text: String) {
         if !self.other_windows() {
             self.cats.dialog = Some(CatDlg { kind, name, text, focus: true });

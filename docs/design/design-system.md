@@ -1,0 +1,104 @@
+# Dialog design system
+
+Rules for every window that opens over the app. Code: `src/dialog.rs` (the frame) and `src/kit.rs` (the parts). Findings that led to it:
+`docs/design/dialogs-audit.md`. Aim: calmer, tighter and more consistent than the Mattermost web client's modals (which mix three
+header styles and put the primary button first in some and last in others): one frame, one close button, one button order, fixed sizes.
+
+## Tokens
+
+Spacing scale (points): `SP_1 = 4`, `SP_2 = 8`, `SP_3 = 12`, `SP_4 = 16`, `SP_6 = 24` (`kit::sp`). Nothing else: if a gap needs another number,
+the layout is wrong.
+
+| Token | Value | Use |
+|---|---|---|
+| Radius: dialog | 12 | the dialog frame |
+| Radius: control | 6 | buttons, fields, rows, chips |
+| Radius: pill | 999 | switches, badges |
+| Type: title | 18, strong | dialog title |
+| Type: section | 14, strong | section header inside a dialog |
+| Type: body | the egui Body size | everything else |
+| Type: caption | 12, muted | subtitles, helper text, hints, meta |
+| Icon | 16 / 20 / 24 | inline / button / empty state |
+| Control height | 28 / 32 / 36 | compact row action / button and field / primary form button |
+| Hit area | at least 28 x 28 | every clickable thing (icon buttons are 28 square) |
+
+Colours come only from `pal()` (`settings::Palette`); no `Color32` literals in dialogs. Semantic roles:
+
+| Role | Token |
+|---|---|
+| Dialog surface, stroke | `panel`, `border` (one stroke colour for every dialog, `border_strong` is for popups) |
+| Page behind (list rows hover) | `strong` at 8 to 10 percent |
+| Text: primary, body, secondary, caption | `text`, `body`, `muted`, `faint` (faint is for hints and disabled only; it is checked at 4.5:1) |
+| Primary action | `accent` fill, `on_accent` text |
+| Destructive action | `badge_bg` fill, `on_badge` text (5.4:1) |
+| Error, warning, success, info | `error`, `warn_*`, `online` (green), `accent`; banners use the colour at 14 percent as the fill |
+| Focus ring | `accent`, 2 pt, inside the control |
+| Disabled | 40 percent opacity, no hover, no pointer |
+| Overlay (backdrop) | black at 150/255 (dark) and 70/255 (light), set once in `motion::modal` |
+
+## Dialog anatomy
+
+```
++--------------------------------------------+
+| Title                                  [x] |   header: 16 pad, title 18 strong, optional caption under it, close icon top right
+| caption                                    |
++--------------------------------------------+   1 pt separator
+| body (scrolls when it does not fit)        |   16 pad on every side, SP_3 between blocks
+|                                            |
++--------------------------------------------+   1 pt separator, only when there are actions
+| hint text                  [Cancel] [Save] |   footer: pinned, right-aligned, 12 pad, SP_2 between buttons
++--------------------------------------------+
+```
+
+- **Header.** Title and optional caption on the left, the icon close button (`icons::Icon::Close`, accessible name "Close", tooltip
+  "Close (Esc)") in the top right corner. No text "Close" buttons, no "Esc to close" lines.
+- **Body.** Scrolls inside the frame when the content is taller than the window; it never pushes the footer off screen. Fixed size
+  dialogs give the body the exact remaining area (no wrapper scroll): the caller uses `settings::side_pane` / `page_pane` or its own
+  `ScrollArea`.
+- **Footer.** Present when the dialog has a decision to make. Order, left to right: hint (caption, optional), secondary (Cancel),
+  primary or danger. The primary is always last (rightmost). One primary per dialog. A dialog that applies changes at once (Settings, Saved,
+  lists) has no footer.
+- **Sizes.** Small 420 wide (confirms, status, notifications), Medium 560 wide (forms, lists), Large 720 x 560 fixed (Settings, Admin,
+  Browse channels), Xl 1000 x 760 fixed (Saved, Pinned). Small and Medium are as high as their content up to the window (minus 40), or fixed
+  with `.height(h)` when the content changes (tabs, loading lists). All sizes shrink to a small window (never below 420 x 320) and are
+  measured in the units of the default text size, so the Text size setting does not resize them.
+- **Behaviour.** Esc closes (and cancels: it never saves). A click on the backdrop closes unless the dialog holds unsaved edits
+  (`.keep_on_backdrop()`). Enter triggers the default action only when it is safe: never for a destructive action, and in a text field only
+  where the field is the whole question (status text, search). Initial focus: the first text field, or nothing for confirms (so a stray
+  Enter does nothing). Tab order is visual order, the close button last. Focus stays inside the dialog (egui `Modal`).
+- **Motion.** `motion::modal`: backdrop fades in and the frame rises 8 px in `BASE` (0.16 s); instant under Reduce motion; closing is
+  instant. No other animation inside dialogs except hover fades (`motion::hover`).
+
+## Parts (`kit.rs`)
+
+- **Buttons**: `primary` (accent, 32 high, min width 72), `secondary` (raised fill), `danger` (`badge_bg`). Disabled while busy.
+- **Field**: label above (caption, muted), box 32 high with outline, optional helper line below (caption), or an error line instead of it
+  (error colour, with the field outlined in the error colour). Placeholder is a hint, never the label.
+- **Switch row**: label, optional description (caption), a 36 x 20 switch on the right; the whole row is the hit area; role CheckBox.
+- **Segmented control**: 2 to 4 options in a raised capsule, the selected one filled with `accent` at 22 percent.
+- **Search field**: field with a leading search icon and a trailing clear button (shown when not empty).
+- **Tabs**: underline style: text, the selected tab in `text` colour with a 2 pt accent underline, others `muted`; 36 high.
+- **List row**: 44 pt (two lines) or 36 pt (one line); hover fill `strong` 8 percent, selected fill `accent` 18 percent, leading avatar or
+  icon, trailing meta or action; the row is one click target, trailing buttons are separate.
+- **Section header**: caption-size, strong, muted, `SP_3` above and `SP_1` below.
+- **Empty state**: 24 pt icon, one line message, optional action button, centred in the body.
+- **Banner**: full width, 6 radius, 14 percent tint of its colour as the fill and a 1 pt stroke of the colour: info, warning, error, success.
+- **Menus** (popups, not dialogs): 32 high items, danger items in `error` colour, separators 1 pt with `SP_1` margin, shortcut hints right
+  aligned in caption style. (Applied when the row menus are migrated.)
+- Toasts and the status line stay in the bottom bar (`self.status`); chips, badges and tooltips are unchanged.
+
+## Accessibility
+
+- Contrast: text 4.5:1, UI components and focus ring 3:1, in both themes (the palette is checked in `a11y.rs`).
+- Every control has an accessible name; icon buttons are labelled (`icons::action`), switches report checked state, the dialog title is
+  the first label in the tree. Errors are read by screen readers because they are labels inside the dialog.
+- Hit areas at least 28 x 28; rows at least 36 high. Nothing depends on hover alone. Colour never carries meaning alone (errors say
+  "Could not ...", success says "Saved").
+- Keyboard: everything reachable with Tab, Enter or Space activates, arrows move in lists, Esc closes.
+- Respect Reduce motion (`motion::dur`).
+
+## Rules for code
+
+- A new dialog uses `Dialog` and the `kit` parts; no `egui::Modal` and no `Frame::new().fill(pal().panel)` in a feature file.
+- Modal guards stay state based (`xxx_modal()`); `Dialog` needs no registration.
+- Geometry tests use the real window (see `docs/dev-screenshots.md`): fixed size, footer inside, close button in the corner.

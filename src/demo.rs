@@ -27,7 +27,10 @@ pub const MAIN: &str = "c-engineering";
 pub const ROOT: &str = "p-thread";
 const CHART: &str = "f-chart";
 
-pub const SCENES: [&str; 14] = ["main", "rich", "rich2", "rich3", "settings", "saved", "admin", "thread", "switcher", "picker", "splash", "login", "dm", "dm2"];
+pub const SCENES: [&str; 34] = [
+    "main", "rich", "rich2", "rich3", "settings", "saved", "admin", "thread", "switcher", "picker", "splash", "login", "dm", "dm2", "about", "confirm", "archive", "leavechan", "create", "browse", "archived", "details", "card", "myprofile", "status",
+    "notif", "search", "files", "threads", "pinned", "jointeam", "leaveteam", "link", "catnew",
+];
 
 /// What `MATTERLESS_SCREENSHOT*` asked for.
 #[derive(Debug, PartialEq)]
@@ -227,12 +230,59 @@ impl crate::App {
             ("dm", Some(0)) => self.demo_dm(true),
             ("dm2", Some(0)) => self.demo_dm(false),
             ("picker", Some(0)) => self.picker = Some((crate::PickFor::Box { thread: false }, String::new(), true)),
+            (s, st) if st.is_some_and(|i| i < 2) => self.demo_dialog(s, st.unwrap_or(0) == 1, &send),
             _ => {}
         }
         if stage == Some(0) && self.demo.as_ref().is_some_and(|d| d.shot.is_none()) && self.status.is_empty() {
             self.status = "Demo mode: no server".into(); // (commands are dropped)
         }
         self.demo.as_mut().is_some_and(|d| d.step(ctx))
+    }
+}
+
+impl crate::App {
+    /// The dialog scenes of the design audit: stage 0 opens the window, stage 1 answers its request with fixtures.
+    fn demo_dialog(&mut self, scene: &str, answer: bool, _send: &dyn Fn(Evt)) {
+        let person = |id: &str, first: &str, last: &str| Me { id: uid(id), username: id.into(), first_name: first.into(), last_name: last.into(), nickname: "Archie".into(), position: "Staff engineer".into(), email: format!("{id}@example.com"), ..Default::default() };
+        let team = team_id().to_string();
+        let ann = person("ann", "Ann", "Archer");
+        match (scene, answer) {
+            ("about", false) => self.about = true,
+            ("confirm", false) => self.confirm_delete = self.posts.iter().find(|p| !p.message.is_empty()).map(|p| p.id.clone()),
+            ("archive", false) => self.ask_leave("c-design".into(), "design".into(), false, true),
+            ("leavechan", false) => self.ask_leave("c-design".into(), "design".into(), true, false),
+            ("create", false) => self.demo_chans(false),
+            ("archived", false) => self.demo_chans(true),
+            ("browse", false) => self.open_chans(),
+            ("browse", true) => self.on_browse(team, String::new(), Ok(channels().into_iter().filter(|c| c.kind == "O").collect())),
+            ("details", false) => self.open_details(),
+            ("details", true) => self.demo_details(vec![ann, person("bob", "Bob", "Baker"), person("cy", "Cy", "Cole"), person("dee", "Dee", "Dalton")]),
+            ("card", false) => self.open_profile(uid("ann")),
+            ("card", true) => self.on_profile(uid("ann"), Ok(ann)),
+            ("myprofile", false) => self.open_my_profile(),
+            ("status", false) => self.open_cstat_dialog(),
+            ("notif", false) => self.open_notif_dialog(MAIN.into()),
+            ("notif", true) => self.on_notify_loaded(MAIN.into(), Ok(Default::default())),
+            ("search", false) => self.search = Some(Default::default()),
+            ("files", false) => self.open_files(),
+            ("files", true) => {
+                let row = |id: &str, name: &str, size: i64, user: &str| crate::files::Row { id: id.into(), raw_name: name.into(), name: name.into(), size, user_id: uid(user), create_at: BASE - 40 * MIN, thumb: false };
+                self.demo_files(vec![row("f1", "throughput.png", 184_320, "ivy"), row("f2", "release-notes.pdf", 2_411_008, "bob"), row("f3", "benchmarks.csv", 9_216, "ann")]);
+            }
+            ("threads", false) => self.open_threads(),
+            ("threads", true) => {
+                let row = |id: &str, author: &str, text: &str, replies, unread| crate::threads::Row { id: id.into(), channel: MAIN.into(), author: uid(author), text: text.into(), replies, last_reply_at: BASE / 1000, unread, mentions: 0 };
+                self.demo_threads(crate::threads::Page { rows: vec![row("p-thread", "ann", "Can we get this into the next release?", 6, 2), row("p-t2", "bob", "Rebased on main, CI is running.", 3, 0)], total_unread: 2, listed: 2 });
+            }
+            ("pinned", false) => self.open_pinned(),
+            ("pinned", true) => self.on_pinned_list(MAIN.into(), Ok(saved_posts())),
+            ("jointeam", false) => self.open_join_team(),
+            ("jointeam", true) => self.on_team_browse(Ok(vec![crate::teams::JoinRow { id: "t-lab".into(), title: "Research Lab".into(), about: "Open to everyone".into() }, crate::teams::JoinRow { id: "t-eng".into(), title: "Platform".into(), about: String::new() }])),
+            ("leaveteam", false) => self.ask_leave_team(1),
+            ("link", false) => self.link_ask = Some(("example.com/docs".into(), "https://login.example.net/docs?ref=chat".into())),
+            ("catnew", false) => self.demo_cat(false),
+            _ => {}
+        }
     }
 }
 
