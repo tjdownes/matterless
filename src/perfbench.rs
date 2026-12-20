@@ -492,6 +492,22 @@ fn perf_composer() {
     }
 }
 
+/// A running upload animates at about 15 frames a second, not at the display rate (egui::Spinner repaints every frame).
+#[test]
+fn an_uploading_card_repaints_at_most_every_60_ms() {
+    let ctx = egui::Context::default();
+    let mut app = app_with(&ctx, 500);
+    app.settings.format_bar = false;
+    app.attachments.push(card(0, attach::Up::Uploading, None));
+    let mut t = 1.0;
+    for _ in 0..30 {
+        t += 0.016;
+        frame_ev(&ctx, &mut app, t, 1280.0, vec![]);
+    }
+    let (_, delay) = frame_ev(&ctx, &mut app, t + 0.016, 1280.0, vec![]);
+    assert!(delay >= Duration::from_millis(60), "repaint delay while uploading: {delay:?}");
+}
+
 /// Transitions: per frame cost with motion on or off while a dialog opens, a channel switches and the thread panel opens; temp-state sizes.
 #[test]
 #[ignore = "measurement, run by hand (see docs/audits/README.md)"]
