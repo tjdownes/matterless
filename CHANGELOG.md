@@ -4,6 +4,9 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+### Added (autocomplete)
+- Typing `@name` or `:emoji` in the message box suggests matches; Up/Down, Tab or Enter to insert, Esc to close.
+
 ### Added (sending files)
 - Drop files on the window to attach them (up to 5, 50 MB each) and send them with the message. If sending fails, the text and files come back.
 
