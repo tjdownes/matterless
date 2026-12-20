@@ -4,6 +4,9 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+### Changed (internal)
+- `src/main.rs` split, step 1: the pure post-list helpers and their tests moved to `src/posts.rs` (mtl-zmt.1). No behaviour change.
+
 ### Paste files (spec 064)
 - Copy a file (or up to 5) in Finder and press Cmd+V in a message box: the files are attached, with the same checks as dropped files (folders and links refused, size and count limits), and the file name is no longer pasted as text. macOS only (Explorer sends no text, so no paste event arrives); files win over text; the clipboard is read only when you paste.
 
