@@ -34,7 +34,10 @@ cargo clippy    # lints
 MATTERLESS_DEMO=1 cargo run   # offline demo with fixture data (nothing is read from or written to your config or keychain)
 ```
 
-To see the real layout without a server, run the demo and take a picture of it: see [docs/dev-screenshots.md](docs/dev-screenshots.md). A few results are in `docs/screenshots/`.
+To see the real layout without a server, run the demo and take a picture of it: see [docs/dev-screenshots.md](docs/dev-screenshots.md). The pictures in `docs/screenshots/` (every scene, dark and light) come from it:
+
+[![Main window](docs/screenshots/main-dark.png)](docs/screenshots/main-dark.png)
+[![Message formatting, light theme](docs/screenshots/rich-light.png)](docs/screenshots/rich-light.png)
 
 ## Layout
 

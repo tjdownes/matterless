@@ -15,3 +15,10 @@ for theme in dark light; do
       MATTERLESS_SCREENSHOT="$out/$scene-$theme.png" MATTERLESS_SCREENSHOT_SCALE=1 timeout 30 ./target/debug/matterless
   done
 done
+# Keep the repository small: 256-colour PNGs (needs python3 with Pillow; skipped without it).
+python3 - "$out" <<'PY' || echo "Pillow not found: pictures left at full size"
+import sys, glob
+from PIL import Image
+for f in glob.glob(sys.argv[1] + "/*.png"):
+    Image.open(f).convert("RGB").quantize(256, dither=Image.Dither.FLOYDSTEINBERG).save(f, optimize=True)
+PY
