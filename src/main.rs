@@ -27,6 +27,8 @@ mod threads;
 mod video;
 #[path = "video_proto.rs"]
 mod video_proto;
+mod webplayer;
+mod youtube;
 use api::*;
 use channels::{ChanAct, ChanConfirm, ChanDlg};
 use details::{Details, Loaded};
@@ -366,16 +368,17 @@ fn spawn_media_thread(c: Client, out: Out, stop: Arc<AtomicBool>, cache: VideoCa
             }
             let fetch = |key: &Key| match key {
                 Key::Avatar(id) => c.avatar(id),
-                Key::Picture(id) => match embeds::target_of(id) {
-                    Some(url) => c.proxied_image(url), // a link preview picture: only through the server's image proxy
-                    None => c.file_preview(id),
+                Key::Picture(id) => match (embeds::target_of(id), embeds::direct_target(id)) {
+                    (Some(url), _) => c.proxied_image(url), // a link preview picture: through the server's image proxy
+                    (_, Some(url)) => api::direct_image(url), // only after an explicit click, only a few thumbnail hosts, no token
+                    _ => c.file_preview(id),
                 },
                 Key::Emoji(id) => c.emoji_image(id),
                 Key::Video(id) => c.file_bytes(id, video::MAX_PREVIEW_BYTES),
                 Key::Gif(_) => unreachable!("handled above"),
             };
             let fetched = fetch(&key).or_else(|e| {
-                if matches!(key, Key::Video(_)) || matches!(&key, Key::Picture(id) if embeds::target_of(id).is_some()) || is_client_error(e.as_ref()) || is_unauthorized(e.as_ref()) { // a second 30 MB download is not worth it
+                if matches!(key, Key::Video(_)) || matches!(&key, Key::Picture(id) if embeds::is_link_key(id)) || is_client_error(e.as_ref()) || is_unauthorized(e.as_ref()) { // a second 30 MB download is not worth it
                     return Err(e);
                 }
                 thread::sleep(std::time::Duration::from_secs(1));
@@ -1963,6 +1966,9 @@ struct App {
     /// The video player over the window, if open (one video at a time), and the volume it keeps between videos.
     player: Option<player::Player>,
     video_prefs: player::VideoPrefs,
+    /// The YouTube player window, if open, and its native web view (spec 039; the view exists only while the window is drawn).
+    yt: Option<youtube::Open>,
+    web: webplayer::WebPlayer,
     /// The message being edited (post id, text so far), and the message waiting for a delete confirmation.
     editing: std::cell::RefCell<Option<(String, String, bool)>>,
     confirm_delete: Option<String>,
@@ -2142,6 +2148,8 @@ impl App {
             viewer: None,
             player: None,
             video_prefs: Default::default(),
+            yt: None,
+            web: Default::default(),
             editing: Default::default(),
             confirm_delete: None,
             picker: None,
@@ -2255,6 +2263,7 @@ impl App {
         self.preview_ok.borrow_mut().clear();
         self.viewer = None;
         self.player = None; // stops the helper and the sound
+        self.close_youtube();
         *self.editing.borrow_mut() = None;
         self.confirm_delete = None;
         self.picker = None;
@@ -2462,6 +2471,48 @@ impl App {
         }
     }
 
+    /// A click on a YouTube card opens the player window (only when no other window is open).
+    fn show_youtube(&mut self, ui: &mut egui::Ui) {
+        let click = youtube::take_click(ui.ctx());
+        let other = self.switcher.is_some() || self.viewer.is_some() || self.confirm_delete.is_some() || self.picker.is_some() || self.search.is_some() || self.chan_modal() || self.player.is_some() || self.pins_modal() || self.threads_modal() || self.profile_modal();
+        if other || !self.logged_in {
+            self.close_youtube(); // never a native view above another window
+            return;
+        }
+        if let Some((video, title)) = click.filter(|_| self.yt.is_none()) {
+            ui.ctx().memory_mut(|m| {
+                if let Some(id) = m.focused() {
+                    m.surrender_focus(id); // the message box must not take keys meant for the player window
+                }
+            });
+            self.web.close();
+            self.yt = Some(youtube::Open::new(video, title));
+        }
+        if let Some(y) = self.yt.as_mut()
+            && y.show(ui.ctx())
+        {
+            self.close_youtube();
+        }
+    }
+
+    /// Close the player window and destroy its web view (stops the video).
+    fn close_youtube(&mut self) {
+        self.yt = None;
+        self.web.close();
+    }
+
+    /// After the frame is drawn: put the web view over the player's picture, or destroy it when the window was not drawn.
+    fn youtube_sync(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
+        let placed = self.yt.as_mut().and_then(|y| y.rect.take());
+        let zoom = ctx.zoom_factor();
+        let want = self.yt.as_ref().zip(placed).and_then(|(y, r)| youtube::bounds((r.min.x, r.min.y), (r.width(), r.height()), zoom).map(|b| (&y.video, b)));
+        if let Err(why) = self.web.sync(frame, want)
+            && let Some(y) = self.yt.as_mut()
+        {
+            y.error = Some(clean_to(&why, 120));
+        }
+    }
+
     fn flush_lookups(&mut self) {
         if !self.pending.is_empty() {
             let ids = std::mem::take(&mut self.pending);
@@ -2548,6 +2599,7 @@ impl App {
         self.attach_stash.clear();
         self.viewer = None;
         self.player = None;
+        self.close_youtube();
         self.team = i;
         self.remember(Some(self.teams[i].id.clone()), None);
         self.restore = true; // this team's list will reopen the channel I last had here
@@ -2624,6 +2676,7 @@ impl App {
         self.close_thread();
         self.confirm_delete = None;
         self.player = None; // another channel: the video stops
+        self.close_youtube();
         self.edit_backup.clear();
         self.deleted.clear();
         self.picker = None;
@@ -3431,8 +3484,9 @@ impl App {
 }
 
 impl eframe::App for App {
-    fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         self.main_ui(ui);
+        self.youtube_sync(ui.ctx(), frame);
         for l in permalink::take_links(ui.ctx(), &self.server) {
             self.open_link(l); // links into this server open here, before the filter below sees them
         }
@@ -3480,7 +3534,7 @@ impl App {
         if !self.logged_in {
             return self.login_screen(ui);
         }
-        let other_modal = self.picker.is_some() || self.viewer.is_some() || self.confirm_delete.is_some() || self.chan_modal() || self.player.is_some() || self.pins_modal() || self.threads_modal() || self.profile_modal();
+        let other_modal = self.picker.is_some() || self.viewer.is_some() || self.confirm_delete.is_some() || self.chan_modal() || self.player.is_some() || self.yt.is_some() || self.pins_modal() || self.threads_modal() || self.profile_modal();
         if !other_modal && self.switcher.is_none() && self.search.is_none() && !self.teams.is_empty() && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::F)) {
             self.search = Some(PostSearch::default());
         }
@@ -3717,7 +3771,7 @@ impl App {
         let follow_now = self.thread.as_ref().and_then(|t| self.threads.follow_label(&t.root));
         let mut load_older = false;
         let mut reply: Option<(String, String, String)> = None;
-        let sw_open = self.switcher.is_some() || self.viewer.is_some() || self.confirm_delete.is_some() || self.picker.is_some() || self.search.is_some() || self.chan_modal() || self.player.is_some() || self.pins_modal() || self.threads_modal() || self.profile_modal();
+        let sw_open = self.switcher.is_some() || self.viewer.is_some() || self.confirm_delete.is_some() || self.picker.is_some() || self.search.is_some() || self.chan_modal() || self.player.is_some() || self.yt.is_some() || self.pins_modal() || self.threads_modal() || self.profile_modal();
         let any_modal = sw_open;
         let me_id = self.my_id().to_string();
         let chan_label = self.thread.as_ref().and_then(|th| self.channels.iter().find(|c| c.id == th.channel)).map(|c| format!("# {}", self.label(c))).unwrap_or_default();
@@ -4007,7 +4061,7 @@ impl App {
                 ui.centered_and_justified(|ui| ui.label(RichText::new("Pick a channel to start").size(18.0).color(MUTED)));
                 return;
             }
-            let view = PostView { names: &self.names, me: self.me.as_ref().map_or("", |m| m.id.as_str()), md: &self.md, prepared: &self.prepared, avatars: &self.avatars, want_avatars: &self.want_avatars, files: &self.files, want_files: &self.want_files, now: self.now, video_len: &self.video_len, video_ok: self.video_ok, seen_files: &self.seen_files, previews: &self.preview_ok, custom: &self.custom, editing: &self.editing, flags: &self.pins.flags, recent: &self.recent_top, modal_open: self.switcher.is_some() || self.viewer.is_some() || self.confirm_delete.is_some() || self.picker.is_some() || self.search.is_some() || self.chan_modal() || self.pins_modal() || self.profile_modal() || self.threads_modal() || self.player.is_some(), permalink: permalink::parts(&self.server, self.teams.get(self.team)), reveal: self.jump.as_ref().and_then(|j| j.mark(self.now)) };
+            let view = PostView { names: &self.names, me: self.me.as_ref().map_or("", |m| m.id.as_str()), md: &self.md, prepared: &self.prepared, avatars: &self.avatars, want_avatars: &self.want_avatars, files: &self.files, want_files: &self.want_files, now: self.now, video_len: &self.video_len, video_ok: self.video_ok, seen_files: &self.seen_files, previews: &self.preview_ok, custom: &self.custom, editing: &self.editing, flags: &self.pins.flags, recent: &self.recent_top, modal_open: self.switcher.is_some() || self.viewer.is_some() || self.confirm_delete.is_some() || self.picker.is_some() || self.search.is_some() || self.chan_modal() || self.pins_modal() || self.profile_modal() || self.threads_modal() || self.player.is_some() || self.yt.is_some(), permalink: permalink::parts(&self.server, self.teams.get(self.team)), reveal: self.jump.as_ref().and_then(|j| j.mark(self.now)) };
             let me_line = self.my_id().to_string();
             let line = self.unread_state.line;
             let shown = channel_posts(&self.posts);
@@ -4206,6 +4260,10 @@ impl App {
         }
         self.show_viewer(ui);
         self.show_player(ui);
+        self.show_youtube(ui);
+        for url in embeds::take_retries(ui.ctx()) {
+            embeds::forget(&url, &mut self.files, &mut self.preview_ok.borrow_mut()); // "Try again" on a preview picture
+        }
         self.show_delete_confirm(ui);
         self.chan_confirm_ui(ui);
         self.show_picker(ui);

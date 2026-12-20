@@ -31,7 +31,7 @@ pub const NOTICES: [&str; 6] = [
     "matterless is an independent, unofficial client for Mattermost. It is not made, endorsed or supported by Mattermost, Inc.",
     "Copyright (C) 2026 TJ Downes. This program is free software under the GNU General Public License, version 3 or (at your option) any later version. It comes with ABSOLUTELY NO WARRANTY.",
     "You may copy, change and share it under the terms of that licence; the full text is in the file LICENSE of the source code (see the address below).",
-    "Text uses the Inter font (SIL Open Font License 1.1). Emoji names come from iamcal/emoji-data (MIT). Video and sound are decoded by a separate helper program that uses FFmpeg (installed separately, under its own licence).",
+    "Text uses the Inter font (SIL Open Font License 1.1). Emoji names come from iamcal/emoji-data (MIT). Video and sound are decoded by a separate helper program that uses FFmpeg (installed separately, under its own licence). YouTube videos play in the system web view through the wry library (MIT or Apache-2.0); the player itself is YouTube's, not ours.",
     "The libraries the program is built from keep their own licences (almost all MIT or Apache-2.0, all compatible with the GPL).",
     "Not affiliated with, or using, the Mattermost logo or name as its own.",
 ];
