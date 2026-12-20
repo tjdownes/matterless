@@ -330,7 +330,7 @@ fn start_inner(c: Client, pat: bool, attempt: u64, sess: &mut Option<Session>, o
 
 /// Which commands run where. Inline on the one worker thread (so they happen in the order the user gave them, and a later page load
 /// never overtakes the read mark or the send before it): `Send`, `EditPost`, `React`, `DeletePost`, `Posts`, `Older`, `Thread`, `Read`,
-/// `SetUnread` (after `Read`), `Channels`, `Users`, `Resolve`, `Dm`, `SetStatus`, `Join`, `Create`, `Leave`, `Archive`, `Group`. Everything else is independent of
+/// `SetUnread` (after `Read`), `Channels`, `Users`, `Resolve`, `Dm`, `SetStatus`, `Join`, `Create`, `Leave`, `Archive`. Everything else is independent of
 /// those and goes through `bg` (one-line arms), with its own result event, so a slow server never holds up a send; `Upload` has its own
 /// thread, as does `SaveFile` (a big file would hold one of the pool's few threads; at most 3 uploads run at once, see `attach::Slot`).
 fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn Error>> {
@@ -680,6 +680,15 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
             bg(c, out, fail!(; |e| Evt::Flags(Err(e))), move |c, out| out.send(Evt::Flags(c.flagged_ids().map_err(|e| e.to_string()))));
         }
         Cmd::Dm(id) => out.send(Evt::Dm(c.direct(&id)?)),
+        Cmd::DmSearch { team, term, seq } => {
+            bg(c, out, fail!(; |e| Evt::DmPeople { seq, result: Err(e) }), move |c, out| out.send(Evt::DmPeople { seq, result: c.search_people(&team, &term).map_err(|e| e.to_string()) }));
+        }
+        Cmd::DmOpen { ids, seq } => {
+            bg(c, out, fail!(; |e| Evt::DmDone { seq, result: Err(e) }), move |c, out| {
+                let result = if let [one] = ids.as_slice() { c.direct(one) } else { c.group_channel(&ids) };
+                out.send(Evt::DmDone { seq, result: result.map_err(|e| e.to_string()) });
+            });
+        }
         // the three profile requests are in the pool and report failure by their own events: they never touch the busy flags
         Cmd::Profile(id) => {
             bg(c, out, fail!(id; |e| Evt::Profile { result: Err(e), id }), move |c, out| out.send(Evt::Profile { result: c.user(&id).map_err(|e| e.to_string()), id }));
@@ -749,10 +758,6 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
         Cmd::Archive { team, id } => {
             let result = c.archive_channel(&id).map(|()| None).map_err(|e| e.to_string());
             out.send(Evt::ChanDone { team, act: ChanAct::Archive, id, result });
-        }
-        Cmd::Group(ids) => {
-            let result = c.group_channel(&ids).map(Some).map_err(|e| e.to_string());
-            out.send(Evt::ChanDone { team: String::new(), act: ChanAct::Group, id: String::new(), result });
         }
         // channel details: user-triggered, in the pool with their own failure events
         Cmd::Details { id, seq } => {

@@ -32,6 +32,7 @@ pub const SHORTCUTS: &[(&str, &str)] = &[
     ("Cmd+1 to Cmd+9", "switch to the 1st to 9th team"),
     ("Cmd+Shift+F", "search messages"),
     ("Cmd+Shift+L", "browse and create channels"),
+    ("Cmd+Shift+K", "start a direct or group message"),
     ("Cmd+Shift+S", "saved messages"),
     ("Alt+Up / Alt+Down", "previous / next channel"),
     ("Alt+Shift+Up / Down", "previous / next channel with unread messages"),

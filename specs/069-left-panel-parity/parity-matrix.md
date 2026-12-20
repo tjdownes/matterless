@@ -36,7 +36,7 @@ Companion to `spec.md`; same format as `specs/060-admin-console/parity-matrix.md
 | Create new user group | header "+" | out (enterprise: user groups) | | | | |
 | "Add Channels" row at the end of Channels | list | missing | | | P2 | `.7` |
 | "Invite Members" row at the end of Direct messages | list | missing | | | P2 | `.7`, `.10` |
-| Find channel box / Jump to (Cmd+K): recent first; channels, DMs, Threads, people | sidebar top | have (people without a DM, max 5) | `POST /users/search`, `GET /teams/{t}/channels/search` | | | spec 023/018 |
+| Find channel box / Jump to (Cmd+K): recent first; channels, DMs, Threads, people | sidebar top | have (people without a DM, max 5; plus a "Create a direct message..." row when nothing matches) | `POST /users/search`, `GET /teams/{t}/channels/search` | | | spec 023/018 |
 | Filter by unread (toggle, Cmd+Shift+U): hides all but unread and the open channel | icon left of Find | missing (an *Unreads* section exists) | client side | | P2 | `.9` |
 | Threads entry | top of list | have | `/users/{u}/teams/{t}/threads` | | | 035, mtl-2no |
 | Drafts entry (count) | top of list (appears when drafts exist) | partial (draft dot on rows; no list) | `GET /users/{u}/teams/{t}/drafts` | | P3 | `.15`, mtl-eie |
@@ -60,8 +60,8 @@ Web defaults: **Favorites**, **Channels**, **Direct messages** (plus custom). Th
 | Create New Category (name dialog "Name your category", hint "Drag channels into this category", Cancel/Create) | partial (right-click, experimental) | `POST .../categories` | | P1 | `.5` |
 | Rename category (custom only) | partial | `PUT .../categories/{c}` | | P1 | `.5` |
 | Delete category (custom only; channels go back home) | partial (confirm exists) | `DELETE .../categories/{c}` | | P1 | `.5` |
-| "Open a direct message" item in the DM header menu | missing | | | P1 | `.2` |
-| Hover "+" on the Direct messages header ("Write a direct message", Cmd+Shift+K) | missing | | | P1 | `.2` |
+| "Open a direct message" item in the DM header menu | partial: the "+" on the title and Cmd+Shift+K open the window; the menu itself comes with `.7` | | | P1 | `.2` |
+| Hover "+" on the Direct messages header ("Write a direct message", Cmd+Shift+K) | have (tooltip "Create a direct message (Cmd+Shift+K)") | | | P1 | `.2` |
 | Drag and drop channels between and inside categories; drag categories | missing | `PUT .../categories`, `PUT .../categories/order` | | P3 | `.14` (mtl-8b1) |
 | Server categories on by default (today experimental, off) | partial | | | P2 | `.16` |
 | Default grouping when categories are off keeps working | have | | | | 050 |
@@ -121,7 +121,7 @@ Menu seen on a DM: **Open in new window**, **Mark as Unread**, **Favorite**, **M
 
 | Dialog | What was seen | Status | Endpoint(s) | Perm | Phase | Bead |
 |---|---|---|---|---|---|---|
-| **Direct Messages** | Search box "Search for people", hint "Use up/down to browse, enter to select. You can add 7 more people.", "6 of 14 members", rows: avatar, @name, full name, status dot, email; labels Deactivated and BOT; recent first; **Go** | partial (group tab only, needs 2 to 7) | `POST /users/search`, `POST /channels/direct`, `POST /channels/group` | | P1 | `.1` |
+| **Direct Messages** (built, `.1`; double-click-to-go and deactivated people are not offered) | Search box "Search for people", hint "Use up/down to browse, enter to select. You can add 7 more people.", "6 of 14 members", rows: avatar, @name, full name, status dot, email; labels Deactivated and BOT; recent first; **Go** | partial (group tab only, needs 2 to 7) | `POST /users/search`, `POST /channels/direct`, `POST /channels/group` | | P1 | `.1` |
 | **Create a new channel** | Channel name (floating label), URL preview with Edit, Public (checked) / Private radio cards, "Choose a default category (optional)" with note "sets the default sidebar category for users when they join", Channel Purpose (note "displayed when browsing"), Cancel, Create channel (disabled when empty) | partial (tab, fewer options) | `POST /channels` | create_public_channel / create_private_channel | P1 | `.6` |
 | **Create New Category** | Name box, hint "Drag channels into this category to organize your sidebar", Cancel/Create | partial (exists, experimental) | `POST .../categories` | | P1 | `.5` |
 | **Browse Channels** | Title, "Create New Channel" button, search, "N Results", Channel Type: All / Public / Private / Archived, Hide Archived (default on), Hide Joined, rows: icon, name, Joined tick, member count; **Join** button on hover | partial (browse + archived tabs; no private/type filter, no counts) | `GET /teams/{t}/channels`, `/channels/search`, `/teams/{t}/channels/deleted` | | P2 | `.8` |
