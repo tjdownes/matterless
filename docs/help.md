@@ -378,7 +378,7 @@ A native save-as dialog for received files (they go to Downloads), fetching a pi
 | Asked about the keychain on every launch | Choose **Always Allow**. A rebuilt development version may ask again. |
 
 ## Admin console
-If your account on the server has any System Console permission (a system administrator, or a manager or read-only admin role), the menu you get by clicking your name at the bottom of the sidebar has **Admin console…**. Nobody else sees it. To decide this the app reads your roles from the server when you sign in; it makes no other admin request for people without access.
+If your account on the server has any System Console permission (a system administrator, or a manager or read-only admin role), the menu you get by clicking your name at the bottom of the sidebar has **Admin console…**, but only after you turn on **Show the admin console preview (pages are not built yet)** in Settings (Advanced; off by default, because the pages are placeholders). Nobody else sees it. To decide this the app reads your roles from the server when you sign in; it makes no other admin request for people without access.
 
 The window keeps one size. The menu on the left lists the categories; click a category's arrow and name to fold it, and Up and Down move between entries. Only the pages your permissions allow are listed, and a page you may read but not change says "Read-only". The server makes the final decision either way.
 
