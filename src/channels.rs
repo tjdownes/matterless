@@ -10,14 +10,44 @@ use std::time::Duration;
 /// How long the filter / people box must be still before the server is asked.
 const DEBOUNCE: f64 = 0.35;
 
-/// The URL name (`name` in the API) for a display name: lowercase `a-z 0-9 _ -`, every other run of characters (spaces, punctuation,
-/// accents, other scripts) becomes one `-`, no leading or trailing `-`/`_`, at most 64 characters, at least 2. `None` when nothing usable is left
-/// (an all-symbol or non-Latin name): the caller then makes up a name, as the web client does.
+/// ASCII letters for the accented Latin letters people type (the web client transliterates them too); `None` for any other character.
+/// shortcut: Latin letters only, other scripts become hyphens and the user types the web name; upgrade with a transliteration crate if wanted.
+fn fold(c: char) -> Option<&'static str> {
+    Some(match c {
+        'à' | 'á' | 'â' | 'ã' | 'ä' | 'å' | 'ā' | 'ă' | 'ą' => "a",
+        'æ' => "ae",
+        'ç' | 'ć' | 'ĉ' | 'ċ' | 'č' => "c",
+        'ď' | 'đ' => "d",
+        'è' | 'é' | 'ê' | 'ë' | 'ē' | 'ĕ' | 'ė' | 'ę' | 'ě' => "e",
+        'ĝ' | 'ğ' | 'ġ' | 'ģ' => "g",
+        'ì' | 'í' | 'î' | 'ï' | 'ĩ' | 'ī' | 'ĭ' | 'į' | 'ı' => "i",
+        'ĺ' | 'ļ' | 'ľ' | 'ł' => "l",
+        'ñ' | 'ń' | 'ņ' | 'ň' => "n",
+        'ò' | 'ó' | 'ô' | 'õ' | 'ö' | 'ø' | 'ō' | 'ŏ' | 'ő' => "o",
+        'œ' => "oe",
+        'ŕ' | 'ŗ' | 'ř' => "r",
+        'ś' | 'ŝ' | 'ş' | 'š' => "s",
+        'ß' => "ss",
+        'ţ' | 'ť' => "t",
+        'ù' | 'ú' | 'û' | 'ü' | 'ũ' | 'ū' | 'ŭ' | 'ů' | 'ű' | 'ų' => "u",
+        'ý' | 'ÿ' | 'ŷ' => "y",
+        'ź' | 'ż' | 'ž' => "z",
+        _ => return None,
+    })
+}
+
+/// The URL name (`name` in the API) for a display name: lowercase `a-z 0-9 _ -`, accents dropped (`é` is `e`), every other run of characters
+/// (spaces, punctuation, other scripts) becomes one `-`, no leading or trailing `-`/`_`, at most 64 characters, at least 2. `None` when nothing
+/// usable is left (an all-symbol or non-Latin name): the dialog then asks for a web name.
 fn slug(display: &str) -> Option<String> {
     let mut out = String::new();
     for c in display.trim().chars().flat_map(char::to_lowercase) {
         if c.is_ascii_alphanumeric() || c == '_' {
             out.push(c);
+        } else if let Some(f) = fold(c) {
+            out.push_str(f);
+        } else if ('\u{300}'..='\u{36F}').contains(&c) {
+            continue; // a combining accent (decomposed text): part of the letter before it
         } else if !out.ends_with('-') {
             out.push('-');
         }
@@ -29,10 +59,80 @@ fn slug(display: &str) -> Option<String> {
     (s.len() >= 2).then_some(s)
 }
 
-/// A made-up URL name for a display name `slug` cannot use. Collisions are possible only in the same nanosecond and the server refuses them.
-fn made_up_name() -> String {
-    let n = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
-    format!("channel-{n:x}")
+/// The message under the web name when it collides with a channel (also what the server's refusal is shown as).
+pub(crate) const TAKEN: &str = "A channel with that name already exists";
+/// Names every team has: refused at once, without asking the server.
+const RESERVED: [&str; 2] = ["town-square", "off-topic"];
+
+/// Why `url` cannot be the web name of a new channel (format, a reserved name, or one of `taken`, the channels I know of), `None` when it can.
+pub fn url_problem(url: &str, taken: &[&str]) -> Option<String> {
+    check_url_name(url).err().or_else(|| {
+        let u = url.trim();
+        (RESERVED.contains(&u) || taken.contains(&u)).then(|| TAKEN.to_string())
+    })
+}
+
+/// The kind a new channel gets: `want_private` if I may create it, else the other kind; `None` when I may create neither.
+pub fn effective_private(want_private: bool, can_public: bool, can_private: bool) -> Option<bool> {
+    match (can_public, can_private) {
+        (false, false) => None,
+        (true, false) => Some(false),
+        (false, true) => Some(true),
+        (true, true) => Some(want_private),
+    }
+}
+
+/// The address a channel will have, as shown under its name: server host without the scheme, team name, web name.
+pub fn url_preview(server: &str, team: &str, url: &str) -> String {
+    let host = server.trim().trim_end_matches('/');
+    let host = host.strip_prefix("https://").or_else(|| host.strip_prefix("http://")).unwrap_or(host);
+    format!("{host}/{team}/channels/{url}")
+}
+
+/// The entries of the sidebar's "+" menu (spec 069): the first three also open from the "Add Channels" row (`header` false).
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Plus {
+    NewChannel,
+    Browse,
+    DirectMessage,
+    NewCategory,
+    Invite,
+}
+
+/// Team invites are built by the team menu work (mtl-yab0.10); until then the entry is shown off and no "Invite Members" row is drawn.
+const INVITE_WIRED: bool = false;
+
+impl Plus {
+    fn label(self) -> &'static str {
+        match self {
+            Self::NewChannel => "Create new channel",
+            Self::Browse => "Browse channels",
+            Self::DirectMessage => "Open a direct message",
+            Self::NewCategory => "Create new category",
+            Self::Invite => "Invite people",
+        }
+    }
+    /// The shortcut shown at the right of the line, if it has one.
+    fn shortcut(self) -> Option<String> {
+        let key = match self {
+            Self::Browse => "L",
+            Self::DirectMessage => "K",
+            _ => return None,
+        };
+        Some(format!("{}+Shift+{key}", if cfg!(target_os = "macos") { "Cmd" } else { "Ctrl" }))
+    }
+}
+
+/// The lines of the header "+" menu (`header`) or the shorter "Add Channels" menu, in order. The category line only exists while categories are in use.
+pub fn plus_items(header: bool, categories: bool) -> Vec<Plus> {
+    let mut v = vec![Plus::NewChannel, Plus::Browse, Plus::DirectMessage];
+    if header {
+        if categories {
+            v.push(Plus::NewCategory);
+        }
+        v.push(Plus::Invite);
+    }
+    v
 }
 
 /// One public channel in the browser, with server text already cleaned.
@@ -185,8 +285,14 @@ pub struct ChanDlg {
     asked: (String, String),
     list: Option<Result<Vec<ChanRow>, String>>,
     name: String,
+    /// The web name (`/team/channels/<url>`): follows the display name until `url_edited`; `url_edit` shows its box.
+    url: String,
+    url_edit: bool,
+    url_edited: bool,
     purpose: String,
     private: bool,
+    /// The category the new channel goes to, `None` for its home (Channels) one.
+    cat: Option<String>,
     /// Archived channels of this team (asked once per visit to the tab) and the one waiting for "Restore" to be confirmed.
     arch: Option<Result<Vec<ArchRow>, String>>,
     arch_asked: String,
@@ -219,14 +325,78 @@ impl App {
         self.chans = Some(ChanDlg { focus: true, win: next_seq(), ..Default::default() });
     }
 
-    /// Screenshot scenes: the window on its second or third tab, with a list of archived channels.
-    pub(crate) fn demo_chans(&mut self, archived: bool) {
+    /// The window on its Create tab (the sidebar's "+" menu and the Add Channels row).
+    pub fn open_chans_create(&mut self) {
+        self.chans = Some(ChanDlg { focus: true, mode: Mode::Create, win: next_seq(), ..Default::default() });
+    }
+
+    /// A line of the sidebar "+" menu or the "Add Channels" menu was chosen.
+    pub fn plus_apply(&mut self, p: Plus) {
+        match p {
+            Plus::NewChannel => self.open_chans_create(),
+            Plus::Browse => self.open_chans(),
+            Plus::DirectMessage => self.open_dm(),
+            Plus::NewCategory => self.cats_apply(crate::categories::CatAct::New),
+            Plus::Invite => self.status = "Invite people is not available yet".into(),
+        }
+    }
+
+    /// The lines of the "+" menu; chosen ones are left in `acts`.
+    pub fn plus_menu(&self, ui: &mut egui::Ui, header: bool, acts: &mut crate::categories::SideActs) {
+        ui.set_min_width(240.0);
+        for (i, it) in plus_items(header, self.cats.active()).into_iter().enumerate() {
+            if header && i == 3 {
+                ui.separator();
+            }
+            let on = it != Plus::Invite || INVITE_WIRED;
+            let mut b = egui::Button::new(it.label());
+            if let Some(k) = it.shortcut() {
+                b = b.shortcut_text(RichText::new(k).color(pal().faint));
+            }
+            let r = ui.add_enabled(on, b);
+            let r = if on { r } else { r.on_disabled_hover_text("Coming with team invites") };
+            if r.clicked() {
+                acts.plus = Some(it);
+                ui.close();
+            }
+        }
+    }
+
+    /// The row at the end of the Channels section; its menu is the first lines of the "+" menu.
+    pub fn add_channels_row(&self, ui: &mut egui::Ui, acts: &mut crate::categories::SideActs) {
+        let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), crate::sidebar::ROW_H), Sense::click());
+        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Add Channels"));
+        let h = crate::motion::hover(ui.ctx(), "side_row", r.id, r.hovered());
+        let p = ui.painter_at(rect);
+        p.rect_filled(rect, CornerRadius::same(6), pal().raised.gamma_multiply(0.5 * h));
+        p.text(rect.left_center() + vec2(18.0, 0.0), Align2::CENTER_CENTER, "+", FontId::proportional(16.0), pal().faint);
+        p.text(rect.left_center() + vec2(34.0, 0.0), Align2::LEFT_CENTER, "Add Channels", FontId::proportional(14.0), pal().muted);
+        if r.has_focus() {
+            p.rect_stroke(rect.shrink(1.0), CornerRadius::same(6), Stroke::new(2.0, pal().accent), egui::StrokeKind::Inside);
+        }
+        if self.demo_opens("addmenu") {
+            egui::Popup::open_id(ui.ctx(), r.id.with("menu")); // (a screenshot scene)
+        }
+        if self.menus_blocked() {
+            egui::Popup::close_id(ui.ctx(), r.id.with("menu"));
+        } else {
+            egui::Popup::menu(&r).id(r.id.with("menu")).show(|ui| self.plus_menu(ui, false, acts));
+        }
+    }
+
+    /// Screenshot scenes: the window on its Create tab (`taken`: web name refused; `cat`: with a category chosen) or its Archived tab.
+    pub(crate) fn demo_chans(&mut self, scene: &str) {
         self.open_chans();
         if let Some(d) = self.chans.as_mut() {
-            d.mode = if archived { Mode::Archived } else { Mode::Create };
+            d.mode = if scene == "archived" { Mode::Archived } else { Mode::Create };
             d.arch_asked = crate::demo::team_id().into();
             d.arch = Some(Ok(vec![ArchRow { id: "c-old".into(), title: "launch-2025".into(), name: "launch-2025".into(), private: false }]));
             d.name = "Design review".into();
+            match scene {
+                "taken" => (d.name, d.error, d.url_edit) = ("Design".into(), TAKEN.into(), true),
+                "cat" => (d.name, d.cat) = ("Launch plan".into(), Some(format!("{:x<26}", "catproj"))),
+                _ => {}
+            }
         }
     }
 
@@ -306,7 +476,7 @@ impl App {
         let here = self.team_id() == Some(team.as_str());
         match result {
             Err(e) => {
-                let e = clean_to(&format!("Could not {}: {e}", act.verb()), 240);
+                let e = if act == ChanAct::Create && e.to_lowercase().contains("already exists") { TAKEN.to_string() } else { clean_to(&format!("Could not {}: {e}", act.verb()), 240) };
                 // each failure goes to the window that made the request, and to the status line if that is closed
                 let mut shown = false;
                 match act {
@@ -338,7 +508,10 @@ impl App {
                     self.chan_rev = self.chan_rev.wrapping_add(1);
                 }
                 // Only a window that is still open wants the channel opened (it was closed with Esc: do not pull the user away).
-                if self.chans.take().is_some() {
+                if let Some(d) = self.chans.take() {
+                    if act == ChanAct::Create && let Some(cat) = d.cat {
+                        self.cats_move(&c.id, &cat); // shortcut: silent if a category write is in flight or the category is gone: the channel stays in Channels
+                    }
                     self.open_channel(c.id);
                 }
                 if let Some(t) = self.team_id().map(String::from) {
@@ -412,8 +585,15 @@ impl App {
         let mut join_id = String::new();
         let mut to_dm = false;
         let (mut ask_restore, mut cancel_restore) = (None::<String>, false);
-        let display = d.name.trim().to_string();
-        let resp = crate::dialog::Dialog::new("chans", "Channels").keep_on_backdrop().size(crate::dialog::Size::Medium).height(520.0).actions().show(ui, |ui, dlg| {
+        let taken: Vec<&str> = self.channels.iter().filter(|c| c.kind == "O" || c.kind == "P").map(|c| c.name.as_str()).collect();
+        let (can_pub, can_priv) = (self.may_create_channel(false), self.may_create_channel(true));
+        let cats: Vec<(&str, &str)> = if self.cats.active() { self.cats.list.iter().filter(|c| crate::categories::can_move_to(c.kind, "O")).map(|c| (c.id.as_str(), c.name.as_str())).collect() } else { Vec::new() };
+        let home = crate::categories::home_id(&self.cats.list, "O").map(str::to_string);
+        let team_name = self.teams.get(self.team).map_or("", |t| t.name.as_str()).to_string();
+        let server = self.server.clone();
+        let mut ready = false;
+        let dirty = d.mode == Mode::Create && !(d.name.trim().is_empty() && d.purpose.trim().is_empty());
+        let resp = crate::dialog::Dialog::new("chans", "Channels").keep_on_backdrop().dirty(dirty).size(crate::dialog::Size::Medium).height(580.0).actions().show(ui, |ui, dlg| {
             let first = dlg.first_frame;
             dlg.body(ui, |ui, _| {
                 let before = d.mode;
@@ -505,18 +685,77 @@ impl App {
                         }
                     }
                     Mode::Create => {
-                        let web = match slug(&display) {
-                            Some(s) => format!("Web name: {s}"),
-                            None if display.is_empty() => String::new(),
-                            None => "A web name is made up for this channel.".into(),
-                        };
-                        let bad = d.error.clone(); // the server's refusal (name taken, no permission) belongs to the name
-                        let r = crate::kit::Field::new("Channel name", &mut d.name).max(64).help(&web).error(&bad).show(ui);
-                        if focus {
-                            r.request_focus();
-                        }
-                        crate::kit::Field::new("Purpose (optional)", &mut d.purpose).max(250).rows(3).show(ui);
-                        crate::kit::switch_row(ui, "Private channel", "Only people you add can find and join it", &mut d.private);
+                        egui::ScrollArea::vertical().max_height(list_h).auto_shrink([false, true]).show(ui, |ui| {
+                            let kind = effective_private(d.private, can_pub, can_priv);
+                            let before = (d.name.clone(), d.url.clone(), d.private);
+                            let display = d.name.trim().to_string();
+                            let name_err = if display.is_empty() { String::new() } else { check_display_name(&display).err().unwrap_or_default() };
+                            let server_err = if d.error.starts_with(TAKEN) { "" } else { d.error.as_str() }; // the server's other refusals (no permission) belong to the name
+                            let r = crate::kit::Field::new("Channel name", &mut d.name).max(64).error(if name_err.is_empty() { server_err } else { &name_err }).show(ui);
+                            crate::kit::focus_open(ui, &r, first || focus);
+                            let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                            if !d.url_edited {
+                                d.url = slug(d.name.trim()).unwrap_or_default();
+                                d.url_edit |= d.name.trim().chars().count() >= 2 && d.url.is_empty(); // nothing usable in the name: the web name is typed
+                            }
+                            let shown = !(d.name.trim().is_empty() && !d.url_edited);
+                            let url_err = if !shown { String::new() } else { url_problem(&d.url, &taken).or_else(|| d.error.starts_with(TAKEN).then(|| TAKEN.to_string())).unwrap_or_default() };
+                            let preview = url_preview(&server, &team_name, &d.url);
+                            if d.url_edit {
+                                let r = crate::kit::Field::new("Web name", &mut d.url).max(64).help(&preview).error(&url_err).show(ui);
+                                if r.changed() {
+                                    d.url.make_ascii_lowercase();
+                                    d.url_edited = !d.url.is_empty(); // emptied: it follows the name again
+                                }
+                            } else {
+                                ui.allocate_ui_with_layout(vec2(ui.available_width(), 20.0), egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                    if ui.link(RichText::new("Edit").size(crate::kit::CAPTION)).on_hover_text("Edit the web name").clicked() {
+                                        d.url_edit = true;
+                                    }
+                                    ui.add(egui::Label::new(crate::kit::caption(&preview)).truncate());
+                                });
+                                if !url_err.is_empty() {
+                                    ui.label(RichText::new(&url_err).size(crate::kit::CAPTION).color(pal().error));
+                                }
+                            }
+                            match kind {
+                                None => crate::kit::banner(ui, crate::kit::Tone::Error, "You do not have permission to create channels."),
+                                Some(private) => {
+                                    d.private = private;
+                                    if can_pub && can_priv {
+                                        if crate::kit::radio_row(ui, !d.private, "Public channel", "Anyone can join").clicked() {
+                                            d.private = false;
+                                        }
+                                        if crate::kit::radio_row(ui, d.private, "Private channel", "Only invited members").clicked() {
+                                            d.private = true;
+                                        }
+                                    } else {
+                                        ui.label(crate::kit::caption(if private { "New channels you create are private: only invited members can join." } else { "New channels you create are public: anyone can join." }));
+                                    }
+                                }
+                            }
+                            crate::kit::Field::new("Purpose (optional)", &mut d.purpose).max(250).rows(2).show(ui);
+                            if !cats.is_empty() {
+                                let pick = d.cat.clone().or_else(|| home.clone());
+                                let shown = cats.iter().find(|(id, _)| Some(*id) == pick.as_deref()).map_or("Channels", |(_, n)| *n);
+                                ui.add_space(crate::kit::sp::S1);
+                                ui.label(crate::kit::caption("Add to category"));
+                                egui::ComboBox::from_id_salt("chan-cat").selected_text(shown).width(ui.available_width()).show_ui(ui, |ui| {
+                                    for (id, name) in &cats {
+                                        if ui.selectable_label(Some(*id) == pick.as_deref(), *name).clicked() {
+                                            d.cat = Some(id.to_string());
+                                        }
+                                    }
+                                });
+                            }
+                            if (d.name.clone(), d.url.clone(), d.private) != before {
+                                d.error.clear(); // what was refused may be fine now
+                            }
+                            ready = kind.is_some() && check_display_name(&d.name).is_ok() && url_problem(&d.url, &taken).is_none() && !d.busy;
+                            if enter && ready {
+                                act = Some(ChanAct::Create);
+                            }
+                        });
                     }
                 }
                 if !d.error.is_empty() && d.mode != Mode::Create {
@@ -524,7 +763,7 @@ impl App {
                 }
             });
             dlg.footer(ui, |ui| {
-                if d.mode == Mode::Create && crate::kit::primary(ui, "Create channel", !d.name.trim().is_empty() && !d.busy) {
+                if d.mode == Mode::Create && crate::kit::primary(ui, "Create channel", ready) {
                     act = Some(ChanAct::Create);
                 }
                 // the old "New group message" tab: people are picked in the Direct Messages window now
@@ -541,12 +780,8 @@ impl App {
             Some(ChanAct::Join) => self.cmd(Cmd::Join { team, id: join_id }),
             Some(ChanAct::Restore) => self.cmd(Cmd::Restore { team, id: join_id, win: d.win }),
             
-            Some(ChanAct::Create) if !d.name.trim().is_empty() => {
-                let display = d.name.trim().to_string();
-                let name = slug(&display).unwrap_or_else(made_up_name);
-                self.cmd(Cmd::CreateChannel { team, name, display, purpose: d.purpose.trim().to_string(), private: d.private });
-            }
-            _ => {}
+            Some(ChanAct::Create) if ready => self.cmd(Cmd::CreateChannel { team, name: d.url.trim().to_string(), display: d.name.trim().to_string(), purpose: d.purpose.trim().to_string(), private: d.private }),
+            _ => act = None,
         }
         if act.is_some() {
             (d.busy, d.error) = (true, String::new());
@@ -621,8 +856,10 @@ mod tests {
         assert_eq!(slug("  Q4 -- Plans!! ").as_deref(), Some("q4-plans"));
         assert_eq!(slug("snake_case ok").as_deref(), Some("snake_case-ok"));
         assert_eq!(slug("__x__y__").as_deref(), Some("x__y"));
-        assert_eq!(slug("Café Ünï").as_deref(), Some("caf-n")); // accents are not transliterated: they split the name
-        assert_eq!(slug("ÀB"), None); // only one ASCII letter is left: too short
+        assert_eq!(slug("Café Ünï").as_deref(), Some("cafe-uni"));
+        assert_eq!(slug("Straße Ærø").as_deref(), Some("strasse-aero"));
+        assert_eq!(slug("cafe\u{301} au lait").as_deref(), Some("cafe-au-lait")); // decomposed accent
+        assert_eq!(slug("Ł"), None); // one letter: too short
     }
 
     #[test]
@@ -651,8 +888,41 @@ mod tests {
                 assert!(n.starts_with(|c: char| c.is_ascii_alphanumeric()) && n.ends_with(|c: char| c.is_ascii_alphanumeric()), "{n}");
             }
         }
-        let m = made_up_name();
-        assert!(slug(&m).as_deref() == Some(m.as_str()) && m.len() <= 64);
+    }
+
+    #[test]
+    fn a_web_name_is_refused_when_reserved_or_taken() {
+        let taken = ["design", "ops"];
+        assert_eq!(url_problem("new-one", &taken), None);
+        for t in ["design", "town-square", "off-topic"] {
+            assert_eq!(url_problem(t, &taken).as_deref(), Some(TAKEN), "{t}");
+        }
+        assert!(url_problem("a", &taken).is_some() && url_problem("-ab", &taken).is_some() && url_problem("Ab", &taken).is_some());
+        assert_eq!(url_problem(" design ", &taken).as_deref(), Some(TAKEN)); // the name sent is trimmed
+    }
+
+    #[test]
+    fn the_kind_follows_what_i_may_create() {
+        assert_eq!(effective_private(true, true, true), Some(true));
+        assert_eq!(effective_private(false, true, true), Some(false));
+        assert_eq!(effective_private(true, true, false), Some(false));
+        assert_eq!(effective_private(false, false, true), Some(true));
+        assert_eq!(effective_private(false, false, false), None);
+    }
+
+    #[test]
+    fn the_preview_has_the_host_team_and_name() {
+        assert_eq!(url_preview("https://chat.example.com/", "eng", "ops"), "chat.example.com/eng/channels/ops");
+        assert_eq!(url_preview("http://localhost:8065", "t", ""), "localhost:8065/t/channels/");
+    }
+
+    #[test]
+    fn the_plus_menus_have_the_web_lines_in_order() {
+        use Plus::*;
+        assert_eq!(plus_items(true, true), [NewChannel, Browse, DirectMessage, NewCategory, Invite]);
+        assert_eq!(plus_items(true, false), [NewChannel, Browse, DirectMessage, Invite], "no category line outside categories mode");
+        assert_eq!(plus_items(false, true), [NewChannel, Browse, DirectMessage], "the Add Channels row has the first three");
+        assert!(Browse.shortcut().unwrap().ends_with("+Shift+L") && DirectMessage.shortcut().unwrap().ends_with("+Shift+K") && NewChannel.shortcut().is_none());
     }
 
     #[test]
@@ -707,5 +977,77 @@ mod tests {
         assert_eq!(next_after_leave(&cs[2..], "3").as_deref(), Some("4"));
         assert_eq!(next_after_leave(&cs[2..3], "3"), None);
         assert_eq!(next_after_leave(&[], "x"), None);
+    }
+
+    /// The real window, `frames` frames, at `width` x 800; returns what `icons::SEEN` recorded in the last one.
+    fn run(app: &mut App, ctx: &egui::Context, width: f32, frames: usize) -> Vec<(String, egui::Rect)> {
+        for _ in 0..frames {
+            crate::icons::SEEN.with(|s| s.borrow_mut().clear());
+            static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+            std::thread::sleep(Duration::from_millis(25)); // a window rises in 0.16 s: let it settle before its place is compared
+            let time = Some(START.get_or_init(std::time::Instant::now).elapsed().as_secs_f64());
+            let input = egui::RawInput { time, screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(width, 800.0))), ..Default::default() };
+            ctx.run_ui(input, |ui| app.main_ui(ui)).textures_delta.clear();
+            app.demo_tick(ctx);
+        }
+        crate::icons::SEEN.with(|s| s.borrow().clone())
+    }
+
+    #[test]
+    fn the_header_plus_clears_the_team_name_and_about_even_for_a_long_team_name() {
+        for name in ["Team America", "A very long team name that has to be cut off before the plus button, however long it is"] {
+            let ctx = egui::Context::default();
+            let mut app = App::new(ctx.clone(), Default::default(), Some(crate::demo::Run::for_scene("main")));
+            run(&mut app, &ctx, 1280.0, 3);
+            assert!(app.logged_in);
+            app.teams[app.team].display_name = name.into();
+            let seen = run(&mut app, &ctx, 1280.0, 3);
+            let get = |n: &str| seen.iter().find(|(l, _)| l == n).map(|(_, r)| *r).unwrap_or_else(|| panic!("{n} was not drawn"));
+            let (plus, team) = (get("Create or browse"), get("team name"));
+            let (side, about_left) = (64.0, 64.0 + 260.0 - 62.0);
+            assert_eq!((plus.width(), plus.height()), (28.0, 28.0));
+            assert!(team.right() <= plus.left() - 3.0, "{name}: the team name {team:?} runs into the plus {plus:?}");
+            assert!(plus.right() <= about_left - 3.0, "{name}: the plus {plus:?} touches About (at {about_left})");
+            assert!(plus.left() >= side && plus.top() >= 0.0 && plus.bottom() <= crate::sidebar::SIDEBAR_HEAD, "{plus:?} leaves the header");
+        }
+    }
+
+    #[test]
+    fn the_create_window_keeps_its_size_whatever_it_shows() {
+        let ctx = egui::Context::default();
+        let mut app = App::new(ctx.clone(), Default::default(), Some(crate::demo::Run::for_scene("main")));
+        run(&mut app, &ctx, 1280.0, 3);
+        let close = |seen: Vec<(String, egui::Rect)>| seen.iter().find(|(l, _)| l == "Close").map(|(_, r)| *r).expect("a close button");
+        app.open_chans_create();
+        let empty = close(run(&mut app, &ctx, 1280.0, 12));
+        {
+            let d = app.chans.as_mut().unwrap();
+            d.name = "x".into(); // too short: an error line appears
+            d.url_edit = true;
+        }
+        let with_error = close(run(&mut app, &ctx, 1280.0, 12));
+        app.chans.as_mut().unwrap().name = "Design review".into();
+        app.chans.as_mut().unwrap().error = TAKEN.into();
+        let taken = close(run(&mut app, &ctx, 1280.0, 12));
+        app.chans.as_mut().unwrap().mode = Mode::Browse;
+        let browse = close(run(&mut app, &ctx, 1280.0, 12));
+        assert!(empty == with_error && empty == taken && empty == browse, "the window moved: {empty:?} {with_error:?} {taken:?} {browse:?}");
+    }
+
+    #[test]
+    fn choosing_a_plus_line_opens_its_window() {
+        let ctx = egui::Context::default();
+        let mut app = App::new(ctx.clone(), Default::default(), Some(crate::demo::Run::for_scene("main")));
+        run(&mut app, &ctx, 1280.0, 3);
+        app.plus_apply(Plus::NewChannel);
+        assert!(app.chans.as_ref().is_some_and(|d| d.mode == Mode::Create && d.focus));
+        app.chans = None;
+        app.plus_apply(Plus::Browse);
+        assert!(app.chans.as_ref().is_some_and(|d| d.mode == Mode::Browse));
+        app.chans = None;
+        app.plus_apply(Plus::DirectMessage);
+        assert!(app.dm.is_some());
+        app.plus_apply(Plus::Invite);
+        assert_eq!(app.status, "Invite people is not available yet");
     }
 }

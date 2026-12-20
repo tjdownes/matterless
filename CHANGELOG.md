@@ -4,6 +4,10 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+### Left panel: Create channel and the + menus (spec 069, beads mtl-yab0.6 and .7)
+- The **Create** tab of Channels is the web app's form: Channel name, the channel's address with an **Edit** link, **Public** / **Private** radios, Purpose (250), and **Add to category** while categories are on. The web name follows the name (accents are transliterated: *Café* gives `cafe`) until edited; reserved names (`town-square`, `off-topic`), channels you already see and bad characters are refused before sending; a server "already exists" shows under the web name. Create stays off until valid, Enter in the name box creates, the name box is focused on open, and closing a filled form asks "Discard changes?". A choice you may not make is not offered (public / private creation permissions are read with my roles and my team roles; unknown means both are shown).
+- New **+** button in the sidebar header (between the team name and About) with Create new channel, Browse channels, Open a direct message, Create new category (categories mode only) and Invite people (shown off until team invites land); shortcut hints at the right. New **Add Channels** row at the end of the Channels section with the first three. Not tested against a live server.
+
 ### Fixes: priority button and jumping composer
 - The message-priority button opens its popover again (a click did nothing: the demo's "open it" override replaced egui's own click handling). Test: a simulated click opens it, Esc closes it.
 - Setting or clearing burn-on-read or a priority, and adding or removing file cards, no longer makes the message list jump: the chip row and the cards fold over 160 ms like the formatting bar (instant with Reduce motion). Test: real-window geometry for the chip row (burn and priority, set and clear, stuck to the bottom and scrolled up); the file-cards fold uses the same helper but has no geometry test of its own.
