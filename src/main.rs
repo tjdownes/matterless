@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 TJ Downes
 
+mod about;
 mod api;
 mod channels;
 mod audio;
@@ -1552,6 +1553,9 @@ struct App {
     picker: Option<(String, String, bool)>,
     /// The message search window (Ctrl/Cmd+Shift+F).
     search: Option<PostSearch>,
+    /// The About window is open, and the logo picture it and the login screen show.
+    about: bool,
+    logo: Option<egui::TextureHandle>,
     /// The browse / create channel / group message window (Ctrl/Cmd+Shift+L), and the leave / archive confirmation.
     chans: Option<ChanDlg>,
     /// Pinned and saved messages: saved ids, the two list windows, requests in flight.
@@ -1659,6 +1663,7 @@ impl App {
         let (tx, cmd_rx) = channel();
         let out = Out(ctx_tx, ctx.clone(), None);
         thread::spawn(move || worker(cmd_rx, out));
+        let logo = about::logo_image().map(|i| ctx.load_texture("logo", i, egui::TextureOptions::LINEAR));
         let cfg = Config::load();
         let mut app = Self {
             tx,
@@ -1709,6 +1714,8 @@ impl App {
             confirm_delete: None,
             picker: None,
             search: None,
+            about: false,
+            logo,
             chans: None,
             pins: PinState::default(),
             confirm_chan: None,
@@ -1804,6 +1811,7 @@ impl App {
         self.picker = None;
         self.search = None;
         self.chans = None;
+        self.about = false;
         self.pins = PinState::default();
         self.confirm_chan = None;
         self.attachments.clear();
@@ -2795,7 +2803,12 @@ impl App {
                 ui.add_space((ui.available_height() - 540.0).max(0.0) / 2.0);
                 ui.allocate_ui(vec2(380.0, 540.0), |ui| {
                     ui.with_layout(egui::Layout::top_down(egui::Align::LEFT), |ui| {
-                        ui.label(RichText::new("matterless").size(26.0).strong());
+                        ui.horizontal(|ui| {
+                            if let Some(t) = &self.logo {
+                                ui.add(egui::Image::new((t.id(), vec2(48.0, 48.0))));
+                            }
+                            ui.label(RichText::new("matterless").size(26.0).strong());
+                        });
                         ui.add_space(4.0);
                         let intro = if self.use_token {
                             "Sign in with a personal access token: create one in Mattermost under Profile > Security > Personal Access Tokens (your administrator must allow them). Use this if your account signs in with Google, GitLab or SAML."
@@ -2824,7 +2837,7 @@ impl App {
                         ui.add_space(8.0);
                         let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
                         let btn = egui::Button::new(RichText::new("Log in").color(ON_ACCENT).strong()).fill(ACCENT).min_size(vec2(ui.available_width(), 44.0));
-                        let pressed_enter = enter && enter_field.lost_focus();
+                        let pressed_enter = enter && enter_field.lost_focus() && !self.about;
                         if (ui.add_enabled(!self.busy, btn).clicked() || pressed_enter) && !self.busy {
                             self.busy = true;
                             self.status = "logging in…".into();
@@ -2846,10 +2859,15 @@ impl App {
                         ui.add_space(8.0);
                         let col = if self.status.ends_with('…') { MUTED } else { Color32::from_rgb(0xff, 0x8f, 0x8f) };
                         ui.label(RichText::new(&self.status).color(col));
+                        ui.add_space(8.0);
+                        if ui.link("About matterless").clicked() {
+                            self.about = true;
+                        }
                     });
                 });
             });
         });
+        self.about_ui(ui);
     }
 }
 
@@ -2961,6 +2979,10 @@ impl App {
             let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 56.0), Sense::hover());
             let team = self.teams.get(self.team).map_or("", |t| t.display_name.as_str());
             ui.painter().text(rect.left_center() + vec2(16.0, 0.0), Align2::LEFT_CENTER, team, FontId::proportional(15.0), TEXT);
+            let about_btn = egui::Button::new(RichText::new("About").size(12.0).color(FAINT)).frame(false);
+            if ui.put(egui::Rect::from_min_size(rect.right_top() + vec2(-62.0, 15.0), vec2(52.0, 26.0)), about_btn).on_hover_text("Version, licence and notices").clicked() {
+                self.about = true;
+            }
             ui.painter().hline(rect.x_range(), rect.bottom(), Stroke::new(1.0, BORDER));
 
             ui.add_space(12.0);
@@ -3505,13 +3527,18 @@ impl App {
         }
         self.switcher_ui(ui);
         self.search_ui(ui);
+        self.about_ui(ui);
         self.chans_ui(ui);
         self.pins_ui(ui);
     }
 }
 
 fn main() -> eframe::Result {
-    let opts = eframe::NativeOptions { viewport: egui::ViewportBuilder::default().with_inner_size([1280.0, 800.0]).with_min_inner_size([900.0, 500.0]), persist_window: true, ..Default::default() };
+    let mut viewport = egui::ViewportBuilder::default().with_inner_size([1280.0, 800.0]).with_min_inner_size([900.0, 500.0]);
+    if let Some(icon) = about::window_icon() {
+        viewport = viewport.with_icon(std::sync::Arc::new(icon));
+    }
+    let opts = eframe::NativeOptions { viewport, persist_window: true, ..Default::default() };
     eframe::run_native("matterless", opts, Box::new(|cc| Ok(Box::new(App::new(cc.egui_ctx.clone())))))
 }
 
