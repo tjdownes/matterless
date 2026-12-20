@@ -22,7 +22,7 @@ const SYNCED: [(&str, &str); 7] = [
     ("display_settings", "collapse_previews"),
     ("advanced_settings", "send_on_ctrl_enter"),
     ("sidebar_settings", "show_unread_section"),
-    ("sidebar_settings", "limit_visible_dms"),
+    ("sidebar_settings", "limit_visible_dms_gms"),
 ];
 
 /// What one setting is now, as the server writes it; `None` when this value has no server form (the clock that follows the system).
@@ -43,7 +43,7 @@ pub fn render(s: &Settings, name: &str) -> Option<&'static str> {
             SendMode::CtrlEnterInCode => "code_block_ctrl_enter",
         },
         "show_unread_section" => b(!s.ungroup_unreads),
-        "limit_visible_dms" => match s.dm_shown() {
+        "limit_visible_dms_gms" => match s.dm_shown() {
             10 => "10",
             15 => "15",
             40 => "40",
@@ -78,7 +78,7 @@ pub fn apply(s: &mut Settings, cat: &str, name: &str, value: &str) -> bool {
         ("send_on_ctrl_enter", "true", _) => s.send_mode = SendMode::CtrlEnter,
         ("send_on_ctrl_enter", "code_block_ctrl_enter", _) => s.send_mode = SendMode::CtrlEnterInCode,
         ("show_unread_section", _, Some(f)) => s.ungroup_unreads = !f,
-        ("limit_visible_dms", "10" | "15" | "20" | "40", _) => s.dm_limit = value.parse().unwrap_or(20),
+        ("limit_visible_dms_gms", "10" | "15" | "20" | "40", _) => s.dm_limit = value.parse().unwrap_or(20),
         _ => return false,
     }
     true
@@ -93,7 +93,7 @@ fn restore(s: &mut Settings, prev: &Settings, name: &str) {
         "collapse_previews" => s.hide_inline_images = prev.hide_inline_images,
         "send_on_ctrl_enter" => s.send_mode = prev.send_mode,
         "show_unread_section" => s.ungroup_unreads = prev.ungroup_unreads,
-        "limit_visible_dms" => s.dm_limit = prev.dm_limit,
+        "limit_visible_dms_gms" => s.dm_limit = prev.dm_limit,
         _ => {}
     }
 }
@@ -130,7 +130,12 @@ pub fn parse(list: &[Value]) -> Vec<(&'static str, &'static str, String)> {
     let mut found: Vec<(&'static str, &'static str, String)> = Vec::new();
     for p in list.iter().take(SCAN_MAX) {
         let (Some(c), Some(n), Some(v)) = (p["category"].as_str(), p["name"].as_str(), p["value"].as_str()) else { continue };
-        let Some(&(cat, name)) = SYNCED.iter().find(|k| *k == &(c, n)) else { continue };
+        // an older name for the DM limit is read (never written); the current name wins whatever the order
+        let legacy = (c, n) == ("sidebar_settings", "limit_visible_dms");
+        let Some(&(cat, name)) = SYNCED.iter().find(|k| **k == (c, n) || legacy && k.1 == "limit_visible_dms_gms") else { continue };
+        if legacy && found.iter().any(|f| f.1 == name) {
+            continue;
+        }
         if v.len() <= 32 && apply(&mut Settings::default(), cat, name, v) {
             found.retain(|f| f.1 != name);
             found.push((cat, name, v.to_string()));
@@ -238,7 +243,8 @@ impl App {
     pub fn on_prefs(&mut self, r: Result<Vec<Value>, String>) {
         // a failure is not worth a message: the app keeps what it has, and the next sign-in asks again
         if let Ok(list) = r {
-            self.rows.adopt(closed_conversations(&list));
+            let lost = self.rows.adopt(closed_conversations(&list));
+            self.note_lost(lost);
             let skip = inflight(&self.sp);
             let new = merged(&self.settings, &list, &skip);
             if new != self.settings {
@@ -438,13 +444,23 @@ mod tests {
     }
 
     #[test]
+    fn the_legacy_dm_limit_name_is_read_but_the_current_one_wins() {
+        let legacy = pref("sidebar_settings", "limit_visible_dms", "10".into());
+        let now = pref("sidebar_settings", "limit_visible_dms_gms", "40".into());
+        assert_eq!(parse(std::slice::from_ref(&legacy)), [("sidebar_settings", "limit_visible_dms_gms", "10".to_string())]);
+        for list in [[legacy.clone(), now.clone()], [now, legacy]] {
+            assert_eq!(parse(&list), [("sidebar_settings", "limit_visible_dms_gms", "40".to_string())]);
+        }
+    }
+
+    #[test]
     fn the_dm_limit_is_a_synced_preference_with_allowed_values_only() {
         let mut s = Settings::default();
-        assert!(apply(&mut s, "sidebar_settings", "limit_visible_dms", "40"));
+        assert!(apply(&mut s, "sidebar_settings", "limit_visible_dms_gms", "40"));
         assert_eq!(s.dm_limit, 40);
-        assert!(!apply(&mut s, "sidebar_settings", "limit_visible_dms", "9999"));
+        assert!(!apply(&mut s, "sidebar_settings", "limit_visible_dms_gms", "9999"));
         assert_eq!(s.dm_limit, 40);
         let new = Settings { dm_limit: 10, ..s };
-        assert_eq!(diff(&s, &new).iter().map(|i| (i.name, i.value.as_str())).collect::<Vec<_>>(), [("limit_visible_dms", "10")]);
+        assert_eq!(diff(&s, &new).iter().map(|i| (i.name, i.value.as_str())).collect::<Vec<_>>(), [("limit_visible_dms_gms", "10")]);
     }
 }

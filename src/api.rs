@@ -1638,7 +1638,7 @@ mod tests {
             _ => panic!("changed"),
         }
         assert!(matches!(super::post_change_event(&ev("preferences_deleted", "preferences", list.into())), Some(super::WsEvent::Prefs(_, true))));
-        let one = r#"{"category":"sidebar_settings","name":"limit_visible_dms","value":"40"}"#;
+        let one = r#"{"category":"sidebar_settings","name":"limit_visible_dms_gms","value":"40"}"#;
         assert!(matches!(super::post_change_event(&ev("preference_changed", "preference", one.into())), Some(super::WsEvent::Prefs(l, false)) if l.len() == 1));
         assert!(super::post_change_event(&ev("preferences_changed", "preferences", r#"[{"category":"theme"}]"#.into())).is_none());
         assert!(super::post_change_event(&ev("preferences_changed", "preferences", "not json".into())).is_none());
