@@ -19,6 +19,8 @@ pub fn safe_id(id: &str) -> R<&str> {
     }
 }
 
+/// Longest server error text shown (characters): the status line is laid out every frame.
+pub const ERR_MAX: usize = 300;
 /// Most posts a pinned list keeps, and most saved-post ids kept from my preferences.
 pub const LIST_MAX: usize = 100;
 pub const FLAGS_MAX: usize = 5000;
@@ -383,9 +385,13 @@ pub fn is_client_error(e: &(dyn Error + 'static)) -> bool {
     matches!(e.downcast_ref::<ureq::Error>(), Some(ureq::Error::StatusCode(s)) if (400..500).contains(s) && !matches!(s, 401 | 403 | 408 | 429))
 }
 
-/// True when the server could not be reached at all (no route, DNS, refused, timed out).
+/// Seconds each sign-in step (login, `me`, `teams`) may take. Worst case a new login waits this long behind a hung restore, which
+/// stops after its current call (`worker::stale`). shortcut: the steps still run on the one worker thread (bead mtl-st1q).
+const SIGN_IN_SECS: u64 = 10;
+
+/// True when the server could not be reached or its gateway failed (no route, DNS, refused, timed out, HTTP 5xx such as 502/503/504).
 pub fn is_unreachable(e: &(dyn Error + 'static)) -> bool {
-    matches!(e.downcast_ref::<ureq::Error>(), Some(ureq::Error::Io(_) | ureq::Error::Timeout(_) | ureq::Error::HostNotFound | ureq::Error::ConnectionFailed))
+    matches!(e.downcast_ref::<ureq::Error>(), Some(ureq::Error::Io(_) | ureq::Error::Timeout(_) | ureq::Error::HostNotFound | ureq::Error::ConnectionFailed | ureq::Error::StatusCode(500..=599)))
 }
 
 /// True when the error is an HTTP 401 (bad or expired credentials).
@@ -419,19 +425,25 @@ impl Client {
             .post(format!("{base}/api/v4/users/login"))
             .config()
             .http_status_as_error(false)
+            .timeout_global(Some(Duration::from_secs(SIGN_IN_SECS)))
             .build()
             .send_json(json!({"login_id": user, "password": pass, "token": mfa.trim()}))?;
         if !resp.status().is_success() {
             // Mattermost explains failures in a JSON body: {"id": "...", "message": "..."}
             let v: Value = resp.body_mut().read_json().unwrap_or_default();
-            return Err(format!("{}: {} ({})", resp.status(), v["message"].as_str().unwrap_or("login failed"), v["id"].as_str().unwrap_or("?")).into());
+            return Err(crate::clean_to(&format!("{}: {} ({})", resp.status(), v["message"].as_str().unwrap_or("login failed"), v["id"].as_str().unwrap_or("?")), ERR_MAX).into());
         }
         let token = resp.headers().get("Token").ok_or("no token in login response")?.to_str()?.to_string();
         Ok(Self { base, token, agent })
     }
 
     fn get<T: DeserializeOwned>(&self, path: &str) -> R<T> {
-        let mut r = self.agent.get(format!("{}/api/v4{path}", self.base)).header("Authorization", format!("Bearer {}", self.token)).call()?;
+        self.get_within(path, 30)
+    }
+
+    /// A GET that gives up after `secs` (the sign-in steps use `SIGN_IN_SECS`, so a hung server cannot hold up the next attempt for long).
+    fn get_within<T: DeserializeOwned>(&self, path: &str, secs: u64) -> R<T> {
+        let mut r = self.agent.get(format!("{}/api/v4{path}", self.base)).config().timeout_global(Some(Duration::from_secs(secs))).build().header("Authorization", format!("Bearer {}", self.token)).call()?;
         Ok(r.body_mut().read_json()?)
     }
 
@@ -671,7 +683,7 @@ impl Client {
     }
 
     pub fn me(&self) -> R<Me> {
-        self.get("/users/me")
+        self.get_within("/users/me", SIGN_IN_SECS)
     }
 
     /// A GET or POST answered as raw JSON, for the Admin console (which reads only the fields it needs and skips the rest).
@@ -684,7 +696,7 @@ impl Client {
     }
 
     pub fn teams(&self) -> R<Vec<Team>> {
-        self.get("/users/me/teams")
+        self.get_within("/users/me/teams", SIGN_IN_SECS)
     }
 
     /// My `teams_order` preference (comma-separated ids; "" when unset). Read only.
@@ -851,7 +863,7 @@ impl Client {
             // the server's own words, if it gave any (a JSON {"message": ...} or a short text)
             let body = r.body_mut().with_config().limit(4096).read_to_string().unwrap_or_default();
             let said = serde_json::from_str::<Value>(&body).ok().and_then(|v| v["message"].as_str().map(String::from)).unwrap_or_else(|| body.trim().chars().take(160).collect());
-            return Err(format!("the server's image proxy answered {status}{}", if said.is_empty() { String::new() } else { format!(": {said}") }).into());
+            return Err(crate::clean_to(&format!("the server's image proxy answered {status}{}", if said.is_empty() { String::new() } else { format!(": {said}") }), ERR_MAX).into());
         }
         Ok(r.body_mut().with_config().limit(crate::media::PICTURE.max_bytes).read_to_vec()?)
     }
@@ -881,7 +893,7 @@ impl Client {
             return Ok(r);
         }
         let v: Value = r.body_mut().read_json().unwrap_or_default();
-        Err(format!("{}: {}", r.status(), v["message"].as_str().unwrap_or("the server refused the request")).into())
+        Err(crate::clean_to(&format!("{}: {}", r.status(), v["message"].as_str().unwrap_or("the server refused the request")), ERR_MAX).into()) // the server's words: one clean line
     }
 
     /// Change the text of one of my posts.
@@ -1660,6 +1672,13 @@ mod tests {
             }
         });
         url
+    }
+
+    #[test]
+    fn server_error_text_is_one_short_clean_line() {
+        let hostile = format!("500: a\u{202e}b\nc\u{200b}d{}", "x".repeat(10_000));
+        let shown = crate::clean_to(&hostile, crate::ERR_MAX);
+        assert!(shown.chars().count() <= crate::ERR_MAX + 1 && shown.starts_with("500: abcd") && !shown.contains(['\n', '\u{202e}', '\u{200b}']));
     }
 
     fn saved_names(dir: &std::path::Path) -> Vec<String> {

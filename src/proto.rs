@@ -13,7 +13,7 @@ use crate::{
 use std::{collections::HashMap, sync::Arc};
 
 pub(crate) enum Cmd {
-    /// `attempt`: the attempt's number (`App::sign_gen`); a cancelled or replaced attempt is dropped by the UI and stops early in the worker.
+    /// `attempt`: the attempt's number (`App::gate`); a cancelled or replaced attempt is dropped by the UI and stops early in the worker.
     Login { url: String, user: String, pass: String, mfa: String, attempt: u64 },
     LoginToken { url: String, token: String, attempt: u64 },
     Resume { url: String, token: String, pat: bool, attempt: u64 },
@@ -230,7 +230,7 @@ pub(crate) enum Evt {
     Resolved { post: String, result: Result<Post, String> },
     PinnedList { channel: String, result: Result<Vec<Post>, String> },
     /// A save or open of a file ended: the path it got, or the reason.
-    Saved { id: String, life: u64, name: String, open: bool, result: Result<std::path::PathBuf, String> },
+    Saved { id: String, life: u64, name: String, open: bool, result: Result<(std::path::PathBuf, bool), String> },
     ChannelFiles { channel: String, page: u32, seq: u64, result: Result<files::Page, String> },
     SavedList { team: String, page: u32, result: Result<Vec<Post>, String> },
     Flags(Result<Vec<String>, String>),

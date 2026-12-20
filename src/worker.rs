@@ -19,16 +19,29 @@ use std::{
     thread,
 };
 
+/// Events the user interface may be queued up to: more than a busy session ever has waiting.
+pub(crate) const EVT_QUEUE: usize = 4096;
+
+/// Live events that only refresh a hint (who is typing, one person's presence): safe to drop when the queue is full.
+fn low_value(e: &Evt) -> bool {
+    matches!(e, Evt::Typing(..)) || matches!(e, Evt::Statuses(v) if v.len() == 1)
+}
+
 #[derive(Clone)]
-pub(crate) struct Out(pub(crate) Sender<Evt>, pub(crate) egui::Context, pub(crate) Option<Arc<AtomicBool>>);
+pub(crate) struct Out(pub(crate) SyncSender<Evt>, pub(crate) egui::Context, pub(crate) Option<Arc<AtomicBool>>);
 
 impl Out {
     pub(crate) fn send(&self, e: Evt) {
         if self.closed() {
             return; // the session that asked has ended: a late answer must not reach the next one
         }
-        let _ = self.0.send(e);
-        self.1.request_repaint();
+        self.1.request_repaint(); // first: a full channel must never leave the user interface asleep
+        if low_value(&e) {
+            let _ = self.0.try_send(e); // typing and presence are dropped when the user interface is behind (a hostile server could flood them)
+        } else {
+            let _ = self.0.send(e); // waits for room: a flood of real events slows the sender down instead of growing memory
+        }
+        self.1.request_repaint(); // and after: an event that arrived while the window was drawing must still wake it
     }
 
     /// The session that owns this channel has been signed out.
@@ -520,7 +533,7 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
         Cmd::SaveFile { id, name, dir, open, life } => {
             let (c, out) = (c.clone(), out.clone());
             thread::spawn(move || {
-                let work = || files::download(&c, &id, &name, dir.as_deref());
+                let work = || files::download(&c, &id, &name, dir.as_deref(), open);
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).unwrap_or_else(|_| Err("the download stopped unexpectedly".into()));
                 out.send(Evt::Saved { id, life, name, open, result });
             });
@@ -907,8 +920,21 @@ mod tests {
     }
 
     fn out() -> (Out, Receiver<Evt>) {
-        let (tx, rx) = channel();
+        let (tx, rx) = sync_channel(EVT_QUEUE);
         (Out(tx, egui::Context::default(), None), rx)
+    }
+
+    #[test]
+    fn a_full_event_queue_drops_typing_but_never_blocks_on_it() {
+        let (tx, rx) = sync_channel(1);
+        let o = Out(tx, egui::Context::default(), None);
+        o.send(Evt::Err("real".into()));
+        o.send(Evt::Typing("c".into(), "u".into(), std::time::Instant::now())); // would block forever if it waited
+        o.send(Evt::Statuses(vec![("u".into(), "away".into(), None)]));
+        assert!(matches!(rx.try_recv(), Ok(Evt::Err(_))));
+        assert!(rx.try_recv().is_err(), "the low-value events were dropped");
+        assert!(low_value(&Evt::Typing(String::new(), String::new(), std::time::Instant::now())));
+        assert!(!low_value(&Evt::Statuses(vec![])) && !low_value(&Evt::Err(String::new())));
     }
 
     fn pin_fail(id: &str) -> Fail {
