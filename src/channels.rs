@@ -226,12 +226,16 @@ impl App {
                             self.drop_editor();
                             self.close_thread();
                             (self.current, self.comp) = (None, None);
+                            (self.details, self.jump) = (None, None);
+                            self.fl.close();
+                            self.unread_state.reset(false);
                             self.posts.clear();
                             self.draft.clear();
                             self.attachments.clear();
                         }
                     }
                 }
+                self.close_notif_dialog_for(Some(&id));
                 self.drafts.remove(&id);
                 self.attach_stash.remove(&id);
                 self.cmd(Cmd::Channels(team));

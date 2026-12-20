@@ -83,6 +83,13 @@ impl App {
         self.notif.dialog.is_some()
     }
 
+    /// Close the dialog (for `Some(id)`: only if it is about that channel).
+    pub fn close_notif_dialog_for(&mut self, id: Option<&str>) {
+        if self.notif.dialog.as_ref().is_some_and(|d| id.is_none_or(|i| d.id == i)) {
+            self.notif.dialog = None;
+        }
+    }
+
     /// Open the dialog (not over another window). A channel whose settings are not known (another team's, or not in the last list) is asked for first.
     pub fn open_notif_dialog(&mut self, id: String) {
         if safe_id(&id).is_err() || self.other_windows() || self.notif_modal() {

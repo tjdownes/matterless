@@ -143,7 +143,7 @@ impl Default for Config {
 }
 
 /// Write `data` to `p` so that a crash never leaves half a file and nobody else can read it: parent folder 0700, temp file 0600, fsync, rename.
-fn write_private(p: &Path, data: &[u8]) -> io::Result<()> {
+fn write_private(p: &Path, data: &[u8], durable: bool) -> io::Result<()> {
     use std::io::Write;
     if let Some(d) = p.parent() {
         let mut b = fs::DirBuilder::new();
@@ -167,7 +167,10 @@ fn write_private(p: &Path, data: &[u8]) -> io::Result<()> {
     std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o600);
     let mut f = opts.open(&tmp)?;
     // whatever fails from here on, the temp file (which holds the data) must not be left behind
-    let done = f.write_all(data).and_then(|()| f.sync_all()).and_then(|()| fs::rename(&tmp, p)); // flushed before the rename, so a power cut cannot leave an empty file
+    // `durable` (the sign-in file): flushed before the rename, so a power cut cannot leave an empty file. config.json skips the flush
+    // (F_FULLFSYNC costs tens of ms on macOS and it is written from the UI thread); temp+rename keeps it whole after a crash of the app,
+    // and a power cut can at worst lose the last few seconds of settings or an unsent draft.
+    let done = f.write_all(data).and_then(|()| if durable { f.sync_all() } else { Ok(()) }).and_then(|()| fs::rename(&tmp, p));
     if done.is_err() {
         let _ = fs::remove_file(&tmp);
     }
@@ -210,7 +213,7 @@ impl Config {
     }
 
     fn save_to(&self, p: &Path) -> io::Result<()> {
-        write_private(p, serde_json::to_string_pretty(self)?.as_bytes())
+        write_private(p, serde_json::to_string_pretty(self)?.as_bytes(), false)
     }
 }
 
@@ -266,7 +269,7 @@ fn file_get(p: &Path, server: &str) -> io::Result<Option<String>> {
 fn file_set(p: &Path, server: &str, value: &str) -> io::Result<()> {
     let mut all = file_read(p)?;
     all.insert(server.to_string(), value.to_string());
-    write_private(p, serde_json::to_string_pretty(&all)?.as_bytes())
+    write_private(p, serde_json::to_string_pretty(&all)?.as_bytes(), true)
 }
 
 fn file_clear(p: &Path, server: &str) -> io::Result<()> {
@@ -280,7 +283,7 @@ fn file_clear(p: &Path, server: &str) -> io::Result<()> {
             _ => Ok(()),
         };
     }
-    write_private(p, serde_json::to_string_pretty(&all)?.as_bytes())
+    write_private(p, serde_json::to_string_pretty(&all)?.as_bytes(), true)
 }
 
 fn entry(server: &str) -> keyring::Result<keyring::Entry> {
@@ -506,7 +509,7 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
         let target = dir.join("config.json");
         fs::create_dir(&target).unwrap(); // a rename onto a directory fails
-        assert!(write_private(&target, b"secret").is_err());
+        assert!(write_private(&target, b"secret", true).is_err());
         let left: Vec<_> = fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
         assert_eq!(left, ["config.json"], "temp file left behind: {left:?}");
         // stale temp files go, recent ones (a running instance) and other files stay
