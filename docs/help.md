@@ -40,6 +40,7 @@ On a Mac, the first time you may be asked whether matterless can use the keychai
 ## Finding your way around
 
 - **Team rail** (far left): one square per team, in the order of your Mattermost `teams_order` setting (read only; teams not in it follow alphabetically). Click one to switch; hover for the team's full name. Other teams show a red number (mentions waiting, `99+` above 99) or a white dot (unread messages only); the counts are read when you sign in, after a reconnect, every 60 seconds, and a few seconds after a message arrives in a channel of another team. Right-click a team and choose **Leave team…** (see "Teams"). The **+** under the teams opens **Join a team**.
+- **Top buttons**: under the team name, four small icons: a magnifier (Jump to…), two speech bubbles (Threads, with a pill for the unread count, 99+ above 99), a compass (Browse channels) and a bookmark (Saved messages). Hover one for its name and keys; the one whose window is open is tinted. Tab reaches them in that order. Turn on **Show text labels on the top buttons** in Settings (Sidebar) to see a word under each icon.
 - **Sidebar**: *Unreads* (when there are any), *Channels* and *Direct messages*. In front of each name: a globe (public channel), a lock (private), a box (archived), a round badge with a number (group message: how many other people), or the person's round picture with a presence dot (direct message). Turn **Show profile pictures and icons in the sidebar** off in Settings (Sidebar) for the plain list, where a ring means a private channel.
 - **Message pane**: the open channel's messages, oldest at the top. Messages from the same person within five minutes are grouped.
 
@@ -65,7 +66,7 @@ If a link shows an address but goes to another site (`[google.com](https://evil.
 
 ## Quick switcher
 
-Press **Cmd+K** (Ctrl+K on Windows and Linux), or click **Jump to…**.
+Press **Cmd+K** (Ctrl+K on Windows and Linux), or click the magnifier at the top of the sidebar (**Jump to…**).
 
 - Type part of a name to filter channels and direct messages.
 - Type two or more letters to also search for people you have not messaged yet; choosing one opens a direct message.
@@ -194,7 +195,7 @@ The box is a rounded frame: the text on top, a row of icon buttons under it. Lef
 
 ## Channels and group messages
 
-Press **Ctrl+Shift+L** (**Cmd+Shift+L** on a Mac) or click **Browse channels…** in the sidebar. The window has four tabs.
+Press **Ctrl+Shift+L** (**Cmd+Shift+L** on a Mac) or click the compass at the top of the sidebar (**Browse channels**). The window has four tabs.
 
 - **Browse channels**: public channels of this team that you have not joined, with their purpose. Type to filter (the server searches after a short pause); click **Join** to join and open the channel. Only the first 1000 channels are listed without a filter. Private channels you are not in are not shown.
 - **Archived channels**: archived channels the server shows you, with **Restore...** (asks first; needs permission, otherwise the server's reason is shown). A restored channel is back in your sidebar if you are a member of it.
@@ -256,7 +257,7 @@ Click **Pinned** in the channel's top bar (up to 100, newest first), or **Saved 
 - **Filters**: channel (Saved only), who wrote it, Files, Pictures, Videos, Links (all chosen must apply), date (last 24 hours, 7 or 30 days) and the order (newest or oldest first; the server keeps no time for when you saved a message, so the order is by when it was written). The title area shows "12 of 47"; a "+" means more can be loaded. **Clear filters** resets them.
 - **Load more** fetches the next 50 saved messages, up to the newest 500.
 - Each message has **Jump to message** (shows it in its channel and closes the window), **Open thread**, **Copy link** and, in Saved, **Unsave** (an **Undo** appears at the bottom). The star on a message also saves or unsaves it.
-- Keyboard: **Up/Down** choose a message, **Enter** jumps to it, **Delete** or **Backspace** unsaves it (Saved, when the search box is not focused), **Esc** closes. Reactions and editing are not offered here; jump to the message for those.
+- Keyboard (only while this window is the front one): **Up/Down** choose a message, **Enter** jumps to it, **Delete** unsaves the chosen message in Saved (only after you chose or clicked a message, never while the search box has the focus), **Cmd+F** focuses the search, **Esc** closes. The message buttons here are Save, Reply (opens the thread), Copy text and Copy link; reactions, editing, pinning and deleting are not offered, jump to the message for those.
 - Edits and deletions that arrive live update the window. A message unpinned elsewhere leaves the Pinned window.
 
 ## Searching messages

@@ -82,6 +82,8 @@ pub(crate) struct PostView<'a> {
     /// YouTube cards may play in place (the main list only), and the card that does, if any (spec 042).
     pub(crate) inline_ok: bool,
     pub(crate) inline: Option<&'a youtube::Slot>,
+    /// The Saved and Pinned windows: no reactions, editing, pinning or deleting, only Save, Reply (open the thread), Copy text and Copy link.
+    pub(crate) lean: bool,
 }
 
 /// Draw a message body, folded behind "Show more" when it is long (see `markdown::should_fold`). Whether a post is expanded is kept
@@ -108,6 +110,9 @@ fn folded(ui: &mut egui::Ui, post_id: &str, text: &str, body: impl FnOnce(&mut e
 
 /// The reaction chips under a message: emoji and count, highlighted when I reacted; a click toggles mine.
 fn draw_reactions(ui: &mut egui::Ui, p: &Post, v: &PostView, ask: &mut Vec<String>, action: &mut PostAction) {
+    if v.lean {
+        return;
+    }
     let me = v.me;
     let groups = group_reactions(&p.metadata.reactions, me);
     if groups.is_empty() {
@@ -349,7 +354,7 @@ pub(crate) fn draw_post(ui: &mut egui::Ui, p: &Post, grouped: bool, v: &PostView
     let mut open = None;
     let mut action = PostAction::default();
     let width = ui.available_width();
-    let editing_this = v.editing.borrow().as_ref().is_some_and(|(id, ..)| *id == p.id);
+    let editing_this = !v.lean && v.editing.borrow().as_ref().is_some_and(|(id, ..)| *id == p.id);
     let mut who_clicked = None;
     let row = ui.horizontal_top(|ui| {
         let mut body = |ui: &mut egui::Ui| {
@@ -549,7 +554,10 @@ const BAR_BUTTON: f32 = 28.0;
 /// True when one of its buttons has the keyboard focus.
 fn quick_bar(ui: &mut egui::Ui, p: &Post, rect: egui::Rect, v: &PostView, q: QuickBar, action: &mut PostAction, open: &mut Option<String>) -> bool {
     let room = ((rect.width() - 16.0) / BAR_BUTTON).floor().max(0.0) as usize;
-    let tools = bar_tools(room, v.recent.len().min(3), q.threads);
+    let mut tools = bar_tools(room, v.recent.len().min(3), q.threads);
+    if v.lean {
+        tools.retain(|t| matches!(t, Tool::Save | Tool::Reply | Tool::More));
+    }
     if tools.is_empty() {
         return false;
     }
@@ -617,13 +625,13 @@ fn quick_bar(ui: &mut egui::Ui, p: &Post, rect: egui::Rect, v: &PostView, q: Qui
     if let Some(r) = more {
         egui::Popup::menu(&r).show(|ui| {
             ui.set_min_width(150.0);
-            if q.mine && ui.button("Edit").clicked() {
+            if !v.lean && q.mine && ui.button("Edit").clicked() {
                 action.edit_start = Some((p.id.clone(), p.message.clone()));
             }
-            if ui.button(if p.is_pinned { "Unpin from channel" } else { "Pin to channel" }).clicked() {
+            if !v.lean && ui.button(if p.is_pinned { "Unpin from channel" } else { "Pin to channel" }).clicked() {
                 action.pin = Some(p.id.clone());
             }
-            if ui.button("Mark as unread").clicked() {
+            if !v.lean && ui.button("Mark as unread").clicked() {
                 action.unread = Some(p.id.clone());
             }
             if !p.message.is_empty() && ui.button("Copy text").clicked() {
@@ -634,7 +642,7 @@ fn quick_bar(ui: &mut egui::Ui, p: &Post, rect: egui::Rect, v: &PostView, q: Qui
             {
                 ui.ctx().copy_text(url);
             }
-            if q.mine && ui.add(egui::Button::new(RichText::new("Delete").color(pal().danger))).clicked() {
+            if !v.lean && q.mine && ui.add(egui::Button::new(RichText::new("Delete").color(pal().danger))).clicked() {
                 action.delete = Some(p.id.clone());
             }
         });
@@ -778,7 +786,7 @@ mod tests {
         let flags: HashSet<String> = Default::default();
         let recent = vec!["+1".to_string(), "grinning".to_string(), "white_check_mark".to_string()];
         let custom = custom_emoji::State::default();
-        let view = PostView { twelve: true, always_time, names: &names, me: "me", md: &md, prepared: &prepared, known: &known, known_gen: 0, guard: &guard, avatars: &avatars, want_avatars: &want_avatars, files: &files, want_files: &want_files, now: 0.0, video_len: &video_len, video_ok: false, seen_files: &seen, previews: &previews, editing: &editing, flags: &flags, recent: &recent, modal_open: false, permalink: None, reveal: None, custom: &custom, inline_ok: false, inline: None };
+        let view = PostView { twelve: true, always_time, names: &names, me: "me", md: &md, prepared: &prepared, known: &known, known_gen: 0, guard: &guard, avatars: &avatars, want_avatars: &want_avatars, files: &files, want_files: &want_files, now: 0.0, video_len: &video_len, video_ok: false, seen_files: &seen, previews: &previews, editing: &editing, flags: &flags, recent: &recent, modal_open: false, permalink: None, reveal: None, custom: &custom, inline_ok: false, inline: None, lean: false };
 
         let ctx = egui::Context::default();
         theme(&ctx);

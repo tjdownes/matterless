@@ -8,6 +8,9 @@ All notable changes. Newest first. Update this in every commit that changes beha
 - Fixed: the Saved window showed rows without content (a message with only a video or picture was an empty line, and nothing but the first line of text was ever shown). The window now draws every message with the same code as the channel (formatted text, pictures, video posters, files, link previews).
 - The window is bigger and has search (text, author, channel, file name; capitals and accents ignored, all words must match), filters (channel, person, files, pictures, videos, links, date), sort, "12 of 47", Load more (50 at a time, newest 500), Jump to message, Open thread, Copy link, Unsave with Undo, keyboard (Up/Down, Enter, Delete, Cmd+F, Esc), empty states, and live updates for edited and deleted messages. The same window serves Pinned.
 
+### Changed
+- The four big buttons at the top of the sidebar (Jump to, Threads, Browse channels, Saved messages) are one row of small icons (magnifier, speech bubbles, compass, bookmark) with an immediate tooltip naming each and its keys, a tint while its window is open, and the Threads unread count as a pill on its icon. The channel list gets the room. New setting Sidebar > **Show text labels on the top buttons** (off by default) puts a word under each icon (spec 067).
+
 ### Fixed
 - Sending a message (in the channel or a thread reply, with or without files) scrolls that list to the bottom when your message appears, even if you had scrolled up. Other people's messages still only stay in view when you are already at the bottom.
 

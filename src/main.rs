@@ -660,7 +660,7 @@ enum Hit {
 /// place (the main list only).
 macro_rules! post_view {
     ($app:ident, $modal_open:expr, $inline_ok:expr, $inline:expr) => {
-        PostView { twelve: $app.settings.is_12h(&$app.lang), always_time: $app.settings.always_timestamps, names: &$app.names, me: $app.me.as_ref().map_or("", |m| m.id.as_str()), md: &$app.md, prepared: &$app.prepared, known: &$app.known, known_gen: $app.known_gen, guard: &$app.guard, avatars: &$app.avatars, want_avatars: &$app.want_avatars, files: &$app.files, want_files: &$app.want_files, now: $app.now, video_len: &$app.video_len, video_ok: $app.video_ok, seen_files: &$app.seen_files, previews: &$app.preview_ok, custom: &$app.custom, editing: &$app.editing, flags: &$app.pins.flags, recent: &$app.recent_top, modal_open: $modal_open, permalink: permalink::parts(&$app.server, $app.teams.get($app.team)), reveal: $app.jump.as_ref().and_then(|j| j.mark($app.now)), inline_ok: $inline_ok, inline: $inline }
+        PostView { twelve: $app.settings.is_12h(&$app.lang), always_time: $app.settings.always_timestamps, names: &$app.names, me: $app.me.as_ref().map_or("", |m| m.id.as_str()), md: &$app.md, prepared: &$app.prepared, known: &$app.known, known_gen: $app.known_gen, guard: &$app.guard, avatars: &$app.avatars, want_avatars: &$app.want_avatars, files: &$app.files, want_files: &$app.want_files, now: $app.now, video_len: &$app.video_len, video_ok: $app.video_ok, seen_files: &$app.seen_files, previews: &$app.preview_ok, custom: &$app.custom, editing: &$app.editing, flags: &$app.pins.flags, recent: &$app.recent_top, modal_open: $modal_open, permalink: permalink::parts(&$app.server, $app.teams.get($app.team)), reveal: $app.jump.as_ref().and_then(|j| j.mark($app.now)), inline_ok: $inline_ok, inline: $inline, lean: false }
     };
 }
 pub(crate) use post_view as view_of; // for `pins.rs`, declared before the macro (the module `post_view` has the same name)
@@ -3102,40 +3102,25 @@ impl App {
             }
             ui.painter().hline(rect.x_range(), rect.bottom(), Stroke::new(1.0, pal().border));
 
-            ui.add_space(12.0);
-            let jump = egui::Button::new(RichText::new(if cfg!(target_os = "macos") { "Jump to…            Cmd K" } else { "Jump to…            Ctrl K" }).color(pal().faint).size(13.0)).fill(pal().ground).stroke(Stroke::new(1.0, pal().border)).min_size(vec2(ui.available_width() - 24.0, 34.0));
+            ui.add_space(8.0);
+            let unread = self.threads.badge();
+            let open = [self.switcher.is_some(), self.threads.open, self.chans.is_some(), self.pins.saved.is_some()];
+            let cell = (ui.available_width() - 16.0) / 4.0;
             ui.horizontal(|ui| {
-                ui.add_space(12.0);
-                if ui.add(jump).clicked() {
-                    self.switcher = Some(Switcher::default());
+                ui.add_space(8.0);
+                ui.spacing_mut().item_spacing.x = 0.0;
+                for (k, on) in icons::TOPS.into_iter().zip(open) {
+                    if icons::top_button(ui, k, unread, on, self.settings.top_labels, cell).clicked() {
+                        match k {
+                            icons::Top::Jump => self.switcher = Some(Switcher::default()),
+                            icons::Top::Threads => open_threads = true,
+                            icons::Top::Browse => open_chans = true,
+                            icons::Top::Saved => open_saved = true,
+                        }
+                    }
                 }
             });
-            ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                ui.add_space(12.0);
-                let n = self.threads.badge();
-                let label = if n > 0 { format!("Threads    {n} unread") } else { "Threads".to_string() };
-                let threads = egui::Button::new(RichText::new(label).color(if n > 0 { pal().text } else { pal().faint }).size(13.0)).fill(pal().ground).stroke(Stroke::new(1.0, pal().border)).min_size(vec2(ui.available_width() - 12.0, 30.0));
-                if ui.add(threads).on_hover_text("Threads you follow").clicked() {
-                    open_threads = true;
-                }
-            });
-            ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                ui.add_space(12.0);
-                let browse = egui::Button::new(RichText::new("Browse channels…  +").color(pal().faint).size(13.0)).fill(pal().ground).stroke(Stroke::new(1.0, pal().border)).min_size(vec2(ui.available_width() - 12.0, 30.0));
-                if ui.add(browse).on_hover_text("Join, create or start a group message (Ctrl/Cmd+Shift+L)").clicked() {
-                    open_chans = true;
-                }
-            });
-            ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                ui.add_space(12.0);
-                let saved = egui::Button::new(RichText::new("Saved messages").color(pal().faint).size(13.0)).fill(pal().ground).stroke(Stroke::new(1.0, pal().border)).min_size(vec2(ui.available_width() - 12.0, 30.0));
-                if ui.add(saved).on_hover_text("Messages you saved (Ctrl/Cmd+Shift+S)").clicked() {
-                    open_saved = true;
-                }
-            });
+            ui.add_space(4.0);
             let [favs, unreads, chans, dms] = if self.cats.active() { Default::default() } else { self.sidebar_lists() };
 
             let mut fold_toggled = None;
