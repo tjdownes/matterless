@@ -15,7 +15,8 @@ APP=target/bundle/matterless.app
 
 export PKG_CONFIG_PATH="${PKG_CONFIG_PATH:-/opt/homebrew/opt/ffmpeg/lib/pkgconfig}"
 pkg-config --exists libavformat || { echo "FFmpeg not found: run  brew install ffmpeg  first" >&2; exit 1; }
-cargo build --release --locked --workspace
+# Keep the build user's home folder (sources, the cargo registry) out of the binary's panic and debug strings.
+RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=$HOME=~" cargo build --release --locked --workspace
 
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
