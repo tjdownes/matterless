@@ -41,7 +41,7 @@ cargo clippy    # lints
 | `src/store.rs` | Saved settings (config file) and the saved sign-in (OS keychain; optional development file) |
 | `src/recent.rs` | Recently used emoji (the quick bar), shared with the web app's preference |
 | `src/emoji.rs`, `assets/emoji-names.tsv` | Emoji names the way Mattermost writes them (list from iamcal/emoji-data, MIT) plus GitHub and Unicode spellings |
-| `assets/` | Bundled Inter font and the emoji name list, with their licenses |
+| `assets/` | Bundled Inter font and the emoji name list, with their licenses; `assets/logo/` holds the logo and app icon files |
 | `docs/` | User help |
 | `specs/` | One spec per feature (`001-…` onward) |
 | `.specify/` | Spec Kit: constitution, templates |

@@ -1,0 +1,8 @@
+<svg width="1024" height="1024" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" role="img" aria-label="matterless app icon">
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<!-- Copyright (C) 2026 TJ Downes -->
+<!-- matterless logo: a dashed speech bubble. Original work; not the Mattermost logo. -->
+<defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#1b1e24"/><stop offset="1" stop-color="#14161a"/></linearGradient></defs>
+<rect width="1024" height="1024" rx="229" fill="url(#g)"/>
+<g transform="translate(512 512) scale(7.1) translate(-50 -51)"><path d="M30 16H70A18 18 0 0 1 88 34V50A18 18 0 0 1 70 68H52L32 86V68H30A18 18 0 0 1 12 50V34A18 18 0 0 1 30 16Z" fill="none" stroke="#3fd0b4" stroke-width="8" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="14 12"/></g>
+</svg>
