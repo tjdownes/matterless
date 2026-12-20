@@ -864,7 +864,7 @@ impl App {
         let names: Vec<(&str, &str, Kind)> = self.cats.list.iter().map(|c| (c.id.as_str(), c.name.as_str(), c.kind)).collect();
         for (i, (cat, list)) in self.cats.list.iter().zip(&rows).enumerate() {
             let title = if cat.muted { format!("{} (muted)", cat.name) } else { cat.name.clone() };
-            let r = cat_header(ui, &title, cat.collapsed);
+            let r = cat_header(ui, &title, cat.collapsed, 0);
             if r.clicked() {
                 acts.cat = Some(CatAct::Collapse(cat.id.clone()));
             }
@@ -911,14 +911,24 @@ impl App {
 }
 
 /// A category title row: a small triangle (drawn, so no font is needed) and the name. Clicking folds or unfolds.
-fn cat_header(ui: &mut egui::Ui, title: &str, collapsed: bool) -> egui::Response {
+pub fn cat_header(ui: &mut egui::Ui, title: &str, collapsed: bool, mentions: i64) -> egui::Response {
     ui.add_space(8.0);
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::click());
     let c = rect.left_center() + vec2(18.0, 0.0);
     let pts = if collapsed { vec![c + vec2(-2.0, -4.0), c + vec2(-2.0, 4.0), c + vec2(3.0, 0.0)] } else { vec![c + vec2(-4.0, -2.0), c + vec2(4.0, -2.0), c + vec2(0.0, 3.0)] };
     ui.painter().add(egui::Shape::convex_polygon(pts, pal().faint, Stroke::NONE));
     ui.painter().text(rect.left_center() + vec2(30.0, 0.0), Align2::LEFT_CENTER, title.to_uppercase(), FontId::proportional(11.0), if resp.hovered() { pal().muted } else { pal().faint });
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{title}, {}", if collapsed { "collapsed" } else { "expanded" })));
+    // a folded section keeps its mentions in view
+    let label = if collapsed && mentions > 0 {
+        let text = if mentions > 99 { "99+".to_string() } else { mentions.to_string() };
+        let pill = egui::Rect::from_center_size(rect.right_center() - vec2(22.0, 0.0), vec2(26.0, 16.0));
+        ui.painter().rect_filled(pill, 8.0, pal().badge_bg);
+        ui.painter().text(pill.center(), Align2::CENTER_CENTER, text, FontId::proportional(10.5), pal().on_badge);
+        format!("{title}, collapsed, {mentions} mentions")
+    } else {
+        format!("{title}, {}", if collapsed { "collapsed" } else { "expanded" })
+    };
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label.clone()));
     resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Click to fold or unfold. Right-click for sorting and more.")
 }
 
