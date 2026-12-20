@@ -2,7 +2,7 @@
 
 A native desktop client for [Mattermost](https://mattermost.com), written in Rust with [egui](https://github.com/emilk/egui). It talks to your server's REST API and WebSocket directly and does not embed the web app.
 
-Status: early (0.3). It covers sign-in (password with MFA, or a personal access token), channels and direct messages, live messages with an offline banner, unread badges, threads, loading earlier messages, avatars, attached pictures, formatted messages with color emoji, reactions, editing and deleting your own messages, desktop notifications, a quick switcher, message search, pinned and saved messages, browsing, creating, joining, leaving and archiving channels, group messages, sending text and dropped files, typing indicators, presence dots, autocomplete and keyboard shortcuts. See [docs/help.md](docs/help.md) for how to use it. Videos show a poster frame and play in the window with sound. Planned work (including channel details and members) is tracked with beads (`bd list`, needs the maintainer's local beads database).
+Status: early (0.3). It covers sign-in (password with MFA, or a personal access token), channels and direct messages, live messages with an offline banner, unread badges, threads, loading earlier messages, avatars, attached pictures, formatted messages with color emoji, reactions, editing and deleting your own messages, desktop notifications, a quick switcher, message search, pinned and saved messages, favorite and muted channels, browsing, creating, joining, leaving and archiving channels, group messages, sending text and dropped files, typing indicators, presence dots, autocomplete and keyboard shortcuts. See [docs/help.md](docs/help.md) for how to use it. Videos show a poster frame and play in the window with sound. Planned work (including channel details and members) is tracked with beads (`bd list`, needs the maintainer's local beads database).
 
 ## Build and run
 
@@ -44,6 +44,7 @@ cargo clippy    # lints
 | `src/video.rs`, `src/video_proto.rs`, `video-helper/` | Video: the app side (sandboxed helper process, watchdogs, reply validation), the wire format, and the FFmpeg helper crate (poster frames and playback decoding) |
 | `src/player.rs`, `src/audio.rs` | The in-window video player (clock, picture choice, seek bar) and the sound output (cpal, a ring buffer, volume) |
 | `src/media.rs` | Safe decoding and sizing of pictures that come from the network (avatars, attached images) |
+| `src/favorites.rs` | Favorite and muted channels: sidebar sections, mute rules, requests |
 | `src/store.rs` | Saved settings (config file) and the saved sign-in (OS keychain; optional development file) |
 | `tools/bundle-macos.sh` | Builds the macOS app bundle (icon, bundle id, helper inside) |
 | `src/about.rs` | The logo inside the app (window icon, login screen) and the About window with the legal notices |
