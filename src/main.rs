@@ -5168,6 +5168,51 @@ mod tests {
         }
     }
 
+    /// The real sidebar with the pointer parked at `at` (None: off the window) for a few frames; what `icons::SEEN` held in the last one.
+    fn side_hover(app: &mut App, ctx: &egui::Context, at: Option<egui::Pos2>) -> Vec<(String, egui::Rect)> {
+        for _ in 0..4 {
+            icons::SEEN.with(|s| s.borrow_mut().clear());
+            let events = vec![at.map_or(egui::Event::PointerGone, egui::Event::PointerMoved)];
+            // tall, so that every section title is in view
+            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(1280.0, 1800.0))), events, ..Default::default() };
+            ctx.run_ui(input, |ui| app.main_ui(ui)).textures_delta.clear();
+        }
+        icons::SEEN.with(|s| s.borrow().clone())
+    }
+
+    /// Hovering a section title shows its "+" (Direct messages) and "…"; moving onto either button keeps both (the button over the title
+    /// used to take the hover from it, so the "+" vanished when the pointer reached the "…"), in both sidebar modes.
+    #[test]
+    fn a_section_title_keeps_both_buttons_while_the_pointer_is_on_either() {
+        for categories in [false, true] {
+            let ctx = egui::Context::default();
+            let mut app = App::new(ctx.clone(), Default::default(), Some(demo::Run::for_scene("main")));
+            if categories {
+                let cat = |id: &str, kind: &str, name: &str| serde_json::json!({"id": format!("{id:x<26}"), "type": kind, "display_name": name, "channel_ids": []});
+                app.cats.list = crate::categories::parse(&serde_json::json!([cat("catfav", "favorites", "Favorites"), cat("catchan", "channels", "Channels"), cat("catdm", "direct_messages", "Direct Messages")]));
+            }
+            let get = |seen: &[(String, egui::Rect)], k: String| seen.iter().find(|(l, _)| *l == k).map(|(_, r)| *r);
+            let idle = side_hover(&mut app, &ctx, None);
+            let titles: Vec<String> = idle.iter().filter_map(|(l, _)| l.strip_prefix("header ").map(String::from)).collect();
+            assert!(titles.len() >= 3, "categories {categories}: headers {titles:?}");
+            for title in &titles {
+                let row = get(&idle, format!("header {title}")).unwrap();
+                assert!(get(&idle, format!("more {title}")).is_none() && get(&idle, format!("plus {title}")).is_none(), "{title}: buttons shown with no pointer");
+                let seen = side_hover(&mut app, &ctx, Some(row.left_center() + vec2(40.0, 0.0)));
+                let more = get(&seen, format!("more {title}")).unwrap_or_else(|| panic!("{title} (categories {categories}): no \"…\" on the title hover"));
+                let plus = get(&seen, format!("plus {title}"));
+                assert_eq!(plus.is_some(), title.to_lowercase() == "direct messages", "{title}: the \"+\" is only on Direct messages");
+                let on_more = side_hover(&mut app, &ctx, Some(more.center()));
+                assert!(get(&on_more, format!("more {title}")).is_some(), "{title}: the \"…\" vanished under the pointer");
+                assert_eq!(get(&on_more, format!("plus {title}")).is_some(), plus.is_some(), "{title} (categories {categories}): the \"+\" changed when the pointer reached the \"…\"");
+                if let Some(plus) = plus {
+                    let on_plus = side_hover(&mut app, &ctx, Some(plus.center()));
+                    assert!(get(&on_plus, format!("more {title}")).is_some() && get(&on_plus, format!("plus {title}")).is_some(), "{title}: a button vanished when the pointer reached the \"+\"");
+                }
+            }
+        }
+    }
+
     /// The real window at several widths: the header's icon buttons are 28 pt squares, never overlap each other or the title, stay inside
     /// the column, and what does not fit moves into "More actions"; the footer's three buttons sit under the account row inside the sidebar.
     #[test]
