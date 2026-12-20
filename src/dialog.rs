@@ -282,4 +282,17 @@ mod tests {
         }
         assert!(rect.bottom() - last.bottom() >= 15.0, "16 pt below the last widget: {}", rect.bottom() - last.bottom());
     }
+
+    #[test]
+    fn the_footer_stays_on_screen_at_the_smallest_window_height() {
+        // a fixed dialog on a window as high as the minimum, then one smaller: the dialog never starts above 0 and its footer is inside the screen
+        for h in [320.0, 400.0] {
+            let screen = vec2(900.0, h);
+            let (rect, _, foot) = draw(screen, Size::Large, None, 200);
+            assert!(rect.height() <= h.max(MIN.y), "{h}: {:?}", rect.size());
+            assert!(foot <= rect.bottom() + 1.0, "footer inside its dialog at {h}");
+        }
+        let (rect, _, foot) = draw(vec2(900.0, 500.0), Size::Small, None, 500);
+        assert!(rect.height() <= 500.0 - SCREEN_GAP + 1.0 && foot <= rect.bottom() + 1.0, "content-high dialog: window minus margin, footer pinned");
+    }
 }
