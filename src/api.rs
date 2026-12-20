@@ -760,6 +760,11 @@ impl Client {
         self.call("POST", path, Some(body))
     }
 
+    /// Any GET, POST, PUT or DELETE answered as raw JSON (the team dialogs, `teamdlg.rs`, build their own checked paths).
+    pub fn raw(&self, method: &str, path: &str, body: Option<Value>) -> R<Value> {
+        self.call(method, path, body)
+    }
+
     pub fn teams(&self) -> R<Vec<Team>> {
         self.get_within("/users/me/teams", SIGN_IN_SECS)
     }

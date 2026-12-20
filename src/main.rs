@@ -54,6 +54,7 @@ mod profile;
 mod unread;
 mod store;
 mod teams;
+mod teamdlg;
 mod text;
 mod linkguard;
 mod drafts;
@@ -486,6 +487,12 @@ struct App {
     /// an unknown channel wants them sooner, and the team to open once the list that holds it arrives (after a join).
     teams_dlg: Option<TeamsDlg>,
     confirm_team: Option<TeamConfirm>,
+    /// The open team window (Create, Invite, Settings, Manage members), its counter, and which teams I manage (by id).
+    team_dlg: Option<teamdlg::TeamDlg>,
+    team_seq: u64,
+    /// Counts sign-ins: a role answer from an earlier one is ignored.
+    team_epoch: u64,
+    team_admin: HashMap<String, bool>,
     team_unread: HashMap<String, (i64, i64)>,
     team_unread_asked: f64,
     team_unread_soon: bool,
@@ -884,6 +891,10 @@ impl App {
             confirm_chan: None,
             teams_dlg: None,
             confirm_team: None,
+            team_dlg: None,
+            team_seq: 0,
+            team_epoch: 0,
+            team_admin: HashMap::new(),
             team_unread: HashMap::new(),
             team_unread_asked: -1000.0,
             team_unread_soon: false,
@@ -1068,6 +1079,9 @@ impl App {
         self.confirm_chan = None;
         self.teams_dlg = None;
         self.confirm_team = None;
+        self.team_dlg = None;
+        self.team_admin.clear();
+        self.team_epoch += 1;
         self.team_unread.clear();
         self.team_unread_asked = -1000.0;
         self.open_team_after = None;
@@ -1136,7 +1150,7 @@ impl App {
 
     /// Whether a modal window is open: keys and clicks belong to it, not to the message boxes and lists behind it.
     pub(crate) fn any_modal(&self) -> bool {
-        self.pickers > 0 || self.link_ask.is_some() || self.switcher.is_some() || self.viewer.is_some() || self.confirm_delete.is_some() || self.picker.is_some() || self.search.is_some() || self.chan_modal() || self.player.is_some() || self.yt.is_some() || self.pins_modal() || self.files_modal() || self.threads_modal() || self.profile_modal() || self.notif_modal() || self.settings_modal() || self.admin_modal()
+        self.pickers > 0 || self.link_ask.is_some() || self.switcher.is_some() || self.viewer.is_some() || self.confirm_delete.is_some() || self.picker.is_some() || self.search.is_some() || self.chan_modal() || self.team_modal() || self.player.is_some() || self.yt.is_some() || self.pins_modal() || self.files_modal() || self.threads_modal() || self.profile_modal() || self.notif_modal() || self.settings_modal() || self.admin_modal()
     }
 
     fn my_id(&self) -> &str {
@@ -3085,6 +3099,7 @@ impl App {
                 Evt::TeamsFailed(e) => self.on_teams_failed(e),
                 Evt::TeamBrowse(r) => self.on_team_browse(r),
                 Evt::TeamDone { act, team, result } => self.on_team_done(act, team, result),
+                Evt::TeamAns { seq, team, req, result } => self.on_team_ans(seq, team, req, result),
                 Evt::TeamEvent(e) => self.on_team_event(e),
                 Evt::ChanDone { team, act, id, result } => self.on_chan_done(team, act, id, result),
                 Evt::Profile { id, result } => self.on_profile(id, result),
@@ -3432,8 +3447,8 @@ impl App {
             a11y::announce(ui, &self.announce.1); // (only for the channel that is open: a stale line is never read after a switch)
         }
         let mut pick_team = None;
-        let mut leave_team: Option<usize> = None;
-        let mut join_team = false;
+        let mut team_menu_act: Option<(usize, teams::MenuAct)> = None;
+        let mut ask_role: Option<usize> = None;
         let mut sign_out = false;
         let mut toggle_alerts = false;
         let mut open_chans = false;
@@ -3488,10 +3503,13 @@ impl App {
                         if resp.clicked() {
                             pick_team = Some(i);
                         }
+                        if resp.secondary_clicked() {
+                            ask_role = Some(i);
+                        }
+                        let admin = self.team_admin.get(&t.id) == Some(&true);
                         resp.context_menu(|ui| {
-                            if ui.button("Leave team…").clicked() {
-                                leave_team = Some(i);
-                                ui.close();
+                            if let Some(a) = teams::team_menu(ui, admin, false) {
+                                team_menu_act = Some((i, a));
                             }
                         });
                         ui.add_space(4.0);
@@ -3499,10 +3517,13 @@ impl App {
                     let (rect, resp) = ui.allocate_exact_size(vec2(40.0, 40.0), Sense::click());
                     ui.painter().rect_stroke(rect, CornerRadius::same(10), Stroke::new(1.0, pal().border), StrokeKind::Inside);
                     ui.painter().text(rect.center(), Align2::CENTER_CENTER, "+", FontId::proportional(20.0), pal().muted);
-                    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Join another team"));
-                    if resp.on_hover_text("Join another team").clicked() {
-                        join_team = true;
-                    }
+                    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Create or join a team"));
+                    let resp = resp.on_hover_text("Create or join a team");
+                    egui::Popup::menu(&resp).id(egui::Id::NULL.with("rail_plus")).show(|ui| {
+                        if let Some(a) = teams::plus_menu(ui) {
+                            team_menu_act = Some((self.team, a));
+                        }
+                    });
                 });
             });
 
@@ -3510,15 +3531,9 @@ impl App {
         let blocked_extra = if blocked_hint { 42.0 } else { 0.0 }; // room for the up to three-line hint under the Alerts switch
         egui::Panel::left("sidebar").exact_size(260.0).resizable(false).frame(egui::Frame::new().fill(pal().panel)).show(ui, |ui| {
             let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), SIDEBAR_HEAD), Sense::hover());
-            let team = self.teams.get(self.team).map_or("", |t| t.display_name.as_str());
+            self.team_name_menu(ui, rect);
             // the "+" sits between the team name (cut with "…" to what is left) and About
             let plus = egui::Rect::from_min_size(rect.right_top() + vec2(-94.0, 14.0), vec2(28.0, 28.0));
-            let mut job = egui::text::LayoutJob::simple_singleline(team.to_string(), FontId::proportional(15.0), pal().text);
-            job.wrap = egui::text::TextWrapping { max_width: plus.left() - 4.0 - (rect.left() + 16.0), max_rows: 1, break_anywhere: true, overflow_character: Some('…') };
-            let name = ui.painter().layout_job(job);
-            #[cfg(test)]
-            icons::SEEN.with(|s| s.borrow_mut().push(("team name".into(), egui::Rect::from_min_size(egui::pos2(rect.left() + 16.0, rect.center().y - name.size().y / 2.0), name.size()))));
-            ui.painter().galley(egui::pos2(rect.left() + 16.0, rect.center().y - name.size().y / 2.0), name, pal().text);
             let pr = ui.interact(plus, ui.make_persistent_id("side-plus"), Sense::click());
             pr.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Create or browse"));
             #[cfg(test)]
@@ -4662,11 +4677,11 @@ impl App {
         if let Some(i) = pick_team {
             self.select_team(i);
         }
-        if let Some(i) = leave_team {
-            self.ask_leave_team(i);
+        if let Some(i) = ask_role {
+            self.team_role_ask(i);
         }
-        if join_team {
-            self.open_join_team();
+        if let Some((i, a)) = team_menu_act {
+            self.team_act(i, a);
         }
         if let Some(id) = pick_channel {
             self.open_channel(id);
@@ -4677,6 +4692,7 @@ impl App {
         self.chans_ui(ui);
         self.dm_ui(ui);
         self.teams_ui(ui);
+        self.team_dlg_ui(ui);
         self.details_ui(ui);
         self.files_ui(ui);
         self.threads_ui(ui);
