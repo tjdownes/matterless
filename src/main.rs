@@ -41,6 +41,7 @@ mod icons;
 mod jumbo;
 mod composer;
 mod pins;
+mod savedlist;
 mod profile;
 mod unread;
 mod store;
@@ -659,9 +660,10 @@ enum Hit {
 /// place (the main list only).
 macro_rules! post_view {
     ($app:ident, $modal_open:expr, $inline_ok:expr, $inline:expr) => {
-        PostView { twelve: $app.settings.is_12h(&$app.lang), always_time: $app.settings.always_timestamps, names: &$app.names, me: $app.me.as_ref().map_or("", |m| m.id.as_str()), md: &$app.md, prepared: &$app.prepared, known: &$app.known, known_gen: $app.known_gen, guard: &$app.guard, avatars: &$app.avatars, want_avatars: &$app.want_avatars, files: &$app.files, want_files: &$app.want_files, now: $app.now, video_len: &$app.video_len, video_ok: $app.video_ok, seen_files: &$app.seen_files, previews: &$app.preview_ok, custom: &$app.custom, editing: &$app.editing, flags: &$app.pins.flags, recent: &$app.recent_top, modal_open: $modal_open, permalink: permalink::parts(&$app.server, $app.teams.get($app.team)), reveal: $app.jump.as_ref().and_then(|j| j.mark($app.now)), inline_ok: $inline_ok, inline: $inline }
+        PostView { twelve: $app.settings.is_12h(&$app.lang), always_time: $app.settings.always_timestamps, names: &$app.names, me: $app.me.as_ref().map_or("", |m| m.id.as_str()), md: &$app.md, prepared: &$app.prepared, known: &$app.known, known_gen: $app.known_gen, guard: &$app.guard, avatars: &$app.avatars, want_avatars: &$app.want_avatars, files: &$app.files, want_files: &$app.want_files, now: $app.now, video_len: &$app.video_len, video_ok: $app.video_ok, seen_files: &$app.seen_files, previews: &$app.preview_ok, custom: &$app.custom, editing: &$app.editing, flags: &$app.pins.flags, recent: &$app.recent_top, modal_open: $modal_open, permalink: permalink::parts(&$app.server, $app.teams.get($app.team)), reveal: $app.jump.as_ref().and_then(|j| j.mark($app.now)), inline_ok: $inline_ok, inline: $inline, lean: false }
     };
 }
+pub(crate) use post_view as view_of; // for `pins.rs`, declared before the macro (the module `post_view` has the same name)
 
 impl App {
     fn new(ctx: egui::Context, ext_rx: Receiver<String>) -> Self {
@@ -2369,6 +2371,7 @@ impl App {
                     if in_channel || in_thread {
                         self.row_heights.remove(&p.id);
                     }
+                    self.pins.live_edit(&p);
                 }
                 Evt::PostDeleted(id, event_root) => {
                     // Our own delete and its live echo both arrive: the second one must change nothing (not lower the reply count again).
@@ -2394,6 +2397,7 @@ impl App {
                         apply_delete(&mut t.posts, &id);
                     }
                     self.row_heights.remove(&id);
+                    self.pins.live_delete(&id);
                     self.prepared.borrow_mut().remove(&id);
                     if self.editing.borrow().as_ref().is_some_and(|(e, ..)| *e == id) {
                         *self.editing.borrow_mut() = None;
@@ -2729,7 +2733,7 @@ impl App {
                 Evt::PinnedList { channel, result } => self.on_pinned_list(channel, result),
                 Evt::Saved { id, life, name, open, result } => self.on_saved(id, life, name, open, result),
                 Evt::ChannelFiles { channel, page, seq, result } => self.on_channel_files(channel, page, seq, result),
-                Evt::SavedList { team, result } => self.on_saved_list(team, result),
+                Evt::SavedList { team, page, result } => self.on_saved_list(team, page, result),
                 Evt::Flags(r) => self.on_flags(r),
                 Evt::Prefs(r) => self.on_prefs(r),
                 Evt::PrefsPut { cat, items, error } => self.on_prefs_put(cat, items, error),
@@ -3823,6 +3827,9 @@ impl App {
                 self.cmd(Cmd::Statuses(ids));
             }
         }
+        let (shown, played) = self.pins_ui(ui); // before the picture requests below, so what it draws is asked for in this frame
+        view_image = view_image.or(shown);
+        play_video = play_video.or(played);
         self.flush_lookups();
         // Ask once for each picture that is not known yet.
         // at most NEW_AVATARS a frame: the rest are asked again by the next frame (their rows still lack the picture)
@@ -3970,7 +3977,6 @@ impl App {
         self.chans_ui(ui);
         self.teams_ui(ui);
         self.details_ui(ui);
-        self.pins_ui(ui);
         self.files_ui(ui);
         self.threads_ui(ui);
         self.profile_ui(ui);

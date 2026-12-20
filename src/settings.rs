@@ -417,9 +417,15 @@ const SIDEBAR_W: f32 = 150.0;
 const MARGIN: f32 = 16.0;
 
 /// The size of the window's content for a screen: fixed, except that a small screen shrinks it.
+#[cfg(test)]
 pub fn window_size(screen: egui::Vec2) -> egui::Vec2 {
+    fit(WINDOW, screen)
+}
+
+/// `want`, shrunk to fit a small screen.
+fn fit(want: egui::Vec2, screen: egui::Vec2) -> egui::Vec2 {
     let room = screen - egui::Vec2::splat(2.0 * MARGIN + 40.0);
-    egui::vec2(WINDOW.x.min(room.x).max(420.0), WINDOW.y.min(room.y).max(320.0))
+    egui::vec2(want.x.min(room.x).max(420.0), want.y.min(room.y).max(320.0))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
@@ -654,11 +660,16 @@ fn shortcuts_tab(ui: &mut egui::Ui) {
 /// size it is given. The size is the same for every page and text size, so switching pages never resizes the window.
 /// Returns (closed, size of the content, for the test that it never changes).
 pub fn shell(host: &egui::Ui, id: &str, title: &str, body: impl FnOnce(&mut egui::Ui, egui::Vec2)) -> (bool, egui::Vec2) {
+    shell_sized(host, id, title, WINDOW, body)
+}
+
+/// `shell` with its own fixed size (the Saved and Pinned windows are bigger).
+pub fn shell_sized(host: &egui::Ui, id: &str, title: &str, want: egui::Vec2, body: impl FnOnce(&mut egui::Ui, egui::Vec2)) -> (bool, egui::Vec2) {
     let p = pal();
     let (mut close, mut got) = (false, egui::Vec2::ZERO);
     // sized in the units of the default text size, so that changing Text size (egui's zoom) does not change the window
     let zoom = host.ctx().zoom_factor().max(0.5);
-    let size = window_size(host.ctx().content_rect().size() * zoom) / zoom;
+    let size = fit(want, host.ctx().content_rect().size() * zoom) / zoom;
     let resp = egui::Modal::new(host.make_persistent_id(id))
         .frame(egui::Frame::new().fill(p.panel).stroke(Stroke::new(1.0, p.border)).corner_radius(12).inner_margin(Margin::same(MARGIN as i8)))
         .show(host.ctx(), |ui| {
