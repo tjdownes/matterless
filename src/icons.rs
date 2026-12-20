@@ -360,13 +360,21 @@ pub fn top_row(ui: &mut egui::Ui, unread: i64, open: [bool; 4], text: bool) -> (
     let h = TOP_H[text as usize];
     let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::hover());
     ui.add_space(TOP_PAD_BELOW);
-    let (mut x, mut clicked, mut rects) = (row.left() + TOP_LEFT, None, [Rect::NOTHING; 4]);
+    // the Threads cell grows by what its unread pill hangs out past the icon, so the pill never covers the icon or the next cell
+    let widths: Vec<f32> = TOPS
+        .into_iter()
+        .map(|which| {
+            let lw = if text { ui.painter().layout_no_wrap(which.short().into(), FontId::proportional(11.0), Color32::WHITE).size().x + 10.0 } else { 0.0 };
+            let extra = if which == Top::Threads { badge_text(unread).map_or(0.0, |t| (pill_width(ui.painter(), &t) - 12.0).max(0.0).ceil()) } else { 0.0 };
+            TOP_CELL.max(lw.ceil()) + extra
+        })
+        .collect();
+    // the group of cells is centred in the sidebar width (never closer than TOP_LEFT to the edge)
+    let total = widths.iter().sum::<f32>() + TOP_GAP * 3.0;
+    let (mut x, mut clicked, mut rects) = (row.left() + ((row.width() - total) / 2.0).max(TOP_LEFT), None, [Rect::NOTHING; 4]);
     for (i, (which, on)) in TOPS.into_iter().zip(open).enumerate() {
-        let lw = if text { ui.painter().layout_no_wrap(which.short().into(), FontId::proportional(11.0), Color32::WHITE).size().x + 10.0 } else { 0.0 };
         // the left edge of the cell is a whole pixel so the icon is not blurred
-        // the Threads cell grows by what its unread pill hangs out past the icon, so the pill never covers the icon or the next cell
-        let extra = if which == Top::Threads { badge_text(unread).map_or(0.0, |t| (pill_width(ui.painter(), &t) - 12.0).max(0.0).ceil()) } else { 0.0 };
-        let rect = Rect::from_min_size(egui::pos2(x.round(), row.top()), vec2(TOP_CELL.max(lw.ceil()) + extra, h));
+        let rect = Rect::from_min_size(egui::pos2(x.round(), row.top()), vec2(widths[i], h));
         rects[i] = rect;
         x = rect.right() + TOP_GAP;
         if top_button(ui, rect, which, unread, on, text).clicked() {
@@ -596,7 +604,8 @@ mod tests {
             let top = rects[0].top();
             assert!(top >= header + 8.0, "row top {top} too close to the header bottom {header}");
             assert!(after - rects[0].bottom() >= 6.0, "first section too close to the row");
-            assert!(rects[0].left() >= 4.0 && rects[0].left() + (TOP_CELL - TOP_ICON) / 2.0 == 12.0, "first icon is not on the channel rows' icon margin");
+            let (l, r) = (rects[0].left(), 260.0 - rects[3].right());
+            assert!(l >= 4.0 && (l - r).abs() <= 1.0, "the icon group is not centred: left margin {l}, right margin {r}");
             for (i, r) in rects.iter().enumerate() {
                 assert!(r.right() <= 260.0 - 8.0, "button {i} runs past the right margin: {r:?}");
                 assert_eq!((r.top(), r.height()), (top, TOP_H[text as usize]));
