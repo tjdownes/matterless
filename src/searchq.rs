@@ -116,8 +116,9 @@ pub fn problem(q: &str) -> Option<String> {
 }
 
 /// The request body for a search. `terms` is sent as typed; `page` counts from 0.
-pub fn request_body(terms: &str, page: u32, include_deleted: bool) -> Value {
-    json!({"terms": normalize(terms), "is_or_search": false, "page": page.min(MAX_RESULTS as u32 / PER_PAGE), "per_page": PER_PAGE, "include_deleted_channels": include_deleted})
+/// `tz_offset` is seconds east of UTC: the server needs it to read `on:`/`before:`/`after:` as my local days, like the web app.
+pub fn request_body(terms: &str, page: u32, include_deleted: bool, tz_offset: i32) -> Value {
+    json!({"terms": normalize(terms), "is_or_search": false, "page": page.min(MAX_RESULTS as u32 / PER_PAGE), "per_page": PER_PAGE, "include_deleted_channels": include_deleted, "time_zone_offset": tz_offset})
 }
 
 /// Which operator the last word of the query is completing, and what has been typed after the colon.
@@ -224,14 +225,27 @@ pub fn highlight(text: &str, terms: &[(String, bool)]) -> Vec<Range<usize>> {
 }
 
 /// Remember a search at the front of the list: no empty ones, no duplicates, at most `MAX_RECENT`.
-pub fn push_recent(list: &mut Vec<String>, q: &str) {
+/// Returns whether the list changed.
+pub fn push_recent(list: &mut Vec<String>, q: &str) -> bool {
     let q = normalize(q);
-    if q.is_empty() || q.chars().any(char::is_control) {
-        return;
+    if q.is_empty() || q.chars().any(char::is_control) || list.first() == Some(&q) {
+        return false;
     }
     list.retain(|x| *x != q);
     list.insert(0, q);
     list.truncate(MAX_RECENT);
+    true
+}
+
+/// The list belongs to one server and user (`owner`): for anyone else it is emptied. Returns whether anything changed.
+pub fn claim_recent(list: &mut Vec<String>, saved_owner: &mut String, owner: &str) -> bool {
+    if saved_owner == owner {
+        return false;
+    }
+    let changed = !list.is_empty() || !saved_owner.is_empty();
+    list.clear();
+    *saved_owner = owner.to_string();
+    changed
 }
 
 /// A list read from the config file, made safe: control characters dropped, cut, no empties or duplicates, bounded.
@@ -301,14 +315,16 @@ mod tests {
 
     #[test]
     fn body_is_bounded_and_complete() {
-        let b = request_body(&format!("  {}  ", "x".repeat(1000)), 2, true);
+        let b = request_body(&format!("  {}  ", "x".repeat(1000)), 2, true, 3600);
+        assert_eq!(b["time_zone_offset"], 3600);
         assert_eq!(b["terms"].as_str().unwrap().chars().count(), MAX_QUERY);
         assert_eq!(b["page"], 2);
         assert_eq!(b["per_page"], PER_PAGE);
         assert_eq!(b["is_or_search"], false);
         assert_eq!(b["include_deleted_channels"], true);
-        assert_eq!(request_body("a", 99, false)["page"], 4);
-        assert_eq!(request_body("héllo wörld", 0, false)["terms"], "héllo wörld");
+        assert_eq!(request_body("a", 99, false, -18000)["page"], 4);
+        assert_eq!(request_body("héllo wörld", 0, false, 0)["terms"], "héllo wörld");
+        assert_eq!(request_body("a", 0, false, -18000)["time_zone_offset"], -18000);
     }
 
     #[test]
@@ -376,7 +392,8 @@ mod tests {
         }
         assert_eq!(l.len(), MAX_RECENT);
         assert_eq!(l[0], "q14");
-        push_recent(&mut l, "q10");
+        assert!(push_recent(&mut l, "q10"));
+        assert!(!push_recent(&mut l, "q10"));
         assert_eq!(l[0], "q10");
         assert_eq!(l.iter().filter(|x| *x == "q10").count(), 1);
         push_recent(&mut l, "   ");
@@ -385,6 +402,18 @@ mod tests {
         push_recent(&mut l, &"é".repeat(400));
         assert_eq!(l[0].chars().count(), MAX_QUERY);
         assert_eq!(l.len(), MAX_RECENT);
+    }
+
+    #[test]
+    fn list_belongs_to_one_owner() {
+        let (mut l, mut o) = (vec!["a".to_string()], String::new());
+        assert!(claim_recent(&mut l, &mut o, "s|u1")); // unknown owner: not trusted
+        assert!(l.is_empty());
+        push_recent(&mut l, "x");
+        assert!(!claim_recent(&mut l, &mut o, "s|u1"));
+        assert_eq!(l, ["x"]);
+        assert!(claim_recent(&mut l, &mut o, "s|u2"));
+        assert!(l.is_empty() && o == "s|u2");
     }
 
     #[test]

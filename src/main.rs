@@ -112,6 +112,8 @@ enum Cmd {
     SaveRecent(String, String),
     /// Search messages: team id, the terms as typed, whether to search all teams and archived channels, and the page (from 0).
     SearchPosts { team: String, terms: String, all: bool, page: u32 },
+    /// People for `from:` suggestions: best effort, an error is not shown.
+    SuggestPeople(String),
     Dm(String),
     /// A person's full profile for the card.
     Profile(String),
@@ -226,6 +228,7 @@ enum Evt {
     NotifyLoaded { id: String, result: Result<notify::ChannelProps, String> },
     Favs(Result<Vec<String>, String>),
     /// Message search answer for these terms.
+    SuggestedPeople(String, Vec<Me>),
     SearchResults { team: String, terms: String, all: bool, page: u32, result: Result<(Vec<Post>, bool), String> },
     /// Public channels of `team` matching `term` ("" = the list), for the browse window.
     Browse { team: String, term: String, result: Result<Vec<Channel>, String> },
@@ -666,6 +669,13 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
             });
         }
         Cmd::Search(q) => out.send(Evt::People(q.clone(), c.search_users(&q)?)),
+        Cmd::SuggestPeople(prefix) => {
+            let (c, out) = (c.clone(), out.clone());
+            thread::spawn(move || {
+                let users = c.suggest_users(&prefix).unwrap_or_default();
+                out.send(Evt::SuggestedPeople(prefix, users));
+            });
+        }
         // user-triggered and possibly slow: its own thread and its own result event
         Cmd::SearchPosts { team, terms, all, page } => {
             let (c, out) = (c.clone(), out.clone());
@@ -2057,6 +2067,7 @@ struct App {
     last_channels: HashMap<String, String>,
     /// The last searches (bounded, see `searchq`), kept in the config file.
     recent_searches: Vec<String>,
+    recent_owner: String,
     restore: bool,
     remember_dirty: bool,
     remember_saved_at: f64,
@@ -2205,6 +2216,8 @@ struct PostSearch {
     marks: Vec<(String, bool)>,
     /// What `from:`/`in:` suggestions were last asked from the server (prefix), and the people it answered.
     people_asked: String,
+    /// A people request is in flight (at most one).
+    people_busy: bool,
     people: Vec<Me>,
     /// None while loading or before the first search.
     results: Option<Result<Vec<SearchRow>, String>>,
@@ -2348,6 +2361,7 @@ impl App {
             lang: settings::system_lang(),
             last_team: remembered_id(&cfg.last_team),
             recent_searches: searchq::clean_recent(cfg.recent_searches),
+            recent_owner: cfg.recent_owner,
             last_channels: cfg.last_channels.iter().filter(|(t, c)| api::safe_id(t).is_ok() && api::safe_id(c).is_ok()).take(50).map(|(t, c)| (t.clone(), c.clone())).collect(),
             restore: true,
             remember_dirty: false,
@@ -2382,6 +2396,9 @@ impl App {
     }
 
     fn sign_out(&mut self) {
+        // an explicit sign-out forgets the search history too
+        self.recent_searches.clear();
+        self.recent_owner.clear();
         self.sign_out_keeping(false);
     }
 
@@ -2472,7 +2489,7 @@ impl App {
     }
 
     fn config(&self, server: &str) -> Config {
-        Config { server: server.to_string(), username: self.user.clone(), stay_signed_in: self.stay, notifications: self.alerts, settings: self.settings, token_login: self.token_login, last_team: self.last_team.clone(), last_channels: self.last_channels.clone(), recent_searches: self.recent_searches.clone() }
+        Config { server: server.to_string(), username: self.user.clone(), stay_signed_in: self.stay, notifications: self.alerts, settings: self.settings, token_login: self.token_login, last_team: self.last_team.clone(), last_channels: self.last_channels.clone(), recent_searches: self.recent_searches.clone(), recent_owner: self.recent_owner.clone() }
     }
 
     fn my_id(&self) -> &str {
@@ -2963,11 +2980,17 @@ impl App {
     /// Start (page 0) or continue (a later page) a search with the window's text and scope.
     fn run_search(&mut self, s: &mut PostSearch, page: u32) {
         let Some(team) = self.team_id().map(str::to_string) else { return };
-        let terms = searchq::normalize(&s.query);
-        if terms.is_empty() {
-            return;
-        }
-        s.asked = (team.clone(), terms.clone(), s.all);
+        // a later page continues the search that produced the results, not whatever is in the box now
+        let (team, terms, all) = if page > 0 {
+            s.asked.clone()
+        } else {
+            let terms = searchq::normalize(&s.query);
+            if terms.is_empty() {
+                return;
+            }
+            (team, terms, s.all)
+        };
+        s.asked = (team.clone(), terms.clone(), all);
         s.page = page;
         s.note = None;
         if page == 0 {
@@ -2975,12 +2998,13 @@ impl App {
             s.more = false;
             s.loading_more = false;
             s.marks = searchq::terms(&terms);
-            searchq::push_recent(&mut self.recent_searches, &terms);
-            let _ = self.config(&self.server).save(); // best effort: a recent-searches list is not worth an error
+            if searchq::push_recent(&mut self.recent_searches, &terms) {
+                let _ = self.config(&self.server).save(); // best effort: a recent-searches list is not worth an error
+            }
         } else {
             s.loading_more = true;
         }
-        self.cmd(Cmd::SearchPosts { team, terms, all: s.all, page });
+        self.cmd(Cmd::SearchPosts { team, terms, all, page });
     }
 
     /// `from:` and `in:` suggestions for the word being typed: (value to insert, label). People come from the server's answer
@@ -3018,11 +3042,15 @@ impl App {
             && !prefix.is_empty()
             && prefix.len() <= 32
             && prefix != s.people_asked
+            && !s.people_busy
         {
             s.people_asked = prefix.to_string();
-            self.cmd(Cmd::Search(prefix.to_string()));
+            s.people_busy = true;
+            self.cmd(Cmd::SuggestPeople(prefix.to_string()));
         }
         let sugg = self.search_suggestions(&s);
+        // what the suggestions were built for: picking one edits that text, not whatever was typed since
+        let ctx = searchq::completing(&s.query).map(|(op, _)| (op, s.query.clone()));
         let tab = !sugg.is_empty() && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Tab));
         let edit_id = ui.make_persistent_id("post-search-text");
         let mut open: Option<String> = None;
@@ -3118,8 +3146,8 @@ impl App {
                 }
                 ui.label(RichText::new("Enter to search, click a result to jump to the message, Esc to close").size(12.0).color(pal().faint));
             });
-        if let Some(v) = accept && let Some((op, _)) = searchq::completing(&s.query) {
-            s.query = searchq::apply(&s.query, op, &v);
+        if let Some(v) = accept && let Some((op, base)) = ctx {
+            s.query = searchq::apply(&base, op, &v);
             s.people.clear();
             s.people_asked.clear();
             // the cursor goes to the end of the completed text
@@ -3627,6 +3655,10 @@ impl App {
                     self.asked.insert(m.id.clone());
                     self.names.insert(m.id.clone(), m.username.clone());
                     self.notif.prefs = notify::Prefs::of(&m);
+                    // the remembered searches belong to one server and user
+                    if !self.server.is_empty() && searchq::claim_recent(&mut self.recent_searches, &mut self.recent_owner, &format!("{}|{}", self.server, m.id)) {
+                        let _ = self.config(&self.server).save();
+                    }
                     self.me = Some(m);
                 }
                 Evt::Teams(t) => {
@@ -3743,13 +3775,19 @@ impl App {
                 Evt::Posted(p) => self.on_posted(p, None),
                 Evt::PostedLive(p, kind) => self.on_posted(p, Some(kind)),
                 Evt::People(q, users) => {
-                    if let Some(s) = self.search.as_mut().filter(|s| s.people_asked == q) {
-                        s.people = users.iter().take(20).cloned().collect();
-                    }
                     self.on_people(&q, users.clone());
                     self.on_details_people(&q, users.clone());
                     if let Some(sw) = self.switcher.as_mut().filter(|sw| sw.asked == q) {
                         sw.people = users;
+                    }
+                }
+                Evt::SuggestedPeople(prefix, users) => {
+                    if let Some(s) = self.search.as_mut() {
+                        s.people_busy = false;
+                        if s.people_asked == prefix {
+                            let p = prefix.to_lowercase();
+                            s.people = users.into_iter().filter(|u| u.username.to_lowercase().starts_with(&p)).take(6).collect();
+                        }
                     }
                 }
                 Evt::SearchResults { team, terms, all, page, result } => {
@@ -3792,7 +3830,10 @@ impl App {
                                     s.more = full && all_rows.len() < searchq::MAX_RESULTS;
                                     s.results = Some(Ok(all_rows));
                                 }
-                                Err(e) if page > 0 => s.note = Some(clean_to(&e, 200)),
+                                Err(e) if page > 0 => {
+                                    s.page = page - 1; // the next click asks for this page again
+                                    s.note = Some(clean_to(&e, 200));
+                                }
                                 Err(e) => s.results = Some(Err(clean_to(&e, 200))),
                             }
                         }
