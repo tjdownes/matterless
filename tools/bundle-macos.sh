@@ -40,6 +40,11 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>LSMinimumSystemVersion</key><string>11.0</string>
   <key>NSHighResolutionCapable</key><true/>
   <key>NSHumanReadableCopyright</key><string>Copyright (C) 2026 TJ Downes. GPL-3.0-or-later.</string>
+  <key>CFBundleURLTypes</key>
+  <array><dict>
+    <key>CFBundleURLName</key><string>Mattermost link</string>
+    <key>CFBundleURLSchemes</key><array><string>mattermost</string></array>
+  </dict></array>
   <key>LSApplicationCategoryType</key><string>public.app-category.social-networking</string>
 </dict>
 </plist>

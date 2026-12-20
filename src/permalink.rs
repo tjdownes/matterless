@@ -32,6 +32,8 @@ pub fn parts<'a>(server: &'a str, team: Option<&'a Team>) -> Option<(&'a str, &'
     link(server, &team.name, "x").map(|_| (server, team.name.as_str()))
 }
 
+const MM_SCHEME: &str = "mattermost://";
+
 /// What a link to this server points at.
 #[derive(Debug, PartialEq)]
 pub enum Link {
@@ -44,7 +46,18 @@ pub enum Link {
 /// with the server's own path (a server under `/chat`) and then have exactly those segments (one trailing slash is fine). Anything else is
 /// `None` and the link is handled as any other link.
 pub fn parse(server: &str, url: &str) -> Option<Link> {
-    let (s, u) = (Url::parse(server).ok()?, Url::parse(url).ok()?);
+    let s = Url::parse(server).ok()?;
+    // `mattermost://host/team/pl/id` is the same link with the app's scheme: read it as the server's own scheme, so the host, port and
+    // path rules below apply unchanged (a link for another host is refused like any other).
+    let swapped;
+    let url = match url.get(..MM_SCHEME.len()).filter(|p| p.eq_ignore_ascii_case(MM_SCHEME)) {
+        Some(_) => {
+            swapped = format!("{}://{}", s.scheme(), &url[MM_SCHEME.len()..]);
+            swapped.as_str()
+        }
+        None => url,
+    };
+    let u = Url::parse(url).ok()?;
     if !matches!(s.scheme(), "http" | "https")
         || u.scheme() != s.scheme()
         || u.host().is_none()
@@ -90,6 +103,34 @@ pub fn take_links(ctx: &egui::Context, server: &str) -> Vec<Link> {
     });
     found.truncate(1); // one click, one jump
     found
+}
+
+/// Take every "open this URL" request with the `mattermost://` scheme out of the output (run after `take_links`, so what is left
+/// is for another server or not a link we understand: it must never be handed to the system, which could start anything registered
+/// for that scheme) and return a note for the status line.
+pub fn take_foreign(ctx: &egui::Context, server: &str) -> Option<String> {
+    let mut note = None;
+    ctx.output_mut(|o| {
+        o.commands.retain(|c| match c {
+            egui::OutputCommand::OpenUrl(u) if u.url.get(..MM_SCHEME.len()).is_some_and(|p| p.eq_ignore_ascii_case(MM_SCHEME)) => {
+                note = Some(foreign_note(server, &u.url));
+                false
+            }
+            _ => true,
+        })
+    });
+    note
+}
+
+/// "That link is for <host>, not this server": names the other host (plain letters, digits, `.`, `-`, `:` only, cut short).
+fn foreign_note(server: &str, url: &str) -> String {
+    let host: String = url[MM_SCHEME.len()..].split(['/', '?', '#']).next().unwrap_or("").chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | ':')).take(60).collect();
+    let this = Url::parse(server).ok().and_then(|u| u.host_str().map(String::from)).unwrap_or_default();
+    if host.is_empty() || this.is_empty() || host.eq_ignore_ascii_case(&this) {
+        "That mattermost:// link is not one this app can open.".into()
+    } else {
+        format!("That link is for {host}, not {this}: mattermost:// links open only for the server you are signed in to.")
+    }
 }
 
 /// Looking for a message by loading earlier history. All of it is decided here, from what the app holds.
@@ -383,6 +424,37 @@ mod tests {
         assert_eq!(parse("ftp://chat.example.com", "ftp://chat.example.com/team/pl/x"), None);
         // dot segments are resolved by the parser as a browser would, so they cannot smuggle a different path
         assert_eq!(pl(&format!("{S}/team/x/../pl/{ID}")), Some(Link::Post(ID.into())));
+    }
+
+    #[test]
+    fn mattermost_scheme_links_open_for_this_server_only() {
+        let post_link = Some(Link::Post(ID.into()));
+        assert_eq!(pl(&format!("mattermost://chat.example.com/team/pl/{ID}")), post_link);
+        assert_eq!(pl("MATTERMOST://Chat.Example.com/team/channels/town-square"), Some(Link::Channel { team: "team".into(), name: "town-square".into() }));
+        assert_eq!(pl(&format!("mattermost://other.example/team/pl/{ID}")), None); // another host
+        assert_eq!(pl(&format!("mattermost://chat.example.com:8443/team/pl/{ID}")), None); // another port
+        assert_eq!(pl(&format!("mattermost://u:p@chat.example.com/team/pl/{ID}")), None);
+        assert_eq!(pl(&format!("mattermost://chat.example.com/team/pl/{ID}?x=1")), None);
+        assert_eq!(parse("http://localhost:8065", "mattermost://localhost:8065/t/pl/p1"), Some(Link::Post("p1".into()))); // the server's own scheme
+        assert_eq!(parse("https://h.example/chat", "mattermost://h.example/chat/t/pl/p1"), Some(Link::Post("p1".into())));
+        assert_eq!(pl("mattermost:"), None);
+        assert_eq!(pl("mattermos://chat.example.com/team/pl/p1"), None);
+    }
+
+    #[test]
+    fn foreign_mattermost_links_are_dropped_with_a_note() {
+        let ctx = egui::Context::default();
+        let mut out = egui::PlatformOutput::default();
+        out.commands.push(egui::OutputCommand::OpenUrl(egui::OpenUrl::new_tab("mattermost://evil.example/t/pl/p1")));
+        out.commands.push(egui::OutputCommand::OpenUrl(egui::OpenUrl::new_tab("https://example.com/")));
+        ctx.output_mut(|o| *o = out);
+        let note = take_foreign(&ctx, S).unwrap();
+        assert!(note.contains("evil.example") && note.contains("chat.example.com"), "{note}");
+        assert_eq!(ctx.output(|o| o.commands.len()), 1); // the https link stays for the usual filter
+        assert!(take_foreign(&ctx, S).is_none());
+        assert!(foreign_note(S, "mattermost://chat.example.com/x").contains("not one this app can open")); // our own host: no "for X, not X"
+        assert!(foreign_note("", "mattermost://a.example/x").contains("not one this app can open"));
+        assert!(foreign_note(S, "mattermost://<b>x</b>/").contains("bx") && !foreign_note(S, "mattermost://<b>x</b>/").contains('<'));
     }
 
     #[test]
