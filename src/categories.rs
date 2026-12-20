@@ -945,7 +945,17 @@ impl App {
             _ => Glyph::Dot,
         };
         let (n, m) = self.unread.get(&c.id).copied().unwrap_or_default();
-        let r = sidebar_row(ui, label, g, self.current.as_deref() == Some(&c.id), n > 0, m, RowFlags { muted: self.fav.muted.contains(&c.id), draft: self.current.as_deref() != Some(c.id.as_str()) && self.drafts.get(&c.id).is_some_and(|d| !d.trim().is_empty()) });
+        let art = (!self.settings.plain_sidebar).then(|| {
+            let lead = icons::lead(&c.kind, c.delete_at > 0, label);
+            let person = if lead == icons::Lead::Person { dm_other(&c.name, self.my_id()) } else { None };
+            if let Some(u) = person
+                && !self.avatars.contains_key(u)
+            {
+                self.want_avatars.borrow_mut().push(u.to_string()); // only rows that are drawn ask, so only the shown people are fetched
+            }
+            RowArt { lead, pic: person.and_then(|u| avatar_texture(&self.avatars, u)).map(|t| t.id()), color: avatar_color(person.unwrap_or("")), muted: self.fav.muted.contains(&c.id) }
+        });
+        let r = sidebar_row(ui, label, g, self.current.as_deref() == Some(&c.id), n > 0, m, RowFlags { muted: self.fav.muted.contains(&c.id), draft: self.current.as_deref() != Some(c.id.as_str()) && self.drafts.get(&c.id).is_some_and(|d| !d.trim().is_empty()), art });
         if r.clicked() {
             acts.pick = Some(c.id.clone());
         }

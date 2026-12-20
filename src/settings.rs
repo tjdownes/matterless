@@ -118,6 +118,9 @@ pub struct Settings {
     /// The message box shows its formatting bar (Markdown buttons and Preview; spec 062).
     #[serde(deserialize_with = "lenient")]
     pub format_bar: bool,
+    /// Inverted, so that the default is on: the plain sidebar (no pictures or icons in front of the names; spec 065).
+    #[serde(deserialize_with = "lenient")]
+    pub plain_sidebar: bool,
     /// Collapsed categories of the Admin console's menu, one bit per category (not secret).
     #[serde(deserialize_with = "lenient")]
     pub admin_fold: u16,
@@ -543,6 +546,12 @@ fn sidebar_tab(ui: &mut egui::Ui, s: &mut Settings, o: &mut Outcome) {
         note(ui, "Not used while your server's sidebar categories are on: they have their own folding and order.");
     }
     ui.add_space(8.0);
+    let mut art = !s.plain_sidebar;
+    if ui.checkbox(&mut art, "Show profile pictures and icons in the sidebar").on_hover_text("Off: the plain list with a dot or ring in front of each name.").changed() {
+        s.plain_sidebar = !art;
+        o.changed = true;
+    }
+    ui.add_space(8.0);
     o.changed |= ui.checkbox(&mut s.server_categories, "Use my server's sidebar categories (experimental)").changed();
     note(ui, "Shows the categories you set in Mattermost, and writes changes you make here (fold, sort, move, create, rename, delete, order) back to your account on the server. Not yet tested against every server. Off: the app's own grouping, and nothing is read or written.");
     ui.add_space(8.0);
@@ -828,6 +837,7 @@ mod tests {
         assert!(s.text_size == TextSize::Default && !s.still_images);
         let s: Settings = serde_json::from_str(r#"{"text_size":"Large","still_images":true}"#).unwrap();
         assert!(s.text_size.zoom() > 1.0 && s.still_images);
+        assert!(!Settings::default().plain_sidebar); // pictures and icons in the sidebar are on by default
         assert!(!Settings::default().ask_before_direct_pictures); // link pictures load by themselves unless the user turns it off
         // one bad value falls back to its own default and leaves the other settings alone
         let s: Settings = serde_json::from_str(r#"{"theme":"Light","sound":true,"ask_before_direct_pictures":"banana"}"#).unwrap();
