@@ -144,7 +144,18 @@ Hover over a message and a small bar appears at its right: your **three most use
 - **Alt+Up / Alt+Down**: previous / next channel (channels by name, then direct messages by name). These keys also move the cursor by paragraph in the message box on a Mac; the app takes them first.
 - **Alt+Shift+Up / Alt+Shift+Down**: previous / next channel with unread messages.
 - **Up** in an empty message box: edit your last message in this channel (a message that only has an attachment cannot be edited this way).
+- **Cmd+,** (Ctrl+,): Settings. **Cmd+/** (Ctrl+/): the same window on its **Keyboard shortcuts** tab.
+- **Cmd+Shift+L** (Ctrl+Shift+L): browse and create channels.
 - **Enter** sends, **Shift+Enter** is a new line, **Esc** closes windows and cancels an edit.
+- **Tab** / **Shift+Tab** move between buttons; **Space** or **Enter** presses the focused one. Tab onto a message to show its action bar; the bar's buttons are the next stops.
+
+## Accessibility
+
+- **Screen readers**: buttons, sidebar rows (with unread, muted and presence), avatars, message actions and list rows have names. A new message in the open channel is read out, and so is "Connection lost". This relies on the operating system's accessibility support (VoiceOver on a Mac) and has not been tried with every reader.
+- **Contrast**: both themes meet WCAG AA (4.5:1) for text, checked by a test.
+- **Keyboard only**: every window closes with Esc; see the shortcuts above. Settings has a **Keyboard shortcuts** tab.
+- **Text size** (Settings, Display): Small, Default, Large or Extra large; the whole window scales.
+- **Play animations** (Settings, Display): turn off to show animated emoji and GIFs as a still first frame.
 
 ## Mentions and emoji suggestions
 

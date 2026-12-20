@@ -113,6 +113,9 @@ impl State {
         let id = self.id_of.get(name)?;
         if let Some(Pic::Animated(frames, delays)) = self.pics.get(id) {
             self.seen.borrow_mut().push(id.clone());
+            if crate::settings::still() {
+                return frames.first(); // reduced motion: the first frame, and no repaint is asked for
+            }
             let (i, wait) = crate::media::frame_at(delays, now);
             if visible {
                 self.repaint.set(Some(self.repaint.get().map_or(wait, |w| w.min(wait)))); // only a drawn one asks for its next frame
