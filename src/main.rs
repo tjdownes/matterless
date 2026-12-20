@@ -27,6 +27,9 @@ mod pins;
 mod profile;
 mod unread;
 mod store;
+mod text;
+mod linkguard;
+mod drafts;
 mod threads;
 mod video;
 #[path = "video_proto.rs"]
@@ -1265,7 +1268,12 @@ struct PostView<'a> {
     me: &'a str,
     md: &'a std::cell::RefCell<egui_commonmark::CommonMarkCache>,
     /// `markdown::prepare` output per post, so a message is parsed and rewritten once, not every frame.
-    prepared: &'a std::cell::RefCell<HashMap<String, (String, String)>>,
+    prepared: &'a std::cell::RefCell<HashMap<String, (String, u64, String)>>,
+    /// Names that `prepared` may rewrite as mentions and channel links, and a number that changes with them (a cached entry from an older one is redone).
+    known: &'a markdown::Known,
+    known_gen: u64,
+    /// Links whose text shows another address than where they go: destination -> the text. Filled when a message is prepared (spec 049).
+    guard: &'a std::cell::RefCell<HashMap<String, String>>,
     avatars: &'a HashMap<String, PicState>,
     /// Users whose picture is not known yet; the app asks for them once per frame.
     want_avatars: &'a std::cell::RefCell<Vec<String>>,
@@ -1446,10 +1454,9 @@ fn clean_name(name: &str) -> String {
 
 /// `clean_name` with a chosen length cap (message text in search results).
 fn clean_to(name: &str, max: usize) -> String {
-    // Control characters and invisible formatting (bidi overrides that make "report\u{202E}fdp.exe" read backwards, zero-width marks,
-    // line/paragraph separators) are dropped, and a name is cut to 120 characters so a huge one cannot slow the layout.
-    let invisible = |c: char| matches!(c, '\u{AD}' | '\u{61C}' | '\u{180E}' | '\u{2800}' | '\u{3164}' | '\u{FFA0}' | '\u{FE00}'..='\u{FE0F}' | '\u{FFF9}'..='\u{FFFB}' | '\u{E0000}'..='\u{E007F}' | '\u{200B}'..='\u{200F}' | '\u{2028}'..='\u{202E}' | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{2069}' | '\u{FEFF}');
-    let clean: String = name.chars().filter(|c| !c.is_control() && !invisible(*c)).collect();
+    // Hidden and reordering characters are dropped (see `text::clean`, which keeps emoji joiners), then every control character and line
+    // break, and the text is cut to `max` characters so a huge one cannot slow the layout.
+    let clean: String = text::clean_name(name).chars().filter(|c| !c.is_control()).collect();
     if clean.chars().count() > max { format!("{}…", clean.chars().take(max).collect::<String>()) } else { clean }
 }
 
@@ -1587,18 +1594,32 @@ fn draw_post(ui: &mut egui::Ui, p: &Post, grouped: bool, v: &PostView, ask: &mut
                         ui.label(RichText::new("Enter saves, Shift+Enter adds a line, Esc cancels (while the box is focused)").size(11.0).color(pal().faint));
                     });
                 }
-            } else if markdown::is_plain(&p.message) {
+            } else if markdown::is_plain(&p.message) && !text::dirty(&p.message) {
                 folded(ui, &p.id, &p.message, |ui| {
                     ui.add(egui::Label::new(RichText::new(&p.message).color(pal().body)).wrap());
                 });
             } else {
                 let mut cache = v.prepared.borrow_mut();
-                // keyed by post id, valid while the message text is unchanged (an edit with the same length must still re-render)
-                if cache.get(&p.id).is_none_or(|(text, _)| *text != p.message) {
-                    cache.insert(p.id.clone(), (p.message.clone(), markdown::prepare(&p.message)));
+                let mut guard = v.guard.borrow_mut();
+                if guard.len() > 4000 {
+                    // bounded: both are redone together, so no prepared message can be left without its links being watched
+                    guard.clear();
+                    cache.clear();
                 }
+                // keyed by post id, valid while the message text and the known names are unchanged (an edit with the same length must still re-render)
+                if cache.get(&p.id).is_none_or(|(text, gen_, _)| *text != p.message || *gen_ != v.known_gen) {
+                    // a plain message that holds hostile characters is cleaned once here (and drawn as plain text below), not every frame
+                    let prepared = if markdown::is_plain(&p.message) { text::clean(&p.message).into_owned() } else { markdown::prepare(&p.message, v.known) };
+                    guard.extend(markdown::disguised_links(&prepared));
+                    cache.insert(p.id.clone(), (p.message.clone(), v.known_gen, prepared));
+                }
+                drop(guard);
                 folded(ui, &p.id, &p.message, |ui| {
-                    egui_commonmark::CommonMarkViewer::new().show(ui, &mut v.md.borrow_mut(), &cache[&p.id].1);
+                    if markdown::is_plain(&p.message) {
+                        ui.add(egui::Label::new(RichText::new(&cache[&p.id].2).color(pal().body)).wrap());
+                    } else {
+                        egui_commonmark::CommonMarkViewer::new().show(ui, &mut v.md.borrow_mut(), &cache[&p.id].2);
+                    }
                 });
             }
             if p.edit_at > 0 && !editing_this {
@@ -1892,8 +1913,16 @@ impl Presence {
     }
 }
 
+/// What a sidebar row marks besides its name: a muted channel, and an unsent message waiting in it.
+#[derive(Default, Clone, Copy)]
+struct RowFlags {
+    muted: bool,
+    draft: bool,
+}
+
 /// One 32px sidebar row, painted by hand to match the mock-up. True when clicked.
-fn sidebar_row(ui: &mut egui::Ui, label: &str, glyph: Glyph, active: bool, unread: bool, badge: i64, muted: bool) -> egui::Response {
+fn sidebar_row(ui: &mut egui::Ui, label: &str, glyph: Glyph, active: bool, unread: bool, badge: i64, flags: RowFlags) -> egui::Response {
+    let RowFlags { muted, draft } = flags;
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::click());
     let bg = if active { pal().raised } else if resp.hovered() { pal().raised.gamma_multiply(0.5) } else { Color32::TRANSPARENT };
     let p = ui.painter_at(rect);
@@ -1910,11 +1939,16 @@ fn sidebar_row(ui: &mut egui::Ui, label: &str, glyph: Glyph, active: bool, unrea
     }
     let col = if active || (unread && (!muted || badge > 0)) { pal().text } else if muted { pal().faint } else { pal().muted };
     p.text(rect.left_center() + vec2(34.0, 0.0), Align2::LEFT_CENTER, label, FontId::proportional(14.0), col);
+    let mut right = rect.right() - 10.0;
     if badge > 0 {
         let g = p.layout_no_wrap(badge.to_string(), FontId::proportional(11.0), pal().on_accent);
         let pill = egui::Rect::from_center_size(rect.right_center() - vec2(10.0 + g.size().x / 2.0 + 6.0, 0.0), vec2(g.size().x + 14.0, 17.0));
         p.rect_filled(pill, CornerRadius::same(9), pal().accent);
         p.galley(pill.center() - g.size() / 2.0, g, pal().on_accent);
+        right = pill.left() - 6.0;
+    }
+    if draft {
+        p.text(egui::pos2(right, rect.center().y), Align2::RIGHT_CENTER, "Draft", FontId::proportional(11.0), pal().faint); // an unsent message waits here
     }
     if let Glyph::Person(p) = glyph {
         let what = match p {
@@ -2102,7 +2136,18 @@ struct App {
     window_focused: bool,
     title: String,
     md: std::cell::RefCell<egui_commonmark::CommonMarkCache>,
-    prepared: std::cell::RefCell<HashMap<String, (String, String)>>,
+    prepared: std::cell::RefCell<HashMap<String, (String, u64, String)>>,
+    /// The names that messages are styled with, what they were built from, and a number that changes when they do (see `refresh_known`).
+    known: markdown::Known,
+    known_key: (usize, usize, usize, usize, usize),
+    known_gen: u64,
+    /// Links whose text shows another address than their destination (destination -> text), and the one being asked about (text, destination).
+    guard: std::cell::RefCell<HashMap<String, String>>,
+    link_ask: Option<(String, String)>,
+    /// The destination the user just confirmed: it passes the guard once.
+    link_ok: Option<String>,
+    /// Unsent text that is kept between runs (see `drafts`).
+    draft_store: store::Drafts,
     avatars: HashMap<String, PicState>,
     /// Attached pictures by file id; at most `MAX_PICTURES` kept, least recently drawn dropped first.
     files: HashMap<String, PicState>,
@@ -2319,6 +2364,13 @@ impl App {
             counted_replies: HashSet::new(),
             md: Default::default(),
             prepared: Default::default(),
+            known: Default::default(),
+            known_key: (0, 0, 0, 0, 0),
+            known_gen: 0,
+            guard: Default::default(),
+            link_ask: None,
+            link_ok: None,
+            draft_store: cfg.drafts,
             avatars: HashMap::new(),
             files: HashMap::new(),
             file_last_drawn: HashMap::new(),
@@ -2422,15 +2474,21 @@ impl App {
     }
 
     fn sign_out(&mut self) {
+        let failed = self.wipe_drafts(); // signing out on purpose leaves no unsent text on the disk (a session that the server ended keeps it)
         // an explicit sign-out forgets the search history too
         self.recent_searches.clear();
         self.recent_owner.clear();
         self.sign_out_keeping(false);
+        if failed.is_some() {
+            self.status = failed.unwrap_or_default();
+        }
     }
 
     /// `keep_saved`: leave the saved sign-in in place (a personal access token that the server rejected may only be a hiccup, and
     /// Mattermost shows a token only once).
     fn sign_out_keeping(&mut self, keep_saved: bool) {
+        self.sync_drafts(); // what is typed now is saved before the boxes are emptied below
+        self.flush_remembered(true);
         self.cmd(Cmd::Logout);
         // `server` is empty if we are signed out before the session was fully established; fall back to the saved one.
         let server = if self.server.is_empty() { Config::load().server } else { self.server.clone() };
@@ -2451,6 +2509,11 @@ impl App {
         self.thread = None;
         self.thread_drafts.clear();
         self.prepared.borrow_mut().clear();
+        self.guard.borrow_mut().clear();
+        self.link_ask = None;
+        self.link_ok = None;
+        self.known = Default::default();
+        self.known_key = (0, 0, 0, 0, 0);
         self.avatars.clear(); // drops the textures
         self.files.clear();
         self.video_len.clear();
@@ -2515,7 +2578,7 @@ impl App {
     }
 
     fn config(&self, server: &str) -> Config {
-        Config { server: server.to_string(), username: self.user.clone(), stay_signed_in: self.stay, notifications: self.alerts, settings: self.settings, token_login: self.token_login, last_team: self.last_team.clone(), last_channels: self.last_channels.clone(), recent_searches: self.recent_searches.clone(), recent_owner: self.recent_owner.clone() }
+        Config { server: server.to_string(), username: self.user.clone(), stay_signed_in: self.stay, notifications: self.alerts, settings: self.settings, token_login: self.token_login, last_team: self.last_team.clone(), last_channels: self.last_channels.clone(), drafts: if self.keeps_drafts() { self.draft_store.clone() } else { store::Drafts::default() }, recent_searches: self.recent_searches.clone(), recent_owner: self.recent_owner.clone() }
     }
 
     fn my_id(&self) -> &str {
@@ -2671,7 +2734,7 @@ impl App {
 
     /// Any window or picker over the message list (not the YouTube player window itself).
     fn other_windows(&self) -> bool {
-        self.switcher.is_some() || self.viewer.is_some() || self.confirm_delete.is_some() || self.picker.is_some() || self.search.is_some() || self.chan_modal() || self.player.is_some() || self.pins_modal() || self.threads_modal() || self.profile_modal() || self.notif_modal() || self.settings_modal()
+        self.link_ask.is_some() || self.switcher.is_some() || self.viewer.is_some() || self.confirm_delete.is_some() || self.picker.is_some() || self.search.is_some() || self.chan_modal() || self.player.is_some() || self.pins_modal() || self.threads_modal() || self.profile_modal() || self.notif_modal() || self.settings_modal()
     }
 
     /// Clicks on YouTube cards: play in place in the list, open the player window ("Larger", or a card outside the main list), stop.
@@ -2957,7 +3020,11 @@ impl App {
 
     /// Write the remembered team and channel if they changed and the last write was at least 2 seconds ago (or `force`).
     fn flush_remembered(&mut self, force: bool) {
-        if !self.remember_dirty || self.server.is_empty() || (!force && self.now - self.remember_saved_at < 2.0) {
+        if !self.remember_dirty || self.server.is_empty() {
+            return;
+        }
+        if !force && self.now - self.remember_saved_at < 5.0 {
+            self.ctx.request_repaint_after(std::time::Duration::from_millis(5100)); // the last change must not wait for the next key press
             return;
         }
         self.remember_dirty = false;
@@ -2993,6 +3060,7 @@ impl App {
         self.posts.clear();
         self.row_heights.clear();
         self.prepared.borrow_mut().clear();
+        self.guard.borrow_mut().clear();
         self.more_history = false;
         self.loading_older = None;
         self.history_known = false;
@@ -3252,8 +3320,8 @@ impl App {
                         section(ui, "People");
                     }
                     let clicked = match h {
-                        Hit::Chan(i) => sidebar_row(ui, &items[*i].0, items[*i].2, n == sw.sel, false, 0, false).clicked(),
-                        Hit::Person(i) => sidebar_row(ui, &people[*i].username, Glyph::Dot, n == sw.sel, false, 0, false).clicked(),
+                        Hit::Chan(i) => sidebar_row(ui, &items[*i].0, items[*i].2, n == sw.sel, false, 0, RowFlags::default()).clicked(),
+                        Hit::Person(i) => sidebar_row(ui, &people[*i].username, Glyph::Dot, n == sw.sel, false, 0, RowFlags::default()).clicked(),
                     };
                     if clicked {
                         chosen = Some(*h);
@@ -3386,6 +3454,7 @@ impl App {
                         self.status = problems.join("; ");
                     }
                     self.server = server;
+                    self.restore_drafts(); // before the first channel opens: it takes its draft from here
                 }
                 Evt::ResumeFailed { url, error, expired, pat } => {
                     self.busy = false;
@@ -3904,6 +3973,7 @@ impl App {
                 _ => {}
             }
         }
+        self.sync_drafts();
         self.flush_remembered(false);
         if self.recent_dirty && self.recent_loaded && self.now - self.recent_saved_at > 2.0 {
             self.recent_dirty = false;
@@ -3998,6 +4068,7 @@ impl eframe::App for App {
         for l in permalink::take_links(ui.ctx(), &self.server) {
             self.open_link(l); // links into this server open here, before the filter below sees them
         }
+        self.guard_links(ui.ctx()); // @name opens a card; a link that hides its address is asked about
         if let Some(note) = permalink::take_foreign(ui.ctx(), &self.server) {
             self.status = note;
         }
@@ -4022,6 +4093,7 @@ impl eframe::App for App {
     }
 
     fn on_exit(&mut self) {
+        self.sync_drafts();
         self.flush_remembered(true); // the last channel change may still be waiting for its write
     }
 
@@ -4037,6 +4109,7 @@ impl App {
         self.now = ui.input(|i| i.time);
         self.window_focused = ui.input(|i| i.focused);
         self.drain();
+        self.refresh_known();
         self.jump_tick();
         self.threads_tick();
         if self.refresh_channels && self.now - self.refreshed_at > 5.0 {
@@ -4065,7 +4138,7 @@ impl App {
         if !self.logged_in {
             return self.login_screen(ui);
         }
-        let other_modal = self.picker.is_some() || self.viewer.is_some() || self.confirm_delete.is_some() || self.chan_modal() || self.player.is_some() || self.yt.is_some() || self.pins_modal() || self.threads_modal() || self.profile_modal() || self.notif_modal() || self.settings_modal();
+        let other_modal = self.link_ask.is_some() || self.picker.is_some() || self.viewer.is_some() || self.confirm_delete.is_some() || self.chan_modal() || self.player.is_some() || self.yt.is_some() || self.pins_modal() || self.threads_modal() || self.profile_modal() || self.notif_modal() || self.settings_modal();
         if (self.settings_modal() || (!other_modal && self.switcher.is_none() && self.search.is_none())) && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Comma)) {
             self.settings_open = if self.settings_open.is_some() { None } else { Some(settings::Tab::default()) };
         }
@@ -4202,7 +4275,7 @@ impl App {
                             _ => Glyph::Dot,
                         };
                         let (n, m) = self.unread.get(&c.id).copied().unwrap_or_default();
-                        let r = sidebar_row(ui, l, g, self.current.as_deref() == Some(&c.id), n > 0, m, self.fav.muted.contains(&c.id));
+                        let r = sidebar_row(ui, l, g, self.current.as_deref() == Some(&c.id), n > 0, m, RowFlags { muted: self.fav.muted.contains(&c.id), draft: self.current.as_deref() != Some(c.id.as_str()) && self.drafts.get(&c.id).is_some_and(|d| !d.trim().is_empty()) });
                         if r.clicked() {
                             pick_channel = Some(c.id.clone());
                         }
@@ -4314,7 +4387,7 @@ impl App {
         let follow_now = self.thread.as_ref().and_then(|t| self.threads.follow_label(&t.root));
         let mut load_older = false;
         let mut reply: Option<(String, String, String)> = None;
-        let sw_open = self.switcher.is_some() || self.viewer.is_some() || self.confirm_delete.is_some() || self.picker.is_some() || self.search.is_some() || self.chan_modal() || self.player.is_some() || self.yt.is_some() || self.pins_modal() || self.threads_modal() || self.profile_modal() || self.notif_modal() || self.settings_modal();
+        let sw_open = self.link_ask.is_some() || self.switcher.is_some() || self.viewer.is_some() || self.confirm_delete.is_some() || self.picker.is_some() || self.search.is_some() || self.chan_modal() || self.player.is_some() || self.yt.is_some() || self.pins_modal() || self.threads_modal() || self.profile_modal() || self.notif_modal() || self.settings_modal();
         let any_modal = sw_open;
         let me_id = self.my_id().to_string();
         let chan_label = self.thread.as_ref().and_then(|th| self.channels.iter().find(|c| c.id == th.channel)).map(|c| format!("# {}", self.label(c))).unwrap_or_default();
@@ -4355,7 +4428,7 @@ impl App {
                 });
                 egui::ScrollArea::vertical().id_salt("thread_scroll").stick_to_bottom(true).auto_shrink(false).show(ui, |ui| {
                     egui::Frame::new().inner_margin(Margin::symmetric(18, 12)).show(ui, |ui| {
-                        let view = PostView { twelve: self.settings.is_12h(&self.lang), always_time: self.settings.always_timestamps, names: &self.names, me: &me_id, md: &self.md, prepared: &self.prepared, avatars: &self.avatars, want_avatars: &self.want_avatars, files: &self.files, want_files: &self.want_files, now: self.now, video_len: &self.video_len, video_ok: self.video_ok, seen_files: &self.seen_files, previews: &self.preview_ok, custom: &self.custom, editing: &self.editing, flags: &self.pins.flags, recent: &self.recent_top, modal_open: sw_open, permalink: permalink::parts(&self.server, self.teams.get(self.team)), reveal: self.jump.as_ref().and_then(|j| j.mark(self.now)), inline_ok: false, inline: None };
+                        let view = PostView { twelve: self.settings.is_12h(&self.lang), always_time: self.settings.always_timestamps, names: &self.names, me: &me_id, md: &self.md, prepared: &self.prepared, known: &self.known, known_gen: self.known_gen, guard: &self.guard, avatars: &self.avatars, want_avatars: &self.want_avatars, files: &self.files, want_files: &self.want_files, now: self.now, video_len: &self.video_len, video_ok: self.video_ok, seen_files: &self.seen_files, previews: &self.preview_ok, custom: &self.custom, editing: &self.editing, flags: &self.pins.flags, recent: &self.recent_top, modal_open: sw_open, permalink: permalink::parts(&self.server, self.teams.get(self.team)), reveal: self.jump.as_ref().and_then(|j| j.mark(self.now)), inline_ok: false, inline: None };
                         let mut prev: Option<&Post> = None;
                         for p in th.posts.iter().filter(|p| !p.is_system()) {
                             let grouped = prev.is_some_and(|q| q.user_id == p.user_id && p.create_at.saturating_sub(q.create_at) < 300_000);
@@ -4608,7 +4681,7 @@ impl App {
                 ui.centered_and_justified(|ui| ui.label(RichText::new("Pick a channel to start").size(18.0).color(pal().muted)));
                 return;
             }
-            let view = PostView { twelve: self.settings.is_12h(&self.lang), always_time: self.settings.always_timestamps, names: &self.names, me: self.me.as_ref().map_or("", |m| m.id.as_str()), md: &self.md, prepared: &self.prepared, avatars: &self.avatars, want_avatars: &self.want_avatars, files: &self.files, want_files: &self.want_files, now: self.now, video_len: &self.video_len, video_ok: self.video_ok, seen_files: &self.seen_files, previews: &self.preview_ok, custom: &self.custom, editing: &self.editing, flags: &self.pins.flags, recent: &self.recent_top, modal_open: self.switcher.is_some() || self.viewer.is_some() || self.confirm_delete.is_some() || self.picker.is_some() || self.search.is_some() || self.chan_modal() || self.pins_modal() || self.profile_modal() || self.threads_modal() || self.notif_modal() || self.settings_modal() || self.player.is_some() || self.yt.is_some(), permalink: permalink::parts(&self.server, self.teams.get(self.team)), reveal: self.jump.as_ref().and_then(|j| j.mark(self.now)), inline_ok: true, inline: slot.as_ref() };
+            let view = PostView { twelve: self.settings.is_12h(&self.lang), always_time: self.settings.always_timestamps, names: &self.names, me: self.me.as_ref().map_or("", |m| m.id.as_str()), md: &self.md, prepared: &self.prepared, known: &self.known, known_gen: self.known_gen, guard: &self.guard, avatars: &self.avatars, want_avatars: &self.want_avatars, files: &self.files, want_files: &self.want_files, now: self.now, video_len: &self.video_len, video_ok: self.video_ok, seen_files: &self.seen_files, previews: &self.preview_ok, custom: &self.custom, editing: &self.editing, flags: &self.pins.flags, recent: &self.recent_top, modal_open: self.link_ask.is_some() || self.switcher.is_some() || self.viewer.is_some() || self.confirm_delete.is_some() || self.picker.is_some() || self.search.is_some() || self.chan_modal() || self.pins_modal() || self.profile_modal() || self.threads_modal() || self.notif_modal() || self.settings_modal() || self.player.is_some() || self.yt.is_some(), permalink: permalink::parts(&self.server, self.teams.get(self.team)), reveal: self.jump.as_ref().and_then(|j| j.mark(self.now)), inline_ok: true, inline: slot.as_ref() };
             let me_line = self.my_id().to_string();
             let line = self.unread_state.line;
             let shown = channel_posts(&self.posts);
@@ -4814,6 +4887,7 @@ impl App {
         }
         self.show_delete_confirm(ui);
         self.show_notif_dialog(ui);
+        self.link_confirm_ui(ui);
         if let Some(mut tab) = self.settings_open {
             let (changed, close) = settings::show(ui, &mut self.settings, &mut tab);
             self.settings_open = if close { None } else { Some(tab) };
@@ -4951,6 +5025,19 @@ mod tests {
         assert!(pictures_to_evict(&ready(&[("a", 100), ("b", 99), ("c", 98)]), 1, 100, None).is_empty());
         // the picture in the viewer is never dropped
         assert_eq!(pictures_to_evict(&all, 2, 100, Some("d")), ["b", "a"]);
+    }
+
+    #[test]
+    fn a_message_is_kept_as_the_server_stores_it_and_cleaned_only_to_show() {
+        let raw = "שלום\u{200F} world \u{202E}evil\u{200B}";
+        let p: Post = serde_json::from_value(serde_json::json!({"id": "p", "user_id": "u", "channel_id": "c", "message": raw})).unwrap();
+        assert_eq!(p.message, raw); // edit, copy and search see the stored text, so an edit cannot change text the user did not touch
+        let shown = text::clean(&p.message);
+        assert_eq!(shown, "שלום\u{200F} world evil\u{200B}"); // marks for scripts stay, the override goes
+        assert_eq!(markdown::prepare("שלום\u{200F} *x*", &markdown::Known::default()), "שלום\u{200F} *x*");
+        // names are strict
+        let me: Me = serde_json::from_value(serde_json::json!({"id": "u", "username": "ad\u{200F}min\u{200D}"})).unwrap();
+        assert_eq!(me.username, "admin");
     }
 
     #[test]
@@ -5261,11 +5348,12 @@ mod tests {
         let md = std::cell::RefCell::new(egui_commonmark::CommonMarkCache::default());
         let (prepared, want_avatars, want_files, seen, previews, editing) = (Default::default(), Default::default(), Default::default(), Default::default(), Default::default(), Default::default());
         let (avatars, files): (HashMap<String, PicState>, HashMap<String, PicState>) = Default::default();
+        let (known, guard): (markdown::Known, std::cell::RefCell<HashMap<String, String>>) = Default::default();
         let video_len: HashMap<String, i64> = Default::default();
         let flags: HashSet<String> = Default::default();
         let recent = vec!["+1".to_string(), "grinning".to_string(), "white_check_mark".to_string()];
         let custom = custom_emoji::State::default();
-        let view = PostView { twelve: true, always_time, names: &names, me: "me", md: &md, prepared: &prepared, avatars: &avatars, want_avatars: &want_avatars, files: &files, want_files: &want_files, now: 0.0, video_len: &video_len, video_ok: false, seen_files: &seen, previews: &previews, editing: &editing, flags: &flags, recent: &recent, modal_open: false, permalink: None, reveal: None, custom: &custom, inline_ok: false, inline: None };
+        let view = PostView { twelve: true, always_time, names: &names, me: "me", md: &md, prepared: &prepared, known: &known, known_gen: 0, guard: &guard, avatars: &avatars, want_avatars: &want_avatars, files: &files, want_files: &want_files, now: 0.0, video_len: &video_len, video_ok: false, seen_files: &seen, previews: &previews, editing: &editing, flags: &flags, recent: &recent, modal_open: false, permalink: None, reveal: None, custom: &custom, inline_ok: false, inline: None };
 
         let ctx = egui::Context::default();
         theme(&ctx);

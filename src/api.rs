@@ -65,22 +65,25 @@ pub const PAGE: usize = 60;
 pub struct Team {
     pub id: String,
     /// The name in the team's URLs (`{server}/{name}/channels/...`).
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::text::de_name")]
     pub name: String,
+    #[serde(deserialize_with = "crate::text::de_name")]
     pub display_name: String,
 }
 
 #[derive(Deserialize, Clone, Debug)]
 pub struct Channel {
     pub id: String,
+    #[serde(deserialize_with = "crate::text::de_name")]
     pub display_name: String,
+    #[serde(deserialize_with = "crate::text::de_name")]
     pub name: String,
     /// "O" public, "P" private, "D" direct, "G" group
     #[serde(rename = "type")]
     pub kind: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::text::de")]
     pub purpose: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::text::de")]
     pub header: String,
     #[serde(default)]
     pub total_msg_count: i64,
@@ -119,6 +122,7 @@ pub struct UnreadAt {
 #[derive(Deserialize, Clone, Debug, Default)]
 pub struct Me {
     pub id: String,
+    #[serde(deserialize_with = "crate::text::de_name")]
     pub username: String,
     #[serde(default, deserialize_with = "text")]
     pub first_name: String,
@@ -140,7 +144,7 @@ const TEXT_MAX: usize = 300;
 
 fn text<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
     let v = Value::deserialize(d)?;
-    Ok(v.as_str().unwrap_or_default().chars().take(TEXT_MAX).collect())
+    Ok(crate::text::clean_name(v.as_str().unwrap_or_default()).chars().take(TEXT_MAX).collect())
 }
 
 /// A props object that is not an object (or has too many entries) reads as absent.
