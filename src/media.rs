@@ -26,14 +26,16 @@ pub struct Limits {
     pub square: bool,
     /// Also accept a GIF (only its first frame is used).
     pub gif: bool,
+    /// Also accept a WebP (an animated one: its first frame).
+    pub webp: bool,
 }
 
-pub const AVATAR: Limits = Limits { max_bytes: 1 << 20, max_side: 2048, max_alloc: 32 << 20, out_side: 96, square: true, gif: false };
-pub const PICTURE: Limits = Limits { max_bytes: 8 << 20, max_side: 4096, max_alloc: 96 << 20, out_side: 1024, square: false, gif: false };
+pub const AVATAR: Limits = Limits { max_bytes: 1 << 20, max_side: 2048, max_alloc: 32 << 20, out_side: 96, square: true, gif: false, webp: false };
+pub const PICTURE: Limits = Limits { max_bytes: 8 << 20, max_side: 4096, max_alloc: 96 << 20, out_side: 1024, square: false, gif: false, webp: true };
 
 /// Custom emoji: Mattermost keeps them at most 128 px; anything bigger than 1024 px or 1 MB is refused, the rest is shrunk to 64 px.
-/// PNG, JPEG and GIF (an animated GIF shows its first frame).
-pub const EMOJI: Limits = Limits { max_bytes: 1 << 20, max_side: 1024, max_alloc: 16 << 20, out_side: 64, square: false, gif: true };
+/// PNG, JPEG, GIF and WebP (an animated one shows its first frame).
+pub const EMOJI: Limits = Limits { max_bytes: 1 << 20, max_side: 1024, max_alloc: 16 << 20, out_side: 64, square: false, gif: true, webp: true };
 
 pub fn decode_avatar(bytes: &[u8]) -> Result<Rgba, String> {
     decode(bytes, &AVATAR)
@@ -51,19 +53,24 @@ pub fn decode(bytes: &[u8], lim: &Limits) -> Result<Rgba, String> {
     let ok = match reader.format() {
         Some(image::ImageFormat::Png | image::ImageFormat::Jpeg) => true,
         Some(image::ImageFormat::Gif) => lim.gif, // a GIF emoji: the first frame
+        Some(image::ImageFormat::WebP) => lim.webp, // emoji and link pictures come as WebP often
         _ => false,
     };
     if !ok {
         // say what it looks like instead (the first bytes tell a WebP or AVIF from garbage)
         let head: String = bytes.iter().take(12).map(|b| if b.is_ascii_graphic() { *b as char } else { '.' }).collect();
-        return Err(format!("not a PNG or JPEG{} picture (it starts with \"{head}\")", if lim.gif { " or GIF" } else { "" }));
+        return Err(format!("not a supported picture (PNG, JPEG{}; it starts with \"{head}\")", if lim.webp { ", GIF, WebP" } else { "" }));
     }
     let mut limits = image::Limits::default();
     limits.max_image_width = Some(lim.max_side);
     limits.max_image_height = Some(lim.max_side);
     limits.max_alloc = Some(lim.max_alloc);
-    reader.limits(limits);
-    let mut img = reader.decode().map_err(|e| e.to_string())?;
+    let mut img = if reader.format() == Some(image::ImageFormat::WebP) {
+        decode_webp(bytes, limits, lim)?
+    } else {
+        reader.limits(limits);
+        reader.decode().map_err(|e| e.to_string())?
+    };
     if lim.square {
         // Avatars are square: crop the middle square so a wide picture is not stretched.
         let side = img.width().min(img.height());
@@ -72,6 +79,27 @@ pub fn decode(bytes: &[u8], lim: &Limits) -> Result<Rgba, String> {
     // only ever shrink: `thumbnail` would also enlarge a small picture
     let small = if img.width() > lim.out_side || img.height() > lim.out_side { img.thumbnail(lim.out_side, lim.out_side) } else { img }.to_rgba8();
     Ok(Rgba { width: small.width() as usize, height: small.height() as usize, data: small.into_raw() })
+}
+
+/// A WebP, with the same limits as the other formats; an animated one gives its first frame.
+fn decode_webp(bytes: &[u8], limits: image::Limits, lim: &Limits) -> Result<image::DynamicImage, String> {
+    use image::{AnimationDecoder, ImageDecoder};
+    let mut dec = image::codecs::webp::WebPDecoder::new(Cursor::new(bytes)).map_err(|e| e.to_string())?;
+    let (w, h) = dec.dimensions();
+    if w == 0 || h == 0 || w > lim.max_side || h > lim.max_side {
+        return Err("Image size exceeds limit".into());
+    }
+    // the library does not hold WebP to `max_alloc` (it only checks the sides): do it here, counting the canvas, a decoding copy and the result
+    if u64::from(w) * u64::from(h) * 4 * 3 > lim.max_alloc {
+        return Err("Image size exceeds limit".into());
+    }
+    dec.set_limits(limits).map_err(|e| e.to_string())?;
+    if dec.has_animation() {
+        let frame = dec.into_frames().next().ok_or("the animation has no frames")?.map_err(|e| e.to_string())?;
+        Ok(image::DynamicImage::ImageRgba8(frame.into_buffer()))
+    } else {
+        image::DynamicImage::from_decoder(dec).map_err(|e| e.to_string())
+    }
 }
 
 /// An animated GIF: its frames (all the same size) and how long each one shows, in milliseconds.
@@ -355,6 +383,27 @@ mod tests {
         cut.truncate(cut.len() / 2);
         assert!(decode_avatar(&cut).is_err()); // truncated
         assert!(decode_avatar(&vec![0x89; (AVATAR.max_bytes + 1) as usize]).is_err()); // too many bytes
+    }
+
+    #[test]
+    fn a_webp_is_read_for_emoji_and_link_pictures_but_not_avatars() {
+        let mut out = Vec::new();
+        image::codecs::webp::WebPEncoder::new_lossless(&mut out).encode(&[255, 0, 0, 255, 0, 0, 255, 255], 2, 1, image::ExtendedColorType::Rgba8).unwrap();
+        let e = decode(&out, &EMOJI).unwrap();
+        assert_eq!((e.width, e.height, &e.data[..4]), (2, 1, &[255u8, 0, 0, 255][..]));
+        assert!(decode(&out, &PICTURE).is_ok());
+        assert!(decode(&out, &AVATAR).is_err());
+        let cut = &out[..out.len() / 2];
+        assert!(decode(cut, &EMOJI).is_err()); // truncated: an error, not a panic
+        // a VP8L header claiming 16383 x 16383: refused at once
+        let mut huge = b"RIFF\x1a\0\0\0WEBPVP8L\x0e\0\0\0\x2f".to_vec();
+        huge.extend((16382u32 | (16382 << 14)).to_le_bytes());
+        huge.extend([0u8; 10]);
+        assert!(decode(&huge, &PICTURE).is_err() && decode(&huge, &EMOJI).is_err());
+        // within the side limit but over the memory budget (4096 x 4096 x 12 bytes > 96 MB)
+        let mut wide = huge.clone();
+        wide[21..25].copy_from_slice(&(4095u32 | (4095 << 14)).to_le_bytes());
+        assert!(decode(&wide, &PICTURE).is_err());
     }
 
     #[test]
