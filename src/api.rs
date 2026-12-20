@@ -358,6 +358,17 @@ impl Client {
         Ok(prefs.iter().filter(|p| p["value"] == "true").filter_map(|p| p["name"].as_str()).filter(|n| safe_id(n).is_ok()).take(FLAGS_MAX).map(String::from).collect())
     }
 
+    /// My recently used emoji (most used first is decided by the caller): the `recent_emojis` preference, see `recent.rs`.
+    pub fn recent_emojis(&self) -> R<Vec<(String, u32)>> {
+        let prefs: Vec<Value> = self.get("/users/me/preferences/recent_emojis")?;
+        Ok(prefs.iter().filter_map(|p| p["value"].as_str()).map(crate::recent::from_json).find(|l| !l.is_empty()).unwrap_or_default())
+    }
+
+    pub fn save_recent_emojis(&self, me: &str, json: &str) -> R<()> {
+        self.call("PUT", "/users/me/preferences", Some(json!([{"user_id": safe_id(me)?, "category": "recent_emojis", "name": me, "value": json}])))?;
+        Ok(())
+    }
+
     /// Save (`true`) or unsave one post for me: a `flagged_post` preference, set or deleted.
     pub fn set_flag(&self, me: &str, post: &str, on: bool) -> R<()> {
         let body = flag_body(me, post)?;

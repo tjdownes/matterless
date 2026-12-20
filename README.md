@@ -39,6 +39,7 @@ cargo clippy    # lints
 | `src/player.rs`, `src/audio.rs` | The in-window video player (clock, picture choice, seek bar) and the sound output (cpal, a ring buffer, volume) |
 | `src/media.rs` | Safe decoding and sizing of pictures that come from the network (avatars, attached images) |
 | `src/store.rs` | Saved settings (config file) and the saved sign-in (OS keychain; optional development file) |
+| `src/recent.rs` | Recently used emoji (the quick bar), shared with the web app's preference |
 | `src/emoji.rs`, `assets/emoji-names.tsv` | Emoji names the way Mattermost writes them (list from iamcal/emoji-data, MIT) plus GitHub and Unicode spellings |
 | `assets/` | Bundled Inter font and the emoji name list, with their licenses |
 | `docs/` | User help |
