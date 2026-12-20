@@ -240,7 +240,7 @@ Re-run the harness (above) before and after each fix; the P1 beads should end wi
 - No sampling profile was taken with the final unique-text data (the profile shares come from the earlier loop); `cargo flamegraph` and
   `samply` are not installed, so macOS `sample` was used.
 
-## Fixes (2026-12-21, branch `fix/perf-p1`)
+## Fixes (2026-12-20, branch `fix/perf-p1`)
 
 Headless harness now committed (`src/perfbench.rs`, see `README.md`); numbers are medians in ms/frame, release, M5 Max, before = `next` at d4ccb43 and after = this branch, measured in the same sitting.
 
@@ -253,7 +253,7 @@ Headless harness now committed (`src/perfbench.rs`, see `README.md`); numbers ar
 
 **mtl-eccr (finding 1):** `Heights` (`src/rowcache.rs`) keeps the measured heights across a width change as estimates; rows near the view (120 pt during a drag, 400 pt otherwise) measure themselves again. The first visible post is the anchor: when rows above it change height, the scroll offset is corrected on the next frame. The other `row_heights.clear()` sites that fired on a moving unread line and on "Load earlier" now remove only the rows whose height really changed. Known limit: an estimate is the height at the old width, so the scroll bar length is approximate until rows are visited.
 
-**mtl-q3ps (finding 2):** the thread panel uses the same `Heights` cull (`src/rowcache.rs`); `Client::thread` pages 200 replies at a time (`perPage`, `direction=down`, `fromPost`, `fromCreateAt`), keeps the root and the newest 999 (`THREAD_CAP`) and at most 50 pages are read; the panel shows **Load earlier replies** when something was left out (cap +1 000 per click).
+**mtl-q3ps (finding 2):** the thread panel uses the same `Heights` cull (`src/rowcache.rs`); `Client::thread` pages 200 replies at a time (`perPage`, `direction=down`, `fromPost`, `fromCreateAt`), keeps the root and the newest 999 (`THREAD_CAP`) and at most 50 pages are read; the panel shows **Load earlier replies** when something was left out (cap +1 000 per click), or a note when the page limit was hit and the newest replies are missing. Paging is judged on the raw page length and deduplicated by id, so servers that ignore the paging parameters or repeat the cursor post end the read after one extra request; answers for a stale cap are ignored. While a screen reader is connected the sidebar and the lists of under 2 000 rows are drawn in full (culled rows are not in its tree).
 
 | Scenario (500 posts + thread) | Before | After |
 |---|---|---|
@@ -262,6 +262,6 @@ Headless harness now committed (`src/perfbench.rs`, see `README.md`); numbers ar
 | 3 000 replies | 34.0 | 0.24 (frame total 1.03) |
 | First frame with 3 000 replies | 122 | 79 (all rows are measured once; with the fetch cap a real thread is at most 1 000 rows: 27 ms) |
 
-Known limits: not verified against a live Mattermost server (the paging behaviour is from the API docs); a thread of more than 10 000 replies loses its newest replies from the first fetch; every refetch re-reads all pages (bounded at 50 requests).
+Known limits: not verified against a live Mattermost server (the paging behaviour is from the API docs); a thread of more than about 10 000 replies shows a note that the newest could not be loaded; every refetch re-reads all pages (bounded at 50 requests).
 
 **mtl-n1ts (finding 3), partly done:** `chan_row` (`src/categories.rs`) replaces a row more than one row height outside the visible clip by a same-sized gap (fixed `sidebar::ROW_H`), in both the plain and the category sidebar; fold animation (`motion::collapse`) and the avatar request gate are unchanged. Sidebar only, 3 500 channels: 3.38 ms before, 0.91 ms after. **Not done:** caching `sidebar_lists` by a generation counter. The sorted lists depend on channels (`chan_rev` exists), names, favorites, unread and the unread setting, and only the first has a counter; a hash of all of them per frame would cost about as much as the re-sort, so it needs counters at every mutation site (follow-up; the remaining ~0.9 ms is mostly that re-sort plus 4 vectors of cloned labels). The bead stays open.

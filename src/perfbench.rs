@@ -51,7 +51,7 @@ fn texture(ctx: &egui::Context, name: &str, px: usize) -> egui::TextureHandle {
 
 /// 300 channels + 500 DMs, 800 names, presence for the DMs, 300 avatar textures.
 fn app_with(ctx: &egui::Context, posts: usize) -> App {
-    let mut app = App::new(ctx.clone(), Default::default());
+    let mut app = App::new(ctx.clone(), Default::default(), None);
     let me = id("m", 0);
     app.logged_in = true;
     app.boot = boot::Boot::new(false); // no splash
@@ -103,7 +103,7 @@ fn thread_panel(app: &mut App, replies: usize) {
     let ch = id("c", 1);
     let root = app.posts[0].id.clone();
     let posts = (0..replies).map(|i| serde_json::from_value(post_json(i, &ch, 50, &root, true)).unwrap()).collect();
-    app.thread = Some(Thread { root, channel: ch, posts, draft: String::new(), attachments: vec![], error: String::new(), cap: THREAD_CAP, cut: false });
+    app.thread = Some(Thread { root, channel: ch, posts, draft: String::new(), attachments: vec![], error: String::new(), cap: THREAD_CAP, cut: false, newest_missing: false });
 }
 
 

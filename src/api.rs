@@ -62,10 +62,11 @@ pub const BROWSE_MAX: usize = 1000;
 
 /// Posts per request; a full page means there may be more.
 pub const PAGE: usize = 60;
-/// Thread replies read per request, how many (root included) are kept at first, how much more each "Load earlier replies" keeps,
-/// and the most requests one thread fetch makes.
+/// Thread replies read per request.
 pub const THREAD_PAGE: usize = 200;
+/// Posts (root included) kept from a thread at first; each "Load earlier replies" keeps this many more.
 pub const THREAD_CAP: usize = 1000;
+/// The most requests one thread fetch makes.
 pub const THREAD_MAX_PAGES: usize = 50;
 
 #[derive(Deserialize, Clone, Debug, PartialEq)]
@@ -301,7 +302,45 @@ fn newest_of(l: PostList, cap: usize) -> Vec<Post> {
     out
 }
 
-/// The server sends `order` newest-first; the UI wants oldest-first.
+/// A thread as fetched: the root and the newest replies that were kept, oldest first.
+#[derive(Clone, Debug, Default)]
+pub struct ThreadFetch {
+    pub posts: Vec<Post>,
+    /// Older replies were dropped to stay within the cap ("Load earlier replies" can bring them back).
+    pub cut: bool,
+    /// The page limit was reached with more to read: the newest replies are missing (asking again does not help).
+    pub newest_missing: bool,
+}
+
+/// Reads a thread through `fetch(cursor)` (the next page after the cursor post: id and time), keeping the root and the newest `cap - 1`
+/// replies. Written for servers that misbehave: the page length is judged before duplicates are removed, posts are deduplicated by id
+/// (a page may repeat the cursor post, or the whole thread when the paging parameters are ignored), and reading stops at a short page, at
+/// a page with nothing new, or after `max_pages` pages.
+fn page_thread(cap: usize, max_pages: usize, mut fetch: impl FnMut(Option<(&str, i64)>) -> R<Vec<Post>>) -> R<ThreadFetch> {
+    let (mut all, mut seen) = (Vec::<Post>::new(), std::collections::HashSet::<String>::new());
+    let (mut cut, mut newest, mut finished) = (false, None::<(String, i64)>, false);
+    for _ in 0..max_pages {
+        let mut page = fetch(newest.as_ref().map(|(id, at)| (id.as_str(), *at)))?;
+        let raw = page.len();
+        page.sort_by_key(|p| p.create_at); // don't rely on the server's `order` direction
+        page.retain(|p| seen.insert(p.id.clone()));
+        let added = page.len();
+        if let Some(last) = page.last() {
+            newest = Some((last.id.clone(), last.create_at));
+        }
+        all.extend(page);
+        if all.len() > cap + THREAD_PAGE {
+            cut |= keep_newest(&mut all, cap); // memory stays bounded while paging
+        }
+        if raw < THREAD_PAGE || added == 0 {
+            finished = true;
+            break;
+        }
+    }
+    cut |= keep_newest(&mut all, cap);
+    Ok(ThreadFetch { posts: all, cut, newest_missing: !finished })
+}
+
 /// Keeps the first post (a thread's root) and the newest `cap - 1` after it; true when something was dropped.
 fn keep_newest(posts: &mut Vec<Post>, cap: usize) -> bool {
     let cap = cap.max(2);
@@ -312,6 +351,7 @@ fn keep_newest(posts: &mut Vec<Post>, cap: usize) -> bool {
     true
 }
 
+/// The server sends `order` newest-first; the UI wants oldest-first.
 pub fn oldest_first(body: &str) -> R<Vec<Post>> {
     let mut l: PostList = serde_json::from_str(body)?;
     if l.order.is_empty() {
@@ -793,31 +833,17 @@ impl Client {
         v["file_infos"][0]["id"].as_str().filter(|id| safe_id(id).is_ok()).map(str::to_string).ok_or_else(|| "the server did not accept the file".into())
     }
 
-    /// The root post and its replies, oldest first, read `THREAD_PAGE` at a time. Only the root and the newest `cap - 1` replies are kept
-    /// (memory stays bounded however long the thread is); the flag says that older replies were left out. Reading stops after
-    /// `THREAD_MAX_PAGES` pages, so a huge thread costs a bounded number of requests (its newest replies may then be missing).
-    pub fn thread(&self, root: &str, cap: usize) -> R<(Vec<Post>, bool)> {
-        let (mut all, mut cut) = (Vec::<Post>::new(), false);
-        for _ in 0..THREAD_MAX_PAGES {
-            let mut path = format!("{}/api/v4/posts/{}/thread?perPage={THREAD_PAGE}&direction=down", self.base, safe_id(root)?);
-            if let Some(last) = all.last() {
-                path += &format!("&fromPost={}&fromCreateAt={}", safe_id(&last.id)?, last.create_at);
+    /// The root post and its replies, oldest first, read `THREAD_PAGE` at a time (see `page_thread`).
+    pub fn thread(&self, root: &str, cap: usize) -> R<ThreadFetch> {
+        let root = safe_id(root)?;
+        page_thread(cap, THREAD_MAX_PAGES, |from| {
+            let mut path = format!("{}/api/v4/posts/{root}/thread?perPage={THREAD_PAGE}&direction=down", self.base);
+            if let Some((id, at)) = from {
+                path += &format!("&fromPost={}&fromCreateAt={at}", safe_id(id)?);
             }
             let mut r = self.agent.get(path).header("Authorization", format!("Bearer {}", self.token)).call()?;
-            let mut page = oldest_first(&r.body_mut().read_to_string()?)?;
-            page.sort_by_key(|p| p.create_at); // don't rely on the server's `order` direction
-            page.retain(|p| all.first().is_none_or(|f| f.id != p.id) && all.last().is_none_or(|l| l.id != p.id)); // the page may repeat the cursor post or the root
-            let n = page.len();
-            all.extend(page);
-            if all.len() > cap + THREAD_PAGE {
-                cut |= keep_newest(&mut all, cap); // memory stays bounded while paging
-            }
-            if n < THREAD_PAGE {
-                break;
-            }
-        }
-        cut |= keep_newest(&mut all, cap);
-        Ok((all, cut))
+            oldest_first(&r.body_mut().read_to_string()?)
+        })
     }
 
     /// A user's profile picture, as the server stores it (at most `MAX_AVATAR_BYTES`); the caller decodes it with strict limits.
@@ -1386,13 +1412,71 @@ fn parse_completable_channels(v: &Value) -> Vec<Channel> {
 
 #[cfg(test)]
 mod tests {
+    fn post(i: usize) -> super::Post {
+        serde_json::from_value(serde_json::json!({"id": format!("p{i}"), "create_at": i, "user_id": "u", "channel_id": "c", "message": ""})).unwrap()
+    }
+
+    /// A thread of `n` posts (0 is the root) as a well-behaved server pages it; `repeat_cursor` makes each page start with the cursor post.
+    fn fake(n: usize, repeat_cursor: bool) -> impl FnMut(Option<(&str, i64)>) -> super::R<Vec<super::Post>> {
+        move |from| {
+            let start = from.map_or(0, |(_, at)| at as usize + usize::from(!repeat_cursor));
+            Ok((start..n.min(start + super::THREAD_PAGE)).map(post).collect())
+        }
+    }
+
+    fn ids(f: &super::ThreadFetch) -> Vec<&str> {
+        f.posts.iter().map(|p| p.id.as_str()).collect()
+    }
+
     #[test]
     fn a_long_thread_keeps_its_root_and_the_newest_replies() {
-        let post = |i: usize| -> super::Post { serde_json::from_value(serde_json::json!({"id": format!("p{i}"), "create_at": i, "user_id": "u", "channel_id": "c", "message": ""})).unwrap() };
         let mut v: Vec<_> = (0..10).map(post).collect();
         assert!(!super::keep_newest(&mut v, 10), "exactly at the cap: nothing dropped");
         assert!(super::keep_newest(&mut v, 4));
         assert_eq!(v.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(), ["p0", "p7", "p8", "p9"]);
+    }
+
+    #[test]
+    fn a_short_thread_is_read_whole() {
+        for repeat in [false, true] {
+            let f = super::page_thread(1000, 50, fake(450, repeat)).unwrap();
+            assert_eq!((f.posts.len(), f.cut, f.newest_missing), (450, false, false), "repeat_cursor {repeat}");
+        }
+    }
+
+    #[test]
+    fn a_server_that_ignores_the_paging_parameters_gives_the_thread_once() {
+        let mut calls = 0;
+        let f = super::page_thread(1000, 50, |_| {
+            calls += 1;
+            Ok((0..450).map(post).collect())
+        })
+        .unwrap();
+        assert_eq!((f.posts.len(), calls, f.cut, f.newest_missing), (450, 2, false, false), "the second page adds nothing new and ends it");
+    }
+
+    #[test]
+    fn a_page_of_only_known_posts_ends_the_read_even_when_full() {
+        let f = super::page_thread(1000, 50, |_| Ok((0..super::THREAD_PAGE).map(post).collect())).unwrap();
+        assert_eq!((f.posts.len(), f.newest_missing), (super::THREAD_PAGE, false));
+    }
+
+    #[test]
+    fn a_thread_over_the_cap_drops_the_oldest_replies() {
+        let f = super::page_thread(300, 50, fake(1000, false)).unwrap();
+        assert!(f.cut && !f.newest_missing);
+        assert_eq!(f.posts.len(), 300);
+        assert_eq!((f.posts[0].id.as_str(), f.posts[1].id.as_str(), f.posts[299].id.as_str()), ("p0", "p701", "p999"));
+    }
+
+    #[test]
+    fn a_huge_thread_stops_at_the_page_limit_and_says_the_newest_are_missing() {
+        let f = super::page_thread(1000, 50, fake(12_000, true)).unwrap();
+        assert!(f.newest_missing && f.cut);
+        assert_eq!(f.posts.len(), 1000);
+        assert_eq!(ids(&f)[0], "p0");
+        let last = f.posts.last().unwrap().create_at as usize;
+        assert!((9_900..12_000).contains(&last), "{last}");
     }
 
     #[test]

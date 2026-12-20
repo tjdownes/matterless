@@ -5,7 +5,8 @@
 //!
 //! A row is laid out (expensive: markdown, wrapping) only when it is near the visible area; every other row is replaced by a gap of its
 //! last known height. A change of the list width does **not** drop the heights: they stay as estimates, and each row re-measures itself
-//! when it comes near the view (shortcut: an estimate is the height at the old width, not scaled; the anchor in `Anchor` hides the shift).
+//! when it comes near the view. The `Anchor` hides the shift. shortcut: an estimate is the height at the old width, not scaled, so the
+//! scroll bar length is approximate until rows are visited; scale by the width ratio if that ever shows.
 
 use eframe::egui;
 use std::collections::HashMap;
@@ -19,14 +20,17 @@ pub const MARGIN_RESIZING: f32 = 120.0;
 pub struct Heights {
     map: HashMap<String, f32>,
     width: f32,
+    /// Every row is laid out (a screen reader needs them in its tree).
+    all: bool,
     /// Rows laid out (not culled) since the last `begin`; the regression test and the benchmark read it.
     pub laid: usize,
 }
 
 impl Heights {
     /// Start of a frame at this list width. Returns true when the width moved (estimates may be stale, so use the small margin).
-    pub fn begin(&mut self, width: f32) -> bool {
+    pub fn begin(&mut self, width: f32, keep_all: bool) -> bool {
         self.laid = 0;
+        self.all = keep_all;
         let moved = (width - self.width).abs() > 1.0;
         self.width = width;
         moved
@@ -35,7 +39,7 @@ impl Heights {
     /// `Some(height)` when the row at `top` is far enough outside `clip` to be replaced by a gap of that height.
     pub fn gap(&self, id: &str, top: f32, clip: egui::Rect, margin: f32) -> Option<f32> {
         let h = *self.map.get(id)?;
-        (top + h < clip.top() - margin || top > clip.bottom() + margin).then_some(h)
+        (!self.all && (top + h < clip.top() - margin || top > clip.bottom() + margin)).then_some(h)
     }
 
     #[cfg(test)]
@@ -101,12 +105,21 @@ mod tests {
     }
 
     #[test]
+    fn nothing_is_a_gap_when_all_rows_are_kept() {
+        let clip = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(100.0, 100.0));
+        let mut h = Heights::default();
+        h.begin(800.0, true);
+        h.insert("a".into(), 50.0);
+        assert_eq!(h.gap("a", 5000.0, clip, MARGIN), None);
+    }
+
+    #[test]
     fn width_change_keeps_heights() {
         let mut h = Heights::default();
-        assert!(h.begin(800.0));
+        assert!(h.begin(800.0, false));
         h.insert("a".into(), 50.0);
-        assert!(!h.begin(800.5));
-        assert!(h.begin(700.0));
+        assert!(!h.begin(800.5, false));
+        assert!(h.begin(700.0, false));
         assert_eq!(h.get("a"), Some(50.0));
         assert_eq!(h.laid, 0, "the counter restarts each frame");
     }

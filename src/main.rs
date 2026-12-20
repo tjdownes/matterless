@@ -230,6 +230,8 @@ struct Thread {
     /// How many posts to keep when asking the server, and whether it left older replies out ("Load earlier replies" raises the cap).
     cap: usize,
     cut: bool,
+    /// The fetch hit its page limit: the newest replies are not loaded.
+    newest_missing: bool,
 }
 
 /// Which of the decoded pictures to drop: only `Ready` ones count against `max` (a picture that is loading or failed costs nothing and
@@ -1511,10 +1513,11 @@ impl App {
         let Some(channel) = self.current.clone() else { return };
         let seed: Vec<Post> = self.posts.iter().filter(|p| p.id == root).cloned().collect();
         self.close_thread();
+        self.thread_heights.clear(); // heights of the last thread are of no use (and must not pile up)
         let draft = self.thread_drafts.remove(&root).unwrap_or_default();
         self.preview[1] = false;
         let attachments = self.thread_attach.remove(&root).unwrap_or_default();
-        self.thread = Some(Thread { root: root.clone(), channel, posts: seed, draft, attachments, error: String::new(), cap: THREAD_CAP, cut: false });
+        self.thread = Some(Thread { root: root.clone(), channel, posts: seed, draft, attachments, error: String::new(), cap: THREAD_CAP, cut: false, newest_missing: false });
         self.cmd(Cmd::Thread(root.clone(), THREAD_CAP));
         self.thread_opened(&root);
     }
@@ -2692,11 +2695,12 @@ impl App {
                     self.loading_older = None;
                     self.status = format!("Could not load earlier messages: {error}");
                 }
-                Evt::ThreadPosts(root, p, cut) => {
-                    if let Some(th) = self.thread.as_mut().filter(|t| t.root == root) {
+                Evt::ThreadPosts(root, cap, fetch) => {
+                    // an answer for a smaller cap than the panel now asks for (a slow earlier request) must not replace a newer one
+                    if let Some(th) = self.thread.as_mut().filter(|t| t.root == root && t.cap == cap) {
                         th.error.clear();
-                        th.cut = cut;
-                        let mut p = p;
+                        (th.cut, th.newest_missing) = (fetch.cut, fetch.newest_missing);
+                        let mut p = fetch.posts;
                         p.retain(|x| !self.deleted.contains(&x.id));
                         let held = reconcile(std::mem::take(&mut th.posts), &p);
                         th.posts = merge_posts(p, held, usize::MAX);
@@ -3593,7 +3597,9 @@ impl App {
                 egui::ScrollArea::vertical().id_salt("thread_scroll").stick_to_bottom(true).auto_shrink(false).show(ui, |ui| {
                     egui::Frame::new().inner_margin(Margin::symmetric(18, 12)).show(ui, |ui| {
                         let view = post_view!(self, any_modal, false, None); // the modal state as it was at the start of the frame
-                        if th.cut {
+                        if th.newest_missing {
+                            ui.label(RichText::new(format!("This thread is longer than {} replies; the newest ones could not be loaded.", THREAD_MAX_PAGES * THREAD_PAGE)).color(pal().muted));
+                        } else if th.cut {
                             ui.vertical_centered(|ui| {
                                 if ui.button("Load earlier replies").clicked() {
                                     th.cap += THREAD_CAP;
@@ -3604,7 +3610,8 @@ impl App {
                         let mut prev: Option<&Post> = None;
                         // Same cull as the channel list: replies far outside the view are a gap of their measured height.
                         let (clip, th_heights) = (ui.clip_rect(), &mut self.thread_heights);
-                        let margin = if th_heights.begin(ui.available_width()) { rowcache::MARGIN_RESIZING } else { rowcache::MARGIN };
+                        let keep_all = th.posts.len() < a11y::KEEP_ALL_ROWS && a11y::tree_on(ui.ctx());
+                        let margin = if th_heights.begin(ui.available_width(), keep_all) { rowcache::MARGIN_RESIZING } else { rowcache::MARGIN };
                         for p in th.posts.iter().filter(|p| !p.is_system()) {
                             let row_top = ui.cursor().top();
                             if let Some(h) = th_heights.gap(&p.id, row_top, clip, margin) {
@@ -3896,7 +3903,8 @@ impl App {
                 // Laying out formatted text is not free: rows well outside the visible area are replaced by a gap of their last known height.
                 let clip = ui.clip_rect();
                 // A width change keeps the old heights as estimates: only rows near the view are measured again (see `rowcache`).
-                let margin = if self.row_heights.begin(ui.available_width()) { rowcache::MARGIN_RESIZING } else { rowcache::MARGIN };
+                let keep_all = shown.len() < a11y::KEEP_ALL_ROWS && a11y::tree_on(ui.ctx());
+                let margin = if self.row_heights.begin(ui.available_width(), keep_all) { rowcache::MARGIN_RESIZING } else { rowcache::MARGIN };
                 let content_top = ui.cursor().top();
                 let mut first_visible: Option<(String, f32)> = None;
                 let scroll_to = self.jump.as_ref().and_then(|j| j.scroll(self.now));
@@ -3947,12 +3955,13 @@ impl App {
                     }
                     prev = Some(p);
                 }
-                if let Some((id, y)) = first_visible {
-                    self.anchor.set(&id, y);
-                }
                 if std::mem::take(&mut self.unread_state.jump) {
                     jumped = true;
                     ui.scroll_to_cursor(Some(egui::Align::BOTTOM));
+                }
+                match first_visible {
+                    Some((id, y)) if !jumped => self.anchor.set(&id, y),
+                    _ => self.anchor.reset(), // a jump moves the view on purpose: no correction against the old place
                 }
             });
             // with a "New messages" line, a way back down once the list is not at the bottom
