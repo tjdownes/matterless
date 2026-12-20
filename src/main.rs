@@ -1108,6 +1108,7 @@ fn font_definitions() -> egui::FontDefinitions {
 fn theme(ctx: &egui::Context) {
     ctx.set_fonts(font_definitions());
     // both looks are installed once; which one is used follows `ctx.theme()` (see `main_ui`)
+    ctx.options_mut(|o| o.zoom_with_keyboard = false); // Settings > Text size is the zoom
     ctx.set_visuals_of(egui::Theme::Dark, settings::visuals(false));
     ctx.set_visuals_of(egui::Theme::Light, settings::visuals(true));
     ctx.all_styles_mut(|s| s.url_in_tooltip = true); // hovering a link shows where it really goes
@@ -1619,7 +1620,9 @@ fn draw_files(ui: &mut egui::Ui, p: &Post, v: &PostView, action: &mut PostAction
                     let t = match v.files.get(&f.id) {
                         Some(PicState::Animated(a)) => {
                             let (t, wait) = a.at(v.now);
-                            ui.ctx().request_repaint_after(wait); // the next frame
+                            if let Some(wait) = wait {
+                                ui.ctx().request_repaint_after(wait); // the next frame
+                            }
                             t
                         }
                         Some(PicState::Ready(t)) => t,
@@ -1838,13 +1841,13 @@ fn draw_post(ui: &mut egui::Ui, p: &Post, grouped: bool, v: &PostView, ask: &mut
             }
             let (pic, pic_click) = ui.allocate_exact_size(vec2(36.0, 36.0), Sense::click());
             avatar_at(ui, pic, &p.user_id, v.names.get(&p.user_id).map_or("?", String::as_str), avatar_texture(v.avatars, &p.user_id));
-            let who_name = clean_to(v.names.get(&p.user_id).map_or("?", String::as_str), 40);
-            pic_click.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Profile of {who_name}")));
+            let who_name = || clean_to(v.names.get(&p.user_id).map_or("?", String::as_str), 40);
+            pic_click.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Profile of {}", who_name())));
             let pic_click = pic_click.on_hover_cursor(egui::CursorIcon::PointingHand);
             ui.vertical(|ui| {
                 ui.horizontal(|ui| {
                     let who = ui.add(egui::Label::new(RichText::new(name.unwrap_or("…")).strong()).sense(Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand);
-                    who.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Profile of {who_name}")));
+                    who.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Profile of {}", who_name())));
                     if (who.clicked() || pic_click.clicked()) && !v.modal_open {
                         who_clicked = Some(p.user_id.clone());
                     }
@@ -1875,11 +1878,16 @@ fn draw_post(ui: &mut egui::Ui, p: &Post, grouped: bool, v: &PostView, ask: &mut
         // A keyboard stop for the message (Tab reaches it, and the bar's buttons are the next stops): the bar shows while the message or one
         // of its buttons has the focus, not only under the pointer.
         let stop = ui.interact(rect, ui.make_persistent_id(("msg-focus", &p.id)), Sense::focusable_noninteractive());
-        let who = clean_to(v.names.get(&p.user_id).map_or("?", String::as_str), 40);
-        stop.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Article, true, format!("Message from {who}: {}. Tab for actions", clean_to(&p.message, 160))));
+        stop.widget_info(|| {
+            let who = clean_to(v.names.get(&p.user_id).map_or("?", String::as_str), 40);
+            egui::WidgetInfo::labeled(egui::Role::Article, true, format!("Message from {who}: {}. Tab for actions", clean_to(&p.message, 160)))
+        });
         let focus_id = ui.make_persistent_id(("bar-focus", &p.id));
         let bar_focus = ui.data(|d| d.get_temp::<bool>(focus_id)).unwrap_or(false);
         let kbd = stop.has_focus() || bar_focus;
+        if stop.has_focus() {
+            ui.painter().rect_stroke(rect.expand2(vec2(4.0, 1.0)), CornerRadius::same(6), Stroke::new(1.5, pal().accent), StrokeKind::Inside);
+        }
         let mut inside = false;
         if ui.rect_contains_pointer(rect) || menu_open || kbd {
             inside = quick_bar(ui, p, rect, v, QuickBar { threads, mine, saved, menu_id }, &mut action, &mut open);
@@ -2120,8 +2128,10 @@ fn sidebar_row(ui: &mut egui::Ui, label: &str, glyph: Glyph, active: bool, unrea
         Glyph::Person(Presence::Offline) => ", offline",
         _ => "",
     };
-    let state = format!("{label}{presence}{}{}{}", if badge > 0 { format!(", {badge} mentions") } else if unread { ", unread".into() } else { String::new() }, if muted { ", muted" } else { "" }, if draft { ", draft" } else { "" });
-    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, active, state.clone()));
+    resp.widget_info(|| {
+        let count = if badge > 0 { format!(", {badge} mentions") } else if unread { ", unread".into() } else { String::new() };
+        egui::WidgetInfo::selected(egui::Role::Button, true, active, format!("{label}{presence}{count}{}{}", if muted { ", muted" } else { "" }, if draft { ", draft" } else { "" }))
+    });
     let bg = if active { pal().raised } else if resp.hovered() { pal().raised.gamma_multiply(0.5) } else { Color32::TRANSPARENT };
     let p = ui.painter_at(rect);
     p.rect_filled(rect, CornerRadius::same(6), bg);
@@ -2199,13 +2209,13 @@ struct Anim {
 }
 
 impl Anim {
-    /// The frame to show at `now` and when to draw again.
-    fn at(&self, now: f64) -> (&egui::TextureHandle, std::time::Duration) {
+    /// The frame to show at `now` and when to draw again (None in reduced-motion mode: the first frame, no timer).
+    fn at(&self, now: f64) -> (&egui::TextureHandle, Option<std::time::Duration>) {
         if settings::still() {
-            return (&self.frames[0], std::time::Duration::from_secs(10)); // reduced motion: the first frame, no repaint timer
+            return (&self.frames[0], None);
         }
         let (i, wait) = media::frame_at(&self.delays, now - self.born);
-        (&self.frames[i.min(self.frames.len() - 1)], std::time::Duration::from_secs_f64(wait.clamp(0.01, 10.0)))
+        (&self.frames[i.min(self.frames.len() - 1)], Some(std::time::Duration::from_secs_f64(wait.clamp(0.01, 10.0))))
     }
 }
 
@@ -2454,9 +2464,8 @@ struct App {
     /// Live connection attempts in a row that failed; the banner shows from `desktop::FAILS_BEFORE_BANNER` on.
     ws_fails: u32,
     /// Last new message in the open channel, read out by screen readers (`a11y::announce`).
-    announce: String,
-    /// The text size last handed to egui (it is set again only when the setting changes, so egui's own Cmd+/- zoom is not fought).
-    applied_zoom: settings::TextSize,
+    announce: (String, String),
+    announce_flip: bool,
     /// What the Dock badge shows now (so it is only set when it changes).
     badge_counts: (i64, usize),
     /// Time of the last `logic` call, to advance `now` while the window is hidden (egui's clock stands still then).
@@ -2660,8 +2669,8 @@ impl App {
             row_heights: HashMap::new(),
             row_width: 0.0,
             ws_fails: 0,
-            announce: String::new(),
-            applied_zoom: settings::TextSize::Default,
+            announce: Default::default(),
+            announce_flip: false,
             badge_counts: (0, 0),
             last_tick: std::time::Instant::now(),
             events: out2,
@@ -2944,7 +2953,9 @@ impl App {
                         let t = match self.files.get(&f.id) {
                             Some(PicState::Animated(a)) => {
                                 let (t, wait) = a.at(now);
-                                ui.ctx().request_repaint_after(wait);
+                                if let Some(wait) = wait {
+                                    ui.ctx().request_repaint_after(wait);
+                                }
                                 t
                             }
                             Some(PicState::Ready(t)) => t,
@@ -3704,12 +3715,14 @@ impl App {
                     self.cmd(Cmd::Read(p.channel_id.clone()));
                 }
             }
-            if !mine {
-                let who = self.names.get(&p.user_id).map_or_else(|| "Someone".to_string(), |n| clean_to(n, 40));
-                self.announce = format!("{who}: {}", clean_to(&p.message, 200));
-            }
             let hidden_in_thread = !p.root_id.is_empty() && self.posts.iter().any(|x| x.id == p.root_id);
             if !hidden_in_thread && !self.posts.iter().any(|x| x.id == p.id) {
+                if !mine {
+                    let who = self.names.get(&p.user_id).map_or_else(|| "Someone".to_string(), |n| clean_to(n, 40));
+                    self.announce_flip = !self.announce_flip;
+                    // the zero-width mark makes two identical messages in a row different text, so both are read
+                    self.announce = (p.channel_id.clone(), format!("{who}: {}{}", clean_to(&p.message, 200), if self.announce_flip { "\u{200b}" } else { "" }));
+                }
                 let at = self.posts.partition_point(|x| x.create_at <= p.create_at);
                 self.posts.insert(at, p);
                 if self.posts.len() > self.post_cap {
@@ -4456,8 +4469,8 @@ impl App {
         }
         settings::set_light(ui.ctx().theme() == egui::Theme::Light);
         settings::set_still(self.settings.still_images);
-        if self.applied_zoom != self.settings.text_size {
-            self.applied_zoom = self.settings.text_size;
+        // The setting is the only zoom (egui's Cmd+/- zoom is off, see `setup`), so it is compared with what egui has, not with the last choice.
+        if (ui.ctx().zoom_factor() - self.settings.text_size.zoom()).abs() > 1e-3 {
             ui.ctx().set_zoom_factor(self.settings.text_size.zoom());
         }
         if !self.logged_in {
@@ -4508,7 +4521,9 @@ impl App {
                     });
                 });
         }
-        a11y::announce(ui, &self.announce);
+        if self.current.as_deref() == Some(self.announce.0.as_str()) {
+            a11y::announce(ui, &self.announce.1); // (only for the channel that is open: a stale line is never read after a switch)
+        }
         let mut pick_team = None;
         let mut leave_team: Option<usize> = None;
         let mut join_team = false;

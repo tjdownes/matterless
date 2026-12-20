@@ -16,4 +16,4 @@
 - **FR-004**: `settings::still()` (thread-local, like `pal()`) makes `Anim::at` and `custom_emoji::State::texture_at` return the first frame and ask for no repaint.
 
 ## Out of scope / known gaps
-Focus is not returned to the composer when a window closes (egui does not restore it). Focus order is drawing order. No high-contrast theme; reduced-motion does not follow the OS setting. The native video helper window is not accessible.
+Shift+Tab order follows drawing order, so it visits a message's own buttons before the message stop (known limit). Focus is not returned to the composer when a window closes (egui does not restore it). Focus order is drawing order. No high-contrast theme; reduced-motion does not follow the OS setting. The native video helper window is not accessible.
