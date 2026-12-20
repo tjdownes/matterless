@@ -103,7 +103,7 @@ fn thread_panel(app: &mut App, replies: usize) {
     let ch = id("c", 1);
     let root = app.posts[0].id.clone();
     let posts = (0..replies).map(|i| serde_json::from_value(post_json(i, &ch, 50, &root, true)).unwrap()).collect();
-    app.thread = Some(Thread { root, channel: ch, posts, draft: String::new(), attachments: vec![], error: String::new() });
+    app.thread = Some(Thread { root, channel: ch, posts, draft: String::new(), attachments: vec![], error: String::new(), cap: THREAD_CAP, cut: false });
 }
 
 
@@ -180,4 +180,19 @@ fn resize_lays_out_only_nearby_rows() {
         assert!(app.row_heights.laid > 0, "the list was not drawn at all");
         assert!(app.row_heights.laid <= 60, "width {w}: {} of 400 rows laid out", app.row_heights.laid);
     }
+}
+
+/// The thread panel lays out only replies near the view, however many are loaded.
+#[test]
+fn thread_lays_out_only_nearby_replies() {
+    let ctx = egui::Context::default();
+    let mut app = app_with(&ctx, 20);
+    thread_panel(&mut app, 600);
+    let mut t = 1.0;
+    for _ in 0..4 {
+        t += 0.016;
+        frame(&ctx, &mut app, t, 1280.0);
+    }
+    let laid = app.thread_heights.laid;
+    assert!(laid > 0 && laid <= 60, "{laid} of 600 replies laid out");
 }

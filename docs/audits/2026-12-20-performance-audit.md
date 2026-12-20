@@ -252,3 +252,14 @@ Headless harness now committed (`src/perfbench.rs`, see `README.md`); numbers ar
 | First (cold) frame, 10 000 posts | 260 | 285 (unchanged: nothing is cached yet; not part of mtl-eccr) |
 
 **mtl-eccr (finding 1):** `Heights` (`src/rowcache.rs`) keeps the measured heights across a width change as estimates; rows near the view (120 pt during a drag, 400 pt otherwise) measure themselves again. The first visible post is the anchor: when rows above it change height, the scroll offset is corrected on the next frame. The other `row_heights.clear()` sites that fired on a moving unread line and on "Load earlier" now remove only the rows whose height really changed. Known limit: an estimate is the height at the old width, so the scroll bar length is approximate until rows are visited.
+
+**mtl-q3ps (finding 2):** the thread panel uses the same `Heights` cull (`src/rowcache.rs`); `Client::thread` pages 200 replies at a time (`perPage`, `direction=down`, `fromPost`, `fromCreateAt`), keeps the root and the newest 999 (`THREAD_CAP`) and at most 50 pages are read; the panel shows **Load earlier replies** when something was left out (cap +1 000 per click).
+
+| Scenario (500 posts + thread) | Before | After |
+|---|---|---|
+| 200 replies, steady frame, thread adds | 1.89 | 0.14 |
+| 1 000 replies | 11.25 | 0.17 |
+| 3 000 replies | 34.0 | 0.24 (frame total 1.03) |
+| First frame with 3 000 replies | 122 | 79 (all rows are measured once; with the fetch cap a real thread is at most 1 000 rows: 27 ms) |
+
+Known limits: not verified against a live Mattermost server (the paging behaviour is from the API docs); a thread of more than 10 000 replies loses its newest replies from the first fetch; every refetch re-reads all pages (bounded at 50 requests).
