@@ -6,6 +6,12 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 > Upgrading note: this version stores new settings, drafts and recent searches in `config.json`. Going back to 0.3.0 keeps working, but 0.3.0 drops those fields the next time it saves.
 
+### Added (more ways to send files, spec 058)
+- **Attach** button next to the message box and next to the thread reply box: opens the system file picker (new dependency `rfd`, MIT, with `objc2-uniform-type-identifiers`; the dialog runs on its own thread so the window never freezes, and counts as a modal window meanwhile).
+- **Paste a picture** (Cmd+V with a picture and no text on the clipboard): encoded to PNG on its own thread (refused over 64 megapixels or 50 MB), saved owner-only under the app's cache folder as `image-<date>-<time>.png`, shown as a chip, deleted after sending, on chip removal and at the next start.
+- **Files in thread replies**: chips, upload and post with `root_id` and `file_ids`, same limits, same failure behaviour (text and files return to that reply box, or wait with the thread if it was closed).
+- Drop, picker and paste share one check (`attach::add`); a picker or paste started before sign-out is ignored when it finishes.
+
 ### Changed (whole-release review fixes)
 - Recent searches are tied to the server and user (claimed at sign-in, after both are known), and are not written to disk when drafts are not kept (**Keep drafts between runs** off or **Stay signed in** off). Constitution Principle II and the help say so.
 - `config.json` is no longer flushed with fsync on every write (it is still written to a temp file and renamed): the UI thread no longer waits for F_FULLFSYNC. The sign-in file keeps its fsync. A power cut can lose the last seconds of settings or an unsent draft.
