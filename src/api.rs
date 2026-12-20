@@ -611,9 +611,9 @@ impl Client {
         Ok(())
     }
 
-    /// My saved posts (newest first, at most 50) in this team's channels and my direct messages.
-    pub fn flagged_posts(&self, team: &str) -> R<Vec<Post>> {
-        let l: PostList = self.get(&format!("/users/me/posts/flagged?per_page=50&team_id={}", safe_id(team)?))?;
+    /// One page (0 is the first) of my saved posts, newest first, at most 50, in this team's channels and my direct messages.
+    pub fn flagged_posts(&self, team: &str, page: u32) -> R<Vec<Post>> {
+        let l: PostList = self.get(&format!("/users/me/posts/flagged?per_page=50&page={page}&team_id={}", safe_id(team)?))?;
         Ok(newest_of(l, 50))
     }
 

@@ -4,6 +4,10 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+### Saved and Pinned windows (spec 066, bead mtl-8k8)
+- Fixed: the Saved window showed rows without content (a message with only a video or picture was an empty line, and nothing but the first line of text was ever shown). The window now draws every message with the same code as the channel (formatted text, pictures, video posters, files, link previews).
+- The window is bigger and has search (text, author, channel, file name; capitals and accents ignored, all words must match), filters (channel, person, files, pictures, videos, links, date), sort, "12 of 47", Load more (50 at a time, newest 500), Jump to message, Open thread, Copy link, Unsave with Undo, keyboard (Up/Down, Enter, Delete, Cmd+F, Esc), empty states, and live updates for edited and deleted messages. The same window serves Pinned.
+
 ### Changed (internal)
 - `src/main.rs` split, step 1: the pure post-list helpers and their tests moved to `src/posts.rs` (mtl-zmt.1). No behaviour change.
 - `src/main.rs` split, step 2: the `Cmd`, `Evt` and `Key` protocol types moved to `src/proto.rs` (mtl-zmt.2). No behaviour change.

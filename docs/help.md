@@ -250,7 +250,14 @@ This needs "collapsed reply threads" on the server. If it is off, the window say
 
 Hover a message and use **More actions** (the three dots) → **Pin to channel** (or **Unpin from channel**), or click the star to save it for yourself (or unsave it). Pinned messages show "Pinned", saved ones show "Saved" (only you see that). If the server refuses a pin, for example because you may not pin here, the reason is shown and the change is undone. In a narrow thread panel there may be no room for these buttons; use the channel view.
 
-Click **Pinned** in the channel's top bar to list its pinned messages (up to 100, newest first); a click on one jumps to it in the channel (see "Links to messages"), **Esc** closes the list. Click **Saved messages** in the sidebar (or press **Ctrl+Shift+S**, **Cmd+Shift+S** on a Mac) to list up to 50 messages you saved in this team and in your direct messages; a click jumps to the message. Saves made on another device show up after you sign in again.
+Click **Pinned** in the channel's top bar (up to 100, newest first), or **Saved messages** in the sidebar (or **Ctrl+Shift+S**, **Cmd+Shift+S** on a Mac), to open a large window with the full messages: formatted text, pictures, video posters, files and link previews, as in the channel. Saves made on another device show up after you sign in again.
+
+- **Search** (Cmd+F or Ctrl+F focuses it): every word must appear in the text, the author, the channel name or a file name; capitals and accents do not matter ("cafe" finds "Café"). Only the messages loaded so far are searched.
+- **Filters**: channel (Saved only), who wrote it, Files, Pictures, Videos, Links (all chosen must apply), date (last 24 hours, 7 or 30 days) and the order (newest or oldest first; the server keeps no time for when you saved a message, so the order is by when it was written). The title area shows "12 of 47"; a "+" means more can be loaded. **Clear filters** resets them.
+- **Load more** fetches the next 50 saved messages, up to the newest 500.
+- Each message has **Jump to message** (shows it in its channel and closes the window), **Open thread**, **Copy link** and, in Saved, **Unsave** (an **Undo** appears at the bottom). The star on a message also saves or unsaves it.
+- Keyboard: **Up/Down** choose a message, **Enter** jumps to it, **Delete** or **Backspace** unsaves it (Saved, when the search box is not focused), **Esc** closes. Reactions and editing are not offered here; jump to the message for those.
+- Edits and deletions that arrive live update the window. A message unpinned elsewhere leaves the Pinned window.
 
 ## Searching messages
 

@@ -45,7 +45,7 @@ cargo clippy    # lints
 | `src/api.rs` | Mattermost REST and WebSocket client, data types |
 | `src/markdown.rs` | Message formatting: markdown, emoji, safe links |
 | `src/channels.rs`, `src/commands.rs`, `src/complete.rs` | Browse/create/join channels; slash commands; `@` `~` `:` `/` completion |
-| `src/picker.rs`, `src/pins.rs`, `src/profile.rs`, `src/threads.rs`, `src/unread.rs` | Emoji picker, pinned and saved lists, profile card, threads view, unread line and counts |
+| `src/picker.rs`, `src/pins.rs`, `src/profile.rs`, `src/threads.rs`, `src/unread.rs` | Emoji picker, pinned and saved windows (`src/savedlist.rs`: their search, filter and paging rules), profile card, threads view, unread line and counts |
 | `url-handler/` | macOS open-URL Apple event receiver for `mattermost://` links (the only crate with unsafe code) |
 | `src/extlink.rs` | accept rules and the pending slot for such links |
 | `src/desktop.rs` | Dock badge text and setter (macOS), the rule for the connection banner |

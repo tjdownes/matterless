@@ -58,8 +58,8 @@ pub(crate) enum Cmd {
     Resolve(String),
     /// The pinned messages of a channel.
     PinnedList(String),
-    /// My saved messages in a team.
-    SavedList(String),
+    /// One page of my saved messages in a team.
+    SavedList { team: String, page: u32 },
     /// Unread counts of every team; my teams read again; the open teams I could join; join or leave a team (spec 053).
     TeamUnread,
     TeamsRefresh,
@@ -225,7 +225,7 @@ pub(crate) enum Evt {
     /// A save or open of a file ended: the path it got, or the reason.
     Saved { id: String, life: u64, name: String, open: bool, result: Result<std::path::PathBuf, String> },
     ChannelFiles { channel: String, page: u32, seq: u64, result: Result<files::Page, String> },
-    SavedList { team: String, result: Result<Vec<Post>, String> },
+    SavedList { team: String, page: u32, result: Result<Vec<Post>, String> },
     Flags(Result<Vec<String>, String>),
     Prefs(Result<Vec<serde_json::Value>, String>),
     PrefsPut { cat: &'static str, items: Vec<serverprefs::Item>, error: Option<String> },

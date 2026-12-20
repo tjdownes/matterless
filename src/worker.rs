@@ -507,10 +507,10 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
                 out.send(Evt::PinnedList { channel, result });
             });
         }
-        Cmd::SavedList(team) => {
-            bg(c, out, fail!(team; |e| Evt::SavedList { team, result: Err(e) }), move |c, out| {
-                let result = c.flagged_posts(&team).map_err(|e| e.to_string());
-                out.send(Evt::SavedList { team, result });
+        Cmd::SavedList { team, page } => {
+            bg(c, out, fail!(team; |e| Evt::SavedList { team, page, result: Err(e) }), move |c, out| {
+                let result = c.flagged_posts(&team, page).map_err(|e| e.to_string());
+                out.send(Evt::SavedList { team, page, result });
             });
         }
         Cmd::CustomEmoji => {
