@@ -177,8 +177,6 @@ pub fn frame() -> egui::Frame {
     egui::Frame::new().fill(PANEL).stroke(Stroke::new(1.0, BORDER)).corner_radius(8).inner_margin(Margin::same(8))
 }
 
-/// Hosts whose preview pictures may, on an explicit click, be fetched directly (without the server's proxy). Never any other host.
-const DIRECT_HOSTS: [&str; 2] = ["i.ytimg.com", "img.youtube.com"];
 /// Prefix of the picture-map key (and of the consent entry) for a picture loaded directly.
 pub const DIRECT_PREFIX: &str = "direct:";
 
@@ -196,14 +194,53 @@ pub fn is_link_key(key: &str) -> bool {
     target_of(key).is_some() || direct_target(key).is_some()
 }
 
-/// The address for a direct load, or None when it is not allowed: `https` only, port 443 only, no user info, and one of the well-known
-/// thumbnail hosts exactly (`i.ytimg.com.evil.com` and `evil.com/i.ytimg.com` are not).
+/// The address for a direct load, or None when it is not allowed: `https` only, port 443 only, no user info, a real host NAME (no IP
+/// literal, no `localhost`, no single-label or local-network names such as `.local`, `.internal`, `.lan`). The addresses the name
+/// resolves to are checked again, at connection time, by `public_ip` (see `api::direct_image`).
 pub fn direct_ok(target: &str) -> Option<String> {
     let u = url::Url::parse(target).ok()?;
-    if u.scheme() != "https" || !u.username().is_empty() || u.password().is_some() || u.port().is_some() || !DIRECT_HOSTS.contains(&u.host_str()?) {
+    if u.scheme() != "https" || !u.username().is_empty() || u.password().is_some() || u.port().is_some() {
+        return None;
+    }
+    let url::Host::Domain(host) = u.host()? else { return None };
+    let local = host == "localhost" || [".localhost", ".local", ".internal", ".lan", ".home.arpa", ".localdomain", ".intranet", ".corp", ".home"].iter().any(|s| host.ends_with(s));
+    if local || host.ends_with('.') || !host.contains('.') || host.parse::<std::net::IpAddr>().is_ok() || host.bytes().all(|b| b.is_ascii_digit() || b == b'.') {
         return None;
     }
     web(u.as_str())
+}
+
+/// May a direct load connect to this address? Only the public internet: not loopback, private, link-local, unique-local, shared
+/// (CGNAT), multicast, unspecified, documentation, benchmarking, reserved or transition-mechanism addresses; v4-mapped v6 follows the v4 rules.
+pub fn public_ip(ip: std::net::IpAddr) -> bool {
+    use std::net::IpAddr;
+    match ip {
+        IpAddr::V4(a) => {
+            let o = a.octets();
+            !(a.is_unspecified()
+                || a.is_loopback()
+                || a.is_private()
+                || a.is_link_local()
+                || a.is_broadcast()
+                || a.is_multicast()
+                || o[0] == 0
+                || (o[0] == 100 && (o[1] & 0xc0) == 64) // 100.64.0.0/10 shared address space
+                || (o[0] == 192 && o[1] == 0 && o[2] == 0) // 192.0.0.0/24 protocol assignments
+                || (o[0] == 192 && o[1] == 0 && o[2] == 2) // documentation
+                || (o[0] == 198 && o[1] == 51 && o[2] == 100)
+                || (o[0] == 203 && o[1] == 0 && o[2] == 113)
+                || (o[0] == 198 && (o[1] & 0xfe) == 18) // 198.18.0.0/15 benchmarking
+                || o[0] >= 240) // reserved
+        }
+        IpAddr::V6(a) => {
+            if let Some(v4) = a.to_ipv4_mapped() {
+                return public_ip(IpAddr::V4(v4));
+            }
+            let s = a.segments();
+            // only global unicast 2000::/3, minus Teredo, documentation and 6to4 (which embed other addresses)
+            (s[0] & 0xe000) == 0x2000 && !(s[0] == 0x2001 && (s[1] < 0x0200 || s[1] == 0x0db8)) && s[0] != 0x2002 && (s[0] & 0xfff0) != 0x3ff0
+        }
+    }
 }
 
 /// What a link picture is doing, as far as drawing cares.
@@ -444,33 +481,56 @@ mod tests {
     }
 
     #[test]
-    fn direct_loads_are_for_two_thumbnail_hosts_over_plain_https_only() {
-        for ok in ["https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg", "https://img.youtube.com/vi/x/0.jpg", "https://I.YTIMG.COM/a.jpg", "https://i.ytimg.com:443/a.jpg"] {
-            assert!(direct_ok(ok).is_some(), "{ok}");
+    fn direct_loads_need_a_public_looking_https_name_on_port_443() {
+        for ok in ["https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg", "https://www.meshamerica.com/a.png?x=1", "https://I.YTIMG.COM/a.jpg", "https://i.ytimg.com:443/a.jpg", "https://i.ytimg.com.evil.com/a.jpg"] {
+            assert!(direct_ok(ok).is_some(), "{ok}"); // (a look-alike is just another public host; the user sees its name on the button)
         }
         for bad in [
-            "https://i.ytimg.com.evil.com/a.jpg",
-            "https://evil.com/i.ytimg.com/a.jpg",
-            "https://evil.com/?u=https://i.ytimg.com/a.jpg",
-            "https://xi.ytimg.com/a.jpg",
-            "https://s.ytimg.com/a.jpg",
-            "https://ytimg.com/a.jpg",
-            "https://youtube.com/a.jpg",
-            "https://i.ytimg.com@evil.com/a.jpg",
-            "https://user@i.ytimg.com/a.jpg",
-            "https://user:pw@i.ytimg.com/a.jpg",
-            "https://i.ytimg.com:8443/a.jpg",
-            "https://i.ytimg.com:80/a.jpg",
-            "http://i.ytimg.com/a.jpg",
-            "ftp://i.ytimg.com/a.jpg",
-            "https://i.ytimg.com./a.jpg",
-            "https://example.com/a.jpg",
+            "https://user@example.com/a.jpg",
+            "https://user:pw@example.com/a.jpg",
+            "https://example.com@127.0.0.1/a.jpg",
+            "https://example.com:8443/a.jpg",
+            "https://example.com:80/a.jpg",
+            "http://example.com/a.jpg",
+            "ftp://example.com/a.jpg",
+            "file:///etc/passwd",
+            "https://127.0.0.1/a.jpg",
+            "https://10.0.0.1/a.jpg",
+            "https://[::1]/a.jpg",
+            "https://[::ffff:127.0.0.1]/a.jpg",
+            "https://2130706433/a.jpg",
+            "https://0x7f.0.0.1/a.jpg",
+            "https://localhost/a.jpg",
+            "https://foo.localhost/a.jpg",
+            "https://printer.local/a.jpg",
+            "https://nas.lan/a.jpg",
+            "https://db.internal/a.jpg",
+            "https://router.home.arpa/a.jpg",
+            "https://intranet/a.jpg",
+            "https://example.com./a.jpg",
+            "https://1.2.3.4/a.jpg",
             "not a url",
             "",
         ] {
             assert!(direct_ok(bad).is_none(), "{bad}");
         }
-        assert!(direct_ok(&format!("https://i.ytimg.com/{}", "x".repeat(3000))).is_none());
+        assert!(direct_ok(&format!("https://example.com/{}", "x".repeat(3000))).is_none());
+    }
+
+    #[test]
+    fn only_public_addresses_may_be_connected_to() {
+        let ip = |s: &str| s.parse::<std::net::IpAddr>().unwrap();
+        for ok in ["8.8.8.8", "1.1.1.1", "93.184.216.34", "172.32.0.1", "100.63.255.255", "100.128.0.1", "198.17.0.1", "198.20.0.1", "2606:4700::1111", "2a00:1450:4001::1", "::ffff:8.8.8.8"] {
+            assert!(public_ip(ip(ok)), "{ok}");
+        }
+        for bad in [
+            "0.0.0.0", "0.1.2.3", "127.0.0.1", "127.255.255.254", "10.0.0.1", "172.16.0.1", "172.31.255.255", "192.168.1.1", "169.254.169.254", "169.254.0.1",
+            "100.64.0.1", "100.127.255.255", "192.0.0.1", "192.0.0.255", "192.0.2.1", "198.51.100.7", "203.0.113.9", "198.18.0.1", "198.19.255.255", "224.0.0.1",
+            "239.255.255.255", "240.0.0.1", "255.255.255.255", "::", "::1", "fe80::1", "fc00::1", "fd12:3456::1", "ff02::1", "::ffff:127.0.0.1", "::ffff:10.1.2.3",
+            "::ffff:169.254.169.254", "::ffff:0.0.0.0", "::192.168.0.1", "64:ff9b::7f00:1", "2001:db8::1", "2001::1", "2001:2::1", "3fff::1", "2002:7f00:1::1", "100::1",
+        ] {
+            assert!(!public_ip(ip(bad)), "{bad}");
+        }
     }
 
     #[test]
@@ -481,15 +541,16 @@ mod tests {
         assert_eq!(plan(other, None, None, false, false, false), Plan::Ask);
         assert_eq!(plan(other, None, None, true, false, false), Plan::Fetch(key(other)));
         assert_eq!(plan(other, Some(Pic::Loading), None, true, false, false), Plan::Wait(key(other)));
-        assert_eq!(plan(other, Some(Pic::Missing), None, true, false, false), Plan::ProxyFailed { can_direct: false });
-        assert_eq!(plan(yt, Some(Pic::Missing), None, true, false, false), Plan::ProxyFailed { can_direct: true });
+        assert_eq!(plan(other, Some(Pic::Missing), None, true, false, false), Plan::ProxyFailed { can_direct: true });
+        assert_eq!(plan("https://127.0.0.1/p.png", Some(Pic::Missing), None, true, false, false), Plan::ProxyFailed { can_direct: false });
         // a YouTube thumbnail loads by itself through the proxy
         assert_eq!(plan(yt, None, None, false, false, true), Plan::Fetch(key(yt)));
         assert_eq!(plan(yt, Some(Pic::Ready), None, false, false, true), Plan::Show(key(yt)));
         // the direct load needs the click, and only exists for allow-listed hosts
         assert_eq!(plan(yt, Some(Pic::Missing), None, true, true, true), Plan::Fetch(direct_key(yt)));
-        assert_eq!(plan(other, Some(Pic::Missing), None, true, true, false), Plan::ProxyFailed { can_direct: false });
-        assert_eq!(plan("https://i.ytimg.com.evil.com/a.jpg", Some(Pic::Missing), None, true, true, true), Plan::ProxyFailed { can_direct: false });
+        assert_eq!(plan(other, Some(Pic::Missing), None, true, true, false), Plan::Fetch(direct_key(other)));
+        // never a direct load for an address that is not allowed, even with the click recorded
+        assert_eq!(plan("https://127.0.0.1/p.png", Some(Pic::Missing), None, true, true, false), Plan::ProxyFailed { can_direct: false });
         assert_eq!(plan(yt, Some(Pic::Missing), Some(Pic::Loading), true, true, true), Plan::Wait(direct_key(yt)));
         assert_eq!(plan(yt, Some(Pic::Missing), Some(Pic::Ready), true, true, true), Plan::Show(direct_key(yt)));
         assert_eq!(plan(yt, Some(Pic::Missing), Some(Pic::Missing), true, true, true), Plan::DirectFailed);

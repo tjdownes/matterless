@@ -305,13 +305,34 @@ fn agent() -> ureq::Agent {
     ureq::Agent::new_with_config(ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(30))).max_redirects(0).tls_config(tls).build())
 }
 
-/// A picture from a few well-known thumbnail hosts, fetched straight from them (the user clicked "Load directly"). No sign-in token or
-/// any other header of ours, `https` on port 443 only (see `embeds::direct_ok`), no redirects, 15 s, at most `PICTURE.max_bytes`.
+/// Resolves names like the system does but keeps only public addresses, and the connection is made to exactly the addresses returned
+/// (so there is no gap between "check" and "connect" for DNS rebinding). A name with no public address is "host not found".
+#[derive(Debug)]
+struct PublicOnly;
+
+impl ureq::unversioned::resolver::Resolver for PublicOnly {
+    fn resolve(&self, uri: &ureq::http::Uri, config: &ureq::config::Config, timeout: ureq::unversioned::transport::NextTimeout) -> Result<ureq::unversioned::resolver::ResolvedSocketAddrs, ureq::Error> {
+        let all = ureq::unversioned::resolver::DefaultResolver::default().resolve(uri, config, timeout)?;
+        let mut keep = self.empty();
+        for a in all.iter().filter(|a| crate::embeds::public_ip(a.ip())) {
+            keep.push(*a);
+        }
+        if keep.is_empty() { Err(ureq::Error::HostNotFound) } else { Ok(keep) }
+    }
+}
+
+/// A picture fetched straight from the site it is on (the user clicked "Load directly"). No sign-in token or any other header of ours;
+/// `https` on port 443 only and a real host name (see `embeds::direct_ok`); only public addresses (`PublicOnly`); no proxy from the
+/// environment; no redirects; 15 s; at most `PICTURE.max_bytes` (the picture limits are checked by the decoder).
 pub fn direct_image(url: &str) -> R<Vec<u8>> {
     let url = crate::embeds::direct_ok(url).ok_or("not an address that may be loaded directly")?;
     let tls = ureq::tls::TlsConfig::builder().root_certs(ureq::tls::RootCerts::PlatformVerifier).build();
-    let agent = ureq::Agent::new_with_config(ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(15))).max_redirects(0).tls_config(tls).build());
+    let config = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(15))).max_redirects(0).proxy(None).tls_config(tls).build();
+    let agent = ureq::Agent::with_parts(config, ureq::unversioned::transport::DefaultConnector::default(), PublicOnly);
     let mut r = agent.get(url).call()?;
+    if !r.status().is_success() {
+        return Err(format!("the site answered {}", r.status()).into());
+    }
     Ok(r.body_mut().with_config().limit(crate::media::PICTURE.max_bytes).read_to_vec()?)
 }
 
@@ -648,10 +669,19 @@ impl Client {
     }
 
     /// A picture from a link, fetched BY THE SERVER through its image proxy (the other site never sees us); at most `PICTURE.max_bytes`.
-    /// A server without the proxy answers an error. Redirects are off (see `agent`), so the token never leaves this server.
+    /// A server with the proxy switched off answers with a redirect: reported as an error, never followed, so the token never leaves this server.
     pub fn proxied_image(&self, url: &str) -> R<Vec<u8>> {
         let u = crate::embeds::proxy_url(&self.base, url).ok_or("not a web address")?;
-        let mut r = self.agent.get(u).header("Authorization", format!("Bearer {}", self.token)).call()?;
+        // A server whose image proxy is switched off answers with a redirect to the original address: never followed (it would send the
+        // sign-in token there, and the other site would see us), reported as its own error so the card can offer a direct load.
+        let mut r = self.agent.get(u).config().http_status_as_error(false).max_redirects_will_error(false).build().header("Authorization", format!("Bearer {}", self.token)).call()?;
+        let status = r.status();
+        if status.is_redirection() {
+            return Err("the server's image proxy is switched off (it answered with a redirect)".into());
+        }
+        if !status.is_success() {
+            return Err(format!("the server's image proxy answered {status}").into());
+        }
         Ok(r.body_mut().with_config().limit(crate::media::PICTURE.max_bytes).read_to_vec()?)
     }
 
