@@ -449,7 +449,7 @@ impl App {
                 });
             });
         if pick {
-            self.picker = Some((String::new(), String::new(), true)); // an empty post id: the picker answers `cstat_emoji_picked`
+            self.picker = Some((PickFor::Status, String::new(), true));
         }
         if save && !d.saving && (!d.text.trim().is_empty() || !d.emoji.is_empty()) {
             match set_body(&d.emoji, &d.text, d.clear, &chrono::Local::now()) {
