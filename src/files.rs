@@ -7,7 +7,7 @@
 
 use super::*;
 use serde_json::json;
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
 /// A saved name is at most this many characters and `NAME_BYTES` bytes (file systems count bytes: 255 on most).
@@ -176,13 +176,20 @@ fn flag_set(run: io::Result<std::process::ExitStatus>) -> bool {
 }
 
 /// Mark a file as downloaded from the internet, so macOS Gatekeeper checks it before it runs; true when it is set (always true off macOS).
-/// The program is called by its absolute path and the file name is a separate argument (no `libc` or `xattr` crate is a direct dependency).
+/// The program is called by its absolute path with an empty environment (`PATH=/usr/bin` only: a poisoned `PYTHONPATH` or `DYLD_*` cannot
+/// change what the launcher runs) and the absolute file name as a separate argument.
+/// shortcut: a child process, because the app crate has no unsafe code and `libc::setxattr` needs it; revisit if a safe xattr wrapper is allowed.
 fn quarantine(path: &Path) -> bool {
     if !cfg!(target_os = "macos") {
         return true;
     }
+    if !path.is_absolute() {
+        return false;
+    }
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-    flag_set(std::process::Command::new("/usr/bin/xattr").arg("-w").arg("com.apple.quarantine").arg(quarantine_value(now)).arg(path).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status())
+    let mut c = std::process::Command::new("/usr/bin/xattr");
+    c.env_clear().env("PATH", "/usr/bin").arg("-w").arg("com.apple.quarantine").arg(quarantine_value(now)).arg(path);
+    flag_set(c.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status())
 }
 
 /// Where "Save" puts files.
@@ -237,14 +244,17 @@ fn sweep(dir: &Path, folders: bool, max_age: std::time::Duration, uid: Option<u3
     n
 }
 
-/// At startup: remove open folders in the temp folder and half-written downloads in Downloads that are over a day old.
+/// An opened copy that a crashed run left behind is removed after this long (it may hold a file the user only meant to look at).
+pub(crate) const OPEN_COPY_MAX_AGE: std::time::Duration = std::time::Duration::from_secs(3600);
+
+/// At startup: remove open folders in the temp folder that are over an hour old and half-written downloads in Downloads over a day old.
 pub fn sweep_stale() {
     let day = std::time::Duration::from_secs(24 * 3600);
     #[cfg(unix)]
     let uid = dirs::home_dir().and_then(|h| std::fs::metadata(h).ok()).map(|m| std::os::unix::fs::MetadataExt::uid(&m));
     #[cfg(not(unix))]
     let uid = None;
-    sweep(&std::env::temp_dir(), true, day, uid);
+    sweep(&std::env::temp_dir(), true, OPEN_COPY_MAX_AGE, uid);
     if let Some(d) = downloads_dir() {
         sweep(&d, false, day, uid);
     }
@@ -273,10 +283,28 @@ fn run_detached(mut cmd: std::process::Command) -> io::Result<()> {
     Ok(())
 }
 
-/// Open a saved file with the system's program, only when its name passes `can_open`. Arguments are an array: no shell is involved.
+/// Does the start of the content fit the extension? Office documents are ZIP files (`PK\x03\x04`) and a PDF begins `%PDF-` (a few readers
+/// accept junk before it, so look in the first KB). Other allow-listed types are not checked here. A file that is something else under
+/// this name (an old binary format, a script) is not handed to the program that its name would pick.
+fn content_fits(name: &str, head: &[u8]) -> bool {
+    match ext_of(&safe_name(name)).as_str() {
+        "docx" | "xlsx" | "pptx" => head.starts_with(b"PK\x03\x04"),
+        "pdf" => head.iter().take(1024).copied().collect::<Vec<u8>>().windows(5).any(|w| w == b"%PDF-"),
+        _ => true,
+    }
+}
+
+/// Open a saved file with the system's program, only when its name passes `can_open` and its content fits that name (`content_fits`).
+/// Arguments are an array: no shell is involved.
 pub fn open_with_system(path: &Path) -> io::Result<()> {
-    if !path.is_absolute() || !can_open(path.file_name().and_then(|n| n.to_str()).unwrap_or("")) {
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+    if !path.is_absolute() || !can_open(name) {
         return Err(io::Error::other("this kind of file is never opened from here"));
+    }
+    let mut head = Vec::new();
+    std::fs::File::open(path).and_then(|f| f.take(4096).read_to_end(&mut head))?;
+    if !content_fits(name, &head) {
+        return Err(io::Error::other("its content does not match its name, so it is not opened from here (Save it instead)"));
     }
     let mut c = if cfg!(target_os = "macos") {
         std::process::Command::new("open")
@@ -470,11 +498,21 @@ impl App {
         }
     }
 
+    /// Is this file attached to a burn-on-read post that is seen by this session (`burn_files`, which also covers the Files window, search and the lists) or on screen? Such files are view only: no Save, no
+    /// Open, so no copy of one is ever written to Downloads or to the open folder.
+    pub fn is_burn_file(&self, id: &str) -> bool {
+        self.burn_files.borrow().contains(id) || self.posts.iter().chain(self.thread.iter().flat_map(|t| t.posts.iter())).any(|p| crate::priority::is_burn(p) && p.metadata.files.iter().any(|f| f.id == id))
+    }
+
     /// Save a file to Downloads (`open` false) or put it in the private folder and open it with the system (`open` true, only for the
     /// allow-listed types).
     pub fn file_action(&mut self, id: &str, raw_name: &str, open: bool) {
         let name = clean_to(raw_name, NAME_CHARS);
         if safe_id(id).is_err() {
+            return;
+        }
+        if self.is_burn_file(id) {
+            self.note(format!("{name} is in a burn-on-read message: it can only be viewed here."), None);
             return;
         }
         if self.fl.busy.contains(id) {
@@ -609,7 +647,12 @@ impl App {
                 crate::kit::scroll_top(egui::ScrollArea::vertical().max_height((ui.available_height() - note_room).max(120.0)).auto_shrink([false, true]), first).show(ui, |ui| {
                     for r in &dlg.rows {
                         crate::kit::list_row(ui, &r.name, 56.0, false, |ui, row| {
+                            let burn = self.is_burn_file(&r.id);
                             row.actions(ui, |ui| {
+                                if burn {
+                                    ui.label(RichText::new("view only").size(11.0).color(pal().faint));
+                                    return;
+                                }
                                 if crate::kit::secondary_tip(ui, "Save", true, "Save to your Downloads folder") {
                                     act = Some((r.id.clone(), r.raw_name.clone(), false));
                                 }
@@ -780,6 +823,22 @@ mod tests {
             assert!(can_open(&format!("x.{e}")) && can_open(&format!("X.{}", e.to_uppercase())), "{e}");
         }
         assert!(!is_risky("photo.png") && !is_risky("notes.txt"));
+    }
+
+    #[test]
+    fn content_must_fit_the_extension_before_open() {
+        assert!(content_fits("a.docx", b"PK\x03\x04rest") && content_fits("a.XLSX", b"PK\x03\x04") && content_fits("a.pptx", b"PK\x03\x04"));
+        assert!(!content_fits("a.docx", b"\xd0\xcf\x11\xe0old binary word") && !content_fits("a.xlsx", b"#!/bin/sh\n") && !content_fits("a.pptx", b""));
+        assert!(content_fits("a.pdf", b"%PDF-1.7\n") && content_fits("a.pdf", b"junk\n%PDF-1.4") && !content_fits("a.pdf", b"<html>"));
+        assert!(!content_fits("a.pdf", &[vec![b'x'; 1100], b"%PDF-".to_vec()].concat()), "only the first KB is searched");
+        assert!(content_fits("a.png", b"anything") && content_fits("a.txt", b""));
+        // end to end: a file named .docx that is not a ZIP is refused before any program is started
+        let d = tmp();
+        std::fs::create_dir_all(&d).unwrap();
+        let f = d.join("fake.docx");
+        std::fs::write(&f, "#!/bin/sh\necho hi\n").unwrap();
+        assert!(open_with_system(&f).unwrap_err().to_string().contains("does not match"));
+        std::fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]
