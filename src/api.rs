@@ -671,10 +671,31 @@ impl Client {
     /// A picture from a link, fetched BY THE SERVER through its image proxy (the other site never sees us); at most `PICTURE.max_bytes`.
     /// A server with the proxy switched off answers with a redirect: reported as an error, never followed, so the token never leaves this server.
     pub fn proxied_image(&self, url: &str) -> R<Vec<u8>> {
-        let u = crate::embeds::proxy_url(&self.base, url).ok_or("not a web address")?;
+        let variants = crate::embeds::proxy_urls(&self.base, url);
+        if variants.is_empty() {
+            return Err("not a web address".into());
+        }
+        let mut last: Option<Box<dyn Error>> = None;
+        for u in variants {
+            match self.proxied_image_at(&u) {
+                Ok(b) => return Ok(b),
+                // only this exact complaint is worth another way of writing the same request
+                Err(e) if e.to_string().contains("cannot be parsed") => {
+                    if std::env::var_os("MATTERLESS_DEBUG").is_some() {
+                        eprintln!("matterless: image proxy could not parse {u}: trying another way to write it");
+                    }
+                    last = Some(e);
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        Err(last.unwrap_or_else(|| "the image proxy refused every form of the request".into()))
+    }
+
+    fn proxied_image_at(&self, u: &str) -> R<Vec<u8>> {
         // A server whose image proxy is switched off answers with a redirect to the original address: never followed (it would send the
         // sign-in token there, and the other site would see us), reported as its own error so the card can offer a direct load.
-        let mut r = self.agent.get(u).config().http_status_as_error(false).max_redirects_will_error(false).build().header("Authorization", format!("Bearer {}", self.token)).call()?;
+        let mut r = self.agent.get(u.to_string()).config().http_status_as_error(false).max_redirects_will_error(false).build().header("Authorization", format!("Bearer {}", self.token)).call()?;
         let status = r.status();
         if status.is_redirection() {
             return Err("the server's image proxy is switched off (it answered with a redirect)".into());
