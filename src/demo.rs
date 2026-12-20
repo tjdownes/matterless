@@ -222,7 +222,7 @@ impl crate::App {
             ("admin", Some(0)) => send(Evt::AdminAccess { epoch: 0, result: Ok(crate::admin::Access::from_roles(&["system_admin".to_string()], &json!([]))) }),
             ("admin", Some(1)) => self.open_admin(),
             ("thread", Some(0)) => self.open_thread(ROOT.into()),
-            ("thread", Some(1)) => send(Evt::ThreadPosts(ROOT.into(), thread_posts())),
+            ("thread", Some(1)) => send(Evt::ThreadPosts(ROOT.into(), crate::api::THREAD_CAP, crate::api::ThreadFetch { posts: thread_posts(), ..Default::default() })),
             ("switcher", Some(0)) => self.switcher = Some(crate::Switcher::default()),
             ("picker", Some(0)) => self.picker = Some((crate::PickFor::Box { thread: false }, String::new(), true)),
             _ => {}
