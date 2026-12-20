@@ -492,6 +492,28 @@ fn perf_composer() {
     }
 }
 
+/// Every accessibility label and value in a frame (the header of the list is outside the clip when the list sits at the bottom).
+fn labels(ctx: &egui::Context, app: &mut App, t: f64) -> String {
+    let mut out = ctx.run_ui(input(t, 1280.0), |ui| app.main_ui(ui));
+    out.textures_delta.clear();
+    let update = out.platform_output.accesskit_update.expect("accesskit is on");
+    update.nodes.iter().flat_map(|(_, n)| [n.label(), n.value()]).flatten().collect::<Vec<_>>().join("\n")
+}
+
+/// "Load earlier messages" is offered up to `HISTORY_MAX` posts; after that a note says to reopen the channel (no unbounded history).
+#[test]
+fn load_earlier_stops_at_the_history_cap() {
+    for (posts, offered) in [(HISTORY_MAX - 1, true), (HISTORY_MAX, false)] {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut app = app_with(&ctx, posts);
+        app.more_history = true;
+        let text = labels(&ctx, &mut app, 1.0);
+        assert_eq!(text.contains("Load earlier messages"), offered, "{posts} posts");
+        assert_eq!(text.contains("Older messages are loaded"), !offered, "{posts} posts");
+    }
+}
+
 /// A running upload animates at about 15 frames a second, not at the display rate (egui::Spinner repaints every frame).
 #[test]
 fn an_uploading_card_repaints_at_most_every_60_ms() {

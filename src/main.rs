@@ -281,6 +281,8 @@ fn marked_text(text: &str, marks: &[std::ops::Range<usize>], width: f32) -> egui
 const MAX_ANIMATED: usize = 4;
 
 const MAX_POSTS: usize = 500;
+/// "Load earlier messages" stops offering more once this many are held (10 000 posts cost about 240 MB); reopening the channel starts from the latest again.
+const HISTORY_MAX: usize = 3000;
 /// Avatars decoded at once, and most new avatar requests in one frame.
 const MAX_AVATARS: usize = 300;
 const NEW_AVATARS: usize = 20;
@@ -4158,6 +4160,8 @@ impl App {
                     ui.vertical_centered(|ui| {
                         if self.loading_older.is_some() {
                             ui.label(RichText::new("Loading…").color(pal().faint));
+                        } else if self.posts.len() >= HISTORY_MAX {
+                            ui.label(RichText::new("Older messages are loaded. Open the channel again to start from the latest.").color(pal().faint));
                         } else if ui.button("Load earlier messages").clicked() {
                             load_older = true;
                         }
