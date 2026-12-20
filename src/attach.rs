@@ -33,6 +33,8 @@ pub struct Att {
     pub up: Up,
     /// When the upload started (a file that gets no answer for `STUCK` is marked failed).
     pub since: Option<std::time::Instant>,
+    /// Counts the tries (starts, retries): an answer of an earlier try is ignored.
+    pub attempt: u32,
     /// A small picture of an image file (96 px at most), made while it uploads.
     pub thumb: Option<egui::TextureHandle>,
 }
@@ -77,8 +79,21 @@ pub enum Dest {
 
 /// Uploads running at once (the others wait), the bytes that may wait in all boxes together, and how long an upload may stay unanswered.
 pub const MAX_ACTIVE: usize = 3;
+/// `MAX_PENDING` is what one box may hold, `MAX_PENDING_ALL` all boxes together (the ones of other channels and threads too).
 pub const MAX_PENDING: u64 = 200 << 20;
-pub const STUCK: std::time::Duration = std::time::Duration::from_secs(120);
+pub const MAX_PENDING_ALL: u64 = 1 << 30;
+/// Longer than the upload's own 10 minute HTTP timeout: a card is only failed here if its thread is lost.
+pub const STUCK: std::time::Duration = std::time::Duration::from_secs(660);
+/// Upload threads that exist right now (reserved when one is asked for, released when it ends); the limit counts these, not cards.
+pub static IN_FLIGHT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Releases an `IN_FLIGHT` slot when the upload thread ends, however it ends.
+pub struct Slot;
+impl Drop for Slot {
+    fn drop(&mut self) {
+        IN_FLIGHT.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+    }
+}
 
 /// The answer of a picker or a paste job. `epoch` is the sign-in it started under: an answer from an older one is dropped.
 pub struct Done {
@@ -93,7 +108,7 @@ pub struct Done {
 const MAX_PIXELS: u64 = 32_000_000;
 
 /// Add one file to a composer's list (it waits for its upload to start), or say why not. Used by drag and drop, the picker and paste
-/// alike. `room` is what is left of `MAX_PENDING` for all boxes together.
+/// alike. `room` is what is left of `MAX_PENDING_ALL`; one box may also hold at most `MAX_PENDING`.
 pub fn add(list: &mut Vec<Att>, path: &Path, channel: &str, room: u64) -> Result<(), String> {
     match std::fs::symlink_metadata(path) {
         Ok(m) if m.file_type().is_symlink() => Err("Links are not attached; choose the file itself.".into()),
@@ -101,12 +116,13 @@ pub fn add(list: &mut Vec<Att>, path: &Path, channel: &str, room: u64) -> Result
             if list.iter().any(|a| a.path == path) {
                 return Ok(());
             }
-            if m.len() > room {
-                return Err(format!("{} would take the files waiting to be sent over {} in all boxes: send some first.", clean_name(&upload_name(path)), media::human_size(MAX_PENDING as i64)));
+            let held: u64 = list.iter().map(|a| a.size).sum();
+            if m.len() > room || held + m.len() > MAX_PENDING {
+                return Err(format!("{} would take the files waiting to be sent over {}: send some first.", clean_name(&upload_name(path)), media::human_size(if m.len() > room { MAX_PENDING_ALL } else { MAX_PENDING } as i64)));
             }
             let name = clean_name(&upload_name(path));
             let uid = UIDS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            list.push(Att { path: path.to_path_buf(), name: name.clone(), size: m.len(), uid, channel: channel.to_string(), up: Up::Waiting, since: None, thumb: None });
+            list.push(Att { path: path.to_path_buf(), name: name.clone(), size: m.len(), uid, channel: channel.to_string(), up: Up::Waiting, since: None, attempt: 0, thumb: None });
             Ok(())
         }
         Ok(m) if m.is_file() && m.len() > MAX_UPLOAD => Err(format!("{} is bigger than {}.", clean_name(&upload_name(path)), media::human_size(MAX_UPLOAD as i64))),
@@ -335,7 +351,7 @@ mod tests {
     }
 
     fn att(up: Up) -> Att {
-        Att { path: PathBuf::from("x"), name: "x".into(), size: 1, uid: 1, channel: "c".into(), up, since: None, thumb: None }
+        Att { path: PathBuf::from("x"), name: "x".into(), size: 1, uid: 1, channel: "c".into(), up, since: None, attempt: 0, thumb: None }
     }
 
     #[test]
@@ -381,6 +397,11 @@ mod tests {
         assert!(add(&mut list, &f, "c", 99).unwrap_err().contains("send some first"));
         assert!(list.is_empty());
         assert!(add(&mut list, &f, "c", 100).is_ok());
+        // one box is limited by its own total too, whatever the room elsewhere
+        list[0].size = MAX_PENDING;
+        let g = d.join("more");
+        std::fs::write(&g, b"x").unwrap();
+        assert!(add(&mut list, &g, "c", u64::MAX).is_err());
         let _ = std::fs::remove_dir_all(d);
     }
 

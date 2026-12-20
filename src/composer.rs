@@ -268,12 +268,13 @@ fn preview(ui: &mut egui::Ui, c: &Core) {
             Some((k, s)) if k == key => s,
             _ => {
                 let s = markdown::prepare(c.draft, c.env.known);
-                // a link whose words name another site is checked like one in a posted message before it opens
-                c.env.guard.borrow_mut().extend(markdown::disguised_links(&s));
                 ui.data_mut(|d| d.insert_temp(slot, (key, s.clone())));
                 s
             }
         };
+        // every frame, not only when the text was prepared: a link whose words name another site is checked like one in a posted
+        // message before it opens, even if the guard was cleared meanwhile
+        c.env.guard.borrow_mut().extend(markdown::disguised_links(&prepared));
         egui_commonmark::CommonMarkViewer::new().show(ui, &mut c.env.md.borrow_mut(), &prepared);
     }
 }

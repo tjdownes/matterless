@@ -87,7 +87,7 @@ enum Cmd {
     /// `files` are all uploaded already (their ids go with the post).
     Send { channel: String, root: String, msg: String, files: Vec<Att> },
     /// Upload one attached file now (spec 062): `uid` names it in the answers.
-    Upload { uid: u64, channel: String, path: std::path::PathBuf, name: String },
+    Upload { uid: u64, attempt: u32, channel: String, path: std::path::PathBuf, name: String },
     Thread(String),
     Older { channel: String, before: String },
     Media(Key),
@@ -211,7 +211,7 @@ enum Evt {
     /// The server accepted nothing: give the text back so it is not lost.
     SendFailed { channel: String, root: String, msg: String, files: Vec<Att>, error: String },
     /// An attached file reached the server (its id) or did not (why).
-    Uploaded { uid: u64, result: Result<String, String> },
+    Uploaded { uid: u64, attempt: u32, result: Result<String, String> },
     /// The thumbnail of an attached picture.
     Thumb { uid: u64, image: media::Rgba },
     ThreadPosts(String, Vec<Post>),
@@ -716,8 +716,9 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
             return Ok(());
         }
         // an upload asked for without a session still gets its answer, or its card would wait for ever
-        Cmd::Upload { uid, .. } if sess.is_none() => {
-            out.send(Evt::Uploaded { uid, result: Err("not signed in".into()) });
+        Cmd::Upload { uid, attempt, .. } if sess.is_none() => {
+            drop(attach::Slot);
+            out.send(Evt::Uploaded { uid, attempt, result: Err("not signed in".into()) });
             return Ok(());
         }
         _ => {}
@@ -1195,9 +1196,10 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
         },
         // slow (a file can be 50 MB): its own thread, so the worker keeps serving everything else (and sign-out). The answer is always sent,
         // even when the thread panics.
-        Cmd::Upload { uid, channel, path, name } => {
+        Cmd::Upload { uid, attempt, channel, path, name } => {
             let (c, out, stop) = (c.clone(), out.clone(), stop.clone());
             thread::spawn(move || {
+                let _slot = attach::Slot; // the caller reserved it
                 let work = || {
                     let bytes = attach::read_file(&path)?;
                     if stop.load(Ordering::Relaxed) {
@@ -1208,7 +1210,7 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
                     c.upload(&channel, &name, bytes).map_err(|e| e.to_string()) // what the card showed is what is sent
                 };
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).unwrap_or_else(|_| Err("the upload stopped unexpectedly".into()));
-                out.send(Evt::Uploaded { uid, result });
+                out.send(Evt::Uploaded { uid, attempt, result });
             });
         }
         Cmd::Older { channel, before } => match c.posts_before(&channel, &before) {
@@ -3090,6 +3092,9 @@ impl App {
         self.recent_loaded = false;
         self.recent_dirty = false;
         self.custom = Default::default(); // drops the textures
+        for id in self.box_ids.into_iter().flatten() {
+            self.ctx.data_mut(|d| d.remove::<(u64, String)>(id.with("prepared"))); // the cached preview of a draft
+        }
         self.preview = [false; 2];
         self.box_ids = [None; 2];
         self.reactions_in_flight = ReactionTracker::default();
@@ -3760,7 +3765,7 @@ impl App {
             }
         }
         self.attachments = self.attach_stash.remove(&id).unwrap_or_default();
-        self.preview[0] = false;
+        self.preview = [false; 2];
         self.draft = self.drafts.remove(&id).unwrap_or_default();
         self.current = Some(id.clone());
         self.posts.clear();
@@ -4204,7 +4209,7 @@ impl App {
             };
             // Where it belongs now: the composer it was started for, whichever is open at this moment. An answer of an older sign-in is dropped.
             let open_thread = matches!(&d.dest, Dest::Thread(r, _) if self.thread.as_ref().is_some_and(|t| t.root == *r));
-            let room = attach::MAX_PENDING.saturating_sub(self.all_atts().map(|a| a.size).sum());
+            let mut room = attach::MAX_PENDING_ALL.saturating_sub(self.all_atts().map(|a| a.size).sum());
             let (list, channel) = match &d.dest {
                 _ if d.epoch != self.attach_gen => (None, String::new()),
                 Dest::Channel(c) if self.current.as_ref() == Some(c) => (Some(&mut self.attachments), c.clone()),
@@ -4215,7 +4220,11 @@ impl App {
             let mut note = None;
             if let Some(list) = list {
                 for p in &paths {
-                    match attach::add(list, p, &channel, room) {
+                    let held = |l: &[Att]| l.iter().map(|a| a.size).sum::<u64>();
+                    let before = held(list);
+                    let added = attach::add(list, p, &channel, room);
+                    room = room.saturating_sub(held(list) - before); // one pick cannot overshoot
+                    match added {
                         Ok(()) => {}
                         Err(e) => {
                             note = Some(e);
@@ -4247,23 +4256,20 @@ impl App {
         self.all_atts_mut().find(|a| a.uid == uid)
     }
 
-    /// Start waiting uploads while fewer than `MAX_ACTIVE` run, and fail the ones that got no answer for `STUCK`.
+    /// Start waiting uploads while fewer than `MAX_ACTIVE` upload threads exist, and fail a card whose thread got no answer for `STUCK`.
     fn pump_uploads(&mut self) {
-        let mut running = 0;
-        for a in self.all_atts_mut() {
-            if a.up == attach::Up::Uploading {
-                if a.since.is_some_and(|s| s.elapsed() > attach::STUCK) {
-                    a.up = attach::Up::Failed("timed out".into());
-                } else {
-                    running += 1;
-                }
-            }
+        use std::sync::atomic::Ordering::Relaxed;
+        for a in self.all_atts_mut().filter(|a| a.up == attach::Up::Uploading && a.since.is_some_and(|s| s.elapsed() > attach::STUCK)) {
+            a.up = attach::Up::Failed("timed out".into());
         }
         let mut start = vec![];
-        for a in self.all_atts_mut().filter(|a| a.up == attach::Up::Waiting).take(attach::MAX_ACTIVE.saturating_sub(running)) {
-            a.up = attach::Up::Uploading;
-            a.since = Some(std::time::Instant::now());
-            start.push(Cmd::Upload { uid: a.uid, channel: a.channel.clone(), path: a.path.clone(), name: a.name.clone() });
+        for a in self.all_atts_mut().filter(|a| a.up == attach::Up::Waiting) {
+            if attach::IN_FLIGHT.load(Relaxed) >= attach::MAX_ACTIVE {
+                break;
+            }
+            attach::IN_FLIGHT.fetch_add(1, Relaxed); // released by the thread's `Slot`
+            (a.up, a.since, a.attempt) = (attach::Up::Uploading, Some(std::time::Instant::now()), a.attempt + 1);
+            start.push(Cmd::Upload { uid: a.uid, attempt: a.attempt, channel: a.channel.clone(), path: a.path.clone(), name: a.name.clone() });
         }
         start.into_iter().for_each(|c| self.cmd(c));
     }
@@ -4760,9 +4766,9 @@ impl App {
                 Evt::Viewed(channel, prev) => self.on_viewed(&channel, prev),
                 Evt::UnreadAt(channel, at) => self.on_unread_at(&channel, at, false),
                 Evt::UnreadResult { id, channel, result } => self.on_unread_result(id, channel, result),
-                Evt::Uploaded { uid, result } => {
-                    // a chip that was removed (or of an earlier sign-in) is not found: the answer is dropped
-                    if let Some(a) = self.find_att(uid) {
+                Evt::Uploaded { uid, attempt, result } => {
+                    // a chip that was removed (or of an earlier sign-in) is not found, and an earlier try is not the current one: dropped
+                    if let Some(a) = self.find_att(uid).filter(|a| a.attempt == attempt) {
                         a.up = match result {
                             Ok(id) => {
                                 attach::forget(&a.path); // a pasted picture is on the server now: the temporary file goes
@@ -5621,7 +5627,7 @@ impl App {
                 continue;
             }
             let ch = self.current.clone().unwrap_or_default();
-            let room = attach::MAX_PENDING.saturating_sub(self.all_atts().map(|a| a.size).sum());
+            let room = attach::MAX_PENDING_ALL.saturating_sub(self.all_atts().map(|a| a.size).sum());
             if let Err(e) = attach::add(&mut self.attachments, &path, &ch, room) {
                 self.status = e;
             }
