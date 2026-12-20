@@ -1,0 +1,627 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 TJ Downes
+
+//! Teams like the Mattermost desktop client (spec 053): order, per-team unread badges, browse and join, leave, live team events. The pure
+//! rules are at the top, with tests; the dialogs are `impl App` blocks (a child of the crate root, so it can reach `App`'s private fields).
+
+use super::*;
+use serde_json::{Value, json};
+
+/// Most teams kept from the server, and most rows in the "Join a team" list.
+pub const MAX_TEAMS: usize = 200;
+/// Teams per page when browsing (the server's own limit is 200; the list is read in pages of this size).
+pub const PAGE_SIZE: usize = 50;
+/// Longest preference value or event payload that is looked at.
+const MAX_TEXT: usize = 16 * 1024;
+
+/// My teams in display order: the ids of the `teams_order` preference first (in that order), everything else alphabetical after them.
+/// Unusable ids, deleted teams and repeats are dropped; at most `MAX_TEAMS` are kept.
+pub fn order(mut teams: Vec<Team>, pref: &str) -> Vec<Team> {
+    let mut seen = HashSet::new();
+    teams.retain(|t| safe_id(&t.id).is_ok() && t.delete_at == 0 && seen.insert(t.id.clone()));
+    let mut at: HashMap<&str, usize> = HashMap::new();
+    for (n, id) in pref.split(',').map(str::trim).filter(|s| !s.is_empty()).enumerate() {
+        at.entry(id).or_insert(n);
+    }
+    teams.sort_by_cached_key(|t| (at.get(t.id.as_str()).copied().unwrap_or(usize::MAX), t.display_name.to_lowercase(), t.id.clone()));
+    teams.truncate(MAX_TEAMS);
+    teams
+}
+
+/// The `teams_order` preference (category `teams_order`, name "") out of the server's answer for that category: comma-separated ids.
+/// Read only: the app never writes it.
+pub fn order_value(prefs: &Value) -> String {
+    prefs
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|p| p["category"] == "teams_order" && p["name"].as_str().is_some_and(str::is_empty))
+        .find_map(|p| p["value"].as_str())
+        .filter(|v| v.len() <= MAX_TEXT)
+        .unwrap_or_default()
+        .to_string()
+}
+
+/// (unread messages, mentions) per team from `GET /users/me/teams/unread`; only teams with something unread, ids that are safe, at most
+/// `MAX_TEAMS`, counts never negative.
+pub fn parse_unread(v: &Value) -> HashMap<String, (i64, i64)> {
+    let mut out = HashMap::new();
+    for e in v.as_array().into_iter().flatten().take(MAX_TEAMS * 2) {
+        let Some(id) = e["team_id"].as_str().filter(|id| safe_id(id).is_ok()) else { continue };
+        let (m, n) = (e["msg_count"].as_i64().unwrap_or(0).max(0), e["mention_count"].as_i64().unwrap_or(0).max(0));
+        if (m > 0 || n > 0) && out.len() < MAX_TEAMS {
+            out.insert(id.to_string(), (m, n));
+        }
+    }
+    out
+}
+
+/// What a team icon shows besides its initials.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Badge {
+    None,
+    /// Unread messages, nobody mentioned me.
+    Dot,
+    Mentions(i64),
+}
+
+pub fn badge(counts: Option<&(i64, i64)>) -> Badge {
+    match counts {
+        Some(&(_, n)) if n > 0 => Badge::Mentions(n),
+        Some(&(m, _)) if m > 0 => Badge::Dot,
+        _ => Badge::None,
+    }
+}
+
+/// The number on a mention badge: `99+` past 99.
+pub fn badge_text(n: i64) -> String {
+    if n > 99 { "99+".into() } else { n.to_string() }
+}
+
+/// The hover text of a team icon.
+pub fn tip(name: &str, b: Badge) -> String {
+    match b {
+        Badge::None => name.to_string(),
+        Badge::Dot => format!("{name} (unread messages)"),
+        Badge::Mentions(1) => format!("{name} (1 mention)"),
+        Badge::Mentions(n) => format!("{name} ({} mentions)", badge_text(n)),
+    }
+}
+
+/// One open team in the "Join a team" list, text already cleaned.
+#[derive(Clone, Debug, PartialEq)]
+pub struct JoinRow {
+    pub id: String,
+    pub title: String,
+    pub about: String,
+}
+
+/// `GET /teams` path for a page (from 0).
+pub fn list_path(page: u32) -> String {
+    format!("/teams?page={page}&per_page={PAGE_SIZE}")
+}
+
+/// The teams anyone may join, from the pages the server sent: open-invite and not deleted, a safe id, each once, sorted by name, at most `MAX_TEAMS`.
+pub fn join_rows(pages: &[Value]) -> Vec<JoinRow> {
+    let mut seen = HashSet::new();
+    let mut rows: Vec<JoinRow> = pages
+        .iter()
+        .flat_map(|p| p.as_array().into_iter().flatten().take(PAGE_SIZE * 4))
+        .filter(|t| t["allow_open_invite"] == true && t["delete_at"].as_i64().unwrap_or(0) == 0)
+        .filter_map(|t| {
+            let id = t["id"].as_str().filter(|id| safe_id(id).is_ok())?;
+            let name = t["display_name"].as_str().filter(|n| !n.trim().is_empty()).or_else(|| t["name"].as_str())?;
+            seen.insert(id.to_string()).then(|| JoinRow { id: id.to_string(), title: clean_to(name, 64), about: clean_to(&t["description"].as_str().unwrap_or("").split_whitespace().collect::<Vec<_>>().join(" "), 120) })
+        })
+        .collect();
+    rows.sort_by_key(|r| (r.title.to_lowercase(), r.id.clone()));
+    rows.truncate(MAX_TEAMS);
+    rows
+}
+
+/// The body of `POST /teams/{id}/members`.
+pub fn join_body(team: &str, user: &str) -> Result<Value, String> {
+    Ok(json!({"team_id": safe_id(team).map_err(|e| e.to_string())?, "user_id": safe_id(user).map_err(|e| e.to_string())?}))
+}
+
+/// `DELETE /teams/{id}/members/{user}`.
+pub fn member_path(team: &str, user: &str) -> Result<String, String> {
+    Ok(format!("/teams/{}/members/{}", safe_id(team).map_err(|e| e.to_string())?, safe_id(user).map_err(|e| e.to_string())?))
+}
+
+/// What to tell the user when joining failed: a refusal means the team needs an invitation.
+pub fn join_error(e: &str) -> String {
+    let l = e.to_lowercase();
+    if l.starts_with("403") || l.contains("permission") || l.contains("invite") || l.contains("invitation") {
+        "This team needs an invitation. Ask a team admin to add you or to send you an invite link.".into()
+    } else {
+        clean_to(&format!("Could not join the team: {e}"), 240)
+    }
+}
+
+/// A live team event (the ones the server sends to me or to a team I am in).
+#[derive(Clone, Debug, PartialEq)]
+pub enum TeamEvent {
+    Added { team: String, user: String },
+    Left { team: String, user: String },
+    Deleted(String),
+    Restored(String),
+    Updated(Team),
+}
+
+/// `added_to_team`, `leave_team`, `update_team`, `delete_team`, `restore_team`; anything unreadable or with an unsafe id is `None`.
+pub fn event(v: &Value) -> Option<TeamEvent> {
+    let name = v["event"].as_str()?;
+    let d = &v["data"];
+    let ids = |d: &Value| Some((safe_id(d["team_id"].as_str()?).ok()?.to_string(), safe_id(d["user_id"].as_str()?).ok()?.to_string()));
+    let team = |d: &Value| -> Option<Team> {
+        let s = d["team"].as_str().filter(|s| s.len() <= MAX_TEXT)?;
+        serde_json::from_str::<Team>(s).ok().filter(|t| safe_id(&t.id).is_ok())
+    };
+    Some(match name {
+        "added_to_team" => ids(d).map(|(team, user)| TeamEvent::Added { team, user })?,
+        "leave_team" => ids(d).map(|(team, user)| TeamEvent::Left { team, user })?,
+        "update_team" => TeamEvent::Updated(team(d)?),
+        "delete_team" => TeamEvent::Deleted(team(d)?.id),
+        "restore_team" => TeamEvent::Restored(team(d)?.id),
+        _ => return None,
+    })
+}
+
+/// What an event asks of the app.
+#[derive(Debug, PartialEq)]
+pub enum Effect {
+    /// Nothing to do (not about me, or already known).
+    None,
+    /// The list changed (a team left, was deleted or renamed): show it.
+    Changed,
+    /// A team may have appeared: read the list again.
+    Refresh,
+}
+
+/// Apply an event to my list of teams (`me` is my user id).
+pub fn apply(teams: &mut Vec<Team>, ev: &TeamEvent, me: &str) -> Effect {
+    let has = |teams: &[Team], id: &str| teams.iter().any(|t| t.id == id);
+    match ev {
+        TeamEvent::Added { team, user } if user == me && !has(teams, team) => Effect::Refresh,
+        TeamEvent::Restored(team) if !has(teams, team) => Effect::Refresh,
+        TeamEvent::Left { team, user } if user == me && has(teams, team) => {
+            teams.retain(|t| t.id != *team);
+            Effect::Changed
+        }
+        TeamEvent::Deleted(team) if has(teams, team) => {
+            teams.retain(|t| t.id != *team);
+            Effect::Changed
+        }
+        TeamEvent::Updated(new) => match teams.iter_mut().find(|t| t.id == new.id) {
+            Some(t) => {
+                (t.display_name, t.name) = (new.display_name.clone(), new.name.clone());
+                Effect::Changed
+            }
+            None => Effect::None,
+        },
+        _ => Effect::None,
+    }
+}
+
+/// Where the open team stands in a new list.
+#[derive(Debug, PartialEq)]
+pub enum Located {
+    /// Still there, at this position.
+    Same(usize),
+    /// Not open, or gone: open another one.
+    Switch,
+    /// No teams at all.
+    Empty,
+}
+
+pub fn locate(open: Option<&str>, teams: &[Team]) -> Located {
+    match open.and_then(|id| teams.iter().position(|t| t.id == id)) {
+        Some(i) => Located::Same(i),
+        None if teams.is_empty() => Located::Empty,
+        None => Located::Switch,
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum TeamAct {
+    Join,
+    Leave,
+}
+
+/// The "Join a team" window.
+#[derive(Default)]
+pub struct TeamsDlg {
+    busy: bool,
+    error: String,
+    list: Option<Result<Vec<JoinRow>, String>>,
+}
+
+/// The leave-team confirmation.
+pub struct TeamConfirm {
+    id: String,
+    /// Cleaned display name.
+    name: String,
+    busy: bool,
+    error: String,
+}
+
+impl App {
+    /// Ctrl/Cmd+1..9: the index of the Nth team, when that key was pressed.
+    pub fn team_shortcut(&self, ui: &egui::Ui) -> Option<usize> {
+        use egui::Key::*;
+        let keys = [Num1, Num2, Num3, Num4, Num5, Num6, Num7, Num8, Num9];
+        let n = ui.input_mut(|i| keys.iter().position(|k| i.consume_key(egui::Modifiers::COMMAND, *k)))?;
+        (n < self.teams.len() && n != self.team).then_some(n)
+    }
+
+    /// Ask for the other teams' unread counts at sign-in, every 60 seconds, and soon after a post in a channel we do not know (another team).
+    pub fn teams_tick(&mut self) {
+        if !self.logged_in || self.teams.len() < 2 {
+            return;
+        }
+        let wait = if self.team_unread_soon { 5.0 } else { 60.0 };
+        if self.now - self.team_unread_asked > wait {
+            (self.team_unread_asked, self.team_unread_soon) = (self.now, false);
+            self.cmd(Cmd::TeamUnread);
+        }
+    }
+
+    /// A new list of my teams (read again, or after a live event): keep the open team if it is still there, else open another and say so.
+    pub fn set_teams(&mut self, list: Vec<Team>) {
+        let open = self.team_id().map(String::from);
+        let was = self.teams.get(self.team).map(|t| t.display_name.clone());
+        self.team_unread.retain(|id, _| list.iter().any(|t| t.id == *id));
+        match locate(open.as_deref(), &list) {
+            Located::Same(i) => {
+                self.teams = list;
+                self.team = i;
+            }
+            Located::Switch => {
+                self.teams = list;
+                let i = pick_team(&self.last_team, &self.teams);
+                self.select_team(i);
+                if let Some(was) = was {
+                    self.status = format!("You are no longer in {was}: opened {}.", clean_to(&self.teams[i].display_name, 64));
+                }
+            }
+            Located::Empty => {
+                if let Some(cur) = self.current.take() {
+                    self.drafts.insert(cur, std::mem::take(&mut self.draft));
+                }
+                self.drop_editor();
+                self.close_thread();
+                self.teams = list;
+                self.team = 0;
+                (self.channels, self.posts) = (Vec::new(), Vec::new());
+                self.status = "You are not in any team. Use + beside the teams to join one.".into();
+            }
+        }
+    }
+
+    /// The server's fresh list of my teams.
+    pub fn on_teams_now(&mut self, list: Vec<Team>) {
+        self.set_teams(list);
+        if let Some(id) = self.open_team_after.take()
+            && let Some(i) = self.teams.iter().position(|t| t.id == id)
+            && i != self.team
+        {
+            self.select_team(i);
+        }
+        self.team_unread_soon = true;
+    }
+
+    pub fn on_team_event(&mut self, ev: TeamEvent) {
+        let mut list = self.teams.clone();
+        match apply(&mut list, &ev, self.my_id()) {
+            Effect::None => {}
+            Effect::Changed => self.set_teams(list),
+            Effect::Refresh => self.cmd(Cmd::TeamsRefresh),
+        }
+    }
+
+    pub fn on_team_browse(&mut self, result: Result<Vec<JoinRow>, String>) {
+        if let Some(d) = self.teams_dlg.as_mut() {
+            d.list = Some(result.map_err(|e| clean_to(&e, 200)));
+        }
+    }
+
+    /// A join or leave finished.
+    pub fn on_team_done(&mut self, act: TeamAct, team: String, result: Result<(), String>) {
+        match (act, result) {
+            (TeamAct::Join, Ok(())) => {
+                self.teams_dlg = None;
+                self.open_team_after = Some(team);
+                self.cmd(Cmd::TeamsRefresh);
+            }
+            (TeamAct::Join, Err(e)) => {
+                if let Some(d) = self.teams_dlg.as_mut() {
+                    (d.busy, d.error) = (false, join_error(&e));
+                }
+            }
+            (TeamAct::Leave, Ok(())) => {
+                self.confirm_team = None;
+                self.cmd(Cmd::TeamsRefresh);
+            }
+            (TeamAct::Leave, Err(e)) => {
+                if let Some(c) = self.confirm_team.as_mut().filter(|c| c.id == team) {
+                    (c.busy, c.error) = (false, clean_to(&format!("Could not leave the team: {e}"), 240));
+                }
+            }
+        }
+    }
+
+    pub fn open_join_team(&mut self) {
+        self.teams_dlg = Some(TeamsDlg::default());
+        self.cmd(Cmd::BrowseTeams);
+    }
+
+    pub fn ask_leave_team(&mut self, i: usize) {
+        if let Some(t) = self.teams.get(i) {
+            self.confirm_team = Some(TeamConfirm { id: t.id.clone(), name: clean_to(&t.display_name, 64), busy: false, error: String::new() });
+        }
+    }
+
+    /// "Join a team": the open teams I am not in.
+    pub fn teams_ui(&mut self, ui: &mut egui::Ui) {
+        let Some(mut d) = self.teams_dlg.take() else { return };
+        let me = self.my_id().to_string();
+        let mut join: Option<String> = None;
+        let resp = egui::Modal::new(ui.make_persistent_id("join_team"))
+            .frame(egui::Frame::new().fill(pal().panel).stroke(Stroke::new(1.0, pal().border_strong)).corner_radius(12).inner_margin(Margin::same(12)))
+            .show(ui.ctx(), |ui| {
+                ui.set_width(480.0);
+                ui.label(RichText::new("Join a team").strong().size(16.0));
+                ui.label(RichText::new("Only open teams are listed. A team that needs an invitation is joined from its invite link.").size(12.0).color(pal().faint));
+                ui.separator();
+                match &d.list {
+                    None => {
+                        ui.label(RichText::new("Loading…").color(pal().faint));
+                    }
+                    Some(Err(e)) => {
+                        ui.label(RichText::new(format!("Could not list teams: {e}")).color(pal().error_soft));
+                    }
+                    Some(Ok(rows)) => {
+                        let rows: Vec<&JoinRow> = rows.iter().filter(|r| !self.teams.iter().any(|t| t.id == r.id)).collect();
+                        if rows.is_empty() {
+                            ui.label(RichText::new("No other team you can join").color(pal().faint));
+                        }
+                        egui::ScrollArea::vertical().max_height(320.0).auto_shrink([false, true]).show(ui, |ui| {
+                            for r in rows {
+                                ui.horizontal(|ui| {
+                                    ui.vertical(|ui| {
+                                        ui.set_width(340.0);
+                                        ui.label(RichText::new(&r.title).strong().color(pal().text));
+                                        if !r.about.is_empty() {
+                                            ui.label(RichText::new(&r.about).size(12.0).color(pal().faint));
+                                        }
+                                    });
+                                    if ui.add_enabled(!d.busy, egui::Button::new("Join")).clicked() {
+                                        join = Some(r.id.clone());
+                                    }
+                                });
+                                ui.separator();
+                            }
+                        });
+                    }
+                }
+                if !d.error.is_empty() {
+                    ui.colored_label(pal().error, &d.error);
+                }
+                ui.add_space(4.0);
+                ui.label(RichText::new("Esc to close").size(12.0).color(pal().faint));
+            });
+        if let Some(team) = join {
+            (d.busy, d.error) = (true, String::new());
+            self.cmd(Cmd::JoinTeam { team, user: me });
+        }
+        if !resp.should_close() {
+            self.teams_dlg = Some(d);
+        }
+    }
+
+    /// Confirm leaving a team.
+    pub fn team_confirm_ui(&mut self, ui: &mut egui::Ui) {
+        let Some(mut c) = self.confirm_team.take() else { return };
+        let (mut go, mut cancel) = (false, false);
+        let resp = egui::Modal::new(ui.make_persistent_id("confirm_team"))
+            .frame(egui::Frame::new().fill(pal().panel).stroke(Stroke::new(1.0, pal().border)).corner_radius(12).inner_margin(Margin::same(16)))
+            .show(ui.ctx(), |ui| {
+                ui.set_width(420.0);
+                ui.label(RichText::new(format!("Leave the team {}?", c.name)).strong().size(16.0));
+                ui.label(RichText::new("You lose access to all of its channels and their messages, and leave every channel in it. Your messages stay. You can come back only if the team is open or someone invites you.").color(pal().muted));
+                if !c.error.is_empty() {
+                    ui.colored_label(pal().error, &c.error);
+                }
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    cancel = ui.button("Cancel").clicked();
+                    go = ui.add_enabled(!c.busy, egui::Button::new(RichText::new("Leave team").color(Color32::WHITE).strong()).fill(Color32::from_rgb(0xc0, 0x39, 0x2b))).clicked();
+                });
+            });
+        if go {
+            (c.busy, c.error) = (true, String::new());
+            let user = self.my_id().to_string();
+            self.cmd(Cmd::LeaveTeam { team: c.id.clone(), user });
+        }
+        if !cancel && !resp.should_close() {
+            self.confirm_team = Some(c);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn team(id: &str, name: &str) -> Team {
+        Team { id: id.into(), display_name: name.into(), name: name.to_lowercase(), delete_at: 0 }
+    }
+    fn ids(t: &[Team]) -> Vec<&str> {
+        t.iter().map(|t| t.id.as_str()).collect()
+    }
+
+    #[test]
+    fn order_follows_the_preference_then_alphabetical() {
+        let t = vec![team("c", "Carrot"), team("a", "apple"), team("b", "Banana"), team("d", "Date")];
+        assert_eq!(ids(&order(t.clone(), "")), ["a", "b", "c", "d"]);
+        assert_eq!(ids(&order(t.clone(), "d,c")), ["d", "c", "a", "b"]);
+        assert_eq!(ids(&order(t.clone(), "zzz, c ,,d,c,a")), ["c", "d", "a", "b"], "unknown ids, blanks and repeats are harmless");
+    }
+
+    #[test]
+    fn order_drops_bad_deleted_and_repeated_teams_and_caps_the_count() {
+        let mut gone = team("g", "Gone");
+        gone.delete_at = 5;
+        let t = vec![team("a", "A"), team("a", "A again"), team("bad/..", "X"), team("", "Y"), gone];
+        assert_eq!(ids(&order(t, "")), ["a"]);
+        let many: Vec<Team> = (0..500).map(|n| team(&format!("t{n}"), &format!("T{n}"))).collect();
+        assert_eq!(order(many, "").len(), MAX_TEAMS);
+    }
+
+    #[test]
+    fn the_order_preference_is_read_by_category_and_empty_name() {
+        let v = json!([{"category": "teams_order", "name": "x", "value": "no"}, {"category": "teams_order", "name": "", "value": "a,b"}]);
+        assert_eq!(order_value(&v), "a,b");
+        assert_eq!(order_value(&json!([])), "");
+        assert_eq!(order_value(&json!({"message": "nope"})), "");
+        assert_eq!(order_value(&json!([{"category": "other", "name": "", "value": "a"}])), "");
+        assert_eq!(order_value(&json!([{"category": "teams_order", "name": "", "value": "a".repeat(MAX_TEXT + 1)}])), "", "an enormous value is ignored");
+    }
+
+    #[test]
+    fn unread_counts_are_bounded_safe_and_never_negative() {
+        let v = json!([
+            {"team_id": "t1", "msg_count": 4, "mention_count": 0},
+            {"team_id": "t2", "msg_count": 0, "mention_count": 2},
+            {"team_id": "t3", "msg_count": 0, "mention_count": 0},
+            {"team_id": "../x", "msg_count": 9, "mention_count": 9},
+            {"team_id": "t4", "msg_count": -5, "mention_count": -1},
+            {"msg_count": 1},
+            "junk"
+        ]);
+        let m = parse_unread(&v);
+        assert_eq!(m.len(), 2);
+        assert_eq!(m["t1"], (4, 0));
+        assert_eq!(m["t2"], (0, 2));
+        assert!(parse_unread(&json!({"a": 1})).is_empty());
+        let many: Vec<Value> = (0..1000).map(|n| json!({"team_id": format!("t{n}"), "msg_count": 1, "mention_count": 0})).collect();
+        assert_eq!(parse_unread(&Value::Array(many)).len(), MAX_TEAMS);
+    }
+
+    #[test]
+    fn badges_prefer_mentions_and_cap_the_number() {
+        assert_eq!(badge(None), Badge::None);
+        assert_eq!(badge(Some(&(0, 0))), Badge::None);
+        assert_eq!(badge(Some(&(3, 0))), Badge::Dot);
+        assert_eq!(badge(Some(&(3, 2))), Badge::Mentions(2));
+        assert_eq!(badge_text(7), "7");
+        assert_eq!(badge_text(100), "99+");
+        assert_eq!(tip("Ops", Badge::None), "Ops");
+        assert_eq!(tip("Ops", Badge::Dot), "Ops (unread messages)");
+        assert_eq!(tip("Ops", Badge::Mentions(1)), "Ops (1 mention)");
+        assert_eq!(tip("Ops", Badge::Mentions(120)), "Ops (99+ mentions)");
+    }
+
+    #[test]
+    fn only_open_live_safe_teams_are_offered_once_sorted_and_clean() {
+        let p1 = json!([
+            {"id": "b1", "display_name": "Beta", "description": "second\n team", "allow_open_invite": true, "delete_at": 0},
+            {"id": "a1", "display_name": "alpha\u{202E}", "name": "alpha", "allow_open_invite": true},
+            {"id": "c1", "display_name": "Closed", "allow_open_invite": false},
+            {"id": "d1", "display_name": "Deleted", "allow_open_invite": true, "delete_at": 9},
+            {"id": "x/..", "display_name": "Evil", "allow_open_invite": true},
+            {"id": "n1", "display_name": "  ", "name": "fallback", "allow_open_invite": true},
+            {"display_name": "No id", "allow_open_invite": true}
+        ]);
+        let p2 = json!([{"id": "b1", "display_name": "Beta again", "allow_open_invite": true}, 5, null]);
+        let rows = join_rows(&[p1, p2, json!("junk")]);
+        assert_eq!(rows.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), ["a1", "b1", "n1"]);
+        assert_eq!(rows[0].title, "alpha");
+        assert_eq!(rows[1].about, "second team");
+        assert_eq!(rows[2].title, "fallback");
+        assert!(join_rows(&[]).is_empty());
+        let big = Value::Array((0..PAGE_SIZE * 4).map(|n| json!({"id": format!("t{n}"), "display_name": "x", "allow_open_invite": true})).collect());
+        assert_eq!(join_rows(&[big.clone(), big.clone(), big.clone(), big.clone(), big]).len(), PAGE_SIZE * 4);
+    }
+
+    #[test]
+    fn requests_are_built_from_checked_ids() {
+        assert_eq!(list_path(2), "/teams?page=2&per_page=50");
+        assert_eq!(join_body("t1", "u1").unwrap(), json!({"team_id": "t1", "user_id": "u1"}));
+        assert_eq!(member_path("t1", "u1").unwrap(), "/teams/t1/members/u1");
+        assert!(join_body("../x", "u1").is_err() && join_body("t1", "").is_err());
+        assert!(member_path("t1", "u/1").is_err() && member_path("", "u1").is_err());
+    }
+
+    #[test]
+    fn a_refused_join_says_an_invitation_is_needed() {
+        assert!(join_error("403 Forbidden: you do not have the appropriate permissions").contains("invitation"));
+        assert!(join_error("400: Unable to join, team is invite only").contains("invitation"));
+        let other = join_error("500: boom\u{202E}\n");
+        assert!(other.starts_with("Could not join the team: 500: boom") && !other.contains('\n') && !other.contains('\u{202E}'));
+    }
+
+    fn ev(name: &str, data: Value) -> Value {
+        json!({"event": name, "data": data})
+    }
+
+    #[test]
+    fn live_team_events_are_read_and_hostile_ones_refused() {
+        assert_eq!(event(&ev("added_to_team", json!({"team_id": "t1", "user_id": "u1"}))), Some(TeamEvent::Added { team: "t1".into(), user: "u1".into() }));
+        assert_eq!(event(&ev("leave_team", json!({"team_id": "t1", "user_id": "u1"}))), Some(TeamEvent::Left { team: "t1".into(), user: "u1".into() }));
+        let s = r#"{"id":"t1","display_name":"New\u202E name","name":"n"}"#;
+        match event(&ev("update_team", json!({"team": s}))) {
+            Some(TeamEvent::Updated(t)) => assert_eq!((t.id.as_str(), t.display_name.as_str()), ("t1", "New name")),
+            e => panic!("{e:?}"),
+        }
+        assert_eq!(event(&ev("delete_team", json!({"team": s}))), Some(TeamEvent::Deleted("t1".into())));
+        assert_eq!(event(&ev("restore_team", json!({"team": s}))), Some(TeamEvent::Restored("t1".into())));
+        assert!(event(&ev("added_to_team", json!({"team_id": "../", "user_id": "u1"}))).is_none());
+        assert!(event(&ev("leave_team", json!({"team_id": "t1"}))).is_none());
+        assert!(event(&ev("update_team", json!({"team": "not json"}))).is_none());
+        assert!(event(&ev("update_team", json!({"team": r#"{"id":"a/b","display_name":"x"}"#}))).is_none());
+        assert!(event(&ev("update_team", json!({"team": "x".repeat(MAX_TEXT + 1)}))).is_none());
+        assert!(event(&ev("posted", json!({}))).is_none());
+        assert!(event(&json!({"data": {}})).is_none());
+    }
+
+    #[test]
+    fn events_change_the_list_only_when_they_concern_me() {
+        let mut t = vec![team("a", "A"), team("b", "B")];
+        let left = |team: &str, user: &str| TeamEvent::Left { team: team.into(), user: user.into() };
+        assert_eq!(apply(&mut t, &left("a", "other"), "me"), Effect::None, "someone else left");
+        assert_eq!(ids(&t), ["a", "b"]);
+        assert_eq!(apply(&mut t, &left("zz", "me"), "me"), Effect::None);
+        assert_eq!(apply(&mut t, &left("a", "me"), "me"), Effect::Changed);
+        assert_eq!(ids(&t), ["b"]);
+        assert_eq!(apply(&mut t, &TeamEvent::Deleted("b".into()), "me"), Effect::Changed);
+        assert!(t.is_empty());
+        assert_eq!(apply(&mut t, &TeamEvent::Deleted("b".into()), "me"), Effect::None);
+    }
+
+    #[test]
+    fn added_and_restored_teams_ask_for_a_fresh_list_and_updates_rename_in_place() {
+        let mut t = vec![team("a", "A")];
+        let added = |team: &str, user: &str| TeamEvent::Added { team: team.into(), user: user.into() };
+        assert_eq!(apply(&mut t, &added("n", "me"), "me"), Effect::Refresh);
+        assert_eq!(apply(&mut t, &added("n", "other"), "me"), Effect::None);
+        assert_eq!(apply(&mut t, &added("a", "me"), "me"), Effect::None, "already listed");
+        assert_eq!(apply(&mut t, &TeamEvent::Restored("n".into()), "me"), Effect::Refresh);
+        assert_eq!(apply(&mut t, &TeamEvent::Restored("a".into()), "me"), Effect::None);
+        assert_eq!(apply(&mut t, &TeamEvent::Updated(team("a", "Renamed")), "me"), Effect::Changed);
+        assert_eq!(t[0].display_name, "Renamed");
+        assert_eq!(apply(&mut t, &TeamEvent::Updated(team("q", "Other")), "me"), Effect::None);
+        assert_eq!(t.len(), 1);
+    }
+
+    #[test]
+    fn the_open_team_is_found_or_another_is_chosen() {
+        let t = vec![team("a", "A"), team("b", "B")];
+        assert_eq!(locate(Some("b"), &t), Located::Same(1));
+        assert_eq!(locate(Some("gone"), &t), Located::Switch);
+        assert_eq!(locate(None, &t), Located::Switch);
+        assert_eq!(locate(Some("a"), &[]), Located::Empty);
+        assert_eq!(locate(None, &[]), Located::Empty);
+    }
+}
