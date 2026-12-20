@@ -10,6 +10,7 @@ mod commands;
 mod complete;
 mod embeds;
 mod custom_emoji;
+mod desktop;
 mod emoji;
 mod favorites;
 mod markdown;
@@ -184,8 +185,10 @@ enum Evt {
     Resync,
     /// The live connection was refused by the server: the session is over.
     SessionEnded,
-    /// Whether the live connection is up.
-    Live(bool),
+    /// Live connection attempts in a row that failed (0 = it is up).
+    Retry(u32),
+    /// A desktop notification was clicked: open this channel and bring the window forward.
+    OpenChannel(String),
     /// A batch of name lookups failed (offline, timeout): ask again later.
     NamesFailed(Vec<String>),
     Me(Me),
@@ -537,8 +540,8 @@ fn start_inner(c: Client, pat: bool, sess: &mut Option<Session>, out: &Out) -> R
                 WsEvent::Threads => o2.send(Evt::ThreadsStale),
                 WsEvent::Reconnected => o2.send(Evt::Resync),
                 WsEvent::AuthFailed => o2.send(Evt::SessionEnded),
-                WsEvent::Connected => o2.send(Evt::Live(true)),
-                WsEvent::Disconnected => o2.send(Evt::Live(false)),
+                WsEvent::Connected => o2.send(Evt::Retry(0)),
+                WsEvent::Retry(n) => o2.send(Evt::Retry(n)),
             }
         })
     });
@@ -2118,8 +2121,14 @@ struct App {
     /// Heights of message rows from the last frame, so rows far off screen are skipped instead of laid out.
     row_heights: HashMap<String, f32>,
     row_width: f32,
-    /// False while the live connection is down (the banner shows). Starts true so a normal login does not flash it.
-    live: bool,
+    /// Live connection attempts in a row that failed; the banner shows from `desktop::FAILS_BEFORE_BANNER` on.
+    ws_fails: u32,
+    /// What the Dock badge shows now (so it is only set when it changes).
+    badge: String,
+    /// Time of the last `logic` call, to advance `now` while the window is hidden (egui's clock stands still then).
+    last_tick: std::time::Instant,
+    /// Sender for events from desktop callbacks (a clicked notification).
+    events: Out,
     /// Channel ids seen in live posts that are not in our list (other teams); we reload the list once per id, not on every post.
     unknown_channels: HashSet<String>,
     /// Unsent text per channel, so a failed send or a channel switch never moves text to another channel.
@@ -2183,6 +2192,7 @@ impl App {
         let (ctx_tx, rx) = channel();
         let (tx, cmd_rx) = channel();
         let out = Out(ctx_tx, ctx.clone(), None);
+        let out2 = out.clone();
         thread::spawn(move || worker(cmd_rx, out));
         let logo = about::logo_image().map(|i| ctx.load_texture("logo", i, egui::TextureOptions::LINEAR));
         let cfg = Config::load();
@@ -2277,7 +2287,10 @@ impl App {
             want_avatars: Default::default(),
             row_heights: HashMap::new(),
             row_width: 0.0,
-            live: true,
+            ws_fails: 0,
+            badge: String::new(),
+            last_tick: std::time::Instant::now(),
+            events: out2,
             alerts: cfg.notifications,
             last_team: remembered_id(&cfg.last_team),
             last_channels: cfg.last_channels.iter().filter(|(t, c)| api::safe_id(t).is_ok() && api::safe_id(c).is_ok()).take(50).map(|(t, c)| (t.clone(), c.clone())).collect(),
@@ -2383,7 +2396,7 @@ impl App {
         self.deleted.clear();
         self.want_avatars.borrow_mut().clear();
         *self.md.borrow_mut() = Default::default(); // the previous user's message text must not linger in memory
-        self.live = true;
+        self.ws_fails = 0;
         self.lookups_blocked_until = 0.0;
         self.refresh_channels = false;
         self.unknown_channels.clear();
@@ -3025,6 +3038,16 @@ impl App {
         }
     }
 
+    /// Keep the Dock badge in step with the unread counts (cleared at sign-out, which empties `unread`).
+    fn update_badge(&mut self) {
+        let mentions: i64 = if self.logged_in { self.unread.values().map(|u| u.1).sum() } else { 0 };
+        let label = desktop::badge_label(mentions, if self.logged_in { self.unread.len() } else { 0 });
+        if label != self.badge {
+            desktop::set_badge(&label);
+            self.badge = label;
+        }
+    }
+
     /// Raise a desktop notification for `p` if the rules say so (see `notify::should_notify`), at most once per channel every 3 s.
     fn maybe_notify(&mut self, p: &Post, channel: Option<&Channel>, is_dm: bool, mentioned: bool) {
         let mine = p.user_id == self.my_id();
@@ -3044,7 +3067,8 @@ impl App {
             Some(c) if !is_dm => format!("{who} in # {}", self.label(c)),
             _ => who,
         };
-        notify::show(title, notify::preview(&p.message, 120));
+        let (out, id) = (self.events.clone(), p.channel_id.clone());
+        notify::show(title, notify::preview(&p.message, 120), move || out.send(Evt::OpenChannel(id)));
     }
 
     /// A new post arrived live (or as the echo of our own send). `channel_type` is only known for live posts.
@@ -3184,7 +3208,15 @@ impl App {
                         self.cmd(Cmd::Thread(th.root.clone()));
                     }
                 }
-                Evt::Live(up) => self.live = up,
+                Evt::Retry(n) => self.ws_fails = n,
+                Evt::OpenChannel(id) => {
+                    if self.channels.iter().any(|c| c.id == id) && self.current.as_deref() != Some(&id) {
+                        self.open_channel(id);
+                    }
+                    let ctx = &self.ctx;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                }
                 Evt::SessionEnded => {
                     let pat = self.token_login;
                     let kept = pat && self.stay && store::storage() != store::Storage::Off; // is there a saved token that we are keeping?
@@ -3413,7 +3445,7 @@ impl App {
                     self.me = Some(m);
                 }
                 Evt::Teams(t) => {
-                    self.live = true; // a new session starts connected; a stale Live(false) from before must not stick
+                    self.ws_fails = 0; // a new session starts connected; a stale count from before must not stick
                     self.busy = false;
                     self.logged_in = true;
                     self.status.clear();
@@ -3686,10 +3718,27 @@ impl eframe::App for App {
         for l in permalink::take_links(ui.ctx(), &self.server) {
             self.open_link(l); // links into this server open here, before the filter below sees them
         }
+        if let Some(note) = permalink::take_foreign(ui.ctx(), &self.server) {
+            self.status = note;
+        }
         if let Some(u) = self.cmdst.open.take() {
             ui.ctx().open_url(egui::OpenUrl::new_tab(u)); // a command's answer pointed at a web page (https, checked); the filter below sees it too
         }
         markdown::filter_open_url(ui.ctx()); // message links may only open web pages
+    }
+
+    /// Runs before every frame, and alone (no egui pass) while the window is hidden, minimised or covered: the worker wakes egui with
+    /// `request_repaint` for every event, so this is where live events are applied then and the Dock badge and notifications keep up.
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        let dt = self.last_tick.elapsed().as_secs_f64();
+        self.last_tick = std::time::Instant::now();
+        let hidden = ctx.input(|i| i.viewport().occluded == Some(true) || i.viewport().minimized == Some(true));
+        if hidden {
+            self.now += dt; // egui's clock is that of the last drawn frame: keep the notification throttle moving
+            self.window_focused = false; // nobody is looking: notify even for the open channel
+            self.drain();
+            self.update_badge();
+        }
     }
 
     fn on_exit(&mut self) {
@@ -3727,6 +3776,7 @@ impl App {
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
             self.title = title;
         }
+        self.update_badge();
         if !self.logged_in {
             return self.login_screen(ui);
         }
@@ -3754,14 +3804,14 @@ impl App {
         if !other_modal && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::K)) {
             self.switcher = if self.switcher.is_some() { None } else { Some(Switcher::default()) };
         }
-        if !self.live {
+        if desktop::connection_lost(self.ws_fails) {
             egui::Panel::top("offline")
                 .exact_size(32.0)
                 .resizable(false)
                 .frame(egui::Frame::new().fill(Color32::from_rgb(0x3a, 0x2f, 0x12)).stroke(Stroke::new(1.0, Color32::from_rgb(0x5c, 0x4a, 0x1c))))
                 .show(ui, |ui| {
                     ui.centered_and_justified(|ui| {
-                        ui.label(RichText::new("Live updates paused. Reconnecting…").size(13.0).color(Color32::from_rgb(0xff, 0xd5, 0x8a)));
+                        ui.label(RichText::new("Connection lost, retrying…").size(13.0).color(Color32::from_rgb(0xff, 0xd5, 0x8a)));
                     });
                 });
         }

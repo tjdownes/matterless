@@ -4,6 +4,15 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+### Added (desktop integration, spec 043)
+- **Dock badge (macOS)**: the Dock icon shows the number of unread mentions (`99+` past 99), or a dot when only unread messages wait, and clears at sign-out. Uses `objc2`, `objc2-app-kit` and `objc2-foundation` (MIT or Apache-2.0, already in the tree through winit); the app crate has no `unsafe`. Other systems: nothing.
+- **Clicking a notification opens its channel** and brings the window forward (macOS; notify-rust reports a click there only). Other systems show the notification as before.
+- **`mattermost://` links**: a `mattermost://host/team/channels/name` or `.../pl/<post>` link in a message opens in the app when `host` is the server you are signed in to (same checks as an https link: host, port, path). A link for another host is not opened and the status line says so. The macOS bundle now declares the `mattermost` scheme in its Info.plist, but opening such a link from outside the app does not do anything yet (see spec 043).
+
+### Changed (connection notice and hidden window)
+- The amber banner now shows after 3 failed reconnect attempts in a row, and reads "Connection lost, retrying…" (a one-off blip no longer flashes it). It goes away when the link is back.
+- Live events (new messages, unread counts, notifications, the Dock badge) are now applied while the window is minimised, hidden or covered; before, they waited until the window was drawn again.
+
 ### Changed (link previews without an image proxy)
 - After signing in the app asks the server whether it has an image proxy (`HasImageProxy`, the same setting the official web app reads). When it has none (the proxy address then answers "cannot be parsed"), link preview pictures load straight from their sites, as the official client does: no "Load preview image" click, and each site sees your address. Public `https` hosts only, same size and format limits. A server with a proxy is unchanged: pictures go through it and a direct load needs your click.
 
