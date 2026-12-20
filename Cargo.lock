@@ -2901,6 +2901,7 @@ dependencies = [
  "tungstenite",
  "ureq",
  "url",
+ "url-handler",
  "wry",
 ]
 
@@ -5266,6 +5267,14 @@ dependencies = [
  "idna",
  "percent-encoding",
  "serde",
+]
+
+[[package]]
+name = "url-handler"
+version = "0.3.0"
+dependencies = [
+ "objc2 0.6.5",
+ "objc2-foundation 0.3.2",
 ]
 
 [[package]]

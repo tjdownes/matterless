@@ -14,6 +14,7 @@ mod embeds;
 mod custom_emoji;
 mod desktop;
 mod emoji;
+mod extlink;
 mod categories;
 mod favorites;
 mod files;
@@ -2344,6 +2345,10 @@ struct App {
     pass: String,
     mfa: String,
     logged_in: bool,
+    /// `mattermost://` links from outside the app (macOS Apple event), and the latest one that waits for a signed-in app.
+    ext_rx: Receiver<String>,
+    ext_pending: extlink::Pending,
+    ext_focus: Option<std::time::Instant>,
     me: Option<Me>,
     teams: Vec<Team>,
     team: usize,
@@ -2606,7 +2611,7 @@ enum Hit {
 }
 
 impl App {
-    fn new(ctx: egui::Context) -> Self {
+    fn new(ctx: egui::Context, ext_rx: Receiver<String>) -> Self {
         theme(&ctx);
         let (ctx_tx, rx) = channel();
         let (tx, cmd_rx) = channel();
@@ -2624,6 +2629,9 @@ impl App {
             pass: String::new(),
             mfa: String::new(),
             logged_in: false,
+            ext_rx,
+            ext_pending: Default::default(),
+            ext_focus: None,
             me: None,
             teams: vec![],
             team: 0,
@@ -2793,6 +2801,7 @@ impl App {
         // `server` is empty if we are signed out before the session was fully established; fall back to the saved one.
         let server = if self.server.is_empty() { Config::load().server } else { self.server.clone() };
         self.logged_in = false;
+        self.ext_pending.clear(); // a link that waited for the old session is not for the next one
         self.me = None;
         self.teams.clear();
         self.channels.clear();
@@ -3727,6 +3736,36 @@ impl App {
         }
     }
 
+    /// Links opened from outside the app: remember the latest, and open it once signed in with the channel list loaded (same path as a
+    /// click on such a link in a message: only this server's links open, any other host gets a status note).
+    fn open_external_links(&mut self, ctx: &egui::Context) {
+        let debug = std::env::var_os("MATTERLESS_DEBUG").is_some();
+        while let Ok(raw) = self.ext_rx.try_recv() {
+            let now = std::time::Instant::now();
+            let ok = self.ext_pending.push(&raw, now);
+            if debug {
+                eprintln!("[matterless] external link {}", if ok { "queued" } else { "rejected" });
+            }
+            if !ok {
+                self.status = "That mattermost:// link is too long or not valid.".into();
+            } else if self.ext_focus.is_none_or(|t| now.duration_since(t) > std::time::Duration::from_secs(5)) {
+                self.ext_focus = Some(now); // a flood of links must not keep stealing focus
+                ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+            }
+        }
+        if let Some(url) = self.ext_pending.take(self.logged_in && self.current.is_some(), std::time::Instant::now()) {
+            match permalink::parse(&self.server, &url) {
+                Some(l) => self.open_link(l),
+                None => self.status = permalink::foreign_note(&self.server, &url),
+            }
+            if debug {
+                eprintln!("[matterless] external link handled");
+            }
+            ctx.request_repaint();
+        }
+    }
+
     /// Keep the Dock badge in step with the unread counts (cleared at sign-out, which empties `unread`).
     fn update_badge(&mut self) {
         let counts = if self.logged_in { (self.unread.values().map(|u| u.1).sum::<i64>(), self.unread.len()) } else { (0, 0) };
@@ -4512,6 +4551,7 @@ impl eframe::App for App {
     /// Runs before every frame, and alone (no egui pass) while the window is hidden, minimised or covered: the worker wakes egui with
     /// `request_repaint` for every event, so this is where live events are applied then and the Dock badge and notifications keep up.
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.open_external_links(ctx);
         let dt = self.last_tick.elapsed().as_secs_f64();
         self.last_tick = std::time::Instant::now();
         let hidden = ctx.input(|i| i.viewport().occluded == Some(true) || i.viewport().minimized == Some(true));
@@ -5509,7 +5549,28 @@ fn main() -> eframe::Result {
         viewport = viewport.with_icon(std::sync::Arc::new(icon));
     }
     let opts = eframe::NativeOptions { viewport, persist_window: true, ..Default::default() };
-    eframe::run_native("matterless", opts, Box::new(|cc| Ok(Box::new(App::new(cc.egui_ctx.clone())))))
+    // Before the event loop exists: a launch by link delivers its Apple event right after start-up, long before the first frame. The URLs
+    // wait in the channel; the window's context (for waking an idle app) is known later.
+    let (ext_tx, ext_rx) = channel();
+    let wake = Arc::new(std::sync::OnceLock::<egui::Context>::new());
+    let wake2 = wake.clone();
+    url_handler::install(move |u| {
+        if std::env::var_os("MATTERLESS_DEBUG").is_some() {
+            eprintln!("[matterless] open-URL event received ({} bytes)", u.len());
+        }
+        let _ = ext_tx.send(u);
+        if let Some(ctx) = wake2.get() {
+            ctx.request_repaint(); // wakes an idle (or hidden) app so `logic` runs
+        }
+    });
+    eframe::run_native(
+        "matterless",
+        opts,
+        Box::new(move |cc| {
+            let _ = wake.set(cc.egui_ctx.clone());
+            Ok(Box::new(App::new(cc.egui_ctx.clone(), ext_rx)))
+        }),
+    )
 }
 
 #[cfg(test)]
