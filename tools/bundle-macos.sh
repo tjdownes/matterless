@@ -23,6 +23,7 @@ cp target/release/matterless "$APP/Contents/MacOS/matterless"
 cp target/release/video-helper "$APP/Contents/MacOS/video-helper" # the app looks for it next to itself
 cp assets/logo/app-icon.icns "$APP/Contents/Resources/matterless.icns"
 cp LICENSE "$APP/Contents/Resources/LICENSE"
+cp THIRD-PARTY-NOTICES.md "$APP/Contents/Resources/THIRD-PARTY-NOTICES.md"
 
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
