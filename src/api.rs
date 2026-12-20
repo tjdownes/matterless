@@ -28,6 +28,16 @@ fn flag_body(me: &str, post: &str) -> R<Value> {
     Ok(json!([{"user_id": safe_id(me)?, "category": "flagged_post", "name": safe_id(post)?, "value": "true"}]))
 }
 
+/// The body that makes a channel my favorite (or, sent to the delete endpoint, takes it back): `favorite_channel` preference, name = channel id.
+fn favorite_body(me: &str, channel: &str) -> R<Value> {
+    Ok(json!([{"user_id": safe_id(me)?, "category": "favorite_channel", "name": safe_id(channel)?, "value": "true"}]))
+}
+
+/// Notify props that mute (`mark_unread: mention`, as the web app does) or unmute a channel. The server merges them into the member's other props.
+fn mute_props(muted: bool) -> Value {
+    json!({"mark_unread": if muted { "mention" } else { "all" }})
+}
+
 /// How many public channels the browser lists at most (the filter box asks the server beyond that).
 pub const BROWSE_MAX: usize = 1000;
 
@@ -59,6 +69,16 @@ pub struct Member {
     pub channel_id: String,
     pub msg_count: i64,
     pub mention_count: i64,
+    /// My notification settings for the channel; absent, null or odd values mean "default".
+    #[serde(default)]
+    pub notify_props: Option<std::collections::HashMap<String, Value>>,
+}
+
+impl Member {
+    /// Muted: the channel only raises the unread mark for mentions (`mark_unread: "mention"`).
+    pub fn muted(&self) -> bool {
+        self.notify_props.as_ref().and_then(|p| p.get("mark_unread")).and_then(Value::as_str) == Some("mention")
+    }
 }
 
 #[derive(Deserialize, Clone, Debug)]
@@ -356,6 +376,25 @@ impl Client {
     pub fn flagged_ids(&self) -> R<Vec<String>> {
         let prefs: Vec<Value> = self.get("/users/me/preferences/flagged_post")?;
         Ok(prefs.iter().filter(|p| p["value"] == "true").filter_map(|p| p["name"].as_str()).filter(|n| safe_id(n).is_ok()).take(FLAGS_MAX).map(String::from).collect())
+    }
+
+    /// The ids of my favorite channels (`favorite_channel` preferences); unusable ids are dropped, capped at `FLAGS_MAX`.
+    pub fn favorite_ids(&self) -> R<Vec<String>> {
+        let prefs: Vec<Value> = self.get("/users/me/preferences/favorite_channel")?;
+        Ok(prefs.iter().filter(|p| p["value"] == "true").filter_map(|p| p["name"].as_str()).filter(|n| safe_id(n).is_ok()).take(FLAGS_MAX).map(String::from).collect())
+    }
+
+    /// Make a channel a favorite (`true`) or not: a `favorite_channel` preference, set or deleted.
+    pub fn set_favorite(&self, me: &str, channel: &str, on: bool) -> R<()> {
+        let body = favorite_body(me, channel)?;
+        self.call(if on { "PUT" } else { "POST" }, &format!("/users/me/preferences{}", if on { "" } else { "/delete" }), Some(body))?;
+        Ok(())
+    }
+
+    /// Mute (`true`) or unmute a channel for me.
+    pub fn set_muted(&self, channel: &str, muted: bool) -> R<()> {
+        self.call("PUT", &format!("/channels/{}/members/me/notify_props", safe_id(channel)?), Some(mute_props(muted)))?;
+        Ok(())
     }
 
     /// My recently used emoji (most used first is decided by the caller): the `recent_emojis` preference, see `recent.rs`.
@@ -992,5 +1031,21 @@ mod tests {
             "b":{"id":"b","user_id":"u","channel_id":"c","message":"second"}}}"#;
         let p = super::oldest_first(body).unwrap();
         assert_eq!(p.iter().map(|p| p.message.as_str()).collect::<Vec<_>>(), ["first", "second"]);
+    }
+
+    #[test]
+    fn favorite_and_mute_bodies_and_member_parsing() {
+        let v = super::favorite_body("me1", "ch1").unwrap();
+        assert_eq!(v, serde_json::json!([{"user_id": "me1", "category": "favorite_channel", "name": "ch1", "value": "true"}]));
+        assert!(super::favorite_body("me1", "../x").is_err());
+        assert!(super::favorite_body("", "ch1").is_err());
+        assert_eq!(super::mute_props(true), serde_json::json!({"mark_unread": "mention"}));
+        assert_eq!(super::mute_props(false), serde_json::json!({"mark_unread": "all"}));
+        let m = |j: &str| serde_json::from_str::<super::Member>(j).unwrap().muted();
+        assert!(m(r#"{"channel_id":"c","msg_count":1,"mention_count":0,"notify_props":{"mark_unread":"mention","desktop":"default"}}"#));
+        assert!(!m(r#"{"channel_id":"c","msg_count":1,"mention_count":0,"notify_props":{"mark_unread":"all"}}"#));
+        assert!(!m(r#"{"channel_id":"c","msg_count":1,"mention_count":0,"notify_props":null}"#));
+        assert!(!m(r#"{"channel_id":"c","msg_count":1,"mention_count":0}"#));
+        assert!(!m(r#"{"channel_id":"c","msg_count":1,"mention_count":0,"notify_props":{"mark_unread":5}}"#));
     }
 }

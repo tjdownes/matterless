@@ -373,7 +373,7 @@ impl App {
                         }
                         let mut add = None;
                         for u in d.people.iter().filter(|u| u.id != me && !d.chosen.iter().any(|c| c.id == u.id)).take(6) {
-                            if d.chosen.len() < GROUP_MAX && sidebar_row(ui, &clean_name(&u.username), Glyph::Dot, false, false, 0) {
+                            if d.chosen.len() < GROUP_MAX && sidebar_row(ui, &clean_name(&u.username), Glyph::Dot, false, false, 0, false).clicked() {
                                 add = Some(u.clone());
                             }
                         }
