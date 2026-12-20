@@ -8,6 +8,12 @@ use crate::settings::pal;
 use eframe::egui::{self, Align2, Color32, CornerRadius, FontId, Margin, RichText, Sense, Stroke, vec2};
 use std::collections::HashMap;
 
+/// Like `ui.put`, but the layout cursor stays where it was: egui's `put` moves it to just below the widget, which pulls whatever is
+/// laid out next up under a header or row that the widget was only drawn on top of.
+pub(crate) fn put_at(ui: &mut egui::Ui, rect: egui::Rect, widget: impl egui::Widget) -> egui::Response {
+    ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(egui::Layout::centered_and_justified(egui::Direction::TopDown))).add(widget)
+}
+
 pub(crate) const AVATARS: [Color32; 6] = [
     Color32::from_rgb(0x7c, 0xc4, 0xff),
     Color32::from_rgb(0xff, 0xb8, 0x6b),
@@ -48,7 +54,7 @@ pub(crate) fn avatar_at(ui: &mut egui::Ui, rect: egui::Rect, id: &str, name: &st
     let radius = CornerRadius::same((rect.width() * 0.22).round() as u8);
     match picture {
         Some(t) => {
-            ui.put(rect, egui::Image::new((t.id(), rect.size())).corner_radius(radius));
+            put_at(ui, rect, egui::Image::new((t.id(), rect.size())).corner_radius(radius)); // (not `put`: it would move the cursor to under the picture)
         }
         None => {
             ui.painter().rect_filled(rect, radius, avatar_color(id));
@@ -82,7 +88,15 @@ pub(crate) fn new_messages_line(ui: &mut egui::Ui) {
 
 pub(crate) fn field(ui: &mut egui::Ui, label: &str, text: &mut String, password: bool) -> egui::Response {
     ui.label(RichText::new(label).size(12.0).color(pal().muted));
-    let r = ui.add(egui::TextEdit::singleline(text).id_salt(label).password(password).desired_width(f32::INFINITY).margin(Margin::symmetric(12, 11)));
+    // an outline and the raised colour: in the light theme the page colour was the box's colour, so the box could not be seen at all
+    let r = ui
+        .scope(|ui| {
+            let v = ui.visuals_mut();
+            v.extreme_bg_color = pal().panel;
+            v.widgets.inactive.bg_stroke = Stroke::new(1.0, pal().border);
+            ui.add(egui::TextEdit::singleline(text).id_salt(label).password(password).desired_width(f32::INFINITY).margin(Margin::symmetric(12, 11)))
+        })
+        .inner;
     ui.add_space(8.0);
     r
 }

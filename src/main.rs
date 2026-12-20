@@ -15,6 +15,7 @@ mod custom_status;
 mod complete;
 mod embeds;
 mod custom_emoji;
+mod demo;
 mod desktop;
 mod emoji;
 mod extlink;
@@ -77,7 +78,7 @@ use profile::ProfileState;
 use unread::UnreadState;
 use worker::{Out, worker};
 use settings::{Settings, pal};
-use sidebar::{Glyph, Presence, RowArt, RowFlags, SIDEBAR_FOOT, section, sidebar_row};
+use sidebar::{Glyph, Presence, RowArt, RowFlags, SIDEBAR_FOOT, SIDEBAR_HEAD, section, sidebar_row};
 use widgets::{avatar, avatar_at, avatar_color, avatar_texture, day_divider, field, initials, new_messages_line};
 use store::Config;
 use teams::{TeamConfirm, TeamsDlg};
@@ -344,6 +345,8 @@ struct App {
     pat: String,
     token_login: bool,
     ctx: egui::Context,
+    /// Demo mode (`MATTERLESS_DEMO`): offline, fixture data, nothing stored (see `demo`).
+    demo: Option<demo::Run>,
     thread: Option<Thread>,
     /// Earlier history may exist (the last page was full) / a page is being fetched / the first page has been seen.
     more_history: bool,
@@ -712,17 +715,20 @@ fn admit_lookup(asked: &mut HashSet<String>, pending: &mut Vec<String>, id: &str
 }
 
 impl App {
-    fn new(ctx: egui::Context, ext_inbox: extlink::Inbox) -> Self {
+    fn new(ctx: egui::Context, ext_inbox: extlink::Inbox, demo: Option<demo::Run>) -> Self {
         theme(&ctx);
         let (ctx_tx, rx) = std::sync::mpsc::sync_channel(worker::EVT_QUEUE);
         let (tx, cmd_rx) = channel();
         let (attach_tx, attach_rx) = channel();
-        attach::clean_stale(); // pasted pictures of an earlier run
+        let demo_tx = ctx_tx.clone();
         let out = Out(ctx_tx, ctx.clone(), None);
         let out2 = out.clone();
-        thread::spawn(move || worker(cmd_rx, out));
         let logo = about::logo_image().map(|i| ctx.load_texture("logo", i, egui::TextureOptions::LINEAR));
-        thread::spawn(files::sweep_stale);
+        if demo.is_none() {
+            attach::clean_stale(); // pasted pictures of an earlier run
+            thread::spawn(move || worker(cmd_rx, out));
+            thread::spawn(files::sweep_stale);
+        } // demo: no worker, so every command is dropped (its receiver goes away here)
         let cfg = Config::load();
         ctx.set_theme(cfg.settings.theme.preference()); // the first frame's background is the saved theme's, not a white flash
         if cfg.stay_signed_in && !cfg.server.is_empty() && store::storage() != store::Storage::Off {
@@ -730,7 +736,7 @@ impl App {
             let (out, server) = (out2.clone(), cfg.server.clone());
             thread::spawn(move || out.send(Evt::Stored(store::token_get(&server))));
         }
-        Self {
+        let mut app = Self {
             tx,
             rx,
             url: cfg.server.clone(),
@@ -761,6 +767,7 @@ impl App {
             pat: String::new(),
             token_login: cfg.token_login,
             ctx,
+            demo,
             thread: None,
             more_history: false,
             loading_older: None,
@@ -894,7 +901,11 @@ impl App {
             refreshed_at: -100.0,
             pending: vec![],
             server: String::new(),
+        };
+        if app.demo.is_some() {
+            app.demo_start(demo_tx);
         }
+        app
     }
 
     fn sign_out(&mut self) {
@@ -1028,7 +1039,7 @@ impl App {
     }
 
     fn cmd(&self, c: Cmd) {
-        let _ = self.tx.send(c);
+        let _ = self.tx.send(c); // (in demo mode nobody listens: the command is dropped)
     }
 
     fn config(&self, server: &str) -> Config {
@@ -2955,7 +2966,8 @@ impl App {
                         let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
                         let btn = egui::Button::new(RichText::new("Log in").color(pal().on_accent).strong()).fill(pal().accent).min_size(vec2(ui.available_width(), 44.0));
                         let pressed_enter = enter && enter_field.lost_focus() && !self.about;
-                        if (ui.add_enabled(!self.busy, btn).clicked() || pressed_enter) && !self.busy {
+                        let clicked = ui.with_layout(egui::Layout::top_down_justified(egui::Align::Center), |ui| ui.add_enabled(!self.busy, btn).clicked()).inner; // (centred: the column's left alignment put the label at the left edge)
+                        if (clicked || pressed_enter) && !self.busy {
                             self.busy = true;
                             self.status = "logging in…".into();
                             self.token_login = self.use_token;
@@ -2994,6 +3006,7 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         notify::set_repaint(ui.ctx());
         self.main_ui(ui);
+        self.demo_tick(ui.ctx());
         if let Some(w) = self.custom.take_repaint() {
             ui.ctx().request_repaint_after(w); // an animated custom emoji is on screen: draw its next frame
         }
@@ -3040,6 +3053,14 @@ impl eframe::App for App {
             self.recent_dirty = false;
             let me = self.my_id().to_string();
             self.cmd(Cmd::SaveRecent(me, recent::to_json(&self.recent))); // best effort: the worker may not finish before the process ends
+        }
+    }
+
+    /// Demo screenshots: the pointer is put where `MATTERLESS_SCREENSHOT_HOVER` says, every frame (the real pointer is ignored).
+    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw: &mut egui::RawInput) {
+        if let Some((x, y)) = self.demo.as_ref().and_then(|d| d.shot.as_ref()).and_then(|s| s.hover) {
+            raw.events.retain(|e| !matches!(e, egui::Event::PointerMoved(_) | egui::Event::PointerGone));
+            raw.events.push(egui::Event::PointerMoved(egui::pos2(x, y)));
         }
     }
 
@@ -3230,11 +3251,11 @@ impl App {
         let blocked_hint = notify::show_blocked_hint(self.alerts, notify::delivery_failed());
         let blocked_extra = if blocked_hint { 42.0 } else { 0.0 }; // room for the up to three-line hint under the Alerts switch
         egui::Panel::left("sidebar").exact_size(260.0).resizable(false).frame(egui::Frame::new().fill(pal().panel)).show(ui, |ui| {
-            let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 56.0), Sense::hover());
+            let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), SIDEBAR_HEAD), Sense::hover());
             let team = self.teams.get(self.team).map_or("", |t| t.display_name.as_str());
             ui.painter().text(rect.left_center() + vec2(16.0, 0.0), Align2::LEFT_CENTER, team, FontId::proportional(15.0), pal().text);
             let about_btn = egui::Button::new(RichText::new("About").size(12.0).color(pal().faint)).frame(false);
-            if ui.put(egui::Rect::from_min_size(rect.right_top() + vec2(-62.0, 15.0), vec2(52.0, 26.0)), about_btn).on_hover_text("Version, licence and notices").clicked() {
+            if widgets::put_at(ui, egui::Rect::from_min_size(rect.right_top() + vec2(-62.0, 15.0), vec2(52.0, 26.0)), about_btn).on_hover_text("Version, licence and notices").clicked() {
                 self.about = true;
             }
             ui.painter().hline(rect.x_range(), rect.bottom(), Stroke::new(1.0, pal().border));
@@ -3422,11 +3443,11 @@ impl App {
                 ui.painter().galley(egui::pos2(foot.left() + 14.0, row2.bottom() + 1.0), g, pal().muted);
             }
             let gear = egui::Button::new(RichText::new("Settings").size(12.5).color(pal().muted)).frame(false);
-            if ui.put(egui::Rect::from_min_size(egui::pos2(row2.left() + 146.0, row2.top() + 2.0), vec2(52.0, 26.0)), gear).on_hover_text("Settings (Cmd/Ctrl+,)").on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+            if widgets::put_at(ui, egui::Rect::from_min_size(egui::pos2(row2.left() + 146.0, row2.top() + 2.0), vec2(52.0, 26.0)), gear).on_hover_text("Settings (Cmd/Ctrl+,)").on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                 self.settings_open = Some(settings::Tab::default());
             }
             let out_btn = egui::Button::new(RichText::new("Sign out").size(12.5).color(pal().muted)).frame(false);
-            if ui.put(egui::Rect::from_min_size(egui::pos2(row2.right() - 60.0, row2.top() + 2.0), vec2(52.0, 26.0)), out_btn).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+            if widgets::put_at(ui, egui::Rect::from_min_size(egui::pos2(row2.right() - 60.0, row2.top() + 2.0), vec2(52.0, 26.0)), out_btn).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                 sign_out = true;
             }
         });
@@ -3478,12 +3499,12 @@ impl App {
                 ui.painter().text(rect.left_center() + vec2(18.0, 9.0), Align2::LEFT_CENTER, &chan_label, FontId::proportional(12.0), pal().faint);
                 ui.painter().hline(rect.x_range(), rect.bottom(), Stroke::new(1.0, pal().border));
                 let x = egui::Button::new(RichText::new("x").color(pal().muted)).fill(pal().panel);
-                if ui.put(egui::Rect::from_min_size(rect.right_top() + vec2(-48.0, 13.0), vec2(30.0, 30.0)), x).on_hover_text("Close thread").clicked() {
+                if widgets::put_at(ui, egui::Rect::from_min_size(rect.right_top() + vec2(-48.0, 13.0), vec2(30.0, 30.0)), x).on_hover_text("Close thread").clicked() {
                     close_thread = true;
                 }
                 if let Some(following) = follow_now {
                     let b = egui::Button::new(RichText::new(if following { "Unfollow" } else { "Follow" }).size(12.5).color(pal().muted)).fill(pal().panel);
-                    if ui.put(egui::Rect::from_min_size(rect.right_top() + vec2(-130.0, 13.0), vec2(76.0, 30.0)), b).on_hover_text(if following { "Stop following this thread" } else { "Follow this thread" }).clicked() {
+                    if widgets::put_at(ui, egui::Rect::from_min_size(rect.right_top() + vec2(-130.0, 13.0), vec2(76.0, 30.0)), b).on_hover_text(if following { "Stop following this thread" } else { "Follow this thread" }).clicked() {
                         toggle_follow = Some(th.root.clone());
                     }
                 }
@@ -3582,31 +3603,52 @@ impl App {
             .frame(egui::Frame::new().fill(pal().ground).inner_margin(Margin::symmetric(24, 0)))
             .show(ui, |ui| {
                 ui.horizontal_centered(|ui| {
+                    // with the thread panel open the column is too narrow for eight buttons beside the title: the five that change something go into a menu
+                    let narrow = ui.available_width() < 720.0;
                     ui.label(RichText::new(title.as_deref().unwrap_or("matterless")).size(16.0).strong());
                     ui.add_space(6.0);
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if cur.is_some() && ui.button("Details").on_hover_text("Header, purpose and members of this channel").clicked() {
                             open_details = true;
                         }
-                        if leavable.is_some() {
-                            if ui.button("Archive").on_hover_text("Archive this channel for everyone").clicked() {
-                                ask_leave = Some(true);
-                            }
-                            if ui.button("Leave").on_hover_text("Leave this channel").clicked() {
-                                ask_leave = Some(false);
-                            }
-                        }
+                        let mut acts: Vec<(&str, &str, u8)> = vec![];
                         if let Some(id) = self.current.as_deref() {
                             let (f, mu) = (self.fav.favs.contains(id), self.fav.muted.contains(id));
-                            if ui.button("Notifications").on_hover_text("Desktop notifications and unread marks for this channel").clicked() {
-                                open_notif = Some(id.to_string());
+                            acts.push((if f { "Unfavorite" } else { "Favorite" }, "Favorites are listed at the top of the sidebar", 0));
+                            acts.push((if mu { "Unmute" } else { "Mute" }, "Muted channels only show unread marks for mentions and send no desktop notifications", 1));
+                            acts.push(("Notifications", "Desktop notifications and unread marks for this channel", 2));
+                        }
+                        if leavable.is_some() {
+                            acts.push(("Leave", "Leave this channel", 3));
+                            acts.push(("Archive", "Archive this channel for everyone", 4));
+                        }
+                        let mut picked = None;
+                        if narrow {
+                            if !acts.is_empty() {
+                                ui.menu_button("More", |ui| {
+                                    for (label, tip, code) in &acts {
+                                        if ui.button(*label).on_hover_text(*tip).clicked() {
+                                            picked = Some(*code);
+                                            ui.close();
+                                        }
+                                    }
+                                });
                             }
-                            if ui.button(if mu { "Unmute" } else { "Mute" }).on_hover_text("Muted channels only show unread marks for mentions and send no desktop notifications").clicked() {
-                                toggle_muted = Some(id.to_string());
+                        } else {
+                            for (label, tip, code) in acts.iter().rev() {
+                                if ui.button(*label).on_hover_text(*tip).clicked() {
+                                    picked = Some(*code);
+                                }
                             }
-                            if ui.button(if f { "Unfavorite" } else { "Favorite" }).on_hover_text("Favorites are listed at the top of the sidebar").clicked() {
-                                toggle_fav = Some(id.to_string());
-                            }
+                        }
+                        let id = self.current.clone().unwrap_or_default();
+                        match picked {
+                            Some(0) => toggle_fav = Some(id),
+                            Some(1) => toggle_muted = Some(id),
+                            Some(2) => open_notif = Some(id),
+                            Some(3) => ask_leave = Some(false),
+                            Some(4) => ask_leave = Some(true),
+                            _ => {}
                         }
                         if cur.is_some() && ui.button("Pinned").on_hover_text("Pinned messages in this channel").clicked() {
                             open_pinned = true;
@@ -4128,11 +4170,19 @@ impl App {
 }
 
 fn main() -> eframe::Result {
-    let mut viewport = egui::ViewportBuilder::default().with_inner_size([1280.0, 800.0]).with_min_inner_size([900.0, 500.0]);
+    let demo = demo::Run::from_env();
+    let demo_on = demo.is_some();
+    let size = demo.as_ref().and_then(|d| d.shot.as_ref()).map_or([1280.0, 800.0], |s| [s.size.0, s.size.1]);
+    let mut viewport = egui::ViewportBuilder::default().with_inner_size(size).with_min_inner_size([900.0f32.min(size[0]), 500.0f32.min(size[1])]);
     if let Some(icon) = about::window_icon() {
         viewport = viewport.with_icon(std::sync::Arc::new(icon));
     }
-    let opts = eframe::NativeOptions { viewport, persist_window: true, ..Default::default() };
+    // Demo mode keeps the window's size and place out of the real settings: eframe's own file goes to the temp folder instead.
+    let opts = if demo.is_some() {
+        eframe::NativeOptions { viewport, persist_window: false, persistence_path: Some(demo_state_file()), ..Default::default() }
+    } else {
+        eframe::NativeOptions { viewport, persist_window: true, ..Default::default() }
+    };
     // Before the event loop exists: a launch by link delivers its Apple event right after start-up, long before the first frame. The URLs
     // wait in a one-link slot; the window's context (for waking an idle app) is known later.
     let ext_inbox = extlink::Inbox::default();
@@ -4148,14 +4198,25 @@ fn main() -> eframe::Result {
             ctx.request_repaint(); // wakes an idle (or hidden) app so `logic` runs
         }
     });
-    eframe::run_native(
+    let run = eframe::run_native(
         "matterless",
         opts,
         Box::new(move |cc| {
             let _ = wake.set(cc.egui_ctx.clone());
-            Ok(Box::new(App::new(cc.egui_ctx.clone(), ext_inbox)))
+            Ok(Box::new(App::new(cc.egui_ctx.clone(), ext_inbox, demo)))
         }),
-    )
+    );
+    if demo_on {
+        let f = demo_state_file();
+        let _ = std::fs::remove_file(&f); // eframe's own state file of a demo run is not kept
+        let _ = std::fs::remove_file(f.with_extension("ron.tmp"));
+    }
+    run
+}
+
+/// Where a demo run lets eframe keep its state (deleted when the window closes).
+fn demo_state_file() -> std::path::PathBuf {
+    std::env::temp_dir().join(format!("matterless-demo-{}.ron", std::process::id()))
 }
 
 #[cfg(test)]
@@ -4325,6 +4386,30 @@ mod tests {
         assert_eq!(pick_channel(None, &[]), None);
         assert_eq!(remembered_id("abc123"), "abc123");
         assert_eq!(remembered_id("../x"), "");
+    }
+
+    /// The whole window, as `MATTERLESS_DEMO` shows it, drawn headlessly: the sidebar's top row must clear the header's divider. A toy `Ui`
+    /// had passed while the real sidebar (where the About button's `put` moved the cursor up) drew the row on top of the divider.
+    #[test]
+    fn the_real_sidebar_top_row_clears_the_header_divider() {
+        for labels in [false, true] {
+            let ctx = egui::Context::default();
+            let mut app = App::new(ctx.clone(), Default::default(), Some(demo::Run::for_scene("main")));
+            app.settings.top_labels = labels;
+            for _ in 0..8 {
+                let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(1280.0, 800.0))), ..Default::default() };
+                ctx.run_ui(input, |ui| app.main_ui(ui)).textures_delta.clear(); // egui panics if a TexturesDelta is dropped unhandled
+            }
+            assert!(app.logged_in && app.current.as_deref() == Some(demo::MAIN) && app.posts.len() >= 35, "the demo session did not come up");
+            let (entry, rects): (f32, [egui::Rect; 4]) = ctx.data(|d| d.get_temp(icons::geom_id())).expect("the row was drawn");
+            let side = 64.0; // the team rail's width: the sidebar starts there
+            assert!(entry >= SIDEBAR_HEAD, "the cursor is {entry}, above the header's divider at {SIDEBAR_HEAD}");
+            for (i, r) in rects.iter().enumerate() {
+                assert!(r.top() >= SIDEBAR_HEAD + 8.0, "button {i} (top {}) is closer than 8 pt to the divider at {SIDEBAR_HEAD}", r.top());
+                assert!(r.right() <= side + 260.0 - 8.0, "button {i} runs past the sidebar's right margin");
+            }
+            assert_eq!(rects[0].left() - side + (icons::TOP_CELL - icons::TOP_ICON) / 2.0, 12.0, "the first icon is not on the channel rows' icon margin");
+        }
     }
 
     #[test]

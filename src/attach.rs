@@ -305,6 +305,9 @@ fn only_absolute(list: Vec<PathBuf>) -> Vec<PathBuf> {
 
 /// Turn a pasted picture into a PNG file on its own thread (encoding a large one takes a moment).
 pub fn paste(ctx: &egui::Context, tx: &Sender<Done>, dest: Dest, epoch: u64, img: Arc<egui::ColorImage>) {
+    if crate::store::demo() {
+        return; // demo mode writes nothing but its screenshot
+    }
     let (ctx, tx) = (ctx.clone(), tx.clone());
     std::thread::spawn(move || {
         let [w, h] = img.resolution();
