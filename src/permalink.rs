@@ -31,6 +31,11 @@ pub fn channel_link(server: &str, team: &str, name: &str) -> Option<String> {
     (plain(team) && plain(name) && Url::parse(server).is_ok_and(|u| matches!(u.scheme(), "http" | "https"))).then(|| format!("{}/{team}/channels/{name}", server.trim_end_matches('/')))
 }
 
+/// The link that opens a direct message with someone: `{server}/{team name}/messages/@{username}`.
+pub fn dm_link(server: &str, team: &str, username: &str) -> Option<String> {
+    (plain(team) && plain(&username.replace('.', "-")) && Url::parse(server).is_ok_and(|u| matches!(u.scheme(), "http" | "https"))).then(|| format!("{}/{team}/messages/@{username}", server.trim_end_matches('/')))
+}
+
 /// The server address and the team's URL name, when a link to a message can be made (for the message menu).
 pub fn parts<'a>(server: &'a str, team: Option<&'a Team>) -> Option<(&'a str, &'a str)> {
     let team = team?;
@@ -358,6 +363,13 @@ mod tests {
 
     fn pl(url: &str) -> Option<Link> {
         parse(S, url)
+    }
+
+    #[test]
+    fn a_dm_link_names_the_person_and_refuses_odd_names() {
+        assert_eq!(dm_link(S, "team-a", "ann.lee").as_deref(), Some("https://chat.example.com/team-a/messages/@ann.lee"));
+        assert_eq!(dm_link(S, "team-a", "a/../b"), None);
+        assert_eq!(dm_link("ftp://x", "team-a", "ann"), None);
     }
 
     #[test]

@@ -82,6 +82,9 @@ fn one(e: &Value, images: Option<&Value>) -> Option<Embed> {
         }
         "permalink" => {
             let post = data.get("post")?;
+            if s(post, "type") == "burn_on_read" {
+                return None; // never quote a burn-on-read message
+            }
             let text = plain(s(post, "message").lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or(""), 200);
             let user = s(post, "user_id").to_string();
             if text.is_empty() || api::safe_id(&user).is_err() {
@@ -568,6 +571,9 @@ mod tests {
     fn a_permalink_becomes_a_quote_with_its_first_line() {
         let m = json!({"embeds":[{"type":"permalink","data":{"channel_display_name":"Town Square","post":{"user_id":"abc123","message":"\n  first line\nsecond"}}}]});
         assert_eq!(parse(&m), [Embed::Quote { user: "abc123".into(), channel: "Town Square".into(), text: "first line".into() }]);
+        let mut burn = m.clone();
+        burn["embeds"][0]["data"]["post"]["type"] = serde_json::json!("burn_on_read");
+        assert!(parse(&burn).is_empty(), "a burn-on-read message is never quoted");
     }
 
     #[test]

@@ -88,6 +88,10 @@ pub(crate) fn apply_edit(posts: &mut [Post], edited: &Post, pin_locked: bool) ->
                     p.metadata.embeds = edited.metadata.embeds.clone(); // previews belong to the text they were made for
                 }
                 p.message = edited.message.clone();
+                if edited.metadata.expire_at != 0 {
+                    p.metadata.expire_at = edited.metadata.expire_at; // a burn-on-read post opened (see `priority`)
+                    p.metadata.files = edited.metadata.files.clone();
+                }
                 p.edit_at = p.edit_at.max(edited.edit_at); // edit times only grow: a late copy without one must not clear "(edited)"
             }
             if !pin_locked {
@@ -130,6 +134,19 @@ pub(crate) fn apply_reaction(posts: &mut [Post], r: &Reaction, add: bool) -> boo
         reactions.push(r.clone());
     } else if !add {
         reactions.retain(|x| !(x.user_id == r.user_id && x.emoji_name == r.emoji_name));
+    }
+    true
+}
+
+/// Apply an acknowledgement change to a list of posts (idempotent, like `apply_reaction`). Returns whether the post is here.
+pub(crate) fn apply_ack(posts: &mut [Post], a: &crate::priority::Ack, add: bool) -> bool {
+    let Some(p) = posts.iter_mut().find(|p| p.id == a.post_id) else { return false };
+    let acks = &mut p.metadata.acks;
+    let present = acks.iter().any(|x| x.user_id == a.user_id);
+    if add && !present && acks.len() < crate::priority::MAX_ACKS {
+        acks.push(a.clone());
+    } else if !add {
+        acks.retain(|x| x.user_id != a.user_id);
     }
     true
 }
@@ -265,6 +282,20 @@ mod tests {
                 assert!(valid_emoji_name(&e.send), "{}", e.send);
             }
         }
+    }
+
+    #[test]
+    fn acknowledgements_apply_once_and_are_bounded() {
+        let mut posts: Vec<Post> = vec![serde_json::from_value(serde_json::json!({"id": "p", "user_id": "u", "channel_id": "c", "message": "m"})).unwrap()];
+        let ack = |u: &str| crate::priority::Ack { user_id: u.into(), post_id: "p".into(), acknowledged_at: 1 };
+        assert!(apply_ack(&mut posts, &ack("a"), true) && apply_ack(&mut posts, &ack("a"), true));
+        assert_eq!(posts[0].metadata.acks.len(), 1);
+        assert!(apply_ack(&mut posts, &ack("a"), false) && posts[0].metadata.acks.is_empty());
+        assert!(!apply_ack(&mut posts, &crate::priority::Ack { post_id: "other".into(), ..ack("a") }, true));
+        for i in 0..crate::priority::MAX_ACKS + 5 {
+            apply_ack(&mut posts, &ack(&format!("user{i}")), true);
+        }
+        assert_eq!(posts[0].metadata.acks.len(), crate::priority::MAX_ACKS);
     }
 
     #[test]

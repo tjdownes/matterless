@@ -6,7 +6,7 @@
 use crate::api::*;
 use crate::mediathreads::*;
 use crate::proto::{Cmd, Evt, Key};
-use crate::{admin, attach, categories, channels::ChanAct, commands, complete, details, embeds, files, serverprefs, teams::{self, TeamAct}, threads};
+use crate::{admin, attach, priority, categories, channels::ChanAct, commands, complete, details, embeds, files, serverprefs, teams::{self, TeamAct}, threads};
 use eframe::egui;
 use std::{
     error::Error,
@@ -223,11 +223,16 @@ struct Session {
 pub(crate) fn worker(rx: Receiver<Cmd>, out: Out) {
     let mut sess = None;
     for cmd in rx {
+        // what a panicking send needs to give its text back
+        let send = if let Cmd::Send { channel, root, msg, files, send_id, .. } = &cmd { Some((channel.clone(), root.clone(), msg.clone(), files.clone(), *send_id)) } else { None };
         // a panic in any inline arm must not end the one ordered worker: report it (the user interface clears its busy flags on `Evt::Err`)
         match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| handle(cmd, &mut sess, &out))) {
             Ok(Ok(())) => {}
             Ok(Err(e)) => out.send(Evt::Err(e.to_string())),
-            Err(_) => out.send(Evt::Err(PANICKED.to_string())),
+            Err(_) => match send {
+                Some((channel, root, msg, files, send_id)) => out.send(Evt::SendFailed { channel, root, msg, files, error: PANICKED.to_string(), send_id }),
+                None => out.send(Evt::Err(PANICKED.to_string())),
+            },
         }
     }
 }
@@ -285,6 +290,7 @@ fn start_inner(c: Client, pat: bool, attempt: u64, sess: &mut Option<Session>, o
     }
     out.send(Evt::Teams(teams::order(t, &c.teams_order().unwrap_or_default())));
     embeds::set_no_proxy(c.no_image_proxy());
+    out.send(Evt::Caps(c.caps()));
     let stop = Arc::new(AtomicBool::new(false));
     let (c2, o2, s2) = (c.clone(), out.clone(), stop.clone());
     thread::spawn(move || {
@@ -298,9 +304,11 @@ fn start_inner(c: Client, pat: bool, attempt: u64, sess: &mut Option<Session>, o
                 WsEvent::PostEdited(p) => o2.send(Evt::PostEdited(*p)),
                 WsEvent::PostDeleted(id, root) => o2.send(Evt::PostDeleted(id, root)),
                 WsEvent::Reaction(add, r) => o2.send(Evt::ReactionChanged(add, r)),
+                WsEvent::Ack(add, a) => o2.send(Evt::AckChanged(add, a)),
                 WsEvent::Status(u, s, e) => o2.send(Evt::Statuses(vec![(u, s, e)])),
                 WsEvent::UserProps(u, c) => o2.send(Evt::UserProps(u, c)),
                 WsEvent::Unread(c, at) => o2.send(Evt::UnreadAt(c, at)),
+                WsEvent::Prefs(list, deleted) => o2.send(Evt::PrefsLive(list, deleted)),
                 WsEvent::Typing(c, u) => o2.send(Evt::Typing(c, u, std::time::Instant::now())),
                 WsEvent::Dialog => o2.send(Evt::Dialog),
                 WsEvent::Threads => o2.send(Evt::ThreadsStale),
@@ -330,7 +338,7 @@ fn start_inner(c: Client, pat: bool, attempt: u64, sess: &mut Option<Session>, o
 
 /// Which commands run where. Inline on the one worker thread (so they happen in the order the user gave them, and a later page load
 /// never overtakes the read mark or the send before it): `Send`, `EditPost`, `React`, `DeletePost`, `Posts`, `Older`, `Thread`, `Read`,
-/// `SetUnread` (after `Read`), `Channels`, `Users`, `Resolve`, `Dm`, `SetStatus`, `Join`, `Create`, `Leave`, `Archive`. Everything else is independent of
+/// `SetUnread` (after `Read`), `SetUnreadLast`, `ConvShow`, `Channels`, `Users`, `Resolve`, `Dm`, `SetStatus`, `Join`, `Create`, `Leave`, `Archive`. Everything else is independent of
 /// those and goes through `bg` (one-line arms), with its own result event, so a slow server never holds up a send; `Upload` has its own
 /// thread, as does `SaveFile` (a big file would hold one of the pool's few threads; at most 3 uploads run at once, see `attach::Slot`).
 fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn Error>> {
@@ -372,6 +380,11 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
             out.send(Evt::Uploaded { uid, attempt, result: Err("not signed in".into()) });
             return Ok(());
         }
+        // a send asked for without a session still gets its answer, or its text and settings would never come back
+        Cmd::Send { channel, root, msg, files, send_id, .. } if sess.is_none() => {
+            out.send(Evt::SendFailed { channel, root, msg, files, error: "not signed in".into(), send_id });
+            return Ok(());
+        }
         _ => {}
     }
     let session = sess.as_ref().ok_or("not logged in")?;
@@ -406,6 +419,27 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
                 Err(e) => out.send(Evt::ReactionFailed { reaction, add, error: e.to_string() }),
             }
         }
+        Cmd::Ack { me, post, add } => {
+            match c.ack(&me, &post, add) {
+                Ok(()) => out.send(Evt::AckChanged(add, priority::Ack { user_id: me, post_id: post.clone(), acknowledged_at: 0 })),
+                Err(e) => out.send(Evt::Notice(format!("Could not change your acknowledgement: {e}"))),
+            }
+            out.send(Evt::ActDone(post, "ack"));
+        }
+        Cmd::Reveal(id) => {
+            match c.reveal(&id) {
+                Ok((p, now)) => out.send(Evt::Revealed(Box::new(p), now)),
+                Err(e) => out.send(Evt::Notice(format!("Could not open the message: {e}"))),
+            }
+            out.send(Evt::ActDone(id, "reveal"));
+        }
+        Cmd::Burn(id) => {
+            match c.burn(&id) {
+                Ok(()) => out.send(Evt::PostDeleted(id.clone(), String::new())),
+                Err(e) => out.send(Evt::Notice(format!("Could not burn the message: {e}"))),
+            }
+            out.send(Evt::ActDone(id, "burn"));
+        }
         Cmd::DeletePost(id) => match c.delete_post(&id) {
             Ok(()) => out.send(Evt::PostDeleted(id, String::new())),
             Err(e) => out.send(Evt::Err(format!("Could not delete the message: {e}"))),
@@ -419,6 +453,16 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
         Cmd::SetUnread { me, id, channel } => {
             let result = c.set_unread(&me, &id).map_err(|e| e.to_string());
             out.send(Evt::UnreadResult { id, channel, result });
+        }
+        Cmd::SetUnreadLast { me, channel } => {
+            let id = format!("last:{channel}");
+            let result = c.posts(&channel).map_err(|e| e.to_string()).and_then(|p| p.last().map(|p| p.id.clone()).ok_or_else(|| "the channel has no messages".to_string())).and_then(|post| c.set_unread(&me, &post).map_err(|e| e.to_string()));
+            out.send(Evt::UnreadResult { id, channel, result });
+        }
+        // inline too: closing and opening a conversation again must reach the server in that order
+        Cmd::ConvShow { me, cat, name, show, seq } => {
+            let error = c.put_preferences(&me, cat, &[(&name, if show { "true" } else { "false" })]).err().map(|e| e.to_string());
+            out.send(Evt::ConvShow { name, show, seq, error });
         }
         Cmd::SetStatus(me, status) => {
             // not through `?`: a refused status must not reset the busy flags of a send or a page load that is in flight
@@ -812,15 +856,15 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
         }
         // user-triggered and as slow as the integration behind it: in the pool, and a refusal gives the text back like a failed send
         Cmd::Command { team, channel, root, command } => {
-            bg(c, out, fail!(channel, root, command; |e| Evt::SendFailed { channel, root, msg: command, files: Vec::new(), error: e }), move |c, out| match c.execute_command(&team, &channel, &root, &command) {
+            bg(c, out, fail!(channel, root, command; |e| Evt::SendFailed { channel, root, msg: command, files: Vec::new(), error: e, send_id: 0 }), move |c, out| match c.execute_command(&team, &channel, &root, &command) {
                 Ok(v) => out.send(Evt::CommandDone(team, channel, commands::trigger_of(&command).unwrap_or_default(), commands::outcome(&v))),
-                Err(e) => out.send(Evt::SendFailed { channel, root, msg: command, files: Vec::new(), error: e.to_string() }),
+                Err(e) => out.send(Evt::SendFailed { channel, root, msg: command, files: Vec::new(), error: e.to_string(), send_id: 0 }),
             });
         }
         Cmd::Posts(ch) => out.send(Evt::Posts(ch.clone(), c.posts(&ch)?)),
-        Cmd::Send { channel, root, msg, files } => match c.send(&channel, &root, &msg, &attach::ids(&files)) {
-            Ok(p) => out.send(Evt::Posted(p)),
-            Err(e) => out.send(Evt::SendFailed { channel, root, msg, files, error: e.to_string() }),
+        Cmd::Send { channel, root, msg, files, opts, send_id } => match c.send(&channel, &root, &msg, &attach::ids(&files), &opts) {
+            Ok(p) => out.send(Evt::Posted(p, send_id)),
+            Err(e) => out.send(Evt::SendFailed { channel, root, msg, files, error: e.to_string(), send_id }),
         },
         // slow (a file can be 50 MB): its own thread, so the worker keeps serving everything else (and sign-out). The answer is always sent,
         // even when the thread panics.
@@ -940,6 +984,16 @@ mod tests {
         assert!(rx.try_recv().is_err(), "the low-value events were dropped");
         assert!(low_value(&Evt::Typing(String::new(), String::new(), std::time::Instant::now())));
         assert!(!low_value(&Evt::Statuses(vec![])) && !low_value(&Evt::Err(String::new())));
+    }
+
+    #[test]
+    fn a_send_without_a_session_is_answered_and_gives_its_text_back() {
+        let (o, rx) = out();
+        let (tx, crx) = std::sync::mpsc::channel();
+        tx.send(Cmd::Send { channel: "c".into(), root: String::new(), msg: "text".into(), files: vec![], opts: Default::default(), send_id: 7 }).unwrap();
+        drop(tx);
+        worker(crx, o);
+        assert!(matches!(rx.try_recv(), Ok(Evt::SendFailed { send_id: 7, msg, .. }) if msg == "text"));
     }
 
     fn pin_fail(id: &str) -> Fail {
