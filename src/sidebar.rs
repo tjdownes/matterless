@@ -82,6 +82,11 @@ pub(crate) const ROW_H: f32 = 32.0;
 
 /// One 32px sidebar row, painted by hand to match the mock-up. True when clicked.
 pub(crate) fn sidebar_row(ui: &mut egui::Ui, label: &str, glyph: Glyph, active: bool, unread: bool, badge: i64, flags: RowFlags) -> egui::Response {
+    sidebar_row_hot(ui, label, glyph, active, unread, badge, flags).0
+}
+
+/// `sidebar_row`, and whether the row is hot (shows its "…"; always false without `flags.more`), worked out once.
+pub(crate) fn sidebar_row_hot(ui: &mut egui::Ui, label: &str, glyph: Glyph, active: bool, unread: bool, badge: i64, flags: RowFlags) -> (egui::Response, bool) {
     let RowFlags { muted, draft, art, more } = flags;
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_H), Sense::click());
     let presence = match glyph {
@@ -96,6 +101,7 @@ pub(crate) fn sidebar_row(ui: &mut egui::Ui, label: &str, glyph: Glyph, active: 
         let count = if badge > 0 { format!(", {badge} mentions") } else if unread { ", unread".into() } else { String::new() };
         egui::WidgetInfo::selected(egui::Role::Button, true, active, format!("{kind}{label}{presence}{count}{}{}", if muted { ", muted" } else { "" }, if draft { ", draft" } else { "" }))
     });
+    let hot = more && row_hot(ui, &resp);
     let h = crate::motion::hover(ui.ctx(), "side_row", resp.id, resp.hovered() && !active);
     let bg = if active { pal().raised } else { pal().raised.gamma_multiply(0.5 * h) };
     let p = ui.painter_at(rect);
@@ -115,7 +121,7 @@ pub(crate) fn sidebar_row(ui: &mut egui::Ui, label: &str, glyph: Glyph, active: 
     }
     let col = if active || (unread && (!muted || badge > 0)) { pal().text } else if muted { pal().faint } else { pal().muted };
     p.text(rect.left_center() + vec2(34.0, 0.0), Align2::LEFT_CENTER, label, FontId::proportional(14.0), col);
-    let shift = if more { 24.0 * crate::motion::fade(ui.ctx(), resp.id.with("shift"), row_hot(ui, &resp), crate::motion::BASE) } else { 0.0 };
+    let shift = if more { 24.0 * crate::motion::hover(ui.ctx(), "row_shift", resp.id, hot) } else { 0.0 }; // (bounded: only the hot row and the last three own state)
     let mut right = rect.right() - 10.0 - shift;
     if badge > 0 {
         let g = p.layout_no_wrap(badge.to_string(), FontId::proportional(11.0), pal().on_accent);
@@ -134,9 +140,9 @@ pub(crate) fn sidebar_row(ui: &mut egui::Ui, label: &str, glyph: Glyph, active: 
             Presence::Dnd => "Do not disturb",
             Presence::Offline => "Offline",
         };
-        return resp.on_hover_text(what);
+        return (resp.on_hover_text(what), hot);
     }
-    resp
+    (resp, hot)
 }
 
 /// A sidebar row's lead (spec 065): a 20 px round picture (initials on a colour until it loads) with the presence dot, a drawn icon,

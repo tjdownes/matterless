@@ -2102,6 +2102,9 @@ impl App {
         }
         let mine = p.user_id == self.my_id();
         let is_dm = channel.kind == "D" || channel.kind == "G";
+        if is_dm {
+            self.reopen_conversation(&p.channel_id); // a message shows a closed conversation again, as on the web (the write happens once)
+        }
         let v = self.verdict(&p, is_dm); // the channel's settings, then mine (spec 043)
         self.maybe_notify(&p, Some(&channel), is_dm, v);
         if !p.root_id.is_empty() {
@@ -2863,7 +2866,8 @@ impl App {
                 Evt::ThreadInfo { team, id, following } => self.on_thread_info(team, id, following),
                 Evt::ThreadDone { team, act, id, error } => self.on_thread_done(team, act, id, error),
                 Evt::ThreadsStale => self.threads_stale(),
-                Evt::ConvShow { name, show, error } => self.on_conv_show(name, show, error),
+                Evt::ConvShow { name, show, seq, error } => self.on_conv_show(name, show, seq, error),
+                Evt::PrefsLive(list, deleted) => self.on_prefs_live(list, deleted),
                 Evt::FavoriteResult { id, on, error } => self.on_favorite_result(id, on, error),
                 Evt::MuteResult { id, on, error } => self.on_mute_result(id, on, error),
                 Evt::NotifyResult { id, prev, error } => self.on_notify_result(id, prev, error),
@@ -3338,7 +3342,7 @@ impl App {
                         } else {
                             let folded = self.settings.fold_mask & bit != 0;
                             let mentions: i64 = list.iter().filter_map(|(_, c)| self.unread.get(&c.id)).map(|u| u.1).sum();
-                            let (r, t, plus, more) = categories::cat_header_plus(ui, title, folded, mentions, (title == "Direct messages").then_some(categories::DM_PLUS), true);
+                            let (r, t, plus, more) = categories::cat_header_plus(ui, title, folded, mentions, (title == "Direct messages").then_some(categories::DM_PLUS), !self.menus_blocked());
                             acts.open_dm |= plus;
                             open_t = t;
                             if (self.demo_opens("catmenu") && title == "Direct messages") || (self.demo_opens("catmenu2") && title == "Channels") {
@@ -3348,8 +3352,10 @@ impl App {
                             if let Some(b) = more {
                                 egui::Popup::menu(&b).id(sidebar::menu_id(r.id)).show(&mut menu);
                             }
-                            rowmenu::key_opens(ui, &r);
-                            r.context_menu(&mut menu);
+                            if !self.menus_blocked() {
+                                rowmenu::key_opens(ui, &r);
+                                r.context_menu(&mut menu);
+                            }
                             if r.on_hover_text("Click, or press Enter or Space, to fold or unfold").clicked() {
                                 fold_toggled = Some(bit);
                             }
@@ -4548,6 +4554,28 @@ mod tests {
         assert_eq!(pick_channel(None, &[]), None);
         assert_eq!(remembered_id("abc123"), "abc123");
         assert_eq!(remembered_id("../x"), "");
+    }
+
+    /// Row and section menus stay shut under any window; a closed conversation leaves the categories' rows too, and a message opens it again.
+    #[test]
+    fn menus_wait_for_windows_and_closed_conversations_hide_in_both_groupings() {
+        let ctx = egui::Context::default();
+        let mut app = App::new(ctx.clone(), Default::default(), Some(demo::Run::for_scene("main")));
+        (app.me, app.channels) = (Some(demo::me()), demo::channels());
+        assert!(!app.menus_blocked());
+        app.about = true;
+        assert!(app.menus_blocked(), "the About window");
+        app.about = false;
+        app.rows.confirm_read = Some(("Channels".into(), vec![], 0));
+        assert!(app.menus_blocked(), "the mark-as-read question");
+        app.rows.confirm_read = None;
+        let dm = app.channels.iter().find(|c| c.kind == "D" && app.current.as_deref() != Some(c.id.as_str()) && !app.unread.contains_key(&c.id)).cloned().expect("a quiet DM in the demo");
+        let shown = |a: &App| a.sidebar_lists().iter().flatten().any(|(_, c)| c.id == dm.id);
+        assert!(shown(&app));
+        app.close_conversation(&dm.id);
+        assert!(!shown(&app) && app.dm_hidden(&dm), "closed: gone from the list (and from the categories' rows, which use the same test)");
+        app.reopen_conversation(&dm.id);
+        assert!(shown(&app));
     }
 
     /// The whole window, as `MATTERLESS_DEMO` shows it, drawn headlessly: the sidebar's top row must clear the header's divider. A toy `Ui`
