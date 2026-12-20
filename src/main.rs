@@ -10,12 +10,14 @@ mod markdown;
 mod media;
 mod notify;
 mod player;
+mod pins;
 mod store;
 mod video;
 #[path = "video_proto.rs"]
 mod video_proto;
 use api::*;
 use channels::{ChanAct, ChanConfirm, ChanDlg};
+use pins::PinState;
 use store::Config;
 use chrono::{Local, TimeZone};
 use eframe::egui::{self, Align2, Color32, CornerRadius, FontId, Margin, RichText, Sense, Stroke, StrokeKind, vec2};
@@ -56,6 +58,16 @@ enum Cmd {
     /// Set my own presence (my id, "online" / "away" / "dnd" / "offline").
     SetStatus(String, String),
     Search(String),
+    /// Pin (`true`) or unpin a message.
+    Pin { id: String, pin: bool },
+    /// Save or unsave a message for me (my id, post id, on).
+    Flag { me: String, id: String, on: bool },
+    /// The pinned messages of a channel.
+    PinnedList(String),
+    /// My saved messages in a team.
+    SavedList(String),
+    /// The ids of my saved messages.
+    Flags,
     /// Search messages: team id and the terms exactly as typed.
     SearchPosts { team: String, terms: String },
     Dm(String),
@@ -116,6 +128,12 @@ enum Evt {
     Channels(String, Vec<Channel>),
     Members(String, Vec<Member>),
     People(String, Vec<Me>),
+    /// A pin or unpin request ended: `error` is the server's reason when it was refused.
+    PinResult { id: String, pin: bool, error: Option<String> },
+    FlagResult { id: String, on: bool, error: Option<String> },
+    PinnedList { channel: String, result: Result<Vec<Post>, String> },
+    SavedList { team: String, result: Result<Vec<Post>, String> },
+    Flags(Result<Vec<String>, String>),
     /// Message search answer for these terms.
     SearchResults { team: String, terms: String, result: Result<Vec<Post>, String> },
     /// Public channels of `team` matching `term` ("" = the list), for the browse window.
@@ -434,6 +452,40 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
             let result = c.search_posts(&team, &terms).map_err(|e| e.to_string());
             out.send(Evt::SearchResults { team, terms, result });
         }
+        // pins and saves: user-triggered and possibly slow, so on their own threads with their own failure events (a refusal must
+        // never reset the busy flags of a send or a page load that is in flight, nor wait behind an upload)
+        Cmd::Pin { id, pin } => {
+            let (c, out) = (c.clone(), out.clone());
+            thread::spawn(move || {
+                let error = c.pin_post(&id, pin).err().map(|e| e.to_string());
+                out.send(Evt::PinResult { id, pin, error });
+            });
+        }
+        Cmd::Flag { me, id, on } => {
+            let (c, out) = (c.clone(), out.clone());
+            thread::spawn(move || {
+                let error = c.set_flag(&me, &id, on).err().map(|e| e.to_string());
+                out.send(Evt::FlagResult { id, on, error });
+            });
+        }
+        Cmd::PinnedList(channel) => {
+            let (c, out) = (c.clone(), out.clone());
+            thread::spawn(move || {
+                let result = c.pinned_posts(&channel).map_err(|e| e.to_string());
+                out.send(Evt::PinnedList { channel, result });
+            });
+        }
+        Cmd::SavedList(team) => {
+            let (c, out) = (c.clone(), out.clone());
+            thread::spawn(move || {
+                let result = c.flagged_posts(&team).map_err(|e| e.to_string());
+                out.send(Evt::SavedList { team, result });
+            });
+        }
+        Cmd::Flags => {
+            let (c, out) = (c.clone(), out.clone());
+            thread::spawn(move || out.send(Evt::Flags(c.flagged_ids().map_err(|e| e.to_string()))));
+        }
         Cmd::Dm(id) => out.send(Evt::Dm(c.direct(&id)?)),
         Cmd::BrowseChannels { team, term } => {
             // up to five requests: not on the worker, which must keep serving everything else
@@ -709,11 +761,19 @@ fn gap_survivors(held: &[Post], fetched: &[Post]) -> Option<Vec<Post>> {
 
 /// Apply an edit that arrived (ours or someone else's) to a list of posts. Only the text and edit time change: the server's copy of an
 /// edited post may lack things we hold (reply count). Returns whether the post is in the list. Applying twice changes nothing more.
-fn apply_edit(posts: &mut [Post], edited: &Post) -> bool {
+/// A pin or unpin arrives as an edit event with the same text: it only moves the pinned flag and never the edit time (no bogus "(edited)").
+/// While my own pin request for the post is in flight (`pin_locked`) the flag is left alone, so a live echo cannot undo the click.
+fn apply_edit(posts: &mut [Post], edited: &Post, pin_locked: bool) -> bool {
     match posts.iter_mut().find(|p| p.id == edited.id) {
         Some(p) => {
-            p.message = edited.message.clone();
-            p.edit_at = edited.edit_at;
+            let pin_event = p.message == edited.message && (p.is_pinned != edited.is_pinned || pin_locked);
+            if !pin_event {
+                p.message = edited.message.clone();
+                p.edit_at = p.edit_at.max(edited.edit_at); // edit times only grow: a late copy without one must not clear "(edited)"
+            }
+            if !pin_locked {
+                p.is_pinned = edited.is_pinned;
+            }
             true
         }
         None => false,
@@ -822,6 +882,8 @@ struct PostView<'a> {
     seen_files: &'a std::cell::RefCell<Vec<String>>,
     /// The message being edited: (post id, text so far, still needs keyboard focus).
     editing: &'a std::cell::RefCell<Option<(String, String, bool)>>,
+    /// Ids of the messages I saved.
+    flags: &'a HashSet<String>,
     /// A modal window (switcher, picture viewer, delete confirmation) is open: keys belong to it.
     modal_open: bool,
 }
@@ -879,6 +941,9 @@ struct PostAction {
     react: Option<(String, String)>,
     /// Open the emoji picker for this post.
     pick_reaction: Option<String>,
+    /// Pin or unpin (toggle) / save or unsave (toggle) this message.
+    pin: Option<String>,
+    save: Option<String>,
 }
 
 /// File names come from other people: show them as plain text without control characters.
@@ -1027,6 +1092,16 @@ fn draw_post(ui: &mut egui::Ui, p: &Post, grouped: bool, v: &PostView, ask: &mut
             if p.edit_at > 0 && !editing_this {
                 ui.label(RichText::new("(edited)").size(11.0).color(FAINT));
             }
+            if p.is_pinned || v.flags.contains(&p.id) {
+                ui.horizontal(|ui| {
+                    if p.is_pinned {
+                        ui.label(RichText::new("Pinned").size(11.0).color(ACCENT));
+                    }
+                    if v.flags.contains(&p.id) {
+                        ui.label(RichText::new("Saved").size(11.0).color(Color32::from_rgb(0xe0, 0xa8, 0x3a)));
+                    }
+                });
+            }
             draw_files(ui, p, v, &mut action);
             draw_reactions(ui, p, v.me, &mut action);
             if threads
@@ -1054,6 +1129,7 @@ fn draw_post(ui: &mut egui::Ui, p: &Post, grouped: bool, v: &PostView, ask: &mut
         }
     });
     let mine = p.user_id == v.me && !p.is_system();
+    let saved = v.flags.contains(&p.id);
     if !p.is_system() && !editing_this {
         let rect = egui::Rect::from_min_size(row.response.rect.left_top(), vec2(width, row.response.rect.height()));
         if ui.rect_contains_pointer(rect) {
@@ -1085,6 +1161,12 @@ fn draw_post(ui: &mut egui::Ui, p: &Post, grouped: bool, v: &PostView, ask: &mut
             }
             if take(mine) && hover_button(ui, "Delete") {
                 action.delete = Some(p.id.clone());
+            }
+            if take(true) && hover_button(ui, if saved { "Unsave" } else { "Save" }) {
+                action.save = Some(p.id.clone());
+            }
+            if take(true) && hover_button(ui, if p.is_pinned { "Unpin" } else { "Pin" }) {
+                action.pin = Some(p.id.clone());
             }
         }
     }
@@ -1305,6 +1387,8 @@ struct App {
     search: Option<PostSearch>,
     /// The browse / create channel / group message window (Ctrl/Cmd+Shift+L), and the leave / archive confirmation.
     chans: Option<ChanDlg>,
+    /// Pinned and saved messages: saved ids, the two list windows, requests in flight.
+    pins: PinState,
     confirm_chan: Option<ChanConfirm>,
     /// Files dropped on the window, waiting to be sent with the next message in this channel: path, name, size.
     attachments: Vec<(std::path::PathBuf, String, u64)>,
@@ -1452,6 +1536,7 @@ impl App {
             picker: None,
             search: None,
             chans: None,
+            pins: PinState::default(),
             confirm_chan: None,
             attachments: Vec::new(),
             attach_stash: HashMap::new(),
@@ -1540,6 +1625,7 @@ impl App {
         self.picker = None;
         self.search = None;
         self.chans = None;
+        self.pins = PinState::default();
         self.confirm_chan = None;
         self.attachments.clear();
         self.attach_stash.clear();
@@ -1830,6 +1916,7 @@ impl App {
         self.picker = None;
         self.search = None;
         self.chans = None;
+        self.pins.close_lists();
         self.confirm_chan = None;
         self.attachments.clear();
         self.attach_stash.clear();
@@ -1878,6 +1965,7 @@ impl App {
         self.edit_backup.clear();
         self.deleted.clear();
         self.picker = None;
+        self.pins.close_lists();
         self.counted_replies.clear();
         self.comp = None;
         if let Some(cur) = self.current.take() {
@@ -2222,14 +2310,18 @@ impl App {
                     self.video_len.insert(id, ms);
                 }
                 Evt::PostEdited(p) => {
-                    self.edit_backup.remove(&p.id); // confirmed
+                    // confirmed: only by an event that carries the text we hold (a pin echo of the old text, while my edit is in flight, is not)
+                    if self.posts.iter().chain(self.thread.iter().flat_map(|t| t.posts.iter())).find(|x| x.id == p.id).is_none_or(|x| x.message == p.message) {
+                        self.edit_backup.remove(&p.id);
+                    }
                     // someone else changed the message that is open in the editor: say so, the user's text is kept
                     let others_edit = self.editing.borrow().as_ref().is_some_and(|(id, ..)| *id == p.id) && self.posts.iter().chain(self.thread.iter().flat_map(|t| t.posts.iter())).any(|x| x.id == p.id && x.edit_at != p.edit_at && x.message != p.message);
                     if others_edit {
                         self.status = "This message was changed by someone else while you were editing it; saving will replace their change.".into();
                     }
-                    let in_channel = apply_edit(&mut self.posts, &p);
-                    let in_thread = self.thread.as_mut().is_some_and(|t| apply_edit(&mut t.posts, &p));
+                    let locked = self.pin_busy(&p.id);
+                    let in_channel = apply_edit(&mut self.posts, &p, locked);
+                    let in_thread = self.thread.as_mut().is_some_and(|t| apply_edit(&mut t.posts, &p, locked));
                     if in_channel || in_thread {
                         self.row_heights.remove(&p.id);
                     }
@@ -2355,6 +2447,7 @@ impl App {
                     self.logged_in = true;
                     self.status.clear();
                     self.teams = t;
+                    self.load_flags();
                     if !self.teams.is_empty() {
                         self.select_team(0);
                     }
@@ -2464,6 +2557,11 @@ impl App {
                         }
                     }
                 }
+                Evt::PinResult { id, pin, error } => self.on_pin_result(id, pin, error),
+                Evt::FlagResult { id, on, error } => self.on_flag_result(id, on, error),
+                Evt::PinnedList { channel, result } => self.on_pinned_list(channel, result),
+                Evt::SavedList { team, result } => self.on_saved_list(team, result),
+                Evt::Flags(r) => self.on_flags(r),
                 Evt::Browse { team, term, result } => self.on_browse(team, term, result),
                 Evt::ChanDone { team, act, id, result } => self.on_chan_done(team, act, id, result),
                 Evt::Dm(c) => {
@@ -2586,12 +2684,15 @@ impl App {
         if !self.logged_in {
             return self.login_screen(ui);
         }
-        let other_modal = self.picker.is_some() || self.viewer.is_some() || self.confirm_delete.is_some() || self.chan_modal() || self.player.is_some();
+        let other_modal = self.picker.is_some() || self.viewer.is_some() || self.confirm_delete.is_some() || self.chan_modal() || self.player.is_some() || self.pins_modal();
         if !other_modal && self.switcher.is_none() && self.search.is_none() && !self.teams.is_empty() && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::F)) {
             self.search = Some(PostSearch::default());
         }
         if !other_modal && self.switcher.is_none() && self.search.is_none() && !self.teams.is_empty() && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::L)) {
             self.open_chans();
+        }
+        if !other_modal && self.switcher.is_none() && self.search.is_none() && !self.teams.is_empty() && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::S)) {
+            self.open_saved();
         }
         let other_modal = other_modal || self.search.is_some() || self.chan_modal();
         if !other_modal && self.switcher.is_none() {
@@ -2622,6 +2723,8 @@ impl App {
         let mut sign_out = false;
         let mut toggle_alerts = false;
         let mut open_chans = false;
+        let mut open_pinned = false;
+        let mut open_saved = false;
         let mut ask_leave: Option<bool> = None;
         let mut pick_channel = None;
 
@@ -2667,6 +2770,14 @@ impl App {
                 let browse = egui::Button::new(RichText::new("Browse channels…  +").color(FAINT).size(13.0)).fill(GROUND).stroke(Stroke::new(1.0, BORDER)).min_size(vec2(ui.available_width() - 12.0, 30.0));
                 if ui.add(browse).on_hover_text("Join, create or start a group message (Ctrl/Cmd+Shift+L)").clicked() {
                     open_chans = true;
+                }
+            });
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                ui.add_space(12.0);
+                let saved = egui::Button::new(RichText::new("Saved messages").color(FAINT).size(13.0)).fill(GROUND).stroke(Stroke::new(1.0, BORDER)).min_size(vec2(ui.available_width() - 12.0, 30.0));
+                if ui.add(saved).on_hover_text("Messages you saved (Ctrl/Cmd+Shift+S)").clicked() {
+                    open_saved = true;
                 }
             });
             let (unreads, chans, dms) = self.sidebar_lists();
@@ -2754,7 +2865,7 @@ impl App {
         let mut close_thread = false;
         let mut load_older = false;
         let mut reply: Option<(String, String, String)> = None;
-        let sw_open = self.switcher.is_some() || self.viewer.is_some() || self.confirm_delete.is_some() || self.picker.is_some() || self.search.is_some() || self.chan_modal() || self.player.is_some();
+        let sw_open = self.switcher.is_some() || self.viewer.is_some() || self.confirm_delete.is_some() || self.picker.is_some() || self.search.is_some() || self.chan_modal() || self.player.is_some() || self.pins_modal();
         let any_modal = sw_open;
         let me_id = self.my_id().to_string();
         let chan_label = self.thread.as_ref().and_then(|th| self.channels.iter().find(|c| c.id == th.channel)).map(|c| format!("# {}", self.label(c))).unwrap_or_default();
@@ -2789,7 +2900,7 @@ impl App {
                 });
                 egui::ScrollArea::vertical().id_salt("thread_scroll").stick_to_bottom(true).auto_shrink(false).show(ui, |ui| {
                     egui::Frame::new().inner_margin(Margin::symmetric(18, 12)).show(ui, |ui| {
-                        let view = PostView { names: &self.names, me: &me_id, md: &self.md, prepared: &self.prepared, avatars: &self.avatars, want_avatars: &self.want_avatars, files: &self.files, want_files: &self.want_files, video_len: &self.video_len, video_ok: self.video_ok, seen_files: &self.seen_files, editing: &self.editing, modal_open: sw_open };
+                        let view = PostView { names: &self.names, me: &me_id, md: &self.md, prepared: &self.prepared, avatars: &self.avatars, want_avatars: &self.want_avatars, files: &self.files, want_files: &self.want_files, video_len: &self.video_len, video_ok: self.video_ok, seen_files: &self.seen_files, editing: &self.editing, flags: &self.pins.flags, modal_open: sw_open };
                         let mut prev: Option<&Post> = None;
                         for p in th.posts.iter().filter(|p| !p.is_system()) {
                             let grouped = prev.is_some_and(|q| q.user_id == p.user_id && p.create_at.saturating_sub(q.create_at) < 300_000);
@@ -2816,16 +2927,19 @@ impl App {
                     ui.label(RichText::new(title.as_deref().unwrap_or("matterless")).size(16.0).strong());
                     ui.add_space(6.0);
                     ui.label(RichText::new(&purpose).size(13.0).color(FAINT));
-                    if leavable.is_some() {
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if leavable.is_some() {
                             if ui.button("Archive").on_hover_text("Archive this channel for everyone").clicked() {
                                 ask_leave = Some(true);
                             }
                             if ui.button("Leave").on_hover_text("Leave this channel").clicked() {
                                 ask_leave = Some(false);
                             }
-                        });
-                    }
+                        }
+                        if cur.is_some() && ui.button("Pinned").on_hover_text("Pinned messages in this channel").clicked() {
+                            open_pinned = true;
+                        }
+                    });
                 });
             });
 
@@ -3004,7 +3118,7 @@ impl App {
                 ui.centered_and_justified(|ui| ui.label(RichText::new("Pick a channel to start").size(18.0).color(MUTED)));
                 return;
             }
-            let view = PostView { names: &self.names, me: self.me.as_ref().map_or("", |m| m.id.as_str()), md: &self.md, prepared: &self.prepared, avatars: &self.avatars, want_avatars: &self.want_avatars, files: &self.files, want_files: &self.want_files, video_len: &self.video_len, video_ok: self.video_ok, seen_files: &self.seen_files, editing: &self.editing, modal_open: self.switcher.is_some() || self.viewer.is_some() || self.confirm_delete.is_some() || self.picker.is_some() || self.search.is_some() || self.chan_modal() || self.player.is_some() };
+            let view = PostView { names: &self.names, me: self.me.as_ref().map_or("", |m| m.id.as_str()), md: &self.md, prepared: &self.prepared, avatars: &self.avatars, want_avatars: &self.want_avatars, files: &self.files, want_files: &self.want_files, video_len: &self.video_len, video_ok: self.video_ok, seen_files: &self.seen_files, editing: &self.editing, flags: &self.pins.flags, modal_open: self.switcher.is_some() || self.viewer.is_some() || self.confirm_delete.is_some() || self.picker.is_some() || self.search.is_some() || self.chan_modal() || self.pins_modal() || self.player.is_some() };
             egui::ScrollArea::vertical().id_salt("channel_scroll").stick_to_bottom(true).auto_shrink(false).show(ui, |ui| {
                 if self.more_history {
                     ui.vertical_centered(|ui| {
@@ -3074,6 +3188,12 @@ impl App {
             }
             if let Some(post) = a.pick_reaction {
                 self.picker = Some((post, String::new(), true));
+            }
+            if let Some(post) = a.pin {
+                self.toggle_pin(post);
+            }
+            if let Some(post) = a.save {
+                self.toggle_save(post);
             }
         }
         if load_older
@@ -3151,6 +3271,12 @@ impl App {
         if open_chans {
             self.open_chans();
         }
+        if open_pinned {
+            self.open_pinned();
+        }
+        if open_saved {
+            self.open_saved();
+        }
         if let (Some(archive), Some((id, name, private))) = (ask_leave, leavable) {
             self.ask_leave(id, name, private, archive);
         }
@@ -3173,6 +3299,7 @@ impl App {
         self.switcher_ui(ui);
         self.search_ui(ui);
         self.chans_ui(ui);
+        self.pins_ui(ui);
     }
 }
 
@@ -3300,10 +3427,10 @@ mod tests {
         edited.message = "changed".into();
         edited.edit_at = 99;
         edited.reply_count = 0; // the server copy may lack what we hold
-        assert!(apply_edit(&mut posts, &edited));
-        assert!(apply_edit(&mut posts, &edited)); // our own request and the live echo: same result
+        assert!(apply_edit(&mut posts, &edited, false));
+        assert!(apply_edit(&mut posts, &edited, false)); // our own request and the live echo: same result
         assert_eq!((posts[0].message.as_str(), posts[0].edit_at, posts[0].reply_count), ("changed", 99, 4));
-        assert!(!apply_edit(&mut posts, &post("zzz", "", 5))); // not in this list
+        assert!(!apply_edit(&mut posts, &post("zzz", "", 5), false)); // not in this list
         assert!(apply_delete(&mut posts, "b"));
         assert!(!apply_delete(&mut posts, "b"));
         assert!(apply_delete(&mut posts, "a")); // a deleted root takes its replies with it
