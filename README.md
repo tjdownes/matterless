@@ -24,6 +24,8 @@ To run it as a normal Mac app (own icon and name in the Dock; Apple silicon with
 tools/bundle-macos.sh && open target/bundle/matterless.app
 ```
 
+The bundle claims the `mattermost://` scheme for every such link on that Mac (the official Mattermost Desktop uses it too). To undo it, set another default app for the scheme (for example `duti -s <bundle id> mattermost`) or delete the app; see [docs/help.md](docs/help.md).
+
 Other commands:
 
 ```bash
@@ -86,7 +88,7 @@ To see the real layout without a server, run the demo and take a picture of it: 
 | `src/text.rs` | Hostile text: removes reordering and hidden characters from names and messages, keeping emoji joiners |
 | `src/drafts.rs` | Drafts kept per channel and thread between switches and restarts (app side; the rules are in `store.rs`) |
 | `src/linkguard.rs` | `@mention` and `~channel` clicks, and the question before opening a link that shows another address than where it goes |
-| `tools/bundle-macos.sh` | Builds the macOS app bundle (icon, bundle id, helper inside) |
+| `tools/bundle-macos.sh` | Builds the macOS app bundle (icon, bundle id, helper inside; the build user's home path is removed from the binary) |
 | `src/about.rs` | The logo inside the app (window icon, login screen) and the About window with the legal notices |
 | `src/custom_status.rs` | Custom status (emoji, text, clear-after) and timed Do Not Disturb: parsing `props.customStatus`, expiry, end times, request bodies, the status dialog |
 | `src/custom_emoji.rs` | The server's custom emoji: list, on-demand pictures with a bounded cache, name search |
