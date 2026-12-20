@@ -4,6 +4,10 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+### Added (pinned and saved messages)
+- **Pin** / **Unpin** and **Save** / **Unsave** on messages, with "Pinned" and "Saved" markers; the server's reason is shown if it refuses, and the change is undone. Live pins by others show at once and never mark a message "(edited)".
+- **Pinned** in the channel's top bar lists the channel's pinned messages; **Saved messages** in the sidebar (Ctrl/Cmd+Shift+S) lists yours.
+
 ### Added (window memory)
 - The window opens at the size and position you left it. Only window geometry is stored.
 
