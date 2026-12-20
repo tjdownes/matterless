@@ -5,6 +5,7 @@
 //! module is a child of the crate root, so it can reach `App`'s private fields).
 
 use super::*;
+use crate::savedlist::{self, Age, Filters, KEEP_MAX, PAGE, QUERY_CHARS, Sort};
 
 /// The first line of a message for a list: at most 400 characters read, whitespace collapsed, cleaned, 160 characters shown. Never markdown.
 pub fn one_line(message: &str) -> String {
@@ -27,13 +28,78 @@ fn merge_flags(flags: &mut HashSet<String>, touched: &HashSet<String>, ids: impl
     flags.len() != before
 }
 
-/// A list window (pinned messages of a channel, or my saved messages).
+enum Load {
+    Loading,
+    Failed(String),
+    Ready,
+}
+
+/// One cached filter answer: the inputs it was made for, the rows (indexes into `posts`) and what the pickers offer.
+struct Cache {
+    key: (Filters, u64, usize),
+    rows: Vec<usize>,
+    /// Posts that belong in the window at all (before the filters), for "12 of 47".
+    total: usize,
+    channels: Vec<(String, String)>,
+    people: Vec<(String, String)>,
+}
+
+/// A list window (pinned messages of a channel, or my saved messages): the loaded posts, the filters and what the list remembers between frames.
 pub struct ListDlg {
     /// The channel (pinned) or team (saved) the answer must be for.
     key: String,
     title: String,
-    rows: Option<Result<Vec<SearchRow>, String>>,
+    saved: bool,
+    posts: Vec<Post>,
+    load: Load,
+    /// The next page to ask for, whether a request is in flight, whether the server has more, and the last paging problem.
+    next_page: u32,
+    asking: bool,
+    more: bool,
+    note: String,
+    f: Filters,
+    /// Changes when `posts` does (a filter answer older than this is redone).
+    rev: u64,
+    cache: Option<Cache>,
+    sel: Option<String>,
+    scroll_to: bool,
+    /// Measured row heights by post id (rows differ in height, and only the ones in view are drawn), for the width they were measured at.
+    heights: HashMap<String, f32>,
+    width: f32,
+    offset: f32,
+    view_h: f32,
+    focus_search: bool,
+    /// The message I just unsaved here, so one click brings it back.
+    undo: Option<String>,
 }
+
+impl ListDlg {
+    fn new(key: String, title: String, saved: bool) -> Self {
+        ListDlg { key, title, saved, posts: vec![], load: Load::Loading, next_page: 0, asking: true, more: false, note: String::new(), f: Filters::default(), rev: 0, cache: None, sel: None, scroll_to: false, heights: HashMap::new(), width: 0.0, offset: 0.0, view_h: 0.0, focus_search: true, undo: None }
+    }
+}
+
+/// What the window asked for this frame.
+enum Act {
+    Jump(String),
+    /// Open the thread of this post (its id, channel, root).
+    Thread(String, String, String),
+    Unsave(String),
+    Undo,
+    More,
+    Retry,
+}
+
+#[derive(Default)]
+struct Out {
+    act: Option<Act>,
+    actions: Vec<PostAction>,
+    ask: Vec<String>,
+    status: Option<&'static str>,
+}
+
+/// Row height before it has been measured, the gap between rows, and the width of the pickers' labels.
+const EST_ROW: f32 = 130.0;
 
 /// Everything about pinned and saved messages that lives for one session.
 #[derive(Default)]
@@ -48,12 +114,37 @@ pub struct PinState {
     busy: HashSet<String>,
     pinned: Option<ListDlg>,
     saved: Option<ListDlg>,
+    /// Changes when a saved mark does (the Saved window shows only posts that are still marked).
+    rev: u64,
 }
 
 impl PinState {
     pub fn close_lists(&mut self) {
         self.pinned = None;
         self.saved = None;
+    }
+
+    /// A live edit: the open windows show the new text (and a post unpinned elsewhere leaves the Pinned window).
+    pub fn live_edit(&mut self, p: &Post) {
+        let locked = self.busy.contains(&format!("pin:{}", p.id));
+        for d in [self.pinned.as_mut(), self.saved.as_mut()].into_iter().flatten() {
+            let was_pinned = d.posts.iter().find(|x| x.id == p.id).is_some_and(|x| x.is_pinned);
+            if apply_edit(&mut d.posts, p, locked) {
+                if !d.saved && was_pinned && !p.is_pinned && !locked {
+                    d.posts.retain(|x| x.id != p.id);
+                }
+                d.rev += 1;
+                d.heights.remove(&p.id);
+            }
+        }
+    }
+
+    pub fn live_delete(&mut self, id: &str) {
+        for d in [self.pinned.as_mut(), self.saved.as_mut()].into_iter().flatten() {
+            if apply_delete(&mut d.posts, id) {
+                d.rev += 1;
+            }
+        }
     }
 }
 
@@ -121,6 +212,7 @@ impl App {
             self.pins.flags.remove(&id);
         }
         self.row_heights.remove(&id);
+        self.pins.rev += 1;
         self.cmd(Cmd::Flag { me, id, on });
     }
 
@@ -129,21 +221,14 @@ impl App {
             return;
         }
         self.row_heights.remove(&id);
-        match error {
-            Some(e) => {
-                if on {
-                    self.pins.flags.remove(&id);
-                } else {
-                    self.pins.flags.insert(id);
-                }
-                self.status = format!("Could not {} the message: {}", if on { "save" } else { "unsave" }, clean_to(&e, 200));
+        self.pins.rev += 1;
+        if let Some(e) = error {
+            if on {
+                self.pins.flags.remove(&id);
+            } else {
+                self.pins.flags.insert(id);
             }
-            None if !on => {
-                if let Some(Ok(rows)) = self.pins.saved.as_mut().and_then(|d| d.rows.as_mut()) {
-                    rows.retain(|r| r.post_id != id); // gone from the open list too
-                }
-            }
-            None => {}
+            self.status = format!("Could not {} the message: {}", if on { "save" } else { "unsave" }, clean_to(&e, 200));
         }
     }
 
@@ -154,127 +239,386 @@ impl App {
         if let Ok(ids) = result {
             self.pins.flags_loaded = true;
             merge_flags(&mut self.pins.flags, &self.pins.touched, ids);
+            self.pins.rev += 1;
             self.row_heights.clear(); // markers may have appeared
         }
-    }
-
-    /// A list row from a post, prepared once when the answer arrives.
-    fn list_row(&self, p: Post) -> SearchRow {
-        SearchRow {
-            channel: self.channels.iter().find(|c| c.id == p.channel_id).map(|c| clean_name(&self.label(c))),
-            when: when(p.create_at).map(|d| crate::settings::format_date_time(&d, self.settings.is_12h(&self.lang), true)).unwrap_or_default(),
-            text: one_line(&p.message),
-            marks: Vec::new(),
-            post_id: p.id,
-            user_id: p.user_id,
-        }
-    }
-
-    fn list_rows(&mut self, posts: Vec<Post>) -> Vec<SearchRow> {
-        let rows: Vec<SearchRow> = posts.into_iter().map(|p| self.list_row(p)).collect();
-        for id in rows.iter().map(|r| r.user_id.clone()).collect::<Vec<_>>() {
-            self.lookup(&id);
-        }
-        rows
     }
 
     /// The pinned messages of the current channel (button in the channel's top bar).
     pub fn open_pinned(&mut self) {
         let Some(channel) = self.current.clone() else { return };
         let title = self.channels.iter().find(|c| c.id == channel).map_or_else(|| "this channel".to_string(), |c| clean_name(&self.label(c)));
-        self.pins.pinned = Some(ListDlg { key: channel.clone(), title: format!("Pinned in {title}"), rows: None });
+        self.pins.pinned = Some(ListDlg::new(channel.clone(), format!("Pinned in {title}"), false));
         self.cmd(Cmd::PinnedList(channel));
     }
 
     /// My saved messages (sidebar button, Ctrl/Cmd+Shift+S).
     pub fn open_saved(&mut self) {
         let Some(team) = self.team_id().map(str::to_string) else { return };
-        self.pins.saved = Some(ListDlg { key: team.clone(), title: "Saved messages".into(), rows: None });
+        self.pins.saved = Some(ListDlg::new(team.clone(), "Saved messages".into(), true));
         self.load_flags();
-        self.cmd(Cmd::SavedList(team));
+        self.cmd(Cmd::SavedList { team, page: 0 });
+    }
+
+    /// Ask again for the first page (after a failure), or for the next one.
+    fn ask_more(&mut self, saved: bool) {
+        let Some(d) = (if saved { self.pins.saved.as_mut() } else { self.pins.pinned.as_mut() }) else { return };
+        if d.asking {
+            return;
+        }
+        d.asking = true;
+        d.note.clear();
+        if matches!(d.load, Load::Failed(_)) {
+            d.load = Load::Loading;
+        }
+        let (key, page) = (d.key.clone(), d.next_page);
+        self.cmd(if saved { Cmd::SavedList { team: key, page } } else { Cmd::PinnedList(key) });
     }
 
     pub fn on_pinned_list(&mut self, channel: String, result: Result<Vec<Post>, String>) {
-        if !self.pins.pinned.as_ref().is_some_and(|d| d.key == channel) {
-            return; // another channel, or the window was closed
-        }
-        let rows = result.map(|p| self.list_rows(p)).map_err(|e| clean_to(&e, 200));
-        if let Some(d) = self.pins.pinned.as_mut() {
-            d.rows = Some(rows);
+        let Some(d) = self.pins.pinned.as_mut().filter(|d| d.key == channel && d.asking) else { return };
+        d.asking = false;
+        match result {
+            Ok(posts) => {
+                savedlist::append(&mut d.posts, posts);
+                d.load = Load::Ready;
+                d.rev += 1;
+            }
+            Err(e) => d.load = Load::Failed(clean_to(&e, 200)),
         }
     }
 
-    pub fn on_saved_list(&mut self, team: String, result: Result<Vec<Post>, String>) {
-        if !self.pins.saved.as_ref().is_some_and(|d| d.key == team) {
+    pub fn on_saved_list(&mut self, team: String, page: u32, result: Result<Vec<Post>, String>) {
+        let Some(d) = self.pins.saved.as_mut().filter(|d| d.key == team && d.asking && d.next_page == page) else { return };
+        d.asking = false;
+        match result {
+            Ok(posts) => {
+                let (full, before) = (posts.len() >= PAGE, d.posts.len());
+                let added = savedlist::append(&mut d.posts, posts);
+                // so the markers agree with this list
+                merge_flags(&mut self.pins.flags, &self.pins.touched, d.posts[before..].iter().map(|p| p.id.clone()));
+                d.next_page += 1;
+                d.more = full && added > 0 && d.posts.len() < KEEP_MAX;
+                d.load = Load::Ready;
+                d.rev += 1;
+            }
+            Err(e) if page == 0 => d.load = Load::Failed(clean_to(&e, 200)),
+            Err(e) => d.note = format!("Could not load more: {}", clean_to(&e, 200)),
+        }
+    }
+
+    /// Bring the filtered rows up to date. Redone only when the filters, the posts, the saved marks or the known names changed.
+    fn refresh(&self, d: &mut ListDlg) {
+        let key = (d.f.clone(), d.rev.wrapping_add(self.pins.rev), self.names.len());
+        if d.cache.as_ref().is_some_and(|c| c.key == key) {
             return;
         }
-        if let Ok(posts) = &result {
-            merge_flags(&mut self.pins.flags, &self.pins.touched, posts.iter().map(|p| p.id.clone())); // so the markers agree with this list
+        let chans: HashMap<&str, String> = self.channels.iter().map(|c| (c.id.as_str(), clean_name(&self.label(c)))).collect();
+        let author = |p: &Post| self.names.get(&p.user_id).map(|n| clean_name(n)).unwrap_or_default();
+        let channel = |p: &Post| chans.get(p.channel_id.as_str()).cloned().unwrap_or_default();
+        let (saved, flags) = (d.saved, &self.pins.flags);
+        let keep = |p: &Post| !saved || flags.contains(&p.id);
+        let rows = savedlist::select(&d.posts, &d.f, Local::now().timestamp_millis(), |p| (author(p), channel(p)), keep);
+        let mut channels = std::collections::BTreeMap::new();
+        let mut people = std::collections::BTreeMap::new();
+        let mut total = 0;
+        for p in d.posts.iter().filter(|p| keep(p)) {
+            total += 1;
+            if channels.len() < 100 {
+                channels.entry((channel(p).to_lowercase(), p.channel_id.clone())).or_insert_with(|| channel(p));
+            }
+            if people.len() < 100 && self.names.contains_key(&p.user_id) {
+                people.entry((author(p).to_lowercase(), p.user_id.clone())).or_insert_with(|| author(p));
+            }
         }
-        let rows = result.map(|p| self.list_rows(p)).map_err(|e| clean_to(&e, 200));
-        if let Some(d) = self.pins.saved.as_mut() {
-            d.rows = Some(rows);
+        let list = |m: std::collections::BTreeMap<(String, String), String>, other: &str| m.into_iter().map(|((_, id), l)| (id, if l.is_empty() { other.to_string() } else { l })).collect();
+        d.cache = Some(Cache { key, rows, total, channels: list(channels, "another channel"), people: list(people, "someone") });
+    }
+
+    /// The view the messages are drawn with (the same as the main list, without in-place video and with the keys left to the window).
+    fn list_view(&self) -> PostView<'_> {
+        PostView { twelve: self.settings.is_12h(&self.lang), always_time: self.settings.always_timestamps, names: &self.names, me: self.me.as_ref().map_or("", |m| m.id.as_str()), md: &self.md, prepared: &self.prepared, known: &self.known, known_gen: self.known_gen, guard: &self.guard, avatars: &self.avatars, want_avatars: &self.want_avatars, files: &self.files, want_files: &self.want_files, now: self.now, video_len: &self.video_len, video_ok: self.video_ok, seen_files: &self.seen_files, previews: &self.preview_ok, custom: &self.custom, editing: &self.editing, flags: &self.pins.flags, recent: &self.recent_top, modal_open: true, permalink: permalink::parts(&self.server, self.teams.get(self.team)), reveal: None, inline_ok: false, inline: None }
+    }
+
+    /// Draw the pinned and saved windows. Returns the picture and the video a click asked to open (the caller shows them above this window).
+    pub fn pins_ui(&mut self, ui: &mut egui::Ui) -> (Option<FileInfo>, Option<FileInfo>) {
+        let mut media = (None, None);
+        for saved in [false, true] {
+            let Some(mut d) = (if saved { self.pins.saved.take() } else { self.pins.pinned.take() }) else { continue };
+            self.refresh(&mut d);
+            let mut out = Out::default();
+            let title = d.title.clone();
+            let (closed, _) = settings::shell_sized(ui, if saved { "saved-list" } else { "pinned-list" }, &title, egui::vec2(1000.0, 760.0), |ui, _| self.panel(ui, &mut d, &mut out));
+            for id in std::mem::take(&mut out.ask) {
+                self.lookup(&id);
+            }
+            if let Some(s) = out.status {
+                self.status = s.into();
+            }
+            let mut keep_open = !closed;
+            let mut act = out.act.take();
+            for a in out.actions {
+                if a.image.is_some() || a.video.is_some() {
+                    media = (a.image, a.video);
+                }
+                if let Some((id, name, open)) = a.file {
+                    self.file_action(&id, &name, open);
+                }
+                if let Some(root) = a.thread {
+                    act = d.posts.iter().find(|p| thread_root(p) == root).map(|p| Act::Thread(p.id.clone(), p.channel_id.clone(), root));
+                }
+                if let Some(id) = a.save {
+                    d.undo = (saved && self.pins.flags.contains(&id)).then(|| id.clone());
+                    self.toggle_save(id);
+                }
+                if let Some(id) = a.pin {
+                    self.toggle_pin(id);
+                }
+                if let Some(id) = a.profile {
+                    self.open_profile(id);
+                }
+            }
+            match act {
+                Some(Act::Jump(id)) => {
+                    keep_open = false;
+                    self.jump_to(id);
+                }
+                Some(Act::Thread(post, channel, root)) => {
+                    keep_open = false;
+                    if self.current.as_deref() == Some(channel.as_str()) {
+                        self.open_thread(root);
+                    } else {
+                        self.jump_to(post); // another channel: show the message there
+                    }
+                }
+                Some(Act::Unsave(id)) => {
+                    d.undo = Some(id.clone());
+                    self.toggle_save(id);
+                }
+                Some(Act::Undo) => {
+                    if let Some(id) = d.undo.take() {
+                        self.toggle_save(id);
+                    }
+                }
+                Some(Act::More | Act::Retry) if keep_open => {
+                    let slot = if saved { &mut self.pins.saved } else { &mut self.pins.pinned };
+                    *slot = Some(d);
+                    self.ask_more(saved);
+                    continue;
+                }
+                Some(Act::More | Act::Retry) => {}
+                None => {}
+            }
+            if keep_open {
+                if saved { self.pins.saved = Some(d) } else { self.pins.pinned = Some(d) }
+            }
+        }
+        media
+    }
+
+    /// The inside of one window: search and filters on top, the messages, then the hints and paging.
+    fn panel(&self, ui: &mut egui::Ui, d: &mut ListDlg, out: &mut Out) {
+        let search_id = ui.make_persistent_id("list-search");
+        let focused = ui.memory(|m| m.focused());
+        let nothing_focused = focused.is_none();
+        let keys_free = nothing_focused || focused == Some(search_id);
+        let cmd_f = ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::F));
+        let Some(cache) = d.cache.take() else { return };
+        let rows = cache.rows.clone();
+        let ready = matches!(d.load, Load::Ready);
+        // keys: Up and Down choose, Enter jumps, Delete takes a message out of Saved
+        if ready && keys_free && !rows.is_empty() {
+            let (dn, up, go, del) = ui.input_mut(|i| (i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown), i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp), i.consume_key(egui::Modifiers::NONE, egui::Key::Enter), nothing_focused && (i.consume_key(egui::Modifiers::NONE, egui::Key::Delete) || i.consume_key(egui::Modifiers::NONE, egui::Key::Backspace))));
+            let pos = d.sel.as_ref().and_then(|s| rows.iter().position(|&i| d.posts[i].id == *s));
+            let step = dn as i32 - up as i32;
+            if step != 0 {
+                let to = pos.map_or(0, |p| (p as i32 + step).clamp(0, rows.len() as i32 - 1) as usize);
+                if pos != Some(to) {
+                    d.sel = Some(d.posts[rows[to]].id.clone());
+                    d.scroll_to = true;
+                }
+            }
+            if let Some(id) = pos.map(|p| d.posts[rows[p]].id.clone()) {
+                if go {
+                    out.act = Some(Act::Jump(id));
+                } else if del && d.saved {
+                    out.act = Some(Act::Unsave(id));
+                }
+            }
+        }
+        ui.vertical(|ui| {
+            ui.horizontal(|ui| {
+                let more = if d.more { "+" } else { "" };
+                let count = format!("{} of {}{more}", rows.len(), cache.total);
+                let w = (ui.available_width() - 110.0).max(120.0);
+                let r = ui.add(egui::TextEdit::singleline(&mut d.f.query).id(search_id).hint_text("Search text, people, channels, file names").char_limit(QUERY_CHARS).desired_width(w));
+                if std::mem::take(&mut d.focus_search) || cmd_f {
+                    r.request_focus();
+                }
+                ui.label(RichText::new(count).color(pal().faint));
+            });
+            ui.horizontal_wrapped(|ui| {
+                let pick = |ui: &mut egui::Ui, name: &str, any: &str, cur: &mut String, opts: &[(String, String)]| {
+                    let shown = opts.iter().find(|o| o.0 == *cur).map_or(any, |o| o.1.as_str());
+                    egui::ComboBox::from_id_salt(name).selected_text(format!("{name}: {}", clean_to(shown, 24))).show_ui(ui, |ui| {
+                        ui.selectable_value(cur, String::new(), any);
+                        for (id, label) in opts {
+                            ui.selectable_value(cur, id.clone(), clean_to(label, 40));
+                        }
+                    });
+                };
+                if d.saved {
+                    pick(ui, "Channel", "Any channel", &mut d.f.channel, &cache.channels);
+                }
+                pick(ui, "From", "Anyone", &mut d.f.author, &cache.people);
+                for (name, flag) in [("Files", &mut d.f.file), ("Pictures", &mut d.f.image), ("Videos", &mut d.f.video), ("Links", &mut d.f.link)] {
+                    if ui.selectable_label(*flag, name).on_hover_text(format!("Only messages with {}", name.to_lowercase())).clicked() {
+                        *flag = !*flag;
+                    }
+                }
+                egui::ComboBox::from_id_salt("Date").selected_text(Age::ALL.iter().find(|a| a.0 == d.f.age).map_or("", |a| a.1)).show_ui(ui, |ui| {
+                    for (age, name) in Age::ALL {
+                        ui.selectable_value(&mut d.f.age, age, name);
+                    }
+                });
+                egui::ComboBox::from_id_salt("Sort").selected_text(if d.f.sort == Sort::Newest { "Newest first" } else { "Oldest first" }).show_ui(ui, |ui| {
+                    ui.selectable_value(&mut d.f.sort, Sort::Newest, "Newest first");
+                    ui.selectable_value(&mut d.f.sort, Sort::Oldest, "Oldest first");
+                });
+                if d.f.active() && ui.button("Clear filters").clicked() {
+                    d.f.clear();
+                }
+            });
+            ui.separator();
+            let list_h = (ui.available_height() - 26.0).max(60.0);
+            match &d.load {
+                Load::Loading => {
+                    ui.label(RichText::new("Loading…").color(pal().faint));
+                }
+                Load::Failed(e) => {
+                    ui.label(RichText::new(format!("Could not load the list: {e}")).color(pal().error_soft));
+                    if ui.button("Try again").clicked() {
+                        out.act = Some(Act::Retry);
+                    }
+                }
+                Load::Ready if cache.total == 0 => {
+                    ui.label(RichText::new(if d.saved { "No saved messages. Hover a message and click Save." } else { "No pinned messages in this channel." }).color(pal().faint));
+                }
+                Load::Ready if rows.is_empty() => {
+                    let q = d.f.query.trim();
+                    ui.label(RichText::new(if q.is_empty() { "No messages match these filters.".to_string() } else { format!("No matches for \u{201c}{}\u{201d}.", clean_to(q, 60)) }).color(pal().faint));
+                    if d.more {
+                        ui.label(RichText::new("Only the messages loaded so far are searched. Use Load more below.").size(12.0).color(pal().faint));
+                    }
+                    if ui.button("Clear filters").clicked() {
+                        d.f.clear();
+                    }
+                }
+                Load::Ready => self.list(ui, list_h, d, &rows, out),
+            }
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                let hint = if d.saved { "Up/Down choose, Enter jump, Delete unsave, Cmd+F search, Esc close" } else { "Up/Down choose, Enter jump, Cmd+F search, Esc close" };
+                ui.label(RichText::new(hint).size(12.0).color(pal().faint));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if d.more && ui.add_enabled(!d.asking, egui::Button::new("Load more")).clicked() {
+                        out.act = Some(Act::More);
+                    }
+                    if d.posts.len() >= KEEP_MAX {
+                        ui.label(RichText::new(format!("Newest {KEEP_MAX} only")).size(12.0).color(pal().faint));
+                    }
+                    if !d.note.is_empty() {
+                        ui.label(RichText::new(&d.note).size(12.0).color(pal().error_soft));
+                    }
+                    if d.undo.is_some() && ui.button("Unsaved. Undo").clicked() {
+                        out.act = Some(Act::Undo);
+                    }
+                });
+            });
+        });
+        d.cache = Some(cache);
+    }
+
+    /// The scrolling list. Rows have different heights, so each one's height is remembered once drawn (a guess until then) and only the
+    /// rows in view are drawn: the cost of a frame does not grow with the number of saved messages.
+    fn list(&self, ui: &mut egui::Ui, height: f32, d: &mut ListDlg, rows: &[usize], out: &mut Out) {
+        let width = ui.available_width();
+        if (d.width - width).abs() > 1.0 {
+            d.heights.clear();
+            d.width = width;
+        }
+        let mut tops = Vec::with_capacity(rows.len() + 1);
+        let mut y = 0.0;
+        for &i in rows {
+            tops.push(y);
+            y += d.heights.get(&d.posts[i].id).copied().unwrap_or(EST_ROW);
+        }
+        tops.push(y);
+        let mut area = egui::ScrollArea::vertical().id_salt("list-scroll").auto_shrink([false, false]).max_height(height);
+        if std::mem::take(&mut d.scroll_to)
+            && let Some(at) = d.sel.as_ref().and_then(|s| rows.iter().position(|&i| d.posts[i].id == *s))
+        {
+            let (top, bottom) = (tops[at], tops[at + 1]);
+            if top < d.offset {
+                area = area.vertical_scroll_offset(top);
+            } else if bottom > d.offset + d.view_h {
+                area = area.vertical_scroll_offset((bottom - d.view_h).max(0.0));
+            }
+        }
+        let view = self.list_view();
+        let res = area.show_viewport(ui, |ui, vp| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            let first = tops.partition_point(|&t| t <= vp.min.y).saturating_sub(1);
+            let end = tops.partition_point(|&t| t < vp.max.y).clamp(first, rows.len());
+            ui.add_space(tops[first.min(rows.len())]);
+            for &i in &rows[first..end] {
+                let p = &d.posts[i];
+                let selected = d.sel.as_deref() == Some(p.id.as_str());
+                let y0 = ui.cursor().top();
+                let rect = self.post_row(ui, p, &view, selected, d.saved, out);
+                if ui.input(|i| i.pointer.primary_clicked()) && ui.rect_contains_pointer(rect) {
+                    d.sel = Some(p.id.clone());
+                }
+                d.heights.insert(p.id.clone(), ui.cursor().top() - y0);
+            }
+            ui.add_space((tops[rows.len()] - tops[end]).max(0.0));
+        });
+        d.offset = res.state.clamped_offset().y;
+        d.view_h = res.inner_rect.height();
+        if d.heights.len() > 4 * KEEP_MAX {
+            d.heights.clear(); // only ever holds posts that were drawn; this just bounds a long session
         }
     }
 
-    /// Draw the pinned and saved windows. A click on a message jumps to it in its channel and closes the window.
-    pub fn pins_ui(&mut self, ui: &mut egui::Ui) {
-        for saved in [false, true] {
-            let Some(dlg) = (if saved { self.pins.saved.take() } else { self.pins.pinned.take() }) else { continue };
-            let mut open: Option<String> = None;
-            let resp = egui::Modal::new(ui.make_persistent_id(if saved { "saved-list" } else { "pinned-list" }))
-                .frame(egui::Frame::new().fill(pal().panel).stroke(Stroke::new(1.0, pal().border_strong)).corner_radius(12).inner_margin(Margin::same(12)))
-                .show(ui.ctx(), |ui| {
-                    ui.set_width(620.0);
-                    let title = match &dlg.rows {
-                        Some(Ok(r)) if !saved => format!("{} ({})", dlg.title, r.len()),
-                        _ => dlg.title.clone(),
-                    };
-                    ui.label(RichText::new(title).strong().size(15.0));
-                    ui.separator();
-                    match &dlg.rows {
-                        None => {
-                            ui.label(RichText::new("Loading…").color(pal().faint));
-                        }
-                        Some(Err(e)) => {
-                            ui.label(RichText::new(format!("Could not load the list: {e}")).color(pal().error_soft));
-                        }
-                        Some(Ok(rows)) if rows.is_empty() => {
-                            ui.label(RichText::new(if saved { "No saved messages. Hover a message and click Save." } else { "No pinned messages in this channel." }).color(pal().faint));
-                        }
-                        Some(Ok(rows)) => {
-                            egui::ScrollArea::vertical().max_height(420.0).auto_shrink([false, true]).show(ui, |ui| {
-                                for p in rows {
-                                    let who = self.names.get(&p.user_id).map_or_else(|| "…".to_string(), |n| clean_name(n));
-                                    let head = format!("{}  ·  {who}  ·  {}", p.channel.as_deref().unwrap_or("another channel"), p.when);
-                                    let r = ui.scope(|ui| {
-                                        ui.label(RichText::new(&head).size(11.5).color(pal().faint));
-                                        ui.label(RichText::new(&p.text).size(13.5).color(pal().text));
-                                    });
-                                    let r = ui.interact(r.response.rect, ui.make_persistent_id(("list-hit", saved, &p.post_id)), Sense::click());
-                                    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{}: {}", clean_to(&head, 120), clean_to(&p.text, 160))));
-                                    if r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() && p.channel.is_some() {
-                                        open = Some(p.post_id.clone());
-                                    }
-                                    ui.separator();
-                                }
-                            });
-                        }
-                    }
-                    ui.label(RichText::new("Click a message to jump to it, Esc to close").size(12.0).color(pal().faint));
-                });
-            match open {
-                Some(id) => self.jump_to(id), // closes the window too: it was taken out above
-                None if !resp.should_close() => {
-                    if saved {
-                        self.pins.saved = Some(dlg);
-                    } else {
-                        self.pins.pinned = Some(dlg);
-                    }
+    /// One message with where it is from and what can be done with it. Returns its rectangle.
+    fn post_row(&self, ui: &mut egui::Ui, p: &Post, view: &PostView, selected: bool, saved: bool, out: &mut Out) -> egui::Rect {
+        let (fill, stroke) = if selected { (pal().raised, Stroke::new(1.5, pal().accent)) } else { (pal().panel, Stroke::new(1.0, pal().border)) };
+        let r = egui::Frame::new().fill(fill).stroke(stroke).corner_radius(8).inner_margin(Margin::same(8)).outer_margin(Margin::symmetric(0, 3)).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            let chan = self.channels.iter().find(|c| c.id == p.channel_id).map_or_else(|| "another channel".to_string(), |c| clean_name(&self.label(c)));
+            let time = when(p.create_at).map(|d| settings::format_date_time(&d, self.settings.is_12h(&self.lang), true)).unwrap_or_default();
+            ui.label(RichText::new(format!("{chan}  ·  {time}")).size(11.5).color(pal().faint));
+            out.actions.push(ui.push_id(("list-post", &p.id), |ui| draw_post(ui, p, false, view, &mut out.ask, true)).inner);
+            ui.horizontal(|ui| {
+                let link = |ui: &mut egui::Ui, text: &str, tip: &str| ui.add(egui::Button::new(RichText::new(text).size(12.0).color(pal().accent)).frame(false)).on_hover_text(tip).clicked();
+                if link(ui, "Jump to message", "Show it in its channel") {
+                    out.act = Some(Act::Jump(p.id.clone()));
                 }
-                None => {}
-            }
-        }
+                if (p.reply_count > 0 || !p.root_id.is_empty()) && link(ui, "Open thread", "Open its thread") {
+                    out.act = Some(Act::Thread(p.id.clone(), p.channel_id.clone(), thread_root(p).to_string()));
+                }
+                if let Some(url) = view.permalink.and_then(|(server, team)| permalink::link(server, team, &p.id))
+                    && link(ui, "Copy link", "Copy the link to this message")
+                {
+                    ui.ctx().copy_text(url);
+                    out.status = Some("Link copied.");
+                }
+                if saved && link(ui, "Unsave", "Take it out of your saved messages") {
+                    out.act = Some(Act::Unsave(p.id.clone()));
+                }
+            });
+        });
+        r.response.rect
     }
 }
 
