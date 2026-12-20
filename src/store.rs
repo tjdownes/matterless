@@ -201,6 +201,7 @@ thread_local! {
 
 /// Demo mode (`src/demo.rs`): the config is never read or written and nothing goes to the keychain. Per thread (the window's thread is the
 /// only one that matters: demo mode starts no worker), so a test that switches it on does not affect the others. One-way: no way to switch it off.
+/// shortcut: compiled into release builds too, but only `demo::Run::parse_env` calls it and that returns before it unless the `demo` feature is on.
 pub fn set_demo() {
     DEMO.set(true);
 }

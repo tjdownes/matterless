@@ -11,6 +11,11 @@ publish = false
 [workspace]
 members = ["video-helper", "url-handler"]
 
+[features]
+# The offline demo and the screenshot harness (MATTERLESS_DEMO, MATTERLESS_SCREENSHOT*, see docs/dev-screenshots.md). Off in release and bundle builds:
+# without it those variables do nothing. Always on in tests.
+demo = []
+
 [dependencies]
 url-handler = { path = "url-handler" } # macOS: links opened from outside the app (spec 056); the only crate with unsafe code
 cpal = "0.18.2" # sound output for the video player (Apache-2.0); no optional backends
@@ -55,3 +60,7 @@ wry = { version = "0.58.2", default-features = false, features = ["os-webview"] 
 # MIT OR Apache-2.0, licenses kept in the folder. Drop this when upstream draws the button itself.
 [patch.crates-io]
 egui_commonmark_backend = { path = "vendor/egui_commonmark_backend" }
+
+[profile.release]
+strip = true # symbols and debug info out of the binary (about 5 MB smaller)
+panic = "unwind" # explicit: the video helper and the worker threads rely on a panic not ending the whole process
