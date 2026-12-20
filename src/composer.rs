@@ -187,20 +187,28 @@ fn tip(gate: attach::Gate, has: bool) -> &'static str {
 pub fn show(ui: &mut egui::Ui, c: &mut Core) -> Out {
     let mut retry = None;
     let box_top = ui.cursor().top();
+    // the chip row and the file cards fold in and out like the formatting bar (see below): the list above never jumps by a row
+    let base = crate::motion::BASE;
     if let Some((caps, o)) = c.send.as_mut() {
-        crate::priority::chips(ui, caps, o);
+        let open = crate::motion::fade(ui.ctx(), c.id.with("chips_open"), o.is_set(), base);
+        crate::motion::collapse(ui, c.id.with("chips_h"), open, |ui| crate::priority::chips(ui, caps, o));
     }
-    if !c.atts.is_empty() {
-        match cards(ui, c.atts, c.compact) {
-            Some(CardAct::Remove(uid)) => {
-                if let Some(n) = c.atts.iter().position(|a| a.uid == uid) {
-                    attach::forget(&c.atts.remove(n).path);
-                }
-            }
-            Some(CardAct::Retry(uid)) => retry = Some(uid),
-            None => {}
+    let open = crate::motion::fade(ui.ctx(), c.id.with("cards_open"), !c.atts.is_empty(), base);
+    let mut act = None;
+    crate::motion::collapse(ui, c.id.with("cards_h"), open, |ui| {
+        if !c.atts.is_empty() {
+            act = cards(ui, c.atts, c.compact);
+            ui.add_space(6.0);
         }
-        ui.add_space(6.0);
+    });
+    match act {
+        Some(CardAct::Remove(uid)) => {
+            if let Some(n) = c.atts.iter().position(|a| a.uid == uid) {
+                attach::forget(&c.atts.remove(n).path);
+            }
+        }
+        Some(CardAct::Retry(uid)) => retry = Some(uid),
+        None => {}
     }
     if c.focused && !c.modal && c.format_on && !c.preview && let Some(k) = shortcut(ui) {
         apply_format(ui.ctx(), c.id, c.draft, k);

@@ -4,6 +4,10 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+### Fixes: priority button and jumping composer
+- The message-priority button opens its popover again (a click did nothing: the demo's "open it" override replaced egui's own click handling). Test: a simulated click opens it, Esc closes it.
+- Setting or clearing burn-on-read or a priority, and adding or removing file cards, no longer makes the message list jump: the chip row and the cards fold over 160 ms like the formatting bar (instant with Reduce motion). Test: real-window geometry, stuck to the bottom and scrolled up.
+
 ### Dialog design system (bead mtl-i6wm)
 - Every window that opens over the app now uses one frame and one set of parts (`src/dialog.rs`, `src/kit.rs`; rules in `docs/design/design-system.md`, findings in `docs/design/dialogs-audit.md`): title with an optional caption, an icon **x** close button in the top right corner (the text "Close" pills and "Esc to close" lines are gone), a body that scrolls inside the window, and a pinned footer with the actions right-aligned (Cancel, then the main action; destructive ones in the danger colour; no more hard-coded reds). Windows have fixed sizes (Settings, Admin, Browse/Create/Archived channels, Direct Messages, Files, Threads, Saved, Pinned) or are as high as their content up to the window (confirmations, status, notifications, profile); Browse, Create and Archived channels are now one window of one size with underline tabs. Esc closes, a click outside closes unless edits would be lost (Notification preferences).
 - New parts: buttons (primary, secondary, danger, 32 high), labelled field with helper and error text, switch row, segmented control, search field with a clear button, underline tabs, list rows with hover and selected states, section headers, empty states and banners. The dim behind a dialog is darker in the dark theme (110 to 150 of 255). The "Mark N channels as read?" question uses the kit too.
