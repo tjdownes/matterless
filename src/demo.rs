@@ -27,8 +27,8 @@ pub const MAIN: &str = "c-engineering";
 pub const ROOT: &str = "p-thread";
 const CHART: &str = "f-chart";
 
-pub const SCENES: [&str; 50] = [
-    "rowmenu", "dmmenu", "catmenu", "catmenu2", "main", "rich", "rich2", "rich3", "settings", "saved", "admin", "thread", "switcher", "picker", "splash", "login", "dm", "dm2", "priority", "priority2", "about", "confirm", "archive", "leavechan", "create", "browse", "archived", "details", "card", "myprofile", "status", "notif", "search", "files", "threads", "pinned", "jointeam", "leaveteam", "link", "catnew", "confirmread", "plusmenu", "addmenu", "createtaken", "createcat", "teammenu", "createteam", "inviteteam", "teamsettings", "teammembers",
+pub const SCENES: [&str; 51] = [
+    "rowmenu", "dmmenu", "catmenu", "catmenu2", "main", "rich", "rich2", "rich3", "settings", "saved", "admin", "thread", "switcher", "picker", "splash", "login", "dm", "dm2", "priority", "priority2", "about", "confirm", "archive", "leavechan", "create", "browse", "archived", "details", "card", "myprofile", "status", "notif", "search", "files", "threads", "pinned", "jointeam", "leaveteam", "link", "catnew", "confirmread", "plusmenu", "addmenu", "createtaken", "createcat", "teammenu", "createteam", "inviteteam", "teamsettings", "teamaccess", "teammembers",
 ];
 
 /// What `MATTERLESS_SCREENSHOT*` asked for.
@@ -312,7 +312,7 @@ impl crate::App {
             ("confirmread", false) => self.rows.confirm_read = Some(("Channels".into(), (0..25).map(|i| format!("c{i}")).collect(), 25)),
             ("catnew", false) => self.demo_cat(false),
             ("teammenu", false) => drop(self.team_admin.insert(team, true)),
-            ("createteam" | "inviteteam" | "teamsettings" | "teammembers", a) => self.demo_team(scene, a),
+            ("createteam" | "inviteteam" | "teamsettings" | "teamaccess" | "teammembers", a) => self.demo_team(scene, a),
             _ => {}
         }
     }
@@ -346,7 +346,7 @@ pub fn me() -> Me {
 
 pub fn teams() -> Vec<Team> {
     vec![
-        serde_json::from_value(json!({"id": "t-america", "name": TEAM, "display_name": "Team America"})).unwrap(),
+        serde_json::from_value(json!({"id": "t-america", "name": TEAM, "display_name": "Team America", "last_team_icon_update": 1})).unwrap(),
         serde_json::from_value(json!({"id": "t-ops", "name": "ops", "display_name": "Operations"})).unwrap(),
     ]
 }
@@ -512,6 +512,21 @@ pub fn saved_posts() -> Vec<Post> {
     v.into_iter().map(|p| serde_json::from_value(p).unwrap()).collect()
 }
 
+/// A generated 96x96 team icon: a diagonal gradient with a white star-ish diamond.
+pub fn team_icon() -> Rgba {
+    let w = 96usize;
+    let mut data = vec![255u8; w * w * 4];
+    for y in 0..w {
+        for x in 0..w {
+            let i = (y * w + x) * 4;
+            let diamond = x.abs_diff(48) + y.abs_diff(48) < 26;
+            let (r, g, b) = if diamond { (255, 255, 255) } else { (200 - (y * 90 / w) as u8, 40 + (x * 60 / w) as u8, 70 + (x * 120 / w) as u8) };
+            data[i..i + 3].copy_from_slice(&[r, g, b]);
+        }
+    }
+    Rgba { width: w, height: w, data }
+}
+
 /// A generated 640x360 chart (so no file is needed): a gradient with a few bars.
 pub fn chart() -> Rgba {
     let (w, h) = (640usize, 360usize);
@@ -540,6 +555,7 @@ pub fn events(scene: &str) -> Vec<Evt> {
         Evt::Statuses(statuses()),
         Evt::Flags(Ok(vec!["p-s1".into(), "p-s2".into(), "p-s3".into()])),
         Evt::Picture(Key::Picture(CHART.into()), Some(chart())),
+        Evt::Picture(Key::TeamIcon("t-america".into(), 1), Some(team_icon())),
         // the "rich" scenes end the channel at the first posts, so the code, table, card and picture are in view instead of scrolled away
         Evt::Posts(MAIN.into(), if scene == "priority2" { priority_posts() } else { posts().into_iter().take(match scene { "rich" => 8, "rich2" => 10, "rich3" => 14, _ => usize::MAX }).collect() }),
     ]

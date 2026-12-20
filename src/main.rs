@@ -416,6 +416,8 @@ struct App {
     /// Unsent text that is kept between runs (see `drafts`).
     draft_store: store::Drafts,
     avatars: HashMap<String, PicState>,
+    /// Team icons by team id: the `last_team_icon_update` each was asked for, and its picture. One entry per team (an old stamp is replaced).
+    team_icons: HashMap<String, (i64, PicState)>,
     /// Attached pictures by file id; at most `MAX_PICTURES` kept, least recently drawn dropped first.
     files: HashMap<String, PicState>,
     file_last_drawn: HashMap<String, u64>,
@@ -846,6 +848,7 @@ impl App {
             link_ok: None,
             draft_store: cfg.drafts,
             avatars: HashMap::new(),
+            team_icons: HashMap::new(),
             files: HashMap::new(),
             file_last_drawn: HashMap::new(),
             avatar_drawn: Default::default(),
@@ -1038,6 +1041,7 @@ impl App {
         self.known = Default::default();
         self.known_key = (0, 0, 0, 0, 0);
         self.avatars.clear(); // drops the textures
+        self.team_icons.clear();
         self.avatar_drawn.borrow_mut().clear();
         self.files.clear();
         self.video_len.clear();
@@ -1183,6 +1187,22 @@ impl App {
         for id in drop_ids {
             self.avatars.remove(&id);
             self.avatar_drawn.borrow_mut().remove(&id);
+        }
+    }
+
+    /// Ask once for the icon of each team that has one (`last_team_icon_update` > 0), and again when it changes; forget the pictures of
+    /// teams that are gone. One entry per team, so the cache is as small as the list of teams.
+    fn ask_team_icons(&mut self) {
+        let ask = teams::icons_to_ask(&self.teams, |id| self.team_icons.get(id).map(|e| e.0));
+        self.team_icons.retain(|id, _| self.teams.iter().any(|t| t.id == *id && t.last_team_icon_update > 0));
+        for (id, stamp) in ask {
+            // a changed icon keeps showing the old picture until the new one arrives (no flicker back to the initials)
+            let state = match self.team_icons.remove(&id) {
+                Some((_, PicState::Ready(old))) => PicState::Ready(old),
+                _ => PicState::Loading,
+            };
+            self.team_icons.insert(id.clone(), (stamp, state));
+            self.cmd(Cmd::Media(Key::TeamIcon(id, stamp)));
         }
     }
 
@@ -2686,6 +2706,13 @@ impl App {
                             let state = picture.map_or(PicState::Missing, |p| PicState::Ready(texture(format!("avatar-{id}"), p, &self.ctx)));
                             self.avatars.insert(id, state);
                         }
+                        Key::TeamIcon(id, stamp) => {
+                            // an answer for an icon that has changed again since is dropped
+                            if self.teams.iter().any(|t| t.id == id && t.last_team_icon_update == stamp) {
+                                let state = picture.map_or(PicState::Missing, |p| PicState::Ready(texture(format!("team-{id}-{stamp}"), p, &self.ctx)));
+                                self.team_icons.insert(id, (stamp, state));
+                            }
+                        }
                         Key::Emoji(id) if self.logged_in => {
                             let t = picture.map(|p| texture(format!("emoji-{id}"), p, &self.ctx));
                             self.custom.on_picture(id, t);
@@ -3478,10 +3505,22 @@ impl App {
                         let (rect, resp) = ui.allocate_exact_size(vec2(40.0, 40.0), Sense::click());
                         let active = i == self.team;
                         let badge = if active { teams::Badge::None } else { teams::badge(self.team_unread.get(&t.id)) };
+                        let icon = match self.team_icons.get(&t.id) {
+                            Some((_, PicState::Ready(tex))) => Some(tex),
+                            _ => None,
+                        };
+                        ui.painter().rect_filled(rect, CornerRadius::same(10), if active { pal().raised } else { pal().panel });
+                        let hovered = resp.hovered();
+                        match icon {
+                            Some(tex) => egui::Image::new((tex.id(), rect.size())).corner_radius(10).paint_at(ui, rect),
+                            None => {
+                                ui.painter().text(rect.center(), Align2::CENTER_CENTER, initials(&t.display_name), FontId::proportional(14.0), pal().text);
+                            }
+                        }
                         let p = ui.painter();
-                        p.rect_filled(rect, CornerRadius::same(10), if active { pal().raised } else { pal().panel });
-                        p.rect_stroke(rect, CornerRadius::same(10), Stroke::new(1.0, pal().border), StrokeKind::Inside);
-                        p.text(rect.center(), Align2::CENTER_CENTER, initials(&t.display_name), FontId::proportional(14.0), pal().text);
+                        // the active team has a 2 px accent ring (with a picture the bar at the left is easy to miss); hover darkens the border
+                        let ring = if active { Stroke::new(2.0, pal().accent) } else if hovered { Stroke::new(1.5, pal().muted) } else { Stroke::new(1.0, pal().border) };
+                        p.rect_stroke(rect, CornerRadius::same(10), ring, StrokeKind::Inside);
                         if active {
                             p.rect_filled(egui::Rect::from_min_size(rect.left_top() + vec2(-10.0, 10.0), vec2(4.0, 20.0)), CornerRadius::same(2), pal().accent);
                         }
@@ -4538,6 +4577,7 @@ impl App {
             }
         }
         self.evict_avatars();
+        self.ask_team_icons();
         for (id, want) in std::mem::take(&mut *self.want_files.borrow_mut()) {
             if let std::collections::hash_map::Entry::Vacant(e) = self.files.entry(id.clone()) {
                 e.insert(PicState::Loading);
@@ -4896,7 +4936,7 @@ mod tests {
 
     #[test]
     fn the_last_team_and_channel_come_back_when_they_still_exist() {
-        let team = |id: &str| Team { id: id.into(), display_name: id.into(), name: id.into(), delete_at: 0 };
+        let team = |id: &str| Team { id: id.into(), display_name: id.into(), name: id.into(), delete_at: 0, last_team_icon_update: 0 };
         let teams = [team("t1"), team("t2")];
         assert_eq!(pick_team("t2", &teams), 1);
         assert_eq!(pick_team("gone", &teams), 0);
@@ -5133,6 +5173,69 @@ mod tests {
             }
             let (l, r) = (rects[0].left() - side, side + 260.0 - rects[3].right());
             assert!((l - r).abs() <= 1.0, "the icon group is not centred in the sidebar: left margin {l}, right margin {r}");
+        }
+    }
+
+    /// The real sidebar with the pointer parked at `at` (None: off the window) for a few frames; what `icons::SEEN` held in the last one.
+    fn side_hover(app: &mut App, ctx: &egui::Context, at: Option<egui::Pos2>) -> Vec<(String, egui::Rect)> {
+        for _ in 0..4 {
+            icons::SEEN.with(|s| s.borrow_mut().clear());
+            let events = vec![at.map_or(egui::Event::PointerGone, egui::Event::PointerMoved)];
+            // tall, so that every section title is in view
+            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(1280.0, 1800.0))), events, ..Default::default() };
+            ctx.run_ui(input, |ui| app.main_ui(ui)).textures_delta.clear();
+        }
+        icons::SEEN.with(|s| s.borrow().clone())
+    }
+
+    /// Hovering a section title shows its "+" (Direct messages) and "…"; moving onto either button keeps both (the button over the title
+    /// used to take the hover from it, so the "+" vanished when the pointer reached the "…"), in both sidebar modes.
+    #[test]
+    fn a_section_title_keeps_both_buttons_while_the_pointer_is_on_either() {
+        for categories in [false, true] {
+            let ctx = egui::Context::default();
+            let mut app = App::new(ctx.clone(), Default::default(), Some(demo::Run::for_scene("main")));
+            if categories {
+                let cat = |id: &str, kind: &str, name: &str| serde_json::json!({"id": format!("{id:x<26}"), "type": kind, "display_name": name, "channel_ids": []});
+                app.cats.list = crate::categories::parse(&serde_json::json!([cat("catfav", "favorites", "Favorites"), cat("catchan", "channels", "Channels"), cat("catdm", "direct_messages", "Direct Messages")]));
+            }
+            let get = |seen: &[(String, egui::Rect)], k: String| seen.iter().find(|(l, _)| *l == k).map(|(_, r)| *r);
+            let idle = side_hover(&mut app, &ctx, None);
+            let titles: Vec<String> = idle.iter().filter_map(|(l, _)| l.strip_prefix("header ").map(String::from)).collect();
+            assert!(titles.len() >= 3, "categories {categories}: headers {titles:?}");
+            for title in &titles {
+                let row = get(&idle, format!("header {title}")).unwrap();
+                assert!(get(&idle, format!("more {title}")).is_none() && get(&idle, format!("plus {title}")).is_none(), "{title}: buttons shown with no pointer");
+                let seen = side_hover(&mut app, &ctx, Some(row.left_center() + vec2(40.0, 0.0)));
+                let more = get(&seen, format!("more {title}")).unwrap_or_else(|| panic!("{title} (categories {categories}): no \"…\" on the title hover"));
+                let plus = get(&seen, format!("plus {title}"));
+                assert_eq!(plus.is_some(), title.to_lowercase() == "direct messages", "{title}: the \"+\" is only on Direct messages");
+                let on_more = side_hover(&mut app, &ctx, Some(more.center()));
+                assert!(get(&on_more, format!("more {title}")).is_some(), "{title}: the \"…\" vanished under the pointer");
+                assert_eq!(get(&on_more, format!("plus {title}")).is_some(), plus.is_some(), "{title} (categories {categories}): the \"+\" changed when the pointer reached the \"…\"");
+                // keyboard: Tab until the "+" has the focus; the "…" must exist then, and stay when Tab moves on to it
+                if plus.is_some() && !categories {
+                    side_hover(&mut app, &ctx, None);
+                    let tab = |pressed| egui::Event::Key { key: egui::Key::Tab, physical_key: None, pressed, repeat: false, modifiers: egui::Modifiers::NONE };
+                    let mut shown = None;
+                    for n in 0..800 {
+                        icons::SEEN.with(|s| s.borrow_mut().clear());
+                        let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(1280.0, 1800.0))), events: if n % 2 == 0 { vec![tab(true), tab(false)] } else { vec![] }, ..Default::default() }; // (a frame to draw in between)
+                        ctx.run_ui(input, |ui| app.main_ui(ui)).textures_delta.clear();
+                        let seen = icons::SEEN.with(|s| s.borrow().clone());
+                        if get(&seen, format!("focused plus {title}")).is_some() {
+                            shown = Some(seen);
+                            break;
+                        }
+                    }
+                    let seen = shown.unwrap_or_else(|| panic!("Tab never focused the \"+\" of {title}"));
+                    assert!(get(&seen, format!("more {title}")).is_some(), "{title}: the \"…\" is not drawn while the \"+\" has the focus, so Tab cannot reach it");
+                }
+                if let Some(plus) = plus {
+                    let on_plus = side_hover(&mut app, &ctx, Some(plus.center()));
+                    assert!(get(&on_plus, format!("more {title}")).is_some() && get(&on_plus, format!("plus {title}")).is_some(), "{title}: a button vanished when the pointer reached the \"+\"");
+                }
+            }
         }
     }
 

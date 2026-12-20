@@ -140,8 +140,12 @@ fn decode_fetched<T>(fetched: Result<Vec<u8>, Box<dyn Error>>, decode: impl FnOn
 }
 
 pub(crate) fn load_avatar(c: &Client, out: &Out, key: Key) {
-    let Key::Avatar(id) = &key else { return };
-    let picture = decode_fetched(with_retry(true, || c.avatar(id)), media::decode_avatar).ok();
+    let fetched = match &key {
+        Key::Avatar(id) => with_retry(true, || c.avatar(id)),
+        Key::TeamIcon(id, _) => with_retry(true, || c.team_icon(id)),
+        _ => return,
+    };
+    let picture = decode_fetched(fetched, media::decode_avatar).ok();
     out.send(Evt::Picture(key, picture));
 }
 

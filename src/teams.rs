@@ -76,6 +76,12 @@ pub fn shortcut_target(n: usize, len: usize, open: usize) -> Option<usize> {
     (n < len && n != open).then_some(n)
 }
 
+/// The icons to fetch: `(team id, stamp)` for each team that has an icon (`last_team_icon_update` > 0) which `have` does not hold at that
+/// stamp (`have`: the stamp an icon was asked for). Teams without an icon are never asked (the server answers 404 for them).
+pub fn icons_to_ask(teams: &[Team], have: impl Fn(&str) -> Option<i64>) -> Vec<(String, i64)> {
+    teams.iter().filter(|t| t.last_team_icon_update > 0 && have(&t.id) != Some(t.last_team_icon_update)).map(|t| (t.id.clone(), t.last_team_icon_update)).collect()
+}
+
 /// What a team icon shows besides its initials.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Badge {
@@ -215,7 +221,7 @@ pub fn apply(teams: &mut Vec<Team>, ev: &TeamEvent, me: &str) -> Effect {
         }
         TeamEvent::Updated(new) => match teams.iter_mut().find(|t| t.id == new.id) {
             Some(t) => {
-                (t.display_name, t.name) = (new.display_name.clone(), new.name.clone());
+                (t.display_name, t.name, t.last_team_icon_update) = (new.display_name.clone(), new.name.clone(), new.last_team_icon_update);
                 Effect::Changed
             }
             None => Effect::None,
@@ -562,7 +568,7 @@ mod tests {
     use super::*;
 
     fn team(id: &str, name: &str) -> Team {
-        Team { id: id.into(), display_name: name.into(), name: name.to_lowercase(), delete_at: 0 }
+        Team { id: id.into(), display_name: name.into(), name: name.to_lowercase(), delete_at: 0, last_team_icon_update: 0 }
     }
     fn ids(t: &[Team]) -> Vec<&str> {
         t.iter().map(|t| t.id.as_str()).collect()
@@ -714,6 +720,32 @@ mod tests {
         assert!(event(&ev("update_team", json!({"team": "x".repeat(MAX_TEXT + 1)}))).is_none());
         assert!(event(&ev("posted", json!({}))).is_none());
         assert!(event(&json!({"data": {}})).is_none());
+    }
+
+    #[test]
+    fn team_icons_are_asked_once_per_stamp_and_never_for_a_team_without_one() {
+        let mut t = vec![team("a", "A"), team("b", "B"), team("c", "C")];
+        (t[0].last_team_icon_update, t[1].last_team_icon_update) = (5, 7);
+        let none = |_: &str| None;
+        assert_eq!(icons_to_ask(&t, none), [("a".to_string(), 5), ("b".to_string(), 7)], "c has no icon: no request (the server would answer 404)");
+        let have = |id: &str| match id {
+            "a" => Some(5),
+            "b" => Some(6),
+            _ => None,
+        };
+        assert_eq!(icons_to_ask(&t, have), [("b".to_string(), 7)], "a changed icon is asked again, a held one is not");
+        assert!(icons_to_ask(&[], none).is_empty());
+    }
+
+    #[test]
+    fn an_update_event_carries_the_new_icon_stamp_and_the_team_json_reads_it() {
+        let mut t = vec![team("t1", "One")];
+        let s = r#"{"id":"t1","display_name":"One","name":"one","last_team_icon_update":1700000000000}"#;
+        let Some(ev) = event(&ev("update_team", json!({"team": s}))) else { panic!("not read") };
+        assert_eq!(apply(&mut t, &ev, "me"), Effect::Changed);
+        assert_eq!(t[0].last_team_icon_update, 1_700_000_000_000);
+        assert_eq!(serde_json::from_str::<Team>(r#"{"id":"x","display_name":"X"}"#).unwrap().last_team_icon_update, 0, "absent means no icon");
+        assert_ne!(crate::proto::Key::TeamIcon("t1".into(), 1), crate::proto::Key::TeamIcon("t1".into(), 2), "a changed icon is a different key");
     }
 
     #[test]

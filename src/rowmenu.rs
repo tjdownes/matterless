@@ -227,6 +227,8 @@ pub fn more_button(ui: &mut egui::Ui, owner: &egui::Response, center: egui::Pos2
     let b = egui::Rect::from_center_size(center, vec2(22.0, 22.0));
     let r = ui.interact(b, crate::sidebar::more_id(owner.id), Sense::click());
     r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("More actions for {name}")));
+    #[cfg(test)]
+    crate::icons::SEEN.with(|s| s.borrow_mut().push((format!("more {name}"), b)));
     let h = crate::motion::hover(ui.ctx(), "row_more", r.id, r.hovered() || r.has_focus());
     ui.painter().rect_filled(b, 5.0, bg); // hides what the row painted under it
     ui.painter().rect_filled(b, 5.0, pal().border.gamma_multiply(h));
