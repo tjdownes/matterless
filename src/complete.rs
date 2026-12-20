@@ -53,9 +53,16 @@ pub fn token_at(text: &str, cursor: usize) -> Option<Token> {
 /// Up to `max` suggestions (`specials`: offer @channel, @all and @here, which make no sense in a direct message): (text to insert, label). Prefix matches first, then others containing the prefix; case-insensitive.
 pub fn suggest(kind: Kind, prefix: &str, people: &[&str], specials: bool, max: usize) -> Vec<(String, String)> {
     let p = prefix.to_lowercase();
+    if kind == Kind::Emoji {
+        // every emoji, found by its GitHub name or its Unicode name; the name inserted is the one Mattermost most likely knows
+        return crate::emoji::search(&p, max)
+            .into_iter()
+            .map(|e| (format!(":{}: ", e.send), format!("{}  :{}:", e.glyph, e.send)))
+            .collect();
+    }
     let mut names: Vec<(String, String)> = match kind {
         Kind::Mention => ["channel", "all", "here"].iter().copied().filter(|_| specials).chain(people.iter().copied()).map(|n| (format!("@{n} "), format!("@{n}"))).collect(),
-        Kind::Emoji => emojis::iter().flat_map(|e| e.shortcodes().map(move |s| (format!(":{s}: "), format!("{}  :{s}:", e.as_str())))).collect(),
+        Kind::Emoji => Vec::new(), // handled above
     };
     let key = |s: &(String, String)| s.0.trim().trim_matches(':').trim_start_matches('@').to_lowercase();
     names.retain(|n| key(n).contains(&p));
@@ -114,6 +121,8 @@ mod tests {
         let e = suggest(Kind::Emoji, "smil", &[], true, 4);
         assert!(!e.is_empty() && e.len() <= 4 && e[0].0.starts_with(":smil") && e[0].0.ends_with(": "));
         assert!(suggest(Kind::Emoji, "zzzzqq", &[], true, 5).is_empty());
+        let r = suggest(Kind::Emoji, "rolling on the", &[], true, 3);
+        assert_eq!(r.first().map(|x| x.0.as_str()), Some(":rolling_on_the_floor_laughing: ")); // found by its Unicode name, inserted as Mattermost names it
     }
 
     #[test]
