@@ -37,7 +37,9 @@ cargo clippy    # lints
 
 | Path | What it is |
 |---|---|
-| `src/main.rs` | The window: layout, theme, event loop, background worker |
+| `src/main.rs` | The window: layout, theme, event loop |
+| `src/worker.rs` | The worker side: the REST worker thread (ordered commands inline), the bounded background pool for slow calls (`bg`), the signed-in session, and `handle` (one `Cmd` in, `Evt`s out) |
+| `src/mediathreads.rs` | The picture, emoji and video threads of a session: one queue per kind, fetch with one retry, panic-safe decode |
 | `src/posts.rs` | Pure helpers on post lists: merge fetched and live posts, apply live edits, deletes, reactions and replies, reaction tracking |
 | `src/proto.rs` | The messages between threads: `Cmd` (UI to worker), `Evt` (worker and WebSocket to UI), `Key` (a picture to fetch) |
 | `src/api.rs` | Mattermost REST and WebSocket client, data types |
@@ -88,7 +90,7 @@ The design mock-ups live in a design canvas; the main window follows them.
 
 ## How the app is built
 
-The UI runs on the main thread. One worker thread makes the network calls, one thread holds the WebSocket, and two small threads fetch and decode pictures (avatars on one, attached images on the other). They talk to the UI over channels, so the UI never blocks on the network.
+The UI runs on the main thread. One worker thread makes the ordered network calls (send, edit, page loads), a pool of 6 threads with a bounded queue makes the slow or independent ones, one thread holds the WebSocket, and small threads fetch and decode pictures (avatars, attached images, emoji and videos each on their own, and a 3-thread pool for pictures from other sites). They talk to the UI over channels, so the UI never blocks on the network.
 
 ## Security notes
 
