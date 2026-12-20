@@ -3,6 +3,10 @@
 **Feature Branch**: `feat/youtube` (bead `mtl-` "YouTube links")
 **Status**: Implemented (playback not verified on a real screen: see Verification)
 
+## Update 2026-12-20 (owner)
+
+The card no longer has a thumbnail at all (the server's image proxy failed on the owner's server, and the player shows its own picture): scenario 3 below and FR-006 do not apply to YouTube cards (they still apply to ordinary link cards). Nothing is fetched for a card before the click.
+
 ## User Scenarios & Testing
 
 ### User Story 1 - A card for a YouTube link (P2)
