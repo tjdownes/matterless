@@ -175,6 +175,9 @@ impl RowState {
     pub fn adopt_one(&mut self, key: &str, closed: bool) -> usize {
         let lost = self.expire(WANT_FOR);
         if !self.want.contains_key(key) {
+            if closed && self.closed.len() >= crate::api::FLAGS_MAX && !self.closed.contains(key) {
+                return lost; // a server that keeps inventing conversations cannot grow this without end
+            }
             if closed { self.closed.insert(key.to_string()) } else { self.closed.remove(key) };
         }
         lost
@@ -470,7 +473,7 @@ impl App {
             let new = serverprefs::merged(&self.settings, &list, &skip);
             if new != self.settings {
                 self.settings = new;
-                self.save_settings();
+                self.prefs_dirty = true; // written by `flush_prefs`, at most once in 2 s
             }
         }
     }
@@ -633,6 +636,40 @@ mod tests {
         assert!(s.closed.contains("u1"));
         s.adopt_one("u1", false); // nothing pending: the server's word counts
         assert!(!s.closed.contains("u1"));
+    }
+
+    #[test]
+    fn live_events_cannot_grow_the_closed_set_without_end() {
+        let mut s = RowState::default();
+        for i in 0..crate::api::FLAGS_MAX + 50 {
+            s.adopt_one(&format!("k{i}"), true);
+        }
+        assert_eq!(s.closed.len(), crate::api::FLAGS_MAX);
+        s.adopt_one("k0", false); // opening one still works at the cap
+        assert!(!s.closed.contains("k0") && s.closed.len() == crate::api::FLAGS_MAX - 1);
+    }
+
+    #[test]
+    fn live_setting_changes_are_written_at_most_every_two_seconds() {
+        let mut app = App::new(egui::Context::default(), Default::default(), Some(crate::demo::Run::for_scene("main")));
+        let limit = |v: &str| vec![serde_json::json!({"category": "sidebar_settings", "name": "limit_visible_dms_gms", "value": v})];
+        app.now = 10.0;
+        app.on_prefs_live(limit("40"), false);
+        assert!(app.prefs_dirty, "a real change waits for the flush");
+        app.flush_prefs(false);
+        assert!(!app.prefs_dirty && app.prefs_saved_at == 10.0);
+        app.now = 11.0;
+        app.on_prefs_live(limit("15"), false);
+        app.flush_prefs(false);
+        assert!(app.prefs_dirty, "a second change inside 2 s waits");
+        app.now = 12.5;
+        app.flush_prefs(false);
+        assert!(!app.prefs_dirty);
+        app.on_prefs_live(limit("15"), false); // the same value again: nothing to write
+        assert!(!app.prefs_dirty);
+        app.on_prefs_live(limit("10"), false);
+        app.flush_prefs(true); // sign-out and exit write at once
+        assert!(!app.prefs_dirty);
     }
 
     #[test]
