@@ -881,6 +881,16 @@ enum Hit {
     Person(usize),
 }
 
+/// The `PostView` of the message list and of the thread panel. A macro and not a method: the thread panel holds `&mut self.thread` while
+/// it draws, so only a field-by-field borrow of the rest of `App` is allowed. `modal_open`: a modal window is open (the list asks again
+/// when it draws, the thread panel passes the value from the start of the frame); `inline_ok` and `inline`: the YouTube card that plays in
+/// place (the main list only).
+macro_rules! post_view {
+    ($app:ident, $modal_open:expr, $inline_ok:expr, $inline:expr) => {
+        PostView { twelve: $app.settings.is_12h(&$app.lang), always_time: $app.settings.always_timestamps, names: &$app.names, me: $app.me.as_ref().map_or("", |m| m.id.as_str()), md: &$app.md, prepared: &$app.prepared, known: &$app.known, known_gen: $app.known_gen, guard: &$app.guard, avatars: &$app.avatars, want_avatars: &$app.want_avatars, files: &$app.files, want_files: &$app.want_files, now: $app.now, video_len: &$app.video_len, video_ok: $app.video_ok, seen_files: &$app.seen_files, previews: &$app.preview_ok, custom: &$app.custom, editing: &$app.editing, flags: &$app.pins.flags, recent: &$app.recent_top, modal_open: $modal_open, permalink: permalink::parts(&$app.server, $app.teams.get($app.team)), reveal: $app.jump.as_ref().and_then(|j| j.mark($app.now)), inline_ok: $inline_ok, inline: $inline }
+    };
+}
+
 impl App {
     fn new(ctx: egui::Context, ext_rx: Receiver<String>) -> Self {
         theme(&ctx);
@@ -1218,6 +1228,11 @@ impl App {
         if searchq::claim_recent(&mut self.recent_searches, &mut self.recent_owner, &owner) {
             let _ = self.config(&self.server).save();
         }
+    }
+
+    /// Whether a modal window is open: keys and clicks belong to it, not to the message boxes and lists behind it.
+    fn any_modal(&self) -> bool {
+        self.pickers > 0 || self.link_ask.is_some() || self.switcher.is_some() || self.viewer.is_some() || self.confirm_delete.is_some() || self.picker.is_some() || self.search.is_some() || self.chan_modal() || self.player.is_some() || self.yt.is_some() || self.pins_modal() || self.files_modal() || self.threads_modal() || self.profile_modal() || self.notif_modal() || self.settings_modal() || self.admin_modal()
     }
 
     fn my_id(&self) -> &str {
@@ -3561,8 +3576,7 @@ impl App {
         let mut thread_note: Option<&'static str> = None;
         let mut thread_focus = false;
         let mut composer_focus = false;
-        let sw_open = self.pickers > 0 || self.link_ask.is_some() || self.switcher.is_some() || self.viewer.is_some() || self.confirm_delete.is_some() || self.picker.is_some() || self.search.is_some() || self.chan_modal() || self.player.is_some() || self.yt.is_some() || self.pins_modal() || self.files_modal() || self.threads_modal() || self.profile_modal() || self.notif_modal() || self.settings_modal() || self.admin_modal();
-        let any_modal = sw_open;
+        let any_modal = self.any_modal();
         // Cmd+V with files on the clipboard (Finder) attaches them and swallows the file name that arrives as text; only when the focus is a
         // message box or nowhere, and only on a paste event (the clipboard is not read otherwise).
         if !any_modal && self.current.is_some() && ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Paste(_)))) {
@@ -3581,7 +3595,6 @@ impl App {
                 }
             }
         }
-        let me_id = self.my_id().to_string();
         let chan_label = self.thread.as_ref().and_then(|th| self.channels.iter().find(|c| c.id == th.channel)).map(|c| format!("# {}", self.label(c))).unwrap_or_default();
         if let Some(th) = self.thread.as_mut() {
             egui::Panel::right("thread").exact_size(380.0).resizable(false).frame(egui::Frame::new().fill(pal().panel)).show(ui, |ui| {
@@ -3608,7 +3621,7 @@ impl App {
                         let id = ui.make_persistent_id("thread_composer");
                         th_id = Some(id);
                         self.box_ids[1] = Some(id);
-                        if !sw_open && ui.memory(|m| m.has_focus(id)) && let Some(c) = self.comp.as_mut().filter(|c| c.thread) {
+                        if !any_modal && ui.memory(|m| m.has_focus(id)) && let Some(c) = self.comp.as_mut().filter(|c| c.thread) {
                             let (take, esc) = comp_keys(ui, c);
                             if take {
                                 th_accept = Some(c.sel);
@@ -3619,17 +3632,17 @@ impl App {
                             }
                         }
                         thread_focus = ui.memory(|m| m.has_focus(id));
-                        let enter = !sw_open && thread_focus && ui.input_mut(|i| settings::send_pressed(i, settings::send_mode(), &th.draft));
+                        let enter = !any_modal && thread_focus && ui.input_mut(|i| settings::send_pressed(i, settings::send_mode(), &th.draft));
                         let keep_keys = self.comp.as_ref().is_some_and(|c| c.thread);
                         let env = composer::Env { known: &self.known, md: &self.md, guard: &self.guard };
-                        let mut core = composer::Core { id, draft: &mut th.draft, atts: &mut th.attachments, hint: "Reply…", preview: self.preview[1], format_on: self.settings.format_bar, keep_keys, modal: sw_open || self.pickers > 0, focused: thread_focus, compact: true, env };
+                        let mut core = composer::Core { id, draft: &mut th.draft, atts: &mut th.attachments, hint: "Reply…", preview: self.preview[1], format_on: self.settings.format_bar, keep_keys, modal: any_modal || self.pickers > 0, focused: thread_focus, compact: true, env };
                         let shown = composer::show(ui, &mut core);
                         retry.extend(shown.retry);
                         let (bar, gate) = (shown.bar, shown.gate);
                         if let Some(out) = shown.edit {
                             th_focus = out.response.has_focus();
                             let selecting = out.cursor_range.is_some_and(|c| c.primary.index != c.secondary.index);
-                            if !sw_open && !selecting && th_focus {
+                            if !any_modal && !selecting && th_focus {
                                 th_word = out.cursor_range.map(|c| usize::from(c.primary.index)).and_then(|c| complete::token_at(&th.draft, c).map(|t| (t, c)));
                             }
                         }
@@ -3656,7 +3669,7 @@ impl App {
                             ui.memory_mut(|m| m.request_focus(id));
                         }
                     }).response.rect;
-                    if !sw_open && let Some(c) = self.comp.as_ref().filter(|c| c.thread) {
+                    if !any_modal && let Some(c) = self.comp.as_ref().filter(|c| c.thread) {
                         let (hit, rect) = comp_list(ui, c, boxed);
                         self.comp_rect = Some(rect);
                         if let Some(n) = hit {
@@ -3667,7 +3680,7 @@ impl App {
                 });
                 egui::ScrollArea::vertical().id_salt("thread_scroll").stick_to_bottom(true).auto_shrink(false).show(ui, |ui| {
                     egui::Frame::new().inner_margin(Margin::symmetric(18, 12)).show(ui, |ui| {
-                        let view = PostView { twelve: self.settings.is_12h(&self.lang), always_time: self.settings.always_timestamps, names: &self.names, me: &me_id, md: &self.md, prepared: &self.prepared, known: &self.known, known_gen: self.known_gen, guard: &self.guard, avatars: &self.avatars, want_avatars: &self.want_avatars, files: &self.files, want_files: &self.want_files, now: self.now, video_len: &self.video_len, video_ok: self.video_ok, seen_files: &self.seen_files, previews: &self.preview_ok, custom: &self.custom, editing: &self.editing, flags: &self.pins.flags, recent: &self.recent_top, modal_open: sw_open, permalink: permalink::parts(&self.server, self.teams.get(self.team)), reveal: self.jump.as_ref().and_then(|j| j.mark(self.now)), inline_ok: false, inline: None };
+                        let view = post_view!(self, any_modal, false, None); // the modal state as it was at the start of the frame
                         let mut prev: Option<&Post> = None;
                         for p in th.posts.iter().filter(|p| !p.is_system()) {
                             let grouped = prev.is_some_and(|q| q.user_id == p.user_id && p.create_at.saturating_sub(q.create_at) < 300_000);
@@ -3895,7 +3908,7 @@ impl App {
                 ui.centered_and_justified(|ui| ui.label(RichText::new("Pick a channel to start").size(18.0).color(pal().muted)));
                 return;
             }
-            let view = PostView { twelve: self.settings.is_12h(&self.lang), always_time: self.settings.always_timestamps, names: &self.names, me: self.me.as_ref().map_or("", |m| m.id.as_str()), md: &self.md, prepared: &self.prepared, known: &self.known, known_gen: self.known_gen, guard: &self.guard, avatars: &self.avatars, want_avatars: &self.want_avatars, files: &self.files, want_files: &self.want_files, now: self.now, video_len: &self.video_len, video_ok: self.video_ok, seen_files: &self.seen_files, previews: &self.preview_ok, custom: &self.custom, editing: &self.editing, flags: &self.pins.flags, recent: &self.recent_top, modal_open: self.pickers > 0 || self.link_ask.is_some() || self.switcher.is_some() || self.viewer.is_some() || self.confirm_delete.is_some() || self.picker.is_some() || self.search.is_some() || self.chan_modal() || self.pins_modal() || self.files_modal() || self.profile_modal() || self.threads_modal() || self.notif_modal() || self.settings_modal() || self.admin_modal() || self.player.is_some() || self.yt.is_some(), permalink: permalink::parts(&self.server, self.teams.get(self.team)), reveal: self.jump.as_ref().and_then(|j| j.mark(self.now)), inline_ok: true, inline: slot.as_ref() };
+            let view = post_view!(self, self.any_modal(), true, slot.as_ref()); // live: a picker may have opened since the frame began
             let me_line = self.my_id().to_string();
             let line = self.unread_state.line;
             let shown = channel_posts(&self.posts);
