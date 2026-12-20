@@ -20,7 +20,7 @@ The **Pinned** button in the channel's top bar opens a window "Pinned in #channe
 
 ### User Story 3 - Save messages for myself (Priority: P2)
 
-Hovering a message shows **Save** / **Unsave**; saved messages show a "Saved" marker. **Saved messages** in the sidebar (or Ctrl/Cmd+Shift+S) lists up to 50 of mine for this team and my direct messages; a click opens the message's channel. Which messages are saved is read once per session after sign-in (again when the saved window opens, if that failed).
+Hovering a message shows **Save** / **Unsave**; saved messages show a "Saved" marker. **Saved messages** in the sidebar (or Ctrl/Cmd+Shift+S) lists up to 50 of mine for this team and my direct messages; a click jumps to the message (spec 030). Which messages are saved is read once per session after sign-in (again when the saved window opens, if that failed).
 
 ## Requirements
 
@@ -34,4 +34,4 @@ Hovering a message shows **Save** / **Unsave**; saved messages show a "Saved" ma
 
 ## Out of scope
 
-Jumping to the message in the channel, unsave from inside the saved window, saved messages of other teams, live updates of the saved ids when another device changes them (the `preferences_changed` event), the Pin/Save buttons in a very narrow thread panel (they are the first to be dropped when there is no room).
+Unsave from inside the saved window, saved messages of other teams, live updates of the saved ids when another device changes them (the `preferences_changed` event), the Pin/Save buttons in a very narrow thread panel (they are the first to be dropped when there is no room).
