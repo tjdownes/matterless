@@ -6,6 +6,7 @@
 //! `MATTERLESS_DEMO=1` starts the app offline with built-in fixture data: nothing is read from or written to the config or the keychain,
 //! no worker thread runs, and every command is dropped. The fixtures are fed through the same `Evt` path the worker uses, so the real
 //! drawing code runs. `MATTERLESS_SCREENSHOT=/abs/path.png` (which implies demo mode) renders a scene, writes one PNG and exits.
+//! Demo mode writes nothing else: no config, no pasted-picture files; eframe's own state file (a temp file) is deleted when the window closes.
 
 use crate::{
     api::{Channel, Me, Member, Post, Team},
@@ -110,7 +111,8 @@ impl Run {
         Some(Run { shot, scene, tx: None, frames: 0, asked: false })
     }
 
-    /// A demo run of one scene without a screenshot or any environment (for tests). Switches the config and keychain off like `from_env`.
+    /// A demo run of one scene without a screenshot or any environment (for tests). Switches the config and keychain off like `from_env`, for
+    /// the calling thread only (the flag is thread-local and one-way, see `store::set_demo`).
     #[cfg(test)]
     pub fn for_scene(scene: &'static str) -> Run {
         crate::store::set_demo();
@@ -149,8 +151,14 @@ impl Run {
     }
 }
 
-/// Writes the picture; scaled down to `scale` times the window's size in points when the screen has more pixels than that.
+/// Writes the picture; scaled down to `scale` times the window's size in points when the screen has more pixels than that. Goes to a temp
+/// file next to the target and is renamed over it; a target that is a link or not a regular file is refused.
 fn write_png(path: &std::path::Path, img: &egui::ColorImage, points_wide: f32, scale: f32) -> Result<(), String> {
+    if let Ok(m) = std::fs::symlink_metadata(path)
+        && !m.file_type().is_file()
+    {
+        return Err(format!("{} exists and is not a regular file", path.display()));
+    }
     let [w, h] = img.resolution();
     let rgba: Vec<u8> = img.pixels().iter().flat_map(|p| p.to_array()).collect();
     let mut out = image::RgbaImage::from_raw(w as u32, h as u32, rgba).ok_or("bad picture size")?;
@@ -159,7 +167,15 @@ fn write_png(path: &std::path::Path, img: &egui::ColorImage, points_wide: f32, s
         let f = scale / native;
         out = image::imageops::resize(&out, ((w as f32 * f).round() as u32).max(1), ((h as f32 * f).round() as u32).max(1), image::imageops::FilterType::Lanczos3);
     }
-    out.save_with_format(path, image::ImageFormat::Png).map_err(|e| e.to_string())
+    let tmp = path.with_extension(format!("tmp{}.png", std::process::id()));
+    let done = std::fs::OpenOptions::new().write(true).create_new(true).open(&tmp).map_err(|e| e.to_string()).and_then(|f| {
+        out.write_to(&mut std::io::BufWriter::new(f), image::ImageFormat::Png).map_err(|e| e.to_string())?;
+        std::fs::rename(&tmp, path).map_err(|e| e.to_string())
+    });
+    if done.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    done
 }
 
 // ---- the app side ----

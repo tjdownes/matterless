@@ -4171,6 +4171,7 @@ impl App {
 
 fn main() -> eframe::Result {
     let demo = demo::Run::from_env();
+    let demo_on = demo.is_some();
     let size = demo.as_ref().and_then(|d| d.shot.as_ref()).map_or([1280.0, 800.0], |s| [s.size.0, s.size.1]);
     let mut viewport = egui::ViewportBuilder::default().with_inner_size(size).with_min_inner_size([900.0f32.min(size[0]), 500.0f32.min(size[1])]);
     if let Some(icon) = about::window_icon() {
@@ -4178,7 +4179,7 @@ fn main() -> eframe::Result {
     }
     // Demo mode keeps the window's size and place out of the real settings: eframe's own file goes to the temp folder instead.
     let opts = if demo.is_some() {
-        eframe::NativeOptions { viewport, persist_window: false, persistence_path: Some(std::env::temp_dir().join(format!("matterless-demo-{}.ron", std::process::id()))), ..Default::default() }
+        eframe::NativeOptions { viewport, persist_window: false, persistence_path: Some(demo_state_file()), ..Default::default() }
     } else {
         eframe::NativeOptions { viewport, persist_window: true, ..Default::default() }
     };
@@ -4197,14 +4198,25 @@ fn main() -> eframe::Result {
             ctx.request_repaint(); // wakes an idle (or hidden) app so `logic` runs
         }
     });
-    eframe::run_native(
+    let run = eframe::run_native(
         "matterless",
         opts,
         Box::new(move |cc| {
             let _ = wake.set(cc.egui_ctx.clone());
             Ok(Box::new(App::new(cc.egui_ctx.clone(), ext_inbox, demo)))
         }),
-    )
+    );
+    if demo_on {
+        let f = demo_state_file();
+        let _ = std::fs::remove_file(&f); // eframe's own state file of a demo run is not kept
+        let _ = std::fs::remove_file(f.with_extension("ron.tmp"));
+    }
+    run
+}
+
+/// Where a demo run lets eframe keep its state (deleted when the window closes).
+fn demo_state_file() -> std::path::PathBuf {
+    std::env::temp_dir().join(format!("matterless-demo-{}.ron", std::process::id()))
 }
 
 #[cfg(test)]
