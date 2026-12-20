@@ -109,7 +109,18 @@ Hover over a message and a small bar appears at its right: your **three most use
 
 ## Mentions and emoji suggestions
 
-In the message box, type `@` and the start of a name (people you have seen in this session, plus `@channel`, `@all` and `@here` in channels, not in direct messages), or `:` and at least two letters of an emoji name. A list of up to 6 suggestions appears above the box: **Up/Down** to move, **Tab** or **Enter** to insert, **Esc** to close (or click one). The reply box in a thread does not suggest yet, and `~channel` and `/commands` are not completed yet.
+In the message box, type `@` and the start of a name (people you have seen in this session, plus `@channel`, `@all` and `@here` in channels, not in direct messages), or `:` and at least two letters of an emoji name. A list of up to 6 suggestions appears above the box: **Up/Down** to move, **Tab** or **Enter** to insert, **Esc** to close (or click one). Type `~` and the start of a channel name to complete channels of this team that you are in (inserts `~name `). A `/` as the very first character suggests slash commands with their hint and description (up to 8). `//`, a path such as `/usr/bin` and a `/` later in the message never trigger it. The reply box in a thread does not suggest yet.
+
+## Slash commands
+
+A message whose first word is a command the server knows (the list comes from the server when you open a team; the built-in ones such as `/me`, `/shrug`, `/away`, `/dnd`, `/online`, `/offline`, `/join ~channel`, `/leave`, `/msg`, `/header` and `/purpose` work even before it arrives) is run on the server instead of being posted. This works in the channel box and in the thread reply box.
+
+- To post text that starts with a slash, start with `//` (it is posted as typed, both slashes) or with a space. Any first word that looks like a command name is sent to the server, even one it does not list (so a command is never posted by accident); an unknown one (a typo, `/home`) comes back with the server's reason and your text. A path with a second slash (`/usr/bin`) is posted as text.
+- What the command answers for you alone (an ephemeral answer, for example "You are now away") shows in a box above the message box until you dismiss it with the cross or change team. Answers that the server posts in the channel appear as normal messages.
+- If the server refuses the command, the reason is shown and your text comes back into the box. A command cannot carry attached files.
+- A command that points somewhere (for example `/join`) takes you there when it is a page of this server; an `https` address opens in your browser; anything else is not opened.
+- Status commands refresh your status dot; join, leave, msg and similar reload the channel list.
+- Commands that need a dialog (forms of integrations and apps) are not supported yet: the status line says so.
 
 ## Sending files
 
