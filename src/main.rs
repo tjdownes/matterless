@@ -78,6 +78,10 @@ use profile::ProfileState;
 use unread::UnreadState;
 use worker::{Out, worker};
 use settings::{Settings, pal};
+/// The channel header's icon button size and the room kept for the purpose beside the icons.
+const HEADER_BTN: f32 = 28.0;
+const HEADER_PURPOSE_MIN: f32 = 140.0;
+use icons::Icon;
 use sidebar::{Glyph, Presence, RowArt, RowFlags, SIDEBAR_FOOT, SIDEBAR_HEAD, section, sidebar_row};
 use widgets::{avatar, avatar_at, avatar_color, avatar_texture, day_divider, field, initials, new_messages_line};
 use store::Config;
@@ -3421,34 +3425,30 @@ impl App {
                 let me = self.my_id().to_string();
                 self.cmd(Cmd::SetStatus(me, s.to_string()));
             }
-            // second row: the alerts switch on the left, sign out on the right
+            // second row: small icon buttons, right-aligned: desktop alerts, settings, sign out
             let row2 = egui::Rect::from_min_size(foot.left_top() + vec2(0.0, 50.0), vec2(foot.width(), 30.0));
             ui.painter().hline(egui::Rangef::new(foot.left() + 14.0, foot.right() - 14.0), foot.top() + 47.0, Stroke::new(1.0, pal().border));
-            ui.painter().text(egui::pos2(row2.left() + 14.0, row2.center().y), Align2::LEFT_CENTER, "Desktop alerts", FontId::proportional(12.5), pal().muted);
-            let sw = egui::Rect::from_center_size(egui::pos2(row2.left() + 126.0, row2.center().y), vec2(34.0, 18.0));
-            let r = ui.interact(egui::Rect::from_min_max(egui::pos2(row2.left() + 6.0, sw.top() - 6.0), sw.right_bottom() + vec2(2.0, 6.0)), ui.make_persistent_id("alerts-switch"), Sense::click()).on_hover_text("Show desktop notifications on this computer. Which messages notify you is set in Settings > Notifications and per channel. Unread badges are not affected.").on_hover_cursor(egui::CursorIcon::PointingHand);
-            ui.painter().rect_filled(sw, CornerRadius::same(9), if self.alerts { pal().accent } else { pal().raised });
-            let knob_x = if self.alerts { sw.right() - 9.0 } else { sw.left() + 9.0 };
-            ui.painter().circle_filled(egui::pos2(knob_x, sw.center().y), 7.0, if self.alerts { pal().on_accent } else { pal().muted });
-            r.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, self.alerts, "Desktop alerts"));
-            if r.has_focus() {
-                ui.painter().rect_stroke(r.rect, CornerRadius::same(8), Stroke::new(2.0, pal().accent), egui::StrokeKind::Inside);
-            }
-            if r.clicked() {
-                toggle_alerts = true;
+            {
+                let ui = &mut ui.new_child(egui::UiBuilder::new().max_rect(row2.shrink2(vec2(10.0, 1.0))).layout(egui::Layout::right_to_left(egui::Align::Center)));
+                ui.spacing_mut().item_spacing.x = 2.0;
+                let k = format!("Settings ({}+,)", icons::MOD);
+                if icons::button(ui, Icon::SignOut, "Sign out", "Sign out", false, true).clicked() {
+                    sign_out = true;
+                }
+                if icons::button(ui, Icon::Gear, "Settings", &k, false, true).clicked() {
+                    self.settings_open = Some(settings::Tab::default());
+                }
+                let tip = if self.alerts { "Desktop alerts are on. Click to turn them off" } else { "Desktop alerts are off. Click to turn them on" };
+                let tip = format!("{tip}. Which messages notify you is set in Settings > Notifications and per channel; unread badges are not affected.");
+                let r = icons::button(ui, if self.alerts { Icon::Bell } else { Icon::BellOff }, if self.alerts { "Desktop alerts, on" } else { "Desktop alerts, off" }, &tip, self.alerts, true);
+                if r.clicked() {
+                    toggle_alerts = true;
+                }
             }
             if blocked_hint {
                 let text = if cfg!(target_os = "macos") { "macOS may be blocking notifications: check System Settings > Notifications." } else { "Notifications may be blocked: check your system settings." };
                 let g = ui.painter().layout(text.to_string(), FontId::proportional(10.5), pal().muted, foot.width() - 28.0);
                 ui.painter().galley(egui::pos2(foot.left() + 14.0, row2.bottom() + 1.0), g, pal().muted);
-            }
-            let gear = egui::Button::new(RichText::new("Settings").size(12.5).color(pal().muted)).frame(false);
-            if widgets::put_at(ui, egui::Rect::from_min_size(egui::pos2(row2.left() + 146.0, row2.top() + 2.0), vec2(52.0, 26.0)), gear).on_hover_text("Settings (Cmd/Ctrl+,)").on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                self.settings_open = Some(settings::Tab::default());
-            }
-            let out_btn = egui::Button::new(RichText::new("Sign out").size(12.5).color(pal().muted)).frame(false);
-            if widgets::put_at(ui, egui::Rect::from_min_size(egui::pos2(row2.right() - 60.0, row2.top() + 2.0), vec2(52.0, 26.0)), out_btn).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                sign_out = true;
             }
         });
 
@@ -3498,13 +3498,14 @@ impl App {
                 ui.painter().text(rect.left_center() + vec2(18.0, -9.0), Align2::LEFT_CENTER, "Thread", FontId::proportional(15.0), pal().text);
                 ui.painter().text(rect.left_center() + vec2(18.0, 9.0), Align2::LEFT_CENTER, &chan_label, FontId::proportional(12.0), pal().faint);
                 ui.painter().hline(rect.x_range(), rect.bottom(), Stroke::new(1.0, pal().border));
-                let x = egui::Button::new(RichText::new("x").color(pal().muted)).fill(pal().panel);
-                if widgets::put_at(ui, egui::Rect::from_min_size(rect.right_top() + vec2(-48.0, 13.0), vec2(30.0, 30.0)), x).on_hover_text("Close thread").clicked() {
+                let at = egui::Rect::from_min_size(rect.right_top() + vec2(-46.0, 14.0), vec2(28.0, 28.0));
+                if icons::button(&mut ui.new_child(egui::UiBuilder::new().max_rect(at)), Icon::Close, "Close thread", "Close thread", false, true).clicked() { // new_child: the cursor stays below the header
                     close_thread = true;
                 }
                 if let Some(following) = follow_now {
-                    let b = egui::Button::new(RichText::new(if following { "Unfollow" } else { "Follow" }).size(12.5).color(pal().muted)).fill(pal().panel);
-                    if widgets::put_at(ui, egui::Rect::from_min_size(rect.right_top() + vec2(-130.0, 13.0), vec2(76.0, 30.0)), b).on_hover_text(if following { "Stop following this thread" } else { "Follow this thread" }).clicked() {
+                    let (label, tip) = if following { ("Unfollow", "Stop following this thread") } else { ("Follow", "Follow this thread") };
+                    let b = egui::Button::new(RichText::new(label).size(12.5).color(pal().muted)).fill(Color32::TRANSPARENT).stroke(Stroke::new(1.0, pal().border)).corner_radius(14);
+                    if widgets::put_at(ui, egui::Rect::from_min_size(rect.right_top() + vec2(-134.0, 14.0), vec2(76.0, 28.0)), b).on_hover_text(tip).clicked() {
                         toggle_follow = Some(th.root.clone());
                     }
                 }
@@ -3603,64 +3604,80 @@ impl App {
             .frame(egui::Frame::new().fill(pal().ground).inner_margin(Margin::symmetric(24, 0)))
             .show(ui, |ui| {
                 ui.horizontal_centered(|ui| {
-                    // with the thread panel open the column is too narrow for eight buttons beside the title: the five that change something go into a menu
-                    let narrow = ui.available_width() < 720.0;
-                    ui.label(RichText::new(title.as_deref().unwrap_or("matterless")).size(16.0).strong());
-                    ui.add_space(6.0);
+                    ui.spacing_mut().item_spacing.x = 2.0;
+                    // The title is never overlapped (it is cut with an ellipsis only when it alone fills the bar); the icons take what is left
+                    // beside a minimum of room for the purpose, and the ones that do not fit go into the "..." menu, the leftmost first.
+                    let full = ui.available_width();
+                    let shown_title = title.as_deref().unwrap_or("matterless");
+                    let title_w = ui.painter().layout_no_wrap(shown_title.to_string(), FontId::proportional(16.0), pal().text).size().x.ceil() + 2.0;
+                    let title_w = title_w.min((full - 36.0).max(40.0));
+                    ui.allocate_ui_with_layout(vec2(title_w, 24.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        ui.add(egui::Label::new(RichText::new(shown_title).size(16.0).strong()).truncate()).on_hover_text(shown_title);
+                    });
+                    ui.add_space(8.0);
+                    let room = ui.available_width() - if purpose.is_empty() { 0.0 } else { HEADER_PURPOSE_MIN };
+                    let slots = ((room + 2.0) / (HEADER_BTN + 2.0)).floor().max(0.0) as usize;
+                    let (fav, muted) = self.current.as_deref().map_or((false, false), |id| (self.fav.favs.contains(id), self.fav.muted.contains(id)));
+                    // left to right; the code says what a click does
+                    let prim: Vec<(Icon, &str, &str, bool, u8)> = if cur.is_some() {
+                        vec![
+                            (Icon::Bell, "Notifications", "Desktop notifications and unread marks for this channel", false, 2),
+                            (Icon::BellOff, if muted { "Unmute" } else { "Mute" }, "Muted channels only show unread marks for mentions and send no desktop notifications", muted, 1),
+                            (if fav { Icon::StarFill } else { Icon::Star }, if fav { "Unfavorite" } else { "Favorite" }, "Favorites are listed at the top of the sidebar", fav, 0),
+                            (Icon::Pin, "Pinned messages", "Pinned messages in this channel", false, 5),
+                            (Icon::File, "Files", "Files shared in this channel", false, 6),
+                            (Icon::Info, "Details", "Header, purpose and members of this channel", false, 7),
+                        ]
+                    } else {
+                        vec![]
+                    };
+                    let extra: Vec<(&str, u8)> = if leavable.is_some() { vec![("Leave channel", 3), ("Archive channel", 4)] } else { vec![] };
+                    let shown_n = if slots >= prim.len() + usize::from(!extra.is_empty()) { prim.len() } else { prim.len().min(slots.saturating_sub(1)) };
+                    let hidden = &prim[..prim.len() - shown_n];
+                    let mut picked = None;
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if cur.is_some() && ui.button("Details").on_hover_text("Header, purpose and members of this channel").clicked() {
-                            open_details = true;
-                        }
-                        let mut acts: Vec<(&str, &str, u8)> = vec![];
-                        if let Some(id) = self.current.as_deref() {
-                            let (f, mu) = (self.fav.favs.contains(id), self.fav.muted.contains(id));
-                            acts.push((if f { "Unfavorite" } else { "Favorite" }, "Favorites are listed at the top of the sidebar", 0));
-                            acts.push((if mu { "Unmute" } else { "Mute" }, "Muted channels only show unread marks for mentions and send no desktop notifications", 1));
-                            acts.push(("Notifications", "Desktop notifications and unread marks for this channel", 2));
-                        }
-                        if leavable.is_some() {
-                            acts.push(("Leave", "Leave this channel", 3));
-                            acts.push(("Archive", "Archive this channel for everyone", 4));
-                        }
-                        let mut picked = None;
-                        if narrow {
-                            if !acts.is_empty() {
-                                ui.menu_button("More", |ui| {
-                                    for (label, tip, code) in &acts {
-                                        if ui.button(*label).on_hover_text(*tip).clicked() {
-                                            picked = Some(*code);
-                                            ui.close();
-                                        }
+                        if !hidden.is_empty() || !extra.is_empty() {
+                            let id = ui.make_persistent_id("chead_more");
+                            let r = icons::button(ui, Icon::More, "More actions", "More actions", egui::Popup::is_id_open(ui.ctx(), id.with("p")), true);
+                            egui::Popup::menu(&r).id(id.with("p")).show(|ui| {
+                                for (_, label, tip, _, code) in hidden {
+                                    if ui.button(*label).on_hover_text(*tip).clicked() {
+                                        picked = Some(*code);
                                     }
-                                });
-                            }
-                        } else {
-                            for (label, tip, code) in acts.iter().rev() {
-                                if ui.button(*label).on_hover_text(*tip).clicked() {
-                                    picked = Some(*code);
                                 }
+                                if !hidden.is_empty() && !extra.is_empty() {
+                                    ui.separator();
+                                }
+                                for (label, code) in &extra {
+                                    if ui.button(*label).clicked() {
+                                        picked = Some(*code);
+                                    }
+                                }
+                            });
+                        }
+                        for (icon, label, tip, on, code) in prim[prim.len() - shown_n..].iter().rev() {
+                            if icons::button(ui, *icon, label, &format!("{label}: {tip}"), *on, true).clicked() {
+                                picked = Some(*code);
                             }
                         }
-                        let id = self.current.clone().unwrap_or_default();
-                        match picked {
-                            Some(0) => toggle_fav = Some(id),
-                            Some(1) => toggle_muted = Some(id),
-                            Some(2) => open_notif = Some(id),
-                            Some(3) => ask_leave = Some(false),
-                            Some(4) => ask_leave = Some(true),
-                            _ => {}
-                        }
-                        if cur.is_some() && ui.button("Pinned").on_hover_text("Pinned messages in this channel").clicked() {
-                            open_pinned = true;
-                        }
-                        if cur.is_some() && ui.button("Files").on_hover_text("Files shared in this channel").clicked() {
-                            open_files = true;
-                        }
+                        ui.add_space(6.0);
                         // the header (else the purpose) takes the room that is left, on one line
                         ui.allocate_ui_with_layout(vec2(ui.available_width(), 20.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                            ui.add(egui::Label::new(RichText::new(&purpose).size(13.0).color(pal().faint)).truncate());
+                            ui.add(egui::Label::new(RichText::new(&purpose).size(13.0).color(pal().faint)).truncate().sense(Sense::hover())).on_hover_text(&purpose);
                         });
                     });
+                    let id = self.current.clone().unwrap_or_default();
+                    match picked {
+                        Some(0) => toggle_fav = Some(id),
+                        Some(1) => toggle_muted = Some(id),
+                        Some(2) => open_notif = Some(id),
+                        Some(3) => ask_leave = Some(false),
+                        Some(4) => ask_leave = Some(true),
+                        Some(5) => open_pinned = true,
+                        Some(6) => open_files = true,
+                        Some(7) => open_details = true,
+                        _ => {}
+                    }
                 });
             });
 
