@@ -169,9 +169,10 @@ pub fn read_file(p: &Path) -> Result<Vec<u8>, String> {
     o.read(true);
     #[cfg(unix)]
     {
-        // never wait for a writer if the path was swapped for a named pipe since it was checked (the kind is checked on the open file)
+        // never wait for a writer if the path was swapped for a named pipe since it was checked, and never follow a link it was swapped for
+        // (the kind is checked on the open file). The flag values are the platform's; `libc` is not a direct dependency.
         use std::os::unix::fs::OpenOptionsExt;
-        o.custom_flags(if cfg!(target_os = "linux") { 0o4000 } else { 0x4 }); // O_NONBLOCK
+        o.custom_flags(if cfg!(target_os = "linux") { 0o4000 | 0o400000 } else { 0x4 | 0x100 }); // O_NONBLOCK | O_NOFOLLOW
     }
     let f = o.open(p).map_err(|e| format!("cannot read {}: {e}", upload_name(p)))?;
     let meta = f.metadata().map_err(|e| e.to_string())?;
@@ -412,6 +413,12 @@ mod tests {
         assert_eq!(read_file(&f).unwrap(), b"abc");
         assert!(read_file(&d).is_err(), "a folder is not a file");
         assert!(read_file(&d.join("missing")).unwrap_err().contains("cannot read"));
+        #[cfg(unix)]
+        {
+            let l = d.join("link.bin");
+            std::os::unix::fs::symlink(&f, &l).unwrap();
+            assert!(read_file(&l).is_err(), "a path swapped for a link after attaching is refused");
+        }
         let _ = std::fs::remove_dir_all(d);
     }
 
