@@ -957,6 +957,12 @@ type CatMenu<'a> = (&'a str, &'a [(&'a str, &'a str, Kind)]);
 impl App {
     /// One channel row of the sidebar with its right-click menu. `cat` is (category id, all categories as (id, name)) while categories are in use.
     pub fn chan_row(&self, ui: &mut egui::Ui, label: &str, c: &Channel, cat: Option<CatMenu>, acts: &mut SideActs) {
+        // Rows have one fixed height, so a row well outside the visible part of the list is only a gap (one allocation, like the real row).
+        let (top, clip) = (ui.cursor().top(), ui.clip_rect());
+        if top + crate::sidebar::ROW_H < clip.top() - crate::sidebar::ROW_H || top > clip.bottom() + crate::sidebar::ROW_H {
+            ui.allocate_exact_size(vec2(ui.available_width(), crate::sidebar::ROW_H), Sense::click());
+            return;
+        }
         let g = match c.kind.as_str() {
             "P" => Glyph::Ring,
             "O" => Glyph::Hash,
