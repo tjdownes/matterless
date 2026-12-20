@@ -22,6 +22,13 @@ pub struct Token {
     pub prefix: String,
 }
 
+/// Most rows the list shows.
+pub const MAX_ROWS: usize = 8;
+/// Longest name taken from the server (user names are 22 characters, channel names 64).
+const MAX_NAME: usize = 64;
+/// Longest description after a name.
+const MAX_DESC: usize = 40;
+
 fn name_char(c: char) -> bool {
     c.is_alphanumeric() || matches!(c, '_' | '.' | '-' | '+')
 }
@@ -133,6 +140,53 @@ pub fn suggest_commands(prefix: &str, commands: &[(String, String, String)], max
     hits.into_iter().take(max).map(|c| (format!("/{} ", c.0), label(c))).collect()
 }
 
+/// A server-sent word is only offered when it is made of characters the box would read back as one word (so a hostile name cannot smuggle spaces or markup).
+fn plain_name(n: &str) -> bool {
+    !n.is_empty() && n.chars().count() <= MAX_NAME && n.chars().all(name_char)
+}
+
+fn short(s: &str) -> String {
+    s.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(MAX_DESC).collect()
+}
+
+/// A person the server found: (text to insert, label), or None for a user name that is not a plain word. `full` is the real name, may be empty.
+pub fn person_item(username: &str, full: &str) -> Option<(String, String)> {
+    plain_name(username).then(|| {
+        let f = short(full);
+        (format!("@{username} "), if f.is_empty() { format!("@{username}") } else { format!("@{username}  {f}") })
+    })
+}
+
+/// A channel the server found, as `suggest_channels` shows one.
+pub fn channel_item(name: &str, display: &str) -> Option<(String, String)> {
+    plain_name(name).then(|| {
+        let d = short(display);
+        (format!("~{name} "), if d.is_empty() || d.eq_ignore_ascii_case(name) { format!("~{name}") } else { format!("~{name}  {d}") })
+    })
+}
+
+/// The rows for `@prefix`: @channel, @all, @here; then people of this channel (`in_channel`, the server's order); then people seen in this
+/// session (`local`); then people outside the channel (`others`). No repeats, at most `max`.
+pub fn mention_items(prefix: &str, specials: bool, local: &[&str], in_channel: &[(String, String)], others: &[(String, String)], max: usize) -> Vec<(String, String)> {
+    let mine = suggest(Kind::Mention, prefix, local, specials, usize::MAX);
+    let is_special = |i: &(String, String)| specials && matches!(i.0.as_str(), "@channel " | "@all " | "@here ");
+    let (special, seen): (Vec<_>, Vec<_>) = mine.into_iter().partition(is_special);
+    let mut seen_text = std::collections::HashSet::new();
+    let mut all: Vec<(String, String)> = special.into_iter().chain(in_channel.iter().cloned()).chain(seen).chain(others.iter().cloned()).collect();
+    all.retain(|i| seen_text.insert(i.0.to_lowercase()));
+    all.truncate(max);
+    all
+}
+
+/// `local` rows followed by the server's `remote` ones that are not there yet, at most `max`.
+pub fn append_new(local: Vec<(String, String)>, remote: &[(String, String)], max: usize) -> Vec<(String, String)> {
+    let mut seen: std::collections::HashSet<String> = local.iter().map(|i| i.0.to_lowercase()).collect();
+    let mut all = local;
+    all.extend(remote.iter().filter(|i| seen.insert(i.0.to_lowercase())).cloned());
+    all.truncate(max);
+    all
+}
+
 /// Replace the token that ends at `cursor` with `insert`; returns the new text and the cursor (in characters) after it.
 pub fn apply(text: &str, t: &Token, cursor: usize, insert: &str) -> (String, usize) {
     let chars: Vec<char> = text.chars().collect();
@@ -224,6 +278,27 @@ mod tests {
         assert_eq!(m.iter().map(|x| x.1.as_str()).collect::<Vec<_>>(), ["pa_x", "party", "PAx"]); // prefix matches first, standard before custom, capped
         assert_eq!(merge_emoji(vec![], vec![it("a")], "a", 5).len(), 1);
         assert!(merge_emoji(vec![], vec![], "a", 5).is_empty());
+    }
+
+    #[test]
+    fn server_words_are_cleaned_and_ranked() {
+        assert_eq!(person_item("bob", "Bob  Smith"), Some(("@bob ".into(), "@bob  Bob Smith".into())));
+        assert_eq!(person_item("bob", ""), Some(("@bob ".into(), "@bob".into())));
+        for bad in ["", "a b", "a\nb", "x@y", &"a".repeat(65)] {
+            assert_eq!(person_item(bad, ""), None, "{bad:?}");
+        }
+        assert_eq!(person_item("é.-_+", "").map(|x| x.0), Some("@é.-_+ ".into()));
+        assert_eq!(person_item("bob", &"x".repeat(500)).unwrap().1.chars().count(), 6 + MAX_DESC);
+        assert_eq!(channel_item("town-square", "Town Square").unwrap().1, "~town-square  Town Square");
+        assert_eq!(channel_item("a", "A").unwrap().1, "~a");
+        assert_eq!(channel_item("a b", ""), None);
+        let it = |n: &str| person_item(n, "").unwrap();
+        let m = mention_items("al", true, &["alan", "malia"], &[it("zeal"), it("alan")], &[it("alf"), it("zeal")], 6);
+        assert_eq!(m.iter().map(|x| x.0.as_str()).collect::<Vec<_>>(), ["@all ", "@zeal ", "@alan ", "@malia ", "@alf "]); // special, this channel, seen, others; no repeats
+        assert_eq!(mention_items("", true, &[], &[], &[], 5).len(), 3);
+        assert_eq!(mention_items("a", false, &[], &[it("a1"), it("a2"), it("a3")], &[], 2).len(), 2); // capped
+        let c = append_new(vec![("~a ".into(), "~a".into())], &[("~A ".into(), "~A".into()), ("~b ".into(), "~b".into())], 8);
+        assert_eq!(c.len(), 2);
     }
 
     #[test]
