@@ -173,7 +173,7 @@ pub fn can_move_to(cat: Kind, channel_kind: &str) -> bool {
 
 /// Why a category name cannot be used (None = fine): empty, longer than the server's limit in characters, or the same as another category
 /// (compared without case). `own` is the category being renamed.
-pub fn name_error(text: &str, cats: &[Category], own: Option<&str>) -> Option<&'static str> {
+pub fn name_error(text: &str, cats: &[Category], own: Option<&str>, pending: &[String]) -> Option<&'static str> {
     let t = text.trim();
     if t.is_empty() {
         return Some("Type a name.");
@@ -182,10 +182,24 @@ pub fn name_error(text: &str, cats: &[Category], own: Option<&str>) -> Option<&'
         return Some("Too long.");
     }
     let low = t.to_lowercase();
-    if cats.iter().any(|c| Some(c.id.as_str()) != own && (c.name.to_lowercase() == low || c.raw_name.trim().to_lowercase() == low)) {
+    if pending.iter().any(|n| n.trim().to_lowercase() == low) || cats.iter().any(|c| Some(c.id.as_str()) != own && (c.name.to_lowercase() == low || c.raw_name.trim().to_lowercase() == low)) {
         return Some("A category with this name exists.");
     }
     None
+}
+
+/// A custom category was deleted: its channels go to their home categories (the server does the same), so a later update of those does
+/// not drop them. Ids that are no channel of mine are dropped with it.
+pub fn fold_into_homes(cats: &mut [Category], removed: Category, kind_of: impl Fn(&str) -> Option<String>) {
+    for id in removed.ids {
+        let Some(kind) = kind_of(&id) else { continue };
+        if cats.iter().any(|c| c.ids.contains(&id)) {
+            continue;
+        }
+        if let Some(h) = home(cats, &kind) {
+            cats[h].ids.push(id);
+        }
+    }
 }
 
 /// A channel as the layout needs it.
@@ -368,6 +382,10 @@ pub struct CatState {
     pub life: u64,
     /// Channels that left my channel list this session: never sent back.
     pub gone: HashSet<String>,
+    /// `App::chan_rev` when the channel set was last compared.
+    pub seen_rev: u64,
+    /// The name of a Create that is in flight (the list does not have it until the next fetch).
+    creating: Option<String>,
     /// The channel ids last seen (to notice a change of the set).
     seen: HashSet<String>,
     pub dialog: Option<CatDlg>,
@@ -388,9 +406,10 @@ impl CatState {
         self.inflight || !self.queue.is_empty()
     }
 
-    /// A fetch is out, or the list is known to be behind: an edit now could be built from old data.
+    /// The list is known to be behind (an event came while a fetch was out): an edit now could be built from old data. A fetch merely in
+    /// flight is fine: its answer is dropped if an edit is made meanwhile.
     pub fn unsettled(&self) -> bool {
-        !self.busy() && (self.fetching || self.stale)
+        !self.busy() && self.stale
     }
 
     pub fn favorites_id(&self) -> Option<&str> {
@@ -428,6 +447,10 @@ impl CatState {
         if matches!(p, Pending::Update(_) | Pending::Order) && self.queue.contains(&p) {
             return;
         }
+        // an order built before the new category is known would leave it out, and the order PUT must hold every id
+        if p == Pending::Order && (self.creating.is_some() || self.queue.iter().any(|q| matches!(q, Pending::Create(_)))) {
+            return;
+        }
         self.queue.push_back(p);
     }
 
@@ -457,7 +480,10 @@ impl CatState {
                     self.order = order_ids(&self.list, &self.order);
                     CatOp::Order(self.order.clone())
                 }
-                Pending::Create(n) => CatOp::Create(n),
+                Pending::Create(n) => {
+                    self.creating = Some(n.clone());
+                    CatOp::Create(n)
+                }
                 Pending::Delete(id) => {
                     self.order.retain(|o| *o != id);
                     CatOp::Delete(id)
@@ -473,9 +499,24 @@ impl CatState {
     /// undone on screen).
     pub fn end_write(&mut self) {
         self.inflight = false;
+        self.creating = None;
         if self.queue.is_empty() {
             self.stale = false;
         }
+    }
+
+    /// The write in flight was refused or failed: what was queued after it was built on the assumption that it worked, so it is dropped; the
+    /// caller fetches the truth at once (which also rolls back the optimistic edits on screen).
+    pub fn fail(&mut self) {
+        self.inflight = false;
+        self.creating = None;
+        self.queue.clear();
+        self.stale = false;
+    }
+
+    /// Names of categories being created (queued or in flight), for the duplicate check.
+    pub fn pending_names(&self) -> Vec<String> {
+        self.queue.iter().filter_map(|q| if let Pending::Create(n) = q { Some(n.clone()) } else { None }).chain(self.creating.clone()).collect()
     }
 
     /// Note the channel ids I now have. Returns true when the set changed since the last call (the lists on the server may have moved too).
@@ -561,8 +602,10 @@ impl App {
         }
         if let Some(e) = error {
             self.status = format!("Could not change the sidebar: {}", clean_to(&e, 200));
+            self.cats.fail(); // later writes assumed this one worked
+        } else {
+            self.cats.end_write();
         }
-        self.cats.end_write();
         self.cats_pump();
         if !self.cats.busy() {
             self.cats_request();
@@ -570,8 +613,12 @@ impl App {
     }
 
     /// Notice a change of my channel set (join, leave, new direct message, archive): the server moved channels between categories too.
-    /// Called every frame while categories are in use; cheap when nothing changed.
+    /// Called every frame while categories are in use; free unless `chan_rev` moved (it is bumped wherever the channel list changes).
     pub fn cats_watch_channels(&mut self) {
+        if self.cats.seen_rev == self.chan_rev {
+            return;
+        }
+        self.cats.seen_rev = self.chan_rev;
         if self.cats.note_channels(self.channels.iter().map(|c| c.id.as_str())) {
             self.cats_request();
         }
@@ -726,8 +773,8 @@ impl App {
             return;
         }
         let bad = match &d.kind {
-            DlgKind::New => name_error(&name, &self.cats.list, None),
-            DlgKind::Rename(id) => name_error(&name, &self.cats.list, Some(id)),
+            DlgKind::New => name_error(&name, &self.cats.list, None, &self.cats.pending_names()),
+            DlgKind::Rename(id) => name_error(&name, &self.cats.list, Some(id), &self.cats.pending_names()),
             DlgKind::Delete(_) => None,
         };
         if bad.is_some() {
@@ -749,7 +796,9 @@ impl App {
                 if let Some(i) = self.cat_index(&id)
                     && self.cats.list[i].kind == Kind::Custom
                 {
-                    self.cats.list.remove(i); // its channels show in their home categories at once
+                    let gone = self.cats.list.remove(i); // its channels show in their home categories at once
+                    let kinds: HashMap<&str, &str> = self.channels.iter().map(|c| (c.id.as_str(), c.kind.as_str())).collect();
+                    fold_into_homes(&mut self.cats.list, gone, |id| kinds.get(id).map(|k| k.to_string()));
                     self.cats.order.retain(|o| *o != id);
                     self.cats_send(Pending::Delete(id));
                     self.sync_favs();
@@ -778,7 +827,7 @@ impl App {
                         r.request_focus();
                     }
                     let own = if let DlgKind::Rename(id) = &d.kind { Some(id.as_str()) } else { None };
-                    problem = name_error(&d.text, &self.cats.list, own);
+                    problem = name_error(&d.text, &self.cats.list, own, &self.cats.pending_names());
                     let note = problem.map_or_else(|| format!("{}/{NAME_INPUT}", d.text.trim().chars().count()), String::from);
                     ui.label(RichText::new(note).size(12.0).color(if problem.is_some() && !d.text.trim().is_empty() { pal().error_dialog } else { pal().faint }));
                     if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) && problem.is_none() {
@@ -801,6 +850,7 @@ impl App {
                 });
             });
         match decision {
+            Some(true) if !self.cats_edit_ok() => self.cats.dialog = Some(d), // keep what was typed
             Some(true) => self.cats_confirm(d),
             Some(false) => {}
             None if ui.input(|i| i.key_pressed(egui::Key::Escape)) => {}
@@ -1154,22 +1204,22 @@ mod tests {
     fn writes_go_out_one_at_a_time_in_the_order_asked_and_are_built_late() {
         let mut s = CatState { list: standard(), order: vec!["fav".into(), "chs".into(), "dms".into()], ..Default::default() };
         s.enqueue(Pending::Update("chs".into()));
-        s.enqueue(Pending::Create("Work".into()));
-        s.enqueue(Pending::Update("fav".into()));
         s.enqueue(Pending::Order);
         s.enqueue(Pending::Order); // not queued twice
+        s.enqueue(Pending::Create("Work".into()));
+        s.enqueue(Pending::Update("fav".into()));
         let first = s.next_op("me", "t").unwrap();
         assert!(matches!(&first, CatOp::Update(b) if b[0]["id"] == "chs" && b[0]["collapsed"] == false));
         s.list[1].collapsed = true; // changed after the first went out, before the next is built
         assert!(s.next_op("me", "t").is_none()); // one in flight: nothing else leaves
         s.end_write();
+        s.list.swap(0, 1); // a move made while the update was in flight is in the order sent after it
+        assert_eq!(s.next_op("me", "t"), Some(CatOp::Order(vec!["chs".into(), "fav".into(), "dms".into()])));
+        s.end_write();
         assert_eq!(s.next_op("me", "t"), Some(CatOp::Create("Work".into())));
         s.end_write();
-        s.list[0].ids = vec!["late".into()]; // a move made while the create was in flight is in the body of the update after it
-        assert!(matches!(s.next_op("me", "t"), Some(CatOp::Update(b)) if b[0]["channel_ids"] == json!(["late"])));
-        s.end_write();
-        s.list.swap(0, 1);
-        assert_eq!(s.next_op("me", "t"), Some(CatOp::Order(vec!["chs".into(), "fav".into(), "dms".into()])));
+        s.list.iter_mut().find(|c| c.id == "fav").unwrap().ids = vec!["late".into()];
+        assert!(matches!(s.next_op("me", "t"), Some(CatOp::Update(b)) if b[0]["id"] == "fav" && b[0]["channel_ids"] == json!(["late"])));
         s.end_write();
         assert!(s.next_op("me", "t").is_none() && !s.busy());
     }
@@ -1218,13 +1268,64 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_write_drops_what_was_queued_behind_it() {
+        let mut s = CatState { list: standard(), ..Default::default() };
+        s.enqueue(Pending::Update("fav".into()));
+        s.enqueue(Pending::Order);
+        assert!(s.next_op("me", "t").is_some());
+        s.fail();
+        assert!(!s.busy() && s.next_op("me", "t").is_none());
+        assert!(s.request()); // the caller fetches the truth at once
+    }
+
+    #[test]
+    fn an_order_is_not_built_around_a_category_that_is_still_being_created() {
+        let mut s = CatState { list: standard(), ..Default::default() };
+        s.enqueue(Pending::Create("Work".into()));
+        s.enqueue(Pending::Order); // refused: a Create is ahead
+        assert_eq!(s.pending_names(), ["Work"]);
+        assert_eq!(s.next_op("me", "t"), Some(CatOp::Create("Work".into())));
+        s.enqueue(Pending::Order); // still refused while the create is in flight
+        assert_eq!(s.pending_names(), ["Work"]);
+        s.end_write();
+        assert!(s.next_op("me", "t").is_none() && s.pending_names().is_empty());
+        s.enqueue(Pending::Order);
+        assert!(matches!(s.next_op("me", "t"), Some(CatOp::Order(_))));
+    }
+
+    #[test]
+    fn an_edit_during_a_plain_fetch_is_allowed_but_not_when_known_stale() {
+        let mut s = CatState { list: standard(), ..Default::default() };
+        assert!(s.request());
+        assert!(!s.unsettled()); // only fetching
+        assert!(!s.request()); // an event: now the list is known to be behind
+        assert!(s.unsettled());
+    }
+
+    #[test]
+    fn deleting_a_category_hands_its_channels_to_their_homes() {
+        let mut cats = standard();
+        let mine = cat("mine", Kind::Custom, Sort::Manual, &["a", "d", "x", "fav-already", "unknown"]);
+        cats[0].ids = vec!["fav-already".into()];
+        let kinds = |id: &str| match id {
+            "a" | "fav-already" => Some("O".to_string()),
+            "d" => Some("D".to_string()),
+            "x" => Some("P".to_string()),
+            _ => None,
+        };
+        fold_into_homes(&mut cats, mine, kinds);
+        assert_eq!(cats[1].ids, ["a", "x"]);
+        assert_eq!(cats[2].ids, ["d"]);
+        assert_eq!(cats[0].ids, ["fav-already"]); // already listed elsewhere: not duplicated
+    }
+
+    #[test]
     fn a_failed_fetch_keeps_what_was_there() {
         let mut s = CatState { list: vec![cat("a", Kind::Channels, Sort::Alpha, &[])], ..Default::default() };
         assert!(s.request());
         assert!(!s.on_fetched(Err("404".into())));
         assert!(s.active());
         assert!(s.request()); // and can be asked again
-        assert!(s.unsettled());
     }
 
     #[test]
@@ -1251,11 +1352,12 @@ mod tests {
     #[test]
     fn names_are_checked_like_the_server_does() {
         let cats = standard();
-        assert_eq!(name_error("  ", &cats, None), Some("Type a name."));
-        assert_eq!(name_error(&"x".repeat(23), &cats, None), Some("Too long."));
-        assert_eq!(name_error(&"\u{e9}".repeat(22), &cats, None), None); // runes, not bytes
-        assert_eq!(name_error("CHS", &cats, None), Some("A category with this name exists."));
-        assert_eq!(name_error("chs", &cats, Some("chs")), None); // my own name is fine when renaming
-        assert_eq!(name_error("Work", &cats, None), None);
+        assert_eq!(name_error("  ", &cats, None, &[]), Some("Type a name."));
+        assert_eq!(name_error(&"x".repeat(23), &cats, None, &[]), Some("Too long."));
+        assert_eq!(name_error(&"\u{e9}".repeat(22), &cats, None, &[]), None); // runes, not bytes
+        assert_eq!(name_error("CHS", &cats, None, &[]), Some("A category with this name exists."));
+        assert_eq!(name_error("chs", &cats, Some("chs"), &[]), None); // my own name is fine when renaming
+        assert_eq!(name_error("Work", &cats, None, &[]), None);
+        assert_eq!(name_error("work", &cats, None, &["Work".to_string()]), Some("A category with this name exists.")); // one still being created
     }
 }

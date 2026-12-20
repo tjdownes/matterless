@@ -194,7 +194,8 @@ The sidebar shows your Mattermost categories (Favorites, Channels, Direct messag
 - Category names are at most 22 characters and must differ from the other names; the dialog shows a counter.
 - **Move to…** offers Favorites, your own categories and the channel's own home (Channels for channels, Direct messages for direct and group messages), because the server accepts nothing else.
 - A category you muted on the server shows "(muted)" on its title; this app does not mute its channels for that (mute channels one by one).
-- Changes are sent one at a time, in order. While the list is refreshing from the server an edit is refused with a note; try again in a moment. Joining, leaving or archiving a channel refreshes the categories.
+- If a change is refused, the changes queued after it are dropped and the list is read again from the server (which shows what really happened). If you turn the option off while changes are still waiting, they are dropped (a note is shown).
+- Changes are sent one at a time, in order. If an event from the server says the list is out of date, an edit is refused with a note until it is refreshed; try again in a moment. Joining, leaving or archiving a channel refreshes the categories.
 - Drag and drop is not available; use the menu items above.
 - A change is shown at once and undone with the reason if the server refuses it.
 
