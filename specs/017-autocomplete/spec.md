@@ -1,13 +1,13 @@
 # Feature Specification: Autocomplete in the message box
 
 **Feature Branch**: `feat/autocomplete` (bead `mtl-7ct`)
-**Status**: Extended by spec 057 (thread reply box, server search). Implemented for `@name` and `:emoji:` in the channel message box. `~channel`, slash commands and thread replies are not done yet.
+**Status**: Implemented for `@name` and `:emoji:` in the channel box; `~channel`, slash commands, the thread reply box and server search came with specs 033 and 057.
 
 ## User Scenarios & Testing
 
 ### User Story 1 - Finish a mention or emoji (Priority: P1)
 
-Typing `@al` or `:smi` at the start of a word shows up to 6 suggestions above the message box. Up/Down move, Tab or Enter insert, Esc closes, a click inserts.
+Typing `@al` or `:smi` at the start of a word shows up to 8 suggestions above the message box. Up/Down move, Tab or Enter insert, Esc closes, a click inserts.
 
 **Acceptance Scenarios**:
 1. **Given** I type `@` and letters, **Then** matching people I have seen in this session (plus @channel, @all, @here) are listed, prefix matches first.
@@ -25,4 +25,4 @@ Typing `@al` or `:smi` at the start of a word shows up to 6 suggestions above th
 
 ## Out of scope
 
-`~channel` and slash-command completion, people not yet seen in this session (needs a server search), thread-reply box, skin tones.
+Skin tones. (Channel and command completion, people not yet seen, and the thread reply box: see specs 033 and 057.)

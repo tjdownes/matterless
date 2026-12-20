@@ -146,7 +146,7 @@ fn plain_name(n: &str) -> bool {
 }
 
 fn short(s: &str) -> String {
-    s.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(MAX_DESC).collect()
+    crate::text::clean_name(s).split_whitespace().collect::<Vec<_>>().join(" ").chars().take(MAX_DESC).collect()
 }
 
 /// A person the server found: (text to insert, label), or None for a user name that is not a plain word. `full` is the real name, may be empty.
@@ -176,6 +176,11 @@ pub fn mention_items(prefix: &str, specials: bool, local: &[&str], in_channel: &
     all.retain(|i| seen_text.insert(i.0.to_lowercase()));
     all.truncate(max);
     all
+}
+
+/// Where the highlight goes when the rows are rebuilt: on the row that inserts the same text as before, else the first (a late answer never changes what Enter inserts).
+pub fn keep_selection(old: &[(String, String)], sel: usize, new: &[(String, String)]) -> usize {
+    old.get(sel).and_then(|o| new.iter().position(|n| n.0 == o.0)).unwrap_or(0)
 }
 
 /// `local` rows followed by the server's `remote` ones that are not there yet, at most `max`.
@@ -299,6 +304,15 @@ mod tests {
         assert_eq!(mention_items("a", false, &[], &[it("a1"), it("a2"), it("a3")], &[], 2).len(), 2); // capped
         let c = append_new(vec![("~a ".into(), "~a".into())], &[("~A ".into(), "~A".into()), ("~b ".into(), "~b".into())], 8);
         assert_eq!(c.len(), 2);
+    }
+
+    #[test]
+    fn the_highlight_follows_the_row_not_the_place() {
+        let r = |n: &[&str]| n.iter().map(|x| (format!("@{x} "), x.to_string())).collect::<Vec<_>>();
+        assert_eq!(keep_selection(&r(&["a", "b", "c"]), 1, &r(&["x", "a", "b"])), 2);
+        assert_eq!(keep_selection(&r(&["a", "b"]), 1, &r(&["x", "y"])), 0); // gone: back to the first
+        assert_eq!(keep_selection(&[], 0, &r(&["x"])), 0);
+        assert_eq!(person_item("bob", "Bo\u{202e}b\u{200b} X\u{7}").unwrap().1, "@bob  Bob X"); // bidi, zero-width and control characters go
     }
 
     #[test]
