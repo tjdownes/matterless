@@ -25,6 +25,7 @@ mod media;
 mod mediathreads;
 mod notify;
 mod settings;
+mod sidebar;
 mod serverprefs;
 mod notifprefs;
 mod player;
@@ -32,6 +33,7 @@ mod recent;
 mod searchq;
 mod permalink;
 mod picker;
+mod post_view;
 mod posts;
 mod proto;
 mod format;
@@ -50,6 +52,7 @@ mod threads;
 mod video;
 #[path = "video_proto.rs"]
 mod video_proto;
+mod widgets;
 mod webplayer;
 mod worker;
 mod youtube;
@@ -59,17 +62,20 @@ use channels::{ChanConfirm, ChanDlg};
 use custom_status::State as CStatState;
 use details::Details;
 use categories::{CatState, SideActs};
-use favorites::{FavState, Section};
+use favorites::FavState;
 use files::State as FileState;
 use notifprefs::NotifState;
 use pins::PinState;
 use proto::{Cmd, Evt, Key};
-use posts::{ReactionTracker, apply_delete, apply_edit, apply_reaction, apply_reply, channel_posts, edit_failure_message, gap_survivors, group_reactions, merge_posts, oldest_id, reconcile, reply_chip, set_message, thread_root};
+use post_view::{PostAction, PostView, clean_name, clean_to, draw_post};
+use posts::{ReactionTracker, apply_delete, apply_edit, apply_reaction, apply_reply, channel_posts, edit_failure_message, gap_survivors, merge_posts, oldest_id, reconcile, set_message};
 use threads::ThreadsState;
 use profile::ProfileState;
 use unread::UnreadState;
 use worker::{Out, worker};
 use settings::{Settings, pal};
+use sidebar::{Glyph, Presence, RowArt, RowFlags, SIDEBAR_FOOT, section, sidebar_row};
+use widgets::{avatar, avatar_at, avatar_color, avatar_texture, day_divider, field, initials, new_messages_line};
 use store::Config;
 use teams::{TeamConfirm, TeamsDlg};
 use chrono::{Local, TimeZone};
@@ -102,15 +108,6 @@ fn upload_name(p: &std::path::Path) -> String {
     p.file_name().map(|n| n.to_string_lossy().into_owned()).filter(|n| !n.is_empty()).unwrap_or_else(|| "file".into())
 }
 
-const AVATARS: [Color32; 6] = [
-    Color32::from_rgb(0x7c, 0xc4, 0xff),
-    Color32::from_rgb(0xff, 0xb8, 0x6b),
-    Color32::from_rgb(0xb6, 0x9c, 0xff),
-    Color32::from_rgb(0x6f, 0xdc, 0x9f),
-    Color32::from_rgb(0xff, 0x9e, 0xb5),
-    Color32::from_rgb(0xe8, 0xd4, 0x6a),
-];
-
 /// The fonts: bundled Inter first, then whatever egui's built-in fallbacks and the operating system's font lookup (eframe's
 /// `system_fonts`, which with epaint's `color_fonts` feature also finds the system's color emoji font) provide.
 fn font_definitions() -> egui::FontDefinitions {
@@ -130,20 +127,6 @@ fn theme(ctx: &egui::Context) {
     ctx.set_visuals_of(egui::Theme::Dark, settings::visuals(false));
     ctx.set_visuals_of(egui::Theme::Light, settings::visuals(true));
     ctx.all_styles_mut(|s| s.url_in_tooltip = true); // hovering a link shows where it really goes
-}
-
-fn initials(s: &str) -> String {
-    let w: Vec<&str> = s.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
-    let i: String = if w.len() >= 2 {
-        w.iter().take(2).filter_map(|w| w.chars().next()).collect()
-    } else {
-        w.first().map(|w| w.chars().take(2).collect()).unwrap_or_default()
-    };
-    i.to_uppercase()
-}
-
-fn avatar_color(user_id: &str) -> Color32 {
-    AVATARS[user_id.bytes().map(usize::from).sum::<usize>() % AVATARS.len()]
 }
 
 /// A direct channel is named "<id>__<id>"; return the id that isn't mine (mine if it's a note-to-self).
@@ -190,9 +173,6 @@ fn pick_channel(last: Option<&str>, channels: &[Channel]) -> Option<String> {
     last.and_then(|l| channels.iter().find(|c| c.id == l)).or_else(|| channels.iter().find(|c| c.kind == "O" && c.name == "town-square")).map(|c| c.id.clone())
 }
 
-/// Sidebar rows: label and channel.
-type Rows<'a> = Vec<(String, &'a Channel)>;
-
 /// Whether a notification click belongs to the account that is signed in now.
 fn click_applies(clicked_user: &str, my_id: &str) -> bool {
     !my_id.is_empty() && clicked_user == my_id
@@ -213,32 +193,6 @@ fn step_target(ids: &[(String, bool)], current: Option<&str>, forward: bool, unr
         .map(|j| ids[j].0.clone())
 }
 
-/// The hover text of a reaction chip: `:name:  count`, the first `REACTORS_SHOWN` people (me as "You"; names are cleaned, as they come from
-/// the server) and "and N more"; also the ids of people whose names are not known yet (shown as "...").
-const REACTORS_SHOWN: usize = 10;
-fn reactors_text(name: &str, users: &[&str], me: &str, names: &HashMap<String, String>) -> (String, Vec<String>) {
-    let mut missing = vec![];
-    // I come first, so "You" is listed even when many others reacted before me
-    let ordered: Vec<&str> = users.iter().copied().filter(|u| *u == me).chain(users.iter().copied().filter(|u| *u != me)).collect();
-    let who: Vec<String> = ordered
-        .iter()
-        .take(REACTORS_SHOWN)
-        .map(|u| match names.get(*u) {
-            _ if *u == me => "You".to_string(),
-            Some(n) => clean_name(n),
-            None => {
-                missing.push(u.to_string());
-                "…".to_string()
-            }
-        })
-        .collect();
-    let mut text = format!(":{name}:  {}\n{}", users.len(), who.join(", "));
-    if users.len() > REACTORS_SHOWN {
-        text.push_str(&format!("\nand {} more", users.len() - REACTORS_SHOWN));
-    }
-    (text, missing)
-}
-
 
 /// An open thread in the right-hand panel.
 struct Thread {
@@ -252,54 +206,6 @@ struct Thread {
     error: String,
 }
 
-struct PostView<'a> {
-    twelve: bool,
-    always_time: bool,
-    names: &'a HashMap<String, String>,
-    me: &'a str,
-    md: &'a std::cell::RefCell<egui_commonmark::CommonMarkCache>,
-    /// `markdown::prepare` output per post, so a message is parsed and rewritten once, not every frame.
-    prepared: &'a std::cell::RefCell<HashMap<String, (String, u64, String)>>,
-    /// Names that `prepared` may rewrite as mentions and channel links, and a number that changes with them (a cached entry from an older one is redone).
-    known: &'a markdown::Known,
-    known_gen: u64,
-    /// Links whose text shows another address than where they go: destination -> the text. Filled when a message is prepared (spec 049).
-    guard: &'a std::cell::RefCell<HashMap<String, String>>,
-    avatars: &'a HashMap<String, PicState>,
-    /// Users whose picture is not known yet; the app asks for them once per frame.
-    want_avatars: &'a std::cell::RefCell<Vec<String>>,
-    /// Attached pictures by file id: what is loaded, which are wanted, and which were drawn this frame (so they are not evicted).
-    files: &'a HashMap<String, PicState>,
-    want_files: &'a std::cell::RefCell<Vec<(String, Want)>>,
-    /// The time now (egui seconds), for animated pictures.
-    now: f64,
-    /// Length of each video whose poster is known (milliseconds), and whether video previews work at all.
-    video_len: &'a HashMap<String, i64>,
-    video_ok: bool,
-    seen_files: &'a std::cell::RefCell<Vec<String>>,
-    /// Link preview pictures the user clicked to load this session.
-    previews: &'a std::cell::RefCell<HashSet<String>>,
-    /// The message being edited: (post id, text so far, still needs keyboard focus).
-    editing: &'a std::cell::RefCell<Option<(String, String, bool)>>,
-    /// Ids of the messages I saved.
-    flags: &'a HashSet<String>,
-    /// The three emoji the quick bar offers.
-    recent: &'a [String],
-    /// A modal window (switcher, picture viewer, delete confirmation) is open: keys belong to it.
-    modal_open: bool,
-    /// Server address and team URL name, when a link to a message can be copied.
-    permalink: Option<(&'a str, &'a str)>,
-    /// The messages a jump has just arrived at (marked for a moment).
-    reveal: Option<(&'a str, &'a str)>,
-    /// The server's custom emoji (reaction chips).
-    custom: &'a custom_emoji::State,
-    /// YouTube cards may play in place (the main list only), and the card that does, if any (spec 042).
-    inline_ok: bool,
-    inline: Option<&'a youtube::Slot>,
-}
-
-/// Draw one message. With `threads`, show the "N replies" chip and a Reply button on hover; returns the thread to open if one was clicked.
-/// Ids whose names are unknown are pushed to `ask`.
 /// Which of the decoded pictures to drop: only `Ready` ones count against `max` (a picture that is loading or failed costs nothing and
 /// is kept, so it is never requested again and again), the least recently drawn go first, and nothing drawn in the last few frames or
 /// being viewed is dropped (otherwise a screen with more pictures than the limit would refetch them in a loop).
@@ -310,112 +216,6 @@ fn pictures_to_evict(ready: &[(String, u64)], max: usize, frame: u64, viewing: O
     let mut candidates: Vec<&(String, u64)> = ready.iter().filter(|(id, last)| Some(id.as_str()) != viewing && last + 3 < frame).collect();
     candidates.sort_by_key(|(_, last)| *last);
     candidates.into_iter().take(ready.len() - max).map(|(id, _)| id.clone()).collect()
-}
-
-/// Draw a message body, folded behind "Show more" when it is long (see `markdown::should_fold`). Whether a post is expanded is kept
-/// in egui's memory for this session only. The button appears only if something is actually hidden.
-fn folded(ui: &mut egui::Ui, post_id: &str, text: &str, body: impl FnOnce(&mut egui::Ui)) {
-    const FOLDED_HEIGHT: f32 = 260.0;
-    if !markdown::should_fold(text) {
-        return body(ui);
-    }
-    let key = egui::Id::NULL.with(("fold-open", post_id));
-    let open = ui.data(|d| d.get_temp::<bool>(key)).unwrap_or(false);
-    let overflow = if open {
-        let top = ui.cursor().top();
-        body(ui);
-        ui.min_rect().bottom() - top > FOLDED_HEIGHT
-    } else {
-        let out = egui::ScrollArea::vertical().id_salt(("fold", post_id)).max_height(FOLDED_HEIGHT).auto_shrink([false, true]).scroll_source(egui::scroll_area::ScrollSource::NONE).show(ui, body);
-        out.content_size.y > out.inner_rect.height() + 1.0
-    };
-    if overflow && ui.add(egui::Button::new(RichText::new(if open { "Show less" } else { "Show more…" }).size(12.0).color(pal().accent)).frame(false)).clicked() {
-        ui.data_mut(|d| d.insert_temp(key, !open));
-    }
-}
-
-/// The reaction chips under a message: emoji and count, highlighted when I reacted; a click toggles mine.
-fn draw_reactions(ui: &mut egui::Ui, p: &Post, v: &PostView, ask: &mut Vec<String>, action: &mut PostAction) {
-    let me = v.me;
-    let groups = group_reactions(&p.metadata.reactions, me);
-    if groups.is_empty() {
-        return;
-    }
-    ui.horizontal_wrapped(|ui| {
-        for (name, count, mine) in groups {
-            // a custom emoji of the server is its picture once loaded; until then (and when it cannot be shown) it is shown by name
-            let std = emoji::lookup(&name);
-            let glyph = std.map_or_else(|| format!(":{name}:"), |e| e.glyph.clone());
-            let (fill, edge) = if mine { (pal().accent.gamma_multiply(0.22), pal().accent) } else { (pal().panel, pal().border) };
-            let picture = std.is_none().then(|| v.custom.texture_at(&name, v.now, ui.is_rect_visible(egui::Rect::from_min_size(ui.cursor().min, vec2(40.0, 26.0))))).flatten();
-            let text = if picture.is_some() { count.to_string() } else { format!("{glyph} {count}") };
-            let resp = chip(ui, &text, picture, fill, edge).on_hover_ui(|ui| {
-                let users: Vec<&str> = p.metadata.reactions.iter().filter(|r| r.emoji_name == name).map(|r| r.user_id.as_str()).collect();
-                let (text, missing) = reactors_text(&name, &users, me, v.names);
-                ask.extend(missing); // unknown names are looked up (once) when someone hovers
-                ui.label(text);
-            });
-            if resp.clicked() {
-                action.react = Some((p.id.clone(), name));
-            }
-        }
-    });
-}
-
-/// A reaction chip drawn by hand at a size that depends only on what is in it, never on the pointer: egui's own buttons change their
-/// stroke and padding a little when hovered, which made the text creep by a pixel.
-fn chip(ui: &mut egui::Ui, text: &str, picture: Option<&egui::TextureHandle>, fill: Color32, edge: Color32) -> egui::Response {
-    let galley = ui.painter().layout_no_wrap(text.to_string(), FontId::proportional(13.0), pal().text);
-    let image = picture.map(|t| media::fit_size(t.resolution()[0] as i64, t.resolution()[1] as i64, 18.0, 18.0));
-    let inner_w = galley.size().x + image.map_or(0.0, |(w, _)| w + 4.0);
-    let size = vec2(inner_w + 14.0, galley.size().y.max(image.map_or(0.0, |(_, h)| h)) + 8.0);
-    let (rect, r) = ui.allocate_exact_size(size, Sense::click());
-    if ui.is_rect_visible(rect) {
-        let fill = if r.hovered() { fill.lerp_to_gamma(pal().strong, 0.08) } else { fill };
-        ui.painter().rect(rect, CornerRadius::same(10), fill, Stroke::new(1.0, edge), StrokeKind::Inside);
-        let mut x = rect.left() + 7.0;
-        if let (Some(t), Some((w, h))) = (picture, image) {
-            ui.painter().image(t.id(), egui::Rect::from_min_size(egui::pos2(x, rect.center().y - h / 2.0), vec2(w, h)), egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
-            x += w + 4.0;
-        }
-        ui.painter().galley(egui::pos2(x, rect.center().y - galley.size().y / 2.0), galley, pal().text);
-    }
-    if r.hovered() {
-        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-    }
-    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, text));
-    r
-}
-
-/// What a click on a message asked for.
-#[derive(Default)]
-struct PostAction {
-    /// Open this thread.
-    thread: Option<String>,
-    /// Show this attached picture larger.
-    image: Option<FileInfo>,
-    /// Play this attached video in the player.
-    video: Option<FileInfo>,
-    /// Save (false) or open (true) this attachment: (id, name, open).
-    file: Option<(String, String, bool)>,
-    /// Start editing this message: (id, text).
-    edit_start: Option<(String, String)>,
-    /// Send this edit: (id, new text).
-    edit_save: Option<(String, String)>,
-    edit_cancel: bool,
-    /// Ask before deleting this message.
-    delete: Option<String>,
-    /// Toggle my reaction: (post id, emoji name).
-    react: Option<(String, String)>,
-    /// Open the emoji picker for this post.
-    pick_reaction: Option<String>,
-    /// Pin or unpin (toggle) / save or unsave (toggle) this message.
-    pin: Option<String>,
-    save: Option<String>,
-    /// Make this message and the newer ones unread.
-    unread: Option<String>,
-    /// Open this person's profile card.
-    profile: Option<String>,
 }
 
 /// Search result text with the matching ranges (byte ranges on character boundaries, from `searchq::highlight`) drawn highlighted.
@@ -440,497 +240,6 @@ fn marked_text(text: &str, marks: &[std::ops::Range<usize>], width: f32) -> egui
     job
 }
 
-/// File names come from other people: show them as plain text without control characters.
-fn clean_name(name: &str) -> String {
-    clean_to(name, 120)
-}
-
-/// `clean_name` with a chosen length cap (message text in search results).
-fn clean_to(name: &str, max: usize) -> String {
-    // Hidden and reordering characters are dropped (see `text::clean`, which keeps emoji joiners), then every control character and line
-    // break, and the text is cut to `max` characters so a huge one cannot slow the layout.
-    let clean: String = text::clean_name(name).chars().filter(|c| !c.is_control()).collect();
-    if clean.chars().count() > max { format!("{}…", clean.chars().take(max).collect::<String>()) } else { clean }
-}
-
-/// Attachments under a message: pictures the server made a preview for are drawn (and open larger when clicked); everything else is a
-/// plain "name (size)" line, never a link.
-fn draw_files(ui: &mut egui::Ui, p: &Post, v: &PostView, action: &mut PostAction) {
-    for f in &p.metadata.files {
-        let name = clean_name(&f.name);
-        // a GIF is recognised by its type or its name (servers differ), and needs no server preview: we fetch the original
-        let gif = f.mime_type.eq_ignore_ascii_case("image/gif") || (f.mime_type.starts_with("application/octet-stream") && name.to_ascii_lowercase().ends_with(".gif"));
-        if gif || (f.has_preview_image && f.mime_type.starts_with("image/")) {
-            // At most the width that is really available (a thread panel is narrower than the channel).
-            let (w, h) = media::fit_size(f.width, f.height, ui.available_width().clamp(48.0, 360.0), 280.0);
-            let slot = egui::Rect::from_min_size(ui.cursor().min, vec2(w, h));
-            if !ui.is_rect_visible(slot) {
-                ui.allocate_space(vec2(w, h)); // off screen: keep the layout, request and draw nothing
-                continue;
-            }
-            // Everything drawn is marked as seen, whatever its state, so it is never evicted and refetched while it is on screen.
-            v.seen_files.borrow_mut().push(f.id.clone());
-            let animated = gif && f.size <= media::GIF_MAX_BYTES as i64; // (an unknown size is fine: the download itself is capped)
-            match v.files.get(&f.id) {
-                Some(PicState::Ready(_) | PicState::Animated(_)) => {
-                    let t = match v.files.get(&f.id) {
-                        Some(PicState::Animated(a)) => {
-                            let (t, wait) = a.at(v.now);
-                            if let Some(wait) = wait {
-                                ui.ctx().request_repaint_after(wait); // the next frame
-                            }
-                            t
-                        }
-                        Some(PicState::Ready(t)) => t,
-                        _ => continue,
-                    };
-                    let natural = t.resolution_vec2();
-                    // the server's size is missing for a file without a preview (an animated GIF): use the picture's own shape then
-                    let (w, h) = if f.width > 0 && f.height > 0 { (w, h) } else { media::fit_size(natural.x as i64, natural.y as i64, ui.available_width().clamp(48.0, 360.0), 280.0) };
-                    let r = ui.add(egui::Image::new((t.id(), natural)).fit_to_exact_size(vec2(w, h)).corner_radius(8).sense(Sense::click()));
-                    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Open image {name}")));
-                    let r = r.on_hover_text(format!("{name} ({})", media::human_size(f.size))).on_hover_cursor(egui::CursorIcon::PointingHand);
-                    if r.clicked() {
-                        action.image = Some(f.clone());
-                    }
-                    r.context_menu(|ui| file_menu(ui, f, action));
-                    continue;
-                }
-                Some(PicState::Missing) => {} // fall through to the file line
-                _ => {
-                    if !v.files.contains_key(&f.id) {
-                        v.want_files.borrow_mut().push((f.id.clone(), if animated { Want::Gif } else { Want::Picture }));
-                    }
-                    let (rect, _) = ui.allocate_exact_size(vec2(w, h), Sense::hover());
-                    ui.painter().rect_filled(rect, CornerRadius::same(8), pal().panel);
-                    ui.painter().text(rect.center(), Align2::CENTER_CENTER, "Loading picture…", FontId::proportional(12.0), pal().faint);
-                    continue;
-                }
-            }
-        }
-        if f.mime_type.starts_with("video/") && v.video_ok && (1..=video::MAX_PREVIEW_BYTES as i64).contains(&f.size) {
-            let (w, h) = (ui.available_width().clamp(48.0, 360.0), 200.0);
-            let slot = egui::Rect::from_min_size(ui.cursor().min, vec2(w, h));
-            if !ui.is_rect_visible(slot) {
-                ui.allocate_space(vec2(w, h));
-                continue;
-            }
-            v.seen_files.borrow_mut().push(f.id.clone());
-            match v.files.get(&f.id) {
-                Some(PicState::Ready(t)) => {
-                    // the box keeps its size whatever the poster's shape, so nothing jumps when it arrives
-                    let (rect, r) = ui.allocate_exact_size(vec2(w, h), Sense::click());
-                    ui.painter().rect_filled(rect, CornerRadius::same(8), Color32::BLACK);
-                    let nat = t.resolution_vec2();
-                    let k = (w / nat.x.max(1.0)).min(h / nat.y.max(1.0));
-                    let shown = egui::Rect::from_center_size(rect.center(), nat * k);
-                    ui.put(shown, egui::Image::new((t.id(), nat)).fit_to_exact_size(shown.size()).corner_radius(8));
-                    let c = rect.center();
-                    ui.painter().circle_filled(c, 22.0, Color32::from_black_alpha(150));
-                    ui.painter().add(egui::Shape::convex_polygon(vec![c + vec2(-7.0, -12.0), c + vec2(-7.0, 12.0), c + vec2(13.0, 0.0)], Color32::WHITE, Stroke::NONE));
-                    let secs = v.video_len.get(&f.id).copied().unwrap_or(0) / 1000;
-                    if secs > 0 {
-                        let g = ui.painter().layout_no_wrap(format!("{}:{:02}", secs / 60, secs % 60), FontId::proportional(11.5), Color32::WHITE);
-                        let pos = rect.right_bottom() - g.size() - vec2(8.0, 6.0);
-                        ui.painter().rect_filled(egui::Rect::from_min_size(pos, g.size()).expand2(vec2(4.0, 2.0)), CornerRadius::same(4), Color32::from_black_alpha(170));
-                        ui.painter().galley(pos, g, Color32::WHITE);
-                    }
-                    let r = r.on_hover_text(format!("{name} ({}). Click to play.", media::human_size(f.size))).on_hover_cursor(egui::CursorIcon::PointingHand);
-                    if r.clicked() {
-                        action.video = Some(f.clone());
-                    }
-                    r.context_menu(|ui| file_menu(ui, f, action));
-                    continue;
-                }
-                Some(PicState::Missing) => {} // unreadable or unsupported: fall through to the file line
-                _ => {
-                    if !v.files.contains_key(&f.id) {
-                        v.want_files.borrow_mut().push((f.id.clone(), Want::Video));
-                    }
-                    let (rect, _) = ui.allocate_exact_size(vec2(w, h), Sense::hover());
-                    ui.painter().rect_filled(rect, CornerRadius::same(8), pal().panel);
-                    ui.painter().text(rect.center(), Align2::CENTER_CENTER, "Loading video…", FontId::proportional(12.0), pal().faint);
-                    continue;
-                }
-            }
-        }
-        let kind = if f.mime_type.starts_with("video/") { "Video" } else { "File" };
-        ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new(format!("{kind}: {name} ({})", media::human_size(f.size))).size(12.5).color(pal().muted));
-            file_buttons(ui, f, action);
-        });
-    }
-}
-
-/// Save (and, for safe types, Open) buttons for an attachment; a program or script gets a warning and only Save.
-fn file_buttons(ui: &mut egui::Ui, f: &FileInfo, action: &mut PostAction) {
-    if ui.small_button("Save").on_hover_text("Save to your Downloads folder").clicked() {
-        action.file = Some((f.id.clone(), f.name.clone(), false));
-    }
-    if files::can_open(&f.name) {
-        if ui.small_button("Open").on_hover_text("Open with the program your system uses for it").clicked() {
-            action.file = Some((f.id.clone(), f.name.clone(), true));
-        }
-    } else if files::is_risky(&f.name) {
-        ui.label(RichText::new("Program or script: only Save, never open it unless you trust the sender").size(11.0).color(pal().away));
-    }
-}
-
-/// The right-click menu of a picture or video.
-fn file_menu(ui: &mut egui::Ui, f: &FileInfo, action: &mut PostAction) {
-    if ui.button("Save").clicked() {
-        action.file = Some((f.id.clone(), f.name.clone(), false));
-        ui.close();
-    }
-    if files::can_open(&f.name) && ui.button("Open").clicked() {
-        action.file = Some((f.id.clone(), f.name.clone(), true));
-        ui.close();
-    }
-}
-
-fn draw_post(ui: &mut egui::Ui, p: &Post, grouped: bool, v: &PostView, ask: &mut Vec<String>, threads: bool) -> PostAction {
-    let t = when(p.create_at);
-    let name = if p.user_id == v.me { Some("You") } else { v.names.get(&p.user_id).map(String::as_str) };
-    if name.is_none() {
-        ask.push(p.user_id.clone());
-    }
-    let mut open = None;
-    let mut action = PostAction::default();
-    let width = ui.available_width();
-    let editing_this = v.editing.borrow().as_ref().is_some_and(|(id, ..)| *id == p.id);
-    let mut who_clicked = None;
-    let row = ui.horizontal_top(|ui| {
-        let mut body = |ui: &mut egui::Ui| {
-            if editing_this {
-                // The editor replaces the message text: Enter saves, Shift+Enter is a new line, Esc cancels.
-                let mut cell = v.editing.borrow_mut();
-                if let Some((_, text, needs_focus)) = cell.as_mut() {
-                    let eid = ui.make_persistent_id(("edit-message", &p.id));
-                    let focused = ui.memory(|m| m.has_focus(eid)) && !v.modal_open;
-                    let enter = focused && ui.input_mut(|i| settings::send_pressed(i, settings::send_mode(), text));
-                    let esc = focused && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
-                    let r = ui.add(egui::TextEdit::multiline(text).id(eid).desired_width((ui.available_width() - 8.0).max(80.0)).desired_rows(2));
-                    if std::mem::take(needs_focus) {
-                        r.request_focus(); // only when the editor has just opened
-                    }
-                    ui.horizontal(|ui| {
-                        if ui.button("Save").clicked() || enter {
-                            action.edit_save = Some((p.id.clone(), text.clone()));
-                        }
-                        if ui.button("Cancel").clicked() || esc {
-                            action.edit_cancel = true;
-                        }
-                        ui.label(RichText::new("Enter saves, Shift+Enter adds a line, Esc cancels (while the box is focused)").size(11.0).color(pal().faint));
-                    });
-                }
-            } else if p.metadata.files.is_empty()
-                && !p.is_system()
-                && let Some(pieces) = jumbo::is_emoji_only(&p.message, |n| v.custom.id(n).is_some())
-            {
-                jumbo::draw(ui, &pieces, v.custom, v.now);
-            } else if markdown::is_plain(&p.message) && !text::dirty(&p.message) {
-                folded(ui, &p.id, &p.message, |ui| {
-                    ui.add(egui::Label::new(RichText::new(&p.message).color(pal().body)).wrap());
-                });
-            } else {
-                let mut cache = v.prepared.borrow_mut();
-                let mut guard = v.guard.borrow_mut();
-                if guard.len() > 4000 {
-                    // bounded: both are redone together, so no prepared message can be left without its links being watched
-                    guard.clear();
-                    cache.clear();
-                }
-                // keyed by post id, valid while the message text and the known names are unchanged (an edit with the same length must still re-render)
-                if cache.get(&p.id).is_none_or(|(text, gen_, _)| *text != p.message || *gen_ != v.known_gen) {
-                    // a plain message that holds hostile characters is cleaned once here (and drawn as plain text below), not every frame
-                    let prepared = if markdown::is_plain(&p.message) { text::clean(&p.message).into_owned() } else { markdown::prepare(&p.message, v.known) };
-                    guard.extend(markdown::disguised_links(&prepared));
-                    cache.insert(p.id.clone(), (p.message.clone(), v.known_gen, prepared));
-                }
-                drop(guard);
-                folded(ui, &p.id, &p.message, |ui| {
-                    if markdown::is_plain(&p.message) {
-                        ui.add(egui::Label::new(RichText::new(&cache[&p.id].2).color(pal().body)).wrap());
-                    } else {
-                        egui_commonmark::CommonMarkViewer::new().show(ui, &mut v.md.borrow_mut(), &cache[&p.id].2);
-                    }
-                });
-            }
-            if p.edit_at > 0 && !editing_this {
-                ui.label(RichText::new("(edited)").size(11.0).color(pal().faint));
-            }
-            if p.is_pinned || v.flags.contains(&p.id) {
-                ui.horizontal(|ui| {
-                    if p.is_pinned {
-                        ui.label(RichText::new("Pinned").size(11.0).color(pal().accent));
-                    }
-                    if v.flags.contains(&p.id) {
-                        ui.label(RichText::new("Saved").size(11.0).color(pal().away));
-                    }
-                });
-            }
-            draw_files(ui, p, v, &mut action);
-            embeds::draw(ui, p, v);
-            draw_reactions(ui, p, v, ask, &mut action);
-            if threads
-                && let Some(chip) = reply_chip(p)
-                    && {
-                        let r = ui.add(egui::Label::new(RichText::new(&chip).size(12.0).color(pal().accent)).sense(Sense::click()));
-                        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Link, true, format!("Open the thread, {chip}")));
-                        if r.hovered() {
-                            // it is a link: hand cursor and an underline
-                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                            ui.painter().hline(r.rect.x_range(), r.rect.bottom() - 1.0, Stroke::new(1.0, pal().accent));
-                        }
-                        r.on_hover_text("Open the thread").clicked()
-                    }
-                {
-                    open = Some(thread_root(p).to_string());
-                }
-        };
-        if grouped {
-            if v.always_time {
-                // the time sits in the avatar gutter, which keeps its 48 points either way
-                ui.add_sized([48.0, 14.0], egui::Label::new(RichText::new(t.map(|d| settings::format_time(&d, v.twelve)).unwrap_or_default()).size(10.0).color(pal().faint)).truncate());
-            } else {
-                ui.add_space(48.0);
-            }
-            ui.vertical(body);
-        } else {
-            if !v.avatars.contains_key(&p.user_id) {
-                v.want_avatars.borrow_mut().push(p.user_id.clone());
-            }
-            let (pic, pic_click) = ui.allocate_exact_size(vec2(36.0, 36.0), Sense::click());
-            avatar_at(ui, pic, &p.user_id, v.names.get(&p.user_id).map_or("?", String::as_str), avatar_texture(v.avatars, &p.user_id));
-            let who_name = || clean_to(v.names.get(&p.user_id).map_or("?", String::as_str), 40);
-            pic_click.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Profile of {}", who_name())));
-            let pic_click = pic_click.on_hover_cursor(egui::CursorIcon::PointingHand);
-            ui.vertical(|ui| {
-                ui.horizontal(|ui| {
-                    let who = ui.add(egui::Label::new(RichText::new(name.unwrap_or("…")).strong()).sense(Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand);
-                    who.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Profile of {}", who_name())));
-                    if (who.clicked() || pic_click.clicked()) && !v.modal_open {
-                        who_clicked = Some(p.user_id.clone());
-                    }
-                    ui.label(RichText::new(t.map(|d| settings::format_time(&d, v.twelve)).unwrap_or_default()).size(12.0).color(pal().faint));
-                });
-                body(ui);
-            });
-        }
-    });
-    action.profile = who_clicked;
-    if v.reveal.is_some_and(|(a, b)| p.id == a || p.id == b) {
-        ui.painter().rect_filled(row.response.rect.expand2(vec2(8.0, 3.0)), CornerRadius::same(6), pal().accent.gamma_multiply(0.16));
-    }
-    let mine = p.user_id == v.me && !p.is_system();
-    let saved = v.flags.contains(&p.id);
-    if !p.is_system() && !editing_this {
-        let rect = egui::Rect::from_min_size(row.response.rect.left_top(), vec2(width, row.response.rect.height()));
-        // the bar stays while its "more" menu is open, even when the pointer is over the menu
-        let menu_id = ui.make_persistent_id(("more-menu", &p.id));
-        let flagged = ui.data(|d| d.get_temp::<bool>(menu_id)).unwrap_or(false);
-        let menu_open = flagged && egui::Popup::is_any_open(ui.ctx());
-        if flagged && !menu_open {
-            ui.data_mut(|d| d.insert_temp(menu_id, false)); // the menu closed
-        }
-        if let Some(s) = v.inline.filter(|s| s.post == p.id) {
-            s.avoid(egui::Rect::from_min_size(egui::pos2(rect.right() - 240.0, rect.top()), vec2(240.0, 34.0))); // the hover bar: the web view must not hide it
-        }
-        // A keyboard stop for the message (Tab reaches it, and the bar's buttons are the next stops): the bar shows while the message or one
-        // of its buttons has the focus, not only under the pointer.
-        let stop = ui.interact(rect, ui.make_persistent_id(("msg-focus", &p.id)), Sense::focusable_noninteractive());
-        stop.widget_info(|| {
-            let who = clean_to(v.names.get(&p.user_id).map_or("?", String::as_str), 40);
-            egui::WidgetInfo::labeled(egui::Role::Article, true, format!("Message from {who}: {}. Tab for actions", clean_to(&p.message, 160)))
-        });
-        let focus_id = ui.make_persistent_id(("bar-focus", &p.id));
-        let bar_focus = ui.data(|d| d.get_temp::<bool>(focus_id)).unwrap_or(false);
-        let kbd = stop.has_focus() || bar_focus;
-        if stop.has_focus() {
-            ui.painter().rect_stroke(rect.expand2(vec2(4.0, 1.0)), CornerRadius::same(6), Stroke::new(1.5, pal().accent), StrokeKind::Inside);
-        }
-        let mut inside = false;
-        if ui.rect_contains_pointer(rect) || menu_open || kbd {
-            inside = quick_bar(ui, p, rect, v, QuickBar { threads, mine, saved, menu_id }, &mut action, &mut open);
-        }
-        ui.data_mut(|d| d.insert_temp(focus_id, inside));
-    }
-    action.thread = open;
-    action
-}
-
-/// What the quick bar needs to know about the message.
-struct QuickBar {
-    threads: bool,
-    mine: bool,
-    saved: bool,
-    menu_id: egui::Id,
-}
-
-#[derive(Clone, Copy, PartialEq, Debug)]
-enum Tool {
-    Recent(usize),
-    Add,
-    Save,
-    Reply,
-    More,
-}
-
-/// Which tools fit in `room` slots, in the order they are shown: the three most used emoji, add reaction, save, reply, more.
-/// When space is short, the least important go first (recent emoji from the last one, then save, then reply, then add reaction).
-fn bar_tools(room: usize, recent: usize, threads: bool) -> Vec<Tool> {
-    let mut by_priority = vec![Tool::More, Tool::Add];
-    if threads {
-        by_priority.push(Tool::Reply);
-    }
-    by_priority.push(Tool::Save);
-    by_priority.extend((0..recent).map(Tool::Recent));
-    let keep: Vec<Tool> = by_priority.into_iter().take(room).collect();
-    let mut shown: Vec<Tool> = (0..recent).map(Tool::Recent).chain([Tool::Add, Tool::Save, Tool::Reply, Tool::More]).filter(|t| keep.contains(t)).collect();
-    shown.dedup();
-    shown
-}
-
-const BAR_BUTTON: f32 = 28.0;
-
-/// The quick bar that appears on a message under the pointer: most used emoji, add reaction, save, reply, more.
-/// True when one of its buttons has the keyboard focus.
-fn quick_bar(ui: &mut egui::Ui, p: &Post, rect: egui::Rect, v: &PostView, q: QuickBar, action: &mut PostAction, open: &mut Option<String>) -> bool {
-    let room = ((rect.width() - 16.0) / BAR_BUTTON).floor().max(0.0) as usize;
-    let tools = bar_tools(room, v.recent.len().min(3), q.threads);
-    if tools.is_empty() {
-        return false;
-    }
-    let mut focused = false;
-    // as tall as the message row allows (a one-line message is short), so the pointer stays inside the row while on the bar
-    let inner = (rect.height() - 2.0).clamp(18.0, 28.0);
-    let size = vec2(tools.len() as f32 * BAR_BUTTON + 6.0, inner + 2.0);
-    let pill = egui::Rect::from_min_size(egui::pos2(rect.right() - 8.0 - size.x, rect.top() + 1.0), size);
-    ui.painter().rect(pill, CornerRadius::same(8), pal().panel, Stroke::new(1.0, pal().border), StrokeKind::Inside);
-    let mut more: Option<egui::Response> = None;
-    for (i, tool) in tools.iter().enumerate() {
-        let slot = egui::Rect::from_min_size(pill.min + vec2(3.0 + i as f32 * BAR_BUTTON, 1.0), vec2(BAR_BUTTON, inner));
-        let r = ui.interact(slot, ui.make_persistent_id(("quick", &p.id, i)), Sense::click());
-        if r.hovered() {
-            ui.painter().rect_filled(slot.shrink(1.0), CornerRadius::same(6), pal().raised);
-        }
-        let c = slot.center();
-        let ink = if r.hovered() { pal().text } else { pal().muted };
-        let hint = match *tool {
-            Tool::Recent(n) => {
-                let name = &v.recent[n];
-                let glyph = emoji::lookup(name).map_or("?", |e| e.glyph.as_str());
-                ui.painter().text(c, Align2::CENTER_CENTER, glyph, FontId::proportional(16.0), pal().text);
-                if r.clicked() {
-                    action.react = Some((p.id.clone(), name.clone()));
-                }
-                format!("React with :{name}:")
-            }
-            Tool::Add => {
-                icon_smile(ui.painter(), c, ink);
-                if r.clicked() {
-                    action.pick_reaction = Some(p.id.clone());
-                }
-                "Add a reaction".to_string()
-            }
-            Tool::Save => {
-                icon_star(ui.painter(), c, if q.saved { pal().accent } else { ink }, q.saved);
-                if r.clicked() {
-                    action.save = Some(p.id.clone());
-                }
-                if q.saved { "Unsave" } else { "Save" }.to_string()
-            }
-            Tool::Reply => {
-                icon_reply(ui.painter(), c, ink);
-                if r.clicked() {
-                    *open = Some(thread_root(p).to_string());
-                }
-                "Reply".to_string()
-            }
-            Tool::More => {
-                icon_dots(ui.painter(), c, ink);
-                if r.clicked() {
-                    ui.data_mut(|d| d.insert_temp(q.menu_id, true));
-                }
-                "More actions".to_string()
-            }
-        };
-        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, hint.clone()));
-        focused |= r.has_focus();
-        let r = r.on_hover_text(hint);
-        if *tool == Tool::More {
-            more = Some(r);
-        }
-    }
-    if let Some(r) = more {
-        egui::Popup::menu(&r).show(|ui| {
-            ui.set_min_width(150.0);
-            if q.mine && ui.button("Edit").clicked() {
-                action.edit_start = Some((p.id.clone(), p.message.clone()));
-            }
-            if ui.button(if p.is_pinned { "Unpin from channel" } else { "Pin to channel" }).clicked() {
-                action.pin = Some(p.id.clone());
-            }
-            if ui.button("Mark as unread").clicked() {
-                action.unread = Some(p.id.clone());
-            }
-            if !p.message.is_empty() && ui.button("Copy text").clicked() {
-                ui.ctx().copy_text(p.message.clone());
-            }
-            if let Some(url) = v.permalink.and_then(|(server, team)| permalink::link(server, team, &p.id))
-                && ui.button("Copy link").clicked()
-            {
-                ui.ctx().copy_text(url);
-            }
-            if q.mine && ui.add(egui::Button::new(RichText::new("Delete").color(pal().danger))).clicked() {
-                action.delete = Some(p.id.clone());
-            }
-        });
-    }
-    focused
-}
-
-fn icon_smile(p: &egui::Painter, c: egui::Pos2, ink: Color32) {
-    p.circle_stroke(c, 7.0, Stroke::new(1.4, ink));
-    p.circle_filled(c + vec2(-2.6, -1.8), 1.0, ink);
-    p.circle_filled(c + vec2(2.6, -1.8), 1.0, ink);
-    let arc: Vec<egui::Pos2> = (0..=6).map(|i| {
-        let t = i as f32 / 6.0 * std::f32::consts::PI;
-        c + vec2(-t.cos() * 3.8, 1.2 + t.sin() * 2.6)
-    }).collect();
-    p.add(egui::Shape::line(arc, Stroke::new(1.3, ink)));
-}
-
-fn icon_star(p: &egui::Painter, c: egui::Pos2, ink: Color32, filled: bool) {
-    let pts: Vec<egui::Pos2> = (0..10).map(|i| {
-        let a = -std::f32::consts::FRAC_PI_2 + i as f32 * std::f32::consts::PI / 5.0;
-        let r = if i % 2 == 0 { 7.5 } else { 3.2 };
-        c + vec2(a.cos() * r, a.sin() * r + 0.5)
-    }).collect();
-    p.add(egui::Shape::convex_polygon(pts.clone(), if filled { ink } else { Color32::TRANSPARENT }, Stroke::new(1.3, ink)));
-    if !filled {
-        // a star is not convex: draw its outline as a closed line as well so the hollow one is complete
-        let mut closed = pts;
-        closed.push(closed[0]);
-        p.add(egui::Shape::line(closed, Stroke::new(1.3, ink)));
-    }
-}
-
-fn icon_reply(p: &egui::Painter, c: egui::Pos2, ink: Color32) {
-    let s = Stroke::new(1.5, ink);
-    p.add(egui::Shape::line(vec![c + vec2(-3.0, -5.0), c + vec2(-7.0, -1.0), c + vec2(-3.0, 3.0)], s));
-    p.add(egui::Shape::line(vec![c + vec2(-7.0, -1.0), c + vec2(1.0, -1.0), c + vec2(6.0, 1.5), c + vec2(6.5, 6.0)], s));
-}
-
-fn icon_dots(p: &egui::Painter, c: egui::Pos2, ink: Color32) {
-    for dx in [-5.5, 0.0, 5.5] {
-        p.circle_filled(c + vec2(dx, 0.0), 1.6, ink);
-    }
-}
-
-/// Height of the sidebar footer: your picture and name, then the alerts switch and sign out.
-const SIDEBAR_FOOT: f32 = 86.0;
-
 /// Animated pictures kept decoded at once (each can hold up to 32 MB of textures).
 const MAX_ANIMATED: usize = 4;
 
@@ -943,155 +252,6 @@ const MAX_PICTURES: usize = 16;
 
 fn when(ms: i64) -> Option<chrono::DateTime<Local>> {
     Local.timestamp_millis_opt(ms).single()
-}
-
-#[derive(PartialEq, Clone, Copy)]
-enum Glyph {
-    Hash,
-    Ring,
-    Dot,
-    /// A person's presence (direct messages).
-    Person(Presence),
-}
-
-/// Whether someone is around. Anything the server says that we do not know counts as offline.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Presence {
-    Online,
-    Away,
-    Dnd,
-    Offline,
-}
-
-impl Presence {
-    fn parse(s: &str) -> Presence {
-        match s {
-            "online" => Presence::Online,
-            "away" => Presence::Away,
-            "dnd" => Presence::Dnd,
-            _ => Presence::Offline,
-        }
-    }
-}
-
-/// What a sidebar row marks besides its name: a muted channel, and an unsent message waiting in it.
-#[derive(Default, Clone, Copy)]
-struct RowFlags {
-    muted: bool,
-    draft: bool,
-    /// Picture or icon in front of the name instead of the plain glyph (spec 065).
-    art: Option<RowArt>,
-}
-
-/// What `sidebar_row` needs to paint a row's lead: its kind, and for a direct message the picture (if loaded) and the fallback colour.
-#[derive(Clone, Copy)]
-struct RowArt {
-    lead: icons::Lead,
-    pic: Option<egui::TextureId>,
-    color: Color32,
-    presence: Presence,
-}
-
-/// One 32px sidebar row, painted by hand to match the mock-up. True when clicked.
-fn sidebar_row(ui: &mut egui::Ui, label: &str, glyph: Glyph, active: bool, unread: bool, badge: i64, flags: RowFlags) -> egui::Response {
-    let RowFlags { muted, draft, art } = flags;
-    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::click());
-    let presence = match glyph {
-        Glyph::Person(Presence::Online) => ", online",
-        Glyph::Person(Presence::Away) => ", away",
-        Glyph::Person(Presence::Dnd) => ", do not disturb",
-        Glyph::Person(Presence::Offline) => ", offline",
-        _ => "",
-    };
-    let kind = art.map_or("", |a| a.lead.prefix());
-    resp.widget_info(|| {
-        let count = if badge > 0 { format!(", {badge} mentions") } else if unread { ", unread".into() } else { String::new() };
-        egui::WidgetInfo::selected(egui::Role::Button, true, active, format!("{kind}{label}{presence}{count}{}{}", if muted { ", muted" } else { "" }, if draft { ", draft" } else { "" }))
-    });
-    let bg = if active { pal().raised } else if resp.hovered() { pal().raised.gamma_multiply(0.5) } else { Color32::TRANSPARENT };
-    let p = ui.painter_at(rect);
-    p.rect_filled(rect, CornerRadius::same(6), bg);
-    let c = rect.left_center() + vec2(18.0, 0.0);
-    match art {
-        Some(a) => paint_lead(ui, &p, c, a, label, pal().panel.blend(bg), muted), // the dot's ring is the row's colour, opaque
-        None => match glyph {
-            Glyph::Hash => drop(p.text(c, Align2::CENTER_CENTER, "#", FontId::proportional(15.0), pal().faint)),
-            Glyph::Ring => drop(p.circle_stroke(c, 4.0, Stroke::new(1.5, pal().faint))),
-            Glyph::Dot => drop(p.circle_filled(c, 4.5, pal().faint)),
-            Glyph::Person(Presence::Online) => drop(p.circle_filled(c, 4.5, pal().online)),
-            Glyph::Person(Presence::Away) => drop(p.circle_filled(c, 4.5, pal().away)),
-            Glyph::Person(Presence::Dnd) => drop(p.circle_filled(c, 4.5, pal().busy)),
-            Glyph::Person(Presence::Offline) => drop(p.circle_stroke(c, 4.0, Stroke::new(1.5, pal().faint))),
-        },
-    }
-    let col = if active || (unread && (!muted || badge > 0)) { pal().text } else if muted { pal().faint } else { pal().muted };
-    p.text(rect.left_center() + vec2(34.0, 0.0), Align2::LEFT_CENTER, label, FontId::proportional(14.0), col);
-    let mut right = rect.right() - 10.0;
-    if badge > 0 {
-        let g = p.layout_no_wrap(badge.to_string(), FontId::proportional(11.0), pal().on_accent);
-        let pill = egui::Rect::from_center_size(rect.right_center() - vec2(10.0 + g.size().x / 2.0 + 6.0, 0.0), vec2(g.size().x + 14.0, 17.0));
-        p.rect_filled(pill, CornerRadius::same(9), pal().accent);
-        p.galley(pill.center() - g.size() / 2.0, g, pal().on_accent);
-        right = pill.left() - 6.0;
-    }
-    if draft {
-        p.text(egui::pos2(right, rect.center().y), Align2::RIGHT_CENTER, "Draft", FontId::proportional(11.0), pal().faint); // an unsent message waits here
-    }
-    if let Glyph::Person(p) = glyph {
-        let what = match p {
-            Presence::Online => "Online",
-            Presence::Away => "Away",
-            Presence::Dnd => "Do not disturb",
-            Presence::Offline => "Offline",
-        };
-        return resp.on_hover_text(what);
-    }
-    resp
-}
-
-/// A sidebar row's lead (spec 065): a 20 px round picture (initials on a colour until it loads) with the presence dot, a drawn icon,
-/// or the member count of a group. `ring` is the row's colour behind the dot.
-fn paint_lead(ui: &egui::Ui, p: &egui::Painter, c: egui::Pos2, art: RowArt, label: &str, ring: Color32, muted: bool) {
-    let rect = egui::Rect::from_center_size(c, vec2(20.0, 20.0));
-    let ink = if muted { pal().faint.gamma_multiply(0.6) } else { pal().faint };
-    match art.lead {
-        icons::Lead::Icon(i) => icons::paint(p, egui::Rect::from_center_size(c, vec2(16.0, 16.0)), i, ink),
-        icons::Lead::Group(n) => {
-            p.circle_filled(c, 10.0, pal().raised);
-            p.text(c, Align2::CENTER_CENTER, if n > 9 { "9+".to_string() } else { n.to_string() }, FontId::proportional(11.0), ink);
-        }
-        icons::Lead::Person => {
-            match art.pic {
-                Some(t) => egui::Image::new((t, rect.size())).corner_radius(10).tint(if muted { Color32::from_white_alpha(130) } else { Color32::WHITE }).paint_at(ui, rect),
-                None => {
-                    p.circle_filled(c, 10.0, art.color);
-                    p.text(c, Align2::CENTER_CENTER, sidebar_initial(label).encode_utf8(&mut [0; 4]), FontId::proportional(11.0), Color32::from_rgb(0x0d, 0x10, 0x14));
-                }
-            }
-            let dot = rect.right_bottom() - vec2(1.5, 1.5);
-            p.circle_filled(dot, 5.5, ring);
-            match art.presence {
-                Presence::Online => drop(p.circle_filled(dot, 4.0, pal().online)),
-                Presence::Away => drop(p.circle_filled(dot, 4.0, pal().away)),
-                Presence::Dnd => drop(p.circle_filled(dot, 4.0, pal().busy)),
-                Presence::Offline => drop(p.circle_stroke(dot, 3.2, Stroke::new(1.4, pal().faint))),
-            }
-        }
-    }
-}
-
-/// The one letter on a person's circle: the first letter or digit of the name, else its first character (an emoji), else "?".
-fn sidebar_initial(label: &str) -> char {
-    let c = label.chars().find(|c| c.is_alphanumeric()).or_else(|| label.chars().next()).unwrap_or('?');
-    c.to_uppercase().next().unwrap_or(c)
-}
-
-fn section(ui: &mut egui::Ui, title: &str) {
-    ui.add_space(10.0);
-    ui.horizontal(|ui| {
-        ui.add_space(10.0);
-        ui.label(RichText::new(title.to_uppercase()).size(11.0).color(pal().faint).strong());
-    });
 }
 
 /// What to fetch for a file that is shown.
@@ -1126,62 +286,6 @@ enum PicState {
     Ready(egui::TextureHandle),
     Animated(Anim),
     Missing,
-}
-
-fn avatar_texture<'a>(avatars: &'a HashMap<String, PicState>, id: &str) -> Option<&'a egui::TextureHandle> {
-    match avatars.get(id) {
-        Some(PicState::Ready(t)) => Some(t),
-        _ => None,
-    }
-}
-
-/// The user's picture in a rounded square, or their coloured initials.
-fn avatar(ui: &mut egui::Ui, id: &str, name: &str, size: f32, picture: Option<&egui::TextureHandle>) {
-    let (rect, _) = ui.allocate_exact_size(vec2(size, size), Sense::hover());
-    avatar_at(ui, rect, id, name, picture);
-}
-
-fn avatar_at(ui: &mut egui::Ui, rect: egui::Rect, id: &str, name: &str, picture: Option<&egui::TextureHandle>) {
-    let radius = CornerRadius::same((rect.width() * 0.22).round() as u8);
-    match picture {
-        Some(t) => {
-            ui.put(rect, egui::Image::new((t.id(), rect.size())).corner_radius(radius));
-        }
-        None => {
-            ui.painter().rect_filled(rect, radius, avatar_color(id));
-            ui.painter().text(rect.center(), Align2::CENTER_CENTER, initials(name), FontId::proportional(rect.width() * 0.38), Color32::from_rgb(0x0d, 0x10, 0x14));
-        }
-    }
-}
-
-fn day_divider(ui: &mut egui::Ui, text: &str) {
-    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 20.0), Sense::hover());
-    let font = FontId::proportional(12.0);
-    let w = ui.painter().layout_no_wrap(text.into(), font, pal().faint).size().x;
-    let (y, mid) = (rect.center().y, rect.center().x);
-    let line = Stroke::new(1.0, pal().border);
-    ui.painter().line_segment([egui::pos2(rect.left(), y), egui::pos2(mid - w / 2.0 - 12.0, y)], line);
-    ui.painter().line_segment([egui::pos2(mid + w / 2.0 + 12.0, y), egui::pos2(rect.right(), y)], line);
-    ui.painter().text(rect.center(), Align2::CENTER_CENTER, text, FontId::proportional(12.0), pal().faint);
-}
-
-/// The "New messages" line: like a day divider, in the accent color.
-fn new_messages_line(ui: &mut egui::Ui) {
-    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 20.0), Sense::hover());
-    let font = FontId::proportional(12.0);
-    let w = ui.painter().layout_no_wrap("New messages".into(), font.clone(), pal().accent).size().x;
-    let (y, mid) = (rect.center().y, rect.center().x);
-    let line = Stroke::new(1.0, pal().accent);
-    ui.painter().line_segment([egui::pos2(rect.left(), y), egui::pos2(mid - w / 2.0 - 12.0, y)], line);
-    ui.painter().line_segment([egui::pos2(mid + w / 2.0 + 12.0, y), egui::pos2(rect.right(), y)], line);
-    ui.painter().text(rect.center(), Align2::CENTER_CENTER, "New messages", font, pal().accent);
-}
-
-fn field(ui: &mut egui::Ui, label: &str, text: &mut String, password: bool) -> egui::Response {
-    ui.label(RichText::new(label).size(12.0).color(pal().muted));
-    let r = ui.add(egui::TextEdit::singleline(text).id_salt(label).password(password).desired_width(f32::INFINITY).margin(Margin::symmetric(12, 11)));
-    ui.add_space(8.0);
-    r
 }
 
 struct App {
@@ -1549,6 +653,16 @@ enum Hit {
     Person(usize),
 }
 
+/// The `PostView` of the message list and of the thread panel. A macro and not a method: the thread panel holds `&mut self.thread` while
+/// it draws, so only a field-by-field borrow of the rest of `App` is allowed. `modal_open`: a modal window is open (the list asks again
+/// when it draws, the thread panel passes the value from the start of the frame); `inline_ok` and `inline`: the YouTube card that plays in
+/// place (the main list only).
+macro_rules! post_view {
+    ($app:ident, $modal_open:expr, $inline_ok:expr, $inline:expr) => {
+        PostView { twelve: $app.settings.is_12h(&$app.lang), always_time: $app.settings.always_timestamps, names: &$app.names, me: $app.me.as_ref().map_or("", |m| m.id.as_str()), md: &$app.md, prepared: &$app.prepared, known: &$app.known, known_gen: $app.known_gen, guard: &$app.guard, avatars: &$app.avatars, want_avatars: &$app.want_avatars, files: &$app.files, want_files: &$app.want_files, now: $app.now, video_len: &$app.video_len, video_ok: $app.video_ok, seen_files: &$app.seen_files, previews: &$app.preview_ok, custom: &$app.custom, editing: &$app.editing, flags: &$app.pins.flags, recent: &$app.recent_top, modal_open: $modal_open, permalink: permalink::parts(&$app.server, $app.teams.get($app.team)), reveal: $app.jump.as_ref().and_then(|j| j.mark($app.now)), inline_ok: $inline_ok, inline: $inline }
+    };
+}
+
 impl App {
     fn new(ctx: egui::Context, ext_rx: Receiver<String>) -> Self {
         theme(&ctx);
@@ -1887,6 +1001,11 @@ impl App {
         if searchq::claim_recent(&mut self.recent_searches, &mut self.recent_owner, &owner) {
             let _ = self.config(&self.server).save();
         }
+    }
+
+    /// Whether a modal window is open: keys and clicks belong to it, not to the message boxes and lists behind it.
+    fn any_modal(&self) -> bool {
+        self.pickers > 0 || self.link_ask.is_some() || self.switcher.is_some() || self.viewer.is_some() || self.confirm_delete.is_some() || self.picker.is_some() || self.search.is_some() || self.chan_modal() || self.player.is_some() || self.yt.is_some() || self.pins_modal() || self.files_modal() || self.threads_modal() || self.profile_modal() || self.notif_modal() || self.settings_modal() || self.admin_modal()
     }
 
     fn my_id(&self) -> &str {
@@ -2233,30 +1352,7 @@ impl App {
         if c.display_name.is_empty() { c.name.clone() } else { c.display_name.clone() }
     }
 
-    /// The sidebar's four lists in display order: favorites, unread channels, other channels, direct and group messages (each sorted by name).
-    fn sidebar_lists(&self) -> [Rows<'_>; 4] {
-        let mut lists: [Rows<'_>; 4] = Default::default();
-        for c in &self.channels {
-            let at = match favorites::section_of(&c.kind, self.fav.favs.contains(&c.id), !self.settings.ungroup_unreads && self.unread.contains_key(&c.id)) {
-                Section::Favorites => 0,
-                Section::Unreads => 1,
-                Section::Channels => 2,
-                Section::Direct => 3,
-            };
-            lists[at].push((self.label(c), c));
-        }
-        for list in &mut lists {
-            list.sort_by_cached_key(|(l, _)| l.to_lowercase());
-        }
-        lists
-    }
-
     /// Alt+Up / Alt+Down: the previous / next channel as the sidebar shows them; with `unread_only` (Alt+Shift) the next one with unread messages.
-    /// A channel of a folded section of the app's own grouping stays hidden, unless it is unread or open (as Mattermost does).
-    fn fold_hides(&self, bit: u8, id: &str) -> bool {
-        bit != 0 && self.settings.fold_mask & bit != 0 && !self.unread.contains_key(id) && self.current.as_deref() != Some(id)
-    }
-
     fn step_channel(&mut self, forward: bool, unread_only: bool) {
         // Plain stepping walks channels then direct messages by name, ignoring the Unreads section: opening a channel clears its unread
         // mark, which would move it between sections and make the order jump under the key.
@@ -4232,8 +3328,7 @@ impl App {
         let mut thread_note: Option<&'static str> = None;
         let mut thread_focus = false;
         let mut composer_focus = false;
-        let sw_open = self.pickers > 0 || self.link_ask.is_some() || self.switcher.is_some() || self.viewer.is_some() || self.confirm_delete.is_some() || self.picker.is_some() || self.search.is_some() || self.chan_modal() || self.player.is_some() || self.yt.is_some() || self.pins_modal() || self.files_modal() || self.threads_modal() || self.profile_modal() || self.notif_modal() || self.settings_modal() || self.admin_modal();
-        let any_modal = sw_open;
+        let any_modal = self.any_modal();
         // Cmd+V with files on the clipboard (Finder) attaches them and swallows the file name that arrives as text; only when the focus is a
         // message box or nowhere, and only on a paste event (the clipboard is not read otherwise).
         if !any_modal && self.current.is_some() && ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Paste(_)))) {
@@ -4252,7 +3347,6 @@ impl App {
                 }
             }
         }
-        let me_id = self.my_id().to_string();
         let chan_label = self.thread.as_ref().and_then(|th| self.channels.iter().find(|c| c.id == th.channel)).map(|c| format!("# {}", self.label(c))).unwrap_or_default();
         if let Some(th) = self.thread.as_mut() {
             egui::Panel::right("thread").exact_size(380.0).resizable(false).frame(egui::Frame::new().fill(pal().panel)).show(ui, |ui| {
@@ -4279,7 +3373,7 @@ impl App {
                         let id = ui.make_persistent_id("thread_composer");
                         th_id = Some(id);
                         self.box_ids[1] = Some(id);
-                        if !sw_open && ui.memory(|m| m.has_focus(id)) && let Some(c) = self.comp.as_mut().filter(|c| c.thread) {
+                        if !any_modal && ui.memory(|m| m.has_focus(id)) && let Some(c) = self.comp.as_mut().filter(|c| c.thread) {
                             let (take, esc) = comp_keys(ui, c);
                             if take {
                                 th_accept = Some(c.sel);
@@ -4290,17 +3384,17 @@ impl App {
                             }
                         }
                         thread_focus = ui.memory(|m| m.has_focus(id));
-                        let enter = !sw_open && thread_focus && ui.input_mut(|i| settings::send_pressed(i, settings::send_mode(), &th.draft));
+                        let enter = !any_modal && thread_focus && ui.input_mut(|i| settings::send_pressed(i, settings::send_mode(), &th.draft));
                         let keep_keys = self.comp.as_ref().is_some_and(|c| c.thread);
                         let env = composer::Env { known: &self.known, md: &self.md, guard: &self.guard };
-                        let mut core = composer::Core { id, draft: &mut th.draft, atts: &mut th.attachments, hint: "Reply…", preview: self.preview[1], format_on: self.settings.format_bar, keep_keys, modal: sw_open || self.pickers > 0, focused: thread_focus, compact: true, env };
+                        let mut core = composer::Core { id, draft: &mut th.draft, atts: &mut th.attachments, hint: "Reply…", preview: self.preview[1], format_on: self.settings.format_bar, keep_keys, modal: any_modal || self.pickers > 0, focused: thread_focus, compact: true, env };
                         let shown = composer::show(ui, &mut core);
                         retry.extend(shown.retry);
                         let (bar, gate) = (shown.bar, shown.gate);
                         if let Some(out) = shown.edit {
                             th_focus = out.response.has_focus();
                             let selecting = out.cursor_range.is_some_and(|c| c.primary.index != c.secondary.index);
-                            if !sw_open && !selecting && th_focus {
+                            if !any_modal && !selecting && th_focus {
                                 th_word = out.cursor_range.map(|c| usize::from(c.primary.index)).and_then(|c| complete::token_at(&th.draft, c).map(|t| (t, c)));
                             }
                         }
@@ -4327,7 +3421,7 @@ impl App {
                             ui.memory_mut(|m| m.request_focus(id));
                         }
                     }).response.rect;
-                    if !sw_open && let Some(c) = self.comp.as_ref().filter(|c| c.thread) {
+                    if !any_modal && let Some(c) = self.comp.as_ref().filter(|c| c.thread) {
                         let (hit, rect) = comp_list(ui, c, boxed);
                         self.comp_rect = Some(rect);
                         if let Some(n) = hit {
@@ -4338,7 +3432,7 @@ impl App {
                 });
                 egui::ScrollArea::vertical().id_salt("thread_scroll").stick_to_bottom(true).auto_shrink(false).show(ui, |ui| {
                     egui::Frame::new().inner_margin(Margin::symmetric(18, 12)).show(ui, |ui| {
-                        let view = PostView { twelve: self.settings.is_12h(&self.lang), always_time: self.settings.always_timestamps, names: &self.names, me: &me_id, md: &self.md, prepared: &self.prepared, known: &self.known, known_gen: self.known_gen, guard: &self.guard, avatars: &self.avatars, want_avatars: &self.want_avatars, files: &self.files, want_files: &self.want_files, now: self.now, video_len: &self.video_len, video_ok: self.video_ok, seen_files: &self.seen_files, previews: &self.preview_ok, custom: &self.custom, editing: &self.editing, flags: &self.pins.flags, recent: &self.recent_top, modal_open: sw_open, permalink: permalink::parts(&self.server, self.teams.get(self.team)), reveal: self.jump.as_ref().and_then(|j| j.mark(self.now)), inline_ok: false, inline: None };
+                        let view = post_view!(self, any_modal, false, None); // the modal state as it was at the start of the frame
                         let mut prev: Option<&Post> = None;
                         for p in th.posts.iter().filter(|p| !p.is_system()) {
                             let grouped = prev.is_some_and(|q| q.user_id == p.user_id && p.create_at.saturating_sub(q.create_at) < 300_000);
@@ -4569,7 +3663,7 @@ impl App {
                 ui.centered_and_justified(|ui| ui.label(RichText::new("Pick a channel to start").size(18.0).color(pal().muted)));
                 return;
             }
-            let view = PostView { twelve: self.settings.is_12h(&self.lang), always_time: self.settings.always_timestamps, names: &self.names, me: self.me.as_ref().map_or("", |m| m.id.as_str()), md: &self.md, prepared: &self.prepared, known: &self.known, known_gen: self.known_gen, guard: &self.guard, avatars: &self.avatars, want_avatars: &self.want_avatars, files: &self.files, want_files: &self.want_files, now: self.now, video_len: &self.video_len, video_ok: self.video_ok, seen_files: &self.seen_files, previews: &self.preview_ok, custom: &self.custom, editing: &self.editing, flags: &self.pins.flags, recent: &self.recent_top, modal_open: self.pickers > 0 || self.link_ask.is_some() || self.switcher.is_some() || self.viewer.is_some() || self.confirm_delete.is_some() || self.picker.is_some() || self.search.is_some() || self.chan_modal() || self.pins_modal() || self.files_modal() || self.profile_modal() || self.threads_modal() || self.notif_modal() || self.settings_modal() || self.admin_modal() || self.player.is_some() || self.yt.is_some(), permalink: permalink::parts(&self.server, self.teams.get(self.team)), reveal: self.jump.as_ref().and_then(|j| j.mark(self.now)), inline_ok: true, inline: slot.as_ref() };
+            let view = post_view!(self, self.any_modal(), true, slot.as_ref()); // live: a picker may have opened since the frame began
             let me_line = self.my_id().to_string();
             let line = self.unread_state.line;
             let shown = channel_posts(&self.posts);
@@ -4933,28 +4027,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn sidebar_initial_prefers_letters() {
-        assert_eq!(sidebar_initial("ann"), 'A');
-        assert_eq!(sidebar_initial("😀 bob"), 'B');
-        assert_eq!(sidebar_initial("😀"), '😀');
-        assert_eq!(sidebar_initial(""), '?');
-    }
-
-    #[test]
-    fn avatar_colour_is_stable_per_id() {
-        assert_eq!(avatar_color("abc"), avatar_color("abc"));
-        assert_eq!(avatar_color(""), AVATARS[0]);
-    }
-
-    #[test]
-    fn initials_from_names_and_usernames() {
-        assert_eq!(initials("Team America"), "TA");
-        assert_eq!(initials("tj"), "TJ");
-        assert_eq!(initials("maya.ortiz"), "MO");
-        assert_eq!(initials(""), "");
-    }
-
-    #[test]
     fn filter_is_case_insensitive_and_prefix_first() {
         let l: Vec<String> = ["off-topic", "Design-review", "desktop", "ops"].map(String::from).into();
         assert_eq!(filter(&l, "", 10), [0, 1, 2, 3]);
@@ -4992,17 +4064,6 @@ mod tests {
         assert_eq!(me.username, "admin");
     }
 
-    #[test]
-    fn file_names_are_shown_safely() {
-        assert_eq!(clean_name("report.pdf"), "report.pdf");
-        assert_eq!(clean_name("a\nb\tc\u{0}d"), "abcd");
-        assert_eq!(clean_name("report\u{202E}fdp.exe"), "reportfdp.exe"); // no right-to-left override
-        assert_eq!(clean_name("a\u{200B}b\u{FEFF}c\u{2028}d"), "abcd");
-        let long = clean_name(&"x".repeat(100_000));
-        assert_eq!(long.chars().count(), 121);
-        assert!(long.ends_with('…'));
-    }
-
     /// Needs a color emoji font on the computer: with eframe's system font lookup an emoji must reach egui's glyph atlas with colour in it.
     /// (If this machine has no color emoji font the check cannot pass, so it is reported and skipped rather than failed.)
     #[test]
@@ -5035,13 +4096,6 @@ mod tests {
             return;
         }
         assert!(coloured > 500, "expected colour pixels from the emoji, got {coloured}");
-    }
-
-    #[test]
-    fn search_text_is_capped_and_stripped_of_invisible_formatting() {
-        assert_eq!(clean_to("paid \u{202E}fdp.exe\u{200B}", 160), "paid fdp.exe");
-        assert_eq!(clean_to(&"x".repeat(300), 160).chars().count(), 161);
-        assert_eq!(clean_to("", 160), "");
     }
 
     #[test]
@@ -5085,43 +4139,6 @@ mod tests {
     }
 
     #[test]
-    fn presence_text_maps_to_four_states() {
-        assert_eq!(Presence::parse("online"), Presence::Online);
-        assert_eq!(Presence::parse("away"), Presence::Away);
-        assert_eq!(Presence::parse("dnd"), Presence::Dnd);
-        assert_eq!(Presence::parse("offline"), Presence::Offline);
-        assert_eq!(Presence::parse("something new"), Presence::Offline);
-        assert_eq!(Presence::parse(""), Presence::Offline);
-    }
-
-    #[test]
-    fn reactor_tooltip_names_up_to_ten_and_counts_the_rest() {
-        let names: HashMap<String, String> = [("u1", "alice"), ("u2", "bo\u{202E}b")].iter().map(|(a, b)| (a.to_string(), b.to_string())).collect();
-        let (t, missing) = reactors_text("+1", &["u1", "me", "u2", "u3"], "me", &names);
-        assert_eq!(t, ":+1:  4\nYou, alice, bob, …");
-        assert_eq!(missing, ["u3"]);
-        let many: Vec<String> = (0..13).map(|i| format!("x{i}")).collect();
-        let ids: Vec<&str> = many.iter().map(String::as_str).collect();
-        let (t, missing) = reactors_text("tada", &ids, "me", &names);
-        assert!(t.ends_with("\nand 3 more") && t.starts_with(":tada:  13\n"));
-        assert_eq!(missing.len(), 10); // only the ones shown are looked up
-    }
-
-    #[test]
-    fn quick_bar_drops_the_least_important_tools_first() {
-        use Tool::*;
-        assert_eq!(bar_tools(7, 3, true), [Recent(0), Recent(1), Recent(2), Add, Save, Reply, More]);
-        assert_eq!(bar_tools(6, 3, true), [Recent(0), Recent(1), Add, Save, Reply, More]);
-        assert_eq!(bar_tools(4, 3, true), [Add, Save, Reply, More]);
-        assert_eq!(bar_tools(3, 3, true), [Add, Reply, More]);
-        assert_eq!(bar_tools(2, 3, true), [Add, More]);
-        assert_eq!(bar_tools(1, 3, true), [More]);
-        assert_eq!(bar_tools(0, 3, true), []);
-        assert_eq!(bar_tools(5, 3, false), [Recent(0), Recent(1), Add, Save, More]); // no thread: no reply
-        assert_eq!(bar_tools(20, 0, true), [Add, Save, Reply, More]);
-    }
-
-    #[test]
     fn the_last_team_and_channel_come_back_when_they_still_exist() {
         let team = |id: &str| Team { id: id.into(), display_name: id.into(), name: id.into(), delete_at: 0 };
         let teams = [team("t1"), team("t2")];
@@ -5137,110 +4154,6 @@ mod tests {
         assert_eq!(pick_channel(None, &[]), None);
         assert_eq!(remembered_id("abc123"), "abc123");
         assert_eq!(remembered_id("../x"), "");
-    }
-
-    /// Collect every piece of text drawn this frame with its position (shapes nest).
-    fn drawn_text(shapes: &[egui::epaint::ClippedShape], out: &mut Vec<(String, egui::Pos2)>) {
-        fn walk(s: &egui::Shape, out: &mut Vec<(String, egui::Pos2)>) {
-            match s {
-                egui::Shape::Text(t) => out.push((t.galley.text().to_string(), t.pos)),
-                egui::Shape::Vec(v) => v.iter().for_each(|x| walk(x, out)),
-                _ => {}
-            }
-        }
-        for c in shapes {
-            walk(&c.shape, out);
-        }
-    }
-
-    /// The owner saw the layout move by a few pixels when hovering a reaction. Hover every part of a message that has reactions and a
-    /// reply link: nothing that was drawn without the pointer may move.
-    #[test]
-    fn hovering_a_message_never_moves_what_is_drawn() {
-        hover_check(false, false, false);
-    }
-
-    #[test]
-    fn hovering_never_moves_what_is_drawn_in_the_light_theme() {
-        hover_check(true, false, false);
-    }
-
-    #[test]
-    fn hovering_never_moves_a_grouped_message_with_its_time_shown() {
-        hover_check(false, true, true);
-        hover_check(true, true, true);
-    }
-
-    fn hover_check(light: bool, grouped: bool, always_time: bool) {
-        settings::set_light(light); // per thread, so the other tests are not disturbed
-        let post: Post = serde_json::from_str(
-            r#"{"id":"p1","user_id":"u2","channel_id":"c1","message":"hello there, this is a rather long message so that it wraps over more than one line in the six hundred pixel wide column of the test, and then goes on a little more to be sure","create_at":1700000000000,"reply_count":2,
-                "metadata":{"reactions":[{"user_id":"u3","post_id":"p1","emoji_name":"+1"},{"user_id":"me","post_id":"p1","emoji_name":"rofl"},{"user_id":"u3","post_id":"p1","emoji_name":"not_a_known_emoji"}]}}"#,
-        )
-        .unwrap();
-        let names: HashMap<String, String> = [("u2".to_string(), "alice".to_string()), ("u3".to_string(), "bob".to_string())].into();
-        let md = std::cell::RefCell::new(egui_commonmark::CommonMarkCache::default());
-        let (prepared, want_avatars, want_files, seen, previews, editing) = (Default::default(), Default::default(), Default::default(), Default::default(), Default::default(), Default::default());
-        let (avatars, files): (HashMap<String, PicState>, HashMap<String, PicState>) = Default::default();
-        let (known, guard): (markdown::Known, std::cell::RefCell<HashMap<String, String>>) = Default::default();
-        let video_len: HashMap<String, i64> = Default::default();
-        let flags: HashSet<String> = Default::default();
-        let recent = vec!["+1".to_string(), "grinning".to_string(), "white_check_mark".to_string()];
-        let custom = custom_emoji::State::default();
-        let view = PostView { twelve: true, always_time, names: &names, me: "me", md: &md, prepared: &prepared, known: &known, known_gen: 0, guard: &guard, avatars: &avatars, want_avatars: &want_avatars, files: &files, want_files: &want_files, now: 0.0, video_len: &video_len, video_ok: false, seen_files: &seen, previews: &previews, editing: &editing, flags: &flags, recent: &recent, modal_open: false, permalink: None, reveal: None, custom: &custom, inline_ok: false, inline: None };
-
-        let ctx = egui::Context::default();
-        theme(&ctx);
-        ctx.set_theme(if light { egui::Theme::Light } else { egui::Theme::Dark });
-        let rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), vec2(900.0, 500.0));
-        let frame = |pointer: Option<egui::Pos2>| {
-            let mut ask = vec![];
-            let mut input = egui::RawInput { screen_rect: Some(rect), ..Default::default() };
-            input.events.push(match pointer {
-                Some(p) => egui::Event::PointerMoved(p),
-                None => egui::Event::PointerGone,
-            });
-            let mut out = ctx.run_ui(input, |ui| {
-                ui.add_space(20.0);
-                ui.horizontal(|ui| {
-                    ui.add_space(20.0);
-                    ui.vertical(|ui| {
-                        ui.set_width(600.0);
-                        draw_post(ui, &post, grouped, &view, &mut ask, true);
-                    });
-                });
-            });
-            out.textures_delta.clear();
-            let mut text = vec![];
-            drawn_text(&out.shapes, &mut text);
-            text
-        };
-        for _ in 0..3 {
-            frame(None); // settle (egui sizes things over two passes)
-        }
-        let base = frame(None);
-        assert!(base.iter().any(|(t, _)| t.contains("hello")) && base.len() >= 4, "nothing drawn: {base:?}");
-        if always_time {
-            assert!(base.iter().any(|(t, _)| t.contains("M") && t.contains(':')), "no time drawn on a grouped message: {base:?}");
-        }
-        let mut worst: Option<(egui::Pos2, String, egui::Pos2, egui::Pos2)> = None;
-        for y in (10..200).step_by(5) {
-            for x in (10..700).step_by(15) {
-                let at = egui::pos2(x as f32, y as f32);
-                frame(Some(at));
-                let hovered = frame(Some(at));
-                for (t, pos) in &base {
-                    // the text must still be drawn where it was (hover may add things: a tooltip, the quick bar)
-                    if !hovered.iter().any(|(t2, p2)| t2 == t && (p2.x - pos.x).abs() < 0.01 && (p2.y - pos.y).abs() < 0.01) {
-                        let moved = hovered.iter().find(|(t2, _)| t2 == t).map(|(_, p)| *p).unwrap_or(egui::Pos2::ZERO);
-                        worst.get_or_insert((at, t.clone(), *pos, moved));
-                    }
-                }
-                frame(None);
-                frame(None);
-            }
-        }
-        assert!(worst.is_none(), "with the pointer at {:?}, {:?} moved from {:?} to {:?}", worst.as_ref().map(|w| w.0), worst.as_ref().map(|w| &w.1), worst.as_ref().map(|w| w.2), worst.as_ref().map(|w| w.3));
     }
 
     #[test]
