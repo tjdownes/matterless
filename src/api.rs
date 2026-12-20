@@ -517,9 +517,15 @@ impl Client {
     }
 
     /// Save my notification settings for a channel (the server merges them into the other props).
-    pub fn set_notify_props(&self, channel: &str, props: &crate::notify::ChannelProps) -> R<()> {
-        self.call("PUT", &format!("/channels/{}/members/me/notify_props", safe_id(channel)?), Some(props.json()))?;
+    pub fn set_notify_props(&self, channel: &str, body: &Value) -> R<()> {
+        self.call("PUT", &format!("/channels/{}/members/me/notify_props", safe_id(channel)?), Some(body.clone()))?;
         Ok(())
+    }
+
+    /// My settings for one channel.
+    pub fn my_notify_props(&self, channel: &str) -> R<crate::notify::ChannelProps> {
+        let m: Member = self.get(&format!("/channels/{}/members/me", safe_id(channel)?))?;
+        Ok(crate::notify::ChannelProps::from_map(m.notify_props.as_ref()))
     }
 
     /// My recently used emoji (most used first is decided by the caller): the `recent_emojis` preference, see `recent.rs`.
