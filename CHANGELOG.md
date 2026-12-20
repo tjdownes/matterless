@@ -6,7 +6,7 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ### Fixes: priority button and jumping composer
 - The message-priority button opens its popover again (a click did nothing: the demo's "open it" override replaced egui's own click handling). Test: a simulated click opens it, Esc closes it.
-- Setting or clearing burn-on-read or a priority, and adding or removing file cards, no longer makes the message list jump: the chip row and the cards fold over 160 ms like the formatting bar (instant with Reduce motion). Test: real-window geometry, stuck to the bottom and scrolled up.
+- Setting or clearing burn-on-read or a priority, and adding or removing file cards, no longer makes the message list jump: the chip row and the cards fold over 160 ms like the formatting bar (instant with Reduce motion). Test: real-window geometry for the chip row (burn and priority, set and clear, stuck to the bottom and scrolled up); the file-cards fold uses the same helper but has no geometry test of its own.
 
 ### Security (audit 2, docs/audits/2026-12-21-security-audit-2.md)
 - **A send the server did not honour is reported** (mtl-p83e, Medium): when you send with burn-on-read (or a priority) and the server answers with a normal post, a red line says "The server did not apply burn-on-read: this message was sent as a normal message". The same check covers the priority level, the acknowledgement request and persistent notifications. For burn-on-read a banner above the message box (shown only in the channel it was sent in) stays, with **Delete message** (the usual confirmation) and Dismiss.
