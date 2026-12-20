@@ -13,6 +13,7 @@ mod embeds;
 mod custom_emoji;
 mod desktop;
 mod emoji;
+mod categories;
 mod favorites;
 mod markdown;
 mod media;
@@ -42,6 +43,7 @@ use api::*;
 use channels::{ChanAct, ChanConfirm, ChanDlg};
 use custom_status::State as CStatState;
 use details::{Details, Loaded};
+use categories::{CatState, SideActs};
 use favorites::{FavState, Section};
 use notifprefs::NotifState;
 use pins::PinState;
@@ -125,6 +127,10 @@ enum Cmd {
     NotifyLoad(String),
     /// The ids of my favorite channels.
     Favs,
+    /// My sidebar categories in a team (my id, team id).
+    Cats { me: String, team: String, life: u64 },
+    /// Change my sidebar categories (own thread, own result event).
+    CatWrite { me: String, team: String, op: categories::CatOp, life: u64 },
     /// My recently used emoji / store them (best effort, own threads).
     Recent,
     SaveRecent(String, String),
@@ -227,7 +233,8 @@ enum Evt {
     Me(Me),
     Teams(Vec<Team>),
     TeamUnread(HashMap<String, (i64, i64)>),
-    TeamsNow(Vec<Team>),
+    TeamsNow(Vec<Team>, Option<String>),
+    TeamsFailed(String),
     TeamBrowse(Result<Vec<teams::JoinRow>, String>),
     TeamDone { act: TeamAct, team: String, result: Result<(), String> },
     TeamEvent(TeamEvent),
@@ -254,6 +261,12 @@ enum Evt {
     NotifyResult { id: String, prev: notify::ChannelProps, error: Option<String> },
     NotifyLoaded { id: String, result: Result<notify::ChannelProps, String> },
     Favs(Result<Vec<String>, String>),
+    /// My sidebar categories of a team, or why they could not be read (the sidebar then keeps its own grouping).
+    Cats { team: String, life: u64, result: Result<categories::Fetched, String> },
+    /// A category change ended.
+    CatDone { team: String, life: u64, error: Option<String> },
+    /// A category event arrived on the live connection for this team.
+    CatsStale(String),
     /// Message search answer for these terms.
     SuggestedPeople(String, Vec<Me>),
     SearchResults { team: String, terms: String, all: bool, page: u32, result: Result<(Vec<Post>, bool), String> },
@@ -581,6 +594,7 @@ fn start_inner(c: Client, pat: bool, sess: &mut Option<Session>, out: &Out) -> R
                 WsEvent::Dialog => o2.send(Evt::Dialog),
                 WsEvent::Threads => o2.send(Evt::ThreadsStale),
                 WsEvent::Team(t) => o2.send(Evt::TeamEvent(t)),
+                WsEvent::Categories(t) => o2.send(Evt::CatsStale(t)),
                 WsEvent::Reconnected => o2.send(Evt::Resync),
                 WsEvent::AuthFailed => o2.send(Evt::SessionEnded),
                 WsEvent::Connected => o2.send(Evt::Retry(0)),
@@ -844,6 +858,20 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
             let (c, out) = (c.clone(), out.clone());
             thread::spawn(move || out.send(Evt::NotifyLoaded { result: c.my_notify_props(&id).map_err(|e| e.to_string()), id }));
         }
+        Cmd::Cats { me, team, life } => {
+            let (c, out) = (c.clone(), out.clone());
+            thread::spawn(move || {
+                let result = categories::list_request(&me, &team).and_then(|p| c.category_request("GET", &p, None).map_err(|e| e.to_string())).map(|v| categories::parse_all(&v));
+                out.send(Evt::Cats { team, life, result });
+            });
+        }
+        Cmd::CatWrite { me, team, op, life } => {
+            let (c, out) = (c.clone(), out.clone());
+            thread::spawn(move || {
+                let error = op.request(&me, &team).and_then(|(m, p, b)| c.category_request(m, &p, b).map(|_| ()).map_err(|e| e.to_string())).err();
+                out.send(Evt::CatDone { team, life, error });
+            });
+        }
         Cmd::Favs => {
             let (c, out) = (c.clone(), out.clone());
             thread::spawn(move || out.send(Evt::Favs(c.favorite_ids().map_err(|e| e.to_string()))));
@@ -880,10 +908,15 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
         }
         Cmd::TeamsRefresh => {
             let (c, out) = (c.clone(), out.clone());
-            thread::spawn(move || {
-                if let Ok(t) = c.teams() {
-                    out.send(Evt::TeamsNow(teams::order(t, &c.teams_order().unwrap_or_default())));
+            thread::spawn(move || match c.teams() {
+                Ok(t) => {
+                    let (order, note) = match c.teams_order() {
+                        Ok(o) => (o, None),
+                        Err(e) => (String::new(), Some(format!("Could not read your team order ({e}): teams are sorted by name."))),
+                    };
+                    out.send(Evt::TeamsNow(teams::order(t, &order), note));
                 }
+                Err(e) => out.send(Evt::TeamsFailed(e.to_string())),
             });
         }
         Cmd::BrowseTeams => {
@@ -891,12 +924,18 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
             thread::spawn(move || out.send(Evt::TeamBrowse(c.teams_pages().map(|p| teams::join_rows(&p)).map_err(|e| e.to_string()))));
         }
         Cmd::JoinTeam { team, user } => {
-            let result = c.join_team(&team, &user).map_err(|e| e.to_string());
-            out.send(Evt::TeamDone { act: TeamAct::Join, team, result });
+            let (c, out) = (c.clone(), out.clone());
+            thread::spawn(move || {
+                let result = c.join_team(&team, &user).map_err(|e| e.to_string());
+                out.send(Evt::TeamDone { act: TeamAct::Join, team, result });
+            });
         }
         Cmd::LeaveTeam { team, user } => {
-            let result = c.leave_team(&team, &user).map_err(|e| e.to_string());
-            out.send(Evt::TeamDone { act: TeamAct::Leave, team, result });
+            let (c, out) = (c.clone(), out.clone());
+            thread::spawn(move || {
+                let result = c.leave_team(&team, &user).map_err(|e| e.to_string());
+                out.send(Evt::TeamDone { act: TeamAct::Leave, team, result });
+            });
         }
         Cmd::BrowseChannels { team, term } => {
             // up to five requests: not on the worker, which must keep serving everything else
@@ -2260,6 +2299,9 @@ struct App {
     threads: ThreadsState,
     profile: ProfileState,
     fav: FavState,
+    cats: CatState,
+    /// Bumped wherever `channels` changes (the categories compare the channel set only then).
+    chan_rev: u64,
     /// Notification settings: mine, per channel, and the dialog (spec 043).
     notif: NotifState,
     /// The "New messages" line and "Mark as unread" of the open channel (spec 028).
@@ -2274,7 +2316,7 @@ struct App {
     team_unread: HashMap<String, (i64, i64)>,
     team_unread_asked: f64,
     team_unread_soon: bool,
-    open_team_after: Option<String>,
+    open_team_after: Option<(String, f64)>,
     /// Files dropped on the window, waiting to be sent with the next message in this channel: path, name, size.
     attachments: Vec<(std::path::PathBuf, String, u64)>,
     /// Attachments of other channels (like drafts), and how many file sends are still uploading.
@@ -2480,6 +2522,8 @@ impl App {
             threads: ThreadsState::default(),
             profile: ProfileState::default(),
             fav: FavState::default(),
+            cats: CatState::default(),
+            chan_rev: 0,
             notif: NotifState::default(),
             unread_state: UnreadState::default(),
             jump: None,
@@ -2624,6 +2668,7 @@ impl App {
         self.threads.reset();
         self.profile = ProfileState::default();
         self.fav = FavState::default();
+        self.cats.reset();
         self.notif = NotifState::default();
         self.jump = None;
         self.confirm_chan = None;
@@ -3010,6 +3055,13 @@ impl App {
     fn step_channel(&mut self, forward: bool, unread_only: bool) {
         // Plain stepping walks channels then direct messages by name, ignoring the Unreads section: opening a channel clears its unread
         // mark, which would move it between sections and make the order jump under the key.
+        if self.cats.active() {
+            let ids = self.cats_step_ids();
+            if let Some(id) = step_target(&ids, self.current.as_deref(), forward, unread_only) {
+                self.open_channel(id);
+            }
+            return;
+        }
         let [f, u, c, d] = self.sidebar_lists();
         let by_name = |kinds: &[&str]| {
             let mut v: Vec<(String, String, bool)> = f.iter().chain(u.iter()).chain(c.iter()).chain(d.iter()).filter(|(_, ch)| kinds.contains(&ch.kind.as_str())).map(|(l, ch)| (l.to_lowercase(), ch.id.clone(), self.unread.contains_key(&ch.id))).collect();
@@ -3033,9 +3085,14 @@ impl App {
         }
     }
 
-    fn select_team(&mut self, i: usize) {
+    /// Drop everything that belongs to the open team (before another team opens, or when none is left). Unsent text and attachments of the
+    /// open channel are kept per channel, like on a channel switch.
+    fn drop_team_view(&mut self) {
         if let Some(cur) = self.current.take() {
-            self.drafts.insert(cur, std::mem::take(&mut self.draft));
+            self.drafts.insert(cur.clone(), std::mem::take(&mut self.draft));
+            if !self.attachments.is_empty() {
+                self.attach_stash.insert(cur, std::mem::take(&mut self.attachments));
+            }
         }
         self.unknown_channels.clear();
         self.drop_editor();
@@ -3051,20 +3108,25 @@ impl App {
             self.status.clear();
         }
         self.confirm_chan = None;
-        self.attachments.clear();
-        self.attach_stash.clear();
         self.viewer = None;
         self.player = None;
         self.close_youtube();
-        self.team = i;
-        self.team_unread_soon = true; // the team I left shows its count now
-        self.remember(Some(self.teams[i].id.clone()), None);
-        self.restore = true; // this team's list will reopen the channel I last had here
+        self.cats.reset(); // another team has its own categories; answers for this one are dropped by team id
         self.channels.clear();
         self.current = None;
         self.posts.clear();
         self.unread_state.reset(false);
+    }
+
+    fn select_team(&mut self, i: usize) {
+        self.drop_team_view();
+        self.team = i;
+        self.team_unread.remove(&self.teams[i].id); // the open team shows no count
+        self.team_unread_soon = true; // the team I left shows its count now
+        self.remember(Some(self.teams[i].id.clone()), None);
+        self.restore = true; // this team's list will reopen the channel I last had here
         self.cmd(Cmd::Channels(self.teams[i].id.clone()));
+        self.cats_request();
         self.load_commands();
         self.threads_switch(); // after `self.team = i`: the list is for the new team
     }
@@ -3492,6 +3554,9 @@ impl App {
         if p.is_system() {
             return; // joins/leaves are not messages
         }
+        if let Some(c) = self.channels.iter_mut().find(|c| c.id == p.channel_id) {
+            c.last_post_at = c.last_post_at.max(p.create_at); // "recent" sorting follows live posts
+        }
         let mine = p.user_id == self.my_id();
         let is_dm = channel.kind == "D" || channel.kind == "G";
         let v = self.verdict(&p, is_dm); // the channel's settings, then mine (spec 043)
@@ -3599,6 +3664,7 @@ impl App {
                     self.threads_stale();
                     self.cmd(Cmd::TeamsRefresh);
                     self.team_unread_asked = -1000.0;
+                    self.cats_request();
                     self.presence_asked = -1000.0; // events may have been missed: ask again now
                     if let Some(t) = self.team_id().map(String::from) {
                         self.cmd(Cmd::Channels(t));
@@ -3885,6 +3951,11 @@ impl App {
                         }
                     }
                     self.channels = c;
+                    self.chan_rev = self.chan_rev.wrapping_add(1);
+                    self.cats_watch_channels();
+                    if !self.cats.active() {
+                        self.cats_request(); // a retry after a failed first ask (an old server answers each time; that is one cheap request per refresh)
+                    }
                     self.after_channels();
                     // the first list after sign-in: back to where I was (or the default channel)
                     if std::mem::take(&mut self.restore) && self.current.is_none() {
@@ -4052,9 +4123,17 @@ impl App {
                 Evt::NotifyResult { id, prev, error } => self.on_notify_result(id, prev, error),
                 Evt::NotifyLoaded { id, result } => self.on_notify_loaded(id, result),
                 Evt::Favs(r) => self.on_favs(r),
+                Evt::Cats { team, life, result } => self.on_cats(team, life, result),
+                Evt::CatDone { team, life, error } => self.on_cat_done(team, life, error),
+                Evt::CatsStale(team) => {
+                    if team.is_empty() || self.team_id() == Some(team.as_str()) {
+                        self.cats_request();
+                    }
+                }
                 Evt::Browse { team, term, result } => self.on_browse(team, term, result),
                 Evt::TeamUnread(m) => self.team_unread = m,
-                Evt::TeamsNow(t) => self.on_teams_now(t),
+                Evt::TeamsNow(t, note) => self.on_teams_now(t, note),
+                Evt::TeamsFailed(e) => self.on_teams_failed(e),
                 Evt::TeamBrowse(r) => self.on_team_browse(r),
                 Evt::TeamDone { act, team, result } => self.on_team_done(act, team, result),
                 Evt::TeamEvent(e) => self.on_team_event(e),
@@ -4069,6 +4148,7 @@ impl App {
                     self.close_card();
                     if !self.channels.iter().any(|x| x.id == c.id) {
                         self.channels.push(c.clone());
+                        self.chan_rev = self.chan_rev.wrapping_add(1);
                     }
                     self.open_channel(c.id);
                 }
@@ -4303,6 +4383,7 @@ impl App {
         let mut toggle_fav: Option<String> = None;
         let mut toggle_muted: Option<String> = None;
         let mut open_notif: Option<String> = None;
+        let mut cat_act: Option<categories::CatAct> = None;
 
         egui::Panel::left("rail")
             .exact_size(64.0)
@@ -4310,6 +4391,7 @@ impl App {
             .frame(egui::Frame::new().fill(pal().rail).inner_margin(Margin::symmetric(12, 14)))
             .show(ui, |ui| {
                 egui::ScrollArea::vertical().auto_shrink([false, false]).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show(ui, |ui| {
+                    ui.add_space(6.0); // room for the first badge, which sticks out above its square
                     for (i, t) in self.teams.iter().enumerate() {
                         let (rect, resp) = ui.allocate_exact_size(vec2(40.0, 40.0), Sense::click());
                         let active = i == self.team;
@@ -4329,11 +4411,13 @@ impl App {
                             }
                             teams::Badge::Mentions(n) => {
                                 let at = rect.right_top() + vec2(-4.0, 4.0);
-                                p.circle_filled(at, 8.0, pal().danger);
-                                p.text(at, Align2::CENTER_CENTER, teams::badge_text(n), FontId::proportional(if n > 9 { 8.5 } else { 10.0 }), Color32::WHITE);
+                                p.circle_filled(at, 8.0, pal().badge_bg);
+                                p.text(at, Align2::CENTER_CENTER, teams::badge_text(n), FontId::proportional(if n > 9 { 8.5 } else { 10.0 }), pal().on_badge);
                             }
                         }
-                        let resp = resp.on_hover_text(teams::tip(&t.display_name, badge));
+                        let label = teams::tip(&t.display_name, badge);
+                        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label.clone()));
+                        let resp = resp.on_hover_text(label);
                         if resp.clicked() {
                             pick_team = Some(i);
                         }
@@ -4348,6 +4432,7 @@ impl App {
                     let (rect, resp) = ui.allocate_exact_size(vec2(40.0, 40.0), Sense::click());
                     ui.painter().rect_stroke(rect, CornerRadius::same(10), Stroke::new(1.0, pal().border), StrokeKind::Inside);
                     ui.painter().text(rect.center(), Align2::CENTER_CENTER, "+", FontId::proportional(20.0), pal().muted);
+                    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Join another team"));
                     if resp.on_hover_text("Join another team").clicked() {
                         join_team = true;
                     }
@@ -4398,47 +4483,31 @@ impl App {
                     open_saved = true;
                 }
             });
-            let [favs, unreads, chans, dms] = self.sidebar_lists();
+            let [favs, unreads, chans, dms] = if self.cats.active() { Default::default() } else { self.sidebar_lists() };
 
             // the list takes all the room that is left above the footer, so the footer sits at the bottom whatever the list length
             egui::ScrollArea::vertical().max_height((ui.available_height() - SIDEBAR_FOOT).max(40.0)).auto_shrink([false, false]).show(ui, |ui| {
                 ui.add_space(2.0);
-                let groups = [("Favorites", &favs), ("Unreads", &unreads), ("Channels", &chans), ("Direct messages", &dms)];
-                for (title, list) in groups {
-                    if list.is_empty() && (title == "Unreads" || title == "Favorites") {
-                        continue;
-                    }
-                    section(ui, title);
-                    for (l, c) in list {
-                        let g = match c.kind.as_str() {
-                            "P" => Glyph::Ring,
-                            "O" => Glyph::Hash,
-                            "D" => dm_other(&c.name, self.my_id()).map_or(Glyph::Dot, |u| Glyph::Person(self.presence.get(u).copied().unwrap_or(Presence::Offline))),
-                            _ => Glyph::Dot,
-                        };
-                        let (n, m) = self.unread.get(&c.id).copied().unwrap_or_default();
-                        let r = sidebar_row(ui, l, g, self.current.as_deref() == Some(&c.id), n > 0, m, RowFlags { muted: self.fav.muted.contains(&c.id), draft: self.current.as_deref() != Some(c.id.as_str()) && self.drafts.get(&c.id).is_some_and(|d| !d.trim().is_empty()) });
-                        if r.clicked() {
-                            pick_channel = Some(c.id.clone());
+                let mut acts = SideActs::default();
+                if self.cats.active() {
+                    self.cats_sidebar(ui, &mut acts);
+                } else {
+                    let groups = [("Favorites", &favs), ("Unreads", &unreads), ("Channels", &chans), ("Direct messages", &dms)];
+                    for (title, list) in groups {
+                        if list.is_empty() && (title == "Unreads" || title == "Favorites") {
+                            continue;
                         }
-                        r.context_menu(|ui| {
-                            let (f, mu) = self.fav_menu(ui, &c.id);
-                            if f {
-                                toggle_fav = Some(c.id.clone());
-                            }
-                            if mu {
-                                toggle_muted = Some(c.id.clone());
-                            }
-                            let np = ui.button("Notification preferences…").clicked();
-                            if np {
-                                open_notif = Some(c.id.clone());
-                            }
-                            if f || mu || np {
-                                ui.close();
-                            }
-                        });
+                        section(ui, title);
+                        for (l, c) in list {
+                            self.chan_row(ui, l, c, None, &mut acts);
+                        }
                     }
                 }
+                pick_channel = acts.pick.or(pick_channel.take());
+                toggle_fav = acts.toggle_fav.or(toggle_fav.take());
+                toggle_muted = acts.toggle_muted.or(toggle_muted.take());
+                open_notif = acts.open_notif.or(open_notif.take());
+                cat_act = acts.cat;
             });
 
             let (foot, _) = ui.allocate_exact_size(vec2(ui.available_width(), SIDEBAR_FOOT), Sense::hover());
@@ -5067,6 +5136,7 @@ impl App {
         }
         self.show_delete_confirm(ui);
         self.show_notif_dialog(ui);
+        self.show_cat_dialog(ui);
         self.link_confirm_ui(ui);
         if let Some(mut tab) = self.settings_open {
             let (changed, close) = settings::show(ui, &mut self.settings, &mut tab);
@@ -5074,6 +5144,18 @@ impl App {
             if changed && let Err(e) = self.config(&self.server).save() {
                 self.status = e;
             }
+            if changed && !self.settings.server_categories {
+                if self.cats.busy() {
+                    self.status = "Sidebar categories are off. Changes not yet sent to the server were dropped.".into();
+                }
+                self.reload_favs(); // the Favorites category no longer speaks for them: read the preference again
+                self.cats.reset(); // turned off: back to the app's own grouping at once, answers still on the way are dropped
+            } else if changed && !self.cats.active() {
+                self.cats_request();
+            }
+        }
+        if self.cats.active() {
+            self.cats_watch_channels();
         }
         self.chan_confirm_ui(ui);
         self.team_confirm_ui(ui);
@@ -5105,6 +5187,9 @@ impl App {
         }
         if let Some(id) = open_notif {
             self.open_notif_dialog(id);
+        }
+        if let Some(a) = cat_act {
+            self.cats_apply(a);
         }
         if toggle_alerts {
             self.alerts = !self.alerts;
@@ -5482,7 +5567,7 @@ mod tests {
         assert_eq!(pick_team("t2", &teams), 1);
         assert_eq!(pick_team("gone", &teams), 0);
         assert_eq!(pick_team("", &teams), 0);
-        let chan = |id: &str, name: &str, kind: &str| Channel { id: id.into(), display_name: name.into(), name: name.into(), kind: kind.into(), purpose: String::new(), header: String::new(), total_msg_count: 0 };
+        let chan = |id: &str, name: &str, kind: &str| Channel { id: id.into(), display_name: name.into(), name: name.into(), kind: kind.into(), purpose: String::new(), header: String::new(), total_msg_count: 0, last_post_at: 0 };
         let list = [chan("c1", "general", "O"), chan("c2", "town-square", "O"), chan("c3", "secret", "P")];
         assert_eq!(pick_channel(Some("c3"), &list).as_deref(), Some("c3"));
         assert_eq!(pick_channel(Some("gone"), &list).as_deref(), Some("c2")); // the default channel

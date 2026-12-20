@@ -48,12 +48,29 @@ pub fn parse_unread(v: &Value) -> HashMap<String, (i64, i64)> {
     let mut out = HashMap::new();
     for e in v.as_array().into_iter().flatten().take(MAX_TEAMS * 2) {
         let Some(id) = e["team_id"].as_str().filter(|id| safe_id(id).is_ok()) else { continue };
-        let (m, n) = (e["msg_count"].as_i64().unwrap_or(0).max(0), e["mention_count"].as_i64().unwrap_or(0).max(0));
+        // with collapsed threads the server counts replies apart: the `_root` numbers are the channel messages alone
+        let count = |root: &str, all: &str| e[root].as_i64().or_else(|| e[all].as_i64()).unwrap_or(0).max(0);
+        let (m, n) = (count("msg_count_root", "msg_count"), count("mention_count_root", "mention_count"));
         if (m > 0 || n > 0) && out.len() < MAX_TEAMS {
             out.insert(id.to_string(), (m, n));
         }
     }
     out
+}
+
+/// How long after a join the new team is opened when the list that holds it arrives.
+pub const OPEN_AFTER_SECS: f64 = 10.0;
+/// The status line when no team is left.
+const NO_TEAMS: &str = "You are not in any team. Use + beside the teams to join one.";
+
+/// The team to open after a join: its id, if the deadline has not passed.
+pub fn pending(after: Option<(String, f64)>, now: f64) -> Option<String> {
+    after.filter(|(_, deadline)| now <= *deadline).map(|(id, _)| id)
+}
+
+/// Ctrl/Cmd+N (1 to 9): the position to switch to, if there is such a team and it is not the open one.
+pub fn shortcut_target(n: usize, len: usize, open: usize) -> Option<usize> {
+    (n < len && n != open).then_some(n)
 }
 
 /// What a team icon shows besides its initials.
@@ -252,13 +269,16 @@ impl App {
         use egui::Key::*;
         let keys = [Num1, Num2, Num3, Num4, Num5, Num6, Num7, Num8, Num9];
         let n = ui.input_mut(|i| keys.iter().position(|k| i.consume_key(egui::Modifiers::COMMAND, *k)))?;
-        (n < self.teams.len() && n != self.team).then_some(n)
+        shortcut_target(n, self.teams.len(), self.team)
     }
 
     /// Ask for the other teams' unread counts at sign-in, every 60 seconds, and soon after a post in a channel we do not know (another team).
     pub fn teams_tick(&mut self) {
         if !self.logged_in || self.teams.len() < 2 {
             return;
+        }
+        if self.open_team_after.as_ref().is_some_and(|(_, d)| self.now > *d) {
+            self.open_team_after = None; // the list never came: a later refresh must not move me
         }
         let wait = if self.team_unread_soon { 5.0 } else { 60.0 };
         if self.now - self.team_unread_asked > wait {
@@ -286,29 +306,37 @@ impl App {
                 }
             }
             Located::Empty => {
-                if let Some(cur) = self.current.take() {
-                    self.drafts.insert(cur, std::mem::take(&mut self.draft));
-                }
-                self.drop_editor();
-                self.close_thread();
+                self.drop_team_view();
                 self.teams = list;
                 self.team = 0;
-                (self.channels, self.posts) = (Vec::new(), Vec::new());
-                self.status = "You are not in any team. Use + beside the teams to join one.".into();
+                self.threads_switch();
+                self.status = NO_TEAMS.into();
             }
+        }
+        if self.status == NO_TEAMS && !self.teams.is_empty() {
+            self.status.clear();
         }
     }
 
     /// The server's fresh list of my teams.
-    pub fn on_teams_now(&mut self, list: Vec<Team>) {
+    pub fn on_teams_now(&mut self, list: Vec<Team>, note: Option<String>) {
         self.set_teams(list);
-        if let Some(id) = self.open_team_after.take()
+        if let Some(note) = note {
+            self.status = clean_to(&note, 240); // a failed order read is told, not hidden
+        }
+        if let Some(id) = pending(self.open_team_after.take(), self.now)
             && let Some(i) = self.teams.iter().position(|t| t.id == id)
             && i != self.team
         {
             self.select_team(i);
         }
         self.team_unread_soon = true;
+    }
+
+    /// Reading my teams again failed (after a join or leave, a resync or an event).
+    pub fn on_teams_failed(&mut self, e: String) {
+        self.open_team_after = None;
+        self.status = clean_to(&format!("Could not read your teams again: {e}. Reconnect or switch team to retry."), 240);
     }
 
     pub fn on_team_event(&mut self, ev: TeamEvent) {
@@ -331,7 +359,7 @@ impl App {
         match (act, result) {
             (TeamAct::Join, Ok(())) => {
                 self.teams_dlg = None;
-                self.open_team_after = Some(team);
+                self.open_team_after = Some((team, self.now + OPEN_AFTER_SECS));
                 self.cmd(Cmd::TeamsRefresh);
             }
             (TeamAct::Join, Err(e)) => {
@@ -436,7 +464,7 @@ impl App {
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
                     cancel = ui.button("Cancel").clicked();
-                    go = ui.add_enabled(!c.busy, egui::Button::new(RichText::new("Leave team").color(Color32::WHITE).strong()).fill(Color32::from_rgb(0xc0, 0x39, 0x2b))).clicked();
+                    go = ui.add_enabled(!c.busy, egui::Button::new(RichText::new("Leave team").color(pal().on_badge).strong()).fill(pal().badge_bg)).clicked();
                 });
             });
         if go {
@@ -507,6 +535,29 @@ mod tests {
         assert!(parse_unread(&json!({"a": 1})).is_empty());
         let many: Vec<Value> = (0..1000).map(|n| json!({"team_id": format!("t{n}"), "msg_count": 1, "mention_count": 0})).collect();
         assert_eq!(parse_unread(&Value::Array(many)).len(), MAX_TEAMS);
+    }
+
+    #[test]
+    fn collapsed_thread_counts_use_the_root_numbers_when_present() {
+        let m = parse_unread(&json!([{"team_id": "t1", "msg_count": 9, "mention_count": 4, "msg_count_root": 2, "mention_count_root": 0}, {"team_id": "t2", "msg_count": 9, "mention_count": 0, "msg_count_root": 0, "mention_count_root": 0}]));
+        assert_eq!(m["t1"], (2, 0));
+        assert!(!m.contains_key("t2"));
+    }
+
+    #[test]
+    fn the_team_to_open_after_a_join_expires() {
+        assert_eq!(pending(Some(("t1".into(), 20.0)), 15.0).as_deref(), Some("t1"));
+        assert_eq!(pending(Some(("t1".into(), 20.0)), 20.0).as_deref(), Some("t1"));
+        assert_eq!(pending(Some(("t1".into(), 20.0)), 20.5), None);
+        assert_eq!(pending(None, 0.0), None);
+    }
+
+    #[test]
+    fn number_keys_pick_an_existing_other_team() {
+        assert_eq!(shortcut_target(1, 3, 0), Some(1));
+        assert_eq!(shortcut_target(2, 3, 2), None, "already open");
+        assert_eq!(shortcut_target(4, 3, 0), None, "no such team");
+        assert_eq!(shortcut_target(0, 0, 0), None);
     }
 
     #[test]
