@@ -4,8 +4,8 @@
 //! Desktop notifications. Failures are ignored: a missing permission or daemon must never affect the app.
 
 /// Whether a new post should raise a notification.
-pub fn should_notify(enabled: bool, mine: bool, is_dm: bool, mentioned: bool, channel_is_open: bool, window_focused: bool) -> bool {
-    enabled && !mine && (is_dm || mentioned) && !(channel_is_open && window_focused)
+pub fn should_notify(enabled: bool, muted: bool, mine: bool, is_dm: bool, mentioned: bool, channel_is_open: bool, window_focused: bool) -> bool {
+    enabled && !muted && !mine && (is_dm || mentioned) && !(channel_is_open && window_focused)
 }
 
 /// First `max` characters of `text`, with an ellipsis if cut; newlines become spaces.
@@ -49,12 +49,13 @@ mod tests {
 
     #[test]
     fn notifies_for_dms_and_mentions_you_are_not_looking_at() {
-        assert!(should_notify(true, false, true, false, false, true)); // DM in another channel
-        assert!(should_notify(true, false, false, true, true, false)); // mention in the open channel but window in background
-        assert!(!should_notify(true, false, false, true, true, true)); // you are looking right at it
-        assert!(!should_notify(true, true, true, true, false, false)); // your own message
-        assert!(!should_notify(true, false, false, false, false, false)); // ordinary chatter
-        assert!(!should_notify(false, false, true, true, false, false)); // alerts off
+        assert!(should_notify(true, false, false, true, false, false, true)); // DM in another channel
+        assert!(should_notify(true, false, false, false, true, true, false)); // mention in the open channel but window in background
+        assert!(!should_notify(true, false, false, false, true, true, true)); // you are looking right at it
+        assert!(!should_notify(true, false, true, true, true, false, false)); // your own message
+        assert!(!should_notify(true, false, false, false, false, false, false)); // ordinary chatter
+        assert!(!should_notify(false, false, false, true, true, false, false)); // alerts off
+        assert!(!should_notify(true, true, false, true, true, false, false)); // muted channel, even a mention
     }
 
     #[test]
