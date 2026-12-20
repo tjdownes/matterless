@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 TJ Downes
 
-//! video-helper: decodes one poster frame from untrusted media. The app runs this under a deny-default sandbox, one process per file.
-//! Input: stdin (see `video_proto.rs`). Output: stdout. It never opens a path, a URL or a socket: FFmpeg reads only from memory.
+//! video-helper: decodes untrusted media. The app runs this under a deny-default sandbox, one process per file.
+//! `video-helper poster <side>`: one poster frame, then exit. `video-helper play`: wait for commands (play, seek, pause, stop) and stream
+//! frames and sound. Input: stdin (see `video_proto.rs`). Output: stdout. It never opens a path, a URL or a socket: FFmpeg reads only from
+//! memory. When the app goes away stdin ends and the helper exits.
 
 #[allow(dead_code)] // the app uses the reading half
 #[path = "../../src/video_proto.rs"]
@@ -15,7 +17,11 @@ use ff::format::Pixel;
 use ff::software::scaling;
 use ff::{Dictionary, Packet, frame, media::Type};
 use proto::*;
+use session::{Look, Session};
 use std::io::{self, Cursor, Read};
+use std::sync::mpsc::{self, TryRecvError};
+
+mod session;
 
 // Whitelists match both codec ids and decoder implementation names (libdav1d); the container list must name every alias.
 const FORMATS: &str = "mov,mp4,m4a,3gp,3g2,mj2,matroska,webm";
@@ -24,19 +30,20 @@ const MAX_DIM: i32 = 8192;
 const MAX_PIXELS: i64 = 8192 * 4608;
 const MAX_STREAMS: u32 = 16;
 const MAX_FPS: f64 = 240.0;
-const MAX_PACKETS: u32 = 4000;
+pub(crate) const MAX_PACKETS: u32 = 4000;
 const MAX_ALLOC: usize = 1 << 30;
 
 struct Meta {
     duration_ms: i64,
     width: i32,
     height: i32,
+    look: Look,
 }
 
 /// Open from memory with every demuxer feature that could reach outside the data switched off.
 fn open(data: Vec<u8>) -> Result<Input, String> {
     let mut io = StreamIo::from_read_seek(Cursor::new(data)).map_err(|e| format!("io: {e}"))?;
-    // shortcut: this is the only unsafe in the project; it exists because ffmpeg-next cannot pass per-stream probe options
+    // shortcut: unsafe is confined to this helper (a few plain struct reads and two swscale calls); this block exists because ffmpeg-next cannot pass per-stream probe options
     unsafe {
         let mut ps = ffi::avformat_alloc_context();
         if ps.is_null() {
@@ -110,7 +117,22 @@ fn validate(ic: &Input) -> Result<Meta, String> {
         video = Some(dims(&p));
     }
     let (width, height) = video.ok_or("no video stream")?;
-    Ok(Meta { duration_ms: if dur > 0 { dur / 1000 } else { 0 }, width, height })
+    let mut look = Look { rotation: 0, sar: (1, 1) };
+    if let Some(s) = ic.streams().best(Type::Video) {
+        let sar = unsafe { (*s.parameters().as_ptr()).sample_aspect_ratio }; // a plain struct read, like `dims`
+        look.sar = (sar.num, sar.den);
+        for sd in s.side_data() {
+            if sd.kind() == ff::codec::packet::side_data::Type::DisplayMatrix && sd.data().len() >= 36 {
+                let d = sd.data();
+                let mut m = [0i32; 9];
+                for (i, v) in m.iter_mut().enumerate() {
+                    *v = i32::from_le_bytes([d[i * 4], d[i * 4 + 1], d[i * 4 + 2], d[i * 4 + 3]]);
+                }
+                look.rotation = session::rotation_from_matrix(&m);
+            }
+        }
+    }
+    Ok(Meta { duration_ms: if dur > 0 { dur / 1000 } else { 0 }, width, height, look })
 }
 
 fn dims(p: &ff::codec::Parameters) -> (i32, i32) {
@@ -187,8 +209,8 @@ fn convert(f: &frame::Video, pts: i64, max: u32) -> Result<(u32, u32, i64, Vec<u
     Ok((dw, dh, pts, rgba))
 }
 
-fn run() -> Result<(), String> {
-    let max: u32 = std::env::args().nth(1).and_then(|a| a.parse().ok()).unwrap_or(960).clamp(2, MAX_SIDE);
+/// The media bytes the app sends first on stdin, then FFmpeg set up with its limits.
+fn read_media() -> Result<Vec<u8>, String> {
     let mut stdin = io::stdin().lock();
     let mut len = [0u8; 8];
     stdin.read_exact(&mut len).map_err(|e| e.to_string())?;
@@ -204,6 +226,11 @@ fn run() -> Result<(), String> {
     ff::init().map_err(|e| e.to_string())?;
     ff::util::log::set_level(ff::util::log::Level::Quiet);
     unsafe { ffi::av_max_alloc(MAX_ALLOC) };
+    Ok(data)
+}
+
+fn poster_main(max: u32) -> Result<(), String> {
+    let data = read_media()?;
     let ic = open(data)?;
     let meta = validate(&ic)?;
     // frame 0 is often black: take the picture a tenth of the way in, at most one second
@@ -216,13 +243,137 @@ fn run() -> Result<(), String> {
     write_msg(&mut out, R_DONE, &[]).map_err(|e| e.to_string())
 }
 
-fn main() {
-    // if the app dies mid-decode nobody kills us: stop ourselves after a while
-    std::thread::spawn(|| {
-        std::thread::sleep(std::time::Duration::from_secs(30));
-        std::process::exit(2);
+/// `Ok(())` also when the app simply went away (stdin ended): there is nobody to tell.
+fn play_main() -> Result<(), String> {
+    let data = read_media()?;
+    let ic = open(data)?;
+    let meta = validate(&ic)?;
+    let mut sess = Session::new(ic, meta.look)?;
+    let mut out = io::BufWriter::with_capacity(1 << 20, io::stdout().lock());
+    let send = |out: &mut io::BufWriter<io::StdoutLock>, ty: u8, parts: &[&[u8]]| write_msg(out, ty, parts).is_ok();
+    let text = format!(
+        "duration_ms={}\nwidth={}\nheight={}\nrotation={}\nhas_audio={}\n",
+        meta.duration_ms, meta.width, meta.height, meta.look.rotation, u8::from(sess.has_audio())
+    );
+    if !send(&mut out, R_META, &[text.as_bytes()]) {
+        return Ok(());
+    }
+    // commands on their own thread, so a seek is heard even while this thread waits for a full pipe to drain; `None`: stdin ended or garbage
+    let (tx, rx) = mpsc::channel::<Option<Command>>();
+    std::thread::spawn(move || {
+        let mut r = io::BufReader::new(io::stdin().lock());
+        loop {
+            match read_msg(&mut r).and_then(|(t, p)| Command::parse(t, &p).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))) {
+                Ok(c) => {
+                    if tx.send(Some(c)).is_err() {
+                        break;
+                    }
+                }
+                Err(_) => {
+                    let _ = tx.send(None);
+                    break;
+                }
+            }
+        }
     });
-    if let Err(e) = run() {
-        let _ = write_msg(&mut io::stdout().lock(), R_ERROR, &[e.as_bytes()]);
+    // nothing is decoded before Play
+    loop {
+        match rx.recv() {
+            Ok(Some(Command::Play { max_w, max_h, start_ms, audio_rate })) => {
+                let audio_rate = if audio_rate == 0 || !sess.has_audio() { 0 } else { audio_rate.clamp(8000, 192_000) };
+                sess.configure(max_w.clamp(2, MAX_SIDE), max_h.clamp(2, MAX_SIDE), audio_rate);
+                if start_ms > 0 {
+                    sess.seek(start_ms.min(MAX_PTS_MS), true)?;
+                }
+                break;
+            }
+            Ok(Some(Command::Stop)) | Ok(None) | Err(_) => return Ok(()),
+            Ok(Some(_)) => {}
+        }
+    }
+    let (mut paused, mut preview, mut at_eof) = (false, false, false);
+    loop {
+        // while paused (but not owing a picture after a seek) or at the end, only a command can make progress
+        let cmd = if at_eof || (paused && !preview) {
+            match rx.recv() {
+                Ok(c) => c,
+                Err(_) => return Ok(()),
+            }
+        } else {
+            match rx.try_recv() {
+                Ok(c) => c,
+                Err(TryRecvError::Empty) => {
+                    match sess.next() {
+                        Ok(Some(session::Item::Video { w, h, pts_ms, rgba })) => {
+                            preview = false;
+                            if !send(&mut out, R_FRAME, &[&w.to_le_bytes(), &h.to_le_bytes(), &pts_ms.to_le_bytes(), &rgba]) {
+                                return Ok(());
+                            }
+                        }
+                        Ok(Some(session::Item::Audio { pts_ms, samples })) => {
+                            let bytes: Vec<u8> = samples.iter().flat_map(|f| f.to_le_bytes()).collect();
+                            if !send(&mut out, R_AUDIO, &[&pts_ms.to_le_bytes(), &bytes]) {
+                                return Ok(());
+                            }
+                        }
+                        Ok(None) => {
+                            if !send(&mut out, R_EOF, &[]) {
+                                return Ok(());
+                            }
+                            at_eof = true;
+                        }
+                        Err(e) => {
+                            send(&mut out, R_ERROR, &[e.as_bytes()]);
+                            return Ok(());
+                        }
+                    }
+                    continue;
+                }
+                Err(TryRecvError::Disconnected) => return Ok(()),
+            }
+        };
+        match cmd {
+            None | Some(Command::Stop) => return Ok(()),
+            Some(Command::Pause) => paused = true,
+            Some(Command::Resume) => paused = false,
+            Some(Command::Seek { ms, exact, seq }) => {
+                let r = sess.seek(ms.clamp(0, MAX_PTS_MS), exact);
+                // everything the app read before this marker belongs to an older position
+                if !send(&mut out, R_DONE, &[&seek_marker(seq)]) {
+                    return Ok(());
+                }
+                match r {
+                    Ok(()) => (at_eof, preview) = (false, true),
+                    Err(e) => {
+                        send(&mut out, R_ERROR, &[e.as_bytes()]);
+                        return Ok(());
+                    }
+                }
+            }
+            Some(Command::Play { .. }) => {} // already playing
+        }
+    }
+}
+
+fn main() {
+    let mut args = std::env::args().skip(1);
+    match args.next().as_deref() {
+        Some("poster") => {
+            // if the app dies mid-decode nobody kills us: stop ourselves after a while
+            std::thread::spawn(|| {
+                std::thread::sleep(std::time::Duration::from_secs(30));
+                std::process::exit(2);
+            });
+            let max: u32 = args.next().and_then(|a| a.parse().ok()).unwrap_or(960).clamp(2, MAX_SIDE);
+            if let Err(e) = poster_main(max) {
+                let _ = write_msg(&mut io::stdout().lock(), R_ERROR, &[e.as_bytes()]);
+            }
+        }
+        Some("play") => {
+            if let Err(e) = play_main() {
+                let _ = write_msg(&mut io::stdout().lock(), R_ERROR, &[e.as_bytes()]);
+            }
+        }
+        _ => std::process::exit(2),
     }
 }
