@@ -1275,6 +1275,9 @@ impl App {
                     }
                 }
                 ui.horizontal(|ui| {
+                    if self.is_burn_file(&f.id) {
+                        return; // view only
+                    }
                     if ui.button("Save").on_hover_text("Save to your Downloads folder").clicked() {
                         act = Some(false);
                     }
@@ -4827,6 +4830,20 @@ mod tests {
         app.announce = Default::default();
         app.drop_post("a".into(), String::new());
         assert!(app.announce.1.is_empty());
+    }
+
+    /// Files of a burn-on-read post are view only: Save and Open are refused (nothing reaches Downloads or the open folder).
+    #[test]
+    fn files_of_a_burn_post_cannot_be_saved_or_opened() {
+        let mut app = burn_app();
+        app.posts.push(burn_post("b", "u-ann", "x"));
+        assert!(app.is_burn_file("f-1") && !app.is_burn_file("other"));
+        for open in [false, true] {
+            app.fl.note = None;
+            app.file_action("f-1", "a.png", open);
+            assert!(app.fl.note.is_some());
+        }
+        assert_eq!(files::OPEN_COPY_MAX_AGE, std::time::Duration::from_secs(3600));
     }
 
     #[test]
