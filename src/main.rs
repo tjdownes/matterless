@@ -44,6 +44,8 @@ enum Cmd {
     Read(String),
     /// Tell the server I am typing in this channel.
     Typing(String),
+    /// Ask for the presence of these people.
+    Statuses(Vec<String>),
     Search(String),
     /// Search messages: team id and the terms exactly as typed.
     SearchPosts { team: String, terms: String },
@@ -71,6 +73,8 @@ enum Evt {
     EditFailed { id: String, message: String, error: String },
     /// Someone (maybe me) added (`true`) or removed a reaction.
     ReactionChanged(bool, Reaction),
+    /// Presence answers and live changes: (user id, status text).
+    Statuses(Vec<(String, String)>),
     /// Someone is typing in a channel (channel id, user id, when the event arrived).
     Typing(String, String, std::time::Instant),
     ReactionFailed { reaction: Reaction, add: bool, error: String },
@@ -254,6 +258,7 @@ fn start_inner(c: Client, pat: bool, sess: &mut Option<Session>, out: &Out) -> R
                 WsEvent::PostEdited(p) => o2.send(Evt::PostEdited(*p)),
                 WsEvent::PostDeleted(id, root) => o2.send(Evt::PostDeleted(id, root)),
                 WsEvent::Reaction(add, r) => o2.send(Evt::ReactionChanged(add, r)),
+                WsEvent::Status(u, s) => o2.send(Evt::Statuses(vec![(u, s)])),
                 WsEvent::Typing(c, u) => o2.send(Evt::Typing(c, u, std::time::Instant::now())),
                 WsEvent::Reconnected => o2.send(Evt::Resync),
                 WsEvent::AuthFailed => o2.send(Evt::SessionEnded),
@@ -328,6 +333,16 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
             out.send(Evt::Members(t.clone(), c.members(&t)?));
         }
         Cmd::Read(ch) => c.mark_read(&ch)?,
+        Cmd::Statuses(ids) => {
+            // best effort, on its own thread: a failure must neither show an error nor cancel a real action, nor wait behind an upload
+            let (c, out) = (c.clone(), out.clone());
+            thread::spawn(move || {
+                let s = c.statuses(&ids);
+                if !s.is_empty() {
+                    out.send(Evt::Statuses(s));
+                }
+            });
+        }
         Cmd::Typing(ch) => {
             // best effort, and on its own thread so a slow server cannot hold up real work
             let c = c.clone();
@@ -979,6 +994,28 @@ enum Glyph {
     Hash,
     Ring,
     Dot,
+    /// A person's presence (direct messages).
+    Person(Presence),
+}
+
+/// Whether someone is around. Anything the server says that we do not know counts as offline.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Presence {
+    Online,
+    Away,
+    Dnd,
+    Offline,
+}
+
+impl Presence {
+    fn parse(s: &str) -> Presence {
+        match s {
+            "online" => Presence::Online,
+            "away" => Presence::Away,
+            "dnd" => Presence::Dnd,
+            _ => Presence::Offline,
+        }
+    }
 }
 
 /// One 32px sidebar row, painted by hand to match the mock-up. True when clicked.
@@ -992,6 +1029,10 @@ fn sidebar_row(ui: &mut egui::Ui, label: &str, glyph: Glyph, active: bool, unrea
         Glyph::Hash => drop(p.text(c, Align2::CENTER_CENTER, "#", FontId::proportional(15.0), FAINT)),
         Glyph::Ring => drop(p.circle_stroke(c, 4.0, Stroke::new(1.5, FAINT))),
         Glyph::Dot => drop(p.circle_filled(c, 4.5, FAINT)),
+        Glyph::Person(Presence::Online) => drop(p.circle_filled(c, 4.5, Color32::from_rgb(0x4c, 0xc3, 0x6b))),
+        Glyph::Person(Presence::Away) => drop(p.circle_filled(c, 4.5, Color32::from_rgb(0xe0, 0xa8, 0x3a))),
+        Glyph::Person(Presence::Dnd) => drop(p.circle_filled(c, 4.5, Color32::from_rgb(0xe0, 0x5a, 0x5a))),
+        Glyph::Person(Presence::Offline) => drop(p.circle_stroke(c, 4.0, Stroke::new(1.5, FAINT))),
     }
     let col = if active || unread { TEXT } else { MUTED };
     p.text(rect.left_center() + vec2(34.0, 0.0), Align2::LEFT_CENTER, label, FontId::proportional(14.0), col);
@@ -1000,6 +1041,15 @@ fn sidebar_row(ui: &mut egui::Ui, label: &str, glyph: Glyph, active: bool, unrea
         let pill = egui::Rect::from_center_size(rect.right_center() - vec2(10.0 + g.size().x / 2.0 + 6.0, 0.0), vec2(g.size().x + 14.0, 17.0));
         p.rect_filled(pill, CornerRadius::same(9), ACCENT);
         p.galley(pill.center() - g.size() / 2.0, g, ON_ACCENT);
+    }
+    if let Glyph::Person(p) = glyph {
+        let what = match p {
+            Presence::Online => "Online",
+            Presence::Away => "Away",
+            Presence::Dnd => "Do not disturb",
+            Presence::Offline => "Offline",
+        };
+        return resp.on_hover_text(what).clicked();
     }
     resp.clicked()
 }
@@ -1143,6 +1193,9 @@ struct App {
     attachments: Vec<(std::path::PathBuf, String, u64)>,
     /// Attachments of other channels (like drafts), and how many file sends are still uploading.
     attach_stash: HashMap<String, Vec<(std::path::PathBuf, String, u64)>>,
+    /// Presence of the people I have direct messages with (and anyone the server tells us about, bounded), and when I last asked.
+    presence: HashMap<String, Presence>,
+    presence_asked: f64,
     /// Who is typing where: channel id -> (user id, time it was last seen); and where and when I last told the server I am typing.
     typing: HashMap<String, Vec<(String, f64)>>,
     typing_sent: (String, f64),
@@ -1279,6 +1332,8 @@ impl App {
             search: None,
             attachments: Vec::new(),
             attach_stash: HashMap::new(),
+            presence: HashMap::new(),
+            presence_asked: -1000.0,
             typing: HashMap::new(),
             typing_sent: (String::new(), -100.0),
             comp: None,
@@ -1362,6 +1417,8 @@ impl App {
         self.attachments.clear();
         self.attach_stash.clear();
         self.typing.clear();
+        self.presence.clear();
+        self.presence_asked = -1000.0;
         self.uploading = 0;
         self.reactions_in_flight = ReactionTracker::default();
         self.row_heights.clear();
@@ -1978,6 +2035,7 @@ impl App {
                     }
                 }
                 Evt::Resync => {
+                    self.presence_asked = -1000.0; // events may have been missed: ask again now
                     if let Some(t) = self.team_id().map(String::from) {
                         self.cmd(Cmd::Channels(t));
                     }
@@ -2066,6 +2124,14 @@ impl App {
                     }
                 }
                 Evt::ReactionChanged(add, r) => self.apply_reaction_everywhere(&r, add),
+                Evt::Statuses(list) => {
+                    let polled = list.len() > 1; // a poll answer (more than one person) is always kept; single live changes are bounded
+                    for (user, status) in list {
+                        if polled || self.presence.len() < 2000 || self.presence.contains_key(&user) {
+                            self.presence.insert(user, Presence::parse(&status));
+                        }
+                    }
+                }
                 Evt::Typing(channel, user, arrived) => {
                     // stamped with when it arrived (not when the window got around to drawing it), and forgotten when stale
                     let age = arrived.elapsed().as_secs_f64();
@@ -2444,6 +2510,7 @@ impl App {
                         let g = match c.kind.as_str() {
                             "P" => Glyph::Ring,
                             "O" => Glyph::Hash,
+                            "D" => dm_other(&c.name, self.my_id()).map_or(Glyph::Dot, |u| Glyph::Person(self.presence.get(u).copied().unwrap_or(Presence::Offline))),
                             _ => Glyph::Dot,
                         };
                         let (n, m) = self.unread.get(&c.id).copied().unwrap_or_default();
@@ -2809,6 +2876,15 @@ impl App {
             self.lookup(&id);
         }
         self.lookup_dm_names();
+        // presence of my direct-message partners: ask now and then (live changes arrive as events after the first answer)
+        if self.now - self.presence_asked > 60.0 && !self.channels.is_empty() {
+            self.presence_asked = self.now;
+            let me = self.my_id().to_string();
+            let ids: Vec<String> = self.channels.iter().filter(|c| c.kind == "D").filter_map(|c| dm_other(&c.name, &me)).map(String::from).take(500).collect();
+            if !ids.is_empty() {
+                self.cmd(Cmd::Statuses(ids));
+            }
+        }
         self.flush_lookups();
         // Ask once for each picture that is not known yet.
         for id in std::mem::take(&mut *self.want_avatars.borrow_mut()) {
@@ -3142,6 +3218,16 @@ mod tests {
         assert_eq!(typing_line(&["al"]), "al is typing…");
         assert_eq!(typing_line(&["al", "bo"]), "al and bo are typing…");
         assert_eq!(typing_line(&["al", "bo", "cy"]), "Several people are typing…");
+    }
+
+    #[test]
+    fn presence_text_maps_to_four_states() {
+        assert_eq!(Presence::parse("online"), Presence::Online);
+        assert_eq!(Presence::parse("away"), Presence::Away);
+        assert_eq!(Presence::parse("dnd"), Presence::Dnd);
+        assert_eq!(Presence::parse("offline"), Presence::Offline);
+        assert_eq!(Presence::parse("something new"), Presence::Offline);
+        assert_eq!(Presence::parse(""), Presence::Offline);
     }
 
     #[test]

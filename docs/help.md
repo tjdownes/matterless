@@ -67,6 +67,10 @@ You get a desktop notification when someone sends you a direct or group message 
 
 Not mirrored from the server: `@channel`/`@here`, custom keywords, per-channel mute. On macOS, notifications from the development build (`cargo run`) are attributed to Finder, because the app has no bundle identity yet; a packaged app will carry its own name and icon. If notifications are blocked or unavailable, nothing appears and the app is otherwise unaffected. On Linux, message text is shown as plain text, never as links or formatting.
 
+## Presence dots
+
+Each direct message in the sidebar has a dot in front of the person: green filled is online, amber is away, red is do not disturb, a grey ring is offline (or unknown). They are fetched at sign-in and after a reconnect, refreshed every minute, and change sooner when your server pushes the change. Hover a dot for its meaning. Only your first 500 direct-message partners are tracked, and you cannot set your own status in matterless yet.
+
 ## Typing indicators
 
 Above the message box you see who is typing in the open channel ("alice is typing…"); it fades after a few seconds or when their message arrives. While you type, others see the same about you (the app tells the server at most every 4 seconds, and never for an empty box). Typing in a thread's reply box is not shown or sent yet.
