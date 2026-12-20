@@ -109,9 +109,9 @@ enum Cmd {
     /// The ids of my favorite channels.
     Favs,
     /// My sidebar categories in a team (my id, team id).
-    Cats { me: String, team: String },
+    Cats { me: String, team: String, life: u64 },
     /// Change my sidebar categories (own thread, own result event).
-    CatWrite { me: String, team: String, op: categories::CatOp },
+    CatWrite { me: String, team: String, op: categories::CatOp, life: u64 },
     /// My recently used emoji / store them (best effort, own threads).
     Recent,
     SaveRecent(String, String),
@@ -231,9 +231,9 @@ enum Evt {
     NotifyLoaded { id: String, result: Result<notify::ChannelProps, String> },
     Favs(Result<Vec<String>, String>),
     /// My sidebar categories of a team, or why they could not be read (the sidebar then keeps its own grouping).
-    Cats { team: String, result: Result<Vec<categories::Category>, String> },
+    Cats { team: String, life: u64, result: Result<categories::Fetched, String> },
     /// A category change ended.
-    CatDone { team: String, error: Option<String> },
+    CatDone { team: String, life: u64, error: Option<String> },
     /// A category event arrived on the live connection for this team.
     CatsStale(String),
     /// Message search answer for these terms.
@@ -796,18 +796,18 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
             let (c, out) = (c.clone(), out.clone());
             thread::spawn(move || out.send(Evt::NotifyLoaded { result: c.my_notify_props(&id).map_err(|e| e.to_string()), id }));
         }
-        Cmd::Cats { me, team } => {
+        Cmd::Cats { me, team, life } => {
             let (c, out) = (c.clone(), out.clone());
             thread::spawn(move || {
-                let result = categories::list_request(&me, &team).and_then(|p| c.category_request("GET", &p, None).map_err(|e| e.to_string())).map(|v| categories::parse(&v));
-                out.send(Evt::Cats { team, result });
+                let result = categories::list_request(&me, &team).and_then(|p| c.category_request("GET", &p, None).map_err(|e| e.to_string())).map(|v| categories::parse_all(&v));
+                out.send(Evt::Cats { team, life, result });
             });
         }
-        Cmd::CatWrite { me, team, op } => {
+        Cmd::CatWrite { me, team, op, life } => {
             let (c, out) = (c.clone(), out.clone());
             thread::spawn(move || {
                 let error = op.request(&me, &team).and_then(|(m, p, b)| c.category_request(m, &p, b).map(|_| ()).map_err(|e| e.to_string())).err();
-                out.send(Evt::CatDone { team, error });
+                out.send(Evt::CatDone { team, life, error });
             });
         }
         Cmd::Favs => {
@@ -2411,7 +2411,7 @@ impl App {
         self.threads.reset();
         self.profile = ProfileState::default();
         self.fav = FavState::default();
-        self.cats = CatState::default();
+        self.cats.reset();
         self.notif = NotifState::default();
         self.jump = None;
         self.confirm_chan = None;
@@ -2793,6 +2793,13 @@ impl App {
     fn step_channel(&mut self, forward: bool, unread_only: bool) {
         // Plain stepping walks channels then direct messages by name, ignoring the Unreads section: opening a channel clears its unread
         // mark, which would move it between sections and make the order jump under the key.
+        if self.cats.active() {
+            let ids = self.cats_step_ids();
+            if let Some(id) = step_target(&ids, self.current.as_deref(), forward, unread_only) {
+                self.open_channel(id);
+            }
+            return;
+        }
         let [f, u, c, d] = self.sidebar_lists();
         let by_name = |kinds: &[&str]| {
             let mut v: Vec<(String, String, bool)> = f.iter().chain(u.iter()).chain(c.iter()).chain(d.iter()).filter(|(_, ch)| kinds.contains(&ch.kind.as_str())).map(|(l, ch)| (l.to_lowercase(), ch.id.clone(), self.unread.contains_key(&ch.id))).collect();
@@ -2842,7 +2849,7 @@ impl App {
         self.team = i;
         self.remember(Some(self.teams[i].id.clone()), None);
         self.restore = true; // this team's list will reopen the channel I last had here
-        self.cats = CatState::default(); // another team has its own categories; answers for this one are dropped by team id
+        self.cats.reset(); // another team has its own categories; answers for this one are dropped by team id
         self.channels.clear();
         self.current = None;
         self.posts.clear();
@@ -3652,10 +3659,10 @@ impl App {
                 Evt::NotifyResult { id, prev, error } => self.on_notify_result(id, prev, error),
                 Evt::NotifyLoaded { id, result } => self.on_notify_loaded(id, result),
                 Evt::Favs(r) => self.on_favs(r),
-                Evt::Cats { team, result } => self.on_cats(team, result),
-                Evt::CatDone { team, error } => self.on_cat_done(team, error),
+                Evt::Cats { team, life, result } => self.on_cats(team, life, result),
+                Evt::CatDone { team, life, error } => self.on_cat_done(team, life, error),
                 Evt::CatsStale(team) => {
-                    if self.team_id() == Some(team.as_str()) {
+                    if team.is_empty() || self.team_id() == Some(team.as_str()) {
                         self.cats_request();
                     }
                 }
@@ -3963,7 +3970,7 @@ impl App {
                     open_saved = true;
                 }
             });
-            let [favs, unreads, chans, dms] = self.sidebar_lists();
+            let [favs, unreads, chans, dms] = if self.cats.active() { Default::default() } else { self.sidebar_lists() };
 
             // the list takes all the room that is left above the footer, so the footer sits at the bottom whatever the list length
             egui::ScrollArea::vertical().max_height((ui.available_height() - SIDEBAR_FOOT).max(40.0)).auto_shrink([false, false]).show(ui, |ui| {
@@ -4585,6 +4592,14 @@ impl App {
             if changed && let Err(e) = self.config(&self.server).save() {
                 self.status = e;
             }
+            if changed && !self.settings.server_categories {
+                self.cats.reset(); // turned off: back to the app's own grouping at once, answers still on the way are dropped
+            } else if changed && !self.cats.active() {
+                self.cats_request();
+            }
+        }
+        if self.cats.active() {
+            self.cats_watch_channels();
         }
         self.chan_confirm_ui(ui);
         self.show_picker(ui);

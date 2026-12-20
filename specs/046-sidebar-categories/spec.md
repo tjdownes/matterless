@@ -1,7 +1,7 @@
 # Feature Specification: Sidebar categories
 
 **Feature Branch**: `feat/sidebar-categories` (bead `mtl-b20`)
-**Status**: Implemented; sidebar layout and menus not yet checked by eye (see CHANGELOG)
+**Status**: Implemented, EXPERIMENTAL: behind Settings > Display "Use my server's sidebar categories", default off; untested against a real server; layout and menus not yet checked by eye (see CHANGELOG). It writes to the account: `PUT .../categories`, `PUT .../categories/order`, `POST`, `DELETE`.
 
 ## User Scenarios & Testing
 
@@ -23,6 +23,7 @@
 - **FR-001**: All server data is bounded and checked (`categories::parse`); a channel is shown exactly once and never vanishes (`layout`).
 - **FR-002**: Changes are optimistic; after the last write in flight ends the list is fetched again (this also undoes a refused change); an older fetch never overwrites a write in flight.
 - **FR-003**: Pure logic (parse, layout, moves, bodies, refetch state) lives in `src/categories.rs` with unit tests.
+- **FR-005**: One write at a time, in order, built when sent; never send ids of channels left this session; keep unknown ids; the order PUT holds every id the server listed; names at most 22 characters and unique; a muted category is only marked.
 - **FR-004**: The name dialog counts as a modal window in every keyboard guard (through `chan_modal`).
 
 ## Out of scope

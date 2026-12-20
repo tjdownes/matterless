@@ -95,7 +95,7 @@ impl App {
         }
         if let Ok(ids) = result {
             self.fav.loaded = true;
-            if self.cats.active() {
+            if self.cats.favorites_id().is_some() {
                 return; // the Favorites category says which channels are favorites
             }
             merge_favs(&mut self.fav.favs, &self.fav.touched, ids);

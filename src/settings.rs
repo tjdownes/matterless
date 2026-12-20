@@ -62,6 +62,8 @@ pub struct Settings {
     #[serde(deserialize_with = "lenient")]
     pub notify: NotifyMode,
     pub sound: bool,
+    /// Experimental, off by default: use the server's sidebar categories (reads them and writes changes back to the server).
+    pub server_categories: bool,
 }
 
 impl Theme {
@@ -294,6 +296,8 @@ pub fn show(host: &egui::Ui, s: &mut Settings, tab: &mut Tab) -> (bool, bool) {
                     changed |= choice(ui, "Clock", &mut s.clock, &[(Clock::System, "Follow system"), (Clock::H12, "12-hour"), (Clock::H24, "24-hour")]);
                     changed |= choice(ui, "Message density", &mut s.density, &[(Density::Standard, "Standard"), (Density::Compact, "Compact")]);
                     changed |= ui.checkbox(&mut s.always_timestamps, "Show the time on every message").changed();
+                    changed |= ui.checkbox(&mut s.server_categories, "Use my server's sidebar categories (experimental)").changed();
+                    ui.label(RichText::new("Shows the categories you set in Mattermost, and writes changes you make here (fold, sort, move, create, rename, delete, order) back to your account on the server. Not yet tested against every server. Off: the app's own grouping, and nothing is read or written.").size(12.0).color(p.faint));
                 }
                 Tab::Notifications => {
                     changed |= choice(ui, "Desktop notifications for", &mut s.notify, &[(NotifyMode::All, "All messages"), (NotifyMode::Mentions, "As my account is set"), (NotifyMode::Nothing, "Nothing")]);

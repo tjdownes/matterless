@@ -12,7 +12,10 @@ use serde_json::{Value, json};
 /// Most categories kept from one answer, and the longest category name kept for display / typed by me (the server allows 40).
 const MAX_CATS: usize = 64;
 const NAME_SHOW: usize = 64;
-const NAME_INPUT: usize = 40;
+/// Longest order list kept (ids the app did not parse are kept so the order PUT stays complete).
+const ORDER_MAX: usize = 256;
+/// Mattermost's SidebarCategoryDisplayNameMaxRunes: names longer than this are refused by the server.
+pub const NAME_INPUT: usize = 22;
 /// Original names are kept (capped) so a category I did not rename goes back to the server byte for byte (emoji selectors and all).
 const NAME_RAW: usize = 256;
 
@@ -125,6 +128,64 @@ pub fn parse(v: &Value) -> Vec<Category> {
     let order: Vec<&str> = v["order"].as_array().into_iter().flatten().filter_map(|i| i.as_str()).collect();
     cats.sort_by_key(|c| order.iter().position(|o| *o == c.id).unwrap_or(usize::MAX)); // stable: the rest keep their received order
     cats
+}
+
+/// The server's whole `order` list (ids that pass `safe_id`, deduplicated, bounded), including ids `parse` dropped.
+pub fn parse_order(v: &Value) -> Vec<String> {
+    let mut seen = HashSet::new();
+    v["order"].as_array().into_iter().flatten().filter_map(|i| i.as_str()).filter(|i| safe_id(i).is_ok() && seen.insert(*i)).take(ORDER_MAX).map(String::from).collect()
+}
+
+/// An answer parsed: the categories and the server's full order.
+pub type Fetched = (Vec<Category>, Vec<String>);
+
+pub fn parse_all(v: &Value) -> Fetched {
+    (parse(v), parse_order(v))
+}
+
+/// The order to PUT after the local categories were reordered: the server's full list with my known categories put in their new order in the
+/// slots they held, ids I do not know kept where they were, and known ones the server did not list appended. The `order` PUT must hold every id.
+pub fn order_ids(cats: &[Category], full: &[String]) -> Vec<String> {
+    let known: HashSet<&str> = cats.iter().map(|c| c.id.as_str()).collect();
+    let mut mine = cats.iter().map(|c| c.id.clone());
+    let mut out: Vec<String> = vec![];
+    for id in full {
+        if known.contains(id.as_str()) {
+            out.extend(mine.next());
+        } else {
+            out.push(id.clone());
+        }
+    }
+    out.extend(mine.filter(|id| !out.contains(id)).collect::<Vec<_>>());
+    out
+}
+
+/// Whether the server accepts a channel of this type in this kind of category: Favorites and custom ones take any; Channels only public and
+/// private channels, Direct messages only direct and group messages.
+pub fn can_move_to(cat: Kind, channel_kind: &str) -> bool {
+    let dm = matches!(channel_kind, "D" | "G");
+    match cat {
+        Kind::Favorites | Kind::Custom => true,
+        Kind::Channels => !dm,
+        Kind::Direct => dm,
+    }
+}
+
+/// Why a category name cannot be used (None = fine): empty, longer than the server's limit in characters, or the same as another category
+/// (compared without case). `own` is the category being renamed.
+pub fn name_error(text: &str, cats: &[Category], own: Option<&str>) -> Option<&'static str> {
+    let t = text.trim();
+    if t.is_empty() {
+        return Some("Type a name.");
+    }
+    if t.chars().count() > NAME_INPUT {
+        return Some("Too long.");
+    }
+    let low = t.to_lowercase();
+    if cats.iter().any(|c| Some(c.id.as_str()) != own && (c.name.to_lowercase() == low || c.raw_name.trim().to_lowercase() == low)) {
+        return Some("A category with this name exists.");
+    }
+    None
 }
 
 /// A channel as the layout needs it.
@@ -240,8 +301,9 @@ pub fn shift_category(cats: &mut [Category], i: usize, delta: i32) -> bool {
     true
 }
 
-fn category_json(c: &Category, me: &str, team: &str) -> Value {
-    json!({"id": c.id, "user_id": me, "team_id": team, "type": c.kind.wire(), "display_name": c.raw_name, "sorting": c.sort.wire(), "muted": c.muted, "collapsed": c.collapsed, "channel_ids": c.ids})
+fn category_json(c: &Category, me: &str, team: &str, gone: &HashSet<String>) -> Value {
+    let ids: Vec<&String> = c.ids.iter().filter(|i| !gone.contains(*i)).collect();
+    json!({"id": c.id, "user_id": me, "team_id": team, "type": c.kind.wire(), "display_name": c.raw_name, "sorting": c.sort.wire(), "muted": c.muted, "collapsed": c.collapsed, "channel_ids": ids})
 }
 
 /// One change to the server's categories.
@@ -274,9 +336,19 @@ pub fn list_request(me: &str, team: &str) -> Result<String, String> {
     Ok(format!("/users/{}/teams/{}/channels/categories", safe_id(me).map_err(|e| e.to_string())?, safe_id(team).map_err(|e| e.to_string())?))
 }
 
-/// `PUT .../categories` body for the categories at `changed`.
-pub fn update_body(cats: &[Category], changed: &[usize], me: &str, team: &str) -> Value {
-    Value::Array(changed.iter().filter_map(|&i| cats.get(i)).map(|c| category_json(c, me, team)).collect())
+/// `PUT .../categories` body for the categories at `changed`. Ids I do not know are sent back as they are; ids in `gone` (channels I have
+/// left this session) are not.
+pub fn update_body(cats: &[Category], changed: &[usize], me: &str, team: &str, gone: &HashSet<String>) -> Value {
+    Value::Array(changed.iter().filter_map(|&i| cats.get(i)).map(|c| category_json(c, me, team, gone)).collect())
+}
+
+/// A write waiting its turn. It names what changed, not a copy of it: the body is built from the latest local state when it is sent.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Pending {
+    Update(String),
+    Order,
+    Create(String),
+    Delete(String),
 }
 
 /// Everything about categories that lives for one session and one team.
@@ -284,22 +356,50 @@ pub fn update_body(cats: &[Category], changed: &[usize], me: &str, team: &str) -
 pub struct CatState {
     /// The server's categories; empty = not loaded (or unsupported): the sidebar falls back to its own grouping.
     pub list: Vec<Category>,
+    /// The server's full category order, including ids that were not parsed.
+    pub order: Vec<String>,
     fetching: bool,
     /// Something changed while a fetch or a write was in flight: ask again when it ends.
     stale: bool,
-    /// Writes in flight: an older copy of the server's list must not undo them.
-    busy: u32,
+    /// One write at a time, in the order asked: the next one is built when the one before has been answered.
+    inflight: bool,
+    queue: std::collections::VecDeque<Pending>,
+    /// Bumped at every reset: a request or answer of an earlier life is dropped.
+    pub life: u64,
+    /// Channels that left my channel list this session: never sent back.
+    pub gone: HashSet<String>,
+    /// The channel ids last seen (to notice a change of the set).
+    seen: HashSet<String>,
     pub dialog: Option<CatDlg>,
 }
 
 impl CatState {
+    /// Forget everything (sign-out, team switch, the option turned off); the generation moves on.
+    pub fn reset(&mut self) {
+        *self = Self { life: self.life + 1, ..Default::default() };
+    }
+
     pub fn active(&self) -> bool {
         !self.list.is_empty()
     }
 
+    /// A write is in flight or waiting.
+    pub fn busy(&self) -> bool {
+        self.inflight || !self.queue.is_empty()
+    }
+
+    /// A fetch is out, or the list is known to be behind: an edit now could be built from old data.
+    pub fn unsettled(&self) -> bool {
+        !self.busy() && (self.fetching || self.stale)
+    }
+
+    pub fn favorites_id(&self) -> Option<&str> {
+        self.list.iter().find(|c| c.kind == Kind::Favorites).map(|c| c.id.as_str())
+    }
+
     /// Whether to send a fetch now (false: one is in flight or a write is, and this one is remembered for when it ends).
     pub fn request(&mut self) -> bool {
-        if self.busy > 0 || self.fetching {
+        if self.busy() || self.fetching {
             self.stale = true;
             false
         } else {
@@ -310,29 +410,86 @@ impl CatState {
 
     /// A fetch answered. True if another is due. A failed answer leaves the list as it was; an answer made out of date by a write or a
     /// newer event is dropped.
-    pub fn on_fetched(&mut self, result: Result<Vec<Category>, String>) -> bool {
+    pub fn on_fetched(&mut self, result: Result<Fetched, String>) -> bool {
         self.fetching = false;
-        if self.busy > 0 {
+        if self.busy() {
             return false; // the write's end asks again
         }
         let stale = std::mem::take(&mut self.stale);
-        if let (Ok(l), false) = (result, stale) {
+        if let (Ok((l, o)), false) = (result, stale) {
             self.list = l;
+            self.order = o;
         }
         stale
     }
 
-    pub fn begin_write(&mut self) {
-        self.busy += 1;
+    /// Queue a write (the same pending update or order is not queued twice).
+    pub fn enqueue(&mut self, p: Pending) {
+        if matches!(p, Pending::Update(_) | Pending::Order) && self.queue.contains(&p) {
+            return;
+        }
+        self.queue.push_back(p);
     }
 
-    /// A write ended; true when the last one has, so the caller fetches the truth (also how a refused change is undone on screen).
-    pub fn end_write(&mut self) -> bool {
-        self.busy = self.busy.saturating_sub(1);
-        if self.busy == 0 {
+    /// The next request to send, built now from the current state; None while one is in flight or nothing is waiting. Consecutive updates
+    /// are sent as one body.
+    pub fn next_op(&mut self, me: &str, team: &str) -> Option<CatOp> {
+        if self.inflight {
+            return None;
+        }
+        while let Some(p) = self.queue.pop_front() {
+            let op = match p {
+                Pending::Update(id) => {
+                    let mut ids = vec![id];
+                    while let Some(Pending::Update(n)) = self.queue.front() {
+                        if !ids.contains(n) {
+                            ids.push(n.clone());
+                        }
+                        self.queue.pop_front();
+                    }
+                    let at: Vec<usize> = ids.iter().filter_map(|i| self.list.iter().position(|c| c.id == *i)).collect();
+                    if at.is_empty() {
+                        continue; // the category is gone
+                    }
+                    CatOp::Update(update_body(&self.list, &at, me, team, &self.gone))
+                }
+                Pending::Order => {
+                    self.order = order_ids(&self.list, &self.order);
+                    CatOp::Order(self.order.clone())
+                }
+                Pending::Create(n) => CatOp::Create(n),
+                Pending::Delete(id) => {
+                    self.order.retain(|o| *o != id);
+                    CatOp::Delete(id)
+                }
+            };
+            self.inflight = true;
+            return Some(op);
+        }
+        None
+    }
+
+    /// The write in flight ended. Afterwards call `next_op`; when nothing is busy any more fetch the truth (also how a refused change is
+    /// undone on screen).
+    pub fn end_write(&mut self) {
+        self.inflight = false;
+        if self.queue.is_empty() {
             self.stale = false;
         }
-        self.busy == 0
+    }
+
+    /// Note the channel ids I now have. Returns true when the set changed since the last call (the lists on the server may have moved too).
+    /// Ids that went away are remembered in `gone` (and forgotten again if they come back).
+    pub fn note_channels<'a>(&mut self, ids: impl Iterator<Item = &'a str>) -> bool {
+        let now: HashSet<String> = ids.map(String::from).collect();
+        if now == self.seen {
+            return false;
+        }
+        let first = self.seen.is_empty();
+        self.gone.extend(self.seen.difference(&now).cloned());
+        self.gone.retain(|g| !now.contains(g));
+        self.seen = now;
+        !first
     }
 }
 
@@ -379,15 +536,18 @@ impl App {
 
     /// Ask for the categories of the current team (once at a time).
     pub fn cats_request(&mut self) {
+        if !self.settings.server_categories {
+            return; // the experimental option is off: no category request of any kind
+        }
         let (Some(team), me) = (self.team_id().map(String::from), self.my_id().to_string()) else { return };
         if !me.is_empty() && self.cats.request() {
-            self.cmd(Cmd::Cats { me, team });
+            self.cmd(Cmd::Cats { me, team, life: self.cats.life });
         }
     }
 
-    pub fn on_cats(&mut self, team: String, result: Result<Vec<Category>, String>) {
-        if self.team_id() != Some(team.as_str()) {
-            return; // another team's (or a session that ended)
+    pub fn on_cats(&mut self, team: String, life: u64, result: Result<Fetched, String>) {
+        if self.team_id() != Some(team.as_str()) || life != self.cats.life || !self.settings.server_categories {
+            return; // another team's, an earlier life's, or the option was turned off meanwhile
         }
         if self.cats.on_fetched(result) {
             self.cats_request();
@@ -395,15 +555,42 @@ impl App {
         self.sync_favs();
     }
 
-    pub fn on_cat_done(&mut self, team: String, error: Option<String>) {
-        if self.team_id() != Some(team.as_str()) {
+    pub fn on_cat_done(&mut self, team: String, life: u64, error: Option<String>) {
+        if self.team_id() != Some(team.as_str()) || life != self.cats.life {
             return;
         }
         if let Some(e) = error {
             self.status = format!("Could not change the sidebar: {}", clean_to(&e, 200));
         }
-        if self.cats.end_write() {
+        self.cats.end_write();
+        self.cats_pump();
+        if !self.cats.busy() {
             self.cats_request();
+        }
+    }
+
+    /// Notice a change of my channel set (join, leave, new direct message, archive): the server moved channels between categories too.
+    /// Called every frame while categories are in use; cheap when nothing changed.
+    pub fn cats_watch_channels(&mut self) {
+        if self.cats.note_channels(self.channels.iter().map(|c| c.id.as_str())) {
+            self.cats_request();
+        }
+    }
+
+    /// An edit may be built only from a list that is not known to be behind. Says so in the status line when not.
+    fn cats_edit_ok(&mut self) -> bool {
+        if self.cats.unsettled() {
+            self.status = "The sidebar is refreshing from the server. Try again in a moment.".into();
+            return false;
+        }
+        true
+    }
+
+    /// Send the next waiting write, if none is in flight.
+    fn cats_pump(&mut self) {
+        let (Some(team), me) = (self.team_id().map(String::from), self.my_id().to_string()) else { return };
+        if let Some(op) = self.cats.next_op(&me, &team) {
+            self.cmd(Cmd::CatWrite { me, team, op, life: self.cats.life });
         }
     }
 
@@ -414,19 +601,21 @@ impl App {
         }
     }
 
-    fn cats_send(&mut self, op: CatOp) {
-        let (Some(team), me) = (self.team_id().map(String::from), self.my_id().to_string()) else { return };
-        self.cats.begin_write();
-        self.cmd(Cmd::CatWrite { me, team, op });
+    fn cats_send(&mut self, p: Pending) {
+        self.cats.enqueue(p);
+        self.cats_pump();
     }
 
     /// Save the categories at `changed` (already changed here, shown at once).
     fn cats_save(&mut self, changed: Vec<usize>) {
-        let (Some(team), me) = (self.team_id().map(String::from), self.my_id().to_string()) else { return };
         if !changed.is_empty() {
             self.sync_favs();
-            let body = update_body(&self.cats.list, &changed, &me, &team);
-            self.cats_send(CatOp::Update(body));
+            for i in changed {
+                if let Some(c) = self.cats.list.get(i) {
+                    self.cats.enqueue(Pending::Update(c.id.clone()));
+                }
+            }
+            self.cats_pump();
         }
     }
 
@@ -436,7 +625,8 @@ impl App {
 
     /// Move a channel into a category (also how favoriting works while categories are in use).
     pub fn cats_move(&mut self, channel: &str, to: &str) {
-        if safe_id(channel).is_err() || !self.channels.iter().any(|c| c.id == channel) {
+        let Some(kind) = self.channels.iter().find(|c| c.id == channel).map(|c| c.kind.clone()) else { return };
+        if safe_id(channel).is_err() || !self.cats.list.iter().any(|c| c.id == to && can_move_to(c.kind, &kind)) || !self.cats_edit_ok() {
             return;
         }
         let changed = move_to(&mut self.cats.list, channel, to);
@@ -446,12 +636,26 @@ impl App {
     /// Favorite or unfavorite through the categories. False if they are not in use (the caller uses the preference).
     pub fn cats_toggle_favorite(&mut self, id: &str) -> bool {
         let Some(kind) = self.channels.iter().find(|c| c.id == id).map(|c| c.kind.clone()) else { return false };
-        let Some(fav) = self.cats.list.iter().find(|c| c.kind == Kind::Favorites).map(|c| c.id.clone()) else { return false };
+        let Some(fav) = self.cats.favorites_id().map(String::from) else { return false };
         let target = if self.fav.favs.contains(id) { home_id(&self.cats.list, &kind).map(String::from) } else { Some(fav) };
         if let Some(t) = target {
             self.cats_move(id, &t);
         }
         true
+    }
+
+    /// Alt+Up / Alt+Down while categories are in use: the channels as the sidebar lists them (folded categories show only unread and the open one).
+    pub fn cats_step_ids(&self) -> Vec<(String, bool)> {
+        let mut out = vec![];
+        for (cat, list) in self.cats.list.iter().zip(self.cat_rows()) {
+            for (_, c) in list {
+                let unread = self.unread.contains_key(&c.id);
+                if is_shown(cat.collapsed, unread, self.current.as_deref() == Some(&c.id)) {
+                    out.push((c.id.clone(), unread));
+                }
+            }
+        }
+        out
     }
 
     fn cat_rows(&self) -> Vec<Vec<(String, &Channel)>> {
@@ -461,6 +665,9 @@ impl App {
     }
 
     pub fn cats_apply(&mut self, a: CatAct) {
+        if !self.cats_edit_ok() {
+            return;
+        }
         match a {
             CatAct::Collapse(id) => {
                 if let Some(i) = self.cat_index(&id) {
@@ -493,8 +700,7 @@ impl App {
                 if let Some(i) = self.cat_index(&id)
                     && shift_category(&mut self.cats.list, i, delta)
                 {
-                    let ids = self.cats.list.iter().map(|c| c.id.clone()).collect();
-                    self.cats_send(CatOp::Order(ids));
+                    self.cats_send(Pending::Order);
                 }
             }
             CatAct::MoveChan { channel, to } => self.cats_move(&channel, &to),
@@ -515,10 +721,21 @@ impl App {
     }
 
     fn cats_confirm(&mut self, d: CatDlg) {
-        let name = clean_to(d.text.trim(), NAME_INPUT);
+        let name = d.text.trim().to_string();
+        if !self.cats_edit_ok() {
+            return;
+        }
+        let bad = match &d.kind {
+            DlgKind::New => name_error(&name, &self.cats.list, None),
+            DlgKind::Rename(id) => name_error(&name, &self.cats.list, Some(id)),
+            DlgKind::Delete(_) => None,
+        };
+        if bad.is_some() {
+            return;
+        }
         match d.kind {
-            DlgKind::New if !name.is_empty() => self.cats_send(CatOp::Create(name)),
-            DlgKind::Rename(id) if !name.is_empty() => {
+            DlgKind::New => self.cats_send(Pending::Create(name)),
+            DlgKind::Rename(id) => {
                 if let Some(i) = self.cat_index(&id)
                     && self.cats.list[i].kind == Kind::Custom
                     && self.cats.list[i].name != name
@@ -533,17 +750,18 @@ impl App {
                     && self.cats.list[i].kind == Kind::Custom
                 {
                     self.cats.list.remove(i); // its channels show in their home categories at once
-                    self.cats_send(CatOp::Delete(id));
+                    self.cats.order.retain(|o| *o != id);
+                    self.cats_send(Pending::Delete(id));
                     self.sync_favs();
                 }
             }
-            _ => {}
         }
     }
 
     pub fn show_cat_dialog(&mut self, ui: &mut egui::Ui) {
         let Some(mut d) = self.cats.dialog.take() else { return };
         let mut decision = None;
+        let mut problem: Option<&'static str> = None;
         egui::Modal::new(ui.make_persistent_id("cat_dialog"))
             .frame(egui::Frame::new().fill(pal().panel).stroke(Stroke::new(1.0, pal().border)).corner_radius(12).inner_margin(Margin::same(16)))
             .show(ui.ctx(), |ui| {
@@ -559,7 +777,11 @@ impl App {
                     if std::mem::take(&mut d.focus) {
                         r.request_focus();
                     }
-                    if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                    let own = if let DlgKind::Rename(id) = &d.kind { Some(id.as_str()) } else { None };
+                    problem = name_error(&d.text, &self.cats.list, own);
+                    let note = problem.map_or_else(|| format!("{}/{NAME_INPUT}", d.text.trim().chars().count()), String::from);
+                    ui.label(RichText::new(note).size(12.0).color(if problem.is_some() && !d.text.trim().is_empty() { pal().error_dialog } else { pal().faint }));
+                    if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) && problem.is_none() {
                         decision = Some(true);
                     }
                 }
@@ -570,8 +792,8 @@ impl App {
                     }
                     let (label, ok) = match d.kind {
                         DlgKind::Delete(_) => ("Delete", true),
-                        DlgKind::New => ("Create", !d.text.trim().is_empty()),
-                        DlgKind::Rename(_) => ("Rename", !d.text.trim().is_empty()),
+                        DlgKind::New => ("Create", problem.is_none()),
+                        DlgKind::Rename(_) => ("Rename", problem.is_none()),
                     };
                     if ui.add_enabled(ok, egui::Button::new(RichText::new(label).color(pal().on_accent).strong()).fill(pal().accent)).clicked() {
                         decision = Some(true);
@@ -589,9 +811,10 @@ impl App {
     /// The sidebar list while categories are in use: a header per category (click to fold, right-click for sorting and more), its channels below.
     pub fn cats_sidebar(&self, ui: &mut egui::Ui, acts: &mut SideActs) {
         let rows = self.cat_rows();
-        let names: Vec<(&str, &str)> = self.cats.list.iter().map(|c| (c.id.as_str(), c.name.as_str())).collect();
+        let names: Vec<(&str, &str, Kind)> = self.cats.list.iter().map(|c| (c.id.as_str(), c.name.as_str(), c.kind)).collect();
         for (i, (cat, list)) in self.cats.list.iter().zip(&rows).enumerate() {
-            let r = cat_header(ui, &cat.name, cat.collapsed);
+            let title = if cat.muted { format!("{} (muted)", cat.name) } else { cat.name.clone() };
+            let r = cat_header(ui, &title, cat.collapsed);
             if r.clicked() {
                 acts.cat = Some(CatAct::Collapse(cat.id.clone()));
             }
@@ -645,12 +868,16 @@ fn cat_header(ui: &mut egui::Ui, title: &str, collapsed: bool) -> egui::Response
     let pts = if collapsed { vec![c + vec2(-2.0, -4.0), c + vec2(-2.0, 4.0), c + vec2(3.0, 0.0)] } else { vec![c + vec2(-4.0, -2.0), c + vec2(4.0, -2.0), c + vec2(0.0, 3.0)] };
     ui.painter().add(egui::Shape::convex_polygon(pts, pal().faint, Stroke::NONE));
     ui.painter().text(rect.left_center() + vec2(30.0, 0.0), Align2::LEFT_CENTER, title.to_uppercase(), FontId::proportional(11.0), if resp.hovered() { pal().muted } else { pal().faint });
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{title}, {}", if collapsed { "collapsed" } else { "expanded" })));
     resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Click to fold or unfold. Right-click for sorting and more.")
 }
 
+/// (this category's id, every category as (id, name, kind)) for a channel's menu.
+type CatMenu<'a> = (&'a str, &'a [(&'a str, &'a str, Kind)]);
+
 impl App {
     /// One channel row of the sidebar with its right-click menu. `cat` is (category id, all categories as (id, name)) while categories are in use.
-    pub fn chan_row(&self, ui: &mut egui::Ui, label: &str, c: &Channel, cat: Option<(&str, &[(&str, &str)])>, acts: &mut SideActs) {
+    pub fn chan_row(&self, ui: &mut egui::Ui, label: &str, c: &Channel, cat: Option<CatMenu>, acts: &mut SideActs) {
         let g = match c.kind.as_str() {
             "P" => Glyph::Ring,
             "O" => Glyph::Hash,
@@ -677,7 +904,7 @@ impl App {
             let mut close = f || mu || np;
             if let Some((here, all)) = cat {
                 ui.menu_button("Move to…", |ui| {
-                    for (id, name) in all.iter().filter(|(id, _)| *id != here) {
+                    for (id, name, _) in all.iter().filter(|(id, _, k)| *id != here && can_move_to(*k, &c.kind)) {
                         if ui.button(*name).clicked() {
                             acts.cat = Some(CatAct::MoveChan { channel: c.id.clone(), to: id.to_string() });
                             ui.close();
@@ -764,7 +991,7 @@ mod tests {
     fn an_unrenamed_name_goes_back_unchanged() {
         let l = parse(&json!([{"id": "a", "type": "custom", "display_name": "\u{2764}\u{FE0F} Team"}]));
         assert_eq!(l[0].name, "\u{2764} Team"); // the display copy is cleaned
-        let body = update_body(&l, &[0], "me", "t");
+        let body = update_body(&l, &[0], "me", "t", &HashSet::new());
         assert_eq!(body[0]["display_name"], "\u{2764}\u{FE0F} Team"); // the saved one is not
     }
 
@@ -881,12 +1108,16 @@ mod tests {
         let mut cats = standard();
         cats[0].ids = vec!["a".into()];
         cats[1].collapsed = true;
-        let b = update_body(&cats, &[1, 0, 7], "me", "t");
+        let b = update_body(&cats, &[1, 0, 7], "me", "t", &HashSet::new());
         let b = b.as_array().unwrap();
         assert_eq!(b.len(), 2); // an index that is gone is skipped
         assert_eq!(b[0]["id"], "chs");
         assert_eq!((b[0]["collapsed"].clone(), b[0]["sorting"].clone(), b[0]["type"].clone()), (json!(true), json!("alpha"), json!("channels")));
         assert_eq!((b[1]["channel_ids"].clone(), b[1]["team_id"].clone(), b[1]["user_id"].clone()), (json!(["a"]), json!("t"), json!("me")));
+    }
+
+    fn fetched(id: &str) -> Result<Fetched, String> {
+        Ok((vec![cat(id, Kind::Channels, Sort::Alpha, &[])], vec![id.to_string()]))
     }
 
     #[test]
@@ -895,10 +1126,10 @@ mod tests {
         assert!(!s.active());
         assert!(s.request()); // first fetch goes out
         assert!(!s.request()); // an event meanwhile: remembered
-        assert!(s.on_fetched(Ok(vec![cat("a", Kind::Channels, Sort::Alpha, &[])]))); // answer is out of date: another fetch is due...
+        assert!(s.on_fetched(fetched("a"))); // answer is out of date: another fetch is due...
         assert!(!s.active()); // ...and it was not applied
         assert!(s.request());
-        assert!(!s.on_fetched(Ok(vec![cat("a", Kind::Channels, Sort::Alpha, &[])])));
+        assert!(!s.on_fetched(fetched("a")));
         assert!(s.active());
     }
 
@@ -906,16 +1137,85 @@ mod tests {
     fn a_write_in_flight_keeps_older_answers_from_undoing_it() {
         let mut s = CatState { list: vec![cat("a", Kind::Channels, Sort::Alpha, &[])], ..Default::default() };
         assert!(s.request());
-        s.begin_write(); // I change something while the fetch is out
-        assert!(!s.on_fetched(Ok(vec![]))); // its answer predates my change: dropped, no refetch yet
+        s.enqueue(Pending::Update("a".into())); // I change something while the fetch is out
+        assert!(s.next_op("me", "t").is_some());
+        assert!(!s.on_fetched(Ok((vec![], vec![])))); // its answer predates my change: dropped, no refetch yet
         assert!(s.active());
-        s.begin_write();
-        assert!(!s.end_write()); // one of two writes ended
-        assert!(s.end_write()); // the last one: fetch the truth
+        assert!(s.busy() && !s.request()); // no fetch while a write is out
+        s.end_write();
+        assert!(!s.busy());
         assert!(s.request());
-        assert!(!s.on_fetched(Ok(vec![cat("b", Kind::Channels, Sort::Alpha, &[])])));
+        assert!(!s.on_fetched(fetched("b")));
         assert_eq!(s.list[0].id, "b");
-        assert!(s.end_write()); // an end nobody began (a reset session) cannot underflow
+        s.end_write(); // an end nobody began (a reset session) changes nothing
+        assert!(!s.busy());
+    }
+
+    #[test]
+    fn writes_go_out_one_at_a_time_in_the_order_asked_and_are_built_late() {
+        let mut s = CatState { list: standard(), order: vec!["fav".into(), "chs".into(), "dms".into()], ..Default::default() };
+        s.enqueue(Pending::Update("chs".into()));
+        s.enqueue(Pending::Create("Work".into()));
+        s.enqueue(Pending::Update("fav".into()));
+        s.enqueue(Pending::Order);
+        s.enqueue(Pending::Order); // not queued twice
+        let first = s.next_op("me", "t").unwrap();
+        assert!(matches!(&first, CatOp::Update(b) if b[0]["id"] == "chs" && b[0]["collapsed"] == false));
+        s.list[1].collapsed = true; // changed after the first went out, before the next is built
+        assert!(s.next_op("me", "t").is_none()); // one in flight: nothing else leaves
+        s.end_write();
+        assert_eq!(s.next_op("me", "t"), Some(CatOp::Create("Work".into())));
+        s.end_write();
+        s.list[0].ids = vec!["late".into()]; // a move made while the create was in flight is in the body of the update after it
+        assert!(matches!(s.next_op("me", "t"), Some(CatOp::Update(b)) if b[0]["channel_ids"] == json!(["late"])));
+        s.end_write();
+        s.list.swap(0, 1);
+        assert_eq!(s.next_op("me", "t"), Some(CatOp::Order(vec!["chs".into(), "fav".into(), "dms".into()])));
+        s.end_write();
+        assert!(s.next_op("me", "t").is_none() && !s.busy());
+    }
+
+    #[test]
+    fn neighbouring_updates_share_one_body_and_a_deleted_category_is_skipped() {
+        let mut s = CatState { list: standard(), ..Default::default() };
+        for id in ["fav", "chs", "fav", "gone"] {
+            s.queue.push_back(Pending::Update(id.into()));
+        }
+        let Some(CatOp::Update(b)) = s.next_op("me", "t") else { panic!("no update") };
+        assert_eq!(b.as_array().unwrap().iter().map(|c| c["id"].as_str().unwrap()).collect::<Vec<_>>(), ["fav", "chs"]);
+        let mut s = CatState { list: standard(), ..Default::default() };
+        s.enqueue(Pending::Update("gone".into()));
+        assert!(s.next_op("me", "t").is_none() && !s.busy()); // nothing to send, nothing stuck
+    }
+
+    #[test]
+    fn the_update_body_keeps_unknown_ids_and_drops_channels_i_left() {
+        let mut cats = standard();
+        cats[1].ids = vec!["known".into(), "other-team-or-archived".into(), "left".into()];
+        let gone: HashSet<String> = ["left".to_string()].into();
+        let b = update_body(&cats, &[1], "me", "t", &gone);
+        assert_eq!(b[0]["channel_ids"], json!(["known", "other-team-or-archived"]));
+    }
+
+    #[test]
+    fn leaving_a_channel_is_noticed_and_remembered() {
+        let mut s = CatState::default();
+        assert!(!s.note_channels(["a", "b"].into_iter())); // the first list is not a change
+        assert!(!s.note_channels(["b", "a"].into_iter()));
+        assert!(s.note_channels(["a"].into_iter()));
+        assert!(s.gone.contains("b"));
+        assert!(s.note_channels(["a", "b", "c"].into_iter())); // back again (and a new one)
+        assert!(s.gone.is_empty());
+    }
+
+    #[test]
+    fn a_reset_moves_the_life_on_and_forgets_everything() {
+        let mut s = CatState { list: standard(), ..Default::default() };
+        s.enqueue(Pending::Order);
+        let before = s.life;
+        s.reset();
+        assert_eq!(s.life, before + 1);
+        assert!(!s.active() && !s.busy());
     }
 
     #[test]
@@ -925,5 +1225,38 @@ mod tests {
         assert!(!s.on_fetched(Err("404".into())));
         assert!(s.active());
         assert!(s.request()); // and can be asked again
+        assert!(s.unsettled());
+    }
+
+    #[test]
+    fn the_order_put_keeps_every_id_the_server_listed() {
+        let v = json!({"order": ["a", "weird", "b", "c", "a/../x"], "categories": [
+            {"id": "a", "type": "favorites", "display_name": "F"}, {"id": "b", "type": "channels", "display_name": "C"},
+            {"id": "c", "type": "direct_messages", "display_name": "D"}, {"id": "weird", "type": "future_kind", "display_name": "?"}]});
+        let (mut cats, order) = parse_all(&v);
+        assert_eq!(order, ["a", "weird", "b", "c"]); // the unsafe id is not kept, the unparsed one is
+        assert_eq!(cats.len(), 3);
+        shift_category(&mut cats, 2, -1); // c above b
+        assert_eq!(order_ids(&cats, &order), ["a", "weird", "c", "b"]); // weird stays in its slot
+        assert_eq!(order_ids(&cats, &[]), ["a", "c", "b"]); // no order known: mine
+        assert_eq!(order_ids(&cats, &["a".into()]), ["a", "c", "b"]); // known ones the server did not list are appended
+    }
+
+    #[test]
+    fn moves_respect_what_the_server_accepts() {
+        assert!(can_move_to(Kind::Favorites, "D") && can_move_to(Kind::Custom, "G") && can_move_to(Kind::Custom, "O"));
+        assert!(can_move_to(Kind::Channels, "O") && can_move_to(Kind::Channels, "P") && !can_move_to(Kind::Channels, "D") && !can_move_to(Kind::Channels, "G"));
+        assert!(can_move_to(Kind::Direct, "D") && can_move_to(Kind::Direct, "G") && !can_move_to(Kind::Direct, "O"));
+    }
+
+    #[test]
+    fn names_are_checked_like_the_server_does() {
+        let cats = standard();
+        assert_eq!(name_error("  ", &cats, None), Some("Type a name."));
+        assert_eq!(name_error(&"x".repeat(23), &cats, None), Some("Too long."));
+        assert_eq!(name_error(&"\u{e9}".repeat(22), &cats, None), None); // runes, not bytes
+        assert_eq!(name_error("CHS", &cats, None), Some("A category with this name exists."));
+        assert_eq!(name_error("chs", &cats, Some("chs")), None); // my own name is fine when renaming
+        assert_eq!(name_error("Work", &cats, None), None);
     }
 }
