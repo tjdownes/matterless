@@ -208,7 +208,9 @@ Commands: `perf_cold_rows perf_resize perf_thread perf_state_growth perf_compose
 | Window drag, 10 000 posts, max frame | 13.3 ms | 1.4 ms |
 | 2. egui temp entries after 200 channels of 500 posts (`perf_state_growth`) | 140 900 (RSS +47 MB over the run) | 801 (RSS +1 MB) |
 | 3. Repaint delay while an upload runs (`perf_composer`) | 0 ns (display rate) | 66 ms |
-| 4. Posts held after "Load earlier" | unbounded | stops at 3 000 (a note replaces the button) |
+| 4. Posts held after "Load earlier" | unbounded | button replaced by a note at 3 000 or more (soft: the page that crosses it is kept, live posts and jumps can add more) |
+| Scroll up 14 000 points through never-measured rows: largest move of a visible row off its steady pace | not applicable (all rows measured at once) | 1 pt (250 pt without the same-frame correction); 22-24 two-pass frames of 387 left out (egui doubles that frame's wheel step when it re-lays-out a new table) |
+| Window drag, 10 000 posts, median / max frame (estimates are cached per width) | 1.38 / 13.3 ms | 2.4 / 4.4 ms |
 
 How: unmeasured rows get an estimated height (`rowcache::estimate`, leaning low) so they are culled like measured ones; a list whose rows were never measured and that sticks to the bottom
 lays out a window at the bottom of the estimated content (`rowcache::bottom_window`), so the newest posts come first; a pending jump to the unread line forces that row to be laid out.
@@ -216,7 +218,8 @@ The first frame's budgets (500 under 16 ms, 2 000 under 20 ms, 10 000 under 40 m
 are written only while true. Regression tests (not ignored): `cold_channel_lays_out_only_the_newest_rows`, `cold_thread_lays_out_only_the_newest_replies`,
 `cold_channel_still_jumps_to_the_unread_line`, `drawing_posts_leaves_no_per_post_state_in_egui_memory`, `an_uploading_card_repaints_at_most_every_60_ms`, `load_earlier_stops_at_the_history_cap`.
 
+Review round: estimates are per kind (grouped, files, code, table, preview, reactions) and scaled by what this channel measured; a row keeps the estimate it first got so gaps above the view do not move. The unread-line jump now asks again each frame until the line is 4 points below the top (egui's own gap) and hides the list meanwhile (limit 30 frames). The thread panel has no anchor and was not given the scroll correction.
+
 Not fixed or not verified: mtl-m7zf (switcher cache) and mtl-kom4 (priority lane) were not done. A code block's scroll area and text box and a table's grid keep one small egui entry each per block
-viewed (egui private types; 801 entries after 200 channels). Scrolling up through never-measured rows draws their real height one frame after the estimate, and the `Anchor` puts the view back one
-frame later (as it already did after a resize): a one-frame shift of a few points is possible and was not measured on a real window. The estimate leans low, so the scroll bar is shorter than the
+viewed (egui private types; 801 entries after 200 channels). The estimate leans low, so the scroll bar is shorter than the
 real content until rows are visited. Demo screenshots of `main` and `thread` are byte-identical before and after. Real window (GPU, vsync) not measured.

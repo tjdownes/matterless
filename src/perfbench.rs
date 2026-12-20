@@ -208,15 +208,70 @@ fn cold_channel_lays_out_only_the_newest_rows() {
 fn cold_channel_still_jumps_to_the_unread_line() {
     let ctx = egui::Context::default();
     let mut app = app_with(&ctx, 500);
-    app.unread_state.line = Some(unread::Line { boundary: 1_700_000_000_000 + 99 * 40_000, mine: true });
+    // posts 0..300 are of every kind (long text, code, tables, pictures, files): the rows above the line are far from their estimates
+    app.unread_state.line = Some(unread::Line { boundary: 1_700_000_000_000 + 299 * 40_000, mine: true });
     app.unread_state.scroll = true;
-    for k in 0..5 {
+    for k in 0..40 {
         frame(&ctx, &mut app, 1.0 + 0.016 * k as f64, 1280.0);
     }
     assert!(!app.unread_state.scroll, "the line was drawn");
     let (rect, off, h): (egui::Rect, f32, f32) = ctx.data(|d| d.get_temp(egui::Id::NULL.with("t_list"))).expect("the list was drawn");
     assert!(off + rect.height() < h - 1000.0, "the view went to the line, not the bottom ({off} + {} of {h})", rect.height());
-    assert!(app.row_heights.get(&id("p", 100)).is_some(), "the row after the line is on screen");
+    let line: f32 = ctx.data(|d| d.get_temp(egui::Id::NULL.with("t_line"))).expect("the line was drawn");
+    assert!((0.0..=5.0).contains(&(line - rect.top())), "the line ends at the top of the list, where egui puts it (4 points below; is {})", line - rect.top());
+}
+
+/// Scrolling up through rows nobody measured must not make the visible rows jump: the estimate of a row that comes into the margin is replaced by its
+/// real height above the view, and the view is kept where it was in the same frame. Measured as how far a visible row moves on screen from one
+/// frame to the next, against the steady movement of the wheel.
+#[test]
+fn scrolling_up_through_unmeasured_rows_does_not_jolt() {
+    let ctx = egui::Context::default();
+    let mut app = app_with(&ctx, 500);
+    type Rows = (Vec<(String, f32)>, egui::Rect, f32); // each row's screen y, the list's rect, the scroll offset
+    let rows = |ctx: &egui::Context| -> Rows {
+        let (rect, off, _): (egui::Rect, f32, f32) = ctx.data(|d| d.get_temp(egui::Id::NULL.with("t_list"))).expect("the list was drawn");
+        (ctx.data(|d| d.get_temp(egui::Id::NULL.with("t_rows"))).unwrap_or_default(), rect, off)
+    };
+    let mut t = 1.0;
+    for _ in 0..30 {
+        t += 0.016;
+        frame(&ctx, &mut app, t, 1280.0);
+    }
+    let mut before: Option<Rows> = None;
+    let (mut jolts, mut moved, mut hitch, mut skipped) = (vec![], 0.0f32, [false; 2], 0);
+    for _ in 0..400 {
+        t += 0.016;
+        let wheel = egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: vec2(0.0, 45.0), phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Unknown, modifiers: Default::default() };
+        let passes = ctx.cumulative_pass_nr();
+        frame_ev(&ctx, &mut app, t, 1280.0, vec![egui::Event::PointerMoved(egui::pos2(700.0, 400.0)), wheel]);
+        let now = rows(&ctx);
+        let two_passes = ctx.cumulative_pass_nr() - passes > 1;
+        hitch = [two_passes, hitch[0]];
+        if let Some((prev, rect, off)) = &before {
+            moved += off - now.2; // the offset only grows smaller
+            let visible = |y: f32| y >= rect.top() && y <= rect.bottom() - 60.0;
+            let common = now.0.iter().find(|(id, y)| visible(*y) && prev.iter().any(|(i, y0)| i == id && visible(*y0)));
+            if let Some((id, y)) = common {
+                let y0 = prev.iter().find(|(i, _)| i == id).unwrap().1;
+                if hitch[0] || hitch[1] { skipped += 1 } else { jolts.push(y - y0) } // how far the row moved on screen
+            }
+        }
+        before = Some(now);
+    }
+    // The wheel moves every row by the same amount each frame (the middle value); a jolt is the difference from it. The first frames are the
+    // wheel speeding up. egui runs a second pass in the frame where a table is laid out for the first time and applies that frame's wheel step in
+    // both: the row moves two steps, then none (a hitch the app already had at the first frame of a channel). Those two frames are left out.
+    let moves = &jolts[12..];
+    let mut sorted = moves.to_vec();
+    sorted.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    let steady = sorted[sorted.len() / 2];
+    let mut jolts: Vec<f32> = moves.iter().map(|m| (m - steady).abs()).collect();
+    jolts.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    let (p95, max) = (jolts[jolts.len() * 95 / 100], *jolts.last().unwrap());
+    println!("scrolled up {moved:.0} points in {} frames ({skipped} two-pass frames left out): jolt of a visible row p50 {:.2} p95 {p95:.2} max {max:.2} points", moves.len(), jolts[jolts.len() / 2]);
+    assert!(moved > 5000.0, "the list scrolled ({moved})");
+    assert!(p95 < 2.0 && max < 8.0, "p95 {p95}, max {max}");
 }
 
 /// A thread opens at its newest reply and lays out only those first.
