@@ -71,6 +71,10 @@ Not mirrored from the server: `@channel`/`@here`, custom keywords, per-channel m
 
 The window and the login screen show the matterless logo. Click **About** at the top of the sidebar (or **About matterless** on the login screen) to see the version, the licence (GNU GPL version 3 or later, no warranty), that matterless is unofficial and not made by Mattermost, the notices for the parts it uses, and the address of the source code. **Esc** closes it.
 
+## Running as a Mac app
+
+From the source folder, `tools/bundle-macos.sh` builds `target/bundle/matterless.app`. Drag it to Applications if you like. Built on your own Mac it opens normally (it is signed only for that Mac; copied to another Mac, macOS blocks it until you allow it in System Settings, Privacy & Security, Open Anyway). The first start may ask to allow keychain access to your saved sign-in: choose **Always Allow** (it may ask again after you rebuild; if you decline, you just sign in again). Video needs FFmpeg from Homebrew (`brew install ffmpeg`, Apple silicon). Desktop notifications still appear under macOS's generic sender.
+
 ## The window
 
 matterless remembers the size and position of its window between runs (only that; nothing about your account or messages is stored this way). To forget it, quit the app and delete the file `app.ron` in the matterless data folder (on a Mac: `~/Library/Application Support/matterless/app.ron`). Delete only that file: the same folder also holds your saved server and sign-in (`config.json`, `session.json`).
