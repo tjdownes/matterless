@@ -386,7 +386,7 @@ impl App {
         let mut add: Option<Me> = None;
         let (mut ask_manage, mut cancel_manage, mut confirm_manage) = (None::<Manage>, false, false);
         let presence = &self.presence;
-        let resp = egui::Modal::new(ui.make_persistent_id("details"))
+        let resp = crate::motion::modal(ui.ctx(), ui.make_persistent_id("details"))
             .frame(egui::Frame::new().fill(pal().panel).stroke(Stroke::new(1.0, pal().border)).corner_radius(12).inner_margin(Margin::same(16)))
             .show(ui.ctx(), |ui| {
                 ui.set_width(540.0);

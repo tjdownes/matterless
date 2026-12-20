@@ -395,7 +395,7 @@ impl App {
         let Some(mut d) = self.teams_dlg.take() else { return };
         let me = self.my_id().to_string();
         let mut join: Option<String> = None;
-        let resp = egui::Modal::new(ui.make_persistent_id("join_team"))
+        let resp = crate::motion::modal(ui.ctx(), ui.make_persistent_id("join_team"))
             .frame(egui::Frame::new().fill(pal().panel).stroke(Stroke::new(1.0, pal().border_strong)).corner_radius(12).inner_margin(Margin::same(12)))
             .show(ui.ctx(), |ui| {
                 ui.set_width(480.0);
@@ -452,7 +452,7 @@ impl App {
     pub fn team_confirm_ui(&mut self, ui: &mut egui::Ui) {
         let Some(mut c) = self.confirm_team.take() else { return };
         let (mut go, mut cancel) = (false, false);
-        let resp = egui::Modal::new(ui.make_persistent_id("confirm_team"))
+        let resp = crate::motion::modal(ui.ctx(), ui.make_persistent_id("confirm_team"))
             .frame(egui::Frame::new().fill(pal().panel).stroke(Stroke::new(1.0, pal().border)).corner_radius(12).inner_margin(Margin::same(16)))
             .show(ui.ctx(), |ui| {
                 ui.set_width(420.0);

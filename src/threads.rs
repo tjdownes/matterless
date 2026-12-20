@@ -356,7 +356,7 @@ impl App {
         }
         let (mut open, mut unfollow, mut more, mut refresh_now, mut read_all) = (None::<(String, String)>, None::<String>, false, false, false);
         let t = &self.threads;
-        let resp = egui::Modal::new(ui.make_persistent_id("threads-list"))
+        let resp = crate::motion::modal(ui.ctx(), ui.make_persistent_id("threads-list"))
             .frame(egui::Frame::new().fill(pal().panel).stroke(Stroke::new(1.0, pal().border_strong)).corner_radius(12).inner_margin(Margin::same(12)))
             .show(ui.ctx(), |ui| {
                 ui.set_width(620.0);

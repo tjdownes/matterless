@@ -473,7 +473,7 @@ impl Player {
             ctx.request_repaint_after(w);
         }
         let screen = ctx.content_rect().size();
-        let resp = egui::Modal::new(ui.make_persistent_id("video_player"))
+        let resp = crate::motion::modal(ui.ctx(), ui.make_persistent_id("video_player"))
             .frame(egui::Frame::new().fill(pal().panel).stroke(Stroke::new(1.0, pal().border)).corner_radius(12).inner_margin(Margin::same(12)))
             .show(&ctx, |ui| self.body(ui, prefs, screen, now));
         std::mem::take(&mut self.close_clicked) || resp.should_close()
