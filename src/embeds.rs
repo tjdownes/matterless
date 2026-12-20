@@ -132,9 +132,14 @@ const MAX_ALLOWED: usize = 256;
 
 pub fn draw(ui: &mut egui::Ui, p: &Post, v: &PostView) {
     // YouTube videos get their own card (spec 039); the server's plain preview of the same link is not drawn twice
-    let videos = youtube::find(&p.message, &p.metadata.embeds);
+    let videos = if crate::settings::hide_link_previews() { Vec::new() } else { youtube::find(&p.message, &p.metadata.embeds) };
     youtube::draw(ui, &p.id, &videos, &p.metadata.embeds, v);
     for e in &p.metadata.embeds {
+        match e {
+            Embed::Card { .. } if crate::settings::hide_link_previews() => continue,
+            Embed::Image { .. } if crate::settings::hide_inline_images() => continue,
+            _ => {}
+        }
         if let Embed::Card { url: Some(u), .. } = e
             && youtube::parse(u).is_some_and(|x| videos.iter().any(|y| y.id == x.id))
         {

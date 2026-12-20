@@ -966,6 +966,19 @@ impl Client {
         Ok(serde_json::from_value(self.call("POST", "/channels/group", Some(json!(ids)))?)?)
     }
 
+    /// All my preferences (the list also holds saved posts and favorites); the caller keeps only what it knows.
+    pub fn preferences(&self) -> R<Vec<Value>> {
+        self.get("/users/me/preferences")
+    }
+
+    /// Write some of my preferences of one category (`items` are (name, value)).
+    pub fn put_preferences(&self, me: &str, cat: &str, items: &[(&str, &str)]) -> R<()> {
+        let me = safe_id(me)?;
+        let body: Vec<Value> = items.iter().map(|(n, v)| json!({"user_id": me, "category": cat, "name": n, "value": v})).collect();
+        self.call("PUT", "/users/me/preferences", Some(Value::Array(body)))?;
+        Ok(())
+    }
+
     /// One user's full profile (what the server's privacy settings allow me to see).
     pub fn user(&self, id: &str) -> R<Me> {
         Ok(serde_json::from_value(self.call("GET", &format!("/users/{}", safe_id(id)?), None)?)?)

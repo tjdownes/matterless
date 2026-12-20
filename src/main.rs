@@ -23,6 +23,7 @@ mod markdown;
 mod media;
 mod notify;
 mod settings;
+mod serverprefs;
 mod notifprefs;
 mod player;
 mod recent;
@@ -135,6 +136,12 @@ enum Cmd {
     NotifyLoad(String),
     /// The ids of my favorite channels.
     Favs,
+    /// All my preferences (spec 059).
+    Prefs,
+    /// Write preferences of one category.
+    PrefsPut { me: String, cat: &'static str, items: Vec<serverprefs::Item> },
+    /// Save my notification settings (the whole `notify_props`).
+    NotifyPatch { key: String, value: String, epoch: u64 },
     /// My sidebar categories in a team (my id, team id).
     Cats { me: String, team: String, life: u64 },
     /// Change my sidebar categories (own thread, own result event).
@@ -270,6 +277,9 @@ enum Evt {
     ChannelFiles { channel: String, page: u32, seq: u64, result: Result<files::Page, String> },
     SavedList { team: String, result: Result<Vec<Post>, String> },
     Flags(Result<Vec<String>, String>),
+    Prefs(Result<Vec<serde_json::Value>, String>),
+    PrefsPut { cat: &'static str, items: Vec<serverprefs::Item>, error: Option<String> },
+    NotifyPatched { epoch: u64, result: Result<api::Me, String> },
     /// A favorite or mute request ended: `error` is the server's reason when it was refused.
     FavoriteResult { id: String, on: bool, error: Option<String> },
     MuteResult { id: String, on: bool, error: Option<String> },
@@ -989,6 +999,25 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
             thread::spawn(move || out.send(Evt::Favs(c.favorite_ids().map_err(|e| e.to_string()))));
         }
         Cmd::Resolve(id) => out.send(Evt::Resolved { result: c.post_by_id(&id).map_err(|e| e.to_string()), post: id }),
+        Cmd::Prefs => {
+            let (c, out) = (c.clone(), out.clone());
+            thread::spawn(move || out.send(Evt::Prefs(c.preferences().map_err(|e| e.to_string()))));
+        }
+        Cmd::PrefsPut { me, cat, items } => {
+            let (c, out) = (c.clone(), out.clone());
+            thread::spawn(move || {
+                let error = c.put_preferences(&me, cat, &items.iter().map(|i| (i.name, i.value.as_str())).collect::<Vec<_>>()).err().map(|e| e.to_string());
+                out.send(Evt::PrefsPut { cat, items, error });
+            });
+        }
+        Cmd::NotifyPatch { key, value, epoch } => {
+            let (c, out) = (c.clone(), out.clone());
+            // the whole map is replaced by the server, so change one key of the fresh copy (another device may have changed the rest)
+            thread::spawn(move || {
+                let r = c.me().map_err(|e| e.to_string()).and_then(|m| serverprefs::notify_body(&m, &key, &value).ok_or_else(|| "the server did not give your current notification settings".to_string())).and_then(|body| c.patch_me(serde_json::json!({"notify_props": body})).map_err(|e| e.to_string()));
+                out.send(Evt::NotifyPatched { epoch, result: r });
+            });
+        }
         Cmd::Flags => {
             let (c, out) = (c.clone(), out.clone());
             thread::spawn(move || out.send(Evt::Flags(c.flagged_ids().map_err(|e| e.to_string()))));
@@ -1844,7 +1873,7 @@ fn draw_post(ui: &mut egui::Ui, p: &Post, grouped: bool, v: &PostView, ask: &mut
                 if let Some((_, text, needs_focus)) = cell.as_mut() {
                     let eid = ui.make_persistent_id(("edit-message", &p.id));
                     let focused = ui.memory(|m| m.has_focus(eid)) && !v.modal_open;
-                    let enter = focused && ui.input_mut(|i| !i.modifiers.shift && i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
+                    let enter = focused && ui.input_mut(|i| settings::send_pressed(i, settings::send_mode(), text));
                     let esc = focused && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
                     let r = ui.add(egui::TextEdit::multiline(text).id(eid).desired_width((ui.available_width() - 8.0).max(80.0)).desired_rows(2));
                     if std::mem::take(needs_focus) {
@@ -2505,6 +2534,7 @@ struct App {
     threads: ThreadsState,
     profile: ProfileState,
     fav: FavState,
+    sp: serverprefs::PrefsState,
     cats: CatState,
     /// Bumped wherever `channels` changes (the categories compare the channel set only then).
     chan_rev: u64,
@@ -2814,6 +2844,7 @@ impl App {
             threads: ThreadsState::default(),
             profile: ProfileState::default(),
             fav: FavState::default(),
+            sp: Default::default(),
             cats: CatState::default(),
             chan_rev: 0,
             notif: NotifState::default(),
@@ -2979,6 +3010,7 @@ impl App {
         self.threads.reset();
         self.profile = ProfileState::default();
         self.fav = FavState::default();
+        self.sp = self.sp.next_session(); // an answer from before is told apart by its number
         self.cats.reset();
         self.notif = NotifState::default();
         self.settings_open = None;
@@ -3387,7 +3419,7 @@ impl App {
     fn sidebar_lists(&self) -> [Rows<'_>; 4] {
         let mut lists: [Rows<'_>; 4] = Default::default();
         for c in &self.channels {
-            let at = match favorites::section_of(&c.kind, self.fav.favs.contains(&c.id), self.unread.contains_key(&c.id)) {
+            let at = match favorites::section_of(&c.kind, self.fav.favs.contains(&c.id), !self.settings.ungroup_unreads && self.unread.contains_key(&c.id)) {
                 Section::Favorites => 0,
                 Section::Unreads => 1,
                 Section::Channels => 2,
@@ -3402,6 +3434,11 @@ impl App {
     }
 
     /// Alt+Up / Alt+Down: the previous / next channel as the sidebar shows them; with `unread_only` (Alt+Shift) the next one with unread messages.
+    /// A channel of a folded section of the app's own grouping stays hidden, unless it is unread or open (as Mattermost does).
+    fn fold_hides(&self, bit: u8, id: &str) -> bool {
+        bit != 0 && self.settings.fold_mask & bit != 0 && !self.unread.contains_key(id) && self.current.as_deref() != Some(id)
+    }
+
     fn step_channel(&mut self, forward: bool, unread_only: bool) {
         // Plain stepping walks channels then direct messages by name, ignoring the Unreads section: opening a channel clears its unread
         // mark, which would move it between sections and make the order jump under the key.
@@ -3414,7 +3451,8 @@ impl App {
         }
         let [f, u, c, d] = self.sidebar_lists();
         let by_name = |kinds: &[&str]| {
-            let mut v: Vec<(String, String, bool)> = f.iter().chain(u.iter()).chain(c.iter()).chain(d.iter()).filter(|(_, ch)| kinds.contains(&ch.kind.as_str())).map(|(l, ch)| (l.to_lowercase(), ch.id.clone(), self.unread.contains_key(&ch.id))).collect();
+            let bits = [settings::FOLD_FAVORITES, 0, settings::FOLD_CHANNELS, settings::FOLD_DIRECT];
+            let mut v: Vec<(String, String, bool)> = [&f, &u, &c, &d].into_iter().zip(bits).flat_map(|(l, b)| l.iter().map(move |r| (r, b))).filter(|((_, ch), b)| !self.fold_hides(*b, &ch.id) && kinds.contains(&ch.kind.as_str())).map(|(r, _)| r).map(|(l, ch)| (l.to_lowercase(), ch.id.clone(), self.unread.contains_key(&ch.id))).collect();
             v.sort();
             v
         };
@@ -4484,6 +4522,7 @@ impl App {
                     self.teams = t;
                     self.load_flags();
                     self.load_favs();
+                    self.load_prefs();
                     self.cmd(Cmd::Recent);
                     if self.custom.needs_load() {
                         self.custom.started();
@@ -4678,6 +4717,9 @@ impl App {
                 Evt::ChannelFiles { channel, page, seq, result } => self.on_channel_files(channel, page, seq, result),
                 Evt::SavedList { team, result } => self.on_saved_list(team, result),
                 Evt::Flags(r) => self.on_flags(r),
+                Evt::Prefs(r) => self.on_prefs(r),
+                Evt::PrefsPut { cat, items, error } => self.on_prefs_put(cat, items, error),
+                Evt::NotifyPatched { epoch, result } => self.on_notify_patched(epoch, result),
                 Evt::ThreadsList { team, seq, before, result } => self.on_threads_list(team, seq, before, result),
                 Evt::ThreadInfo { team, id, following } => self.on_thread_info(team, id, following),
                 Evt::ThreadDone { team, act, id, error } => self.on_thread_done(team, act, id, error),
@@ -4898,6 +4940,7 @@ impl App {
         }
         settings::set_light(ui.ctx().theme() == egui::Theme::Light);
         settings::set_still(self.settings.still_images);
+        settings::set_view(&self.settings);
         embeds::set_direct_auto(!self.settings.ask_before_direct_pictures);
         // The setting is the only zoom (egui's Cmd+/- zoom is off, see `setup`), so it is compared with what egui has, not with the last choice.
         if (ui.ctx().zoom_factor() - self.settings.text_size.zoom()).abs() > 1e-3 {
@@ -5072,6 +5115,7 @@ impl App {
             });
             let [favs, unreads, chans, dms] = if self.cats.active() { Default::default() } else { self.sidebar_lists() };
 
+            let mut fold_toggled = None;
             // the list takes all the room that is left above the footer, so the footer sits at the bottom whatever the list length
             egui::ScrollArea::vertical().max_height((ui.available_height() - SIDEBAR_FOOT).max(40.0)).auto_shrink([false, false]).show(ui, |ui| {
                 ui.add_space(2.0);
@@ -5079,16 +5123,28 @@ impl App {
                 if self.cats.active() {
                     self.cats_sidebar(ui, &mut acts);
                 } else {
-                    let groups = [("Favorites", &favs), ("Unreads", &unreads), ("Channels", &chans), ("Direct messages", &dms)];
-                    for (title, list) in groups {
+                    let groups = [("Favorites", &favs, settings::FOLD_FAVORITES), ("Unreads", &unreads, 0), ("Channels", &chans, settings::FOLD_CHANNELS), ("Direct messages", &dms, settings::FOLD_DIRECT)];
+                    for (title, list, bit) in groups {
                         if list.is_empty() && (title == "Unreads" || title == "Favorites") {
                             continue;
                         }
-                        section(ui, title);
+                        if bit == 0 {
+                            section(ui, title); // every channel here is unread, so there is nothing to fold
+                        } else {
+                            let folded = self.settings.fold_mask & bit != 0;
+                            let mentions: i64 = list.iter().filter_map(|(_, c)| self.unread.get(&c.id)).map(|u| u.1).sum();
+                            if categories::cat_header(ui, title, folded, mentions).on_hover_text("Click, or press Enter or Space, to fold or unfold").clicked() {
+                                fold_toggled = Some(bit);
+                            }
+                        }
                         for (l, c) in list {
+                            if self.fold_hides(bit, &c.id) {
+                                continue;
+                            }
                             self.chan_row(ui, l, c, None, &mut acts);
                         }
                     }
+
                 }
                 pick_channel = acts.pick.or(pick_channel.take());
                 toggle_fav = acts.toggle_fav.or(toggle_fav.take());
@@ -5096,6 +5152,10 @@ impl App {
                 open_notif = acts.open_notif.or(open_notif.take());
                 cat_act = acts.cat;
             });
+            if let Some(bit) = fold_toggled {
+                self.settings.fold_mask ^= bit;
+                self.save_settings();
+            }
 
             let (foot, _) = ui.allocate_exact_size(vec2(ui.available_width(), SIDEBAR_FOOT), Sense::hover());
             ui.painter().hline(foot.x_range(), foot.top(), Stroke::new(1.0, pal().border));
@@ -5289,7 +5349,7 @@ impl App {
                                 }
                             }
                             thread_focus = ui.memory(|m| m.has_focus(id));
-                            let enter = !sw_open && ui.memory(|m| m.has_focus(id)) && ui.input_mut(|i| !i.modifiers.shift && i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
+                            let enter = !sw_open && ui.memory(|m| m.has_focus(id)) && ui.input_mut(|i| settings::send_pressed(i, settings::send_mode(), &th.draft));
                             let w = (ui.available_width() - 64.0).max(40.0);
                             let mut edit = egui::TextEdit::multiline(&mut th.draft).id(id).frame(egui::Frame::NONE).desired_width(w).desired_rows(1).hint_text("Reply…");
                             if self.comp.as_ref().is_some_and(|c| c.thread) {
@@ -5464,7 +5524,7 @@ impl App {
                                 }
                             }
                         }
-                        let enter = !any_modal && focused && ui.input_mut(|i| !i.modifiers.shift && i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
+                        let enter = !any_modal && focused && ui.input_mut(|i| settings::send_pressed(i, self.settings.send_mode, &self.draft));
                         let mut edit = egui::TextEdit::multiline(&mut self.draft).id(id).frame(egui::Frame::NONE).desired_width(w).desired_rows(1).hint_text(hint);
                         if self.comp.as_ref().is_some_and(|c| !c.thread) {
                             // While the list is open egui must not treat Tab and Esc as "move focus" / "leave the box" before we see them.
@@ -5771,10 +5831,18 @@ impl App {
         self.show_cat_dialog(ui);
         self.link_confirm_ui(ui);
         if let Some(mut tab) = self.settings_open {
-            let (changed, close) = settings::show(ui, &mut self.settings, &mut tab);
+            let before = self.settings;
+            let o = settings::show(ui, &mut self.settings, &mut tab, &settings::Account { me: self.me.as_ref(), saving: self.sp.notify_busy });
+            let (changed, close) = (o.changed, o.close);
             self.settings_open = if close { None } else { Some(tab) };
-            if changed && let Err(e) = self.config(&self.server).save() {
-                self.status = e;
+            if let Some((k, v)) = o.notify {
+                self.patch_notify(k, &v);
+            }
+            if changed {
+                self.write_prefs(serverprefs::diff(&before, &self.settings));
+                if let Err(e) = self.config(&self.server).save() {
+                    self.status = e;
+                }
             }
             if changed && !self.settings.server_categories {
                 if self.cats.busy() {

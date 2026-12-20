@@ -4,6 +4,10 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+### Settings parity (spec 059)
+- The Settings window keeps one size whatever section is shown, with the sections in a menu on the left and a scrolling page on the right (it was resizing, with the sections across the top).
+- The sidebar sections (Favorites, Channels, Direct messages) can be folded; unread and open channels stay visible and a folded header shows its mentions. Up/Down move in the Settings menu, and the window no longer resizes with Text size.
+- New sections Sidebar, Advanced and Security. Account preferences are read from and saved to the server (clock, message display, link previews, linked pictures, unread grouping, send with Ctrl+Enter), your Mattermost notification settings can be changed (desktop level, first name, @channel, mention words, replies, push, email), and Mattermost settings the app does not have are shown greyed with the reason.
 ### Added (macOS)
 - **`mattermost://` links from outside the app** (spec 056): the app bundle (which already declared the `mattermost` scheme) now handles the system's open-URL event (a new small crate, `url-handler/`, holds the only Objective-C glue and `unsafe`). The link is length-capped and scheme-checked, kept (newest only, for 5 minutes) until you are signed in with channels loaded, and then opens like a link in a message: your server only, another host gets a status note, nothing goes to the system. The official Mattermost Desktop also claims this scheme, so macOS may keep it as the default: use `open -a matterless 'mattermost://…'` or set the default with a tool like `duti`; to undo, set another default or delete the app (see help).
 

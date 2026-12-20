@@ -99,6 +99,73 @@ pub struct Settings {
     /// Off by default (so link pictures load by themselves): when the server has no image proxy, ask before loading a link picture straight from its site.
     #[serde(deserialize_with = "lenient")]
     pub ask_before_direct_pictures: bool,
+    /// Account preferences kept on the server (see `serverprefs`), here as the app uses them. Inverted, so that the default is "on".
+    #[serde(deserialize_with = "lenient")]
+    pub hide_link_previews: bool,
+    #[serde(deserialize_with = "lenient")]
+    pub hide_inline_images: bool,
+    /// Unread channels get their own sidebar section (off: they stay in their normal section).
+    #[serde(deserialize_with = "lenient")]
+    pub ungroup_unreads: bool,
+    #[serde(deserialize_with = "lenient")]
+    pub send_mode: SendMode,
+    /// The clock was chosen here (so "Follow system" is a choice, and the server's 12/24-hour value does not replace it).
+    #[serde(deserialize_with = "lenient")]
+    pub clock_set: bool,
+    /// Folded sidebar sections of the app's own grouping, one bit each (see `FOLD_*`).
+    #[serde(deserialize_with = "lenient")]
+    pub fold_mask: u8,
+}
+
+/// Bits of `Settings::fold_mask`: the sections in the order the sidebar draws them (Unreads is never folded: all its channels are unread).
+pub const FOLD_FAVORITES: u8 = 1;
+pub const FOLD_CHANNELS: u8 = 4;
+pub const FOLD_DIRECT: u8 = 8;
+
+/// Which key sends the message (the server's `send_on_ctrl_enter`).
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum SendMode {
+    #[default]
+    Enter,
+    CtrlEnter,
+    /// Enter sends, except inside an open code block, where only Ctrl+Enter does.
+    CtrlEnterInCode,
+}
+
+/// Whether the text ends inside a fenced code block (CommonMark rules, simplified): ``` or ~~~ fences, closed by the same character with at
+/// least as many; a one-line ```x``` is not a fence, and a line indented four spaces or more is not one either.
+pub fn in_code_fence(text: &str) -> bool {
+    let mut open: Option<(char, usize)> = None;
+    for line in text.lines() {
+        if line.len() - line.trim_start_matches(' ').len() >= 4 {
+            continue;
+        }
+        let t = line.trim();
+        let Some(ch) = t.chars().next().filter(|c| matches!(c, '`' | '~')) else { continue };
+        let n = t.chars().take_while(|c| *c == ch).count();
+        if n < 3 {
+            continue;
+        }
+        let rest = &t[n..];
+        match open {
+            Some((c, len)) if c == ch && n >= len && rest.trim().is_empty() => open = None,
+            Some(_) => {}
+            None if ch == '`' && rest.contains('`') => {} // ```x``` on one line
+            None => open = Some((ch, n)),
+        }
+    }
+    open.is_some()
+}
+
+/// Consumes the "send" key press of the composer. Shift+Enter is always a new line.
+pub fn send_pressed(i: &mut egui::InputState, mode: SendMode, draft: &str) -> bool {
+    let plain = match mode {
+        SendMode::Enter => true,
+        SendMode::CtrlEnter => false,
+        SendMode::CtrlEnterInCode => !in_code_fence(draft),
+    };
+    let ctrl = !i.modifiers.shift && i.consume_key(egui::Modifiers::COMMAND, egui::Key::Enter); // sends in every mode
+    ctrl || (plain && !i.modifiers.shift && i.consume_key(egui::Modifiers::NONE, egui::Key::Enter))
 }
 
 impl Theme {
@@ -279,6 +346,28 @@ pub fn still() -> bool {
     STILL.get()
 }
 
+thread_local! {
+    static VIEW: Cell<(bool, bool, SendMode)> = const { Cell::new((false, false, SendMode::Enter)) };
+}
+
+/// Mirrors the two "hide" switches for the drawing code, like `set_still`.
+pub fn set_view(s: &Settings) {
+    VIEW.set((s.hide_link_previews, s.hide_inline_images, s.send_mode));
+}
+
+pub fn hide_link_previews() -> bool {
+    VIEW.get().0
+}
+
+pub fn hide_inline_images() -> bool {
+    VIEW.get().1
+}
+
+/// The send key setting, for the editors that have no `Settings` at hand.
+pub fn send_mode() -> SendMode {
+    VIEW.get().2
+}
+
 // The UI runs on one thread; the switch keeps `pal()` callable from any drawing helper.
 // (per thread, so tests that draw in different themes do not disturb each other)
 thread_local! {
@@ -310,12 +399,45 @@ pub fn visuals(light: bool) -> egui::Visuals {
     v
 }
 
+/// One side of the window is always this big (clamped to the screen), whichever section is shown.
+pub const WINDOW: egui::Vec2 = egui::vec2(720.0, 560.0);
+const SIDEBAR_W: f32 = 150.0;
+const MARGIN: f32 = 16.0;
+
+/// The size of the window's content for a screen: fixed, except that a small screen shrinks it.
+pub fn window_size(screen: egui::Vec2) -> egui::Vec2 {
+    let room = screen - egui::Vec2::splat(2.0 * MARGIN + 40.0);
+    egui::vec2(WINDOW.x.min(room.x).max(420.0), WINDOW.y.min(room.y).max(320.0))
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
 pub enum Tab {
     #[default]
     Display,
+    Sidebar,
     Notifications,
+    Advanced,
+    Security,
     Shortcuts,
+}
+
+const TABS: [(Tab, &str); 6] = [(Tab::Display, "Display"), (Tab::Sidebar, "Sidebar"), (Tab::Notifications, "Notifications"), (Tab::Advanced, "Advanced"), (Tab::Security, "Security"), (Tab::Shortcuts, "Keyboard shortcuts")];
+
+/// My account, as far as the window needs it.
+pub struct Account<'a> {
+    pub me: Option<&'a crate::api::Me>,
+    /// A change to the account's notification settings is on its way to the server.
+    pub saving: bool,
+}
+
+#[derive(Default)]
+pub struct Outcome {
+    pub changed: bool,
+    pub close: bool,
+    /// A change to my account's notification settings: (key, value) for `serverprefs::notify_body`.
+    pub notify: Option<(&'static str, String)>,
+    /// The size of the content, for the test that it never changes.
+    pub size: egui::Vec2,
 }
 
 fn choice<T: PartialEq + Copy>(ui: &mut egui::Ui, title: &str, value: &mut T, options: &[(T, &str)]) -> bool {
@@ -330,74 +452,287 @@ fn choice<T: PartialEq + Copy>(ui: &mut egui::Ui, title: &str, value: &mut T, op
     changed
 }
 
-/// The Settings window. Returns (changed, close).
-pub fn show(host: &egui::Ui, s: &mut Settings, tab: &mut Tab) -> (bool, bool) {
-    let p = pal();
-    let (mut changed, mut close) = (false, false);
-    let resp = egui::Modal::new(host.make_persistent_id("settings"))
-        .frame(egui::Frame::new().fill(p.panel).stroke(Stroke::new(1.0, p.border)).corner_radius(12).inner_margin(Margin::same(16)))
-        .show(host.ctx(), |ui| {
-            ui.set_width(380.0);
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("Settings").strong().size(16.0));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| close = ui.button("Close").clicked());
-            });
-            ui.horizontal(|ui| {
-                ui.selectable_value(tab, Tab::Display, "Display");
-                ui.selectable_value(tab, Tab::Notifications, "Notifications");
-                ui.selectable_value(tab, Tab::Shortcuts, "Keyboard shortcuts");
-            });
-            ui.separator();
-            match *tab {
-                Tab::Display => {
-                    changed |= choice(ui, "Theme", &mut s.theme, &[(Theme::Dark, "Dark"), (Theme::Light, "Light"), (Theme::System, "Follow system")]);
-                    changed |= choice(ui, "Clock", &mut s.clock, &[(Clock::System, "Follow system"), (Clock::H12, "12-hour"), (Clock::H24, "24-hour")]);
-                    changed |= choice(ui, "Message density", &mut s.density, &[(Density::Standard, "Standard"), (Density::Compact, "Compact")]);
-                    changed |= choice(ui, "Text size", &mut s.text_size, &[(TextSize::Small, "Small"), (TextSize::Default, "Default"), (TextSize::Large, "Large"), (TextSize::ExtraLarge, "Extra large")]);
-                    let mut play = !s.still_images;
-                    if ui.checkbox(&mut play, "Play animations").on_hover_text("Off: animated emoji and GIFs show their first frame only.").changed() {
-                        s.still_images = !play;
-                        changed = true;
-                    }
-                    let mut direct = !s.ask_before_direct_pictures;
-                    if ui.checkbox(&mut direct, "Load link pictures straight from their sites when my server has no image proxy").on_hover_text("Like the official web app. Those sites see your address. Off: each picture waits for a click. With an image proxy your server always fetches them, after a click.").changed() {
-                        s.ask_before_direct_pictures = !direct;
-                        changed = true;
-                    }
-                    changed |= ui.checkbox(&mut s.always_timestamps, "Show the time on every message").changed();
-                    changed |= ui.checkbox(&mut s.server_categories, "Use my server's sidebar categories (experimental)").changed();
-                    ui.label(RichText::new("Shows the categories you set in Mattermost, and writes changes you make here (fold, sort, move, create, rename, delete, order) back to your account on the server. Not yet tested against every server. Off: the app's own grouping, and nothing is read or written.").size(12.0).color(p.faint));
-                    let mut keep = !s.forget_drafts;
-                    if ui.checkbox(&mut keep, "Keep drafts between runs").on_hover_text("Unsent text is saved in your settings file. Off: it is never written, and what was saved is deleted. It is also not kept when \"Stay signed in\" is off.").changed() {
-                        s.forget_drafts = !keep;
-                        changed = true;
-                    }
-                }
-                Tab::Shortcuts => {
-                    egui::ScrollArea::vertical().max_height(380.0).show(ui, |ui| {
-                        for (keys, what) in crate::a11y::SHORTCUTS {
-                            ui.horizontal_wrapped(|ui| {
-                                ui.label(RichText::new(*keys).strong());
-                                ui.label(*what);
-                            });
-                        }
-                    });
-                    ui.label(RichText::new("On Windows and Linux, use Ctrl where it says Cmd.").size(12.0).color(p.faint));
-                }
-                Tab::Notifications => {
-                    changed |= choice(ui, "Desktop notifications for", &mut s.notify, &[(NotifyMode::All, "All messages"), (NotifyMode::Mentions, "As my account is set"), (NotifyMode::Nothing, "Nothing")]);
-                    changed |= ui.checkbox(&mut s.sound, "Play a sound").changed();
-                    ui.label(RichText::new("\"All\" never overrides a muted channel or a channel's own level; \"Nothing\" overrides everything. The Alerts switch in the sidebar is a master switch on top.").size(12.0).color(p.faint));
+fn note(ui: &mut egui::Ui, text: &str) {
+    ui.label(RichText::new(text).size(12.0).color(pal().faint));
+}
+
+fn heading(ui: &mut egui::Ui, text: &str) {
+    ui.add_space(4.0);
+    ui.label(RichText::new(text).size(14.0).strong().color(pal().text));
+    ui.add_space(4.0);
+}
+
+/// A setting of Mattermost's that this app does not have: shown greyed with the reason, never as a working control.
+fn na(ui: &mut egui::Ui, title: &str, reason: &str) {
+    ui.add_enabled(false, egui::Label::new(RichText::new(title).strong()));
+    note(ui, &format!("Not available here: {reason}"));
+    ui.add_space(8.0);
+}
+
+fn acct_choice(ui: &mut egui::Ui, a: &Account, title: &str, key: &'static str, default: &str, options: &[(&str, &str)], out: &mut Outcome) {
+    ui.label(RichText::new(title).strong());
+    let cur = crate::serverprefs::notify_get(a.me, key, options.iter().map(|o| o.0), default);
+    ui.add_enabled_ui(a.me.is_some() && !a.saving, |ui| {
+        ui.horizontal_wrapped(|ui| {
+            for (v, label) in options {
+                if ui.selectable_label(cur == *v, *label).clicked() && cur != *v {
+                    out.notify = Some((key, v.to_string()));
                 }
             }
         });
-    (changed, close || resp.should_close())
+    });
+    ui.add_space(8.0);
 }
 
+fn acct_bool(ui: &mut egui::Ui, a: &Account, label: &str, key: &'static str, default: &str, out: &mut Outcome) {
+    let mut on = crate::serverprefs::notify_get(a.me, key, ["true", "false"], default) == "true";
+    if ui.add_enabled(a.me.is_some() && !a.saving, egui::Checkbox::new(&mut on, label)).changed() {
+        out.notify = Some((key, on.to_string()));
+    }
+}
+
+fn display_tab(ui: &mut egui::Ui, s: &mut Settings, o: &mut Outcome) {
+    let c = &mut o.changed;
+    *c |= choice(ui, "Theme", &mut s.theme, &[(Theme::Dark, "Dark"), (Theme::Light, "Light"), (Theme::System, "Follow system")]);
+    note(ui, "This app has its own two colour themes; your Mattermost theme colours are not used.");
+    ui.add_space(8.0);
+    if choice(ui, "Clock (account)", &mut s.clock, &[(Clock::System, "Follow system"), (Clock::H12, "12-hour"), (Clock::H24, "24-hour")]) {
+        s.clock_set = true;
+        *c = true;
+    }
+    *c |= choice(ui, "Message display (account)", &mut s.density, &[(Density::Standard, "Standard"), (Density::Compact, "Compact")]);
+    *c |= choice(ui, "Text size", &mut s.text_size, &[(TextSize::Small, "Small"), (TextSize::Default, "Default"), (TextSize::Large, "Large"), (TextSize::ExtraLarge, "Extra large")]);
+    let mut previews = !s.hide_link_previews;
+    if ui.checkbox(&mut previews, "Website link previews (account)").on_hover_text("Cards for the links in messages. Off: no preview cards.").changed() {
+        s.hide_link_previews = !previews;
+        *c = true;
+    }
+    let mut pics = !s.hide_inline_images;
+    if ui.checkbox(&mut pics, "Show pictures that messages link to (account)").on_hover_text("Other Mattermost apps call this expanded image previews. Off: they are not shown here at all.").changed() {
+        s.hide_inline_images = !pics;
+        *c = true;
+    }
+    let mut play = !s.still_images;
+    if ui.checkbox(&mut play, "Play animations").on_hover_text("Off: animated emoji and GIFs show their first frame only.").changed() {
+        s.still_images = !play;
+        *c = true;
+    }
+    *c |= ui.checkbox(&mut s.always_timestamps, "Show the time on every message").changed();
+    ui.add_space(8.0);
+    na(ui, "Teammate name display", "names are shown as usernames.");
+    na(ui, "Time zone", "times use this computer's time zone.");
+    na(ui, "Collapsed reply threads", "replies are shown in the channel, and the Threads window lists the threads you follow.");
+    na(ui, "Channel display", "the message list always uses the full width.");
+    na(ui, "Language", "the app is in English only.");
+}
+
+fn sidebar_tab(ui: &mut egui::Ui, s: &mut Settings, o: &mut Outcome) {
+    let mut group = !s.ungroup_unreads;
+    let own = !s.server_categories;
+    if ui.add_enabled(own, egui::Checkbox::new(&mut group, "Group unread channels separately (account)")).on_hover_text("Off: an unread channel stays in its own section.").changed() {
+        s.ungroup_unreads = !group;
+        o.changed = true;
+    }
+    if !own {
+        note(ui, "Not used while your server's sidebar categories are on: they have their own folding and order.");
+    }
+    ui.add_space(8.0);
+    o.changed |= ui.checkbox(&mut s.server_categories, "Use my server's sidebar categories (experimental)").changed();
+    note(ui, "Shows the categories you set in Mattermost, and writes changes you make here (fold, sort, move, create, rename, delete, order) back to your account on the server. Not yet tested against every server. Off: the app's own grouping, and nothing is read or written.");
+    ui.add_space(8.0);
+    na(ui, "Number of direct messages to show", "every direct message conversation is listed.");
+}
+
+fn notifications_tab(ui: &mut egui::Ui, s: &mut Settings, a: &Account, o: &mut Outcome) {
+    heading(ui, "In this app");
+    o.changed |= choice(ui, "Desktop notifications for", &mut s.notify, &[(NotifyMode::All, "All messages"), (NotifyMode::Mentions, "As my account is set"), (NotifyMode::Nothing, "Nothing")]);
+    o.changed |= ui.checkbox(&mut s.sound, "Play a sound").changed();
+    note(ui, "\"All\" never overrides a muted channel or a channel's own level; \"Nothing\" overrides everything. The Alerts switch in the sidebar is a master switch on top.");
+    ui.add_space(8.0);
+    heading(ui, "My account (saved on the server)");
+    if a.me.is_none() {
+        note(ui, "Sign in to see and change these.");
+    } else if a.saving {
+        note(ui, "Saving…");
+    }
+    acct_choice(ui, a, "Desktop notifications (\"As my account is set\" above)", "desktop", "mention", &[("all", "All messages"), ("mention", "Mentions, direct messages"), ("none", "Nothing")], o);
+    acct_bool(ui, a, "My first name triggers a mention", "first_name", "false", o);
+    acct_bool(ui, a, "@channel, @all and @here trigger a mention", "channel", "true", o);
+    ui.add_space(4.0);
+    ui.label(RichText::new("Other words that trigger mentions").strong());
+    note(ui, "Separate them with commas. Your @username always counts.");
+    let id = ui.make_persistent_id(("mention_keys_buf", a.me.map_or("", |m| m.id.as_str())));
+    let mut buf: String = ui.data_mut(|d| d.get_temp::<String>(id)).unwrap_or_else(|| crate::serverprefs::notify_get(a.me, "mention_keys", [], ""));
+    let edited = ui.add_enabled(a.me.is_some() && !a.saving, egui::TextEdit::singleline(&mut buf).desired_width(320.0).char_limit(crate::serverprefs::KEYS_CHARS).hint_text("for example: deploy, oncall")).changed();
+    if edited {
+        ui.data_mut(|d| d.insert_temp(id, buf.clone()));
+    }
+    let saved = crate::serverprefs::notify_get(a.me, "mention_keys", [], "");
+    if buf == saved {
+        ui.data_mut(|d| d.remove_temp::<String>(id)); // saved (or never edited): show the server's value again, also after a refused save
+    }
+    if ui.add_enabled(a.me.is_some() && !a.saving && buf != saved, egui::Button::new("Save words")).clicked() {
+        o.notify = Some(("mention_keys", buf)); // the text stays until the server has taken it
+    }
+    ui.add_space(8.0);
+    acct_choice(ui, a, "Replies to threads trigger a notification", "comments", "never", &[("any", "Threads I started or joined"), ("root", "Threads I started"), ("never", "Never")], o);
+    heading(ui, "On my other devices");
+    note(ui, "These are kept on your server and used by your phone and by email. This app does not send either.");
+    acct_choice(ui, a, "Mobile push notifications", "push", "mention", &[("all", "All messages"), ("mention", "Mentions, direct messages"), ("none", "Nothing")], o);
+    acct_bool(ui, a, "Email notifications", "email", "true", o);
+    ui.add_space(8.0);
+    na(ui, "Notification sound and duration", "the sound is the Play a sound switch above.");
+    na(ui, "Automatic replies", "an enterprise feature of the server.");
+}
+
+fn advanced_tab(ui: &mut egui::Ui, s: &mut Settings, o: &mut Outcome) {
+    o.changed |= choice(ui, "Send messages on (account)", &mut s.send_mode, &[(SendMode::Enter, "Enter"), (SendMode::CtrlEnter, "Ctrl+Enter (Cmd+Enter on a Mac)"), (SendMode::CtrlEnterInCode, "Enter, but Ctrl+Enter inside a code block")]);
+    note(ui, "Shift+Enter is always a new line.");
+    ui.add_space(8.0);
+    let mut direct = !s.ask_before_direct_pictures;
+    if ui.checkbox(&mut direct, "Load link pictures straight from their sites when my server has no image proxy").on_hover_text("Like the official web app. Those sites see your address. Off: each picture waits for a click. With an image proxy your server always fetches them, after a click.").changed() {
+        s.ask_before_direct_pictures = !direct;
+        o.changed = true;
+    }
+    let mut keep = !s.forget_drafts;
+    if ui.checkbox(&mut keep, "Keep drafts between runs").on_hover_text("Unsent text is saved in your settings file. Off: it is never written, and what was saved is deleted. It is also not kept when \"Stay signed in\" is off.").changed() {
+        s.forget_drafts = !keep;
+        o.changed = true;
+    }
+    ui.add_space(8.0);
+    na(ui, "Show join and leave messages", "system messages are never shown.");
+    na(ui, "Sync drafts with the server", "drafts stay on this computer.");
+    na(ui, "Scroll position when viewing an unread channel", "a channel opens at its newest message.");
+    na(ui, "Unread count on the tab", "the window title and the Dock show the unread count already.");
+    heading(ui, "This app");
+    na(ui, "Start at login", "not built yet (planned).");
+    na(ui, "Tray icon", "not built yet (planned).");
+    na(ui, "Flash the taskbar or bounce the Dock icon", "not built yet.");
+    na(ui, "Spell check", "the text box does not check spelling.");
+    na(ui, "Hardware acceleration", "the app always draws with the graphics card.");
+}
+
+fn security_tab(ui: &mut egui::Ui) {
+    ui.label("This app never asks for or stores your password.");
+    ui.add_space(6.0);
+    ui.label("To change your password, set up multi-factor authentication, or see where you are signed in, use Mattermost in your web browser (Profile, then Security).");
+    ui.add_space(6.0);
+    note(ui, "Your session key is kept in the system keychain, and the Sign out button removes it.");
+}
+
+fn shortcuts_tab(ui: &mut egui::Ui) {
+    for (keys, what) in crate::a11y::SHORTCUTS {
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new(*keys).strong());
+            ui.label(*what);
+        });
+    }
+    note(ui, "On Windows and Linux, use Ctrl where it says Cmd.");
+}
+
+/// The Settings window: a fixed-size frame with the sections down the left and one scrolling page on the right.
+pub fn show(host: &egui::Ui, s: &mut Settings, tab: &mut Tab, acct: &Account) -> Outcome {
+    let p = pal();
+    let mut o = Outcome::default();
+    // sized in the units of the default text size, so that changing Text size (egui's zoom) does not change the window
+    let zoom = host.ctx().zoom_factor().max(0.5);
+    let size = window_size(host.ctx().content_rect().size() * zoom) / zoom;
+    let resp = egui::Modal::new(host.make_persistent_id("settings"))
+        .frame(egui::Frame::new().fill(p.panel).stroke(Stroke::new(1.0, p.border)).corner_radius(12).inner_margin(Margin::same(MARGIN as i8)))
+        .show(host.ctx(), |ui| {
+            // one size for every section: the content is made exactly this big, and the page scrolls inside it
+            ui.set_min_size(size);
+            ui.set_max_size(size);
+            let head = 28.0;
+            ui.allocate_ui_with_layout(egui::vec2(size.x, head), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                ui.label(RichText::new("Settings").strong().size(16.0));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| o.close = ui.button("Close").clicked());
+            });
+            ui.separator();
+            let body = egui::vec2(size.x, size.y - head - 12.0);
+            ui.allocate_ui_with_layout(body, egui::Layout::left_to_right(egui::Align::Min), |ui| {
+                ui.allocate_ui_with_layout(egui::vec2(SIDEBAR_W, body.y), egui::Layout::top_down_justified(egui::Align::Min), |ui| {
+                    let rs: Vec<egui::Response> = TABS.iter().map(|(t, name)| ui.selectable_value(tab, *t, *name)).collect();
+                    // Up and Down move between the sections while the menu has the keyboard focus
+                    if let Some(at) = rs.iter().position(|r| r.has_focus()) {
+                        let step = ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown) as i32 - i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp) as i32);
+                        let to = (at as i32 + step).clamp(0, TABS.len() as i32 - 1) as usize;
+                        if to != at {
+                            *tab = TABS[to].0;
+                            rs[to].request_focus();
+                        }
+                    }
+                });
+                ui.separator();
+                let page = egui::vec2(body.x - SIDEBAR_W - 16.0, body.y);
+                ui.allocate_ui_with_layout(page, egui::Layout::top_down(egui::Align::Min), |ui| {
+                    egui::ScrollArea::vertical().id_salt(("settings_page", *tab as u8)).auto_shrink([false, false]).max_height(page.y).show(ui, |ui| {
+                        ui.set_width(page.x - 14.0);
+                        match *tab {
+                            Tab::Display => display_tab(ui, s, &mut o),
+                            Tab::Sidebar => sidebar_tab(ui, s, &mut o),
+                            Tab::Notifications => notifications_tab(ui, s, acct, &mut o),
+                            Tab::Advanced => advanced_tab(ui, s, &mut o),
+                            Tab::Security => security_tab(ui),
+                            Tab::Shortcuts => shortcuts_tab(ui),
+                        }
+                    });
+                });
+            });
+            o.size = ui.min_rect().size();
+        });
+    o.close |= resp.should_close();
+    if o.close {
+        let id = host.make_persistent_id(("mention_keys_buf", acct.me.map_or("", |m| m.id.as_str())));
+        host.data_mut(|d| d.remove_temp::<String>(id)); // unsaved words do not linger for the next opening
+    }
+    o
+}
 #[cfg(test)]
 mod tests {
     use super::*;
     use chrono::NaiveTime;
+
+    #[test]
+    fn the_window_is_the_same_size_in_every_section() {
+        let ctx = egui::Context::default();
+        let mut sizes = Vec::new();
+        for screen in [egui::vec2(1400.0, 900.0), egui::vec2(500.0, 400.0)] {
+            for (t, _) in TABS {
+                let mut s = Settings::default();
+                let mut tab = t;
+                let mut got = egui::Vec2::ZERO;
+                let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, screen)), ..Default::default() };
+                for _ in 0..2 {
+                    let mut out = ctx.run_ui(input.clone(), |ui| {
+                        got = show(ui, &mut s, &mut tab, &Account { me: None, saving: false }).size;
+                    });
+                    out.textures_delta.clear();
+                }
+                sizes.push((screen, got));
+            }
+        }
+        for (screen, got) in &sizes {
+            let want = window_size(*screen);
+            assert!(got.x >= want.x && got.y >= want.y && got.x - want.x < 12.0 && got.y - want.y < 12.0, "size on {screen:?}: {got:?}"); // only item spacing on top
+            assert_eq!(*got, sizes.iter().find(|(sc, _)| sc == screen).unwrap().1, "same in every section on {screen:?}");
+        }
+        assert_eq!(window_size(egui::vec2(1400.0, 900.0)), WINDOW);
+        assert!(window_size(egui::vec2(100.0, 100.0)).x >= 420.0); // never collapses
+    }
+
+    #[test]
+    fn code_fence_decides_where_enter_sends() {
+        assert!(!in_code_fence("hello"));
+        assert!(in_code_fence("look\n```rust\nfn a() {}"));
+        assert!(!in_code_fence("```\nx\n```\ndone"));
+        assert!(!in_code_fence("a ``` b")); // not at the start of a line
+        assert!(!in_code_fence("```x``` and more")); // one line
+        assert!(in_code_fence("~~~\ncode")); // tilde fences
+        assert!(in_code_fence("````\n```\ncode")); // a shorter fence inside does not close it
+        assert!(!in_code_fence("    ```\ncode")); // indented code, not a fence
+        assert!(!in_code_fence("~~~\ncode\n~~~~")); // closed by at least as many
+    }
 
     #[test]
     fn follow_system_hands_the_choice_to_egui() {
