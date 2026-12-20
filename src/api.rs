@@ -784,6 +784,18 @@ impl Client {
         Ok(r.body_mut().with_config().limit(max).read_to_vec()?)
     }
 
+    /// Stream a whole file into `w`, at most `max` bytes (a longer one is an error, never a truncated success); returns the bytes written.
+    pub fn download_to(&self, file: &str, max: u64, w: &mut impl std::io::Write) -> R<u64> {
+        let mut r = self.agent.get(format!("{}/api/v4/files/{}", self.base, safe_id(file)?)).config().timeout_global(Some(Duration::from_secs(600))).build().header("Authorization", format!("Bearer {}", self.token)).call()?;
+        Ok(std::io::copy(&mut r.body_mut().with_config().limit(max).reader(), w)?)
+    }
+
+    /// One page of the files of a channel (newest first), from the team's file search.
+    pub fn channel_files(&self, team: &str, channel: &str, channel_name: &str, page: u32) -> R<crate::files::Page> {
+        let v: Value = self.post(&format!("/teams/{}/files/search", safe_id(team)?), crate::files::search_body(safe_id(channel)?, channel_name, page))?;
+        Ok(crate::files::parse_page(&v, channel))
+    }
+
     /// Turn a non-2xx answer into an error carrying the server's own explanation ("edit time limit exceeded", "no permission"...).
     fn explain(mut r: ureq::http::Response<ureq::Body>) -> R<ureq::http::Response<ureq::Body>> {
         if r.status().is_success() {

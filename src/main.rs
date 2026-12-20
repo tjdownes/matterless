@@ -14,6 +14,7 @@ mod custom_emoji;
 mod desktop;
 mod emoji;
 mod favorites;
+mod files;
 mod markdown;
 mod media;
 mod notify;
@@ -42,6 +43,7 @@ use channels::{ChanAct, ChanConfirm, ChanDlg};
 use custom_status::State as CStatState;
 use details::{Details, Loaded};
 use favorites::{FavState, Section};
+use files::State as FileState;
 use notifprefs::NotifState;
 use pins::PinState;
 use threads::ThreadsState;
@@ -157,6 +159,10 @@ enum Cmd {
     Command { team: String, channel: String, root: String, command: String },
     /// Read the server's custom emoji list (once per session; again when the picker finds it failed).
     CustomEmoji,
+    /// Download a file (into `dir`, else Downloads) under a safe name; `open` says the caller opens it afterwards.
+    SaveFile { id: String, name: String, dir: Option<std::path::PathBuf>, open: bool },
+    /// One page of the files of a channel.
+    ChannelFiles { team: String, channel: String, name: String, page: u32 },
 }
 
 enum Evt {
@@ -233,6 +239,9 @@ enum Evt {
     /// The message a jump asked for, or the server's reason.
     Resolved { post: String, result: Result<Post, String> },
     PinnedList { channel: String, result: Result<Vec<Post>, String> },
+    /// A save or open of a file ended: the path it got, or the reason.
+    Saved { id: String, name: String, open: bool, result: Result<std::path::PathBuf, String> },
+    ChannelFiles { channel: String, page: u32, result: Result<files::Page, String> },
     SavedList { team: String, result: Result<Vec<Post>, String> },
     Flags(Result<Vec<String>, String>),
     /// A favorite or mute request ended: `error` is the server's reason when it was refused.
@@ -730,6 +739,20 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
             thread::spawn(move || {
                 let error = c.set_flag(&me, &id, on).err().map(|e| e.to_string());
                 out.send(Evt::FlagResult { id, on, error });
+            });
+        }
+        Cmd::SaveFile { id, name, dir, open } => {
+            let (c, out) = (c.clone(), out.clone());
+            thread::spawn(move || {
+                let result = files::download(&c, &id, &name, dir.as_deref());
+                out.send(Evt::Saved { id, name, open, result });
+            });
+        }
+        Cmd::ChannelFiles { team, channel, name, page } => {
+            let (c, out) = (c.clone(), out.clone());
+            thread::spawn(move || {
+                let result = c.channel_files(&team, &channel, &name, page).map_err(|e| e.to_string());
+                out.send(Evt::ChannelFiles { channel, page, result });
             });
         }
         Cmd::PinnedList(channel) => {
@@ -1434,6 +1457,8 @@ struct PostAction {
     image: Option<FileInfo>,
     /// Play this attached video in the player.
     video: Option<FileInfo>,
+    /// Save (false) or open (true) this attachment: (id, name, open).
+    file: Option<(String, String, bool)>,
     /// Start editing this message: (id, text).
     edit_start: Option<(String, String)>,
     /// Send this edit: (id, new text).
@@ -1522,9 +1547,11 @@ fn draw_files(ui: &mut egui::Ui, p: &Post, v: &PostView, action: &mut PostAction
                     // the server's size is missing for a file without a preview (an animated GIF): use the picture's own shape then
                     let (w, h) = if f.width > 0 && f.height > 0 { (w, h) } else { media::fit_size(natural.x as i64, natural.y as i64, ui.available_width().clamp(48.0, 360.0), 280.0) };
                     let r = ui.add(egui::Image::new((t.id(), natural)).fit_to_exact_size(vec2(w, h)).corner_radius(8).sense(Sense::click()));
-                    if r.on_hover_text(format!("{name} ({})", media::human_size(f.size))).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                    let r = r.on_hover_text(format!("{name} ({})", media::human_size(f.size))).on_hover_cursor(egui::CursorIcon::PointingHand);
+                    if r.clicked() {
                         action.image = Some(f.clone());
                     }
+                    r.context_menu(|ui| file_menu(ui, f, action));
                     continue;
                 }
                 Some(PicState::Missing) => {} // fall through to the file line
@@ -1566,9 +1593,11 @@ fn draw_files(ui: &mut egui::Ui, p: &Post, v: &PostView, action: &mut PostAction
                         ui.painter().rect_filled(egui::Rect::from_min_size(pos, g.size()).expand2(vec2(4.0, 2.0)), CornerRadius::same(4), Color32::from_black_alpha(170));
                         ui.painter().galley(pos, g, Color32::WHITE);
                     }
-                    if r.on_hover_text(format!("{name} ({}). Click to play.", media::human_size(f.size))).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                    let r = r.on_hover_text(format!("{name} ({}). Click to play.", media::human_size(f.size))).on_hover_cursor(egui::CursorIcon::PointingHand);
+                    if r.clicked() {
                         action.video = Some(f.clone());
                     }
+                    r.context_menu(|ui| file_menu(ui, f, action));
                     continue;
                 }
                 Some(PicState::Missing) => {} // unreadable or unsupported: fall through to the file line
@@ -1584,7 +1613,36 @@ fn draw_files(ui: &mut egui::Ui, p: &Post, v: &PostView, action: &mut PostAction
             }
         }
         let kind = if f.mime_type.starts_with("video/") { "Video" } else { "File" };
-        ui.label(RichText::new(format!("{kind}: {name} ({})", media::human_size(f.size))).size(12.5).color(pal().muted));
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new(format!("{kind}: {name} ({})", media::human_size(f.size))).size(12.5).color(pal().muted));
+            file_buttons(ui, f, action);
+        });
+    }
+}
+
+/// Save (and, for safe types, Open) buttons for an attachment; a program or script gets a warning and only Save.
+fn file_buttons(ui: &mut egui::Ui, f: &FileInfo, action: &mut PostAction) {
+    if ui.small_button("Save").on_hover_text("Save to your Downloads folder").clicked() {
+        action.file = Some((f.id.clone(), f.name.clone(), false));
+    }
+    if files::can_open(&f.name) {
+        if ui.small_button("Open").on_hover_text("Open with the program your system uses for it").clicked() {
+            action.file = Some((f.id.clone(), f.name.clone(), true));
+        }
+    } else if files::is_risky(&f.name) {
+        ui.label(RichText::new("Program or script: only Save, never open it unless you trust the sender").size(11.0).color(pal().away));
+    }
+}
+
+/// The right-click menu of a picture or video.
+fn file_menu(ui: &mut egui::Ui, f: &FileInfo, action: &mut PostAction) {
+    if ui.button("Save").clicked() {
+        action.file = Some((f.id.clone(), f.name.clone(), false));
+        ui.close();
+    }
+    if files::can_open(&f.name) && ui.button("Open").clicked() {
+        action.file = Some((f.id.clone(), f.name.clone(), true));
+        ui.close();
     }
 }
 
@@ -2214,6 +2272,8 @@ struct App {
     details_seq: u64,
     /// Pinned and saved messages: saved ids, the two list windows, requests in flight.
     pins: PinState,
+    /// Saving, opening and listing received files (spec 054).
+    fl: FileState,
     /// Collapsed reply threads: the list window, unread count, follow states.
     threads: ThreadsState,
     profile: ProfileState,
@@ -2427,6 +2487,7 @@ impl App {
             details: None,
             details_seq: 0,
             pins: PinState::default(),
+            fl: FileState::default(),
             threads: ThreadsState::default(),
             profile: ProfileState::default(),
             fav: FavState::default(),
@@ -2565,6 +2626,8 @@ impl App {
         self.details = None;
         self.about = false;
         self.pins = PinState::default();
+        self.clean_open_dir();
+        self.fl = FileState::default();
         self.threads.reset();
         self.profile = ProfileState::default();
         self.fav = FavState::default();
@@ -2725,33 +2788,49 @@ impl App {
     fn show_viewer(&mut self, ui: &mut egui::Ui) {
         let Some(f) = self.viewer.clone() else { return };
         let screen = ui.ctx().content_rect().size();
+        let (mut act, mut show, mut dismiss): (Option<bool>, bool, bool) = (None, false, false);
         let resp = egui::Modal::new(ui.make_persistent_id("picture_viewer"))
             .frame(egui::Frame::new().fill(pal().panel).stroke(Stroke::new(1.0, pal().border)).corner_radius(12).inner_margin(Margin::same(12)))
-            .show(ui.ctx(), |ui| match self.files.get(&f.id) {
-                Some(PicState::Ready(_) | PicState::Animated(_)) => {
-                    let now = self.now;
-                    let t = match self.files.get(&f.id) {
-                        Some(PicState::Animated(a)) => {
-                            let (t, wait) = a.at(now);
-                            ui.ctx().request_repaint_after(wait);
-                            t
-                        }
-                        Some(PicState::Ready(t)) => t,
-                        _ => return,
-                    };
-                    let natural = t.resolution_vec2();
-                    // fit the window, enlarging a small picture by at most 2x
-                    let scale = ((screen.x * 0.8) / natural.x.max(1.0)).min((screen.y * 0.75) / natural.y.max(1.0)).clamp(0.01, 2.0);
-                    ui.add(egui::Image::new((t.id(), natural)).fit_to_exact_size(natural * scale).corner_radius(8));
-                    ui.label(RichText::new(format!("{} ({})", clean_name(&f.name), media::human_size(f.size))).color(pal().muted));
+            .show(ui.ctx(), |ui| {
+                match self.files.get(&f.id) {
+                    Some(PicState::Ready(_) | PicState::Animated(_)) => {
+                        let now = self.now;
+                        let t = match self.files.get(&f.id) {
+                            Some(PicState::Animated(a)) => {
+                                let (t, wait) = a.at(now);
+                                ui.ctx().request_repaint_after(wait);
+                                t
+                            }
+                            Some(PicState::Ready(t)) => t,
+                            _ => return,
+                        };
+                        let natural = t.resolution_vec2();
+                        // fit the window, enlarging a small picture by at most 2x
+                        let scale = ((screen.x * 0.8) / natural.x.max(1.0)).min((screen.y * 0.75) / natural.y.max(1.0)).clamp(0.01, 2.0);
+                        ui.add(egui::Image::new((t.id(), natural)).fit_to_exact_size(natural * scale).corner_radius(8));
+                        ui.label(RichText::new(format!("{} ({})", clean_name(&f.name), media::human_size(f.size))).color(pal().muted));
+                    }
+                    Some(PicState::Missing) => {
+                        ui.label(RichText::new("This picture could not be loaded.").color(pal().muted));
+                    }
+                    _ => {
+                        ui.label(RichText::new("Loading picture…").color(pal().muted));
+                    }
                 }
-                Some(PicState::Missing) => {
-                    ui.label(RichText::new("This picture could not be loaded.").color(pal().muted));
-                }
-                _ => {
-                    ui.label(RichText::new("Loading picture…").color(pal().muted));
-                }
+                ui.horizontal(|ui| {
+                    if ui.button("Save").on_hover_text("Save to your Downloads folder").clicked() {
+                        act = Some(false);
+                    }
+                    if files::can_open(&f.name) && ui.button("Open").on_hover_text("Open with the program your system uses for it").clicked() {
+                        act = Some(true);
+                    }
+                });
+                (show, dismiss) = files::note_row(&self.fl.note, ui);
             });
+        if let Some(open) = act {
+            self.file_action(&f.id, &f.name, open);
+        }
+        self.note_clicks(show, dismiss);
         if resp.should_close() {
             self.viewer = None;
         }
@@ -2767,7 +2846,7 @@ impl App {
 
     /// Any window or picker over the message list (not the YouTube player window itself).
     fn other_windows(&self) -> bool {
-        self.link_ask.is_some() || self.switcher.is_some() || self.viewer.is_some() || self.confirm_delete.is_some() || self.picker.is_some() || self.search.is_some() || self.chan_modal() || self.player.is_some() || self.pins_modal() || self.threads_modal() || self.profile_modal() || self.notif_modal() || self.settings_modal()
+        self.link_ask.is_some() || self.switcher.is_some() || self.viewer.is_some() || self.confirm_delete.is_some() || self.picker.is_some() || self.search.is_some() || self.chan_modal() || self.player.is_some() || self.pins_modal() || self.files_modal() || self.threads_modal() || self.profile_modal() || self.notif_modal() || self.settings_modal()
     }
 
     /// Clicks on YouTube cards: play in place in the list, open the player window ("Larger", or a card outside the main list), stop.
@@ -2986,6 +3065,8 @@ impl App {
         self.profile = ProfileState::default();
         self.details = None;
         self.pins.close_lists();
+        self.fl.close();
+        self.fl.note = None;
         if self.jump.take().is_some() && self.status.ends_with('…') {
             self.status.clear();
         }
@@ -3081,6 +3162,8 @@ impl App {
         self.picker = None;
         self.details = None;
         self.pins.close_lists();
+        self.fl.close();
+        self.fl.note = None;
         self.counted_replies.clear();
         self.comp = None;
         if let Some(cur) = self.current.take() {
@@ -3976,6 +4059,8 @@ impl App {
                 Evt::PinResult { id, pin, error } => self.on_pin_result(id, pin, error),
                 Evt::FlagResult { id, on, error } => self.on_flag_result(id, on, error),
                 Evt::PinnedList { channel, result } => self.on_pinned_list(channel, result),
+                Evt::Saved { id, name, open, result } => self.on_saved(id, name, open, result),
+                Evt::ChannelFiles { channel, page, result } => self.on_channel_files(channel, page, result),
                 Evt::SavedList { team, result } => self.on_saved_list(team, result),
                 Evt::Flags(r) => self.on_flags(r),
                 Evt::ThreadsList { team, seq, before, result } => self.on_threads_list(team, seq, before, result),
@@ -4131,6 +4216,7 @@ impl eframe::App for App {
     }
 
     fn on_exit(&mut self) {
+        self.clean_open_dir();
         self.sync_drafts();
         self.flush_remembered(true); // the last channel change may still be waiting for its write
     }
@@ -4176,7 +4262,7 @@ impl App {
         if !self.logged_in {
             return self.login_screen(ui);
         }
-        let other_modal = self.link_ask.is_some() || self.picker.is_some() || self.viewer.is_some() || self.confirm_delete.is_some() || self.chan_modal() || self.player.is_some() || self.yt.is_some() || self.pins_modal() || self.threads_modal() || self.profile_modal() || self.notif_modal() || self.settings_modal();
+        let other_modal = self.link_ask.is_some() || self.picker.is_some() || self.viewer.is_some() || self.confirm_delete.is_some() || self.chan_modal() || self.player.is_some() || self.yt.is_some() || self.pins_modal() || self.files_modal() || self.threads_modal() || self.profile_modal() || self.notif_modal() || self.settings_modal();
         if (self.settings_modal() || (!other_modal && self.switcher.is_none() && self.search.is_none())) && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Comma)) {
             self.settings_open = if self.settings_open.is_some() { None } else { Some(settings::Tab::default()) };
         }
@@ -4219,6 +4305,7 @@ impl App {
         let mut toggle_alerts = false;
         let mut open_chans = false;
         let mut open_pinned = false;
+        let mut open_files = false;
         let mut open_details = false;
         let mut open_saved = false;
         let mut open_threads = false;
@@ -4463,7 +4550,7 @@ impl App {
         let follow_now = self.thread.as_ref().and_then(|t| self.threads.follow_label(&t.root));
         let mut load_older = false;
         let mut reply: Option<(String, String, String)> = None;
-        let sw_open = self.link_ask.is_some() || self.switcher.is_some() || self.viewer.is_some() || self.confirm_delete.is_some() || self.picker.is_some() || self.search.is_some() || self.chan_modal() || self.player.is_some() || self.yt.is_some() || self.pins_modal() || self.threads_modal() || self.profile_modal() || self.notif_modal() || self.settings_modal();
+        let sw_open = self.link_ask.is_some() || self.switcher.is_some() || self.viewer.is_some() || self.confirm_delete.is_some() || self.picker.is_some() || self.search.is_some() || self.chan_modal() || self.player.is_some() || self.yt.is_some() || self.pins_modal() || self.files_modal() || self.threads_modal() || self.profile_modal() || self.notif_modal() || self.settings_modal();
         let any_modal = sw_open;
         let me_id = self.my_id().to_string();
         let chan_label = self.thread.as_ref().and_then(|th| self.channels.iter().find(|c| c.id == th.channel)).map(|c| format!("# {}", self.label(c))).unwrap_or_default();
@@ -4557,6 +4644,9 @@ impl App {
                         if cur.is_some() && ui.button("Pinned").on_hover_text("Pinned messages in this channel").clicked() {
                             open_pinned = true;
                         }
+                        if cur.is_some() && ui.button("Files").on_hover_text("Files shared in this channel").clicked() {
+                            open_files = true;
+                        }
                         // the header (else the purpose) takes the room that is left, on one line
                         ui.allocate_ui_with_layout(vec2(ui.available_width(), 20.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
                             ui.add(egui::Label::new(RichText::new(&purpose).size(13.0).color(pal().faint)).truncate());
@@ -4595,6 +4685,7 @@ impl App {
                 ui.ctx().request_repaint_after(std::time::Duration::from_secs(1)); // so the line goes away by itself
             }
             self.notice_ui(ui);
+            self.file_note_ui(ui);
             let mut accept: Option<usize> = None;
             if !any_modal && let Some(c) = self.comp.as_ref() {
                 for (n, (_, label)) in c.items.iter().enumerate() {
@@ -4757,7 +4848,7 @@ impl App {
                 ui.centered_and_justified(|ui| ui.label(RichText::new("Pick a channel to start").size(18.0).color(pal().muted)));
                 return;
             }
-            let view = PostView { twelve: self.settings.is_12h(&self.lang), always_time: self.settings.always_timestamps, names: &self.names, me: self.me.as_ref().map_or("", |m| m.id.as_str()), md: &self.md, prepared: &self.prepared, known: &self.known, known_gen: self.known_gen, guard: &self.guard, avatars: &self.avatars, want_avatars: &self.want_avatars, files: &self.files, want_files: &self.want_files, now: self.now, video_len: &self.video_len, video_ok: self.video_ok, seen_files: &self.seen_files, previews: &self.preview_ok, custom: &self.custom, editing: &self.editing, flags: &self.pins.flags, recent: &self.recent_top, modal_open: self.link_ask.is_some() || self.switcher.is_some() || self.viewer.is_some() || self.confirm_delete.is_some() || self.picker.is_some() || self.search.is_some() || self.chan_modal() || self.pins_modal() || self.profile_modal() || self.threads_modal() || self.notif_modal() || self.settings_modal() || self.player.is_some() || self.yt.is_some(), permalink: permalink::parts(&self.server, self.teams.get(self.team)), reveal: self.jump.as_ref().and_then(|j| j.mark(self.now)), inline_ok: true, inline: slot.as_ref() };
+            let view = PostView { twelve: self.settings.is_12h(&self.lang), always_time: self.settings.always_timestamps, names: &self.names, me: self.me.as_ref().map_or("", |m| m.id.as_str()), md: &self.md, prepared: &self.prepared, known: &self.known, known_gen: self.known_gen, guard: &self.guard, avatars: &self.avatars, want_avatars: &self.want_avatars, files: &self.files, want_files: &self.want_files, now: self.now, video_len: &self.video_len, video_ok: self.video_ok, seen_files: &self.seen_files, previews: &self.preview_ok, custom: &self.custom, editing: &self.editing, flags: &self.pins.flags, recent: &self.recent_top, modal_open: self.link_ask.is_some() || self.switcher.is_some() || self.viewer.is_some() || self.confirm_delete.is_some() || self.picker.is_some() || self.search.is_some() || self.chan_modal() || self.pins_modal() || self.files_modal() || self.profile_modal() || self.threads_modal() || self.notif_modal() || self.settings_modal() || self.player.is_some() || self.yt.is_some(), permalink: permalink::parts(&self.server, self.teams.get(self.team)), reveal: self.jump.as_ref().and_then(|j| j.mark(self.now)), inline_ok: true, inline: slot.as_ref() };
             let me_line = self.my_id().to_string();
             let line = self.unread_state.line;
             let shown = channel_posts(&self.posts);
@@ -4845,6 +4936,9 @@ impl App {
             }
             if a.video.is_some() {
                 play_video = a.video;
+            }
+            if let Some((id, name, open)) = a.file {
+                self.file_action(&id, &name, open);
             }
             if let Some((id, text)) = a.edit_start {
                 self.begin_edit(id, text);
@@ -4980,6 +5074,9 @@ impl App {
         if open_details {
             self.open_details();
         }
+        if open_files {
+            self.open_files();
+        }
         if open_pinned {
             self.open_pinned();
         }
@@ -5023,6 +5120,7 @@ impl App {
         self.chans_ui(ui);
         self.details_ui(ui);
         self.pins_ui(ui);
+        self.files_ui(ui);
         self.threads_ui(ui);
         self.profile_ui(ui);
     }
