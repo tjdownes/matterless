@@ -318,9 +318,26 @@ impl Client {
         oldest_first(&r.body_mut().read_to_string()?)
     }
 
-    /// `root` is the thread's root post id, or "" for a new top-level post.
-    pub fn send(&self, channel: &str, root: &str, message: &str) -> R<Post> {
-        self.post("/posts", json!({"channel_id": channel, "root_id": root, "message": message}))
+    /// `root` is the thread's root post id, or "" for a new top-level post. `file_ids` are files already uploaded to this channel.
+    pub fn send(&self, channel: &str, root: &str, message: &str, file_ids: &[String]) -> R<Post> {
+        self.post("/posts", json!({"channel_id": channel, "root_id": root, "message": message, "file_ids": file_ids}))
+    }
+
+    /// Upload one file to a channel (the raw-body form of `POST /files`) and return its id. The caller has checked the size.
+    pub fn upload(&self, channel: &str, name: &str, bytes: Vec<u8>) -> R<String> {
+        let url = url::Url::parse_with_params(&format!("{}/api/v4/files", self.base), [("channel_id", safe_id(channel)?), ("filename", name)])?;
+        let r = self
+            .agent
+            .post(url.as_str())
+            .config()
+            .timeout_global(Some(Duration::from_secs(600)))
+            .http_status_as_error(false)
+            .build()
+            .header("Authorization", format!("Bearer {}", self.token))
+            .header("Content-Type", "application/octet-stream")
+            .send(&bytes[..])?;
+        let v: Value = Self::explain(r)?.body_mut().read_json()?;
+        v["file_infos"][0]["id"].as_str().filter(|id| safe_id(id).is_ok()).map(str::to_string).ok_or_else(|| "the server did not accept the file".into())
     }
 
     /// The root post and all its replies, oldest first.
