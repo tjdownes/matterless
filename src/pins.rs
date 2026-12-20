@@ -5,6 +5,7 @@
 //! module is a child of the crate root, so it can reach `App`'s private fields).
 
 use super::*;
+use crate::{posts::thread_root, view_of};
 use crate::savedlist::{self, Age, Filters, KEEP_MAX, PAGE, QUERY_CHARS, Sort};
 
 /// The first line of a message for a list: at most 400 characters read, whitespace collapsed, cleaned, 160 characters shown. Never markdown.
@@ -337,7 +338,7 @@ impl App {
 
     /// The view the messages are drawn with (the same as the main list, without in-place video and with the keys left to the window).
     fn list_view(&self) -> PostView<'_> {
-        PostView { twelve: self.settings.is_12h(&self.lang), always_time: self.settings.always_timestamps, names: &self.names, me: self.me.as_ref().map_or("", |m| m.id.as_str()), md: &self.md, prepared: &self.prepared, known: &self.known, known_gen: self.known_gen, guard: &self.guard, avatars: &self.avatars, want_avatars: &self.want_avatars, files: &self.files, want_files: &self.want_files, now: self.now, video_len: &self.video_len, video_ok: self.video_ok, seen_files: &self.seen_files, previews: &self.preview_ok, custom: &self.custom, editing: &self.editing, flags: &self.pins.flags, recent: &self.recent_top, modal_open: true, permalink: permalink::parts(&self.server, self.teams.get(self.team)), reveal: None, inline_ok: false, inline: None }
+        view_of!(self, true, false, None)
     }
 
     /// Draw the pinned and saved windows. Returns the picture and the video a click asked to open (the caller shows them above this window).

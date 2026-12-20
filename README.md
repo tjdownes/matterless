@@ -40,6 +40,9 @@ cargo clippy    # lints
 | `src/main.rs` | The window: layout, theme, event loop |
 | `src/worker.rs` | The worker side: the REST worker thread (ordered commands inline), the bounded background pool for slow calls (`bg`), the signed-in session, and `handle` (one `Cmd` in, `Evt`s out) |
 | `src/mediathreads.rs` | The picture, emoji and video threads of a session: one queue per kind, fetch with one retry, panic-safe decode |
+| `src/post_view.rs` | Drawing a message: `PostView` (what the list and the thread panel hand over), `draw_post`, reaction chips, attachments, the hover quick bar, and the display cleaning of names |
+| `src/sidebar.rs` | The sidebar: `sidebar_row` with its lead picture or icon and presence dot, section titles, the order of the four lists (`sidebar_lists`), which folded channels stay hidden |
+| `src/widgets.rs` | Small shared widgets: the user's picture or coloured initials, day dividers, the labelled text field |
 | `src/posts.rs` | Pure helpers on post lists: merge fetched and live posts, apply live edits, deletes, reactions and replies, reaction tracking |
 | `src/proto.rs` | The messages between threads: `Cmd` (UI to worker), `Evt` (worker and WebSocket to UI), `Key` (a picture to fetch) |
 | `src/api.rs` | Mattermost REST and WebSocket client, data types |
