@@ -4,6 +4,9 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+### Transitions (spec 070)
+- Subtle fades: the login and main screens, the message list when you switch channel or team, the thread panel, and dialogs and menus (egui's fade, now 160 ms); the category arrow turns when it folds. Nothing repaints unless a transition is running. New setting Display > **Reduce motion** (off by default) makes all of it instant. Also: dialogs fade their backdrop in and rise 8 px, category folding (including Favorites, Channels and Direct messages) animates the rows' height, the splash fades into the main screen, new attachment cards and command notices fade in, a single new message at the bottom fades in, and sidebar rows and the top icons fade their hover highlight.
+
 ### No login flash at start-up (spec 068)
 - Fixed: with a saved sign-in the login form was drawn from the first frame until the sign-in finished. Now a splash (logo, "Signing in to <server>…", spinner) covers the keychain read, the resume and the wait for the first channel list (at most 10 seconds). After 3 seconds a "Use a different account" link appears. A rejected server shows the login form with the usual message; an unreachable one (no connection, or a 502/503/504 style gateway error; or no answer within 20 seconds of asking) shows "Could not reach <server>", any other failure "Could not sign in to <server>", and both keep the saved sign-in. A keychain that does not answer in 20 seconds shows the form with a note about it. Each sign-in step now gives up after 10 seconds (was 30), so a hung restore cannot hold up a new login for long. Giving up on a restore never revokes the saved token, and its late answers cannot affect a new login. First run, or "Stay signed in" off, shows the form at once.
 - The keychain is read off the thread that paints, and the saved theme is applied before the first frame (no white flash for dark theme).

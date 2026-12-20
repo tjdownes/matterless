@@ -23,6 +23,7 @@ mod favorites;
 mod files;
 mod markdown;
 mod media;
+mod motion;
 mod mediathreads;
 mod notify;
 mod settings;
@@ -521,6 +522,8 @@ struct App {
     want_avatars: std::cell::RefCell<Vec<String>>,
     /// Heights of message rows from the last frame, so rows far off screen are skipped instead of laid out.
     row_heights: HashMap<String, f32>,
+    /// The one post that just arrived at the bottom, for its fade-in (`motion::Fresh`).
+    fresh: motion::Fresh,
     row_width: f32,
     /// Live connection attempts in a row that failed; the banner shows from `desktop::FAILS_BEFORE_BANNER` on.
     ws_fails: u32,
@@ -858,6 +861,7 @@ impl App {
             frame: 0,
             want_avatars: Default::default(),
             row_heights: HashMap::new(),
+            fresh: motion::Fresh::default(),
             row_width: 0.0,
             ws_fails: 0,
             announce: Default::default(),
@@ -1138,7 +1142,7 @@ impl App {
     fn show_delete_confirm(&mut self, ui: &mut egui::Ui) {
         let Some(id) = self.confirm_delete.clone() else { return };
         let mut decision = None;
-        let resp = egui::Modal::new(ui.make_persistent_id("confirm_delete"))
+        let resp = crate::motion::modal(ui.ctx(), ui.make_persistent_id("confirm_delete"))
             .frame(egui::Frame::new().fill(pal().panel).stroke(Stroke::new(1.0, pal().border)).corner_radius(12).inner_margin(Margin::same(16)))
             .show(ui.ctx(), |ui| {
                 ui.label(RichText::new("Delete this message?").strong().size(16.0));
@@ -1173,7 +1177,7 @@ impl App {
         let Some(f) = self.viewer.clone() else { return };
         let screen = ui.ctx().content_rect().size();
         let (mut act, mut show, mut dismiss): (Option<bool>, bool, bool) = (None, false, false);
-        let resp = egui::Modal::new(ui.make_persistent_id("picture_viewer"))
+        let resp = crate::motion::modal(ui.ctx(), ui.make_persistent_id("picture_viewer"))
             .frame(egui::Frame::new().fill(pal().panel).stroke(Stroke::new(1.0, pal().border)).corner_radius(12).inner_margin(Margin::same(12)))
             .show(ui.ctx(), |ui| {
                 match self.files.get(&f.id) {
@@ -1584,6 +1588,7 @@ impl App {
         }
         self.preview[1] = false;
         if let Some(th) = self.thread.take() {
+            motion::reset(&self.ctx, egui::Id::NULL.with("m_thread"));
             if !th.attachments.is_empty() {
                 self.thread_attach.insert(th.root.clone(), th.attachments);
             }
@@ -1761,7 +1766,7 @@ impl App {
         let mut chip_pick: Option<String> = None;
         let mut clear_recent = false;
         let mut more = false;
-        let resp = egui::Modal::new(ui.make_persistent_id("post-search"))
+        let resp = crate::motion::modal(ui.ctx(), ui.make_persistent_id("post-search"))
             .frame(egui::Frame::new().fill(pal().panel).stroke(Stroke::new(1.0, pal().border_strong)).corner_radius(12).inner_margin(Margin::same(8)))
             .show(ui.ctx(), |ui| {
                 ui.set_width(620.0);
@@ -1924,7 +1929,7 @@ impl App {
         sw.sel = sw.sel.min(rows.len().saturating_sub(1));
         let mut chosen = enter.then(|| rows.get(sw.sel).copied()).flatten();
 
-        let resp = egui::Modal::new(ui.make_persistent_id("switcher"))
+        let resp = crate::motion::modal(ui.ctx(), ui.make_persistent_id("switcher"))
             .frame(egui::Frame::new().fill(pal().panel).stroke(Stroke::new(1.0, pal().border_strong)).corner_radius(12).inner_margin(Margin::same(8)))
             .show(ui.ctx(), |ui| {
                 ui.set_width(520.0);
@@ -3079,6 +3084,11 @@ impl App {
         }
         settings::set_light(ui.ctx().theme() == egui::Theme::Light);
         settings::set_still(self.settings.still_images);
+        motion::set_reduced(self.settings.reduce_motion);
+        motion::apply_style(ui.ctx());
+        // The screen being shown fades in when it changes (splash -> main, login <-> main).
+        let screen = if self.boot.splash() { 0 } else if !self.logged_in { 1 } else { 2 };
+        ui.multiply_opacity(motion::enter(ui.ctx(), egui::Id::NULL.with("m_screen"), screen, motion::SLOW));
         settings::set_view(&self.settings);
         embeds::set_direct_auto(!self.settings.ask_before_direct_pictures);
         // The setting is the only zoom (egui's Cmd+/- zoom is off, see `setup`), so it is compared with what egui has, not with the last choice.
@@ -3252,21 +3262,20 @@ impl App {
                         if list.is_empty() && (title == "Unreads" || title == "Favorites") {
                             continue;
                         }
+                        let mut open_t = 1.0;
                         if bit == 0 {
                             section(ui, title); // every channel here is unread, so there is nothing to fold
                         } else {
                             let folded = self.settings.fold_mask & bit != 0;
                             let mentions: i64 = list.iter().filter_map(|(_, c)| self.unread.get(&c.id)).map(|u| u.1).sum();
-                            if categories::cat_header(ui, title, folded, mentions).on_hover_text("Click, or press Enter or Space, to fold or unfold").clicked() {
+                            let (r, t) = categories::cat_header_t(ui, title, folded, mentions);
+                            open_t = t;
+                            if r.on_hover_text("Click, or press Enter or Space, to fold or unfold").clicked() {
                                 fold_toggled = Some(bit);
                             }
                         }
-                        for (l, c) in list {
-                            if self.fold_hides(bit, &c.id) {
-                                continue;
-                            }
-                            self.chan_row(ui, l, c, None, &mut acts);
-                        }
+                        let current = self.current.as_deref();
+                        categories::fold_list(ui, egui::Id::NULL.with(("fold", bit)), open_t, list, |(_, c)| bit == 0 || self.unread.contains_key(&c.id) || current == Some(&c.id), |(_, c)| &c.id, |ui, (l, c)| self.chan_row(ui, l, c, None, &mut acts));
                     }
 
                 }
@@ -3463,6 +3472,7 @@ impl App {
         let chan_label = self.thread.as_ref().and_then(|th| self.channels.iter().find(|c| c.id == th.channel)).map(|c| format!("# {}", self.label(c))).unwrap_or_default();
         if let Some(th) = self.thread.as_mut() {
             egui::Panel::right("thread").exact_size(380.0).resizable(false).frame(egui::Frame::new().fill(pal().panel)).show(ui, |ui| {
+                ui.multiply_opacity(motion::enter_with(ui.ctx(), egui::Id::NULL.with("m_thread"), motion::key(&th.root), motion::BASE, true));
                 let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 56.0), Sense::hover());
                 ui.painter().text(rect.left_center() + vec2(18.0, -9.0), Align2::LEFT_CENTER, "Thread", FontId::proportional(15.0), pal().text);
                 ui.painter().text(rect.left_center() + vec2(18.0, 9.0), Align2::LEFT_CENTER, &chan_label, FontId::proportional(12.0), pal().faint);
@@ -3786,6 +3796,8 @@ impl App {
                 self.row_heights.clear(); // the line is part of its row's height: cached heights are wrong once it moves
                 self.unread_state.line_id = line_id;
             }
+            // Switching channel fades the list in (opacity only: no layout moves, so the unread jump and stick-to-bottom are untouched).
+            ui.multiply_opacity(motion::enter(ui.ctx(), egui::Id::NULL.with("m_chan"), motion::key(&(&self.current, !self.posts.is_empty())), motion::SWITCH));
             let scroll = egui::ScrollArea::vertical().id_salt("channel_scroll").stick_to_bottom(true).auto_shrink(false).show(ui, |ui| {
                 if self.more_history {
                     ui.vertical_centered(|ui| {
@@ -3804,6 +3816,8 @@ impl App {
                     self.row_width = ui.available_width();
                 }
                 let scroll_to = self.jump.as_ref().and_then(|j| j.scroll(self.now));
+                let ids = (shown.last().map(|p| p.id.as_str()), shown.len().checked_sub(2).map(|i| shown[i].id.as_str()));
+                self.fresh.see(self.current.as_deref().unwrap_or(""), ids.0, ids.1, ui.input(|i| i.time));
                 for (n, p) in shown.iter().copied().enumerate() {
                     let row_top = ui.cursor().top();
                     if let Some(&h) = self.row_heights.get(&p.id)
@@ -3830,7 +3844,10 @@ impl App {
                     }
                     let grouped = !new_day && !(line_at == Some(n)) && prev.is_some_and(|q| q.user_id == p.user_id && p.create_at.saturating_sub(q.create_at) < 300_000);
                     // a stable id per post, so widget state (code-block scrolling, copy buttons) does not shift when rows are culled
+                    let (open, fade) = (ui.opacity(), self.fresh.alpha(ui.ctx(), &p.id, ui.input(|i| i.time)));
+                    ui.set_opacity(open * fade);
                     actions.push(ui.push_id(&p.id, |ui| draw_post(ui, p, grouped, &view, &mut ask, true)).inner);
+                    ui.set_opacity(open);
                     ui.add_space(self.settings.density.gap(grouped, 14.0));
                     self.row_heights.insert(p.id.clone(), ui.cursor().top() - row_top);
                     if scroll_to == Some(p.id.as_str()) {

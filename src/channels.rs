@@ -418,7 +418,7 @@ impl App {
         let mut act: Option<ChanAct> = None;
         let mut join_id = String::new();
         let (mut ask_restore, mut cancel_restore) = (None::<String>, false);
-        let resp = egui::Modal::new(ui.make_persistent_id("chans"))
+        let resp = crate::motion::modal(ui.ctx(), ui.make_persistent_id("chans"))
             .frame(egui::Frame::new().fill(pal().panel).stroke(Stroke::new(1.0, pal().border_strong)).corner_radius(12).inner_margin(Margin::same(12)))
             .show(ui.ctx(), |ui| {
                 ui.set_width(560.0);
@@ -611,7 +611,7 @@ impl App {
         let team = self.team_id().map(str::to_string);
         let mut go = false;
         let mut cancel = false;
-        let resp = egui::Modal::new(ui.make_persistent_id("confirm_chan"))
+        let resp = crate::motion::modal(ui.ctx(), ui.make_persistent_id("confirm_chan"))
             .frame(egui::Frame::new().fill(pal().panel).stroke(Stroke::new(1.0, pal().border)).corner_radius(12).inner_margin(Margin::same(16)))
             .show(ui.ctx(), |ui| {
                 ui.set_width(420.0);
