@@ -201,6 +201,17 @@ Smaller items left out: 6 (clippy-clean, only naming and long-line items).
 - **No `TODO`/`FIXME` in the tree** and no `thread::spawn` sprawl any more (24 sites, 7 in `video.rs` for the player).
 - **Vendored crate** is small (3,086 lines, one patch, licences kept, documented in `Cargo.toml`): cost is only watching upstream.
 
+## Update: main_ui and drain split (mtl-zmt.8, .9, .10 in part)
+
+`main.rs` is now 3,406 lines (was 5,424). `main_ui` is 29 lines (clippy: 1,310 lines, cognitive complexity 128 before) and calls one method per
+panel (`src/ui_*.rs`, longest 164 lines: the message list, `center_panel`); what flows between panels is one `FrameActs`. `drain` is 88 lines
+(clippy: 642 lines, complexity 108 before) over handlers in `src/drain_*.rs` (longest about 50 lines). No function in the new files has a
+cognitive complexity above 25. `SendState` and `BurnState` group 7 of the `App` fields; the media caches, composer and search groups are
+still to do (mtl-zmt.10 stays open). The mtl-3pp.3 question is answered by a test: the gate and the worker's gated channel already drop a
+late answer of an ended session, so no fix was needed. Proof of identity: every demo scene (51, dark and light) renders byte-identical before
+and after each commit (rendered back to back with the old binary, because the pictures depend on the wall clock; `splash` is animated and
+not compared), the four `perf_*` benchmarks are within noise, 636 tests (2 new) and clippy are clean.
+
 ## Next concrete refactor steps (epic mtl-zmt)
 
 Done: .1 posts, .2 proto, .3 worker, .4 post_view, .5 widgets. `main.rs` is 5,034 lines (4,572 without tests). Left, in this order:
