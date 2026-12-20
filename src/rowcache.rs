@@ -16,6 +16,9 @@ pub const MARGIN: f32 = 400.0;
 /// The same while the width is changing (a window drag): only what is nearly visible is measured.
 pub const MARGIN_RESIZING: f32 = 120.0;
 
+/// The kind of an estimate that is really an old measurement (not learned from).
+const EDITED: usize = usize::MAX;
+
 #[derive(Default)]
 pub struct Heights {
     map: HashMap<String, f32>,
@@ -24,6 +27,13 @@ pub struct Heights {
     all: bool,
     /// Rows laid out (not culled) since the last `begin`; the regression test and the benchmark read it.
     pub laid: usize,
+    /// Rows laid out since the start, over every pass of every frame (the cold-frame test counts the first frame's work).
+    pub total: usize,
+    /// Estimates (kind, raw points, points used) of rows not measured yet. A row keeps the estimate it first got, so the space of the gaps above the view
+    /// does not change from frame to frame as more is learned; cleared when the width moves.
+    est: HashMap<String, (usize, f32, f32)>,
+    /// Per row kind (bits: grouped, files, code block, table, link preview, reactions): (measured, estimated) points and the count of rows learned from, so an estimate follows what this channel's rows really are.
+    learned: HashMap<usize, (f32, f32, u32)>,
 }
 
 impl Heights {
@@ -32,14 +42,38 @@ impl Heights {
         self.laid = 0;
         self.all = keep_all;
         let moved = (width - self.width).abs() > 1.0;
+        if moved {
+            self.est.clear(); // wrapping changed
+        }
         self.width = width;
         moved
     }
 
-    /// `Some(height)` when the row at `top` is far enough outside `clip` to be replaced by a gap of that height.
-    pub fn gap(&self, id: &str, top: f32, clip: egui::Rect, margin: f32) -> Option<f32> {
-        let h = *self.map.get(id)?;
-        (!self.all && (top + h < clip.top() - margin || top > clip.bottom() + margin)).then_some(h)
+    /// The measured height of a row, else its estimate (`raw` gives the kind and the raw estimate, scaled by what rows of that kind measured so far).
+    pub fn height(&mut self, id: &str, raw: impl FnOnce() -> (usize, f32)) -> f32 {
+        if let Some(h) = self.map.get(id) {
+            return *h;
+        }
+        if let Some(v) = self.est.get(id) {
+            return v.2;
+        }
+        let (kind, e) = raw();
+        let (real, guess, n) = self.learned.get(&kind).copied().unwrap_or_default();
+        let used = e * if n >= 3 && guess > 0.0 { (real / guess).clamp(0.5, 3.0) } else { 1.0 };
+        self.est.insert(id.to_string(), (kind, e, used));
+        used
+    }
+
+    /// Is a row of height `h` at `top` far enough outside `clip` to be replaced by a gap?
+    pub fn culled(&self, h: f32, top: f32, clip: egui::Rect, margin: f32) -> bool {
+        !self.all && (top + h < clip.top() - margin || top > clip.bottom() + margin)
+    }
+
+    /// `Some(height)` when the row at `top` is replaced by a gap: its measured height, or its estimate when it never was measured (so the
+    /// first frame of a channel does not lay out every row).
+    pub fn gap(&mut self, id: &str, top: f32, clip: egui::Rect, margin: f32, raw: impl FnOnce() -> (usize, f32)) -> Option<f32> {
+        let h = self.height(id, raw);
+        self.culled(h, top, clip, margin).then_some(h)
     }
 
     #[cfg(test)]
@@ -49,17 +83,65 @@ impl Heights {
 
     pub fn insert(&mut self, id: String, h: f32) {
         self.laid += 1;
+        self.total += 1;
+        if let Some((kind, e, _)) = self.est.remove(&id).filter(|v| v.0 != EDITED) {
+            let l = self.learned.entry(kind).or_default();
+            *l = (l.0 + h, l.1 + e, l.2 + 1);
+        }
         self.map.insert(id, h);
     }
 
+    /// Forget a row's height because its content changed. The old height stays as its estimate until it is measured again, so the rows above
+    /// the view that change do not make everything below jump by the difference between a guess and the old height.
     pub fn remove(&mut self, id: &str) {
-        self.map.remove(id);
+        self.est.remove(id);
+        if let Some(h) = self.map.remove(id) {
+            self.est.insert(id.to_string(), (EDITED, h, h));
+        }
+    }
+
+    /// Nothing measured yet: a channel or thread just opened.
+    pub fn is_empty(&self) -> bool {
+        self.map.is_empty()
     }
 
     pub fn clear(&mut self) {
         self.map.clear();
+        self.est.clear();
+        self.learned.clear();
         self.width = 0.0;
     }
+}
+
+/// A row's height before anyone measured it, in points, and its kind (see `Heights::learned`): from its text, attachments and whether it
+/// opens a group (a row of the same author within 5 minutes has no avatar and header). It leans low on purpose: the window of rows laid
+/// out from the bottom of a cold list is chosen by these numbers, and rows that are taller than their estimate only cover more.
+pub fn raw(p: &crate::api::Post, prev: Option<&crate::api::Post>, width: f32) -> (usize, f32) {
+    let (kind, e) = raw_guess(p, prev, width);
+    #[cfg(test)]
+    let e = e * TEST_SCALE.with(std::cell::Cell::get); // a test makes every estimate too high or too low
+    (kind, e)
+}
+
+#[cfg(test)]
+thread_local!(pub static TEST_SCALE: std::cell::Cell<f32> = const { std::cell::Cell::new(1.0) });
+
+fn raw_guess(p: &crate::api::Post, prev: Option<&crate::api::Post>, width: f32) -> (usize, f32) {
+    let grouped = prev.is_some_and(|q| q.user_id == p.user_id && p.create_at.saturating_sub(q.create_at) < 300_000);
+    let per_line = (width / 7.0).max(20.0) as usize; // characters per wrapped line (a glyph is 7 points or more)
+    let lines = p.message.split('\n').map(|l| l.chars().count().div_ceil(per_line).max(1)).sum::<usize>().min(100);
+    let m = &p.metadata;
+    let kind = usize::from(grouped) | usize::from(!m.files.is_empty()) << 1 | usize::from(p.message.contains("```")) << 2
+        | usize::from(p.message.starts_with('|') || p.message.contains("\n|")) << 3 | usize::from(!m.embeds.is_empty()) << 4 | usize::from(!m.reactions.is_empty()) << 5;
+    (kind, if grouped { 4.0 } else { 30.0 } + 17.0 * lines as f32 + 40.0 * m.files.len() as f32)
+}
+
+/// The window a cold list that sticks to the bottom lays out: the last `clip.height()` points of the estimated content, so the newest
+/// rows come first. `top` is where the first row starts.
+pub fn bottom_window<'a>(clip: egui::Rect, top: f32, posts: impl Iterator<Item = &'a crate::api::Post>, width: f32) -> egui::Rect {
+    let mut prev = None;
+    let total: f32 = posts.map(|p| { let e = raw(p, prev, width).1; prev = Some(p); e }).sum();
+    egui::Rect::from_min_size(egui::pos2(clip.left(), top + total - clip.height()), clip.size())
 }
 
 /// Keeps the first visible row where it is when rows above it change height (a stale estimate was replaced by a measurement).
@@ -96,12 +178,13 @@ mod tests {
     fn gap_only_outside_margin_and_only_when_measured() {
         let clip = egui::Rect::from_min_max(egui::pos2(0.0, 1000.0), egui::pos2(100.0, 1600.0));
         let mut h = Heights::default();
-        assert_eq!(h.gap("a", 0.0, clip, MARGIN), None, "unmeasured rows are laid out");
+        assert_eq!(h.gap("a", 0.0, clip, MARGIN, || (0, 50.0)), Some(50.0), "unmeasured rows far from the view are an estimate");
+        assert_eq!(h.gap("a", 900.0, clip, MARGIN, || (0, 50.0)), None, "unmeasured rows near the view are laid out");
         h.insert("a".into(), 50.0);
-        assert_eq!(h.gap("a", 0.0, clip, MARGIN), Some(50.0));
-        assert_eq!(h.gap("a", 700.0, clip, MARGIN), None, "within the margin above the view");
-        assert_eq!(h.gap("a", 2100.0, clip, MARGIN), Some(50.0));
-        assert_eq!(h.gap("a", 2100.0, clip, 600.0), None);
+        assert_eq!(h.gap("a", 0.0, clip, MARGIN, || (0, 99.0)), Some(50.0));
+        assert_eq!(h.gap("a", 700.0, clip, MARGIN, || (0, 99.0)), None, "within the margin above the view");
+        assert_eq!(h.gap("a", 2100.0, clip, MARGIN, || (0, 99.0)), Some(50.0));
+        assert_eq!(h.gap("a", 2100.0, clip, 600.0, || (0, 99.0)), None);
     }
 
     #[test]
@@ -110,7 +193,7 @@ mod tests {
         let mut h = Heights::default();
         h.begin(800.0, true);
         h.insert("a".into(), 50.0);
-        assert_eq!(h.gap("a", 5000.0, clip, MARGIN), None);
+        assert_eq!(h.gap("a", 5000.0, clip, MARGIN, || (0, 99.0)), None);
     }
 
     #[test]
@@ -122,6 +205,17 @@ mod tests {
         assert!(h.begin(700.0, false));
         assert_eq!(h.get("a"), Some(50.0));
         assert_eq!(h.laid, 0, "the counter restarts each frame");
+    }
+
+    #[test]
+    fn an_edited_row_keeps_its_old_height_until_measured() {
+        let mut h = Heights::default();
+        h.insert("a".into(), 80.0);
+        h.remove("a");
+        assert_eq!(h.height("a", || (0, 20.0)), 80.0);
+        h.insert("a".into(), 95.0);
+        assert_eq!(h.height("a", || (0, 20.0)), 95.0);
+        assert!(h.learned.is_empty(), "an old measurement is not a sample of the estimate");
     }
 
     #[test]

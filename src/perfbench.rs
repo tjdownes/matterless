@@ -185,6 +185,139 @@ fn resize_lays_out_only_nearby_rows() {
     }
 }
 
+/// The first frame of a channel (no row measured yet) lays out the newest rows only, not every loaded one, and the view is at the bottom.
+#[test]
+fn cold_channel_lays_out_only_the_newest_rows() {
+    for posts in [500usize, 3000] {
+        let ctx = egui::Context::default();
+        let mut app = app_with(&ctx, posts);
+        frame(&ctx, &mut app, 1.0, 1280.0);
+        assert!(app.row_heights.total <= 70, "{posts} posts: {} rows laid out in the first frame", app.row_heights.total);
+        for k in 1..4 {
+            frame(&ctx, &mut app, 1.0 + 0.016 * k as f64, 1280.0);
+        }
+        let last = app.posts.last().unwrap().id.clone();
+        assert!(app.row_heights.get(&last).is_some(), "the newest post is on screen");
+        let (rect, off, h): (egui::Rect, f32, f32) = ctx.data(|d| d.get_temp(egui::Id::NULL.with("t_list"))).expect("the list was drawn");
+        assert!(off + rect.height() >= h - 8.0, "{posts} posts: the list ends at the bottom ({off} + {} of {h})", rect.height());
+    }
+}
+
+/// A channel that opens with unread messages still scrolls to the "New messages" line when its row was never measured (cold list).
+#[test]
+fn cold_channel_still_jumps_to_the_unread_line() {
+    let ctx = egui::Context::default();
+    let mut app = app_with(&ctx, 500);
+    // posts 0..300 are of every kind (long text, code, tables, pictures, files): the rows above the line are far from their estimates
+    app.unread_state.line = Some(unread::Line { boundary: 1_700_000_000_000 + 299 * 40_000, mine: true });
+    app.unread_state.scroll = true;
+    for k in 0..40 {
+        frame(&ctx, &mut app, 1.0 + 0.016 * k as f64, 1280.0);
+    }
+    assert!(!app.unread_state.scroll, "the line was drawn");
+    let (rect, off, h): (egui::Rect, f32, f32) = ctx.data(|d| d.get_temp(egui::Id::NULL.with("t_list"))).expect("the list was drawn");
+    assert!(off + rect.height() < h - 1000.0, "the view went to the line, not the bottom ({off} + {} of {h})", rect.height());
+    let line: f32 = ctx.data(|d| d.get_temp(egui::Id::NULL.with("t_line"))).expect("the line was drawn");
+    assert!((0.0..=5.0).contains(&(line - rect.top())), "the line ends at the top of the list, where egui puts it (4 points below; is {})", line - rect.top());
+}
+
+/// Scrolling up through rows nobody measured must not make the visible rows jump: the estimate of a row that comes into the margin is replaced by its
+/// real height above the view, and the view is kept where it was in the same frame. Measured as how far a visible row moves on screen from one
+/// frame to the next, against the steady movement of the wheel.
+/// Wheels up through 500 mixed posts whose estimates are `scale` times what the code guesses (after the channel opened); returns (p95, max) of the
+/// jolt, and asserts the view is always covered by rows with no blank band.
+fn scroll_up(scale: f32) -> (f32, f32) {
+    let ctx = egui::Context::default();
+    let mut app = app_with(&ctx, 500);
+    type Rows = (Vec<(String, f32)>, egui::Rect, f32); // each row's screen y, the list's rect, the scroll offset
+    let rows = |ctx: &egui::Context| -> Rows {
+        let (rect, off, _): (egui::Rect, f32, f32) = ctx.data(|d| d.get_temp(egui::Id::NULL.with("t_list"))).expect("the list was drawn");
+        (ctx.data(|d| d.get_temp(egui::Id::NULL.with("t_rows"))).unwrap_or_default(), rect, off)
+    };
+    let mut t = 1.0;
+    for _ in 0..30 {
+        t += 0.016;
+        frame(&ctx, &mut app, t, 1280.0);
+    }
+    rowcache::TEST_SCALE.with(|c| c.set(scale));
+    let mut before: Option<Rows> = None;
+    let (mut jolts, mut moved, mut hitch, mut skipped) = (vec![], 0.0f32, [false; 2], 0);
+    for _ in 0..400 {
+        t += 0.016;
+        let wheel = egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: vec2(0.0, 45.0), phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Unknown, modifiers: Default::default() };
+        let passes = ctx.cumulative_pass_nr();
+        frame_ev(&ctx, &mut app, t, 1280.0, vec![egui::Event::PointerMoved(egui::pos2(700.0, 400.0)), wheel]);
+        let now = rows(&ctx);
+        // no blank band: a row spans the top of the view and the rows in view follow each other without a hole
+        let (r, rect, _) = &now;
+        let h = |id: &str| app.row_heights.get(id).unwrap_or(0.0);
+        assert!(r.iter().any(|(id, y)| *y <= rect.top() + 1.0 && y + h(id) >= rect.top()), "scale {scale}: nothing is drawn at the top of the view");
+        for w in r.windows(2).filter(|w| w[0].1 >= rect.top() - 50.0 && w[1].1 <= rect.bottom()) {
+            let hole = w[1].1 - (w[0].1 + h(&w[0].0));
+            assert!(hole.abs() <= 1.5, "scale {scale}: {hole} points between two rows in view");
+        }
+        let two_passes = ctx.cumulative_pass_nr() - passes > 1;
+        hitch = [two_passes, hitch[0]];
+        if let Some((prev, rect, off)) = &before {
+            moved += off - now.2; // the offset only grows smaller
+            let visible = |y: f32| y >= rect.top() && y <= rect.bottom() - 60.0;
+            let common = now.0.iter().find(|(id, y)| visible(*y) && prev.iter().any(|(i, y0)| i == id && visible(*y0)));
+            if let Some((id, y)) = common {
+                let y0 = prev.iter().find(|(i, _)| i == id).unwrap().1;
+                if hitch[0] || hitch[1] { skipped += 1 } else { jolts.push(y - y0) } // how far the row moved on screen
+            }
+        }
+        before = Some(now);
+    }
+    // The wheel moves every row by the same amount each frame (the middle value); a jolt is the difference from it. The first frames are the
+    // wheel speeding up. egui runs a second pass in the frame where a table is laid out for the first time and applies that frame's wheel step in
+    // both: the row moves two steps, then none (a hitch the app already had at the first frame of a channel). Those two frames are left out.
+    let moves = &jolts[12..];
+    let mut sorted = moves.to_vec();
+    sorted.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    let steady = sorted[sorted.len() / 2];
+    let mut jolts: Vec<f32> = moves.iter().map(|m| (m - steady).abs()).collect();
+    jolts.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    let (p95, max) = (jolts[jolts.len() * 95 / 100], *jolts.last().unwrap());
+    println!("estimates x{scale}: scrolled up {moved:.0} points in {} frames ({skipped} two-pass frames left out): jolt of a visible row p50 {:.2} p95 {p95:.2} max {max:.2} points", moves.len(), jolts[jolts.len() / 2]);
+    assert!(moved > 5000.0, "the list scrolled ({moved})");
+    (p95, max)
+}
+
+#[test]
+fn scrolling_up_through_unmeasured_rows_does_not_jolt() {
+    for scale in [1.0, 3.0, 0.5] {
+        let (p95, max) = scroll_up(scale);
+        assert!(p95 < 2.0 && max < 8.0, "estimates x{scale}: p95 {p95}, max {max}");
+    }
+}
+
+/// An empty channel (or one still loading) draws nothing and asks for no repaint: the idle rule.
+#[test]
+fn an_empty_channel_does_not_repaint() {
+    let ctx = egui::Context::default();
+    let mut app = app_with(&ctx, 0);
+    let mut t = 1.0;
+    for _ in 0..8 {
+        t += 0.016;
+        frame_ev(&ctx, &mut app, t, 1280.0, vec![]);
+    }
+    let (_, delay) = frame_ev(&ctx, &mut app, t + 3.0, 1280.0, vec![]);
+    assert_eq!(delay, Duration::MAX, "repaint delay in an empty channel: {delay:?}");
+}
+
+/// A thread opens at its newest reply and lays out only those first.
+#[test]
+fn cold_thread_lays_out_only_the_newest_replies() {
+    let ctx = egui::Context::default();
+    let mut app = app_with(&ctx, 20);
+    frame(&ctx, &mut app, 0.9, 1280.0);
+    thread_panel(&mut app, 1000);
+    let before = app.thread_heights.total;
+    frame(&ctx, &mut app, 1.0, 1280.0);
+    assert!(app.thread_heights.total - before <= 70, "{} replies laid out in the first frame", app.thread_heights.total - before);
+}
+
 /// The thread panel lays out only replies near the view, however many are loaded.
 #[test]
 fn thread_lays_out_only_nearby_replies() {
@@ -444,6 +577,44 @@ fn perf_composer() {
             println!("composer reduce_motion={reduce} cards={cards}: steady {base:.2} ms; repaint delay while cards idle {d:?}; format bar toggle 30 frames {}; repaint delay 1 s after {after:?}", stats(&tog));
         }
     }
+}
+
+/// Every accessibility label and value in a frame (the header of the list is outside the clip when the list sits at the bottom).
+fn labels(ctx: &egui::Context, app: &mut App, t: f64) -> String {
+    let mut out = ctx.run_ui(input(t, 1280.0), |ui| app.main_ui(ui));
+    out.textures_delta.clear();
+    let update = out.platform_output.accesskit_update.expect("accesskit is on");
+    update.nodes.iter().flat_map(|(_, n)| [n.label(), n.value()]).flatten().collect::<Vec<_>>().join("\n")
+}
+
+/// "Load earlier messages" is offered up to `HISTORY_MAX` posts; after that a note says to reopen the channel (no unbounded history).
+#[test]
+fn load_earlier_stops_at_the_history_cap() {
+    for (posts, offered) in [(HISTORY_MAX - 1, true), (HISTORY_MAX, false)] {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut app = app_with(&ctx, posts);
+        app.more_history = true;
+        let text = labels(&ctx, &mut app, 1.0);
+        assert_eq!(text.contains("Load earlier messages"), offered, "{posts} posts");
+        assert_eq!(text.contains("Older messages are loaded"), !offered, "{posts} posts");
+    }
+}
+
+/// A running upload animates at about 15 frames a second, not at the display rate (egui::Spinner repaints every frame).
+#[test]
+fn an_uploading_card_repaints_at_most_every_60_ms() {
+    let ctx = egui::Context::default();
+    let mut app = app_with(&ctx, 500);
+    app.settings.format_bar = false;
+    app.attachments.push(card(0, attach::Up::Uploading, None));
+    let mut t = 1.0;
+    for _ in 0..30 {
+        t += 0.016;
+        frame_ev(&ctx, &mut app, t, 1280.0, vec![]);
+    }
+    let (_, delay) = frame_ev(&ctx, &mut app, t + 0.016, 1280.0, vec![]);
+    assert!(delay >= Duration::from_millis(60), "repaint delay while uploading: {delay:?}");
 }
 
 /// Transitions: per frame cost with motion on or off while a dialog opens, a channel switches and the thread panel opens; temp-state sizes.
@@ -727,10 +898,31 @@ fn perf_cold_rows() {
         let ctx = egui::Context::default();
         let mut app = app_with(&ctx, posts);
         let ms = frame(&ctx, &mut app, 1.0, 1280.0);
-        let first = app.row_heights.laid;
+        let first = app.row_heights.total;
         let ms2 = frame(&ctx, &mut app, 1.016, 1280.0);
         println!("cold channel of {posts} posts: first frame {ms:.1} ms laid out {first} rows; second {ms2:.1} ms laid out {}", app.row_heights.laid);
     }
+}
+
+/// egui never trims its memory, so no per-post state may be kept: 500 posts of every shape but tables (code blocks, attachments, reactions), all
+/// drawn (a screen reader is on), over 3 channels, must leave a bounded number of temp entries behind.
+#[test]
+fn drawing_posts_leaves_no_per_post_state_in_egui_memory() {
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    let mut app = app_with(&ctx, 0);
+    let mut counts = vec![];
+    for n in 1..4usize {
+        app.open_channel(id("c", n));
+        app.posts = (0..560).filter(|i| i % 10 != 3).map(|i| serde_json::from_value(post_json(i + n * 1000, &id("c", n), 50, "", false)).unwrap()).collect(); // no tables: egui's own grid state is one small entry each
+        app.history_known = true;
+        for k in 0..6 {
+            frame(&ctx, &mut app, 1.0 + (n * 10 + k) as f64 * 0.016, 1280.0);
+        }
+        assert!(app.row_heights.laid >= 450, "all posts were drawn ({})", app.row_heights.laid);
+        counts.push(ctx.data(|d| d.len() - d.count::<egui::scroll_area::State>() - d.count::<egui::text_edit::TextEditState>())); // shortcut: a code block's scroll area and text box keep one small egui entry each per block viewed (types private to egui widgets, not ours to trim); revisit if it shows in RSS
+    }
+    assert!(counts[2] <= counts[0] + 30 && counts[2] < 150, "egui temp entries after channel 1, 2, 3: {counts:?} (was 700 more per channel)");
 }
 
 /// egui keeps per-widget "temp" state in one map that it never trims: does it grow with every channel visited?
