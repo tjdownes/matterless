@@ -302,7 +302,12 @@ fn an_empty_channel_does_not_repaint() {
         t += 0.016;
         frame_ev(&ctx, &mut app, t, 1280.0, vec![]);
     }
-    let (_, delay) = frame_ev(&ctx, &mut app, t + 3.0, 1280.0, vec![]);
+    // Let every scheduled wake-up (all under a few seconds) come due and run before asserting.
+    for _ in 0..12 {
+        t += 0.5;
+        frame_ev(&ctx, &mut app, t, 1280.0, vec![]);
+    }
+    let (_, delay) = frame_ev(&ctx, &mut app, t + 0.5, 1280.0, vec![]);
     assert_eq!(delay, Duration::MAX, "repaint delay in an empty channel: {delay:?}");
 }
 

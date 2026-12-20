@@ -307,7 +307,7 @@ pub fn open_with_system(path: &Path) -> io::Result<()> {
         return Err(io::Error::other("its content does not match its name, so it is not opened from here (Save it instead)"));
     }
     let mut c = if cfg!(target_os = "macos") {
-        std::process::Command::new("open")
+        open_cmd()
     } else if cfg!(windows) {
         std::process::Command::new("explorer")
     } else {
@@ -317,11 +317,18 @@ pub fn open_with_system(path: &Path) -> io::Result<()> {
     run_detached(c)
 }
 
+/// macOS `open` by absolute path with a bare environment (as `quarantine` does), so nothing earlier in the PATH can stand in for it.
+fn open_cmd() -> std::process::Command {
+    let mut c = std::process::Command::new("/usr/bin/open");
+    c.env_clear().env("PATH", "/usr/bin");
+    c
+}
+
 /// Show a file in the file manager (Finder: `open -R`).
 pub fn reveal(path: &Path) -> io::Result<()> {
     let mut c;
     if cfg!(target_os = "macos") {
-        c = std::process::Command::new("open");
+        c = open_cmd();
         c.arg("-R").arg(path);
     } else if cfg!(windows) {
         c = std::process::Command::new("explorer");
