@@ -4,6 +4,14 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+### UI polish (beads mtl-u78c, mtl-mcyr, mtl-ber3, mtl-5ck2, mtl-2tf6, mtl-olkg)
+- The channel header's text pills are now 28 pt icon buttons drawn with the painter (bell, crossed bell, star, pin, file, info, ...): tooltip with the name, accessible name, hover, focus ring, tint while on (a favorite star is filled). Leave and Archive live in a **...** menu. The channel name is never overlapped: what does not fit moves into the menu, leftmost first (this replaces the narrow-width "More" button); the purpose is cut with an ellipsis and has a tooltip.
+- The sidebar footer's crowded line is now a row of three icon buttons (Desktop alerts bell / crossed bell, Settings gear, Sign out arrow); the long labels are tooltips and accessible names.
+- The thread panel's close button is an icon button; Follow / Unfollow is a compact outlined pill.
+- Code blocks show a drawn copy icon (egui_commonmark drew a glyph no bundled font has, a missing-glyph box). The crate is vendored in `vendor/egui_commonmark_backend` with that one change (MIT or Apache-2.0).
+- Every dialog already went through the same modal; the backdrop is now one strength per theme (lighter on the light theme). Placeholder (hint) text uses the palette's `faint` colour, checked at 4.5:1; the Log in button no longer fades its label while busy (it says "Logging in..." instead).
+- Tests: the real window's header and footer buttons are checked at several widths (28 pt squares, no overlap, inside their bars); contrast of placeholders and icon tints.
+
 ### Demo mode and screenshots (developer tool, bead mtl-tslw)
 - `MATTERLESS_DEMO=1` starts the app offline with built-in fixture data (a team, 27 channels, direct and group messages with presence, unread counts, a channel of 40 varied posts, a thread, saved messages). No worker runs, nothing is read from or written to the config or keychain, every command is dropped. `MATTERLESS_SCREENSHOT=/abs/path.png` renders one scene (`MATTERLESS_SCREENSHOT_SCENE`, `_SIZE`, `_SCALE`, `_HOVER`, `MATTERLESS_THEME`), writes the PNG and exits. See `docs/dev-screenshots.md`.
 - Fixed (found with it): the sidebar's top icon row was drawn over the header's divider in the real window (egui's `ui.put` for the About button moved the layout cursor up by 11 pt; the earlier test used a toy panel). The same `put` pulled the thread panel's content up under its header and moved the "Unfollow" separators in the Threads list; they now use `widgets::put_at`. The first icon is now on the channel rows' icon margin. A test draws the real window in demo mode and checks the row against the divider.

@@ -422,11 +422,19 @@ fn top_button(ui: &mut egui::Ui, rect: Rect, which: Top, unread: i64, on: bool, 
     r
 }
 
+/// What the tests of the real window read back: every icon button drawn this pass, by its screen-reader name (nothing is kept in a build).
+#[cfg(test)]
+thread_local! {
+    pub static SEEN: std::cell::RefCell<Vec<(String, Rect)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
 /// A square icon button. `on`: drawn pressed (a toggle that is on). Disabled ones look faint and do nothing. The tooltip says what
 /// it does (with the keys, if any); `label` is what a screen reader reads.
 pub fn button(ui: &mut egui::Ui, icon: Icon, label: &str, tip: &str, on: bool, enabled: bool) -> egui::Response {
     let (rect, r) = ui.allocate_exact_size(vec2(28.0, 28.0), if enabled { Sense::click() } else { Sense::hover() });
     r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, enabled, on, label));
+    #[cfg(test)]
+    SEEN.with(|s| s.borrow_mut().push((label.to_string(), rect)));
     if ui.is_rect_visible(rect) {
         let p = ui.painter();
         let fill = if on { pal().accent.gamma_multiply(0.22) } else if r.hovered() && enabled { pal().strong.gamma_multiply(0.10) } else { Color32::TRANSPARENT };

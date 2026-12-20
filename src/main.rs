@@ -2968,9 +2968,9 @@ impl App {
                         }
                         ui.add_space(8.0);
                         let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
-                        let btn = egui::Button::new(RichText::new("Log in").color(pal().on_accent).strong()).fill(pal().accent).min_size(vec2(ui.available_width(), 44.0));
+                        let btn = egui::Button::new(RichText::new(if self.busy { "Logging in…" } else { "Log in" }).color(pal().on_accent).strong()).fill(pal().accent).min_size(vec2(ui.available_width(), 44.0));
                         let pressed_enter = enter && enter_field.lost_focus() && !self.about;
-                        let clicked = ui.with_layout(egui::Layout::top_down_justified(egui::Align::Center), |ui| ui.add_enabled(!self.busy, btn).clicked()).inner; // (centred: the column's left alignment put the label at the left edge)
+                        let clicked = ui.with_layout(egui::Layout::top_down_justified(egui::Align::Center), |ui| ui.add(btn).clicked()).inner; // (not disabled while busy: egui would fade the label to a low contrast; clicks are ignored below) (centred: the column's left alignment put the label at the left edge)
                         if (clicked || pressed_enter) && !self.busy {
                             self.busy = true;
                             self.status = "logging in…".into();
@@ -3610,9 +3610,12 @@ impl App {
                     let full = ui.available_width();
                     let shown_title = title.as_deref().unwrap_or("matterless");
                     let title_w = ui.painter().layout_no_wrap(shown_title.to_string(), FontId::proportional(16.0), pal().text).size().x.ceil() + 2.0;
-                    let title_w = title_w.min((full - 36.0).max(40.0));
+                    let title_w = title_w.min((full - 44.0).max(24.0));
                     ui.allocate_ui_with_layout(vec2(title_w, 24.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                        ui.add(egui::Label::new(RichText::new(shown_title).size(16.0).strong()).truncate()).on_hover_text(shown_title);
+                        let r = ui.add(egui::Label::new(RichText::new(shown_title).size(16.0).strong()).truncate().sense(Sense::hover())).on_hover_text(shown_title);
+                        #[cfg(test)]
+                        icons::SEEN.with(|s| s.borrow_mut().push(("title".into(), r.rect)));
+                        let _ = r;
                     });
                     ui.add_space(8.0);
                     let room = ui.available_width() - if purpose.is_empty() { 0.0 } else { HEADER_PURPOSE_MIN };
@@ -4426,6 +4429,56 @@ mod tests {
                 assert!(r.right() <= side + 260.0 - 8.0, "button {i} runs past the sidebar's right margin");
             }
             assert_eq!(rects[0].left() - side + (icons::TOP_CELL - icons::TOP_ICON) / 2.0, 12.0, "the first icon is not on the channel rows' icon margin");
+        }
+    }
+
+    /// The real window at several widths: the header's icon buttons are 28 pt squares, never overlap each other or the title, stay inside
+    /// the column, and what does not fit moves into "More actions"; the footer's three buttons sit under the account row inside the sidebar.
+    #[test]
+    fn the_real_header_and_footer_buttons_never_overlap_or_leave_their_bars() {
+        for (scene, widths) in [("main", [1280.0, 900.0, 640.0, 520.0, 500.0]), ("thread", [1280.0, 1100.0, 1000.0, 940.0, 900.0])] {
+            for width in widths {
+                let ctx = egui::Context::default();
+                let mut app = App::new(ctx.clone(), Default::default(), Some(demo::Run::for_scene(scene)));
+                for _ in 0..8 {
+                    icons::SEEN.with(|s| s.borrow_mut().clear());
+                    let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(width, 800.0))), ..Default::default() };
+                    ctx.run_ui(input, |ui| app.main_ui(ui)).textures_delta.clear();
+                    app.demo_tick(&ctx); // the scene's set-up (the thread is opened here)
+                }
+                assert_eq!(app.thread.is_some(), scene == "thread", "{scene}: the thread panel");
+                let seen = icons::SEEN.with(|s| s.borrow().clone());
+                let get = |n: &str| seen.iter().find(|(l, _)| l == n).map(|(_, r)| *r);
+                let head = ["Notifications", "Mute", "Favorite", "Unfavorite", "Pinned messages", "Files", "Details", "More actions"];
+                let btns: Vec<(String, egui::Rect)> = seen.iter().filter(|(l, _)| head.contains(&l.as_str())).cloned().collect();
+                let title = get("title").expect("the title was drawn");
+                assert!(get("More actions").is_some(), "{scene} {width}: a public channel can be left, so the menu is always there");
+                let right_edge = width - if scene == "thread" { 380.0 } else { 0.0 };
+                for (i, (name, r)) in btns.iter().enumerate() {
+                    assert_eq!((r.width(), r.height()), (28.0, 28.0), "{scene} {width}: {name}");
+                    assert!(r.top() >= 0.0 && r.bottom() <= 56.0, "{scene} {width}: {name} leaves the 56 pt header: {r:?}");
+                    assert!(r.left() >= title.right() + 4.0, "{scene} {width}: {name} overlaps the title ({r:?} vs {title:?})");
+                    assert!(r.right() <= right_edge - 8.0, "{scene} {width}: {name} runs past the column: {r:?}");
+                    for (n2, r2) in &btns[..i] {
+                        assert!(!r.expand(-0.5).intersects(*r2), "{scene} {width}: {name} overlaps {n2}");
+                    }
+                }
+                if width >= 1280.0 {
+                    assert_eq!(btns.len(), 7, "{scene}: at full width every icon fits beside the menu");
+                }
+                let side = 64.0;
+                let account_bottom = 800.0 - SIDEBAR_FOOT + 47.0;
+                let foot: Vec<(String, egui::Rect)> = seen.iter().filter(|(l, _)| ["Sign out", "Settings", "Desktop alerts, on", "Desktop alerts, off"].contains(&l.as_str())).cloned().collect();
+                assert_eq!(foot.len(), 3, "{scene} {width}: footer buttons {foot:?}");
+                for (i, (name, r)) in foot.iter().enumerate() {
+                    assert_eq!((r.width(), r.height()), (28.0, 28.0), "{name}");
+                    assert!(r.top() >= account_bottom && r.bottom() <= 800.0, "{scene} {width}: {name} is not in the footer's second row: {r:?}");
+                    assert!(r.left() >= side && r.right() <= side + 260.0 - 4.0, "{scene} {width}: {name} leaves the sidebar: {r:?}");
+                    for (n2, r2) in &foot[..i] {
+                        assert!(!r.intersects(*r2), "{name} overlaps {n2}");
+                    }
+                }
+            }
         }
     }
 
