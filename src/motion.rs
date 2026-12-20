@@ -49,12 +49,17 @@ pub fn fade(ctx: &egui::Context, id: Id, visible: bool, secs: f32) -> f32 {
     ctx.animate_bool_with_time_and_easing(id, visible, dur(secs), egui::emath::easing::cubic_out)
 }
 
-/// 0 -> 1 (eased) for `secs` each time `key` changes under `id`; 1 when it has not changed or on the first call.
+/// 0 -> 1 (eased) for `secs` each time `key` changes under `id`; 1 when it has not changed or on the first call (repaints are requested only while t < 1).
 /// Costs one small temp entry per id (ids are fixed names, so it is bounded).
 pub fn enter(ctx: &egui::Context, id: Id, key: u64, secs: f32) -> f32 {
+    enter_with(ctx, id, key, secs, false)
+}
+
+/// `enter`, but with `first` the very first call (no stored state: a panel opening) animates too.
+pub fn enter_with(ctx: &egui::Context, id: Id, key: u64, secs: f32, first: bool) -> f32 {
     let now = ctx.input(|i| i.time);
     let (_, start) = ctx.data_mut(|d| {
-        let e = d.get_temp_mut_or_insert_with::<(u64, f64)>(id, || (key, f64::NEG_INFINITY));
+        let e = d.get_temp_mut_or_insert_with::<(u64, f64)>(id, || (key, if first { now } else { f64::NEG_INFINITY }));
         if e.0 != key {
             *e = (key, now);
         }
@@ -69,6 +74,11 @@ pub fn enter(ctx: &egui::Context, id: Id, key: u64, secs: f32) -> f32 {
         ctx.request_repaint();
     }
     ease_out_cubic(t)
+}
+
+/// Forget the state of `enter` under `id` (a panel closed), so opening it again animates again.
+pub fn reset(ctx: &egui::Context, id: Id) {
+    ctx.data_mut(|d| d.remove::<(u64, f64)>(id));
 }
 
 /// A stable key for `enter` from anything hashable (a channel id, a thread root).
@@ -133,6 +143,17 @@ mod tests {
         });
         assert_eq!(d, Duration::MAX);
         set_reduced(false);
+    }
+
+    #[test]
+    fn first_open_animates_and_reset_rearms() {
+        set_reduced(false);
+        let ctx = egui::Context::default();
+        let id = Id::NULL.with("t3");
+        run(&ctx, 0.0, |c| assert!(enter_with(c, id, 7, SWITCH, true) < 1.0));
+        run(&ctx, 1.0, |c| assert_eq!(enter_with(c, id, 7, SWITCH, true), 1.0));
+        reset(&ctx, id);
+        run(&ctx, 2.0, |c| assert!(enter_with(c, id, 7, SWITCH, true) < 1.0));
     }
 
     #[test]
