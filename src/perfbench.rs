@@ -567,7 +567,7 @@ fn perf_priority_burn() {
     let sweep = t0.elapsed().as_secs_f64() * 1e3 / 1000.0;
     let (_, d) = frame_ev(&ctx, &mut app, t + 0.016, 1280.0, vec![]);
     println!("1000 priority/ack posts, 250 burn-on-read, {} timers: steady frame {base:.2} ms; sweep_burns {sweep:.4} ms per call; repaint delay {d:?}", app.burns.len());
-    app.posts.truncate(0);
+    app.posts.clear();
     let mut plain = app_with(&ctx, 1000);
     let mut t2 = 1.0;
     println!("same, 1000 plain posts: {:.2} ms", steady(&ctx, &mut plain, &mut t2, 30));
@@ -761,7 +761,7 @@ fn perf_state_growth() {
 #[ignore = "measurement, run by hand (see docs/audits/README.md)"]
 fn perf_state_by_shape() {
     let names = ["plain", "long paragraph", "code block", "table", "mention+link+emoji codes", "unicode emoji", "bullet list", "image attachment", "pdf attachment", "reactions"];
-    for k in 0..10usize {
+    for (k, shape) in names.iter().enumerate() {
         let ctx = egui::Context::default();
         let mut app = app_with(&ctx, 0);
         let mut t = 1.0;
@@ -779,6 +779,6 @@ fn perf_state_by_shape() {
         if k == 0 {
             println!("types after 3 plain channels: f32 {}, bool {}, u64 {}, f64 {}, (u64,f64) {}, (u64,String) {}, String {}, usize {}, egui::Vec2 {}, egui::Rect {}", ctx.data(|d| d.count::<f32>()), ctx.data(|d| d.count::<bool>()), ctx.data(|d| d.count::<u64>()), ctx.data(|d| d.count::<f64>()), ctx.data(|d| d.count::<(u64, f64)>()), ctx.data(|d| d.count::<(u64, String)>()), ctx.data(|d| d.count::<String>()), ctx.data(|d| d.count::<usize>()), ctx.data(|d| d.count::<egui::Vec2>()), ctx.data(|d| d.count::<egui::Rect>()));
         }
-        println!("shape {:<26} temp entries after channel 1, 2, 3: {counts:?}", names[k]);
+        println!("shape {:<26} temp entries after channel 1, 2, 3: {counts:?}", shape);
     }
 }
