@@ -10,6 +10,10 @@ All notable changes. Newest first. Update this in every commit that changes beha
 ### Added (own status)
 - Click the dot on your picture (bottom of the sidebar) to set Online, Away, Do not disturb or Offline.
 
+### Added (channels)
+- Ctrl/Cmd+Shift+L (or **Browse channels…** in the sidebar): browse and join public channels with a filter, create a public or private channel, or start a group message with 2 to 7 people.
+- **Leave** (with confirmation) and **Archive** (type the name to confirm) in the channel's top bar; the server's reason is shown if it refuses, for example for the default channels.
+
 ### Added (presence)
 - Direct-message rows show whether the person is online (green), away (amber), do not disturb (red) or offline (grey ring), refreshed every minute and when the server pushes a change; hover a dot for its meaning.
 

@@ -2,6 +2,7 @@
 // Copyright (C) 2026 TJ Downes
 
 mod api;
+mod channels;
 mod complete;
 mod markdown;
 mod media;
@@ -11,6 +12,7 @@ mod video;
 #[path = "video_proto.rs"]
 mod video_proto;
 use api::*;
+use channels::{ChanAct, ChanConfirm, ChanDlg};
 use store::Config;
 use chrono::{Local, TimeZone};
 use eframe::egui::{self, Align2, Color32, CornerRadius, FontId, Margin, RichText, Sense, Stroke, StrokeKind, vec2};
@@ -52,6 +54,13 @@ enum Cmd {
     /// Search messages: team id and the terms exactly as typed.
     SearchPosts { team: String, terms: String },
     Dm(String),
+    BrowseChannels { team: String, term: String },
+    Join { team: String, id: String },
+    CreateChannel { team: String, name: String, display: String, purpose: String, private: bool },
+    Leave { team: String, id: String },
+    Archive { team: String, id: String },
+    /// Open a group message with these people (2 to 7 besides me).
+    Group(Vec<String>),
 }
 
 enum Evt {
@@ -102,6 +111,10 @@ enum Evt {
     People(String, Vec<Me>),
     /// Message search answer for these terms.
     SearchResults { team: String, terms: String, result: Result<Vec<Post>, String> },
+    /// Public channels of `team` matching `term` ("" = the list), for the browse window.
+    Browse { team: String, term: String, result: Result<Vec<Channel>, String> },
+    /// A join/create/leave/archive/group request finished: the channel (join, create, group) or nothing (leave, archive).
+    ChanDone { team: String, act: ChanAct, id: String, result: Result<Option<Channel>, String> },
     Dm(Channel),
     Posts(String, Vec<Post>),
     Posted(Post),
@@ -366,6 +379,34 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
             out.send(Evt::SearchResults { team, terms, result });
         }
         Cmd::Dm(id) => out.send(Evt::Dm(c.direct(&id)?)),
+        Cmd::BrowseChannels { team, term } => {
+            // up to five requests: not on the worker, which must keep serving everything else
+            let (c, out) = (c.clone(), out.clone());
+            thread::spawn(move || {
+                let result = c.browse_channels(&team, &term).map_err(|e| e.to_string());
+                out.send(Evt::Browse { team, term, result });
+            });
+        }
+        Cmd::Join { team, id } => {
+            let result = c.join_channel(&id).map(Some).map_err(|e| e.to_string());
+            out.send(Evt::ChanDone { team, act: ChanAct::Join, id, result });
+        }
+        Cmd::CreateChannel { team, name, display, purpose, private } => {
+            let result = c.create_channel(&team, &name, &display, &purpose, private).map(Some).map_err(|e| e.to_string());
+            out.send(Evt::ChanDone { team, act: ChanAct::Create, id: String::new(), result });
+        }
+        Cmd::Leave { team, id } => {
+            let result = c.leave_channel(&id).map(|()| None).map_err(|e| e.to_string());
+            out.send(Evt::ChanDone { team, act: ChanAct::Leave, id, result });
+        }
+        Cmd::Archive { team, id } => {
+            let result = c.archive_channel(&id).map(|()| None).map_err(|e| e.to_string());
+            out.send(Evt::ChanDone { team, act: ChanAct::Archive, id, result });
+        }
+        Cmd::Group(ids) => {
+            let result = c.group_channel(&ids).map(Some).map_err(|e| e.to_string());
+            out.send(Evt::ChanDone { team: String::new(), act: ChanAct::Group, id: String::new(), result });
+        }
         Cmd::Posts(ch) => out.send(Evt::Posts(ch.clone(), c.posts(&ch)?)),
         Cmd::Send { channel, root, msg, files } => {
             let has_files = !files.is_empty();
@@ -1199,6 +1240,9 @@ struct App {
     picker: Option<(String, String, bool)>,
     /// The message search window (Ctrl/Cmd+Shift+F).
     search: Option<PostSearch>,
+    /// The browse / create channel / group message window (Ctrl/Cmd+Shift+L), and the leave / archive confirmation.
+    chans: Option<ChanDlg>,
+    confirm_chan: Option<ChanConfirm>,
     /// Files dropped on the window, waiting to be sent with the next message in this channel: path, name, size.
     attachments: Vec<(std::path::PathBuf, String, u64)>,
     /// Attachments of other channels (like drafts), and how many file sends are still uploading.
@@ -1342,6 +1386,8 @@ impl App {
             confirm_delete: None,
             picker: None,
             search: None,
+            chans: None,
+            confirm_chan: None,
             attachments: Vec::new(),
             attach_stash: HashMap::new(),
             my_status_set: None,
@@ -1427,6 +1473,8 @@ impl App {
         self.confirm_delete = None;
         self.picker = None;
         self.search = None;
+        self.chans = None;
+        self.confirm_chan = None;
         self.attachments.clear();
         self.attach_stash.clear();
         self.typing.clear();
@@ -1707,6 +1755,8 @@ impl App {
         self.confirm_delete = None;
         self.picker = None;
         self.search = None;
+        self.chans = None;
+        self.confirm_chan = None;
         self.attachments.clear();
         self.attach_stash.clear();
         self.viewer = None;
@@ -2303,6 +2353,7 @@ impl App {
                 Evt::Posted(p) => self.on_posted(p, None),
                 Evt::PostedLive(p, kind) => self.on_posted(p, Some(kind)),
                 Evt::People(q, users) => {
+                    self.on_people(&q, users.clone());
                     if let Some(sw) = self.switcher.as_mut().filter(|sw| sw.asked == q) {
                         sw.people = users;
                     }
@@ -2332,6 +2383,8 @@ impl App {
                         }
                     }
                 }
+                Evt::Browse { team, term, result } => self.on_browse(team, term, result),
+                Evt::ChanDone { team, act, id, result } => self.on_chan_done(team, act, id, result),
                 Evt::Dm(c) => {
                     if !self.channels.iter().any(|x| x.id == c.id) {
                         self.channels.push(c.clone());
@@ -2452,11 +2505,14 @@ impl App {
         if !self.logged_in {
             return self.login_screen(ui);
         }
-        let other_modal = self.picker.is_some() || self.viewer.is_some() || self.confirm_delete.is_some();
+        let other_modal = self.picker.is_some() || self.viewer.is_some() || self.confirm_delete.is_some() || self.chan_modal();
         if !other_modal && self.switcher.is_none() && self.search.is_none() && !self.teams.is_empty() && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::F)) {
             self.search = Some(PostSearch::default());
         }
-        let other_modal = other_modal || self.search.is_some();
+        if !other_modal && self.switcher.is_none() && self.search.is_none() && !self.teams.is_empty() && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::L)) {
+            self.open_chans();
+        }
+        let other_modal = other_modal || self.search.is_some() || self.chan_modal();
         if !other_modal && self.switcher.is_none() {
             let (up, down, shift) = ui.input_mut(|i| {
                 let shift = i.modifiers.shift;
@@ -2484,6 +2540,8 @@ impl App {
         let mut pick_team = None;
         let mut sign_out = false;
         let mut toggle_alerts = false;
+        let mut open_chans = false;
+        let mut ask_leave: Option<bool> = None;
         let mut pick_channel = None;
 
         egui::Panel::left("rail")
@@ -2520,6 +2578,14 @@ impl App {
                 ui.add_space(12.0);
                 if ui.add(jump).clicked() {
                     self.switcher = Some(Switcher::default());
+                }
+            });
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                ui.add_space(12.0);
+                let browse = egui::Button::new(RichText::new("Browse channels…  +").color(FAINT).size(13.0)).fill(GROUND).stroke(Stroke::new(1.0, BORDER)).min_size(vec2(ui.available_width() - 12.0, 30.0));
+                if ui.add(browse).on_hover_text("Join, create or start a group message (Ctrl/Cmd+Shift+L)").clicked() {
+                    open_chans = true;
                 }
             });
             let (unreads, chans, dms) = self.sidebar_lists();
@@ -2606,7 +2672,7 @@ impl App {
         let mut close_thread = false;
         let mut load_older = false;
         let mut reply: Option<(String, String, String)> = None;
-        let sw_open = self.switcher.is_some() || self.viewer.is_some() || self.confirm_delete.is_some() || self.picker.is_some() || self.search.is_some();
+        let sw_open = self.switcher.is_some() || self.viewer.is_some() || self.confirm_delete.is_some() || self.picker.is_some() || self.search.is_some() || self.chan_modal();
         let any_modal = sw_open;
         let me_id = self.my_id().to_string();
         let chan_label = self.thread.as_ref().and_then(|th| self.channels.iter().find(|c| c.id == th.channel)).map(|c| format!("# {}", self.label(c))).unwrap_or_default();
@@ -2641,7 +2707,7 @@ impl App {
                 });
                 egui::ScrollArea::vertical().id_salt("thread_scroll").stick_to_bottom(true).auto_shrink(false).show(ui, |ui| {
                     egui::Frame::new().inner_margin(Margin::symmetric(18, 12)).show(ui, |ui| {
-                        let view = PostView { names: &self.names, me: &me_id, md: &self.md, prepared: &self.prepared, avatars: &self.avatars, want_avatars: &self.want_avatars, files: &self.files, want_files: &self.want_files, video_len: &self.video_len, video_ok: self.video_ok, seen_files: &self.seen_files, editing: &self.editing, modal_open: self.switcher.is_some() || self.viewer.is_some() || self.confirm_delete.is_some() || self.picker.is_some() || self.search.is_some() };
+                        let view = PostView { names: &self.names, me: &me_id, md: &self.md, prepared: &self.prepared, avatars: &self.avatars, want_avatars: &self.want_avatars, files: &self.files, want_files: &self.want_files, video_len: &self.video_len, video_ok: self.video_ok, seen_files: &self.seen_files, editing: &self.editing, modal_open: sw_open };
                         let mut prev: Option<&Post> = None;
                         for p in th.posts.iter().filter(|p| !p.is_system()) {
                             let grouped = prev.is_some_and(|q| q.user_id == p.user_id && p.create_at.saturating_sub(q.create_at) < 300_000);
@@ -2657,6 +2723,8 @@ impl App {
         let cur = self.current.as_ref().and_then(|id| self.channels.iter().find(|c| &c.id == id));
         let title = cur.map(|c| format!("{} {}", if c.kind == "D" { "@" } else { "#" }, self.label(c)));
         let purpose = cur.map(|c| c.purpose.clone()).unwrap_or_default();
+        // public and private channels can be left or archived (never direct or group messages)
+        let leavable = cur.filter(|c| c.kind == "O" || c.kind == "P").map(|c| (c.id.clone(), clean_name(&self.label(c)), c.kind == "P"));
 
         egui::Panel::top("chead")
             .exact_size(56.0)
@@ -2666,6 +2734,16 @@ impl App {
                     ui.label(RichText::new(title.as_deref().unwrap_or("matterless")).size(16.0).strong());
                     ui.add_space(6.0);
                     ui.label(RichText::new(&purpose).size(13.0).color(FAINT));
+                    if leavable.is_some() {
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.button("Archive").on_hover_text("Archive this channel for everyone").clicked() {
+                                ask_leave = Some(true);
+                            }
+                            if ui.button("Leave").on_hover_text("Leave this channel").clicked() {
+                                ask_leave = Some(false);
+                            }
+                        });
+                    }
                 });
             });
 
@@ -2844,7 +2922,7 @@ impl App {
                 ui.centered_and_justified(|ui| ui.label(RichText::new("Pick a channel to start").size(18.0).color(MUTED)));
                 return;
             }
-            let view = PostView { names: &self.names, me: self.me.as_ref().map_or("", |m| m.id.as_str()), md: &self.md, prepared: &self.prepared, avatars: &self.avatars, want_avatars: &self.want_avatars, files: &self.files, want_files: &self.want_files, video_len: &self.video_len, video_ok: self.video_ok, seen_files: &self.seen_files, editing: &self.editing, modal_open: self.switcher.is_some() || self.viewer.is_some() || self.confirm_delete.is_some() || self.picker.is_some() || self.search.is_some() };
+            let view = PostView { names: &self.names, me: self.me.as_ref().map_or("", |m| m.id.as_str()), md: &self.md, prepared: &self.prepared, avatars: &self.avatars, want_avatars: &self.want_avatars, files: &self.files, want_files: &self.want_files, video_len: &self.video_len, video_ok: self.video_ok, seen_files: &self.seen_files, editing: &self.editing, modal_open: self.switcher.is_some() || self.viewer.is_some() || self.confirm_delete.is_some() || self.picker.is_some() || self.search.is_some() || self.chan_modal() };
             egui::ScrollArea::vertical().id_salt("channel_scroll").stick_to_bottom(true).auto_shrink(false).show(ui, |ui| {
                 if self.more_history {
                     ui.vertical_centered(|ui| {
@@ -2971,8 +3049,15 @@ impl App {
         }
         self.show_viewer(ui);
         self.show_delete_confirm(ui);
+        self.chan_confirm_ui(ui);
         self.show_picker(ui);
 
+        if open_chans {
+            self.open_chans();
+        }
+        if let (Some(archive), Some((id, name, private))) = (ask_leave, leavable) {
+            self.ask_leave(id, name, private, archive);
+        }
         if toggle_alerts {
             self.alerts = !self.alerts;
             if let Err(e) = self.config(&self.server).save() {
@@ -2991,6 +3076,7 @@ impl App {
         }
         self.switcher_ui(ui);
         self.search_ui(ui);
+        self.chans_ui(ui);
     }
 }
 
