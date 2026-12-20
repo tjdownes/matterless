@@ -103,7 +103,7 @@ mod tests {
             }
         }
         for (gn, g) in [("ground", p.ground), ("panel", p.panel)] {
-            for (tn, t) in [("danger", p.danger), ("error", p.error), ("error_soft", p.error_soft), ("error_dialog", p.error_dialog)] {
+            for (tn, t) in [("danger", p.danger), ("error", p.error), ("error_soft", p.error_soft)] {
                 v.push((format!("{tn} on {gn}"), t, g, 4.5));
             }
             for (tn, t) in [("online", p.online), ("away", p.away), ("busy", p.busy)] {

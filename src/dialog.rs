@@ -39,7 +39,7 @@ const MIN: Vec2 = vec2(420.0, 320.0);
 /// `want` shrunk to fit a window of `screen` points (never below `MIN`).
 pub fn fit(want: Vec2, screen: Vec2) -> Vec2 {
     let room = screen - Vec2::splat(SCREEN_GAP);
-    vec2(want.x.min(room.x).max(MIN.x), if want.y > 0.0 { want.y.min(room.y).max(MIN.y) } else { 0.0 })
+    vec2(want.x.min(room.x).max(MIN.x.min(want.x)), if want.y > 0.0 { want.y.min(room.y).max(MIN.y) } else { 0.0 })
 }
 
 pub struct Dialog<'a> {
@@ -50,6 +50,7 @@ pub struct Dialog<'a> {
     height: Option<f32>,
     keep_on_backdrop: bool,
     actions: bool,
+    width: Option<f32>,
 }
 
 /// What a dialog frame reports: it was closed (close button, Esc or, unless kept, a click outside), and where its content is.
@@ -61,7 +62,7 @@ pub struct Outcome {
 
 impl<'a> Dialog<'a> {
     pub fn new(id: &'static str, title: &'a str) -> Self {
-        Self { id, title, subtitle: "", size: Size::Small, height: None, keep_on_backdrop: false, actions: false }
+        Self { id, title, subtitle: "", size: Size::Small, height: None, keep_on_backdrop: false, actions: false, width: None }
     }
     pub fn size(mut self, s: Size) -> Self {
         self.size = s;
@@ -70,6 +71,11 @@ impl<'a> Dialog<'a> {
     /// A caption under the title.
     pub fn subtitle(mut self, s: &'a str) -> Self {
         self.subtitle = s;
+        self
+    }
+    /// A width of its own (the emoji grid): the body is this wide inside its padding.
+    pub fn width(mut self, w: f32) -> Self {
+        self.width = Some(w + 2.0 * sp::S4);
         self
     }
     /// A fixed height for a Small or Medium dialog whose content changes (tabs, a list that loads).
@@ -98,7 +104,7 @@ impl<'a> Dialog<'a> {
         let zoom = ctx.zoom_factor().max(0.5);
         let screen = ctx.content_rect().size();
         let want = self.size.dims();
-        let size = fit(vec2(want.x, if want.y > 0.0 { want.y } else { self.height.unwrap_or(0.0) }), screen * zoom) / zoom;
+        let size = fit(vec2(self.width.unwrap_or(want.x), if want.y > 0.0 { want.y } else { self.height.unwrap_or(0.0) }), screen * zoom) / zoom;
         let max_h = (screen.y * zoom - SCREEN_GAP).max(MIN.y) / zoom;
         let mut close = false;
         let mut got = egui::Rect::NOTHING;
@@ -161,13 +167,16 @@ impl Parts {
                 add(ui, area);
             });
         } else {
-            egui::ScrollArea::vertical().id_salt((self.id, "body")).max_height(self.body_h).auto_shrink([false, true]).show(ui, |ui| {
-                frame.show(ui, |ui| {
+            // the bottom padding is outside the scroll area: a body that is not as tall as it measured itself is never cut flush
+            let top = egui::Frame::new().inner_margin(Margin { left: sp::S4 as i8, right: sp::S4 as i8, top: sp::S4 as i8, bottom: 0 });
+            egui::ScrollArea::vertical().id_salt((self.id, "body")).max_height(self.body_h - sp::S4).auto_shrink([false, true]).show(ui, |ui| {
+                top.show(ui, |ui| {
                     ui.spacing_mut().item_spacing = vec2(sp::S2, sp::S2);
                     ui.set_width(area.x);
                     add(ui, area);
                 });
             });
+            ui.add_space(sp::S4);
         }
     }
 
@@ -251,5 +260,26 @@ mod tests {
         assert!(close.right() <= rect.right() - 8.0 && close.right() >= rect.right() - 20.0, "{close:?} in {rect:?}");
         assert!(close.top() >= rect.top() && close.bottom() <= rect.top() + 64.0);
         assert!(close.width() >= 28.0 && close.height() >= 28.0, "a 28 pt hit area");
+    }
+
+    #[test]
+    fn the_bottom_padding_of_a_body_with_its_own_scroll_area_is_kept() {
+        let ctx = egui::Context::default();
+        let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(1100.0, 1000.0))), ..Default::default() };
+        let (mut rect, mut last) = (egui::Rect::NOTHING, egui::Rect::NOTHING);
+        for _ in 0..4 {
+            let mut out = ctx.run_ui(input.clone(), |ui| {
+                rect = Dialog::new("t", "T")
+                    .show(ui, |ui, dlg| {
+                        dlg.body(ui, |ui, _| {
+                            egui::ScrollArea::vertical().max_height(100.0).auto_shrink([false, false]).show(ui, |ui| (0..50).for_each(|i| drop(ui.label(format!("{i}")))));
+                            last = ui.label("end").rect;
+                        })
+                    })
+                    .rect;
+            });
+            out.textures_delta.clear();
+        }
+        assert!(rect.bottom() - last.bottom() >= 15.0, "16 pt below the last widget: {}", rect.bottom() - last.bottom());
     }
 }

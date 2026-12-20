@@ -395,55 +395,44 @@ impl App {
         let Some(mut d) = self.teams_dlg.take() else { return };
         let me = self.my_id().to_string();
         let mut join: Option<String> = None;
-        let resp = crate::motion::modal(ui.ctx(), ui.make_persistent_id("join_team"))
-            .frame(egui::Frame::new().fill(pal().panel).stroke(Stroke::new(1.0, pal().border_strong)).corner_radius(12).inner_margin(Margin::same(12)))
-            .show(ui.ctx(), |ui| {
-                ui.set_width(480.0);
-                ui.label(RichText::new("Join a team").strong().size(16.0));
-                ui.label(RichText::new("Only open teams are listed. A team that needs an invitation is joined from its invite link.").size(12.0).color(pal().faint));
-                ui.separator();
+        let resp = crate::dialog::Dialog::new("join_team", "Join a team").subtitle("Only open teams are listed. A team that needs an invitation is joined from its invite link.").size(crate::dialog::Size::Medium).show(ui, |ui, dlg| {
+            dlg.body(ui, |ui, _| {
                 match &d.list {
-                    None => {
-                        ui.label(RichText::new("Loading…").color(pal().faint));
-                    }
-                    Some(Err(e)) => {
-                        ui.label(RichText::new(format!("Could not list teams: {e}")).color(pal().error_soft));
-                    }
+                    None => drop(ui.label(crate::kit::muted("Loading…"))),
+                    Some(Err(e)) => crate::kit::banner(ui, crate::kit::Tone::Error, &format!("Could not list teams: {e}")),
                     Some(Ok(rows)) => {
                         let rows: Vec<&JoinRow> = rows.iter().filter(|r| !self.teams.iter().any(|t| t.id == r.id)).collect();
                         if rows.is_empty() {
-                            ui.label(RichText::new("No other team you can join").color(pal().faint));
+                            crate::kit::empty_state(ui, crate::icons::Icon::People, "No other team you can join");
                         }
-                        egui::ScrollArea::vertical().max_height(320.0).auto_shrink([false, true]).show(ui, |ui| {
-                            for r in rows {
-                                ui.horizontal(|ui| {
-                                    ui.vertical(|ui| {
-                                        ui.set_width(340.0);
-                                        ui.label(RichText::new(&r.title).strong().color(pal().text));
-                                        if !r.about.is_empty() {
-                                            ui.label(RichText::new(&r.about).size(12.0).color(pal().faint));
-                                        }
-                                    });
-                                    if ui.add_enabled(!d.busy, egui::Button::new("Join")).clicked() {
+                        for r in rows {
+                            crate::kit::list_row(ui, 44.0, false, |ui| {
+                                ui.vertical(|ui| {
+                                    ui.spacing_mut().item_spacing.y = 0.0;
+                                    ui.add(egui::Label::new(RichText::new(&r.title).strong().color(pal().text)).truncate());
+                                    if !r.about.is_empty() {
+                                        ui.add(egui::Label::new(crate::kit::caption(&r.about)).truncate());
+                                    }
+                                });
+                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                    if crate::kit::primary(ui, "Join", !d.busy) {
                                         join = Some(r.id.clone());
                                     }
                                 });
-                                ui.separator();
-                            }
-                        });
+                            });
+                        }
                     }
                 }
                 if !d.error.is_empty() {
-                    ui.colored_label(pal().error, &d.error);
+                    crate::kit::banner(ui, crate::kit::Tone::Error, &d.error);
                 }
-                ui.add_space(4.0);
-                ui.label(RichText::new("Esc to close").size(12.0).color(pal().faint));
             });
+        });
         if let Some(team) = join {
             (d.busy, d.error) = (true, String::new());
             self.cmd(Cmd::JoinTeam { team, user: me });
         }
-        if !resp.should_close() {
+        if !resp.close {
             self.teams_dlg = Some(d);
         }
     }
