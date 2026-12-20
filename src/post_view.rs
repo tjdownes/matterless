@@ -5,6 +5,7 @@
 //! and the helpers that clean text from other people for display.
 
 use crate::api::*;
+use crate::priority;
 use crate::posts::{group_reactions, reply_chip, thread_root};
 use crate::settings::pal;
 use crate::{PicState, Want, avatar_at, avatar_texture, custom_emoji, embeds, emoji, files, jumbo, markdown, media, permalink, settings, text, video, when, youtube};
@@ -139,6 +140,37 @@ fn draw_reactions(ui: &mut egui::Ui, p: &Post, v: &PostView, ask: &mut Vec<Strin
     });
 }
 
+/// A message that asks for acknowledgement: a button for the readers (it toggles mine), and who acknowledged so far.
+fn draw_acks(ui: &mut egui::Ui, p: &Post, v: &PostView, ask: &mut Vec<String>, action: &mut PostAction) {
+    if v.lean || !p.metadata.priority.is_some_and(|x| x.ack) {
+        return;
+    }
+    let mine = p.metadata.acks.iter().any(|a| a.user_id == v.me);
+    ui.horizontal(|ui| {
+        if p.user_id != v.me {
+            let text = if mine { "Acknowledged" } else { "Acknowledge" };
+            let b = egui::Button::new(RichText::new(text).size(12.5).color(if mine { pal().accent } else { pal().on_accent })).fill(if mine { pal().accent.gamma_multiply(0.18) } else { pal().accent });
+            if ui.add_enabled(!v.modal_open, b).on_hover_text(if mine { "Take back my acknowledgement" } else { "Let the sender know you saw this" }).clicked() {
+                action.ack = Some((p.id.clone(), !mine));
+            }
+        }
+        let n = p.metadata.acks.len();
+        if n > 0 {
+            ui.label(RichText::new(format!("{n} acknowledged")).size(12.0).color(pal().muted)).on_hover_ui(|ui| {
+                let who: Vec<String> = p.metadata.acks.iter().take(REACTORS_SHOWN).map(|a| match v.names.get(&a.user_id) {
+                    _ if a.user_id == v.me => "You".to_string(),
+                    Some(n) => clean_name(n),
+                    None => {
+                        ask.push(a.user_id.clone());
+                        "…".to_string()
+                    }
+                }).collect();
+                ui.label(if n > REACTORS_SHOWN { format!("{}\nand {} more", who.join(", "), n - REACTORS_SHOWN) } else { who.join(", ") });
+            });
+        }
+    });
+}
+
 /// A reaction chip drawn by hand at a size that depends only on what is in it, never on the pointer: egui's own buttons change their
 /// stroke and padding a little when hovered, which made the text creep by a pixel.
 fn chip(ui: &mut egui::Ui, text: &str, picture: Option<&egui::TextureHandle>, fill: Color32, edge: Color32) -> egui::Response {
@@ -193,6 +225,11 @@ pub(crate) struct PostAction {
     pub(crate) unread: Option<String>,
     /// Open this person's profile card.
     pub(crate) profile: Option<String>,
+    /// Acknowledge (true) or take back my acknowledgement of (false) this message.
+    pub(crate) ack: Option<(String, bool)>,
+    /// Open / burn now this burn-on-read message.
+    pub(crate) reveal: Option<String>,
+    pub(crate) burn: Option<String>,
 }
 
 /// File names come from other people: show them as plain text without control characters.
@@ -358,6 +395,25 @@ pub(crate) fn draw_post(ui: &mut egui::Ui, p: &Post, grouped: bool, v: &PostView
     let mut who_clicked = None;
     let row = ui.horizontal_top(|ui| {
         let mut body = |ui: &mut egui::Ui| {
+            let burn = if v.lean { priority::Burn::No } else { priority::burn_state(p, v.me, priority::now_ms()) };
+            priority::post_labels(ui, p, &burn);
+            match burn {
+                priority::Burn::Sealed => {
+                    ui.label(RichText::new("Burn on read message: it burns for you a while after you open it.").color(pal().muted));
+                    if ui.add_enabled(!v.modal_open, egui::Button::new(RichText::new("Click to reveal").strong().color(pal().on_accent)).fill(pal().accent)).clicked() {
+                        action.reveal = Some(p.id.clone());
+                    }
+                    return;
+                }
+                priority::Burn::Gone => {
+                    ui.label(RichText::new("This message has burned.").italics().color(pal().faint));
+                    return;
+                }
+                priority::Burn::Open(_) if ui.add(egui::Label::new(RichText::new("Burn now").size(11.5).color(pal().accent)).sense(Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() => {
+                    action.burn = Some(p.id.clone());
+                }
+                _ => {}
+            }
             if editing_this {
                 // The editor replaces the message text: Enter saves, Shift+Enter is a new line, Esc cancels.
                 let mut cell = v.editing.borrow_mut();
@@ -429,6 +485,7 @@ pub(crate) fn draw_post(ui: &mut egui::Ui, p: &Post, grouped: bool, v: &PostView
             draw_files(ui, p, v, &mut action);
             embeds::draw(ui, p, v);
             draw_reactions(ui, p, v, ask, &mut action);
+            draw_acks(ui, p, v, ask, &mut action);
             if threads
                 && let Some(chip) = reply_chip(p)
                     && {

@@ -33,6 +33,7 @@ mod sidebar;
 mod serverprefs;
 mod notifprefs;
 mod player;
+mod priority;
 mod recent;
 mod searchq;
 mod permalink;
@@ -529,6 +530,11 @@ struct App {
     preview: [bool; 2],
     box_ids: [Option<egui::Id>; 2],
     reactions_in_flight: ReactionTracker,
+    /// What the server offers for priority and burn-on-read, what the channel box will send with its text, and what the last send carried
+    /// (put back when the send fails, so a burn-on-read message is never quietly sent as a plain one).
+    caps: priority::Caps,
+    send_opts: priority::SendOpts,
+    sent_opts: Option<priority::SendOpts>,
     /// The text of messages with an edit in flight, to put back if the server refuses.
     edit_backup: HashMap<String, String>,
     /// Unsaved editor text kept when the channel or team is switched, by post id, offered again when that message is edited.
@@ -882,6 +888,9 @@ impl App {
             preview: [false; 2],
             box_ids: [None; 2],
             reactions_in_flight: ReactionTracker::default(),
+            caps: Default::default(),
+            send_opts: Default::default(),
+            sent_opts: None,
             edit_backup: HashMap::new(),
             edit_stash: HashMap::new(),
             deleted: Default::default(),
@@ -2309,6 +2318,9 @@ impl App {
                     }
                 }
                 Evt::SendFailed { channel, root, msg, files, error } => {
+                    if root.is_empty() && self.current.as_deref() == Some(&channel) && !self.send_opts.is_set() && let Some(o) = self.sent_opts.take() {
+                        self.send_opts = o;
+                    }
                     // Files that were going with it come back too (a root-less send is a channel message; for another channel they wait with its draft).
                     let mut skipped = 0;
                     if !files.is_empty() {
@@ -2572,6 +2584,15 @@ impl App {
                                 list.remove(0); // the oldest goes, never the newest
                             }
                         }
+                    }
+                }
+                Evt::Caps(c) => self.caps = c,
+                Evt::Notice(text) => self.status = text,
+                Evt::AckChanged(add, a) => {
+                    let in_channel = posts::apply_ack(&mut self.posts, &a, add);
+                    let in_thread = self.thread.as_mut().is_some_and(|t| posts::apply_ack(&mut t.posts, &a, add));
+                    if in_channel || in_thread {
+                        self.row_heights.remove(&a.post_id);
                     }
                 }
                 Evt::ReactionDone(r) => {
@@ -3574,7 +3595,7 @@ impl App {
                         let enter = !any_modal && thread_focus && ui.input_mut(|i| settings::send_pressed(i, settings::send_mode(), &th.draft));
                         let keep_keys = self.comp.as_ref().is_some_and(|c| c.thread);
                         let env = composer::Env { known: &self.known, md: &self.md, guard: &self.guard };
-                        let mut core = composer::Core { id, draft: &mut th.draft, atts: &mut th.attachments, hint: "Reply…", preview: self.preview[1], format_on: self.settings.format_bar, keep_keys, modal: any_modal || self.pickers > 0, focused: thread_focus, compact: true, env };
+                        let mut core = composer::Core { id, draft: &mut th.draft, atts: &mut th.attachments, hint: "Reply…", preview: self.preview[1], format_on: self.settings.format_bar, keep_keys, modal: any_modal || self.pickers > 0, focused: thread_focus, compact: true, env, send: None };
                         let shown = composer::show(ui, &mut core);
                         retry.extend(shown.retry);
                         let (bar, gate) = (shown.bar, shown.gate);
@@ -3830,7 +3851,10 @@ impl App {
                     let enter = !any_modal && focused && ui.input_mut(|i| settings::send_pressed(i, self.settings.send_mode, &self.draft));
                     let keep_keys = self.comp.as_ref().is_some_and(|c| !c.thread);
                     let env = composer::Env { known: &self.known, md: &self.md, guard: &self.guard };
-                    let mut core = composer::Core { id, draft: &mut self.draft, atts: &mut self.attachments, hint: &hint, preview: self.preview[0], format_on: self.settings.format_bar, keep_keys, modal: any_modal || self.pickers > 0, focused, compact: false, env };
+                    if let Some(ch) = &self.current {
+                        self.send_opts.for_channel(ch);
+                    }
+                    let mut core = composer::Core { id, draft: &mut self.draft, atts: &mut self.attachments, hint: &hint, preview: self.preview[0], format_on: self.settings.format_bar, keep_keys, modal: any_modal || self.pickers > 0, focused, compact: false, env, send: self.caps.priority_or_burn().then_some((&self.caps, &mut self.send_opts)) };
                     let shown = composer::show(ui, &mut core);
                     retry.extend(shown.retry);
                     let bar = shown.bar;
@@ -3920,7 +3944,10 @@ impl App {
                 if files.is_empty() && self.try_command(&ch, "", &msg) {
                     // sent as a command, not as a post
                 } else {
-                    self.cmd(Cmd::Send { channel: ch, root: String::new(), msg, files });
+                    let mut opts = std::mem::take(&mut self.send_opts);
+                    opts.limit(&self.caps);
+                    self.sent_opts = opts.is_set().then(|| opts.clone());
+                    self.cmd(Cmd::Send { channel: ch, root: String::new(), msg, files, opts });
                 }
             }
 
@@ -4073,6 +4100,16 @@ impl App {
             if let Some(post) = a.pick_reaction {
                 self.picker = Some((PickFor::Reaction(post), String::new(), true));
             }
+            if let Some((post, add)) = a.ack {
+                let me = self.my_id().to_string();
+                self.cmd(Cmd::Ack { me, post, add });
+            }
+            if let Some(post) = a.reveal {
+                self.cmd(Cmd::Reveal(post));
+            }
+            if let Some(post) = a.burn {
+                self.cmd(Cmd::Burn(post));
+            }
             if let Some(post) = a.pin {
                 self.toggle_pin(post);
             }
@@ -4126,7 +4163,7 @@ impl App {
             if files.is_empty() && self.try_command(&channel, &root, &msg) {
                 // sent as a command, not as a post
             } else {
-                self.cmd(Cmd::Send { channel, root, msg, files });
+                self.cmd(Cmd::Send { channel, root, msg, files, opts: Default::default() });
             }
         }
         for id in ask {

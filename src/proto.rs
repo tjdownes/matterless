@@ -23,7 +23,7 @@ pub(crate) enum Cmd {
     Channels(String),
     Posts(String),
     /// `files` are all uploaded already (their ids go with the post).
-    Send { channel: String, root: String, msg: String, files: Vec<Att> },
+    Send { channel: String, root: String, msg: String, files: Vec<Att>, opts: crate::priority::SendOpts },
     /// Upload one attached file now (spec 062): `uid` names it in the answers.
     Upload { uid: u64, attempt: u32, channel: String, path: std::path::PathBuf, name: String },
     /// A thread: the root id and how many posts to keep (root included, newest replies win).
@@ -36,6 +36,10 @@ pub(crate) enum Cmd {
     DeletePost(String),
     /// Add or remove my reaction.
     React { reaction: Reaction, add: bool },
+    /// Acknowledge (or take back) a post; open a burn-on-read post; burn one now.
+    Ack { me: String, post: String, add: bool },
+    Reveal(String),
+    Burn(String),
     Users(Vec<String>),
     Read(String),
     /// Make this message and the newer ones unread for me (my id, post id, its channel).
@@ -181,6 +185,12 @@ pub(crate) enum Evt {
     EditFailed { id: String, message: String, error: String },
     /// Someone (maybe me) added (`true`) or removed a reaction.
     ReactionChanged(bool, Reaction),
+    /// Someone's acknowledgement changed (live, or my own request answered).
+    AckChanged(bool, crate::priority::Ack),
+    /// What the server offers for priority and burn-on-read.
+    Caps(crate::priority::Caps),
+    /// A line for the status bar (a small action failed).
+    Notice(String),
     /// My recently used emoji from the server.
     Recent(Vec<(String, u32)>),
     /// The server refused my status change.
