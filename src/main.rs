@@ -439,6 +439,11 @@ struct App {
     /// The message being edited (post id, text so far), and the message waiting for a delete confirmation.
     editing: std::cell::RefCell<Option<(String, String, bool)>>,
     confirm_delete: Option<String>,
+    /// A post that was sent as burn-on-read but came back as a normal one: the banner above the box offers to delete it.
+    unburned: Option<(String, String)>,
+    /// Ids of files that belong to a burn-on-read post I have seen (recorded before the post is sealed, so a Files-window row for one is
+    /// still view only). At most `BURN_FILES_MAX`; cleared at sign-out. shortcut: at the cap new ids are not added, which is only a risk after 5,000 such files.
+    burn_files: std::cell::RefCell<HashSet<String>>,
     /// The emoji picker for a reaction: (post id, search text, needs focus).
     picker: Option<(PickFor, String, bool)>,
     /// The message search window (Ctrl/Cmd+Shift+F).
@@ -509,6 +514,9 @@ struct App {
     /// Fingerprint of the draft texts at the last `sync_drafts` (None: sync on the next call).
     drafts_fp: Option<u64>,
     recent_saved_at: f64,
+    /// Settings changed by a live preference event and not yet written, and when the last such write went (see `flush_prefs`).
+    prefs_dirty: bool,
+    prefs_saved_at: f64,
     /// Presence of the people I have direct messages with (and anyone the server tells us about, bounded), and when I last asked.
     presence: HashMap<String, Presence>,
     presence_asked: f64,
@@ -737,6 +745,9 @@ pub(crate) use post_view as view_of; // for `pins.rs`, declared before the macro
 
 /// Most ids sent in one name lookup, most waiting for the next one, and most remembered as already asked (a hostile server can invent
 /// user ids in live events: none of these may grow without bound).
+/// Most file ids kept in `App::burn_files`.
+const BURN_FILES_MAX: usize = 5000;
+
 /// Longest status line kept (characters); server error text is cut shorter, at `api::ERR_MAX`.
 const STATUS_MAX: usize = 600;
 const LOOKUP_BATCH: usize = 200;
@@ -845,6 +856,8 @@ impl App {
             web: Default::default(),
             editing: Default::default(),
             confirm_delete: None,
+            unburned: None,
+            burn_files: Default::default(),
             picker: None,
             search: None,
             about: false,
@@ -888,6 +901,8 @@ impl App {
             recent_dirty: false,
             drafts_fp: None,
             recent_saved_at: -100.0,
+            prefs_dirty: false,
+            prefs_saved_at: -100.0,
             my_status_set: None,
             cstat: CStatState::default(),
             presence: HashMap::new(),
@@ -977,6 +992,7 @@ impl App {
     /// `keep_saved`: leave the saved sign-in in place (a personal access token that the server rejected may only be a hiccup, and
     /// Mattermost shows a token only once).
     fn sign_out_keeping(&mut self, keep_saved: bool) {
+        self.flush_prefs(true);
         self.sync_drafts(); // what is typed now is saved before the boxes are emptied below
         self.flush_remembered(true);
         self.cmd(Cmd::Logout);
@@ -1046,7 +1062,7 @@ impl App {
         (self.comp_remote, self.comp_sent, self.comp_due) = (None, None, None);
         self.announce = Default::default();
         (self.caps, self.send_opts) = Default::default();
-        (self.in_flight_opts, self.parked_opts, self.burns, self.act_busy, self.burned) = Default::default();
+        (self.in_flight_opts, self.parked_opts, self.burns, self.act_busy, self.burned, self.unburned, self.burn_files) = Default::default();
         self.typing_sent = (String::new(), -100.0);
         self.jump = None;
         self.confirm_chan = None;
@@ -1277,6 +1293,9 @@ impl App {
                     }
                 }
                 ui.horizontal(|ui| {
+                    if self.is_burn_file(&f.id) {
+                        return; // view only
+                    }
                     if ui.button("Save").on_hover_text("Save to your Downloads folder").clicked() {
                         act = Some(false);
                     }
@@ -2161,6 +2180,9 @@ impl App {
         if self.confirm_delete.as_deref() == Some(id.as_str()) {
             self.confirm_delete = None;
         }
+        if self.unburned.as_ref().is_some_and(|(_, u)| *u == id) {
+            self.unburned = None;
+        }
     }
 
     /// Messages whose time ran out are dropped, and a repaint is asked for the next one.
@@ -2234,17 +2256,30 @@ impl App {
     /// one that burned this session is not listed again (see `priority::seal_if_burn`).
     fn seal_event(&self, e: &mut Evt) {
         let me = self.my_id().to_string();
+        let seal = |p: &mut Post| {
+            self.note_burn_files(p);
+            priority::seal_if_burn(p, &me, &self.burns);
+        };
         let list = |v: &mut Vec<Post>| {
             v.retain(|p| !self.burned.contains(&p.id));
-            v.iter_mut().for_each(|p| priority::seal_if_burn(p, &me, &self.burns));
+            v.iter_mut().for_each(seal);
         };
         match e {
             Evt::Posts(_, v) | Evt::Older(_, _, v) => list(v),
             Evt::ThreadPosts(_, _, f) => list(&mut f.posts),
-            Evt::Posted(p, _) | Evt::PostedLive(p, _) | Evt::PostEdited(p) => priority::seal_if_burn(p, &me, &self.burns),
-            Evt::Resolved { result: Ok(p), .. } => priority::seal_if_burn(p, &me, &self.burns),
+            Evt::Posted(p, _) | Evt::PostedLive(p, _) | Evt::PostEdited(p) => seal(p),
+            Evt::Resolved { result: Ok(p), .. } => seal(p),
             Evt::SearchResults { result: Ok((v, _)), .. } | Evt::PinnedList { result: Ok(v), .. } | Evt::SavedList { result: Ok(v), .. } => list(v),
             _ => {}
+        }
+    }
+
+    /// Remember the files of a burn-on-read post before they are sealed away (see `burn_files`).
+    fn note_burn_files(&self, p: &Post) {
+        if priority::is_burn(p) {
+            let mut set = self.burn_files.borrow_mut();
+            let room = BURN_FILES_MAX.saturating_sub(set.len());
+            set.extend(p.metadata.files.iter().map(|f| f.id.clone()).take(room));
         }
     }
 
@@ -2721,6 +2756,7 @@ impl App {
                     self.act_busy.remove(&(id, what));
                 }
                 Evt::Revealed(p, server_now) => {
+                    self.note_burn_files(&p);
                     // the time left is the server's `expire_at` against the server's own clock, kept as a deadline (and never more than
                     // the configured duration); only for a post that is still here and not burned already
                     let here = self.posts.iter().chain(self.thread.iter().flat_map(|t| t.posts.iter())).any(|x| x.id == p.id);
@@ -2934,7 +2970,12 @@ impl App {
                     }
                 }
                 Evt::Posted(p, send_id) => {
-                    self.in_flight_opts.remove(&send_id);
+                    if let Some((_, o, _)) = self.in_flight_opts.remove(&send_id)
+                        && let Some(warn) = priority::unapplied(&o, &p)
+                    {
+                        self.status = warn;
+                        self.unburned = (o.burn && !p.id.is_empty()).then(|| (p.channel_id.clone(), p.id.clone())); // a plain post that was meant to burn: offer to take it back
+                    }
                     self.on_posted(p, None);
                 }
                 Evt::PostedLive(p, kind) => self.on_posted(p, Some(kind)),
@@ -3077,6 +3118,7 @@ impl App {
         }
         self.sync_drafts();
         self.flush_remembered(false);
+        self.flush_prefs(false);
         if self.recent_dirty && self.recent_loaded && self.now - self.recent_saved_at > 2.0 {
             self.recent_dirty = false;
             self.recent_saved_at = self.now;
@@ -3252,6 +3294,7 @@ impl eframe::App for App {
     }
 
     fn on_exit(&mut self) {
+        self.flush_prefs(true);
         self.clean_open_dir();
         self.sync_drafts();
         self.flush_remembered(true); // the last channel change may still be waiting for its write
@@ -3262,7 +3305,8 @@ impl eframe::App for App {
         }
     }
 
-    /// Demo screenshots: the pointer is put where `MATTERLESS_SCREENSHOT_HOVER` says, every frame (the real pointer is ignored).
+    /// Demo screenshots: the pointer is put where `MATTERLESS_SCREENSHOT_HOVER` says, every frame (the real pointer is ignored). Not in release builds.
+    #[cfg(any(test, feature = "demo"))]
     fn raw_input_hook(&mut self, _ctx: &egui::Context, raw: &mut egui::RawInput) {
         if let Some((x, y)) = self.demo.as_ref().and_then(|d| d.shot.as_ref()).and_then(|s| s.hover) {
             raw.events.retain(|e| !matches!(e, egui::Event::PointerMoved(_) | egui::Event::PointerGone));
@@ -3974,6 +4018,17 @@ impl App {
             if !self.status.is_empty() {
                 ui.colored_label(if self.status.ends_with('…') { pal().muted } else { pal().error }, &self.status);
             }
+            if let Some((_, id)) = self.unburned.clone().filter(|(c, _)| self.current.as_deref() == Some(c.as_str())) {
+                ui.horizontal(|ui| {
+                    ui.colored_label(pal().error, "The server did not apply burn-on-read: your last message is a normal message.");
+                    if kit::danger(ui, "Delete message", true) {
+                        self.confirm_delete = Some(id);
+                    }
+                    if kit::secondary(ui, "Dismiss", true) {
+                        self.unburned = None;
+                    }
+                });
+            }
             // a row that is always there (empty when nobody types), so the message list does not jump when someone starts or stops
             let who: Vec<String> = self.current.as_ref().and_then(|c| self.typing.get(c)).map_or_else(Vec::new, |list| list.iter().filter(|(_, t)| self.now - t < TYPING_SHOWN).map(|(u, _)| self.names.get(u).map_or_else(|| "Someone".to_string(), |n| clean_name(n))).collect());
             ui.label(RichText::new(if who.is_empty() { " ".to_string() } else { typing_line(&who.iter().map(String::as_str).collect::<Vec<_>>()) }).size(12.0).color(pal().faint));
@@ -4541,15 +4596,15 @@ impl App {
 
 fn main() -> eframe::Result {
     let demo = demo::Run::from_env();
-    let demo_on = demo.is_some();
     let size = demo.as_ref().and_then(|d| d.shot.as_ref()).map_or([1280.0, 800.0], |s| [s.size.0, s.size.1]);
     let mut viewport = egui::ViewportBuilder::default().with_inner_size(size).with_min_inner_size([900.0f32.min(size[0]), 500.0f32.min(size[1])]);
     if let Some(icon) = about::window_icon() {
         viewport = viewport.with_icon(std::sync::Arc::new(icon));
     }
-    // Demo mode keeps the window's size and place out of the real settings: eframe's own file goes to the temp folder instead.
-    let opts = if demo.is_some() {
-        eframe::NativeOptions { viewport, persist_window: false, persistence_path: Some(demo_state_file()), ..Default::default() }
+    // Demo mode keeps the window's size and place out of the real settings: eframe's own file goes to a private folder in the temp folder.
+    let demo_dir = demo.is_some().then(|| files::make_open_dir().unwrap_or_else(|e| panic!("matterless: no private folder for the demo: {e}")));
+    let opts = if let Some(dir) = &demo_dir {
+        eframe::NativeOptions { viewport, persist_window: false, persistence_path: Some(dir.join("state.ron")), ..Default::default() }
     } else {
         eframe::NativeOptions { viewport, persist_window: true, ..Default::default() }
     };
@@ -4576,17 +4631,10 @@ fn main() -> eframe::Result {
             Ok(Box::new(App::new(cc.egui_ctx.clone(), ext_inbox, demo)))
         }),
     );
-    if demo_on {
-        let f = demo_state_file();
-        let _ = std::fs::remove_file(&f); // eframe's own state file of a demo run is not kept
-        let _ = std::fs::remove_file(f.with_extension("ron.tmp"));
+    if let Some(dir) = demo_dir {
+        let _ = std::fs::remove_dir_all(dir); // eframe's own state file of a demo run is not kept
     }
     run
-}
-
-/// Where a demo run lets eframe keep its state (deleted when the window closes).
-fn demo_state_file() -> std::path::PathBuf {
-    std::env::temp_dir().join(format!("matterless-demo-{}.ron", std::process::id()))
 }
 
 #[cfg(test)]
@@ -4827,6 +4875,38 @@ mod tests {
         assert!(app.announce.1.is_empty());
     }
 
+    /// Files of a burn-on-read post are view only: Save and Open are refused (nothing reaches Downloads or the open folder).
+    #[test]
+    fn files_of_a_burn_post_cannot_be_saved_or_opened() {
+        let mut app = burn_app();
+        app.posts.push(burn_post("b", "u-ann", "x"));
+        assert!(app.is_burn_file("f-1") && !app.is_burn_file("other"));
+        for open in [false, true] {
+            app.fl.note = None;
+            app.file_action("f-1", "a.png", open);
+            assert!(app.fl.note.is_some());
+        }
+        assert_eq!(files::OPEN_COPY_MAX_AGE, std::time::Duration::from_secs(3600));
+    }
+
+    /// A file of a burn post that is not on screen (a Files-window row, a search hit) stays view only, because its id was recorded when the
+    /// post passed through the seal.
+    #[test]
+    fn a_burn_file_of_an_unloaded_post_stays_view_only() {
+        let mut app = burn_app();
+        assert!(!app.is_burn_file("f-1"));
+        let mut ev = Evt::Posts("c".into(), vec![burn_post("a", "u-ann", "secret")]);
+        app.seal_event(&mut ev);
+        let Evt::Posts(_, v) = ev else { unreachable!() };
+        assert!(v[0].metadata.files.is_empty(), "sealed: no file on the post");
+        assert!(app.posts.is_empty() && app.is_burn_file("f-1"), "but the id is remembered");
+        app.fl.note = None;
+        app.file_action("f-1", "a.png", false);
+        assert!(app.fl.note.is_some(), "Save is refused for an unknown post's burn file");
+        app.burn_files.borrow_mut().clear();
+        assert!(!app.is_burn_file("f-1"));
+    }
+
     #[test]
     fn a_stale_burn_send_does_not_block_its_channel() {
         let mut app = burn_app();
@@ -4838,6 +4918,29 @@ mod tests {
         assert!(!blocked(&app), "an answer that never came stops blocking after 60 s");
         app.in_flight_opts.get_mut(&1).unwrap().2 = std::time::Instant::now();
         assert!(blocked(&app));
+    }
+
+    #[test]
+    fn a_burn_send_answered_as_a_normal_post_warns_and_offers_delete() {
+        let mut app = burn_app();
+        let burn = priority::SendOpts { channel: "c-engineering".into(), burn: true, ..Default::default() };
+        let plain: Post = serde_json::from_value(serde_json::json!({"id": "n1", "user_id": "u-tj", "channel_id": "c-engineering", "message": "secret"})).unwrap();
+        app.in_flight_opts.insert(7, ("c-engineering".into(), burn.clone(), std::time::Instant::now()));
+        app.events.send(Evt::Posted(plain, 7));
+        app.drain();
+        assert!(app.status.contains("did not apply burn-on-read"));
+        assert_eq!(app.unburned.as_ref().map(|(c, i)| (c.as_str(), i.as_str())), Some(("c-engineering", "n1")));
+        // an honoured send says nothing
+        app.status.clear();
+        app.unburned = None;
+        app.in_flight_opts.insert(8, ("c-engineering".into(), burn, std::time::Instant::now()));
+        app.events.send(Evt::Posted(burn_post("n2", "u-tj", "x"), 8));
+        app.drain();
+        assert!(app.status.is_empty() && app.unburned.is_none());
+        // deleting the post clears the banner
+        app.unburned = Some(("c-engineering".into(), "n1".into()));
+        app.drop_post("n1".into(), String::new());
+        assert!(app.unburned.is_none());
     }
 
     #[test]

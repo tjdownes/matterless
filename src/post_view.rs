@@ -250,6 +250,7 @@ pub(crate) fn clean_to(name: &str, max: usize) -> String {
 /// Attachments under a message: pictures the server made a preview for are drawn (and open larger when clicked); everything else is a
 /// plain "name (size)" line, never a link.
 fn draw_files(ui: &mut egui::Ui, p: &Post, v: &PostView, action: &mut PostAction) {
+    let burn = priority::is_burn(p); // view only: a burn-on-read file is never saved or opened outside the app
     for f in &p.metadata.files {
         let name = clean_name(&f.name);
         // a GIF is recognised by its type or its name (servers differ), and needs no server preview: we fetch the original
@@ -287,7 +288,9 @@ fn draw_files(ui: &mut egui::Ui, p: &Post, v: &PostView, action: &mut PostAction
                     if r.clicked() {
                         action.image = Some(f.clone());
                     }
-                    r.context_menu(|ui| file_menu(ui, f, action));
+                    if !burn {
+                        r.context_menu(|ui| file_menu(ui, f, action));
+                    }
                     continue;
                 }
                 Some(PicState::Missing) => {} // fall through to the file line
@@ -333,7 +336,9 @@ fn draw_files(ui: &mut egui::Ui, p: &Post, v: &PostView, action: &mut PostAction
                     if r.clicked() {
                         action.video = Some(f.clone());
                     }
-                    r.context_menu(|ui| file_menu(ui, f, action));
+                    if !burn {
+                        r.context_menu(|ui| file_menu(ui, f, action));
+                    }
                     continue;
                 }
                 Some(PicState::Missing) => {} // unreadable or unsupported: fall through to the file line
@@ -351,7 +356,11 @@ fn draw_files(ui: &mut egui::Ui, p: &Post, v: &PostView, action: &mut PostAction
         let kind = if f.mime_type.starts_with("video/") { "Video" } else { "File" };
         ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new(format!("{kind}: {name} ({})", media::human_size(f.size))).size(12.5).color(pal().muted));
-            file_buttons(ui, f, action);
+            if burn {
+                ui.label(RichText::new("view only").size(11.0).color(pal().faint));
+            } else {
+                file_buttons(ui, f, action);
+            }
         });
     }
 }

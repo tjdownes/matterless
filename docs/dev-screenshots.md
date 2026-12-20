@@ -1,17 +1,17 @@
 # Demo mode and screenshots (for developers)
 
 The app can run with no server and take its own picture, so a layout can be looked at (and kept in a test) without a Mattermost account.
-It is a developer tool: nothing in it runs unless you set the variables below, and it is in release builds too.
+It is a developer tool and a **build feature**: it is compiled in only with `--features demo` (and always in `cargo test`). A normal `cargo build --release` or the bundle ignores every variable below, so nothing in a shipped app can be switched into demo mode or made to write a picture.
 
 ## Demo mode
 
 ```bash
-MATTERLESS_DEMO=1 cargo run
+MATTERLESS_DEMO=1 cargo run --features demo
 ```
 
 - Offline: no worker thread runs, so every command (sending, loading, saving a setting) is dropped. The status line says so.
 - Nothing stored: the config file is not read or written (the settings start at the defaults), the keychain is not touched, and the window
-  position is not remembered (eframe's own state file goes to the temp folder as `matterless-demo-<pid>.ron` and is deleted when the window closes; a screenshot run exits before it is ever written). Pasting a picture does nothing in demo mode.
+  position is not remembered (eframe's own state file goes to a new private folder (owner only, unique name) in the temp folder and is deleted with it when the window closes; a screenshot run exits before it is ever written). Pasting a picture does nothing in demo mode.
 - Fixtures (`src/demo.rs`) are fed through the same `Evt` path the worker uses, so the real code draws them: the team "Team America", 27
   channels (favorites, private, public), 10 direct and 2 group messages with every presence, unread counts and mentions, a channel
   ("Engineering") with 40 varied posts (markdown, code, table, long text, emoji only, mentions, a link card, a generated picture, reactions,
@@ -20,7 +20,7 @@ MATTERLESS_DEMO=1 cargo run
 ## One picture
 
 ```bash
-MATTERLESS_SCREENSHOT=/abs/path/main.png cargo run
+MATTERLESS_SCREENSHOT=/abs/path/main.png cargo run --features demo
 ```
 
 It opens the window, lets the layout settle (about 1.5 s), reads the framebuffer back with egui's own screenshot command (no Screen

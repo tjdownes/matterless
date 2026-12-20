@@ -260,6 +260,16 @@ impl App {
         }
     }
 
+    /// Write the settings that live events changed: at most once in 2 s (a server that flips a value all the time cannot make a write per
+    /// event), at once with `force` (sign-out, exit).
+    pub fn flush_prefs(&mut self, force: bool) {
+        if self.prefs_dirty && (force || self.now - self.prefs_saved_at > 2.0) {
+            self.prefs_dirty = false;
+            self.prefs_saved_at = self.now;
+            self.save_settings();
+        }
+    }
+
     /// Write what the Settings window changed (not before my account is known).
     pub fn write_prefs(&mut self, items: Vec<Item>) {
         if self.my_id().is_empty() {
