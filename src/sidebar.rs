@@ -76,7 +76,7 @@ pub(crate) fn sidebar_row(ui: &mut egui::Ui, label: &str, glyph: Glyph, active: 
         let count = if badge > 0 { format!(", {badge} mentions") } else if unread { ", unread".into() } else { String::new() };
         egui::WidgetInfo::selected(egui::Role::Button, true, active, format!("{kind}{label}{presence}{count}{}{}", if muted { ", muted" } else { "" }, if draft { ", draft" } else { "" }))
     });
-    let bg = if active { pal().raised } else if resp.hovered() { pal().raised.gamma_multiply(0.5) } else { Color32::TRANSPARENT };
+    let bg = if active { pal().raised } else { pal().raised.gamma_multiply(0.5 * crate::motion::hover(ui.ctx(), "side_row", resp.id, resp.hovered())) };
     let p = ui.painter_at(rect);
     p.rect_filled(rect, CornerRadius::same(6), bg);
     let c = rect.left_center() + vec2(18.0, 0.0);
