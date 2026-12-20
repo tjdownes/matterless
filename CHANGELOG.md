@@ -4,6 +4,12 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+### Added (teams like the Mattermost desktop client, spec 053)
+- Team rail: other teams show a mention count (`99+`) or an unread dot (`GET /users/me/teams/unread`, read at sign-in, after a reconnect, every 60 s and soon after a post in an unknown channel); hover shows the name and count. Teams follow the `teams_order` preference (read only), else alphabetical. Cmd/Ctrl+1 to 9 switch teams.
+- **+** on the rail opens **Join a team** (open teams from `GET /teams`, `POST /teams/{id}/members`; a refused join says an invitation is needed). Right-click a team: **Leave team…** with a confirmation (`DELETE /teams/{id}/members/{me}`).
+- Live `added_to_team`, `leave_team`, `update_team`, `delete_team` and `restore_team` update the rail; if the open team goes away another opens and the status line says so.
+- New module `src/teams.rs` (pure logic with unit tests). `Team` now reads `delete_at`; deleted teams are not shown.
+
 ### Added (custom status and timed Do Not Disturb, spec 051)
 - Custom status: emoji (the reaction picker), up to 100 characters and "Clear after" (Don't clear, 30 minutes, 1 hour, 4 hours, Today, This week) from the status menu; shown after your name in the sidebar and on profile cards; expired statuses are never shown (checked against the clock); Clear custom status. Live `user_updated` events update it.
 - Do Not Disturb with a duration (Don't clear, 30 minutes, 1 hour, 2 hours, Tomorrow 9:00 local time); the menu shows the end time; no desktop notifications while it is on (unread marks and badges still count).
