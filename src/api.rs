@@ -352,11 +352,11 @@ impl ureq::unversioned::resolver::Resolver for PublicOnly {
 
 /// A picture fetched straight from the site it is on (the user clicked "Load directly"). No sign-in token or any other header of ours;
 /// `https` on port 443 only and a real host name (see `embeds::direct_ok`); only public addresses (`PublicOnly`); no proxy from the
-/// environment; no redirects; 15 s; at most `PICTURE.max_bytes` (the picture limits are checked by the decoder).
+/// environment; no redirects; 8 s; at most `PICTURE.max_bytes` (the picture limits are checked by the decoder).
 pub fn direct_image(url: &str) -> R<Vec<u8>> {
     let url = crate::embeds::direct_ok(url).ok_or("not an address that may be loaded directly")?;
     let tls = ureq::tls::TlsConfig::builder().root_certs(ureq::tls::RootCerts::PlatformVerifier).build();
-    let config = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(15))).max_redirects(0).proxy(None).tls_config(tls).build();
+    let config = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(8))).max_redirects(0).proxy(None).tls_config(tls).build();
     let agent = ureq::Agent::with_parts(config, ureq::unversioned::transport::DefaultConnector::default(), PublicOnly);
     let mut r = agent.get(url).call()?;
     if !r.status().is_success() {
@@ -431,7 +431,7 @@ impl Client {
 
     /// Per-channel read state for one team: how many messages I've seen and how many mentioned me.
     pub fn members(&self, team: &str) -> R<Vec<Member>> {
-        self.get(&format!("/users/me/teams/{team}/channels/members"))
+        self.get(&format!("/users/me/teams/{}/channels/members", safe_id(team)?))
     }
 
     /// Presence of these users: (user id, status text), asked 100 at a time. Ids that are not valid are skipped (one odd id must not cost everyone
@@ -688,7 +688,7 @@ impl Client {
     }
 
     pub fn channels(&self, team: &str) -> R<Vec<Channel>> {
-        self.get(&format!("/users/me/teams/{team}/channels"))
+        self.get(&format!("/users/me/teams/{}/channels", safe_id(team)?))
     }
 
     pub fn posts(&self, channel: &str) -> R<Vec<Post>> {
@@ -795,7 +795,7 @@ impl Client {
                 // only this exact complaint is worth another way of writing the same request
                 Err(e) if e.to_string().contains("cannot be parsed") => {
                     if std::env::var_os("MATTERLESS_DEBUG").is_some() {
-                        eprintln!("matterless: image proxy could not parse {u}: trying another way to write it");
+                        eprintln!("matterless: image proxy could not parse the request: trying another way to write it"); // (no address: it comes from message text)
                     }
                     last = Some(e);
                 }
@@ -898,11 +898,11 @@ impl Client {
     pub fn browse_channels(&self, team: &str, term: &str) -> R<Vec<Channel>> {
         let team = safe_id(team)?;
         if !term.is_empty() {
-            return Ok(serde_json::from_value(self.call("POST", &format!("/teams/{team}/channels/search"), Some(json!({"term": term})))?)?);
+            return Ok(serde_json::from_value(self.call("POST", &format!("/teams/{}/channels/search", safe_id(team)?), Some(json!({"term": term})))?)?);
         }
         let mut all: Vec<Channel> = vec![];
         for page in 0..BROWSE_MAX / 200 {
-            let got: Vec<Channel> = serde_json::from_value(self.call("GET", &format!("/teams/{team}/channels?page={page}&per_page=200"), None)?)?;
+            let got: Vec<Channel> = serde_json::from_value(self.call("GET", &format!("/teams/{}/channels?page={page}&per_page=200", safe_id(team)?), None)?)?;
             let full = got.len() >= 200;
             all.extend(got);
             if !full {
@@ -916,7 +916,7 @@ impl Client {
         let channel = safe_id(channel)?;
         let me = self.me()?;
         self.call("POST", &format!("/channels/{channel}/members"), Some(json!({"user_id": safe_id(&me.id)?})))?;
-        Ok(serde_json::from_value(self.call("GET", &format!("/channels/{channel}"), None)?)?)
+        Ok(serde_json::from_value(self.call("GET", &format!("/channels/{}", safe_id(channel)?), None)?)?)
     }
 
     pub fn create_channel(&self, team: &str, name: &str, display_name: &str, purpose: &str, private: bool) -> R<Channel> {
@@ -969,9 +969,9 @@ impl Client {
     /// The user ids of a channel's members (the first `per_page`), and how many members it has in all (0 when the server does not say).
     pub fn channel_members(&self, id: &str, per_page: usize) -> R<(Vec<String>, i64)> {
         let id = safe_id(id)?;
-        let v = self.call("GET", &format!("/channels/{id}/members?page=0&per_page={per_page}"), None)?;
+        let v = self.call("GET", &format!("/channels/{}/members?page=0&per_page={per_page}", safe_id(id)?), None)?;
         let ids = v.as_array().into_iter().flatten().filter_map(|m| m["user_id"].as_str().map(String::from)).collect();
-        let count = self.call("GET", &format!("/channels/{id}/stats"), None).ok().and_then(|s| s["member_count"].as_i64()).unwrap_or(0);
+        let count = self.call("GET", &format!("/channels/{}/stats", safe_id(id)?), None).ok().and_then(|s| s["member_count"].as_i64()).unwrap_or(0);
         Ok((ids, count))
     }
 
@@ -1158,6 +1158,11 @@ fn post_change_event(v: &Value) -> Option<WsEvent> {
     Some(if edited { WsEvent::PostEdited(Box::new(p)) } else { WsEvent::PostDeleted(p.id, p.root_id) })
 }
 
+/// A message from the server is at most 4 MiB, a frame 1 MiB: a hostile or broken server cannot make the app buffer more.
+fn ws_config() -> tungstenite::protocol::WebSocketConfig {
+    tungstenite::protocol::WebSocketConfig::default().max_message_size(Some(4 << 20)).max_frame_size(Some(1 << 20))
+}
+
 /// Connect with timeouts at every stage (TCP connect to each resolved address, TLS and HTTP upgrade, then reads).
 /// shortcut: DNS lookup itself is not bounded (std has no timeout for it); a stuck lookup only delays this background thread.
 fn ws_connect(url: &str) -> R<tungstenite::WebSocket<MaybeTlsStream<TcpStream>>> {
@@ -1181,7 +1186,7 @@ fn ws_connect(url: &str) -> R<tungstenite::WebSocket<MaybeTlsStream<TcpStream>>>
     stream.set_write_timeout(Some(Duration::from_secs(30)))?;
     // Only wss:// needs a TLS verifier; building it for plain ws:// (localhost) could fail on a machine with no system certificates for no reason.
     let connector = if url.starts_with("wss:") { Some(tungstenite::Connector::Rustls(ws_tls()?)) } else { None };
-    let (ws, _) = tungstenite::client_tls_with_config(url, stream, None, connector).map_err(|e| -> Box<dyn Error> {
+    let (ws, _) = tungstenite::client_tls_with_config(url, stream, Some(ws_config()), connector).map_err(|e| -> Box<dyn Error> {
         // A proxy or newer server may refuse the upgrade itself with 401; that is as final as a FAIL reply.
         if let tungstenite::HandshakeError::Failure(tungstenite::Error::Http(r)) = &e
             && r.status().as_u16() == 401
