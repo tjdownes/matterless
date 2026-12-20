@@ -4,6 +4,9 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+### Changed (message bar)
+- Hovering a message shows a bar like Mattermost's: your three most used reaction emoji, add reaction, save, reply, and a "more actions" menu (Edit, Delete, Pin, Copy text). The text buttons Reply, React, Edit, Delete, Pin and Save are replaced by it. The recent-emoji list is shared with the web app through the `recent_emojis` preference (best effort).
+
 ### Fixed (emoji names)
 - The emoji list now uses Mattermost's own names (bundled list from iamcal/emoji-data, MIT). Emoji such as `:rolling_on_the_floor_laughing:` now show as emoji in messages and reactions; the picker and `:` suggestions search both kinds of name and can pick any emoji.
 
