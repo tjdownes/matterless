@@ -173,6 +173,30 @@ impl Fresh {
     }
 }
 
+/// Hover fade 0..1 for lists of many widgets: only the row under the pointer and the one it just left own an animation, every other row
+/// costs one lookup and no state. `group` names the list (rows of different lists do not compete).
+pub fn hover(ctx: &egui::Context, group: &'static str, id: Id, hovered: bool) -> f32 {
+    let key = Id::NULL.with(("m_hover", group));
+    let (cur, prev) = ctx.data(|d| d.get_temp::<(Option<Id>, Option<Id>)>(key)).unwrap_or_default();
+    let (cur, prev) = if hovered && cur != Some(id) {
+        // egui returns the target on the first call of an id, so a first call with `false` makes the state start at 0
+        ctx.animate_bool_with_time(id.with("m_hover"), false, dur(0.10));
+        (Some(id), cur)
+    } else if !hovered && cur == Some(id) {
+        (None, Some(id))
+    } else {
+        (cur, prev)
+    };
+    if ctx.data(|d| d.get_temp::<(Option<Id>, Option<Id>)>(key)) != Some((cur, prev)) {
+        ctx.data_mut(|d| d.insert_temp(key, (cur, prev)));
+    }
+    if cur == Some(id) || prev == Some(id) {
+        ctx.animate_bool_with_time_and_easing(id.with("m_hover"), cur == Some(id), dur(0.10), egui::emath::easing::cubic_out)
+    } else {
+        0.0
+    }
+}
+
 /// A stable key for `enter` from anything hashable (a channel id, a thread root).
 pub fn key(v: &impl std::hash::Hash) -> u64 {
     use std::hash::Hasher;
@@ -308,6 +332,37 @@ mod tests {
         set_reduced(true);
         f.see("c", Some("f"), Some("e"), 7.0);
         assert_eq!(f.alpha(&ctx, "f", 7.0), 1.0);
+        set_reduced(false);
+    }
+
+    #[test]
+    fn hover_fades_in_and_out_and_other_rows_stay_zero() {
+        set_reduced(false);
+        let ctx = egui::Context::default();
+        let (a, b) = (Id::NULL.with("a"), Id::NULL.with("b"));
+        let mut last = (0.0, 0.0);
+        for n in 0..12 {
+            run(&ctx, n as f64 * 0.02, |c| last = (hover(c, "g", a, true), hover(c, "g", b, false)));
+        }
+        assert_eq!(last, (1.0, 0.0));
+        let mut mid = 1.0;
+        for n in 12..14 {
+            run(&ctx, n as f64 * 0.02, |c| {
+                hover(c, "g", a, false);
+                mid = hover(c, "g", b, true);
+            });
+        }
+        assert!(mid > 0.0 && mid < 1.0);
+        let mut d = Duration::ZERO;
+        for n in 14..40 {
+            d = run(&ctx, n as f64 * 0.02, |c| {
+                assert!(hover(c, "g", a, false) >= 0.0);
+                hover(c, "g", b, true);
+            });
+        }
+        assert_eq!(d, Duration::MAX);
+        set_reduced(true);
+        run(&ctx, 2.0, |c| assert_eq!(hover(c, "g", Id::NULL.with("z"), true), 1.0));
         set_reduced(false);
     }
 

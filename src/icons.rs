@@ -318,7 +318,7 @@ fn top_button(ui: &mut egui::Ui, rect: Rect, which: Top, unread: i64, on: bool, 
     r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, which.name(unread)));
     if ui.is_rect_visible(rect) {
         let p = ui.painter();
-        let fill = if on { pal().accent.gamma_multiply(0.22) } else if r.hovered() { pal().strong.gamma_multiply(0.10) } else { Color32::TRANSPARENT };
+        let fill = if on { pal().accent.gamma_multiply(0.22) } else { pal().strong.gamma_multiply(0.10 * crate::motion::hover(ui.ctx(), "top_icon", r.id, r.hovered())) };
         p.rect_filled(rect, 6, fill);
         if r.has_focus() {
             p.rect_stroke(rect.shrink(1.0), 6, Stroke::new(2.0, pal().accent), egui::StrokeKind::Inside);
