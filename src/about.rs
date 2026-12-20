@@ -52,56 +52,43 @@ impl App {
         }
         let view_id = ui.make_persistent_id("about_licences");
         let viewing = ui.data(|d| d.get_temp::<bool>(view_id)).unwrap_or(false);
-        let resp = crate::motion::modal(ui.ctx(), ui.make_persistent_id("about"))
-            .frame(egui::Frame::new().fill(pal().panel).stroke(Stroke::new(1.0, pal().border)).corner_radius(12).inner_margin(Margin::same(20)))
-            .show(ui.ctx(), |ui| {
-                ui.set_width(if viewing { 680.0 } else { 460.0 });
-                if viewing {
-                    ui.horizontal(|ui| {
-                        if ui.button("< Back").clicked() {
-                            ui.data_mut(|d| d.insert_temp(view_id, false));
-                        }
-                        ui.label(RichText::new("Third-party licences").size(16.0).strong());
-                    });
-                    ui.add_space(6.0);
-                    let lines = third_party_lines();
-                    let row_h = ui.text_style_height(&egui::TextStyle::Monospace);
-                    egui::ScrollArea::vertical().max_height(440.0).auto_shrink([false, false]).show_rows(ui, row_h, lines.len(), |ui, range| {
+        let sub = format!("Version {}", env!("CARGO_PKG_VERSION"));
+        let out = if viewing {
+            let lines = third_party_lines();
+            let row_h = ui.text_style_height(&egui::TextStyle::Monospace);
+            crate::dialog::Dialog::new("about", "Third-party licences").subtitle("The same text is in THIRD-PARTY-NOTICES.md").size(crate::dialog::Size::Large).actions().show(ui, |ui, dlg| {
+                dlg.body(ui, |ui, area| {
+                    egui::ScrollArea::vertical().max_height(area.y).auto_shrink([false, false]).show_rows(ui, row_h, lines.len(), |ui, range| {
                         for l in &lines[range] {
                             // one row per line keeps the rows equally high; a very long line is cut (the file has it whole)
                             ui.add(egui::Label::new(RichText::new(*l).monospace().size(11.5).color(pal().body)).truncate());
                         }
                     });
-                    ui.add_space(8.0);
-                    ui.label(RichText::new("Esc goes back. The same text is in THIRD-PARTY-NOTICES.md.").size(12.0).color(pal().faint));
-                    return;
-                }
-                ui.horizontal(|ui| {
-                    if let Some(t) = &self.logo {
-                        ui.add(egui::Image::new((t.id(), vec2(64.0, 64.0))));
-                    }
-                    ui.vertical(|ui| {
-                        ui.label(RichText::new("matterless").size(24.0).strong());
-                        ui.label(RichText::new(format!("Version {}", env!("CARGO_PKG_VERSION"))).color(pal().muted));
-                    });
                 });
-                ui.add_space(10.0);
+                dlg.footer(ui, |ui| {
+                    if crate::kit::secondary(ui, "Back", true) {
+                        ui.data_mut(|d| d.insert_temp(view_id, false));
+                    }
+                });
+            })
+        } else {
+            crate::dialog::Dialog::new("about", "matterless").subtitle(&sub).size(crate::dialog::Size::Medium).show(ui, |ui, dlg| dlg.body(ui, |ui, _| {
+                if let Some(t) = &self.logo {
+                    ui.add(egui::Image::new((t.id(), vec2(64.0, 64.0))));
+                }
                 for line in NOTICES {
                     ui.label(RichText::new(line).size(12.5).color(pal().body));
-                    ui.add_space(4.0);
                 }
-                ui.add_space(4.0);
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("Source code:").color(pal().muted));
+                    ui.label(crate::kit::caption("Source code"));
                     ui.add(egui::Hyperlink::from_label_and_url(RichText::new(SOURCE_URL).color(pal().accent), SOURCE_URL));
                 });
                 if ui.link(RichText::new("Third-party licences").color(pal().accent)).clicked() {
                     ui.data_mut(|d| d.insert_temp(view_id, true));
                 }
-                ui.add_space(8.0);
-                ui.label(RichText::new("Esc closes this window").size(12.0).color(pal().faint));
-            });
-        if resp.should_close() {
+            }))
+        };
+        if out.close {
             if viewing {
                 ui.data_mut(|d| d.insert_temp(view_id, false)); // Esc leaves the licence view first
             } else {

@@ -14,7 +14,7 @@ else echo "tools/screenshots.sh needs timeout, gtimeout (brew install coreutils)
 scratch=$(mktemp -d)
 trap 'rm -rf "$scratch"' EXIT
 for theme in dark light; do
-  for scene in main rich rich2 rich3 settings saved admin thread switcher picker splash login dm dm2; do
+  for scene in ${SCENES:-main rich rich2 rich3 settings saved admin thread switcher picker splash login dm dm2 about confirm create details status notif}; do
     HOME="$scratch" MATTERLESS_NO_KEYCHAIN=1 MATTERLESS_THEME=$theme MATTERLESS_SCREENSHOT_SCENE=$scene \
       MATTERLESS_SCREENSHOT="$out/$scene-$theme.png" MATTERLESS_SCREENSHOT_SCALE=1 limit ./target/debug/matterless
   done

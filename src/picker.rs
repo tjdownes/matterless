@@ -36,13 +36,11 @@ impl App {
         let now = ui.input(|i| i.time);
         let custom = &self.custom;
         let recent: Vec<&'static emoji::Emoji> = self.recent.iter().filter_map(|(n, _)| emoji::lookup(n)).take(RECENT_SHOWN).collect();
-        let resp = crate::motion::modal(ui.ctx(), ui.make_persistent_id("emoji_picker"))
-            .frame(egui::Frame::new().fill(pal().panel).stroke(Stroke::new(1.0, pal().border)).corner_radius(12).inner_margin(Margin::same(14)))
-            .show(ui.ctx(), |ui| {
-                let width = COLS as f32 * CELL + 16.0;
-                ui.set_width(width);
-                ui.label(RichText::new(if matches!(post, PickFor::Reaction(_)) { "Add a reaction" } else { "Choose an emoji" }).strong().size(15.0));
-                let r = ui.add(egui::TextEdit::singleline(&mut query).hint_text("Search emoji by name").desired_width(width));
+        let width = COLS as f32 * CELL + 16.0;
+        let title = if matches!(post, PickFor::Reaction(_)) { "Add a reaction" } else { "Choose an emoji" };
+        let resp = crate::dialog::Dialog::new("emoji_picker", title).width(width).height((screen.y * 0.55).clamp(200.0, 430.0) + 190.0).show(ui, |ui, dlg| {
+            dlg.body(ui, |ui, _| {
+                let r = crate::kit::search_field(ui, ui.make_persistent_id("picker-q"), &mut query, "Search emoji by name", 64);
                 if std::mem::take(&mut needs_focus) {
                     r.request_focus();
                 }
@@ -102,7 +100,7 @@ impl App {
                 }
                 ui.add_space(4.0);
 
-                let height = (screen.y * 0.55).clamp(200.0, 430.0);
+                let height = (ui.available_height() - 26.0).max(60.0); // what the dialog leaves (it is as high as the window allows)
                 let mut area = egui::ScrollArea::vertical().max_height(height).auto_shrink([false, false]);
                 // a different query is a different list: start it at the top (browsing and searching share one scroll position)
                 let qid = ui.make_persistent_id("picker-last-query");
@@ -180,9 +178,10 @@ impl App {
                 }
                 if !searching {
                     ui.add_space(4.0);
-                    ui.label(RichText::new("Scroll, use the tabs above, or type to search").size(11.0).color(pal().faint));
+                    ui.label(crate::kit::caption("Scroll, use the tabs above, or type to search"));
                 }
             });
+        });
         match chosen {
             Some(Pick::Name(name)) => match post {
                 PickFor::Box { thread } => self.emoji_into_box(ui.ctx(), thread, &name),
@@ -190,7 +189,7 @@ impl App {
                 PickFor::Reaction(post) if valid_emoji_name(&name) => self.toggle_reaction(post, name),
                 PickFor::Reaction(_) => self.status = "That emoji cannot be used as a reaction.".into(),
             },
-            None if resp.should_close() => {}
+            None if resp.close => {}
             None => self.picker = Some((post, query, needs_focus)),
         }
         if self.custom.has_wants() {
