@@ -26,6 +26,16 @@ pub const LIST_MAX: usize = 100;
 pub const FLAGS_MAX: usize = 5000;
 
 /// The body that saves or unsaves one post: my preference list `[{user_id, category, name, value}]`. Both ids are checked.
+/// The HTTP verb to use for `method`: only these four are sent, anything else is a GET. The body (or none) never changes the verb: a POST or PUT without one sends `{}`.
+fn verb(method: &str) -> &'static str {
+    match method {
+        "POST" => "POST",
+        "PUT" => "PUT",
+        "DELETE" => "DELETE",
+        _ => "GET",
+    }
+}
+
 fn flag_body(me: &str, post: &str) -> R<Value> {
     Ok(json!([{"user_id": safe_id(me)?, "category": "flagged_post", "name": safe_id(post)?, "value": "true"}]))
 }
@@ -1042,11 +1052,12 @@ impl Client {
     fn call(&self, method: &str, path: &str, body: Option<Value>) -> R<Value> {
         let url = format!("{}/api/v4{path}", self.base);
         let auth = format!("Bearer {}", self.token);
-        let r = match (method, body) {
-            ("POST", Some(b)) => self.agent.post(url).config().http_status_as_error(false).build().header("Authorization", auth).send_json(b)?,
-            ("PUT", Some(b)) => self.agent.put(url).config().http_status_as_error(false).build().header("Authorization", auth).send_json(b)?,
-            ("DELETE", None) => self.agent.delete(url).config().http_status_as_error(false).build().header("Authorization", auth).call()?,
-            _ => self.agent.get(url).config().http_status_as_error(false).build().header("Authorization", auth).call()?,
+        let a = &self.agent;
+        let r = match verb(method) {
+            "POST" => a.post(url).config().http_status_as_error(false).build().header("Authorization", auth).send_json(body.unwrap_or_else(|| json!({})))?,
+            "PUT" => a.put(url).config().http_status_as_error(false).build().header("Authorization", auth).send_json(body.unwrap_or_else(|| json!({})))?,
+            "DELETE" => a.delete(url).config().http_status_as_error(false).build().header("Authorization", auth).call()?,
+            _ => a.get(url).config().http_status_as_error(false).build().header("Authorization", auth).call()?,
         };
         Ok(Self::explain(r)?.body_mut().read_json().unwrap_or_default())
     }
@@ -1493,6 +1504,13 @@ fn parse_completable_channels(v: &Value) -> Vec<Channel> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_post_or_put_without_a_body_is_still_a_post_or_put() {
+        for (method, want) in [("POST", "POST"), ("PUT", "PUT"), ("DELETE", "DELETE"), ("GET", "GET"), ("PATCH", "GET")] {
+            assert_eq!(super::verb(method), want);
+        }
+    }
+
     fn post(i: usize) -> super::Post {
         serde_json::from_value(serde_json::json!({"id": format!("p{i}"), "create_at": i, "user_id": "u", "channel_id": "c", "message": ""})).unwrap()
     }
