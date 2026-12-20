@@ -18,6 +18,12 @@ Optional, for video poster frames and playback (needs FFmpeg, e.g. `brew install
 PKG_CONFIG_PATH=/opt/homebrew/opt/ffmpeg/lib/pkgconfig cargo build -p video-helper
 ```
 
+To run it as a normal Mac app (own icon and name in the Dock; Apple silicon with Homebrew in `/opt/homebrew`, FFmpeg installed):
+
+```bash
+tools/bundle-macos.sh && open target/bundle/matterless.app
+```
+
 Other commands:
 
 ```bash
@@ -39,6 +45,7 @@ cargo clippy    # lints
 | `src/player.rs`, `src/audio.rs` | The in-window video player (clock, picture choice, seek bar) and the sound output (cpal, a ring buffer, volume) |
 | `src/media.rs` | Safe decoding and sizing of pictures that come from the network (avatars, attached images) |
 | `src/store.rs` | Saved settings (config file) and the saved sign-in (OS keychain; optional development file) |
+| `tools/bundle-macos.sh` | Builds the macOS app bundle (icon, bundle id, helper inside) |
 | `src/about.rs` | The logo inside the app (window icon, login screen) and the About window with the legal notices |
 | `src/recent.rs` | Recently used emoji (the quick bar), shared with the web app's preference |
 | `src/emoji.rs`, `assets/emoji-names.tsv` | Emoji names the way Mattermost writes them (list from iamcal/emoji-data, MIT) plus GitHub and Unicode spellings |
