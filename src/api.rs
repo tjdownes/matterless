@@ -64,6 +64,8 @@ pub struct Channel {
     #[serde(default)]
     pub purpose: String,
     #[serde(default)]
+    pub header: String,
+    #[serde(default)]
     pub total_msg_count: i64,
 }
 
@@ -640,6 +642,35 @@ impl Client {
             return Err("A group message needs 2 to 7 other people.".into());
         }
         Ok(serde_json::from_value(self.call("POST", "/channels/group", Some(json!(ids)))?)?)
+    }
+
+    /// One channel, as the server has it now.
+    pub fn channel(&self, id: &str) -> R<Channel> {
+        Ok(serde_json::from_value(self.call("GET", &format!("/channels/{}", safe_id(id)?), None)?)?)
+    }
+
+    /// The user ids of a channel's members (the first `per_page`), and how many members it has in all (0 when the server does not say).
+    pub fn channel_members(&self, id: &str, per_page: usize) -> R<(Vec<String>, i64)> {
+        let id = safe_id(id)?;
+        let v = self.call("GET", &format!("/channels/{id}/members?page=0&per_page={per_page}"), None)?;
+        let ids = v.as_array().into_iter().flatten().filter_map(|m| m["user_id"].as_str().map(String::from)).collect();
+        let count = self.call("GET", &format!("/channels/{id}/stats"), None).ok().and_then(|s| s["member_count"].as_i64()).unwrap_or(0);
+        Ok((ids, count))
+    }
+
+    /// Change a channel's header and/or purpose (`body` comes from `details::patch_body`).
+    pub fn patch_channel(&self, id: &str, body: Value) -> R<Channel> {
+        Ok(serde_json::from_value(self.call("PUT", &format!("/channels/{}/patch", safe_id(id)?), Some(body))?)?)
+    }
+
+    pub fn add_channel_member(&self, channel: &str, user: &str) -> R<()> {
+        self.call("POST", &format!("/channels/{}/members", safe_id(channel)?), Some(json!({"user_id": safe_id(user)?})))?;
+        Ok(())
+    }
+
+    pub fn remove_channel_member(&self, channel: &str, user: &str) -> R<()> {
+        self.call("DELETE", &format!("/channels/{}/members/{}", safe_id(channel)?, safe_id(user)?), None)?;
+        Ok(())
     }
 
     pub fn users_by_ids(&self, ids: &[String]) -> R<Vec<Me>> {
