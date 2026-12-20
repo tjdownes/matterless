@@ -31,6 +31,7 @@ MATTERLESS_NO_KEYCHAIN=1 cargo run   # never touch the system keychain (log in e
 MATTERLESS_TOKEN_FILE=1 cargo run    # development only: keep the sign-in in a private file instead of the keychain
 cargo test      # unit tests
 cargo clippy    # lints
+tools/audit.sh  # cargo audit and cargo deny (policy in deny.toml); CI (.github/workflows/ci.yml) runs tests, clippy -D warnings and these
 MATTERLESS_DEMO=1 cargo run --features demo   # offline demo (the demo and screenshot variables exist only in builds with the `demo` feature; tools/screenshots.sh uses it) with fixture data (nothing is read from or written to your config or keychain)
 ```
 

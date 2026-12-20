@@ -78,6 +78,7 @@ cargo run       # start the app
 cargo run --features demo   # also honours MATTERLESS_DEMO / MATTERLESS_SCREENSHOT* (docs/dev-screenshots.md); release builds never do
 cargo test      # unit tests
 cargo clippy    # lints
+tools/audit.sh  # cargo audit + cargo deny (deny.toml)
 ```
 
 ## Architecture Overview
