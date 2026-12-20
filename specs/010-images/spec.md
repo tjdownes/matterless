@@ -22,7 +22,7 @@ An image attached to a post (from the post's file metadata) is shown under the m
 ## Requirements
 
 - **FR-001**: Pictures are fetched only from the signed-in server (`GET /api/v4/files/{id}/preview`) with the session token. Nothing else is fetched: images that merely appear in message text stay links.
-- **FR-002**: Only PNG and JPEG are decoded; response at most 8 MB; at most 4096 px per side and 96 MB of decoder memory; shrunk to at most 1024 px.
+- **FR-002**: Only PNG and JPEG are decoded (WebP and GIF were added later for emoji and link pictures: specs 037 and 038, and the memory is bounded by `max_alloc` for WebP in `decode_webp` itself); response at most 8 MB; at most 4096 px per side and 96 MB of decoder memory; shrunk to at most 1024 px.
 - **FR-003**: Fetch and decode run on the media thread, a panic in a decoder counts as a failed picture.
 - **FR-004**: Sizes reported by the server only affect layout and are clamped; a lying size can never produce a huge or invalid area.
 - **FR-005**: File names are shown as text with control and invisible formatting characters (bidi overrides, zero-width marks) removed, cut to 120 characters.

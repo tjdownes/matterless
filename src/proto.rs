@@ -1,0 +1,343 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 TJ Downes
+
+//! The messages between the threads: `Cmd` (UI to worker), `Evt` (worker and WebSocket to UI) and `Key` (a picture the media threads may fetch).
+
+use crate::{
+    admin,
+    api::{self, Channel, Me, Member, Post, Reaction, Team, UnreadAt},
+    attach::Att,
+    categories, channels::ChanAct, commands, complete, custom_emoji, custom_status, details::Loaded, files, media, notify, serverprefs,
+    teams::{self, TeamAct, TeamEvent}, threads,
+};
+use std::{collections::HashMap, sync::Arc};
+
+pub(crate) enum Cmd {
+    /// `attempt`: the attempt's number (`App::gate`); a cancelled or replaced attempt is dropped by the UI and stops early in the worker.
+    Login { url: String, user: String, pass: String, mfa: String, attempt: u64 },
+    LoginToken { url: String, token: String, attempt: u64 },
+    Resume { url: String, token: String, pat: bool, attempt: u64 },
+    /// Stop the session just started by a restore the user gave up on, without revoking its token on the server.
+    Abandon,
+    Logout,
+    Channels(String),
+    Posts(String),
+    /// `files` are all uploaded already (their ids go with the post).
+    Send { channel: String, root: String, msg: String, files: Vec<Att>, opts: crate::priority::SendOpts, send_id: u64 },
+    /// Upload one attached file now (spec 062): `uid` names it in the answers.
+    Upload { uid: u64, attempt: u32, channel: String, path: std::path::PathBuf, name: String },
+    /// A thread: the root id and how many posts to keep (root included, newest replies win).
+    Thread(String, usize),
+    Older { channel: String, before: String },
+    Media(Key),
+    /// Fetch the whole video (or take it from the cache) for the player.
+    PlayVideo(String),
+    EditPost { id: String, message: String },
+    DeletePost(String),
+    /// Add or remove my reaction.
+    React { reaction: Reaction, add: bool },
+    /// Acknowledge (or take back) a post; open a burn-on-read post; burn one now.
+    Ack { me: String, post: String, add: bool },
+    Reveal(String),
+    Burn(String),
+    Users(Vec<String>),
+    Read(String),
+    /// Make this message and the newer ones unread for me (my id, post id, its channel).
+    SetUnread { me: String, id: String, channel: String },
+    /// Mark the newest post of a channel (not the open one) and the posts after it unread: finds the post, then `SetUnread`.
+    SetUnreadLast { me: String, channel: String },
+    /// Show or hide a conversation in my sidebar: the `direct_channel_show` / `group_channel_show` preference (`name`: the other person's id, or the channel id).
+    ConvShow { me: String, cat: &'static str, name: String, show: bool, seq: u64 },
+    /// Tell the server I am typing in this channel.
+    Typing(String),
+    /// People (`@`) or channels (`~`) matching `prefix` for the message box; `seq` tells the answer apart from older ones.
+    Complete { seq: u64, kind: complete::Kind, team: String, channel: String, prefix: String },
+    /// Ask for the presence of these people.
+    Statuses(Vec<String>),
+    /// Set my own presence (my id, "online" / "away" / "dnd" / "offline").
+    SetStatus(String, String),
+    /// Do Not Disturb (my id, end in unix seconds or None), spec 051.
+    SetDnd(String, Option<i64>),
+    /// Set my custom status (the request body, and the emoji and text for "recent"), then read me again.
+    SetCustom(serde_json::Value),
+    ClearCustom,
+    Search(String),
+    /// Pin (`true`) or unpin a message.
+    Pin { id: String, pin: bool },
+    /// Save or unsave a message for me (my id, post id, on).
+    Flag { me: String, id: String, on: bool },
+    /// Which channel a message is in (for a jump to it).
+    Resolve(String),
+    /// The pinned messages of a channel.
+    PinnedList(String),
+    /// One page of my saved messages in a team.
+    SavedList { team: String, page: u32 },
+    /// Unread counts of every team; my teams read again; the open teams I could join; join or leave a team (spec 053).
+    TeamUnread,
+    TeamsRefresh,
+    BrowseTeams,
+    JoinTeam { team: String, user: String },
+    LeaveTeam { team: String, user: String },
+    /// A request of the team menu's windows (`teamdlg.rs`); the answer carries `seq` and `team` back.
+    TeamReq { seq: u64, team: String, req: crate::teamdlg::TeamReq },
+    /// The ids of my saved messages.
+    Flags,
+    /// Read my roles and what they allow in the Admin console (the number of the sign-in that asked).
+    AdminAccess(u64),
+    /// Favorite or unfavorite a channel (my id, channel id, on).
+    Favorite { me: String, id: String, on: bool },
+    /// Mute or unmute a channel (channel id, on).
+    Mute { id: String, on: bool },
+    /// Save my notification settings for a channel (`prev` is what to show again if the server refuses).
+    NotifyProps { id: String, body: serde_json::Value, prev: notify::ChannelProps },
+    /// My notification settings for one channel, asked before its dialog shows them.
+    NotifyLoad(String),
+    /// The ids of my favorite channels.
+    Favs,
+    /// All my preferences (spec 059).
+    Prefs,
+    /// Write preferences of one category.
+    PrefsPut { me: String, cat: &'static str, items: Vec<serverprefs::Item> },
+    /// Save my notification settings (the whole `notify_props`).
+    NotifyPatch { key: String, value: String, epoch: u64 },
+    /// My sidebar categories in a team (my id, team id).
+    Cats { me: String, team: String, life: u64 },
+    /// Change my sidebar categories (own thread, own result event).
+    CatWrite { me: String, team: String, op: categories::CatOp, life: u64 },
+    /// My recently used emoji / store them (best effort, own threads).
+    Recent,
+    SaveRecent(String, String),
+    /// Search messages: team id, the terms as typed, whether to search all teams and archived channels, and the page (from 0).
+    SearchPosts { team: String, terms: String, all: bool, page: u32 },
+    /// People for `from:` suggestions: best effort, an error is not shown.
+    SuggestPeople(String),
+    Dm(String),
+    /// People for the Direct Messages window (team, term, request number); failures come back as `DmPeople` errors.
+    DmSearch { team: String, term: String, seq: u64 },
+    /// Open or create a direct (1 person) or group (2 to 7) message from that window (request number = the window's).
+    DmOpen { ids: Vec<String>, seq: u64 },
+    /// A person's full profile for the card.
+    Profile(String),
+    /// Open a direct message from the profile card (failures go to the card).
+    Direct(String),
+    /// Change my own profile (the body has only the changed fields).
+    PatchMe(serde_json::Value),
+    BrowseChannels { team: String, term: String },
+    Join { team: String, id: String },
+    CreateChannel { team: String, name: String, display: String, purpose: String, private: bool },
+    Leave { team: String, id: String },
+    Archive { team: String, id: String },
+    /// Load the details window of a channel (channel id, request number).
+    Details { id: String, seq: u64 },
+    /// Change a channel's header and/or purpose (the patch body).
+    Patch { id: String, win: u64, body: serde_json::Value },
+    Privacy { id: String, win: u64, private: bool },
+    ArchivedChannels { team: String, seq: u64 },
+    Restore { team: String, id: String, win: u64 },
+    AddMember { channel: String, win: u64, user: Me },
+    RemoveMember { channel: String, win: u64, user: Me },
+    /// The slash commands of a team (best effort).
+    CommandList(String),
+    /// Collapsed reply threads (spec 035), each on its own thread: a page of the threads I follow (request number, `before` thread id or "").
+    ThreadsList { team: String, seq: u64, before: String },
+    /// Whether I follow a thread.
+    ThreadInfo { team: String, id: String },
+    ThreadFollow { team: String, id: String, on: bool },
+    ThreadRead { team: String, id: String, at: i64 },
+    ThreadsReadAll(String),
+    /// Run a slash command typed in a channel or a thread (`root` is "" in a channel).
+    Command { team: String, channel: String, root: String, command: String },
+    /// Read the server's custom emoji list (once per session; again when the picker finds it failed).
+    CustomEmoji,
+    /// Download a file (into `dir`, else Downloads) under a safe name; `open` says the caller opens it afterwards.
+    SaveFile { id: String, name: String, dir: Option<std::path::PathBuf>, open: bool, life: u64 },
+    /// One page of the files of a channel.
+    ChannelFiles { team: String, channel: String, name: String, page: u32, seq: u64 },
+}
+
+pub(crate) enum Evt {
+    Session { server: String, token: String },
+    /// What the keychain (or the development session file) holds for the saved server: read off the UI thread at start-up.
+    Stored(Result<Option<(String, bool)>, String>),
+    /// A saved token was rejected (`expired`) or could not be tried (offline etc.).
+    ResumeFailed { url: String, error: String, expired: bool, pat: bool, unreachable: bool },
+    /// The worker starts handling attempt `attempt`: the events up to the next marker (`Me`, `Teams`, `Session`, `ResumeFailed`, `Err`) belong to it.
+    Attempt(u64),
+    /// The server accepted nothing: give the text back so it is not lost.
+    SendFailed { channel: String, root: String, msg: String, files: Vec<Att>, error: String, send_id: u64 },
+    /// An attached file reached the server (its id) or did not (why).
+    Uploaded { uid: u64, attempt: u32, result: Result<String, String> },
+    /// The thumbnail of an attached picture.
+    Thumb { uid: u64, image: media::Rgba },
+    /// A thread as fetched for this root and this cap (an answer for a cap that is no longer the panel's is stale).
+    ThreadPosts(String, usize, crate::api::ThreadFetch),
+    ThreadFailed(String, String),
+    /// A decoded profile picture (None: could not be fetched or decoded).
+    Picture(Key, Option<media::Rgba>),
+    /// An animated GIF decoded (or not: then the still preview is asked for instead).
+    Animation(String, Result<media::Animation, String>),
+    /// An animated custom emoji (by emoji id).
+    EmojiAnim(String, media::Animation),
+    /// The whole file of the video in the player (or why it could not be fetched).
+    VideoBytes(String, Result<Arc<Vec<u8>>, String>),
+    /// A video's poster frame and length (the length is sent first, the poster follows as `Picture`).
+    VideoLength(String, i64),
+    /// The server's custom emoji list, or the server's reason it could not be read.
+    CustomEmoji(Result<Vec<custom_emoji::Emoji>, String>),
+    /// A post changed text (our own edit, or anyone's, live).
+    PostEdited(Post),
+    /// (post id, thread root id or "" when not known)
+    PostDeleted(String, String),
+    EditFailed { id: String, message: String, error: String },
+    /// Someone (maybe me) added (`true`) or removed a reaction.
+    ReactionChanged(bool, Reaction),
+    /// Someone's acknowledgement changed (live, or my own request answered).
+    AckChanged(bool, crate::priority::Ack),
+    /// What the server offers for priority and burn-on-read.
+    Caps(crate::priority::Caps),
+    /// A burn-on-read post was opened: the post and the server's clock (ms) from the answer.
+    Revealed(Box<Post>, Option<i64>),
+    /// An acknowledge / reveal / burn request for this post is over (answered or failed): its button works again.
+    ActDone(String, &'static str),
+    /// A line for the status bar (a small action failed).
+    Notice(String),
+    /// My recently used emoji from the server.
+    Recent(Vec<(String, u32)>),
+    /// The server refused my status change.
+    StatusFailed(String),
+    /// A custom status set or cleared: me as the server has it now, or the reason it refused.
+    CustomDone { result: Result<Option<Me>, String>, set: Option<serde_json::Value> },
+    /// Presence answers and live changes: (user id, status text).
+    Statuses(Vec<(String, String, Option<i64>)>),
+    /// A live user update carrying `props`: (user id, custom status).
+    UserProps(String, Option<custom_status::CustomStatus>),
+    /// Someone is typing in a channel (channel id, user id, when the event arrived).
+    Typing(String, String, std::time::Instant),
+    ReactionFailed { reaction: Reaction, add: bool, error: String },
+    /// A reaction request was accepted by the server.
+    ReactionDone(Reaction),
+    /// (channel, the post id the page was requested before, posts)
+    Older(String, String, Vec<Post>),
+    OlderFailed(String, String, String),
+    /// The WebSocket came back after a gap: refetch what may have been missed.
+    Resync,
+    /// The live connection was refused by the server: the session is over.
+    SessionEnded,
+    /// Live connection attempts in a row that failed (0 = it is up).
+    Retry(u32),
+    /// A desktop notification was clicked: open this channel and bring the window forward.
+    OpenChannel { user: String, channel: String },
+    /// A batch of name lookups failed (offline, timeout): ask again later.
+    NamesFailed(Vec<String>),
+    Me(Me),
+    AdminAccess { epoch: u64, result: Result<admin::Access, String> },
+    Teams(Vec<Team>),
+    TeamUnread(HashMap<String, (i64, i64)>),
+    TeamsNow(Vec<Team>, Option<String>),
+    TeamsFailed(String),
+    TeamBrowse(Result<Vec<teams::JoinRow>, String>),
+    TeamDone { act: TeamAct, team: String, result: Result<(), String> },
+    TeamAns { seq: u64, team: String, req: crate::teamdlg::TeamReq, result: Result<serde_json::Value, String> },
+    TeamEvent(TeamEvent),
+    Channels(String, Vec<Channel>),
+    Members(String, Vec<Member>),
+    /// A channel was marked read: where my read mark stood before (None if the server did not say).
+    Viewed(String, Option<i64>),
+    /// My read mark of a channel moved back (live, from any device).
+    UnreadAt(String, UnreadAt),
+    /// "Mark as unread" ended: (post id, channel, where the read mark stands now or the server's reason).
+    UnreadResult { id: String, channel: String, result: Result<UnreadAt, String> },
+    People(String, Vec<Me>),
+    DmPeople { seq: u64, result: Result<Vec<Me>, String> },
+    DmDone { seq: u64, result: Result<Channel, String> },
+    /// A pin or unpin request ended: `error` is the server's reason when it was refused.
+    PinResult { id: String, pin: bool, error: Option<String> },
+    FlagResult { id: String, on: bool, error: Option<String> },
+    /// The message a jump asked for, or the server's reason.
+    Resolved { post: String, result: Result<Post, String> },
+    PinnedList { channel: String, result: Result<Vec<Post>, String> },
+    /// A save or open of a file ended: the path it got, or the reason.
+    Saved { id: String, life: u64, name: String, open: bool, result: Result<(std::path::PathBuf, bool), String> },
+    ChannelFiles { channel: String, page: u32, seq: u64, result: Result<files::Page, String> },
+    SavedList { team: String, page: u32, result: Result<Vec<Post>, String> },
+    Flags(Result<Vec<String>, String>),
+    Prefs(Result<Vec<serde_json::Value>, String>),
+    PrefsPut { cat: &'static str, items: Vec<serverprefs::Item>, error: Option<String> },
+    NotifyPatched { epoch: u64, result: Result<api::Me, String> },
+    /// A favorite or mute request ended: `error` is the server's reason when it was refused.
+    /// `ConvShow` ended (`name`, `show` as asked; `error` is the server's reason when it was refused).
+    ConvShow { name: String, show: bool, seq: u64, error: Option<String> },
+    /// A preference changed on the server (live event); `true`: they were deleted.
+    PrefsLive(Vec<serde_json::Value>, bool),
+    FavoriteResult { id: String, on: bool, error: Option<String> },
+    MuteResult { id: String, on: bool, error: Option<String> },
+    NotifyResult { id: String, prev: notify::ChannelProps, error: Option<String> },
+    NotifyLoaded { id: String, result: Result<notify::ChannelProps, String> },
+    Favs(Result<Vec<String>, String>),
+    /// My sidebar categories of a team, or why they could not be read (the sidebar then keeps its own grouping).
+    Cats { team: String, life: u64, result: Result<categories::Fetched, String> },
+    /// A category change ended.
+    CatDone { team: String, life: u64, error: Option<String> },
+    /// A category event arrived on the live connection for this team.
+    CatsStale(String),
+    /// Message search answer for these terms.
+    SuggestedPeople(String, Vec<Me>),
+    /// The server's answer to `Cmd::Complete`: rows (insert, label) for people in the channel / channels, and for people outside it. Empty when it failed.
+    Completed { seq: u64, first: Vec<(String, String)>, second: Vec<(String, String)> },
+    SearchResults { team: String, terms: String, all: bool, page: u32, result: Result<(Vec<Post>, bool), String> },
+    /// Public channels of `team` matching `term` ("" = the list), for the browse window.
+    Browse { team: String, term: String, result: Result<Vec<Channel>, String> },
+    /// A join/create/leave/archive/group request finished: the channel (join, create, group) or nothing (leave, archive).
+    ChanDone { team: String, act: ChanAct, id: String, result: Result<Option<Channel>, String> },
+    /// The details window's channel and members (or the server's reason), for the request with this number.
+    Details { id: String, seq: u64, result: Result<Loaded, String> },
+    Patched { id: String, win: u64, result: Result<Channel, String> },
+    Converted { id: String, win: u64, result: Result<Channel, String> },
+    Archived { team: String, seq: u64, result: Result<Vec<Channel>, String> },
+    Restored { team: String, id: String, win: u64, result: Result<Channel, String> },
+    ChannelsStale,
+    /// An add (`true`) or remove of a channel member ended: `error` is the server's reason when it was refused.
+    MemberDone { channel: String, win: u64, user: Me, add: bool, error: Option<String> },
+    Dm(Channel),
+    /// A profile card's answer (user id, the user or the server's reason).
+    Profile { id: String, result: Result<Me, String> },
+    ProfileDmFailed { id: String, error: String },
+    /// My own profile save ended (the updated user or the server's reason).
+    MyProfile(Result<Me, String>),
+    CommandList(String, Vec<commands::Command>),
+    /// A page of followed threads for the request with this number (or the server's reason).
+    ThreadsList { team: String, seq: u64, before: String, result: Result<threads::Page, String> },
+    /// Whether I follow a thread (None: could not tell).
+    ThreadInfo { team: String, id: String, following: Option<bool> },
+    /// A follow / read request ended: `error` is the server's reason when it was refused.
+    ThreadDone { team: String, act: threads::Act, id: String, error: Option<String> },
+    /// A live event says some followed thread changed.
+    ThreadsStale,
+    /// A command ran: (team, channel, its trigger, what the server answered).
+    CommandDone(String, String, String, commands::Outcome),
+    /// The server wants to show a dialog.
+    Dialog,
+    Posts(String, Vec<Post>),
+    Posted(Post, u64),
+    /// A post from the live connection, with its channel type.
+    PostedLive(Post, String),
+    Names(Vec<(String, String)>),
+    Err(String),
+}
+
+/// A picture we may fetch from the signed-in server.
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
+pub(crate) enum Key {
+    /// A user's profile picture (by user id).
+    Avatar(String),
+    /// A team's icon (by team id and the `last_team_icon_update` it was asked for, so a changed icon is a new key).
+    TeamIcon(String, i64),
+    /// The preview of an attached image (by file id).
+    Picture(String),
+    /// A custom emoji's picture (by emoji id).
+    Emoji(String),
+    /// The poster frame of an attached video (by file id): fetched whole, decoded in the sandboxed helper process.
+    Video(String),
+    /// An animated GIF (by file id): the original file is fetched and every frame decoded, with hard limits.
+    Gif(String),
+}

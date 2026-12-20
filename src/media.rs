@@ -24,10 +24,18 @@ pub struct Limits {
     pub out_side: u32,
     /// Crop to the middle square first (avatars).
     pub square: bool,
+    /// Also accept a GIF (only its first frame is used).
+    pub gif: bool,
+    /// Also accept a WebP (an animated one: its first frame).
+    pub webp: bool,
 }
 
-pub const AVATAR: Limits = Limits { max_bytes: 1 << 20, max_side: 2048, max_alloc: 32 << 20, out_side: 96, square: true };
-pub const PICTURE: Limits = Limits { max_bytes: 8 << 20, max_side: 4096, max_alloc: 96 << 20, out_side: 1024, square: false };
+pub const AVATAR: Limits = Limits { max_bytes: 1 << 20, max_side: 2048, max_alloc: 32 << 20, out_side: 96, square: true, gif: false, webp: false };
+pub const PICTURE: Limits = Limits { max_bytes: 8 << 20, max_side: 4096, max_alloc: 96 << 20, out_side: 1024, square: false, gif: false, webp: true };
+
+/// Custom emoji: Mattermost keeps them at most 128 px; anything bigger than 1024 px or 1 MB is refused, the rest is shrunk to 64 px.
+/// PNG, JPEG, GIF and WebP (an animated one plays: see `decode_emoji`).
+pub const EMOJI: Limits = Limits { max_bytes: 1 << 20, max_side: 1024, max_alloc: 16 << 20, out_side: 64, square: false, gif: true, webp: true };
 
 pub fn decode_avatar(bytes: &[u8]) -> Result<Rgba, String> {
     decode(bytes, &AVATAR)
@@ -42,15 +50,27 @@ pub fn decode(bytes: &[u8], lim: &Limits) -> Result<Rgba, String> {
         return Err("picture is empty or too large".into());
     }
     let mut reader = image::ImageReader::new(Cursor::new(bytes)).with_guessed_format().map_err(|e| e.to_string())?;
-    if !matches!(reader.format(), Some(image::ImageFormat::Png | image::ImageFormat::Jpeg)) {
-        return Err("not a PNG or JPEG picture".into());
+    let ok = match reader.format() {
+        Some(image::ImageFormat::Png | image::ImageFormat::Jpeg) => true,
+        Some(image::ImageFormat::Gif) => lim.gif, // a GIF emoji: the first frame
+        Some(image::ImageFormat::WebP) => lim.webp, // emoji and link pictures come as WebP often
+        _ => false,
+    };
+    if !ok {
+        // say what it looks like instead (the first bytes tell a WebP or AVIF from garbage)
+        let head: String = bytes.iter().take(12).map(|b| if b.is_ascii_graphic() { *b as char } else { '.' }).collect();
+        return Err(format!("not a supported picture (PNG, JPEG{}; it starts with \"{head}\")", if lim.webp { ", GIF, WebP" } else { "" }));
     }
     let mut limits = image::Limits::default();
     limits.max_image_width = Some(lim.max_side);
     limits.max_image_height = Some(lim.max_side);
     limits.max_alloc = Some(lim.max_alloc);
-    reader.limits(limits);
-    let mut img = reader.decode().map_err(|e| e.to_string())?;
+    let mut img = if reader.format() == Some(image::ImageFormat::WebP) {
+        decode_webp(bytes, limits, lim)?
+    } else {
+        reader.limits(limits);
+        reader.decode().map_err(|e| e.to_string())?
+    };
     if lim.square {
         // Avatars are square: crop the middle square so a wide picture is not stretched.
         let side = img.width().min(img.height());
@@ -59,6 +79,198 @@ pub fn decode(bytes: &[u8], lim: &Limits) -> Result<Rgba, String> {
     // only ever shrink: `thumbnail` would also enlarge a small picture
     let small = if img.width() > lim.out_side || img.height() > lim.out_side { img.thumbnail(lim.out_side, lim.out_side) } else { img }.to_rgba8();
     Ok(Rgba { width: small.width() as usize, height: small.height() as usize, data: small.into_raw() })
+}
+
+/// A WebP, with the same limits as the other formats; an animated one gives its first frame.
+fn decode_webp(bytes: &[u8], limits: image::Limits, lim: &Limits) -> Result<image::DynamicImage, String> {
+    use image::{AnimationDecoder, ImageDecoder};
+    let mut dec = image::codecs::webp::WebPDecoder::new(Cursor::new(bytes)).map_err(|e| e.to_string())?;
+    let (w, h) = dec.dimensions();
+    if w == 0 || h == 0 || w > lim.max_side || h > lim.max_side {
+        return Err("Image size exceeds limit".into());
+    }
+    // the library does not hold WebP to `max_alloc` (it only checks the sides): do it here, counting the canvas, a decoding copy and the result
+    if u64::from(w) * u64::from(h) * 4 * 3 > lim.max_alloc {
+        return Err("Image size exceeds limit".into());
+    }
+    dec.set_limits(limits).map_err(|e| e.to_string())?;
+    if dec.has_animation() {
+        let frame = dec.into_frames().next().ok_or("the animation has no frames")?.map_err(|e| e.to_string())?;
+        Ok(image::DynamicImage::ImageRgba8(frame.into_buffer()))
+    } else {
+        image::DynamicImage::from_decoder(dec).map_err(|e| e.to_string())
+    }
+}
+
+/// An animated GIF: its frames (all the same size) and how long each one shows, in milliseconds.
+pub struct Animation {
+    pub frames: Vec<(Rgba, u32)>,
+}
+
+/// Largest GIF file we fetch and decode.
+pub const GIF_MAX_BYTES: u64 = 8 << 20;
+const GIF_MAX_SIDE: u32 = 2048;
+const GIF_MAX_FRAMES: usize = 150;
+/// All the decoded frames together stay below this many bytes (the pictures are shrunk to fit).
+const GIF_MAX_TOTAL: u64 = 32 << 20;
+const GIF_OUT_SIDE: u32 = 480;
+const GIF_MIN_SIDE: u32 = 96;
+
+/// The side that keeps `frames` pictures of that size within `GIF_MAX_TOTAL`, between a floor and `GIF_OUT_SIDE`.
+fn gif_side(frames: usize) -> u32 {
+    let per_frame = GIF_MAX_TOTAL as f64 / (frames.max(1) as f64 * 4.0);
+    (per_frame.sqrt() as u32).clamp(GIF_MIN_SIDE, GIF_OUT_SIDE)
+}
+
+/// How long a GIF frame shows: browsers treat anything under 20 ms as 100 ms; the longest we honour is 10 s.
+fn gif_delay_ms(numer: u32, denom: u32) -> u32 {
+    let ms = numer.checked_div(denom).unwrap_or(100);
+    if ms < 20 { 100 } else { ms.min(10_000) }
+}
+
+/// Decode an animated GIF with hard limits (file size, canvas size, frame count, total memory). A one-frame GIF is fine: it is just a picture.
+pub fn decode_gif(bytes: &[u8]) -> Result<Animation, String> {
+    use image::{AnimationDecoder, ImageDecoder};
+    if bytes.is_empty() || bytes.len() as u64 > GIF_MAX_BYTES {
+        return Err("GIF is empty or too large".into());
+    }
+    let mut dec = image::codecs::gif::GifDecoder::new(Cursor::new(bytes)).map_err(|e| e.to_string())?;
+    let (w, h) = dec.dimensions();
+    if w == 0 || h == 0 || w > GIF_MAX_SIDE || h > GIF_MAX_SIDE {
+        return Err("GIF canvas is too large".into());
+    }
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(GIF_MAX_SIDE);
+    limits.max_image_height = Some(GIF_MAX_SIDE);
+    limits.max_alloc = Some(96 << 20);
+    dec.set_limits(limits).map_err(|e| e.to_string())?;
+    // every frame the decoder gives is a full canvas (up to 16 MB): shrink each one at once, so the peak is the shrunk frames
+    // plus one canvas, not 150 canvases
+    let mut raw: Vec<(image::RgbaImage, u32)> = Vec::new();
+    let mut cur = GIF_OUT_SIDE;
+    for frame in dec.into_frames().take(GIF_MAX_FRAMES) {
+        let frame = frame.map_err(|e| e.to_string())?;
+        let (n, d) = frame.delay().numer_denom_ms();
+        raw.push((shrink(frame.into_buffer(), cur), gif_delay_ms(n, d)));
+        // what is held never passes the budget: when it would, every frame so far goes to the side that fits twice as many (so this
+        // happens a few times, not at every frame)
+        if cur > gif_side(raw.len()) {
+            cur = gif_side((raw.len() * 2).min(GIF_MAX_FRAMES));
+            raw = raw.into_iter().map(|(img, ms)| (shrink(img, cur), ms)).collect();
+        }
+    }
+    if raw.is_empty() {
+        return Err("GIF has no frames".into());
+    }
+    // then as small as the whole animation needs to stay within the memory budget
+    let side = gif_side(raw.len());
+    let frames = raw
+        .into_iter()
+        .map(|(img, ms)| {
+            let img = shrink(img, side);
+            (Rgba { width: img.width() as usize, height: img.height() as usize, data: img.into_raw() }, ms)
+        })
+        .collect();
+    Ok(Animation { frames })
+}
+
+/// A custom emoji: a still picture, or the frames of an animated GIF or WebP.
+pub enum EmojiPicture {
+    Still(Rgba),
+    Animated(Animation),
+}
+
+/// At most this many frames of an animated emoji are kept (each at most `EMOJI.out_side` px, so about 16 KB a frame).
+const EMOJI_FRAMES: usize = 40;
+
+/// The frames of an animated emoji, each shrunk at once; fewer than two frames means it is not really animated.
+fn emoji_frames(frames: image::Frames<'_>) -> Result<Animation, String> {
+    let mut out = Vec::new();
+    for f in frames.take(EMOJI_FRAMES) {
+        let f = match f {
+            Ok(f) => f,
+            Err(_) if !out.is_empty() => break, // a damaged later frame: keep what was read (one frame then shows as a still)
+            Err(e) => return Err(e.to_string()),
+        };
+        let (n, d) = f.delay().numer_denom_ms();
+        let img = shrink(f.into_buffer(), EMOJI.out_side);
+        out.push((Rgba { width: img.width() as usize, height: img.height() as usize, data: img.into_raw() }, gif_delay_ms(n, d)));
+    }
+    Ok(Animation { frames: out })
+}
+
+/// Decode a custom emoji with `EMOJI`'s limits, keeping the animation of a GIF or WebP (a still picture otherwise, or when the file turns
+/// out to have a single frame).
+pub fn decode_emoji(bytes: &[u8]) -> Result<EmojiPicture, String> {
+    // a file whose animation cannot be read may still have a picture in it: try that before giving up
+    decode_emoji_frames(bytes).or_else(|e| decode(bytes, &EMOJI).map(EmojiPicture::Still).map_err(|_| e))
+}
+
+fn decode_emoji_frames(bytes: &[u8]) -> Result<EmojiPicture, String> {
+    use image::{AnimationDecoder, ImageDecoder};
+    if bytes.is_empty() || bytes.len() as u64 > EMOJI.max_bytes {
+        return Err("picture is empty or too large".into());
+    }
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(EMOJI.max_side);
+    limits.max_image_height = Some(EMOJI.max_side);
+    limits.max_alloc = Some(EMOJI.max_alloc);
+    let animated = match image::guess_format(bytes).ok() {
+        Some(image::ImageFormat::Gif) => {
+            let mut dec = image::codecs::gif::GifDecoder::new(Cursor::new(bytes)).map_err(|e| e.to_string())?;
+            let (w, h) = dec.dimensions();
+            if w == 0 || h == 0 || w > EMOJI.max_side || h > EMOJI.max_side {
+                return Err("Image size exceeds limit".into());
+            }
+            dec.set_limits(limits).map_err(|e| e.to_string())?;
+            Some(emoji_frames(dec.into_frames())?)
+        }
+        Some(image::ImageFormat::WebP) => {
+            let mut dec = image::codecs::webp::WebPDecoder::new(Cursor::new(bytes)).map_err(|e| e.to_string())?;
+            let (w, h) = dec.dimensions();
+            if w == 0 || h == 0 || w > EMOJI.max_side || h > EMOJI.max_side || u64::from(w) * u64::from(h) * 4 * 3 > EMOJI.max_alloc {
+                return Err("Image size exceeds limit".into());
+            }
+            if dec.has_animation() {
+                dec.set_limits(limits).map_err(|e| e.to_string())?;
+                Some(emoji_frames(dec.into_frames())?)
+            } else {
+                None
+            }
+        }
+        _ => None,
+    };
+    match animated {
+        Some(a) if a.frames.len() > 1 => Ok(EmojiPicture::Animated(a)),
+        _ => decode(bytes, &EMOJI).map(EmojiPicture::Still),
+    }
+}
+
+/// Shrink a picture to fit `side` pixels (never enlarge it).
+fn shrink(img: image::RgbaImage, side: u32) -> image::RgbaImage {
+    if img.width() <= side && img.height() <= side {
+        return img;
+    }
+    let k = f64::from(side) / f64::from(img.width().max(img.height()));
+    let (nw, nh) = (((f64::from(img.width()) * k) as u32).max(1), ((f64::from(img.height()) * k) as u32).max(1));
+    image::imageops::resize(&img, nw, nh, image::imageops::FilterType::Triangle)
+}
+
+/// Which frame shows `t` seconds after the animation began (it loops), and how long until the next one: `delays` in milliseconds.
+pub fn frame_at(delays: &[u32], t: f64) -> (usize, f64) {
+    let total: f64 = delays.iter().map(|d| f64::from(*d)).sum::<f64>() / 1000.0;
+    if delays.is_empty() || total <= 0.0 {
+        return (0, 1.0);
+    }
+    let mut at = t.max(0.0) % total;
+    for (i, d) in delays.iter().enumerate() {
+        let d = f64::from(*d) / 1000.0;
+        if at < d {
+            return (i, d - at);
+        }
+        at -= d;
+    }
+    (delays.len() - 1, 0.1)
 }
 
 /// The size to draw a picture at: scaled to fit inside `max_w` x `max_h`, keeping the aspect ratio, never enlarged beyond its own size
@@ -87,6 +299,94 @@ pub fn human_size(bytes: i64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A tiny two-frame GIF made by hand: 2x2, red then blue, 100 ms each.
+    fn gif_two_frames() -> Vec<u8> {
+        let mut out = Vec::new();
+        {
+            let mut enc = image::codecs::gif::GifEncoder::new(&mut out);
+            for color in [[255u8, 0, 0, 255], [0, 0, 255, 255]] {
+                let img = image::RgbaImage::from_pixel(2, 2, image::Rgba(color));
+                let frame = image::Frame::from_parts(img, 0, 0, image::Delay::from_numer_denom_ms(100, 1));
+                enc.encode_frame(frame).unwrap();
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn a_gif_decodes_into_frames_with_delays() {
+        let a = decode_gif(&gif_two_frames()).unwrap();
+        assert_eq!(a.frames.len(), 2);
+        assert_eq!((a.frames[0].0.width, a.frames[0].0.height, a.frames[0].1), (2, 2, 100));
+        assert_eq!(&a.frames[0].0.data[..4], &[255, 0, 0, 255]);
+        assert_eq!(&a.frames[1].0.data[..4], &[0, 0, 255, 255]);
+    }
+
+    #[test]
+    fn a_big_canvas_gif_is_shrunk_frame_by_frame() {
+        // 1024x1024, 30 frames: every frame ends up within the output side, memory use stays small
+        let mut out = Vec::new();
+        {
+            let mut enc = image::codecs::gif::GifEncoder::new(&mut out);
+            for i in 0..30u8 {
+                let img = image::RgbaImage::from_pixel(1024, 1024, image::Rgba([i * 8, 0, 0, 255]));
+                enc.encode_frame(image::Frame::from_parts(img, 0, 0, image::Delay::from_numer_denom_ms(50, 1))).unwrap();
+            }
+        }
+        let a = decode_gif(&out).unwrap();
+        assert_eq!(a.frames.len(), 30);
+        assert!(a.frames.iter().all(|(f, ms)| f.width <= GIF_OUT_SIDE as usize && f.height <= GIF_OUT_SIDE as usize && *ms == 50));
+    }
+
+    #[test]
+    fn a_long_gif_stays_within_the_memory_budget() {
+        let mut out = Vec::new();
+        {
+            let mut enc = image::codecs::gif::GifEncoder::new_with_speed(&mut out, 30); // (speed 1 would take minutes in a debug build)
+            for i in 0..GIF_MAX_FRAMES as u32 + 20 {
+                let img = image::RgbaImage::from_fn(300, 300, |x, y| image::Rgba([(x + i) as u8, y as u8, 7, 255]));
+                enc.encode_frame(image::Frame::from_parts(img, 0, 0, image::Delay::from_numer_denom_ms(40, 1))).unwrap();
+            }
+        }
+        let a = decode_gif(&out).unwrap();
+        assert_eq!(a.frames.len(), GIF_MAX_FRAMES);
+        let total: u64 = a.frames.iter().map(|(f, _)| f.data.len() as u64).sum();
+        assert!(total <= GIF_MAX_TOTAL, "{total} bytes");
+    }
+
+    #[test]
+    fn hostile_gifs_are_refused_not_crashed() {
+        assert!(decode_gif(&[]).is_err());
+        assert!(decode_gif(b"GIF89a").is_err());
+        assert!(decode_gif(b"not a gif at all").is_err());
+        let mut cut = gif_two_frames();
+        cut.truncate(cut.len() / 2);
+        let _ = decode_gif(&cut); // must not panic
+        assert!(decode_gif(&vec![0u8; (GIF_MAX_BYTES + 1) as usize]).is_err());
+    }
+
+    #[test]
+    fn gif_memory_and_timing_rules() {
+        assert_eq!(gif_side(1), GIF_OUT_SIDE);
+        assert!(gif_side(150) < GIF_OUT_SIDE && gif_side(150) >= GIF_MIN_SIDE);
+        assert_eq!(gif_side(100_000), GIF_MIN_SIDE);
+        assert!(u64::from(gif_side(150)).pow(2) * 4 * 150 <= GIF_MAX_TOTAL);
+        assert_eq!((gif_delay_ms(0, 1), gif_delay_ms(10, 1), gif_delay_ms(50, 1), gif_delay_ms(1, 0), gif_delay_ms(999_999, 1)), (100, 100, 50, 100, 10_000));
+    }
+
+    #[test]
+    fn frames_are_picked_by_time_and_loop() {
+        let d = [100, 200, 100];
+        assert_eq!(frame_at(&d, 0.0).0, 0);
+        assert_eq!(frame_at(&d, 0.15).0, 1);
+        assert_eq!(frame_at(&d, 0.35).0, 2);
+        assert_eq!(frame_at(&d, 0.4).0, 0); // looped
+        assert!((frame_at(&d, 0.05).1 - 0.05).abs() < 1e-9);
+        assert_eq!(frame_at(&[], 3.0), (0, 1.0));
+        assert_eq!(frame_at(&d, -5.0).0, 0);
+    }
+
     use image::{ColorType, ImageEncoder, codecs::png::PngEncoder};
 
     fn png(w: u32, h: u32, color: ColorType, fill: u8) -> Vec<u8> {
@@ -178,5 +478,61 @@ mod tests {
         cut.truncate(cut.len() / 2);
         assert!(decode_avatar(&cut).is_err()); // truncated
         assert!(decode_avatar(&vec![0x89; (AVATAR.max_bytes + 1) as usize]).is_err()); // too many bytes
+    }
+
+    #[test]
+    fn a_webp_is_read_for_emoji_and_link_pictures_but_not_avatars() {
+        let mut out = Vec::new();
+        image::codecs::webp::WebPEncoder::new_lossless(&mut out).encode(&[255, 0, 0, 255, 0, 0, 255, 255], 2, 1, image::ExtendedColorType::Rgba8).unwrap();
+        let e = decode(&out, &EMOJI).unwrap();
+        assert_eq!((e.width, e.height, &e.data[..4]), (2, 1, &[255u8, 0, 0, 255][..]));
+        assert!(decode(&out, &PICTURE).is_ok());
+        assert!(decode(&out, &AVATAR).is_err());
+        let cut = &out[..out.len() / 2];
+        assert!(decode(cut, &EMOJI).is_err()); // truncated: an error, not a panic
+        // a VP8L header claiming 16383 x 16383: refused at once
+        let mut huge = b"RIFF\x1a\0\0\0WEBPVP8L\x0e\0\0\0\x2f".to_vec();
+        huge.extend((16382u32 | (16382 << 14)).to_le_bytes());
+        huge.extend([0u8; 10]);
+        assert!(decode(&huge, &PICTURE).is_err() && decode(&huge, &EMOJI).is_err());
+        // within the side limit but over the memory budget (4096 x 4096 x 12 bytes > 96 MB)
+        let mut wide = huge.clone();
+        wide[21..25].copy_from_slice(&(4095u32 | (4095 << 14)).to_le_bytes());
+        assert!(decode(&wide, &PICTURE).is_err());
+    }
+
+    #[test]
+    fn an_animated_gif_emoji_keeps_its_frames_and_a_single_frame_is_a_still() {
+        match decode_emoji(&gif_two_frames()).unwrap() {
+            EmojiPicture::Animated(a) => assert_eq!((a.frames.len(), a.frames[0].1), (2, 100)),
+            EmojiPicture::Still(_) => panic!("expected an animation"),
+        }
+        let mut one = Vec::new();
+        {
+            let mut enc = image::codecs::gif::GifEncoder::new(&mut one);
+            enc.encode_frame(image::Frame::from_parts(image::RgbaImage::from_pixel(2, 2, image::Rgba([1, 2, 3, 255])), 0, 0, image::Delay::from_numer_denom_ms(100, 1))).unwrap();
+        }
+        assert!(matches!(decode_emoji(&one).unwrap(), EmojiPicture::Still(_)));
+        let mut png_bytes = Vec::new();
+        image::codecs::png::PngEncoder::new(&mut png_bytes).write_image(&[0u8; 16], 2, 2, image::ExtendedColorType::Rgba8).unwrap();
+        assert!(matches!(decode_emoji(&png_bytes).unwrap(), EmojiPicture::Still(_)));
+        assert!(decode_emoji(b"not a picture").is_err());
+        assert!(decode_emoji(&[]).is_err());
+    }
+
+    #[test]
+    fn custom_emoji_are_small_png_or_jpeg_only() {
+        let ok = png(40, 20, ColorType::Rgba8, 7);
+        let e = decode(&ok, &EMOJI).unwrap();
+        assert_eq!((e.width, e.height), (40, 20)); // never enlarged
+        let big = decode(&png(200, 100, ColorType::Rgba8, 7), &EMOJI).unwrap();
+        assert_eq!((big.width, big.height), (64, 32)); // shrunk to 64, aspect kept
+        assert!(decode(&png(1100, 10, ColorType::Rgba8, 7), &EMOJI).is_err()); // wider than 1024
+        // a GIF emoji shows its first frame; attached pictures and avatars still refuse GIF
+        let g = decode(&gif_two_frames(), &EMOJI).unwrap();
+        assert_eq!((g.width, g.height, &g.data[..4]), (2, 2, &[255u8, 0, 0, 255][..]));
+        assert!(decode(&gif_two_frames(), &PICTURE).is_err() && decode(&gif_two_frames(), &AVATAR).is_err());
+        assert!(decode(b"GIF89a\x01\x00\x01\x00\x00\x00\x00;", &EMOJI).is_err()); // a broken one is refused
+        assert!(decode(&vec![0u8; (EMOJI.max_bytes + 1) as usize], &EMOJI).is_err());
     }
 }

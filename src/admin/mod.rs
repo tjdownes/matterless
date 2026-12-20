@@ -1,0 +1,290 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 TJ Downes
+
+//! The Admin console (spec 060): administer the server from the app, as the web System Console does.
+//! This is the shell: a fixed-size window like Settings, with a left menu of collapsible categories and one page on the right.
+//! The pages are filled in by their own beads; each placeholder says what will be there. Nothing here changes anything on the server.
+mod confirm;
+mod pages;
+mod perms;
+
+use crate::api::Client;
+use crate::settings::{self, pal};
+use crate::{App, Cmd};
+use eframe::egui::{self, RichText};
+pub use perms::Access;
+use serde_json::json;
+
+pub use confirm::{Answer, Confirm};
+
+const MENU_W: f32 = 210.0;
+
+/// Reads who I am and what my roles allow (two small requests). Runs on a worker thread.
+pub fn load_access(c: &Client) -> Result<Access, String> {
+    let me = c.get_value("/users/me").map_err(|e| e.to_string())?;
+    let mut roles = perms::role_names(me["roles"].as_str().unwrap_or(""));
+    if roles.is_empty() {
+        return Ok(Access::default());
+    }
+    // my team roles too (best effort: without them the channel-creation permissions stay "unknown")
+    let teams = c.get_value("/users/me/teams/members").ok();
+    for m in teams.iter().filter_map(|t| t.as_array()).flatten().take(50) {
+        roles.extend(perms::role_names(m["roles"].as_str().unwrap_or("")));
+    }
+    roles.sort();
+    roles.dedup();
+    // "no create permission" proves something only if a team role was read and none was cut off
+    let cut = roles.len() > 20;
+    roles.truncate(20);
+    let known = !cut && roles.iter().any(|r| r.starts_with("team_"));
+    let answer = c.post_value("/roles/names", json!(roles)).map_err(|e| e.to_string())?;
+    let a = Access::from_roles(&roles, &answer);
+    Ok(if known { a.with_team_roles() } else { a })
+}
+
+#[derive(Default)]
+pub struct AdminState {
+    /// Counts sign-ins: an answer carrying an older number belongs to a sign-in that has ended.
+    epoch: u64,
+    /// What I may do, once known. Memory only.
+    access: Option<Access>,
+    asking: bool,
+    /// The open page (an id from `pages`); `None` means the console is closed.
+    open: Option<&'static str>,
+    confirm: Option<Confirm>,
+}
+
+impl AdminState {
+    /// Empty state for the next sign-in, numbered so that answers meant for this one are recognised.
+    pub fn next_session(&self) -> AdminState {
+        AdminState { epoch: self.epoch + 1, ..Default::default() }
+    }
+}
+
+/// The bit of `Settings::admin_fold` of the category a page is in.
+fn category_bit(p: &pages::Page) -> u16 {
+    pages::CATEGORIES.iter().position(|c| c.pages.iter().any(|q| q.id == p.id)).map_or(0, |i| 1 << i)
+}
+
+/// The next (`step` 1) or previous (-1) entry of a menu list, staying inside it.
+fn step_index(at: usize, step: i32, len: usize) -> usize {
+    (at as i32 + step).clamp(0, len.saturating_sub(1) as i32) as usize
+}
+
+impl App {
+    /// Ask what my roles allow (after sign-in, and each time the console is opened).
+    pub fn load_admin_access(&mut self) {
+        if !self.admin.asking {
+            self.admin.asking = true;
+            let epoch = self.admin.epoch;
+            self.cmd(Cmd::AdminAccess(epoch));
+        }
+    }
+
+    pub fn on_admin_access(&mut self, epoch: u64, r: Result<Access, String>) {
+        if epoch != self.admin.epoch {
+            return; // from a sign-in that has ended
+        }
+        self.admin.asking = false;
+        if let Ok(a) = r {
+            self.admin.access = Some(a); // on an error keep what is known: the entry stays hidden until an answer arrives
+        }
+        if !self.admin.access.as_ref().is_some_and(Access::any) {
+            self.admin.open = None; // permission taken away while it was open
+            self.admin.confirm = None;
+        }
+    }
+
+    /// The Create channel dialog offers public (`private` false) or private channels: only when my roles are known not to allow it is it hidden.
+    pub fn may_create_channel(&self, private: bool) -> bool {
+        self.admin.access.as_ref().is_none_or(|a| a.can_create_channel(private))
+    }
+
+    /// The "Admin console" menu entry is shown (the preview switch is on and my roles allow something).
+    pub fn admin_entry(&self) -> bool {
+        self.settings.show_admin_preview && self.admin.access.as_ref().is_some_and(Access::any)
+    }
+
+    /// The console (or its confirmation) is open: it counts as a modal for the keyboard shortcuts and the composer.
+    pub fn admin_modal(&self) -> bool {
+        self.admin.open.is_some() || self.admin.confirm.is_some()
+    }
+
+    pub fn open_admin(&mut self) {
+        if !self.admin_entry() || self.other_windows() {
+            return;
+        }
+        let first = self.admin.access.as_ref().and_then(|a| a.visible().first().map(|p| p.id));
+        self.admin.open = first;
+        if let Some(p) = first.and_then(pages::find) {
+            self.settings.admin_fold &= !category_bit(p); // the category of the open page is unfolded
+        }
+        self.admin.asking = false; // a fresh read: roles may have changed since sign-in
+        self.load_admin_access();
+    }
+
+    pub fn show_admin(&mut self, ui: &mut egui::Ui) {
+        self.show_admin_window(ui);
+        // after the window, so that it is drawn on top of it
+        if let Some(mut c) = self.admin.confirm.take()
+            && c.show(ui) == Answer::Pending
+        {
+            self.admin.confirm = Some(c); // no write exists yet: whoever builds one reads the answer here
+        }
+    }
+
+    fn show_admin_window(&mut self, ui: &mut egui::Ui) {
+        let (Some(open), Some(access)) = (self.admin.open, self.admin.access.clone()) else { return };
+        let visible = access.visible();
+        let Some(page) = visible.iter().copied().find(|p| p.id == open).or(visible.first().copied()) else {
+            self.admin.open = None;
+            return;
+        };
+        let (mut at, mut fold) = (page.id, self.settings.admin_fold);
+        let (close, _) = settings::shell(ui, "admin", "Admin console", |ui, area| {
+            settings::side_pane(ui, area, MENU_W, |ui| menu(ui, &visible, &mut at, &mut fold));
+            let can_write = access.can_write(pages::find(at).unwrap_or(page));
+            settings::page_pane(ui, area, MENU_W, ("admin_page", at), |ui| page_view(ui, pages::find(at).unwrap_or(page), can_write));
+        });
+        self.admin.open = if close { None } else { pages::find(at).map(|p| p.id) };
+        if close {
+            self.admin.confirm = None;
+        }
+        if fold != self.settings.admin_fold {
+            self.settings.admin_fold = fold;
+            self.save_settings();
+        }
+    }
+}
+
+/// The menu: each category is a header that folds (state in `fold`, one bit per category), its pages below. Up and Down move between the
+/// entries; a page is opened by moving to it, a header is folded or unfolded with Enter or Space.
+fn menu(ui: &mut egui::Ui, visible: &[&'static pages::Page], at: &mut &'static str, fold: &mut u16) {
+    // the menu scrolls inside its column, so that a long list never makes the window taller
+    egui::ScrollArea::vertical().id_salt("admin_menu").auto_shrink([false, false]).show(ui, |ui| menu_items(ui, visible, at, fold));
+}
+
+fn menu_items(ui: &mut egui::Ui, visible: &[&'static pages::Page], at: &mut &'static str, fold: &mut u16) {
+    let mut entries: Vec<(egui::Response, Option<&'static str>)> = vec![];
+    for (ci, cat) in pages::CATEGORIES.iter().enumerate() {
+        let shown: Vec<&pages::Page> = cat.pages.iter().filter(|p| visible.iter().any(|v| v.id == p.id)).collect();
+        if shown.is_empty() {
+            continue;
+        }
+        let bit = 1u16 << ci;
+        let folded = *fold & bit != 0;
+        let holds_open = folded && shown.iter().any(|p| p.id == *at); // a folded category still shows where you are
+        let colour = if holds_open { pal().accent } else { pal().text };
+        let head = ui.add(egui::Button::new(RichText::new(format!("{} {}", if folded { "▸" } else { "▾" }, cat.name)).strong().color(colour)).frame(false));
+        head.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{}, {}{}", cat.name, if folded { "collapsed" } else { "expanded" }, if holds_open { ", contains the open page" } else { "" })));
+        if head.clicked() {
+            *fold ^= bit;
+        }
+        entries.push((head, None));
+        for p in shown.into_iter().filter(|_| !folded) {
+            let sel = ui.selectable_label(*at == p.id, format!("    {}", p.title));
+            sel.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, *at == p.id, format!("{}, {}", p.title, cat.name)));
+            if sel.clicked() {
+                *at = p.id;
+            }
+            entries.push((sel, Some(p.id)));
+        }
+    }
+    if let Some(i) = entries.iter().position(|(r, _)| r.has_focus()) {
+        let step = ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown) as i32 - i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp) as i32);
+        let to = step_index(i, step, entries.len());
+        if to != i {
+            entries[to].0.request_focus();
+            entries[to].0.scroll_to_me(None);
+            if let Some(id) = entries[to].1 {
+                *at = id;
+            }
+        }
+    }
+}
+
+fn page_view(ui: &mut egui::Ui, page: &pages::Page, can_write: bool) {
+    ui.heading(page.title);
+    ui.add_space(4.0);
+    if !can_write {
+        ui.label(RichText::new("Read-only: you may view this page but not change it.").color(pal().muted));
+    }
+    ui.add_space(6.0);
+    ui.label(page.plan);
+    ui.add_space(6.0);
+    ui.label(RichText::new(format!("Not built yet. Planned in {}.", page.bead)).color(pal().muted));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_window_is_the_same_size_on_every_page() {
+        let all = Access::from_roles(&["system_admin".to_string()], &serde_json::Value::Null);
+        let visible = all.visible();
+        for screen in [egui::vec2(1400.0, 900.0), egui::vec2(500.0, 400.0)] {
+            for zoom in [0.9, 1.0, 1.3] {
+                let ctx = egui::Context::default();
+                ctx.set_zoom_factor(zoom);
+                let mut sizes = vec![];
+                for p in &visible {
+                    let (mut at, mut fold) = (p.id, 0u16);
+                    let mut got = egui::Vec2::ZERO;
+                    let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, screen / zoom)), ..Default::default() }; // points: the native screen divided by the zoom
+                    for _ in 0..3 {
+                        let mut out = ctx.run_ui(input.clone(), |ui| {
+                            got = settings::shell(ui, "admin", "Admin console", |ui, area| {
+                                settings::side_pane(ui, area, MENU_W, |ui| menu(ui, &visible, &mut at, &mut fold));
+                                settings::page_pane(ui, area, MENU_W, at, |ui| page_view(ui, p, false));
+                            })
+                            .1;
+                        });
+                        out.textures_delta.clear();
+                    }
+                    sizes.push(got);
+                }
+                assert!(sizes.iter().all(|s| *s == sizes[0]), "same size on every page at zoom {zoom} on {screen:?}: {sizes:?}");
+                let want = settings::window_size(screen) / zoom; // constant on the screen: egui scales it by the zoom
+                assert!((sizes[0].x - want.x).abs() < 12.0 && (sizes[0].y - want.y).abs() < 14.0, "{:?} vs {want:?}", sizes[0]);
+            }
+        }
+    }
+
+    #[test]
+    fn folding_a_category_does_not_resize_the_window() {
+        let all = Access::from_roles(&["system_admin".to_string()], &serde_json::Value::Null);
+        let visible = all.visible();
+        let ctx = egui::Context::default();
+        let mut sizes = vec![];
+        for fold in [0u16, 0b1_1111_1111, 0b0_0101_0101] {
+            let (mut at, mut fold) = ("users", fold);
+            let mut got = egui::Vec2::ZERO;
+            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 900.0))), ..Default::default() };
+            for _ in 0..2 {
+                let mut out = ctx.run_ui(input.clone(), |ui| {
+                    got = settings::shell(ui, "admin", "Admin console", |ui, area| settings::side_pane(ui, area, MENU_W, |ui| menu(ui, &visible, &mut at, &mut fold))).1;
+                });
+                out.textures_delta.clear();
+            }
+            sizes.push(got);
+        }
+        assert!(sizes.iter().all(|s| *s == sizes[0]), "{sizes:?}");
+    }
+
+    #[test]
+    fn menu_steps_stay_inside_the_list() {
+        assert_eq!(step_index(0, -1, 5), 0);
+        assert_eq!(step_index(4, 1, 5), 4);
+        assert_eq!(step_index(2, 1, 5), 3);
+        assert_eq!(step_index(0, 1, 0), 0);
+    }
+
+    #[test]
+    fn a_new_session_gets_a_new_number_and_forgets_everything() {
+        let s = AdminState { access: Some(Access::default()), open: Some("users"), ..Default::default() };
+        let n = s.next_session();
+        assert_eq!(n.epoch, 1);
+        assert!(n.access.is_none() && n.open.is_none() && !n.asking);
+    }
+}

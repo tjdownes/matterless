@@ -4,6 +4,62 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+## 0.4.0 (2026-12-20)
+
+> Upgrading from 0.3.0: nothing to do. Settings, drafts and recent searches are new fields in `config.json` (all optional, a missing or wrong one falls back to its default); the keychain entry (service `matterless`, one per server) is unchanged, so you stay signed in. Going back to 0.3.0 works, but 0.3.0 drops the new fields the next time it saves.
+> Almost none of this has been used against a real server yet; see "Known limits" at the end.
+
+### Added
+- **Teams**: a team menu (click the team name: Invite people, Team settings, Manage members, Create a team, Join another team, Leave team), Create a team, Invite people (addresses or a copyable invite link), Team settings (name, description, public or private, allowed email domains, Regenerate invite link), Manage members (make or remove admin, remove). Team pictures are shown in the rail and in Team settings. The rail shows unread counts, Join a team and Leave team; live team events update it. A **+** button in the sidebar header has Create new channel, Browse channels, Open a direct message, Create new category and Invite people.
+- **Direct Messages window**: start a direct or group message (2 to 7 people), recent conversations, from a **+** on the sidebar title, Cmd+Shift+K or the quick switcher. Profile cards open from the channel member list.
+- **Sidebar menus**: a **...** menu on every row (mark read or unread, favorite, mute, notification preferences, move, copy link, add members, leave, close conversation) and on every section title (mark as read, sort, how many direct messages to show). Sidebar categories (the server's own; experimental, off by default): fold, sort, create, rename, delete, move. Round profile pictures and icons on rows; the sections can be folded.
+- **Message priority, acknowledgements and burn-on-read** (when the server offers them): Important and Urgent tags, Acknowledge, and messages that disappear after reading.
+- **Channels**: create (the web app's form), browse, join, leave, archive, restore, rename, make private or public, group messages, the channel's Files list, channel details with members.
+- **Message box**: rebuilt like the web one (formatting bar with shortcuts, emoji, files that upload as soon as they are attached with thumbnails, paste a file or picture, attach button, also in thread replies); autocomplete for people, channels, emoji and slash commands in channel and thread; jumbo emoji; Show more on long messages; search with highlights, operators and recent searches.
+- **Received files**: Save and Open (an allow-list of types, content check, macOS quarantine flag), channel Files list.
+- **Saved and Pinned windows** with search, filters, sort and paging; a Threads list.
+- **Custom status** and timed Do Not Disturb; per-channel notification preferences; Dock badge; clicking a notification opens its channel; `mattermost://` links from outside the app open in matterless (macOS).
+- **Video and YouTube**: video posters and playback with sound in a sandboxed helper (needs FFmpeg from Homebrew), YouTube cards that play in place (macOS), animated GIFs and animated custom emoji, WebP pictures, link preview cards.
+- **Settings window** (left menu, fixed size): theme (dark, light, system), clock, text size, Play animations, Reduce motion, notification options, sidebar, Keep drafts, server-synced account preferences. Light theme. Drafts and the last team and channel are remembered.
+- **Admin console preview** (off by default: Settings > Advanced; only if your roles allow it; its pages are placeholders, nothing in it changes the server yet).
+- **Accessibility**: screen-reader names for painted widgets, keyboard reach for message actions and menus (Shift+F10 on a row), contrast checked against WCAG AA, Cmd+/ opens the keyboard shortcuts.
+- **Look**: one dialog design for every window (icon close button, one frame, one set of controls), fades between screens (off with Reduce motion), a splash instead of a login flash at start-up, icon buttons in the channel header, sidebar top and footer.
+- **About** shows the version and a **Third-party licences** view (`THIRD-PARTY-NOTICES.md`).
+
+### Changed
+- The four big sidebar buttons are one row of small icons with tooltips; **Alerts** is **Desktop alerts**; the connection banner shows after 3 failed reconnects ("Connection lost, retrying...") and live events are applied while the window is hidden.
+- Link pictures from servers without an image proxy are loaded straight from their sites (on by default; a Settings switch turns it off).
+- `config.json` is written without a flush on every save (a temp file and rename keep it whole) and has a backup copy (`config.prev.json`, without drafts and searches).
+- Sending a message scrolls the list to the bottom even if you had scrolled up.
+
+### Fixed
+- Regenerate invite link and Restore channel sent the wrong HTTP verb (a POST without a body went out as a GET), so they could not work on a real server.
+- Team settings > Access: the Regenerate invite link button is aligned with the invite link (it sat on the footer line); the window scrolls when small.
+- Sidebar section titles: the **+** no longer disappears when the pointer moves onto the **...**.
+- Team pictures were never loaded (the rail showed initials only).
+- The message-priority button opened nothing; setting priority, burn-on-read or files no longer makes the message list jump; the formatting bar no longer makes it bounce.
+- Light theme: sign-in boxes have an outline; the Saved window shows the whole message; the channel header no longer overlaps the channel name next to the thread panel.
+- Link preview and custom emoji pictures that failed (WebP, servers whose proxy cannot parse a URL) now load or say why.
+
+### Performance
+- Opening a channel or thread, dragging the window edge, "Load earlier" and the thread panel lay out only the messages near the view (3 000 replies: 35 ms a frame before, 1 ms now); the sidebar draws only visible rows (3 500 channels: 3.4 ms to 0.9 ms).
+- A memory leak per message drawn is fixed; "Load earlier messages" stops at about 3 000 held messages; an uploading file no longer keeps the app repainting at display rate.
+- Threads load 200 replies at a time.
+
+### Security
+- A secrets guard: `.gitignore` for secret files and `tools/check-secrets.sh` in the pre-commit hook and CI.
+- Two audits (2026-12-20, 2026-12-21): `docs/audits/`. Highlights: the quarantine flag is set before a download gets its final name; Open refuses files whose content does not match their name; files of burn-on-read messages are view only; a send that the server did not honour (burn-on-read, priority) is reported; status lines and server error text are cleaned and cut; links with a login in their text (`paypal.com@evil`) and look-alike link text ask first; uploads open with `O_NOFOLLOW`; `mattermost://` links wait in one slot, capped at 2 KB; the live event queue, the set of closed conversations and preference writes are bounded.
+- The demo and screenshot variables exist only in `--features demo` builds, never in a release.
+- Dependency checks (`cargo audit`, `cargo deny`, `tools/audit.sh`) and a CI workflow; the release binary is stripped.
+- Third-party licences: `THIRD-PARTY-NOTICES.md` and `docs/licence-audit.md`. Open point recorded there: the bundled fonts (Inter, Noto Emoji, Ubuntu-Light) are under the SIL OFL and the Ubuntu Font Licence, which the FSF lists as GPL-incompatible as licences for programs; they are embedded as data (aggregation) and kept.
+
+### Known limits (read before relying on it)
+- Written from the web client and the server source; most features, especially anything that writes to your account (sidebar categories, burn-on-read and priority, team creation, invitations, member and team settings, channel management), have not been tried on a live server.
+- The screens were checked by tests, not all by eye (transitions, Saved, splash, compact sidebar buttons).
+- Not yet: team icon upload, joining with an invite link, the profile card's local time and last seen, the Admin console pages, multiple servers, channel roles, a native save-as dialog.
+- The app bundle is signed ad hoc and uses Homebrew's FFmpeg from `/opt/homebrew`: it is for this Mac, not for handing to others.
+- Live updates do not honour a web proxy (normal requests do).
+
 ## 0.3.0 (2026-12-19)
 
 ### Fixed (release review)

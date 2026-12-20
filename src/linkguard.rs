@@ -1,0 +1,95 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 TJ Downes
+
+//! Mentions, channel links and the check before opening a link that hides where it goes (spec 049). The rules that read the message are in
+//! `markdown`; this is the app side: the names the rewrite needs, what a click on a mention does, and the question window.
+//! (This module is a child of the crate root, so it can reach `App`'s private fields.)
+
+use super::*;
+
+/// The `shown` text of a `link_ask` that came from a slash command (there is no link text to compare): the window words itself differently.
+pub const COMMAND_ASK: &str = "A command asked to open this page";
+
+impl App {
+    /// Rebuild the names `markdown::prepare` styles when something that feeds them changed (cheap test each frame). Bumping `known_gen`
+    /// makes the prepared messages that were drawn with the old names redo themselves.
+    pub fn refresh_known(&mut self) {
+        // names are hashed (not just counted) so that a rename shows too; the sum does not depend on the map's order
+        let fp = |names: &mut dyn Iterator<Item = &str>| {
+            use std::hash::{Hash, Hasher};
+            names.fold(0u64, |a, n| {
+                let mut h = std::collections::hash_map::DefaultHasher::new();
+                n.hash(&mut h);
+                a.wrapping_add(h.finish())
+            })
+        };
+        let key = (fp(&mut self.names.values().map(String::as_str)), fp(&mut self.channels.iter().map(|c| c.name.as_str())), self.team, self.server.len(), self.my_id().len());
+        if key == self.known_key {
+            return;
+        }
+        self.known_key = key;
+        self.known_gen += 1;
+        let user_name = |n: &&String| !n.is_empty() && n.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_')); // "(unknown)" and odd names never match
+        self.known = markdown::Known {
+            users: self.names.values().filter(user_name).map(|n| n.to_ascii_lowercase()).collect(),
+            me: self.me.as_ref().map_or(String::new(), |m| m.username.to_ascii_lowercase()),
+            channels: self.channels.iter().filter(|c| matches!(c.kind.as_str(), "O" | "P")).map(|c| c.name.to_ascii_lowercase()).collect(),
+            server: self.server.clone(),
+            team: self.teams.get(self.team).map(|t| t.name.clone()).unwrap_or_default(),
+        };
+    }
+
+    /// Once per frame, after the message list is drawn: clicks on `@name` links open the person's card, and a click on a link whose text
+    /// shows another address than its destination is held back and asked about (`link_ask`).
+    pub fn guard_links(&mut self, ctx: &egui::Context) {
+        for name in markdown::take_mentions(ctx) {
+            let id = self.names.iter().find(|(_, n)| n.eq_ignore_ascii_case(&name)).map(|(id, _)| id.clone());
+            if let Some(id) = id {
+                self.open_profile(id); // @channel, @all, @here and people not known by name do nothing
+            }
+        }
+        let confirmed = self.link_ok.take();
+        let asked = markdown::take_disguised(ctx, &self.guard.borrow(), confirmed.as_deref());
+        if self.link_ask.is_none() {
+            self.link_ask = asked;
+        }
+    }
+
+    /// "This link goes somewhere else than it says": shows both and opens only on a click on Open.
+    pub fn link_confirm_ui(&mut self, ui: &mut egui::Ui) {
+        let Some((shown, dest)) = self.link_ask.clone() else { return };
+        let mut decision = None;
+        let site = url::Url::parse(&dest).ok().and_then(|u| u.host_str().map(str::to_string)).unwrap_or_default();
+        let from_command = shown == COMMAND_ASK;
+        let out = crate::dialog::Dialog::new("confirm_link", if from_command { COMMAND_ASK } else { "This link goes somewhere else than it says" }).actions().show(ui, |ui, dlg| {
+            dlg.body(ui, |ui, _| {
+                if !from_command {
+                    ui.label(RichText::new("The link shows:").color(pal().muted));
+                    ui.label(RichText::new(clean_to(&shown, 120)).color(pal().body));
+                    ui.add_space(4.0);
+                }
+                ui.label(RichText::new(if from_command { "It would open this site in your browser:" } else { "But it opens this site:" }).color(pal().muted));
+                ui.label(RichText::new(crate::kit::middle(&clean_to(&site, 400), 60)).strong().color(pal().warn_text));
+                ui.add(egui::Label::new(RichText::new(clean_to(&dest, 400)).size(12.0).color(pal().faint)).wrap());
+            });
+            dlg.footer(ui, |ui| {
+                if crate::kit::danger(ui, "Open anyway", true) {
+                    decision = Some(true);
+                }
+                if crate::kit::secondary(ui, "Cancel", true) {
+                    decision = Some(false);
+                }
+            });
+        });
+        match decision {
+            Some(true) => {
+                ui.ctx().open_url(egui::OpenUrl::new_tab(dest.clone())); // `guard_links` lets this one through, then the usual filter checks it
+                self.link_ok = Some(dest);
+                self.link_ask = None;
+            }
+            Some(false) => self.link_ask = None,
+            None if out.close => self.link_ask = None,
+            None => {}
+        }
+    }
+}

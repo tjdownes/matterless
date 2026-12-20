@@ -1,0 +1,476 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 TJ Downes
+
+//! Account preferences kept on the Mattermost server (spec 059): read at sign-in from `GET /users/me/preferences`, written with
+//! `PUT /users/me/preferences` when the Settings window changes one, and the notification settings of my user (`notify_props`).
+//! Everything from the server is hostile input: only known names are read, only allowed values are taken, anything else is ignored.
+//! This module is a child of the crate root, so it can reach `App`'s private fields.
+
+use super::*;
+use crate::settings::{Clock, Density, SendMode, Settings};
+use serde_json::Value;
+
+/// Longest list of mention words (characters) we send or show.
+pub const KEYS_CHARS: usize = 200;
+/// Most preferences read from one answer (the list also holds every saved post and favorite).
+const SCAN_MAX: usize = 50_000;
+/// The preferences the app reads and writes: (category, name).
+const SYNCED: [(&str, &str); 7] = [
+    ("display_settings", "military_time"),
+    ("display_settings", "message_display"),
+    ("display_settings", "link_previews"),
+    ("display_settings", "collapse_previews"),
+    ("advanced_settings", "send_on_ctrl_enter"),
+    ("sidebar_settings", "show_unread_section"),
+    ("sidebar_settings", "limit_visible_dms_gms"),
+];
+
+/// What one setting is now, as the server writes it; `None` when this value has no server form (the clock that follows the system).
+pub fn render(s: &Settings, name: &str) -> Option<&'static str> {
+    let b = |v: bool| if v { "true" } else { "false" };
+    Some(match name {
+        "military_time" => match s.clock {
+            Clock::System => return None,
+            Clock::H12 => "false",
+            Clock::H24 => "true",
+        },
+        "message_display" => if s.density == Density::Compact { "compact" } else { "clean" },
+        "link_previews" => b(!s.hide_link_previews),
+        "collapse_previews" => b(s.hide_inline_images),
+        "send_on_ctrl_enter" => match s.send_mode {
+            SendMode::Enter => "false",
+            SendMode::CtrlEnter => "true",
+            SendMode::CtrlEnterInCode => "code_block_ctrl_enter",
+        },
+        "show_unread_section" => b(!s.ungroup_unreads),
+        "limit_visible_dms_gms" => match s.dm_shown() {
+            10 => "10",
+            15 => "15",
+            40 => "40",
+            _ => "20",
+        },
+        _ => return None,
+    })
+}
+
+/// Take a value from the server into the settings. Anything but a known name with an allowed value changes nothing.
+pub fn apply(s: &mut Settings, cat: &str, name: &str, value: &str) -> bool {
+    if !SYNCED.contains(&(cat, name)) {
+        return false;
+    }
+    let flag = match value {
+        "true" => Some(true),
+        "false" => Some(false),
+        _ => None,
+    };
+    match (name, value, flag) {
+        ("military_time", _, Some(f)) => {
+            if s.clock == Clock::System && s.clock_set {
+                return false; // "Follow system" was chosen here: the server's value does not replace it
+            }
+            s.clock = if f { Clock::H24 } else { Clock::H12 }
+        }
+        ("message_display", "clean", _) => s.density = Density::Standard,
+        ("message_display", "compact", _) => s.density = Density::Compact,
+        ("link_previews", _, Some(f)) => s.hide_link_previews = !f,
+        ("collapse_previews", _, Some(f)) => s.hide_inline_images = f,
+        ("send_on_ctrl_enter", "false", _) => s.send_mode = SendMode::Enter,
+        ("send_on_ctrl_enter", "true", _) => s.send_mode = SendMode::CtrlEnter,
+        ("send_on_ctrl_enter", "code_block_ctrl_enter", _) => s.send_mode = SendMode::CtrlEnterInCode,
+        ("show_unread_section", _, Some(f)) => s.ungroup_unreads = !f,
+        ("limit_visible_dms_gms", "10" | "15" | "20" | "40", _) => s.dm_limit = value.parse().unwrap_or(20),
+        _ => return false,
+    }
+    true
+}
+
+/// Put one setting back to what `prev` had (a failed save).
+fn restore(s: &mut Settings, prev: &Settings, name: &str) {
+    match name {
+        "military_time" => (s.clock, s.clock_set) = (prev.clock, prev.clock_set),
+        "message_display" => s.density = prev.density,
+        "link_previews" => s.hide_link_previews = prev.hide_link_previews,
+        "collapse_previews" => s.hide_inline_images = prev.hide_inline_images,
+        "send_on_ctrl_enter" => s.send_mode = prev.send_mode,
+        "show_unread_section" => s.ungroup_unreads = prev.ungroup_unreads,
+        "limit_visible_dms_gms" => s.dm_limit = prev.dm_limit,
+        _ => {}
+    }
+}
+
+/// Undo failed writes: the queued ones first, then the one in flight, whose "before" is the older, so the server's value is what is left.
+fn revert(s: &mut Settings, queued: &[Item], sent: &[Item]) {
+    for it in queued.iter().chain(sent) {
+        restore(s, &it.prev, it.name);
+    }
+}
+
+/// One setting to write: its new value, and the settings from before (to show again if the server refuses).
+#[derive(Clone, Debug)]
+pub struct Item {
+    pub cat: &'static str,
+    pub name: &'static str,
+    pub value: String,
+    pub prev: Settings,
+}
+
+/// What differs between two states of the settings, as preferences to write.
+pub fn diff(old: &Settings, new: &Settings) -> Vec<Item> {
+    SYNCED
+        .iter()
+        .filter_map(|&(cat, name)| {
+            let v = render(new, name)?;
+            (render(old, name) != Some(v)).then(|| Item { cat, name, value: v.into(), prev: *old })
+        })
+        .collect()
+}
+
+/// The preferences of one answer that the app knows, with allowed values only (later duplicates win, like on the server).
+pub fn parse(list: &[Value]) -> Vec<(&'static str, &'static str, String)> {
+    let mut found: Vec<(&'static str, &'static str, String)> = Vec::new();
+    for p in list.iter().take(SCAN_MAX) {
+        let (Some(c), Some(n), Some(v)) = (p["category"].as_str(), p["name"].as_str(), p["value"].as_str()) else { continue };
+        // an older name for the DM limit is read (never written); the current name wins whatever the order
+        let legacy = (c, n) == ("sidebar_settings", "limit_visible_dms");
+        let Some(&(cat, name)) = SYNCED.iter().find(|k| **k == (c, n) || legacy && k.1 == "limit_visible_dms_gms") else { continue };
+        if legacy && found.iter().any(|f| f.1 == name) {
+            continue;
+        }
+        if v.len() <= 32 && apply(&mut Settings::default(), cat, name, v) {
+            found.retain(|f| f.1 != name);
+            found.push((cat, name, v.to_string()));
+        }
+    }
+    found
+}
+
+/// The conversations I closed: `direct_channel_show` (name = the other person's id) and `group_channel_show` (name = the channel id) set to
+/// "false". Only well-formed ids are kept, at most `FLAGS_MAX`.
+pub fn closed_conversations(list: &[Value]) -> HashSet<String> {
+    list.iter().take(SCAN_MAX).filter_map(conversation_pref).filter(|(_, closed)| *closed).take(FLAGS_MAX).map(|(n, _)| n.to_string()).collect()
+}
+
+/// One `direct_channel_show` / `group_channel_show` preference: (the other person's or the channel's id, whether it says "hidden").
+pub fn conversation_pref(p: &Value) -> Option<(&str, bool)> {
+    let name = p["name"].as_str()?;
+    (matches!(p["category"].as_str()?, "direct_channel_show" | "group_channel_show") && safe_id(name).is_ok()).then(|| (name, p["value"] == "false"))
+}
+
+/// The categories with a write in flight or waiting (a live copy of those must not undo it).
+pub fn inflight(sp: &PrefsState) -> HashSet<&'static str> {
+    sp.inflight.iter().copied().chain(sp.queued.keys().copied()).collect()
+}
+
+/// The settings with the server's values applied (for the categories in `skip`, nothing: a save of ours is still on its way).
+pub fn merged(s: &Settings, list: &[Value], skip: &HashSet<&str>) -> Settings {
+    let mut out = *s;
+    for (cat, name, v) in parse(list) {
+        if !skip.contains(cat) {
+            apply(&mut out, cat, name, &v);
+        }
+    }
+    out
+}
+
+// ---- my notification settings (notify_props of my user)
+
+const LEVELS: [&str; 3] = ["all", "mention", "none"];
+const BOOLS: [&str; 2] = ["true", "false"];
+const COMMENTS: [&str; 3] = ["any", "root", "never"];
+
+/// A value for one of my notify settings in a form the server takes, or None.
+pub fn notify_value(key: &str, value: &str) -> Option<String> {
+    let one_of = |a: &[&str]| a.contains(&value).then(|| value.to_string());
+    match key {
+        "desktop" | "push" => one_of(&LEVELS),
+        "email" | "first_name" | "channel" => one_of(&BOOLS),
+        "comments" => one_of(&COMMENTS),
+        "mention_keys" => {
+            let words: Vec<String> = value.split(',').map(|w| w.chars().filter(|c| !c.is_control()).collect::<String>().trim().to_string()).filter(|w| !w.is_empty()).collect();
+            let joined: String = words.join(",").chars().take(KEYS_CHARS).collect();
+            Some(joined.trim_end_matches(',').to_string())
+        }
+        _ => None,
+    }
+}
+
+/// My notify settings with one changed: the whole map, because the server replaces it. Only text values are carried over.
+pub fn notify_body(me: &crate::api::Me, key: &str, value: &str) -> Option<Value> {
+    let v = notify_value(key, value)?;
+    me.notify_props.as_ref().filter(|p| !p.is_empty())?; // none known: a one-key map would erase the rest on the server
+    let mut map: serde_json::Map<String, Value> = me.notify_props.iter().flatten().filter(|(_, v)| v.is_string()).map(|(k, v)| (k.clone(), v.clone())).collect();
+    map.insert(key.to_string(), Value::String(v));
+    Some(Value::Object(map))
+}
+
+/// What my user has for a notify key, when it is one of the allowed values (an empty `allowed` takes any text); else `default`.
+pub fn notify_get<'a>(me: Option<&crate::api::Me>, key: &str, allowed: impl IntoIterator<Item = &'a str>, default: &str) -> String {
+    let got = me.and_then(|m| m.notify_props.as_ref()).and_then(|p| p.get(key)).and_then(Value::as_str);
+    let allowed: Vec<&str> = allowed.into_iter().collect();
+    match got {
+        Some(g) if allowed.is_empty() => g.chars().take(KEYS_CHARS).collect(),
+        Some(g) if allowed.contains(&g) => g.to_string(),
+        _ => default.to_string(),
+    }
+}
+
+// ---- the App side
+
+/// Writes in flight and waiting, per category (one at a time per category, so the server sees them in order).
+#[derive(Default)]
+pub struct PrefsState {
+    inflight: HashSet<&'static str>,
+    queued: HashMap<&'static str, Vec<Item>>,
+    /// A change to my notification settings is being saved.
+    pub notify_busy: bool,
+    /// Counts sessions: an answer carrying an older number belongs to a sign-in that has ended.
+    pub epoch: u64,
+}
+
+impl PrefsState {
+    /// Empty state for the next sign-in, numbered so that answers meant for this one are recognised.
+    pub fn next_session(&self) -> PrefsState {
+        PrefsState { epoch: self.epoch + 1, ..Default::default() }
+    }
+}
+
+impl App {
+    /// Ask for my preferences (after sign-in).
+    pub fn load_prefs(&mut self) {
+        self.cmd(Cmd::Prefs);
+    }
+
+    pub fn on_prefs(&mut self, r: Result<Vec<Value>, String>) {
+        // a failure is not worth a message: the app keeps what it has, and the next sign-in asks again
+        if let Ok(list) = r {
+            let lost = self.rows.adopt(closed_conversations(&list));
+            self.note_lost(lost);
+            let skip = inflight(&self.sp);
+            let new = merged(&self.settings, &list, &skip);
+            if new != self.settings {
+                self.settings = new;
+                self.save_settings();
+            }
+        }
+    }
+
+    pub fn save_settings(&mut self) {
+        if let Err(e) = self.config(&self.server).save() {
+            self.status = e;
+        }
+    }
+
+    /// Write the settings that live events changed: at most once in 2 s (a server that flips a value all the time cannot make a write per
+    /// event), at once with `force` (sign-out, exit).
+    pub fn flush_prefs(&mut self, force: bool) {
+        if self.prefs_dirty && (force || self.now - self.prefs_saved_at > 2.0) {
+            self.prefs_dirty = false;
+            self.prefs_saved_at = self.now;
+            self.save_settings();
+        }
+    }
+
+    /// Write what the Settings window changed (not before my account is known).
+    pub fn write_prefs(&mut self, items: Vec<Item>) {
+        if self.my_id().is_empty() {
+            return;
+        }
+        for it in items {
+            if self.sp.inflight.contains(it.cat) {
+                let q = self.sp.queued.entry(it.cat).or_default();
+                match q.iter_mut().find(|x| x.name == it.name) {
+                    Some(x) => x.value = it.value, // the newest value, the oldest "before"
+                    None => q.push(it),
+                }
+            } else {
+                self.send_prefs(it.cat, vec![it]);
+            }
+        }
+    }
+
+    fn send_prefs(&mut self, cat: &'static str, items: Vec<Item>) {
+        self.sp.inflight.insert(cat);
+        self.cmd(Cmd::PrefsPut { me: self.my_id().to_string(), cat, items });
+    }
+
+    pub fn on_prefs_put(&mut self, cat: &'static str, items: Vec<Item>, error: Option<String>) {
+        if !self.sp.inflight.remove(cat) {
+            return; // not ours (a session that ended)
+        }
+        let queued = self.sp.queued.remove(cat).unwrap_or_default();
+        if let Some(e) = error {
+            revert(&mut self.settings, &queued, &items);
+            self.save_settings();
+            self.status = format!("Could not save the setting on the server: {}", clean_to(&e, 200));
+        } else if !queued.is_empty() {
+            self.send_prefs(cat, queued);
+        }
+    }
+
+    /// Change one of my account's notification settings.
+    pub fn patch_notify(&mut self, key: &str, value: &str) {
+        if self.sp.notify_busy {
+            return;
+        }
+        if self.me.is_some() && notify_value(key, value).is_some() {
+            self.sp.notify_busy = true;
+            self.cmd(Cmd::NotifyPatch { key: key.to_string(), value: value.to_string(), epoch: self.sp.epoch });
+        }
+    }
+
+    pub fn on_notify_patched(&mut self, epoch: u64, r: Result<crate::api::Me, String>) {
+        if epoch != self.sp.epoch || !std::mem::take(&mut self.sp.notify_busy) {
+            return;
+        }
+        match r {
+            Ok(m) if m.id == self.my_id() => {
+                self.notif.prefs = notify::Prefs::of(&m);
+                self.me = Some(m);
+            }
+            Ok(_) => {}
+            Err(e) => self.status = format!("Could not save the notification settings: {}", clean_to(&e, 200)),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pref(c: &str, n: &str, v: Value) -> Value {
+        serde_json::json!({"user_id": "u", "category": c, "name": n, "value": v})
+    }
+
+    #[test]
+    fn every_synced_setting_round_trips() {
+        for (_, name) in SYNCED {
+            for flip in 0..2 {
+                let mut s = Settings::default();
+                let cat = SYNCED.iter().find(|k| k.1 == name).unwrap().0;
+                let before = render(&s, name);
+                let other = ["true", "false", "compact", "clean", "code_block_ctrl_enter", "10", "15"].iter().find(|v| apply(&mut s, cat, name, v) && render(&s, name) != before).copied().unwrap_or("");
+                assert!(!other.is_empty() || flip == 1, "{name}");
+                if !other.is_empty() {
+                    assert_eq!(render(&s, name), Some(other));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn hostile_values_change_nothing() {
+        let list = vec![
+            pref("display_settings", "military_time", Value::from("maybe")),
+            pref("display_settings", "message_display", Value::from("x".repeat(10_000))),
+            pref("display_settings", "link_previews", Value::from(5)),
+            pref("advanced_settings", "send_on_ctrl_enter", Value::from("sometimes")),
+            pref("display_settings", "show_unread_section", Value::from("false")), // right name, wrong category
+            pref("evil", "military_time", Value::from("true")),
+            serde_json::json!(null),
+            serde_json::json!({"category": 3}),
+        ];
+        assert!(parse(&list).is_empty());
+        assert_eq!(merged(&Settings::default(), &list, &HashSet::new()), Settings::default());
+    }
+
+    #[test]
+    fn server_values_are_taken_and_a_pending_category_is_skipped() {
+        let list = vec![pref("display_settings", "military_time", Value::from("true")), pref("display_settings", "message_display", Value::from("compact")), pref("advanced_settings", "send_on_ctrl_enter", Value::from("true"))];
+        let s = merged(&Settings::default(), &list, &HashSet::from(["advanced_settings"]));
+        assert!(s.clock == Clock::H24 && s.density == Density::Compact && s.send_mode == SendMode::Enter);
+    }
+
+    #[test]
+    fn a_change_becomes_only_the_prefs_that_differ_and_system_clock_is_never_written() {
+        let old = Settings::default();
+        let new = Settings { density: Density::Compact, clock: Clock::H24, ..old };
+        let d = diff(&old, &new);
+        assert_eq!(d.iter().map(|i| (i.name, i.value.as_str())).collect::<Vec<_>>(), [("military_time", "true"), ("message_display", "compact")]);
+        assert!(diff(&new, &Settings { clock: Clock::System, ..new }).is_empty());
+        let mut s = new;
+        for it in &d {
+            restore(&mut s, &it.prev, it.name);
+        }
+        assert_eq!(s, old);
+    }
+
+    #[test]
+    fn a_failed_write_with_a_queued_one_returns_to_the_servers_value() {
+        let server = Settings::default(); // Standard
+        let sent = Item { cat: "display_settings", name: "message_display", value: "compact".into(), prev: server };
+        let mid = Settings { density: Density::Compact, ..server };
+        let queued = Item { cat: "display_settings", name: "message_display", value: "clean".into(), prev: mid };
+        let mut s = server; // the user went Compact, then back to Standard while the first write was out
+        revert(&mut s, std::slice::from_ref(&queued), std::slice::from_ref(&sent));
+        assert_eq!(s.density, Density::Standard);
+        let mut s = Settings { density: Density::Compact, ..server };
+        revert(&mut s, &[queued], &[sent]);
+        assert_eq!(s.density, Density::Standard);
+    }
+
+    #[test]
+    fn a_chosen_follow_system_clock_is_kept_but_the_default_takes_the_server() {
+        let list = vec![pref("display_settings", "military_time", Value::from("true"))];
+        assert_eq!(merged(&Settings::default(), &list, &HashSet::new()).clock, Clock::H24);
+        let chosen = Settings { clock_set: true, ..Default::default() };
+        assert_eq!(merged(&chosen, &list, &HashSet::new()).clock, Clock::System);
+    }
+
+    fn me(props: Value) -> crate::api::Me {
+        serde_json::from_value(serde_json::json!({"id": "u1", "username": "tj", "notify_props": props})).unwrap()
+    }
+
+    #[test]
+    fn notify_body_keeps_the_rest_and_validates() {
+        let m = me(serde_json::json!({"desktop": "all", "email": "true", "weird": 5}));
+        let b = notify_body(&m, "push", "none").unwrap();
+        assert_eq!(b["desktop"], "all");
+        assert_eq!(b["push"], "none");
+        assert!(b.get("weird").is_none()); // non-text values are not sent back
+        let bare: crate::api::Me = serde_json::from_value(serde_json::json!({"id": "u1", "username": "tj"})).unwrap();
+        assert!(notify_body(&bare, "push", "none").is_none());
+        assert!(notify_body(&m, "push", "sometimes").is_none() && notify_body(&m, "nope", "true").is_none());
+        assert_eq!(notify_value("mention_keys", " a ,, b\u{7}c ,"), Some("a,bc".to_string()));
+        assert!(notify_value("mention_keys", &"w,".repeat(1000)).unwrap().chars().count() <= KEYS_CHARS);
+        assert_eq!(notify_get(Some(&m), "desktop", LEVELS, "mention"), "all");
+        assert_eq!(notify_get(Some(&me(serde_json::json!({"desktop": "bogus"}))), "desktop", LEVELS, "mention"), "mention");
+        assert_eq!(notify_get(None, "channel", BOOLS, "true"), "true");
+    }
+
+    #[test]
+    fn closed_conversations_are_read_from_both_preferences_and_hostile_ones_are_ignored() {
+        let id = "a".repeat(26);
+        let list = serde_json::json!([
+            {"category": "direct_channel_show", "name": id, "value": "false"},
+            {"category": "group_channel_show", "name": "b".repeat(26), "value": "false"},
+            {"category": "direct_channel_show", "name": "c".repeat(26), "value": "true"},
+            {"category": "favorite_channel", "name": "d".repeat(26), "value": "false"},
+            {"category": "direct_channel_show", "name": "../x", "value": "false"},
+            {"category": "direct_channel_show", "value": "false"},
+        ]);
+        let got = closed_conversations(list.as_array().unwrap());
+        assert_eq!(got.len(), 2);
+        assert!(got.contains(&id) && got.contains(&"b".repeat(26)));
+    }
+
+    #[test]
+    fn the_legacy_dm_limit_name_is_read_but_the_current_one_wins() {
+        let legacy = pref("sidebar_settings", "limit_visible_dms", "10".into());
+        let now = pref("sidebar_settings", "limit_visible_dms_gms", "40".into());
+        assert_eq!(parse(std::slice::from_ref(&legacy)), [("sidebar_settings", "limit_visible_dms_gms", "10".to_string())]);
+        for list in [[legacy.clone(), now.clone()], [now, legacy]] {
+            assert_eq!(parse(&list), [("sidebar_settings", "limit_visible_dms_gms", "40".to_string())]);
+        }
+    }
+
+    #[test]
+    fn the_dm_limit_is_a_synced_preference_with_allowed_values_only() {
+        let mut s = Settings::default();
+        assert!(apply(&mut s, "sidebar_settings", "limit_visible_dms_gms", "40"));
+        assert_eq!(s.dm_limit, 40);
+        assert!(!apply(&mut s, "sidebar_settings", "limit_visible_dms_gms", "9999"));
+        assert_eq!(s.dm_limit, 40);
+        let new = Settings { dm_limit: 10, ..s };
+        assert_eq!(diff(&s, &new).iter().map(|i| (i.name, i.value.as_str())).collect::<Vec<_>>(), [("limit_visible_dms_gms", "10")]);
+    }
+}

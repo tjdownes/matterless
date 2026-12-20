@@ -20,7 +20,7 @@ A tab with name, optional purpose and a Private box. The web name is derived fro
 **Leave** and **Archive** in the top bar of a public or private channel, each behind a confirmation window. Archive asks for the channel's name to be typed. Afterwards the channel leaves the sidebar and town square (else another channel) opens.
 
 ### User Story 4 - Group message (P1)
-A tab to search people, pick 2 to 7, and open the group message (`POST /channels/group`, which returns the existing one for the same people).
+The tab was replaced by the Direct Messages window (spec 069): search people, pick 1 to 7, open the direct or group message (`POST /channels/group` returns the existing one for the same people). The Browse window has a "Direct messages..." tab that opens it.
 
 ## Requirements
 

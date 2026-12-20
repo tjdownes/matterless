@@ -1,0 +1,560 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 TJ Downes
+
+//! Permalinks (spec 030): build a link to a message, recognise links to this server in messages, and jump to a message (load the channel's
+//! history back to it, scroll to it, mark it for a moment). The pure rules are at the top, with tests; the handlers are an `impl App` block
+//! (this module is a child of the crate root, so it can reach `App`'s private fields).
+
+use super::*;
+use url::Url;
+
+/// Most history pages a jump loads looking for a message (`PAGE` posts each).
+pub const MAX_PAGES: u32 = 30;
+/// A jump that has not finished after this many seconds is dropped.
+const TIMEOUT: f64 = 90.0;
+/// How long the message stays marked, and how long the list keeps scrolling to it (layout can still shift while pictures load).
+const MARK_SECS: f64 = 3.0;
+const SCROLL_SECS: f64 = 0.6;
+
+/// A team or channel name or a post id as it appears in a link: letters, digits, `-` and `_` only (so no `%` escapes, dots or slashes).
+fn plain(seg: &str) -> bool {
+    !seg.is_empty() && seg.len() <= 64 && seg.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+/// The link to copy for a message: `{server}/{team name}/pl/{post id}`. `None` when the team name or id is not usable.
+pub fn link(server: &str, team: &str, post: &str) -> Option<String> {
+    (plain(team) && plain(post) && Url::parse(server).is_ok_and(|u| matches!(u.scheme(), "http" | "https"))).then(|| format!("{}/{team}/pl/{post}", server.trim_end_matches('/')))
+}
+
+/// The link that opens a channel: `{server}/{team name}/channels/{channel name}` (what `parse` turns back into `Link::Channel`).
+pub fn channel_link(server: &str, team: &str, name: &str) -> Option<String> {
+    (plain(team) && plain(name) && Url::parse(server).is_ok_and(|u| matches!(u.scheme(), "http" | "https"))).then(|| format!("{}/{team}/channels/{name}", server.trim_end_matches('/')))
+}
+
+/// The link that opens a direct message with someone: `{server}/{team name}/messages/@{username}`.
+pub fn dm_link(server: &str, team: &str, username: &str) -> Option<String> {
+    (plain(team) && plain(&username.replace('.', "-")) && Url::parse(server).is_ok_and(|u| matches!(u.scheme(), "http" | "https"))).then(|| format!("{}/{team}/messages/@{username}", server.trim_end_matches('/')))
+}
+
+/// The server address and the team's URL name, when a link to a message can be made (for the message menu).
+pub fn parts<'a>(server: &'a str, team: Option<&'a Team>) -> Option<(&'a str, &'a str)> {
+    let team = team?;
+    link(server, &team.name, "x").map(|_| (server, team.name.as_str()))
+}
+
+const MM_SCHEME: &str = "mattermost://";
+
+/// What a link to this server points at.
+#[derive(Debug, PartialEq)]
+pub enum Link {
+    Post(String),
+    Channel { team: String, name: String },
+}
+
+/// Recognise `{server}/{team}/pl/{post id}` and `{server}/{team}/channels/{name}`. Scheme, host and port must equal the server's exactly
+/// (the parser lowercases the host and drops a default port; a login in the address, a query or a fragment is refused), the path must start
+/// with the server's own path (a server under `/chat`) and then have exactly those segments (one trailing slash is fine). Anything else is
+/// `None` and the link is handled as any other link.
+pub fn parse(server: &str, url: &str) -> Option<Link> {
+    let s = Url::parse(server).ok()?;
+    // `mattermost://host/team/pl/id` is the same link with the app's scheme: read it as the server's own scheme, so the host, port and
+    // path rules below apply unchanged (a link for another host is refused like any other).
+    let swapped;
+    let url = match url.get(..MM_SCHEME.len()).filter(|p| p.eq_ignore_ascii_case(MM_SCHEME)) {
+        Some(_) => {
+            swapped = format!("{}://{}", s.scheme(), &url[MM_SCHEME.len()..]);
+            swapped.as_str()
+        }
+        None => url,
+    };
+    let u = Url::parse(url).ok()?;
+    if !matches!(s.scheme(), "http" | "https")
+        || u.scheme() != s.scheme()
+        || u.host().is_none()
+        || u.host() != s.host()
+        || u.port_or_known_default() != s.port_or_known_default()
+        || !u.username().is_empty()
+        || u.password().is_some()
+        || u.query().is_some()
+        || u.fragment().is_some()
+    {
+        return None;
+    }
+    let base: Vec<&str> = s.path_segments()?.filter(|x| !x.is_empty()).collect();
+    let mut segs: Vec<&str> = u.path_segments()?.collect();
+    if segs.last() == Some(&"") {
+        segs.pop();
+    }
+    match segs.strip_prefix(base.as_slice())? {
+        [team, "pl", id] if plain(team) && plain(id) => Some(Link::Post((*id).to_string())),
+        [team, "channels", name] if plain(team) && plain(name) => Some(Link::Channel { team: (*team).to_string(), name: (*name).to_string() }),
+        _ => None,
+    }
+}
+
+/// Take every "open this URL" request that points into this server out of the frame's output and return them (the rest stay for
+/// `markdown::filter_open_url`). Run before that filter.
+pub fn take_links(ctx: &egui::Context, server: &str) -> Vec<Link> {
+    let mut found = vec![];
+    if server.is_empty() {
+        return found;
+    }
+    ctx.output_mut(|o| {
+        o.commands.retain(|c| match c {
+            egui::OutputCommand::OpenUrl(u) => match parse(server, &u.url) {
+                Some(l) => {
+                    found.push(l);
+                    false
+                }
+                None => true,
+            },
+            _ => true,
+        })
+    });
+    found.truncate(1); // one click, one jump
+    found
+}
+
+/// Take every "open this URL" request with the `mattermost://` scheme out of the output (run after `take_links`, so what is left
+/// is for another server or not a link we understand: it must never be handed to the system, which could start anything registered
+/// for that scheme) and return a note for the status line.
+pub fn take_foreign(ctx: &egui::Context, server: &str) -> Option<String> {
+    let mut note = None;
+    ctx.output_mut(|o| {
+        o.commands.retain(|c| match c {
+            egui::OutputCommand::OpenUrl(u) if u.url.get(..MM_SCHEME.len()).is_some_and(|p| p.eq_ignore_ascii_case(MM_SCHEME)) => {
+                note = Some(foreign_note(server, &u.url));
+                false
+            }
+            _ => true,
+        })
+    });
+    note
+}
+
+/// "That link is for <host>, not this server": names the other host (plain letters, digits, `.`, `-`, `:` only, cut short).
+pub fn foreign_note(server: &str, url: &str) -> String {
+    let host: String = url[MM_SCHEME.len()..].split(['/', '?', '#']).next().unwrap_or("").chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | ':')).take(60).collect();
+    let this = Url::parse(server).ok().and_then(|u| u.host_str().map(String::from)).unwrap_or_default();
+    if host.is_empty() || this.is_empty() || host.eq_ignore_ascii_case(&this) {
+        "That mattermost:// link is not one this app can open.".into()
+    } else {
+        format!("That link is for {host}, not {this}: mattermost:// links open only for the server you are signed in to.")
+    }
+}
+
+/// Looking for a message by loading earlier history. All of it is decided here, from what the app holds.
+pub struct Seeker {
+    pub post: String,
+    /// When the message was written (milliseconds), so we know when we have gone back far enough.
+    pub create_at: i64,
+    pages: u32,
+    /// The oldest post we held when the last page was requested: asking again from the same one means the request failed.
+    asked: Option<(String, u8)>,
+    started: f64,
+}
+
+/// What the channel view holds right now.
+pub struct Loaded<'a> {
+    pub posts: &'a [Post],
+    /// The first page has arrived.
+    pub known: bool,
+    pub loading: bool,
+    pub more: bool,
+    pub now: f64,
+}
+
+#[derive(Debug, PartialEq)]
+pub enum Step {
+    Found,
+    Wait,
+    /// Ask for the page before this post id.
+    Older(String),
+    GiveUp(&'static str),
+}
+
+impl Seeker {
+    pub fn new(post: String, create_at: i64, now: f64) -> Self {
+        Self { post, create_at, pages: 0, asked: None, started: now }
+    }
+
+    pub fn step(&mut self, l: &Loaded) -> Step {
+        if l.posts.iter().any(|p| p.id == self.post) {
+            return Step::Found;
+        }
+        if l.now - self.started > TIMEOUT {
+            return Step::GiveUp("it took too long");
+        }
+        if !l.known || l.loading {
+            return Step::Wait;
+        }
+        let Some(oldest) = l.posts.first() else { return Step::GiveUp("the channel shows no messages") };
+        if !l.more {
+            return Step::GiveUp("it is not in this channel's history (it may have been deleted)");
+        }
+        if oldest.create_at < self.create_at {
+            return Step::GiveUp("it is not where it should be in the history (it may have been deleted)");
+        }
+        // the same page asked for again means the last request failed (or was lost to an unrelated error): retry twice, then stop
+        let tries = match &self.asked {
+            Some((id, n)) if *id == oldest.id => *n,
+            _ => 0,
+        };
+        if tries >= 3 {
+            return Step::GiveUp("earlier messages could not be loaded");
+        }
+        if self.pages >= MAX_PAGES {
+            return Step::GiveUp("it is too far back");
+        }
+        self.pages += 1;
+        self.asked = Some((oldest.id.clone(), tries + 1));
+        Step::Older(oldest.id.clone())
+    }
+}
+
+/// The state of a jump to a message.
+pub enum Jump {
+    /// Asked the server which channel the message is in (and when it was written).
+    Resolving { post: String, from: Option<String>, started: f64 },
+    /// The channel is open; loading earlier pages until the message is held.
+    Seeking { channel: String, seeker: Seeker },
+    /// The message is held: scroll to `scroll` (the thread's root when the message is a reply shown under it) and mark both.
+    Reveal { post: String, scroll: String, started: f64 },
+}
+
+impl Jump {
+    /// The ids to mark while a jump has just arrived.
+    pub fn mark(&self, now: f64) -> Option<(&str, &str)> {
+        match self {
+            Jump::Reveal { post, scroll, started } if now - started < MARK_SECS => Some((post, scroll)),
+            _ => None,
+        }
+    }
+
+    /// The row the list should keep scrolling to.
+    pub fn scroll(&self, now: f64) -> Option<&str> {
+        match self {
+            Jump::Reveal { scroll, started, .. } if now - started < SCROLL_SECS => Some(scroll),
+            _ => None,
+        }
+    }
+}
+
+const LOADING: &str = "Opening the message…";
+
+impl App {
+    /// Open a link that points into this server.
+    pub fn open_link(&mut self, l: Link) {
+        match l {
+            Link::Post(id) => self.jump_to(id),
+            Link::Channel { team, name } => {
+                if self.teams.get(self.team).is_none_or(|t| t.name != team) {
+                    self.status = "That link is for another team. Switch to it first.".into();
+                } else if let Some(c) = self.channels.iter().find(|c| c.name == name).map(|c| c.id.clone()) {
+                    if self.current.as_deref() != Some(&c) {
+                        self.open_channel(c);
+                    }
+                } else {
+                    self.status = "That channel is not in your list. Browse channels (Ctrl/Cmd+Shift+L) to join it.".into();
+                }
+            }
+        }
+    }
+
+    /// Show a message: from a link, a search result, a pinned or a saved message. Held posts need no request; otherwise the server says
+    /// which channel it is in (a refusal is shown with its reason), that channel opens and its history loads back to the message.
+    pub fn jump_to(&mut self, post: String) {
+        if safe_id(&post).is_err() {
+            self.status = "That link does not point at a message.".into();
+            return;
+        }
+        if self.posts.iter().any(|p| p.id == post) {
+            self.jump = None;
+            self.reveal(post);
+            return;
+        }
+        self.status = LOADING.into();
+        self.jump = Some(Jump::Resolving { post: post.clone(), from: self.current.clone(), started: self.now });
+        self.cmd(Cmd::Resolve(post));
+    }
+
+    fn reveal(&mut self, post: String) {
+        // a reply whose root is in the list is shown under the root: scroll there and open the thread
+        let root = self.posts.iter().find(|p| p.id == post).map(|p| p.root_id.clone()).filter(|r| !r.is_empty() && self.posts.iter().any(|p| p.id == *r));
+        if let Some(r) = &root
+            && self.thread.as_ref().is_none_or(|t| t.root != *r)
+        {
+            self.open_thread(r.clone());
+        }
+        if self.status == LOADING {
+            self.status.clear();
+        }
+        self.row_heights.remove(&post);
+        let scroll = root.unwrap_or_else(|| post.clone());
+        self.jump = Some(Jump::Reveal { post, scroll, started: self.now });
+    }
+
+    fn fail(&mut self, why: &str) {
+        self.jump = None;
+        self.status = format!("Could not open the message: {}", clean_to(why, 200));
+    }
+
+    /// The server's answer to `Cmd::Resolve`. Dropped unless it is the one we wait for and I am still where I was.
+    pub fn on_resolved(&mut self, id: String, result: Result<Post, String>) {
+        let Some(Jump::Resolving { post, from, .. }) = &self.jump else { return };
+        if *post != id || *from != self.current {
+            return;
+        }
+        let p = match result {
+            Ok(p) if p.id == id && safe_id(&p.channel_id).is_ok() => p,
+            Ok(_) => return self.fail("the server sent something else"),
+            Err(e) => return self.fail(&e),
+        };
+        if !self.channels.iter().any(|c| c.id == p.channel_id) {
+            return self.fail("it is in a channel that is not in your list for this team (another team, or a channel you have not joined)");
+        }
+        if self.current.as_deref() != Some(&p.channel_id) {
+            self.open_channel(p.channel_id.clone());
+        }
+        self.jump = Some(Jump::Seeking { channel: p.channel_id, seeker: Seeker::new(id, p.create_at, self.now) });
+    }
+
+    /// Once per frame: move a jump along, drop it when I went elsewhere or it ran out.
+    pub fn jump_tick(&mut self) {
+        let Some(j) = self.jump.take() else { return };
+        self.ctx.request_repaint_after(std::time::Duration::from_millis(200));
+        match j {
+            Jump::Resolving { from, started, .. } if from != self.current || self.now - started > TIMEOUT => {
+                if self.status == LOADING {
+                    self.status.clear();
+                }
+            }
+            Jump::Reveal { started, .. } if self.now - started >= MARK_SECS => {}
+            Jump::Seeking { channel, .. } if self.current.as_deref() != Some(channel.as_str()) => {
+                if self.status == LOADING {
+                    self.status.clear();
+                }
+            }
+            Jump::Seeking { channel, mut seeker } => {
+                let load = Loaded { posts: &self.posts, known: self.history_known, loading: self.loading_older.is_some(), more: self.more_history, now: self.now };
+                match seeker.step(&load) {
+                    Step::Found => self.reveal(seeker.post),
+                    Step::Wait => self.jump = Some(Jump::Seeking { channel, seeker }),
+                    Step::GiveUp(why) => self.fail(why),
+                    Step::Older(before) => {
+                        self.loading_older = Some(before.clone());
+                        self.post_cap = usize::MAX; // live posts must not trim the oldest one while we wait: the answer is matched to it
+                        self.cmd(Cmd::Older { channel: channel.clone(), before });
+                        self.jump = Some(Jump::Seeking { channel, seeker });
+                    }
+                }
+            }
+            other => self.jump = Some(other),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const S: &str = "https://chat.example.com";
+    const ID: &str = "abcdefghijklmnopqrstuvwxyz";
+
+    fn pl(url: &str) -> Option<Link> {
+        parse(S, url)
+    }
+
+    #[test]
+    fn a_dm_link_names_the_person_and_refuses_odd_names() {
+        assert_eq!(dm_link(S, "team-a", "ann.lee").as_deref(), Some("https://chat.example.com/team-a/messages/@ann.lee"));
+        assert_eq!(dm_link(S, "team-a", "a/../b"), None);
+        assert_eq!(dm_link("ftp://x", "team-a", "ann"), None);
+    }
+
+    #[test]
+    fn a_channel_link_parses_back_into_the_channel() {
+        let u = channel_link(S, "team-a", "town-square").unwrap();
+        assert_eq!(u, "https://chat.example.com/team-a/channels/town-square");
+        assert_eq!(pl(&u), Some(Link::Channel { team: "team-a".into(), name: "town-square".into() }));
+        assert_eq!(channel_link(S, "team a", "x"), None);
+        assert_eq!(channel_link(S, "t", "../x"), None);
+        assert_eq!(channel_link("", "t", "x"), None);
+    }
+
+    fn post(id: &str, at: i64) -> Post {
+        serde_json::from_value(serde_json::json!({"id": id, "user_id": "u", "channel_id": "c", "message": "m", "create_at": at})).unwrap()
+    }
+
+    #[test]
+    fn the_copied_link_has_the_web_apps_shape() {
+        assert_eq!(link(S, "my-team", ID).as_deref(), Some("https://chat.example.com/my-team/pl/abcdefghijklmnopqrstuvwxyz"));
+        assert_eq!(link("https://h.example:8065/chat", "t", "p1").as_deref(), Some("https://h.example:8065/chat/t/pl/p1"));
+        assert_eq!(link("http://localhost:8065", "t", "p1").as_deref(), Some("http://localhost:8065/t/pl/p1"));
+        for (team, id) in [("", ID), ("a/b", ID), ("t", ""), ("t", "a/b"), ("t", "a b"), ("t?x", ID), ("t", "a#b"), ("t", "%41")] {
+            assert_eq!(link(S, team, id), None, "{team:?} {id:?}");
+        }
+        assert_eq!(link("ftp://x", "t", "p"), None);
+        assert_eq!(link("", "t", "p"), None);
+    }
+
+    #[test]
+    fn links_to_this_server_are_recognised_with_the_usual_variations() {
+        let post_link = Some(Link::Post(ID.into()));
+        assert_eq!(pl(&format!("{S}/team/pl/{ID}")), post_link);
+        assert_eq!(pl(&format!("{S}/team/pl/{ID}/")), post_link); // trailing slash
+        assert_eq!(pl(&format!("HTTPS://CHAT.EXAMPLE.COM/team/pl/{ID}")), post_link); // scheme and host are not case sensitive
+        assert_eq!(pl(&format!("https://chat.example.com:443/team/pl/{ID}")), post_link); // default port spelled out
+        assert_eq!(pl(&format!("{S}/team/channels/town-square")), Some(Link::Channel { team: "team".into(), name: "town-square".into() }));
+        assert_eq!(pl(&format!("{S}/team/channels/town-square/")), Some(Link::Channel { team: "team".into(), name: "town-square".into() }));
+    }
+
+    #[test]
+    fn look_alike_and_odd_links_are_not_ours() {
+        let id = ID;
+        let bad = [
+            format!("https://chat.example.com.evil.example/team/pl/{id}"),
+            format!("https://evil.example/team/pl/{id}"),
+            format!("https://chat.example.com@evil.example/team/pl/{id}"),
+            format!("https://evil.example@chat.example.com/team/pl/{id}"), // a login in the address
+            format!("https://user:pw@chat.example.com/team/pl/{id}"),
+            format!("https://chat.example.com:8443/team/pl/{id}"), // other port
+            format!("http://chat.example.com/team/pl/{id}"),       // other scheme
+            format!("https://chat.example.com./team/pl/{id}"),     // trailing dot host
+            format!("https://sub.chat.example.com/team/pl/{id}"),
+            format!("https://chat.example.com\\@evil.example/team/pl/{id}"),
+            format!("{S}/team/pl/{id}?x=1"),
+            format!("{S}/team/pl/{id}#frag"),
+            format!("{S}/team/PL/{id}"),
+            format!("{S}/team/pl/{id}/extra"),
+            format!("{S}/team/pl"),
+            format!("{S}/pl/{id}"),
+            format!("{S}/team/pl/%41{id}"),
+            format!("{S}/team/pl/{id}%2f.."),
+            format!("{S}/te%61m/pl/{id}"),
+            format!("{S}/team/pl/../../other/pl/{id}x/y"),
+            format!("{S}//team/pl/{id}"),
+            format!("{S}/team/channels/"),
+            format!("{S}/team/channels/a%2fb"),
+            format!("{S}/team/channels/a/b"),
+            format!("{S}/team/messages/@bob"),
+            "javascript:alert(1)".to_string(),
+            "file:///etc/passwd".to_string(),
+            "not a url".to_string(),
+            String::new(),
+        ];
+        for b in &bad {
+            assert_eq!(pl(b), None, "{b}");
+        }
+        // an empty or unusable server never matches anything
+        assert_eq!(parse("", &format!("{S}/team/pl/{ID}")), None);
+        assert_eq!(parse("ftp://chat.example.com", "ftp://chat.example.com/team/pl/x"), None);
+        // dot segments are resolved by the parser as a browser would, so they cannot smuggle a different path
+        assert_eq!(pl(&format!("{S}/team/x/../pl/{ID}")), Some(Link::Post(ID.into())));
+    }
+
+    #[test]
+    fn mattermost_scheme_links_open_for_this_server_only() {
+        let post_link = Some(Link::Post(ID.into()));
+        assert_eq!(pl(&format!("mattermost://chat.example.com/team/pl/{ID}")), post_link);
+        assert_eq!(pl("MATTERMOST://Chat.Example.com/team/channels/town-square"), Some(Link::Channel { team: "team".into(), name: "town-square".into() }));
+        assert_eq!(pl(&format!("mattermost://other.example/team/pl/{ID}")), None); // another host
+        assert_eq!(pl(&format!("mattermost://chat.example.com:8443/team/pl/{ID}")), None); // another port
+        assert_eq!(pl(&format!("mattermost://u:p@chat.example.com/team/pl/{ID}")), None);
+        assert_eq!(pl(&format!("mattermost://chat.example.com/team/pl/{ID}?x=1")), None);
+        assert_eq!(parse("http://localhost:8065", "mattermost://localhost:8065/t/pl/p1"), Some(Link::Post("p1".into()))); // the server's own scheme
+        assert_eq!(parse("https://h.example/chat", "mattermost://h.example/chat/t/pl/p1"), Some(Link::Post("p1".into())));
+        assert_eq!(pl("mattermost:"), None);
+        assert_eq!(pl("mattermos://chat.example.com/team/pl/p1"), None);
+    }
+
+    #[test]
+    fn foreign_mattermost_links_are_dropped_with_a_note() {
+        let ctx = egui::Context::default();
+        let mut out = egui::PlatformOutput::default();
+        out.commands.push(egui::OutputCommand::OpenUrl(egui::OpenUrl::new_tab("mattermost://evil.example/t/pl/p1")));
+        out.commands.push(egui::OutputCommand::OpenUrl(egui::OpenUrl::new_tab("https://example.com/")));
+        ctx.output_mut(|o| *o = out);
+        let note = take_foreign(&ctx, S).unwrap();
+        assert!(note.contains("evil.example") && note.contains("chat.example.com"), "{note}");
+        assert_eq!(ctx.output(|o| o.commands.len()), 1); // the https link stays for the usual filter
+        assert!(take_foreign(&ctx, S).is_none());
+        assert!(foreign_note(S, "mattermost://chat.example.com/x").contains("not one this app can open")); // our own host: no "for X, not X"
+        assert!(foreign_note("", "mattermost://a.example/x").contains("not one this app can open"));
+        assert!(foreign_note(S, "mattermost://<b>x</b>/").contains("bx") && !foreign_note(S, "mattermost://<b>x</b>/").contains('<'));
+    }
+
+    #[test]
+    fn a_server_under_a_path_and_a_port() {
+        let s = "https://h.example:8443/chat";
+        assert_eq!(parse(s, "https://h.example:8443/chat/t/pl/p1"), Some(Link::Post("p1".into())));
+        assert_eq!(parse(s, "https://h.example:8443/t/pl/p1"), None); // outside the server's own path
+        assert_eq!(parse(s, "https://h.example/chat/t/pl/p1"), None);
+        assert_eq!(parse(s, "https://h.example:8443/chatter/t/pl/p1"), None);
+        assert_eq!(parse(s, "https://h.example:8443/chat/chat/pl/p1"), Some(Link::Post("p1".into()))); // a team may be called "chat"
+        assert_eq!(parse("http://localhost:8065", "http://localhost:8065/t/pl/p1"), Some(Link::Post("p1".into())));
+    }
+
+    #[test]
+    fn only_links_into_this_server_leave_the_output() {
+        let ctx = egui::Context::default();
+        let open = |u: &str| egui::OutputCommand::OpenUrl(egui::OpenUrl::new_tab(u));
+        ctx.output_mut(|o| {
+            o.commands.push(open(&format!("{S}/team/pl/{ID}")));
+            o.commands.push(open("https://other.example/x"));
+            o.commands.push(open(&format!("https://chat.example.com@evil.example/team/pl/{ID}")));
+        });
+        assert_eq!(take_links(&ctx, S), vec![Link::Post(ID.into())]);
+        let left = ctx.output_mut(|o| o.commands.len());
+        assert_eq!(left, 2); // the others stay for the safe-URL filter
+        assert!(take_links(&ctx, "").is_empty());
+    }
+
+    fn view<'a>(posts: &'a [Post], known: bool, loading: bool, more: bool) -> Loaded<'a> {
+        Loaded { posts, known, loading, more, now: 1.0 }
+    }
+
+    #[test]
+    fn the_seek_walks_back_one_page_at_a_time_and_stops_when_it_must() {
+        let mut s = Seeker::new("t".into(), 100, 0.0);
+        let held = [post("a", 500), post("b", 600)];
+        assert_eq!(s.step(&view(&held, false, false, false)), Step::Wait); // first page not here yet
+        assert_eq!(s.step(&view(&held, true, true, true)), Step::Wait); // a page is on its way
+        assert_eq!(s.step(&view(&held, true, false, true)), Step::Older("a".into()));
+        // asked from "a" and the oldest is still "a" and nothing is loading: the request failed; asked again twice, then stop
+        assert_eq!(s.step(&view(&held, true, false, true)), Step::Older("a".into()));
+        assert_eq!(s.step(&view(&held, true, false, true)), Step::Older("a".into()));
+        assert_eq!(s.step(&view(&held, true, false, true)), Step::GiveUp("earlier messages could not be loaded"));
+        s.asked = None;
+        s.pages = 0;
+        // the page arrived and the message is in it
+        let more = [post("t", 100), post("a", 500)];
+        assert_eq!(s.step(&view(&more, true, false, true)), Step::Found);
+    }
+
+    #[test]
+    fn the_seek_gives_up_when_the_message_cannot_be_there() {
+        let at = |posts: &[Post], more: bool| Seeker::new("t".into(), 100, 0.0).step(&view(posts, true, false, more));
+        assert!(matches!(at(&[post("a", 500)], false), Step::GiveUp(_))); // no more history
+        assert!(matches!(at(&[post("a", 50)], true), Step::GiveUp(_))); // gone past its time without it: deleted
+        assert_eq!(at(&[post("a", 100)], true), Step::Older("a".into())); // same millisecond: it may still be earlier
+        assert!(matches!(at(&[], true), Step::GiveUp(_)));
+        let mut s = Seeker::new("t".into(), 100, 0.0);
+        s.pages = MAX_PAGES;
+        assert_eq!(s.step(&view(&[post("a", 500)], true, false, true)), Step::GiveUp("it is too far back"));
+        let mut late = Seeker::new("t".into(), 100, 0.0);
+        assert!(matches!(late.step(&Loaded { posts: &[post("a", 500)], known: false, loading: false, more: true, now: TIMEOUT + 1.0 }), Step::GiveUp(_)));
+        // found wins over everything else
+        assert_eq!(late.step(&Loaded { posts: &[post("t", 1)], known: false, loading: true, more: false, now: TIMEOUT + 1.0 }), Step::Found);
+    }
+
+    #[test]
+    fn a_reveal_marks_for_a_moment_and_scrolls_for_less() {
+        let j = Jump::Reveal { post: "p".into(), scroll: "r".into(), started: 10.0 };
+        assert_eq!(j.mark(11.0), Some(("p", "r")));
+        assert_eq!(j.scroll(10.1), Some("r"));
+        assert_eq!(j.scroll(11.0), None);
+        assert_eq!(j.mark(10.0 + MARK_SECS), None);
+        assert!(Jump::Seeking { channel: "c".into(), seeker: Seeker::new("p".into(), 1, 0.0) }.mark(0.0).is_none());
+    }
+}

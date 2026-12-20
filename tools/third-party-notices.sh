@@ -1,0 +1,331 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 TJ Downes
+#
+# Regenerates THIRD-PARTY-NOTICES.md and docs/licence-audit.md from `cargo metadata` (offline, --locked) and the crate sources in
+# ~/.cargo/registry/src. Needs only python3 (stdlib). Run it after every change to Cargo.lock; the unit test in src/about.rs fails
+# when the notices miss a crate. Fails (non-zero) on a crate without a licence field or on a licence it has not been taught to judge.
+set -eu
+cd -P "$(dirname "$0")/.."
+export PKG_CONFIG_PATH="${PKG_CONFIG_PATH:-/opt/homebrew/opt/ffmpeg/lib/pkgconfig}"
+META=$(mktemp)
+trap 'rm -f "$META"' EXIT
+# Only the macOS target can be resolved offline (other platforms' crates are not downloaded); the rest is read from Cargo.lock.
+cargo metadata --format-version 1 --locked --offline --filter-platform aarch64-apple-darwin > "$META"
+exec python3 -I - "$META" <<'PY'
+import hashlib, json, os, re, sys, glob, collections
+
+meta = json.load(open(sys.argv[1]))
+pk = {p["id"]: p for p in meta["packages"]}
+node = {n["id"]: n for n in meta["resolve"]["nodes"]}
+members = set(meta["workspace_members"])
+
+# Crates that end up in the binaries: reachable through normal (not build/dev) dependencies on macOS.
+seen, stack = set(), list(members)
+while stack:
+    i = stack.pop()
+    if i in seen:
+        continue
+    seen.add(i)
+    stack += [d["pkg"] for d in node[i]["deps"] if any(k["kind"] is None for k in d["dep_kinds"])]
+binary = sorted((pk[i] for i in seen if i not in members), key=lambda p: (p["name"], p["version"]))
+other = sorted((p for p in meta["packages"] if p["id"] not in seen and p["id"] not in members), key=lambda p: (p["name"], p["version"]))
+metakeys = {(p["name"], p["version"]) for p in meta["packages"]}
+
+# Cargo.lock crates with a source (= not ours) that cargo could not resolve for macOS: other platforms only.
+lock = open("Cargo.lock").read().split("[[package]]")[1:]
+lockcrates = set()
+for blk in lock:
+    if re.search(r'^source = ', blk, re.M):
+        lockcrates.add((re.search(r'^name = "(.*)"', blk, re.M).group(1), re.search(r'^version = "(.*)"', blk, re.M).group(1)))
+elsewhere = sorted(lockcrates - metakeys)
+
+# ---- licence judgement -------------------------------------------------------------------------------------------------
+OK = {  # atom -> why it is fine under GPL-3.0-or-later
+    "MIT": "permissive", "Apache-2.0": "compatible with GPL-3.0 (not with GPL-2.0-only)", "ISC": "permissive", "BSD-2-Clause": "permissive",
+    "BSD-3-Clause": "permissive", "0BSD": "permissive", "Zlib": "permissive", "Unicode-3.0": "permissive (data and code)",
+    "Unlicense": "public-domain dedication", "MIT-0": "permissive", "CC0-1.0": "public-domain dedication", "BSL-1.0": "permissive",
+    "WTFPL": "FSF lists it as GPL-compatible",
+    "MPL-2.0": "MPL-2.0 section 3.3 allows combination with GPL-3.0; the MPL-covered files stay under MPL (source: the crate on crates.io)",
+    "CDLA-Permissive-2.0": "permissive data licence (Mozilla CA list); notice must be kept",
+    "GPL-3.0-or-later": "our own licence",
+}
+UNCLEAR = {  # fonts: free licences the FSF calls GPL-incompatible as a combined *licence*; here they are separate data files (aggregation)
+    "OFL-1.1": "SIL OFL 1.1 font: the FSF calls it GPL-incompatible; the font files are separate data embedded as bytes, not linked code (mere aggregation), but this is a judgement for the owner",
+    "Ubuntu-font-1.0": "Ubuntu Font Licence 1.0: free, but the FSF lists it as GPL-incompatible; separate font data embedded as bytes (aggregation), a judgement for the owner",
+}
+BAD = {"GPL-2.0-only": "GPL-2.0-only cannot be combined into a GPL-3.0 work", "SSPL-1.0": "not free", "EUPL-1.1": "incompatible", "CDDL-1.0": "incompatible",
+       "CDDL-1.1": "incompatible", "OpenSSL": "advertising clause", "SSLeay": "advertising clause", "CC-BY-NC-4.0": "non-commercial", "LicenseRef-proprietary": "proprietary"}
+PREF = ["MIT", "Apache-2.0", "ISC", "BSD-2-Clause", "BSD-3-Clause", "0BSD", "Zlib", "Unlicense", "CC0-1.0"]
+RANK = {"ok": 0, "unclear": 1, "bad": 2}
+
+def tokens(s):
+    return re.findall(r"\(|\)|[A-Za-z0-9.+\-]+", s)
+
+def parse(s):
+    t = tokens(s)
+    pos = 0
+    def peek():
+        return t[pos] if pos < len(t) else None
+    def atom():
+        nonlocal pos
+        x = peek()
+        pos += 1
+        if x == "(":
+            e = orx()
+            pos += 1
+            return e
+        if x in (None, "AND", "OR", "WITH", ")"):
+            raise SystemExit("cannot parse licence expression: " + s)
+        return ("atom", x)
+    def andx():
+        nonlocal pos
+        xs = [atom()]
+        while peek() == "AND":
+            pos += 1
+            xs.append(atom())
+        return xs[0] if len(xs) == 1 else ("and", xs)
+    def orx():
+        nonlocal pos
+        xs = [andx()]
+        while peek() == "OR":
+            pos += 1
+            xs.append(andx())
+        return xs[0] if len(xs) == 1 else ("or", xs)
+    e = orx()
+    if pos != len(t):
+        raise SystemExit("cannot parse licence expression (WITH exceptions are not handled): " + s)
+    return e
+
+def judge(e):
+    """-> (status, relied-on text, notes list)"""
+    if e[0] == "atom":
+        a = e[1]
+        if a in OK: return "ok", a, []
+        if a in UNCLEAR: return "unclear", a, [UNCLEAR[a]]
+        if a in BAD: return "bad", a, [BAD[a]]
+        raise SystemExit("unknown licence %r: teach tools/third-party-notices.sh whether it is GPL-3.0-or-later compatible" % a)
+    rs = [judge(x) for x in e[1]]
+    if e[0] == "and":
+        return max((r[0] for r in rs), key=RANK.get), " AND ".join(dict.fromkeys(r[1] for r in rs)), [n for r in rs for n in r[2]]
+    best = min(rs, key=lambda r: (RANK[r[0]], min([PREF.index(w) for w in re.findall(r"[A-Za-z0-9.+\-]+", r[1]) if w in PREF] or [99])))
+    return best
+
+def norm(expr):
+    return re.sub(r"\s*/\s*", " OR ", expr.strip())
+
+for p in binary + other:
+    if not p["license"]:
+        raise SystemExit("crate %s %s has no licence field (license_file=%s): decide by hand" % (p["name"], p["version"], p.get("license_file")))
+    p["j"] = judge(parse(norm(p["license"])))
+
+# ---- licence texts -----------------------------------------------------------------------------------------------------
+LIC = re.compile(r"^(LICEN[CS]E|COPYING|UNLICENSE|NOTICE|COPYRIGHT)", re.I)
+def key(t):
+    return hashlib.sha256(" ".join(t.split()).encode()).hexdigest()
+
+texts = collections.OrderedDict()   # key -> [text, [crates]]
+missing = []
+def add_text(label, text):
+    k = key(text)
+    texts.setdefault(k, [text.strip("\n"), []])[1].append(label)
+
+for p in binary:
+    d = os.path.dirname(p["manifest_path"])
+    files = []
+    for f in sorted(os.listdir(d)):
+        if LIC.match(f) and os.path.isfile(os.path.join(d, f)):
+            files.append(f)
+        elif LIC.match(f) and os.path.isdir(os.path.join(d, f)):  # e.g. a LICENSES/ directory
+            files += [f + "/" + g for g in sorted(os.listdir(os.path.join(d, f))) if os.path.isfile(os.path.join(d, f, g))]
+    lf = p.get("license_file")
+    if lf and os.path.basename(lf) not in files and os.path.isfile(os.path.join(d, lf)):
+        files.append(lf)
+    if not files:
+        missing.append(p)
+    for f in files:
+        add_text("%s %s" % (p["name"], p["version"]), open(os.path.join(d, f), encoding="utf-8", errors="replace").read())
+
+# Crates whose published source has no licence file (workspace crates keep it at the repository root): add the standard text of the
+# licence we rely on, and name the copyright holders from the crate's own metadata (printed in a table below).
+fonts = glob.glob(os.path.expanduser("~/.cargo/registry/src/*/epaint_default_fonts-*/fonts"))
+fonts = [f for f in fonts if os.path.exists(f + "/OFL.txt")]
+if len(fonts) != 1:
+    raise SystemExit("epaint_default_fonts sources not found (or ambiguous): " + repr(fonts))
+fd = fonts[0]
+rd = lambda p: open(p, encoding="utf-8").read()
+
+MIT_BODY = """MIT License
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the
+"Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish,
+distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to
+the following conditions:
+
+The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR
+ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
+SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE."""
+def std_text(atom):
+    if atom == "MIT":
+        return MIT_BODY
+    if atom == "OFL-1.1":
+        return rd(fd + "/OFL.txt").strip("\n")
+    if atom == "Ubuntu-font-1.0":
+        return rd(fd + "/UFL.txt").strip("\n")
+    cands = {"Apache-2.0": ("Apache License", "APPENDIX"), "WTFPL": ("DO WHAT THE FUCK", "")}.get(atom)
+    if cands:
+        hit = [t for t, _ in texts.values() if cands[0] in t and cands[1] in t]
+        if hit:
+            return min(hit, key=len)
+    return None
+nofile = []
+for p in list(missing):
+    atoms = [a for a in re.findall(r"[A-Za-z0-9.+\-]+", p["j"][1]) if a != "AND"]
+    got = [(a, std_text(a)) for a in atoms]
+    if all(t for _, t in got):
+        for a, t in got:
+            add_text("%s %s" % (p["name"], p["version"]), t)
+        nofile.append(p)
+        missing.remove(p)
+
+# ---- bundled assets ----------------------------------------------------------------------------------------------------
+ASSETS = [  # name, what, licence, text file
+    ("Inter (InterVariable.ttf)", "text font, assets/", "OFL-1.1", "assets/Inter-LICENSE.txt"),
+    ("emoji-data (emoji-names.tsv, from iamcal/emoji-data)", "emoji names, assets/", "MIT", "assets/emoji-data-LICENSE.txt"),
+    ("Hack-Regular (egui default monospace font)", "via epaint_default_fonts; the font's own notice says: Hack is MIT, DejaVu parts are public domain, Bitstream Vera parts are under the Bitstream Vera licence", "MIT AND Bitstream-Vera", fd + "/Hack-Regular.txt"),
+    ("Ubuntu-Light (egui default proportional font)", "via epaint_default_fonts", "Ubuntu-font-1.0", fd + "/UFL.txt"),
+    ("NotoEmoji-Regular (egui monochrome emoji fallback)", "via epaint_default_fonts", "OFL-1.1", fd + "/OFL.txt"),
+    ("emoji-icon-font and the egui-icons subset", "via epaint_default_fonts", "MIT", fd + "/emoji-icon-font-mit-license.txt"),
+]
+LOGO = ("matterless logo and app icon (assets/logo/)", "original work of the project", "GPL-3.0-or-later", None)
+
+def fence(t):
+    n = max([len(m) for m in re.findall(r"`+", t)] + [2]) + 1
+    return "`" * n
+
+out = []
+w = out.append
+w("# Third-party notices\n")
+w("<!-- Generated by tools/third-party-notices.sh from Cargo.lock and the crate sources. Do not edit by hand. -->\n")
+w("matterless is free software under the GNU General Public License, version 3 or (at your option) any later version (file `LICENSE`). "
+  "It is built from the Rust crates and bundles the files listed below, each under its own licence. This file reproduces their notices. "
+  "Whether each licence is compatible with the GPL is judged in `docs/licence-audit.md`.\n")
+w("The macOS build also uses FFmpeg (shared libraries from Homebrew) in the separate `video-helper` program; FFmpeg is not part of this repository "
+  "and is not reproduced here (see the audit).\n")
+w("## Bundled assets\n")
+w("| Asset | Licence | Note |\n|---|---|---|")
+for n, why, lic, _ in ASSETS + [LOGO]:
+    w("| %s | %s | %s |" % (n, lic, why))
+w("")
+asset_texts = collections.OrderedDict()
+for n, why, lic, f in ASSETS:
+    t = rd(f)
+    asset_texts.setdefault(key(t), [t.strip("\n"), []])[1].append(n)
+for t, names in asset_texts.values():
+    w("### Licence text for: " + "; ".join(names) + "\n")
+    f = fence(t)
+    w(f + "text\n" + t + "\n" + f + "\n")
+w("The logo files are GPL-3.0-or-later like the program (see `assets/logo/README.md`).\n")
+
+w("## Rust crates in the macOS binaries (%d)\n" % len(binary))
+w("Everything reachable through normal dependencies of `matterless` and `video-helper` on macOS (Apple silicon). Build-only and test-only crates are listed in the next section.\n")
+w("| Crate | Version | Licence (as declared) |\n|---|---|---|")
+for p in binary:
+    w("| %s | %s | %s |" % (p["name"], p["version"], p["license"]))
+w("")
+w("## Licence texts of the crates\n")
+w("Each text is printed once, followed by the crates whose source tree carries exactly that text (whitespace aside). A crate declared `MIT OR Apache-2.0` is offered under both; we rely on the option named in the audit.\n")
+n = 0
+for t, labels in texts.values():
+    n += 1
+    w("### Text %d\n" % n)
+    w("Used by: " + ", ".join(sorted(set(labels))) + "\n")
+    f = fence(t)
+    w(f + "text\n" + t + "\n" + f + "\n")
+if nofile or missing:
+    w("### Copyright holders of crates whose source carries no licence file\n")
+    w("For these the standard text of the licence we rely on is printed above; the copyright holders are those the crate names in its own metadata.\n")
+    w("| Crate | Version | Licence | Authors (from the crate) | Repository |\n|---|---|---|---|---|")
+    for p in nofile + missing:
+        w("| %s | %s | %s | %s | %s |" % (p["name"], p["version"], p["license"], "; ".join(p["authors"]) or "(none named)", p.get("repository") or "(none)"))
+    w("")
+if missing:
+    print("WARNING: no licence text for: " + ", ".join(p["name"] for p in missing), file=sys.stderr)
+
+w("## Crates that are not in the macOS binaries\n")
+w("Build-time and test-only crates (they are not distributed), and crates that only other operating systems use. Listed so that every crate in `Cargo.lock` is named here.\n")
+w("| Crate | Version | Licence (as declared) |\n|---|---|---|")
+for p in other:
+    w("| %s | %s | %s |" % (p["name"], p["version"], p["license"]))
+for nme, v in elsewhere:
+    w("| %s | %s | not checked: used only on other platforms, source not available offline |" % (nme, v))
+w("")
+open("THIRD-PARTY-NOTICES.md", "w").write("\n".join(out))
+
+# ---- audit -------------------------------------------------------------------------------------------------------------
+a = []
+w = a.append
+w("# Licence audit\n")
+w("<!-- Generated by tools/third-party-notices.sh. Do not edit by hand. -->\n")
+w("Question: may the combined work (matterless plus everything in `THIRD-PARTY-NOTICES.md`) be distributed under GPL-3.0-or-later? "
+  "Scope: Rust crates in the macOS binaries (%d), build/test-only crates (%d), crates only other platforms use (%d, not inspected), bundled assets. "
+  "This is an engineering review, not legal advice.\n" % (len(binary), len(other), len(elsewhere)))
+by = collections.defaultdict(list)
+for p in binary:
+    by[p["license"]].append(p)
+byo = collections.defaultdict(list)
+for p in other:
+    byo[p["license"]].append(p)
+def names(ps):
+    ns = sorted(set(p["name"] for p in ps))
+    return ", ".join(ns) if len(ns) <= 8 else "%d crates (%s, ...)" % (len(ns), ", ".join(ns[:4]))
+def row(expr, ps):
+    st, rely, notes = ps[0]["j"]
+    verdict = {"ok": "yes", "unclear": "UNCLEAR", "bad": "NO"}[st]
+    why = "relied on **%s**" % rely
+    if notes:
+        why += "; " + "; ".join(sorted(set(notes)))
+    return "| `%s` | %s | %s | %s |" % (expr, names(ps), verdict, why.replace("|", "/"))
+w("## Rust crates in the macOS binaries\n")
+w("| Licence expression | Crates | Compatible | Why / option relied on |\n|---|---|---|---|")
+for e in sorted(by):
+    w(row(e, by[e]))
+w("")
+w("## Build-only and test-only crates (not distributed)\n")
+w("| Licence expression | Crates | Compatible | Why / option relied on |\n|---|---|---|---|")
+for e in sorted(byo):
+    w(row(e, byo[e]))
+w("")
+w("## Bundled assets\n")
+w("| Asset | Licence | Compatible | Why |\n|---|---|---|---|")
+for n_, why, lic, _ in ASSETS + [LOGO]:
+    st = judge(parse(re.sub("Bitstream-Vera", "MIT", lic)))[0]
+    if "OFL" in lic or "Ubuntu" in lic: st = "unclear"
+    v = {"ok": "yes", "unclear": "UNCLEAR"}[st]
+    w("| %s | %s | %s | %s |" % (n_, lic, v, (UNCLEAR.get(lic, "") if st == "unclear" else "permissive / our own") if "Hack" not in n_ else "Hack: MIT; DejaVu parts public domain; Bitstream Vera licence is permissive (the font may not be sold by itself)"))
+w("")
+unclear = [(e, ps) for e, ps in by.items() if ps[0]["j"][0] != "ok"]
+bad = [e for e, ps in list(by.items()) + list(byo.items()) if ps[0]["j"][0] == "bad"]
+w("## Findings\n")
+w("- **Incompatible:** " + (", ".join(bad) if bad else "none.") + "\n")
+w("- **Decision (2026-12-21):** the owner keeps Inter, Noto Emoji and Ubuntu-Light. Open risk: a recipient applying the FSF's view that OFL-1.1 and the Ubuntu Font Licence are GPL-incompatible as licences for programs; they are embedded as data (aggregation); revisit before any binary distribution to others.\n")
+w("- **Unclear (decided, see above):** the OFL-1.1 and Ubuntu-font-1.0 fonts above (Inter, Noto Emoji, Ubuntu-Light, and the `epaint_default_fonts` crate that carries them). "
+  "The FSF lists both licences as GPL-incompatible as licences for *programs*; fonts embedded as data bytes and drawn through a font engine are generally treated as separate works "
+  "(mere aggregation), and both licences allow bundling with software. The risk is a stricter reading by a recipient. Mitigation if wanted: replace the egui default fonts with system fonts or MIT/public-domain fonts and keep Inter only.\n")
+w("- **`self_cell`** is `Apache-2.0 OR GPL-2.0-only`: we rely on Apache-2.0, so the GPL-2.0-only option does not apply.\n")
+w("- **`ffmpeg-next` / `ffmpeg-sys-next`** are WTFPL wrappers (fine). FFmpeg itself is linked dynamically by `video-helper` from `/opt/homebrew` and is NOT bundled by `tools/bundle-macos.sh`. "
+  "If a release ever ships FFmpeg libraries inside the app, their licence (LGPL-2.1+ or, with GPL options such as x264, GPL-2.0+) must be added with its notices and source offer; GPL-2.0-or-later FFmpeg is compatible with this GPL-3.0-or-later work, "
+  "but a Homebrew build is not guaranteed to be free of GPL-3-incompatible parts (check `ffmpeg -L` before shipping).\n")
+w("- **`aws-lc-sys` / `ring`**: their licence files mention OpenSSL/SSLeay, but the OpenSSL-derived parts are Apache-2.0 (no advertising clause).\n")
+w("- **`webpki-roots`** (CDLA-Permissive-2.0, Mozilla CA list) is compiled in through tungstenite's feature but not used for verification; the notice is kept anyway.\n")
+w("- **Not inspected:** %d crates in `Cargo.lock` that only other operating systems (Linux/Windows/Android) build; cargo cannot read their manifests offline. They are not in the macOS binaries. "
+  "Before shipping for another platform, run this script on a machine with network access and that target.\n" % len(elsewhere))
+w("- %d crates publish no licence file; `THIRD-PARTY-NOTICES.md` prints the standard text of the licence relied on and the authors named in the crate metadata. Where a crate declares `MIT OR Apache-2.0` this is the text of MIT.\n" % len(nofile))
+if missing:
+    w("- No licence text could be produced for: " + ", ".join(p["name"] for p in missing) + ".\n")
+open("docs/licence-audit.md", "w").write("\n".join(a))
+print("binary crates %d, other %d, other-platform %d, distinct texts %d, missing texts %d" % (len(binary), len(other), len(elsewhere), len(texts), len(missing)))
+PY

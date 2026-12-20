@@ -1,0 +1,192 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 TJ Downes
+
+//! Accessibility helpers: WCAG 2.x contrast math (used by the palette test) and the screen-reader label helpers.
+use eframe::egui::Color32;
+
+use eframe::egui;
+
+/// Marks a widget as a live region, so a screen reader reads it out when its text changes.
+pub fn live(r: &egui::Response, ctx: &egui::Context, mode: egui::accesskit::Live) {
+    ctx.accesskit_node_builder(r.id, |n| n.set_live(mode));
+}
+
+/// A one-pixel invisible label that screen readers announce whenever `text` changes (a new message in the open channel).
+pub fn announce(ui: &mut egui::Ui, text: &str) {
+    if text.is_empty() {
+        return;
+    }
+    let rect = egui::Rect::from_min_size(ui.max_rect().left_top(), egui::vec2(1.0, 1.0));
+    // a child Ui, not `ui.put`: nothing is allocated in the parent, so the layout cannot move
+    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+    let label = egui::Label::new(egui::RichText::new(text).size(1.0).color(Color32::TRANSPARENT)).selectable(false).wrap_mode(egui::TextWrapMode::Extend);
+    let r = child.add(label);
+    live(&r, ui.ctx(), egui::accesskit::Live::Polite);
+}
+
+/// Every shortcut, as (keys, what), for the Settings "Keyboard shortcuts" tab. Keep in step with docs/help.md.
+pub const SHORTCUTS: &[(&str, &str)] = &[
+    ("Cmd+K", "jump to a channel or person"),
+    ("Cmd+,", "Settings"),
+    ("Cmd+/", "this list"),
+    ("Cmd+1 to Cmd+9", "switch to the 1st to 9th team"),
+    ("Cmd+Shift+F", "search messages"),
+    ("Cmd+Shift+L", "browse and create channels"),
+    ("Cmd+Shift+K", "start a direct or group message"),
+    ("Cmd+Shift+S", "saved messages"),
+    ("Alt+Up / Alt+Down", "previous / next channel"),
+    ("Alt+Shift+Up / Down", "previous / next channel with unread messages"),
+    ("Up (empty message box)", "edit your last message"),
+    ("Enter / Shift+Enter", "send / new line"),
+    ("Cmd+B / Cmd+I / Cmd+Shift+X", "bold / italic / strikethrough in the message box (when its formatting bar is on)"),
+    ("Cmd+Alt+K / E / C (Ctrl+Shift+K / E / C elsewhere)", "link / inline code / code block in the message box (when its formatting bar is on)"),
+    ("Esc", "close the window on top, or cancel an edit"),
+    ("Tab / Shift+Tab", "move between buttons; Space or Enter presses the focused one"),
+    ("Space (player)", "play / pause; Left / Right seek, Esc leaves full screen"),
+];
+
+/// Is a screen reader connected? Culled list rows are not in its tree, so lists of up to `KEEP_ALL_ROWS` rows are then drawn in full.
+pub fn tree_on(ctx: &egui::Context) -> bool {
+    ctx.has_accesskit_node(egui::accesskit_root_id())
+}
+
+/// A list this short is drawn in full while a screen reader is connected.
+pub const KEEP_ALL_ROWS: usize = 2000;
+
+#[cfg(test)]
+fn channel(c: u8) -> f32 {
+    let c = c as f32 / 255.0;
+    if c <= 0.03928 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+}
+
+/// WCAG relative luminance of an opaque color.
+#[cfg(test)]
+pub fn luminance(c: Color32) -> f32 {
+    0.2126 * channel(c.r()) + 0.7152 * channel(c.g()) + 0.0722 * channel(c.b())
+}
+
+/// WCAG contrast ratio, 1.0 (none) to 21.0 (black on white).
+#[cfg(test)]
+pub fn contrast(a: Color32, b: Color32) -> f32 {
+    let (la, lb) = (luminance(a), luminance(b));
+    (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::settings::{Palette, DARK, LIGHT};
+
+    #[test]
+    fn contrast_math_matches_the_wcag_examples() {
+        assert!((contrast(Color32::BLACK, Color32::WHITE) - 21.0).abs() < 0.01);
+        assert!((contrast(Color32::WHITE, Color32::WHITE) - 1.0).abs() < 0.001);
+        // #767676 on white is the well-known 4.54:1 boundary of AA
+        assert!((contrast(Color32::from_rgb(0x76, 0x76, 0x76), Color32::WHITE) - 4.54).abs() < 0.01);
+    }
+
+    /// Source-over blend of `top` at `alpha` on `under` (how a selection highlight sits on a panel).
+    fn blend(top: Color32, alpha: f32, under: Color32) -> Color32 {
+        let m = |a: u8, b: u8| (a as f32 * alpha + b as f32 * (1.0 - alpha)).round() as u8;
+        Color32::from_rgb(m(top.r(), under.r()), m(top.g(), under.g()), m(top.b(), under.b()))
+    }
+
+    /// (name, foreground, background, minimum ratio). 4.5 is text; 3.0 is for large text and graphical objects (status dots).
+    fn pairs(p: &Palette) -> Vec<(String, Color32, Color32, f32)> {
+        let grounds = [("ground", p.ground), ("panel", p.panel), ("raised", p.raised), ("rail", p.rail)];
+        let mut v = vec![];
+        for (gn, g) in grounds {
+            for (tn, t) in [("text", p.text), ("body", p.body), ("muted", p.muted), ("faint", p.faint), ("accent", p.accent), ("link", p.accent)] {
+                // accent text sits on the panels and the ground; on raised chips it is used only for chip borders/icons (still checked as 3:1 below)
+                let min = if tn == "accent" && gn == "raised" { 3.0 } else { 4.5 };
+                v.push((format!("{tn} on {gn}"), t, g, min));
+            }
+        }
+        for (gn, g) in [("ground", p.ground), ("panel", p.panel)] {
+            for (tn, t) in [("danger", p.danger), ("error", p.error), ("error_soft", p.error_soft)] {
+                v.push((format!("{tn} on {gn}"), t, g, 4.5));
+            }
+            for (tn, t) in [("online", p.online), ("away", p.away), ("busy", p.busy)] {
+                v.push((format!("status {tn} on {gn} (graphical)"), t, g, 3.0));
+            }
+        }
+        v.push(("on_accent on accent".into(), p.on_accent, p.accent, 4.5));
+        v.push(("on_badge on badge_bg".into(), p.on_badge, p.badge_bg, 4.5));
+        v.push(("warn_text on warn_bg".into(), p.warn_text, p.warn_bg, 4.5));
+        // egui's selected text-edit/selectable highlight is accent at 35% over the panel, with the normal text on top
+        let sel = blend(p.accent, 0.35, p.panel);
+        v.push(("text on selection (panel)".into(), p.text, sel, 4.5));
+        v.push(("text on selection (raised)".into(), p.text, blend(p.accent, 0.35, p.raised), 4.5));
+        v
+    }
+
+    // Pairs left out on purpose: border/border_strong (decorative lines, no meaning carried by them alone: every bordered control
+    // also has a text label or fill), `strong` (a translucent hover overlay), avatar initials (fixed near-black on fixed pastel
+    // colors, all above 9:1), and disabled controls (WCAG exempts inactive components).
+    #[test]
+    fn palettes_meet_wcag_aa() {
+        let mut failed = vec![];
+        for (name, p) in [("dark", &DARK), ("light", &LIGHT)] {
+            for (what, fg, bg, min) in pairs(p) {
+                let r = contrast(fg, bg);
+                if r < min {
+                    failed.push(format!("{name}: {what} is {r:.2}:1, needs {min}:1"));
+                }
+            }
+        }
+        assert!(failed.is_empty(), "contrast below WCAG AA:\n{}", failed.join("\n"));
+    }
+
+    #[test]
+    fn announcing_never_moves_the_layout() {
+        let ctx = egui::Context::default();
+        let run = |text: &str| {
+            let mut ys = vec![];
+            for _ in 0..3 {
+                let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(400.0, 300.0))), ..Default::default() };
+                ys.clear();
+                let mut out = ctx.run_ui(input, |ui| {
+                    ys.push(ui.label("first").rect.top());
+                    announce(ui, text);
+                    ys.push(ui.label("second").rect.top());
+                    ys.push(ui.cursor().top());
+                });
+                out.textures_delta.clear();
+            }
+            ys
+        };
+        let without = run("");
+        assert_eq!(without, run("Alice: a fairly long message that must not wrap into a tall column"));
+        assert_eq!(without, run(""));
+    }
+
+    #[test]
+    fn accent_is_a_visible_focus_ring_on_the_panel() {
+        for p in [&DARK, &LIGHT] {
+            assert!(contrast(p.accent, p.panel) >= 3.0 && contrast(p.accent, p.ground) >= 3.0);
+        }
+    }
+
+    #[test]
+    fn placeholders_and_icon_buttons_are_readable() {
+        for (light, p) in [(false, &DARK), (true, &LIGHT)] {
+            let v = crate::settings::visuals(light);
+            let weak = v.weak_text_color();
+            // placeholder (hint) text sits in boxes filled with the extreme background, on panels and on the ground
+            for bg in [v.extreme_bg_color, p.panel, p.ground] {
+                assert!(contrast(weak, bg) >= 4.5, "placeholder text is {:.2}:1 on {bg:?}", contrast(weak, bg));
+            }
+            // the icon buttons' resting colour (muted) and the 22 percent accent tint of a button that is on, with the accent icon on it
+            for bg in [p.ground, p.panel] {
+                assert!(contrast(p.muted, bg) >= 3.0);
+                assert!(contrast(p.accent, blend(p.accent, 0.22, bg)) >= 3.0, "an icon that is on needs 3:1 on its tint");
+            }
+        }
+    }
+
+    #[test]
+    fn egui_hyperlink_color_is_the_accent() {
+        assert_eq!(crate::settings::visuals(false).hyperlink_color, DARK.accent);
+        assert_eq!(crate::settings::visuals(true).hyperlink_color, LIGHT.accent);
+    }
+}

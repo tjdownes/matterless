@@ -8,10 +8,10 @@ matterless is a native Rust desktop client for Mattermost. These principles are 
 The client is a Rust program with a native UI (egui). It does not embed the Mattermost web app. Add a dependency only when writing the code ourselves would be longer or less safe; say why in the plan.
 
 ### II. The server is the source of truth
-All state comes from the Mattermost REST API and WebSocket. The client keeps no copy of messages on disk. Anything it must remember (server, username, session token) is stored as described in Principle III.
+All state comes from the Mattermost REST API and WebSocket. The client keeps no copy of messages on disk. Anything it must remember (server, username, session token) is stored as described in Principle III. The one exception is the user's own unsent drafts: text typed but not yet sent is kept in the owner-only config file (bounded, per user and server, deleted on sign-out, switchable off in Settings) so it survives a restart. Your last few search texts (also bounded, per user and server, deleted on sign-out, under the same switch) are kept the same way.
 
 ### III. Secrets stay out of plain files (NON-NEGOTIABLE)
-Passwords and MFA codes are never stored. The session token lives in the OS keychain. The only exception is an explicit development opt-in (`MATTERLESS_TOKEN_FILE=1`) that keeps it in an owner-only file; it is never the default, never switchable from the UI, and documented as weaker. The config file holds the server and username and nothing secret. Logging never prints tokens or message bodies.
+Passwords and MFA codes are never stored. The session token lives in the OS keychain. The only exception is an explicit development opt-in (`MATTERLESS_TOKEN_FILE=1`) that keeps it in an owner-only file; it is never the default, never switchable from the UI, and documented as weaker. The config file holds the server, username, remembered ids and unsent drafts, and nothing secret (drafts are private text, not credentials; the file is owner-only). Logging never prints tokens or message bodies.
 
 ### IV. Hostile review before every commit (NON-NEGOTIABLE)
 No change is committed until a reviewer whose job is to break it (bugs, races, security holes, data loss, stale docs) has gone through the diff. Real findings are fixed, or deferred as a beads issue with a reason, before the commit. Generated commits (for example from a tool's init command) get the same review afterwards.
@@ -39,4 +39,4 @@ Branches: `main` is production (only releases are merged into it). `next` is the
 
 This constitution supersedes other practice. Amendments are made by editing this file, bumping the version, and recording why in `CHANGELOG.md`.
 
-**Version**: 1.2.0 | **Ratified**: 2026-12-19 | **Last Amended**: 2026-12-19
+**Version**: 1.3.0 | **Ratified**: 2026-12-19 | **Last Amended**: 2026-12-19

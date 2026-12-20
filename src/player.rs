@@ -8,7 +8,8 @@
 use crate::api::FileInfo;
 use crate::audio::{self, AudioOut};
 use crate::video::{Event, Session, VFrame};
-use crate::{ACCENT, BORDER, FAINT, MUTED, PANEL, RAISED, TEXT, media};
+use crate::media;
+use crate::settings::pal;
 use eframe::egui::{self, Align, Align2, Color32, CornerRadius, FontId, Layout, Margin, RichText, Sense, Stroke, vec2};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -30,6 +31,8 @@ const SCRUB_EVERY: Duration = Duration::from_millis(80);
 /// Playing, but the clock and the picture have not moved for this long: give up with a message.
 const NO_PROGRESS: Duration = Duration::from_secs(20);
 const SKIP_MS: i64 = 5000;
+/// The skip buttons jump this far (the arrow keys use `SKIP_MS`).
+const SKIP_BUTTON_MS: i64 = 10_000;
 
 // ---- pure logic ----
 
@@ -160,6 +163,25 @@ pub struct Player {
     /// The audio clock's last position and when it last moved (to notice sound that ran out while pictures are still waiting).
     audio_stall: (i64, Instant),
     last_update: Instant,
+    /// The player fills the whole window (the window itself goes full screen); the window to put back when the player goes away.
+    fullscreen: bool,
+    ctx: Option<egui::Context>,
+    /// The player is what put the window into full screen.
+    we_entered: bool,
+    /// The close button was clicked this frame.
+    close_clicked: bool,
+}
+
+impl Drop for Player {
+    fn drop(&mut self) {
+        // a player that goes away (closed, channel switch, sign-out) must not leave the window full screen
+        if self.fullscreen
+            && self.we_entered
+            && let Some(ctx) = &self.ctx
+        {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
+        }
+    }
 }
 
 impl Player {
@@ -187,6 +209,10 @@ impl Player {
             progress: (0, Instant::now()),
             audio_stall: (0, Instant::now()),
             last_update: Instant::now(),
+            fullscreen: false,
+            ctx: None,
+            we_entered: false,
+            close_clicked: false,
         }
     }
 
@@ -407,10 +433,19 @@ impl Player {
     /// Draw the player over the window. Returns true when it should be closed (Esc or a click outside).
     pub fn show(&mut self, ui: &mut egui::Ui, prefs: &mut VideoPrefs) -> bool {
         let ctx = ui.ctx().clone();
+        self.ctx = Some(ctx.clone());
+        // the window may have been put in or out of full screen by the user (the green button): believe the window, not our memory
+        if let Some(actual) = ctx.input(|i| i.viewport().fullscreen) {
+            self.fullscreen = actual;
+        }
         let now = Instant::now();
         // keys: the message box behind must not see them
         let (mut toggle, mut jump) = (false, 0i64);
+        let mut leave_fullscreen = false;
         ctx.input_mut(|i| {
+            if self.fullscreen {
+                leave_fullscreen = i.consume_key(egui::Modifiers::NONE, egui::Key::Escape); // the first Esc only leaves full screen
+            }
             toggle = i.consume_key(egui::Modifiers::NONE, egui::Key::Space);
             if i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowLeft) {
                 jump = -SKIP_MS;
@@ -420,6 +455,9 @@ impl Player {
             }
             i.events.retain(|e| !matches!(e, egui::Event::Text(t) if t == " "));
         });
+        if leave_fullscreen {
+            self.set_fullscreen(&ctx, false);
+        }
         if self.meta {
             if toggle {
                 let on = !self.playing;
@@ -435,19 +473,43 @@ impl Player {
             ctx.request_repaint_after(w);
         }
         let screen = ctx.content_rect().size();
-        let resp = egui::Modal::new(ui.make_persistent_id("video_player"))
-            .frame(egui::Frame::new().fill(PANEL).stroke(Stroke::new(1.0, BORDER)).corner_radius(12).inner_margin(Margin::same(12)))
+        let resp = crate::motion::modal(ui.ctx(), ui.make_persistent_id("video_player"))
+            .frame(egui::Frame::new().fill(pal().panel).stroke(Stroke::new(1.0, pal().border)).corner_radius(12).inner_margin(Margin::same(12)))
             .show(&ctx, |ui| self.body(ui, prefs, screen, now));
-        resp.should_close()
+        std::mem::take(&mut self.close_clicked) || resp.should_close()
+    }
+
+    fn set_fullscreen(&mut self, ctx: &egui::Context, on: bool) {
+        if on {
+            self.we_entered = true; // so closing the player puts the window back; a window that was already full screen stays so
+        } else {
+            self.we_entered = false;
+        }
+        self.fullscreen = on;
+        ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(on));
     }
 
     fn body(&mut self, ui: &mut egui::Ui, prefs: &mut VideoPrefs, screen: egui::Vec2, now: Instant) {
-        let max = vec2((screen.x * 0.82).max(360.0), (screen.y * 0.66).max(200.0));
+        let max = if self.fullscreen { vec2((screen.x - 40.0).max(360.0), (screen.y - 150.0).max(200.0)) } else { vec2((screen.x * 0.82).max(360.0), (screen.y * 0.66).max(200.0)) };
         let size = fit_box(self.frame_aspect.unwrap_or(self.hint_aspect), max);
         let width = size.x.max(380.0);
         ui.set_width(width);
-        let (rect, _) = ui.allocate_exact_size(vec2(width, size.y), Sense::hover());
+        let (rect, video) = ui.allocate_exact_size(vec2(width, size.y), Sense::click());
         ui.painter().rect_filled(rect, CornerRadius::same(8), Color32::BLACK);
+        if self.meta && matches!(self.state, State::Open) {
+            // like every player: a click on the picture plays or pauses, a double click goes full screen
+            if video.double_clicked() {
+                // the first click of the pair already toggled play: put that back, then go full screen
+                let on = !self.playing;
+                self.set_playing(on, now);
+                let full = !self.fullscreen;
+                let ctx = ui.ctx().clone();
+                self.set_fullscreen(&ctx, full);
+            } else if video.clicked() {
+                let on = !self.playing;
+                self.set_playing(on, now);
+            }
+        }
         let shown = egui::Rect::from_center_size(rect.center(), size);
         if let Some(t) = &self.tex {
             ui.painter().image(t.id(), shown, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
@@ -456,13 +518,22 @@ impl Player {
             ui.painter().text(rect.center(), Align2::CENTER_CENTER, text, FontId::proportional(13.0), color);
         };
         match &self.state {
-            State::Downloading => say("Loading video…", FAINT),
+            State::Downloading => say("Loading video…", pal().faint),
             State::Failed(why) => say(why, Color32::from_rgb(0xff, 0xb0, 0xa8)),
-            State::Open if !self.meta => say("Starting…", FAINT),
+            State::Open if !self.meta => say("Starting…", pal().faint),
             State::Open => {}
         }
         if self.meta && self.tex.is_none() && !matches!(self.state, State::Failed(_)) {
-            say("Loading video…", FAINT);
+            say("Loading video…", pal().faint);
+        }
+        // the close button, top right of the picture
+        let close = egui::Rect::from_center_size(rect.right_top() + vec2(-20.0, 20.0), vec2(28.0, 28.0));
+        let r = ui.interact(close, ui.make_persistent_id("player-close"), Sense::click()).on_hover_text("Close (Esc)");
+        ui.painter().circle_filled(close.center(), 13.0, Color32::from_black_alpha(if r.hovered() { 210 } else { 140 }));
+        icon_close(ui.painter(), close.center(), Color32::WHITE);
+        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Close"));
+        if r.clicked() {
+            self.close_clicked = true;
         }
         ui.add_space(8.0);
         if self.meta && matches!(self.state, State::Open) {
@@ -475,29 +546,51 @@ impl Player {
         if let Some(n) = &self.note {
             line.push_str(&format!(" · No sound: {n}."));
         }
-        ui.label(RichText::new(line).size(12.0).color(MUTED));
+        ui.label(RichText::new(line).size(12.0).color(pal().muted));
     }
 
     fn controls(&mut self, ui: &mut egui::Ui, prefs: &mut VideoPrefs, width: f32, now: Instant) {
-        ui.allocate_ui_with_layout(vec2(width, 28.0), Layout::left_to_right(Align::Center), |ui| {
-            let label = if self.ended { "Replay" } else if self.playing { "Pause" } else { "Play" };
-            if ui.add_sized(vec2(64.0, 26.0), egui::Button::new(RichText::new(label).color(TEXT))).on_hover_text("Space").clicked() {
+        ui.allocate_ui_with_layout(vec2(width, 30.0), Layout::left_to_right(Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            // play / pause / replay
+            let (hint, icon): (&str, fn(&egui::Painter, egui::Pos2, Color32)) = if self.ended { ("Replay (Space)", icon_replay) } else if self.playing { ("Pause (Space)", icon_pause) } else { ("Play (Space)", icon_play) };
+            if icon_button(ui, hint, icon).clicked() {
                 let on = !self.playing;
                 self.set_playing(on, now);
             }
-            let shown = self.scrub.as_ref().map_or_else(|| self.clock_ms(now), |s| s.target_ms);
-            ui.label(RichText::new(format!("{} / {}", fmt_time(shown), fmt_time(self.duration_ms))).size(12.5).color(MUTED).monospace());
-            if self.can_hear() {
-                let rest = ui.available_width() - 64.0 - 100.0 - 16.0;
-                ui.add_space(rest.max(8.0));
-                if ui.add_sized(vec2(64.0, 26.0), egui::Button::new(RichText::new(if prefs.muted { "Unmute" } else { "Mute" }).color(TEXT))).clicked() {
-                    prefs.muted = !prefs.muted;
-                }
-                ui.spacing_mut().slider_width = 90.0;
-                if ui.add(egui::Slider::new(&mut prefs.volume, 0.0..=1.0).show_value(false)).changed() && prefs.muted && prefs.volume > 0.0 {
-                    prefs.muted = false; // moving the slider up is asking to hear it
-                }
+            if icon_button(ui, "Back 10 seconds", icon_back10).clicked() {
+                let to = self.scrub.as_ref().map_or_else(|| self.clock_ms(now), |s| s.target_ms) - SKIP_BUTTON_MS;
+                self.seek(to, true, now);
             }
+            if icon_button(ui, "Forward 10 seconds", icon_forward10).clicked() {
+                let to = self.scrub.as_ref().map_or_else(|| self.clock_ms(now), |s| s.target_ms) + SKIP_BUTTON_MS;
+                self.seek(to, true, now);
+            }
+            let shown = self.scrub.as_ref().map_or_else(|| self.clock_ms(now), |s| s.target_ms);
+            ui.add_space(6.0);
+            ui.label(RichText::new(format!("{} / {}", fmt_time(shown), fmt_time(self.duration_ms))).size(12.5).color(pal().muted).monospace());
+            // right side, from the right: full screen, volume slider, speaker
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let ctx = ui.ctx().clone();
+                let (hint, icon): (&str, fn(&egui::Painter, egui::Pos2, Color32)) = if self.fullscreen { ("Leave full screen (Esc)", icon_exit_fullscreen) } else { ("Full screen (double-click the picture)", icon_fullscreen) };
+                if icon_button(ui, hint, icon).clicked() {
+                    let on = !self.fullscreen;
+                    self.set_fullscreen(&ctx, on);
+                }
+                if self.can_hear() {
+                    ui.spacing_mut().slider_width = 90.0;
+                    if ui.add(egui::Slider::new(&mut prefs.volume, 0.0..=1.0).show_value(false)).on_hover_text("Volume").changed() && prefs.muted && prefs.volume > 0.0 {
+                        prefs.muted = false; // moving the slider up is asking to hear it
+                    }
+                    let silent = prefs.muted || prefs.volume <= 0.0;
+                    if icon_button(ui, if silent { "Unmute" } else { "Mute" }, if silent { icon_speaker_off } else { icon_speaker }).clicked() {
+                        prefs.muted = !prefs.muted;
+                        if !prefs.muted && prefs.volume <= 0.0 {
+                            prefs.volume = 0.5;
+                        }
+                    }
+                }
+            });
         });
     }
 
@@ -511,8 +604,8 @@ impl Player {
         };
         let track = egui::Rect::from_center_size(rect.center(), vec2(width, 6.0));
         let done = egui::Rect::from_min_max(track.min, egui::pos2(track.min.x + track.width() * frac, track.max.y));
-        ui.painter().rect_filled(track, CornerRadius::same(3), RAISED);
-        ui.painter().rect_filled(done, CornerRadius::same(3), ACCENT);
+        ui.painter().rect_filled(track, CornerRadius::same(3), pal().raised);
+        ui.painter().rect_filled(done, CornerRadius::same(3), pal().accent);
         ui.painter().circle_filled(egui::pos2(done.max.x, rect.center().y), if resp.hovered() || self.scrub.is_some() { 8.0 } else { 6.0 }, Color32::WHITE);
         if resp.hovered() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -549,6 +642,104 @@ impl Player {
             self.seek(target, true, now);
         }
     }
+}
+
+/// A square icon button drawn with the painter (no font symbols that might be missing).
+fn icon_button(ui: &mut egui::Ui, hint: &str, draw: fn(&egui::Painter, egui::Pos2, Color32)) -> egui::Response {
+    let (rect, r) = ui.allocate_exact_size(vec2(30.0, 26.0), Sense::click());
+    if r.hovered() {
+        ui.painter().rect_filled(rect, CornerRadius::same(6), pal().raised);
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    draw(ui.painter(), rect.center(), if r.hovered() { pal().strong } else { pal().text });
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, hint));
+    r.on_hover_text(hint)
+}
+
+fn icon_play(p: &egui::Painter, c: egui::Pos2, ink: Color32) {
+    p.add(egui::Shape::convex_polygon(vec![c + vec2(-5.0, -7.0), c + vec2(-5.0, 7.0), c + vec2(7.0, 0.0)], ink, Stroke::NONE));
+}
+
+fn icon_pause(p: &egui::Painter, c: egui::Pos2, ink: Color32) {
+    for dx in [-5.0, 1.5] {
+        p.rect_filled(egui::Rect::from_min_size(c + vec2(dx, -7.0), vec2(3.5, 14.0)), CornerRadius::same(1), ink);
+    }
+}
+
+/// An open circle arrow (`flip`: the arrow head on the left or on the right), as used by replay and the skip buttons.
+fn circle_arrow(p: &egui::Painter, c: egui::Pos2, ink: Color32, flip: bool) {
+    let s = Stroke::new(1.6, ink);
+    let sign = if flip { -1.0 } else { 1.0 };
+    let pts: Vec<egui::Pos2> = (0..=14).map(|i| {
+        let t = (-0.4 + i as f32 / 14.0 * 4.9) * sign; // about three quarters of a circle
+        c + vec2(t.sin() * 8.0, -t.cos() * 8.0)
+    }).collect();
+    p.add(egui::Shape::line(pts, s));
+    let tip = c + vec2(-0.4f32.sin() * 8.0 * sign, -(-0.4f32).cos() * 8.0);
+    p.add(egui::Shape::line(vec![tip + vec2(-4.0 * sign, -1.0), tip + vec2(0.0, 3.5), tip + vec2(4.0 * sign, -2.5)], s));
+}
+
+fn icon_replay(p: &egui::Painter, c: egui::Pos2, ink: Color32) {
+    circle_arrow(p, c, ink, false);
+}
+
+fn icon_back10(p: &egui::Painter, c: egui::Pos2, ink: Color32) {
+    circle_arrow(p, c, ink, false); // counter-clockwise: back
+    p.text(c + vec2(0.0, 0.5), Align2::CENTER_CENTER, "10", FontId::proportional(8.5), ink);
+}
+
+fn icon_forward10(p: &egui::Painter, c: egui::Pos2, ink: Color32) {
+    circle_arrow(p, c, ink, true); // clockwise: forward
+    p.text(c + vec2(0.0, 0.5), Align2::CENTER_CENTER, "10", FontId::proportional(8.5), ink);
+}
+
+fn speaker_body(p: &egui::Painter, c: egui::Pos2, ink: Color32) {
+    p.add(egui::Shape::convex_polygon(vec![c + vec2(-8.0, -3.0), c + vec2(-4.0, -3.0), c + vec2(0.0, -7.0), c + vec2(0.0, 7.0), c + vec2(-4.0, 3.0), c + vec2(-8.0, 3.0)], ink, Stroke::NONE));
+}
+
+fn icon_speaker(p: &egui::Painter, c: egui::Pos2, ink: Color32) {
+    speaker_body(p, c, ink);
+    let s = Stroke::new(1.4, ink);
+    for r in [4.0f32, 7.5] {
+        let arc: Vec<egui::Pos2> = (0..=6).map(|i| {
+            let t = -0.9 + i as f32 / 6.0 * 1.8;
+            c + vec2(2.0 + t.cos() * r, t.sin() * r)
+        }).collect();
+        p.add(egui::Shape::line(arc, s));
+    }
+}
+
+fn icon_speaker_off(p: &egui::Painter, c: egui::Pos2, ink: Color32) {
+    speaker_body(p, c, ink);
+    let s = Stroke::new(1.6, ink);
+    p.line_segment([c + vec2(3.0, -4.0), c + vec2(9.0, 4.0)], s);
+    p.line_segment([c + vec2(3.0, 4.0), c + vec2(9.0, -4.0)], s);
+}
+
+fn corner(p: &egui::Painter, at: egui::Pos2, dx: f32, dy: f32, ink: Color32) {
+    let s = Stroke::new(1.6, ink);
+    p.line_segment([at, at + vec2(5.0 * dx, 0.0)], s);
+    p.line_segment([at, at + vec2(0.0, 5.0 * dy)], s);
+}
+
+fn icon_fullscreen(p: &egui::Painter, c: egui::Pos2, ink: Color32) {
+    corner(p, c + vec2(-7.0, -6.0), 1.0, 1.0, ink);
+    corner(p, c + vec2(7.0, -6.0), -1.0, 1.0, ink);
+    corner(p, c + vec2(-7.0, 6.0), 1.0, -1.0, ink);
+    corner(p, c + vec2(7.0, 6.0), -1.0, -1.0, ink);
+}
+
+fn icon_exit_fullscreen(p: &egui::Painter, c: egui::Pos2, ink: Color32) {
+    corner(p, c + vec2(-2.0, -1.0), -1.0, -1.0, ink);
+    corner(p, c + vec2(2.0, -1.0), 1.0, -1.0, ink);
+    corner(p, c + vec2(-2.0, 1.0), -1.0, 1.0, ink);
+    corner(p, c + vec2(2.0, 1.0), 1.0, 1.0, ink);
+}
+
+fn icon_close(p: &egui::Painter, c: egui::Pos2, ink: Color32) {
+    let s = Stroke::new(1.8, ink);
+    p.line_segment([c + vec2(-5.0, -5.0), c + vec2(5.0, 5.0)], s);
+    p.line_segment([c + vec2(-5.0, 5.0), c + vec2(5.0, -5.0)], s);
 }
 
 #[cfg(test)]
