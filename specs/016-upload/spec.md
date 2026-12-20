@@ -1,7 +1,7 @@
 # Feature Specification: Send files
 
 **Feature Branch**: `feat/upload` (bead for file send under `mtl-w4k`'s sibling parity items)
-**Status**: Implemented for channels (replies in a thread cannot carry files yet; no file picker button, no paste)
+**Status**: Implemented for channels; the picker button, paste and thread replies were added in spec 058
 
 ## User Scenarios & Testing
 
@@ -23,7 +23,7 @@ Dropping files on the window adds them above the message box; **Send** uploads t
 - **FR-003**: Only the file's last path part is sent as its name; shown names pass `clean_name`.
 - **FR-004**: The upload request has a 600 s limit; a failure stops the batch and nothing is posted.
 
-- **FR-005**: Uploads run on their own thread (the worker keeps serving everything else), one file send at a time; the composer says "Uploading…" meanwhile. On failure files (and text) return to that channel's composer, also when another channel is open then. Files already uploaded before the failure stay unattached on the server, and a retry uploads all again. Symlinks are followed (the user dropped them). A dropped file swapped for a FIFO before Send could hang that upload thread; it is not guarded (it needs local interference).
+- **FR-005**: Uploads run on their own thread (the worker keeps serving everything else), one file send at a time; the composer says "Uploading…" meanwhile. On failure files (and text) return to that channel's composer, also when another channel is open then. Files already uploaded before the failure stay unattached on the server, and a retry uploads all again. Symlinks are refused since spec 058. A dropped file swapped for a FIFO before Send could hang that upload thread; it is not guarded (it needs local interference).
 
 ## Out of scope
 
