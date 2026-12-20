@@ -8,6 +8,10 @@ All notable changes. Newest first. Update this in every commit that changes beha
 - Click a person's picture or name in the message list (or the thread panel) for a **profile card**: large picture, name, `@username`, nickname, position, email (only if the server shows it to you) and presence, with **Message** (opens the direct message), **Mention** (adds `@username ` to the message box) and **Copy @username**. Clicking your own name opens your profile instead.
 - **Your profile** (click your name at the bottom of the sidebar, or the status menu): edit first name, last name, nickname and position (`PUT /users/me/patch`, only the changed fields are sent). The server's reason is shown if it refuses. Changing the picture and local time on the card are not done.
 
+### Added (channel details)
+- **Details** in a channel's top bar opens a window with the channel's name, type, header, purpose and member count, and its members (up to 200, with presence dots when known; "Showing 200 of N" beyond that). In public and private channels the header and purpose can be edited (**Save**), people can be searched and added, and a member can be removed after a confirmation. Direct and group messages show their participants read-only. If the server refuses (no permission) its reason is shown and nothing changes.
+- The top bar now shows the channel's header (one line, cleaned) after its name, or the purpose when there is no header.
+
 ### Added (macOS app)
 - `tools/bundle-macos.sh` builds `target/bundle/matterless.app` (icon, bundle id, video helper inside, ad-hoc signed) for local use on Apple silicon. Desktop notifications still show macOS's generic sender.
 
