@@ -8,7 +8,7 @@ matterless is a native Rust desktop client for Mattermost. These principles are 
 The client is a Rust program with a native UI (egui). It does not embed the Mattermost web app. Add a dependency only when writing the code ourselves would be longer or less safe; say why in the plan.
 
 ### II. The server is the source of truth
-All state comes from the Mattermost REST API and WebSocket. The client keeps no copy of messages on disk. Anything it must remember (server, username, session token) is stored as described in Principle III. The one exception is the user's own unsent drafts: text typed but not yet sent is kept in the owner-only config file (bounded, per user and server, deleted on sign-out) so it survives a restart.
+All state comes from the Mattermost REST API and WebSocket. The client keeps no copy of messages on disk. Anything it must remember (server, username, session token) is stored as described in Principle III. The one exception is the user's own unsent drafts: text typed but not yet sent is kept in the owner-only config file (bounded, per user and server, deleted on sign-out, switchable off in Settings) so it survives a restart.
 
 ### III. Secrets stay out of plain files (NON-NEGOTIABLE)
 Passwords and MFA codes are never stored. The session token lives in the OS keychain. The only exception is an explicit development opt-in (`MATTERLESS_TOKEN_FILE=1`) that keeps it in an owner-only file; it is never the default, never switchable from the UI, and documented as weaker. The config file holds the server, username, remembered ids and unsent drafts, and nothing secret (drafts are private text, not credentials; the file is owner-only). Logging never prints tokens or message bodies.

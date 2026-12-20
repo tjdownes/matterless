@@ -62,6 +62,8 @@ pub struct Settings {
     #[serde(deserialize_with = "lenient")]
     pub notify: NotifyMode,
     pub sound: bool,
+    /// Do not keep unsent drafts on the disk (off by default: drafts are kept between runs, see `store::Drafts`).
+    pub forget_drafts: bool,
 }
 
 impl Theme {
@@ -294,6 +296,11 @@ pub fn show(host: &egui::Ui, s: &mut Settings, tab: &mut Tab) -> (bool, bool) {
                     changed |= choice(ui, "Clock", &mut s.clock, &[(Clock::System, "Follow system"), (Clock::H12, "12-hour"), (Clock::H24, "24-hour")]);
                     changed |= choice(ui, "Message density", &mut s.density, &[(Density::Standard, "Standard"), (Density::Compact, "Compact")]);
                     changed |= ui.checkbox(&mut s.always_timestamps, "Show the time on every message").changed();
+                    let mut keep = !s.forget_drafts;
+                    if ui.checkbox(&mut keep, "Keep drafts between runs").on_hover_text("Unsent text is saved in your settings file. Off: it is never written, and what was saved is deleted. It is also not kept when \"Stay signed in\" is off.").changed() {
+                        s.forget_drafts = !keep;
+                        changed = true;
+                    }
                 }
                 Tab::Notifications => {
                     changed |= choice(ui, "Desktop notifications for", &mut s.notify, &[(NotifyMode::All, "All messages"), (NotifyMode::Mentions, "As my account is set"), (NotifyMode::Nothing, "Nothing")]);

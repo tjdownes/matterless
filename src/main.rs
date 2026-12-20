@@ -1397,7 +1397,7 @@ fn clean_name(name: &str) -> String {
 fn clean_to(name: &str, max: usize) -> String {
     // Hidden and reordering characters are dropped (see `text::clean`, which keeps emoji joiners), then every control character and line
     // break, and the text is cut to `max` characters so a huge one cannot slow the layout.
-    let clean: String = text::clean(name).chars().filter(|c| !c.is_control()).collect();
+    let clean: String = text::clean_name(name).chars().filter(|c| !c.is_control()).collect();
     if clean.chars().count() > max { format!("{}…", clean.chars().take(max).collect::<String>()) } else { clean }
 }
 
@@ -1535,8 +1535,8 @@ fn draw_post(ui: &mut egui::Ui, p: &Post, grouped: bool, v: &PostView, ask: &mut
                         ui.label(RichText::new("Enter saves, Shift+Enter adds a line, Esc cancels (while the box is focused)").size(11.0).color(pal().faint));
                     });
                 }
-            } else if markdown::is_plain(&p.message) {
-                ui.add(egui::Label::new(RichText::new(text::clean(&p.message)).color(pal().body)).wrap());
+            } else if markdown::is_plain(&p.message) && !text::dirty(&p.message) {
+                ui.add(egui::Label::new(RichText::new(&p.message).color(pal().body)).wrap());
             } else {
                 let mut cache = v.prepared.borrow_mut();
                 let mut guard = v.guard.borrow_mut();
@@ -1547,12 +1547,17 @@ fn draw_post(ui: &mut egui::Ui, p: &Post, grouped: bool, v: &PostView, ask: &mut
                 }
                 // keyed by post id, valid while the message text and the known names are unchanged (an edit with the same length must still re-render)
                 if cache.get(&p.id).is_none_or(|(text, gen_, _)| *text != p.message || *gen_ != v.known_gen) {
-                    let prepared = markdown::prepare(&p.message, v.known);
+                    // a plain message that holds hostile characters is cleaned once here (and drawn as plain text below), not every frame
+                    let prepared = if markdown::is_plain(&p.message) { text::clean(&p.message).into_owned() } else { markdown::prepare(&p.message, v.known) };
                     guard.extend(markdown::disguised_links(&prepared));
                     cache.insert(p.id.clone(), (p.message.clone(), v.known_gen, prepared));
                 }
                 drop(guard);
-                egui_commonmark::CommonMarkViewer::new().show(ui, &mut v.md.borrow_mut(), &cache[&p.id].2);
+                if markdown::is_plain(&p.message) {
+                    ui.add(egui::Label::new(RichText::new(&cache[&p.id].2).color(pal().body)).wrap());
+                } else {
+                    egui_commonmark::CommonMarkViewer::new().show(ui, &mut v.md.borrow_mut(), &cache[&p.id].2);
+                }
             }
             if p.edit_at > 0 && !editing_this {
                 ui.label(RichText::new("(edited)").size(11.0).color(pal().faint));
@@ -2483,7 +2488,7 @@ impl App {
     }
 
     fn config(&self, server: &str) -> Config {
-        Config { server: server.to_string(), username: self.user.clone(), stay_signed_in: self.stay, notifications: self.alerts, settings: self.settings, token_login: self.token_login, last_team: self.last_team.clone(), last_channels: self.last_channels.clone(), drafts: self.draft_store.clone() }
+        Config { server: server.to_string(), username: self.user.clone(), stay_signed_in: self.stay, notifications: self.alerts, settings: self.settings, token_login: self.token_login, last_team: self.last_team.clone(), last_channels: self.last_channels.clone(), drafts: if self.keeps_drafts() { self.draft_store.clone() } else { store::Drafts::default() } }
     }
 
     fn my_id(&self) -> &str {
@@ -2928,8 +2933,8 @@ impl App {
         if !self.remember_dirty || self.server.is_empty() {
             return;
         }
-        if !force && self.now - self.remember_saved_at < 2.0 {
-            self.ctx.request_repaint_after(std::time::Duration::from_millis(2100)); // the last change must not wait for the next key press
+        if !force && self.now - self.remember_saved_at < 5.0 {
+            self.ctx.request_repaint_after(std::time::Duration::from_millis(5100)); // the last change must not wait for the next key press
             return;
         }
         self.remember_dirty = false;
@@ -4753,6 +4758,19 @@ mod tests {
         assert!(pictures_to_evict(&ready(&[("a", 100), ("b", 99), ("c", 98)]), 1, 100, None).is_empty());
         // the picture in the viewer is never dropped
         assert_eq!(pictures_to_evict(&all, 2, 100, Some("d")), ["b", "a"]);
+    }
+
+    #[test]
+    fn a_message_is_kept_as_the_server_stores_it_and_cleaned_only_to_show() {
+        let raw = "שלום\u{200F} world \u{202E}evil\u{200B}";
+        let p: Post = serde_json::from_value(serde_json::json!({"id": "p", "user_id": "u", "channel_id": "c", "message": raw})).unwrap();
+        assert_eq!(p.message, raw); // edit, copy and search see the stored text, so an edit cannot change text the user did not touch
+        let shown = text::clean(&p.message);
+        assert_eq!(shown, "שלום\u{200F} world evil\u{200B}"); // marks for scripts stay, the override goes
+        assert_eq!(markdown::prepare("שלום\u{200F} *x*", &markdown::Known::default()), "שלום\u{200F} *x*");
+        // names are strict
+        let me: Me = serde_json::from_value(serde_json::json!({"id": "u", "username": "ad\u{200F}min\u{200D}"})).unwrap();
+        assert_eq!(me.username, "admin");
     }
 
     #[test]

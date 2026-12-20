@@ -30,16 +30,38 @@ pub struct Config {
 }
 
 /// One unsent message: `key` is `c:<channel id>` for a channel's message box and `t:<thread root id>` for a thread's reply box.
-#[derive(Serialize, Deserialize, PartialEq, Debug, Clone)]
+#[derive(Serialize, Deserialize, PartialEq, Clone)]
 pub struct Draft {
     pub key: String,
     pub text: String,
+    /// When it was last changed (seconds since 1970); a draft untouched for `MAX_DRAFT_AGE_DAYS` days is not restored.
+    #[serde(default)]
+    pub at: i64,
+}
+
+// by hand: a stray `{:?}` (a log line, a failed assert) must never print what someone wrote
+impl std::fmt::Debug for Draft {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Draft {{ key: {:?}, {} characters }}", self.key, self.text.chars().count())
+    }
+}
+
+impl std::fmt::Debug for Drafts {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Drafts {{ {} drafts }}", self.items.len())
+    }
+}
+
+pub const MAX_DRAFT_AGE_DAYS: i64 = 30;
+
+fn unix_now() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
 }
 
 /// The unsent messages of one user on one server, oldest first. At most `MAX_DRAFTS`, each at most `MAX_DRAFT_CHARS` characters (cut), none blank.
 /// They are only loaded for the same `owner` (server and user id) that wrote them. They live in the settings file, which is private to
 /// this user (folder 0700, file 0600, see `write_private`); never in the keychain.
-#[derive(Serialize, Deserialize, PartialEq, Debug, Clone, Default)]
+#[derive(Serialize, Deserialize, PartialEq, Clone, Default)]
 pub struct Drafts {
     pub owner: String,
     pub items: Vec<Draft>,
@@ -84,7 +106,7 @@ impl Drafts {
                     if let Some(i) = found {
                         self.items.remove(i);
                     }
-                    self.items.push(Draft { key: k.clone(), text: text.to_string() });
+                    self.items.push(Draft { key: k.clone(), text: text.to_string(), at: unix_now() });
                     changed = true;
                 }
             }
@@ -98,8 +120,9 @@ impl Drafts {
     }
 
     /// The saved drafts, when they are `owner`'s.
-    pub fn for_owner(&self, owner: &str) -> &[Draft] {
-        if self.owner == owner { &self.items } else { &[] }
+    pub fn for_owner(&self, owner: &str) -> Vec<&Draft> {
+        let oldest = unix_now() - MAX_DRAFT_AGE_DAYS * 86_400;
+        if self.owner == owner { self.items.iter().filter(|d| d.at >= oldest).collect() } else { vec![] }
     }
 }
 
@@ -137,9 +160,26 @@ fn write_private(p: &Path, data: &[u8]) -> io::Result<()> {
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o600);
     let mut f = opts.open(&tmp)?;
-    f.write_all(data)?;
-    f.sync_all()?; // flushed before the rename, so a power cut cannot leave an empty file
-    fs::rename(tmp, p)
+    // whatever fails from here on, the temp file (which holds the data) must not be left behind
+    let done = f.write_all(data).and_then(|()| f.sync_all()).and_then(|()| fs::rename(&tmp, p)); // flushed before the rename, so a power cut cannot leave an empty file
+    if done.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    done
+}
+
+/// Remove temp files that a crashed run left next to the settings (`config.tmp1234`, `session.tmp1234`), unless they are recent
+/// (another running instance may be writing one right now).
+fn remove_stale_temp_files(dir: &Path) {
+    let Ok(entries) = fs::read_dir(dir) else { return };
+    for e in entries.flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        let ours = name.starts_with("config.tmp") || name.starts_with("session.tmp");
+        let old = e.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|age| age > std::time::Duration::from_secs(60));
+        if ours && old {
+            let _ = fs::remove_file(e.path());
+        }
+    }
 }
 
 fn path() -> Option<PathBuf> {
@@ -148,6 +188,9 @@ fn path() -> Option<PathBuf> {
 
 impl Config {
     pub fn load() -> Self {
+        if let Some(d) = path().as_deref().and_then(Path::parent) {
+            remove_stale_temp_files(d);
+        }
         path().map(|p| Self::load_from(&p)).unwrap_or_default()
     }
 
@@ -372,7 +415,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("matterless-test-{}", std::process::id()));
         let file = dir.join("nested").join("config.json");
         assert_eq!(Config::load_from(&file), Config::default()); // missing file
-        let c = Config { server: "https://chat.example.com".into(), username: "tj".into(), stay_signed_in: false, notifications: false, token_login: true, last_team: "t1".into(), last_channels: [("t1".to_string(), "c1".to_string())].into(), settings: crate::settings::Settings { theme: crate::settings::Theme::Light, sound: true, ..Default::default() }, drafts: Drafts { owner: "https://chat.example.com\nu1".into(), items: vec![Draft { key: "c:c1".into(), text: "half a thought\nsecond line".into() }], ..Default::default() } };
+        let c = Config { server: "https://chat.example.com".into(), username: "tj".into(), stay_signed_in: false, notifications: false, token_login: true, last_team: "t1".into(), last_channels: [("t1".to_string(), "c1".to_string())].into(), settings: crate::settings::Settings { theme: crate::settings::Theme::Light, sound: true, ..Default::default() }, drafts: Drafts { owner: "https://chat.example.com\nu1".into(), items: vec![Draft { key: "c:c1".into(), text: "half a thought\nsecond line".into(), at: 1_700_000_000 }], ..Default::default() } };
         c.save_to(&file).unwrap();
         assert_eq!(Config::load_from(&file), c);
         // a config written before notifications existed still loads, with alerts on
@@ -433,11 +476,44 @@ mod tests {
         let mut d = Drafts::default();
         d.update("https://a\nu1", &live(&[("c:1", "mine")]));
         assert_eq!(d.for_owner("https://a\nu1").len(), 1);
+        d.items[0].at = 1; // untouched for years: not restored
+        assert!(d.for_owner("https://a\nu1").is_empty());
+        d.items[0].at = unix_now();
         assert!(d.for_owner("https://a\nu2").is_empty());
         assert!(d.for_owner("https://b\nu1").is_empty());
         // someone else signs in: their start is empty and the earlier drafts are gone
         assert!(d.update("https://a\nu2", &live(&[])));
         assert!(d.items.is_empty());
+    }
+
+    #[test]
+    fn debug_output_never_shows_draft_text() {
+        let mut d = Drafts::default();
+        d.update("o", &live(&[("c:1", "my secret plan")]));
+        let shown = format!("{d:?} {:?} {:?}", d.items[0], Config { drafts: d.clone(), ..Config::default() });
+        assert!(!shown.contains("secret") && shown.contains("14 characters"), "{shown}");
+    }
+
+    #[test]
+    fn a_failed_write_leaves_no_temp_file_and_stale_ones_are_removed() {
+        let dir = std::env::temp_dir().join(format!("matterless-tmp-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let target = dir.join("config.json");
+        fs::create_dir(&target).unwrap(); // a rename onto a directory fails
+        assert!(write_private(&target, b"secret").is_err());
+        let left: Vec<_> = fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        assert_eq!(left, ["config.json"], "temp file left behind: {left:?}");
+        // stale temp files go, recent ones (a running instance) and other files stay
+        let old = dir.join("config.tmp999999");
+        let recent = dir.join("config.tmp888888");
+        let other = dir.join("notes.txt");
+        for f in [&old, &recent, &other] {
+            fs::write(f, "x").unwrap();
+        }
+        fs::File::options().write(true).open(&old).unwrap().set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(3600)).unwrap();
+        remove_stale_temp_files(&dir);
+        assert!(!old.exists() && recent.exists() && other.exists());
+        let _ = fs::remove_dir_all(dir);
     }
 
     #[test]

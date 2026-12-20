@@ -14,9 +14,21 @@ impl App {
         (self.logged_in && !self.server.is_empty() && !self.my_id().is_empty()).then(|| format!("{}\n{}", self.server, self.my_id()))
     }
 
+    /// Drafts are written only when the setting allows it and "Stay signed in" is on (without it nothing of the session is kept).
+    pub fn keeps_drafts(&self) -> bool {
+        !self.settings.forget_drafts && self.stay
+    }
+
     /// Bring the saved copy in line with the text in the message boxes (cheap; a write is only asked for when something changed).
     pub fn sync_drafts(&mut self) {
         let Some(owner) = self.drafts_owner() else { return };
+        if !self.keeps_drafts() {
+            if self.draft_store != store::Drafts::default() {
+                self.draft_store = store::Drafts::default(); // nothing unsent stays on the disk
+                self.remember_dirty = true;
+            }
+            return;
+        }
         let mut live: Vec<(String, &str)> = Vec::with_capacity(self.drafts.len() + self.thread_drafts.len() + 2);
         if let Some(c) = &self.current {
             live.push((format!("c:{c}"), self.draft.as_str()));
@@ -34,7 +46,8 @@ impl App {
     /// After sign-in: put back what this user left unsent on this server. Run before the first channel opens (which takes its draft from here).
     pub fn restore_drafts(&mut self) {
         let Some(owner) = self.drafts_owner() else { return };
-        for d in self.draft_store.for_owner(&owner) {
+        let keep = self.keeps_drafts();
+        for d in self.draft_store.for_owner(&owner).into_iter().filter(|_| keep) {
             let id = d.key.get(2..).unwrap_or_default();
             if id.is_empty() || safe_id(id).is_err() {
                 continue; // a damaged or edited file never puts odd ids into the app

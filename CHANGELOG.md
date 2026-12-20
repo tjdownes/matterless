@@ -9,6 +9,8 @@ All notable changes. Newest first. Update this in every commit that changes beha
 - `@name` (known people, `@channel`, `@all`, `@here`; yours in bold) and `~channel` (channels you are in) in messages are drawn as links; clicking a name opens the person's card, a channel opens it. Code, links, images and HTML are never touched.
 - Hostile text: bidirectional controls, zero-width and other invisible characters are removed from usernames, display and team names, channel names, profile text and messages as they arrive (emoji joiners, variation selectors and legitimate non-joiners are kept). Closes mtl-ghy.
 - A link whose text looks like a web address that is a different site from where it goes asks for confirmation, showing the real destination. Closes mtl-6gr.
+- Settings: **Keep drafts between runs** (on by default); off, or with Stay signed in off, no draft is written and saved ones are deleted. Drafts untouched for 30 days are not restored. A failed settings write no longer leaves a temp file, stale ones are removed at start, and the settings file is written at most every 5 seconds (always on exit).
+- Messages are kept exactly as the server stores them (so Edit and Copy text never change untouched text) and cleaned only for display, keeping the marks scripts need; names are cleaned strictly. Only the three real tag-sequence flags survive; U+FFFC, U+180F and the musical-symbol format characters are removed. File-like link texts (`main.rs`, `README.md`) no longer trigger the link question.
 - Already present, so unchanged: Copy text, Copy link and Mark as unread in a message's More actions menu (specs 026, 028, 030).
 
 ### Added (settings and light theme)
