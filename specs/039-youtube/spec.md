@@ -5,7 +5,7 @@
 
 ## Update 2026-12-20 (owner)
 
-The card no longer has a thumbnail at all (the server's image proxy failed on the owner's server, and the player shows its own picture): scenario 3 below and FR-006 do not apply to YouTube cards (they still apply to ordinary link cards). Nothing is fetched for a card before the click.
+The owner wants the thumbnail on first load, and their server's image proxy cannot fetch it ("cannot be parsed"): a YouTube card falls back to `i.ytimg.com` by itself (that host sees the address), with no failure message under the card. Ordinary link cards keep the click-to-load direct option (FR-006).
 
 ## User Scenarios & Testing
 

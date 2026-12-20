@@ -44,7 +44,7 @@ cargo clippy    # lints
 | `src/video.rs`, `src/video_proto.rs`, `video-helper/` | Video: the app side (sandboxed helper process, watchdogs, reply validation), the wire format, and the FFmpeg helper crate (poster frames and playback decoding) |
 | `src/player.rs`, `src/audio.rs` | The in-window video player (clock, picture choice, seek bar) and the sound output (cpal, a ring buffer, volume) |
 | `src/media.rs` | Safe decoding and sizing of pictures that come from the network (avatars, attached images) |
-| `src/youtube.rs`, `src/webplayer.rs` | YouTube links: finding and validating video addresses, the preview card (no thumbnail is fetched), the in-place player and the player window, and the native web view (`wry`, macOS only) with its navigation allow-list |
+| `src/youtube.rs`, `src/webplayer.rs` | YouTube links: finding and validating video addresses, the preview card (thumbnail via the server's image proxy, else from `i.ytimg.com`), the in-place player and the player window, and the native web view (`wry`, macOS only) with its navigation allow-list |
 | `src/embeds.rs` | Link previews from post metadata: lenient parsing, cleaning and caps, the server-proxy address for preview pictures, and the cards |
 | `src/details.rs` | Channel details window: header, purpose, members, add and remove people |
 | `src/favorites.rs` | Favorite and muted channels: sidebar sections, mute rules, requests |
