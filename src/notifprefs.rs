@@ -71,7 +71,12 @@ impl App {
     pub fn verdict(&self, p: &Post, direct: bool) -> Verdict {
         let me = self.my_id();
         let thread = thread_of(&self.posts, &p.root_id, me);
-        notify::decide(&Incoming { message: &p.message, mine: p.user_id == me, direct, thread }, &self.props_of(&p.channel_id), &self.notif.prefs)
+        let (incoming, props) = (Incoming { message: &p.message, mine: p.user_id == me, direct, thread }, self.props_of(&p.channel_id));
+        notify::apply_mode(notify::decide(&incoming, &props, &self.notif.prefs), self.settings.notify, &incoming, &props)
+    }
+
+    pub fn settings_modal(&self) -> bool {
+        self.settings_open.is_some()
     }
 
     pub fn notif_modal(&self) -> bool {
@@ -141,16 +146,16 @@ impl App {
         let global = level_name(self.notif.prefs.desktop());
         let mut decision = None;
         egui::Modal::new(ui.make_persistent_id("notif_dialog"))
-            .frame(egui::Frame::new().fill(PANEL).stroke(Stroke::new(1.0, BORDER)).corner_radius(12).inner_margin(Margin::same(16)))
+            .frame(egui::Frame::new().fill(pal().panel).stroke(Stroke::new(1.0, pal().border)).corner_radius(12).inner_margin(Margin::same(16)))
             .show(ui.ctx(), |ui| {
                 ui.set_width(340.0);
                 ui.label(RichText::new("Notification preferences").strong().size(16.0));
-                ui.label(RichText::new(&d.name).color(MUTED));
+                ui.label(RichText::new(&d.name).color(pal().muted));
                 ui.add_space(8.0);
                 if d.loading {
                     match &d.error {
-                        Some(e) => ui.colored_label(Color32::from_rgb(0xe0, 0x6c, 0x5f), e),
-                        None => ui.label(RichText::new("Loading…").color(MUTED)),
+                        Some(e) => ui.colored_label(pal().error_dialog, e),
+                        None => ui.label(RichText::new("Loading…").color(pal().muted)),
                     };
                     ui.add_space(8.0);
                     if ui.button("Close").clicked() {
@@ -159,7 +164,7 @@ impl App {
                     return;
                 }
                 if busy {
-                    ui.label(RichText::new("Another change to this channel is still being saved.").color(MUTED));
+                    ui.label(RichText::new("Another change to this channel is still being saved.").color(pal().muted));
                 }
                 ui.label(RichText::new("Desktop notifications").strong());
                 for l in [Level::Default, Level::All, Level::Mention, Level::Nothing] {
@@ -184,7 +189,7 @@ impl App {
                     if ui.button("Close").on_hover_text("Close without saving").clicked() {
                         decision = Some(false);
                     }
-                    if ui.add_enabled(!busy, egui::Button::new(RichText::new("Save").color(ON_ACCENT).strong()).fill(ACCENT)).clicked() {
+                    if ui.add_enabled(!busy, egui::Button::new(RichText::new("Save").color(pal().on_accent).strong()).fill(pal().accent)).clicked() {
                         decision = Some(true);
                     }
                 });

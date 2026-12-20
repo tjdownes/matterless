@@ -4,6 +4,12 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+### Added (settings and light theme)
+- Settings window (button next to Alerts at the bottom of the sidebar, or Cmd/Ctrl+,): Display (dark, light or follow system theme; 12-hour, 24-hour or follow-system clock; standard or compact message spacing; time on every message) and Notifications (an app-wide mode and an optional sound). Saved in the config file; older config files still load.
+- The app-wide mode sits on top of the account and per-channel notification rules: "As my account is set" changes nothing, "All messages" also notifies for ordinary messages but never in a muted channel, in a channel whose own level you set, or for your own posts, and "Nothing" silences desktop notifications everywhere (unread badges are unaffected).
+- "Follow system" is left to egui, so a change of the OS theme is picked up while the app runs. A setting value this version does not know (written by a newer one) falls back to its default instead of discarding the whole config file. Dates in the search, pins and threads lists follow the clock setting.
+- Light theme: all UI colors, including the notification dialog and the connection banner, now come from one palette chosen by the setting. Dark is unchanged.
+
 ### Added (desktop integration, spec 043)
 - **Dock badge (macOS)**: the Dock icon shows the number of unread mentions (`99+` past 99), or a dot when only unread messages wait, and clears at sign-out. Uses `objc2`, `objc2-app-kit` and `objc2-foundation` (MIT or Apache-2.0, already in the tree through winit); the app crate has no `unsafe`. Other systems: nothing.
 - **Clicking a notification opens its channel** and brings the window forward (macOS; notify-rust reports a click there only). Other systems show the notification as before.

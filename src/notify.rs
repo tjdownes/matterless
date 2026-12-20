@@ -3,6 +3,7 @@
 
 //! Desktop notifications. Failures are ignored: a missing permission or daemon must never affect the app.
 
+use crate::settings::NotifyMode;
 use serde_json::Value;
 #[cfg(test)]
 use serde_json::json;
@@ -271,6 +272,16 @@ pub fn decide(post: &Incoming, channel: &ChannelProps, prefs: &Prefs) -> Verdict
     Verdict { desktop, unread: !channel.mark_mentions_only || named, mention: post.direct || named }
 }
 
+/// My app-wide choice from Settings on top of the rules: "nothing" silences everything; "all" also raises a notification for ordinary
+/// messages, but never for my own, in a muted channel, or in one whose own level I set (a channel's own setting wins over my global one).
+pub fn apply_mode(v: Verdict, mode: NotifyMode, post: &Incoming, channel: &ChannelProps) -> Verdict {
+    match mode {
+        NotifyMode::Nothing => Verdict { desktop: false, ..v },
+        NotifyMode::All if !post.mine && channel.desktop == Level::Default && !channel.muted() => Verdict { desktop: true, ..v },
+        _ => v,
+    }
+}
+
 /// Whether the app may show a notification now: the verdict says yes, alerts are on, and I am not looking at that channel.
 pub fn should_show(v: Verdict, alerts: bool, channel_is_open: bool, window_focused: bool) -> bool {
     alerts && v.desktop && !(channel_is_open && window_focused)
@@ -301,22 +312,22 @@ pub type OnClick = Box<dyn FnOnce() + Send + 'static>;
 /// `wait_for_action`, which blocks until the notification is clicked or closed, so each such wait gets its own thread, at most
 /// `MAX_WAITERS` at once (beyond that the notification is still shown, just without the click). Elsewhere it is dropped unused: the
 /// Linux server would need an action button, and Windows toasts have no callback in this library.
-pub fn show(title: String, body: String, on_click: impl FnOnce() + Send + 'static) {
+pub fn show(title: String, body: String, sound: bool, on_click: impl FnOnce() + Send + 'static) {
     use std::sync::{OnceLock, mpsc};
-    static TX: OnceLock<mpsc::Sender<(String, String, OnClick)>> = OnceLock::new();
+    static TX: OnceLock<mpsc::Sender<(String, String, bool, OnClick)>> = OnceLock::new();
     let tx = TX.get_or_init(|| {
-        let (tx, rx) = mpsc::channel::<(String, String, OnClick)>();
+        let (tx, rx) = mpsc::channel::<(String, String, bool, OnClick)>();
         std::thread::spawn(move || {
-            for (title, body, on_click) in rx {
+            for (title, body, sound, on_click) in rx {
                 // Only the freedesktop (Linux/BSD) servers interpret markup; macOS and Windows would show the escapes literally.
                 #[cfg(all(unix, not(target_os = "macos")))]
                 let body = escape_markup(&body); // only the body is markup in the freedesktop spec; the title is plain text
-                deliver(title, body, on_click);
+                deliver(title, body, sound, on_click);
             }
         });
         tx
     });
-    let _ = tx.send((title, body, Box::new(on_click)));
+    let _ = tx.send((title, body, sound, Box::new(on_click)));
 }
 
 const MAX_WAITERS: usize = 8;
@@ -335,8 +346,18 @@ fn claim_slot(slots: &mut Vec<(u64, std::time::Instant)>, next_id: &mut u64, now
     Some(*next_id)
 }
 
+/// The notification, with the platform's default message sound if asked for.
+fn build(title: &str, body: &str, sound: bool) -> notify_rust::Notification {
+    let mut n = notify_rust::Notification::new();
+    n.summary(title).body(body);
+    if sound {
+        n.sound_name(if cfg!(target_os = "macos") { "default" } else { "message-new-instant" });
+    }
+    n
+}
+
 #[cfg(target_os = "macos")]
-fn deliver(title: String, body: String, on_click: OnClick) {
+fn deliver(title: String, body: String, sound: bool, on_click: OnClick) {
     use std::sync::Mutex;
     static SLOTS: Mutex<(Vec<(u64, std::time::Instant)>, u64)> = Mutex::new((Vec::new(), 0));
     /// Gives the slot back when the wait thread ends, however it ends (a panic included).
@@ -353,13 +374,13 @@ fn deliver(title: String, body: String, on_click: OnClick) {
         claim_slot(slots, next, std::time::Instant::now(), MAX_WAITERS, SLOT_TTL)
     });
     let Some(id) = id else {
-        let _ = notify_rust::Notification::new().summary(&title).body(&body).show(); // the handle is dropped: sent without waiting
+        let _ = build(&title, &body, sound).show(); // the handle is dropped: sent without waiting
         return;
     };
     let guard = Slot(id);
     let spawned = std::thread::Builder::new().name("notification-wait".into()).spawn(move || {
         let _guard = guard;
-        if let Ok(h) = notify_rust::Notification::new().summary(&title).body(&body).show() {
+        if let Ok(h) = build(&title, &body, sound).show() {
             h.wait_for_action(|action| {
                 if action == "default" {
                     on_click();
@@ -372,8 +393,8 @@ fn deliver(title: String, body: String, on_click: OnClick) {
 }
 
 #[cfg(not(target_os = "macos"))]
-fn deliver(title: String, body: String, _on_click: OnClick) {
-    let _ = notify_rust::Notification::new().summary(&title).body(&body).show();
+fn deliver(title: String, body: String, sound: bool, _on_click: OnClick) {
+    let _ = build(&title, &body, sound).show();
 }
 
 #[cfg(test)]
@@ -390,6 +411,27 @@ mod tests {
 
     fn prefs(props: &str) -> Prefs {
         Prefs::of(&me(props, "Timothy"))
+    }
+
+    #[test]
+    fn the_global_mode_sits_on_top_of_the_channel_rules() {
+        let p = prefs("{}");
+        let chat = post("hello");
+        let off = decide(&chat, &NONE, &p);
+        assert!(!off.desktop);
+        assert!(apply_mode(off, NotifyMode::All, &chat, &NONE).desktop); // ordinary chatter, "all"
+        assert!(!apply_mode(off, NotifyMode::Mentions, &chat, &NONE).desktop);
+        let muted = ChannelProps { mark_mentions_only: true, ..NONE };
+        assert!(!apply_mode(decide(&chat, &muted, &p), NotifyMode::All, &chat, &muted).desktop); // "all" does not bypass a mute
+        let quiet = ChannelProps { desktop: Level::Nothing, ..NONE };
+        assert!(!apply_mode(decide(&chat, &quiet, &p), NotifyMode::All, &chat, &quiet).desktop); // nor a channel's own Nothing
+        let mine = Incoming { mine: true, ..post("hello") };
+        assert!(!apply_mode(decide(&mine, &NONE, &p), NotifyMode::All, &mine, &NONE).desktop);
+        let dm = Incoming { direct: true, ..post("hi") };
+        let v = decide(&dm, &NONE, &p);
+        assert!(v.desktop && v.mention);
+        let silenced = apply_mode(v, NotifyMode::Nothing, &dm, &NONE);
+        assert!(!silenced.desktop && silenced.mention && silenced.unread); // badges are unaffected
     }
 
     const NONE: ChannelProps = ChannelProps { desktop: Level::Default, mark_mentions_only: false, ignore: Ignore::Default };
