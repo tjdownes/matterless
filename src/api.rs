@@ -664,6 +664,15 @@ impl Client {
         self.get("/users/me")
     }
 
+    /// A GET or POST answered as raw JSON, for the Admin console (which reads only the fields it needs and skips the rest).
+    pub fn get_value(&self, path: &str) -> R<Value> {
+        self.call("GET", path, None)
+    }
+
+    pub fn post_value(&self, path: &str, body: Value) -> R<Value> {
+        self.call("POST", path, Some(body))
+    }
+
     pub fn teams(&self) -> R<Vec<Team>> {
         self.get("/users/me/teams")
     }

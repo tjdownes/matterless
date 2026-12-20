@@ -49,6 +49,7 @@ cargo clippy    # lints
 | `src/notifprefs.rs` | Notification preferences: per-channel settings state, the "Notification preferences" dialog, saving to the server, applying the rules to live posts |
 | `src/video.rs`, `src/video_proto.rs`, `video-helper/` | Video: the app side (sandboxed helper process, watchdogs, reply validation), the wire format, and the FFmpeg helper crate (poster frames and playback decoding) |
 | `src/player.rs`, `src/audio.rs` | The in-window video player (clock, picture choice, seek bar) and the sound output (cpal, a ring buffer, volume) |
+| `src/admin/` | Admin console shell (spec 060): the left-menu window, permission gating from the server's roles, and the shared confirmation dialog; the pages come with their own beads |
 | `src/attach.rs` | Attaching files: the shared checks, the native file picker on its own thread, a pasted picture made into a PNG |
 | `src/media.rs` | Safe decoding and sizing of pictures that come from the network (avatars, attached images) |
 | `src/youtube.rs`, `src/webplayer.rs` | YouTube links: finding and validating video addresses, the preview card (thumbnail via the server's image proxy, else from `i.ytimg.com`), the in-place player and the player window, and the native web view (`wry`, macOS only) with its navigation allow-list |
