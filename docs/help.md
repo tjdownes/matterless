@@ -85,6 +85,12 @@ matterless remembers the size and position of its window between runs (only that
 
 Emoji can be written as `:name:` using either the short GitHub-style name (`:rofl:`) or the full Unicode name that Mattermost uses (`:rolling_on_the_floor_laughing:`). Names the app does not know (custom emoji of your server) show as text. Choosing an emoji from a list sends Mattermost's own name for it. Skin-tone variants are not offered yet.
 
+## Profiles
+
+Click a person's picture or name in a message (also in the thread panel) to open their profile card: picture, name, `@username`, nickname, position, email and presence. The server decides what you may see: a field it does not send (often the email) is simply not shown. **Message** opens the direct message, **Mention** puts `@username ` at the end of the message box in the open channel, **Copy @username** copies it. Esc closes the card. Mention always goes to the message box of the open channel, also when the card was opened from the thread panel.
+
+To edit your own profile, click your name at the bottom of the sidebar (or the status dot, then **Your profile...**) and change first name, last name, nickname or position, then **Save**. If the server refuses (some fields are locked when accounts come from LDAP or SSO) its reason is shown. Your picture is changed in the server's website; local time is not shown yet. Profile text from the server is shown as plain text, cleaned and cut to a sensible length.
+
 ## Presence dots
 
 Each direct message in the sidebar has a dot in front of the person: green filled is online, amber is away, red is do not disturb, a grey ring is offline (or unknown). They are fetched at sign-in and after a reconnect, refreshed every minute, and change sooner when your server pushes the change. Hover a dot for its meaning. Only your first 499 direct-message partners are tracked. To set your own status, click the dot on your picture at the bottom of the sidebar and choose Online, Away, Do not disturb or Offline (custom status text is not supported yet).
