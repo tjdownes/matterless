@@ -22,6 +22,7 @@ mod favorites;
 mod files;
 mod markdown;
 mod media;
+mod mediathreads;
 mod notify;
 mod settings;
 mod serverprefs;

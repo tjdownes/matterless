@@ -81,7 +81,7 @@ cargo clippy    # lints
 
 ## Architecture Overview
 
-egui UI on the main thread; one worker thread does REST calls; one thread holds the WebSocket; they talk over channels. See `README.md`.
+egui UI on the main thread; one worker thread does the ordered REST calls (send, edit, page loads) and a bounded pool of 6 threads the slow or independent ones (`bg` in `src/worker.rs`); one thread holds the WebSocket; they talk over channels. See `README.md`.
 
 ## Conventions & Patterns
 
