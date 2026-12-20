@@ -99,7 +99,7 @@ pub struct ProfileState {
 
 impl App {
     pub fn profile_modal(&self) -> bool {
-        self.profile.card.is_some() || self.profile.mine.is_some()
+        self.profile.card.is_some() || self.profile.mine.is_some() || self.cstat_modal()
     }
 
     /// Open the card of a person (my own id opens my profile instead). Also what a members list would call.
@@ -124,9 +124,19 @@ impl App {
 
     /// The answer to a profile fetch; one for a card that is closed or for someone else is dropped.
     pub fn on_profile(&mut self, id: String, result: Result<Me, String>) {
+        if id == self.my_id() {
+            // my own fetch (after a refused custom status change): what the server has
+            if let (Ok(u), Some(m)) = (result, self.me.as_mut()) {
+                m.custom_status = u.custom_status;
+            }
+            return;
+        }
         if let Some(c) = self.profile.card.as_mut().filter(|c| c.id == id) {
             c.shown = Some(match result {
-                Ok(u) if u.id == id => Ok(details(&u)),
+                Ok(u) if u.id == id => {
+                    self.cstat.note(&id, u.custom_status.clone());
+                    Ok(details(&u))
+                }
                 Ok(_) => Err("The server answered for someone else.".to_string()),
                 Err(e) => Err(clean_to(&e, 200)),
             });
@@ -187,12 +197,14 @@ impl App {
     pub fn profile_ui(&mut self, ui: &mut egui::Ui) {
         self.card_ui(ui);
         self.my_profile_ui(ui);
+        self.cstat_ui(ui);
     }
 
     fn card_ui(&mut self, ui: &mut egui::Ui) {
         let Some(mut card) = self.profile.card.take() else { return };
         let known = self.names.get(&card.id).map(|n| clean_name(n));
         let presence = self.presence.get(&card.id).copied();
+        let custom = self.custom_of(&card.id).map(custom_status::line).filter(|l| !l.is_empty());
         let (mut message, mut mention, mut copy) = (false, false, false);
         let resp = egui::Modal::new(ui.make_persistent_id("profile-card"))
             .frame(egui::Frame::new().fill(pal().panel).stroke(Stroke::new(1.0, pal().border)).corner_radius(12).inner_margin(Margin::same(20)))
@@ -215,6 +227,9 @@ impl App {
                         if let Some(p) = presence {
                             let (col, text) = presence_look(p);
                             ui.label(RichText::new(format!("{} {text}", if p == Presence::Offline { "○" } else { "●" })).size(12.5).color(col));
+                        }
+                        if let Some(l) = &custom {
+                            ui.label(RichText::new(l).size(13.0).color(pal().body)).on_hover_text(l);
                         }
                     });
                 });
@@ -333,7 +348,7 @@ mod tests {
     use super::*;
 
     fn user(first: &str, last: &str, nick: &str, pos: &str, email: &str) -> Me {
-        Me { id: "u".into(), username: "jdoe".into(), first_name: first.into(), last_name: last.into(), nickname: nick.into(), position: pos.into(), email: email.into(), notify_props: None }
+        Me { id: "u".into(), username: "jdoe".into(), first_name: first.into(), last_name: last.into(), nickname: nick.into(), position: pos.into(), email: email.into(), notify_props: None, custom_status: None }
     }
 
     #[test]
