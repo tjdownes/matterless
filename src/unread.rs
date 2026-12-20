@@ -1,0 +1,251 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 TJ Downes
+
+//! The "New messages" line, "Mark as unread" and jumping to the first unread message (spec 028). The pure rules are at the top, with
+//! tests; the handlers are an `impl App` block (this module is a child of the crate root, so it can reach `App`'s private fields).
+
+use super::*;
+
+/// Where the "New messages" line goes: the index (in the list as shown) of the first message that is unread, i.e. newer than the time
+/// I had last viewed the channel (`boundary`) and not mine (`mine` counts my own too: I marked that very message unread). Notices are
+/// never unread. A boundary of 0 or less means "never viewed" and shows no line. Posts older than the loaded page are not seen: if
+/// everything loaded is newer than the boundary the line sits before the first loaded message.
+pub fn line_index(shown: &[&Post], me: &str, boundary: i64, mine: bool) -> Option<usize> {
+    if boundary <= 0 {
+        return None;
+    }
+    shown.iter().position(|p| p.create_at > boundary && !p.is_system() && (mine || p.user_id != me))
+}
+
+/// The line of the open channel: everything created after `boundary` is new.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Line {
+    pub boundary: i64,
+    /// My own messages count too (set by "Mark as unread", which may be on my own message).
+    pub mine: bool,
+}
+
+/// What the open channel knows about its unread state. Reset whenever the channel changes.
+#[derive(Default)]
+pub struct UnreadState {
+    pub line: Option<Line>,
+    /// Opened, and the line is not settled yet: waiting for the read answer (the previous read mark) and for the first page of posts.
+    wait: bool,
+    prev: Option<i64>,
+    posts_in: bool,
+    settled: bool,
+    /// The post the line was last drawn before (when it changes, cached row heights are dropped).
+    pub line_id: Option<String>,
+    /// Scroll to the line the next time it is drawn.
+    pub scroll: bool,
+    /// Scroll to the newest message the next time the list is drawn ("Jump to latest").
+    pub jump: bool,
+    /// The channel was marked unread by me: nothing may mark it read again until I leave it.
+    pub hold: bool,
+    /// "Mark as unread" requests in flight (post ids): a second click waits for the first answer.
+    busy: HashSet<String>,
+}
+
+impl UnreadState {
+    /// A channel was opened (or the session or team changed: pass `false`).
+    pub fn reset(&mut self, waiting: bool) {
+        let busy = if waiting { std::mem::take(&mut self.busy) } else { HashSet::new() }; // a request in flight outlives the channel switch
+        *self = UnreadState { wait: waiting, busy, ..Default::default() };
+    }
+
+    /// The answer to marking the channel read: where my read mark stood before. Only the one for the open itself counts (`wait`).
+    pub fn viewed(&mut self, prev: Option<i64>) {
+        if self.wait && self.prev.is_none() && !self.posts_in {
+            self.prev = Some(prev.unwrap_or(0));
+        }
+    }
+
+    /// The first page of posts is in. The read answer is queued before the posts on the one worker thread, so if it is not here yet it
+    /// failed: give up (a later read would only say "just now").
+    pub fn posts_in(&mut self) {
+        if self.wait {
+            self.posts_in = true;
+            self.wait = self.prev.is_some();
+        }
+    }
+
+    /// Show the line if the read answer and the posts are both in and something is unread; returns whether a line was set now.
+    pub fn settle(&mut self, shown: &[&Post], me: &str) -> bool {
+        if !self.posts_in || self.settled {
+            return false;
+        }
+        self.settled = true;
+        let prev = self.prev.unwrap_or(0);
+        let show = line_index(shown, me, prev, false).is_some();
+        if show {
+            self.line = Some(Line { boundary: prev, mine: false });
+            self.scroll = true;
+        }
+        show
+    }
+}
+
+impl App {
+    /// The channel was opened: forget the last one's line, and wait for the read answer and the posts.
+    pub fn unread_opened(&mut self) {
+        self.unread_state.reset(true);
+    }
+
+    /// The answer to marking the channel read (`Evt::Viewed`): where my read mark stood before.
+    pub fn on_viewed(&mut self, channel: &str, prev: Option<i64>) {
+        if self.current.as_deref() == Some(channel) {
+            self.unread_state.viewed(prev);
+            self.settle_line();
+        }
+    }
+
+    /// Called when a page of the open channel's posts has been merged in.
+    pub fn unread_posts_in(&mut self) {
+        self.unread_state.posts_in();
+        self.settle_line();
+    }
+
+    fn settle_line(&mut self) {
+        let me = self.my_id().to_string();
+        let shown = channel_posts(&self.posts);
+        if self.unread_state.settle(&shown, &me) {
+            self.row_heights.clear();
+        }
+    }
+
+    /// Mark this message and all newer ones unread (the server decides which are newer). Shown when the answer comes.
+    pub fn mark_unread(&mut self, id: String) {
+        let me = self.my_id().to_string();
+        let Some(channel) = self.posts.iter().chain(self.thread.iter().flat_map(|t| t.posts.iter())).find(|p| p.id == id).map(|p| p.channel_id.clone()) else { return };
+        if me.is_empty() || safe_id(&id).is_err() || safe_id(&channel).is_err() || !self.unread_state.busy.insert(id.clone()) {
+            return;
+        }
+        self.cmd(Cmd::SetUnread { me, id, channel });
+    }
+
+    pub fn on_unread_result(&mut self, id: String, channel: String, result: Result<UnreadAt, String>) {
+        if !self.unread_state.busy.remove(&id) {
+            return; // not ours (a session that ended)
+        }
+        match result {
+            Ok(at) => self.on_unread_at(&channel, at, true),
+            Err(e) => self.status = format!("Could not mark the message unread: {}", clean_to(&e, 200)),
+        }
+    }
+
+    /// My read mark of `channel` moved back: badge, and for the open channel the line and the hold. `explicit`: I did it here, on this very
+    /// message (so my own message may be the first unread one).
+    pub fn on_unread_at(&mut self, channel: &str, at: UnreadAt, explicit: bool) {
+        if !self.channels.iter().any(|c| c.id == channel) {
+            return; // another team, or a channel we do not know
+        }
+        let total = self.channels.iter().find(|c| c.id == channel).map_or(0, |c| c.total_msg_count);
+        self.unread.insert(channel.to_string(), (total.saturating_sub(at.msg_count).max(1), at.mention_count.max(0)));
+        if self.current.as_deref() == Some(channel) && at.last_viewed_at > 0 {
+            let st = &mut self.unread_state;
+            let mine = explicit || st.line.is_some_and(|l| l.boundary == at.last_viewed_at && l.mine); // the echo of my own click keeps it
+            st.line = Some(Line { boundary: at.last_viewed_at, mine });
+            st.wait = false; // a late answer to the open must not replace this
+            st.hold = true;
+            st.scroll = false;
+            self.row_heights.clear();
+        }
+    }
+
+    /// Mark the channel read, unless I marked it unread and have not left it.
+    pub fn auto_read(&mut self, channel: &str) {
+        if self.unread_state.hold && self.current.as_deref() == Some(channel) {
+            return;
+        }
+        self.cmd(Cmd::Read(channel.to_string()));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn post(id: &str, user: &str, at: i64) -> Post {
+        serde_json::from_value(serde_json::json!({"id": id, "user_id": user, "channel_id": "c", "message": id, "create_at": at})).unwrap()
+    }
+    fn index(posts: &[Post], boundary: i64, mine: bool) -> Option<usize> {
+        line_index(&posts.iter().collect::<Vec<_>>(), "me", boundary, mine)
+    }
+
+    #[test]
+    fn the_line_goes_before_the_first_message_of_someone_else_after_the_read_mark() {
+        let posts = [post("a", "u", 10), post("b", "me", 20), post("c", "u", 30), post("d", "u", 40)];
+        assert_eq!(index(&posts, 25, false), Some(2));
+        assert_eq!(index(&posts, 30, false), Some(3)); // the mark is the time of the last message seen
+        assert_eq!(index(&posts, 5, false), Some(0)); // all unread
+    }
+
+    #[test]
+    fn no_unread_means_no_line() {
+        let posts = [post("a", "u", 10), post("b", "u", 20)];
+        assert_eq!(index(&posts, 20, false), None);
+        assert_eq!(index(&posts, 999, false), None); // a mark ahead of every post (clock skew): nothing is unread
+        assert_eq!(index(&[], 5, false), None);
+        assert_eq!(index(&posts, 0, false), None); // never viewed
+        assert_eq!(index(&posts, -3, false), None);
+    }
+
+    #[test]
+    fn my_own_and_system_posts_are_not_unread() {
+        let mut sys = post("s", "u", 30);
+        sys.kind = "system_join_channel".into();
+        let posts = [post("a", "me", 30), sys, post("c", "me", 40)];
+        assert_eq!(index(&posts, 5, false), None);
+        // but a message I marked unread myself is the start
+        assert_eq!(index(&posts, 29, true), Some(0));
+        assert_eq!(index(&posts, 30, true), Some(2)); // the system notice is still skipped
+    }
+
+    #[test]
+    fn when_the_page_does_not_reach_the_mark_the_line_is_at_the_top() {
+        let posts = [post("a", "u", 500), post("b", "u", 600)];
+        assert_eq!(index(&posts, 100, false), Some(0)); // older unread messages may exist above: "Load earlier" is there
+    }
+
+    fn open(prev: Option<i64>, posts: &[Post]) -> UnreadState {
+        let mut st = UnreadState::default();
+        st.reset(true);
+        st.viewed(prev);
+        st.posts_in();
+        st.settle(&posts.iter().collect::<Vec<_>>(), "me");
+        st
+    }
+
+    #[test]
+    fn the_line_settles_when_the_read_answer_and_the_posts_are_in() {
+        let posts = [post("a", "u", 10), post("b", "u", 30)];
+        let mut st = open(Some(20), &posts);
+        assert_eq!(st.line, Some(Line { boundary: 20, mine: false }));
+        assert!(st.scroll);
+        // a later read answer (from a resync) does not move it
+        st.viewed(Some(500));
+        assert_eq!(st.line.map(|l| l.boundary), Some(20));
+    }
+
+    #[test]
+    fn nothing_unread_at_open_never_shows_a_line_later() {
+        let mut st = open(Some(10), &[post("a", "u", 10)]);
+        assert!(st.line.is_none());
+        st.viewed(Some(5));
+        st.posts_in();
+        assert!(!st.settle(&[&post("b", "u", 50)], "me"));
+        assert!(st.line.is_none());
+    }
+
+    #[test]
+    fn a_missing_or_late_read_answer_gives_no_line() {
+        assert!(open(None, &[post("a", "u", 10)]).line.is_none());
+        // posts first and no answer: give up, and a later answer (a resync) does not make a line from "just now"
+        let mut st = UnreadState::default();
+        st.reset(true);
+        st.posts_in();
+        st.viewed(Some(1));
+        assert!(!st.settle(&[&post("a", "u", 10)], "me"));
+        assert!(st.line.is_none());
+    }
+}
