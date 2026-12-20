@@ -192,3 +192,31 @@ Beads in brackets. Gains are estimates from the numbers above.
 - Settings tabs other than the first, Admin pages other than the first; dialogs with their data from a real server.
 - The pool latency test is not committed (the pool is private to `worker.rs`); the splash's maximum duration; Linux and Windows; slower machines (scale the numbers by an unknown factor).
 - Builds with other release profile options (the first audit measured them: strip -18 percent, thin LTO -26, fat LTO -34, no frame gain).
+
+## Fixes round 2 (2026-12-20, branch `fix/perf-p1-round2`)
+
+Measured in `--release` on the same machine in the same sitting (load average 10-12, so about 30 percent noise), before = `next` at 9cbe11b, after = this branch.
+Commands: `perf_cold_rows perf_resize perf_thread perf_state_growth perf_composer` (see `docs/audits/README.md`).
+
+| Finding | Before | After |
+|---|---|---|
+| 1. Cold first frame, 500 posts (`perf_cold_rows`, `perf_resize`) | 30 / 17.9 ms | 7.5 / 4.2 ms |
+| Cold first frame, 2 000 posts | 64 / 61 ms | 4.7 / 4.6 ms |
+| Cold first frame, 10 000 posts | 299 ms | 6.8 ms |
+| Thread first frame, 200 / 1 000 / 3 000 replies | 6.6 / 27.0 / 78.3 ms | 2.4 / 2.3 / 2.8 ms |
+| Rows laid out in the first frame (all passes) | all loaded (500 to 10 000) | 14 |
+| Window drag, 10 000 posts, max frame | 13.3 ms | 1.4 ms |
+| 2. egui temp entries after 200 channels of 500 posts (`perf_state_growth`) | 140 900 (RSS +47 MB over the run) | 801 (RSS +1 MB) |
+| 3. Repaint delay while an upload runs (`perf_composer`) | 0 ns (display rate) | 66 ms |
+| 4. Posts held after "Load earlier" | unbounded | stops at 3 000 (a note replaces the button) |
+
+How: unmeasured rows get an estimated height (`rowcache::estimate`, leaning low) so they are culled like measured ones; a list whose rows were never measured and that sticks to the bottom
+lays out a window at the bottom of the estimated content (`rowcache::bottom_window`), so the newest posts come first; a pending jump to the unread line forces that row to be laid out.
+The first frame's budgets (500 under 16 ms, 2 000 under 20 ms, 10 000 under 40 ms, thread of 1 000 under 16 ms) all pass. The per-post flags (bar focus, more menu, fold, code-block copy)
+are written only while true. Regression tests (not ignored): `cold_channel_lays_out_only_the_newest_rows`, `cold_thread_lays_out_only_the_newest_replies`,
+`cold_channel_still_jumps_to_the_unread_line`, `drawing_posts_leaves_no_per_post_state_in_egui_memory`, `an_uploading_card_repaints_at_most_every_60_ms`, `load_earlier_stops_at_the_history_cap`.
+
+Not fixed or not verified: mtl-m7zf (switcher cache) and mtl-kom4 (priority lane) were not done. A code block's scroll area and text box and a table's grid keep one small egui entry each per block
+viewed (egui private types; 801 entries after 200 channels). Scrolling up through never-measured rows draws their real height one frame after the estimate, and the `Anchor` puts the view back one
+frame later (as it already did after a resize): a one-frame shift of a few points is possible and was not measured on a real window. The estimate leans low, so the scroll bar is shorter than the
+real content until rows are visited. Demo screenshots of `main` and `thread` are byte-identical before and after. Real window (GPU, vsync) not measured.
