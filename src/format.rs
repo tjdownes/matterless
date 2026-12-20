@@ -183,12 +183,25 @@ fn active_in(kind: Kind, c: &[char], s: usize, e: usize) -> bool {
     }
 }
 
+/// A one-character marker counts only where emphasis could start or end: not inside a word (`snake_case`), not alone between spaces
+/// (`a * b`), and not as part of a longer run (`**`).
+fn emphasis_like(c: &[char], i: usize, m: &str) -> bool {
+    if m.chars().count() > 1 {
+        return true;
+    }
+    let ch = m.chars().next().unwrap_or(' ');
+    let (prev, next) = (i.checked_sub(1).map(|p| c[p]), c.get(i + 1).copied());
+    let word = |x: Option<char>| x.is_some_and(|x| x.is_alphanumeric());
+    let space = |x: Option<char>| x.is_none_or(|x| x.is_whitespace());
+    !(word(prev) && word(next)) && !(space(prev) && space(next)) && prev != Some(ch) && next != Some(ch)
+}
+
 /// How many markers (not overlapping) stand in `from..to`.
 fn count_markers(c: &[char], from: usize, to: usize, m: &str) -> usize {
     let ml = m.chars().count();
     let (mut i, mut n) = (from, 0);
     while i < to {
-        if starts_with(c, i, m) {
+        if starts_with(c, i, m) && emphasis_like(c, i, m) {
             n += 1;
             i += ml;
         } else {
@@ -527,6 +540,15 @@ mod tests {
         assert_eq!(run(Kind::Italic, "un*bel*ievable", (3, 6)).0, "unbelievable");
         assert_eq!(run(Kind::Italic, "**bold**", (2, 6)).0, "**_bold_**", "the stars of a bold are not an italic");
         assert_eq!(run(Kind::Italic, "x", (1, 1)).0, "x__");
+    }
+
+    #[test]
+    fn italic_is_not_active_in_identifiers_or_between_spaces() {
+        assert!(!active(Kind::Italic, "snake_case_name", (7, 7)));
+        assert!(!active(Kind::Italic, "a * b * c", (5, 5)));
+        assert!(!active(Kind::Italic, "**bold** text", (4, 4)));
+        assert!(active(Kind::Italic, "an _italic_ word", (6, 6)));
+        assert!(active(Kind::Italic, "an *italic* word", (6, 6)));
     }
 
     #[test]
