@@ -114,7 +114,15 @@ fn create_new(path: &Path) -> io::Result<std::fs::File> {
 
 /// Write a file into `dir` under a safe, unused name and return its path. The content goes to a temporary file first (a failure leaves
 /// nothing behind), then takes its name by `create_new` (an existing file, or a link, is never replaced) and a rename.
+#[cfg(test)]
 pub fn save_file(dir: &Path, make_dir: bool, raw_name: &str, fill: impl FnOnce(&mut std::fs::File) -> io::Result<()>) -> io::Result<PathBuf> {
+    save_with(dir, make_dir, raw_name, false, fill).map(|(p, _)| p)
+}
+
+/// `save_file` that also marks the file as downloaded (macOS quarantine) on the temporary file, so the flag is there the moment the name
+/// exists. Returns whether the flag is set (always true off macOS). With `need_flag` a failure to set it is an error and nothing is kept:
+/// a file that is about to be opened must carry it.
+pub fn save_with(dir: &Path, make_dir: bool, raw_name: &str, need_flag: bool, fill: impl FnOnce(&mut std::fs::File) -> io::Result<()>) -> io::Result<(PathBuf, bool)> {
     if make_dir {
         std::fs::create_dir_all(dir)?; // only the Downloads folder: the private open folder is never recreated (it may have been removed at sign-out)
     }
@@ -128,15 +136,17 @@ pub fn save_file(dir: &Path, make_dir: bool, raw_name: &str, fill: impl FnOnce(&
         let _ = std::fs::remove_file(&tmp);
         return Err(e);
     }
+    let flagged = quarantine(&tmp);
+    if need_flag && !flagged {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(io::Error::other("could not mark the file as downloaded, so it is not opened from here (Save it instead)"));
+    }
     for n in 0..1000 {
         let dest = dir.join(candidate(&name, n));
         match create_new(&dest) {
             Ok(_) => {
                 return match std::fs::rename(&tmp, &dest) {
-                    Ok(()) => {
-                        quarantine(&dest);
-                        Ok(dest)
-                    }
+                    Ok(()) => Ok((dest, flagged)),
                     Err(e) => {
                         let _ = std::fs::remove_file(&tmp);
                         let _ = std::fs::remove_file(&dest);
@@ -160,13 +170,19 @@ pub fn quarantine_value(unix_secs: u64) -> String {
     format!("0081;{unix_secs:x};Matterless;")
 }
 
-/// Mark a saved file as downloaded from the internet, so macOS Gatekeeper checks it before it runs (best effort: a failure is ignored).
-/// Only on macOS. The program is called by its absolute path and the file name is a separate argument.
-fn quarantine(path: &Path) {
-    if cfg!(target_os = "macos") {
-        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-        let _ = std::process::Command::new("/usr/bin/xattr").arg("-w").arg("com.apple.quarantine").arg(quarantine_value(now)).arg(path).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status();
+/// Did the `xattr` run succeed? Only a started program that exited with 0 counts.
+fn flag_set(run: io::Result<std::process::ExitStatus>) -> bool {
+    run.is_ok_and(|s| s.success())
+}
+
+/// Mark a file as downloaded from the internet, so macOS Gatekeeper checks it before it runs; true when it is set (always true off macOS).
+/// The program is called by its absolute path and the file name is a separate argument (no `libc` or `xattr` crate is a direct dependency).
+fn quarantine(path: &Path) -> bool {
+    if !cfg!(target_os = "macos") {
+        return true;
     }
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    flag_set(std::process::Command::new("/usr/bin/xattr").arg("-w").arg("com.apple.quarantine").arg(quarantine_value(now)).arg(path).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status())
 }
 
 /// Where "Save" puts files.
@@ -290,11 +306,11 @@ pub fn reveal(path: &Path) -> io::Result<()> {
 }
 
 /// Download a file into `dir` (`None`: the Downloads folder) under a safe name; the path it got.
-pub fn download(c: &Client, id: &str, raw_name: &str, dir: Option<&Path>) -> Result<PathBuf, String> {
+pub fn download(c: &Client, id: &str, raw_name: &str, dir: Option<&Path>, open: bool) -> Result<(PathBuf, bool), String> {
     safe_id(id).map_err(|e| e.to_string())?;
     let make = dir.is_none();
     let dir = dir.map(Path::to_path_buf).or_else(downloads_dir).ok_or("there is no Downloads folder")?;
-    save_file(&dir, make, raw_name, |f| c.download_to(id, MAX_SAVE, f).map(|_| ()).map_err(|e| io::Error::other(e.to_string()))).map_err(|e| e.to_string())
+    save_with(&dir, make, raw_name, open, |f| c.download_to(id, MAX_SAVE, f).map(|_| ()).map_err(|e| io::Error::other(e.to_string()))).map_err(|e| e.to_string())
 }
 
 /// One file of the channel list; every text is already bounded.
@@ -489,18 +505,21 @@ impl App {
         self.cmd(Cmd::SaveFile { id: id.to_string(), name: raw_name.chars().take(300).collect(), dir, open, life: self.fl.life });
     }
 
-    pub fn on_saved(&mut self, id: String, life: u64, name: String, open: bool, result: Result<PathBuf, String>) {
+    pub fn on_saved(&mut self, id: String, life: u64, name: String, open: bool, result: Result<(PathBuf, bool), String>) {
         if life != self.fl.life || !self.fl.busy.remove(&id) {
             return; // not ours (a session that ended)
         }
         let shown = clean_to(&name, NAME_CHARS);
         match result {
             Err(e) => self.note(format!("Could not {} {shown}: {}", if open { "open" } else { "save" }, clean_to(&e, 200)), None),
-            Ok(p) if open => match open_with_system(&p) {
+            Ok((p, _)) if open => match open_with_system(&p) {
                 Ok(()) => self.note(format!("Opened {shown}"), None),
                 Err(e) => self.note(format!("Could not open {shown}: {}", clean_to(&e.to_string(), 200)), None),
             },
-            Ok(p) => self.note(format!("Saved to {}", clean_to(&p.display().to_string(), 300)), Some(p)),
+            Ok((p, flagged)) => {
+                let warn = if flagged { "" } else { " (could not mark it as downloaded: do not open it unless you trust it)" };
+                self.note(format!("Saved to {}{warn}", clean_to(&p.display().to_string(), 300)), Some(p));
+            }
         }
     }
 
@@ -648,6 +667,25 @@ mod tests {
         let d = std::env::temp_dir().join(format!("matterless-test-{}-{:?}", std::process::id(), std::thread::current().id()));
         let _ = std::fs::remove_dir_all(&d);
         d
+    }
+
+    #[test]
+    fn only_a_clean_exit_counts_as_the_flag_being_set() {
+        use std::os::unix::process::ExitStatusExt;
+        assert!(flag_set(Ok(std::process::ExitStatus::from_raw(0))));
+        assert!(!flag_set(Ok(std::process::ExitStatus::from_raw(1 << 8))));
+        assert!(!flag_set(Err(io::Error::other("no such program"))));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_file_that_must_open_is_flagged_before_it_has_its_name() {
+        let d = std::env::temp_dir().join(format!("matterless-q-test-{}", std::process::id()));
+        let (p, flagged) = save_with(&d, true, "q.txt", true, |f| f.write_all(b"x")).unwrap();
+        assert!(flagged);
+        let out = std::process::Command::new("/usr/bin/xattr").arg("-p").arg("com.apple.quarantine").arg(&p).output().unwrap();
+        assert!(String::from_utf8_lossy(&out.stdout).starts_with("0081;"));
+        std::fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]
