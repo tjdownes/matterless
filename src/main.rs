@@ -4203,7 +4203,7 @@ impl App {
     /// Files chosen in the picker or made from a pasted picture arrive here (spec 058).
     fn drain_attach(&mut self) {
         while let Ok(d) = self.attach_rx.try_recv() {
-            if !d.ours && d.epoch == self.attach_gen {
+            if d.picker && d.epoch == self.attach_gen {
                 self.pickers = self.pickers.saturating_sub(1);
             }
             let paths = match d.result {
@@ -5484,12 +5484,12 @@ impl App {
             if focus.is_none() || in_thread || focus == self.box_ids[0] {
                 let files = attach::clipboard_files();
                 if !files.is_empty() {
-                    ui.input_mut(|i| i.events.retain(|e| !matches!(e, egui::Event::Paste(_))));
+                    ui.input_mut(|i| i.events.retain(|e| !matches!(e, egui::Event::Paste(_) | egui::Event::PasteImage(_))));
                     let dest = match (&self.thread, in_thread) {
                         (Some(th), true) => Dest::Thread(th.root.clone(), th.channel.clone()),
                         _ => Dest::Channel(self.current.clone().unwrap_or_default()),
                     };
-                    let _ = self.attach_tx.send(attach::Done { dest, epoch: self.attach_gen, result: Ok(files), ours: false });
+                    let _ = self.attach_tx.send(attach::Done { dest, epoch: self.attach_gen, result: Ok(files), ours: false, picker: false });
                     ui.ctx().request_repaint();
                 }
             }

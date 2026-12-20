@@ -102,6 +102,8 @@ pub struct Done {
     pub result: Result<Vec<PathBuf>, String>,
     /// Files made by us (pasted images): deleted again when nobody takes them.
     pub ours: bool,
+    /// Answer of an open file picker (a modal that is counted until this arrives); false for pastes, which never counted.
+    pub picker: bool,
 }
 
 /// Images larger than this many pixels are refused before anything is encoded (a decompression-bomb guard for the clipboard).
@@ -279,21 +281,23 @@ pub fn pick(ctx: &egui::Context, tx: &Sender<Done>, dest: Dest, epoch: u64) {
     std::thread::spawn(move || {
         // an answer is always sent, even if the dialog panics: the window counts open pickers
         let files = std::panic::catch_unwind(|| rfd::FileDialog::new().set_title("Attach files").pick_files()).ok().flatten().unwrap_or_default();
-        let _ = tx.send(Done { dest, epoch, result: Ok(files), ours: false });
+        let _ = tx.send(Done { dest, epoch, result: Ok(files), ours: false, picker: true });
         ctx.request_repaint();
     });
 }
 
-/// The files on the clipboard (copied in Finder or Explorer): absolute paths only, and at most one more than a message may carry (so the
-/// surplus is reported by `add`) before the disk is touched. Empty when there are none, and always elsewhere than macOS and Windows.
+/// The files on the clipboard (copied in Finder): absolute paths only, and at most one more than a message may carry (so the surplus is
+/// reported by `add`) before the disk is touched. Empty when there are none, and always elsewhere than macOS (Explorer sends no text, so
+/// no paste event arrives there).
 pub fn clipboard_files() -> Vec<PathBuf> {
-    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    #[cfg(target_os = "macos")]
     if let Ok(list) = arboard::Clipboard::new().and_then(|mut c| c.get().file_list()) {
         return only_absolute(list);
     }
     vec![]
 }
 
+#[cfg(any(target_os = "macos", test))]
 fn only_absolute(list: Vec<PathBuf>) -> Vec<PathBuf> {
     list.into_iter().filter(|p| p.is_absolute()).take(MAX_ATTACH + 1).collect()
 }
@@ -316,7 +320,7 @@ pub fn paste(ctx: &egui::Context, tx: &Sender<Done>, dest: Dest, epoch: u64, img
                 save_png(&dir, &png, &stamp).map_err(|e| format!("Could not save the picture: {e}"))
             })
         };
-        let _ = tx.send(Done { dest, epoch, result: result.map(|p| vec![p]), ours: true });
+        let _ = tx.send(Done { dest, epoch, result: result.map(|p| vec![p]), ours: true, picker: false });
         ctx.request_repaint();
     });
 }
@@ -328,7 +332,7 @@ mod tests {
     #[test]
     fn clipboard_paths_are_absolute_and_capped() {
         let mut l: Vec<PathBuf> = vec!["relative.png".into(), "".into()];
-        l.extend((0..9).map(|n| PathBuf::from(format!("/tmp/f{n}"))));
+        l.extend((0..9).map(|n| std::env::temp_dir().join(format!("f{n}"))));
         let r = only_absolute(l);
         assert_eq!(r.len(), MAX_ATTACH + 1);
         assert!(r.iter().all(|p| p.is_absolute()));
