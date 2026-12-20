@@ -237,14 +237,17 @@ fn sweep(dir: &Path, folders: bool, max_age: std::time::Duration, uid: Option<u3
     n
 }
 
-/// At startup: remove open folders in the temp folder and half-written downloads in Downloads that are over a day old.
+/// An opened copy that a crashed run left behind is removed after this long (it may hold a file the user only meant to look at).
+pub(crate) const OPEN_COPY_MAX_AGE: std::time::Duration = std::time::Duration::from_secs(3600);
+
+/// At startup: remove open folders in the temp folder that are over an hour old and half-written downloads in Downloads over a day old.
 pub fn sweep_stale() {
     let day = std::time::Duration::from_secs(24 * 3600);
     #[cfg(unix)]
     let uid = dirs::home_dir().and_then(|h| std::fs::metadata(h).ok()).map(|m| std::os::unix::fs::MetadataExt::uid(&m));
     #[cfg(not(unix))]
     let uid = None;
-    sweep(&std::env::temp_dir(), true, day, uid);
+    sweep(&std::env::temp_dir(), true, OPEN_COPY_MAX_AGE, uid);
     if let Some(d) = downloads_dir() {
         sweep(&d, false, day, uid);
     }
@@ -470,11 +473,21 @@ impl App {
         }
     }
 
+    /// Is this file attached to a burn-on-read post that is on screen (the channel or the thread)? Such files are view only: no Save, no
+    /// Open, so no copy of one is ever written to Downloads or to the open folder.
+    pub fn is_burn_file(&self, id: &str) -> bool {
+        self.posts.iter().chain(self.thread.iter().flat_map(|t| t.posts.iter())).any(|p| crate::priority::is_burn(p) && p.metadata.files.iter().any(|f| f.id == id))
+    }
+
     /// Save a file to Downloads (`open` false) or put it in the private folder and open it with the system (`open` true, only for the
     /// allow-listed types).
     pub fn file_action(&mut self, id: &str, raw_name: &str, open: bool) {
         let name = clean_to(raw_name, NAME_CHARS);
         if safe_id(id).is_err() {
+            return;
+        }
+        if self.is_burn_file(id) {
+            self.note(format!("{name} is in a burn-on-read message: it can only be viewed here."), None);
             return;
         }
         if self.fl.busy.contains(id) {
