@@ -17,7 +17,10 @@ pub fn announce(ui: &mut egui::Ui, text: &str) {
         return;
     }
     let rect = egui::Rect::from_min_size(ui.max_rect().left_top(), egui::vec2(1.0, 1.0));
-    let r = ui.put(rect, egui::Label::new(egui::RichText::new(text).size(1.0).color(Color32::TRANSPARENT)).selectable(false));
+    // a child Ui, not `ui.put`: nothing is allocated in the parent, so the layout cannot move
+    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+    let label = egui::Label::new(egui::RichText::new(text).size(1.0).color(Color32::TRANSPARENT)).selectable(false).wrap_mode(egui::TextWrapMode::Extend);
+    let r = child.add(label);
     live(&r, ui.ctx(), egui::accesskit::Live::Polite);
 }
 
@@ -121,6 +124,36 @@ mod tests {
             }
         }
         assert!(failed.is_empty(), "contrast below WCAG AA:\n{}", failed.join("\n"));
+    }
+
+    #[test]
+    fn announcing_never_moves_the_layout() {
+        let ctx = egui::Context::default();
+        let run = |text: &str| {
+            let mut ys = vec![];
+            for _ in 0..3 {
+                let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(400.0, 300.0))), ..Default::default() };
+                ys.clear();
+                let mut out = ctx.run_ui(input, |ui| {
+                    ys.push(ui.label("first").rect.top());
+                    announce(ui, text);
+                    ys.push(ui.label("second").rect.top());
+                    ys.push(ui.cursor().top());
+                });
+                out.textures_delta.clear();
+            }
+            ys
+        };
+        let without = run("");
+        assert_eq!(without, run("Alice: a fairly long message that must not wrap into a tall column"));
+        assert_eq!(without, run(""));
+    }
+
+    #[test]
+    fn accent_is_a_visible_focus_ring_on_the_panel() {
+        for p in [&DARK, &LIGHT] {
+            assert!(contrast(p.accent, p.panel) >= 3.0 && contrast(p.accent, p.ground) >= 3.0);
+        }
     }
 
     #[test]
