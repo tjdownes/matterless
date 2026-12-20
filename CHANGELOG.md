@@ -4,6 +4,9 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+- **Sidebar top icons centred**: the four icons under the team name are centred in the sidebar width (they were packed to the left).
+
+
 ### Direct Messages window (spec 069, beads mtl-yab0.1 to .3, part)
 - New **Direct Messages** window to start a conversation with anyone: search people (active accounts of the team, at most 50), recent conversations when the box is empty, pick one person for a direct message or 2 to 7 for a group message, **Go**. It opens from a **+** on the *Direct messages* sidebar title (also in categories mode), **Cmd+Shift+K** (on Windows and Linux only while no text box has the focus, because Ctrl+Shift+K is the link button there), the quick switcher's new **Create a direct message...** row, and the Browse channels window, whose "New group message" tab it replaces. Answers to older searches are dropped by request number; names are cleaned and the search text is cut to 64 characters. Not tested against a live server.
 - The channel **Details** member list opens a person's profile card (with its **Message** button) when you click a name. Still to do for the card: local time, last seen, Add to channel.
