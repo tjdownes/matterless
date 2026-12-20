@@ -4,6 +4,10 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+### Added (message formatting parity, spec 048)
+- Long messages (over 700 characters or 15 lines) fold behind **Show more** / **Show less**; the state lasts for the session.
+- Quotes or lists nested more than 8 deep, and tables over 300 cells or 20 columns, are shown as plain code text instead of being laid out, so a hostile message cannot freeze the window. Tables, task lists, strikethrough and code blocks with a Copy button were already drawn by the viewer; they now have tests. No new dependency (syntax highlighting stays the viewer's built-in one).
+
 ### Added (settings and light theme)
 - Settings window (button next to Alerts at the bottom of the sidebar, or Cmd/Ctrl+,): Display (dark, light or follow system theme; 12-hour, 24-hour or follow-system clock; standard or compact message spacing; time on every message) and Notifications (an app-wide mode and an optional sound). Saved in the config file; older config files still load.
 - The app-wide mode sits on top of the account and per-channel notification rules: "As my account is set" changes nothing, "All messages" also notifies for ordinary messages but never in a muted channel, in a channel whose own level you set, or for your own posts, and "Nothing" silences desktop notifications everywhere (unread badges are unaffected).
