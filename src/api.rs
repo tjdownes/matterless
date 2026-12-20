@@ -383,6 +383,11 @@ pub fn is_client_error(e: &(dyn Error + 'static)) -> bool {
     matches!(e.downcast_ref::<ureq::Error>(), Some(ureq::Error::StatusCode(s)) if (400..500).contains(s) && !matches!(s, 401 | 403 | 408 | 429))
 }
 
+/// True when the server could not be reached at all (no route, DNS, refused, timed out).
+pub fn is_unreachable(e: &(dyn Error + 'static)) -> bool {
+    matches!(e.downcast_ref::<ureq::Error>(), Some(ureq::Error::Io(_) | ureq::Error::Timeout(_) | ureq::Error::HostNotFound | ureq::Error::ConnectionFailed))
+}
+
 /// True when the error is an HTTP 401 (bad or expired credentials).
 pub fn is_unauthorized(e: &(dyn Error + 'static)) -> bool {
     matches!(e.downcast_ref::<ureq::Error>(), Some(ureq::Error::StatusCode(401)))

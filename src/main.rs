@@ -306,6 +306,9 @@ struct App {
     logged_in: bool,
     /// Start-up phase: the splash instead of the login form while a saved sign-in is restored (spec 068).
     boot: boot::Boot,
+    /// Number of the newest sign-in attempt, and of the one whose events the worker is delivering now (`Evt::Attempt`).
+    sign_gen: u64,
+    seen_gen: u64,
     /// `mattermost://` links from outside the app (macOS Apple event), and the latest one that waits for a signed-in app.
     ext_rx: Receiver<String>,
     ext_pending: extlink::Pending,
@@ -701,6 +704,8 @@ impl App {
             pass: String::new(),
             mfa: String::new(),
             logged_in: false,
+            sign_gen: 0,
+            seen_gen: 0,
             boot: boot::Boot::new(cfg.stay_signed_in && !cfg.server.is_empty() && store::storage() != store::Storage::Off),
             ext_rx,
             ext_pending: Default::default(),
@@ -2171,8 +2176,8 @@ impl App {
             if !self.logged_in && !matches!(e, Evt::Me(_) | Evt::Teams(_) | Evt::Err(_) | Evt::ResumeFailed { .. } | Evt::Stored(_)) {
                 continue;
             }
-            // an answer to a sign-in the user gave up on ("Use a different account") is dropped: `busy` is off then
-            if !self.logged_in && !self.busy && matches!(e, Evt::Me(_) | Evt::Teams(_)) {
+            // events of a sign-in the user gave up on or replaced ("Use a different account", a new login) are dropped
+            if matches!(e, Evt::Me(_) | Evt::Teams(_) | Evt::Session { .. } | Evt::ResumeFailed { .. } | Evt::Err(_)) && !self.logged_in && !boot::accept(self.seen_gen, self.sign_gen) {
                 continue;
             }
             match e {
@@ -2192,6 +2197,7 @@ impl App {
                     self.claim_recent_searches();
                     self.restore_drafts(); // before the first channel opens: it takes its draft from here
                 }
+                Evt::Attempt(g) => self.seen_gen = g,
                 Evt::Stored(r) => {
                     if self.boot.phase() != boot::Phase::Restoring {
                         continue; // the user already chose the form
@@ -2202,7 +2208,8 @@ impl App {
                             self.status = "signing in…".into();
                             self.use_token = pat;
                             self.token_login = pat;
-                            self.cmd(Cmd::Resume { url: self.url.clone(), token, pat });
+                            let attempt = self.next_gen();
+                            self.cmd(Cmd::Resume { url: self.url.clone(), token, pat, attempt });
                         }
                         Ok(None) => self.boot.stored(false),
                         Err(e) => {
@@ -2211,7 +2218,7 @@ impl App {
                         }
                     }
                 }
-                Evt::ResumeFailed { url, error, expired, pat } => {
+                Evt::ResumeFailed { url, error, expired, pat, unreachable } => {
                     self.busy = false;
                     self.boot.failed();
                     if expired && pat {
@@ -2221,7 +2228,9 @@ impl App {
                     } else if expired {
                         self.status = store::token_clear(&url).err().unwrap_or_else(|| "Your session expired. Please log in again.".into());
                     } else {
-                        self.status = format!("Could not reach {}: {error}", boot_host(&url)); // the saved sign-in is kept
+                        // the saved sign-in is kept
+                        let what = if unreachable { "reach" } else { "sign in to" };
+                        self.status = format!("Could not {what} {}: {error}", boot_host(&url));
                     }
                 }
                 Evt::SendFailed { channel, root, msg, files, error } => {
@@ -2829,6 +2838,20 @@ impl App {
         self.flush_lookups();
     }
 
+    fn next_gen(&mut self) -> u64 {
+        self.sign_gen += 1;
+        worker::set_gen(self.sign_gen);
+        self.sign_gen
+    }
+
+    /// A restore the user left or that took too long: its late answers are dropped, a session it started is stopped (the saved token is kept).
+    fn give_up_restore(&mut self, status: String) {
+        self.next_gen();
+        self.busy = false;
+        self.status = status;
+        self.cmd(Cmd::Abandon);
+    }
+
     /// Shown instead of the login form while a saved sign-in is restored, and until the first channel list arrives.
     fn splash_screen(&mut self, ui: &mut egui::Ui) {
         let host = boot_host(&self.url);
@@ -2854,9 +2877,8 @@ impl App {
         // the link appears and the loading wait ends by the clock, not by input
         ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
         if cancel {
-            self.busy = false;
-            self.status.clear();
             self.boot.cancel();
+            self.give_up_restore(String::new());
         }
     }
 
@@ -2907,10 +2929,12 @@ impl App {
                             self.token_login = self.use_token;
                             if self.use_token {
                                 let token = std::mem::take(&mut self.pat);
-                                self.cmd(Cmd::LoginToken { url: self.url.clone(), token });
+                                let attempt = self.next_gen();
+                                self.cmd(Cmd::LoginToken { url: self.url.clone(), token, attempt });
                             } else {
                                 let (pass, mfa) = (std::mem::take(&mut self.pass), std::mem::take(&mut self.mfa));
-                                self.cmd(Cmd::Login { url: self.url.clone(), user: self.user.clone(), pass, mfa });
+                                let attempt = self.next_gen();
+                                self.cmd(Cmd::Login { url: self.url.clone(), user: self.user.clone(), pass, mfa, attempt });
                             }
                         }
                         ui.add_space(4.0);
@@ -3030,7 +3054,9 @@ impl App {
         if (ui.ctx().zoom_factor() - self.settings.text_size.zoom()).abs() > 1e-3 {
             ui.ctx().set_zoom_factor(self.settings.text_size.zoom());
         }
-        self.boot.tick(self.now);
+        if self.boot.tick(self.now) {
+            self.give_up_restore(format!("Could not reach {}: no answer.", boot_host(&self.url)));
+        }
         if self.boot.splash() {
             return self.splash_screen(ui);
         }
