@@ -516,6 +516,7 @@ fn start_inner(c: Client, pat: bool, sess: &mut Option<Session>, out: &Out) -> R
     })?;
     out.send(Evt::Me(me));
     out.send(Evt::Teams(c.teams()?));
+    embeds::set_no_proxy(c.no_image_proxy());
     let stop = Arc::new(AtomicBool::new(false));
     let (c2, o2, s2) = (c.clone(), out.clone(), stop.clone());
     thread::spawn(move || {
