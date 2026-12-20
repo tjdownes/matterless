@@ -4,6 +4,9 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+### Added (logo in the app, About)
+- The window uses the matterless icon and the login screen shows the logo. **About** (top of the sidebar, or the link on the login screen) shows the version, licence notice, third-party notices and the source address.
+
 ### Added (logo)
 - Logo assets in `assets/logo/`: a dashed speech-bubble mark, wordmark (light and dark), one-colour mark, 1024 px app icon master, PNGs from 1024 to 16 px and a macOS `.icns`, with a README on the design, colours and licence. Not yet used by the app itself.
 
