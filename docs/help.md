@@ -175,7 +175,7 @@ If the live connection drops (your laptop slept, Wi-Fi changed, the server resta
 
 ## Not supported yet
 
-Sending and saving files, pictures that are only linked in message text, custom server emoji and the emoji picker in the message box, `@mention` highlighting, a notification for messages that arrived while you were offline (they do raise the unread badge), working live updates behind a web proxy (normal requests honour it, the live connection does not yet), a dock/taskbar badge, clicking a notification to open the channel, presence, multiple servers, a light theme, un-archiving or browsing archived channels, and adding or removing people in a channel. The plan is tracked in beads (`bd list`).
+Downloading and saving received files, an attach button or pasting an image to send one (dropping files works), files in thread replies, pictures that are only linked in message text, custom server emoji (and skin-tone emoji), `@mention` highlighting, `~channel` and `/command` completion, jumping to the exact message from a search result, a notification for messages that arrived while you were offline (they do raise the unread badge), working live updates behind a web proxy (normal requests honour it, the live connection does not yet), a dock/taskbar badge, clicking a notification to open the channel, custom status text, multiple servers, a light theme, un-archiving or browsing archived channels, adding or removing people in a channel, and video on systems other than macOS. The plan is tracked in beads (`bd list`).
 
 ## Troubleshooting
 
