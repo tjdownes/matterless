@@ -17,6 +17,7 @@ mod embeds;
 mod custom_emoji;
 mod demo;
 mod desktop;
+mod dm;
 mod emoji;
 mod extlink;
 mod categories;
@@ -437,6 +438,7 @@ struct App {
     logo: Option<egui::TextureHandle>,
     /// The browse / create channel / group message window (Ctrl/Cmd+Shift+L), and the leave / archive confirmation.
     chans: Option<ChanDlg>,
+    dm: Option<dm::DmDlg>,
     /// The channel details window, and the number of the last load asked for.
     details: Option<Details>,
     details_seq: u64,
@@ -690,6 +692,8 @@ struct Switcher {
 enum Hit {
     Chan(usize),
     Person(usize),
+    /// "Create a direct message": the typed text matched nobody.
+    NewDm,
 }
 
 /// The `PostView` of the message list and of the thread panel. A macro and not a method: the thread panel holds `&mut self.thread` while
@@ -818,6 +822,7 @@ impl App {
             about: false,
             logo,
             chans: None,
+            dm: None,
             details: None,
             details_seq: 0,
             chan_owed: false,
@@ -940,6 +945,7 @@ impl App {
         // `server` is empty if we are signed out before the session was fully established; fall back to the saved one.
         let server = if self.server.is_empty() { Config::load().server } else { self.server.clone() };
         self.logged_in = false;
+        self.dm = None;
         self.boot.sign_out();
         self.ext_pending.clear(); // a link that waited for the old session is not for the next one
         self.me = None;
@@ -1942,6 +1948,9 @@ impl App {
         let people: Vec<Me> = sw.people.iter().filter(|u| u.id != me && !has_dm(&u.id)).take(5).cloned().collect();
         let mut rows: Vec<Hit> = filter(&labels, &sw.query, 8).into_iter().map(Hit::Chan).collect();
         rows.extend((0..people.len()).map(Hit::Person));
+        if !q.is_empty() && people.is_empty() {
+            rows.push(Hit::NewDm);
+        }
 
         let (down, up, enter) = ui.input_mut(|i| {
             (i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown), i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp), i.consume_key(egui::Modifiers::NONE, egui::Key::Enter))
@@ -1970,6 +1979,7 @@ impl App {
                     let clicked = match h {
                         Hit::Chan(i) => sidebar_row(ui, &items[*i].0, items[*i].2, n == sw.sel, false, 0, RowFlags::default()).clicked(),
                         Hit::Person(i) => sidebar_row(ui, &people[*i].username, Glyph::Dot, n == sw.sel, false, 0, RowFlags::default()).clicked(),
+                        Hit::NewDm => sidebar_row(ui, "Create a direct message…", Glyph::Dot, n == sw.sel, false, 0, RowFlags::default()).clicked(),
                     };
                     if clicked {
                         chosen = Some(*h);
@@ -1986,6 +1996,9 @@ impl App {
             Some(Hit::Person(i)) => {
                 self.names.insert(people[i].id.clone(), people[i].username.clone());
                 self.cmd(Cmd::Dm(people[i].id.clone()));
+            }
+            Some(Hit::NewDm) => {
+                self.open_dm_with(q);
             }
             None if !resp.should_close() => self.switcher = Some(sw),
             None => {}
@@ -2756,7 +2769,6 @@ impl App {
                 Evt::Posted(p) => self.on_posted(p, None),
                 Evt::PostedLive(p, kind) => self.on_posted(p, Some(kind)),
                 Evt::People(q, users) => {
-                    self.on_people(&q, users.clone());
                     self.on_details_people(&q, users.clone());
                     if let Some(sw) = self.switcher.as_mut().filter(|sw| sw.asked == q) {
                         sw.people = users;
@@ -2880,6 +2892,8 @@ impl App {
                     }
                     self.open_channel(c.id);
                 }
+                Evt::DmPeople { seq, result } => self.on_dm_people(seq, result),
+                Evt::DmDone { seq, result } => self.on_dm_done(seq, result),
                 Evt::Names(ns) => self.names.extend(ns),
                 Evt::Err(e) => {
                     self.busy = false;
@@ -3160,6 +3174,10 @@ impl App {
         if !other_modal && self.switcher.is_none() && self.search.is_none() && !self.teams.is_empty() && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::L)) {
             self.open_chans();
         }
+        // (Ctrl+Shift+K is the message box's link button off the Mac: there it works only while no text box has the focus)
+        if !other_modal && self.switcher.is_none() && self.search.is_none() && (cfg!(target_os = "macos") || !ui.ctx().egui_wants_keyboard_input()) && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::K)) {
+            self.open_dm();
+        }
         if !other_modal && self.switcher.is_none() && self.search.is_none() && !self.teams.is_empty() && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::S)) {
             self.open_saved();
         }
@@ -3201,6 +3219,7 @@ impl App {
         let mut sign_out = false;
         let mut toggle_alerts = false;
         let mut open_chans = false;
+        let mut open_dm = false;
         let mut open_pinned = false;
         let mut open_files = false;
         let mut open_details = false;
@@ -3308,7 +3327,8 @@ impl App {
                         } else {
                             let folded = self.settings.fold_mask & bit != 0;
                             let mentions: i64 = list.iter().filter_map(|(_, c)| self.unread.get(&c.id)).map(|u| u.1).sum();
-                            let (r, t) = categories::cat_header_t(ui, title, folded, mentions);
+                            let (r, t, plus) = categories::cat_header_plus(ui, title, folded, mentions, (title == "Direct messages").then_some(categories::DM_PLUS));
+                            acts.open_dm |= plus;
                             open_t = t;
                             if r.on_hover_text("Click, or press Enter or Space, to fold or unfold").clicked() {
                                 fold_toggled = Some(bit);
@@ -3324,6 +3344,7 @@ impl App {
                 toggle_muted = acts.toggle_muted.or(toggle_muted.take());
                 open_notif = acts.open_notif.or(open_notif.take());
                 cat_act = acts.cat;
+                open_dm |= acts.open_dm;
             });
             if let Some(bit) = fold_toggled {
                 self.settings.fold_mask ^= bit;
@@ -4170,6 +4191,9 @@ impl App {
         self.team_confirm_ui(ui);
         self.show_picker(ui);
 
+        if open_dm {
+            self.open_dm();
+        }
         if open_chans {
             self.open_chans();
         }
@@ -4232,6 +4256,7 @@ impl App {
         self.search_ui(ui);
         self.about_ui(ui);
         self.chans_ui(ui);
+        self.dm_ui(ui);
         self.teams_ui(ui);
         self.details_ui(ui);
         self.files_ui(ui);

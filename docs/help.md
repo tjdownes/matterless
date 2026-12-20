@@ -149,6 +149,7 @@ Hover over a message and a small bar appears at its right: your **three most use
 - **Up** in an empty message box: edit your last message in this channel (a message that only has an attachment cannot be edited this way).
 - **Cmd+,** (Ctrl+,): Settings. **Cmd+/** (Ctrl+/): the same window on its **Keyboard shortcuts** tab.
 - **Cmd+Shift+L** (Ctrl+Shift+L): browse and create channels.
+- **Cmd+Shift+K** (Ctrl+Shift+K): start a direct or group message. On Windows and Linux Ctrl+Shift+K is also the message box's link button, so there it works only while no text box has the focus.
 - **Enter** sends, **Shift+Enter** is a new line, **Esc** closes windows and cancels an edit.
 - **Tab** / **Shift+Tab** move between buttons; **Space** or **Enter** presses the focused one. Tab onto a message to show its action bar; the bar's buttons are the next stops.
 
@@ -194,14 +195,25 @@ The box is a rounded frame: the text on top, a row of icon buttons under it. Lef
 
 **Aa** shows a bar of Markdown buttons: **Bold**, **Italic**, **Strikethrough**, **Heading**, **Link**, **Inline code**, **Code block**, **Quote**, **Bulleted list** and **Numbered list**. This is a Markdown *source* editor with a formatting bar, not a WYSIWYG editor: the buttons insert or remove the Markdown characters around your selection, and pressing a button again undoes it. A button is drawn pressed when the cursor is inside text it formats. List, quote and heading buttons work on every selected line; **Link** makes `[your words](url)` with `url` selected for you to type over (with nothing selected it inserts `[text](url)` with `text` selected; if the selection is a web address it becomes the target and the cursor waits between the brackets); **Code block** puts the fences on their own lines. **Preview** shows the message as it will look (read only, at least as tall as the box was) in place of the text; links in it are checked like links in posted messages. The bar on or off is remembered. Spaces at the ends of a selection stay outside the markers, and an italic next to a letter uses `*` (an underscore inside a word is no emphasis in Markdown). Shortcuts (only while the cursor is in the box, no window is open, and with exactly these keys): **Cmd+B** bold, **Cmd+I** italic, **Cmd+Shift+X** strikethrough, and on macOS **Cmd+Alt+K** link, **Cmd+Alt+E** inline code, **Cmd+Alt+C** code block; on Windows and Linux **Ctrl+B**, **Ctrl+I**, **Ctrl+Shift+X**, **Ctrl+Shift+K**, **Ctrl+Shift+E**, **Ctrl+Shift+C** (Ctrl+Alt is AltGr on many keyboards). Lists, quote and heading have no shortcut. (**Cmd+K** is still the channel switcher.) The preview and the formatting bar are closed again when you switch channel or close the thread. The text area grows with what you type up to a height, then scrolls.
 
-## Channels and group messages
+## Direct and group messages
 
-Press **Ctrl+Shift+L** (**Cmd+Shift+L** on a Mac) or click the compass at the top of the sidebar (**Browse channels**). The window has four tabs.
+Open the **Direct Messages** window with the **+** that appears at the right of the *Direct messages* title in the sidebar (hover the title), **Cmd+Shift+K** (**Ctrl+Shift+K**), the **Direct messages...** tab of Browse channels, or the **Create a direct message...** row of the quick switcher (Cmd+K), which shows when what you typed matches no one (your text is carried over).
+
+- Type at least two letters: people of this team (active accounts only, at most 50, the server searches after a short pause) appear with their picture, name, `@username` and presence dot; **Conversation open** marks people you already have a direct message with. With an empty box your 10 most recent direct and group messages are listed.
+- **Click** or **Enter** adds a person as a chip (click the chip to remove it). **Up/Down** move, **Esc** closes, **Tab** reaches the **Go** button. With the box empty and people picked, **Enter** presses **Go**.
+- One person: **Go** opens (or creates) the direct message. Two to seven: it opens (or creates) the group message; the same group again finds the existing conversation. An eighth person is refused with a message. If the server refuses (for example the person cannot be found), the reason is shown in the window and nothing changes. A group cannot gain or lose members later.
+- A recent group message opens when clicked.
+
+From a **profile card** the **Message** button does the same for one person (also for people you have no conversation with yet). The card opens from an @mention, a message author, and now from a name in the channel **Details** member list. Not done yet: the card's local time, last-seen line and Add to channel button.
+
+## Channels
+
+Press **Ctrl+Shift+L** (**Cmd+Shift+L** on a Mac) or click the compass at the top of the sidebar (**Browse channels**). The window has four tabs (the last, **Direct messages...**, opens the Direct Messages window described above).
 
 - **Browse channels**: public channels of this team that you have not joined, with their purpose. Type to filter (the server searches after a short pause); click **Join** to join and open the channel. Only the first 1000 channels are listed without a filter. Private channels you are not in are not shown.
 - **Archived channels**: archived channels the server shows you, with **Restore...** (asks first; needs permission, otherwise the server's reason is shown). A restored channel is back in your sidebar if you are a member of it.
 - **Create a channel**: a name, an optional purpose and a **Private** box. The channel's web name is made from the name (lowercase letters, digits, `-` and `_`; accents and other scripts are dropped, and a name with nothing usable gets a made-up web name). If the name is taken or you may not create channels, the server's reason is shown and your form stays. On success the new channel opens.
-- **New group message**: search people (two or more letters), click to add 2 to 7, then **Start group message**. Starting the same group again opens the existing conversation. A group cannot gain or lose members later.
+- **Direct messages...**: opens the Direct Messages window (below), which replaces the old "New group message" tab.
 
 **Leave** and **Archive** are in the channel's top bar (public and private channels only, not direct or group messages). Leaving asks first and then opens town square (or another channel); a public channel can be joined again from **Browse channels**, a private one only if someone adds you. The server refuses to let you leave the team's default channels (such as town square): its reason is shown. **Archive** closes the channel for everyone and needs the channel's name typed to confirm; you may not have permission, and then the server says so. To bring an archived channel back, use the **Archived channels** tab of the browser. If a request fails, the reason is shown in the window and nothing changes. Other people's joins, leaves and archives show up in your sidebar the next time the list is refreshed (after a reconnect, a switch of team, or your own action).
 

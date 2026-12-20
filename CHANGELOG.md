@@ -4,6 +4,11 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+### Direct Messages window (spec 069, beads mtl-yab0.1 to .3, part)
+- New **Direct Messages** window to start a conversation with anyone: search people (active accounts of the team, at most 50), recent conversations when the box is empty, pick one person for a direct message or 2 to 7 for a group message, **Go**. It opens from a **+** on the *Direct messages* sidebar title (also in categories mode), **Cmd+Shift+K** (on Windows and Linux only while no text box has the focus, because Ctrl+Shift+K is the link button there), the quick switcher's new **Create a direct message...** row, and the Browse channels window, whose "New group message" tab it replaces. Answers to older searches are dropped by request number; names are cleaned and the search text is cut to 64 characters. Not tested against a live server.
+- The channel **Details** member list opens a person's profile card (with its **Message** button) when you click a name. Still to do for the card: local time, last seen, Add to channel.
+- Demo screenshot scenes `dm` and `dm2`.
+
 ### Performance (audit 2026-12-20, P1 fixes)
 - Dragging the window edge, opening the thread panel, "Load earlier" and the "New messages" line moving no longer lay every loaded message out again each frame. Measured heights are kept as estimates and only messages near the view are measured again; the first visible message is held in place while that happens. A drag frame at 2 000 messages went from 43 ms to 1.0 ms, at 10 000 from 220 ms to 1.8 ms (headless, `docs/audits/README.md`).
 - The thread panel lays out only the replies near the view (3 000 replies: 35 ms a frame before, 1.0 ms now), and a thread is fetched 200 replies at a time and kept to the root plus its newest 999 replies; **Load earlier replies** at the top keeps 1 000 more each click (a thread of over about 10 000 replies says that the newest could not be loaded). With a screen reader connected, the sidebar and lists under 2 000 rows are drawn in full so every row stays in its tree. Not tested against a live server (the paging parameters `perPage`, `direction`, `fromPost`, `fromCreateAt` follow the Mattermost API).

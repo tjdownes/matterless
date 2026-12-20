@@ -556,6 +556,8 @@ pub struct SideActs {
     pub toggle_muted: Option<String>,
     pub open_notif: Option<String>,
     pub cat: Option<CatAct>,
+    /// The "+" on the Direct messages title was clicked.
+    pub open_dm: bool,
 }
 
 pub enum CatAct {
@@ -864,7 +866,8 @@ impl App {
         let names: Vec<(&str, &str, Kind)> = self.cats.list.iter().map(|c| (c.id.as_str(), c.name.as_str(), c.kind)).collect();
         for (i, (cat, list)) in self.cats.list.iter().zip(&rows).enumerate() {
             let title = if cat.muted { format!("{} (muted)", cat.name) } else { cat.name.clone() };
-            let (r, open_t) = cat_header_t(ui, &title, cat.collapsed, 0);
+            let (r, open_t, plus) = cat_header_plus(ui, &title, cat.collapsed, 0, (cat.kind == Kind::Direct).then_some(DM_PLUS));
+            acts.open_dm |= plus;
             let run_id = r.id;
             if r.clicked() {
                 acts.cat = Some(CatAct::Collapse(cat.id.clone()));
@@ -926,8 +929,11 @@ pub fn fold_list<T>(ui: &mut egui::Ui, base: egui::Id, open_t: f32, rows: &[T], 
     }
 }
 
-/// A category title row, and how open the category is (0 folded, 1 open, between while it moves) for the rows below it.
-pub fn cat_header_t(ui: &mut egui::Ui, title: &str, collapsed: bool, mentions: i64) -> (egui::Response, f32) {
+/// Tooltip of the "+" on the Direct messages title.
+pub const DM_PLUS: &str = "Create a direct message (Cmd+Shift+K)";
+
+/// A category title row, and how open the category is (0 folded, 1 open, between while it moves) for the rows below it, with an optional "+" button at the right (shown while the title is hovered); true when it was clicked. `plus` is its tooltip.
+pub fn cat_header_plus(ui: &mut egui::Ui, title: &str, collapsed: bool, mentions: i64, plus: Option<&str>) -> (egui::Response, f32, bool) {
     ui.add_space(8.0);
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::click());
     let c = rect.left_center() + vec2(18.0, 0.0);
@@ -940,7 +946,7 @@ pub fn cat_header_t(ui: &mut egui::Ui, title: &str, collapsed: bool, mentions: i
     // a folded section keeps its mentions in view
     let label = if collapsed && mentions > 0 {
         let text = if mentions > 99 { "99+".to_string() } else { mentions.to_string() };
-        let pill = egui::Rect::from_center_size(rect.right_center() - vec2(22.0, 0.0), vec2(26.0, 16.0));
+        let pill = egui::Rect::from_center_size(rect.right_center() - vec2(if plus.is_some() { 46.0 } else { 22.0 }, 0.0), vec2(26.0, 16.0));
         ui.painter().rect_filled(pill, 8.0, pal().badge_bg);
         ui.painter().text(pill.center(), Align2::CENTER_CENTER, text, FontId::proportional(10.5), pal().on_badge);
         format!("{title}, collapsed, {mentions} mentions")
@@ -948,7 +954,21 @@ pub fn cat_header_t(ui: &mut egui::Ui, title: &str, collapsed: bool, mentions: i
         format!("{title}, {}", if collapsed { "collapsed" } else { "expanded" })
     };
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label.clone()));
-    (resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Click to fold or unfold. Right-click for sorting and more."), t)
+    let mut plus_clicked = false;
+    if let Some(tip) = plus {
+        // a later widget over the header takes the click, so the title still folds everywhere else
+        let b = egui::Rect::from_center_size(rect.right_center() - vec2(20.0, 0.0), vec2(22.0, 22.0));
+        let pr = ui.interact(b, resp.id.with("plus"), Sense::click());
+        pr.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tip));
+        let h = crate::motion::hover(ui.ctx(), "cat_plus", pr.id, pr.hovered());
+        let shown = resp.hovered() || pr.hovered() || pr.has_focus();
+        if shown {
+            ui.painter().rect_filled(b, 5.0, pal().raised.gamma_multiply(0.3 + 0.7 * h));
+            ui.painter().text(b.center(), Align2::CENTER_CENTER, "+", FontId::proportional(16.0), if pr.hovered() { pal().text } else { pal().muted });
+        }
+        plus_clicked = pr.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tip).clicked();
+    }
+    (resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Click to fold or unfold. Right-click for sorting and more."), t, plus_clicked)
 }
 
 /// (this category's id, every category as (id, name, kind)) for a channel's menu.

@@ -9,8 +9,6 @@ use std::time::Duration;
 
 /// How long the filter / people box must be still before the server is asked.
 const DEBOUNCE: f64 = 0.35;
-/// People in a group message besides me.
-const GROUP_MAX: usize = 7;
 
 /// The URL name (`name` in the API) for a display name: lowercase `a-z 0-9 _ -`, every other run of characters (spaces, punctuation,
 /// accents, other scripts) becomes one `-`, no leading or trailing `-`/`_`, at most 64 characters, at least 2. `None` when nothing usable is left
@@ -59,7 +57,7 @@ fn browse_rows(list: Vec<Channel>) -> Vec<ChanRow> {
 }
 
 /// A number nobody used before, for telling windows and requests apart.
-fn next_seq() -> u64 {
+pub(crate) fn next_seq() -> u64 {
     static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
@@ -142,7 +140,6 @@ pub enum ChanAct {
     Create,
     Leave,
     Archive,
-    Group,
     Restore,
 }
 
@@ -153,7 +150,6 @@ impl ChanAct {
             Self::Create => "create the channel",
             Self::Leave => "leave the channel",
             Self::Archive => "archive the channel",
-            Self::Group => "start the group message",
             Self::Restore => "restore the channel",
         }
     }
@@ -164,7 +160,6 @@ enum Mode {
     #[default]
     Browse,
     Create,
-    Group,
     Archived,
 }
 
@@ -185,10 +180,6 @@ pub struct ChanDlg {
     name: String,
     purpose: String,
     private: bool,
-    people_q: String,
-    people_asked: String,
-    people: Vec<Me>,
-    chosen: Vec<Me>,
     /// Archived channels of this team (asked once per visit to the tab) and the one waiting for "Restore" to be confirmed.
     arch: Option<Result<Vec<ArchRow>, String>>,
     arch_asked: String,
@@ -214,7 +205,7 @@ pub struct ChanConfirm {
 impl App {
     pub fn chan_modal(&self) -> bool {
         // (the About window and the category name dialog count too: they are modal windows and every modal guard asks this)
-        self.chans.is_some() || self.confirm_chan.is_some() || self.about || self.details.is_some() || self.cats_modal() || self.teams_dlg.is_some() || self.confirm_team.is_some()
+        self.chans.is_some() || self.dm.is_some() || self.confirm_chan.is_some() || self.about || self.details.is_some() || self.cats_modal() || self.teams_dlg.is_some() || self.confirm_team.is_some()
     }
 
     pub fn open_chans(&mut self) {
@@ -289,12 +280,6 @@ impl App {
         }
     }
 
-    pub fn on_people(&mut self, q: &str, users: Vec<Me>) {
-        if let Some(d) = self.chans.as_mut().filter(|d| d.people_asked == q) {
-            d.people = users;
-        }
-    }
-
     /// A join, create, leave, archive or group request finished.
     pub fn on_chan_done(&mut self, team: String, act: ChanAct, id: String, result: Result<Option<Channel>, String>) {
         if !self.logged_in {
@@ -307,7 +292,7 @@ impl App {
                 // each failure goes to the window that made the request, and to the status line if that is closed
                 let mut shown = false;
                 match act {
-                    ChanAct::Join | ChanAct::Create | ChanAct::Group | ChanAct::Restore => {
+                    ChanAct::Join | ChanAct::Create | ChanAct::Restore => {
                         if let Some(d) = self.chans.as_mut() {
                             (d.busy, d.error, shown) = (false, e.clone(), true);
                         }
@@ -325,7 +310,7 @@ impl App {
                     self.cmd(Cmd::Channels(t)); // the join may have worked even though the follow-up read failed
                 }
             }
-            Ok(Some(c)) if here || act == ChanAct::Group => {
+            Ok(Some(c)) if here => {
                 if safe_id(&c.id).is_err() {
                     self.status = "The server sent an unusable channel id.".into();
                     return;
@@ -381,7 +366,7 @@ impl App {
     pub fn chans_ui(&mut self, ui: &mut egui::Ui) {
         let Some(mut d) = self.chans.take() else { return };
         let Some(team) = self.team_id().map(str::to_string) else { return };
-        let (me, now) = (self.my_id().to_string(), self.now);
+        let now = self.now;
         let settled = now - d.changed_at >= DEBOUNCE;
         match d.mode {
             Mode::Browse => {
@@ -390,16 +375,6 @@ impl App {
                     d.asked = (team.clone(), terms.clone());
                     d.list = None;
                     self.cmd(Cmd::BrowseChannels { team: team.clone(), term: terms });
-                }
-            }
-            Mode::Group => {
-                let q = d.people_q.trim().to_string();
-                if q.chars().count() < 2 {
-                    d.people_asked.clear();
-                    d.people.clear();
-                } else if q != d.people_asked && settled {
-                    d.people_asked = q.clone();
-                    self.cmd(Cmd::Search(q));
                 }
             }
             Mode::Archived => {
@@ -411,12 +386,13 @@ impl App {
             }
             Mode::Create => {}
         }
-        if d.query.trim() != d.asked.1 && d.mode == Mode::Browse || d.people_q.trim() != d.people_asked && d.people_q.trim().chars().count() >= 2 && d.mode == Mode::Group {
+        if d.query.trim() != d.asked.1 && d.mode == Mode::Browse {
             ui.ctx().request_repaint_after(Duration::from_millis(400)); // wake up when the debounce has passed
         }
         let joined: HashSet<&str> = self.channels.iter().map(|c| c.id.as_str()).collect();
         let mut act: Option<ChanAct> = None;
         let mut join_id = String::new();
+        let mut to_dm = false;
         let (mut ask_restore, mut cancel_restore) = (None::<String>, false);
         let resp = crate::motion::modal(ui.ctx(), ui.make_persistent_id("chans"))
             .frame(egui::Frame::new().fill(pal().panel).stroke(Stroke::new(1.0, pal().border_strong)).corner_radius(12).inner_margin(Margin::same(12)))
@@ -426,8 +402,11 @@ impl App {
                 ui.horizontal(|ui| {
                     ui.selectable_value(&mut d.mode, Mode::Browse, "Browse channels");
                     ui.selectable_value(&mut d.mode, Mode::Create, "Create a channel");
-                    ui.selectable_value(&mut d.mode, Mode::Group, "New group message");
                     ui.selectable_value(&mut d.mode, Mode::Archived, "Archived channels");
+                    // the old "New group message" tab: people are picked in the Direct Messages window now
+                    if ui.selectable_label(false, "Direct messages…").clicked() {
+                        to_dm = true;
+                    }
                 });
                 if d.mode != before {
                     (d.focus, d.error) = (true, String::new());
@@ -538,40 +517,6 @@ impl App {
                             act = Some(ChanAct::Create);
                         }
                     }
-                    Mode::Group => {
-                        ui.label(RichText::new(format!("Pick 2 to {GROUP_MAX} people. Opening the same group again finds the existing conversation.")).size(12.0).color(pal().faint));
-                        let r = ui.add(egui::TextEdit::singleline(&mut d.people_q).char_limit(64).desired_width(f32::INFINITY).hint_text("Search people by name…"));
-                        if r.changed() {
-                            d.changed_at = now;
-                        }
-                        if focus {
-                            r.request_focus();
-                        }
-                        let mut remove = None;
-                        ui.horizontal_wrapped(|ui| {
-                            for (n, u) in d.chosen.iter().enumerate() {
-                                if ui.add(egui::Button::new(RichText::new(format!("{}  ✕", clean_name(&u.username))).size(12.5)).fill(pal().ground)).on_hover_text("Click to remove").clicked() {
-                                    remove = Some(n);
-                                }
-                            }
-                        });
-                        if let Some(n) = remove {
-                            d.chosen.remove(n);
-                        }
-                        let mut add = None;
-                        for u in d.people.iter().filter(|u| u.id != me && !d.chosen.iter().any(|c| c.id == u.id)).take(6) {
-                            if d.chosen.len() < GROUP_MAX && sidebar_row(ui, &clean_name(&u.username), Glyph::Dot, false, false, 0, RowFlags::default()).clicked() {
-                                add = Some(u.clone());
-                            }
-                        }
-                        if let Some(u) = add {
-                            d.chosen.push(u);
-                        }
-                        let go = egui::Button::new(RichText::new("Start group message").color(pal().on_accent).strong()).fill(pal().accent);
-                        if ui.add_enabled((2..=GROUP_MAX).contains(&d.chosen.len()) && !d.busy, go).clicked() {
-                            act = Some(ChanAct::Group);
-                        }
-                    }
                 }
                 if !d.error.is_empty() {
                     ui.colored_label(pal().error, &d.error);
@@ -594,13 +539,14 @@ impl App {
                 let name = slug(&display).unwrap_or_else(made_up_name);
                 self.cmd(Cmd::CreateChannel { team, name, display, purpose: d.purpose.trim().to_string(), private: d.private });
             }
-            Some(ChanAct::Group) => self.cmd(Cmd::Group(d.chosen.iter().map(|u| u.id.clone()).collect())),
             _ => {}
         }
         if act.is_some() {
             (d.busy, d.error) = (true, String::new());
         }
-        if !resp.should_close() {
+        if to_dm {
+            self.open_dm();
+        } else if !resp.should_close() {
             self.chans = Some(d);
         }
     }

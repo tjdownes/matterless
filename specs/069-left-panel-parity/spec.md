@@ -1,7 +1,7 @@
 # Feature Specification: Left panel parity with the Mattermost web app
 
 **Feature Branch**: `feat/left-panel-*` (epic bead `mtl-yab0`, children `mtl-yab0.1` to `.16`)
-**Status**: Plan only. Rule from the owner: parity except plugins and enterprise.
+**Status**: In progress: `.1` Direct Messages window and `.2` its entry points are built (branch `feat/left-panel-dm`), `.3` profile card is partial (opens from the channel Details member list; local time, last seen, Add to channel and the DM header entry are open beads). Rule from the owner: parity except plugins and enterprise.
 **Source**: a read-only walk of the owner's own Mattermost web app (Entry edition, dark theme, one team, 4 sidebar categories) on 2026-12-20: menus, dialogs and popovers were opened and read, nothing was clicked that changes data. Matrix: `parity-matrix.md` (every row has a status, endpoint, permission, phase and bead).
 
 ## What the owner reported
@@ -57,6 +57,9 @@ Header "+" menu and list rows; Browse channels parity (type filter, hide archive
 - **Mark category as read** and **Close conversation** write account state: both are bounded, ordered through the categories queue, and reported.
 - **Team settings** write to the server for everyone: the Access tab states "Switching a team to private invalidates its invite link".
 - No password, MFA code or token is entered anywhere in this feature.
+
+## Known parity gaps
+- A direct message with yourself (web offers it from your own card): not offered; the Direct Messages window never lists you.
 
 ## Out of scope
 - Plugin and enterprise: **Calls** (Start call / Enable calls), **Boards**, **Playbooks**, **Copilot**, user groups ("Create new user group", enterprise), **Guest accounts**, channel/team **policies**. Insights/Playbooks/Boards are not present on the walked server at all.

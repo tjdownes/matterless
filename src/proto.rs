@@ -102,6 +102,10 @@ pub(crate) enum Cmd {
     /// People for `from:` suggestions: best effort, an error is not shown.
     SuggestPeople(String),
     Dm(String),
+    /// People for the Direct Messages window (team, term, request number); failures come back as `DmPeople` errors.
+    DmSearch { team: String, term: String, seq: u64 },
+    /// Open or create a direct (1 person) or group (2 to 7) message from that window (request number = the window's).
+    DmOpen { ids: Vec<String>, seq: u64 },
     /// A person's full profile for the card.
     Profile(String),
     /// Open a direct message from the profile card (failures go to the card).
@@ -113,8 +117,6 @@ pub(crate) enum Cmd {
     CreateChannel { team: String, name: String, display: String, purpose: String, private: bool },
     Leave { team: String, id: String },
     Archive { team: String, id: String },
-    /// Open a group message with these people (2 to 7 besides me).
-    Group(Vec<String>),
     /// Load the details window of a channel (channel id, request number).
     Details { id: String, seq: u64 },
     /// Change a channel's header and/or purpose (the patch body).
@@ -225,6 +227,8 @@ pub(crate) enum Evt {
     /// "Mark as unread" ended: (post id, channel, where the read mark stands now or the server's reason).
     UnreadResult { id: String, channel: String, result: Result<UnreadAt, String> },
     People(String, Vec<Me>),
+    DmPeople { seq: u64, result: Result<Vec<Me>, String> },
+    DmDone { seq: u64, result: Result<Channel, String> },
     /// A pin or unpin request ended: `error` is the server's reason when it was refused.
     PinResult { id: String, pin: bool, error: Option<String> },
     FlagResult { id: String, on: bool, error: Option<String> },

@@ -27,7 +27,7 @@ pub const MAIN: &str = "c-engineering";
 pub const ROOT: &str = "p-thread";
 const CHART: &str = "f-chart";
 
-pub const SCENES: [&str; 12] = ["main", "rich", "rich2", "rich3", "settings", "saved", "admin", "thread", "switcher", "picker", "splash", "login"];
+pub const SCENES: [&str; 14] = ["main", "rich", "rich2", "rich3", "settings", "saved", "admin", "thread", "switcher", "picker", "splash", "login", "dm", "dm2"];
 
 /// What `MATTERLESS_SCREENSHOT*` asked for.
 #[derive(Debug, PartialEq)]
@@ -224,6 +224,8 @@ impl crate::App {
             ("thread", Some(0)) => self.open_thread(ROOT.into()),
             ("thread", Some(1)) => send(Evt::ThreadPosts(ROOT.into(), crate::api::THREAD_CAP, crate::api::ThreadFetch { posts: thread_posts(), ..Default::default() })),
             ("switcher", Some(0)) => self.switcher = Some(crate::Switcher::default()),
+            ("dm", Some(0)) => self.demo_dm(true),
+            ("dm2", Some(0)) => self.demo_dm(false),
             ("picker", Some(0)) => self.picker = Some((crate::PickFor::Box { thread: false }, String::new(), true)),
             _ => {}
         }

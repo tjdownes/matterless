@@ -382,6 +382,7 @@ impl App {
         }
         let (mut save, mut retry, mut cancel_remove) = (false, false, false);
         let mut ask_remove: Option<Person> = None;
+        let mut view_profile: Option<String> = None;
         let mut do_remove: Option<Person> = None;
         let mut add: Option<Me> = None;
         let (mut ask_manage, mut cancel_manage, mut confirm_manage) = (None::<Manage>, false, false);
@@ -441,7 +442,11 @@ impl App {
                                         Some(Presence::Offline) => drop(dot.circle_stroke(c, 4.0, Stroke::new(1.5, pal().faint))),
                                         None => {}
                                     }
-                                    ui.label(RichText::new(&p.name).color(pal().text));
+                                    let who = ui.add(egui::Label::new(RichText::new(&p.name).color(pal().text)).sense(Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("View profile");
+                                    who.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("View profile of {}", p.name)));
+                                    if who.clicked() {
+                                        view_profile = Some(p.id.clone());
+                                    }
                                     if p.id == me {
                                         ui.label(RichText::new("(you)").size(12.0).color(pal().faint));
                                     } else if editable {
@@ -584,6 +589,9 @@ impl App {
             self.details = Some(d);
             self.load_details();
             return;
+        }
+        if let Some(id) = view_profile {
+            self.open_profile(id);
         }
         if ask_remove.is_some() {
             d.confirm_remove = ask_remove;
