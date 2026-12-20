@@ -8,7 +8,24 @@
 //! (not from string matching), so the text we pass on is parsed the way we analysed it.
 
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
-use std::ops::Range;
+use std::{collections::HashSet, ops::Range};
+
+/// What the app knows, so that `@name` and `~channel` are styled only when they are real. Names are lower case.
+#[derive(Default)]
+pub struct Known {
+    pub users: HashSet<String>,
+    /// My own username: a mention of me is drawn stronger.
+    pub me: String,
+    /// Names (not display names) of the public and private channels of this team that I am in.
+    pub channels: HashSet<String>,
+    /// Server address and team URL name, to build the link a `~channel` opens (empty: channels are left alone).
+    pub server: String,
+    pub team: String,
+}
+
+/// Link target of an `@user` mention. It is not a web address: `take_mentions` takes it out of the frame's output, and
+/// `filter_open_url` would drop it anyway.
+pub const MENTION_SCHEME: &str = "ml-user:";
 
 /// Longer messages (in characters) are drawn as plain text: layout of rich text is not free and every visible message is laid out each frame.
 const MAX_RICH: usize = 8_000;
@@ -23,7 +40,7 @@ pub fn is_plain(text: &str) -> bool {
     if text.chars().count() > MAX_RICH {
         return true;
     }
-    if text.chars().any(|c| "*_`~[]()<>#|!:\\&".contains(c)) {
+    if text.chars().any(|c| "*_`~[]()<>#|!:\\&@".contains(c)) {
         return false;
     }
     // list markers at the start of a line: "- ", "+ ", "1. "
@@ -212,14 +229,210 @@ pub fn should_fold(text: &str) -> bool {
 }
 
 /// Turn a Mattermost message into the CommonMark the viewer should see.
-pub fn prepare(text: &str) -> String {
-    let text = text.replace("\r\n", "\n").replace('\r', "\n");
+pub fn prepare(text: &str, known: &Known) -> String {
+    let text = crate::text::clean(text).replace("\r\n", "\n").replace('\r', "\n");
     if too_complex(&text) {
         return as_code_block(&text);
     }
-    // The image pass is LAST on purpose: any later change to the text (an emoji replacing `:name:`) could change how it parses and
-    // bring an image back (`[ref]:pizza:![a](u)` is a reference definition until the emoji breaks it).
-    images_to_links(&emoji_outside_code(&hard_breaks(&text)))
+    // Names are rewritten before the image pass, which is LAST on purpose: any later change to the text (an emoji replacing `:name:`, a
+    // mention becoming a link: `!@bob` would become the image `![@bob](..)`) could change how it parses and bring an image back
+    // (`[ref]:pizza:![a](u)` is a reference definition until the emoji breaks it).
+    images_to_links(&styled_names(&emoji_outside_code(&hard_breaks(&text)), known))
+}
+
+/// True where `pos` is just after the start of the text, whitespace, or an opening `(`, `"`, `'`, `*`, `_`: a name stands alone there
+/// (not in `medium.com/@user`, an address, `a@b`, or `x~y`).
+fn starts_word(text: &str, pos: usize) -> bool {
+    text[..pos].chars().next_back().is_none_or(|c| c.is_whitespace() || matches!(c, '(' | '"' | '\'' | '*' | '_'))
+}
+
+/// Characters of a username after the `@` (the server allows letters, digits, `.`, `-`, `_`).
+fn user_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_')
+}
+
+/// Escape what could mean something inside link text.
+fn escaped(s: &str) -> String {
+    s.chars().flat_map(|c| if matches!(c, '_' | '*' | '~' | '`' | '[' | ']' | '\\') { vec!['\\', c] } else { vec![c] }).collect()
+}
+
+/// Rewrite `@user` (a user I know, or `@channel` `@all` `@here`) and `~channel` (one I am in) as links, so they are drawn highlighted.
+/// A mention of me is bold. Only text is touched: code, links, images, HTML and reference definitions are left exactly as they are
+/// (found with the parser, as for emoji). A click on a user opens their card and on a channel opens it (see `take_mentions`, `permalink`).
+fn styled_names(text: &str, k: &Known) -> String {
+    if !text.contains(['@', '~']) || (k.users.is_empty() && k.channels.is_empty()) {
+        return text.to_string();
+    }
+    let mut skip: Vec<Range<usize>> = Parser::new_ext(text, opts())
+        .into_offset_iter()
+        .filter_map(|(ev, r)| {
+            matches!(ev, Event::Start(Tag::CodeBlock(_) | Tag::Link { .. } | Tag::Image { .. } | Tag::HtmlBlock) | Event::Code(_) | Event::Html(_) | Event::InlineHtml(_) | Event::FootnoteReference(_)).then_some(r)
+        })
+        .collect();
+    let mut at = 0;
+    for line in text.split_inclusive('\n') {
+        let t = line.trim_start();
+        if t.starts_with('[') && t.contains("]:") {
+            skip.push(at..at + line.len()); // `[ref]: https://x.example/@name` is a definition, which the parser reports as nothing
+        }
+        at += line.len();
+    }
+    skip.sort_by_key(|r| r.start);
+    let mut out = String::with_capacity(text.len() + 32);
+    let mut pos = 0; // everything before it is in `out`
+    let mut s = skip.iter().peekable();
+    let mut i = 0;
+    while i < text.len() {
+        while s.peek().is_some_and(|r| r.end <= i) {
+            s.next();
+        }
+        if let Some(r) = s.peek().filter(|r| r.start <= i) {
+            i = r.end.max(i + 1); // protected: step over all of it
+            while i < text.len() && !text.is_char_boundary(i) {
+                i += 1;
+            }
+            continue;
+        }
+        let c = text[i..].chars().next().unwrap_or(' ');
+        let link = if matches!(c, '@' | '~') && starts_word(text, i) { name_link(text, i, c, k) } else { None };
+        match link {
+            Some((len, replacement)) => {
+                out.push_str(&text[pos..i]);
+                out.push_str(&replacement);
+                i += len;
+                pos = i;
+            }
+            None => i += c.len_utf8(),
+        }
+    }
+    out.push_str(&text[pos..]);
+    out
+}
+
+/// If a mention or channel name starts at `i` (the `@` or `~`), the length of what to replace and the link that replaces it.
+fn name_link(text: &str, i: usize, marker: char, k: &Known) -> Option<(usize, String)> {
+    let rest = &text[i + 1..];
+    if marker == '@' {
+        let mut name = &rest[..rest.find(|c| !user_char(c)).unwrap_or(rest.len())];
+        loop {
+            let lower = name.to_ascii_lowercase();
+            if matches!(lower.as_str(), "channel" | "all" | "here") || k.users.contains(&lower) {
+                let strong = lower == k.me;
+                let shown = escaped(&format!("@{name}"));
+                let shown = if strong { format!("**{shown}**") } else { shown };
+                return Some((name.len() + 1, format!("[{shown}]({MENTION_SCHEME}{lower})")));
+            }
+            // "@tj." ends a sentence and "@tj-" is not a name either: try without the trailing punctuation
+            match name.strip_suffix(['.', '-', '_']) {
+                Some(shorter) if !shorter.is_empty() => name = shorter,
+                _ => return None,
+            }
+        }
+    }
+    let name = &rest[..rest.find(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))).unwrap_or(rest.len())];
+    let lower = name.to_ascii_lowercase();
+    if name.is_empty() || rest[name.len()..].starts_with('~') || !k.channels.contains(&lower) {
+        return None; // not a channel I am in, or `~word~` (struck through)
+    }
+    let url = crate::permalink::channel_link(&k.server, &k.team, &lower)?;
+    Some((name.len() + 1, format!("[{}]({url})", escaped(&format!("~{name}")))))
+}
+
+/// Links whose visible text looks like a web address that is not where the link goes: `(destination, text shown)`. Looks at the text as
+/// the viewer will see it (call it on `prepare`'s output). Opening such a link asks first (see `main`).
+pub fn disguised_links(prepared: &str) -> Vec<(String, String)> {
+    let mut found = vec![];
+    let mut open: Option<(String, String)> = None;
+    for ev in Parser::new_ext(prepared, opts()) {
+        match ev {
+            Event::Start(Tag::Link { dest_url, .. }) => open = Some((dest_url.to_string(), String::new())),
+            Event::Text(t) | Event::Code(t) => {
+                if let Some((_, shown)) = open.as_mut() {
+                    shown.push_str(&t);
+                }
+            }
+            Event::End(TagEnd::Link) => {
+                if let Some((dest, shown)) = open.take().filter(|(d, s)| disguises(s, d)) {
+                    found.push((dest, shown.trim().to_string()));
+                }
+            }
+            _ => {}
+        }
+    }
+    found
+}
+
+/// Top-level domains that people really write in link texts, and file extensions that are never taken for one (`.sh`, `.rs`, `.md`...).
+const COMMON_TLDS: &[&str] = &[
+    "com", "net", "org", "io", "co", "app", "dev", "edu", "gov", "info", "biz", "us", "uk", "de", "fr", "nl", "ru", "cn", "jp", "ch", "se", "no", "it", "es", "eu", "me", "tv", "xyz", "online", "site", "cloud", "ai", "ca", "au", "br", "in", "pl", "be", "at", "dk", "fi", "ie", "pt", "gr", "cz", "kr", "nz", "za", "mx", "ar", "tech", "store", "shop", "blog", "page", "link", "live", "news", "top", "club", "pro", "mobi", "name", "ly", "gg", "fm", "cc", "to",
+];
+const FILE_EXTENSIONS: &[&str] = &[
+    "md", "rs", "py", "js", "ts", "sh", "txt", "rb", "go", "c", "h", "toml", "json", "yml", "yaml", "html", "css", "cpp", "java", "php", "so", "exe", "zip", "pl", "in", "cc", "to", "mp3", "mp4", "pdf", "png", "jpg", "gif", "log", "csv", "xml", "ini", "cfg", "lock", "mod", "sum", "bat", "ps1", "lua", "swift", "kt", "cs", "hs", "ml", "r", "m", "tar", "gz",
+];
+
+/// The host a visible link text names, when the text looks like an address: no spaces, a dotted host name with a letters-only ending
+/// (`google.com`, `www.example.org/page`, `https://x.example`) or an IP address.
+fn named_host(shown: &str) -> Option<String> {
+    let t = shown.trim();
+    if t.is_empty() || t.len() > 300 || t.chars().any(char::is_whitespace) {
+        return None;
+    }
+    let u = url::Url::parse(&if t.contains("://") { t.to_string() } else { format!("https://{t}") }).ok()?;
+    if !matches!(u.scheme(), "http" | "https") {
+        return None;
+    }
+    match u.host()? {
+        url::Host::Domain(d) => {
+            let d = d.trim_end_matches('.');
+            let tld = d.rsplit_once('.')?.1.to_ascii_lowercase();
+            // `main.rs`, `README.md`, `index.js` are file names: a text counts as an address when it says so (a scheme, `www.`, a path after
+            // a dotted host) or ends in a common real top-level domain that is not also a file extension
+            let says_so = t.contains("://") || t.to_ascii_lowercase().starts_with("www.") || t.split_once('/').is_some_and(|(h, _)| h.contains('.'));
+            let looks_real = COMMON_TLDS.contains(&tld.as_str()) && !FILE_EXTENSIONS.contains(&tld.as_str());
+            ((says_so || looks_real) && !tld.bytes().all(|b| b.is_ascii_digit())).then(|| d.trim_start_matches("www.").to_string())
+        }
+        // "1.5" and "0x7f.1" are numbers to the URL parser (old-style IPv4), not addresses someone would write: only the dotted form counts
+        url::Host::Ipv4(ip) => t.split("://").last().is_some_and(|b| b.starts_with(&ip.to_string())).then(|| ip.to_string()),
+        h => t.split("://").last().is_some_and(|b| b.starts_with('[')).then(|| h.to_string()),
+    }
+}
+
+/// Does a link show an address (`shown`) that is a different site from where it goes (`dest`)?
+fn disguises(shown: &str, dest: &str) -> bool {
+    let (Some(named), Ok(to)) = (named_host(shown), url::Url::parse(dest)) else { return false };
+    matches!(to.scheme(), "http" | "https") && to.host_str().is_some_and(|h| h.trim_end_matches('.').trim_start_matches("www.") != named)
+}
+
+/// Take every request to open an `@user` link out of the frame's output and return the usernames (one click, one name).
+pub fn take_mentions(ctx: &eframe::egui::Context) -> Vec<String> {
+    let mut found = vec![];
+    ctx.output_mut(|o| {
+        o.commands.retain(|c| match c {
+            eframe::egui::OutputCommand::OpenUrl(u) if u.url.starts_with(MENTION_SCHEME) => {
+                found.push(u.url[MENTION_SCHEME.len()..].to_string());
+                false
+            }
+            _ => true,
+        })
+    });
+    found.truncate(1);
+    found
+}
+
+/// Take out of the frame's output the first request to open a link in `watched` (destination -> text it shows). The caller asks the
+/// user, and on yes opens it again with `skip` set to it, so the question is not asked twice.
+pub fn take_disguised(ctx: &eframe::egui::Context, watched: &std::collections::HashMap<String, String>, skip: Option<&str>) -> Option<(String, String)> {
+    let mut found = None;
+    ctx.output_mut(|o| {
+        o.commands.retain(|c| match c {
+            eframe::egui::OutputCommand::OpenUrl(u) if skip != Some(u.url.as_str()) && found.is_none() && watched.contains_key(&u.url) => {
+                found = Some((watched[&u.url].clone(), u.url.clone()));
+                false
+            }
+            _ => true,
+        })
+    });
+    found
 }
 
 /// Only web links may be opened from a message. Anything else (file:, javascript:, custom app schemes, mailto: handlers that launch programs)
@@ -240,6 +453,10 @@ pub fn filter_open_url(ctx: &eframe::egui::Context) {
 mod tests {
     use super::*;
 
+    fn prep(text: &str) -> String {
+        prepare(text, &Known::default())
+    }
+
     fn has_image(text: &str) -> bool {
         Parser::new_ext(text, opts()).any(|e| matches!(e, Event::Start(Tag::Image { .. })))
     }
@@ -250,6 +467,7 @@ mod tests {
         assert!(!is_plain("some *bold* text"));
         assert!(!is_plain("see https://example.com"));
         assert!(!is_plain("lunch :pizza:"));
+        assert!(!is_plain("hi @tj")); // a name may need highlighting
         assert!(!is_plain("todo:\n- one\n- two"));
         assert!(!is_plain("steps\n1. first"));
         assert!(is_plain(&"x".repeat(MAX_RICH + 1)) && is_plain(&format!("*{}*", "x".repeat(MAX_RICH)))); // too long for rich layout
@@ -257,29 +475,29 @@ mod tests {
 
     #[test]
     fn emoji_shortcodes_are_replaced_outside_code_and_urls_only() {
-        assert_eq!(prepare("hi :smile: there"), "hi 😄 there");
-        assert_eq!(prepare(":+1:"), "👍");
-        assert_eq!(prepare("`:smile:` stays"), "`:smile:` stays");
-        assert_eq!(prepare("``:smile:`` stays"), "``:smile:`` stays");
-        assert_eq!(prepare("```\n:smile:\n```"), "```\n:smile:\n```");
-        assert_eq!(prepare("time 10:30:45 ok :notanemoji: :"), "time 10:30:45 ok :notanemoji: :");
-        assert_eq!(prepare("[x](https://a.example/:tada:) and <https://b.example/:tada:>"), "[x](https://a.example/:tada:) and <https://b.example/:tada:>");
-        assert_eq!(prepare("(:tada:)"), "(:tada:)"); // right after "(" is treated as a link target, so left as typed
-        assert_eq!(prepare("(see :tada:)"), "(see 🎉)");
+        assert_eq!(prep("hi :smile: there"), "hi 😄 there");
+        assert_eq!(prep(":+1:"), "👍");
+        assert_eq!(prep("`:smile:` stays"), "`:smile:` stays");
+        assert_eq!(prep("``:smile:`` stays"), "``:smile:`` stays");
+        assert_eq!(prep("```\n:smile:\n```"), "```\n:smile:\n```");
+        assert_eq!(prep("time 10:30:45 ok :notanemoji: :"), "time 10:30:45 ok :notanemoji: :");
+        assert_eq!(prep("[x](https://a.example/:tada:) and <https://b.example/:tada:>"), "[x](https://a.example/:tada:) and <https://b.example/:tada:>");
+        assert_eq!(prep("(:tada:)"), "(:tada:)"); // right after "(" is treated as a link target, so left as typed
+        assert_eq!(prep("(see :tada:)"), "(see 🎉)");
     }
 
     #[test]
     fn newlines_become_hard_breaks_but_code_is_untouched() {
-        assert_eq!(prepare("a\nb"), "a  \nb");
-        assert_eq!(prepare("a\r\nb"), "a  \nb"); // CRLF
-        assert_eq!(prepare("a\n\nb"), "a\n\nb");
-        assert_eq!(prepare("```\nx\ny\n```"), "```\nx\ny\n```");
-        assert_eq!(prepare("before\n```\nx\n```\nafter"), "before\n```\nx\n```\nafter");
-        assert_eq!(prepare("    code1\n    code2"), "    code1\n    code2"); // indented code
+        assert_eq!(prep("a\nb"), "a  \nb");
+        assert_eq!(prep("a\r\nb"), "a  \nb"); // CRLF
+        assert_eq!(prep("a\n\nb"), "a\n\nb");
+        assert_eq!(prep("```\nx\ny\n```"), "```\nx\ny\n```");
+        assert_eq!(prep("before\n```\nx\n```\nafter"), "before\n```\nx\n```\nafter");
+        assert_eq!(prep("    code1\n    code2"), "    code1\n    code2"); // indented code
     }
 
     #[test]
-    fn no_message_can_contain_an_image_after_prepare() {
+    fn no_message_can_contain_an_image_after_prep() {
         let attacks = [
             "![cat](https://x.example/cat.png)",
             "!![a](https://x.example/a.png)",
@@ -300,24 +518,24 @@ mod tests {
             "> ![a](https://x.example/a.png)",
         ];
         for a in attacks {
-            let out = prepare(a);
+            let out = prep(a);
             assert!(!has_image(&out), "image survived: {a:?} -> {out:?}");
         }
     }
 
     #[test]
     fn emoji_replacement_cannot_bring_an_image_back() {
-        let out = prepare("[ref]:pizza:![cat](https://x.example/cat.png)+");
+        let out = prep("[ref]:pizza:![cat](https://x.example/cat.png)+");
         assert!(!has_image(&out), "{out:?}");
         assert!(out.contains('🍕')); // the emoji still happened, and the image is a link
     }
 
     #[test]
     fn images_become_visible_links_and_code_is_left_alone() {
-        assert_eq!(prepare("look ![cat](https://x.example/cat.png) here"), "look [cat](https://x.example/cat.png) here");
-        assert_eq!(prepare("![](https://x.example/a.png)"), "[image](https://x.example/a.png)");
-        assert_eq!(prepare("```\n![a](b)\n```"), "```\n![a](b)\n```");
-        assert_eq!(prepare("`![a](b)`"), "`![a](b)`");
+        assert_eq!(prep("look ![cat](https://x.example/cat.png) here"), "look [cat](https://x.example/cat.png) here");
+        assert_eq!(prep("![](https://x.example/a.png)"), "[image](https://x.example/a.png)");
+        assert_eq!(prep("```\n![a](b)\n```"), "```\n![a](b)\n```");
+        assert_eq!(prep("`![a](b)`"), "`![a](b)`");
     }
 
     fn quick(f: impl FnOnce() -> String) -> String {
@@ -334,10 +552,10 @@ mod tests {
         }
         let table = "| a | b |\n|---|---|\n| 1 | 2 |";
         // the hard-break spaces added to each row must not stop it being a table
-        assert!(Parser::new_ext(&prepare(table), opts()).any(|e| matches!(e, Event::Start(Tag::Table(_)))));
-        assert!(Parser::new_ext(&prepare("- [ ] a\n- [x] b"), opts()).any(|e| matches!(e, Event::TaskListMarker(true))));
-        assert_eq!(prepare("- [ ] a\n- [x] b"), "- [ ] a  \n- [x] b"); // task markers survive (hard break after the first line)
-        assert_eq!(prepare("```rust\nfn main() {}\n```"), "```rust\nfn main() {}\n```");
+        assert!(Parser::new_ext(&prep(table), opts()).any(|e| matches!(e, Event::Start(Tag::Table(_)))));
+        assert!(Parser::new_ext(&prep("- [ ] a\n- [x] b"), opts()).any(|e| matches!(e, Event::TaskListMarker(true))));
+        assert_eq!(prep("- [ ] a\n- [x] b"), "- [ ] a  \n- [x] b"); // task markers survive (hard break after the first line)
+        assert_eq!(prep("```rust\nfn main() {}\n```"), "```rust\nfn main() {}\n```");
     }
 
     #[test]
@@ -352,14 +570,14 @@ mod tests {
             assert!(too_complex(&list(n)), "list {n}");
             assert!(too_complex(&quote(n)), "quote {n}");
         }
-        assert!(!prepare(&list(6)).starts_with("```"));
-        assert!(prepare(&list(13)).starts_with("```"));
+        assert!(!prep(&list(6)).starts_with("```"));
+        assert!(prep(&list(13)).starts_with("```"));
     }
 
     #[test]
     fn trailing_backslash_is_not_given_spaces() {
-        assert_eq!(prepare("a\\\nb"), "a\\\nb");
-        assert_eq!(prepare("a\\\\\nb"), "a\\\\  \nb"); // escaped backslash: a normal line, gets the break
+        assert_eq!(prep("a\\\nb"), "a\\\nb");
+        assert_eq!(prep("a\\\\\nb"), "a\\\\  \nb"); // escaped backslash: a normal line, gets the break
     }
 
     #[test]
@@ -369,7 +587,7 @@ mod tests {
         let wide = format!("{}\n{}\n{}", "|a".repeat(2000) + "|", "|-".repeat(2000) + "|", "|b".repeat(2000) + "|");
         let big = format!("|a|b|\n|-|-|\n{}", "|1|2|\n".repeat(2000));
         for a in [quotes, nested, wide, big] {
-            let out = quick(|| prepare(&a));
+            let out = quick(|| prep(&a));
             assert!(out.starts_with("```\n") && out.ends_with("\n```"), "{:?}", &out[..40.min(out.len())]);
             assert!(!too_complex(&out));
         }
@@ -398,12 +616,12 @@ mod tests {
             ":a".repeat(500_000),
         ];
         for a in &inputs {
-            let out = quick(|| prepare(a));
+            let out = quick(|| prep(a));
             assert!(!has_image(&out));
         }
         // messages that reach the viewer are at most MAX_RICH characters, so also try a few at that size with the stricter whole-pipeline check
         for a in ["[a](u) ".repeat(1000), "![a](u)".repeat(1000), "a\n".repeat(4000), "- a\n".repeat(2000)] {
-            quick(|| prepare(&a));
+            quick(|| prep(&a));
         }
     }
 
@@ -422,5 +640,174 @@ mod tests {
         for bad in ["file:///Applications/Calculator.app", "javascript:alert(1)", "ssh://host", "mailto:a@b.c", "https://trusted.com@evil.example/", "not a url", "slack://open"] {
             assert!(!safe_url(bad), "{bad}");
         }
+    }
+
+    fn known() -> Known {
+        Known {
+            users: ["tj", "bob", "ann_lee", "tj.smith"].map(String::from).into(),
+            me: "tj".into(),
+            channels: ["town-square", "dev_ops"].map(String::from).into(),
+            server: "https://chat.example.com".into(),
+            team: "main".into(),
+        }
+    }
+
+    fn styled(t: &str) -> String {
+        prepare(t, &known())
+    }
+
+    #[test]
+    fn known_names_become_links_and_mine_is_bold() {
+        assert_eq!(styled("hi @bob"), "hi [@bob](ml-user:bob)");
+        assert_eq!(styled("hi @BOB!"), "hi [@BOB](ml-user:bob)!");
+        assert_eq!(styled("@tj look"), "[**@tj**](ml-user:tj) look");
+        assert_eq!(styled("ping @here and @channel, @all"), "ping [@here](ml-user:here) and [@channel](ml-user:channel), [@all](ml-user:all)");
+        assert_eq!(styled("(@ann_lee)"), "([@ann\\_lee](ml-user:ann_lee))");
+        assert_eq!(styled("thanks @bob."), "thanks [@bob](ml-user:bob).");
+        assert_eq!(styled("**@bob**"), "**[@bob](ml-user:bob)**");
+        assert_eq!(styled("@tj.smith and @tj"), "[@tj.smith](ml-user:tj.smith) and [**@tj**](ml-user:tj)");
+    }
+
+    #[test]
+    fn unknown_or_embedded_names_are_left_alone() {
+        for t in ["@nobody here", "mail me at bob@bob.example", "https://medium.com/@bob", "a@bob", "@tjohnson", "@tj.", "x~town-square", "@@bob", "5 @ 3"] {
+            let out = styled(t);
+            if t == "@tj." {
+                assert_eq!(out, "[**@tj**](ml-user:tj).");
+            } else {
+                assert_eq!(out, t, "{t:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn channels_i_am_in_become_links_that_open_them() {
+        assert_eq!(styled("see ~town-square"), "see [\\~town-square](https://chat.example.com/main/channels/town-square)");
+        assert_eq!(styled("~dev_ops, then ~other"), "[\\~dev\\_ops](https://chat.example.com/main/channels/dev_ops), then ~other");
+        assert_eq!(styled("~town-square~ struck"), "~town-square~ struck");
+        assert_eq!(styled("~~town-square~~"), "~~town-square~~");
+        let none = Known { server: String::new(), ..known() };
+        assert_eq!(prepare("~town-square", &none), "~town-square");
+    }
+
+    #[test]
+    fn code_links_images_and_html_are_never_rewritten() {
+        for t in [
+            "`@bob` and `~town-square`",
+            "``@bob``",
+            "```\n@bob ~town-square\n```",
+            "    @bob indented code",
+            "[@bob](https://x.example)",
+            "[say @bob here](https://x.example)",
+            "<https://x.example/@bob>",
+            "<span title=\"@bob\">x</span>",
+            "[ref]: https://x.example/@bob",
+            "[a][ref]\n\n[ref]: https://x.example/@bob",
+            "![@bob](https://x.example/a.png)",
+        ] {
+            let out = styled(t);
+            // images are turned into links by the image pass, which is the only change allowed
+            let expect = if t.starts_with("![") { "[@bob](https://x.example/a.png)".to_string() } else { t.to_string() };
+            assert_eq!(out, expect, "{t:?}");
+        }
+        // text around code is rewritten, the code is byte for byte what it was
+        assert_eq!(styled("@bob `@bob` @bob"), "[@bob](ml-user:bob) `@bob` [@bob](ml-user:bob)");
+    }
+
+    #[test]
+    fn a_name_cannot_bring_an_image_back_or_nest_a_link() {
+        for t in ["!@bob", "!!@bob", "!~town-square", "![x](@bob)", "[a](u)@bob", "!(@bob)", "![@bob][r]\n\n[r]: https://x.example/a.png", "[!@bob](https://x.example)"] {
+            let out = styled(t);
+            assert!(!has_image(&out), "image: {t:?} -> {out:?}");
+            assert!(!has_nested_link(&out), "nested link: {t:?} -> {out:?}");
+        }
+    }
+
+    fn has_nested_link(text: &str) -> bool {
+        let mut depth = 0;
+        for e in Parser::new_ext(text, opts()) {
+            match e {
+                Event::Start(Tag::Link { .. }) => {
+                    depth += 1;
+                    if depth > 1 {
+                        return true;
+                    }
+                }
+                Event::End(TagEnd::Link) => depth -= 1,
+                _ => {}
+            }
+        }
+        false
+    }
+
+    /// Every outcome of `styled_names` is checked against the original on a grid of awkward pieces: the code in the output equals the code
+    /// in the input, no image and no nested link appears, and without any known name nothing changes.
+    #[test]
+    fn mixed_pieces_keep_code_and_never_make_images_or_nested_links() {
+        let pieces = ["@bob", "~town-square", "`", "``", "```\n", "!", "[", "](https://x.example)", "](ml-user:bob)", "<", ">", "*", "_", "\\", " ", "\n", "[r]: u", "\n\n", "    ", "@tj", ":smile:", "~", "(", ")"];
+        let mut n = 0u32;
+        let mut seed = 7u64;
+        let mut next = || {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (seed >> 33) as usize
+        };
+        for _ in 0..4000 {
+            let t: String = (0..(next() % 9 + 1)).map(|_| pieces[next() % pieces.len()]).collect();
+            let code = |x: &str| -> Vec<String> { code_ranges(x).iter().map(|r| x[r.clone()].to_string()).collect() };
+            let out = prepare(&t, &known());
+            assert!(!has_image(&out), "image: {t:?} -> {out:?}");
+            assert!(!has_nested_link(&out), "nested link: {t:?} -> {out:?}");
+            // the code is the code it was without any name rewriting
+            assert_eq!(code(&out), code(&prep(&t)), "code changed: {t:?} -> {out:?}");
+            n += 1;
+        }
+        assert_eq!(n, 4000);
+    }
+
+    #[test]
+    fn links_that_show_another_address_are_found() {
+        let d = |t: &str| disguised_links(&prep(t));
+        assert_eq!(d("[google.com](https://evil.example/login)"), vec![("https://evil.example/login".to_string(), "google.com".to_string())]);
+        assert_eq!(d("[https://www.bank.com/a](https://bank.evil.example)").len(), 1);
+        assert_eq!(d("[ `paypal.com` ](https://evil.example)").len(), 1);
+        assert_eq!(d("[example.org](https://example.org/page)"), vec![]); // same site
+        assert_eq!(d("[www.example.org](https://example.org/x)"), vec![]); // www is the same site
+        assert_eq!(d("[https://example.org](https://EXAMPLE.org:443/x)"), vec![]);
+        assert_eq!(d("<https://example.org/x>"), vec![]);
+        assert_eq!(d("[click here](https://evil.example)"), vec![]); // text that is not an address
+        assert_eq!(d("[the docs for v1.2](https://x.example)"), vec![]);
+        assert_eq!(d("[e.g.](https://x.example)"), vec![]);
+        // file names are not addresses; real ones still are
+        for f in ["main.rs", "README.md", "config.py", "index.js", "app.sh", "Cargo.toml", "run.pl", "notes.txt", "src/main.rs", "a.tar.gz"] {
+            assert_eq!(d(&format!("[{f}](https://github.com/x/y/blob/main/{f})")), vec![], "{f}");
+        }
+        for t in ["github.com", "example.io", "www.example.xyz", "x.example/page", "https://a.b", "site.dev"] {
+            assert_eq!(d(&format!("[{t}](https://evil.example)")).len(), 1, "{t}");
+        }
+        assert_eq!(d("[1.5](https://x.example)"), vec![]);
+        assert_eq!(d("[mailto me](mailto:a@b.example)"), vec![]);
+        assert_eq!(d("[good.com](https://good.com@evil.example/)").len(), 1); // login in the address: the host is evil.example
+        assert_eq!(d("[trusted.com@evil.example](https://evil.example)"), vec![]); // text shows the real host (an email-looking text)
+        assert_eq!(d("[10.0.0.1](https://evil.example)").len(), 1);
+        assert_eq!(d("[ref][r]\n\n[r]: https://evil.example").len(), 0);
+        assert_eq!(d("[bank.com][r]\n\n[r]: https://evil.example").len(), 1);
+        // an image that was turned into a link is a link like any other
+        assert_eq!(d("![bank.com](https://evil.example/x.png)").len(), 1);
+    }
+
+    #[test]
+    fn intercepting_a_disguised_link_asks_once() {
+        let ctx = eframe::egui::Context::default();
+        let watched: std::collections::HashMap<String, String> = [("https://evil.example/".to_string(), "bank.com".to_string())].into();
+        let open = |u: &str| ctx.output_mut(|o| o.commands.push(eframe::egui::OutputCommand::OpenUrl(eframe::egui::OpenUrl::new_tab(u))));
+        open("https://fine.example/");
+        open("https://evil.example/");
+        assert_eq!(take_disguised(&ctx, &watched, None), Some(("bank.com".to_string(), "https://evil.example/".to_string())));
+        assert_eq!(ctx.output(|o| o.commands.len()), 1); // the other link is still there for the filter
+        open("https://evil.example/");
+        assert_eq!(take_disguised(&ctx, &watched, Some("https://evil.example/")), None); // confirmed: passes
+        assert_eq!(ctx.output(|o| o.commands.len()), 2);
+        open("ml-user:bob");
+        assert_eq!(take_mentions(&ctx), vec!["bob".to_string()]);
     }
 }

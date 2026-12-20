@@ -51,6 +51,18 @@ Channels and direct messages with new messages move into **Unreads** and appear 
 
 To keep a message for later, hover it, open **More actions** and choose **Mark as unread**: that message and all newer ones become unread, the channel shows its unread badge and the line moves to that message, and it stays unread while you keep it open (new messages do not mark it read). Leave it and open it again to see the line (it goes before the first message of someone else after that point, so it can be missing if everything after is yours). Marking unread in another app or device shows up here live.
 
+## Drafts
+
+Text you type in a channel's message box, or in a thread's reply box, is kept when you switch channel or close the thread, and also when you quit: it is there again when you come back. It is cleared when you send. A channel that has an unsent message shows a small **Draft** at the right of its sidebar row (not the open channel, and not for thread replies). Drafts are saved in the settings file (`config.json`, readable only by you), at most 50 of them, each cut at 16,000 characters; when there are more the oldest are dropped. They are only restored for the same server and account that wrote them. **Sign out** deletes them from the disk; if the server ends your session by itself they are kept for when you sign in again. Turn **Keep drafts between runs** off in Settings (Display) to never write them (and delete what was saved); they are also not written when **Stay signed in** is off. Drafts that were not touched for 30 days are not restored. Drafts are text only: attachments waiting to be sent are not kept across a restart.
+
+## Mentions, channel names and odd links
+
+`@name` of a person the app knows, and `@channel`, `@all` and `@here`, are drawn as links in a message; a mention of you is bold. Click a name to open the person's card. `~channel-name` of a channel you are in is a link that opens that channel (a channel you have not joined is left as plain text: browse channels to join it). Nothing inside code is changed.
+
+Names and messages from other people can hide characters that change how text reads (a right-to-left override that makes `report-fdp.exe` look like `report-exe.pdf`, or invisible characters that make two different names look the same). matterless removes them before showing names, channel names and messages. The text of a message is shown with the marks that scripts need kept (Hebrew and Arabic direction marks, the Thai and Khmer zero-width space, Persian and Hindi joiners) and only the dangerous characters removed; the message itself is not changed, so editing or copying it gives the text as stored. In names every invisible character is removed, and a joiner stays only inside an emoji (families, flags). Private-use characters are not filtered.
+
+If a link shows an address but goes to another site (`[google.com](https://evil.example)`), matterless asks first: it shows what the link says and the site it really opens, and opens it only if you choose **Open anyway**. The same question can appear for a harmless link whose text happens to look like an address (a file name such as `notes.md`). Ordinary links open as before; only web links (`http`, `https`) ever open.
+
 ## Quick switcher
 
 Press **Cmd+K** (Ctrl+K on Windows and Linux), or click **Jump to…**.
@@ -83,7 +95,7 @@ From the source folder, `tools/bundle-macos.sh` builds `target/bundle/matterless
 
 ## Where you left off
 
-When you start the app, it opens the team and channel you were in when you last used it (if you are still in it; otherwise the team's default channel, town-square). Switching to another team opens the channel you last had there. Only the team and channel ids are remembered, in the settings file (`config.json`, readable only by you); unsent text and messages are not part of it. The ids stay there after you sign out; delete `config.json` in the matterless settings folder to forget them (you will also have to enter the server address again).
+When you start the app, it opens the team and channel you were in when you last used it (if you are still in it; otherwise the team's default channel, town-square). Switching to another team opens the channel you last had there. Only the team and channel ids are remembered, in the settings file (`config.json`, readable only by you); unsent text is kept there too (see Drafts); messages are not. The ids stay there after you sign out; delete `config.json` in the matterless settings folder to forget them (you will also have to enter the server address again).
 
 ## The window
 
@@ -249,14 +261,14 @@ If the live connection drops (your laptop slept, Wi-Fi changed, the server resta
 
 ## Not supported yet
 
-Downloading and saving received files, an attach button or pasting an image to send one (dropping files works), files in thread replies, pictures that are only linked in message text (previews the server made for them do show), skin-tone emoji, custom emoji inside message text, animated custom emoji, `@mention` highlighting, `~channel` and `/command` completion, a notification for messages that arrived while you were offline (they do raise the unread badge), working live updates behind a web proxy (normal requests honour it, the live connection does not yet), a taskbar badge on Windows and Linux, clicking a notification to open the channel on Windows and Linux, opening `mattermost://` links from outside the app, custom status text, multiple servers, un-archiving or browsing archived channels, channel roles, and video on systems other than macOS. The plan is tracked in beads (`bd list`).
+Downloading and saving received files, an attach button or pasting an image to send one (dropping files works), files in thread replies, pictures that are only linked in message text (previews the server made for them do show), skin-tone emoji, custom emoji inside message text, animated custom emoji, `~channel` and `/command` completion, a notification for messages that arrived while you were offline (they do raise the unread badge), working live updates behind a web proxy (normal requests honour it, the live connection does not yet), a taskbar badge on Windows and Linux, clicking a notification to open the channel on Windows and Linux, opening `mattermost://` links from outside the app, custom status text, multiple servers, un-archiving or browsing archived channels, channel roles, and video on systems other than macOS. The plan is tracked in beads (`bd list`).
 
 ## Troubleshooting
 
 | You see | Try |
 |---|---|
 | A red line after login with an error ID | The message comes from the server. `mfa…` means a wrong or expired MFA code; `invalid_credentials` means a wrong password or username (try your email). |
-| Unsent text disappeared after Sign out | Sign out (and a session ended by the server) clears unsent messages; switching channels or closing a thread keeps them. |
+| Unsent text disappeared after Sign out | Sign out deletes saved drafts; a session ended by the server, switching channels, closing a thread and quitting keep them. |
 | Amber banner at the top | The live connection failed several times; the app keeps retrying. See "The connection banner". |
 | No messages appear live | The app checks the live connection every 30 seconds and reconnects after about 90 seconds of silence (for example after your laptop sleeps). Once the new connection is working it refreshes the channel list, unread counts and the open channel. |
 | "The server ended your session" | Your session was revoked or expired while the app was open. Log in again. |

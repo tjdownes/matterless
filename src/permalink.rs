@@ -26,6 +26,11 @@ pub fn link(server: &str, team: &str, post: &str) -> Option<String> {
     (plain(team) && plain(post) && Url::parse(server).is_ok_and(|u| matches!(u.scheme(), "http" | "https"))).then(|| format!("{}/{team}/pl/{post}", server.trim_end_matches('/')))
 }
 
+/// The link that opens a channel: `{server}/{team name}/channels/{channel name}` (what `parse` turns back into `Link::Channel`).
+pub fn channel_link(server: &str, team: &str, name: &str) -> Option<String> {
+    (plain(team) && plain(name) && Url::parse(server).is_ok_and(|u| matches!(u.scheme(), "http" | "https"))).then(|| format!("{}/{team}/channels/{name}", server.trim_end_matches('/')))
+}
+
 /// The server address and the team's URL name, when a link to a message can be made (for the message menu).
 pub fn parts<'a>(server: &'a str, team: Option<&'a Team>) -> Option<(&'a str, &'a str)> {
     let team = team?;
@@ -353,6 +358,16 @@ mod tests {
 
     fn pl(url: &str) -> Option<Link> {
         parse(S, url)
+    }
+
+    #[test]
+    fn a_channel_link_parses_back_into_the_channel() {
+        let u = channel_link(S, "team-a", "town-square").unwrap();
+        assert_eq!(u, "https://chat.example.com/team-a/channels/town-square");
+        assert_eq!(pl(&u), Some(Link::Channel { team: "team-a".into(), name: "town-square".into() }));
+        assert_eq!(channel_link(S, "team a", "x"), None);
+        assert_eq!(channel_link(S, "t", "../x"), None);
+        assert_eq!(channel_link("", "t", "x"), None);
     }
 
     fn post(id: &str, at: i64) -> Post {
