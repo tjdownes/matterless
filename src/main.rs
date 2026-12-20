@@ -2217,6 +2217,8 @@ struct App {
     profile: ProfileState,
     fav: FavState,
     cats: CatState,
+    /// Bumped wherever `channels` changes (the categories compare the channel set only then).
+    chan_rev: u64,
     /// Notification settings: mine, per channel, and the dialog (spec 043).
     notif: NotifState,
     /// The "New messages" line and "Mark as unread" of the open channel (spec 028).
@@ -2428,6 +2430,7 @@ impl App {
             profile: ProfileState::default(),
             fav: FavState::default(),
             cats: CatState::default(),
+            chan_rev: 0,
             notif: NotifState::default(),
             unread_state: UnreadState::default(),
             jump: None,
@@ -3825,6 +3828,8 @@ impl App {
                         }
                     }
                     self.channels = c;
+                    self.chan_rev = self.chan_rev.wrapping_add(1);
+                    self.cats_watch_channels();
                     if !self.cats.active() {
                         self.cats_request(); // a retry after a failed first ask (an old server answers each time; that is one cheap request per refresh)
                     }
@@ -4014,6 +4019,7 @@ impl App {
                     self.close_card();
                     if !self.channels.iter().any(|x| x.id == c.id) {
                         self.channels.push(c.clone());
+                        self.chan_rev = self.chan_rev.wrapping_add(1);
                     }
                     self.open_channel(c.id);
                 }
@@ -4934,6 +4940,10 @@ impl App {
                 self.status = e;
             }
             if changed && !self.settings.server_categories {
+                if self.cats.busy() {
+                    self.status = "Sidebar categories are off. Changes not yet sent to the server were dropped.".into();
+                }
+                self.reload_favs(); // the Favorites category no longer speaks for them: read the preference again
                 self.cats.reset(); // turned off: back to the app's own grouping at once, answers still on the way are dropped
             } else if changed && !self.cats.active() {
                 self.cats_request();

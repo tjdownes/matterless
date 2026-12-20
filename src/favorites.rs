@@ -82,6 +82,13 @@ impl FavState {
 
 impl App {
     /// Ask for my favorites once per session (retried at the next channel refresh after a failure).
+    /// Ask for the favorites again (the server's categories stopped being the source).
+    pub fn reload_favs(&mut self) {
+        self.fav.loaded = false;
+        self.fav.asked = false;
+        self.load_favs();
+    }
+
     pub fn load_favs(&mut self) {
         if !self.fav.loaded && !self.fav.asked {
             self.fav.asked = true;
