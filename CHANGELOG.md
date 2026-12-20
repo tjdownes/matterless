@@ -4,6 +4,9 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+### Added (message search)
+- Ctrl/Cmd+Shift+F opens message search: words, "phrases", `-word`, `from:`, `in:`, `on:`, `before:`, `after:` (the server's own syntax); up to 50 results, click one to open its channel.
+
 ### Added (video previews, phase 1)
 - Videos up to 16 MB show a poster frame with a play badge and the length. Decoding runs in a separate `video-helper` process (FFmpeg) under a deny-default macOS sandbox, with the media passed on stdin, a 20 s limit, a 1.5 GB memory watch and validated replies. The download has no retry and a 120 s limit. Playing videos in the window is the next step (spec `specs/014-video`).
 

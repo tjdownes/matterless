@@ -42,6 +42,8 @@ enum Cmd {
     Users(Vec<String>),
     Read(String),
     Search(String),
+    /// Search messages: team id and the terms exactly as typed.
+    SearchPosts { team: String, terms: String },
     Dm(String),
 }
 
@@ -83,6 +85,8 @@ enum Evt {
     Channels(String, Vec<Channel>),
     Members(String, Vec<Member>),
     People(String, Vec<Me>),
+    /// Message search answer for these terms.
+    SearchResults { team: String, terms: String, result: Result<Vec<Post>, String> },
     Dm(Channel),
     Posts(String, Vec<Post>),
     Posted(Post),
@@ -287,6 +291,10 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
         }
         Cmd::Read(ch) => c.mark_read(&ch)?,
         Cmd::Search(q) => out.send(Evt::People(q.clone(), c.search_users(&q)?)),
+        Cmd::SearchPosts { team, terms } => {
+            let result = c.search_posts(&team, &terms).map_err(|e| e.to_string());
+            out.send(Evt::SearchResults { team, terms, result });
+        }
         Cmd::Dm(id) => out.send(Evt::Dm(c.direct(&id)?)),
         Cmd::Posts(ch) => out.send(Evt::Posts(ch.clone(), c.posts(&ch)?)),
         Cmd::Send { channel, root, msg } => match c.send(&channel, &root, &msg) {
@@ -659,11 +667,16 @@ struct PostAction {
 
 /// File names come from other people: show them as plain text without control characters.
 fn clean_name(name: &str) -> String {
+    clean_to(name, 120)
+}
+
+/// `clean_name` with a chosen length cap (message text in search results).
+fn clean_to(name: &str, max: usize) -> String {
     // Control characters and invisible formatting (bidi overrides that make "report\u{202E}fdp.exe" read backwards, zero-width marks,
     // line/paragraph separators) are dropped, and a name is cut to 120 characters so a huge one cannot slow the layout.
     let invisible = |c: char| matches!(c, '\u{AD}' | '\u{200B}'..='\u{200F}' | '\u{2028}'..='\u{202E}' | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{2069}' | '\u{FEFF}');
     let clean: String = name.chars().filter(|c| !c.is_control() && !invisible(*c)).collect();
-    if clean.chars().count() > 120 { format!("{}…", clean.chars().take(120).collect::<String>()) } else { clean }
+    if clean.chars().count() > max { format!("{}…", clean.chars().take(max).collect::<String>()) } else { clean }
 }
 
 /// Attachments under a message: pictures the server made a preview for are drawn (and open larger when clicked); everything else is a
@@ -1032,6 +1045,8 @@ struct App {
     confirm_delete: Option<String>,
     /// The emoji picker for a reaction: (post id, search text, needs focus).
     picker: Option<(String, String, bool)>,
+    /// The message search window (Ctrl/Cmd+Shift+F).
+    search: Option<PostSearch>,
     reactions_in_flight: ReactionTracker,
     /// The text of messages with an edit in flight, to put back if the server refuses.
     edit_backup: HashMap<String, String>,
@@ -1061,6 +1076,25 @@ struct App {
     pending: Vec<String>,
     /// Normalized server URL of the signed-in session (keychain key).
     server: String,
+}
+
+#[derive(Default)]
+struct PostSearch {
+    query: String,
+    /// The team and terms of the request in flight or answered: an answer for anything else is dropped.
+    asked: (String, String),
+    /// None while loading or before the first search.
+    results: Option<Result<Vec<SearchRow>, String>>,
+}
+
+/// One result, prepared once when the answer arrives (cleaned text, channel name) so drawing it is cheap.
+struct SearchRow {
+    post_id: String,
+    channel_id: String,
+    channel: Option<String>,
+    user_id: String,
+    when: String,
+    text: String,
 }
 
 #[derive(Default)]
@@ -1131,6 +1165,7 @@ impl App {
             editing: Default::default(),
             confirm_delete: None,
             picker: None,
+            search: None,
             reactions_in_flight: ReactionTracker::default(),
             edit_backup: HashMap::new(),
             edit_stash: HashMap::new(),
@@ -1205,6 +1240,7 @@ impl App {
         *self.editing.borrow_mut() = None;
         self.confirm_delete = None;
         self.picker = None;
+        self.search = None;
         self.reactions_in_flight = ReactionTracker::default();
         self.row_heights.clear();
         self.row_width = 0.0;
@@ -1435,6 +1471,7 @@ impl App {
         self.close_thread();
         self.confirm_delete = None;
         self.picker = None;
+        self.search = None;
         self.viewer = None;
         self.team = i;
         self.channels.clear();
@@ -1494,6 +1531,67 @@ impl App {
         self.unread.remove(&id);
         self.cmd(Cmd::Read(id.clone()));
         self.cmd(Cmd::Posts(id));
+    }
+
+    /// Ctrl/Cmd+Shift+F: search messages on the server (it understands `from:`, `in:`, `on:`, `before:`, `after:`, "quotes" and `-word`).
+    fn search_ui(&mut self, ui: &mut egui::Ui) {
+        let Some(mut s) = self.search.take() else { return };
+        let enter = ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
+        let terms = s.query.trim().to_string();
+        let team = self.team_id().map(str::to_string);
+        // Enter searches again unless this very search is still in flight (so an error can be retried)
+        let busy = s.results.is_none() && team.as_ref().is_some_and(|t| s.asked == (t.clone(), terms.clone()));
+        if enter && !terms.is_empty() && !busy && let Some(team) = team {
+            s.asked = (team.clone(), terms.clone());
+            s.results = None;
+            self.cmd(Cmd::SearchPosts { team, terms });
+        }
+        let mut open: Option<String> = None;
+        let resp = egui::Modal::new(ui.make_persistent_id("post-search"))
+            .frame(egui::Frame::new().fill(PANEL).stroke(Stroke::new(1.0, Color32::from_rgb(0x3a, 0x40, 0x4c))).corner_radius(12).inner_margin(Margin::same(8)))
+            .show(ui.ctx(), |ui| {
+                ui.set_width(620.0);
+                let r = ui.add(egui::TextEdit::singleline(&mut s.query).frame(egui::Frame::NONE).desired_width(f32::INFINITY).margin(Margin::symmetric(10, 10)).hint_text("Search messages…  (from:name in:channel on:/before:/after:YYYY-MM-DD)"));
+                r.request_focus();
+                ui.separator();
+                match &s.results {
+                    None if s.asked.1.is_empty() => {
+                        ui.label(RichText::new("Type your words and press Enter. Use \"quotes\" for a phrase and -word to leave one out.").size(12.0).color(FAINT));
+                    }
+                    None => {
+                        ui.label(RichText::new("Searching…").color(FAINT));
+                    }
+                    Some(Err(e)) => {
+                        ui.label(RichText::new(format!("The search failed: {e}")).color(Color32::from_rgb(0xe0, 0x6c, 0x6c)));
+                    }
+                    Some(Ok(posts)) if posts.is_empty() => {
+                        ui.label(RichText::new("No messages found").color(FAINT));
+                    }
+                    Some(Ok(posts)) => {
+                        egui::ScrollArea::vertical().max_height(420.0).auto_shrink([false, true]).show(ui, |ui| {
+                            for p in posts {
+                                let who = self.names.get(&p.user_id).map_or_else(|| "…".to_string(), |n| clean_name(n));
+                                let head = format!("{}  ·  {who}  ·  {}", p.channel.as_deref().unwrap_or("another channel"), p.when);
+                                let r = ui.scope(|ui| {
+                                    ui.label(RichText::new(head).size(11.5).color(FAINT));
+                                    ui.label(RichText::new(&p.text).size(13.5).color(TEXT));
+                                });
+                                let r = ui.interact(r.response.rect, ui.make_persistent_id(("search-hit", &p.post_id)), Sense::click());
+                                if r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() && p.channel.is_some() {
+                                    open = Some(p.channel_id.clone());
+                                }
+                                ui.separator();
+                            }
+                        });
+                    }
+                }
+                ui.label(RichText::new("Enter to search, click a result to open its channel, Esc to close").size(12.0).color(FAINT));
+            });
+        match open {
+            Some(id) => self.open_channel(id),
+            None if !resp.should_close() => self.search = Some(s),
+            None => {}
+        }
     }
 
     /// Ctrl/Cmd+K: filter this team's channels and DMs by name, and search the server for people to message.
@@ -1908,6 +2006,31 @@ impl App {
                         sw.people = users;
                     }
                 }
+                Evt::SearchResults { team, terms, result } => {
+                    if self.search.as_ref().is_some_and(|s| s.asked == (team.clone(), terms.clone())) {
+                        let rows = result.map(|posts| {
+                            posts
+                                .into_iter()
+                                .map(|p| SearchRow {
+                                    channel: self.channels.iter().find(|c| c.id == p.channel_id).map(|c| clean_name(&self.label(c))),
+                                    when: when(p.create_at).map(|d| d.format("%b %-d, %Y %H:%M").to_string()).unwrap_or_default(),
+                                    text: clean_to(&p.message.chars().take(400).collect::<String>().split_whitespace().collect::<Vec<_>>().join(" "), 160),
+                                    post_id: p.id,
+                                    channel_id: p.channel_id,
+                                    user_id: p.user_id,
+                                })
+                                .collect::<Vec<_>>()
+                        });
+                        if let Ok(rows) = &rows {
+                            for id in rows.iter().map(|r| r.user_id.clone()).collect::<Vec<_>>() {
+                                self.lookup(&id);
+                            }
+                        }
+                        if let Some(s) = self.search.as_mut() {
+                            s.results = Some(rows.map_err(|e| clean_to(&e, 200)));
+                        }
+                    }
+                }
                 Evt::Dm(c) => {
                     if !self.channels.iter().any(|x| x.id == c.id) {
                         self.channels.push(c.clone());
@@ -2024,6 +2147,10 @@ impl App {
             return self.login_screen(ui);
         }
         let other_modal = self.picker.is_some() || self.viewer.is_some() || self.confirm_delete.is_some();
+        if !other_modal && self.switcher.is_none() && self.search.is_none() && !self.teams.is_empty() && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::F)) {
+            self.search = Some(PostSearch::default());
+        }
+        let other_modal = other_modal || self.search.is_some();
         if !other_modal && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::K)) {
             self.switcher = if self.switcher.is_some() { None } else { Some(Switcher::default()) };
         }
@@ -2139,7 +2266,7 @@ impl App {
         let mut close_thread = false;
         let mut load_older = false;
         let mut reply: Option<(String, String, String)> = None;
-        let sw_open = self.switcher.is_some() || self.viewer.is_some() || self.confirm_delete.is_some() || self.picker.is_some();
+        let sw_open = self.switcher.is_some() || self.viewer.is_some() || self.confirm_delete.is_some() || self.picker.is_some() || self.search.is_some();
         let any_modal = sw_open;
         let me_id = self.my_id().to_string();
         let chan_label = self.thread.as_ref().and_then(|th| self.channels.iter().find(|c| c.id == th.channel)).map(|c| format!("# {}", self.label(c))).unwrap_or_default();
@@ -2174,7 +2301,7 @@ impl App {
                 });
                 egui::ScrollArea::vertical().id_salt("thread_scroll").stick_to_bottom(true).auto_shrink(false).show(ui, |ui| {
                     egui::Frame::new().inner_margin(Margin::symmetric(18, 12)).show(ui, |ui| {
-                        let view = PostView { names: &self.names, me: &me_id, md: &self.md, prepared: &self.prepared, avatars: &self.avatars, want_avatars: &self.want_avatars, files: &self.files, want_files: &self.want_files, video_len: &self.video_len, video_ok: self.video_ok, seen_files: &self.seen_files, editing: &self.editing, modal_open: self.switcher.is_some() || self.viewer.is_some() || self.confirm_delete.is_some() || self.picker.is_some() };
+                        let view = PostView { names: &self.names, me: &me_id, md: &self.md, prepared: &self.prepared, avatars: &self.avatars, want_avatars: &self.want_avatars, files: &self.files, want_files: &self.want_files, video_len: &self.video_len, video_ok: self.video_ok, seen_files: &self.seen_files, editing: &self.editing, modal_open: self.switcher.is_some() || self.viewer.is_some() || self.confirm_delete.is_some() || self.picker.is_some() || self.search.is_some() };
                         let mut prev: Option<&Post> = None;
                         for p in th.posts.iter().filter(|p| !p.is_system()) {
                             let grouped = prev.is_some_and(|q| q.user_id == p.user_id && p.create_at.saturating_sub(q.create_at) < 300_000);
@@ -2237,7 +2364,7 @@ impl App {
                 ui.centered_and_justified(|ui| ui.label(RichText::new("Pick a channel to start").size(18.0).color(MUTED)));
                 return;
             }
-            let view = PostView { names: &self.names, me: self.me.as_ref().map_or("", |m| m.id.as_str()), md: &self.md, prepared: &self.prepared, avatars: &self.avatars, want_avatars: &self.want_avatars, files: &self.files, want_files: &self.want_files, video_len: &self.video_len, video_ok: self.video_ok, seen_files: &self.seen_files, editing: &self.editing, modal_open: self.switcher.is_some() || self.viewer.is_some() || self.confirm_delete.is_some() || self.picker.is_some() };
+            let view = PostView { names: &self.names, me: self.me.as_ref().map_or("", |m| m.id.as_str()), md: &self.md, prepared: &self.prepared, avatars: &self.avatars, want_avatars: &self.want_avatars, files: &self.files, want_files: &self.want_files, video_len: &self.video_len, video_ok: self.video_ok, seen_files: &self.seen_files, editing: &self.editing, modal_open: self.switcher.is_some() || self.viewer.is_some() || self.confirm_delete.is_some() || self.picker.is_some() || self.search.is_some() };
             egui::ScrollArea::vertical().id_salt("channel_scroll").stick_to_bottom(true).auto_shrink(false).show(ui, |ui| {
                 if self.more_history {
                     ui.vertical_centered(|ui| {
@@ -2380,6 +2507,7 @@ impl App {
             self.open_channel(id);
         }
         self.switcher_ui(ui);
+        self.search_ui(ui);
     }
 }
 
@@ -2627,6 +2755,13 @@ mod tests {
         assert!(!mentions("ask @tj.smith", "tj"));
         assert!(mentions("Hey @TJ!", "tj"));
         assert!(!mentions("anything", ""));
+    }
+
+    #[test]
+    fn search_text_is_capped_and_stripped_of_invisible_formatting() {
+        assert_eq!(clean_to("paid \u{202E}fdp.exe\u{200B}", 160), "paid fdp.exe");
+        assert_eq!(clean_to(&"x".repeat(300), 160).chars().count(), 161);
+        assert_eq!(clean_to("", 160), "");
     }
 
     #[test]

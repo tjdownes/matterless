@@ -8,3 +8,4 @@
 .beads/proxieddb/
 *.gate.lock*
 /.cargo/
+/.claude/worktrees/
