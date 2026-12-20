@@ -4,6 +4,8 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+## 0.3.0 (2026-12-19)
+
 ### Fixed (release review)
 - Uploads, presence and other background answers that outlive a sign-out no longer reach the next sign-in, and an upload stops (and nothing is posted) once you sign out.
 - Sound from the video helper is clamped (no NaN or louder-than-full-scale samples); archiving a channel with a long name can be confirmed.
