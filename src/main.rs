@@ -9,6 +9,7 @@ mod boot;
 mod api;
 mod channels;
 mod details;
+mod dialog;
 mod audio;
 mod commands;
 mod custom_status;
@@ -43,6 +44,7 @@ mod proto;
 mod format;
 mod icons;
 mod jumbo;
+mod kit;
 mod composer;
 mod pins;
 mod savedlist;
@@ -1176,32 +1178,30 @@ impl App {
     fn show_delete_confirm(&mut self, ui: &mut egui::Ui) {
         let Some(id) = self.confirm_delete.clone() else { return };
         let mut decision = None;
-        let resp = crate::motion::modal(ui.ctx(), ui.make_persistent_id("confirm_delete"))
-            .frame(egui::Frame::new().fill(pal().panel).stroke(Stroke::new(1.0, pal().border)).corner_radius(12).inner_margin(Margin::same(16)))
-            .show(ui.ctx(), |ui| {
-                ui.label(RichText::new("Delete this message?").strong().size(16.0));
+        let out = dialog::Dialog::new("confirm_delete", "Delete this message?").actions().show(ui, |ui, dlg| {
+            dlg.body(ui, |ui, _| {
                 let preview = self.posts.iter().chain(self.thread.iter().flat_map(|t| t.posts.iter())).find(|p| p.id == id).map(|p| notify::preview(&p.message, 80));
                 if let Some(text) = preview {
                     ui.label(RichText::new(format!("“{text}”")).color(pal().body));
                 }
-                ui.label(RichText::new("It is removed for everyone and cannot be undone.").color(pal().muted));
-                ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    if ui.button("Cancel").clicked() {
-                        decision = Some(false);
-                    }
-                    if ui.add(egui::Button::new(RichText::new("Delete").color(Color32::WHITE).strong()).fill(Color32::from_rgb(0xc0, 0x39, 0x2b))).clicked() {
-                        decision = Some(true);
-                    }
-                });
+                ui.label(kit::muted("It is removed for everyone and cannot be undone."));
             });
+            dlg.footer(ui, |ui| {
+                if kit::danger(ui, "Delete", true) {
+                    decision = Some(true);
+                }
+                if kit::secondary(ui, "Cancel", true) {
+                    decision = Some(false);
+                }
+            });
+        });
         match decision {
             Some(true) => {
                 self.cmd(Cmd::DeletePost(id));
                 self.confirm_delete = None;
             }
             Some(false) => self.confirm_delete = None,
-            None if resp.should_close() => self.confirm_delete = None,
+            None if out.close => self.confirm_delete = None,
             None => {}
         }
     }
@@ -1802,15 +1802,13 @@ impl App {
         let mut chip_pick: Option<String> = None;
         let mut clear_recent = false;
         let mut more = false;
-        let resp = crate::motion::modal(ui.ctx(), ui.make_persistent_id("post-search"))
-            .frame(egui::Frame::new().fill(pal().panel).stroke(Stroke::new(1.0, pal().border_strong)).corner_radius(12).inner_margin(Margin::same(8)))
-            .show(ui.ctx(), |ui| {
-                ui.set_width(620.0);
-                let r = ui.add(egui::TextEdit::singleline(&mut s.query).id(edit_id).frame(egui::Frame::NONE).desired_width(f32::INFINITY).margin(Margin::symmetric(10, 10)).hint_text("Search messages…"));
+        let resp = crate::dialog::Dialog::new("post-search", "Search messages").size(crate::dialog::Size::Large).show(ui, |ui, dlg| {
+            dlg.body(ui, |ui, _| {
+                let r = crate::kit::search_field(ui, edit_id, &mut s.query, "Search messages", 200);
                 r.request_focus();
-                ui.label(RichText::new("from:user  in:channel  on: before: after: (YYYY-MM-DD)  -exclude  \"phrase\"  word*  #tag").size(11.5).color(pal().faint));
+                ui.label(crate::kit::caption("from:user  in:channel  on: before: after: (YYYY-MM-DD)  -exclude  \"phrase\"  word*  #tag"));
                 if let Some(p) = searchq::problem(&s.query) {
-                    ui.label(RichText::new(p).size(12.0).color(pal().warn_text));
+                    crate::kit::banner(ui, crate::kit::Tone::Warn, &p);
                 }
                 if !sugg.is_empty() {
                     ui.horizontal_wrapped(|ui| {
@@ -1819,19 +1817,18 @@ impl App {
                                 accept = Some(value.clone());
                             }
                         }
-                        ui.label(RichText::new("Tab picks the first").size(11.5).color(pal().faint));
+                        ui.label(crate::kit::caption("Tab picks the first"));
                     });
                 }
-                if ui.checkbox(&mut s.all, "Include other teams and archived channels").changed() && !s.asked.1.is_empty() {
+                if crate::kit::switch_row(ui, "Include other teams and archived channels", "", &mut s.all).changed() && !s.asked.1.is_empty() {
                     rerun = true;
                 }
-                ui.separator();
                 if s.query.trim().is_empty() {
                     if self.recent_searches.is_empty() {
-                        ui.label(RichText::new("Type your words and press Enter.").size(12.0).color(pal().faint));
+                        crate::kit::empty_state(ui, icons::Icon::Search, "Type your words and press Enter");
                     } else {
                         ui.horizontal_wrapped(|ui| {
-                            ui.label(RichText::new("Recent").size(12.0).color(pal().faint));
+                            ui.label(crate::kit::caption("Recent"));
                             for q in &self.recent_searches {
                                 if ui.small_button(clean_name(&searchq::chip(q))).on_hover_text(clean_name(q)).clicked() {
                                     chip_pick = Some(q.clone());
@@ -1844,20 +1841,12 @@ impl App {
                     }
                 } else {
                     match &s.results {
-                        None if s.asked.1.is_empty() => {
-                            ui.label(RichText::new("Press Enter to search.").size(12.0).color(pal().faint));
-                        }
-                        None => {
-                            ui.label(RichText::new("Searching…").color(pal().faint));
-                        }
-                        Some(Err(e)) => {
-                            ui.label(RichText::new(format!("The search failed: {e}")).color(pal().error_soft));
-                        }
-                        Some(Ok(posts)) if posts.is_empty() => {
-                            ui.label(RichText::new("No messages found").color(pal().faint));
-                        }
+                        None if s.asked.1.is_empty() => crate::kit::empty_state(ui, icons::Icon::Search, "Press Enter to search"),
+                        None => drop(ui.label(crate::kit::muted("Searching…"))),
+                        Some(Err(e)) => crate::kit::banner(ui, crate::kit::Tone::Error, &format!("The search failed: {e}")),
+                        Some(Ok(posts)) if posts.is_empty() => crate::kit::empty_state(ui, icons::Icon::Search, "No messages found"),
                         Some(Ok(posts)) => {
-                            egui::ScrollArea::vertical().max_height(420.0).auto_shrink([false, true]).show(ui, |ui| {
+                            egui::ScrollArea::vertical().max_height(ui.available_height().max(120.0)).auto_shrink([false, true]).show(ui, |ui| {
                                 for p in posts {
                                     let who = self.names.get(&p.user_id).map_or_else(|| "…".to_string(), |n| clean_name(n));
                                     let head = format!("{}  ·  {who}  ·  {}", p.channel.as_deref().unwrap_or("another channel"), p.when);
@@ -1888,8 +1877,8 @@ impl App {
                         }
                     }
                 }
-                ui.label(RichText::new("Enter to search, click a result to jump to the message, Esc to close").size(12.0).color(pal().faint));
             });
+        });
         if let Some(v) = accept && let Some((op, base)) = ctx {
             s.query = searchq::apply(&base, op, &v);
             s.people.clear();
@@ -1916,7 +1905,7 @@ impl App {
         }
         match open {
             Some(id) => self.jump_to(id), // the window is closed: it was taken out above
-            None if !resp.should_close() => self.search = Some(s),
+            None if !resp.close => self.search = Some(s),
             None => {}
         }
     }
@@ -1968,13 +1957,10 @@ impl App {
         sw.sel = sw.sel.min(rows.len().saturating_sub(1));
         let mut chosen = enter.then(|| rows.get(sw.sel).copied()).flatten();
 
-        let resp = crate::motion::modal(ui.ctx(), ui.make_persistent_id("switcher"))
-            .frame(egui::Frame::new().fill(pal().panel).stroke(Stroke::new(1.0, pal().border_strong)).corner_radius(12).inner_margin(Margin::same(8)))
-            .show(ui.ctx(), |ui| {
-                ui.set_width(520.0);
-                let r = ui.add(egui::TextEdit::singleline(&mut sw.query).frame(egui::Frame::NONE).desired_width(f32::INFINITY).margin(Margin::symmetric(10, 10)).hint_text("Jump to a channel or person…"));
+        let resp = crate::dialog::Dialog::new("switcher", "Jump to").subtitle("Up and Down move, Enter opens").show(ui, |ui, dlg| {
+            dlg.body(ui, |ui, _| {
+                let r = crate::kit::search_field(ui, ui.make_persistent_id("switcher-q"), &mut sw.query, "Jump to a channel or person", 100);
                 r.request_focus();
-                ui.separator();
                 for (n, h) in rows.iter().enumerate() {
                     let first_person = matches!(h, Hit::Person(_)) && (n == 0 || matches!(rows[n - 1], Hit::Chan(_)));
                     if first_person {
@@ -1990,11 +1976,10 @@ impl App {
                     }
                 }
                 if rows.is_empty() {
-                    ui.label(RichText::new("No matches").color(pal().faint));
+                    crate::kit::empty_state(ui, icons::Icon::Search, "No matches");
                 }
-                ui.add_space(4.0);
-                ui.label(RichText::new("Up/Down to move, Enter to open, Esc to close").size(12.0).color(pal().faint));
             });
+        });
         match chosen {
             Some(Hit::Chan(i)) => self.open_channel(items[i].1.clone()),
             Some(Hit::Person(i)) => {
@@ -2004,7 +1989,7 @@ impl App {
             Some(Hit::NewDm) => {
                 self.open_dm_with(q);
             }
-            None if !resp.should_close() => self.switcher = Some(sw),
+            None if !resp.close => self.switcher = Some(sw),
             None => {}
         }
     }

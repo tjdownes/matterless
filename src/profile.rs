@@ -188,8 +188,8 @@ impl App {
     fn row(ui: &mut egui::Ui, label: &str, value: &str) {
         if !value.is_empty() {
             ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new(label).size(12.0).color(pal().faint));
-                ui.label(RichText::new(value).size(13.0).color(pal().body));
+                ui.label(crate::kit::caption(label));
+                ui.label(RichText::new(value).color(pal().body));
             });
         }
     }
@@ -206,23 +206,17 @@ impl App {
         let presence = self.presence.get(&card.id).copied();
         let custom = self.custom_of(&card.id).map(custom_status::line).filter(|l| !l.is_empty());
         let (mut message, mut mention, mut copy) = (false, false, false);
-        let resp = crate::motion::modal(ui.ctx(), ui.make_persistent_id("profile-card"))
-            .frame(egui::Frame::new().fill(pal().panel).stroke(Stroke::new(1.0, pal().border)).corner_radius(12).inner_margin(Margin::same(20)))
-            .show(ui.ctx(), |ui| {
-                ui.set_width(320.0);
-                let d = card.shown.as_ref().and_then(|r| r.as_ref().ok());
-                let name = d.map(|d| d.username.clone()).or(known).unwrap_or_default();
+        let d = card.shown.as_ref().and_then(|r| r.as_ref().ok());
+        let name = d.map(|d| d.username.clone()).or(known).unwrap_or_default();
+        let title = d.map_or_else(|| format!("@{name}"), |d| d.title.clone());
+        let can_mention = !card.opening && d.is_some_and(|d| mentionable(&d.username));
+        let resp = crate::dialog::Dialog::new("profile-card", &title).actions().show(ui, |ui, dlg| {
+            dlg.body(ui, |ui, _| {
                 ui.horizontal_top(|ui| {
                     avatar(ui, &card.id, &name, 72.0, avatar_texture(&self.avatars, &card.id));
                     ui.vertical(|ui| {
-                        ui.set_max_width(220.0);
-                        if let Some(d) = d {
-                            ui.label(RichText::new(&d.title).size(18.0).strong());
-                            if d.title != d.username {
-                                ui.label(RichText::new(format!("@{}", d.username)).color(pal().muted));
-                            }
-                        } else if !name.is_empty() {
-                            ui.label(RichText::new(format!("@{name}")).size(16.0).strong());
+                        if let Some(d) = d.filter(|d| d.title != d.username) {
+                            ui.label(RichText::new(format!("@{}", d.username)).color(pal().muted));
                         }
                         if let Some(p) = presence {
                             let (col, text) = presence_look(p);
@@ -233,14 +227,9 @@ impl App {
                         }
                     });
                 });
-                ui.add_space(8.0);
                 match &card.shown {
-                    None => {
-                        ui.label(RichText::new("Loading…").color(pal().faint));
-                    }
-                    Some(Err(e)) => {
-                        ui.colored_label(pal().error, format!("Could not load the profile: {e}"));
-                    }
+                    None => drop(ui.label(crate::kit::muted("Loading…"))),
+                    Some(Err(e)) => crate::kit::banner(ui, crate::kit::Tone::Error, &format!("Could not load the profile: {e}")),
                     Some(Ok(d)) => {
                         Self::row(ui, "Nickname", &d.nickname);
                         Self::row(ui, "Position", &d.position);
@@ -248,27 +237,18 @@ impl App {
                     }
                 }
                 if !card.error.is_empty() {
-                    ui.colored_label(pal().error, format!("Could not open the conversation: {}", card.error));
+                    crate::kit::banner(ui, crate::kit::Tone::Error, &format!("Could not open the conversation: {}", card.error));
                 }
-                ui.add_space(10.0);
-                let can_mention = !card.opening && card.shown.as_ref().and_then(|r| r.as_ref().ok()).is_some_and(|d| mentionable(&d.username));
-                ui.horizontal_wrapped(|ui| {
-                    if ui.add_enabled(!card.opening, egui::Button::new(RichText::new("Message").color(pal().on_accent).strong()).fill(pal().accent)).clicked() {
-                        message = true;
-                    }
-                    if ui.add_enabled(can_mention, egui::Button::new("Mention")).on_hover_text("Put @username in the message box").clicked() {
-                        mention = true;
-                    }
-                    if ui.add_enabled(can_mention, egui::Button::new("Copy @username")).clicked() {
-                        copy = true;
-                    }
-                });
-                ui.add_space(6.0);
-                ui.label(RichText::new("Esc closes this window").size(12.0).color(pal().faint));
             });
+            dlg.footer(ui, |ui| {
+                message = crate::kit::primary(ui, "Message", !card.opening);
+                mention = crate::kit::secondary(ui, "Mention", can_mention);
+                copy = crate::kit::secondary(ui, "Copy @username", can_mention);
+            });
+        });
         let username = card.shown.as_ref().and_then(|r| r.as_ref().ok()).map(|d| d.username.clone()).filter(|u| mentionable(u));
         let id = card.id.clone();
-        let mut keep = !resp.should_close();
+        let mut keep = !resp.close;
         if let Some(u) = &username {
             if copy {
                 ui.ctx().copy_text(format!("@{u}"));
@@ -291,53 +271,42 @@ impl App {
     fn my_profile_ui(&mut self, ui: &mut egui::Ui) {
         let Some(mut d) = self.profile.mine.take() else { return };
         let Some(me) = self.me.clone() else { return };
-        let (mut save, mut changed) = (false, false);
-        let resp = crate::motion::modal(ui.ctx(), ui.make_persistent_id("my-profile"))
-            .frame(egui::Frame::new().fill(pal().panel).stroke(Stroke::new(1.0, pal().border)).corner_radius(12).inner_margin(Margin::same(20)))
-            .show(ui.ctx(), |ui| {
-                ui.set_width(380.0);
+        let (mut save, mut changed, mut cancel) = (false, false, false);
+        let email = field(&me.email, 128);
+        let sub = format!("@{}{}", field(&me.username, 64), if email.is_empty() { String::new() } else { format!(" · {email}") });
+        let mut enter = false;
+        let resp = crate::dialog::Dialog::new("my-profile", "Your profile").subtitle(&sub).actions().show(ui, |ui, dlg| {
+            dlg.body(ui, |ui, _| {
                 ui.horizontal_top(|ui| {
                     avatar(ui, &me.id, &me.username, 56.0, avatar_texture(&self.avatars, &me.id));
                     ui.vertical(|ui| {
-                        ui.label(RichText::new("Your profile").size(18.0).strong());
-                        ui.label(RichText::new(format!("@{}", field(&me.username, 64))).color(pal().muted));
-                        let email = field(&me.email, 128);
-                        if !email.is_empty() {
-                            ui.label(RichText::new(email).size(12.5).color(pal().faint));
+                        for (label, text, max) in [("First name", &mut d.first, NAME_MAX), ("Last name", &mut d.last, NAME_MAX), ("Nickname", &mut d.nickname, NAME_MAX), ("Position", &mut d.position, POSITION_MAX)] {
+                            let r = crate::kit::Field::new(label, text).max(max).enabled(!d.saving).show(ui);
+                            enter |= r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                         }
                     });
                 });
-                ui.add_space(10.0);
-                let mut enter = false;
-                egui::Grid::new("my-profile-fields").num_columns(2).spacing(vec2(10.0, 8.0)).show(ui, |ui| {
-                    for (label, text, max) in [("First name", &mut d.first, NAME_MAX), ("Last name", &mut d.last, NAME_MAX), ("Nickname", &mut d.nickname, NAME_MAX), ("Position", &mut d.position, POSITION_MAX)] {
-                        ui.label(RichText::new(label).color(pal().muted));
-                        let r = ui.add_enabled(!d.saving, egui::TextEdit::singleline(text).char_limit(max).desired_width(240.0));
-                        enter |= r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                        ui.end_row();
-                    }
-                });
-                changed = patch_body(&me, &d.first, &d.last, &d.nickname, &d.position).is_some();
                 if !d.error.is_empty() {
-                    ui.add_space(6.0);
-                    ui.colored_label(pal().error, format!("Could not save: {}", d.error));
+                    crate::kit::banner(ui, crate::kit::Tone::Error, &format!("Could not save: {}", d.error));
                 }
-                ui.add_space(10.0);
-                ui.horizontal(|ui| {
-                    let b = egui::Button::new(RichText::new(if d.saving { "Saving…" } else { "Save" }).color(pal().on_accent).strong()).fill(pal().accent);
-                    if (ui.add_enabled(changed && !d.saving, b).clicked() || enter) && changed && !d.saving {
-                        save = true;
-                    }
-                    ui.label(RichText::new("Esc closes without saving").size(12.0).color(pal().faint));
-                });
-                ui.label(RichText::new("Your picture is changed on the server's website; the server may lock some fields.").size(11.5).color(pal().faint));
+                ui.label(crate::kit::caption("Your picture is changed on the server's website; the server may lock some fields."));
             });
+            changed = patch_body(&me, &d.first, &d.last, &d.nickname, &d.position).is_some();
+            dlg.footer(ui, |ui| {
+                if (crate::kit::primary(ui, if d.saving { "Saving…" } else { "Save" }, changed && !d.saving) || enter) && changed && !d.saving {
+                    save = true;
+                }
+                if crate::kit::secondary(ui, "Cancel", !d.saving) {
+                    cancel = true;
+                }
+            });
+        });
         if save && let Some(body) = patch_body(&me, &d.first, &d.last, &d.nickname, &d.position) {
             d.saving = true;
             d.error.clear();
             self.cmd(Cmd::PatchMe(body));
         }
-        if !resp.should_close() {
+        if !resp.close && !cancel {
             self.profile.mine = Some(d);
         }
     }

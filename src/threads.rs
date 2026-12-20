@@ -362,67 +362,62 @@ impl App {
         }
         let (mut open, mut unfollow, mut more, mut refresh_now, mut read_all) = (None::<(String, String)>, None::<String>, false, false, false);
         let t = &self.threads;
-        let resp = crate::motion::modal(ui.ctx(), ui.make_persistent_id("threads-list"))
-            .frame(egui::Frame::new().fill(pal().panel).stroke(Stroke::new(1.0, pal().border_strong)).corner_radius(12).inner_margin(Margin::same(12)))
-            .show(ui.ctx(), |ui| {
-                ui.set_width(620.0);
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new(if t.badge() > 0 { format!("Threads ({} unread)", t.badge()) } else { "Threads".to_string() }).strong().size(15.0));
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if !t.disabled && ui.add_enabled(!t.busy, egui::Button::new("Refresh")).clicked() {
-                            refresh_now = true;
-                        }
-                        if !t.disabled && ui.add_enabled(t.badge() > 0 && !t.read_all, egui::Button::new("Mark all read")).clicked() {
-                            read_all = true;
-                        }
-                    });
-                });
-                ui.separator();
+        let title = if t.badge() > 0 { format!("Threads ({} unread)", t.badge()) } else { "Threads".to_string() };
+        let resp = crate::dialog::Dialog::new("threads-list", &title).size(crate::dialog::Size::Large).actions().show(ui, |ui, dlg| {
+            dlg.body(ui, |ui, area| {
                 if t.disabled {
-                    ui.label(RichText::new("Your server does not use collapsed reply threads.").color(pal().faint));
+                    crate::kit::empty_state(ui, crate::icons::Icon::Threads, "Your server does not use collapsed reply threads");
                 } else if let (Some(e), true) = (&t.error, t.rows.is_empty()) {
-                    ui.label(RichText::new(format!("Could not load the threads: {e}")).color(pal().error_soft));
+                    crate::kit::banner(ui, crate::kit::Tone::Error, &format!("Could not load the threads: {e}"));
                 } else if !t.loaded {
-                    ui.label(RichText::new("Loading…").color(pal().faint));
+                    ui.label(crate::kit::muted("Loading…"));
                 } else if t.rows.is_empty() {
-                    ui.label(RichText::new("You follow no threads. Open a thread and click Follow, or reply in one.").color(pal().faint));
+                    crate::kit::empty_state(ui, crate::icons::Icon::Threads, "You follow no threads. Open a thread and click Follow, or reply in one.");
                 } else {
-                    egui::ScrollArea::vertical().max_height(420.0).auto_shrink([false, true]).show(ui, |ui| {
+                    egui::ScrollArea::vertical().max_height(area.y).auto_shrink([false, true]).show(ui, |ui| {
                         for r in &t.rows {
                             let who = self.names.get(&r.author).map_or_else(|| "…".to_string(), |n| clean_name(n));
                             let chan = self.channels.iter().find(|c| c.id == r.channel).map_or_else(|| "another channel".to_string(), |c| clean_name(&self.label(c)));
                             let time = when(r.last_reply_at).map(|d| crate::settings::format_date_time(&d, self.settings.is_12h(&self.lang), false)).unwrap_or_default();
                             let replies = if r.replies == 1 { "1 reply".to_string() } else { format!("{} replies", r.replies) };
                             let mark = if r.unread > 0 { "● " } else { "" };
-                            let scope = ui.scope(|ui| {
-                                ui.set_min_width(ui.available_width());
-                                ui.label(RichText::new(format!("{mark}{who}  ·  {chan}  ·  {replies}  ·  {time}")).size(11.5).color(if r.unread > 0 { pal().accent } else { pal().faint }));
-                                ui.label(RichText::new(&r.text).size(13.5).color(pal().text));
+                            let hit = crate::kit::list_row(ui, 56.0, false, |ui| {
+                                ui.vertical(|ui| {
+                                    ui.spacing_mut().item_spacing.y = 2.0;
+                                    let head = format!("{mark}{who}  ·  {chan}  ·  {replies}  ·  {time}");
+                                    ui.add(egui::Label::new(RichText::new(head).size(crate::kit::CAPTION).color(if r.unread > 0 { pal().accent } else { pal().muted })).truncate());
+                                    ui.add(egui::Label::new(RichText::new(&r.text).color(pal().text)).truncate());
+                                });
+                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                    if crate::kit::secondary(ui, "Unfollow", true) {
+                                        unfollow = Some(r.id.clone());
+                                    }
+                                });
                             });
-                            let rect = scope.response.rect;
-                            let hit = ui.interact(rect, ui.make_persistent_id(("thread-hit", &r.id)), Sense::click());
                             hit.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{}{who}, {chan}, {replies}, {time}: {}", if r.unread > 0 { "unread, " } else { "" }, clean_to(&r.text, 160))));
-                            if hit.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                            if hit.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() && unfollow.is_none() {
                                 open = Some((r.id.clone(), r.channel.clone()));
                             }
-                            // drawn after the hit area, so it is on top of it
-                            let btn = egui::Button::new(RichText::new("Unfollow").size(11.5).color(pal().faint)).frame(false);
-                            if widgets::put_at(ui, egui::Rect::from_min_size(egui::pos2(rect.right() - 70.0, rect.top()), vec2(70.0, 16.0)), btn).on_hover_text("Stop following this thread").clicked() {
-                                unfollow = Some(r.id.clone());
-                            }
-                            ui.separator();
                         }
-                        if t.more && ui.add_enabled(!t.busy, egui::Button::new("Load more")).clicked() {
+                        if t.more && crate::kit::secondary(ui, "Load more", !t.busy) {
                             more = true;
                         }
                     });
                     if let Some(e) = &t.error {
-                        ui.label(RichText::new(format!("Could not refresh: {e}")).size(12.0).color(pal().error_soft));
+                        crate::kit::banner(ui, crate::kit::Tone::Warn, &format!("Could not refresh: {e}"));
                     }
                 }
-                ui.label(RichText::new("Click a thread to open it, Esc to close").size(12.0).color(pal().faint));
             });
-        if resp.should_close() {
+            dlg.footer(ui, |ui| {
+                if !t.disabled && crate::kit::secondary(ui, "Refresh", !t.busy) {
+                    refresh_now = true;
+                }
+                if !t.disabled && crate::kit::secondary(ui, "Mark all read", t.badge() > 0 && !t.read_all) {
+                    read_all = true;
+                }
+            });
+        });
+        if resp.close {
             self.threads.open = false;
         }
         if refresh_now {

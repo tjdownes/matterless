@@ -4,7 +4,7 @@
 //! User preferences (theme, clock, density, notifications), the two color palettes, and the Settings window.
 //! Preferences live in the config file next to the server name; nothing here is secret.
 use chrono::{Datelike, Timelike};
-use eframe::egui::{self, Color32, Margin, RichText, Stroke};
+use eframe::egui::{self, Color32, RichText, Stroke};
 use serde::{Deserialize, Serialize};
 use std::cell::Cell;
 
@@ -415,21 +415,15 @@ pub fn visuals(light: bool) -> egui::Visuals {
     v
 }
 
-/// One side of the window is always this big (clamped to the screen), whichever section is shown.
-pub const WINDOW: egui::Vec2 = egui::vec2(720.0, 560.0);
+/// The Settings and Admin window (a `dialog::Size::Large`).
+#[cfg(test)]
+pub const WINDOW: egui::Vec2 = crate::dialog::Size::Large.dims();
 const SIDEBAR_W: f32 = 150.0;
-const MARGIN: f32 = 16.0;
 
 /// The size of the window's content for a screen: fixed, except that a small screen shrinks it.
 #[cfg(test)]
 pub fn window_size(screen: egui::Vec2) -> egui::Vec2 {
-    fit(WINDOW, screen)
-}
-
-/// `want`, shrunk to fit a small screen.
-fn fit(want: egui::Vec2, screen: egui::Vec2) -> egui::Vec2 {
-    let room = screen - egui::Vec2::splat(2.0 * MARGIN + 40.0);
-    egui::vec2(want.x.min(room.x).max(420.0), want.y.min(room.y).max(320.0))
+    crate::dialog::fit(WINDOW, screen)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
@@ -661,37 +655,20 @@ fn shortcuts_tab(ui: &mut egui::Ui) {
     note(ui, "On Windows and Linux, use Ctrl where it says Cmd.");
 }
 
-/// A fixed-size window (used by Settings and the Admin console): a title and Close button on top, then `body` gets the area below, of the
-/// size it is given. The size is the same for every page and text size, so switching pages never resizes the window.
+/// A fixed-size window (Settings and the Admin console): the dialog frame at `Size::Large`; `body` gets the area below the title, which is
+/// the same for every page and text size, so switching pages never resizes the window.
 /// Returns (closed, size of the content, for the test that it never changes).
-pub fn shell(host: &egui::Ui, id: &str, title: &str, body: impl FnOnce(&mut egui::Ui, egui::Vec2)) -> (bool, egui::Vec2) {
-    shell_sized(host, id, title, WINDOW, body)
+pub fn shell(host: &egui::Ui, id: &'static str, title: &str, body: impl FnOnce(&mut egui::Ui, egui::Vec2)) -> (bool, egui::Vec2) {
+    shell_sized(host, id, title, crate::dialog::Size::Large, body)
 }
 
-/// `shell` with its own fixed size (the Saved and Pinned windows are bigger).
-pub fn shell_sized(host: &egui::Ui, id: &str, title: &str, want: egui::Vec2, body: impl FnOnce(&mut egui::Ui, egui::Vec2)) -> (bool, egui::Vec2) {
-    let p = pal();
-    let (mut close, mut got) = (false, egui::Vec2::ZERO);
-    // sized in the units of the default text size, so that changing Text size (egui's zoom) does not change the window
-    let zoom = host.ctx().zoom_factor().max(0.5);
-    let size = fit(want, host.ctx().content_rect().size() * zoom) / zoom;
-    let resp = crate::motion::modal(host.ctx(), host.make_persistent_id(id))
-        .frame(egui::Frame::new().fill(p.panel).stroke(Stroke::new(1.0, p.border)).corner_radius(12).inner_margin(Margin::same(MARGIN as i8)))
-        .show(host.ctx(), |ui| {
-            // one size for every page: the content is made exactly this big, and the page scrolls inside it
-            ui.set_min_size(size);
-            ui.set_max_size(size);
-            let head = 28.0;
-            ui.allocate_ui_with_layout(egui::vec2(size.x, head), egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                ui.label(RichText::new(title).strong().size(16.0));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| close = ui.button("Close").clicked());
-            });
-            ui.separator();
-            let area = egui::vec2(size.x, size.y - head - 12.0);
-            ui.allocate_ui_with_layout(area, egui::Layout::left_to_right(egui::Align::Min), |ui| body(ui, area));
-            got = ui.min_rect().size();
-        });
-    (close || resp.should_close(), got)
+/// `shell` in another fixed size (the Saved and Pinned windows are `Xl`).
+pub fn shell_sized(host: &egui::Ui, id: &'static str, title: &str, size: crate::dialog::Size, body: impl FnOnce(&mut egui::Ui, egui::Vec2)) -> (bool, egui::Vec2) {
+    let out = crate::dialog::Dialog::new(id, title).size(size).show(host, |ui, d| {
+        // side by side: a menu column and a page
+        d.body(ui, |ui, area| drop(ui.allocate_ui_with_layout(area, egui::Layout::left_to_right(egui::Align::Min), |ui| body(ui, area))))
+    });
+    (out.close, out.rect.size())
 }
 
 /// The left menu column of a `shell` body (`width` wide, as tall as the body).

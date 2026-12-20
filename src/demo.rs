@@ -254,7 +254,7 @@ impl crate::App {
             ("create", false) => self.demo_chans(false),
             ("archived", false) => self.demo_chans(true),
             ("browse", false) => self.open_chans(),
-            ("browse", true) => self.on_browse(team, String::new(), Ok(channels().into_iter().filter(|c| c.kind == "O").collect())),
+            ("browse", true) => self.on_browse(team, String::new(), Ok(channels().into_iter().filter(|c| c.kind == "O").take(6).map(|mut c| { c.id = format!("x-{}", c.id); c.purpose = format!("Everything about {}", c.display_name); c }).collect())),
             ("details", false) => self.open_details(),
             ("details", true) => self.demo_details(vec![ann, person("bob", "Bob", "Baker"), person("cy", "Cy", "Cole"), person("dee", "Dee", "Dalton")]),
             ("card", false) => self.open_profile(uid("ann")),
