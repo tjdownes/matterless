@@ -397,7 +397,35 @@ fn spawn_media_thread(c: Client, out: Out, stop: Arc<AtomicBool>, cache: VideoCa
                     Err(e) => Err(e),
                 },
             };
-            let picture = fetched.ok().and_then(|bytes| std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| decode(&bytes))).ok().and_then(Result::ok));
+            // a link preview picture that fails says why (shown on the card: the owner's server may have its image proxy off)
+            let link_key = match &key {
+                Key::Picture(id) if embeds::is_link_key(id) => Some(id.clone()),
+                Key::Emoji(id) => Some(format!("emoji:{id}")), // (the picker shows why a custom emoji has no picture)
+                _ => None,
+            };
+            let picture = match fetched {
+                Ok(bytes) => match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| decode(&bytes))) {
+                    Ok(Ok(p)) => Some(p),
+                    Ok(Err(e)) => {
+                        if let Some(k) = &link_key {
+                            embeds::note_failure(k, &format!("the answer ({} bytes) could not be read as a picture: {e}", bytes.len()));
+                        }
+                        None
+                    }
+                    Err(_) => {
+                        if let Some(k) = &link_key {
+                            embeds::note_failure(k, "the picture reader crashed on this file");
+                        }
+                        None
+                    }
+                },
+                Err(e) => {
+                    if let Some(k) = &link_key {
+                        embeds::note_failure(k, &e.to_string());
+                    }
+                    None
+                }
+            };
             if !stop.load(Ordering::Relaxed) {
                 out.send(Evt::Picture(key, picture));
             }
@@ -1260,15 +1288,9 @@ fn draw_reactions(ui: &mut egui::Ui, p: &Post, v: &PostView, ask: &mut Vec<Strin
             let std = emoji::lookup(&name);
             let glyph = std.map_or_else(|| format!(":{name}:"), |e| e.glyph.clone());
             let (fill, edge) = if mine { (ACCENT.gamma_multiply(0.22), ACCENT) } else { (PANEL, BORDER) };
-            let label = |t: String| RichText::new(t).size(13.0);
-            let chip = match std.is_none().then(|| v.custom.texture(&name)).flatten() {
-                Some(t) => {
-                    let (w, h) = media::fit_size(t.resolution()[0] as i64, t.resolution()[1] as i64, 18.0, 18.0);
-                    egui::Button::image_and_text(egui::Image::new(t).fit_to_exact_size(vec2(w, h)), label(count.to_string()))
-                }
-                None => egui::Button::new(label(format!("{glyph} {count}"))),
-            };
-            let resp = ui.add(chip.fill(fill).stroke(Stroke::new(1.0, edge)).corner_radius(10)).on_hover_ui(|ui| {
+            let picture = std.is_none().then(|| v.custom.texture(&name)).flatten();
+            let text = if picture.is_some() { count.to_string() } else { format!("{glyph} {count}") };
+            let resp = chip(ui, &text, picture, fill, edge).on_hover_ui(|ui| {
                 let users: Vec<&str> = p.metadata.reactions.iter().filter(|r| r.emoji_name == name).map(|r| r.user_id.as_str()).collect();
                 let (text, missing) = reactors_text(&name, &users, me, v.names);
                 ask.extend(missing); // unknown names are looked up (once) when someone hovers
@@ -1279,6 +1301,31 @@ fn draw_reactions(ui: &mut egui::Ui, p: &Post, v: &PostView, ask: &mut Vec<Strin
             }
         }
     });
+}
+
+/// A reaction chip drawn by hand at a size that depends only on what is in it, never on the pointer: egui's own buttons change their
+/// stroke and padding a little when hovered, which made the text creep by a pixel.
+fn chip(ui: &mut egui::Ui, text: &str, picture: Option<&egui::TextureHandle>, fill: Color32, edge: Color32) -> egui::Response {
+    let galley = ui.painter().layout_no_wrap(text.to_string(), FontId::proportional(13.0), TEXT);
+    let image = picture.map(|t| media::fit_size(t.resolution()[0] as i64, t.resolution()[1] as i64, 18.0, 18.0));
+    let inner_w = galley.size().x + image.map_or(0.0, |(w, _)| w + 4.0);
+    let size = vec2(inner_w + 14.0, galley.size().y.max(image.map_or(0.0, |(_, h)| h)) + 8.0);
+    let (rect, r) = ui.allocate_exact_size(size, Sense::click());
+    if ui.is_rect_visible(rect) {
+        let fill = if r.hovered() { fill.lerp_to_gamma(Color32::WHITE, 0.08) } else { fill };
+        ui.painter().rect(rect, CornerRadius::same(10), fill, Stroke::new(1.0, edge), StrokeKind::Inside);
+        let mut x = rect.left() + 7.0;
+        if let (Some(t), Some((w, h))) = (picture, image) {
+            ui.painter().image(t.id(), egui::Rect::from_min_size(egui::pos2(x, rect.center().y - h / 2.0), vec2(w, h)), egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
+            x += w + 4.0;
+        }
+        ui.painter().galley(egui::pos2(x, rect.center().y - galley.size().y / 2.0), galley, TEXT);
+    }
+    if r.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, text));
+    r
 }
 
 /// What a click on a message asked for.
@@ -4662,6 +4709,89 @@ mod tests {
         assert_eq!(pick_channel(None, &[]), None);
         assert_eq!(remembered_id("abc123"), "abc123");
         assert_eq!(remembered_id("../x"), "");
+    }
+
+    /// Collect every piece of text drawn this frame with its position (shapes nest).
+    fn drawn_text(shapes: &[egui::epaint::ClippedShape], out: &mut Vec<(String, egui::Pos2)>) {
+        fn walk(s: &egui::Shape, out: &mut Vec<(String, egui::Pos2)>) {
+            match s {
+                egui::Shape::Text(t) => out.push((t.galley.text().to_string(), t.pos)),
+                egui::Shape::Vec(v) => v.iter().for_each(|x| walk(x, out)),
+                _ => {}
+            }
+        }
+        for c in shapes {
+            walk(&c.shape, out);
+        }
+    }
+
+    /// The owner saw the layout move by a few pixels when hovering a reaction. Hover every part of a message that has reactions and a
+    /// reply link: nothing that was drawn without the pointer may move.
+    #[test]
+    fn hovering_a_message_never_moves_what_is_drawn() {
+        let post: Post = serde_json::from_str(
+            r#"{"id":"p1","user_id":"u2","channel_id":"c1","message":"hello there, this is a rather long message so that it wraps over more than one line in the six hundred pixel wide column of the test, and then goes on a little more to be sure","create_at":1700000000000,"reply_count":2,
+                "metadata":{"reactions":[{"user_id":"u3","post_id":"p1","emoji_name":"+1"},{"user_id":"me","post_id":"p1","emoji_name":"rofl"},{"user_id":"u3","post_id":"p1","emoji_name":"not_a_known_emoji"}]}}"#,
+        )
+        .unwrap();
+        let names: HashMap<String, String> = [("u2".to_string(), "alice".to_string()), ("u3".to_string(), "bob".to_string())].into();
+        let md = std::cell::RefCell::new(egui_commonmark::CommonMarkCache::default());
+        let (prepared, want_avatars, want_files, seen, previews, editing) = (Default::default(), Default::default(), Default::default(), Default::default(), Default::default(), Default::default());
+        let (avatars, files): (HashMap<String, PicState>, HashMap<String, PicState>) = Default::default();
+        let video_len: HashMap<String, i64> = Default::default();
+        let flags: HashSet<String> = Default::default();
+        let recent = vec!["+1".to_string(), "grinning".to_string(), "white_check_mark".to_string()];
+        let custom = custom_emoji::State::default();
+        let view = PostView { names: &names, me: "me", md: &md, prepared: &prepared, avatars: &avatars, want_avatars: &want_avatars, files: &files, want_files: &want_files, now: 0.0, video_len: &video_len, video_ok: false, seen_files: &seen, previews: &previews, editing: &editing, flags: &flags, recent: &recent, modal_open: false, permalink: None, reveal: None, custom: &custom };
+
+        let ctx = egui::Context::default();
+        theme(&ctx);
+        let rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), vec2(900.0, 500.0));
+        let frame = |pointer: Option<egui::Pos2>| {
+            let mut ask = vec![];
+            let mut input = egui::RawInput { screen_rect: Some(rect), ..Default::default() };
+            input.events.push(match pointer {
+                Some(p) => egui::Event::PointerMoved(p),
+                None => egui::Event::PointerGone,
+            });
+            let mut out = ctx.run_ui(input, |ui| {
+                ui.add_space(20.0);
+                ui.horizontal(|ui| {
+                    ui.add_space(20.0);
+                    ui.vertical(|ui| {
+                        ui.set_width(600.0);
+                        draw_post(ui, &post, false, &view, &mut ask, true);
+                    });
+                });
+            });
+            out.textures_delta.clear();
+            let mut text = vec![];
+            drawn_text(&out.shapes, &mut text);
+            text
+        };
+        for _ in 0..3 {
+            frame(None); // settle (egui sizes things over two passes)
+        }
+        let base = frame(None);
+        assert!(base.iter().any(|(t, _)| t.contains("hello")) && base.len() >= 4, "nothing drawn: {base:?}");
+        let mut worst: Option<(egui::Pos2, String, egui::Pos2, egui::Pos2)> = None;
+        for y in (10..200).step_by(5) {
+            for x in (10..700).step_by(15) {
+                let at = egui::pos2(x as f32, y as f32);
+                frame(Some(at));
+                let hovered = frame(Some(at));
+                for (t, pos) in &base {
+                    // the text must still be drawn where it was (hover may add things: a tooltip, the quick bar)
+                    if !hovered.iter().any(|(t2, p2)| t2 == t && (p2.x - pos.x).abs() < 0.01 && (p2.y - pos.y).abs() < 0.01) {
+                        let moved = hovered.iter().find(|(t2, _)| t2 == t).map(|(_, p)| *p).unwrap_or(egui::Pos2::ZERO);
+                        worst.get_or_insert((at, t.clone(), *pos, moved));
+                    }
+                }
+                frame(None);
+                frame(None);
+            }
+        }
+        assert!(worst.is_none(), "with the pointer at {:?}, {:?} moved from {:?} to {:?}", worst.as_ref().map(|w| w.0), worst.as_ref().map(|w| &w.1), worst.as_ref().map(|w| w.2), worst.as_ref().map(|w| w.3));
     }
 
     #[test]

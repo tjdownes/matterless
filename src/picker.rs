@@ -153,7 +153,10 @@ impl App {
                                                     p.text(c, Align2::CENTER_CENTER, "…", FontId::proportional(14.0), FAINT); // loading, or no picture (an animated GIF)
                                                 }
                                             },
-                                            &format!(":{}:", e.name),
+                                            &match custom.id(&e.name).and_then(|id| embeds::why(&format!("emoji:{id}"))) {
+                                                Some(why) => format!(":{}: could not be loaded: {why}", e.name),
+                                                None => format!(":{}:", e.name),
+                                            },
                                         );
                                         if hit {
                                             chosen = Some(Pick::Name(e.name.clone()));
