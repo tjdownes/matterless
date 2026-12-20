@@ -105,7 +105,7 @@ matterless remembers the size and position of its window between runs (only that
 
 ## Emoji names
 
-Emoji can be written as `:name:` using either the short GitHub-style name (`:rofl:`) or the full Unicode name that Mattermost uses (`:rolling_on_the_floor_laughing:`). Custom emoji of your server show as pictures in reaction chips and the picker, and as `:name:` text in messages. Choosing an emoji from a list sends Mattermost's own name for it. Skin-tone variants are not offered yet.
+Emoji can be written as `:name:` using either the short GitHub-style name (`:rofl:`) or the full Unicode name that Mattermost uses (`:rolling_on_the_floor_laughing:`). Custom emoji of your server show as pictures in reaction chips and the picker, and as `:name:` text in messages. Choosing an emoji from a list sends Mattermost's own name for it. Skin-tone variants are not offered yet. A message made only of emoji (up to 27, nothing else, no attached file) is shown large, and server emoji in such a message show as pictures.
 
 ## Profiles
 
