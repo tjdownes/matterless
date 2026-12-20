@@ -490,6 +490,8 @@ struct App {
     /// The open team window (Create, Invite, Settings, Manage members), its counter, and which teams I manage (by id).
     team_dlg: Option<teamdlg::TeamDlg>,
     team_seq: u64,
+    /// Counts sign-ins: a role answer from an earlier one is ignored.
+    team_epoch: u64,
     team_admin: HashMap<String, bool>,
     team_unread: HashMap<String, (i64, i64)>,
     team_unread_asked: f64,
@@ -891,6 +893,7 @@ impl App {
             confirm_team: None,
             team_dlg: None,
             team_seq: 0,
+            team_epoch: 0,
             team_admin: HashMap::new(),
             team_unread: HashMap::new(),
             team_unread_asked: -1000.0,
@@ -1078,6 +1081,7 @@ impl App {
         self.confirm_team = None;
         self.team_dlg = None;
         self.team_admin.clear();
+        self.team_epoch += 1;
         self.team_unread.clear();
         self.team_unread_asked = -1000.0;
         self.open_team_after = None;
