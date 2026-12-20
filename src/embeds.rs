@@ -309,9 +309,30 @@ pub fn take_retries(ctx: &egui::Context) -> Vec<String> {
 
 /// Forget what happened to one link picture (state of both loads, and the direct-load choice), so it can be tried again.
 pub fn forget(url: &str, files: &mut HashMap<String, PicState>, clicks: &mut HashSet<String>) {
+    REASONS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).retain(|(k, _)| *k != key(url) && *k != direct_key(url)); // an old reason must not outlive the retry
     files.remove(&key(url));
     files.remove(&direct_key(url));
     clicks.remove(&direct_key(url)); // (the choice to load through the proxy stays: Try again fetches at once)
+}
+
+/// Why the last load of a link picture failed, by picture key (a few dozen at most), for the card to show: without it a server that
+/// answers oddly is a mystery.
+static REASONS: std::sync::Mutex<Vec<(String, String)>> = std::sync::Mutex::new(Vec::new());
+
+pub fn note_failure(key: &str, why: &str) {
+    if std::env::var_os("MATTERLESS_DEBUG").is_some() {
+        eprintln!("matterless: picture {key} failed: {why}"); // development aid: `MATTERLESS_DEBUG=1 cargo run`
+    }
+    let mut r = REASONS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    r.retain(|(k, _)| k != key);
+    r.push((key.to_string(), clean_to(why, 200)));
+    if r.len() > 60 {
+        r.remove(0);
+    }
+}
+
+pub fn why(key: &str) -> Option<String> {
+    REASONS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).iter().find(|(k, _)| k == key).map(|(_, w)| w.clone())
 }
 
 /// What to say, and the buttons, when a picture could not be had: never a dead end.
@@ -321,6 +342,10 @@ pub fn failure_ui(ui: &mut egui::Ui, v: &PostView, url: &str, plan: &Plan) {
         _ => "This picture could not be loaded.",
     };
     ui.label(RichText::new(text).size(12.0).color(MUTED));
+    let k = if matches!(plan, Plan::DirectFailed) { direct_key(url) } else { key(url) };
+    if let Some(w) = why(&k) {
+        ui.label(RichText::new(format!("Reason: {w}")).size(11.0).color(FAINT));
+    }
     ui.horizontal_wrapped(|ui| {
         if ui.button("Try again").clicked() && !v.modal_open {
             ui.ctx().data_mut(|d| d.get_temp_mut_or_default::<Vec<String>>(retry_id()).push(url.to_string()));

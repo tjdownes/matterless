@@ -93,6 +93,11 @@ impl State {
     }
 
     /// The picture of custom emoji `name`, if it is one and its picture is ready. Asks for it (once) when not known yet.
+    /// The server's id of a custom emoji by name.
+    pub fn id(&self, name: &str) -> Option<&str> {
+        self.id_of.get(name).map(String::as_str)
+    }
+
     pub fn texture(&self, name: &str) -> Option<&egui::TextureHandle> {
         let id = self.id_of.get(name)?;
         self.seen.borrow_mut().push(id.clone());
