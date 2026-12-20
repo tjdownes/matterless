@@ -330,6 +330,8 @@ pub(crate) enum Evt {
 pub(crate) enum Key {
     /// A user's profile picture (by user id).
     Avatar(String),
+    /// A team's icon (by team id and the `last_team_icon_update` it was asked for, so a changed icon is a new key).
+    TeamIcon(String, i64),
     /// The preview of an attached image (by file id).
     Picture(String),
     /// A custom emoji's picture (by emoji id).
