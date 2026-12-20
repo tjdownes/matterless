@@ -2881,6 +2881,7 @@ dependencies = [
 name = "matterless"
 version = "0.3.0"
 dependencies = [
+ "arboard",
  "chrono",
  "cpal",
  "dirs",

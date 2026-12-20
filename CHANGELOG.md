@@ -4,6 +4,9 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+### Paste files (spec 064)
+- Copy a file (or up to 5) in Finder and press Cmd+V in a message box: the files are attached, with the same checks as dropped files (folders and links refused, size and count limits), and the file name is no longer pasted as text. macOS only (Explorer sends no text, so no paste event arrives); files win over text; the clipboard is read only when you paste.
+
 ### Jumbo emoji (spec 063)
 - A message that is only emoji (unicode, or `:name:` of a built-in or server emoji, with spaces or new lines between) is drawn about 2.2 times larger, like Mattermost. Server emoji show as their pictures there (animated ones too). Up to 27 emoji; any other text, a link, code, a mention, an unknown `:name:` or an attached file keeps the normal size. It follows the Text size setting. Main message list and thread panel only.
 ### Message box redesign (spec 062, bead mtl-y2k)
