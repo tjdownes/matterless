@@ -381,7 +381,7 @@ impl App {
                             let time = when(r.last_reply_at).map(|d| crate::settings::format_date_time(&d, self.settings.is_12h(&self.lang), false)).unwrap_or_default();
                             let replies = if r.replies == 1 { "1 reply".to_string() } else { format!("{} replies", r.replies) };
                             let mark = if r.unread > 0 { "● " } else { "" };
-                            let hit = crate::kit::list_row(ui, 56.0, false, |ui| {
+                            let hit = crate::kit::list_row(ui, &clean_to(&r.text, 80), 56.0, false, |ui| {
                                 ui.vertical(|ui| {
                                     ui.spacing_mut().item_spacing.y = 2.0;
                                     let head = format!("{mark}{who}  ·  {chan}  ·  {replies}  ·  {time}");

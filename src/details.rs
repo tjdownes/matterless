@@ -430,7 +430,7 @@ impl App {
                     Some(Ok(r)) => {
                         egui::ScrollArea::vertical().id_salt("details-members").max_height(220.0).auto_shrink([false, true]).show(ui, |ui| {
                             for p in &r.rows {
-                                crate::kit::list_row(ui, 36.0, false, |ui| {
+                                crate::kit::list_row(ui, &p.name, 36.0, false, |ui| {
                                     let (rect, _) = ui.allocate_exact_size(vec2(12.0, 12.0), Sense::hover());
                                     let (c, dot) = (rect.center(), ui.painter());
                                     match presence.get(&p.id) {
@@ -440,7 +440,7 @@ impl App {
                                         Some(Presence::Offline) => drop(dot.circle_stroke(c, 4.0, Stroke::new(1.5, pal().faint))),
                                         None => {}
                                     }
-                                    let who = ui.add(egui::Label::new(RichText::new(&p.name).color(pal().text)).sense(Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("View profile");
+                                    let who = ui.add(egui::Label::new(RichText::new(&p.name).color(pal().text)).truncate().sense(Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("View profile");
                                     who.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("View profile of {}", p.name)));
                                     if who.clicked() {
                                         view_profile = Some(p.id.clone());
@@ -527,8 +527,8 @@ impl App {
                         _ => HashSet::new(),
                     };
                     for u in d.found.iter().filter(|u| u.id != me && !listed.contains(u.id.as_str()) && safe_id(&u.id).is_ok()).take(6) {
-                        crate::kit::list_row(ui, 36.0, false, |ui| {
-                            ui.label(RichText::new(clean_name(&u.username)).color(pal().text));
+                        crate::kit::list_row(ui, &u.username, 36.0, false, |ui| {
+                            ui.add(egui::Label::new(RichText::new(clean_name(&u.username)).color(pal().text)).truncate());
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                 if crate::kit::secondary(ui, "Add", !d.member_busy) {
                                     add = Some(u.clone());

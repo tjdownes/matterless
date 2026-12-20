@@ -855,6 +855,7 @@ impl App {
                     let note = if d.text.trim().is_empty() { String::new() } else { problem.map_or_else(|| format!("{}/{NAME_INPUT}", d.text.trim().chars().count()), String::from) };
                     let shown = problem.filter(|_| !d.text.trim().is_empty()).unwrap_or("");
                     let r = crate::kit::Field::new("Category name", &mut d.text).max(NAME_INPUT).hint("Category name").help(&note).error(shown).show(ui);
+                    problem = name_error(&d.text, &self.cats.list, own, &self.cats.pending_names()); // again: the text of this frame decides Enter and the button
                     if std::mem::take(&mut d.focus) {
                         r.request_focus();
                     }
