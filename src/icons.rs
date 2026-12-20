@@ -34,6 +34,15 @@ pub enum Icon {
     Threads,
     Compass,
     Bookmark,
+    Star,
+    StarFill,
+    Bell,
+    BellOff,
+    Pin,
+    Info,
+    More,
+    Gear,
+    SignOut,
 }
 
 impl From<format::Kind> for Icon {
@@ -205,6 +214,62 @@ pub fn paint(p: &Painter, rect: Rect, icon: Icon, color: Color32) {
         }
         Icon::Bookmark => {
             poly(&[(6.0, 3.0), (18.0, 3.0), (18.0, 21.0), (12.0, 16.5), (6.0, 21.0)]);
+        }
+        Icon::Star | Icon::StarFill => {
+            let pts: Vec<(f32, f32)> = (0..10)
+                .map(|i| {
+                    let (r, a) = (if i % 2 == 0 { 9.5 } else { 4.2 }, (i as f32 * 36.0 - 90.0).to_radians());
+                    (12.0 + r * a.cos(), 12.6 + r * a.sin())
+                })
+                .collect();
+            poly(&pts);
+            if icon == Icon::StarFill {
+                // the star is not convex: fill it as a fan from the centre
+                for i in 0..10 {
+                    let (a, b) = (pts[i], pts[(i + 1) % 10]);
+                    p.add(Shape::convex_polygon(vec![at(12.0, 12.6), at(a.0, a.1), at(b.0, b.1)], color, Stroke::NONE));
+                }
+            }
+        }
+        Icon::Bell | Icon::BellOff => {
+            let mut b = vec![(5.0, 17.0), (6.5, 15.0), (6.5, 10.0)];
+            b.extend(arc((12.0, 10.0), 5.5, 180.0, 360.0));
+            b.extend([(17.5, 15.0), (19.0, 17.0), (5.0, 17.0)]);
+            line(&b);
+            line(&arc((12.0, 17.5), 2.2, 20.0, 160.0));
+            if icon == Icon::BellOff {
+                line(&[(4.0, 4.0), (20.0, 20.0)]);
+            }
+        }
+        Icon::Pin => {
+            // a push pin: head, body and needle, turned
+            line(&rotate(vec![(9.0, 3.5), (15.0, 3.5), (14.0, 9.0), (17.0, 13.0), (7.0, 13.0), (10.0, 9.0), (9.0, 3.5)], 35.0));
+            line(&rotate(vec![(12.0, 13.0), (12.0, 21.0)], 35.0));
+        }
+        Icon::Info => {
+            p.circle_stroke(at(12.0, 12.0), 9.0 * u, st);
+            dot(12.0, 7.8, 1.3);
+            line(&[(12.0, 11.0), (12.0, 17.0)]);
+        }
+        Icon::More => {
+            for x in [5.0, 12.0, 19.0] {
+                dot(x, 12.0, 1.9);
+            }
+        }
+        Icon::Gear => {
+            let teeth: Vec<(f32, f32)> = (0..48)
+                .map(|i| {
+                    let (a, r) = ((i as f32 * 7.5).to_radians(), if (i / 3) % 2 == 0 { 9.5 } else { 7.6 });
+                    (12.0 + r * a.cos(), 12.0 + r * a.sin())
+                })
+                .collect();
+            poly(&teeth);
+            p.circle_stroke(at(12.0, 12.0), 3.0 * u, st);
+        }
+        Icon::SignOut => {
+            line(&[(10.0, 4.0), (4.5, 4.0), (4.5, 20.0), (10.0, 20.0)]);
+            line(&[(9.0, 12.0), (20.0, 12.0)]);
+            line(&[(16.0, 8.0), (20.0, 12.0), (16.0, 16.0)]);
         }
         Icon::File => {
             line(&[(14.0, 3.0), (6.0, 3.0), (6.0, 21.0), (19.0, 21.0), (19.0, 8.0), (14.0, 3.0), (14.0, 8.0), (19.0, 8.0)]);
