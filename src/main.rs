@@ -2739,18 +2739,21 @@ fn main() -> eframe::Result {
     // Before the event loop exists: a launch by link delivers its Apple event right after start-up, long before the first frame. The URLs
     // wait in a one-link slot; the window's context (for waking an idle app) is known later.
     let ext_inbox = extlink::Inbox::default();
-    let inbox = ext_inbox.clone();
     let wake = Arc::new(std::sync::OnceLock::<egui::Context>::new());
-    let wake2 = wake.clone();
-    url_handler::install(move |u| {
-        if std::env::var_os("MATTERLESS_DEBUG").is_some() {
-            eprintln!("[matterless] open-URL event received ({} bytes)", u.len());
-        }
-        extlink::offer(&inbox, u);
-        if let Some(ctx) = wake2.get() {
-            ctx.request_repaint(); // wakes an idle (or hidden) app so `logic` runs
-        }
-    });
+    // macOS only for now; Windows (registry scheme + single instance) and Linux (.desktop MimeType) are Phase 0b/1 (mtl-ff4v.2)
+    #[cfg(target_os = "macos")]
+    {
+        let (inbox, wake2) = (ext_inbox.clone(), wake.clone());
+        url_handler::install(move |u| {
+            if std::env::var_os("MATTERLESS_DEBUG").is_some() {
+                eprintln!("[matterless] open-URL event received ({} bytes)", u.len());
+            }
+            extlink::offer(&inbox, u);
+            if let Some(ctx) = wake2.get() {
+                ctx.request_repaint(); // wakes an idle (or hidden) app so `logic` runs
+            }
+        });
+    }
     let run = eframe::run_native(
         "matterless",
         opts,
