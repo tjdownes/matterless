@@ -2419,6 +2419,11 @@ impl eframe::App for App {
         self.main_ui(ui);
         markdown::filter_open_url(ui.ctx()); // message links may only open web pages
     }
+
+    /// Only the window's size and position are remembered between runs, never the interface state.
+    fn persist_egui_memory(&self) -> bool {
+        false
+    }
 }
 
 impl App {
@@ -2990,7 +2995,7 @@ impl App {
 }
 
 fn main() -> eframe::Result {
-    let opts = eframe::NativeOptions { viewport: egui::ViewportBuilder::default().with_inner_size([1280.0, 800.0]).with_min_inner_size([900.0, 500.0]), ..Default::default() };
+    let opts = eframe::NativeOptions { viewport: egui::ViewportBuilder::default().with_inner_size([1280.0, 800.0]).with_min_inner_size([900.0, 500.0]), persist_window: true, ..Default::default() };
     eframe::run_native("matterless", opts, Box::new(|cc| Ok(Box::new(App::new(cc.egui_ctx.clone())))))
 }
 
