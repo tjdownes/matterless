@@ -258,7 +258,7 @@ fn listed(mut l: PostList) -> Vec<Post> {
 /// The posts of a search answer in the server's order (newest first), at most 50.
 fn newest_first(l: PostList) -> Vec<Post> {
     let mut out = listed(l);
-    out.truncate(50);
+    out.truncate(crate::searchq::PER_PAGE as usize);
     out
 }
 
@@ -472,15 +472,16 @@ impl Client {
         Ok(serde_json::from_value(v)?)
     }
 
-    /// Posts matching `terms` in the team's channels I can see, newest first, at most 50. The server understands `from:`, `in:`, `on:`,
-    /// `before:`, `after:`, quotes and `-` (exclude) itself.
+    /// One page (from 0) of posts matching `terms`, newest first, at most `PER_PAGE`, and whether the page was full. With a team: its
+    /// channels I am in; with none: all my teams (and archived channels when `include_deleted`). The server understands `from:`, `in:`,
+    /// `on:`, `before:`, `after:`, quotes, `-` and `*` itself.
     pub fn search_posts(&self, team: Option<&str>, terms: &str, page: u32, include_deleted: bool) -> R<(Vec<Post>, bool)> {
         // no team: the search across all my teams (newer servers); an older one answers with an error, which the window shows
         let path = match team {
             Some(t) => format!("/teams/{}/posts/search", safe_id(t)?),
             None => "/posts/search".to_string(),
         };
-        let l: PostList = self.post(&path, crate::searchq::request_body(terms, page, include_deleted))?;
+        let l: PostList = self.post(&path, crate::searchq::request_body(terms, page, include_deleted, chrono::Local::now().offset().local_minus_utc()))?;
         let full = l.order.len() >= crate::searchq::PER_PAGE as usize;
         Ok((newest_first(l), full))
     }
@@ -584,6 +585,11 @@ impl Client {
     pub fn threads_read_all(&self, team: &str) -> R<()> {
         self.call("PUT", &format!("/users/me/teams/{}/threads/read", safe_id(team)?), Some(json!({})))?;
         Ok(())
+    }
+
+    /// A few people whose names start with `term` (for `from:` suggestions).
+    pub fn suggest_users(&self, term: &str) -> R<Vec<Me>> {
+        self.post("/users/search", json!({"term": term, "limit": 20}))
     }
 
     pub fn search_users(&self, term: &str) -> R<Vec<Me>> {
