@@ -11,7 +11,16 @@ impl App {
     /// Rebuild the names `markdown::prepare` styles when something that feeds them changed (cheap test each frame). Bumping `known_gen`
     /// makes the prepared messages that were drawn with the old names redo themselves.
     pub fn refresh_known(&mut self) {
-        let key = (self.names.len(), self.channels.len(), self.team, self.server.len(), self.my_id().len());
+        // names are hashed (not just counted) so that a rename shows too; the sum does not depend on the map's order
+        let fp = |names: &mut dyn Iterator<Item = &str>| {
+            use std::hash::{Hash, Hasher};
+            names.fold(0u64, |a, n| {
+                let mut h = std::collections::hash_map::DefaultHasher::new();
+                n.hash(&mut h);
+                a.wrapping_add(h.finish())
+            })
+        };
+        let key = (fp(&mut self.names.values().map(String::as_str)), fp(&mut self.channels.iter().map(|c| c.name.as_str())), self.team, self.server.len(), self.my_id().len());
         if key == self.known_key {
             return;
         }

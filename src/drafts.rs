@@ -22,6 +22,22 @@ impl App {
     /// Bring the saved copy in line with the text in the message boxes (cheap; a write is only asked for when something changed).
     pub fn sync_drafts(&mut self) {
         let Some(owner) = self.drafts_owner() else { return };
+        // nothing allocated while nothing changed: a fingerprint of everything the saved copy is made from (entry order does not matter)
+        let fp = {
+            use std::hash::{Hash, Hasher};
+            let h = |parts: &[&str]| {
+                let mut d = std::collections::hash_map::DefaultHasher::new();
+                parts.hash(&mut d);
+                d.finish()
+            };
+            let mut sum = h(&[&owner, self.current.as_deref().unwrap_or(""), &self.draft, self.thread.as_ref().map_or("", |t| &t.root), self.thread.as_ref().map_or("", |t| &t.draft)]).wrapping_add(self.keeps_drafts() as u64);
+            sum = self.drafts.iter().fold(sum, |a, (k, v)| a.wrapping_add(h(&["c", k, v])));
+            self.thread_drafts.iter().fold(sum, |a, (k, v)| a.wrapping_add(h(&["t", k, v])))
+        };
+        if self.drafts_fp == Some(fp) {
+            return;
+        }
+        self.drafts_fp = Some(fp);
         if !self.keeps_drafts() {
             if self.draft_store != store::Drafts::default() {
                 self.draft_store = store::Drafts::default(); // nothing unsent stays on the disk

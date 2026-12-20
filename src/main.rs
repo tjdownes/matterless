@@ -738,7 +738,15 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
                 let _ = c.typing(&ch);
             });
         }
-        Cmd::Search(q) => out.send(Evt::People(q.clone(), c.search_users(&q)?)),
+        // its own thread (one request per pause in typing must not queue behind sends and page loads); a failure just shows no people
+        Cmd::Search(q) => {
+            let (c, out) = (c.clone(), out.clone());
+            thread::spawn(move || {
+                if let Ok(users) = c.search_users(&q) {
+                    out.send(Evt::People(q, users));
+                }
+            });
+        }
         Cmd::SuggestPeople(prefix) => {
             let (c, out) = (c.clone(), out.clone());
             thread::spawn(move || {
@@ -2350,7 +2358,7 @@ struct App {
     prepared: std::cell::RefCell<HashMap<String, (String, u64, String)>>,
     /// The names that messages are styled with, what they were built from, and a number that changes when they do (see `refresh_known`).
     known: markdown::Known,
-    known_key: (usize, usize, usize, usize, usize),
+    known_key: (u64, u64, usize, usize, usize),
     known_gen: u64,
     /// Links whose text shows another address than their destination (destination -> text), and the one being asked about (text, destination).
     guard: std::cell::RefCell<HashMap<String, String>>,
@@ -2434,6 +2442,8 @@ struct App {
     /// The server's list has been read (only then do we write ours: never overwrite what we have not seen), and a save is waiting.
     recent_loaded: bool,
     recent_dirty: bool,
+    /// Fingerprint of the draft texts at the last `sync_drafts` (None: sync on the next call).
+    drafts_fp: Option<u64>,
     recent_saved_at: f64,
     /// Presence of the people I have direct messages with (and anyone the server tells us about, bounded), and when I last asked.
     presence: HashMap<String, Presence>,
@@ -2539,6 +2549,8 @@ struct Switcher {
     query: String,
     sel: usize,
     asked: String,
+    /// The text waiting for the typing to pause, and when it last changed.
+    typed: (String, f64),
     people: Vec<Me>,
 }
 
@@ -2648,6 +2660,7 @@ impl App {
             recent_top: recent::top(&[], 3),
             recent_loaded: false,
             recent_dirty: false,
+            drafts_fp: None,
             recent_saved_at: -100.0,
             my_status_set: None,
             cstat: CStatState::default(),
@@ -2782,6 +2795,11 @@ impl App {
         self.fav = FavState::default();
         self.cats.reset();
         self.notif = NotifState::default();
+        self.settings_open = None;
+        self.comp = None;
+        self.comp_dismissed = None;
+        self.announce = Default::default();
+        self.typing_sent = (String::new(), -100.0);
         self.jump = None;
         self.confirm_chan = None;
         self.teams_dlg = None;
@@ -2829,7 +2847,18 @@ impl App {
     }
 
     fn config(&self, server: &str) -> Config {
-        Config { server: server.to_string(), username: self.user.clone(), stay_signed_in: self.stay, notifications: self.alerts, settings: self.settings, token_login: self.token_login, last_team: self.last_team.clone(), last_channels: self.last_channels.clone(), drafts: if self.keeps_drafts() { self.draft_store.clone() } else { store::Drafts::default() }, recent_searches: self.recent_searches.clone(), recent_owner: self.recent_owner.clone() }
+        Config { server: server.to_string(), username: self.user.clone(), stay_signed_in: self.stay, notifications: self.alerts, settings: self.settings, token_login: self.token_login, last_team: self.last_team.clone(), last_channels: self.last_channels.clone(), drafts: if self.keeps_drafts() { self.draft_store.clone() } else { store::Drafts::default() }, recent_searches: if self.keeps_drafts() { self.recent_searches.clone() } else { Vec::new() }, recent_owner: if self.keeps_drafts() { self.recent_owner.clone() } else { String::new() } }
+    }
+
+    /// The remembered searches belong to one server and user: for anyone else they are emptied (needs both to be known).
+    fn claim_recent_searches(&mut self) {
+        if self.server.is_empty() || self.my_id().is_empty() {
+            return;
+        }
+        let owner = format!("{}|{}", self.server, self.my_id());
+        if searchq::claim_recent(&mut self.recent_searches, &mut self.recent_owner, &owner) {
+            let _ = self.config(&self.server).save();
+        }
     }
 
     fn my_id(&self) -> &str {
@@ -3176,7 +3205,7 @@ impl App {
             lists[at].push((self.label(c), c));
         }
         for list in &mut lists {
-            list.sort_by_key(|(l, _)| l.to_lowercase());
+            list.sort_by_cached_key(|(l, _)| l.to_lowercase());
         }
         lists
     }
@@ -3219,12 +3248,16 @@ impl App {
     /// open channel are kept per channel, like on a channel switch.
     fn drop_team_view(&mut self) {
         if let Some(cur) = self.current.take() {
-            self.drafts.insert(cur.clone(), std::mem::take(&mut self.draft));
+            if !self.draft.is_empty() {
+                self.drafts.insert(cur.clone(), std::mem::take(&mut self.draft));
+            }
             if !self.attachments.is_empty() {
                 self.attach_stash.insert(cur, std::mem::take(&mut self.attachments));
             }
         }
         self.unknown_channels.clear();
+        self.close_notif_dialog_for(None); // its channel belongs to the team that is being left
+        self.unread.clear(); // counted for the old team's channels; the new team's member list rebuilds it (other teams' counts are on the rail)
         self.drop_editor();
         self.close_thread();
         self.confirm_delete = None;
@@ -3342,8 +3375,12 @@ impl App {
         self.counted_replies.clear();
         self.comp = None;
         if let Some(cur) = self.current.take() {
-            self.drafts.insert(cur.clone(), std::mem::take(&mut self.draft));
-            self.attach_stash.insert(cur, std::mem::take(&mut self.attachments));
+            if !self.draft.is_empty() {
+                self.drafts.insert(cur.clone(), std::mem::take(&mut self.draft));
+            }
+            if !self.attachments.is_empty() {
+                self.attach_stash.insert(cur, std::mem::take(&mut self.attachments));
+            }
         }
         self.attachments = self.attach_stash.remove(&id).unwrap_or_default();
         self.draft = self.drafts.remove(&id).unwrap_or_default();
@@ -3575,9 +3612,17 @@ impl App {
         let labels: Vec<String> = items.iter().map(|i| i.0.clone()).collect();
         let q = sw.query.trim().to_string();
         if q.len() >= 2 && q != sw.asked {
-            sw.asked = q.clone();
-            self.cmd(Cmd::Search(q.clone()));
+            if sw.typed.0 != q {
+                sw.typed = (q.clone(), self.now);
+            }
+            if self.now - sw.typed.1 >= 0.3 {
+                sw.asked = q.clone();
+                self.cmd(Cmd::Search(q.clone()));
+            } else {
+                self.ctx.request_repaint_after(std::time::Duration::from_millis(320)); // the pause must be noticed without another key press
+            }
         } else if q.len() < 2 {
+            sw.typed.0.clear();
             sw.asked.clear();
             sw.people.clear();
         }
@@ -3756,6 +3801,7 @@ impl App {
                         self.status = problems.join("; ");
                     }
                     self.server = server;
+                    self.claim_recent_searches();
                     self.restore_drafts(); // before the first channel opens: it takes its draft from here
                 }
                 Evt::ResumeFailed { url, error, expired, pat } => {
@@ -3823,7 +3869,12 @@ impl App {
                     // A click on a notification of an earlier sign-in (another account) must do nothing.
                     if click_applies(&user, self.my_id()) && self.channels.iter().any(|c| c.id == channel) {
                         if self.current.as_deref() != Some(&channel) {
-                            self.open_channel(channel);
+                            // a window with edits in it (details, delete, picker, files, notification settings, settings) is not thrown away by a click elsewhere
+                            if self.chan_modal() || self.files_modal() || self.notif_modal() || self.settings_modal() || self.confirm_delete.is_some() || self.picker.is_some() {
+                                self.status = "A notification was clicked: close this window first to open that channel.".into();
+                            } else {
+                                self.open_channel(channel);
+                            }
                         }
                         self.ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
                         self.ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
@@ -4060,11 +4111,8 @@ impl App {
                     self.asked.insert(m.id.clone());
                     self.names.insert(m.id.clone(), m.username.clone());
                     self.notif.prefs = notify::Prefs::of(&m);
-                    // the remembered searches belong to one server and user
-                    if !self.server.is_empty() && searchq::claim_recent(&mut self.recent_searches, &mut self.recent_owner, &format!("{}|{}", self.server, m.id)) {
-                        let _ = self.config(&self.server).save();
-                    }
                     self.me = Some(m);
+                    self.claim_recent_searches(); // (also done in `Session`: whichever of the two arrives second finds both known)
                 }
                 Evt::Teams(t) => {
                     self.ws_fails = 0; // a new session starts connected; a stale count from before must not stick
@@ -4090,6 +4138,10 @@ impl App {
                         if let Some(o) = dm_other(&ch.name, &me) {
                             self.lookup(o);
                         }
+                    }
+                    let gone: Vec<String> = self.channels.iter().filter(|o| !c.iter().any(|n| n.id == o.id)).map(|o| o.id.clone()).collect();
+                    for g in &gone {
+                        self.close_notif_dialog_for(Some(g));
                     }
                     self.channels = c;
                     self.chan_rev = self.chan_rev.wrapping_add(1);
@@ -4427,6 +4479,11 @@ impl eframe::App for App {
         self.clean_open_dir();
         self.sync_drafts();
         self.flush_remembered(true); // the last channel change may still be waiting for its write
+        if self.recent_dirty && self.recent_loaded {
+            self.recent_dirty = false;
+            let me = self.my_id().to_string();
+            self.cmd(Cmd::SaveRecent(me, recent::to_json(&self.recent))); // best effort: the worker may not finish before the process ends
+        }
     }
 
     /// Only the window's size and position are remembered between runs, never the interface state.
