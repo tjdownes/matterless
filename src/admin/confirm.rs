@@ -10,6 +10,8 @@ use eframe::egui::{self, Margin, RichText, Stroke};
 
 /// Longest word the admin is asked to type.
 const WORD_MAX: usize = 60;
+/// What is asked for when the object's own name cannot be used.
+const FIXED_WORD: &str = "DELETE";
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Answer {
@@ -49,10 +51,12 @@ impl Confirm {
         self
     }
 
-    /// Require typing `word` (for permanent or mass actions: the object's name, or a word such as DELETE).
+    /// Require typing `word` (for permanent or mass actions: the object's name, or a word such as DELETE). A name that is empty, too long
+    /// to type, or has hidden characters in it (so that two different names could look the same) is replaced by the fixed word, never dropped.
     pub fn typed(mut self, word: &str) -> Confirm {
-        let w = tidy(word, WORD_MAX);
-        self.word = (!w.is_empty()).then_some(w);
+        let w = word.trim();
+        let clean = tidy(w, usize::MAX);
+        self.word = Some(if clean.is_empty() || clean != w || clean.chars().count() > WORD_MAX { FIXED_WORD.to_string() } else { clean });
         self
     }
 
@@ -74,7 +78,7 @@ impl Confirm {
         self.word.as_ref().is_none_or(|w| self.typed.trim() == w)
     }
 
-    /// Draw the dialog over everything and say what was decided. Enter never confirms; Esc cancels.
+    /// Draw the dialog over everything and say what was decided. Enter does not confirm unless the Confirm button has the keyboard focus; Esc cancels.
     pub fn show(&mut self, host: &egui::Ui) -> Answer {
         let mut answer = Answer::Pending;
         let resp = egui::Modal::new(host.make_persistent_id("admin_confirm"))
@@ -148,14 +152,19 @@ mod tests {
         let c = Confirm::new("s\ns", "Do", &evil, "e").typed(&evil);
         assert!(!c.object.contains('\u{202E}') && !c.object.contains('\u{7}'));
         assert!(c.object.chars().count() <= 160);
-        assert!(c.word.as_ref().unwrap().chars().count() <= WORD_MAX);
+        assert_eq!(c.word.as_deref(), Some(FIXED_WORD), "a name with hidden characters or too long is replaced");
         assert!(!c.server.contains('\n'));
         assert!(!c.ready());
-        assert!(Confirm::new("s", "v", "o", "e").typed("\u{200B}").ready(), "an empty word asks for nothing");
+        for w in ["\u{200B}", "", "   "] {
+            let c = Confirm::new("s", "v", "o", "e").typed(w);
+            assert!(!c.ready() && c.word.as_deref() == Some(FIXED_WORD), "an empty word still asks for one: {w:?}");
+        }
+        let c = Confirm::new("s", "v", "o", "e").typed("  Ops  ");
+        assert_eq!(c.word.as_deref(), Some("Ops"));
     }
 
     #[test]
-    fn esc_cancels_and_enter_does_not_confirm() {
+    fn esc_cancels_and_enter_confirms_only_with_the_button_focused() {
         let ctx = egui::Context::default();
         let mut c = Confirm::new("s", "Delete", "user bob", "gone");
         let mut run = |events: Vec<egui::Event>| {
@@ -169,5 +178,20 @@ mod tests {
         let key = |k, pressed| egui::Event::Key { key: k, physical_key: Some(k), pressed, repeat: false, modifiers: Default::default() };
         assert_eq!(run(vec![key(egui::Key::Enter, true), key(egui::Key::Enter, false)]), Answer::Pending);
         assert_eq!(run(vec![key(egui::Key::Escape, true), key(egui::Key::Escape, false)]), Answer::Cancelled);
+        // Tab to Cancel, Tab to the Confirm button, then Enter confirms
+        let mut c2 = Confirm::new("s", "Delete", "user bob", "gone");
+        let ctx2 = egui::Context::default();
+        let step = |c: &mut Confirm, events: Vec<egui::Event>| {
+            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0))), events, ..Default::default() };
+            let mut a = Answer::Pending;
+            let mut out = ctx2.run_ui(input, |ui| a = c.show(ui));
+            out.textures_delta.clear();
+            a
+        };
+        step(&mut c2, vec![]);
+        for _ in 0..2 {
+            step(&mut c2, vec![key(egui::Key::Tab, true), key(egui::Key::Tab, false)]);
+        }
+        assert_eq!(step(&mut c2, vec![key(egui::Key::Enter, true), key(egui::Key::Enter, false)]), Answer::Confirmed);
     }
 }
