@@ -15,14 +15,14 @@ Companion to `spec.md`; same format as `specs/060-admin-console/parity-matrix.md
 | Team rail (squares, one per team; hidden when only one team, the team name shows in the sidebar header instead) | far left / header | have (rail, order, badges) | `GET /users/me/teams`, `/users/me/teams/unread` | | | 053 |
 | Unread / mention badge per team | rail | have | `GET /users/me/teams/unread` | | | 053, visual check `.16` |
 | "+" on the rail: Join another team (list of open teams) | rail | have | `GET /teams`, `POST /teams/{t}/members` | open teams | | 053 |
-| Team name menu (header chevron): Invite people, Team settings, Manage members, Leave team, Create a team, Learn about teams | sidebar header | missing (only rail right-click "Leave team") | | see rows below | P2 | `.11` |
-| Join another team in the menu (web shows it only when open teams exist) | team menu | partial (rail +) | `GET /teams` | | P2 | `.11` |
-| Rail right-click / hover menu | rail | partial (Leave only) | | | P2 | `.11` |
-| Create a team (name, URL, open invite) | team menu / rail | missing | `POST /teams` | create_team | P2 | `.11` (supersedes mtl-bil) |
-| Invite people: To box (name or email), Invite, Copy invite link | team menu, "Invite Members" row, header "+" | missing | `POST /teams/{t}/invite/email`, `POST /teams/{t}/members/batch`, team `invite_id` | invite_user, add_user_to_team | P2 | `.10` |
-| Team settings: Info (name, description max 50, team icon, remove image) | team menu | missing | `PUT /teams/{t}/patch`, `POST/DELETE /teams/{t}/image` | manage_team | P2 | `.12` |
-| Team settings: Access (Public or Private team, allowed email domains, Invite code + Regenerate) | team menu | missing | `PUT /teams/{t}/patch`, `POST /teams/{t}/regenerate_invite_id` | manage_team | P2 | `.12`; invite code is secret-equivalent |
-| Manage members (list, roles, remove) | team menu | missing | `GET /teams/{t}/members`, `PUT /teams/{t}/members/{u}/roles`, `DELETE ...` | manage_team, manage_roles, remove_user_from_team | P3 | mtl-wbm (narrowed) |
+| Team name menu (header chevron): Invite people, Team settings, Manage members, Leave team, Create a team, Learn about teams | sidebar header | built in feat/left-panel-teams (header menu, rail right-click; admin entries hidden for non-admins) | | see rows below | P2 | `.11` |
+| Join another team in the menu (web shows it only when open teams exist) | team menu | built (always shown; the list says when none are open) | `GET /teams` | | P2 | `.11` |
+| Rail right-click / hover menu | rail | built (Team settings for admins, Leave team) | | | P2 | `.11` |
+| Create a team (name, URL, open invite) | team menu / rail | built in feat/left-panel-teams | `POST /teams` | create_team | P2 | `.11` (supersedes mtl-bil) |
+| Invite people: To box (name or email), Invite, Copy invite link | team menu, "Invite Members" row, header "+" | built in feat/left-panel-teams (email only; inviting existing users by name is not built) | `POST /teams/{t}/invite/email`, `POST /teams/{t}/members/batch`, team `invite_id` | invite_user, add_user_to_team | P2 | `.10` |
+| Team settings: Info (name, description max 50, team icon, remove image) | team menu | built in feat/left-panel-teams (no icon upload; initials shown) | `PUT /teams/{t}/patch`, `POST/DELETE /teams/{t}/image` | manage_team | P2 | `.12` |
+| Team settings: Access (Public or Private team, allowed email domains, Invite code + Regenerate) | team menu | built in feat/left-panel-teams (open invite, allowed domains, regenerate with confirm) | `PUT /teams/{t}/patch`, `POST /teams/{t}/regenerate_invite_id` | manage_team | P2 | `.12`; invite code is secret-equivalent |
+| Manage members (list, roles, remove) | team menu | built in feat/left-panel-teams (list, search, role toggle, remove) | `GET /teams/{t}/members`, `PUT /teams/{t}/members/{u}/roles`, `DELETE ...` | manage_team, manage_roles, remove_user_from_team | P3 | mtl-wbm (narrowed) |
 | Leave team (confirm) | team menu | have | `DELETE /teams/{t}/members/{me}` | | | 053 |
 | Drag to reorder teams | rail | missing (order read-only) | `PUT /users/{u}/preferences` (teams_order) | | P3 | `.14` |
 | Cmd+1..9 switch team | keyboard | have | | | | 053 |

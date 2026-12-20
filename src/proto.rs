@@ -78,6 +78,8 @@ pub(crate) enum Cmd {
     BrowseTeams,
     JoinTeam { team: String, user: String },
     LeaveTeam { team: String, user: String },
+    /// A request of the team menu's windows (`teamdlg.rs`); the answer carries `seq` and `team` back.
+    TeamReq { seq: u64, team: String, req: crate::teamdlg::TeamReq },
     /// The ids of my saved messages.
     Flags,
     /// Read my roles and what they allow in the Admin console (the number of the sign-in that asked).
@@ -235,6 +237,7 @@ pub(crate) enum Evt {
     TeamsFailed(String),
     TeamBrowse(Result<Vec<teams::JoinRow>, String>),
     TeamDone { act: TeamAct, team: String, result: Result<(), String> },
+    TeamAns { seq: u64, team: String, req: crate::teamdlg::TeamReq, result: Result<serde_json::Value, String> },
     TeamEvent(TeamEvent),
     Channels(String, Vec<Channel>),
     Members(String, Vec<Member>),
