@@ -22,12 +22,23 @@ const MENU_W: f32 = 210.0;
 /// Reads who I am and what my roles allow (two small requests). Runs on a worker thread.
 pub fn load_access(c: &Client) -> Result<Access, String> {
     let me = c.get_value("/users/me").map_err(|e| e.to_string())?;
-    let roles = perms::role_names(me["roles"].as_str().unwrap_or(""));
+    let mut roles = perms::role_names(me["roles"].as_str().unwrap_or(""));
     if roles.is_empty() {
         return Ok(Access::default());
     }
+    // my team roles too (best effort: without them the channel-creation permissions stay "unknown")
+    let teams = c.get_value("/users/me/teams/members").ok();
+    for m in teams.iter().filter_map(|t| t.as_array()).flatten().take(50) {
+        roles.extend(perms::role_names(m["roles"].as_str().unwrap_or("")));
+    }
+    roles.sort();
+    roles.dedup();
+    // "no create permission" proves something only if a team role was read and none was cut off
+    let known = roles.iter().any(|r| r.starts_with("team_")) && roles.len() <= 20;
+    roles.truncate(20);
     let answer = c.post_value("/roles/names", json!(roles)).map_err(|e| e.to_string())?;
-    Ok(Access::from_roles(&roles, &answer))
+    let a = Access::from_roles(&roles, &answer);
+    Ok(if known { a.with_team_roles() } else { a })
 }
 
 #[derive(Default)]
@@ -81,6 +92,11 @@ impl App {
             self.admin.open = None; // permission taken away while it was open
             self.admin.confirm = None;
         }
+    }
+
+    /// The Create channel dialog offers public (`private` false) or private channels: only when my roles are known not to allow it is it hidden.
+    pub fn may_create_channel(&self, private: bool) -> bool {
+        self.admin.access.as_ref().is_none_or(|a| a.can_create_channel(private))
     }
 
     /// The "Admin console" menu entry is shown.

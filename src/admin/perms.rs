@@ -16,9 +16,13 @@ const PERMS_MAX: usize = 1000;
 pub struct Access {
     /// The system administrator: every page, read and write.
     all: bool,
-    /// Only `sysconsole_*` names are kept; nothing else is needed here.
+    /// Only `sysconsole_*` names and the two channel-creation names are kept; nothing else is needed here.
     perms: HashSet<String>,
+    /// The roles asked about included my team roles (otherwise a missing channel permission proves nothing).
+    team_roles: bool,
 }
+
+const CREATE: [&str; 2] = ["create_public_channel", "create_private_channel"];
 
 fn clean_name(s: &str) -> bool {
     !s.is_empty() && s.len() <= 100 && s.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
@@ -32,18 +36,30 @@ pub fn role_names(roles: &str) -> Vec<String> {
 impl Access {
     /// From the role names and the answer of `POST /roles/names` (a list of `{name, permissions: [..]}`).
     pub fn from_roles(roles: &[String], answer: &Value) -> Access {
-        let mut a = Access { all: roles.iter().any(|r| r == "system_admin"), perms: HashSet::new() };
+        let mut a = Access { all: roles.iter().any(|r| r == "system_admin"), perms: HashSet::new(), team_roles: false };
         for role in answer.as_array().into_iter().flatten().take(ROLES_MAX) {
             for p in role["permissions"].as_array().into_iter().flatten() {
                 if a.perms.len() >= PERMS_MAX {
                     break;
                 }
-                if let Some(p) = p.as_str().filter(|p| p.starts_with("sysconsole_") && clean_name(p)) {
+                if let Some(p) = p.as_str().filter(|p| (p.starts_with("sysconsole_") || CREATE.contains(p)) && clean_name(p)) {
                     a.perms.insert(p.to_string());
                 }
             }
         }
         a
+    }
+
+    /// The answer covered my team roles too.
+    pub fn with_team_roles(mut self) -> Access {
+        self.team_roles = true;
+        self
+    }
+
+    /// I may create a public or private channel. Unknown (team roles not read) counts as yes: the server refuses if not.
+    /// shortcut: the roles of all my teams are pooled, so a team where I may not create may still show the option; the server refuses there.
+    pub fn can_create_channel(&self, private: bool) -> bool {
+        self.all || !self.team_roles || self.perms.contains(CREATE[private as usize])
     }
 
     /// The page may be shown: the user may read it (or write it, which includes reading).
@@ -138,5 +154,15 @@ mod tests {
         assert_eq!(role_names(&"a ".repeat(100)).len(), ROLES_MAX);
         // a role name that merely contains "system_admin" is not the administrator
         assert!(!Access::from_roles(&role_names("not_system_admin_really"), &json!([])).any());
+    }
+
+    #[test]
+    fn channel_creation_is_hidden_only_when_my_team_roles_were_read_and_lack_it() {
+        let a = roles(&["system_user"], &["create_public_channel"]);
+        assert!(a.can_create_channel(true) && a.can_create_channel(false), "team roles unknown: shown, the server decides");
+        let a = a.with_team_roles();
+        assert!(a.can_create_channel(false) && !a.can_create_channel(true));
+        assert!(roles(&["system_admin"], &[]).with_team_roles().can_create_channel(true), "an administrator may");
+        assert!(!roles(&["system_user"], &["sysconsole_read_about"]).with_team_roles().can_create_channel(false));
     }
 }

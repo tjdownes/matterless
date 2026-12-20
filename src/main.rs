@@ -3450,6 +3450,7 @@ impl App {
         let mut open_notif: Option<String> = None;
         let mut cat_act: Option<categories::CatAct> = None;
         let (mut row_act, mut sec_act) = (None, None);
+        let mut plus_act = None;
 
         egui::Panel::left("rail")
             .exact_size(64.0)
@@ -3510,7 +3511,39 @@ impl App {
         egui::Panel::left("sidebar").exact_size(260.0).resizable(false).frame(egui::Frame::new().fill(pal().panel)).show(ui, |ui| {
             let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), SIDEBAR_HEAD), Sense::hover());
             let team = self.teams.get(self.team).map_or("", |t| t.display_name.as_str());
-            ui.painter().text(rect.left_center() + vec2(16.0, 0.0), Align2::LEFT_CENTER, team, FontId::proportional(15.0), pal().text);
+            // the "+" sits between the team name (cut with "…" to what is left) and About
+            let plus = egui::Rect::from_min_size(rect.right_top() + vec2(-94.0, 14.0), vec2(28.0, 28.0));
+            let mut job = egui::text::LayoutJob::simple_singleline(team.to_string(), FontId::proportional(15.0), pal().text);
+            job.wrap = egui::text::TextWrapping { max_width: plus.left() - 4.0 - (rect.left() + 16.0), max_rows: 1, break_anywhere: true, overflow_character: Some('…') };
+            let name = ui.painter().layout_job(job);
+            #[cfg(test)]
+            icons::SEEN.with(|s| s.borrow_mut().push(("team name".into(), egui::Rect::from_min_size(egui::pos2(rect.left() + 16.0, rect.center().y - name.size().y / 2.0), name.size()))));
+            ui.painter().galley(egui::pos2(rect.left() + 16.0, rect.center().y - name.size().y / 2.0), name, pal().text);
+            let pr = ui.interact(plus, ui.make_persistent_id("side-plus"), Sense::click());
+            pr.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Create or browse"));
+            #[cfg(test)]
+            icons::SEEN.with(|s| s.borrow_mut().push(("Create or browse".into(), plus)));
+            let hot = pr.hovered() || pr.has_focus() || egui::Popup::is_id_open(ui.ctx(), pr.id.with("menu"));
+            if hot {
+                ui.painter().rect_filled(plus, 6, pal().strong.gamma_multiply(0.10));
+            }
+            if pr.has_focus() {
+                ui.painter().rect_stroke(plus.shrink(1.0), 6, Stroke::new(2.0, pal().accent), egui::StrokeKind::Inside);
+            }
+            ui.painter().text(plus.center(), Align2::CENTER_CENTER, "+", FontId::proportional(20.0), if hot { pal().text } else { pal().muted });
+            let pr = pr.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Create or browse channels, direct messages");
+            if self.demo_opens("plusmenu") {
+                egui::Popup::open_id(ui.ctx(), pr.id.with("menu")); // (a screenshot scene)
+            }
+            let mut head_acts = SideActs::default();
+            if self.menus_blocked() {
+                egui::Popup::close_id(ui.ctx(), pr.id.with("menu"));
+            } else {
+                egui::Popup::menu(&pr).id(pr.id.with("menu")).show(|ui| self.plus_menu(ui, true, &mut head_acts));
+            }
+            if head_acts.plus.is_some() {
+                plus_act = head_acts.plus;
+            }
             let about_btn = egui::Button::new(RichText::new("About").size(12.0).color(pal().faint)).frame(false);
             if widgets::put_at(ui, egui::Rect::from_min_size(rect.right_top() + vec2(-62.0, 15.0), vec2(52.0, 26.0)), about_btn).on_hover_text("Version, licence and notices").clicked() {
                 self.about = true;
@@ -3566,6 +3599,9 @@ impl App {
                         }
                         let current = self.current.as_deref();
                         categories::fold_list(ui, egui::Id::NULL.with(("fold", bit)), open_t, list, |(_, c)| bit == 0 || self.unread.contains_key(&c.id) || current == Some(&c.id), |(_, c)| &c.id, |ui, (l, c)| self.chan_row(ui, l, c, None, &mut acts));
+                        if bit == settings::FOLD_CHANNELS && open_t > 0.0 {
+                            self.add_channels_row(ui, &mut acts);
+                        }
                     }
 
                 }
@@ -3577,6 +3613,7 @@ impl App {
                 row_act = acts.row;
                 sec_act = acts.sec;
                 open_dm |= acts.open_dm;
+                plus_act = acts.plus.or(plus_act);
             });
             if let Some(bit) = fold_toggled {
                 self.settings.fold_mask ^= bit;
@@ -4562,6 +4599,9 @@ impl App {
         self.team_confirm_ui(ui);
         self.show_picker(ui);
 
+        if let Some(p) = plus_act {
+            self.plus_apply(p);
+        }
         if open_dm {
             self.open_dm();
         }
