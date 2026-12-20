@@ -80,6 +80,9 @@ pub struct Team {
     /// When the team was deleted (milliseconds), 0 while it is live.
     #[serde(default)]
     pub delete_at: i64,
+    /// When the team icon was last changed (milliseconds); 0 while the team has none (`GET /teams/{id}/image` is a 404 then).
+    #[serde(default)]
+    pub last_team_icon_update: i64,
 }
 
 #[derive(Deserialize, Clone, Debug)]
@@ -891,6 +894,12 @@ impl Client {
     /// A user's profile picture, as the server stores it (at most `MAX_AVATAR_BYTES`); the caller decodes it with strict limits.
     pub fn avatar(&self, user: &str) -> R<Vec<u8>> {
         let mut r = self.agent.get(format!("{}/api/v4/users/{}/image", self.base, safe_id(user)?)).header("Authorization", format!("Bearer {}", self.token)).call()?;
+        Ok(r.body_mut().with_config().limit(crate::media::AVATAR.max_bytes).read_to_vec()?)
+    }
+
+    /// A team's icon, as the server stores it (at most `MAX_AVATAR_BYTES`); decoded with the avatar limits.
+    pub fn team_icon(&self, team: &str) -> R<Vec<u8>> {
+        let mut r = self.agent.get(format!("{}/api/v4/teams/{}/image", self.base, safe_id(team)?)).header("Authorization", format!("Bearer {}", self.token)).call()?;
         Ok(r.body_mut().with_config().limit(crate::media::AVATAR.max_bytes).read_to_vec()?)
     }
 

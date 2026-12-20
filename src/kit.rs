@@ -40,6 +40,16 @@ pub fn rule(ui: &mut egui::Ui, width: f32) {
 fn action(ui: &mut egui::Ui, label: &str, enabled: bool, fill: Color32, text: Color32, stroke: Stroke, tip: &str) -> bool {
     let b = egui::Button::new(RichText::new(label).color(text).strong()).fill(fill).stroke(stroke).corner_radius(RADIUS).min_size(vec2(72.0, CONTROL_H));
     let r = ui.add_enabled(enabled, b);
+    if r.gained_focus() {
+        r.scroll_to_me(None); // Tab into a button inside a scroll area brings it into view
+    }
+    #[cfg(test)]
+    crate::icons::SEEN.with(|s| {
+        s.borrow_mut().push((format!("button {label}"), r.rect));
+        if r.has_focus() {
+            s.borrow_mut().push((format!("focused button {label}"), r.rect));
+        }
+    });
     if tip.is_empty() { r.clicked() } else { r.on_hover_text(tip).clicked() }
 }
 
@@ -108,7 +118,12 @@ impl<'a> Field<'a> {
         let p = pal();
         let bad = !self.error.is_empty();
         let gap = std::mem::replace(&mut ui.spacing_mut().item_spacing.y, sp::S1);
-        let label_id = (!self.label.is_empty()).then(|| ui.label(caption(self.label)).id);
+        let label = (!self.label.is_empty()).then(|| ui.label(caption(self.label)));
+        let label_id = label.as_ref().map(|l| l.id);
+        #[cfg(test)]
+        if let Some(l) = &label {
+            crate::icons::SEEN.with(|s| s.borrow_mut().push((format!("label {}", self.label), l.rect)));
+        }
         let r = ui
             .scope(|ui| {
                 let v = ui.visuals_mut();
@@ -120,6 +135,11 @@ impl<'a> Field<'a> {
                 ui.add_enabled(self.enabled, edit.char_limit(self.max).hint_text(self.hint).desired_width(f32::INFINITY).margin(Margin::symmetric(sp::S3 as i8, 7)))
             })
             .inner;
+        if r.gained_focus() {
+            r.scroll_to_me(None);
+        }
+        #[cfg(test)]
+        crate::icons::SEEN.with(|s| s.borrow_mut().push((format!("field {}", self.label), r.rect)));
         let r = if let Some(id) = label_id { r.labelled_by(id) } else { r }; // the caption names the box; the box keeps reporting its own text
         if bad {
             ui.label(RichText::new(self.error).size(CAPTION).color(p.error));

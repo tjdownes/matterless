@@ -1010,6 +1010,11 @@ pub fn cat_header_plus(ui: &mut egui::Ui, title: &str, collapsed: bool, mentions
         format!("{title}, {}", if collapsed { "collapsed" } else { "expanded" })
     };
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label.clone()));
+    // both buttons show while the pointer is anywhere on the row (a button over the title takes the hover from `resp`, so `resp.hovered()`
+    // alone would hide the "+" the moment the pointer reaches the "…"), or one has the focus, or the menu is open
+    let hot = crate::sidebar::row_hot(ui, &resp) || ui.memory(|m| m.has_focus(resp.id.with("plus"))); // (the "+" keeps the "…" alive so Tab reaches it)
+    #[cfg(test)]
+    crate::icons::SEEN.with(|s| s.borrow_mut().push((format!("header {title}"), rect)));
     let mut plus_clicked = false;
     if let Some(tip) = plus {
         // a later widget over the header takes the click, so the title still folds everywhere else
@@ -1017,15 +1022,21 @@ pub fn cat_header_plus(ui: &mut egui::Ui, title: &str, collapsed: bool, mentions
         let pr = ui.interact(b, resp.id.with("plus"), Sense::click());
         pr.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tip));
         let h = crate::motion::hover(ui.ctx(), "cat_plus", pr.id, pr.hovered());
-        let shown = resp.hovered() || pr.hovered() || pr.has_focus();
-        if shown {
+        if hot {
+            #[cfg(test)]
+            crate::icons::SEEN.with(|s| {
+                s.borrow_mut().push((format!("plus {title}"), b));
+                if pr.has_focus() {
+                    s.borrow_mut().push((format!("focused plus {title}"), b));
+                }
+            });
             ui.painter().rect_filled(b, 5.0, pal().raised.gamma_multiply(0.3 + 0.7 * h));
             ui.painter().text(b.center(), Align2::CENTER_CENTER, "+", FontId::proportional(16.0), if pr.hovered() { pal().text } else { pal().muted });
         }
         plus_clicked = pr.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tip).clicked();
     }
     // the "…" sits left of the "+"; it is a later widget too, so the title folds everywhere else
-    let more = (menu && crate::sidebar::row_hot(ui, &resp)).then(|| crate::rowmenu::more_button(ui, &resp, rect.right_center() - vec2(if plus.is_some() { 44.0 } else { 20.0 }, 0.0), title, pal().panel));
+    let more = (menu && hot).then(|| crate::rowmenu::more_button(ui, &resp, rect.right_center() - vec2(if plus.is_some() { 44.0 } else { 20.0 }, 0.0), title, pal().panel));
     (resp, t, plus_clicked, more)
 }
 
