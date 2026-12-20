@@ -334,9 +334,25 @@ pub fn show(title: String, body: String, sound: bool, on_click: impl FnOnce() + 
 
 static DELIVERY_FAILED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+static REPAINT: std::sync::OnceLock<eframe::egui::Context> = std::sync::OnceLock::new();
+
+/// Lets the delivery threads wake the UI when the failure flag flips.
+pub fn set_repaint(ctx: &eframe::egui::Context) {
+    let _ = REPAINT.set(ctx.clone());
+}
+
+/// Forget an old failure (alerts were switched on again: the next delivery decides afresh).
+pub fn clear_failed() {
+    DELIVERY_FAILED.store(false, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// Remember whether the last delivery worked (the system refused it, e.g. notifications are blocked for the app).
 fn seen<T, E>(r: Result<T, E>) -> Option<T> {
-    DELIVERY_FAILED.store(r.is_err(), std::sync::atomic::Ordering::Relaxed);
+    if DELIVERY_FAILED.swap(r.is_err(), std::sync::atomic::Ordering::Relaxed) != r.is_err()
+        && let Some(c) = REPAINT.get()
+    {
+        c.request_repaint(); // the hint appears or clears at once
+    }
     r.ok()
 }
 
