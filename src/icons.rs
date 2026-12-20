@@ -34,6 +34,16 @@ pub enum Icon {
     Threads,
     Compass,
     Bookmark,
+    Star,
+    StarFill,
+    Bell,
+    BellDot,
+    BellOff,
+    Pin,
+    Info,
+    More,
+    Gear,
+    SignOut,
 }
 
 impl From<format::Kind> for Icon {
@@ -206,6 +216,65 @@ pub fn paint(p: &Painter, rect: Rect, icon: Icon, color: Color32) {
         Icon::Bookmark => {
             poly(&[(6.0, 3.0), (18.0, 3.0), (18.0, 21.0), (12.0, 16.5), (6.0, 21.0)]);
         }
+        Icon::Star | Icon::StarFill => {
+            let pts: Vec<(f32, f32)> = (0..10)
+                .map(|i| {
+                    let (r, a) = (if i % 2 == 0 { 9.5 } else { 4.2 }, (i as f32 * 36.0 - 90.0).to_radians());
+                    (12.0 + r * a.cos(), 12.6 + r * a.sin())
+                })
+                .collect();
+            poly(&pts);
+            if icon == Icon::StarFill {
+                // the star is not convex: fill it as a fan from the centre
+                for i in 0..10 {
+                    let (a, b) = (pts[i], pts[(i + 1) % 10]);
+                    p.add(Shape::convex_polygon(vec![at(12.0, 12.6), at(a.0, a.1), at(b.0, b.1)], color, Stroke::NONE));
+                }
+            }
+        }
+        Icon::Bell | Icon::BellDot | Icon::BellOff => {
+            let mut b = vec![(5.0, 17.0), (6.5, 15.0), (6.5, 10.0)];
+            b.extend(arc((12.0, 10.0), 5.5, 180.0, 360.0));
+            b.extend([(17.5, 15.0), (19.0, 17.0), (5.0, 17.0)]);
+            line(&b);
+            line(&arc((12.0, 17.5), 2.2, 20.0, 160.0));
+            if icon == Icon::BellOff {
+                line(&[(4.0, 4.0), (20.0, 20.0)]);
+            }
+            if icon == Icon::BellDot {
+                dot(18.5, 5.5, 3.0); // the dot says "settings for this channel's alerts", unlike the plain bell
+            }
+        }
+        Icon::Pin => {
+            // a push pin: head, body and needle, turned
+            line(&rotate(vec![(9.0, 3.5), (15.0, 3.5), (14.0, 9.0), (17.0, 13.0), (7.0, 13.0), (10.0, 9.0), (9.0, 3.5)], 35.0));
+            line(&rotate(vec![(12.0, 13.0), (12.0, 21.0)], 35.0));
+        }
+        Icon::Info => {
+            p.circle_stroke(at(12.0, 12.0), 9.0 * u, st);
+            dot(12.0, 7.8, 1.3);
+            line(&[(12.0, 11.0), (12.0, 17.0)]);
+        }
+        Icon::More => {
+            for x in [5.0, 12.0, 19.0] {
+                dot(x, 12.0, 1.9);
+            }
+        }
+        Icon::Gear => {
+            let teeth: Vec<(f32, f32)> = (0..48)
+                .map(|i| {
+                    let (a, r) = ((i as f32 * 7.5).to_radians(), if (i / 3) % 2 == 0 { 9.5 } else { 7.6 });
+                    (12.0 + r * a.cos(), 12.0 + r * a.sin())
+                })
+                .collect();
+            poly(&teeth);
+            p.circle_stroke(at(12.0, 12.0), 3.0 * u, st);
+        }
+        Icon::SignOut => {
+            line(&[(10.0, 4.0), (4.5, 4.0), (4.5, 20.0), (10.0, 20.0)]);
+            line(&[(9.0, 12.0), (20.0, 12.0)]);
+            line(&[(16.0, 8.0), (20.0, 12.0), (16.0, 16.0)]);
+        }
         Icon::File => {
             line(&[(14.0, 3.0), (6.0, 3.0), (6.0, 21.0), (19.0, 21.0), (19.0, 8.0), (14.0, 3.0), (14.0, 8.0), (19.0, 8.0)]);
         }
@@ -357,11 +426,38 @@ fn top_button(ui: &mut egui::Ui, rect: Rect, which: Top, unread: i64, on: bool, 
     r
 }
 
+// What the tests of the real window read back: every icon button drawn this pass, by its screen-reader name (nothing is kept in a build).
+#[cfg(test)]
+thread_local! {
+    pub static SEEN: std::cell::RefCell<Vec<(String, Rect)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
 /// A square icon button. `on`: drawn pressed (a toggle that is on). Disabled ones look faint and do nothing. The tooltip says what
 /// it does (with the keys, if any); `label` is what a screen reader reads.
 pub fn button(ui: &mut egui::Ui, icon: Icon, label: &str, tip: &str, on: bool, enabled: bool) -> egui::Response {
+    button_as(ui, icon, label, tip, on, enabled, Some(egui::Role::Button))
+}
+
+/// A plain action (it has no on/off state): a screen reader says "name, button".
+pub fn action(ui: &mut egui::Ui, icon: Icon, label: &str, tip: &str) -> egui::Response {
+    button_as(ui, icon, label, tip, false, true, None)
+}
+
+/// A true toggle: `label` is the same whatever the state (the state is only in `on`, which a screen reader reads as selected or
+/// checked); `role` is Button or CheckBox. The tooltip may say the state.
+pub fn toggle(ui: &mut egui::Ui, icon: Icon, label: &str, tip: &str, on: bool, role: egui::Role) -> egui::Response {
+    button_as(ui, icon, label, tip, on, true, Some(role))
+}
+
+/// `toggle_role`: None for an action (labelled), else the role of a toggle (selected state).
+fn button_as(ui: &mut egui::Ui, icon: Icon, label: &str, tip: &str, on: bool, enabled: bool, toggle_role: Option<egui::Role>) -> egui::Response {
     let (rect, r) = ui.allocate_exact_size(vec2(28.0, 28.0), if enabled { Sense::click() } else { Sense::hover() });
-    r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, enabled, on, label));
+    match toggle_role {
+        Some(role) => r.widget_info(|| egui::WidgetInfo::selected(role, enabled, on, label)),
+        None => r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label)),
+    }
+    #[cfg(test)]
+    SEEN.with(|s| s.borrow_mut().push((label.to_string(), rect)));
     if ui.is_rect_visible(rect) {
         let p = ui.painter();
         let fill = if on { pal().accent.gamma_multiply(0.22) } else if r.hovered() && enabled { pal().strong.gamma_multiply(0.10) } else { Color32::TRANSPARENT };

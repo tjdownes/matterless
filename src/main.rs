@@ -82,6 +82,10 @@ use profile::ProfileState;
 use unread::UnreadState;
 use worker::{Out, worker};
 use settings::{Settings, pal};
+/// The channel header's icon button size and the room kept for the purpose beside the icons.
+const HEADER_BTN: f32 = 28.0;
+const HEADER_PURPOSE_MIN: f32 = 140.0;
+use icons::Icon;
 use sidebar::{Glyph, Presence, RowArt, RowFlags, SIDEBAR_FOOT, SIDEBAR_HEAD, section, sidebar_row};
 use widgets::{avatar, avatar_at, avatar_color, avatar_texture, day_divider, field, initials, new_messages_line};
 use store::Config;
@@ -2997,9 +3001,9 @@ impl App {
                         }
                         ui.add_space(8.0);
                         let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
-                        let btn = egui::Button::new(RichText::new("Log in").color(pal().on_accent).strong()).fill(pal().accent).min_size(vec2(ui.available_width(), 44.0));
+                        let btn = egui::Button::new(RichText::new(if self.busy { "Logging in…" } else { "Log in" }).color(pal().on_accent).strong()).fill(pal().accent).min_size(vec2(ui.available_width(), 44.0));
                         let pressed_enter = enter && enter_field.lost_focus() && !self.about;
-                        let clicked = ui.with_layout(egui::Layout::top_down_justified(egui::Align::Center), |ui| ui.add_enabled(!self.busy, btn).clicked()).inner; // (centred: the column's left alignment put the label at the left edge)
+                        let clicked = ui.with_layout(egui::Layout::top_down_justified(egui::Align::Center), |ui| ui.add(btn).clicked()).inner; // (not disabled while busy: egui would fade the label to a low contrast; clicks are ignored below) (centred: the column's left alignment put the label at the left edge)
                         if (clicked || pressed_enter) && !self.busy {
                             self.busy = true;
                             self.status = "logging in…".into();
@@ -3461,34 +3465,30 @@ impl App {
                 let me = self.my_id().to_string();
                 self.cmd(Cmd::SetStatus(me, s.to_string()));
             }
-            // second row: the alerts switch on the left, sign out on the right
+            // second row: small icon buttons, right-aligned: desktop alerts, settings, sign out
             let row2 = egui::Rect::from_min_size(foot.left_top() + vec2(0.0, 50.0), vec2(foot.width(), 30.0));
             ui.painter().hline(egui::Rangef::new(foot.left() + 14.0, foot.right() - 14.0), foot.top() + 47.0, Stroke::new(1.0, pal().border));
-            ui.painter().text(egui::pos2(row2.left() + 14.0, row2.center().y), Align2::LEFT_CENTER, "Desktop alerts", FontId::proportional(12.5), pal().muted);
-            let sw = egui::Rect::from_center_size(egui::pos2(row2.left() + 126.0, row2.center().y), vec2(34.0, 18.0));
-            let r = ui.interact(egui::Rect::from_min_max(egui::pos2(row2.left() + 6.0, sw.top() - 6.0), sw.right_bottom() + vec2(2.0, 6.0)), ui.make_persistent_id("alerts-switch"), Sense::click()).on_hover_text("Show desktop notifications on this computer. Which messages notify you is set in Settings > Notifications and per channel. Unread badges are not affected.").on_hover_cursor(egui::CursorIcon::PointingHand);
-            ui.painter().rect_filled(sw, CornerRadius::same(9), if self.alerts { pal().accent } else { pal().raised });
-            let knob_x = if self.alerts { sw.right() - 9.0 } else { sw.left() + 9.0 };
-            ui.painter().circle_filled(egui::pos2(knob_x, sw.center().y), 7.0, if self.alerts { pal().on_accent } else { pal().muted });
-            r.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, self.alerts, "Desktop alerts"));
-            if r.has_focus() {
-                ui.painter().rect_stroke(r.rect, CornerRadius::same(8), Stroke::new(2.0, pal().accent), egui::StrokeKind::Inside);
-            }
-            if r.clicked() {
-                toggle_alerts = true;
+            {
+                // left to right in the order they are drawn, so Tab follows the picture; the group is pushed to the right edge
+                let group = egui::Rect::from_min_size(egui::pos2(row2.right() - 10.0 - 88.0, row2.top() + 1.0), vec2(88.0, 28.0));
+                let ui = &mut ui.new_child(egui::UiBuilder::new().max_rect(group).layout(egui::Layout::left_to_right(egui::Align::Center)));
+                ui.spacing_mut().item_spacing.x = 2.0;
+                let tip = if self.alerts { "Desktop alerts are on. Click to turn them off" } else { "Desktop alerts are off. Click to turn them on" };
+                let tip = format!("{tip}. Which messages notify you is set in Settings > Notifications and per channel; unread badges are not affected.");
+                if icons::toggle(ui, if self.alerts { Icon::Bell } else { Icon::BellOff }, "Desktop alerts", &tip, self.alerts, egui::Role::CheckBox).clicked() {
+                    toggle_alerts = true;
+                }
+                if icons::action(ui, Icon::Gear, "Settings", &format!("Settings ({}+,)", icons::MOD)).clicked() {
+                    self.settings_open = Some(settings::Tab::default());
+                }
+                if icons::action(ui, Icon::SignOut, "Sign out", "Sign out").clicked() {
+                    sign_out = true;
+                }
             }
             if blocked_hint {
                 let text = if cfg!(target_os = "macos") { "macOS may be blocking notifications: check System Settings > Notifications." } else { "Notifications may be blocked: check your system settings." };
                 let g = ui.painter().layout(text.to_string(), FontId::proportional(10.5), pal().muted, foot.width() - 28.0);
                 ui.painter().galley(egui::pos2(foot.left() + 14.0, row2.bottom() + 1.0), g, pal().muted);
-            }
-            let gear = egui::Button::new(RichText::new("Settings").size(12.5).color(pal().muted)).frame(false);
-            if widgets::put_at(ui, egui::Rect::from_min_size(egui::pos2(row2.left() + 146.0, row2.top() + 2.0), vec2(52.0, 26.0)), gear).on_hover_text("Settings (Cmd/Ctrl+,)").on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                self.settings_open = Some(settings::Tab::default());
-            }
-            let out_btn = egui::Button::new(RichText::new("Sign out").size(12.5).color(pal().muted)).frame(false);
-            if widgets::put_at(ui, egui::Rect::from_min_size(egui::pos2(row2.right() - 60.0, row2.top() + 2.0), vec2(52.0, 26.0)), out_btn).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                sign_out = true;
             }
         });
 
@@ -3539,15 +3539,17 @@ impl App {
                 ui.painter().text(rect.left_center() + vec2(18.0, -9.0), Align2::LEFT_CENTER, "Thread", FontId::proportional(15.0), pal().text);
                 ui.painter().text(rect.left_center() + vec2(18.0, 9.0), Align2::LEFT_CENTER, &chan_label, FontId::proportional(12.0), pal().faint);
                 ui.painter().hline(rect.x_range(), rect.bottom(), Stroke::new(1.0, pal().border));
-                let x = egui::Button::new(RichText::new("x").color(pal().muted)).fill(pal().panel);
-                if widgets::put_at(ui, egui::Rect::from_min_size(rect.right_top() + vec2(-48.0, 13.0), vec2(30.0, 30.0)), x).on_hover_text("Close thread").clicked() {
-                    close_thread = true;
-                }
+                // created left to right (Follow, then Close) so Tab follows the picture
                 if let Some(following) = follow_now {
-                    let b = egui::Button::new(RichText::new(if following { "Unfollow" } else { "Follow" }).size(12.5).color(pal().muted)).fill(pal().panel);
-                    if widgets::put_at(ui, egui::Rect::from_min_size(rect.right_top() + vec2(-130.0, 13.0), vec2(76.0, 30.0)), b).on_hover_text(if following { "Stop following this thread" } else { "Follow this thread" }).clicked() {
+                    let (label, tip) = if following { ("Unfollow", "Stop following this thread") } else { ("Follow", "Follow this thread") };
+                    let b = egui::Button::new(RichText::new(label).size(12.5).color(pal().muted)).fill(Color32::TRANSPARENT).stroke(Stroke::new(1.0, pal().border)).corner_radius(14);
+                    if widgets::put_at(ui, egui::Rect::from_min_size(rect.right_top() + vec2(-134.0, 14.0), vec2(76.0, 28.0)), b).on_hover_text(tip).clicked() {
                         toggle_follow = Some(th.root.clone());
                     }
+                }
+                let at = egui::Rect::from_min_size(rect.right_top() + vec2(-46.0, 14.0), vec2(28.0, 28.0));
+                if icons::action(&mut ui.new_child(egui::UiBuilder::new().max_rect(at)), Icon::Close, "Close thread", "Close thread").clicked() { // new_child: the cursor stays below the header
+                    close_thread = true;
                 }
                 // The composer is a bottom panel of its own, so it keeps its place however many lines the reply grows to.
                 egui::Panel::bottom("thread_compose").frame(egui::Frame::new().fill(pal().panel).inner_margin(Margin { left: 18, right: 18, top: 8, bottom: 14 })).show(ui, |ui| {
@@ -3665,64 +3667,102 @@ impl App {
             .frame(egui::Frame::new().fill(pal().ground).inner_margin(Margin::symmetric(24, 0)))
             .show(ui, |ui| {
                 ui.horizontal_centered(|ui| {
-                    // with the thread panel open the column is too narrow for eight buttons beside the title: the five that change something go into a menu
-                    let narrow = ui.available_width() < 720.0;
-                    ui.label(RichText::new(title.as_deref().unwrap_or("matterless")).size(16.0).strong());
-                    ui.add_space(6.0);
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if cur.is_some() && ui.button("Details").on_hover_text("Header, purpose and members of this channel").clicked() {
-                            open_details = true;
+                    ui.spacing_mut().item_spacing.x = 2.0;
+                    // The title is never overlapped (it is cut with an ellipsis only when it alone fills the bar); the icons take what is left
+                    // beside a minimum of room for the purpose, and the ones that do not fit go into the "..." menu, the leftmost first.
+                    let full = ui.available_width();
+                    let shown_title = title.as_deref().unwrap_or("matterless");
+                    let title_w = ui.painter().layout_no_wrap(shown_title.to_string(), FontId::proportional(16.0), pal().text).size().x.ceil() + 2.0;
+                    let title_w = title_w.min((full - 44.0).max(24.0));
+                    ui.allocate_ui_with_layout(vec2(title_w, 24.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        let r = ui.add(egui::Label::new(RichText::new(shown_title).size(16.0).strong()).truncate().sense(Sense::hover())).on_hover_text(shown_title);
+                        #[cfg(test)]
+                        icons::SEEN.with(|s| s.borrow_mut().push(("title".into(), r.rect)));
+                        let _ = r;
+                    });
+                    ui.add_space(8.0);
+                    let room = ui.available_width() - if purpose.is_empty() { 0.0 } else { HEADER_PURPOSE_MIN };
+                    let slots = ((room + 2.0) / (HEADER_BTN + 2.0)).floor().max(0.0) as usize;
+                    let (fav, muted) = self.current.as_deref().map_or((false, false), |id| (self.fav.favs.contains(id), self.fav.muted.contains(id)));
+                    // left to right; the code says what a click does. The names are the same in every state (the state is in `on`).
+                    struct Item {
+                        icon: Icon,
+                        name: &'static str,
+                        menu: &'static str,
+                        tip: &'static str,
+                        on: bool,
+                        toggle: bool,
+                        code: u8,
+                    }
+                    let it = |icon, name, menu, tip, on, toggle, code| Item { icon, name, menu, tip, on, toggle, code };
+                    let prim: Vec<Item> = if cur.is_some() {
+                        vec![
+                            it(Icon::BellDot, "Notifications", "Notifications…", "Desktop notifications and unread marks for this channel", false, false, 2),
+                            it(Icon::BellOff, "Mute", if muted { "Unmute" } else { "Mute" }, if muted { "Muted: only mentions mark it unread and nothing notifies. Click to unmute" } else { "Muted channels only show unread marks for mentions and send no desktop notifications" }, muted, true, 1),
+                            it(if fav { Icon::StarFill } else { Icon::Star }, "Favorite", if fav { "Unfavorite" } else { "Favorite" }, if fav { "A favorite: listed at the top of the sidebar. Click to remove" } else { "Favorites are listed at the top of the sidebar" }, fav, true, 0),
+                            it(Icon::Pin, "Pinned messages", "Pinned messages", "Pinned messages in this channel", false, false, 5),
+                            it(Icon::File, "Files", "Files", "Files shared in this channel", false, false, 6),
+                            it(Icon::Info, "Details", "Channel details", "Header, purpose and members of this channel", false, false, 7),
+                        ]
+                    } else {
+                        vec![]
+                    };
+                    let extra: Vec<(&str, u8)> = if leavable.is_some() { vec![("Leave channel", 3), ("Archive channel", 4)] } else { vec![] };
+                    let shown_n = if slots >= prim.len() + usize::from(!extra.is_empty()) { prim.len() } else { prim.len().min(slots.saturating_sub(1)) };
+                    let hidden = &prim[..prim.len() - shown_n];
+                    let has_menu = !hidden.is_empty() || !extra.is_empty();
+                    let n_btn = (shown_n + usize::from(has_menu)) as f32;
+                    let group_w = (n_btn * (HEADER_BTN + 2.0) - 2.0).max(0.0);
+                    let mut picked = None;
+                    // The purpose first (it takes what the icons leave), then the icons left to right, so that Tab follows the picture.
+                    let purpose_w = (ui.available_width() - group_w - 8.0).max(0.0);
+                    ui.allocate_ui_with_layout(vec2(purpose_w, 20.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        ui.set_min_width(purpose_w); // else the box shrinks to its text and the icons would not sit at the right edge
+                        ui.add(egui::Label::new(RichText::new(&purpose).size(13.0).color(pal().faint)).truncate().sense(Sense::hover())).on_hover_text(&purpose);
+                    });
+                    // the icons sit in a group of their own at the bar's right edge (exact, whatever the spacing before them)
+                    let bar = ui.max_rect();
+                    let group = egui::Rect::from_min_size(egui::pos2(bar.right() - group_w, bar.center().y - HEADER_BTN / 2.0), vec2(group_w, HEADER_BTN));
+                    let ui = &mut ui.new_child(egui::UiBuilder::new().max_rect(group).layout(egui::Layout::left_to_right(egui::Align::Center)));
+                    ui.spacing_mut().item_spacing.x = 2.0;
+                    for item in &prim[prim.len() - shown_n..] {
+                        let tip = format!("{}: {}", item.name, item.tip);
+                        let r = if item.toggle { icons::toggle(ui, item.icon, item.name, &tip, item.on, egui::Role::Button) } else { icons::action(ui, item.icon, item.name, &tip) };
+                        if r.clicked() {
+                            picked = Some(item.code);
                         }
-                        let mut acts: Vec<(&str, &str, u8)> = vec![];
-                        if let Some(id) = self.current.as_deref() {
-                            let (f, mu) = (self.fav.favs.contains(id), self.fav.muted.contains(id));
-                            acts.push((if f { "Unfavorite" } else { "Favorite" }, "Favorites are listed at the top of the sidebar", 0));
-                            acts.push((if mu { "Unmute" } else { "Mute" }, "Muted channels only show unread marks for mentions and send no desktop notifications", 1));
-                            acts.push(("Notifications", "Desktop notifications and unread marks for this channel", 2));
-                        }
-                        if leavable.is_some() {
-                            acts.push(("Leave", "Leave this channel", 3));
-                            acts.push(("Archive", "Archive this channel for everyone", 4));
-                        }
-                        let mut picked = None;
-                        if narrow {
-                            if !acts.is_empty() {
-                                ui.menu_button("More", |ui| {
-                                    for (label, tip, code) in &acts {
-                                        if ui.button(*label).on_hover_text(*tip).clicked() {
-                                            picked = Some(*code);
-                                            ui.close();
-                                        }
-                                    }
-                                });
+                    }
+                    if has_menu {
+                        let id = ui.make_persistent_id("chead_more");
+                        let r = icons::toggle(ui, Icon::More, "More actions", "More actions", egui::Popup::is_id_open(ui.ctx(), id.with("p")), egui::Role::Button);
+                        egui::Popup::menu(&r).id(id.with("p")).show(|ui| {
+                            for item in hidden {
+                                if ui.button(item.menu).on_hover_text(item.tip).clicked() {
+                                    picked = Some(item.code);
+                                }
                             }
-                        } else {
-                            for (label, tip, code) in acts.iter().rev() {
-                                if ui.button(*label).on_hover_text(*tip).clicked() {
+                            if !hidden.is_empty() && !extra.is_empty() {
+                                ui.separator();
+                            }
+                            for (label, code) in &extra {
+                                if ui.button(*label).clicked() {
                                     picked = Some(*code);
                                 }
                             }
-                        }
-                        let id = self.current.clone().unwrap_or_default();
-                        match picked {
-                            Some(0) => toggle_fav = Some(id),
-                            Some(1) => toggle_muted = Some(id),
-                            Some(2) => open_notif = Some(id),
-                            Some(3) => ask_leave = Some(false),
-                            Some(4) => ask_leave = Some(true),
-                            _ => {}
-                        }
-                        if cur.is_some() && ui.button("Pinned").on_hover_text("Pinned messages in this channel").clicked() {
-                            open_pinned = true;
-                        }
-                        if cur.is_some() && ui.button("Files").on_hover_text("Files shared in this channel").clicked() {
-                            open_files = true;
-                        }
-                        // the header (else the purpose) takes the room that is left, on one line
-                        ui.allocate_ui_with_layout(vec2(ui.available_width(), 20.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                            ui.add(egui::Label::new(RichText::new(&purpose).size(13.0).color(pal().faint)).truncate());
                         });
-                    });
+                    }
+                    let id = self.current.clone().unwrap_or_default();
+                    match picked {
+                        Some(0) => toggle_fav = Some(id),
+                        Some(1) => toggle_muted = Some(id),
+                        Some(2) => open_notif = Some(id),
+                        Some(3) => ask_leave = Some(false),
+                        Some(4) => ask_leave = Some(true),
+                        Some(5) => open_pinned = true,
+                        Some(6) => open_files = true,
+                        Some(7) => open_details = true,
+                        _ => {}
+                    }
                 });
             });
 
@@ -4505,6 +4545,60 @@ mod tests {
                 assert!(r.right() <= side + 260.0 - 8.0, "button {i} runs past the sidebar's right margin");
             }
             assert_eq!(rects[0].left() - side + (icons::TOP_CELL - icons::TOP_ICON) / 2.0, 12.0, "the first icon is not on the channel rows' icon margin");
+        }
+    }
+
+    /// The real window at several widths: the header's icon buttons are 28 pt squares, never overlap each other or the title, stay inside
+    /// the column, and what does not fit moves into "More actions"; the footer's three buttons sit under the account row inside the sidebar.
+    #[test]
+    fn the_real_header_and_footer_buttons_never_overlap_or_leave_their_bars() {
+        for (scene, widths) in [("main", [1280.0, 900.0, 640.0, 520.0, 500.0]), ("thread", [1280.0, 1100.0, 1000.0, 940.0, 900.0])] {
+            for width in widths {
+                let ctx = egui::Context::default();
+                let mut app = App::new(ctx.clone(), Default::default(), Some(demo::Run::for_scene(scene)));
+                for _ in 0..8 {
+                    icons::SEEN.with(|s| s.borrow_mut().clear());
+                    let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(width, 800.0))), ..Default::default() };
+                    ctx.run_ui(input, |ui| app.main_ui(ui)).textures_delta.clear();
+                    app.demo_tick(&ctx); // the scene's set-up (the thread is opened here)
+                }
+                assert_eq!(app.thread.is_some(), scene == "thread", "{scene}: the thread panel");
+                let seen = icons::SEEN.with(|s| s.borrow().clone());
+                let get = |n: &str| seen.iter().find(|(l, _)| l == n).map(|(_, r)| *r);
+                let head = ["Notifications", "Mute", "Favorite", "Pinned messages", "Files", "Details", "More actions"];
+                let btns: Vec<(String, egui::Rect)> = seen.iter().filter(|(l, _)| head.contains(&l.as_str())).cloned().collect();
+                assert!(btns.windows(2).all(|w| w[0].1.left() < w[1].1.left()), "{scene} {width}: header buttons are not created left to right (Tab order): {btns:?}");
+                let title = get("title").expect("the title was drawn");
+                assert!(get("More actions").is_some(), "{scene} {width}: a public channel can be left, so the menu is always there");
+                let right_edge = width - if scene == "thread" { 380.0 } else { 0.0 };
+                let more = get("More actions").unwrap();
+                assert!((more.right() - (right_edge - 24.0)).abs() < 1.0, "{scene} {width}: the icons are not at the right edge of the bar: {more:?}");
+                for (i, (name, r)) in btns.iter().enumerate() {
+                    assert_eq!((r.width(), r.height()), (28.0, 28.0), "{scene} {width}: {name}");
+                    assert!(r.top() >= 0.0 && r.bottom() <= 56.0, "{scene} {width}: {name} leaves the 56 pt header: {r:?}");
+                    assert!(r.left() >= title.right() + 4.0, "{scene} {width}: {name} overlaps the title ({r:?} vs {title:?})");
+                    assert!(r.right() <= right_edge - 8.0, "{scene} {width}: {name} runs past the column: {r:?}");
+                    for (n2, r2) in &btns[..i] {
+                        assert!(!r.expand(-0.5).intersects(*r2), "{scene} {width}: {name} overlaps {n2}");
+                    }
+                }
+                if width >= 1280.0 {
+                    assert_eq!(btns.len(), 7, "{scene}: at full width every icon fits beside the menu");
+                }
+                let side = 64.0;
+                let account_bottom = 800.0 - SIDEBAR_FOOT + 47.0;
+                let foot: Vec<(String, egui::Rect)> = seen.iter().filter(|(l, _)| ["Sign out", "Settings", "Desktop alerts"].contains(&l.as_str())).cloned().collect();
+                assert_eq!(foot.len(), 3, "{scene} {width}: footer buttons {foot:?}");
+                assert!(foot.windows(2).all(|w| w[0].1.left() < w[1].1.left()), "footer buttons are not created left to right (Tab order)");
+                for (i, (name, r)) in foot.iter().enumerate() {
+                    assert_eq!((r.width(), r.height()), (28.0, 28.0), "{name}");
+                    assert!(r.top() >= account_bottom && r.bottom() <= 800.0, "{scene} {width}: {name} is not in the footer's second row: {r:?}");
+                    assert!(r.left() >= side && r.right() <= side + 260.0 - 4.0, "{scene} {width}: {name} leaves the sidebar: {r:?}");
+                    for (n2, r2) in &foot[..i] {
+                        assert!(!r.intersects(*r2), "{name} overlaps {n2}");
+                    }
+                }
+            }
         }
     }
 
