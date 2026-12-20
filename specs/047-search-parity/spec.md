@@ -21,7 +21,9 @@ I type Mattermost search syntax (`from:`, `in:`, `on:`, `before:`, `after:`, `-t
 - **FR-001**: `src/searchq.rs` holds the pure logic: `parse`, `problem`, `request_body`, `completing`/`apply`, `terms`/`highlight`, `push_recent`/`clean_recent`. All with unit tests (emoji, combining marks, `İ`).
 - **FR-002**: Highlight ranges are byte ranges on character boundaries of the already cleaned text; case folding runs on folded characters and a match that would end inside one original character is refused. Drawing re-checks boundaries.
 - **FR-003**: Hostile data: results capped at 200 (pages of 50, `page` clamped), query capped at 256 characters, at most 12 highlight terms and 64 ranges, suggestion values restricted to `[A-Za-z0-9._-]` so a name cannot add words to the query.
-- **FR-004**: Recent searches live in `Config.recent_searches` (`#[serde(default)]`, cleaned on load: control characters dropped, 256 characters, no duplicates, 10 entries). Stored in plain text in the config file.
+- **FR-004**: Recent searches live in `Config.recent_searches` (`#[serde(default)]`, cleaned on load: control characters dropped, 256 characters, no duplicates, 10 entries). Stored in plain text in the config file, only while drafts are kept (**Keep drafts between runs** on and **Stay signed in** on; otherwise they live in memory only), and only for the server and user that typed them (`recent_owner`, claimed in `Evt::Session`/`Evt::Me` once both are known; for anyone else the list is emptied). Sign-out clears them.
+
+**Known (release review, deferred):** the config file is still written from the UI thread (without fsync), and findings 10 and 11 of the second review were skipped on purpose.
 - **FR-005**: The search runs on its own thread with its own result event, gated per session; an answer is taken only for the same team, terms, scope and page.
 - Modal guards are unchanged (the window was already listed everywhere).
 

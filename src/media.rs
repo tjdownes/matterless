@@ -343,9 +343,9 @@ mod tests {
     fn a_long_gif_stays_within_the_memory_budget() {
         let mut out = Vec::new();
         {
-            let mut enc = image::codecs::gif::GifEncoder::new(&mut out);
+            let mut enc = image::codecs::gif::GifEncoder::new_with_speed(&mut out, 30); // (speed 1 would take minutes in a debug build)
             for i in 0..GIF_MAX_FRAMES as u32 + 20 {
-                let img = image::RgbaImage::from_fn(480, 480, |x, y| image::Rgba([(x + i) as u8, y as u8, 7, 255]));
+                let img = image::RgbaImage::from_fn(300, 300, |x, y| image::Rgba([(x + i) as u8, y as u8, 7, 255]));
                 enc.encode_frame(image::Frame::from_parts(img, 0, 0, image::Delay::from_numer_denom_ms(40, 1))).unwrap();
             }
         }

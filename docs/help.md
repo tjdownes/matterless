@@ -117,7 +117,7 @@ Click a video to open the player. Controls under the picture: play / pause (Spac
 
 ## Animated pictures
 
-GIF attachments play in the message list and in the larger view. matterless fetches the original file (at most 8 MB), plays at most the first 150 frames, and shrinks the frames (each as it is read) so they take at most about 32 MB together (each frame is shrunk to its final size at once, not after all are read); the larger view shows the same shrunk frames, a little softer than a still. A GIF that is too big or damaged is shown as the server's still preview instead, and only a few animations are kept decoded at once.
+GIF attachments play in the message list and in the larger view. matterless fetches the original file (at most 8 MB), plays at most the first 150 frames, and shrinks the frames as it reads them so they take at most about 32 MB together: each frame is first cut to 480 pixels on its longer side, and when the GIF passes 36 frames, and again at 74, all frames so far are shrunk further (to about 336, then 236 pixels at 150 frames), then a last shrink fits the final count; a long animation is therefore softer than a short one; the larger view shows the same shrunk frames, a little softer than a still. A GIF that is too big or damaged is shown as the server's still preview instead, and only a few animations are kept decoded at once.
 
 ## Presence dots
 

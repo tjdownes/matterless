@@ -183,7 +183,7 @@ fn remove_stale_temp_files(dir: &Path) {
     let Ok(entries) = fs::read_dir(dir) else { return };
     for e in entries.flatten() {
         let name = e.file_name().to_string_lossy().into_owned();
-        let ours = name.starts_with("config.tmp") || name.starts_with("session.tmp");
+        let ours = name.starts_with("config.tmp") || name.starts_with("config.prev.tmp") || name.starts_with("session.tmp");
         let old = e.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|age| age > std::time::Duration::from_secs(60));
         if ours && old {
             let _ = fs::remove_file(e.path());
@@ -208,13 +208,34 @@ impl Config {
         self.save_to(&p).map_err(|e| format!("could not save settings: {e}"))
     }
 
+    /// The file, or when it is missing, empty or damaged, the backup copy (`prev_path`), else the defaults.
     fn load_from(p: &Path) -> Self {
-        fs::read_to_string(p).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
+        let read = |p: &Path| fs::read_to_string(p).ok().filter(|s| !s.trim().is_empty()).and_then(|s| serde_json::from_str::<Self>(&s).ok());
+        read(p).or_else(|| read(&prev_path(p))).unwrap_or_default()
     }
 
     fn save_to(&self, p: &Path) -> io::Result<()> {
-        write_private(p, serde_json::to_string_pretty(self)?.as_bytes(), false)
+        write_private(p, serde_json::to_string_pretty(self)?.as_bytes(), false)?;
+        // A second copy for the day the file is damaged: server, name and settings, but never the drafts or searches (so that signing out,
+        // which empties them, leaves nothing of them here). Only written when it differs; a failure is ignored.
+        if let Ok(mut v) = serde_json::to_value(self) {
+            v["drafts"] = serde_json::to_value(Drafts::default()).unwrap_or_default();
+            v["recent_searches"] = serde_json::json!([]);
+            v["recent_owner"] = serde_json::json!("");
+            if let Ok(bytes) = serde_json::to_string_pretty(&v) {
+                let prev = prev_path(p);
+                if fs::read(&prev).ok().as_deref() != Some(bytes.as_bytes()) {
+                    let _ = write_private(&prev, bytes.as_bytes(), false);
+                }
+            }
+        }
+        Ok(())
     }
+}
+
+/// `config.json` -> `config.prev.json`.
+fn prev_path(p: &Path) -> PathBuf {
+    p.with_extension("prev.json")
 }
 
 /// Where a saved sign-in lives.
@@ -440,6 +461,7 @@ mod tests {
             assert!(c.server == "https://x" && c.username == "u" && c.last_team == "t9", "{bad}");
         }
         fs::write(&file, "not json").unwrap();
+        let _ = fs::remove_file(prev_path(&file)); // (no backup copy: defaults)
         assert_eq!(Config::load_from(&file), Config::default()); // corrupt file
         let _ = fs::remove_dir_all(dir);
     }
@@ -493,6 +515,36 @@ mod tests {
         // someone else signs in: their start is empty and the earlier drafts are gone
         assert!(d.update("https://a\nu2", &live(&[])));
         assert!(d.items.is_empty());
+    }
+
+    #[test]
+    fn a_damaged_config_falls_back_to_the_backup_copy_without_drafts() {
+        let dir = std::env::temp_dir().join(format!("matterless-prev-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("config.json");
+        let mut c = Config { server: "https://chat.example.com".into(), username: "tj".into(), recent_searches: vec!["secret".into()], recent_owner: "o".into(), ..Config::default() };
+        c.drafts.update("o", &[("c:1".to_string(), "private words")]);
+        c.save_to(&p).unwrap();
+        assert!(fs::read_to_string(&p).unwrap().contains("private words"));
+        let backup = fs::read_to_string(prev_path(&p)).unwrap();
+        assert!(!backup.contains("private words") && !backup.contains("secret"), "{backup}");
+        for damage in [&b""[..], b"  \n", b"{ not json", b"[1,2]"] {
+            fs::write(&p, damage).unwrap();
+            let l = Config::load_from(&p);
+            assert_eq!((l.server.as_str(), l.username.as_str()), ("https://chat.example.com", "tj"));
+            assert!(l.drafts.items.is_empty() && l.recent_searches.is_empty());
+        }
+        fs::remove_file(&p).unwrap();
+        assert_eq!(Config::load_from(&p).server, "https://chat.example.com"); // missing file: the copy too
+        fs::remove_file(prev_path(&p)).unwrap();
+        assert_eq!(Config::load_from(&p), Config::default()); // nothing at all: defaults
+        // a bad value for one setting does not reset the rest of the file
+        fs::write(&p, r#"{"server":"s","username":"u","stay_signed_in":true,"settings":{"theme":"Light","sound":true,"ask_before_direct_pictures":"banana"},"last_team":"t1"}"#).unwrap();
+        let l = Config::load_from(&p);
+        assert!((l.server.as_str(), l.last_team.as_str()) == ("s", "t1"), "{l:?}");
+        assert!(l.settings.theme == crate::settings::Theme::Light && l.settings.sound && !l.settings.ask_before_direct_pictures);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

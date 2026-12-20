@@ -1263,6 +1263,12 @@ fn ws_once(c: &Client, url: &str, stop: &AtomicBool, later: bool, link: &mut Lin
 #[cfg(test)]
 mod tests {
     #[test]
+    fn the_websocket_refuses_big_messages_and_frames() {
+        let c = super::ws_config();
+        assert_eq!((c.max_message_size, c.max_frame_size), (Some(4 << 20), Some(1 << 20)));
+    }
+
+    #[test]
     fn the_failure_count_restarts_only_after_a_stable_link() {
         use std::time::Duration;
         assert_eq!(super::next_fails(0, false, Duration::ZERO), 1);

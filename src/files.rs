@@ -651,6 +651,12 @@ mod tests {
     }
 
     #[test]
+    fn the_quarantine_value_has_the_macos_format() {
+        assert_eq!(quarantine_value(0x6586_1234), "0081;65861234;Matterless;");
+        assert_eq!(quarantine_value(255), "0081;ff;Matterless;");
+    }
+
+    #[test]
     fn hostile_names_become_one_plain_name() {
         assert_eq!(safe_name("../../etc/passwd"), "passwd");
         assert_eq!(safe_name("C:\\x"), "x");
