@@ -43,7 +43,7 @@ pub(crate) enum Cmd {
     /// Mark the newest post of a channel (not the open one) and the posts after it unread: finds the post, then `SetUnread`.
     SetUnreadLast { me: String, channel: String },
     /// Show or hide a conversation in my sidebar: the `direct_channel_show` / `group_channel_show` preference (`name`: the other person's id, or the channel id).
-    ConvShow { me: String, cat: &'static str, name: String, show: bool },
+    ConvShow { me: String, cat: &'static str, name: String, show: bool, seq: u64 },
     /// Tell the server I am typing in this channel.
     Typing(String),
     /// People (`@`) or channels (`~`) matching `prefix` for the message box; `seq` tells the answer apart from older ones.
@@ -249,7 +249,9 @@ pub(crate) enum Evt {
     NotifyPatched { epoch: u64, result: Result<api::Me, String> },
     /// A favorite or mute request ended: `error` is the server's reason when it was refused.
     /// `ConvShow` ended (`name`, `show` as asked; `error` is the server's reason when it was refused).
-    ConvShow { name: String, show: bool, error: Option<String> },
+    ConvShow { name: String, show: bool, seq: u64, error: Option<String> },
+    /// A preference changed on the server (live event); `true`: they were deleted.
+    PrefsLive(Vec<serde_json::Value>, bool),
     FavoriteResult { id: String, on: bool, error: Option<String> },
     MuteResult { id: String, on: bool, error: Option<String> },
     NotifyResult { id: String, prev: notify::ChannelProps, error: Option<String> },

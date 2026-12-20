@@ -301,6 +301,7 @@ fn start_inner(c: Client, pat: bool, attempt: u64, sess: &mut Option<Session>, o
                 WsEvent::Status(u, s, e) => o2.send(Evt::Statuses(vec![(u, s, e)])),
                 WsEvent::UserProps(u, c) => o2.send(Evt::UserProps(u, c)),
                 WsEvent::Unread(c, at) => o2.send(Evt::UnreadAt(c, at)),
+                WsEvent::Prefs(list, deleted) => o2.send(Evt::PrefsLive(list, deleted)),
                 WsEvent::Typing(c, u) => o2.send(Evt::Typing(c, u, std::time::Instant::now())),
                 WsEvent::Dialog => o2.send(Evt::Dialog),
                 WsEvent::Threads => o2.send(Evt::ThreadsStale),
@@ -426,9 +427,9 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
             out.send(Evt::UnreadResult { id, channel, result });
         }
         // inline too: closing and opening a conversation again must reach the server in that order
-        Cmd::ConvShow { me, cat, name, show } => {
+        Cmd::ConvShow { me, cat, name, show, seq } => {
             let error = c.put_preferences(&me, cat, &[(&name, if show { "true" } else { "false" })]).err().map(|e| e.to_string());
-            out.send(Evt::ConvShow { name, show, error });
+            out.send(Evt::ConvShow { name, show, seq, error });
         }
         Cmd::SetStatus(me, status) => {
             // not through `?`: a refused status must not reset the busy flags of a send or a page load that is in flight

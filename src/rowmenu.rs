@@ -9,7 +9,7 @@ use super::*;
 use crate::categories::{CatAct, CatMenu, SideActs};
 use crate::icons::Icon;
 use crate::settings::DM_LIMITS;
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 
 /// Most channels one "Mark category as read" touches, and the count above which it asks first.
 const READ_MAX: usize = 200;
@@ -107,6 +107,15 @@ pub fn read_batch<'a>(ids: impl IntoIterator<Item = &'a str>) -> Vec<String> {
     ids.into_iter().filter(|i| safe_id(i).is_ok() && seen.insert(*i)).take(READ_MAX).map(String::from).collect()
 }
 
+/// The status line after a "Mark category as read": `n` were sent of `total` unread (the cap leaves the rest for another click).
+pub fn read_status(n: usize, total: usize) -> String {
+    if total > n {
+        format!("Marked {n} of {total} channels as read; run it again for the rest")
+    } else {
+        format!("Marked {n} channel{} as read", if n == 1 { "" } else { "s" })
+    }
+}
+
 /// Whether marking this many channels read asks first.
 pub fn read_needs_ask(n: usize) -> bool {
     n > READ_ASK
@@ -117,11 +126,56 @@ pub fn read_needs_ask(n: usize) -> bool {
 pub struct RowState {
     /// Conversations I closed (see `closed_key`).
     pub closed: HashSet<String>,
+    /// My own changes the server has not confirmed: key -> (closed, write number). They win over what the server says meanwhile.
+    want: HashMap<String, (bool, u64)>,
+    seq: u64,
     /// Channels still to mark read, and when the last burst went.
     queue: VecDeque<String>,
     sent_at: Option<std::time::Instant>,
     /// "Mark category as read" waits for a yes: (section title, channels).
-    pub confirm_read: Option<(String, Vec<String>)>,
+    pub confirm_read: Option<(String, Vec<String>, usize)>,
+}
+
+impl RowState {
+    /// Close or show a conversation here; the number of the write (its answer carries it back).
+    fn set(&mut self, key: &str, closed: bool) -> u64 {
+        self.seq += 1;
+        if closed { self.closed.insert(key.to_string()) } else { self.closed.remove(key) };
+        self.want.insert(key.to_string(), (closed, self.seq));
+        self.seq
+    }
+
+    /// Take the server's list of closed conversations; what I changed and the server has not confirmed yet stays as I set it.
+    pub fn adopt(&mut self, server: HashSet<String>) {
+        self.closed = server;
+        self.keep_wanted();
+    }
+
+    /// Take one conversation's state from the server (a live event), unless my own change to it is still on its way.
+    pub fn adopt_one(&mut self, key: &str, closed: bool) {
+        if !self.want.contains_key(key) {
+            if closed { self.closed.insert(key.to_string()) } else { self.closed.remove(key) };
+        }
+    }
+
+    fn keep_wanted(&mut self) {
+        for (k, (closed, _)) in &self.want {
+            if *closed { self.closed.insert(k.clone()) } else { self.closed.remove(k) };
+        }
+    }
+
+    /// A write ended. An older write's answer changes nothing; the newest one's refusal puts the old state back.
+    fn done(&mut self, key: &str, seq: u64, failed: bool) -> bool {
+        let Some(&(closed, n)) = self.want.get(key) else { return false };
+        if n != seq {
+            return false;
+        }
+        self.want.remove(key);
+        if failed {
+            if closed { self.closed.remove(key) } else { self.closed.insert(key.to_string()) };
+        }
+        failed
+    }
 }
 
 /// What a row's menu asks for (applied after the frame).
@@ -136,7 +190,8 @@ pub enum RowAct {
 
 /// What a section title's menu asks for.
 pub enum SecAct {
-    MarkRead(String, Vec<String>),
+    /// (section title, the channels to send, how many were unread in all)
+    MarkRead(String, Vec<String>, usize),
     /// (the section's fold bit, most recent first)
     Sort(u8, bool),
     DmLimit(u8),
@@ -178,6 +233,11 @@ impl App {
     /// A closed conversation stays out of the sidebar, unless it is open or has something unread.
     pub fn dm_hidden(&self, c: &Channel) -> bool {
         closed_key(&c.kind, &c.name, &c.id, self.my_id()).is_some_and(|k| self.rows.closed.contains(k)) && self.current.as_deref() != Some(c.id.as_str()) && !self.unread.contains_key(&c.id)
+    }
+
+    /// A window is open: rows and titles show no "…" and open no menu under it.
+    pub fn menus_blocked(&self) -> bool {
+        self.chan_modal() || self.notif_modal() || self.settings_modal() || self.admin_modal() || self.search.is_some() || self.switcher.is_some() || self.picker.is_some()
     }
 
     /// The lines of a row's menu.
@@ -263,9 +323,10 @@ impl App {
 
     /// The lines of a section title's menu in the app's own grouping. `rows` are the section's channels; `bit` is its fold bit.
     pub fn section_menu(&self, ui: &mut egui::Ui, title: &str, bit: u8, rows: &crate::sidebar::Rows<'_>, acts: &mut SideActs) {
-        let unread = read_batch(rows.iter().filter(|(_, c)| self.unread.contains_key(&c.id)).map(|(_, c)| c.id.as_str()));
+        let all: Vec<&str> = rows.iter().filter(|(_, c)| self.unread.contains_key(&c.id)).map(|(_, c)| c.id.as_str()).collect();
+        let unread = read_batch(all.iter().copied());
         if ui.add_enabled(!unread.is_empty(), egui::Button::new("Mark category as read")).on_disabled_hover_text("Nothing here is unread").clicked() {
-            acts.sec = Some(SecAct::MarkRead(title.to_string(), unread));
+            acts.sec = Some(SecAct::MarkRead(title.to_string(), unread, all.len()));
             ui.close();
         }
         let direct = bit == settings::FOLD_DIRECT;
@@ -330,15 +391,16 @@ impl App {
     }
 
     /// Hide a direct or group message from the sidebar, as the web app's "Close conversation" does (no question; opening it again shows it).
-    fn close_conversation(&mut self, id: &str) {
+    pub fn close_conversation(&mut self, id: &str) {
         let me = self.my_id().to_string();
         let Some(c) = self.channels.iter().find(|c| c.id == id) else { return };
         let Some(key) = closed_key(&c.kind, &c.name, &c.id, &me).filter(|k| safe_id(k).is_ok()).map(String::from) else { return };
         let cat = show_pref(&c.kind);
-        if me.is_empty() || !self.rows.closed.insert(key.clone()) {
+        if me.is_empty() || self.rows.closed.contains(&key) {
             return;
         }
-        self.cmd(Cmd::ConvShow { me, cat, name: key, show: false });
+        let seq = self.rows.set(&key, true);
+        self.cmd(Cmd::ConvShow { me, cat, name: key, show: false, seq });
         if self.current.as_deref() == Some(id) && let Some(home) = self.channels.iter().find(|c| c.kind == "O" && c.name == "town-square").map(|c| c.id.clone()) {
             self.open_channel(home); // the row of the open conversation would stay; move away so it goes
         }
@@ -349,27 +411,43 @@ impl App {
         let me = self.my_id().to_string();
         let Some(c) = self.channels.iter().find(|c| c.id == id) else { return };
         let Some(key) = closed_key(&c.kind, &c.name, &c.id, &me).map(String::from) else { return };
-        if !me.is_empty() && self.rows.closed.remove(&key) {
+        if !me.is_empty() && self.rows.closed.contains(&key) {
             let cat = show_pref(&c.kind);
-            self.cmd(Cmd::ConvShow { me, cat, name: key, show: true });
+            let seq = self.rows.set(&key, false);
+            self.cmd(Cmd::ConvShow { me, cat, name: key, show: true, seq });
         }
     }
 
-    pub fn on_conv_show(&mut self, name: String, show: bool, error: Option<String>) {
-        if let Some(e) = error {
-            if show {
-                self.rows.closed.insert(name);
-            } else {
-                self.rows.closed.remove(&name);
-            }
+    pub fn on_conv_show(&mut self, name: String, show: bool, seq: u64, error: Option<String>) {
+        if self.rows.done(&name, seq, error.is_some())
+            && let Some(e) = error
+        {
             self.status = format!("Could not {} the conversation: {}", if show { "show" } else { "close" }, clean_to(&e, 200));
+        }
+    }
+
+    /// A preference changed elsewhere (`preferences_changed`, `preference_changed`; `deleted` for `preferences_deleted`): conversations I
+    /// closed or opened on another device, and the sidebar settings. My own unconfirmed changes win.
+    pub fn on_prefs_live(&mut self, list: Vec<serde_json::Value>, deleted: bool) {
+        for p in &list {
+            if let Some((name, closed)) = serverprefs::conversation_pref(p) {
+                self.rows.adopt_one(name, closed && !deleted);
+            }
+        }
+        if !deleted {
+            let skip = serverprefs::inflight(&self.sp);
+            let new = serverprefs::merged(&self.settings, &list, &skip);
+            if new != self.settings {
+                self.settings = new;
+                self.save_settings();
+            }
         }
     }
 
     pub fn sec_apply(&mut self, a: SecAct) {
         match a {
-            SecAct::MarkRead(title, ids) if read_needs_ask(ids.len()) => self.rows.confirm_read = Some((title, ids)),
-            SecAct::MarkRead(_, ids) => self.mark_all_read(ids),
+            SecAct::MarkRead(title, ids, total) if read_needs_ask(ids.len()) => self.rows.confirm_read = Some((title, ids, total)),
+            SecAct::MarkRead(_, ids, total) => self.mark_all_read(ids, total),
             SecAct::Sort(bit, recent) => {
                 if bit == settings::FOLD_DIRECT {
                     self.settings.sort_dms_recent = recent;
@@ -387,11 +465,11 @@ impl App {
         }
     }
 
-    fn mark_all_read(&mut self, ids: Vec<String>) {
+    fn mark_all_read(&mut self, ids: Vec<String>, total: usize) {
         for id in &ids {
             self.unread.remove(id);
         }
-        self.status = format!("Marked {} channel{} as read", ids.len(), if ids.len() == 1 { "" } else { "s" });
+        self.status = read_status(ids.len(), total);
         self.rows.queue.extend(ids);
     }
 
@@ -412,7 +490,7 @@ impl App {
 
     /// The question before marking more than 20 channels read.
     pub fn read_confirm_ui(&mut self, ui: &mut egui::Ui) {
-        let Some((title, ids)) = self.rows.confirm_read.take() else { return };
+        let Some((title, ids, total)) = self.rows.confirm_read.take() else { return };
         let (mut go, mut cancel) = (false, false);
         let resp = crate::motion::modal(ui.ctx(), ui.make_persistent_id("confirm_read"))
             .frame(egui::Frame::new().fill(pal().panel).stroke(Stroke::new(1.0, pal().border)).corner_radius(12).inner_margin(Margin::same(16)))
@@ -427,9 +505,9 @@ impl App {
                 });
             });
         if go {
-            self.mark_all_read(ids);
+            self.mark_all_read(ids, total);
         } else if !cancel && !resp.should_close() {
-            self.rows.confirm_read = Some((title, ids));
+            self.rows.confirm_read = Some((title, ids, total));
         }
     }
 }
@@ -510,6 +588,29 @@ mod tests {
         assert_eq!(read_batch([good.as_str(), good.as_str(), "../x", "", "a b"]), [good]);
         assert_eq!(read_batch(many.iter().map(String::as_str)).len(), READ_MAX);
         assert!(!read_needs_ask(20) && read_needs_ask(21));
+    }
+
+    #[test]
+    fn my_unconfirmed_change_beats_the_server_and_only_the_newest_answer_counts() {
+        let mut s = RowState::default();
+        let a = s.set("u1", true); // closed here
+        s.adopt(HashSet::new()); // the first list of preferences, read before the write landed
+        assert!(s.closed.contains("u1"));
+        s.adopt_one("u1", false); // a live event of the old state
+        assert!(s.closed.contains("u1"));
+        let b = s.set("u1", false); // opened again before the first answer
+        assert!(!s.done("u1", a, true), "a late refusal of the older write changes nothing");
+        assert!(!s.closed.contains("u1"));
+        assert!(s.done("u1", b, true), "the newest write's refusal puts the old state back");
+        assert!(s.closed.contains("u1"));
+        s.adopt_one("u1", false); // nothing pending: the server's word counts
+        assert!(!s.closed.contains("u1"));
+    }
+
+    #[test]
+    fn the_status_says_when_the_cap_left_some_unread() {
+        assert_eq!(read_status(1, 1), "Marked 1 channel as read");
+        assert_eq!(read_status(200, 300), "Marked 200 of 300 channels as read; run it again for the rest");
     }
 
     #[test]

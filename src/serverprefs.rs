@@ -142,11 +142,18 @@ pub fn parse(list: &[Value]) -> Vec<(&'static str, &'static str, String)> {
 /// The conversations I closed: `direct_channel_show` (name = the other person's id) and `group_channel_show` (name = the channel id) set to
 /// "false". Only well-formed ids are kept, at most `FLAGS_MAX`.
 pub fn closed_conversations(list: &[Value]) -> HashSet<String> {
-    fn closed(p: &Value) -> Option<&str> {
-        let name = p["name"].as_str()?;
-        (p["value"] == "false" && matches!(p["category"].as_str()?, "direct_channel_show" | "group_channel_show") && safe_id(name).is_ok()).then_some(name)
-    }
-    list.iter().take(SCAN_MAX).filter_map(closed).take(FLAGS_MAX).map(String::from).collect()
+    list.iter().take(SCAN_MAX).filter_map(conversation_pref).filter(|(_, closed)| *closed).take(FLAGS_MAX).map(|(n, _)| n.to_string()).collect()
+}
+
+/// One `direct_channel_show` / `group_channel_show` preference: (the other person's or the channel's id, whether it says "hidden").
+pub fn conversation_pref(p: &Value) -> Option<(&str, bool)> {
+    let name = p["name"].as_str()?;
+    (matches!(p["category"].as_str()?, "direct_channel_show" | "group_channel_show") && safe_id(name).is_ok()).then(|| (name, p["value"] == "false"))
+}
+
+/// The categories with a write in flight or waiting (a live copy of those must not undo it).
+pub fn inflight(sp: &PrefsState) -> HashSet<&'static str> {
+    sp.inflight.iter().copied().chain(sp.queued.keys().copied()).collect()
 }
 
 /// The settings with the server's values applied (for the categories in `skip`, nothing: a save of ours is still on its way).
@@ -231,8 +238,8 @@ impl App {
     pub fn on_prefs(&mut self, r: Result<Vec<Value>, String>) {
         // a failure is not worth a message: the app keeps what it has, and the next sign-in asks again
         if let Ok(list) = r {
-            self.rows.closed = closed_conversations(&list);
-            let skip: HashSet<&str> = self.sp.inflight.iter().copied().chain(self.sp.queued.keys().copied()).collect();
+            self.rows.adopt(closed_conversations(&list));
+            let skip = inflight(&self.sp);
             let new = merged(&self.settings, &list, &skip);
             if new != self.settings {
                 self.settings = new;

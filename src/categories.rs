@@ -714,7 +714,20 @@ impl App {
     fn cat_rows(&self) -> Vec<Vec<(String, &Channel)>> {
         let labels: Vec<String> = self.channels.iter().map(|c| self.label(c)).collect();
         let chans: Vec<Chan> = self.channels.iter().zip(&labels).map(|(c, l)| Chan { id: &c.id, kind: &c.kind, key: l.to_lowercase(), recent: c.last_post_at }).collect();
-        layout(&self.cats.list, &chans).into_iter().map(|m| m.into_iter().map(|i| (labels[i].clone(), &self.channels[i])).collect()).collect()
+        let (cur, shown) = (self.current.as_deref(), self.settings.dm_shown());
+        let keep = |c: &Channel| cur == Some(c.id.as_str()) || self.unread.contains_key(&c.id);
+        layout(&self.cats.list, &chans)
+            .into_iter()
+            .zip(&self.cats.list)
+            .map(|(m, cat)| {
+                // closed conversations and the "Show N" limit apply here too
+                let mut rows: crate::sidebar::Rows = m.into_iter().filter(|&i| !self.dm_hidden(&self.channels[i])).map(|i| (labels[i].clone(), &self.channels[i])).collect();
+                if cat.kind == Kind::Direct {
+                    crate::rowmenu::limit_recent(&mut rows, shown, keep);
+                }
+                rows
+            })
+            .collect()
     }
 
     pub fn cats_apply(&mut self, a: CatAct) {
@@ -876,16 +889,17 @@ impl App {
         let names: Vec<(&str, &str, Kind)> = self.cats.list.iter().map(|c| (c.id.as_str(), c.name.as_str(), c.kind)).collect();
         for (i, (cat, list)) in self.cats.list.iter().zip(&rows).enumerate() {
             let title = if cat.muted { format!("{} (muted)", cat.name) } else { cat.name.clone() };
-            let (r, open_t, plus, more) = cat_header_plus(ui, &title, cat.collapsed, 0, (cat.kind == Kind::Direct).then_some(DM_PLUS), true);
+            let (r, open_t, plus, more) = cat_header_plus(ui, &title, cat.collapsed, 0, (cat.kind == Kind::Direct).then_some(DM_PLUS), !self.menus_blocked());
             acts.open_dm |= plus;
             let run_id = r.id;
             if r.clicked() {
                 acts.cat = Some(CatAct::Collapse(cat.id.clone()));
             }
             let mut menu = |ui: &mut egui::Ui| {
-                let unread = crate::rowmenu::read_batch(list.iter().filter(|(_, c)| self.unread.contains_key(&c.id)).map(|(_, c)| c.id.as_str()));
+                let all: Vec<&str> = list.iter().filter(|(_, c)| self.unread.contains_key(&c.id)).map(|(_, c)| c.id.as_str()).collect();
+                let unread = crate::rowmenu::read_batch(all.iter().copied());
                 if ui.add_enabled(!unread.is_empty(), egui::Button::new("Mark category as read")).on_disabled_hover_text("Nothing here is unread").clicked() {
-                    acts.sec = Some(crate::rowmenu::SecAct::MarkRead(cat.name.clone(), unread));
+                    acts.sec = Some(crate::rowmenu::SecAct::MarkRead(cat.name.clone(), unread, all.len()));
                     ui.close();
                 }
                 if ui.button(if cat.muted { "Unmute category" } else { "Mute category" }).clicked() {
@@ -927,8 +941,10 @@ impl App {
             if let Some(b) = more {
                 egui::Popup::menu(&b).id(crate::sidebar::menu_id(r.id)).show(&mut menu);
             }
-            crate::rowmenu::key_opens(ui, &r);
-            r.context_menu(&mut menu);
+            if !self.menus_blocked() {
+                crate::rowmenu::key_opens(ui, &r);
+                r.context_menu(&mut menu);
+            }
             let current = self.current.as_deref();
             fold_list(ui, run_id, open_t, list, |(_, c)| self.unread.contains_key(&c.id) || current == Some(&c.id), |(_, c)| &c.id, |ui, (label, c)| self.chan_row(ui, label, c, Some((cat.id.as_str(), names.as_slice())), acts));
         }
@@ -1026,7 +1042,8 @@ impl App {
             color: avatar_color(person.unwrap_or("")),
             presence: person.and_then(|u| self.presence.get(u).copied()).unwrap_or(Presence::Offline),
         });
-        let r = sidebar_row(ui, label, g, self.current.as_deref() == Some(&c.id), n > 0, m, RowFlags { muted: self.fav.muted.contains(&c.id), draft: self.current.as_deref() != Some(c.id.as_str()) && self.drafts.get(&c.id).is_some_and(|d| !d.trim().is_empty()), art, more: true });
+        let blocked = self.menus_blocked();
+        let (r, hot) = crate::sidebar::sidebar_row_hot(ui, label, g, self.current.as_deref() == Some(&c.id), n > 0, m, RowFlags { muted: self.fav.muted.contains(&c.id), draft: self.current.as_deref() != Some(c.id.as_str()) && self.drafts.get(&c.id).is_some_and(|d| !d.trim().is_empty()), art, more: !blocked });
         if let Some(u) = person
             && ui.is_rect_visible(r.rect)
         {
@@ -1042,8 +1059,11 @@ impl App {
             egui::Popup::open_id(ui.ctx(), crate::sidebar::menu_id(r.id)); // (a screenshot scene)
         }
         let mut menu = |ui: &mut egui::Ui| self.row_menu(ui, c, label, cat, acts);
+        if blocked {
+            return;
+        }
         crate::rowmenu::key_opens(ui, &r);
-        if crate::sidebar::row_hot(ui, &r) {
+        if hot {
             let bg = if self.current.as_deref() == Some(&c.id) { pal().raised } else { pal().panel.blend(pal().raised.gamma_multiply(0.5)) };
             let b = crate::rowmenu::more_button(ui, &r, r.rect.right_center() - vec2(16.0, 0.0), label, bg);
             egui::Popup::menu(&b).id(crate::sidebar::menu_id(r.id)).show(&mut menu);
