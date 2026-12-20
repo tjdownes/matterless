@@ -311,7 +311,8 @@ unclear = [(e, ps) for e, ps in by.items() if ps[0]["j"][0] != "ok"]
 bad = [e for e, ps in list(by.items()) + list(byo.items()) if ps[0]["j"][0] == "bad"]
 w("## Findings\n")
 w("- **Incompatible:** " + (", ".join(bad) if bad else "none.") + "\n")
-w("- **Unclear (owner to decide):** the OFL-1.1 and Ubuntu-font-1.0 fonts above (Inter, Noto Emoji, Ubuntu-Light, and the `epaint_default_fonts` crate that carries them). "
+w("- **Decision (2026-12-21):** the owner keeps Inter, Noto Emoji and Ubuntu-Light. Open risk: a recipient applying the FSF's view that OFL-1.1 and the Ubuntu Font Licence are GPL-incompatible as licences for programs; they are embedded as data (aggregation); revisit before any binary distribution to others.\n")
+w("- **Unclear (decided, see above):** the OFL-1.1 and Ubuntu-font-1.0 fonts above (Inter, Noto Emoji, Ubuntu-Light, and the `epaint_default_fonts` crate that carries them). "
   "The FSF lists both licences as GPL-incompatible as licences for *programs*; fonts embedded as data bytes and drawn through a font engine are generally treated as separate works "
   "(mere aggregation), and both licences allow bundling with software. The risk is a stricter reading by a recipient. Mitigation if wanted: replace the egui default fonts with system fonts or MIT/public-domain fonts and keep Inter only.\n")
 w("- **`self_cell`** is `Apache-2.0 OR GPL-2.0-only`: we rely on Apache-2.0, so the GPL-2.0-only option does not apply.\n")
