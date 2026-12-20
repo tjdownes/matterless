@@ -38,6 +38,8 @@ cargo clippy    # lints
 | Path | What it is |
 |---|---|
 | `src/main.rs` | The window: layout, theme, event loop, background worker |
+| `src/posts.rs` | Pure helpers on post lists: merge fetched and live posts, apply live edits, deletes, reactions and replies, reaction tracking |
+| `src/proto.rs` | The messages between threads: `Cmd` (UI to worker), `Evt` (worker and WebSocket to UI), `Key` (a picture to fetch) |
 | `src/api.rs` | Mattermost REST and WebSocket client, data types |
 | `src/markdown.rs` | Message formatting: markdown, emoji, safe links |
 | `src/channels.rs`, `src/commands.rs`, `src/complete.rs` | Browse/create/join channels; slash commands; `@` `~` `:` `/` completion |

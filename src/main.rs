@@ -31,6 +31,8 @@ mod recent;
 mod searchq;
 mod permalink;
 mod picker;
+mod posts;
+mod proto;
 mod format;
 mod icons;
 mod jumbo;
@@ -53,18 +55,20 @@ use api::*;
 use attach::{Att, Dest};
 use channels::{ChanAct, ChanConfirm, ChanDlg};
 use custom_status::State as CStatState;
-use details::{Details, Loaded};
+use details::Details;
 use categories::{CatState, SideActs};
 use favorites::{FavState, Section};
 use files::State as FileState;
 use notifprefs::NotifState;
 use pins::PinState;
+use proto::{Cmd, Evt, Key};
+use posts::{ReactionTracker, apply_delete, apply_edit, apply_reaction, apply_reply, channel_posts, edit_failure_message, gap_survivors, group_reactions, merge_posts, oldest_id, reconcile, reply_chip, set_message, thread_root};
 use threads::ThreadsState;
 use profile::ProfileState;
 use unread::UnreadState;
 use settings::{Settings, pal};
 use store::Config;
-use teams::{TeamAct, TeamConfirm, TeamEvent, TeamsDlg};
+use teams::{TeamAct, TeamConfirm, TeamsDlg};
 use chrono::{Local, TimeZone};
 use eframe::egui::{self, Align2, Color32, CornerRadius, FontId, Margin, RichText, Sense, Stroke, StrokeKind, vec2};
 use std::{
@@ -77,281 +81,6 @@ use std::{
     },
     thread,
 };
-
-enum Cmd {
-    Login { url: String, user: String, pass: String, mfa: String },
-    LoginToken { url: String, token: String },
-    Resume { url: String, token: String, pat: bool },
-    Logout,
-    Channels(String),
-    Posts(String),
-    /// `files` are all uploaded already (their ids go with the post).
-    Send { channel: String, root: String, msg: String, files: Vec<Att> },
-    /// Upload one attached file now (spec 062): `uid` names it in the answers.
-    Upload { uid: u64, attempt: u32, channel: String, path: std::path::PathBuf, name: String },
-    Thread(String),
-    Older { channel: String, before: String },
-    Media(Key),
-    /// Fetch the whole video (or take it from the cache) for the player.
-    PlayVideo(String),
-    EditPost { id: String, message: String },
-    DeletePost(String),
-    /// Add or remove my reaction.
-    React { reaction: Reaction, add: bool },
-    Users(Vec<String>),
-    Read(String),
-    /// Make this message and the newer ones unread for me (my id, post id, its channel).
-    SetUnread { me: String, id: String, channel: String },
-    /// Tell the server I am typing in this channel.
-    Typing(String),
-    /// People (`@`) or channels (`~`) matching `prefix` for the message box; `seq` tells the answer apart from older ones.
-    Complete { seq: u64, kind: complete::Kind, team: String, channel: String, prefix: String },
-    /// Ask for the presence of these people.
-    Statuses(Vec<String>),
-    /// Set my own presence (my id, "online" / "away" / "dnd" / "offline").
-    SetStatus(String, String),
-    /// Do Not Disturb (my id, end in unix seconds or None), spec 051.
-    SetDnd(String, Option<i64>),
-    /// Set my custom status (the request body, and the emoji and text for "recent"), then read me again.
-    SetCustom(serde_json::Value),
-    ClearCustom,
-    Search(String),
-    /// Pin (`true`) or unpin a message.
-    Pin { id: String, pin: bool },
-    /// Save or unsave a message for me (my id, post id, on).
-    Flag { me: String, id: String, on: bool },
-    /// Which channel a message is in (for a jump to it).
-    Resolve(String),
-    /// The pinned messages of a channel.
-    PinnedList(String),
-    /// My saved messages in a team.
-    SavedList(String),
-    /// Unread counts of every team; my teams read again; the open teams I could join; join or leave a team (spec 053).
-    TeamUnread,
-    TeamsRefresh,
-    BrowseTeams,
-    JoinTeam { team: String, user: String },
-    LeaveTeam { team: String, user: String },
-    /// The ids of my saved messages.
-    Flags,
-    /// Read my roles and what they allow in the Admin console (the number of the sign-in that asked).
-    AdminAccess(u64),
-    /// Favorite or unfavorite a channel (my id, channel id, on).
-    Favorite { me: String, id: String, on: bool },
-    /// Mute or unmute a channel (channel id, on).
-    Mute { id: String, on: bool },
-    /// Save my notification settings for a channel (`prev` is what to show again if the server refuses).
-    NotifyProps { id: String, body: serde_json::Value, prev: notify::ChannelProps },
-    /// My notification settings for one channel, asked before its dialog shows them.
-    NotifyLoad(String),
-    /// The ids of my favorite channels.
-    Favs,
-    /// All my preferences (spec 059).
-    Prefs,
-    /// Write preferences of one category.
-    PrefsPut { me: String, cat: &'static str, items: Vec<serverprefs::Item> },
-    /// Save my notification settings (the whole `notify_props`).
-    NotifyPatch { key: String, value: String, epoch: u64 },
-    /// My sidebar categories in a team (my id, team id).
-    Cats { me: String, team: String, life: u64 },
-    /// Change my sidebar categories (own thread, own result event).
-    CatWrite { me: String, team: String, op: categories::CatOp, life: u64 },
-    /// My recently used emoji / store them (best effort, own threads).
-    Recent,
-    SaveRecent(String, String),
-    /// Search messages: team id, the terms as typed, whether to search all teams and archived channels, and the page (from 0).
-    SearchPosts { team: String, terms: String, all: bool, page: u32 },
-    /// People for `from:` suggestions: best effort, an error is not shown.
-    SuggestPeople(String),
-    Dm(String),
-    /// A person's full profile for the card.
-    Profile(String),
-    /// Open a direct message from the profile card (failures go to the card).
-    Direct(String),
-    /// Change my own profile (the body has only the changed fields).
-    PatchMe(serde_json::Value),
-    BrowseChannels { team: String, term: String },
-    Join { team: String, id: String },
-    CreateChannel { team: String, name: String, display: String, purpose: String, private: bool },
-    Leave { team: String, id: String },
-    Archive { team: String, id: String },
-    /// Open a group message with these people (2 to 7 besides me).
-    Group(Vec<String>),
-    /// Load the details window of a channel (channel id, request number).
-    Details { id: String, seq: u64 },
-    /// Change a channel's header and/or purpose (the patch body).
-    Patch { id: String, win: u64, body: serde_json::Value },
-    Privacy { id: String, win: u64, private: bool },
-    ArchivedChannels { team: String, seq: u64 },
-    Restore { team: String, id: String, win: u64 },
-    AddMember { channel: String, win: u64, user: Me },
-    RemoveMember { channel: String, win: u64, user: Me },
-    /// The slash commands of a team (best effort).
-    CommandList(String),
-    /// Collapsed reply threads (spec 035), each on its own thread: a page of the threads I follow (request number, `before` thread id or "").
-    ThreadsList { team: String, seq: u64, before: String },
-    /// Whether I follow a thread.
-    ThreadInfo { team: String, id: String },
-    ThreadFollow { team: String, id: String, on: bool },
-    ThreadRead { team: String, id: String, at: i64 },
-    ThreadsReadAll(String),
-    /// Run a slash command typed in a channel or a thread (`root` is "" in a channel).
-    Command { team: String, channel: String, root: String, command: String },
-    /// Read the server's custom emoji list (once per session; again when the picker finds it failed).
-    CustomEmoji,
-    /// Download a file (into `dir`, else Downloads) under a safe name; `open` says the caller opens it afterwards.
-    SaveFile { id: String, name: String, dir: Option<std::path::PathBuf>, open: bool, life: u64 },
-    /// One page of the files of a channel.
-    ChannelFiles { team: String, channel: String, name: String, page: u32, seq: u64 },
-}
-
-enum Evt {
-    Session { server: String, token: String },
-    /// A saved token was rejected (`expired`) or could not be tried (offline etc.).
-    ResumeFailed { url: String, error: String, expired: bool, pat: bool },
-    /// The server accepted nothing: give the text back so it is not lost.
-    SendFailed { channel: String, root: String, msg: String, files: Vec<Att>, error: String },
-    /// An attached file reached the server (its id) or did not (why).
-    Uploaded { uid: u64, attempt: u32, result: Result<String, String> },
-    /// The thumbnail of an attached picture.
-    Thumb { uid: u64, image: media::Rgba },
-    ThreadPosts(String, Vec<Post>),
-    ThreadFailed(String, String),
-    /// A decoded profile picture (None: could not be fetched or decoded).
-    Picture(Key, Option<media::Rgba>),
-    /// An animated GIF decoded (or not: then the still preview is asked for instead).
-    Animation(String, Result<media::Animation, String>),
-    /// An animated custom emoji (by emoji id).
-    EmojiAnim(String, media::Animation),
-    /// The whole file of the video in the player (or why it could not be fetched).
-    VideoBytes(String, Result<Arc<Vec<u8>>, String>),
-    /// A video's poster frame and length (the length is sent first, the poster follows as `Picture`).
-    VideoLength(String, i64),
-    /// The server's custom emoji list, or the server's reason it could not be read.
-    CustomEmoji(Result<Vec<custom_emoji::Emoji>, String>),
-    /// A post changed text (our own edit, or anyone's, live).
-    PostEdited(Post),
-    /// (post id, thread root id or "" when not known)
-    PostDeleted(String, String),
-    EditFailed { id: String, message: String, error: String },
-    /// Someone (maybe me) added (`true`) or removed a reaction.
-    ReactionChanged(bool, Reaction),
-    /// My recently used emoji from the server.
-    Recent(Vec<(String, u32)>),
-    /// The server refused my status change.
-    StatusFailed(String),
-    /// A custom status set or cleared: me as the server has it now, or the reason it refused.
-    CustomDone { result: Result<Option<Me>, String>, set: Option<serde_json::Value> },
-    /// Presence answers and live changes: (user id, status text).
-    Statuses(Vec<(String, String, Option<i64>)>),
-    /// A live user update carrying `props`: (user id, custom status).
-    UserProps(String, Option<custom_status::CustomStatus>),
-    /// Someone is typing in a channel (channel id, user id, when the event arrived).
-    Typing(String, String, std::time::Instant),
-    ReactionFailed { reaction: Reaction, add: bool, error: String },
-    /// A reaction request was accepted by the server.
-    ReactionDone(Reaction),
-    /// (channel, the post id the page was requested before, posts)
-    Older(String, String, Vec<Post>),
-    OlderFailed(String, String, String),
-    /// The WebSocket came back after a gap: refetch what may have been missed.
-    Resync,
-    /// The live connection was refused by the server: the session is over.
-    SessionEnded,
-    /// Live connection attempts in a row that failed (0 = it is up).
-    Retry(u32),
-    /// A desktop notification was clicked: open this channel and bring the window forward.
-    OpenChannel { user: String, channel: String },
-    /// A batch of name lookups failed (offline, timeout): ask again later.
-    NamesFailed(Vec<String>),
-    Me(Me),
-    AdminAccess { epoch: u64, result: Result<admin::Access, String> },
-    Teams(Vec<Team>),
-    TeamUnread(HashMap<String, (i64, i64)>),
-    TeamsNow(Vec<Team>, Option<String>),
-    TeamsFailed(String),
-    TeamBrowse(Result<Vec<teams::JoinRow>, String>),
-    TeamDone { act: TeamAct, team: String, result: Result<(), String> },
-    TeamEvent(TeamEvent),
-    Channels(String, Vec<Channel>),
-    Members(String, Vec<Member>),
-    /// A channel was marked read: where my read mark stood before (None if the server did not say).
-    Viewed(String, Option<i64>),
-    /// My read mark of a channel moved back (live, from any device).
-    UnreadAt(String, UnreadAt),
-    /// "Mark as unread" ended: (post id, channel, where the read mark stands now or the server's reason).
-    UnreadResult { id: String, channel: String, result: Result<UnreadAt, String> },
-    People(String, Vec<Me>),
-    /// A pin or unpin request ended: `error` is the server's reason when it was refused.
-    PinResult { id: String, pin: bool, error: Option<String> },
-    FlagResult { id: String, on: bool, error: Option<String> },
-    /// The message a jump asked for, or the server's reason.
-    Resolved { post: String, result: Result<Post, String> },
-    PinnedList { channel: String, result: Result<Vec<Post>, String> },
-    /// A save or open of a file ended: the path it got, or the reason.
-    Saved { id: String, life: u64, name: String, open: bool, result: Result<std::path::PathBuf, String> },
-    ChannelFiles { channel: String, page: u32, seq: u64, result: Result<files::Page, String> },
-    SavedList { team: String, result: Result<Vec<Post>, String> },
-    Flags(Result<Vec<String>, String>),
-    Prefs(Result<Vec<serde_json::Value>, String>),
-    PrefsPut { cat: &'static str, items: Vec<serverprefs::Item>, error: Option<String> },
-    NotifyPatched { epoch: u64, result: Result<api::Me, String> },
-    /// A favorite or mute request ended: `error` is the server's reason when it was refused.
-    FavoriteResult { id: String, on: bool, error: Option<String> },
-    MuteResult { id: String, on: bool, error: Option<String> },
-    NotifyResult { id: String, prev: notify::ChannelProps, error: Option<String> },
-    NotifyLoaded { id: String, result: Result<notify::ChannelProps, String> },
-    Favs(Result<Vec<String>, String>),
-    /// My sidebar categories of a team, or why they could not be read (the sidebar then keeps its own grouping).
-    Cats { team: String, life: u64, result: Result<categories::Fetched, String> },
-    /// A category change ended.
-    CatDone { team: String, life: u64, error: Option<String> },
-    /// A category event arrived on the live connection for this team.
-    CatsStale(String),
-    /// Message search answer for these terms.
-    SuggestedPeople(String, Vec<Me>),
-    /// The server's answer to `Cmd::Complete`: rows (insert, label) for people in the channel / channels, and for people outside it. Empty when it failed.
-    Completed { seq: u64, first: Vec<(String, String)>, second: Vec<(String, String)> },
-    SearchResults { team: String, terms: String, all: bool, page: u32, result: Result<(Vec<Post>, bool), String> },
-    /// Public channels of `team` matching `term` ("" = the list), for the browse window.
-    Browse { team: String, term: String, result: Result<Vec<Channel>, String> },
-    /// A join/create/leave/archive/group request finished: the channel (join, create, group) or nothing (leave, archive).
-    ChanDone { team: String, act: ChanAct, id: String, result: Result<Option<Channel>, String> },
-    /// The details window's channel and members (or the server's reason), for the request with this number.
-    Details { id: String, seq: u64, result: Result<Loaded, String> },
-    Patched { id: String, win: u64, result: Result<Channel, String> },
-    Converted { id: String, win: u64, result: Result<Channel, String> },
-    Archived { team: String, seq: u64, result: Result<Vec<Channel>, String> },
-    Restored { team: String, id: String, win: u64, result: Result<Channel, String> },
-    ChannelsStale,
-    /// An add (`true`) or remove of a channel member ended: `error` is the server's reason when it was refused.
-    MemberDone { channel: String, win: u64, user: Me, add: bool, error: Option<String> },
-    Dm(Channel),
-    /// A profile card's answer (user id, the user or the server's reason).
-    Profile { id: String, result: Result<Me, String> },
-    ProfileDmFailed { id: String, error: String },
-    /// My own profile save ended (the updated user or the server's reason).
-    MyProfile(Result<Me, String>),
-    CommandList(String, Vec<commands::Command>),
-    /// A page of followed threads for the request with this number (or the server's reason).
-    ThreadsList { team: String, seq: u64, before: String, result: Result<threads::Page, String> },
-    /// Whether I follow a thread (None: could not tell).
-    ThreadInfo { team: String, id: String, following: Option<bool> },
-    /// A follow / read request ended: `error` is the server's reason when it was refused.
-    ThreadDone { team: String, act: threads::Act, id: String, error: Option<String> },
-    /// A live event says some followed thread changed.
-    ThreadsStale,
-    /// A command ran: (team, channel, its trigger, what the server answered).
-    CommandDone(String, String, String, commands::Outcome),
-    /// The server wants to show a dialog.
-    Dialog,
-    Posts(String, Vec<Post>),
-    Posted(Post),
-    /// A post from the live connection, with its channel type.
-    PostedLive(Post, String),
-    Names(Vec<(String, String)>),
-    Err(String),
-}
 
 #[derive(Clone)]
 struct Out(Sender<Evt>, egui::Context, Option<Arc<AtomicBool>>);
@@ -1353,121 +1082,6 @@ fn step_target(ids: &[(String, bool)], current: Option<&str>, forward: bool, unr
         .map(|j| ids[j].0.clone())
 }
 
-/// Id of the oldest loaded post (the list is kept sorted oldest first): where the next page of history starts.
-fn oldest_id(posts: &[Post]) -> Option<&str> {
-    posts.first().map(|p| p.id.as_str())
-}
-
-/// The thread a reply button should open for `p`: its root, or itself when it starts one.
-fn thread_root(p: &Post) -> &str {
-    if p.root_id.is_empty() { &p.id } else { &p.root_id }
-}
-
-/// The small blue text under a message: reply count on a thread's root, or a pointer on a reply whose root is not loaded.
-fn reply_chip(p: &Post) -> Option<String> {
-    match (p.root_id.is_empty(), p.reply_count) {
-        (false, _) => Some("Reply in a thread".to_string()), // checked first: servers may put the thread's count on replies too
-        (true, 1) => Some("1 reply".to_string()),
-        (true, n) if n > 1 => Some(format!("{n} replies")),
-        _ => None,
-    }
-}
-
-/// Count a live reply on its root once. Returns whether the root's chip changed.
-/// Only marks the reply as counted when the root is actually loaded, so a reply that races the history load is not lost.
-fn apply_reply(posts: &mut [Post], counted: &mut HashSet<String>, reply: &Post) -> bool {
-    match posts.iter_mut().find(|x| x.id == reply.root_id) {
-        Some(root) if counted.insert(reply.id.clone()) => {
-            root.reply_count = root.reply_count.saturating_add(1);
-            true
-        }
-        _ => false,
-    }
-}
-
-/// What the channel list shows: replies live in their thread, unless their root is not loaded (then they would be invisible).
-fn channel_posts(posts: &[Post]) -> Vec<&Post> {
-    let roots: HashSet<&str> = posts.iter().filter(|p| p.root_id.is_empty()).map(|p| p.id.as_str()).collect();
-    posts.iter().filter(|p| !p.is_system() && (p.root_id.is_empty() || !roots.contains(p.root_id.as_str()))).collect()
-}
-
-/// Which held posts survive a refetch of a page: a post inside the fetched time range that the server no longer returns was deleted
-/// meanwhile and must go; posts older (earlier pages) or newer (arrived live after the page was cut) than the range are kept.
-fn reconcile(held: Vec<Post>, fetched: &[Post]) -> Vec<Post> {
-    let (Some(first), Some(last)) = (fetched.first(), fetched.last()) else { return held };
-    let ids: HashSet<&str> = fetched.iter().map(|p| p.id.as_str()).collect();
-    let (lo, hi) = (first.create_at.min(last.create_at), first.create_at.max(last.create_at));
-    held.into_iter().filter(|h| ids.contains(h.id.as_str()) || h.create_at < lo || h.create_at > hi).collect()
-}
-
-/// Merge freshly fetched posts with ones that arrived live in the meantime: union by id, oldest first, newest `cap` kept.
-fn merge_posts(mut fetched: Vec<Post>, live: Vec<Post>, cap: usize) -> Vec<Post> {
-    let have: HashSet<String> = fetched.iter().map(|p| p.id.clone()).collect();
-    fetched.extend(live.into_iter().filter(|x| !have.contains(&x.id)));
-    fetched.sort_by_key(|x| x.create_at);
-    let extra = fetched.len().saturating_sub(cap);
-    fetched.drain(..extra);
-    fetched
-}
-
-/// After a reconnect: if posts were missed (nothing we hold is in the fetched newest page, and we hold something older than it), the
-/// held posts to KEEP: only those at least as new as the page (live ones that arrived first); anything older would leave a hole that
-/// "Load earlier messages" can never fill. `None` when there is no gap.
-fn gap_survivors(held: &[Post], fetched: &[Post]) -> Option<Vec<Post>> {
-    let first = fetched.first()?;
-    let overlaps = held.iter().any(|h| fetched.iter().any(|f| f.id == h.id));
-    if held.is_empty() || overlaps || !held.iter().any(|h| h.create_at < first.create_at) {
-        return None;
-    }
-    Some(held.iter().filter(|h| h.create_at >= first.create_at).cloned().collect())
-}
-
-/// Apply an edit that arrived (ours or someone else's) to a list of posts. Only the text and edit time change: the server's copy of an
-/// edited post may lack things we hold (reply count). Returns whether the post is in the list. Applying twice changes nothing more.
-/// A pin or unpin arrives as an edit event with the same text: it only moves the pinned flag and never the edit time (no bogus "(edited)").
-/// While my own pin request for the post is in flight (`pin_locked`) the flag is left alone, so a live echo cannot undo the click.
-fn apply_edit(posts: &mut [Post], edited: &Post, pin_locked: bool) -> bool {
-    match posts.iter_mut().find(|p| p.id == edited.id) {
-        Some(p) => {
-            let pin_event = p.message == edited.message && (p.is_pinned != edited.is_pinned || pin_locked);
-            if !pin_event {
-                if p.message != edited.message {
-                    p.metadata.embeds = edited.metadata.embeds.clone(); // previews belong to the text they were made for
-                }
-                p.message = edited.message.clone();
-                p.edit_at = p.edit_at.max(edited.edit_at); // edit times only grow: a late copy without one must not clear "(edited)"
-            }
-            if !pin_locked {
-                p.is_pinned = edited.is_pinned;
-            }
-            true
-        }
-        None => false,
-    }
-}
-
-/// Remove a deleted post (and, if it was a thread root, its replies). Returns whether anything was removed.
-fn apply_delete(posts: &mut Vec<Post>, id: &str) -> bool {
-    let before = posts.len();
-    posts.retain(|p| p.id != id && p.root_id != id);
-    posts.len() != before
-}
-
-/// Reactions grouped for display: (emoji name, how many people, whether I am one of them), in order of first appearance.
-fn group_reactions(reactions: &[Reaction], me: &str) -> Vec<(String, usize, bool)> {
-    let mut groups: Vec<(String, usize, bool)> = vec![];
-    for r in reactions {
-        match groups.iter_mut().find(|g| g.0 == r.emoji_name) {
-            Some(g) => {
-                g.1 += 1;
-                g.2 |= r.user_id == me;
-            }
-            None => groups.push((r.emoji_name.clone(), 1, r.user_id == me)),
-        }
-    }
-    groups
-}
-
 /// The hover text of a reaction chip: `:name:  count`, the first `REACTORS_SHOWN` people (me as "You"; names are cleaned, as they come from
 /// the server) and "and N more"; also the ids of people whose names are not known yet (shown as "...").
 const REACTORS_SHOWN: usize = 10;
@@ -1494,55 +1108,6 @@ fn reactors_text(name: &str, users: &[&str], me: &str, names: &HashMap<String, S
     (text, missing)
 }
 
-/// Apply a reaction change to a list of posts. Idempotent (our own request and the live echo both arrive). Returns whether the post is here.
-fn apply_reaction(posts: &mut [Post], r: &Reaction, add: bool) -> bool {
-    let Some(p) = posts.iter_mut().find(|p| p.id == r.post_id) else { return false };
-    let reactions = &mut p.metadata.reactions;
-    let present = reactions.iter().any(|x| x.user_id == r.user_id && x.emoji_name == r.emoji_name);
-    if add && !present {
-        reactions.push(r.clone());
-    } else if !add {
-        reactions.retain(|x| !(x.user_id == r.user_id && x.emoji_name == r.emoji_name));
-    }
-    true
-}
-
-/// Reaction changes sent but not yet answered, per (post, emoji): a failure only undoes what the screen shows when nothing newer for the
-/// same reaction is still in flight, and the server's own copy is fetched afterwards, so quick double clicks cannot leave a ghost.
-#[derive(Default)]
-struct ReactionTracker(HashMap<(String, String), u32>);
-
-impl ReactionTracker {
-    fn begin(&mut self, r: &Reaction) {
-        *self.0.entry((r.post_id.clone(), r.emoji_name.clone())).or_default() += 1;
-    }
-
-    /// A request ended (either way). True when no request for the same reaction is left in flight.
-    fn finish(&mut self, r: &Reaction) -> bool {
-        let key = (r.post_id.clone(), r.emoji_name.clone());
-        let left = self.0.get(&key).copied().unwrap_or(1).saturating_sub(1);
-        if left == 0 {
-            self.0.remove(&key);
-        } else {
-            self.0.insert(key, left);
-        }
-        left == 0
-    }
-}
-
-
-/// Show new text for a post right away (before the server has confirmed it).
-fn set_message(posts: &mut [Post], id: &str, text: &str) {
-    if let Some(p) = posts.iter_mut().find(|p| p.id == id) {
-        p.message = text.to_string();
-    }
-}
-
-/// What to do with the editor when an edit was refused: put the user's text back only if the post is still on screen and nothing else is
-/// being edited; otherwise just report it, with the text, so nothing typed is lost silently.
-fn edit_failure_message(error: &str, text: &str, reopen: bool) -> String {
-    if reopen { format!("Could not save your edit: {error}") } else { format!("Could not save your edit: {error}. Your text was: {text}") }
-}
 
 /// An open thread in the right-hand panel.
 struct Thread {
@@ -2396,21 +1961,6 @@ fn section(ui: &mut egui::Ui, title: &str) {
         ui.add_space(10.0);
         ui.label(RichText::new(title.to_uppercase()).size(11.0).color(pal().faint).strong());
     });
-}
-
-/// A picture we may fetch from the signed-in server.
-#[derive(Clone, PartialEq, Eq, Hash, Debug)]
-enum Key {
-    /// A user's profile picture (by user id).
-    Avatar(String),
-    /// The preview of an attached image (by file id).
-    Picture(String),
-    /// A custom emoji's picture (by emoji id).
-    Emoji(String),
-    /// The poster frame of an attached video (by file id): fetched whole, decoded in the sandboxed helper process.
-    Video(String),
-    /// An animated GIF (by file id): the original file is fetched and every frame decoded, with hard limits.
-    Gif(String),
 }
 
 /// What to fetch for a file that is shown.
@@ -6274,35 +5824,6 @@ mod tests {
         assert!(filter(&l, "zzz", 10).is_empty());
     }
 
-    fn post(id: &str, root: &str, at: i64) -> Post {
-        serde_json::from_value(serde_json::json!({"id": id, "user_id": "u", "channel_id": "c", "message": id, "create_at": at, "root_id": root})).unwrap()
-    }
-
-    #[test]
-    fn replies_are_listed_in_the_channel_only_when_their_root_is_missing() {
-        let posts = vec![post("a", "", 1), post("b", "a", 2), post("c", "gone", 3), post("d", "", 4)];
-        let ids: Vec<&str> = channel_posts(&posts).iter().map(|p| p.id.as_str()).collect();
-        assert_eq!(ids, ["a", "c", "d"]); // b is shown in a's thread; c's root is not loaded so it stays visible
-        assert_eq!(thread_root(&posts[1]), "a");
-        assert_eq!(thread_root(&posts[0]), "a");
-    }
-
-    #[test]
-    fn a_page_that_starts_after_everything_we_hold_means_posts_were_missed() {
-        let held = vec![post("a", "", 1), post("b", "", 2)];
-        let page = [post("x", "", 50), post("y", "", 60)];
-        assert_eq!(gap_survivors(&held, &page).unwrap().len(), 0); // slept through 48 posts: start over from the page
-        // a live post that arrived before the refetch answered is newer than the page's first post: it survives
-        let mut with_live = held.clone();
-        with_live.push(post("live", "", 70));
-        let keep = gap_survivors(&with_live, &page).unwrap();
-        assert_eq!(keep.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(), ["live"]);
-        assert!(gap_survivors(&held, &[post("b", "", 2), post("c", "", 3)]).is_none()); // overlap: nothing missed
-        assert!(gap_survivors(&[], &page).is_none()); // first load
-        assert!(gap_survivors(&held, &[]).is_none());
-        assert!(gap_survivors(&[post("c", "", 100)], &[post("x", "", 50)]).is_none()); // we hold nothing older than the page
-    }
-
     #[test]
     fn pictures_are_evicted_only_when_ready_unseen_and_over_the_limit() {
         let ready = |v: &[(&str, u64)]| v.iter().map(|(i, l)| (i.to_string(), *l)).collect::<Vec<_>>();
@@ -6375,124 +5896,6 @@ mod tests {
             return;
         }
         assert!(coloured > 500, "expected colour pixels from the emoji, got {coloured}");
-    }
-
-    #[test]
-    fn edits_and_deletes_apply_once_and_only_where_the_post_is() {
-        let mut posts = vec![post("a", "", 1), post("b", "", 2), post("r", "a", 3)];
-        posts[0].reply_count = 4;
-        let mut edited = post("a", "", 1);
-        edited.message = "changed".into();
-        edited.edit_at = 99;
-        edited.reply_count = 0; // the server copy may lack what we hold
-        assert!(apply_edit(&mut posts, &edited, false));
-        assert!(apply_edit(&mut posts, &edited, false)); // our own request and the live echo: same result
-        assert_eq!((posts[0].message.as_str(), posts[0].edit_at, posts[0].reply_count), ("changed", 99, 4));
-        assert!(!apply_edit(&mut posts, &post("zzz", "", 5), false)); // not in this list
-        assert!(apply_delete(&mut posts, "b"));
-        assert!(!apply_delete(&mut posts, "b"));
-        assert!(apply_delete(&mut posts, "a")); // a deleted root takes its replies with it
-        assert!(posts.is_empty());
-    }
-
-    #[test]
-    fn a_refetch_drops_posts_deleted_meanwhile_but_keeps_older_and_newer_ones() {
-        let held = vec![post("old", "", 1), post("gone", "", 18), post("kept", "", 15), post("live", "", 90)];
-        let page = [post("kept", "", 15), post("x", "", 20), post("y", "", 30)];
-        let ids: Vec<String> = reconcile(held, &page).into_iter().map(|p| p.id).collect();
-        assert_eq!(ids, ["old", "kept", "live"]); // "gone" sits inside the page's time range but is not in it: deleted
-        assert_eq!(reconcile(vec![post("a", "", 1)], &[]).len(), 1); // an empty fetch says nothing
-    }
-
-    #[test]
-    fn failed_edits_report_the_reason_and_never_lose_the_text() {
-        assert_eq!(edit_failure_message("403: no permission", "my text", true), "Could not save your edit: 403: no permission");
-        assert!(edit_failure_message("403: no permission", "my text", false).contains("my text")); // the editor could not be reopened
-        let mut posts = vec![post("a", "", 1)];
-        set_message(&mut posts, "a", "shown at once");
-        assert_eq!(posts[0].message, "shown at once");
-        set_message(&mut posts, "nobody", "ignored");
-    }
-
-    fn reaction(user: &str, post: &str, emoji: &str) -> Reaction {
-        Reaction { user_id: user.into(), post_id: post.into(), emoji_name: emoji.into() }
-    }
-
-    #[test]
-    fn reactions_are_grouped_in_order_and_toggled_idempotently() {
-        let rs = vec![reaction("a", "p", "+1"), reaction("b", "p", "heart"), reaction("me", "p", "+1"), reaction("c", "p", "+1")];
-        assert_eq!(group_reactions(&rs, "me"), [("+1".to_string(), 3, true), ("heart".to_string(), 1, false)]);
-        assert!(group_reactions(&[], "me").is_empty());
-        let mut posts = vec![post("p", "", 1), post("q", "", 2)];
-        let r = reaction("me", "p", "tada");
-        assert!(apply_reaction(&mut posts, &r, true));
-        assert!(apply_reaction(&mut posts, &r, true)); // our request and the live echo
-        assert_eq!(posts[0].metadata.reactions.len(), 1);
-        assert!(apply_reaction(&mut posts, &r, false));
-        assert!(apply_reaction(&mut posts, &r, false));
-        assert!(posts[0].metadata.reactions.is_empty());
-        assert!(!apply_reaction(&mut posts, &reaction("me", "nobody", "x"), true)); // not in this list
-        // everything the picker offers can be shown and sent
-        for g in 0..emoji::GROUPS.len() {
-            for e in emoji::in_group(g) {
-                assert!(valid_emoji_name(&e.send), "{}", e.send);
-            }
-        }
-    }
-
-    #[test]
-    fn a_failure_undoes_the_screen_only_when_nothing_newer_is_in_flight() {
-        let r = reaction("me", "p", "+1");
-        let mut t = ReactionTracker::default();
-        t.begin(&r); // click: add
-        t.begin(&r); // quick second click: remove
-        assert!(!t.finish(&r)); // the add fails, but the remove is still queued: do not guess
-        assert!(t.finish(&r)); // the last one ends: now the screen may be corrected
-        assert!(t.finish(&r)); // an unknown extra answer cannot underflow
-        t.begin(&r);
-        t.begin(&reaction("me", "p", "heart")); // other emoji are independent
-        assert!(t.finish(&r));
-    }
-
-    #[test]
-    fn history_starts_before_the_oldest_loaded_post() {
-        assert_eq!(oldest_id(&[]), None);
-        let posts = vec![post("old", "", 1), post("new", "", 2)];
-        assert_eq!(oldest_id(&posts), Some("old"));
-    }
-
-    #[test]
-    fn reply_chip_prefers_the_thread_pointer_on_replies() {
-        let mut p = post("r", "root", 1);
-        p.reply_count = 3; // servers may report the thread's count on replies too
-        assert_eq!(reply_chip(&p).as_deref(), Some("Reply in a thread"));
-        let mut root = post("root", "", 1);
-        assert_eq!(reply_chip(&root), None);
-        root.reply_count = 1;
-        assert_eq!(reply_chip(&root).as_deref(), Some("1 reply"));
-        root.reply_count = 4;
-        assert_eq!(reply_chip(&root).as_deref(), Some("4 replies"));
-    }
-
-    #[test]
-    fn a_reply_is_counted_once_and_only_when_its_root_is_loaded() {
-        let mut posts = vec![post("root", "", 1)];
-        let mut counted = HashSet::new();
-        let reply = post("r1", "root", 2);
-        assert!(apply_reply(&mut posts, &mut counted, &reply));
-        assert!(!apply_reply(&mut posts, &mut counted, &reply)); // the echo of the same reply
-        assert_eq!(posts[0].reply_count, 1);
-        let early = post("r2", "not-loaded-yet", 3);
-        assert!(!apply_reply(&mut posts, &mut counted, &early));
-        assert!(!counted.contains("r2")); // not marked, so it can still be counted once the root loads
-    }
-
-    #[test]
-    fn merge_keeps_live_posts_dedupes_sorts_and_caps() {
-        let merged = merge_posts(vec![post("a", "", 1), post("b", "", 3)], vec![post("b", "", 3), post("c", "", 2)], 10);
-        assert_eq!(merged.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(), ["a", "c", "b"]);
-        let capped = merge_posts(vec![post("a", "", 1), post("b", "", 2), post("c", "", 3)], vec![], 2);
-        assert_eq!(capped.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(), ["b", "c"]); // newest kept
     }
 
     #[test]
