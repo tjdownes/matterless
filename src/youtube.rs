@@ -2,8 +2,8 @@
 // Copyright (C) 2026 TJ Downes
 
 //! YouTube links (spec 039): a preview card under a message and an in-window player. Finding the links and judging addresses is pure
-//! and tested here; the web view itself is in `webplayer`. Nothing in this file contacts YouTube or Google: the thumbnail goes through
-//! the signed-in server's image proxy, and the player only starts after a click.
+//! and tested here; the web view itself is in `webplayer`. Nothing in this file contacts YouTube or Google: the card has no
+//! thumbnail (nothing is fetched until the click), and the player only starts after a click.
 
 use super::*;
 use crate::embeds::Embed;
@@ -123,11 +123,6 @@ pub fn card_text<'a>(id: &str, embeds: &'a [Embed]) -> Option<(&'a str, &'a str)
         Embed::Card { site, title, url: Some(u), .. } if parse(u).is_some_and(|v| v.id == id) => Some((site.as_str(), title.as_str())),
         _ => None,
     })
-}
-
-/// The picture shown on the card. Fetched through the server's image proxy; directly only after an explicit click (see `embeds`).
-pub fn thumbnail(id: &str) -> String {
-    format!("https://i.ytimg.com/vi/{id}/hqdefault.jpg")
 }
 
 /// The page to open in the browser.
@@ -361,20 +356,18 @@ pub fn draw(ui: &mut egui::Ui, post: &str, videos: &[Video], embeds: &[Embed], v
             ui.label(RichText::new(&title).strong().color(BODY));
             let size = vec2(width - 16.0, (width - 16.0) * 9.0 / 16.0);
             let (rect, resp) = ui.allocate_exact_size(size, if playing.is_some() { Sense::hover() } else { Sense::click() });
-            let mut shown = None;
+            // no thumbnail is fetched (it would have to come through the server's image proxy or from Google): a dark box with a play button,
+            // and the player shows its own picture once started
             ui.painter().rect_filled(rect, CornerRadius::same(8), Color32::BLACK);
-            if ui.is_rect_visible(rect) {
-                shown = Some(crate::embeds::thumbnail(ui, v, &thumbnail(&video.id), rect));
-            }
             if let Some(s) = playing {
                 // the web view covers this rectangle when it can; this is what shows while it cannot (scrolled partly out, covered, starting)
                 *s.seen.borrow_mut() = Some((rect, ui.clip_rect()));
+                // (clipped to the box: the web view covers it, and a long line must not poke out at the sides)
                 let text = match &s.error {
                     Some(why) => format!("Could not start the player. {why}"),
-                    None => "Playing (the picture is hidden while the list moves or something covers it)".into(),
+                    None => "Playing…".into(),
                 };
-                let at = rect.center_bottom() - vec2(0.0, 14.0);
-                ui.painter().text(at, Align2::CENTER_CENTER, text, FontId::proportional(12.0), Color32::from_rgb(0xe0, 0xe0, 0xe0));
+                ui.painter_at(rect).text(rect.center(), Align2::CENTER_CENTER, text, FontId::proportional(12.0), Color32::from_rgb(0xe0, 0xe0, 0xe0));
                 ui.horizontal_wrapped(|ui| {
                     let btn = |t: &str, c: Color32| egui::Button::new(RichText::new(t).color(c)).fill(RAISED);
                     if ui.add(btn("Larger", BODY)).on_hover_text("Open the bigger player window").clicked() && !v.modal_open {
@@ -404,10 +397,6 @@ pub fn draw(ui: &mut egui::Ui, post: &str, videos: &[Video], embeds: &[Embed], v
                         send(ui.ctx(), Click::Modal { video: video.clone(), title: title.clone() });
                     }
                 }
-            }
-            // a failed thumbnail never spoils the card: it still plays; this line says why there is no picture
-            if let Some(p @ (crate::embeds::Plan::ProxyFailed { .. } | crate::embeds::Plan::DirectFailed)) = &shown {
-                crate::embeds::failure_ui(ui, v, &thumbnail(&video.id), p);
             }
         });
     }
@@ -541,11 +530,9 @@ mod tests {
         let v = Video { id: "dQw4w9WgXcQ".into(), start: 90 };
         assert_eq!(embed_url(&v), "https://www.youtube-nocookie.com/embed/dQw4w9WgXcQ?autoplay=1&rel=0&playsinline=1&start=90");
         assert_eq!(watch_url(&v), "https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=90s");
-        assert_eq!(thumbnail("dQw4w9WgXcQ"), "https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg");
-        // what we build is accepted by what we check, and the thumbnail can go through the proxy
+        // what we build is accepted by what we check
         assert!(nav_allowed(&embed_url(&v)));
         assert!(markdown::safe_url(&watch_url(&v)) && parse(&watch_url(&v)) == Some(v.clone()));
-        assert!(crate::embeds::proxy_url("https://chat.example.com", &thumbnail("dQw4w9WgXcQ")).is_some());
     }
 
     #[test]
