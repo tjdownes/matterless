@@ -1,0 +1,107 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 TJ Downes
+
+//! Small widgets shared by several windows: the user's picture or initials, day dividers and the labelled text field.
+
+use crate::PicState;
+use crate::settings::pal;
+use eframe::egui::{self, Align2, Color32, CornerRadius, FontId, Margin, RichText, Sense, Stroke, vec2};
+use std::collections::HashMap;
+
+pub(crate) const AVATARS: [Color32; 6] = [
+    Color32::from_rgb(0x7c, 0xc4, 0xff),
+    Color32::from_rgb(0xff, 0xb8, 0x6b),
+    Color32::from_rgb(0xb6, 0x9c, 0xff),
+    Color32::from_rgb(0x6f, 0xdc, 0x9f),
+    Color32::from_rgb(0xff, 0x9e, 0xb5),
+    Color32::from_rgb(0xe8, 0xd4, 0x6a),
+];
+
+pub(crate) fn initials(s: &str) -> String {
+    let w: Vec<&str> = s.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
+    let i: String = if w.len() >= 2 {
+        w.iter().take(2).filter_map(|w| w.chars().next()).collect()
+    } else {
+        w.first().map(|w| w.chars().take(2).collect()).unwrap_or_default()
+    };
+    i.to_uppercase()
+}
+
+pub(crate) fn avatar_color(user_id: &str) -> Color32 {
+    AVATARS[user_id.bytes().map(usize::from).sum::<usize>() % AVATARS.len()]
+}
+
+pub(crate) fn avatar_texture<'a>(avatars: &'a HashMap<String, PicState>, id: &str) -> Option<&'a egui::TextureHandle> {
+    match avatars.get(id) {
+        Some(PicState::Ready(t)) => Some(t),
+        _ => None,
+    }
+}
+
+/// The user's picture in a rounded square, or their coloured initials.
+pub(crate) fn avatar(ui: &mut egui::Ui, id: &str, name: &str, size: f32, picture: Option<&egui::TextureHandle>) {
+    let (rect, _) = ui.allocate_exact_size(vec2(size, size), Sense::hover());
+    avatar_at(ui, rect, id, name, picture);
+}
+
+pub(crate) fn avatar_at(ui: &mut egui::Ui, rect: egui::Rect, id: &str, name: &str, picture: Option<&egui::TextureHandle>) {
+    let radius = CornerRadius::same((rect.width() * 0.22).round() as u8);
+    match picture {
+        Some(t) => {
+            ui.put(rect, egui::Image::new((t.id(), rect.size())).corner_radius(radius));
+        }
+        None => {
+            ui.painter().rect_filled(rect, radius, avatar_color(id));
+            ui.painter().text(rect.center(), Align2::CENTER_CENTER, initials(name), FontId::proportional(rect.width() * 0.38), Color32::from_rgb(0x0d, 0x10, 0x14));
+        }
+    }
+}
+
+pub(crate) fn day_divider(ui: &mut egui::Ui, text: &str) {
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 20.0), Sense::hover());
+    let font = FontId::proportional(12.0);
+    let w = ui.painter().layout_no_wrap(text.into(), font, pal().faint).size().x;
+    let (y, mid) = (rect.center().y, rect.center().x);
+    let line = Stroke::new(1.0, pal().border);
+    ui.painter().line_segment([egui::pos2(rect.left(), y), egui::pos2(mid - w / 2.0 - 12.0, y)], line);
+    ui.painter().line_segment([egui::pos2(mid + w / 2.0 + 12.0, y), egui::pos2(rect.right(), y)], line);
+    ui.painter().text(rect.center(), Align2::CENTER_CENTER, text, FontId::proportional(12.0), pal().faint);
+}
+
+/// The "New messages" line: like a day divider, in the accent color.
+pub(crate) fn new_messages_line(ui: &mut egui::Ui) {
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 20.0), Sense::hover());
+    let font = FontId::proportional(12.0);
+    let w = ui.painter().layout_no_wrap("New messages".into(), font.clone(), pal().accent).size().x;
+    let (y, mid) = (rect.center().y, rect.center().x);
+    let line = Stroke::new(1.0, pal().accent);
+    ui.painter().line_segment([egui::pos2(rect.left(), y), egui::pos2(mid - w / 2.0 - 12.0, y)], line);
+    ui.painter().line_segment([egui::pos2(mid + w / 2.0 + 12.0, y), egui::pos2(rect.right(), y)], line);
+    ui.painter().text(rect.center(), Align2::CENTER_CENTER, "New messages", font, pal().accent);
+}
+
+pub(crate) fn field(ui: &mut egui::Ui, label: &str, text: &mut String, password: bool) -> egui::Response {
+    ui.label(RichText::new(label).size(12.0).color(pal().muted));
+    let r = ui.add(egui::TextEdit::singleline(text).id_salt(label).password(password).desired_width(f32::INFINITY).margin(Margin::symmetric(12, 11)));
+    ui.add_space(8.0);
+    r
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn avatar_colour_is_stable_per_id() {
+        assert_eq!(avatar_color("abc"), avatar_color("abc"));
+        assert_eq!(avatar_color(""), AVATARS[0]);
+    }
+
+    #[test]
+    fn initials_from_names_and_usernames() {
+        assert_eq!(initials("Team America"), "TA");
+        assert_eq!(initials("tj"), "TJ");
+        assert_eq!(initials("maya.ortiz"), "MO");
+        assert_eq!(initials(""), "");
+    }
+}
