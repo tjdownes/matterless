@@ -667,6 +667,8 @@ pub(crate) use post_view as view_of; // for `pins.rs`, declared before the macro
 
 /// Most ids sent in one name lookup, most waiting for the next one, and most remembered as already asked (a hostile server can invent
 /// user ids in live events: none of these may grow without bound).
+/// Longest status line kept (characters); server error text is cut shorter, at `api::ERR_MAX`.
+const STATUS_MAX: usize = 600;
 const LOOKUP_BATCH: usize = 200;
 const LOOKUP_PENDING: usize = 1000;
 const LOOKUP_ASKED: usize = 5000;
@@ -2803,7 +2805,7 @@ impl App {
                 Evt::Err(e) => {
                     self.busy = false;
                     self.loading_older = None; // the request may have failed before reaching the server
-                    self.status = clean_to(&e, api::ERR_MAX); // every error text, whatever its source, is one clean short line before it is drawn
+                    self.status = e; // (cleaned and cut with every other status text at the start of `logic`)
                 }
                 _ => {}
             }
@@ -2919,6 +2921,10 @@ impl eframe::App for App {
     /// Runs before every frame, and alone (no egui pass) while the window is hidden, minimised or covered: the worker wakes egui with
     /// `request_repaint` for every event, so this is where live events are applied then and the Dock badge and notifications keep up.
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // The one place every status text passes before it is drawn: whatever its source (a server's words included), it is a clean, short line.
+        if self.status.len() > STATUS_MAX || text::dirty(&self.status) || self.status.contains(['\n', '\r', '\t']) {
+            self.status = clean_to(&self.status, STATUS_MAX);
+        }
         self.open_external_links(ctx);
         let dt = self.last_tick.elapsed().as_secs_f64();
         self.last_tick = std::time::Instant::now();

@@ -41,6 +41,7 @@ impl Out {
         } else {
             let _ = self.0.send(e); // waits for room: a flood of real events slows the sender down instead of growing memory
         }
+        self.1.request_repaint(); // and after: an event that arrived while the window was drawing must still wake it
     }
 
     /// The session that owns this channel has been signed out.

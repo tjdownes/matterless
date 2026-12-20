@@ -165,9 +165,10 @@ pub fn draw(ui: &mut egui::Ui, p: &Post, v: &PostView) {
                             // the title is the third party's words: a title that names another site than the link goes to is asked about, like a message link
                             if markdown::disguises(title, u) {
                                 let mut g = v.guard.borrow_mut();
-                                if g.len() < 4000 {
-                                    g.insert(u.clone(), title.clone());
+                                if g.len() > 4000 {
+                                    g.clear(); // as in `post_view`: the next frame fills it again; a full guard must never let a link through
                                 }
+                                g.insert(u.clone(), title.clone());
                             }
                             ui.hyperlink_to(RichText::new(title).strong(), u);
                         }
