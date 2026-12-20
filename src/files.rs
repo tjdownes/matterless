@@ -20,12 +20,12 @@ const PER_PAGE: usize = 50;
 const MAX_ROWS: usize = 500;
 
 /// Windows device names: a file called that cannot be created there (and confuses other tools).
-const RESERVED: [&str; 22] = ["CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9"];
+const RESERVED: [&str; 25] = ["CONIN$", "CONOUT$", "CLOCK$", "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9"];
 
 /// The only types opened with the system's program: the name's extension decides, never the server's `mime_type` (it is the sender's
-/// claim). Nothing that can run code or carry a script (macro documents, SVG, HTML) is in here.
-const OPENABLE: [&str; 40] = [
-    "png", "jpg", "jpeg", "gif", "webp", "bmp", "tif", "tiff", "heic", "pdf", "txt", "md", "csv", "log", "rtf", "json", "mp3", "wav", "m4a", "aac", "flac", "ogg", "opus", "mp4", "mov", "m4v", "webm", "mkv", "avi", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "odt", "ods", "odp", "pages", "numbers",
+/// claim). Nothing that can run code or carry a script is in here: no macro-enabled documents, SVG or HTML, and none of the legacy binary Office or OpenDocument formats (`doc xls ppt odt ods odp`), `rtf`, `csv`, `pages` or `numbers`, which are Save-only.
+const OPENABLE: [&str; 30] = [
+    "png", "jpg", "jpeg", "gif", "webp", "bmp", "tif", "tiff", "heic", "pdf", "txt", "md", "log", "json", "mp3", "wav", "m4a", "aac", "flac", "ogg", "opus", "mp4", "mov", "m4v", "webm", "mkv", "avi", "docx", "xlsx", "pptx",
 ];
 
 /// Programs, scripts, installers, disk images, shortcuts and documents with macros or active content: only "Save" is offered, with a
@@ -114,8 +114,10 @@ fn create_new(path: &Path) -> io::Result<std::fs::File> {
 
 /// Write a file into `dir` under a safe, unused name and return its path. The content goes to a temporary file first (a failure leaves
 /// nothing behind), then takes its name by `create_new` (an existing file, or a link, is never replaced) and a rename.
-pub fn save_file(dir: &Path, raw_name: &str, fill: impl FnOnce(&mut std::fs::File) -> io::Result<()>) -> io::Result<PathBuf> {
-    std::fs::create_dir_all(dir)?;
+pub fn save_file(dir: &Path, make_dir: bool, raw_name: &str, fill: impl FnOnce(&mut std::fs::File) -> io::Result<()>) -> io::Result<PathBuf> {
+    if make_dir {
+        std::fs::create_dir_all(dir)?; // only the Downloads folder: the private open folder is never recreated (it may have been removed at sign-out)
+    }
     let name = safe_name(raw_name);
     let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
     let tmp = dir.join(format!(".matterless-{}-{nanos}.part", std::process::id()));
@@ -153,6 +155,66 @@ pub fn save_file(dir: &Path, raw_name: &str, fill: impl FnOnce(&mut std::fs::Fil
 /// Where "Save" puts files.
 pub fn downloads_dir() -> Option<PathBuf> {
     dirs::download_dir().or_else(|| dirs::home_dir().map(|h| h.join("Downloads")))
+}
+
+fn all_digits_dash(s: &str) -> bool {
+    let mut parts = s.split('-');
+    let ok = |p: Option<&str>| p.is_some_and(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()));
+    ok(parts.next()) && ok(parts.next()) && parts.next().is_none()
+}
+
+/// The exact names we create: `matterless-open-<pid>-<nanos>` (a folder) and `.matterless-<pid>-<nanos>.part` (a file).
+fn open_folder_name(n: &str) -> bool {
+    n.strip_prefix("matterless-open-").is_some_and(all_digits_dash)
+}
+
+fn part_file_name(n: &str) -> bool {
+    n.strip_prefix(".matterless-").and_then(|r| r.strip_suffix(".part")).is_some_and(all_digits_dash)
+}
+
+/// Remove what a crashed run left in `dir`: entries whose whole name is one of ours, of the right kind (never a link), older than
+/// `max_age` and, where we can tell, owned by `uid`. Returns how many were removed.
+fn sweep(dir: &Path, folders: bool, max_age: std::time::Duration, uid: Option<u32>) -> usize {
+    let Ok(entries) = std::fs::read_dir(dir) else { return 0 };
+    let mut n = 0;
+    for e in entries.flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        if !(if folders { open_folder_name(&name) } else { part_file_name(&name) }) {
+            continue;
+        }
+        let Ok(m) = std::fs::symlink_metadata(e.path()) else { continue }; // not followed: a link is never ours
+        if m.file_type().is_symlink() || m.is_dir() != folders || (!folders && !m.is_file()) {
+            continue;
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            if uid.is_some_and(|u| m.uid() != u) {
+                continue;
+            }
+        }
+        let _ = uid;
+        if m.modified().ok().and_then(|t| t.elapsed().ok()).is_none_or(|age| age <= max_age) {
+            continue;
+        }
+        if (if folders { std::fs::remove_dir_all(e.path()) } else { std::fs::remove_file(e.path()) }).is_ok() {
+            n += 1;
+        }
+    }
+    n
+}
+
+/// At startup: remove open folders in the temp folder and half-written downloads in Downloads that are over a day old.
+pub fn sweep_stale() {
+    let day = std::time::Duration::from_secs(24 * 3600);
+    #[cfg(unix)]
+    let uid = dirs::home_dir().and_then(|h| std::fs::metadata(h).ok()).map(|m| std::os::unix::fs::MetadataExt::uid(&m));
+    #[cfg(not(unix))]
+    let uid = None;
+    sweep(&std::env::temp_dir(), true, day, uid);
+    if let Some(d) = downloads_dir() {
+        sweep(&d, false, day, uid);
+    }
 }
 
 /// A new private (owner only) folder for files that are opened, removed at sign-out and exit.
@@ -213,8 +275,9 @@ pub fn reveal(path: &Path) -> io::Result<()> {
 /// Download a file into `dir` (`None`: the Downloads folder) under a safe name; the path it got.
 pub fn download(c: &Client, id: &str, raw_name: &str, dir: Option<&Path>) -> Result<PathBuf, String> {
     safe_id(id).map_err(|e| e.to_string())?;
+    let make = dir.is_none();
     let dir = dir.map(Path::to_path_buf).or_else(downloads_dir).ok_or("there is no Downloads folder")?;
-    save_file(&dir, raw_name, |f| c.download_to(id, MAX_SAVE, f).map(|_| ()).map_err(|e| io::Error::other(e.to_string()))).map_err(|e| e.to_string())
+    save_file(&dir, make, raw_name, |f| c.download_to(id, MAX_SAVE, f).map(|_| ()).map_err(|e| io::Error::other(e.to_string()))).map_err(|e| e.to_string())
 }
 
 /// One file of the channel list; every text is already bounded.
@@ -304,11 +367,21 @@ pub struct State {
     busy: HashSet<String>,
     pub note: Option<Note>,
     open_dir: Option<PathBuf>,
+    /// Moves on at every sign-out and sign-in reset: an answer carrying an older number is dropped (like `categories`).
+    pub life: u64,
+    /// Moves on whenever the Files window opens or closes: a late page of an earlier window is dropped.
+    seq: u64,
 }
 
 impl State {
     pub fn close(&mut self) {
         self.dlg = None;
+        self.seq += 1;
+    }
+
+    /// Forget everything (sign-out, a new session); the counters keep going up.
+    pub fn reset(&mut self) {
+        *self = State { life: self.life + 1, seq: self.seq + 1, ..Default::default() };
     }
 }
 
@@ -368,7 +441,15 @@ impl App {
     /// allow-listed types).
     pub fn file_action(&mut self, id: &str, raw_name: &str, open: bool) {
         let name = clean_to(raw_name, NAME_CHARS);
-        if safe_id(id).is_err() || self.fl.busy.contains(id) || self.fl.busy.len() >= 4 {
+        if safe_id(id).is_err() {
+            return;
+        }
+        if self.fl.busy.contains(id) {
+            self.note(format!("{name} is already being saved."), None);
+            return;
+        }
+        if self.fl.busy.len() >= 4 {
+            self.note("Four files are being saved already. Wait for one to finish.".into(), None);
             return;
         }
         let dir = if open {
@@ -388,11 +469,11 @@ impl App {
         };
         self.fl.busy.insert(id.to_string());
         self.note(format!("{} {name}…", if open { "Opening" } else { "Saving" }), None);
-        self.cmd(Cmd::SaveFile { id: id.to_string(), name: raw_name.chars().take(300).collect(), dir, open });
+        self.cmd(Cmd::SaveFile { id: id.to_string(), name: raw_name.chars().take(300).collect(), dir, open, life: self.fl.life });
     }
 
-    pub fn on_saved(&mut self, id: String, name: String, open: bool, result: Result<PathBuf, String>) {
-        if !self.fl.busy.remove(&id) {
+    pub fn on_saved(&mut self, id: String, life: u64, name: String, open: bool, result: Result<PathBuf, String>) {
+        if life != self.fl.life || !self.fl.busy.remove(&id) {
             return; // not ours (a session that ended)
         }
         let shown = clean_to(&name, NAME_CHARS);
@@ -410,30 +491,38 @@ impl App {
     pub fn open_files(&mut self) {
         let (Some(channel), Some(team)) = (self.current.clone(), self.team_id().map(str::to_string)) else { return };
         let (title, name) = self.channels.iter().find(|c| c.id == channel).map_or_else(|| ("this channel".to_string(), String::new()), |c| (clean_name(&self.label(c)), c.name.clone()));
+        self.fl.seq += 1;
         self.fl.dlg = Some(Dlg { channel: channel.clone(), title: format!("Files in {title}"), rows: Vec::new(), page: 0, loading: true, more: false, error: None });
-        self.cmd(Cmd::ChannelFiles { team, channel, name, page: 0 });
+        self.cmd(Cmd::ChannelFiles { team, channel, name, page: 0, seq: self.fl.seq });
     }
 
-    fn more_files(&mut self) {
+    /// The next page (`retry` false) or the page that failed, again (`retry` true; also the first page).
+    fn fetch_files(&mut self, retry: bool) {
         let Some(team) = self.team_id().map(str::to_string) else { return };
+        let seq = self.fl.seq;
         let Some(d) = self.fl.dlg.as_mut() else { return };
         if d.loading {
             return;
         }
         d.loading = true;
-        d.page += 1;
+        d.error = None;
+        if !retry {
+            d.page += 1;
+        }
         let (channel, page) = (d.channel.clone(), d.page);
         let name = self.channels.iter().find(|c| c.id == channel).map(|c| c.name.clone()).unwrap_or_default();
-        self.cmd(Cmd::ChannelFiles { team, channel, name, page });
+        self.cmd(Cmd::ChannelFiles { team, channel, name, page, seq });
     }
 
-    pub fn on_channel_files(&mut self, channel: String, page: u32, result: Result<Page, String>) {
+    pub fn on_channel_files(&mut self, channel: String, page: u32, seq: u64, result: Result<Page, String>) {
+        if seq != self.fl.seq {
+            return;
+        }
         let Some(d) = self.fl.dlg.as_mut().filter(|d| d.channel == channel && d.page == page && d.loading) else { return };
         d.loading = false;
         match result {
             Err(e) => {
-                d.error = Some(clean_to(&e, 200));
-                d.page = d.page.saturating_sub(1); // "Load more" asks for this page again
+                d.error = Some(clean_to(&e, 200)); // "Retry" asks for this page again
             }
             Ok(p) => {
                 d.error = None;
@@ -455,7 +544,8 @@ impl App {
     /// The channel's files window: newest first, Save and Open per row, "Load more".
     pub fn files_ui(&mut self, ui: &mut egui::Ui) {
         let Some(dlg) = self.fl.dlg.take() else { return };
-        let (mut act, mut more, mut show, mut close_note): (Option<(String, String, bool)>, bool, bool, bool) = (None, false, false, false);
+        let mut act: Option<(String, String, bool)> = None;
+        let (mut more, mut retry, mut show, mut close_note) = (false, false, false, false);
         let twelve = self.settings.is_12h(&self.lang);
         let resp = egui::Modal::new(ui.make_persistent_id("files-list"))
             .frame(egui::Frame::new().fill(pal().panel).stroke(Stroke::new(1.0, pal().border_strong)).corner_radius(12).inner_margin(Margin::same(12)))
@@ -464,7 +554,10 @@ impl App {
                 ui.label(RichText::new(&dlg.title).strong().size(15.0));
                 ui.separator();
                 if let Some(e) = &dlg.error {
-                    ui.label(RichText::new(format!("Could not load the list: {e}")).color(pal().error_soft));
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(format!("Could not load the list: {e}")).color(pal().error_soft));
+                        retry = ui.button("Retry").clicked();
+                    });
                 }
                 if dlg.rows.is_empty() && dlg.error.is_none() {
                     ui.label(RichText::new(if dlg.loading { "Loading…" } else { "No files in this channel." }).color(pal().faint));
@@ -523,8 +616,8 @@ impl App {
         if let Some((id, name, open)) = act {
             self.file_action(&id, &name, open);
         }
-        if more {
-            self.more_files();
+        if more || retry {
+            self.fetch_files(retry);
         }
         self.note_clicks(show, close_note);
     }
@@ -629,14 +722,14 @@ mod tests {
     #[test]
     fn saving_never_overwrites_and_leaves_no_temp_file() {
         let d = tmp();
-        let a = save_file(&d, "../../r.txt", |f| f.write_all(b"one")).unwrap();
-        let b = save_file(&d, "r.txt", |f| f.write_all(b"two")).unwrap();
-        let c = save_file(&d, "r.txt", |f| f.write_all(b"three")).unwrap();
+        let a = save_file(&d, true, "../../r.txt", |f| f.write_all(b"one")).unwrap();
+        let b = save_file(&d, true, "r.txt", |f| f.write_all(b"two")).unwrap();
+        let c = save_file(&d, true, "r.txt", |f| f.write_all(b"three")).unwrap();
         assert_eq!((a.file_name().unwrap(), b.file_name().unwrap(), c.file_name().unwrap()), ("r.txt".as_ref(), "r (1).txt".as_ref(), "r (2).txt".as_ref()));
         assert_eq!((std::fs::read(&a).unwrap(), std::fs::read(&b).unwrap()), (b"one".to_vec(), b"two".to_vec()));
         assert!(a.starts_with(&d));
         // a failed download leaves nothing, not even a placeholder
-        assert!(save_file(&d, "bad.txt", |_| Err(io::Error::other("cut off"))).is_err());
+        assert!(save_file(&d, true, "bad.txt", |_| Err(io::Error::other("cut off"))).is_err());
         let mut names: Vec<String> = std::fs::read_dir(&d).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
         names.sort();
         assert_eq!(names, ["r (1).txt", "r (2).txt", "r.txt"]);
@@ -658,7 +751,7 @@ mod tests {
         let victim = d.join("victim");
         std::fs::write(&victim, "keep").unwrap();
         std::os::unix::fs::symlink(&victim, d.join("x.txt")).unwrap();
-        let p = save_file(&d, "x.txt", |f| f.write_all(b"new")).unwrap();
+        let p = save_file(&d, true, "x.txt", |f| f.write_all(b"new")).unwrap();
         assert_eq!(p.file_name().unwrap(), "x (1).txt");
         assert_eq!(std::fs::read_to_string(&victim).unwrap(), "keep");
         std::fs::remove_dir_all(&d).unwrap();
@@ -712,5 +805,80 @@ mod tests {
         let many: serde_json::Map<String, serde_json::Value> = (0..400).map(|i| (format!("f{i}"), json!({"name": "n", "create_at": i}))).collect();
         let order: Vec<String> = many.keys().cloned().collect();
         assert!(parse_page(&json!({"order": order, "file_infos": many}), "ch").rows.len() <= PER_PAGE * 2);
+    }
+
+    #[test]
+    fn the_private_folder_is_never_recreated_by_a_late_save() {
+        let d = tmp();
+        assert!(save_file(&d, false, "x.txt", |f| f.write_all(b"x")).is_err());
+        assert!(!d.exists(), "a missing folder must stay missing");
+        std::fs::create_dir_all(&d).unwrap();
+        assert!(save_file(&d, false, "x.txt", |f| f.write_all(b"x")).is_ok());
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn console_device_names_are_reserved_too() {
+        for n in ["CONIN$", "conout$.txt", "CLOCK$"] {
+            assert!(safe_name(n).starts_with('_'), "{n}");
+        }
+    }
+
+    #[test]
+    fn legacy_and_macro_capable_formats_are_save_only() {
+        for e in ["doc", "xls", "ppt", "odt", "ods", "odp", "rtf", "csv", "pages", "numbers", "docm"] {
+            assert!(!can_open(&format!("x.{e}")), "{e}");
+        }
+        for e in ["docx", "xlsx", "pptx", "pdf", "png", "txt", "mp4", "mp3"] {
+            assert!(can_open(&format!("x.{e}")), "{e}");
+        }
+    }
+
+    #[test]
+    fn the_sweep_removes_only_our_old_entries_and_never_follows_links() {
+        let d = tmp();
+        std::fs::create_dir_all(&d).unwrap();
+        let old_dir = d.join("matterless-open-12-345");
+        std::fs::create_dir_all(old_dir.join("in")).unwrap();
+        std::fs::write(old_dir.join("in/f.txt"), "x").unwrap();
+        let other = d.join("matterless-open-notes"); // not our pattern
+        let other2 = d.join("matterless-open-1-2-3");
+        let file_named_like_dir = d.join("matterless-open-9-9"); // a file where a folder is expected
+        std::fs::create_dir_all(&other).unwrap();
+        std::fs::create_dir_all(&other2).unwrap();
+        std::fs::write(&file_named_like_dir, "x").unwrap();
+        let outside = d.join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("keep"), "x").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&outside, d.join("matterless-open-7-7")).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        // too young: nothing goes
+        assert_eq!(sweep(&d, true, std::time::Duration::from_secs(3600), None), 0);
+        assert!(old_dir.exists());
+        assert_eq!(sweep(&d, true, std::time::Duration::ZERO, None), 1);
+        assert!(!old_dir.exists() && other.exists() && other2.exists() && file_named_like_dir.exists() && outside.join("keep").exists());
+        #[cfg(unix)]
+        assert!(d.join("matterless-open-7-7").exists());
+        // someone else's (a uid that is not ours): left alone
+        let theirs = d.join("matterless-open-1-1");
+        std::fs::create_dir_all(&theirs).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let me = std::fs::metadata(&d).unwrap().uid();
+            assert_eq!(sweep(&d, true, std::time::Duration::ZERO, Some(me.wrapping_add(1))), 0);
+            assert!(theirs.exists());
+        }
+        // part files
+        let part = d.join(".matterless-12-345.part");
+        std::fs::write(&part, "x").unwrap();
+        std::fs::write(d.join(".matterless-x.part"), "x").unwrap();
+        std::fs::write(d.join("matterless-12-345.part"), "x").unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        assert_eq!(sweep(&d, false, std::time::Duration::ZERO, None), 1);
+        assert!(!part.exists() && d.join(".matterless-x.part").exists() && d.join("matterless-12-345.part").exists());
+        std::fs::remove_dir_all(&d).unwrap();
     }
 }
