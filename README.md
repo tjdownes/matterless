@@ -31,7 +31,10 @@ MATTERLESS_NO_KEYCHAIN=1 cargo run   # never touch the system keychain (log in e
 MATTERLESS_TOKEN_FILE=1 cargo run    # development only: keep the sign-in in a private file instead of the keychain
 cargo test      # unit tests
 cargo clippy    # lints
+MATTERLESS_DEMO=1 cargo run   # offline demo with fixture data (nothing is read from or written to your config or keychain)
 ```
+
+To see the real layout without a server, run the demo and take a picture of it: see [docs/dev-screenshots.md](docs/dev-screenshots.md). A few results are in `docs/screenshots/`.
 
 ## Layout
 

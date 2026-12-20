@@ -8,6 +8,12 @@ use crate::settings::pal;
 use eframe::egui::{self, Align2, Color32, CornerRadius, FontId, Margin, RichText, Sense, Stroke, vec2};
 use std::collections::HashMap;
 
+/// Like `ui.put`, but the layout cursor stays where it was: egui's `put` moves it to just below the widget, which pulls whatever is
+/// laid out next up under a header or row that the widget was only drawn on top of.
+pub(crate) fn put_at(ui: &mut egui::Ui, rect: egui::Rect, widget: impl egui::Widget) -> egui::Response {
+    ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(egui::Layout::centered_and_justified(egui::Direction::TopDown))).add(widget)
+}
+
 pub(crate) const AVATARS: [Color32; 6] = [
     Color32::from_rgb(0x7c, 0xc4, 0xff),
     Color32::from_rgb(0xff, 0xb8, 0x6b),

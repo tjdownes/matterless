@@ -4,6 +4,10 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+### Demo mode and screenshots (developer tool, bead mtl-tslw)
+- `MATTERLESS_DEMO=1` starts the app offline with built-in fixture data (a team, 27 channels, direct and group messages with presence, unread counts, a channel of 40 varied posts, a thread, saved messages). No worker runs, nothing is read from or written to the config or keychain, every command is dropped. `MATTERLESS_SCREENSHOT=/abs/path.png` renders one scene (`MATTERLESS_SCREENSHOT_SCENE`, `_SIZE`, `_SCALE`, `_HOVER`, `MATTERLESS_THEME`), writes the PNG and exits. See `docs/dev-screenshots.md`.
+- Fixed (found with it): the sidebar's top icon row was drawn over the header's divider in the real window (egui's `ui.put` for the About button moved the layout cursor up by 11 pt; the earlier test used a toy panel). The same `put` pulled the thread panel's content up under its header and moved the "Unfollow" separators in the Threads list; they now use `widgets::put_at`. The first icon is now on the channel rows' icon margin. A test draws the real window in demo mode and checks the row against the divider.
+
 ### Saved and Pinned windows (spec 066, bead mtl-8k8)
 - Fixed: the Saved window showed rows without content (a message with only a video or picture was an empty line, and nothing but the first line of text was ever shown). The window now draws every message with the same code as the channel (formatted text, pictures, video posters, files, link previews).
 - The window is bigger and has search (text, author, channel, file name; capitals and accents ignored, all words must match), filters (channel, person, files, pictures, videos, links, date), sort, "12 of 47", Load more (50 at a time, newest 500), Jump to message, Open thread, Copy link, Unsave with Undo, keyboard (Up/Down, Enter, Delete, Cmd+F, Esc), empty states, and live updates for edited and deleted messages. The same window serves Pinned.
