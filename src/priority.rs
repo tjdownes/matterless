@@ -201,6 +201,16 @@ pub fn is_burn(p: &Post) -> bool {
     p.kind == "burn_on_read"
 }
 
+/// What the server answered differently from what a send asked for (burn-on-read, priority level): a warning for the status line, or
+/// `None` when it matches. A server that ignores the burn type would otherwise leave a "burning" secret in the channel for good.
+pub fn unapplied(o: &SendOpts, p: &Post) -> Option<String> {
+    if o.burn && !is_burn(p) {
+        return Some("The server did not apply burn-on-read: this message was sent as a normal message".into());
+    }
+    let got = p.metadata.priority.unwrap_or_default().level;
+    (!o.burn && o.prio.level != got).then(|| format!("The server did not apply the {} priority: this message was sent as a normal message", o.prio.level.label().to_lowercase()))
+}
+
 /// `left_ms`: what is left of the time I have to read it, from the local monotonic deadline made when I opened it here (never from
 /// the server's `expire_at` against this computer's clock: a wrong clock could keep a message readable). No deadline: not opened here, so
 /// sealed (opening an already opened one again is harmless on the server).
@@ -415,6 +425,19 @@ mod tests {
         let mut b = json!({});
         SendOpts { prio: Prio { ack: true, ..Default::default() }, ..Default::default() }.add_to(&mut b);
         assert_eq!(b["metadata"]["priority"]["priority"], "");
+    }
+
+    #[test]
+    fn a_send_the_server_did_not_honour_is_reported() {
+        let post = |v: Value| -> Post { serde_json::from_value(v).unwrap() };
+        let burn = SendOpts { burn: true, ..Default::default() };
+        let urgent = SendOpts { prio: Prio { level: Level::Urgent, ..Default::default() }, ..Default::default() };
+        let plain = post(json!({"id": "p", "user_id": "u", "channel_id": "c", "message": "x"}));
+        assert!(unapplied(&burn, &plain).unwrap().contains("did not apply burn-on-read"));
+        assert!(unapplied(&burn, &post(json!({"id": "p", "user_id": "u", "channel_id": "c", "message": "", "type": "burn_on_read"}))).is_none());
+        assert!(unapplied(&urgent, &plain).unwrap().contains("urgent priority"));
+        let marked = post(json!({"id": "p", "user_id": "u", "channel_id": "c", "message": "x", "metadata": {"priority": {"priority": "urgent", "requested_ack": false}}}));
+        assert!(unapplied(&urgent, &marked).is_none() && unapplied(&SendOpts::default(), &plain).is_none());
     }
 
     #[test]

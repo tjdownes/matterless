@@ -4,6 +4,9 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+### Security (audit 2, docs/audits/2026-12-21-security-audit-2.md)
+- **A send the server did not honour is reported** (mtl-p83e, Medium): when you send with burn-on-read (or a priority) and the server answers with a normal post, a red line says "The server did not apply burn-on-read: this message was sent as a normal message". For burn-on-read a banner above the message box stays, with **Delete message** (the usual confirmation) and Dismiss.
+
 ### Dialog design system (bead mtl-i6wm)
 - Every window that opens over the app now uses one frame and one set of parts (`src/dialog.rs`, `src/kit.rs`; rules in `docs/design/design-system.md`, findings in `docs/design/dialogs-audit.md`): title with an optional caption, an icon **x** close button in the top right corner (the text "Close" pills and "Esc to close" lines are gone), a body that scrolls inside the window, and a pinned footer with the actions right-aligned (Cancel, then the main action; destructive ones in the danger colour; no more hard-coded reds). Windows have fixed sizes (Settings, Admin, Browse/Create/Archived channels, Direct Messages, Files, Threads, Saved, Pinned) or are as high as their content up to the window (confirmations, status, notifications, profile); Browse, Create and Archived channels are now one window of one size with underline tabs. Esc closes, a click outside closes unless edits would be lost (Notification preferences).
 - New parts: buttons (primary, secondary, danger, 32 high), labelled field with helper and error text, switch row, segmented control, search field with a clear button, underline tabs, list rows with hover and selected states, section headers, empty states and banners. The dim behind a dialog is darker in the dark theme (110 to 150 of 255). The "Mark N channels as read?" question uses the kit too.

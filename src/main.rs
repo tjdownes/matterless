@@ -437,6 +437,8 @@ struct App {
     /// The message being edited (post id, text so far), and the message waiting for a delete confirmation.
     editing: std::cell::RefCell<Option<(String, String, bool)>>,
     confirm_delete: Option<String>,
+    /// A post that was sent as burn-on-read but came back as a normal one: the banner above the box offers to delete it.
+    unburned: Option<String>,
     /// The emoji picker for a reaction: (post id, search text, needs focus).
     picker: Option<(PickFor, String, bool)>,
     /// The message search window (Ctrl/Cmd+Shift+F).
@@ -841,6 +843,7 @@ impl App {
             web: Default::default(),
             editing: Default::default(),
             confirm_delete: None,
+            unburned: None,
             picker: None,
             search: None,
             about: false,
@@ -1041,7 +1044,7 @@ impl App {
         (self.comp_remote, self.comp_sent, self.comp_due) = (None, None, None);
         self.announce = Default::default();
         (self.caps, self.send_opts) = Default::default();
-        (self.in_flight_opts, self.parked_opts, self.burns, self.act_busy, self.burned) = Default::default();
+        (self.in_flight_opts, self.parked_opts, self.burns, self.act_busy, self.burned, self.unburned) = Default::default();
         self.typing_sent = (String::new(), -100.0);
         self.jump = None;
         self.confirm_chan = None;
@@ -2155,6 +2158,9 @@ impl App {
         if self.confirm_delete.as_deref() == Some(id.as_str()) {
             self.confirm_delete = None;
         }
+        if self.unburned.as_deref() == Some(id.as_str()) {
+            self.unburned = None;
+        }
     }
 
     /// Messages whose time ran out are dropped, and a repaint is asked for the next one.
@@ -2928,7 +2934,12 @@ impl App {
                     }
                 }
                 Evt::Posted(p, send_id) => {
-                    self.in_flight_opts.remove(&send_id);
+                    if let Some((_, o, _)) = self.in_flight_opts.remove(&send_id)
+                        && let Some(warn) = priority::unapplied(&o, &p)
+                    {
+                        self.status = warn;
+                        self.unburned = (o.burn && !p.id.is_empty()).then(|| p.id.clone()); // a plain post that was meant to burn: offer to take it back
+                    }
                     self.on_posted(p, None);
                 }
                 Evt::PostedLive(p, kind) => self.on_posted(p, Some(kind)),
@@ -3963,6 +3974,17 @@ impl App {
             if !self.status.is_empty() {
                 ui.colored_label(if self.status.ends_with('…') { pal().muted } else { pal().error }, &self.status);
             }
+            if let Some(id) = self.unburned.clone() {
+                ui.horizontal(|ui| {
+                    ui.colored_label(pal().error, "The server did not apply burn-on-read: your last message is a normal message.");
+                    if kit::danger(ui, "Delete message", true) {
+                        self.confirm_delete = Some(id);
+                    }
+                    if kit::secondary(ui, "Dismiss", true) {
+                        self.unburned = None;
+                    }
+                });
+            }
             // a row that is always there (empty when nobody types), so the message list does not jump when someone starts or stops
             let who: Vec<String> = self.current.as_ref().and_then(|c| self.typing.get(c)).map_or_else(Vec::new, |list| list.iter().filter(|(_, t)| self.now - t < TYPING_SHOWN).map(|(u, _)| self.names.get(u).map_or_else(|| "Someone".to_string(), |n| clean_name(n))).collect());
             ui.label(RichText::new(if who.is_empty() { " ".to_string() } else { typing_line(&who.iter().map(String::as_str).collect::<Vec<_>>()) }).size(12.0).color(pal().faint));
@@ -4818,6 +4840,29 @@ mod tests {
         assert!(!blocked(&app), "an answer that never came stops blocking after 60 s");
         app.in_flight_opts.get_mut(&1).unwrap().2 = std::time::Instant::now();
         assert!(blocked(&app));
+    }
+
+    #[test]
+    fn a_burn_send_answered_as_a_normal_post_warns_and_offers_delete() {
+        let mut app = burn_app();
+        let burn = priority::SendOpts { channel: "c-engineering".into(), burn: true, ..Default::default() };
+        let plain: Post = serde_json::from_value(serde_json::json!({"id": "n1", "user_id": "u-tj", "channel_id": "c-engineering", "message": "secret"})).unwrap();
+        app.in_flight_opts.insert(7, ("c-engineering".into(), burn.clone(), std::time::Instant::now()));
+        app.events.send(Evt::Posted(plain, 7));
+        app.drain();
+        assert!(app.status.contains("did not apply burn-on-read"));
+        assert_eq!(app.unburned.as_deref(), Some("n1"));
+        // an honoured send says nothing
+        app.status.clear();
+        app.unburned = None;
+        app.in_flight_opts.insert(8, ("c-engineering".into(), burn, std::time::Instant::now()));
+        app.events.send(Evt::Posted(burn_post("n2", "u-tj", "x"), 8));
+        app.drain();
+        assert!(app.status.is_empty() && app.unburned.is_none());
+        // deleting the post clears the banner
+        app.unburned = Some("n1".into());
+        app.drop_post("n1".into(), String::new());
+        assert!(app.unburned.is_none());
     }
 
     #[test]
