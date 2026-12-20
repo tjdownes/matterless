@@ -17,6 +17,8 @@ jobs:
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           components: clippy
+      - name: No secrets in the tracked files
+        run: tools/check-secrets.sh --all
       - name: FFmpeg for the video helper
         run: brew install ffmpeg pkgconf
       - name: Tests
