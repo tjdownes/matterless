@@ -63,6 +63,7 @@ This protocol applies when ending a Beads implementation workflow. It is subordi
 These come from the user and override the generic Beads text above where they differ (for example: the user wants durable memory notes kept, and commits only when asked).
 
 - **Hostile review before every commit.** A fresh reviewer tries to break the diff (bugs, races, security, data loss, stale docs). Fix or defer real findings (as a bead with a reason) before committing.
+- **Project tenets: security, performance, integrity, concise code.** Every review and every build brief covers them: security, performance (per-frame cost, threads, memory, request volume), integrity (races, stale state, data loss) and simplicity (Ponytail: no complex code, nothing that could be deleted, small functions, reuse what exists, `shortcut:` comments for known limits). Run the Ponytail audit (`/ponytail-audit`) on the whole repo after each batch of merged features and before every release; file findings as beads (label `audit`), keep the reports in `docs/audits/`.
 - **Docs move with the code.** Update `README.md`, `docs/help.md` and `CHANGELOG.md` in the same commit as the change.
 - **Branches:** `main` = production, `next` = development and the primary branch. Work on `feat/<topic>` or `fix/<topic>` branches cut from `next`, merge back into `next`. Merge `next` into `main` only for a release, after a hostile review of the release diff.
 - **Keep git tidy.** Check `git worktree list` and `git branch` after each unit of work; delete merged or abandoned branches and worktrees.
