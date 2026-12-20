@@ -4,6 +4,14 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+### Added (search parity, spec 047)
+- Search window: matched words are highlighted in each result (case-insensitive, whole words, `word*` prefixes, safe for emoji, combining marks and `İ`); "Load more" pages through up to 200 results; `from:` and `in:` suggestions (people from the server, channels you are in; click or Tab); a hint line with the operators and a warning for a bad `on:`/`before:`/`after:` date; the toggle "Include other teams and archived channels" (`POST /posts/search` with `include_deleted_channels`).
+- The last 10 searches are remembered (config file, `recent_searches`, plain text, 256 characters each) and shown as chips when the box is empty, with Clear.
+- New module `src/searchq.rs` (pure logic with unit tests). Searches now run on their own thread, send the time zone offset (so `on:`/`before:`/`after:` match local days), and "Load more" always continues the search that produced the results. Recent searches are cleared at sign-out and for a different server or user.
+### Added (message formatting parity, spec 048)
+- Long messages (over 700 characters or 15 lines) fold behind **Show more** / **Show less**; the state lasts for the session.
+- Quotes or lists nested more than 12 deep, and tables over 300 cells or 20 columns, are shown as plain code text instead of being laid out, so a hostile message cannot freeze the window. Tables, task lists, strikethrough and code blocks with a Copy button were already drawn by the viewer; they now have tests. No new dependency (syntax highlighting stays the viewer's built-in one).
+
 ### Added (drafts, mentions, hostile text)
 - Drafts: what you typed in a channel's or thread's message box is kept per channel and thread when you switch, and across restarts (settings file, owner-only; at most 50, 16,000 characters each, oldest dropped; only for the same server and account; deleted by Sign out). A channel with a draft shows **Draft** in the sidebar. Principle II/III of the constitution now says so (1.3.0).
 - `@name` (known people, `@channel`, `@all`, `@here`; yours in bold) and `~channel` (channels you are in) in messages are drawn as links; clicking a name opens the person's card, a channel opens it. Code, links, images and HTML are never touched.

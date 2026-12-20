@@ -22,9 +22,15 @@ pub struct Config {
     pub last_team: String,
     #[serde(default)]
     pub last_channels: std::collections::HashMap<String, String>,
-    /// Unsent message text, so a draft survives a channel switch and a restart (spec 046). Private to the signed-in user (see `Drafts`).
+    /// Unsent message text, so a draft survives a channel switch and a restart (spec 049). Private to the signed-in user (see `Drafts`).
     #[serde(default)]
     pub drafts: Drafts,
+    /// The last searches typed in the search window (cleaned and bounded when loaded).
+    #[serde(default)]
+    pub recent_searches: Vec<String>,
+    /// Whose searches those are (server and user id); for anyone else the list is dropped.
+    #[serde(default)]
+    pub recent_owner: String,
     #[serde(default, deserialize_with = "crate::settings::lenient")]
     pub settings: crate::settings::Settings,
 }
@@ -132,7 +138,7 @@ fn yes() -> bool {
 
 impl Default for Config {
     fn default() -> Self {
-        Self { server: String::new(), username: String::new(), stay_signed_in: true, notifications: true, token_login: false, last_team: String::new(), last_channels: Default::default(), settings: Default::default(), drafts: Drafts::default() }
+        Self { server: String::new(), username: String::new(), stay_signed_in: true, notifications: true, token_login: false, last_team: String::new(), last_channels: Default::default(), recent_searches: Vec::new(), recent_owner: String::new(), settings: Default::default(), drafts: Drafts::default() }
     }
 }
 
@@ -415,7 +421,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("matterless-test-{}", std::process::id()));
         let file = dir.join("nested").join("config.json");
         assert_eq!(Config::load_from(&file), Config::default()); // missing file
-        let c = Config { server: "https://chat.example.com".into(), username: "tj".into(), stay_signed_in: false, notifications: false, token_login: true, last_team: "t1".into(), last_channels: [("t1".to_string(), "c1".to_string())].into(), settings: crate::settings::Settings { theme: crate::settings::Theme::Light, sound: true, ..Default::default() }, drafts: Drafts { owner: "https://chat.example.com\nu1".into(), items: vec![Draft { key: "c:c1".into(), text: "half a thought\nsecond line".into(), at: 1_700_000_000 }], ..Default::default() } };
+        let c = Config { server: "https://chat.example.com".into(), username: "tj".into(), stay_signed_in: false, notifications: false, token_login: true, last_team: "t1".into(), last_channels: [("t1".to_string(), "c1".to_string())].into(), recent_searches: vec!["from:ann hi".into()], recent_owner: "s|u".into(), settings: crate::settings::Settings { theme: crate::settings::Theme::Light, sound: true, ..Default::default() }, drafts: Drafts { owner: "https://chat.example.com\nu1".into(), items: vec![Draft { key: "c:c1".into(), text: "half a thought\nsecond line".into(), at: 1_700_000_000 }], ..Default::default() } };
         c.save_to(&file).unwrap();
         assert_eq!(Config::load_from(&file), c);
         // a config written before notifications existed still loads, with alerts on

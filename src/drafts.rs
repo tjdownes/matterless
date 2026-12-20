@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 TJ Downes
 
-//! Drafts that survive a channel switch and a restart (spec 046). The storage rules (bounds, owner) are in `store::Drafts`, with tests; this
+//! Drafts that survive a channel switch and a restart (spec 049). The storage rules (bounds, owner) are in `store::Drafts`, with tests; this
 //! is the app side. The live text stays where it always was (`App::draft`, `drafts`, a thread's `draft`, `thread_drafts`): once a frame the
 //! saved copy is brought in line with it, and the settings file is written by the same throttled path as the remembered channel.
 //! (This module is a child of the crate root, so it can reach `App`'s private fields.)
