@@ -575,6 +575,8 @@ struct App {
     anchor: rowcache::Anchor,
     /// The channel list ended last frame at its bottom (a cold list then lays out its newest rows first).
     list_at_bottom: bool,
+    /// Frames spent scrolling to the unread line.
+    seek: u8,
     /// The one post that just arrived at the bottom, for its fade-in (`motion::Fresh`).
     fresh: motion::Fresh,
     /// Live connection attempts in a row that failed; the banner shows from `desktop::FAILS_BEFORE_BANNER` on.
@@ -939,6 +941,7 @@ impl App {
             thread_heights: Default::default(),
             anchor: Default::default(),
             list_at_bottom: true,
+            seek: 0,
             fresh: motion::Fresh::default(),
             ws_fails: 0,
             announce: Default::default(),
@@ -3870,7 +3873,7 @@ impl App {
                         let margin = if th_heights.begin(ui.available_width(), keep_all) { rowcache::MARGIN_RESIZING } else { rowcache::MARGIN };
                         for p in visible() {
                             let row_top = ui.cursor().top();
-                            if let Some(h) = th_heights.gap(&p.id, row_top, clip, margin, || rowcache::estimate(p, width)) {
+                            if let Some(h) = th_heights.gap(&p.id, row_top, clip, margin, || rowcache::raw(p, prev, width)) {
                                 ui.allocate_space(vec2(1.0, (h - ui.spacing().item_spacing.y).max(0.0))); // allocate_space adds item spacing itself
                                 prev = Some(p);
                                 continue;
@@ -4206,11 +4209,16 @@ impl App {
             // Switching channel fades the list in (opacity only: no layout moves, so the unread jump and stick-to-bottom are untouched).
             ui.multiply_opacity(motion::enter(ui.ctx(), egui::Id::NULL.with("m_chan"), motion::key(&(&self.current, !self.posts.is_empty())), motion::SWITCH));
             let mut area = egui::ScrollArea::vertical().id_salt("channel_scroll").stick_to_bottom(true).auto_shrink(false);
+            if self.unread_state.scroll && line_at.is_some() {
+                ui.multiply_opacity(0.0); // the list is not shown while it searches for the unread line (a few frames): it would jump about
+            }
             if let Some(y) = self.anchor.fix.take() {
                 area = area.vertical_scroll_offset(y); // rows above the first visible one were re-measured last frame: put it back
             }
-            let (mut shift, mut jumped) = (0.0f32, false);
+            let (mut shift, mut jumped, mut comp) = (0.0f32, false, 0.0f32);
+            let mut line_at_y: Option<(f32, f32)> = None; // (where the unread line was drawn, where the content starts), to scroll there
             let scroll = area.show(ui, |ui| {
+                let origin = ui.cursor().top();
                 if self.more_history {
                     ui.vertical_centered(|ui| {
                         if self.loading_older.is_some() {
@@ -4227,26 +4235,42 @@ impl App {
                 let mut clip = ui.clip_rect();
                 let width = ui.available_width();
                 // A cold list that sticks to the bottom (a channel just opened) starts from its newest rows, with the rest estimated.
-                if self.row_heights.is_empty() && self.list_at_bottom {
+                let cold = self.row_heights.is_empty() && self.list_at_bottom;
+                if cold {
                     clip = rowcache::bottom_window(clip, ui.cursor().top(), shown.iter().copied(), width);
+                    ui.ctx().request_repaint(); // this frame was laid out before the scroll area went to the bottom: the next one follows at once
                 }
                 // A width change keeps the old heights as estimates: only rows near the view are measured again (see `rowcache`).
                 let keep_all = shown.len() < a11y::KEEP_ALL_ROWS && a11y::tree_on(ui.ctx());
                 let margin = if self.row_heights.begin(ui.available_width(), keep_all) { rowcache::MARGIN_RESIZING } else { rowcache::MARGIN };
                 let content_top = ui.cursor().top();
+                #[cfg(test)]
+                ui.ctx().data_mut(|d| d.remove::<Vec<(String, f32)>>(egui::Id::NULL.with("t_rows"))); // one pass's rows only
                 let mut first_visible: Option<(String, f32)> = None;
                 let scroll_to = self.jump.as_ref().and_then(|j| j.scroll(self.now));
                 let ids = (shown.last().map(|p| p.id.as_str()), shown.len().checked_sub(2).map(|i| shown[i].id.as_str()));
                 self.fresh.see(self.current.as_deref().unwrap_or(""), ids.0, ids.1, ui.input(|i| i.time));
+                // Rows above the view that were estimated and are now measured change the height of everything below them. The change is taken
+                // out of the space before the first row in view, so nothing on screen moves this frame, and the scroll offset follows next frame.
+                let wanted_jump = scroll_to.is_some() || self.unread_state.scroll;
+                let steady = !cold && !self.list_at_bottom && !wanted_jump;
+                let (mut drift, mut passed) = (0.0f32, false);
                 for (n, p) in shown.iter().copied().enumerate() {
-                    let row_top = ui.cursor().top();
-                    if let Some(d) = self.anchor.shift(&p.id, row_top - content_top) {
+                    let mut row_top = ui.cursor().top();
+                    let old = self.row_heights.height(&p.id, || rowcache::raw(p, prev, width));
+                    if steady && !passed && row_top + old > clip.top() {
+                        passed = true;
+                        if drift != 0.0 {
+                            ui.add_space(-drift);
+                            (comp, row_top) = (drift, ui.cursor().top());
+                        }
+                    }
+                    if let Some(d) = self.anchor.shift(&p.id, row_top - content_top + comp) {
                         shift = d;
                     }
                     let wanted = scroll_to == Some(p.id.as_str()) || (line_at == Some(n) && self.unread_state.scroll); // a jump needs its row drawn
-                    if !wanted
-                        && let Some(h) = self.row_heights.gap(&p.id, row_top, clip, margin, || rowcache::estimate(p, width))
-                    {
+                    if !wanted && self.row_heights.culled(old, row_top, clip, margin) {
+                        let h = old;
                         ui.allocate_space(vec2(1.0, (h - ui.spacing().item_spacing.y).max(0.0))); // allocate_space adds item spacing itself
                         prev = Some(p);
                         continue;
@@ -4259,10 +4283,14 @@ impl App {
                         ui.add_space(8.0);
                     }
                     if line_at == Some(n) {
-                        if std::mem::take(&mut self.unread_state.scroll) {
-                            jumped = true;
-                            ui.scroll_to_cursor(Some(egui::Align::TOP)); // the channel opened with unread messages: start at the first one
+                        if self.unread_state.scroll {
+                            // the channel opened with unread messages: start at the first one. Asked again each frame until the line is at the top
+                            // (see below): rows above it are measured on the way and move it.
+                            (jumped, line_at_y) = (true, Some((ui.cursor().top(), origin)));
+                            ui.scroll_to_cursor_animation(Some(egui::Align::TOP), egui::style::ScrollAnimation::none());
                         }
+                        #[cfg(test)]
+                        ui.ctx().data_mut(|d| d.insert_temp(egui::Id::NULL.with("t_line"), ui.cursor().top())); // the unread-line test reads it
                         new_messages_line(ui);
                         ui.add_space(4.0);
                     }
@@ -4274,9 +4302,14 @@ impl App {
                     ui.set_opacity(open);
                     ui.add_space(self.settings.density.gap(grouped, 14.0));
                     let h = ui.cursor().top() - row_top;
+                    #[cfg(test)]
+                    ui.ctx().data_mut(|d| d.get_temp_mut_or_default::<Vec<(String, f32)>>(egui::Id::NULL.with("t_rows")).push((p.id.clone(), row_top))); // the scroll-jolt test reads it
                     self.row_heights.insert(p.id.clone(), h);
+                    if steady && !passed {
+                        drift += h - old;
+                    }
                     if first_visible.is_none() && row_top + h > clip.top() {
-                        first_visible = Some((p.id.clone(), row_top - content_top));
+                        first_visible = Some((p.id.clone(), row_top - content_top + comp));
                     }
                     if scroll_to == Some(p.id.as_str()) {
                         jumped = true;
@@ -4298,6 +4331,19 @@ impl App {
             // with a "New messages" line, a way back down once the list is not at the bottom
             let at_bottom = scroll.state.unclamped_offset().y + scroll.inner_rect.height() >= scroll.content_size.y - 8.0;
             self.list_at_bottom = at_bottom;
+            if let Some((y, origin)) = line_at_y {
+                // done when the line was drawn at the top (egui leaves it 4 points below), is too near the end of the list to get there, or after
+                // 30 tries
+                self.seek += 1;
+                if (-1.0..=6.0).contains(&(y - scroll.inner_rect.top())) || (y - origin) + scroll.inner_rect.height() >= scroll.content_size.y || self.seek > 30 {
+                    (self.unread_state.scroll, self.seek) = (false, 0);
+                } else {
+                    ui.ctx().request_repaint();
+                }
+            }
+            if shift == 0.0 {
+                shift = comp; // no anchor row to compare (just after a jump): the measured rows above are the whole change
+            }
             if shift.abs() > 0.5 && !at_bottom && !jumped {
                 self.anchor.fix = Some((scroll.state.unclamped_offset().y + shift).max(0.0));
                 ui.ctx().request_repaint();
