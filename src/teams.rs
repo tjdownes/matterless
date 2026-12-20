@@ -452,27 +452,24 @@ impl App {
     pub fn team_confirm_ui(&mut self, ui: &mut egui::Ui) {
         let Some(mut c) = self.confirm_team.take() else { return };
         let (mut go, mut cancel) = (false, false);
-        let resp = crate::motion::modal(ui.ctx(), ui.make_persistent_id("confirm_team"))
-            .frame(egui::Frame::new().fill(pal().panel).stroke(Stroke::new(1.0, pal().border)).corner_radius(12).inner_margin(Margin::same(16)))
-            .show(ui.ctx(), |ui| {
-                ui.set_width(420.0);
-                ui.label(RichText::new(format!("Leave the team {}?", c.name)).strong().size(16.0));
-                ui.label(RichText::new("You lose access to all of its channels and their messages, and leave every channel in it. Your messages stay. You can come back only if the team is open or someone invites you.").color(pal().muted));
+        let out = crate::dialog::Dialog::new("confirm_team", &format!("Leave the team {}?", c.name)).actions().show(ui, |ui, dlg| {
+            dlg.body(ui, |ui, _| {
+                ui.label(crate::kit::muted("You lose access to all of its channels and their messages, and leave every channel in it. Your messages stay. You can come back only if the team is open or someone invites you."));
                 if !c.error.is_empty() {
-                    ui.colored_label(pal().error, &c.error);
+                    crate::kit::banner(ui, crate::kit::Tone::Error, &c.error);
                 }
-                ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    cancel = ui.button("Cancel").clicked();
-                    go = ui.add_enabled(!c.busy, egui::Button::new(RichText::new("Leave team").color(pal().on_badge).strong()).fill(pal().badge_bg)).clicked();
-                });
             });
+            dlg.footer(ui, |ui| {
+                go = crate::kit::danger(ui, "Leave team", !c.busy);
+                cancel = crate::kit::secondary(ui, "Cancel", true);
+            });
+        });
         if go {
             (c.busy, c.error) = (true, String::new());
             let user = self.my_id().to_string();
             self.cmd(Cmd::LeaveTeam { team: c.id.clone(), user });
         }
-        if !cancel && !resp.should_close() {
+        if !cancel && !out.close {
             self.confirm_team = Some(c);
         }
     }

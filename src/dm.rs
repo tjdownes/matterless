@@ -234,17 +234,9 @@ impl App {
                 pick = Some(d.sel);
             }
         }
-        let resp = crate::motion::modal(ui.ctx(), ui.make_persistent_id("dm-dialog"))
-            .frame(egui::Frame::new().fill(pal().panel).stroke(Stroke::new(1.0, pal().border_strong)).corner_radius(12).inner_margin(Margin::same(14)))
-            .show(ui.ctx(), |ui| {
-                ui.set_width(480.0);
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("Direct Messages").size(17.0).strong());
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.label(RichText::new(format!("{} of {PICK_MAX}", d.chosen.len())).size(12.0).color(pal().faint));
-                    });
-                });
-                ui.add_space(6.0);
+        let sub = format!("{} of {PICK_MAX} people picked", d.chosen.len());
+        let resp = crate::dialog::Dialog::new("dm-dialog", "Direct Messages").subtitle(&sub).size(crate::dialog::Size::Medium).height(520.0).actions().show(ui, |ui, dlg| {
+            dlg.body(ui, |ui, _| {
                 if !d.chosen.is_empty() {
                     ui.horizontal_wrapped(|ui| {
                         for (n, u) in d.chosen.iter().enumerate() {
@@ -257,10 +249,8 @@ impl App {
                             }
                         }
                     });
-                    ui.add_space(4.0);
                 }
-                let r = ui.add(egui::TextEdit::singleline(&mut d.query).char_limit(QUERY_MAX).desired_width(f32::INFINITY).hint_text("Search for people"));
-                r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, "Search for people"));
+                let r = crate::kit::search_field(ui, ui.make_persistent_id("dm-q"), &mut d.query, "Search for people", QUERY_MAX);
                 if r.changed() {
                     d.changed_at = now;
                     d.sel = 0;
@@ -270,14 +260,13 @@ impl App {
                 }
                 let left = PICK_MAX - d.chosen.len();
                 let hint = if left == 0 { format!("You have picked {PICK_MAX} people: that is the most a group message holds.") } else { format!("Up/Down to browse, Enter to select. You can add {left} more {}.", if left == 1 { "person" } else { "people" }) };
-                ui.label(RichText::new(hint).size(12.0).color(pal().faint));
-                ui.add_space(4.0);
+                ui.label(crate::kit::caption(&hint));
                 let mut empty_text = None;
                 if q.is_empty() {
                     if rows.is_empty() {
                         empty_text = Some("No recent conversations. Search for someone above.".to_string());
                     } else {
-                        ui.label(RichText::new("RECENT").size(11.0).color(pal().faint));
+                        crate::kit::section_header(ui, "Recent");
                     }
                 } else if q.chars().count() < 2 {
                     empty_text = Some("Type at least 2 characters.".into());
@@ -297,9 +286,9 @@ impl App {
                 };
                 crate::a11y::announce(ui, &said);
                 if let Some(t) = empty_text {
-                    ui.label(RichText::new(t).color(pal().faint));
+                    ui.label(crate::kit::muted(&t));
                 }
-                egui::ScrollArea::vertical().max_height(300.0).auto_shrink([false, true]).show(ui, |ui| {
+                egui::ScrollArea::vertical().max_height(ui.available_height().max(120.0)).auto_shrink([false, true]).show(ui, |ui| {
                     for (n, row) in rows.iter().enumerate() {
                         let rid = match row { Recent::Person(u) => u.id.as_str(), Recent::Group { id, .. } => id.as_str() };
                         ui.push_id(rid, |ui| {
@@ -356,21 +345,15 @@ impl App {
                     }
                 });
                 if !d.error.is_empty() {
-                    ui.add_space(4.0);
-                    ui.colored_label(pal().error, &d.error);
+                    crate::kit::banner(ui, crate::kit::Tone::Error, &d.error);
                 }
-                ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("Esc to close").size(12.0).color(pal().faint));
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let text = if d.busy { "Opening…" } else { "Go" };
-                        let b = egui::Button::new(RichText::new(text).color(pal().on_accent).strong()).fill(pal().accent);
-                        if ui.add_enabled(!d.chosen.is_empty() && !d.busy, b).clicked() {
-                            go = true;
-                        }
-                    });
-                });
             });
+            dlg.footer(ui, |ui| {
+                if crate::kit::primary(ui, if d.busy { "Opening…" } else { "Go" }, !d.chosen.is_empty() && !d.busy) {
+                    go = true;
+                }
+            });
+        });
         if let Some(n) = remove {
             d.chosen.remove(n);
             d.error.clear();
@@ -396,7 +379,7 @@ impl App {
             self.cmd(Cmd::DmOpen { ids: d.chosen.iter().map(|u| u.id.clone()).collect(), seq: d.win });
         }
         (d.base, d.has_dm) = (base, has_dm);
-        if !resp.should_close() {
+        if !resp.close {
             self.dm = Some(d);
         }
     }

@@ -60,13 +60,9 @@ impl App {
         let Some((shown, dest)) = self.link_ask.clone() else { return };
         let mut decision = None;
         let site = url::Url::parse(&dest).ok().and_then(|u| u.host_str().map(str::to_string)).unwrap_or_default();
-        let resp = crate::motion::modal(ui.ctx(), ui.make_persistent_id("confirm_link"))
-            .frame(egui::Frame::new().fill(pal().panel).stroke(Stroke::new(1.0, pal().border)).corner_radius(12).inner_margin(Margin::same(16)))
-            .show(ui.ctx(), |ui| {
-                ui.set_max_width(460.0);
-                let from_command = shown == COMMAND_ASK;
-                ui.label(RichText::new(if from_command { COMMAND_ASK } else { "This link goes somewhere else than it says" }).strong().size(16.0));
-                ui.add_space(6.0);
+        let from_command = shown == COMMAND_ASK;
+        let out = crate::dialog::Dialog::new("confirm_link", if from_command { COMMAND_ASK } else { "This link goes somewhere else than it says" }).actions().show(ui, |ui, dlg| {
+            dlg.body(ui, |ui, _| {
                 if !from_command {
                     ui.label(RichText::new("The link shows:").color(pal().muted));
                     ui.label(RichText::new(clean_to(&shown, 120)).color(pal().body));
@@ -75,16 +71,16 @@ impl App {
                 ui.label(RichText::new(if from_command { "It would open this site in your browser:" } else { "But it opens this site:" }).color(pal().muted));
                 ui.label(RichText::new(clean_to(&site, 120)).strong().color(pal().warn_text));
                 ui.add(egui::Label::new(RichText::new(clean_to(&dest, 400)).size(12.0).color(pal().faint)).wrap());
-                ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    if ui.button("Cancel").clicked() {
-                        decision = Some(false);
-                    }
-                    if ui.add(egui::Button::new(RichText::new("Open anyway").strong())).clicked() {
-                        decision = Some(true);
-                    }
-                });
             });
+            dlg.footer(ui, |ui| {
+                if crate::kit::danger(ui, "Open anyway", true) {
+                    decision = Some(true);
+                }
+                if crate::kit::secondary(ui, "Cancel", true) {
+                    decision = Some(false);
+                }
+            });
+        });
         match decision {
             Some(true) => {
                 ui.ctx().open_url(egui::OpenUrl::new_tab(dest.clone())); // `guard_links` lets this one through, then the usual filter checks it
@@ -92,7 +88,7 @@ impl App {
                 self.link_ask = None;
             }
             Some(false) => self.link_ask = None,
-            None if resp.should_close() => self.link_ask = None,
+            None if out.close => self.link_ask = None,
             None => {}
         }
     }

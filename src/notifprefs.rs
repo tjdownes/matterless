@@ -152,61 +152,52 @@ impl App {
         let busy = !self.can_save(&d.id);
         let global = level_name(self.notif.prefs.desktop());
         let mut decision = None;
-        crate::motion::modal(ui.ctx(), ui.make_persistent_id("notif_dialog"))
-            .frame(egui::Frame::new().fill(pal().panel).stroke(Stroke::new(1.0, pal().border)).corner_radius(12).inner_margin(Margin::same(16)))
-            .show(ui.ctx(), |ui| {
-                ui.set_width(340.0);
-                ui.label(RichText::new("Notification preferences").strong().size(16.0));
-                ui.label(RichText::new(&d.name).color(pal().muted));
-                ui.add_space(8.0);
+        let ignore_now = |p: &ChannelProps| match p.ignore {
+            Ignore::On => true,
+            Ignore::Off => false,
+            Ignore::Default => p.mark_mentions_only,
+        };
+        let out = crate::dialog::Dialog::new("notif_dialog", "Notification preferences").subtitle(&d.name).keep_on_backdrop().actions().show(ui, |ui, dlg| {
+            dlg.body(ui, |ui, _| {
                 if d.loading {
                     match &d.error {
-                        Some(e) => ui.colored_label(pal().error_dialog, e),
-                        None => ui.label(RichText::new("Loading…").color(pal().muted)),
+                        Some(e) => crate::kit::banner(ui, crate::kit::Tone::Error, e),
+                        None => drop(ui.label(crate::kit::muted("Loading…"))),
                     };
-                    ui.add_space(8.0);
-                    if ui.button("Close").clicked() {
-                        decision = Some(false);
-                    }
                     return;
                 }
                 if busy {
-                    ui.label(RichText::new("Another change to this channel is still being saved.").color(pal().muted));
+                    crate::kit::banner(ui, crate::kit::Tone::Info, "Another change to this channel is still being saved.");
                 }
-                ui.label(RichText::new("Desktop notifications").strong());
+                crate::kit::section_header(ui, "Desktop notifications");
                 for l in [Level::Default, Level::All, Level::Mention, Level::Nothing] {
                     let text = if l == Level::Default { format!("Default ({global})") } else { level_name(l).to_string() };
                     ui.radio_value(&mut d.draft.desktop, l, text);
                 }
-                ui.add_space(8.0);
-                ui.label(RichText::new("Mark the channel unread for").strong());
-                ui.radio_value(&mut d.draft.mark_mentions_only, false, "All new messages");
-                ui.radio_value(&mut d.draft.mark_mentions_only, true, "Only mentions (muted)");
-                ui.add_space(8.0);
-                let mut ignore = match d.draft.ignore {
-                    Ignore::On => true,
-                    Ignore::Off => false,
-                    Ignore::Default => d.draft.mark_mentions_only,
-                };
-                if ui.checkbox(&mut ignore, "Ignore @channel, @here and @all").changed() {
+                crate::kit::section_header(ui, "Mark the channel unread for");
+                crate::kit::segmented(ui, &mut d.draft.mark_mentions_only, &[(false, "All new messages"), (true, "Only mentions (muted)")]);
+                let mut ignore = ignore_now(&d.draft);
+                if crate::kit::switch_row(ui, "Ignore @channel, @here and @all", "", &mut ignore).changed() {
                     d.draft.ignore = if ignore { Ignore::On } else { Ignore::Off };
                 }
-                ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    if ui.button("Close").on_hover_text("Close without saving").clicked() {
-                        decision = Some(false);
-                    }
-                    if ui.add_enabled(!busy, egui::Button::new(RichText::new("Save").color(pal().on_accent).strong()).fill(pal().accent)).clicked() {
-                        decision = Some(true);
-                    }
-                });
             });
+            dlg.footer(ui, |ui| {
+                if !d.loading && crate::kit::primary(ui, "Save", !busy) {
+                    decision = Some(true);
+                }
+                if crate::kit::secondary(ui, "Cancel", true) {
+                    decision = Some(false);
+                }
+            });
+        });
+        if out.close {
+            decision = Some(false);
+        }
         match decision {
             Some(true) if !self.can_save(&d.id) => self.notif.dialog = Some(d), // keep the edits
             Some(true) => self.save_notif(d.id, d.orig, d.draft),
             Some(false) => {}
-            // a click outside does not close it (unsaved edits would be lost); Esc and Close do
-            None if ui.input(|i| i.key_pressed(egui::Key::Escape)) => {}
+            // a click outside does not close it (unsaved edits would be lost); Esc, Cancel and the close button do
             None => self.notif.dialog = Some(d),
         }
     }

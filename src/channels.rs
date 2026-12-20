@@ -405,20 +405,11 @@ impl App {
         let mut join_id = String::new();
         let mut to_dm = false;
         let (mut ask_restore, mut cancel_restore) = (None::<String>, false);
-        let resp = crate::motion::modal(ui.ctx(), ui.make_persistent_id("chans"))
-            .frame(egui::Frame::new().fill(pal().panel).stroke(Stroke::new(1.0, pal().border_strong)).corner_radius(12).inner_margin(Margin::same(12)))
-            .show(ui.ctx(), |ui| {
-                ui.set_width(560.0);
+        let display = d.name.trim().to_string();
+        let resp = crate::dialog::Dialog::new("chans", "Channels").size(crate::dialog::Size::Medium).height(520.0).actions().show(ui, |ui, dlg| {
+            dlg.body(ui, |ui, _| {
                 let before = d.mode;
-                ui.horizontal(|ui| {
-                    ui.selectable_value(&mut d.mode, Mode::Browse, "Browse channels");
-                    ui.selectable_value(&mut d.mode, Mode::Create, "Create a channel");
-                    ui.selectable_value(&mut d.mode, Mode::Archived, "Archived channels");
-                    // the old "New group message" tab: people are picked in the Direct Messages window now
-                    if ui.selectable_label(false, "Direct messages…").clicked() {
-                        to_dm = true;
-                    }
-                });
+                crate::kit::tabs(ui, &mut d.mode, &[(Mode::Browse, "Browse"), (Mode::Create, "Create"), (Mode::Archived, "Archived")]);
                 if d.mode != before {
                     (d.focus, d.error) = (true, String::new());
                     if matches!(d.list, Some(Err(_))) {
@@ -427,114 +418,107 @@ impl App {
                     (d.arch_asked, d.arch) = (String::new(), None); // the archived list is asked again each time its tab is shown
                     d.confirm_restore = None;
                 }
-                ui.separator();
                 let focus = std::mem::take(&mut d.focus);
+                let list_h = (ui.available_height() - 44.0).max(80.0);
                 match d.mode {
                     Mode::Browse => {
-                        let r = ui.add(egui::TextEdit::singleline(&mut d.query).char_limit(100).desired_width(f32::INFINITY).hint_text("Filter public channels you have not joined…"));
+                        let r = crate::kit::search_field(ui, ui.make_persistent_id("chans-q"), &mut d.query, "Filter public channels you have not joined", 100);
                         if r.changed() {
                             d.changed_at = now;
                         }
                         if focus {
                             r.request_focus();
                         }
-                        ui.add_space(6.0);
                         match &d.list {
-                            None => {
-                                ui.label(RichText::new("Loading…").color(pal().faint));
-                            }
-                            Some(Err(e)) => {
-                                ui.label(RichText::new(format!("Could not list channels: {e}")).color(pal().error_soft));
-                            }
+                            None => drop(ui.label(crate::kit::muted("Loading…"))),
+                            Some(Err(e)) => crate::kit::banner(ui, crate::kit::Tone::Error, &format!("Could not list channels: {e}")),
                             Some(Ok(rows)) => {
                                 let rows: Vec<&ChanRow> = rows.iter().filter(|r| !joined.contains(r.id.as_str())).collect();
                                 if rows.is_empty() {
-                                    ui.label(RichText::new("No channels to join").color(pal().faint));
+                                    crate::kit::empty_state(ui, Icon::Compass, "No channels to join");
                                 }
-                                egui::ScrollArea::vertical().max_height(320.0).auto_shrink([false, true]).show(ui, |ui| {
+                                egui::ScrollArea::vertical().max_height(list_h).auto_shrink([false, true]).show(ui, |ui| {
                                     for r in rows {
-                                        ui.horizontal(|ui| {
+                                        crate::kit::list_row(ui, 44.0, false, |ui| {
                                             ui.vertical(|ui| {
-                                                ui.set_width(430.0);
-                                                ui.label(RichText::new(format!("# {}", r.title)).strong().color(pal().text));
+                                                ui.spacing_mut().item_spacing.y = 0.0;
+                                                ui.add(egui::Label::new(RichText::new(format!("# {}", r.title)).strong().color(pal().text)).truncate());
                                                 if !r.purpose.is_empty() {
-                                                    ui.label(RichText::new(&r.purpose).size(12.0).color(pal().faint));
+                                                    ui.add(egui::Label::new(crate::kit::caption(&r.purpose)).truncate());
                                                 }
                                             });
-                                            if ui.add_enabled(!d.busy, egui::Button::new("Join")).clicked() {
-                                                (act, join_id) = (Some(ChanAct::Join), r.id.clone());
-                                            }
+                                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                                if crate::kit::secondary(ui, "Join", !d.busy) {
+                                                    (act, join_id) = (Some(ChanAct::Join), r.id.clone());
+                                                }
+                                            });
                                         });
-                                        ui.separator();
                                     }
                                 });
                                 if d.asked.1.is_empty() && d.list.as_ref().is_some_and(|l| l.as_ref().is_ok_and(|l| l.len() >= BROWSE_MAX)) {
-                                    ui.label(RichText::new(format!("Only the first {BROWSE_MAX} channels are listed: use the filter to search them all.")).size(12.0).color(pal().faint));
+                                    ui.label(crate::kit::caption(&format!("Only the first {BROWSE_MAX} channels are listed: use the filter to search them all.")));
                                 }
                             }
                         }
                     }
                     Mode::Archived => {
-                        ui.label(RichText::new("Archived channels you are allowed to see. Restoring one needs permission; if the server refuses, its reason is shown.").size(12.0).color(pal().faint));
+                        ui.label(crate::kit::caption("Archived channels you are allowed to see. Restoring one needs permission; if the server refuses, its reason is shown."));
                         match &d.arch {
-                            None => drop(ui.label(RichText::new("Loading…").color(pal().faint))),
-                            Some(Err(e)) => drop(ui.label(RichText::new(format!("Could not list archived channels: {e}")).color(pal().error_soft))),
-                            Some(Ok(rows)) if rows.is_empty() => drop(ui.label(RichText::new("No archived channels").color(pal().faint))),
+                            None => drop(ui.label(crate::kit::muted("Loading…"))),
+                            Some(Err(e)) => crate::kit::banner(ui, crate::kit::Tone::Error, &format!("Could not list archived channels: {e}")),
+                            Some(Ok(rows)) if rows.is_empty() => crate::kit::empty_state(ui, Icon::Archive, "No archived channels"),
                             Some(Ok(rows)) => {
-                                egui::ScrollArea::vertical().max_height(320.0).auto_shrink([false, true]).show(ui, |ui| {
+                                egui::ScrollArea::vertical().max_height(list_h).auto_shrink([false, true]).show(ui, |ui| {
                                     for r in rows {
-                                        ui.horizontal(|ui| {
+                                        let asking = d.confirm_restore.as_deref() == Some(r.id.as_str());
+                                        crate::kit::list_row(ui, 44.0, false, |ui| {
+                                            ui.add(egui::Label::new(RichText::new(format!("{} {}", if r.private { "🔒" } else { "#" }, r.title)).strong().color(pal().text)).truncate());
                                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                                if d.confirm_restore.as_deref() == Some(r.id.as_str()) {
-                                                    if ui.button("Cancel").clicked() {
-                                                        cancel_restore = true;
-                                                    }
-                                                    if ui.add_enabled(!d.busy, egui::Button::new(RichText::new("Restore").color(pal().on_accent).strong()).fill(pal().accent)).clicked() {
+                                                if asking {
+                                                    if crate::kit::primary(ui, "Restore", !d.busy) {
                                                         (act, join_id) = (Some(ChanAct::Restore), r.id.clone());
                                                     }
-                                                } else if ui.add_enabled(!d.busy, egui::Button::new("Restore…")).clicked() {
+                                                    cancel_restore |= crate::kit::secondary(ui, "Cancel", true);
+                                                } else if crate::kit::secondary(ui, "Restore…", !d.busy) {
                                                     ask_restore = Some(r.id.clone());
                                                 }
-                                                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                                                    ui.add(egui::Label::new(RichText::new(format!("{} {}", if r.private { "🔒" } else { "#" }, r.title)).strong().color(pal().text)).truncate());
-                                                });
                                             });
                                         });
-                                        if d.confirm_restore.as_deref() == Some(r.id.as_str()) {
-                                            ui.label(RichText::new(format!("Restore the {} channel # {} (web name {})? It becomes active again for its members.", if r.private { "private" } else { "public" }, r.title, r.name)).size(12.5).color(pal().muted));
+                                        if asking {
+                                            ui.label(crate::kit::caption(&format!("Restore the {} channel # {} (web name {})? It becomes active again for its members.", if r.private { "private" } else { "public" }, r.title, r.name)));
                                         }
-                                        ui.separator();
                                     }
                                 });
                             }
                         }
                     }
                     Mode::Create => {
-                        let r = ui.add(egui::TextEdit::singleline(&mut d.name).char_limit(64).desired_width(f32::INFINITY).hint_text("Channel name"));
-                        if focus {
-                            r.request_focus();
-                        }
-                        ui.add(egui::TextEdit::multiline(&mut d.purpose).char_limit(250).desired_rows(2).desired_width(f32::INFINITY).hint_text("Purpose (optional)"));
-                        ui.checkbox(&mut d.private, "Private: only people you add can find and join it");
-                        let display = d.name.trim().to_string();
                         let web = match slug(&display) {
                             Some(s) => format!("Web name: {s}"),
                             None if display.is_empty() => String::new(),
                             None => "A web name is made up for this channel.".into(),
                         };
-                        ui.label(RichText::new(web).size(12.0).color(pal().faint));
-                        let go = egui::Button::new(RichText::new("Create channel").color(pal().on_accent).strong()).fill(pal().accent);
-                        if ui.add_enabled(!display.is_empty() && !d.busy, go).clicked() {
-                            act = Some(ChanAct::Create);
+                        let bad = d.error.clone(); // the server's refusal (name taken, no permission) belongs to the name
+                        let r = crate::kit::Field::new("Channel name", &mut d.name).max(64).help(&web).error(&bad).show(ui);
+                        if focus {
+                            r.request_focus();
                         }
+                        crate::kit::Field::new("Purpose (optional)", &mut d.purpose).max(250).rows(3).show(ui);
+                        crate::kit::switch_row(ui, "Private channel", "Only people you add can find and join it", &mut d.private);
                     }
                 }
-                if !d.error.is_empty() {
-                    ui.colored_label(pal().error, &d.error);
+                if !d.error.is_empty() && d.mode != Mode::Create {
+                    crate::kit::banner(ui, crate::kit::Tone::Error, &d.error);
                 }
-                ui.add_space(4.0);
-                ui.label(RichText::new("Esc to close").size(12.0).color(pal().faint));
             });
+            dlg.footer(ui, |ui| {
+                if d.mode == Mode::Create && crate::kit::primary(ui, "Create channel", !display.is_empty() && !d.busy) {
+                    act = Some(ChanAct::Create);
+                }
+                // the old "New group message" tab: people are picked in the Direct Messages window now
+                to_dm = crate::kit::secondary(ui, "Direct messages…", true);
+            });
+        });
         if ask_restore.is_some() {
             d.confirm_restore = ask_restore;
         }
@@ -557,7 +541,7 @@ impl App {
         }
         if to_dm {
             self.open_dm();
-        } else if !resp.should_close() {
+        } else if !resp.close {
             self.chans = Some(d);
         }
     }
@@ -568,37 +552,33 @@ impl App {
         let team = self.team_id().map(str::to_string);
         let mut go = false;
         let mut cancel = false;
-        let resp = crate::motion::modal(ui.ctx(), ui.make_persistent_id("confirm_chan"))
-            .frame(egui::Frame::new().fill(pal().panel).stroke(Stroke::new(1.0, pal().border)).corner_radius(12).inner_margin(Margin::same(16)))
-            .show(ui.ctx(), |ui| {
-                ui.set_width(420.0);
+        let title = if c.archive { format!("Archive # {} for everyone?", c.name) } else { format!("Leave # {}?", c.name) };
+        let ready = !c.busy && (!c.archive || c.typed.trim() == c.name.trim());
+        let out = crate::dialog::Dialog::new("confirm_chan", &title).actions().show(ui, |ui, dlg| {
+            dlg.body(ui, |ui, _| {
                 if c.archive {
-                    ui.label(RichText::new(format!("Archive # {} for everyone?", c.name)).strong().size(16.0));
-                    ui.label(RichText::new("Nobody can post in it any more and it leaves everyone's sidebar. This cannot be undone from here.").color(pal().muted));
-                    ui.label(RichText::new(format!("Type the channel name ({}) to confirm:", c.name)).color(pal().body));
-                    ui.add(egui::TextEdit::singleline(&mut c.typed).char_limit(130).desired_width(f32::INFINITY));
+                    ui.label(crate::kit::muted("Nobody can post in it any more and it leaves everyone's sidebar. This cannot be undone from here."));
+                    let prompt = format!("Type the channel name ({}) to confirm", c.name);
+                    crate::kit::Field::new(&prompt, &mut c.typed).max(130).show(ui);
                 } else {
-                    ui.label(RichText::new(format!("Leave # {}?", c.name)).strong().size(16.0));
                     let how = if c.private { "It is private: you can only come back if someone adds you again." } else { "You can join it again from Browse channels." };
-                    ui.label(RichText::new(format!("You stop getting its messages. {how}")).color(pal().muted));
+                    ui.label(crate::kit::muted(&format!("You stop getting its messages. {how}")));
                 }
                 if !c.error.is_empty() {
-                    ui.colored_label(pal().error, &c.error);
+                    crate::kit::banner(ui, crate::kit::Tone::Error, &c.error);
                 }
-                ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    cancel = ui.button("Cancel").clicked();
-                    let ready = !c.busy && (!c.archive || c.typed.trim() == c.name.trim());
-                    let label = if c.archive { "Archive channel" } else { "Leave channel" };
-                    go = ui.add_enabled(ready, egui::Button::new(RichText::new(label).color(Color32::WHITE).strong()).fill(Color32::from_rgb(0xc0, 0x39, 0x2b))).clicked();
-                });
             });
+            dlg.footer(ui, |ui| {
+                go = crate::kit::danger(ui, if c.archive { "Archive channel" } else { "Leave channel" }, ready);
+                cancel = crate::kit::secondary(ui, "Cancel", true);
+            });
+        });
         if go && let Some(team) = team {
             c.busy = true;
             c.error.clear();
             self.cmd(if c.archive { Cmd::Archive { team, id: c.id.clone() } } else { Cmd::Leave { team, id: c.id.clone() } });
         }
-        if !cancel && !resp.should_close() {
+        if !cancel && !out.close {
             self.confirm_chan = Some(c);
         }
     }

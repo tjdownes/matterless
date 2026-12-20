@@ -591,24 +591,23 @@ impl App {
         let mut act: Option<(String, String, bool)> = None;
         let (mut more, mut retry, mut show, mut close_note) = (false, false, false, false);
         let twelve = self.settings.is_12h(&self.lang);
-        let resp = crate::motion::modal(ui.ctx(), ui.make_persistent_id("files-list"))
-            .frame(egui::Frame::new().fill(pal().panel).stroke(Stroke::new(1.0, pal().border_strong)).corner_radius(12).inner_margin(Margin::same(12)))
-            .show(ui.ctx(), |ui| {
-                ui.set_width(640.0);
-                ui.label(RichText::new(&dlg.title).strong().size(15.0));
-                ui.separator();
+        let resp = crate::dialog::Dialog::new("files-list", &dlg.title).size(crate::dialog::Size::Large).show(ui, |ui, dlg_parts| {
+            dlg_parts.body(ui, |ui, _| {
                 if let Some(e) = &dlg.error {
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new(format!("Could not load the list: {e}")).color(pal().error_soft));
-                        retry = ui.button("Retry").clicked();
-                    });
+                    crate::kit::banner(ui, crate::kit::Tone::Error, &format!("Could not load the list: {e}"));
+                    retry = crate::kit::secondary(ui, "Retry", true);
                 }
                 if dlg.rows.is_empty() && dlg.error.is_none() {
-                    ui.label(RichText::new(if dlg.loading { "Loading…" } else { "No files in this channel." }).color(pal().faint));
+                    if dlg.loading {
+                        ui.label(crate::kit::muted("Loading…"));
+                    } else {
+                        crate::kit::empty_state(ui, crate::icons::Icon::File, "No files in this channel");
+                    }
                 }
-                egui::ScrollArea::vertical().max_height(420.0).auto_shrink([false, true]).show(ui, |ui| {
+                let note_room = if self.fl.note.is_some() { 40.0 } else { 0.0 };
+                egui::ScrollArea::vertical().max_height((ui.available_height() - note_room).max(120.0)).auto_shrink([false, true]).show(ui, |ui| {
                     for r in &dlg.rows {
-                        ui.horizontal(|ui| {
+                        crate::kit::list_row(ui, 56.0, false, |ui| {
                             let (rect, _) = ui.allocate_exact_size(vec2(44.0, 44.0), Sense::hover());
                             ui.painter().rect_filled(rect, CornerRadius::same(6), pal().ground);
                             if r.thumb && ui.is_rect_visible(rect) {
@@ -626,18 +625,18 @@ impl App {
                             }
                             ui.allocate_ui(vec2(400.0, 44.0), |ui| {
                                 ui.vertical(|ui| {
-                                    ui.add(egui::Label::new(RichText::new(&r.name).size(13.5).color(pal().text)).truncate());
+                                    ui.add(egui::Label::new(RichText::new(&r.name).color(pal().text)).truncate());
                                     let who = if r.user_id.is_empty() { "someone".to_string() } else { self.names.get(&r.user_id).map_or_else(|| "…".to_string(), |n| clean_name(n)) };
                                     let date = when(r.create_at).map(|d| crate::settings::format_date_time(&d, twelve, true)).unwrap_or_default();
-                                    ui.label(RichText::new(format!("{}  ·  {who}  ·  {date}", media::human_size(r.size))).size(11.5).color(pal().faint));
+                                    ui.label(crate::kit::caption(&format!("{}  ·  {who}  ·  {date}", media::human_size(r.size))));
                                 });
                             });
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                if ui.button("Save").on_hover_text("Save to your Downloads folder").clicked() {
+                                if crate::kit::secondary(ui, "Save", true) {
                                     act = Some((r.id.clone(), r.raw_name.clone(), false));
                                 }
                                 if can_open(&r.raw_name) {
-                                    if ui.button("Open").on_hover_text("Open with the program your system uses for it").clicked() {
+                                    if crate::kit::secondary(ui, "Open", true) {
                                         act = Some((r.id.clone(), r.raw_name.clone(), true));
                                     }
                                 } else if is_risky(&r.raw_name) {
@@ -645,16 +644,15 @@ impl App {
                                 }
                             });
                         });
-                        ui.separator();
                     }
-                    if dlg.more && ui.add_enabled(!dlg.loading, egui::Button::new(if dlg.loading { "Loading…" } else { "Load more" })).clicked() {
+                    if dlg.more && crate::kit::secondary(ui, if dlg.loading { "Loading…" } else { "Load more" }, !dlg.loading) {
                         more = true;
                     }
                 });
                 (show, close_note) = note_row(&self.fl.note, ui);
-                ui.label(RichText::new("Esc to close").size(12.0).color(pal().faint));
             });
-        if !resp.should_close() {
+        });
+        if !resp.close {
             self.fl.dlg = Some(dlg);
         }
         if let Some((id, name, open)) = act {

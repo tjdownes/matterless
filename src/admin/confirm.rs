@@ -6,7 +6,7 @@
 //! The writes themselves come with the beads that need them (mtl-b37.5 and later); until then only the tests build one.
 #![allow(dead_code)]
 use crate::settings::pal;
-use eframe::egui::{self, Margin, RichText, Stroke};
+use eframe::egui::{self, RichText};
 
 /// Longest word the admin is asked to type.
 const WORD_MAX: usize = 60;
@@ -81,12 +81,9 @@ impl Confirm {
     /// Draw the dialog over everything and say what was decided. Enter does not confirm unless the Confirm button has the keyboard focus; Esc cancels.
     pub fn show(&mut self, host: &egui::Ui) -> Answer {
         let mut answer = Answer::Pending;
-        let resp = egui::Modal::new(host.make_persistent_id("admin_confirm"))
-            .frame(egui::Frame::new().fill(pal().panel).stroke(Stroke::new(1.0, pal().border)).corner_radius(12).inner_margin(Margin::same(16)))
-            .show(host.ctx(), |ui| {
-                ui.set_max_width(420.0);
-                ui.label(RichText::new(self.title()).strong().size(16.0));
-                ui.add_space(4.0);
+        let (title, verb, ready) = (self.title(), self.verb.clone(), self.ready());
+        let out = crate::dialog::Dialog::new("admin_confirm", &title).actions().show(host, |ui, dlg| {
+            dlg.body(ui, |ui, _| {
                 for l in self.lines() {
                     ui.label(RichText::new(l).color(pal().body));
                 }
@@ -95,23 +92,19 @@ impl Confirm {
                     ui.label(RichText::new(r).color(pal().warn_text).strong());
                 }
                 if let Some(prompt) = self.prompt() {
-                    ui.add_space(6.0);
-                    ui.label(RichText::new(prompt).color(pal().muted));
-                    let r = ui.add(egui::TextEdit::singleline(&mut self.typed).desired_width(300.0));
-                    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, "Type the name to confirm"));
+                    crate::kit::Field::new(&prompt, &mut self.typed).show(ui);
                 }
-                ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    if ui.button("Cancel").clicked() {
-                        answer = Answer::Cancelled;
-                    }
-                    let b = egui::Button::new(RichText::new(&self.verb).color(pal().on_badge).strong()).fill(pal().badge_bg);
-                    if ui.add_enabled(self.ready(), b).clicked() {
-                        answer = Answer::Confirmed;
-                    }
-                });
             });
-        if answer == Answer::Pending && resp.should_close() {
+            dlg.footer(ui, |ui| {
+                if crate::kit::danger(ui, &verb, ready) {
+                    answer = Answer::Confirmed;
+                }
+                if crate::kit::secondary(ui, "Cancel", true) {
+                    answer = Answer::Cancelled;
+                }
+            });
+        });
+        if answer == Answer::Pending && out.close {
             answer = Answer::Cancelled;
         }
         answer
