@@ -29,6 +29,7 @@ pub enum Icon {
     Globe,
     Lock,
     Archive,
+    People,
 }
 
 impl From<format::Kind> for Icon {
@@ -181,6 +182,10 @@ pub fn paint(p: &Painter, rect: Rect, icon: Icon, color: Color32) {
             line(&[(5.0, 9.0), (5.0, 20.0), (19.0, 20.0), (19.0, 9.0)]);
             line(&[(10.0, 13.0), (14.0, 13.0)]);
         }
+        Icon::People => {
+            p.circle_stroke(at(12.0, 8.0), 3.5 * u, st);
+            line(&arc((12.0, 21.0), 8.0, 195.0, 345.0));
+        }
         Icon::File => {
             line(&[(14.0, 3.0), (6.0, 3.0), (6.0, 21.0), (19.0, 21.0), (19.0, 8.0), (14.0, 3.0), (14.0, 8.0), (19.0, 8.0)]);
         }
@@ -229,19 +234,40 @@ pub enum Lead {
     Group(usize),
     /// A direct message: the person's picture and presence.
     Person,
-    Dot,
 }
 
-/// The lead of a channel row: public globe, private lock, archived box (either kind), people for direct and group messages.
-pub fn lead(kind: &str, archived: bool, label: &str) -> Lead {
-    match kind {
+impl Lead {
+    /// Said by a screen reader before the name.
+    pub fn prefix(self) -> &'static str {
+        match self {
+            Lead::Person => "direct message with ",
+            Lead::Group(_) | Lead::Icon(Icon::People) => "group message with ",
+            Lead::Icon(Icon::Lock) => "private channel ",
+            Lead::Icon(Icon::Globe) => "public channel ",
+            Lead::Icon(Icon::Archive) => "archived channel ",
+            Lead::Icon(_) => "",
+        }
+    }
+}
+
+/// The others in a group message's name ("ann, bob, me": usernames cannot hold a comma or a space), without me. None when the name is
+/// not such a list (a group with no display name is called by a 40-letter hash) or leaves fewer than two people.
+pub fn group_others(label: &str, me: &str) -> Option<usize> {
+    let n = label.split(", ").filter(|n| *n != me).count();
+    (n >= 2 && label.contains(", ")).then_some(n)
+}
+
+/// The lead of a channel row: public globe, private lock, archived box (either kind), people for direct and group messages. None: a
+/// kind this version does not know, drawn as the plain glyph.
+pub fn lead(kind: &str, archived: bool, label: &str, me: &str) -> Option<Lead> {
+    Some(match kind {
         _ if archived => Lead::Icon(Icon::Archive),
         "O" => Lead::Icon(Icon::Globe),
         "P" => Lead::Icon(Icon::Lock),
         "D" => Lead::Person,
-        "G" => Lead::Group(label.split(',').count()), // "ann, bob, cy": the names of the others
-        _ => Lead::Dot,
-    }
+        "G" => group_others(label, me).map_or(Lead::Icon(Icon::People), Lead::Group),
+        _ => return None,
+    })
 }
 
 #[cfg(test)]
@@ -250,11 +276,23 @@ mod tests {
 
     #[test]
     fn lead_by_kind() {
-        assert_eq!(lead("O", false, "town"), Lead::Icon(Icon::Globe));
-        assert_eq!(lead("P", false, "ops"), Lead::Icon(Icon::Lock));
-        assert_eq!(lead("P", true, "ops"), Lead::Icon(Icon::Archive));
-        assert_eq!(lead("D", false, "ann"), Lead::Person);
-        assert_eq!(lead("G", false, "ann, bob, cy"), Lead::Group(3));
-        assert_eq!(lead("?", false, "x"), Lead::Dot);
+        assert_eq!(lead("O", false, "town", "me"), Some(Lead::Icon(Icon::Globe)));
+        assert_eq!(lead("P", false, "ops", "me"), Some(Lead::Icon(Icon::Lock)));
+        assert_eq!(lead("P", true, "ops", "me"), Some(Lead::Icon(Icon::Archive)));
+        assert_eq!(lead("D", false, "ann", "me"), Some(Lead::Person));
+        assert_eq!(lead("G", false, "ann, bob, cy", "me"), Some(Lead::Group(3)));
+        assert_eq!(lead("?", false, "x", "me"), None);
+    }
+
+    #[test]
+    fn group_count_skips_me_and_hash_names() {
+        assert_eq!(group_others("ann, bob, me", "me"), Some(2)); // the name includes me
+        assert_eq!(group_others("ann, bob", "me"), Some(2));
+        assert_eq!(group_others("ann, me", "me"), None); // one other person is not a group
+        let hash = "0123456789abcdef0123456789abcdef01234567";
+        assert_eq!(group_others(hash, "me"), None);
+        assert_eq!(lead("G", false, hash, "me"), Some(Lead::Icon(Icon::People)));
+        assert_eq!(group_others("Ann, the Great, bob", "me"), Some(3)); // a comma in a nickname splits at ", " only; a miscount is the worst case
+        assert_eq!(group_others("a,b, c", "me"), Some(2)); // a bare comma is not a separator
     }
 }
