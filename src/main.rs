@@ -15,6 +15,7 @@ mod player;
 mod recent;
 mod permalink;
 mod pins;
+mod profile;
 mod unread;
 mod store;
 mod video;
@@ -24,6 +25,7 @@ use api::*;
 use channels::{ChanAct, ChanConfirm, ChanDlg};
 use favorites::{FavState, Section};
 use pins::PinState;
+use profile::ProfileState;
 use unread::UnreadState;
 use store::Config;
 use chrono::{Local, TimeZone};
@@ -91,6 +93,12 @@ enum Cmd {
     /// Search messages: team id and the terms exactly as typed.
     SearchPosts { team: String, terms: String },
     Dm(String),
+    /// A person's full profile for the card.
+    Profile(String),
+    /// Open a direct message from the profile card (failures go to the card).
+    Direct(String),
+    /// Change my own profile (the body has only the changed fields).
+    PatchMe(serde_json::Value),
     BrowseChannels { team: String, term: String },
     Join { team: String, id: String },
     CreateChannel { team: String, name: String, display: String, purpose: String, private: bool },
@@ -175,6 +183,11 @@ enum Evt {
     /// A join/create/leave/archive/group request finished: the channel (join, create, group) or nothing (leave, archive).
     ChanDone { team: String, act: ChanAct, id: String, result: Result<Option<Channel>, String> },
     Dm(Channel),
+    /// A profile card's answer (user id, the user or the server's reason).
+    Profile { id: String, result: Result<Me, String> },
+    ProfileDmFailed { id: String, error: String },
+    /// My own profile save ended (the updated user or the server's reason).
+    MyProfile(Result<Me, String>),
     Posts(String, Vec<Post>),
     Posted(Post),
     /// A post from the live connection, with its channel type.
@@ -580,6 +593,22 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
             thread::spawn(move || out.send(Evt::Flags(c.flagged_ids().map_err(|e| e.to_string()))));
         }
         Cmd::Dm(id) => out.send(Evt::Dm(c.direct(&id)?)),
+        // the three profile requests are on their own threads and report failure by their own events: they never touch the busy flags
+        Cmd::Profile(id) => {
+            let (c, out) = (c.clone(), out.clone());
+            thread::spawn(move || out.send(Evt::Profile { result: c.user(&id).map_err(|e| e.to_string()), id }));
+        }
+        Cmd::Direct(id) => {
+            let (c, out) = (c.clone(), out.clone());
+            thread::spawn(move || match c.direct(&id) {
+                Ok(ch) => out.send(Evt::Dm(ch)),
+                Err(e) => out.send(Evt::ProfileDmFailed { id, error: e.to_string() }),
+            });
+        }
+        Cmd::PatchMe(body) => {
+            let (c, out) = (c.clone(), out.clone());
+            thread::spawn(move || out.send(Evt::MyProfile(c.patch_me(body).map_err(|e| e.to_string()))));
+        }
         Cmd::BrowseChannels { team, term } => {
             // up to five requests: not on the worker, which must keep serving everything else
             let (c, out) = (c.clone(), out.clone());
@@ -1045,6 +1074,8 @@ struct PostAction {
     save: Option<String>,
     /// Make this message and the newer ones unread.
     unread: Option<String>,
+    /// Open this person's profile card.
+    profile: Option<String>,
 }
 
 /// File names come from other people: show them as plain text without control characters.
@@ -1156,6 +1187,7 @@ fn draw_post(ui: &mut egui::Ui, p: &Post, grouped: bool, v: &PostView, ask: &mut
     let mut action = PostAction::default();
     let width = ui.available_width();
     let editing_this = v.editing.borrow().as_ref().is_some_and(|(id, ..)| *id == p.id);
+    let mut who_clicked = None;
     let row = ui.horizontal_top(|ui| {
         let mut body = |ui: &mut egui::Ui| {
             if editing_this {
@@ -1219,16 +1251,22 @@ fn draw_post(ui: &mut egui::Ui, p: &Post, grouped: bool, v: &PostView, ask: &mut
             if !v.avatars.contains_key(&p.user_id) {
                 v.want_avatars.borrow_mut().push(p.user_id.clone());
             }
-            avatar(ui, &p.user_id, v.names.get(&p.user_id).map_or("?", String::as_str), 36.0, avatar_texture(v.avatars, &p.user_id));
+            let (pic, pic_click) = ui.allocate_exact_size(vec2(36.0, 36.0), Sense::click());
+            avatar_at(ui, pic, &p.user_id, v.names.get(&p.user_id).map_or("?", String::as_str), avatar_texture(v.avatars, &p.user_id));
+            let pic_click = pic_click.on_hover_cursor(egui::CursorIcon::PointingHand);
             ui.vertical(|ui| {
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new(name.unwrap_or("…")).strong());
+                    let who = ui.add(egui::Label::new(RichText::new(name.unwrap_or("…")).strong()).sense(Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand);
+                    if (who.clicked() || pic_click.clicked()) && !v.modal_open {
+                        who_clicked = Some(p.user_id.clone());
+                    }
                     ui.label(RichText::new(t.map(|d| d.format("%-I:%M %p").to_string()).unwrap_or_default()).size(12.0).color(FAINT));
                 });
                 body(ui);
             });
         }
     });
+    action.profile = who_clicked;
     if v.reveal.is_some_and(|(a, b)| p.id == a || p.id == b) {
         ui.painter().rect_filled(row.response.rect.expand2(vec2(8.0, 3.0)), CornerRadius::same(6), ACCENT.gamma_multiply(0.16));
     }
@@ -1645,6 +1683,7 @@ struct App {
     chans: Option<ChanDlg>,
     /// Pinned and saved messages: saved ids, the two list windows, requests in flight.
     pins: PinState,
+    profile: ProfileState,
     fav: FavState,
     /// The "New messages" line and "Mark as unread" of the open channel (spec 028).
     unread_state: UnreadState,
@@ -1807,6 +1846,7 @@ impl App {
             logo,
             chans: None,
             pins: PinState::default(),
+            profile: ProfileState::default(),
             fav: FavState::default(),
             unread_state: UnreadState::default(),
             jump: None,
@@ -1906,6 +1946,7 @@ impl App {
         self.chans = None;
         self.about = false;
         self.pins = PinState::default();
+        self.profile = ProfileState::default();
         self.fav = FavState::default();
         self.jump = None;
         self.confirm_chan = None;
@@ -2209,6 +2250,7 @@ impl App {
         self.picker = None;
         self.search = None;
         self.chans = None;
+        self.profile = ProfileState::default();
         self.pins.close_lists();
         if self.jump.take().is_some() && self.status.ends_with('…') {
             self.status.clear();
@@ -2893,7 +2935,11 @@ impl App {
                 Evt::Favs(r) => self.on_favs(r),
                 Evt::Browse { team, term, result } => self.on_browse(team, term, result),
                 Evt::ChanDone { team, act, id, result } => self.on_chan_done(team, act, id, result),
+                Evt::Profile { id, result } => self.on_profile(id, result),
+                Evt::ProfileDmFailed { id, error } => self.on_profile_dm_failed(id, error),
+                Evt::MyProfile(r) => self.on_my_profile(r),
                 Evt::Dm(c) => {
+                    self.close_card();
                     if !self.channels.iter().any(|x| x.id == c.id) {
                         self.channels.push(c.clone());
                     }
@@ -3033,7 +3079,7 @@ impl App {
         if !self.logged_in {
             return self.login_screen(ui);
         }
-        let other_modal = self.picker.is_some() || self.viewer.is_some() || self.confirm_delete.is_some() || self.chan_modal() || self.player.is_some() || self.pins_modal();
+        let other_modal = self.picker.is_some() || self.viewer.is_some() || self.confirm_delete.is_some() || self.chan_modal() || self.player.is_some() || self.pins_modal() || self.profile_modal();
         if !other_modal && self.switcher.is_none() && self.search.is_none() && !self.teams.is_empty() && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::F)) {
             self.search = Some(PostSearch::default());
         }
@@ -3178,6 +3224,7 @@ impl App {
             let name = self.me.as_ref().map_or("", |m| m.username.as_str());
             let a = egui::Rect::from_min_size(foot.left_top() + vec2(14.0, 12.0), vec2(28.0, 28.0));
             let mut new_status: Option<&str> = None;
+            let mut open_profile = false;
             if !self.avatars.contains_key(self.my_id()) {
                 self.want_avatars.borrow_mut().push(self.my_id().to_string());
             }
@@ -3206,9 +3253,21 @@ impl App {
                         new_status = Some(value);
                     }
                 }
+                ui.separator();
+                if ui.button("Your profile…").clicked() {
+                    open_profile = true;
+                    ui.close();
+                }
               });
             }
             ui.painter().text(foot.left_center() + vec2(52.0, 0.0), Align2::LEFT_CENTER, name, FontId::proportional(13.0), TEXT);
+            let who = egui::Rect::from_min_max(foot.left_top() + vec2(50.0, 6.0), foot.right_bottom() - vec2(172.0, 6.0));
+            if self.me.is_some() && ui.interact(who, ui.make_persistent_id("my-profile-link"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Your profile").clicked() {
+                open_profile = true;
+            }
+            if open_profile {
+                self.open_my_profile();
+            }
             if let Some(s) = new_status {
                 self.my_status_set = Some(std::time::Instant::now());
                 self.presence.insert(self.my_id().to_string(), Presence::parse(s)); // shown at once; the server's answer or a refresh corrects it
@@ -3233,7 +3292,7 @@ impl App {
         let mut close_thread = false;
         let mut load_older = false;
         let mut reply: Option<(String, String, String)> = None;
-        let sw_open = self.switcher.is_some() || self.viewer.is_some() || self.confirm_delete.is_some() || self.picker.is_some() || self.search.is_some() || self.chan_modal() || self.player.is_some() || self.pins_modal();
+        let sw_open = self.switcher.is_some() || self.viewer.is_some() || self.confirm_delete.is_some() || self.picker.is_some() || self.search.is_some() || self.chan_modal() || self.player.is_some() || self.pins_modal() || self.profile_modal();
         let any_modal = sw_open;
         let me_id = self.my_id().to_string();
         let chan_label = self.thread.as_ref().and_then(|th| self.channels.iter().find(|c| c.id == th.channel)).map(|c| format!("# {}", self.label(c))).unwrap_or_default();
@@ -3495,7 +3554,7 @@ impl App {
                 ui.centered_and_justified(|ui| ui.label(RichText::new("Pick a channel to start").size(18.0).color(MUTED)));
                 return;
             }
-            let view = PostView { names: &self.names, me: self.me.as_ref().map_or("", |m| m.id.as_str()), md: &self.md, prepared: &self.prepared, avatars: &self.avatars, want_avatars: &self.want_avatars, files: &self.files, want_files: &self.want_files, video_len: &self.video_len, video_ok: self.video_ok, seen_files: &self.seen_files, editing: &self.editing, flags: &self.pins.flags, recent: &self.recent_top, modal_open: self.switcher.is_some() || self.viewer.is_some() || self.confirm_delete.is_some() || self.picker.is_some() || self.search.is_some() || self.chan_modal() || self.pins_modal() || self.player.is_some(), permalink: permalink::parts(&self.server, self.teams.get(self.team)), reveal: self.jump.as_ref().and_then(|j| j.mark(self.now)) };
+            let view = PostView { names: &self.names, me: self.me.as_ref().map_or("", |m| m.id.as_str()), md: &self.md, prepared: &self.prepared, avatars: &self.avatars, want_avatars: &self.want_avatars, files: &self.files, want_files: &self.want_files, video_len: &self.video_len, video_ok: self.video_ok, seen_files: &self.seen_files, editing: &self.editing, flags: &self.pins.flags, recent: &self.recent_top, modal_open: self.switcher.is_some() || self.viewer.is_some() || self.confirm_delete.is_some() || self.picker.is_some() || self.search.is_some() || self.chan_modal() || self.pins_modal() || self.profile_modal() || self.player.is_some(), permalink: permalink::parts(&self.server, self.teams.get(self.team)), reveal: self.jump.as_ref().and_then(|j| j.mark(self.now)) };
             let me_line = self.my_id().to_string();
             let line = self.unread_state.line;
             let shown = channel_posts(&self.posts);
@@ -3610,6 +3669,9 @@ impl App {
             if let Some(post) = a.unread {
                 self.mark_unread(post);
             }
+            if let Some(id) = a.profile {
+                self.open_profile(id);
+            }
         }
         if load_older
             && self.loading_older.is_none()
@@ -3722,6 +3784,7 @@ impl App {
         self.about_ui(ui);
         self.chans_ui(ui);
         self.pins_ui(ui);
+        self.profile_ui(ui);
     }
 }
 

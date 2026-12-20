@@ -95,10 +95,30 @@ pub struct UnreadAt {
     pub mention_count: i64,
 }
 
+/// A user as the server describes them. The profile fields are optional and only what the server's privacy settings let us see is filled
+/// (a hidden email comes empty); a missing, `null` or non-text value reads as empty, so an odd value never fails the whole answer.
 #[derive(Deserialize, Clone, Debug)]
 pub struct Me {
     pub id: String,
     pub username: String,
+    #[serde(default, deserialize_with = "text")]
+    pub first_name: String,
+    #[serde(default, deserialize_with = "text")]
+    pub last_name: String,
+    #[serde(default, deserialize_with = "text")]
+    pub nickname: String,
+    #[serde(default, deserialize_with = "text")]
+    pub position: String,
+    #[serde(default, deserialize_with = "text")]
+    pub email: String,
+}
+
+/// Longest profile text kept from the server (characters); the windows cut further.
+const TEXT_MAX: usize = 300;
+
+fn text<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    let v = Value::deserialize(d)?;
+    Ok(v.as_str().unwrap_or_default().chars().take(TEXT_MAX).collect())
 }
 
 /// An attachment, as the server describes it in a post's metadata.
@@ -642,6 +662,16 @@ impl Client {
         Ok(serde_json::from_value(self.call("POST", "/channels/group", Some(json!(ids)))?)?)
     }
 
+    /// One user's full profile (what the server's privacy settings allow me to see).
+    pub fn user(&self, id: &str) -> R<Me> {
+        Ok(serde_json::from_value(self.call("GET", &format!("/users/{}", safe_id(id)?), None)?)?)
+    }
+
+    /// Change my own profile text (`body` has only the fields to change); the server answers with the updated user or its reason.
+    pub fn patch_me(&self, body: Value) -> R<Me> {
+        Ok(serde_json::from_value(self.call("PUT", "/users/me/patch", Some(body))?)?)
+    }
+
     pub fn users_by_ids(&self, ids: &[String]) -> R<Vec<Me>> {
         self.post("/users/ids", json!(ids))
     }
@@ -875,6 +905,16 @@ fn ws_once(c: &Client, url: &str, stop: &AtomicBool, later: bool, link: &mut Lin
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_user_reads_leniently() {
+        let u: super::Me = serde_json::from_str(r#"{"id":"a","username":"b"}"#).unwrap();
+        assert_eq!((u.first_name.as_str(), u.email.as_str()), ("", ""));
+        let u: super::Me = serde_json::from_str(r#"{"id":"a","username":"b","first_name":null,"position":7,"nickname":"Nick","email":"x@y.z","roles":"system_user"}"#).unwrap();
+        assert_eq!((u.first_name.as_str(), u.position.as_str(), u.nickname.as_str(), u.email.as_str()), ("", "", "Nick", "x@y.z"));
+        let long = format!(r#"{{"id":"a","username":"b","position":"{}"}}"#, "p".repeat(5000));
+        assert_eq!(serde_json::from_str::<super::Me>(&long).unwrap().position.chars().count(), 300);
+    }
+
     #[test]
     fn both_connections_can_build_their_certificate_verifier() {
         let _ = super::agent();
