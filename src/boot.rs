@@ -22,14 +22,64 @@ pub enum Phase {
     Ready,
 }
 
+/// How the drain loop sees an event (see `Gate::admit`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Ev {
+    /// The worker starts handling this attempt.
+    Attempt(u64),
+    /// The keychain answered.
+    Stored,
+    /// Belongs to one sign-in attempt: `Me`, `Teams`, `ResumeFailed`, `Err`.
+    Attempted,
+    /// Everything else: only while signed in.
+    Other,
+}
+
+/// Which sign-in attempt is the newest (`sign`) and whose events the worker is delivering (`seen`).
+#[derive(Default, Debug)]
+pub struct Gate {
+    sign: u64,
+    seen: u64,
+}
+
+impl Gate {
+    /// A new attempt (login, resume) or the end of one (cancel): everything of the older ones is stale from now on.
+    pub fn next(&mut self) -> u64 {
+        self.sign += 1;
+        self.sign
+    }
+
+    /// Whether the drain loop applies the event. An `Attempt` marker is recorded here, so it must pass while signed out.
+    pub fn admit(&mut self, logged_in: bool, ev: Ev) -> bool {
+        match ev {
+            Ev::Attempt(n) => {
+                self.seen = n;
+                true
+            }
+            Ev::Stored => true,
+            Ev::Attempted => logged_in || accept(self.seen, self.sign),
+            Ev::Other => logged_in,
+        }
+    }
+}
+
 /// Whether an event of sign-in attempt `evt` still belongs to the newest attempt `current`.
 pub fn accept(evt: u64, current: u64) -> bool {
     evt == current
 }
 
+/// What a restore was waiting for when it gave up.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum GaveUp {
+    Keychain,
+    Host,
+}
+
 #[derive(Debug)]
 pub struct Boot {
     phase: Phase,
+    /// The resume command has been sent (the restore timer runs from then, not from the start).
+    sent: bool,
     /// When the current phase was first drawn (the app's clock).
     since: Option<f64>,
 }
@@ -37,7 +87,7 @@ pub struct Boot {
 impl Boot {
     /// `maybe_saved`: "Stay signed in" is on and a server is known, so a saved token may exist.
     pub fn new(maybe_saved: bool) -> Self {
-        Self { phase: if maybe_saved { Phase::Restoring } else { Phase::Login }, since: None }
+        Self { phase: if maybe_saved { Phase::Restoring } else { Phase::Login }, sent: false, since: None }
     }
 
     pub fn phase(&self) -> Phase {
@@ -46,6 +96,12 @@ impl Boot {
 
     fn go(&mut self, p: Phase) {
         self.phase = p;
+        self.since = None;
+    }
+
+    /// The saved token was found and `Resume` sent: the wait for the server starts now.
+    pub fn resume_sent(&mut self) {
+        self.sent = true;
         self.since = None;
     }
 
@@ -83,17 +139,18 @@ impl Boot {
         self.go(Phase::Login);
     }
 
-    /// Call once per frame with the app's clock; ends a wait that took too long. True when a restore gave up (show the form, say why).
-    pub fn tick(&mut self, now: f64) -> bool {
+    /// Call once per frame with the app's clock; ends a wait that took too long. `Some` when a restore gave up (show the form, say why).
+    pub fn tick(&mut self, now: f64) -> Option<GaveUp> {
         let since = *self.since.get_or_insert(now);
         if self.phase == Phase::Loading && now - since >= LOADING_TIMEOUT {
             self.go(Phase::Ready);
         }
         if self.phase == Phase::Restoring && now - since >= RESTORE_TIMEOUT {
+            let why = if self.sent { GaveUp::Host } else { GaveUp::Keychain };
             self.go(Phase::Login);
-            return true;
+            return Some(why);
         }
-        false
+        None
     }
 
     pub fn splash(&self) -> bool {
@@ -170,16 +227,69 @@ mod tests {
     #[test]
     fn a_restore_that_never_answers_gives_up() {
         let mut b = restoring();
-        assert!(!b.tick(RESTORE_TIMEOUT - 0.1));
-        assert!(b.tick(RESTORE_TIMEOUT));
+        assert_eq!(b.tick(RESTORE_TIMEOUT - 0.1), None);
+        assert_eq!(b.tick(RESTORE_TIMEOUT), Some(GaveUp::Keychain)); // the keychain never answered
         assert_eq!(b.phase(), Phase::Login);
-        assert!(!b.tick(RESTORE_TIMEOUT + 1.0));
+        assert_eq!(b.tick(RESTORE_TIMEOUT + 1.0), None);
+    }
+
+    #[test]
+    fn the_host_timer_starts_when_resume_is_sent() {
+        let mut b = restoring();
+        b.tick(15.0); // a slow keychain
+        b.resume_sent();
+        assert_eq!(b.tick(16.0), None);
+        assert_eq!(b.tick(16.0 + RESTORE_TIMEOUT), Some(GaveUp::Host));
     }
 
     #[test]
     fn only_the_newest_attempt_is_accepted() {
         assert!(accept(3, 3));
         assert!(!accept(2, 3));
+    }
+
+    fn run(g: &mut Gate, logged_in: bool, evs: &[Ev]) -> Vec<bool> {
+        evs.iter().map(|&e| g.admit(logged_in, e)).collect()
+    }
+
+    #[test]
+    fn a_sign_in_completes() {
+        let mut g = Gate::default();
+        let n = g.next();
+        // Attempt(n), Me, Teams while signed out: all applied (the blocker of review 2: the marker itself must pass)
+        assert_eq!(run(&mut g, false, &[Ev::Attempt(n), Ev::Attempted, Ev::Attempted]), [true; 3]);
+        assert!(g.admit(true, Ev::Other)); // then the rest, signed in
+        assert!(!g.admit(false, Ev::Other)); // late events after sign-out
+    }
+
+    #[test]
+    fn cancelled_attempt_is_dropped_and_the_next_one_applies() {
+        let mut g = Gate::default();
+        let one = g.next();
+        assert!(g.admit(false, Ev::Attempt(one)));
+        g.next(); // cancel
+        assert!(!g.admit(false, Ev::Attempted)); // late Me of attempt 1
+        let two = g.next();
+        assert!(!g.admit(false, Ev::Attempted)); // still attempt 1's, the marker of 2 has not come yet
+        assert!(g.admit(false, Ev::Attempt(two)));
+        assert!(g.admit(false, Ev::Attempted)); // Me of attempt 2
+    }
+
+    #[test]
+    fn a_wrong_password_error_of_the_current_attempt_is_shown_an_old_one_is_not() {
+        let mut g = Gate::default();
+        let n = g.next();
+        g.admit(false, Ev::Attempt(n));
+        assert!(g.admit(false, Ev::Attempted)); // Err
+        g.next();
+        assert!(!g.admit(false, Ev::Attempted)); // ResumeFailed of the old attempt
+    }
+
+    #[test]
+    fn the_keychain_answer_always_reaches_the_boot_logic() {
+        let mut g = Gate::default();
+        g.next();
+        assert!(g.admit(false, Ev::Stored));
     }
 
     #[test]

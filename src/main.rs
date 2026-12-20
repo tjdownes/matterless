@@ -131,6 +131,16 @@ fn theme(ctx: &egui::Context) {
     ctx.all_styles_mut(|s| s.url_in_tooltip = true); // hovering a link shows where it really goes
 }
 
+/// How the drain loop's gate sees an event.
+fn ev_kind(e: &Evt) -> boot::Ev {
+    match e {
+        Evt::Attempt(n) => boot::Ev::Attempt(*n),
+        Evt::Stored(_) => boot::Ev::Stored,
+        Evt::Me(_) | Evt::Teams(_) | Evt::ResumeFailed { .. } | Evt::Err(_) => boot::Ev::Attempted,
+        _ => boot::Ev::Other,
+    }
+}
+
 /// The host part of a server address, for "Signing in to <host>…".
 fn boot_host(url: &str) -> String {
     let u = url.trim().trim_start_matches("https://").trim_start_matches("http://");
@@ -307,10 +317,9 @@ struct App {
     /// Start-up phase: the splash instead of the login form while a saved sign-in is restored (spec 068).
     boot: boot::Boot,
     /// Number of the newest sign-in attempt, and of the one whose events the worker is delivering now (`Evt::Attempt`).
-    sign_gen: u64,
-    seen_gen: u64,
+    gate: boot::Gate,
     /// `mattermost://` links from outside the app (macOS Apple event), and the latest one that waits for a signed-in app.
-    ext_rx: Receiver<String>,
+    ext_inbox: extlink::Inbox,
     ext_pending: extlink::Pending,
     ext_focus: Option<std::time::Instant>,
     me: Option<Me>,
@@ -677,10 +686,32 @@ macro_rules! post_view {
 }
 pub(crate) use post_view as view_of; // for `pins.rs`, declared before the macro (the module `post_view` has the same name)
 
+/// Most ids sent in one name lookup, most waiting for the next one, and most remembered as already asked (a hostile server can invent
+/// user ids in live events: none of these may grow without bound).
+/// Longest status line kept (characters); server error text is cut shorter, at `api::ERR_MAX`.
+const STATUS_MAX: usize = 600;
+const LOOKUP_BATCH: usize = 200;
+const LOOKUP_PENDING: usize = 1000;
+const LOOKUP_ASKED: usize = 5000;
+
+/// Note that `id` should be looked up: false when it already was asked, or when too many wait (it is then not marked asked, so a later
+/// sighting retries). A full `asked` set is emptied (callers skip ids whose name is known).
+fn admit_lookup(asked: &mut HashSet<String>, pending: &mut Vec<String>, id: &str) -> bool {
+    if pending.len() >= LOOKUP_PENDING || asked.contains(id) {
+        return false;
+    }
+    if asked.len() >= LOOKUP_ASKED {
+        asked.clear();
+    }
+    asked.insert(id.to_string());
+    pending.push(id.to_string());
+    true
+}
+
 impl App {
-    fn new(ctx: egui::Context, ext_rx: Receiver<String>) -> Self {
+    fn new(ctx: egui::Context, ext_inbox: extlink::Inbox) -> Self {
         theme(&ctx);
-        let (ctx_tx, rx) = channel();
+        let (ctx_tx, rx) = std::sync::mpsc::sync_channel(worker::EVT_QUEUE);
         let (tx, cmd_rx) = channel();
         let (attach_tx, attach_rx) = channel();
         attach::clean_stale(); // pasted pictures of an earlier run
@@ -704,10 +735,9 @@ impl App {
             pass: String::new(),
             mfa: String::new(),
             logged_in: false,
-            sign_gen: 0,
-            seen_gen: 0,
+            gate: Default::default(),
             boot: boot::Boot::new(cfg.stay_signed_in && !cfg.server.is_empty() && store::storage() != store::Storage::Off),
-            ext_rx,
+            ext_inbox,
             ext_pending: Default::default(),
             ext_focus: None,
             me: None,
@@ -1023,8 +1053,8 @@ impl App {
     }
 
     fn lookup(&mut self, id: &str) {
-        if self.now >= self.lookups_blocked_until && self.asked.insert(id.to_string()) {
-            self.pending.push(id.to_string());
+        if self.now >= self.lookups_blocked_until && !self.names.contains_key(id) {
+            admit_lookup(&mut self.asked, &mut self.pending, id);
         }
     }
 
@@ -1344,9 +1374,8 @@ impl App {
     }
 
     fn flush_lookups(&mut self) {
-        if !self.pending.is_empty() {
-            let ids = std::mem::take(&mut self.pending);
-            self.cmd(Cmd::Users(ids));
+        for ids in std::mem::take(&mut self.pending).chunks(LOOKUP_BATCH) {
+            self.cmd(Cmd::Users(ids.to_vec()));
         }
     }
 
@@ -1936,7 +1965,7 @@ impl App {
     /// click on such a link in a message: only this server's links open, any other host gets a status note).
     fn open_external_links(&mut self, ctx: &egui::Context) {
         let debug = std::env::var_os("MATTERLESS_DEBUG").is_some();
-        while let Ok(raw) = self.ext_rx.try_recv() {
+        if let Some(raw) = extlink::take_inbox(&self.ext_inbox) {
             let now = std::time::Instant::now();
             let ok = self.ext_pending.push(&raw, now);
             if debug {
@@ -2173,11 +2202,8 @@ impl App {
         self.pump_uploads();
         while let Ok(e) = self.rx.try_recv() {
             // Late events from a session that was just signed out must not repopulate the UI.
-            if !self.logged_in && !matches!(e, Evt::Me(_) | Evt::Teams(_) | Evt::Err(_) | Evt::ResumeFailed { .. } | Evt::Stored(_)) {
-                continue;
-            }
-            // events of a sign-in the user gave up on or replaced ("Use a different account", a new login) are dropped
-            if matches!(e, Evt::Me(_) | Evt::Teams(_) | Evt::Session { .. } | Evt::ResumeFailed { .. } | Evt::Err(_)) && !self.logged_in && !boot::accept(self.seen_gen, self.sign_gen) {
+            // Late events of a session that was signed out, and of a sign-in the user gave up on or replaced, are dropped.
+            if !self.gate.admit(self.logged_in, ev_kind(&e)) {
                 continue;
             }
             match e {
@@ -2197,7 +2223,7 @@ impl App {
                     self.claim_recent_searches();
                     self.restore_drafts(); // before the first channel opens: it takes its draft from here
                 }
-                Evt::Attempt(g) => self.seen_gen = g,
+                Evt::Attempt(_) => {} // recorded by `gate.admit`
                 Evt::Stored(r) => {
                     if self.boot.phase() != boot::Phase::Restoring {
                         continue; // the user already chose the form
@@ -2209,6 +2235,7 @@ impl App {
                             self.use_token = pat;
                             self.token_login = pat;
                             let attempt = self.next_gen();
+                            self.boot.resume_sent();
                             self.cmd(Cmd::Resume { url: self.url.clone(), token, pat, attempt });
                         }
                         Ok(None) => self.boot.stored(false),
@@ -2822,7 +2849,7 @@ impl App {
                 Evt::Err(e) => {
                     self.busy = false;
                     self.loading_older = None; // the request may have failed before reaching the server
-                    self.status = e;
+                    self.status = e; // (cleaned and cut with every other status text at the start of `logic`)
                 }
                 _ => {}
             }
@@ -2839,9 +2866,9 @@ impl App {
     }
 
     fn next_gen(&mut self) -> u64 {
-        self.sign_gen += 1;
-        worker::set_gen(self.sign_gen);
-        self.sign_gen
+        let n = self.gate.next();
+        worker::set_gen(n);
+        n
     }
 
     /// A restore the user left or that took too long: its late answers are dropped, a session it started is stopped (the saved token is kept).
@@ -2984,6 +3011,10 @@ impl eframe::App for App {
     /// Runs before every frame, and alone (no egui pass) while the window is hidden, minimised or covered: the worker wakes egui with
     /// `request_repaint` for every event, so this is where live events are applied then and the Dock badge and notifications keep up.
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // The one place every status text passes before it is drawn: whatever its source (a server's words included), it is a clean, short line.
+        if self.status.len() > STATUS_MAX || text::dirty(&self.status) || self.status.contains(['\n', '\r', '\t']) {
+            self.status = clean_to(&self.status, STATUS_MAX);
+        }
         self.open_external_links(ctx);
         let dt = self.last_tick.elapsed().as_secs_f64();
         self.last_tick = std::time::Instant::now();
@@ -3054,8 +3085,11 @@ impl App {
         if (ui.ctx().zoom_factor() - self.settings.text_size.zoom()).abs() > 1e-3 {
             ui.ctx().set_zoom_factor(self.settings.text_size.zoom());
         }
-        if self.boot.tick(self.now) {
-            self.give_up_restore(format!("Could not reach {}: no answer.", boot_host(&self.url)));
+        if let Some(why) = self.boot.tick(self.now) {
+            self.give_up_restore(match why {
+                boot::GaveUp::Keychain => "Waiting for the keychain timed out. Log in below, or unlock the keychain and restart matterless.".to_string(),
+                boot::GaveUp::Host => format!("Could not reach {}: no answer.", boot_host(&self.url)),
+            });
         }
         if self.boot.splash() {
             return self.splash_screen(ui);
@@ -4083,15 +4117,16 @@ fn main() -> eframe::Result {
     }
     let opts = eframe::NativeOptions { viewport, persist_window: true, ..Default::default() };
     // Before the event loop exists: a launch by link delivers its Apple event right after start-up, long before the first frame. The URLs
-    // wait in the channel; the window's context (for waking an idle app) is known later.
-    let (ext_tx, ext_rx) = channel();
+    // wait in a one-link slot; the window's context (for waking an idle app) is known later.
+    let ext_inbox = extlink::Inbox::default();
+    let inbox = ext_inbox.clone();
     let wake = Arc::new(std::sync::OnceLock::<egui::Context>::new());
     let wake2 = wake.clone();
     url_handler::install(move |u| {
         if std::env::var_os("MATTERLESS_DEBUG").is_some() {
             eprintln!("[matterless] open-URL event received ({} bytes)", u.len());
         }
-        let _ = ext_tx.send(u);
+        extlink::offer(&inbox, u);
         if let Some(ctx) = wake2.get() {
             ctx.request_repaint(); // wakes an idle (or hidden) app so `logic` runs
         }
@@ -4101,14 +4136,43 @@ fn main() -> eframe::Result {
         opts,
         Box::new(move |cc| {
             let _ = wake.set(cc.egui_ctx.clone());
-            Ok(Box::new(App::new(cc.egui_ctx.clone(), ext_rx)))
+            Ok(Box::new(App::new(cc.egui_ctx.clone(), ext_inbox)))
         }),
     )
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn name_lookups_are_bounded() {
+        let (mut asked, mut pending) = (HashSet::new(), Vec::new());
+        assert!(admit_lookup(&mut asked, &mut pending, "a"));
+        assert!(!admit_lookup(&mut asked, &mut pending, "a"), "asked once");
+        for i in 0..5000 {
+            admit_lookup(&mut asked, &mut pending, &format!("u{i}"));
+        }
+        assert_eq!(pending.len(), LOOKUP_PENDING, "waiting ids are capped");
+        assert!(!asked.contains("u1500"), "an id that was not admitted is not marked asked");
+        pending.clear();
+        for i in 0..LOOKUP_ASKED + 10 {
+            admit_lookup(&mut asked, &mut pending, &format!("v{i}"));
+            pending.clear();
+        }
+        assert!(asked.len() <= LOOKUP_ASKED, "the asked set is emptied when full");
+        assert_eq!(vec![0u8; 450].chunks(LOOKUP_BATCH).count(), 3);
+    }
+
     use super::*;
+
+    #[test]
+    fn the_gate_sees_the_marker_and_the_attempt_events() {
+        // the marker must be let through while signed out, or no sign-in can complete (review 2)
+        assert_eq!(ev_kind(&Evt::Attempt(4)), boot::Ev::Attempt(4));
+        assert_eq!(ev_kind(&Evt::Stored(Ok(None))), boot::Ev::Stored);
+        assert_eq!(ev_kind(&Evt::Err(String::new())), boot::Ev::Attempted);
+        assert_eq!(ev_kind(&Evt::ResumeFailed { url: String::new(), error: String::new(), expired: false, pat: false, unreachable: false }), boot::Ev::Attempted);
+        assert_eq!(ev_kind(&Evt::Dialog), boot::Ev::Other);
+    }
 
     #[test]
     fn boot_host_is_the_bare_host() {
