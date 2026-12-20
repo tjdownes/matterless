@@ -193,6 +193,10 @@ pub(crate) enum Evt {
     AckChanged(bool, crate::priority::Ack),
     /// What the server offers for priority and burn-on-read.
     Caps(crate::priority::Caps),
+    /// A burn-on-read post was opened: the post and the server's clock (ms) from the answer.
+    Revealed(Box<Post>, Option<i64>),
+    /// An acknowledge / reveal / burn request for this post is over (answered or failed): its button works again.
+    ActDone(String),
     /// A line for the status bar (a small action failed).
     Notice(String),
     /// My recently used emoji from the server.

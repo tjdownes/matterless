@@ -536,7 +536,13 @@ struct App {
     /// (put back when the send fails, so a burn-on-read message is never quietly sent as a plain one).
     caps: priority::Caps,
     send_opts: priority::SendOpts,
-    sent_opts: Option<priority::SendOpts>,
+    in_flight_opts: HashMap<String, priority::SendOpts>,
+    /// Settings of sends that failed, per channel: they come back when that channel's box is shown again.
+    parked_opts: HashMap<String, priority::SendOpts>,
+    /// Burn-on-read messages I opened here: when each burns for me (a local monotonic deadline), and the posts whose acknowledge / reveal /
+    /// burn request is still out (a second click is ignored).
+    burns: HashMap<String, std::time::Instant>,
+    act_busy: HashSet<String>,
     /// The text of messages with an edit in flight, to put back if the server refuses.
     edit_backup: HashMap<String, String>,
     /// Unsaved editor text kept when the channel or team is switched, by post id, offered again when that message is edited.
@@ -714,7 +720,7 @@ enum Hit {
 /// place (the main list only).
 macro_rules! post_view {
     ($app:ident, $modal_open:expr, $inline_ok:expr, $inline:expr) => {
-        PostView { twelve: $app.settings.is_12h(&$app.lang), always_time: $app.settings.always_timestamps, names: &$app.names, me: $app.me.as_ref().map_or("", |m| m.id.as_str()), md: &$app.md, prepared: &$app.prepared, known: &$app.known, known_gen: $app.known_gen, guard: &$app.guard, avatars: &$app.avatars, want_avatars: &$app.want_avatars, files: &$app.files, want_files: &$app.want_files, now: $app.now, video_len: &$app.video_len, video_ok: $app.video_ok, seen_files: &$app.seen_files, previews: &$app.preview_ok, custom: &$app.custom, editing: &$app.editing, flags: &$app.pins.flags, recent: &$app.recent_top, modal_open: $modal_open, permalink: permalink::parts(&$app.server, $app.teams.get($app.team)), reveal: $app.jump.as_ref().and_then(|j| j.mark($app.now)), inline_ok: $inline_ok, inline: $inline, lean: false }
+        PostView { twelve: $app.settings.is_12h(&$app.lang), always_time: $app.settings.always_timestamps, names: &$app.names, me: $app.me.as_ref().map_or("", |m| m.id.as_str()), md: &$app.md, prepared: &$app.prepared, known: &$app.known, known_gen: $app.known_gen, guard: &$app.guard, avatars: &$app.avatars, want_avatars: &$app.want_avatars, files: &$app.files, want_files: &$app.want_files, now: $app.now, video_len: &$app.video_len, video_ok: $app.video_ok, seen_files: &$app.seen_files, previews: &$app.preview_ok, custom: &$app.custom, editing: &$app.editing, flags: &$app.pins.flags, recent: &$app.recent_top, modal_open: $modal_open, permalink: permalink::parts(&$app.server, $app.teams.get($app.team)), reveal: $app.jump.as_ref().and_then(|j| j.mark($app.now)), inline_ok: $inline_ok, inline: $inline, lean: false, burns: &$app.burns }
     };
 }
 pub(crate) use post_view as view_of; // for `pins.rs`, declared before the macro (the module `post_view` has the same name)
@@ -893,7 +899,10 @@ impl App {
             reactions_in_flight: ReactionTracker::default(),
             caps: Default::default(),
             send_opts: Default::default(),
-            sent_opts: None,
+            in_flight_opts: HashMap::new(),
+            parked_opts: HashMap::new(),
+            burns: HashMap::new(),
+            act_busy: HashSet::new(),
             edit_backup: HashMap::new(),
             edit_stash: HashMap::new(),
             deleted: Default::default(),
@@ -1023,6 +1032,8 @@ impl App {
         self.comp_dismissed = None;
         (self.comp_remote, self.comp_sent, self.comp_due) = (None, None, None);
         self.announce = Default::default();
+        (self.caps, self.send_opts) = Default::default();
+        (self.in_flight_opts, self.parked_opts, self.burns, self.act_busy) = Default::default();
         self.typing_sent = (String::new(), -100.0);
         self.jump = None;
         self.confirm_chan = None;
@@ -1193,7 +1204,7 @@ impl App {
             .frame(egui::Frame::new().fill(pal().panel).stroke(Stroke::new(1.0, pal().border)).corner_radius(12).inner_margin(Margin::same(16)))
             .show(ui.ctx(), |ui| {
                 ui.label(RichText::new("Delete this message?").strong().size(16.0));
-                let preview = self.posts.iter().chain(self.thread.iter().flat_map(|t| t.posts.iter())).find(|p| p.id == id).map(|p| notify::preview(&p.message, 80));
+                let preview = self.posts.iter().chain(self.thread.iter().flat_map(|t| t.posts.iter())).find(|p| p.id == id).map(|p| if priority::is_burn(p) { String::from("Burn-on-read message") } else { notify::preview(&p.message, 80) });
                 if let Some(text) = preview {
                     ui.label(RichText::new(format!("“{text}”")).color(pal().body));
                 }
@@ -2081,11 +2092,87 @@ impl App {
             _ => who,
         };
         let (out, channel, user) = (self.events.clone(), p.channel_id.clone(), self.my_id().to_string());
-        notify::show(title, notify::preview(&p.message, 120), self.settings.sound, move || out.send(Evt::OpenChannel { user, channel }));
+        notify::show(title, priority::alert_text(p).map_or_else(|| notify::preview(&p.message, 120), String::from), self.settings.sound, move || out.send(Evt::OpenChannel { user, channel }));
+    }
+
+    /// A post was changed (by anyone), or a burn-on-read post was opened.
+    fn on_edited(&mut self, p: Post) {
+        // confirmed: only by an event that carries the text we hold (a pin echo of the old text, while my edit is in flight, is not)
+        if self.posts.iter().chain(self.thread.iter().flat_map(|t| t.posts.iter())).find(|x| x.id == p.id).is_none_or(|x| x.message == p.message) {
+            self.edit_backup.remove(&p.id);
+        }
+        // someone else changed the message that is open in the editor: say so, the user's text is kept
+        let others_edit = self.editing.borrow().as_ref().is_some_and(|(id, ..)| *id == p.id) && self.posts.iter().chain(self.thread.iter().flat_map(|t| t.posts.iter())).any(|x| x.id == p.id && x.edit_at != p.edit_at && x.message != p.message);
+        if others_edit {
+            self.status = "This message was changed by someone else while you were editing it; saving will replace their change.".into();
+        }
+        let locked = self.pin_busy(&p.id);
+        let in_channel = apply_edit(&mut self.posts, &p, locked);
+        let in_thread = self.thread.as_mut().is_some_and(|t| apply_edit(&mut t.posts, &p, locked));
+        if in_channel || in_thread {
+            self.row_heights.remove(&p.id);
+        }
+        self.pins.live_edit(&p);
+    }
+
+    /// A post is gone (deleted, burned, or its time ran out): out of every list and cache. A burn-on-read message I had opened is announced.
+    fn drop_post(&mut self, id: String, event_root: String) {
+        if self.burns.remove(&id).is_some() {
+            let channel = self.posts.iter().find(|p| p.id == id).map(|p| p.channel_id.clone()).or_else(|| self.current.clone()).unwrap_or_default();
+            self.announce_flip = !self.announce_flip;
+            self.announce = (channel, format!("Message burned{}", if self.announce_flip { "\u{200b}" } else { "" }));
+        }
+        // Our own delete and its live echo both arrive: the second one must change nothing (not lower the reply count again).
+        let first_time = self.deleted.insert(id.clone());
+        if self.deleted.len() > 5000 {
+            self.deleted.clear(); // events cover every channel; the set only needs to outlive a refetch in flight
+            self.deleted.insert(id.clone());
+        }
+        self.edit_backup.remove(&id);
+        // a deleted reply lowers its root's reply count (the event carries the root even when the reply is not loaded)
+        let known_root = self.posts.iter().chain(self.thread.iter().flat_map(|t| t.posts.iter())).find(|p| p.id == id).map(|p| p.root_id.clone());
+        let root = if event_root.is_empty() { known_root.unwrap_or_default() } else { event_root };
+        if first_time && !root.is_empty() {
+            self.counted_replies.remove(&id);
+            if let Some(r) = self.posts.iter_mut().find(|p| p.id == root) {
+                r.reply_count = r.reply_count.saturating_sub(1);
+            }
+        }
+        apply_delete(&mut self.posts, &id);
+        if self.thread.as_ref().is_some_and(|t| t.root == id) {
+            self.close_thread();
+        } else if let Some(t) = self.thread.as_mut() {
+            apply_delete(&mut t.posts, &id);
+        }
+        self.row_heights.remove(&id);
+        self.pins.live_delete(&id);
+        self.prepared.borrow_mut().remove(&id);
+        if self.editing.borrow().as_ref().is_some_and(|(e, ..)| *e == id) {
+            *self.editing.borrow_mut() = None;
+            self.status = "The message you were editing was deleted.".into();
+        }
+        if self.confirm_delete.as_deref() == Some(id.as_str()) {
+            self.confirm_delete = None;
+        }
+    }
+
+    /// Messages whose time ran out are dropped, and a repaint is asked for the next one.
+    fn sweep_burns(&mut self, ctx: &egui::Context) {
+        let now = std::time::Instant::now();
+        let gone: Vec<String> = self.burns.iter().filter(|(_, d)| **d <= now).map(|(k, _)| k.clone()).collect();
+        for id in gone {
+            self.drop_post(id, String::new());
+        }
+        if let Some(next) = self.burns.values().min() {
+            ctx.request_repaint_after(next.saturating_duration_since(now));
+        }
     }
 
     /// A new post arrived live (or as the echo of our own send). `channel_type` is only known for live posts.
-    fn on_posted(&mut self, p: Post, channel_type: Option<String>) {
+    fn on_posted(&mut self, mut p: Post, channel_type: Option<String>) {
+        if priority::is_burn(&p) && p.user_id != self.my_id() {
+            (p.message, p.metadata.files) = Default::default(); // sealed: no text is kept, whatever the server sent
+        }
         if let Some(list) = self.typing.get_mut(&p.channel_id) {
             list.retain(|(u, _)| *u != p.user_id); // a message ends "is typing"
             if list.is_empty() {
@@ -2142,7 +2229,7 @@ impl App {
                     let who = self.names.get(&p.user_id).map_or_else(|| "Someone".to_string(), |n| clean_to(n, 40));
                     self.announce_flip = !self.announce_flip;
                     // the zero-width mark makes two identical messages in a row different text, so both are read
-                    self.announce = (p.channel_id.clone(), format!("{who}: {}{}", clean_to(&p.message, 200), if self.announce_flip { "\u{200b}" } else { "" }));
+                    self.announce = (p.channel_id.clone(), format!("{who}: {}{}", priority::alert_text(&p).map_or_else(|| clean_to(&p.message, 200), String::from), if self.announce_flip { "\u{200b}" } else { "" }));
                 }
                 let at = self.posts.partition_point(|x| x.create_at <= p.create_at);
                 self.posts.insert(at, p);
@@ -2326,8 +2413,15 @@ impl App {
                     }
                 }
                 Evt::SendFailed { channel, root, msg, files, error } => {
-                    if root.is_empty() && self.current.as_deref() == Some(&channel) && !self.send_opts.is_set() && let Some(o) = self.sent_opts.take() {
-                        self.send_opts = o;
+                    if root.is_empty() && let Some(o) = self.in_flight_opts.remove(&channel) {
+                        if self.current.as_deref() == Some(&channel) && !self.send_opts.is_set() {
+                            self.send_opts = o;
+                        } else {
+                            if self.parked_opts.len() > 64 {
+                                self.parked_opts.clear();
+                            }
+                            self.parked_opts.insert(channel.clone(), o); // comes back when that channel's box is shown
+                        }
                     }
                     // Files that were going with it come back too (a root-less send is a channel message; for another channel they wait with its draft).
                     let mut skipped = 0;
@@ -2486,58 +2580,8 @@ impl App {
                 Evt::VideoLength(id, ms) => {
                     self.video_len.insert(id, ms);
                 }
-                Evt::PostEdited(p) => {
-                    // confirmed: only by an event that carries the text we hold (a pin echo of the old text, while my edit is in flight, is not)
-                    if self.posts.iter().chain(self.thread.iter().flat_map(|t| t.posts.iter())).find(|x| x.id == p.id).is_none_or(|x| x.message == p.message) {
-                        self.edit_backup.remove(&p.id);
-                    }
-                    // someone else changed the message that is open in the editor: say so, the user's text is kept
-                    let others_edit = self.editing.borrow().as_ref().is_some_and(|(id, ..)| *id == p.id) && self.posts.iter().chain(self.thread.iter().flat_map(|t| t.posts.iter())).any(|x| x.id == p.id && x.edit_at != p.edit_at && x.message != p.message);
-                    if others_edit {
-                        self.status = "This message was changed by someone else while you were editing it; saving will replace their change.".into();
-                    }
-                    let locked = self.pin_busy(&p.id);
-                    let in_channel = apply_edit(&mut self.posts, &p, locked);
-                    let in_thread = self.thread.as_mut().is_some_and(|t| apply_edit(&mut t.posts, &p, locked));
-                    if in_channel || in_thread {
-                        self.row_heights.remove(&p.id);
-                    }
-                    self.pins.live_edit(&p);
-                }
-                Evt::PostDeleted(id, event_root) => {
-                    // Our own delete and its live echo both arrive: the second one must change nothing (not lower the reply count again).
-                    let first_time = self.deleted.insert(id.clone());
-                    if self.deleted.len() > 5000 {
-                        self.deleted.clear(); // events cover every channel; the set only needs to outlive a refetch in flight
-                        self.deleted.insert(id.clone());
-                    }
-                    self.edit_backup.remove(&id);
-                    // a deleted reply lowers its root's reply count (the event carries the root even when the reply is not loaded)
-                    let known_root = self.posts.iter().chain(self.thread.iter().flat_map(|t| t.posts.iter())).find(|p| p.id == id).map(|p| p.root_id.clone());
-                    let root = if event_root.is_empty() { known_root.unwrap_or_default() } else { event_root };
-                    if first_time && !root.is_empty() {
-                        self.counted_replies.remove(&id);
-                        if let Some(r) = self.posts.iter_mut().find(|p| p.id == root) {
-                            r.reply_count = r.reply_count.saturating_sub(1);
-                        }
-                    }
-                    apply_delete(&mut self.posts, &id);
-                    if self.thread.as_ref().is_some_and(|t| t.root == id) {
-                        self.close_thread();
-                    } else if let Some(t) = self.thread.as_mut() {
-                        apply_delete(&mut t.posts, &id);
-                    }
-                    self.row_heights.remove(&id);
-                    self.pins.live_delete(&id);
-                    self.prepared.borrow_mut().remove(&id);
-                    if self.editing.borrow().as_ref().is_some_and(|(e, ..)| *e == id) {
-                        *self.editing.borrow_mut() = None;
-                        self.status = "The message you were editing was deleted.".into();
-                    }
-                    if self.confirm_delete.as_deref() == Some(id.as_str()) {
-                        self.confirm_delete = None;
-                    }
-                }
+                Evt::PostEdited(p) => self.on_edited(p),
+                Evt::PostDeleted(id, event_root) => self.drop_post(id, event_root),
                 Evt::ReactionChanged(add, r) => self.apply_reaction_everywhere(&r, add),
                 Evt::Recent(l) if self.logged_in => {
                     self.recent_loaded = true;
@@ -2595,6 +2639,18 @@ impl App {
                     }
                 }
                 Evt::Caps(c) => self.caps = c,
+                Evt::ActDone(id) => {
+                    self.act_busy.remove(&id);
+                }
+                Evt::Revealed(p, server_now) => {
+                    // the time left is the server's `expire_at` against the server's own clock, kept as a local deadline (and never more than
+                    // the configured duration); the clock of this computer plays no part
+                    let left = priority::remaining_ms(p.metadata.expire_at, server_now, i64::from(self.caps.burn_secs) * 1000);
+                    if self.burns.len() < 500 {
+                        self.burns.insert(p.id.clone(), std::time::Instant::now() + std::time::Duration::from_millis(left.unsigned_abs()));
+                    }
+                    self.on_edited(*p);
+                }
                 Evt::Notice(text) => self.status = text,
                 Evt::AckChanged(add, a) => {
                     let in_channel = posts::apply_ack(&mut self.posts, &a, add);
@@ -2799,7 +2855,10 @@ impl App {
                         a.thumb = Some(ctx.load_texture(format!("att-{uid}"), img, egui::TextureOptions::LINEAR));
                     }
                 }
-                Evt::Posted(p) => self.on_posted(p, None),
+                Evt::Posted(p) => {
+                    self.in_flight_opts.remove(&p.channel_id);
+                    self.on_posted(p, None);
+                }
                 Evt::PostedLive(p, kind) => self.on_posted(p, Some(kind)),
                 Evt::People(q, users) => {
                     self.on_details_people(&q, users.clone());
@@ -2831,7 +2890,7 @@ impl App {
                             let rows = posts
                                 .into_iter()
                                 .map(|p| {
-                                    let text = clean_to(&p.message.chars().take(400).collect::<String>().split_whitespace().collect::<Vec<_>>().join(" "), 160);
+                                    let text = if priority::is_burn(&p) { String::from("Burn-on-read message") } else { clean_to(&p.message.chars().take(400).collect::<String>().split_whitespace().collect::<Vec<_>>().join(" "), 160) };
                                     SearchRow {
                                         channel: self.channels.iter().find(|c| c.id == p.channel_id).map(|c| clean_name(&self.label(c))),
                                         when: when(p.create_at).map(|d| settings::format_date_time(&d, hour12, true)).unwrap_or_default(),
@@ -3110,6 +3169,7 @@ impl eframe::App for App {
             self.window_focused = false; // nobody is looking: notify even for the open channel
             self.drain();
             self.update_badge();
+            self.sweep_burns(ctx);
         }
     }
 
@@ -3167,6 +3227,7 @@ impl App {
             self.title = title;
         }
         self.update_badge();
+        self.sweep_burns(ui.ctx());
         if self.applied_theme != Some(self.settings.theme) {
             self.applied_theme = Some(self.settings.theme);
             ui.ctx().set_theme(self.settings.theme.preference()); // "system" is left to egui, which follows the OS while running
@@ -3864,7 +3925,7 @@ impl App {
                     if !any_modal && focused && self.comp.is_none() && self.draft.is_empty() && self.attachments.is_empty() && self.editing.borrow().is_none() && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp)) {
                         // my newest message among the ones the list really shows (not join notices, not replies hidden under a loaded root)
                         let me = self.my_id();
-                        if let Some(p) = channel_posts(&self.posts).into_iter().rev().find(|p| !me.is_empty() && p.user_id == me && !p.id.is_empty()) {
+                        if let Some(p) = channel_posts(&self.posts).into_iter().rev().find(|p| !me.is_empty() && p.user_id == me && !p.id.is_empty() && !priority::is_burn(p)) {
                             if p.message.is_empty() {
                                 self.status = "Your last message has no text to edit.".into();
                             } else {
@@ -3877,6 +3938,9 @@ impl App {
                     let env = composer::Env { known: &self.known, md: &self.md, guard: &self.guard };
                     if let Some(ch) = &self.current {
                         self.send_opts.for_channel(ch);
+                        if !self.send_opts.is_set() && let Some(o) = self.parked_opts.remove(ch) {
+                            self.send_opts = o;
+                        }
                     }
                     let mut core = composer::Core { id, draft: &mut self.draft, atts: &mut self.attachments, hint: &hint, preview: self.preview[0], format_on: self.settings.format_bar, keep_keys, modal: any_modal || self.pickers > 0, focused, compact: false, env, send: self.caps.priority_or_burn().then_some((&self.caps, &mut self.send_opts)) };
                     let shown = composer::show(ui, &mut core);
@@ -3970,7 +4034,11 @@ impl App {
                 } else {
                     let mut opts = std::mem::take(&mut self.send_opts);
                     opts.limit(&self.caps);
-                    self.sent_opts = opts.is_set().then(|| opts.clone());
+                    if opts.is_set() {
+                        self.in_flight_opts.insert(ch.clone(), opts.clone());
+                    } else {
+                        self.in_flight_opts.remove(&ch);
+                    }
                     self.cmd(Cmd::Send { channel: ch, root: String::new(), msg, files, opts });
                 }
             }
@@ -4126,14 +4194,14 @@ impl App {
             if let Some(post) = a.pick_reaction {
                 self.picker = Some((PickFor::Reaction(post), String::new(), true));
             }
-            if let Some((post, add)) = a.ack {
+            if let Some((post, add)) = a.ack && self.act_busy.insert(post.clone()) {
                 let me = self.my_id().to_string();
                 self.cmd(Cmd::Ack { me, post, add });
             }
-            if let Some(post) = a.reveal {
+            if let Some(post) = a.reveal && self.act_busy.insert(post.clone()) {
                 self.cmd(Cmd::Reveal(post));
             }
-            if let Some(post) = a.burn {
+            if let Some(post) = a.burn && self.act_busy.insert(post.clone()) {
                 self.cmd(Cmd::Burn(post));
             }
             if let Some(post) = a.pin {

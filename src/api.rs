@@ -839,9 +839,13 @@ impl Client {
         self.call(if add { "POST" } else { "DELETE" }, &path, add.then(|| json!({}))).map(drop)
     }
 
-    /// Open a burn-on-read post: the answer is the post with its text and `expire_at`.
-    pub fn reveal(&self, post: &str) -> R<Post> {
-        Ok(serde_json::from_value(self.call("GET", &format!("/posts/{}/reveal", safe_id(post)?), None)?)?)
+    /// Open a burn-on-read post: the post (with its text and `expire_at`) and the server's own clock from the answer's `Date` header
+    /// (milliseconds), so the time left never depends on this computer's clock.
+    pub fn reveal(&self, post: &str) -> R<(Post, Option<i64>)> {
+        let r = self.agent.get(format!("{}/api/v4/posts/{}/reveal", self.base, safe_id(post)?)).config().http_status_as_error(false).build().header("Authorization", format!("Bearer {}", self.token)).call()?;
+        let mut r = Self::explain(r)?;
+        let now = r.headers().get("date").and_then(|d| d.to_str().ok()).and_then(|d| chrono::DateTime::parse_from_rfc2822(d).ok()).map(|d| d.timestamp_millis());
+        Ok((r.body_mut().read_json()?, now))
     }
 
     /// Burn a post now (a reader: it expires for me; the author: it is deleted for everyone).

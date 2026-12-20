@@ -90,6 +90,7 @@ pub(crate) fn apply_edit(posts: &mut [Post], edited: &Post, pin_locked: bool) ->
                 p.message = edited.message.clone();
                 if edited.metadata.expire_at != 0 {
                     p.metadata.expire_at = edited.metadata.expire_at; // a burn-on-read post opened (see `priority`)
+                    p.metadata.files = edited.metadata.files.clone();
                 }
                 p.edit_at = p.edit_at.max(edited.edit_at); // edit times only grow: a late copy without one must not clear "(edited)"
             }

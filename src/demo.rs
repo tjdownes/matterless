@@ -231,6 +231,9 @@ impl crate::App {
             ("switcher", Some(0)) => self.switcher = Some(crate::Switcher::default()),
             ("dm", Some(0)) => self.demo_dm(true),
             ("dm2", Some(0)) => self.demo_dm(false),
+            ("priority2", Some(0)) => {
+                self.burns.insert("q-4".into(), std::time::Instant::now() + std::time::Duration::from_secs(7 * 60 + 20));
+            }
             ("priority", Some(0)) => {
                 self.send_opts = crate::priority::SendOpts { channel: MAIN.into(), prio: crate::priority::Prio { level: crate::priority::Level::Urgent, ack: true, persistent: true }, burn: true };
                 self.draft = "Production deploy starts in ten minutes, please stay off main.".into();
@@ -419,12 +422,11 @@ pub fn posts() -> Vec<Post> {
 /// The "priority2" scene: labelled messages, one waiting for my acknowledgement, a burn-on-read message to open, one open, and my own.
 fn priority_posts() -> Vec<Post> {
     let c = MAIN;
-    let soon = crate::priority::now_ms() + 7 * 60_000 + 20_000;
     let v = [
         post("q-1", c, "ann", -40, "Heads up: the staging database is read-only until the migration finishes.", json!({"metadata": {"priority": {"priority": "important", "requested_ack": false}}})),
         post("q-2", c, "bob", -30, "The release branch is frozen. Do not merge anything without asking me first.", json!({"metadata": {"priority": {"priority": "urgent", "requested_ack": true, "persistent_notifications": true}, "acknowledgements": [{"user_id": uid("ann"), "post_id": "q-2"}, {"user_id": uid("cy"), "post_id": "q-2"}]}})),
         post("q-3", c, "cy", -20, "", json!({"type": "burn_on_read"})),
-        post("q-4", c, "dee", -15, "The vault passphrase is on the sticky note, bottom drawer.", json!({"type": "burn_on_read", "metadata": {"expire_at": soon}})),
+        post("q-4", c, "dee", -15, "The vault passphrase is on the sticky note, bottom drawer.", json!({"type": "burn_on_read"})),
         post("q-5", c, "tj", -10, "Please confirm you saw the maintenance window.", json!({"metadata": {"priority": {"priority": "", "requested_ack": true}, "acknowledgements": [{"user_id": uid("eli"), "post_id": "q-5"}]}})),
         post("q-6", c, "tj", -5, "My own burn-on-read message.", json!({"type": "burn_on_read"})),
     ];

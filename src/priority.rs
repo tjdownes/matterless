@@ -187,18 +187,40 @@ pub enum Burn {
     Gone,
 }
 
-pub fn burn_state(p: &Post, me: &str, now_ms: i64) -> Burn {
-    match (p.kind.as_str(), p.user_id == me, p.metadata.expire_at) {
-        ("burn_on_read", true, _) => Burn::Mine,
-        ("burn_on_read", false, 0) => Burn::Sealed,
-        ("burn_on_read", false, at) if at <= now_ms => Burn::Gone,
-        ("burn_on_read", false, at) => Burn::Open(at - now_ms),
-        _ => Burn::No,
+/// True for a burn-on-read post (whoever wrote it): no reply, reaction, edit, quote, save or pin makes sense on it, and its text is never
+/// used outside its own drawing.
+pub fn is_burn(p: &Post) -> bool {
+    p.kind == "burn_on_read"
+}
+
+/// `left_ms`: what is left of the time I have to read it, from the local monotonic deadline made when I opened it here (never from
+/// the server's `expire_at` against this computer's clock: a wrong clock could keep a message readable). No deadline: not opened here, so
+/// sealed (opening an already opened one again is harmless on the server).
+pub fn burn_state(p: &Post, me: &str, left_ms: Option<i64>) -> Burn {
+    match (is_burn(p), p.user_id == me, left_ms) {
+        (false, ..) => Burn::No,
+        (_, true, _) => Burn::Mine,
+        (_, false, None) => Burn::Sealed,
+        (_, false, Some(ms)) if ms <= 0 => Burn::Gone,
+        (_, false, Some(ms)) => Burn::Open(ms),
     }
 }
 
-pub fn now_ms() -> i64 {
-    chrono::Utc::now().timestamp_millis()
+/// How long a message just opened stays readable, in milliseconds: the server's `expire_at` against the server's own clock (the `Date` of
+/// the answer), or the configured duration when that is unknown; never more than the configured duration (when known), never negative.
+pub fn remaining_ms(expire_at: i64, server_now: Option<i64>, cap_ms: i64) -> i64 {
+    let left = server_now.map_or(cap_ms, |n| expire_at - n);
+    (if cap_ms > 0 { left.min(cap_ms) } else { left }).max(0)
+}
+
+/// The words for a desktop notification or screen-reader line about a burn-on-read post (its text is never used there).
+pub fn alert_text(p: &Post) -> Option<&'static str> {
+    is_burn(p).then_some("New burn-on-read message")
+}
+
+/// Milliseconds left of a post's local deadline (`None`: none here).
+pub fn left_ms(burns: &std::collections::HashMap<String, std::time::Instant>, id: &str) -> Option<i64> {
+    burns.get(id).map(|d| i64::try_from(d.saturating_duration_since(std::time::Instant::now()).as_millis()).unwrap_or(i64::MAX))
 }
 
 /// "9:41" (or "45s") for a time left.
@@ -242,12 +264,13 @@ pub fn chips(ui: &mut egui::Ui, caps: &Caps, o: &mut SendOpts) {
 }
 
 /// The composer's two buttons: Message priority (with its popover) and Burn on read.
-pub fn buttons(ui: &mut egui::Ui, caps: &Caps, o: &mut SendOpts) {
+/// `box_top`: where the box's content starts (its chips): the popover opens above that, never over the chips.
+pub fn buttons(ui: &mut egui::Ui, caps: &Caps, o: &mut SendOpts, box_top: f32) {
     if caps.priority {
         let r = icons::toggle(ui, Icon::Alert, "Message priority", "Message priority", o.prio.is_set(), egui::Role::Button);
         // the demo's screenshot scene asks for the popover to be open (once)
         let force = ui.data_mut(|d| d.remove_temp::<bool>(egui::Id::NULL.with("demo_open_priority"))).map(|_| egui::SetOpenCommand::Bool(true));
-        egui::Popup::menu(&r).open_memory(force).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| popover(ui, caps, &mut o.prio));
+        egui::Popup::menu(&r).open_memory(force).gap((r.rect.top() - box_top).max(0.0) + 6.0).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| popover(ui, caps, &mut o.prio));
     }
     if caps.burn {
         let tip = format!("Burn on read: the message burns {} after it is opened", short_span(caps.burn_secs));
@@ -295,7 +318,7 @@ pub fn post_labels(ui: &mut egui::Ui, p: &Post, burn: &Burn) {
             Burn::Mine => drop(tag(ui, Icon::Flame, "BURN ON READ", pal().error, false)),
             Burn::Open(ms) => {
                 tag(ui, Icon::Flame, &format!("BURN ON READ · {} LEFT", left_text(*ms)), pal().error, false);
-                ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
+                ui.ctx().request_repaint_after(std::time::Duration::from_secs(1));
             }
             _ => {}
         }
@@ -362,14 +385,37 @@ mod tests {
     }
 
     #[test]
-    fn burn_state_follows_the_server_fields() {
-        let post = |user: &str, at: i64| -> Post { serde_json::from_value(json!({"id": "p", "user_id": user, "channel_id": "c", "message": "", "type": "burn_on_read", "metadata": {"expire_at": at}})).unwrap() };
-        assert_eq!(burn_state(&post("me", 0), "me", 100), Burn::Mine);
-        assert_eq!(burn_state(&post("you", 0), "me", 100), Burn::Sealed);
-        assert_eq!(burn_state(&post("you", 90), "me", 100), Burn::Gone);
-        assert_eq!(burn_state(&post("you", 150), "me", 100), Burn::Open(50));
+    fn burn_state_follows_the_local_deadline_only() {
+        let post = |user: &str| -> Post { serde_json::from_value(json!({"id": "p", "user_id": user, "channel_id": "c", "message": "", "type": "burn_on_read", "metadata": {"expire_at": 1}})).unwrap() };
+        assert_eq!(burn_state(&post("me"), "me", None), Burn::Mine);
+        assert_eq!(burn_state(&post("you"), "me", None), Burn::Sealed, "the server's expire_at alone never opens it");
+        assert_eq!(burn_state(&post("you"), "me", Some(0)), Burn::Gone);
+        assert_eq!(burn_state(&post("you"), "me", Some(-5)), Burn::Gone);
+        assert_eq!(burn_state(&post("you"), "me", Some(50)), Burn::Open(50));
         let plain: Post = serde_json::from_value(json!({"id": "p", "user_id": "you", "channel_id": "c", "message": "hi"})).unwrap();
-        assert_eq!(burn_state(&plain, "me", 100), Burn::No);
+        assert_eq!(burn_state(&plain, "me", None), Burn::No);
+    }
+
+    #[test]
+    fn the_time_left_comes_from_the_servers_clock_and_is_capped() {
+        // server clock 1000, expires 601_000: 600 s left, whatever this computer's clock says
+        assert_eq!(remaining_ms(601_000, Some(1_000), 600_000), 600_000);
+        assert_eq!(remaining_ms(301_000, Some(1_000), 600_000), 300_000);
+        // a server clock far behind (or a hostile expire_at) never gives more than the configured duration
+        assert_eq!(remaining_ms(i64::MAX / 2, Some(1_000), 600_000), 600_000);
+        // already expired, or negative: nothing
+        assert_eq!(remaining_ms(500, Some(1_000), 600_000), 0);
+        // no server time: the configured duration; no configured duration: the difference
+        assert_eq!(remaining_ms(5_000, None, 600_000), 600_000);
+        assert_eq!(remaining_ms(5_000, Some(1_000), 0), 4_000);
+    }
+
+    #[test]
+    fn a_burn_post_never_lends_its_text_to_an_alert() {
+        let burn: Post = serde_json::from_value(json!({"id": "p", "user_id": "u", "channel_id": "c", "message": "secret", "type": "burn_on_read"})).unwrap();
+        let plain: Post = serde_json::from_value(json!({"id": "p", "user_id": "u", "channel_id": "c", "message": "hi"})).unwrap();
+        assert_eq!(alert_text(&burn), Some("New burn-on-read message"));
+        assert_eq!(alert_text(&plain), None);
     }
 
     #[test]
