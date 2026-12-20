@@ -136,8 +136,8 @@ pub struct ChanConfirm {
 
 impl App {
     pub fn chan_modal(&self) -> bool {
-        // (the About window counts too: it is a modal window and every modal guard asks this)
-        self.chans.is_some() || self.confirm_chan.is_some() || self.about || self.details.is_some()
+        // (the About window and the category name dialog count too: they are modal windows and every modal guard asks this)
+        self.chans.is_some() || self.confirm_chan.is_some() || self.about || self.details.is_some() || self.cats_modal()
     }
 
     pub fn open_chans(&mut self) {

@@ -4,6 +4,13 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+### Added (sidebar categories, spec 046)
+- The sidebar now shows your Mattermost categories (Favorites, Channels, Direct messages and custom ones) from `GET /users/{me}/teams/{team}/channels/categories`, in the server's order, and keeps them live through the `sidebar_category_*` events (any event, a reconnect or one of my own changes makes the app fetch the list again). If the server has no categories or the call fails, the old grouping is used.
+- Fold or unfold a category (saved as `collapsed`; unread channels and the open channel stay listed), sort alphabetically, by recent activity or manually, create, rename and delete custom categories, **Move to…** from a channel's menu, Move up / Move down for channels and categories. No drag and drop: egui drag handling could not be checked by eye here, so the menu items are the way to reorder (follow-up bead).
+- Favorite and Unfavorite move the channel into and out of the Favorites category; the category is the only source of favorites while categories are in use (the server keeps its `favorite_channel` preference in step). The separate Unreads section is not shown in that mode.
+- Server text is untrusted: at most 64 categories and 5000 channel ids each, ids must be URL-safe, names are cleaned, ids no channel has are ignored, a channel no category lists is placed in Channels or Direct messages so it cannot vanish.
+- Not done: muting a whole category (`muted` is kept and sent back unchanged, not shown or changed).
+
 ### Added (settings and light theme)
 - Settings window (button next to Alerts at the bottom of the sidebar, or Cmd/Ctrl+,): Display (dark, light or follow system theme; 12-hour, 24-hour or follow-system clock; standard or compact message spacing; time on every message) and Notifications (an app-wide mode and an optional sound). Saved in the config file; older config files still load.
 - The app-wide mode sits on top of the account and per-channel notification rules: "As my account is set" changes nothing, "All messages" also notifies for ordinary messages but never in a muted channel, in a channel whose own level you set, or for your own posts, and "Nothing" silences desktop notifications everywhere (unread badges are unaffected).
