@@ -219,6 +219,11 @@ pub struct Metadata {
     pub reactions: Vec<Reaction>,
     /// Link previews, already cleaned and capped (see `embeds`).
     pub embeds: Vec<crate::embeds::Embed>,
+    /// Priority label, and who acknowledged (spec 071).
+    pub priority: Option<crate::priority::Prio>,
+    pub acks: Vec<crate::priority::Ack>,
+    /// Burn-on-read: when the post burns for me (0 = not revealed yet, or not such a post).
+    pub expire_at: i64,
 }
 
 /// Post metadata is optional decoration: whatever shape the server sends, a bad entry is skipped and never fails the whole page.
@@ -227,7 +232,7 @@ fn lenient_metadata<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Metadata, 
     let files = v.get("files").and_then(Value::as_array).map(|a| a.iter().filter_map(|f| serde_json::from_value::<FileInfo>(f.clone()).ok()).collect()).unwrap_or_default();
     // a reaction with a name that no real server would send (too long, control characters) is dropped, so it can never be displayed
     let reactions = v.get("reactions").and_then(Value::as_array).map(|a| a.iter().filter_map(|r| serde_json::from_value::<Reaction>(r.clone()).ok()).filter(|r| valid_emoji_name(&r.emoji_name)).collect()).unwrap_or_default();
-    Ok(Metadata { files, reactions, embeds: crate::embeds::parse(&v) })
+    Ok(Metadata { files, reactions, embeds: crate::embeds::parse(&v), priority: crate::priority::Prio::from_json(&v["priority"]), acks: crate::priority::acks(&v["acknowledgements"]), expire_at: v["expire_at"].as_i64().unwrap_or(0) })
 }
 
 /// Emoji names (standard and custom) go into a URL path: only the characters real names use (letters of either case, digits, `_`, `+`, `-`),
@@ -817,8 +822,31 @@ impl Client {
     }
 
     /// `root` is the thread's root post id, or "" for a new top-level post. `file_ids` are files already uploaded to this channel.
-    pub fn send(&self, channel: &str, root: &str, message: &str, file_ids: &[String]) -> R<Post> {
-        self.post("/posts", json!({"channel_id": channel, "root_id": root, "message": message, "file_ids": file_ids}))
+    pub fn send(&self, channel: &str, root: &str, message: &str, file_ids: &[String], opts: &crate::priority::SendOpts) -> R<Post> {
+        let mut body = json!({"channel_id": channel, "root_id": root, "message": message, "file_ids": file_ids});
+        opts.add_to(&mut body);
+        Ok(serde_json::from_value(self.call("POST", "/posts", Some(body))?)?)
+    }
+
+    /// What the server offers: message priority, acknowledgements, persistent notifications and burn-on-read (all off when unreadable).
+    pub fn caps(&self) -> crate::priority::Caps {
+        self.get::<Value>("/config/client?format=old").map(|v| crate::priority::Caps::parse(&v)).unwrap_or_default()
+    }
+
+    /// Acknowledge (or take back the acknowledgement of) a post.
+    pub fn ack(&self, me: &str, post: &str, add: bool) -> R<()> {
+        let path = format!("/users/{}/posts/{}/ack", safe_id(me)?, safe_id(post)?);
+        self.call(if add { "POST" } else { "DELETE" }, &path, add.then(|| json!({}))).map(drop)
+    }
+
+    /// Open a burn-on-read post: the answer is the post with its text and `expire_at`.
+    pub fn reveal(&self, post: &str) -> R<Post> {
+        Ok(serde_json::from_value(self.call("GET", &format!("/posts/{}/reveal", safe_id(post)?), None)?)?)
+    }
+
+    /// Burn a post now (a reader: it expires for me; the author: it is deleted for everyone).
+    pub fn burn(&self, post: &str) -> R<()> {
+        self.call("DELETE", &format!("/posts/{}/burn", safe_id(post)?), None).map(drop)
     }
 
     /// Upload one file to a channel (the raw-body form of `POST /files`) and return its id. The caller has checked the size.
@@ -1143,6 +1171,8 @@ pub enum WsEvent {
     PostDeleted(String, String),
     /// Someone added (`true`) or removed (`false`) a reaction.
     Reaction(bool, Reaction),
+    /// Someone acknowledged (`true`) or took back the acknowledgement of a post.
+    Ack(bool, crate::priority::Ack),
     /// Someone's presence changed: (user id, status text).
     Status(String, String, Option<i64>),
     /// A user object with `props` arrived (`user_updated`): the user's id and custom status.
@@ -1260,6 +1290,15 @@ fn post_change_event(v: &Value) -> Option<WsEvent> {
     if v["event"] == "reaction_added" || v["event"] == "reaction_removed" {
         let r: Reaction = serde_json::from_str(v["data"]["reaction"].as_str()?).ok()?;
         return (!r.post_id.is_empty() && valid_emoji_name(&r.emoji_name)).then_some(WsEvent::Reaction(v["event"] == "reaction_added", r));
+    }
+    if matches!(v["event"].as_str(), Some("post_acknowledgement_added" | "post_acknowledgement_removed")) {
+        let a: crate::priority::Ack = serde_json::from_str(v["data"]["acknowledgement"].as_str()?).ok()?;
+        return (safe_id(&a.post_id).is_ok() && safe_id(&a.user_id).is_ok()).then_some(WsEvent::Ack(v["event"] == "post_acknowledgement_added", a));
+    }
+    // a post burned for me (my own burn from another device, or its time ran out): gone from the screen like a deleted one
+    if v["event"] == "post_burned" {
+        let id = v["data"]["post_id"].as_str().filter(|id| safe_id(id).is_ok())?;
+        return Some(WsEvent::PostDeleted(id.to_string(), String::new()));
     }
     if v["event"] == "status_change" {
         let (user, status) = (v["data"]["user_id"].as_str()?, v["data"]["status"].as_str()?);
@@ -1608,6 +1647,18 @@ mod tests {
             let body = format!(r#"{{"order":["a"],"posts":{{"a":{{"id":"a","user_id":"u","channel_id":"c","message":"m",{weird}}}}}}}"#);
             assert!(super::oldest_first(&body).unwrap()[0].metadata.files.is_empty(), "{weird}");
         }
+    }
+
+    #[test]
+    fn acknowledgement_and_burn_events_are_read_and_junk_is_ignored() {
+        let ev = |name: &str, data: &str| serde_json::from_str::<serde_json::Value>(&format!(r#"{{"event":"{name}","data":{data}}}"#)).unwrap();
+        let id = "abcdefghijklmnopqrstuvwxyz";
+        let data = format!(r#"{{"acknowledgement":"{{\"user_id\":\"{id}\",\"post_id\":\"{id}\",\"acknowledged_at\":5}}"}}"#);
+        assert!(matches!(super::post_change_event(&ev("post_acknowledgement_added", &data)), Some(super::WsEvent::Ack(true, _))));
+        assert!(matches!(super::post_change_event(&ev("post_acknowledgement_removed", &data)), Some(super::WsEvent::Ack(false, _))));
+        assert!(super::post_change_event(&ev("post_acknowledgement_added", r#"{"acknowledgement":"{\"user_id\":\"../x\",\"post_id\":\"p\"}"}"#)).is_none());
+        assert!(matches!(super::post_change_event(&ev("post_burned", &format!(r#"{{"post_id":"{id}"}}"#))), Some(super::WsEvent::PostDeleted(p, r)) if p == id && r.is_empty()));
+        assert!(super::post_change_event(&ev("post_burned", r#"{"post_id":"../x"}"#)).is_none());
     }
 
     #[test]

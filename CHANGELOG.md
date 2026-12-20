@@ -4,6 +4,12 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+### Message priority, acknowledgements and burn-on-read (spec 071, bead mtl-h3d)
+- The channel message box gets a **Message priority** button (Standard / Important / Urgent, **Request acknowledgement**, and for Urgent **Send persistent notifications**) and a **Burn on read** flame toggle, each hidden when the server does not offer it (read from the client config). The choice shows as chips above the text (each with an x), is sent with the post (`metadata.priority`, or `type: burn_on_read`), is cleared on send, restored when the send fails, and reset when you switch channel. Replies in a thread have neither.
+- Messages show an **IMPORTANT** / **URGENT** tag; one that asks for acknowledgement has an **Acknowledge** button (click again to take it back) and "N acknowledged" with names on hover, kept live by the `post_acknowledgement_*` events.
+- Burn-on-read messages: the reader sees **Click to reveal**, then the text with a countdown and **Burn now**, then "This message has burned"; your own show a **BURN ON READ** tag. `post_burned` removes the message. Not tested against a live server.
+- Demo screenshot scenes `priority` and `priority2`.
+
 - **Sidebar top icons centred**: the four icons under the team name are centred in the sidebar width (they were packed to the left).
 
 

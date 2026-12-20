@@ -6,7 +6,7 @@
 use crate::api::*;
 use crate::mediathreads::*;
 use crate::proto::{Cmd, Evt, Key};
-use crate::{admin, attach, categories, channels::ChanAct, commands, complete, details, embeds, files, serverprefs, teams::{self, TeamAct}, threads};
+use crate::{admin, attach, priority, categories, channels::ChanAct, commands, complete, details, embeds, files, serverprefs, teams::{self, TeamAct}, threads};
 use eframe::egui;
 use std::{
     error::Error,
@@ -285,6 +285,7 @@ fn start_inner(c: Client, pat: bool, attempt: u64, sess: &mut Option<Session>, o
     }
     out.send(Evt::Teams(teams::order(t, &c.teams_order().unwrap_or_default())));
     embeds::set_no_proxy(c.no_image_proxy());
+    out.send(Evt::Caps(c.caps()));
     let stop = Arc::new(AtomicBool::new(false));
     let (c2, o2, s2) = (c.clone(), out.clone(), stop.clone());
     thread::spawn(move || {
@@ -298,6 +299,7 @@ fn start_inner(c: Client, pat: bool, attempt: u64, sess: &mut Option<Session>, o
                 WsEvent::PostEdited(p) => o2.send(Evt::PostEdited(*p)),
                 WsEvent::PostDeleted(id, root) => o2.send(Evt::PostDeleted(id, root)),
                 WsEvent::Reaction(add, r) => o2.send(Evt::ReactionChanged(add, r)),
+                WsEvent::Ack(add, a) => o2.send(Evt::AckChanged(add, a)),
                 WsEvent::Status(u, s, e) => o2.send(Evt::Statuses(vec![(u, s, e)])),
                 WsEvent::UserProps(u, c) => o2.send(Evt::UserProps(u, c)),
                 WsEvent::Unread(c, at) => o2.send(Evt::UnreadAt(c, at)),
@@ -406,6 +408,18 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
                 Err(e) => out.send(Evt::ReactionFailed { reaction, add, error: e.to_string() }),
             }
         }
+        Cmd::Ack { me, post, add } => match c.ack(&me, &post, add) {
+            Ok(()) => out.send(Evt::AckChanged(add, priority::Ack { user_id: me, post_id: post, acknowledged_at: 0 })),
+            Err(e) => out.send(Evt::Notice(format!("Could not change your acknowledgement: {e}"))),
+        },
+        Cmd::Reveal(id) => match c.reveal(&id) {
+            Ok(p) => out.send(Evt::PostEdited(p)),
+            Err(e) => out.send(Evt::Notice(format!("Could not open the message: {e}"))),
+        },
+        Cmd::Burn(id) => match c.burn(&id) {
+            Ok(()) => out.send(Evt::PostDeleted(id, String::new())),
+            Err(e) => out.send(Evt::Notice(format!("Could not burn the message: {e}"))),
+        },
         Cmd::DeletePost(id) => match c.delete_post(&id) {
             Ok(()) => out.send(Evt::PostDeleted(id, String::new())),
             Err(e) => out.send(Evt::Err(format!("Could not delete the message: {e}"))),
@@ -818,7 +832,7 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
             });
         }
         Cmd::Posts(ch) => out.send(Evt::Posts(ch.clone(), c.posts(&ch)?)),
-        Cmd::Send { channel, root, msg, files } => match c.send(&channel, &root, &msg, &attach::ids(&files)) {
+        Cmd::Send { channel, root, msg, files, opts } => match c.send(&channel, &root, &msg, &attach::ids(&files), &opts) {
             Ok(p) => out.send(Evt::Posted(p)),
             Err(e) => out.send(Evt::SendFailed { channel, root, msg, files, error: e.to_string() }),
         },
