@@ -36,6 +36,11 @@ Sources: Mattermost server source (`model/post.go`, `model/post_metadata.go`, `c
 - A reader's copy before reveal has an empty `message` and no `metadata.expire_at`.
 - The create body for a burn-on-read post is the normal body with `type: "burn_on_read"` (priority is not combined with it by the web client as far as observed).
 
+## Assumptions about what the server redacts
+- Sealing keys on the post `type` (`burn_on_read`) and on the author. It relies on the server to send other readers an empty `message` and no files for an unopened post; the client clears them again anyway (text, files, link previews, priority, acknowledgements). A refetch while a countdown shows comes back with an empty body: the open post then keeps showing its local text only while its deadline lives (the sealing exempts it) and the next refetch merge may blank it, which is the safe side.
+- Followed-thread rows blank the text of a burn-on-read root; a quoted permalink to a burn-on-read post is not shown at all. The channel **Files** list and Saved/Pinned file rows come from file records that carry no post type, so a file attached to a burn-on-read post relies on the server not listing it (or listing it only to the author).
+- A send that never gets an answer stops blocking its channel after 60 seconds; every failing path of a send (no session, panic) answers with its text and settings.
+
 ## Known limits
 - Not tested against a live server (the owner's server was only read, nothing sent). The reveal/burn wording and look are ours.
 - A server without the Enterprise Advanced licence refuses burn posts; the server's message shows in the status bar and the settings come back.

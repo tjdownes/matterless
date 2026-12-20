@@ -223,11 +223,16 @@ struct Session {
 pub(crate) fn worker(rx: Receiver<Cmd>, out: Out) {
     let mut sess = None;
     for cmd in rx {
+        // what a panicking send needs to give its text back
+        let send = if let Cmd::Send { channel, root, msg, files, send_id, .. } = &cmd { Some((channel.clone(), root.clone(), msg.clone(), files.clone(), *send_id)) } else { None };
         // a panic in any inline arm must not end the one ordered worker: report it (the user interface clears its busy flags on `Evt::Err`)
         match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| handle(cmd, &mut sess, &out))) {
             Ok(Ok(())) => {}
             Ok(Err(e)) => out.send(Evt::Err(e.to_string())),
-            Err(_) => out.send(Evt::Err(PANICKED.to_string())),
+            Err(_) => match send {
+                Some((channel, root, msg, files, send_id)) => out.send(Evt::SendFailed { channel, root, msg, files, error: PANICKED.to_string(), send_id }),
+                None => out.send(Evt::Err(PANICKED.to_string())),
+            },
         }
     }
 }
@@ -373,6 +378,11 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
         Cmd::Upload { uid, attempt, .. } if sess.is_none() => {
             drop(attach::Slot);
             out.send(Evt::Uploaded { uid, attempt, result: Err("not signed in".into()) });
+            return Ok(());
+        }
+        // a send asked for without a session still gets its answer, or its text and settings would never come back
+        Cmd::Send { channel, root, msg, files, send_id, .. } if sess.is_none() => {
+            out.send(Evt::SendFailed { channel, root, msg, files, error: "not signed in".into(), send_id });
             return Ok(());
         }
         _ => {}
@@ -974,6 +984,16 @@ mod tests {
         assert!(rx.try_recv().is_err(), "the low-value events were dropped");
         assert!(low_value(&Evt::Typing(String::new(), String::new(), std::time::Instant::now())));
         assert!(!low_value(&Evt::Statuses(vec![])) && !low_value(&Evt::Err(String::new())));
+    }
+
+    #[test]
+    fn a_send_without_a_session_is_answered_and_gives_its_text_back() {
+        let (o, rx) = out();
+        let (tx, crx) = std::sync::mpsc::channel();
+        tx.send(Cmd::Send { channel: "c".into(), root: String::new(), msg: "text".into(), files: vec![], opts: Default::default(), send_id: 7 }).unwrap();
+        drop(tx);
+        worker(crx, o);
+        assert!(matches!(rx.try_recv(), Ok(Evt::SendFailed { send_id: 7, msg, .. }) if msg == "text"));
     }
 
     fn pin_fail(id: &str) -> Fail {

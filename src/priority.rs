@@ -162,6 +162,10 @@ impl SendOpts {
             Some("Burn-on-read is not available on this server right now.")
         } else if self.prio.is_set() && !caps.priority {
             Some("Message priority is not available on this server right now.")
+        } else if self.prio.ack && !caps.ack {
+            Some("Acknowledgement requests are not available on this server right now.")
+        } else if self.prio.persistent && self.prio.level == Level::Urgent && !caps.persistent {
+            Some("Persistent notifications are not available on this server right now.")
         } else {
             None
         }
@@ -260,6 +264,9 @@ pub fn seal_if_burn(p: &mut Post, me: &str, burns: &std::collections::HashMap<St
     if is_burn(p) && p.user_id != me && burns.get(&p.id).is_none_or(|d| d.left_ms() <= 0) {
         p.message.clear();
         p.metadata.files.clear();
+        p.metadata.embeds.clear();
+        p.metadata.priority = None;
+        p.metadata.acks.clear();
         p.metadata.expire_at = 0;
     }
 }
@@ -488,10 +495,10 @@ mod tests {
     #[test]
     fn sealing_keeps_only_posts_open_here() {
         let mut burns = std::collections::HashMap::new();
-        let mk = |u: &str| -> Post { serde_json::from_value(json!({"id": "p", "user_id": u, "channel_id": "c", "message": "secret", "type": "burn_on_read", "metadata": {"files": [{"id": "f"}], "expire_at": 9}})).unwrap() };
+        let mk = |u: &str| -> Post { serde_json::from_value(json!({"id": "p", "user_id": u, "channel_id": "c", "message": "secret", "type": "burn_on_read", "metadata": {"files": [{"id": "f"}], "expire_at": 9, "priority": {"priority": "urgent", "requested_ack": true}, "acknowledgements": [{"user_id": "abcdefghijklmnopqrstuvwxyz"}]}})).unwrap() };
         let mut p = mk("you");
         seal_if_burn(&mut p, "me", &burns);
-        assert!(p.message.is_empty() && p.metadata.files.is_empty() && p.metadata.expire_at == 0);
+        assert!(p.message.is_empty() && p.metadata.files.is_empty() && p.metadata.expire_at == 0 && p.metadata.priority.is_none() && p.metadata.acks.is_empty() && p.metadata.embeds.is_empty());
         let mut mine = mk("me");
         seal_if_burn(&mut mine, "me", &burns);
         assert_eq!(mine.message, "secret", "the author's own copy stays");
@@ -526,6 +533,11 @@ mod tests {
         let urgent = SendOpts { prio: Prio { level: Level::Urgent, ..Default::default() }, ..Default::default() };
         assert!(urgent.missing(&Caps::default()).unwrap().contains("priority"));
         assert!(SendOpts::default().missing(&Caps::default()).is_none());
+        let all = Caps { priority: true, ack: true, persistent: true, burn: true, ..Default::default() };
+        let ack = SendOpts { prio: Prio { ack: true, ..Default::default() }, ..Default::default() };
+        assert!(ack.missing(&all).is_none() && ack.missing(&Caps { ack: false, ..all.clone() }).unwrap().contains("Acknowledgement"));
+        let persistent = SendOpts { prio: Prio { level: Level::Urgent, persistent: true, ..Default::default() }, ..Default::default() };
+        assert!(persistent.missing(&all).is_none() && persistent.missing(&Caps { persistent: false, ..all }).unwrap().contains("Persistent"));
         o.for_channel("b");
         assert!(!o.is_set() && o.channel == "b");
     }

@@ -537,7 +537,7 @@ struct App {
     caps: priority::Caps,
     send_opts: priority::SendOpts,
     /// Sends not yet answered: the channel and the settings of each, by send number (so each failure restores exactly its own).
-    in_flight_opts: HashMap<u64, (String, priority::SendOpts)>,
+    in_flight_opts: HashMap<u64, (String, priority::SendOpts, std::time::Instant)>,
     next_send_id: u64,
     /// Burn-on-read messages burned or timed out this session: a refetch must not show them again.
     burned: HashSet<String>,
@@ -2498,7 +2498,7 @@ impl App {
                     }
                 }
                 Evt::SendFailed { channel, root, msg, files, error, send_id } => {
-                    if let Some((_, o)) = self.in_flight_opts.remove(&send_id) {
+                    if let Some((_, o, _)) = self.in_flight_opts.remove(&send_id) {
                         if self.current.as_deref() == Some(&channel) && !self.send_opts.is_set() {
                             self.send_opts = o;
                         } else {
@@ -4110,7 +4110,7 @@ impl App {
             self.status = "A command cannot carry files. Remove the attachments first.".into();
         } else if send && let Some(why) = self.send_opts.missing(&self.caps) {
             self.status = why.into(); // nothing is sent, the text and the chips stay
-        } else if send && self.current.as_ref().is_some_and(|ch| self.in_flight_opts.values().any(|(c, o)| c == ch && o.burn)) {
+        } else if send && self.current.as_ref().is_some_and(|ch| self.in_flight_opts.values().any(|(c, o, at)| c == ch && o.burn && at.elapsed() < std::time::Duration::from_secs(60))) {
             self.status = "Wait for the burn-on-read message to be sent first.".into();
         } else if send && (!self.draft.trim().is_empty() || !self.attachments.is_empty())
             && let Some(ch) = self.current.clone() {
@@ -4125,7 +4125,7 @@ impl App {
                     self.next_send_id += 1;
                     let send_id = self.next_send_id;
                     if opts.is_set() {
-                        self.in_flight_opts.insert(send_id, (ch.clone(), opts.clone()));
+                        self.in_flight_opts.insert(send_id, (ch.clone(), opts.clone(), std::time::Instant::now()));
                     }
                     self.cmd(Cmd::Send { channel: ch, root: String::new(), msg, files, opts, send_id });
                 }
@@ -4769,6 +4769,8 @@ mod tests {
             Evt::Posts("c".into(), vec![burn_post("a", "u-ann", "secret")]),
             Evt::Older("c".into(), "b".into(), vec![burn_post("a", "u-ann", "secret")]),
             Evt::PostedLive(burn_post("a", "u-ann", "secret"), "O".into()),
+            Evt::Posted(burn_post("a", "u-ann", "secret"), 1),
+            Evt::Resolved { post: "a".into(), result: Ok(burn_post("a", "u-ann", "secret")) },
             Evt::PostEdited(burn_post("a", "u-ann", "secret")),
             Evt::SearchResults { team: "t".into(), terms: String::new(), all: false, page: 0, result: Ok((vec![burn_post("a", "u-ann", "secret")], false)) },
             Evt::PinnedList { channel: "c".into(), result: Ok(vec![burn_post("a", "u-ann", "secret")]) },
@@ -4777,7 +4779,7 @@ mod tests {
         ];
         let text = |e: &Evt| match e {
             Evt::Posts(_, v) | Evt::Older(_, _, v) => (v[0].message.clone(), v[0].metadata.files.len()),
-            Evt::PostedLive(p, _) | Evt::PostEdited(p) => (p.message.clone(), p.metadata.files.len()),
+            Evt::PostedLive(p, _) | Evt::PostEdited(p) | Evt::Posted(p, _) | Evt::Resolved { result: Ok(p), .. } => (p.message.clone(), p.metadata.files.len()),
             Evt::SearchResults { result: Ok((v, _)), .. } | Evt::PinnedList { result: Ok(v), .. } | Evt::SavedList { result: Ok(v), .. } => (v[0].message.clone(), v[0].metadata.files.len()),
             Evt::ThreadPosts(_, _, f) => (f.posts[0].message.clone(), f.posts[0].metadata.files.len()),
             _ => unreachable!(),
@@ -4819,13 +4821,26 @@ mod tests {
     }
 
     #[test]
+    fn a_stale_burn_send_does_not_block_its_channel() {
+        let mut app = burn_app();
+        app.current = Some("c-engineering".into());
+        let opts = priority::SendOpts { channel: "c-engineering".into(), burn: true, ..Default::default() };
+        let old = std::time::Instant::now().checked_sub(std::time::Duration::from_secs(61)).unwrap();
+        app.in_flight_opts.insert(1, ("c-engineering".into(), opts, old));
+        let blocked = |a: &App| a.current.as_ref().is_some_and(|ch| a.in_flight_opts.values().any(|(c, o, at)| c == ch && o.burn && at.elapsed() < std::time::Duration::from_secs(60)));
+        assert!(!blocked(&app), "an answer that never came stops blocking after 60 s");
+        app.in_flight_opts.get_mut(&1).unwrap().2 = std::time::Instant::now();
+        assert!(blocked(&app));
+    }
+
+    #[test]
     fn each_failed_send_gets_back_its_own_settings() {
         let mut app = burn_app();
         app.current = Some("c-engineering".into());
         let burn = priority::SendOpts { channel: "c-engineering".into(), burn: true, ..Default::default() };
         let urgent = priority::SendOpts { channel: "c-engineering".into(), prio: priority::Prio { level: priority::Level::Urgent, ..Default::default() }, ..Default::default() };
-        app.in_flight_opts.insert(1, ("c-engineering".into(), burn.clone()));
-        app.in_flight_opts.insert(2, ("c-design".into(), urgent.clone()));
+        app.in_flight_opts.insert(1, ("c-engineering".into(), burn.clone(), std::time::Instant::now()));
+        app.in_flight_opts.insert(2, ("c-design".into(), urgent.clone(), std::time::Instant::now()));
         let fail = |id| Evt::SendFailed { channel: if id == 1 { "c-engineering" } else { "c-design" }.into(), root: String::new(), msg: "x".into(), files: vec![], error: "no".into(), send_id: id };
         // the first failure goes back into the open box, the second (another channel) is parked for it
         app.events.send(fail(2));
@@ -4835,8 +4850,8 @@ mod tests {
         assert_eq!(app.parked_opts.get("c-design"), Some(&urgent));
         assert!(app.in_flight_opts.is_empty());
         // a post answered for one send leaves the other alone
-        app.in_flight_opts.insert(3, ("c-engineering".into(), burn));
-        app.in_flight_opts.insert(4, ("c-engineering".into(), urgent));
+        app.in_flight_opts.insert(3, ("c-engineering".into(), burn, std::time::Instant::now()));
+        app.in_flight_opts.insert(4, ("c-engineering".into(), urgent, std::time::Instant::now()));
         app.events.send(Evt::Posted(burn_post("n", "u-tj", "x"), 3));
         app.drain();
         assert!(app.in_flight_opts.contains_key(&4) && !app.in_flight_opts.contains_key(&3));
