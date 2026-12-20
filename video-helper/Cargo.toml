@@ -1,0 +1,11 @@
+[package]
+name = "video-helper"
+version = "0.2.0"
+edition = "2024"
+description = "Sandboxed FFmpeg decoder process for matterless (not linked into the app)"
+license = "GPL-3.0-or-later"
+publish = false
+
+[dependencies]
+ffmpeg-next = { version = "9.1.0", default-features = false, features = ["codec", "format", "software-scaling"] }
+ffmpeg-sys-next = "9.1.1"
