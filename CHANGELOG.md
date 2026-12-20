@@ -4,6 +4,10 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+### Added (channel details)
+- **Details** in a channel's top bar opens a window with the channel's name, type, header, purpose and member count, and its members (up to 200, with presence dots when known; "Showing 200 of N" beyond that). In public and private channels the header and purpose can be edited (**Save**), people can be searched and added, and a member can be removed after a confirmation. Direct and group messages show their participants read-only. If the server refuses (no permission) its reason is shown and nothing changes.
+- The top bar now shows the channel's header (one line, cleaned) after its name, or the purpose when there is no header.
+
 ### Added (macOS app)
 - `tools/bundle-macos.sh` builds `target/bundle/matterless.app` (icon, bundle id, video helper inside, ad-hoc signed) for local use on Apple silicon. Desktop notifications still show macOS's generic sender.
 
