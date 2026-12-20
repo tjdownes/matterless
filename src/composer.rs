@@ -202,9 +202,11 @@ pub fn show(ui: &mut egui::Ui, c: &mut Core) -> Out {
     let edit = text_area(ui, c);
     let gate = attach::gate(c.atts);
     let has = !c.draft.trim().is_empty() || !c.atts.is_empty();
-    let sel = if c.format_on { selection(ui.ctx(), c.id, c.draft) } else { (0, 0) };
+    // the bar grows and folds over BASE (instant with Reduce motion), so the message list above moves smoothly instead of jumping
+    let open = crate::motion::fade(ui.ctx(), c.id.with("fmt_open"), c.format_on, crate::motion::BASE);
+    let sel = if open > 0.0 { selection(ui.ctx(), c.id, c.draft) } else { (0, 0) };
     let mut bar = Bar::default();
-    if c.format_on {
+    crate::motion::collapse(ui, c.id.with("fmt_h"), open, |ui| {
         ui.add_space(4.0);
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 2.0;
@@ -215,7 +217,7 @@ pub fn show(ui: &mut egui::Ui, c: &mut Core) -> Out {
                 }
             }
         });
-    }
+    });
     ui.add_space(2.0);
     ui.allocate_ui_with_layout(vec2(ui.available_width(), 32.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
         ui.spacing_mut().item_spacing.x = 2.0;

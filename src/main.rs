@@ -4025,6 +4025,8 @@ impl App {
                     _ => self.anchor.reset(), // a jump moves the view on purpose: no correction against the old place
                 }
             });
+            #[cfg(test)]
+            ui.ctx().data_mut(|d| d.insert_temp(egui::Id::NULL.with("t_list"), (scroll.inner_rect, scroll.state.unclamped_offset().y, scroll.content_size.y))); // the bounce test reads it
             // with a "New messages" line, a way back down once the list is not at the bottom
             let at_bottom = scroll.state.unclamped_offset().y + scroll.inner_rect.height() >= scroll.content_size.y - 8.0;
             if shift.abs() > 0.5 && !at_bottom && !jumped {
@@ -4598,6 +4600,69 @@ mod tests {
                     for (n2, r2) in &foot[..i] {
                         assert!(!r.intersects(*r2), "{name} overlaps {n2}");
                     }
+                }
+            }
+        }
+    }
+
+    /// Draws the demo channel with the formatting bar toggled mid-run; returns per frame (viewport bottom, content bottom, scroll offset,
+    /// content height) of the message list, and whether the last frames asked for a repaint.
+    fn bar_toggle_run(scrolled_up: bool, on: bool) -> (Vec<(f32, f32, f32, f32)>, bool) {
+        let ctx = egui::Context::default();
+        let mut app = App::new(ctx.clone(), Default::default(), Some(demo::Run::for_scene("main")));
+        app.settings.format_bar = !on;
+        let mut t = 0.0f64;
+        let mut frame = |app: &mut App, events: Vec<egui::Event>| {
+            t += 1.0 / 60.0;
+            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(1280.0, 800.0))), time: Some(t), events, ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| app.main_ui(ui));
+            out.textures_delta.clear();
+            let again = out.viewport_output.values().any(|v| v.repaint_delay < std::time::Duration::from_secs(1));
+            let (r, off, h): (egui::Rect, f32, f32) = ctx.data(|d| d.get_temp(egui::Id::NULL.with("t_list"))).expect("the list was drawn");
+            ((r.bottom(), r.top() - off + h, off, h), again)
+        };
+        for _ in 0..40 {
+            frame(&mut app, vec![]);
+        }
+        if scrolled_up {
+            frame(&mut app, vec![egui::Event::PointerMoved(egui::pos2(700.0, 300.0)), egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: vec2(0.0, 500.0), phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Unknown, modifiers: Default::default() }]);
+            for _ in 0..30 {
+                frame(&mut app, vec![]);
+            }
+        }
+        let mut rec = vec![frame(&mut app, vec![]).0]; // the last frame before the toggle
+        app.settings.format_bar = on;
+        for _ in 0..30 {
+            rec.push(frame(&mut app, vec![]).0);
+        }
+        let mut busy = false;
+        for _ in 0..5 {
+            busy |= frame(&mut app, vec![]).1;
+        }
+        (rec, busy)
+    }
+
+    /// Turning the formatting bar on or off must move the message list smoothly, like a window resize from the bottom: the composer grows
+    /// over the animation (many small steps, never one jump), a list stuck to the bottom stays stuck (no frame where it is off by a step), a
+    /// list scrolled up does not move, and nothing repaints afterwards.
+    #[test]
+    fn the_real_format_bar_toggle_moves_the_list_smoothly() {
+        for on in [true, false] {
+            for up in [false, true] {
+                let (rec, busy) = bar_toggle_run(up, on);
+                let name = format!("bar {} scrolled_up={up}", if on { "on" } else { "off" });
+                assert!(!busy, "{name}: still repainting after the animation");
+                let total = rec[0].0 - rec[rec.len() - 1].0;
+                assert!(total.abs() > 20.0, "{name}: the viewport did not change height ({total})");
+                let steps: Vec<f32> = rec.windows(2).map(|w| w[1].0 - w[0].0).collect();
+                eprintln!("{name}: total {total:.1}, steps {steps:?}");
+                let max = steps.iter().fold(0.0f32, |m, s| m.max(s.abs()));
+                assert!(max <= total.abs() * 0.4, "{name}: the composer jumps by {max} of {total} in one frame: {steps:?}");
+                assert!(steps.iter().all(|s| s * total.signum() <= 0.01) && steps.iter().filter(|s| s.abs() > 0.01).count() >= 5, "{name}: not a smooth monotonic move: {steps:?}");
+                if up {
+                    assert!(rec.iter().all(|r| (r.2 - rec[0].2).abs() < 0.5), "{name}: the scroll offset moved: {rec:?}");
+                } else {
+                    assert!(rec.iter().all(|r| (r.1 - r.0).abs() < 1.5), "{name}: the list came off the bottom edge: {rec:?}");
                 }
             }
         }
