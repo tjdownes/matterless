@@ -25,6 +25,39 @@ pub struct Emoji {
     names: Vec<String>,
     /// How many of `names` are Mattermost's own (the rest are extra spellings).
     own: usize,
+    /// Index into `GROUPS` (the picker's categories).
+    pub group: usize,
+}
+
+/// The picker's categories: title and a tab icon.
+pub const GROUPS: [(&str, &str); 9] = [("Smileys & Emotion", "😀"), ("People & Body", "👋"), ("Animals & Nature", "🐶"), ("Food & Drink", "🍔"), ("Travel & Places", "🚗"), ("Activities", "⚽"), ("Objects", "💡"), ("Symbols", "❤️"), ("Flags", "🏁")];
+
+fn group_index(g: emojis::Group) -> usize {
+    match g {
+        emojis::Group::SmileysAndEmotion => 0,
+        emojis::Group::PeopleAndBody => 1,
+        emojis::Group::AnimalsAndNature => 2,
+        emojis::Group::FoodAndDrink => 3,
+        emojis::Group::TravelAndPlaces => 4,
+        emojis::Group::Activities => 5,
+        emojis::Group::Objects => 6,
+        emojis::Group::Symbols => 7,
+        emojis::Group::Flags => 8,
+    }
+}
+
+/// Every offered emoji of one category, in the standard order (skin-tone variants and emoji the Mattermost list lacks are left out).
+pub fn in_group(g: usize) -> &'static [&'static Emoji] {
+    static G: OnceLock<Vec<Vec<&'static Emoji>>> = OnceLock::new();
+    G.get_or_init(|| {
+        let mut v: Vec<Vec<&'static Emoji>> = vec![Vec::new(); GROUPS.len()];
+        for e in table().all.iter().filter(|e| e.own > 0) {
+            v[e.group.min(GROUPS.len() - 1)].push(e);
+        }
+        v
+    })
+    .get(g)
+    .map_or(&[], Vec::as_slice)
 }
 
 /// `Rolling on the floor laughing` -> `rolling_on_the_floor_laughing`: lower case, words joined with `_`, punctuation dropped.
@@ -87,13 +120,13 @@ fn table() -> &'static Table {
             let own = kept;
             let send = if known { names[0].clone() } else { e.shortcode().map_or_else(|| norm(e.name()), str::to_string) };
             if good_name(&send) {
-                all.push(Emoji { glyph: e.as_str().to_string(), send, names, own });
+                all.push(Emoji { glyph: e.as_str().to_string(), send, names, own, group: group_index(e.group()) });
             }
         }
         // anything the list has that the crate lacks (newer versions, odd ones)
         for (_, (glyph, names)) in datasource {
             let own = names.len();
-            all.push(Emoji { send: names[0].clone(), glyph, names, own });
+            all.push(Emoji { send: names[0].clone(), glyph, names, own, group: 7 });
         }
         let mut by_name: HashMap<String, usize> = HashMap::new();
         // Mattermost's first names, then its other names, then the extra spellings: an extra spelling never beats a Mattermost name
@@ -199,6 +232,22 @@ mod tests {
             assert!(good_name(&e.send), "{} {:?}", e.glyph, e.send);
             assert_eq!(lookup(&e.send).map(|x| x.glyph.as_str()), Some(e.glyph.as_str()), "{} {:?}", e.glyph, e.send);
         }
+    }
+
+    #[test]
+    fn every_category_has_emoji_and_nothing_is_listed_twice() {
+        let mut seen = std::collections::HashSet::new();
+        for (g, (title, _)) in GROUPS.iter().enumerate() {
+            let list = in_group(g);
+            assert!(list.len() > 20, "{title} has {}", list.len());
+            for e in list {
+                assert!(seen.insert(e.glyph.clone()), "{} twice", e.glyph);
+                assert!(e.own > 0 && !e.glyph.is_empty());
+            }
+        }
+        assert!(seen.len() > 1700, "{}", seen.len());
+        assert!(in_group(99).is_empty());
+        assert!(in_group(0).iter().any(|e| e.glyph == "🤣"));
     }
 
     #[test]

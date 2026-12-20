@@ -4,6 +4,10 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+### Changed (emoji picker)
+- The reaction picker now has every emoji in scrollable categories with a tab bar, "Frequently used" first and the server's custom emoji last; search covers all of them and Enter picks the first hit.
+- The "N replies" link shows a hand cursor and underline when hovered; hovered buttons no longer grow by a pixel (this may be what made reaction chips seem to shift; it is painting only, so tell me if the shift remains).
+
 ### Added (remember where you were)
 - At the next start (and when you switch team) matterless reopens the team and channel you were in, or the default channel (town-square) if that one is gone. Only the ids are kept, in the settings file.
 
