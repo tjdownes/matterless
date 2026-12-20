@@ -195,8 +195,25 @@ fn path() -> Option<PathBuf> {
     dirs::config_dir().map(|d| d.join("matterless").join("config.json"))
 }
 
+thread_local! {
+    static DEMO: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Demo mode (`src/demo.rs`): the config is never read or written and nothing goes to the keychain. Per thread (the window's thread is the
+/// only one that matters: demo mode starts no worker), so a test that switches it on does not affect the others. One-way: no way to switch it off.
+pub fn set_demo() {
+    DEMO.set(true);
+}
+
+pub fn demo() -> bool {
+    DEMO.get()
+}
+
 impl Config {
     pub fn load() -> Self {
+        if demo() {
+            return Self::default();
+        }
         if let Some(d) = path().as_deref().and_then(Path::parent) {
             remove_stale_temp_files(d);
         }
@@ -204,6 +221,9 @@ impl Config {
     }
 
     pub fn save(&self) -> Result<(), String> {
+        if demo() {
+            return Ok(());
+        }
         let p = path().ok_or("no config folder on this system")?;
         self.save_to(&p).map_err(|e| format!("could not save settings: {e}"))
     }
@@ -252,6 +272,9 @@ pub enum Storage {
 }
 
 pub fn storage() -> Storage {
+    if demo() {
+        return Storage::Off;
+    }
     storage_from(std::env::var_os("MATTERLESS_NO_KEYCHAIN").as_deref(), std::env::var_os("MATTERLESS_TOKEN_FILE").as_deref())
 }
 

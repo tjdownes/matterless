@@ -4,6 +4,12 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+### Demo mode and screenshots (developer tool, bead mtl-tslw)
+- `MATTERLESS_DEMO=1` starts the app offline with built-in fixture data (a team, 27 channels, direct and group messages with presence, unread counts, a channel of 40 varied posts, a thread, saved messages). No worker runs, nothing is read from or written to the config or keychain, every command is dropped. `MATTERLESS_SCREENSHOT=/abs/path.png` renders one scene (`MATTERLESS_SCREENSHOT_SCENE`, `_SIZE`, `_SCALE`, `_HOVER`, `MATTERLESS_THEME`), writes the PNG and exits. See `docs/dev-screenshots.md`.
+- Fixed (found with it): the sidebar's top icon row was drawn over the header's divider in the real window (egui's `ui.put` for the About button moved the layout cursor up by 11 pt; the earlier test used a toy panel). The same `put` pulled the thread panel's content up under its header and moved the "Unfollow" separators in the Threads list; they now use `widgets::put_at`. The first icon is now on the channel rows' icon margin. A test draws the real window in demo mode and checks the row against the divider.
+- Fixed (found with it): with the thread panel open, the channel header's eight buttons ran over the channel name; in a narrow column the five that change something (Favorite, Mute, Notifications, Leave, Archive) are now in a "More" menu.
+- Fixed (found with it): in the light theme the sign-in text boxes had the page's colour and no outline, so they could not be seen; they now have an outline and the raised colour (both themes). The Log in button's label is centred (it sat at the left edge).
+
 ### Transitions (spec 070)
 - Subtle fades: the login and main screens, the message list when you switch channel or team, the thread panel, and dialogs and menus (egui's fade, now 160 ms); the category arrow turns when it folds. Nothing repaints unless a transition is running. New setting Display > **Reduce motion** (off by default) makes all of it instant. Also: dialogs fade their backdrop in and rise 8 px, category folding (including Favorites, Channels and Direct messages) animates the rows' height, the splash fades into the main screen, new attachment cards and command notices fade in, a single new message at the bottom fades in, and sidebar rows and the top icons fade their hover highlight.
 
