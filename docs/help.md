@@ -166,6 +166,12 @@ Hover a message, click **More actions** (the three dots) and choose **Copy link*
 
 Opening a message link (and clicking a search result, a pinned message or a saved message) opens the channel, loads earlier messages until the message is there (up to about 1800 messages back), scrolls to it and marks it for a few seconds. A reply is shown under its thread's first message, with the thread panel open. If the server refuses (you may not read that channel) its reason is shown. The message must be in a channel in your list for the current team: a link to another team, or to a public channel you have not joined, shows a notice instead (switch team, or join the channel from **Browse channels**, and click again). If you click elsewhere while it is loading, the jump is dropped.
 
+## Threads you follow
+
+Click **Threads** at the top of the sidebar (it shows how many threads have unread replies) to list the threads you follow in this team, newest reply first: who started it, the channel, the number of replies, the time of the last reply and the start of the first message; a dot marks unread replies. Click a thread to open its channel and the thread panel. **Unfollow** (on a row, or in the thread panel, where it becomes **Follow** again) stops following it. **Mark all read** clears the unread marks; opening a thread with unread replies marks it read. **Refresh** reads the list again, **Load more** shows older threads (up to 200). **Esc** closes the window.
+
+This needs "collapsed reply threads" on the server. If it is off, the window says "Your server does not use collapsed reply threads" and nothing else changes. Replies are still shown in the thread panel and under their first message either way.
+
 ## Pinned and saved messages
 
 Hover a message and use **More actions** (the three dots) → **Pin to channel** (or **Unpin from channel**), or click the star to save it for yourself (or unsave it). Pinned messages show "Pinned", saved ones show "Saved" (only you see that). If the server refuses a pin, for example because you may not pin here, the reason is shown and the change is undone. In a narrow thread panel there may be no room for these buttons; use the channel view.

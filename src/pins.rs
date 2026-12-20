@@ -7,7 +7,7 @@
 use super::*;
 
 /// The first line of a message for a list: at most 400 characters read, whitespace collapsed, cleaned, 160 characters shown. Never markdown.
-fn one_line(message: &str) -> String {
+pub fn one_line(message: &str) -> String {
     clean_to(&message.chars().take(400).collect::<String>().split_whitespace().collect::<Vec<_>>().join(" "), 160)
 }
 

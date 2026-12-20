@@ -22,6 +22,7 @@ mod pins;
 mod profile;
 mod unread;
 mod store;
+mod threads;
 mod video;
 #[path = "video_proto.rs"]
 mod video_proto;
@@ -30,6 +31,7 @@ use channels::{ChanAct, ChanConfirm, ChanDlg};
 use details::{Details, Loaded};
 use favorites::{FavState, Section};
 use pins::PinState;
+use threads::ThreadsState;
 use profile::ProfileState;
 use unread::UnreadState;
 use store::Config;
@@ -119,6 +121,13 @@ enum Cmd {
     RemoveMember { channel: String, win: u64, user: Me },
     /// The slash commands of a team (best effort).
     CommandList(String),
+    /// Collapsed reply threads (spec 035), each on its own thread: a page of the threads I follow (request number, `before` thread id or "").
+    ThreadsList { team: String, seq: u64, before: String },
+    /// Whether I follow a thread.
+    ThreadInfo { team: String, id: String },
+    ThreadFollow { team: String, id: String, on: bool },
+    ThreadRead { team: String, id: String, at: i64 },
+    ThreadsReadAll(String),
     /// Run a slash command typed in a channel or a thread (`root` is "" in a channel).
     Command { team: String, channel: String, root: String, command: String },
     /// Read the server's custom emoji list (once per session; again when the picker finds it failed).
@@ -215,6 +224,14 @@ enum Evt {
     /// My own profile save ended (the updated user or the server's reason).
     MyProfile(Result<Me, String>),
     CommandList(String, Vec<commands::Command>),
+    /// A page of followed threads for the request with this number (or the server's reason).
+    ThreadsList { team: String, seq: u64, before: String, result: Result<threads::Page, String> },
+    /// Whether I follow a thread (None: could not tell).
+    ThreadInfo { team: String, id: String, following: Option<bool> },
+    /// A follow / read request ended: `error` is the server's reason when it was refused.
+    ThreadDone { team: String, act: threads::Act, id: String, error: Option<String> },
+    /// A live event says some followed thread changed.
+    ThreadsStale,
     /// A command ran: (team, channel, its trigger, what the server answered).
     CommandDone(String, String, String, commands::Outcome),
     /// The server wants to show a dialog.
@@ -457,6 +474,7 @@ fn start_inner(c: Client, pat: bool, sess: &mut Option<Session>, out: &Out) -> R
                 WsEvent::Unread(c, at) => o2.send(Evt::UnreadAt(c, at)),
                 WsEvent::Typing(c, u) => o2.send(Evt::Typing(c, u, std::time::Instant::now())),
                 WsEvent::Dialog => o2.send(Evt::Dialog),
+                WsEvent::Threads => o2.send(Evt::ThreadsStale),
                 WsEvent::Reconnected => o2.send(Evt::Resync),
                 WsEvent::AuthFailed => o2.send(Evt::SessionEnded),
                 WsEvent::Connected => o2.send(Evt::Live(true)),
@@ -611,6 +629,46 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
         Cmd::CustomEmoji => {
             let (c, out) = (c.clone(), out.clone());
             thread::spawn(move || out.send(Evt::CustomEmoji(c.custom_emojis().map_err(|e| e.to_string()))));
+        }
+        // collapsed reply threads: like pins, on their own threads with their own result events
+        Cmd::ThreadsList { team, seq, before } => {
+            let (c, out) = (c.clone(), out.clone());
+            thread::spawn(move || {
+                let result = c.threads_page(&team, &before).map(|v| threads::parse(&v)).map_err(|e| e.to_string());
+                out.send(Evt::ThreadsList { team, seq, before, result });
+            });
+        }
+        Cmd::ThreadInfo { team, id } => {
+            let (c, out) = (c.clone(), out.clone());
+            thread::spawn(move || {
+                let following = match c.thread_info(&team, &id) {
+                    Ok(v) => Some(threads::parse_following(&v)),
+                    Err(e) if e.to_string().starts_with("404") => Some(false),
+                    Err(_) => None,
+                };
+                out.send(Evt::ThreadInfo { team, id, following });
+            });
+        }
+        Cmd::ThreadFollow { team, id, on } => {
+            let (c, out) = (c.clone(), out.clone());
+            thread::spawn(move || {
+                let error = c.thread_follow(&team, &id, on).err().map(|e| e.to_string());
+                out.send(Evt::ThreadDone { team, act: threads::Act::Follow(on), id, error });
+            });
+        }
+        Cmd::ThreadRead { team, id, at } => {
+            let (c, out) = (c.clone(), out.clone());
+            thread::spawn(move || {
+                let error = c.thread_read(&team, &id, at).err().map(|e| e.to_string());
+                out.send(Evt::ThreadDone { team, act: threads::Act::Read, id, error });
+            });
+        }
+        Cmd::ThreadsReadAll(team) => {
+            let (c, out) = (c.clone(), out.clone());
+            thread::spawn(move || {
+                let error = c.threads_read_all(&team).err().map(|e| e.to_string());
+                out.send(Evt::ThreadDone { team, act: threads::Act::ReadAll, id: String::new(), error });
+            });
         }
         Cmd::Recent => {
             let (c, out) = (c.clone(), out.clone());
@@ -1892,6 +1950,8 @@ struct App {
     details_seq: u64,
     /// Pinned and saved messages: saved ids, the two list windows, requests in flight.
     pins: PinState,
+    /// Collapsed reply threads: the list window, unread count, follow states.
+    threads: ThreadsState,
     profile: ProfileState,
     fav: FavState,
     /// The "New messages" line and "Mark as unread" of the open channel (spec 028).
@@ -2062,6 +2122,7 @@ impl App {
             details: None,
             details_seq: 0,
             pins: PinState::default(),
+            threads: ThreadsState::default(),
             profile: ProfileState::default(),
             fav: FavState::default(),
             unread_state: UnreadState::default(),
@@ -2166,6 +2227,7 @@ impl App {
         self.details = None;
         self.about = false;
         self.pins = PinState::default();
+        self.threads.reset();
         self.profile = ProfileState::default();
         self.fav = FavState::default();
         self.jump = None;
@@ -2533,6 +2595,7 @@ impl App {
         self.unread_state.reset(false);
         self.cmd(Cmd::Channels(self.teams[i].id.clone()));
         self.load_commands();
+        self.threads_switch(); // after `self.team = i`: the list is for the new team
     }
 
     fn open_thread(&mut self, root: String) {
@@ -2541,7 +2604,8 @@ impl App {
         self.close_thread();
         let draft = self.thread_drafts.remove(&root).unwrap_or_default();
         self.thread = Some(Thread { root: root.clone(), channel, posts: seed, draft, error: String::new() });
-        self.cmd(Cmd::Thread(root));
+        self.cmd(Cmd::Thread(root.clone()));
+        self.thread_opened(&root);
     }
 
     /// Close the thread panel, keeping any unsent reply.
@@ -2875,6 +2939,7 @@ impl App {
                     }
                 }
                 Evt::Resync => {
+                    self.threads_stale();
                     self.presence_asked = -1000.0; // events may have been missed: ask again now
                     if let Some(t) = self.team_id().map(String::from) {
                         self.cmd(Cmd::Channels(t));
@@ -3250,6 +3315,10 @@ impl App {
                 Evt::PinnedList { channel, result } => self.on_pinned_list(channel, result),
                 Evt::SavedList { team, result } => self.on_saved_list(team, result),
                 Evt::Flags(r) => self.on_flags(r),
+                Evt::ThreadsList { team, seq, before, result } => self.on_threads_list(team, seq, before, result),
+                Evt::ThreadInfo { team, id, following } => self.on_thread_info(team, id, following),
+                Evt::ThreadDone { team, act, id, error } => self.on_thread_done(team, act, id, error),
+                Evt::ThreadsStale => self.threads_stale(),
                 Evt::FavoriteResult { id, on, error } => self.on_favorite_result(id, on, error),
                 Evt::MuteResult { id, on, error } => self.on_mute_result(id, on, error),
                 Evt::Favs(r) => self.on_favs(r),
@@ -3385,6 +3454,7 @@ impl App {
         self.window_focused = ui.input(|i| i.focused);
         self.drain();
         self.jump_tick();
+        self.threads_tick();
         if self.refresh_channels && self.now - self.refreshed_at > 5.0 {
             self.refresh_channels = false;
             self.refreshed_at = self.now;
@@ -3405,7 +3475,7 @@ impl App {
         if !self.logged_in {
             return self.login_screen(ui);
         }
-        let other_modal = self.picker.is_some() || self.viewer.is_some() || self.confirm_delete.is_some() || self.chan_modal() || self.player.is_some() || self.pins_modal() || self.profile_modal();
+        let other_modal = self.picker.is_some() || self.viewer.is_some() || self.confirm_delete.is_some() || self.chan_modal() || self.player.is_some() || self.pins_modal() || self.threads_modal() || self.profile_modal();
         if !other_modal && self.switcher.is_none() && self.search.is_none() && !self.teams.is_empty() && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::F)) {
             self.search = Some(PostSearch::default());
         }
@@ -3447,6 +3517,7 @@ impl App {
         let mut open_pinned = false;
         let mut open_details = false;
         let mut open_saved = false;
+        let mut open_threads = false;
         let mut ask_leave: Option<bool> = None;
         let mut pick_channel = None;
         let mut toggle_fav: Option<String> = None;
@@ -3490,6 +3561,16 @@ impl App {
                 ui.add_space(12.0);
                 if ui.add(jump).clicked() {
                     self.switcher = Some(Switcher::default());
+                }
+            });
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                ui.add_space(12.0);
+                let n = self.threads.badge();
+                let label = if n > 0 { format!("Threads    {n} unread") } else { "Threads".to_string() };
+                let threads = egui::Button::new(RichText::new(label).color(if n > 0 { TEXT } else { FAINT }).size(13.0)).fill(GROUND).stroke(Stroke::new(1.0, BORDER)).min_size(vec2(ui.available_width() - 12.0, 30.0));
+                if ui.add(threads).on_hover_text("Threads you follow").clicked() {
+                    open_threads = true;
                 }
             });
             ui.add_space(6.0);
@@ -3627,9 +3708,11 @@ impl App {
         let mut play_video: Option<FileInfo> = None;
         let mut actions: Vec<PostAction> = vec![];
         let mut close_thread = false;
+        let mut toggle_follow: Option<String> = None;
+        let follow_now = self.thread.as_ref().and_then(|t| self.threads.follow_label(&t.root));
         let mut load_older = false;
         let mut reply: Option<(String, String, String)> = None;
-        let sw_open = self.switcher.is_some() || self.viewer.is_some() || self.confirm_delete.is_some() || self.picker.is_some() || self.search.is_some() || self.chan_modal() || self.player.is_some() || self.pins_modal() || self.profile_modal();
+        let sw_open = self.switcher.is_some() || self.viewer.is_some() || self.confirm_delete.is_some() || self.picker.is_some() || self.search.is_some() || self.chan_modal() || self.player.is_some() || self.pins_modal() || self.threads_modal() || self.profile_modal();
         let any_modal = sw_open;
         let me_id = self.my_id().to_string();
         let chan_label = self.thread.as_ref().and_then(|th| self.channels.iter().find(|c| c.id == th.channel)).map(|c| format!("# {}", self.label(c))).unwrap_or_default();
@@ -3642,6 +3725,12 @@ impl App {
                 let x = egui::Button::new(RichText::new("x").color(MUTED)).fill(PANEL);
                 if ui.put(egui::Rect::from_min_size(rect.right_top() + vec2(-48.0, 13.0), vec2(30.0, 30.0)), x).on_hover_text("Close thread").clicked() {
                     close_thread = true;
+                }
+                if let Some(following) = follow_now {
+                    let b = egui::Button::new(RichText::new(if following { "Unfollow" } else { "Follow" }).size(12.5).color(MUTED)).fill(PANEL);
+                    if ui.put(egui::Rect::from_min_size(rect.right_top() + vec2(-130.0, 13.0), vec2(76.0, 30.0)), b).on_hover_text(if following { "Stop following this thread" } else { "Follow this thread" }).clicked() {
+                        toggle_follow = Some(th.root.clone());
+                    }
                 }
                 // The composer is a bottom panel of its own, so it keeps its place however many lines the reply grows to.
                 egui::Panel::bottom("thread_compose").frame(egui::Frame::new().fill(PANEL).inner_margin(Margin { left: 18, right: 18, top: 8, bottom: 14 })).show(ui, |ui| {
@@ -3913,7 +4002,7 @@ impl App {
                 ui.centered_and_justified(|ui| ui.label(RichText::new("Pick a channel to start").size(18.0).color(MUTED)));
                 return;
             }
-            let view = PostView { names: &self.names, me: self.me.as_ref().map_or("", |m| m.id.as_str()), md: &self.md, prepared: &self.prepared, avatars: &self.avatars, want_avatars: &self.want_avatars, files: &self.files, want_files: &self.want_files, now: self.now, video_len: &self.video_len, video_ok: self.video_ok, seen_files: &self.seen_files, previews: &self.preview_ok, custom: &self.custom, editing: &self.editing, flags: &self.pins.flags, recent: &self.recent_top, modal_open: self.switcher.is_some() || self.viewer.is_some() || self.confirm_delete.is_some() || self.picker.is_some() || self.search.is_some() || self.chan_modal() || self.pins_modal() || self.profile_modal() || self.player.is_some(), permalink: permalink::parts(&self.server, self.teams.get(self.team)), reveal: self.jump.as_ref().and_then(|j| j.mark(self.now)) };
+            let view = PostView { names: &self.names, me: self.me.as_ref().map_or("", |m| m.id.as_str()), md: &self.md, prepared: &self.prepared, avatars: &self.avatars, want_avatars: &self.want_avatars, files: &self.files, want_files: &self.want_files, now: self.now, video_len: &self.video_len, video_ok: self.video_ok, seen_files: &self.seen_files, previews: &self.preview_ok, custom: &self.custom, editing: &self.editing, flags: &self.pins.flags, recent: &self.recent_top, modal_open: self.switcher.is_some() || self.viewer.is_some() || self.confirm_delete.is_some() || self.picker.is_some() || self.search.is_some() || self.chan_modal() || self.pins_modal() || self.profile_modal() || self.threads_modal() || self.player.is_some(), permalink: permalink::parts(&self.server, self.teams.get(self.team)), reveal: self.jump.as_ref().and_then(|j| j.mark(self.now)) };
             let me_line = self.my_id().to_string();
             let line = self.unread_state.line;
             let shown = channel_posts(&self.posts);
@@ -4046,6 +4135,9 @@ impl App {
         if close_thread {
             self.close_thread();
         }
+        if let Some(root) = toggle_follow {
+            self.toggle_follow(root);
+        }
         if let Some((channel, root, msg)) = reply {
             self.status.clear();
             if !self.try_command(&channel, &root, &msg) {
@@ -4125,6 +4217,9 @@ impl App {
         if open_saved {
             self.open_saved();
         }
+        if open_threads {
+            self.open_threads();
+        }
         if let (Some(archive), Some((id, name, private))) = (ask_leave, leavable) {
             self.ask_leave(id, name, private, archive);
         }
@@ -4156,6 +4251,7 @@ impl App {
         self.chans_ui(ui);
         self.details_ui(ui);
         self.pins_ui(ui);
+        self.threads_ui(ui);
         self.profile_ui(ui);
     }
 }

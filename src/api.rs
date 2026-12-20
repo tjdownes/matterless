@@ -38,6 +38,23 @@ fn mute_props(muted: bool) -> Value {
     json!({"mark_unread": if muted { "mention" } else { "all" }})
 }
 
+/// Collapsed reply threads (spec 035): the request paths. Ids are checked; `me` stands for my own id as everywhere in API v4.
+pub const THREADS_PER_PAGE: usize = 25;
+
+/// The list of threads I follow in a team, newest activity first; `before` (a thread id, or "") asks for the ones older than that thread.
+pub fn threads_url(team: &str, before: &str) -> R<String> {
+    let mut u = format!("/users/me/teams/{}/threads?per_page={THREADS_PER_PAGE}&extended=true&unread=false", safe_id(team)?);
+    if !before.is_empty() {
+        u.push_str(&format!("&before={}", safe_id(before)?));
+    }
+    Ok(u)
+}
+
+/// `/threads/{id}` plus a suffix ("", "/following", "/read/{ms}") for one thread.
+pub fn thread_path(team: &str, thread: &str, suffix: &str) -> R<String> {
+    Ok(format!("/users/me/teams/{}/threads/{}{suffix}", safe_id(team)?, safe_id(thread)?))
+}
+
 /// How many public channels the browser lists at most (the filter box asks the server beyond that).
 pub const BROWSE_MAX: usize = 1000;
 
@@ -481,6 +498,34 @@ impl Client {
         Ok(newest_of(l, 50))
     }
 
+    /// One page of the threads I follow, as the server sent it (`threads.rs` reads it leniently).
+    pub fn threads_page(&self, team: &str, before: &str) -> R<Value> {
+        self.call("GET", &threads_url(team, before)?, None)
+    }
+
+    /// Whether I follow one thread: the server's raw answer (a 404 means not following).
+    pub fn thread_info(&self, team: &str, thread: &str) -> R<Value> {
+        self.call("GET", &thread_path(team, thread, "")?, None)
+    }
+
+    /// Follow (`true`) or unfollow a thread.
+    pub fn thread_follow(&self, team: &str, thread: &str, on: bool) -> R<()> {
+        self.call(if on { "PUT" } else { "DELETE" }, &thread_path(team, thread, "/following")?, if on { Some(json!({})) } else { None })?;
+        Ok(())
+    }
+
+    /// Mark one thread read up to `at` (milliseconds).
+    pub fn thread_read(&self, team: &str, thread: &str, at: i64) -> R<()> {
+        self.call("PUT", &thread_path(team, thread, &format!("/read/{}", at.max(0)))?, Some(json!({})))?;
+        Ok(())
+    }
+
+    /// Mark every thread of the team read.
+    pub fn threads_read_all(&self, team: &str) -> R<()> {
+        self.call("PUT", &format!("/users/me/teams/{}/threads/read", safe_id(team)?), Some(json!({})))?;
+        Ok(())
+    }
+
     pub fn search_users(&self, term: &str) -> R<Vec<Me>> {
         self.post("/users/search", json!({"term": term}))
     }
@@ -778,6 +823,8 @@ pub enum WsEvent {
     Unread(String, UnreadAt),
     /// The server wants to show a dialog (a slash command or an app asked for one); dialogs are not supported.
     Dialog,
+    /// A followed thread changed (new reply, read, follow or unfollow, here or on another device): the thread list is out of date.
+    Threads,
     /// The socket dropped and came back (or came up late): anything sent in between was missed, so refetch.
     Reconnected,
     /// The server rejected the token; retrying would never work.
@@ -885,6 +932,9 @@ fn post_change_event(v: &Value) -> Option<WsEvent> {
         let channel = v["broadcast"]["channel_id"].as_str()?;
         let at: UnreadAt = serde_json::from_value(v["data"].clone()).ok()?;
         return safe_id(channel).is_ok().then(|| WsEvent::Unread(channel.to_string(), at));
+    }
+    if matches!(v["event"].as_str(), Some("thread_updated" | "thread_follow_changed" | "thread_read_changed")) {
+        return Some(WsEvent::Threads);
     }
     let edited = v["event"] == "post_edited";
     if !edited && v["event"] != "post_deleted" {
@@ -995,6 +1045,15 @@ fn ws_once(c: &Client, url: &str, stop: &AtomicBool, later: bool, link: &mut Lin
 #[cfg(test)]
 mod tests {
     #[test]
+    fn thread_urls_check_their_ids() {
+        assert_eq!(super::threads_url("t1", "").unwrap(), "/users/me/teams/t1/threads?per_page=25&extended=true&unread=false");
+        assert!(super::threads_url("t1", "p9").unwrap().ends_with("&before=p9"));
+        assert!(super::threads_url("../x", "").is_err() && super::threads_url("t1", "a&b").is_err());
+        assert_eq!(super::thread_path("t1", "r1", "/following").unwrap(), "/users/me/teams/t1/threads/r1/following");
+        assert!(super::thread_path("t1", "r/1", "").is_err());
+    }
+
+    #[test]
     fn a_user_reads_leniently() {
         let u: super::Me = serde_json::from_str(r#"{"id":"a","username":"b"}"#).unwrap();
         assert_eq!((u.first_name.as_str(), u.email.as_str()), ("", ""));
@@ -1104,6 +1163,9 @@ mod tests {
         assert!(super::post_change_event(&serde_json::from_str(r#"{"event":"post_unread","data":{},"broadcast":{"channel_id":"../x"}}"#).unwrap()).is_none());
         for not_typing in [r#"{"event":"typing","data":{"user_id":"u1","parent_id":"root"},"broadcast":{"channel_id":"c1"}}"#, r#"{"event":"typing","data":{"user_id":"u1"},"broadcast":{}}"#, r#"{"event":"typing","data":{"user_id":"../x"},"broadcast":{"channel_id":"c1"}}"#] {
             assert!(super::post_change_event(&serde_json::from_str(not_typing).unwrap()).is_none(), "{not_typing}");
+        }
+        for e in ["thread_updated", "thread_follow_changed", "thread_read_changed"] {
+            assert!(matches!(super::post_change_event(&ev(e, r#"{}"#)), Some(super::WsEvent::Threads)), "{e}");
         }
         for junk in [ev("post_edited", r#"{}"#), ev("post_edited", r#"{"post":"not json"}"#), ev("post_edited", r#"{"post":5}"#), ev("typing", r#"{}"#), ev("post_deleted", r#"{"post":"{}"}"#)] {
             assert!(super::post_change_event(&junk).is_none());
