@@ -61,6 +61,17 @@ pub struct Member {
     pub mention_count: i64,
 }
 
+/// Where a channel's read mark stands after "mark as unread": the answer of `set_unread` and the data of the `post_unread` event.
+#[derive(Deserialize, Clone, Copy, Debug, Default, PartialEq)]
+pub struct UnreadAt {
+    #[serde(default)]
+    pub last_viewed_at: i64,
+    #[serde(default)]
+    pub msg_count: i64,
+    #[serde(default)]
+    pub mention_count: i64,
+}
+
 #[derive(Deserialize, Clone, Debug)]
 pub struct Me {
     pub id: String,
@@ -328,9 +339,17 @@ impl Client {
         Ok(())
     }
 
-    pub fn mark_read(&self, channel: &str) -> R<()> {
-        let _: Value = self.post("/channels/members/me/view", json!({"channel_id": channel}))?;
-        Ok(())
+    /// Mark a channel read. The answer carries the time I had last viewed it BEFORE this call (`last_viewed_at_times`), which is where
+    /// the "New messages" line goes (spec 028); None if the server did not say.
+    pub fn mark_read(&self, channel: &str) -> R<Option<i64>> {
+        let v: Value = self.post("/channels/members/me/view", json!({"channel_id": channel}))?;
+        Ok(v["last_viewed_at_times"][channel].as_i64())
+    }
+
+    /// Make this post and all newer ones in its channel unread for me (`POST /users/{me}/posts/{post}/set_unread`).
+    pub fn set_unread(&self, me: &str, post: &str) -> R<UnreadAt> {
+        let v = self.call("POST", &format!("/users/{}/posts/{}/set_unread", safe_id(me)?, safe_id(post)?), Some(json!({})))?;
+        Ok(serde_json::from_value(v)?)
     }
 
     /// Posts matching `terms` in the team's channels I can see, newest first, at most 50. The server understands `from:`, `in:`, `on:`,
@@ -594,6 +613,8 @@ pub enum WsEvent {
     Status(String, String),
     /// Someone is typing in a channel: (channel id, user id). Typing in a thread (reply box) is ignored.
     Typing(String, String),
+    /// My read mark of a channel moved back ("mark as unread", here or on another device): the channel and where it stands now.
+    Unread(String, UnreadAt),
     /// The socket dropped and came back (or came up late): anything sent in between was missed, so refetch.
     Reconnected,
     /// The server rejected the token; retrying would never work.
@@ -693,6 +714,11 @@ fn post_change_event(v: &Value) -> Option<WsEvent> {
         let (user, channel) = (v["data"]["user_id"].as_str()?, v["broadcast"]["channel_id"].as_str()?);
         let in_thread = v["data"]["parent_id"].as_str().is_some_and(|p| !p.is_empty());
         return (!in_thread && safe_id(user).is_ok() && safe_id(channel).is_ok()).then(|| WsEvent::Typing(channel.to_string(), user.to_string()));
+    }
+    if v["event"] == "post_unread" {
+        let channel = v["broadcast"]["channel_id"].as_str()?;
+        let at: UnreadAt = serde_json::from_value(v["data"].clone()).ok()?;
+        return safe_id(channel).is_ok().then(|| WsEvent::Unread(channel.to_string(), at));
     }
     let edited = v["event"] == "post_edited";
     if !edited && v["event"] != "post_deleted" {
@@ -894,6 +920,11 @@ mod tests {
             _ => panic!("expected Status"),
         }
         assert!(super::post_change_event(&serde_json::from_str(r#"{"event":"status_change","data":{"user_id":"../","status":"away"}}"#).unwrap()).is_none());
+        match super::post_change_event(&serde_json::from_str(r#"{"event":"post_unread","data":{"last_viewed_at":99,"msg_count":4,"mention_count":1},"broadcast":{"channel_id":"c1"}}"#).unwrap()) {
+            Some(super::WsEvent::Unread(c, at)) => assert_eq!((c.as_str(), at.last_viewed_at, at.msg_count, at.mention_count), ("c1", 99, 4, 1)),
+            _ => panic!("no unread event"),
+        }
+        assert!(super::post_change_event(&serde_json::from_str(r#"{"event":"post_unread","data":{},"broadcast":{"channel_id":"../x"}}"#).unwrap()).is_none());
         for not_typing in [r#"{"event":"typing","data":{"user_id":"u1","parent_id":"root"},"broadcast":{"channel_id":"c1"}}"#, r#"{"event":"typing","data":{"user_id":"u1"},"broadcast":{}}"#, r#"{"event":"typing","data":{"user_id":"../x"},"broadcast":{"channel_id":"c1"}}"#] {
             assert!(super::post_change_event(&serde_json::from_str(not_typing).unwrap()).is_none(), "{not_typing}");
         }
