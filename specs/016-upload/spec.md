@@ -1,7 +1,7 @@
 # Feature Specification: Send files
 
 **Feature Branch**: `feat/upload` (bead for file send under `mtl-w4k`'s sibling parity items)
-**Status**: Implemented for channels (replies in a thread cannot carry files yet; no file picker button, no paste)
+**Status**: Implemented for channels; the picker button, paste and thread replies were added in spec 058
 
 ## User Scenarios & Testing
 
