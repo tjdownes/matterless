@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 TJ Downes
 
-//! Browse, create, join, leave and archive channels; start group messages (spec 018). The pure rules are at the top, with tests; the
+//! Browse, create, join, leave and archive channels; start group messages (spec 023). The pure rules are at the top, with tests; the
 //! windows are `impl App` blocks (this module is a child of the crate root, so it can reach `App`'s private fields).
 
 use super::*;
@@ -424,7 +424,7 @@ impl App {
                     ui.label(RichText::new(format!("Archive # {} for everyone?", c.name)).strong().size(16.0));
                     ui.label(RichText::new("Nobody can post in it any more and it leaves everyone's sidebar. This cannot be undone from here.").color(MUTED));
                     ui.label(RichText::new(format!("Type the channel name ({}) to confirm:", c.name)).color(BODY));
-                    ui.add(egui::TextEdit::singleline(&mut c.typed).char_limit(64).desired_width(f32::INFINITY));
+                    ui.add(egui::TextEdit::singleline(&mut c.typed).char_limit(130).desired_width(f32::INFINITY));
                 } else {
                     ui.label(RichText::new(format!("Leave # {}?", c.name)).strong().size(16.0));
                     let how = if c.private { "It is private: you can only come back if someone adds you again." } else { "You can join it again from Browse channels." };
@@ -436,7 +436,7 @@ impl App {
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
                     cancel = ui.button("Cancel").clicked();
-                    let ready = !c.busy && (!c.archive || c.typed.trim() == c.name);
+                    let ready = !c.busy && (!c.archive || c.typed.trim() == c.name.trim());
                     let label = if c.archive { "Archive channel" } else { "Leave channel" };
                     go = ui.add_enabled(ready, egui::Button::new(RichText::new(label).color(Color32::WHITE).strong()).fill(Color32::from_rgb(0xc0, 0x39, 0x2b))).clicked();
                 });
