@@ -206,7 +206,7 @@ impl App {
         let presence = self.presence.get(&card.id).copied();
         let custom = self.custom_of(&card.id).map(custom_status::line).filter(|l| !l.is_empty());
         let (mut message, mut mention, mut copy) = (false, false, false);
-        let resp = egui::Modal::new(ui.make_persistent_id("profile-card"))
+        let resp = crate::motion::modal(ui.ctx(), ui.make_persistent_id("profile-card"))
             .frame(egui::Frame::new().fill(pal().panel).stroke(Stroke::new(1.0, pal().border)).corner_radius(12).inner_margin(Margin::same(20)))
             .show(ui.ctx(), |ui| {
                 ui.set_width(320.0);
@@ -292,7 +292,7 @@ impl App {
         let Some(mut d) = self.profile.mine.take() else { return };
         let Some(me) = self.me.clone() else { return };
         let (mut save, mut changed) = (false, false);
-        let resp = egui::Modal::new(ui.make_persistent_id("my-profile"))
+        let resp = crate::motion::modal(ui.ctx(), ui.make_persistent_id("my-profile"))
             .frame(egui::Frame::new().fill(pal().panel).stroke(Stroke::new(1.0, pal().border)).corner_radius(12).inner_margin(Margin::same(20)))
             .show(ui.ctx(), |ui| {
                 ui.set_width(380.0);

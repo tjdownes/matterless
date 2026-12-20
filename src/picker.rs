@@ -36,7 +36,7 @@ impl App {
         let now = ui.input(|i| i.time);
         let custom = &self.custom;
         let recent: Vec<&'static emoji::Emoji> = self.recent.iter().filter_map(|(n, _)| emoji::lookup(n)).take(RECENT_SHOWN).collect();
-        let resp = egui::Modal::new(ui.make_persistent_id("emoji_picker"))
+        let resp = crate::motion::modal(ui.ctx(), ui.make_persistent_id("emoji_picker"))
             .frame(egui::Frame::new().fill(pal().panel).stroke(Stroke::new(1.0, pal().border)).corner_radius(12).inner_margin(Margin::same(14)))
             .show(ui.ctx(), |ui| {
                 let width = COLS as f32 * CELL + 16.0;

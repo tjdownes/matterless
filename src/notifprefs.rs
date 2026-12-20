@@ -152,7 +152,7 @@ impl App {
         let busy = !self.can_save(&d.id);
         let global = level_name(self.notif.prefs.desktop());
         let mut decision = None;
-        egui::Modal::new(ui.make_persistent_id("notif_dialog"))
+        crate::motion::modal(ui.ctx(), ui.make_persistent_id("notif_dialog"))
             .frame(egui::Frame::new().fill(pal().panel).stroke(Stroke::new(1.0, pal().border)).corner_radius(12).inner_margin(Margin::same(16)))
             .show(ui.ctx(), |ui| {
                 ui.set_width(340.0);

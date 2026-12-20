@@ -1101,7 +1101,7 @@ impl App {
     fn show_delete_confirm(&mut self, ui: &mut egui::Ui) {
         let Some(id) = self.confirm_delete.clone() else { return };
         let mut decision = None;
-        let resp = egui::Modal::new(ui.make_persistent_id("confirm_delete"))
+        let resp = crate::motion::modal(ui.ctx(), ui.make_persistent_id("confirm_delete"))
             .frame(egui::Frame::new().fill(pal().panel).stroke(Stroke::new(1.0, pal().border)).corner_radius(12).inner_margin(Margin::same(16)))
             .show(ui.ctx(), |ui| {
                 ui.label(RichText::new("Delete this message?").strong().size(16.0));
@@ -1136,7 +1136,7 @@ impl App {
         let Some(f) = self.viewer.clone() else { return };
         let screen = ui.ctx().content_rect().size();
         let (mut act, mut show, mut dismiss): (Option<bool>, bool, bool) = (None, false, false);
-        let resp = egui::Modal::new(ui.make_persistent_id("picture_viewer"))
+        let resp = crate::motion::modal(ui.ctx(), ui.make_persistent_id("picture_viewer"))
             .frame(egui::Frame::new().fill(pal().panel).stroke(Stroke::new(1.0, pal().border)).corner_radius(12).inner_margin(Margin::same(12)))
             .show(ui.ctx(), |ui| {
                 match self.files.get(&f.id) {
@@ -1726,7 +1726,7 @@ impl App {
         let mut chip_pick: Option<String> = None;
         let mut clear_recent = false;
         let mut more = false;
-        let resp = egui::Modal::new(ui.make_persistent_id("post-search"))
+        let resp = crate::motion::modal(ui.ctx(), ui.make_persistent_id("post-search"))
             .frame(egui::Frame::new().fill(pal().panel).stroke(Stroke::new(1.0, pal().border_strong)).corner_radius(12).inner_margin(Margin::same(8)))
             .show(ui.ctx(), |ui| {
                 ui.set_width(620.0);
@@ -1889,7 +1889,7 @@ impl App {
         sw.sel = sw.sel.min(rows.len().saturating_sub(1));
         let mut chosen = enter.then(|| rows.get(sw.sel).copied()).flatten();
 
-        let resp = egui::Modal::new(ui.make_persistent_id("switcher"))
+        let resp = crate::motion::modal(ui.ctx(), ui.make_persistent_id("switcher"))
             .frame(egui::Frame::new().fill(pal().panel).stroke(Stroke::new(1.0, pal().border_strong)).corner_radius(12).inner_margin(Margin::same(8)))
             .show(ui.ctx(), |ui| {
                 ui.set_width(520.0);

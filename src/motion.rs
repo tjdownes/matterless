@@ -81,6 +81,38 @@ pub fn reset(ctx: &egui::Context, id: Id) {
     ctx.data_mut(|d| d.remove::<(u64, f64)>(id));
 }
 
+/// 0 -> 1 (eased) each time something starts being shown: a call after a pass that skipped it (it was closed) restarts it.
+/// For dialogs, which have no "opened" event of their own. One temp entry per id.
+pub fn appear(ctx: &egui::Context, id: Id, secs: f32) -> f32 {
+    let (pass, now) = (ctx.cumulative_pass_nr(), ctx.input(|i| i.time));
+    let start = ctx.data_mut(|d| {
+        let e = d.get_temp_mut_or_insert_with::<(u64, f64)>(id, || (pass, now));
+        if pass > e.0 + 1 {
+            e.1 = now;
+        }
+        e.0 = pass;
+        e.1
+    });
+    let secs = dur(secs);
+    if secs <= 0.0 {
+        return 1.0;
+    }
+    let t = ((now - start) / secs as f64).clamp(0.0, 1.0) as f32;
+    if t < 1.0 {
+        ctx.request_repaint();
+    }
+    ease_out_cubic(t)
+}
+
+/// `egui::Modal` that fades its backdrop in and rises 8 px while it appears (closing is instant).
+pub fn modal(ctx: &egui::Context, id: Id) -> egui::Modal {
+    let t = appear(ctx, id.with("m_appear"), BASE);
+    let area = egui::Modal::default_area(id).anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, (1.0 - t) * 8.0));
+    let mut m = egui::Modal::new(id).area(area);
+    m.backdrop_color = egui::Color32::from_black_alpha((100.0 * t) as u8);
+    m
+}
+
 /// A stable key for `enter` from anything hashable (a channel id, a thread root).
 pub fn key(v: &impl std::hash::Hash) -> u64 {
     use std::hash::Hasher;
@@ -154,6 +186,27 @@ mod tests {
         run(&ctx, 1.0, |c| assert_eq!(enter_with(c, id, 7, SWITCH, true), 1.0));
         reset(&ctx, id);
         run(&ctx, 2.0, |c| assert!(enter_with(c, id, 7, SWITCH, true) < 1.0));
+    }
+
+    #[test]
+    fn appear_restarts_after_a_gap_and_idles() {
+        set_reduced(false);
+        let ctx = egui::Context::default();
+        let id = Id::NULL.with("t4");
+        let mut first = 2.0;
+        for n in 0..3 {
+            run(&ctx, n as f64 * 0.01, |c| first = appear(c, id, BASE));
+        }
+        assert!(first < 1.0);
+        let mut d = Duration::ZERO;
+        for n in 1..20 {
+            d = run(&ctx, n as f64 * 0.05, |c| assert!(appear(c, id, BASE) >= 0.0));
+        }
+        assert_eq!(d, Duration::MAX);
+        for n in 0..3 {
+            run(&ctx, 5.0 + n as f64 * 0.01, |_| {}); // closed for a few frames
+        }
+        run(&ctx, 6.0, |c| assert!(appear(c, id, BASE) < 1.0));
     }
 
     #[test]

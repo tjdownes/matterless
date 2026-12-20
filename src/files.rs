@@ -564,7 +564,7 @@ impl App {
         let mut act: Option<(String, String, bool)> = None;
         let (mut more, mut retry, mut show, mut close_note) = (false, false, false, false);
         let twelve = self.settings.is_12h(&self.lang);
-        let resp = egui::Modal::new(ui.make_persistent_id("files-list"))
+        let resp = crate::motion::modal(ui.ctx(), ui.make_persistent_id("files-list"))
             .frame(egui::Frame::new().fill(pal().panel).stroke(Stroke::new(1.0, pal().border_strong)).corner_radius(12).inner_margin(Margin::same(12)))
             .show(ui.ctx(), |ui| {
                 ui.set_width(640.0);
