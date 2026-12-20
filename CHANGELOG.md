@@ -4,6 +4,8 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+- **Windows and Linux build work (spec 072, phase 0)**: CI now tests, lints and builds on macOS, Windows and Linux (the last two are allowed to fail for now). Downloaded files get the Mark-of-the-Web on Windows. The app no longer depends on the macOS link-handler crate elsewhere. Video stays off outside macOS until it has a sandbox. Nothing has been run on Windows or Linux yet.
+
 ## 0.4.0 (2026-12-20)
 
 > Upgrading from 0.3.0: nothing to do. Settings, drafts and recent searches are new fields in `config.json` (all optional, a missing or wrong one falls back to its default); the keychain entry (service `matterless`, one per server) is unchanged, so you stay signed in. Going back to 0.3.0 works, but 0.3.0 drops the new fields the next time it saves.
