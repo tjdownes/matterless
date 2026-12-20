@@ -4964,9 +4964,15 @@ mod tests {
     /// Draws the demo channel with the formatting bar toggled mid-run; returns per frame (viewport bottom, content bottom, scroll offset,
     /// content height) of the message list, and whether the last frames asked for a repaint.
     fn bar_toggle_run(scrolled_up: bool, on: bool) -> (Vec<(f32, f32, f32, f32)>, bool) {
+        toggle_run(scrolled_up, |a| a.settings.format_bar = !on, |a| a.settings.format_bar = on)
+    }
+
+    /// `before` sets the state the run starts in, `after` is the change that is measured.
+    fn toggle_run(scrolled_up: bool, before: impl Fn(&mut App), after: impl Fn(&mut App)) -> (Vec<(f32, f32, f32, f32)>, bool) {
         let ctx = egui::Context::default();
         let mut app = App::new(ctx.clone(), Default::default(), Some(demo::Run::for_scene("main")));
-        app.settings.format_bar = !on;
+        app.caps = priority::Caps { priority: true, ack: true, persistent: true, interval_min: 5, burn: true, burn_secs: 600 };
+        before(&mut app);
         let mut t = 0.0f64;
         let mut frame = |app: &mut App, events: Vec<egui::Event>| {
             t += 1.0 / 60.0;
@@ -4987,7 +4993,7 @@ mod tests {
             }
         }
         let mut rec = vec![frame(&mut app, vec![]).0]; // the last frame before the toggle
-        app.settings.format_bar = on;
+        after(&mut app);
         for _ in 0..30 {
             rec.push(frame(&mut app, vec![]).0);
         }
@@ -5006,22 +5012,74 @@ mod tests {
         for on in [true, false] {
             for up in [false, true] {
                 let (rec, busy) = bar_toggle_run(up, on);
-                let name = format!("bar {} scrolled_up={up}", if on { "on" } else { "off" });
-                assert!(!busy, "{name}: still repainting after the animation");
-                let total = rec[0].0 - rec[rec.len() - 1].0;
-                assert!(total.abs() > 20.0, "{name}: the viewport did not change height ({total})");
-                let steps: Vec<f32> = rec.windows(2).map(|w| w[1].0 - w[0].0).collect();
-                eprintln!("{name}: total {total:.1}, steps {steps:?}");
-                let max = steps.iter().fold(0.0f32, |m, s| m.max(s.abs()));
-                assert!(max <= total.abs() * 0.4, "{name}: the composer jumps by {max} of {total} in one frame: {steps:?}");
-                assert!(steps.iter().all(|s| s * total.signum() <= 0.01) && steps.iter().filter(|s| s.abs() > 0.01).count() >= 5, "{name}: not a smooth monotonic move: {steps:?}");
-                if up {
-                    assert!(rec.iter().all(|r| (r.2 - rec[0].2).abs() < 0.5), "{name}: the scroll offset moved: {rec:?}");
-                } else {
-                    assert!(rec.iter().all(|r| (r.1 - r.0).abs() < 1.5), "{name}: the list came off the bottom edge: {rec:?}");
+                smooth(&format!("bar {} scrolled_up={up}", if on { "on" } else { "off" }), &rec, busy, up);
+            }
+        }
+    }
+
+    /// The viewport moved by a real amount, in many small monotonic steps, stuck to the bottom or not moving the scroll offset, then quiet.
+    fn smooth(name: &str, rec: &[(f32, f32, f32, f32)], busy: bool, up: bool) {
+        assert!(!busy, "{name}: still repainting after the animation");
+        let total = rec[0].0 - rec[rec.len() - 1].0;
+        assert!(total.abs() > 20.0, "{name}: the viewport did not change height ({total})");
+        let steps: Vec<f32> = rec.windows(2).map(|w| w[1].0 - w[0].0).collect();
+        eprintln!("{name}: total {total:.1}, steps {steps:?}");
+        let max = steps.iter().fold(0.0f32, |m, s| m.max(s.abs()));
+        assert!(max <= total.abs() * 0.4, "{name}: the composer jumps by {max} of {total} in one frame: {steps:?}");
+        assert!(steps.iter().all(|s| s * total.signum() <= 0.01) && steps.iter().filter(|s| s.abs() > 0.01).count() >= 5, "{name}: not a smooth monotonic move: {steps:?}");
+        if up {
+            assert!(rec.iter().all(|r| (r.2 - rec[0].2).abs() < 0.5), "{name}: the scroll offset moved: {rec:?}");
+        } else {
+            assert!(rec.iter().all(|r| (r.1 - r.0).abs() < 1.5), "{name}: the list came off the bottom edge: {rec:?}");
+        }
+    }
+
+    /// Burn-on-read and priority chips add or remove a row above the text: the same smooth move as the formatting bar.
+    #[test]
+    fn the_real_chip_row_moves_the_list_smoothly() {
+        let prio = priority::Prio { level: priority::Level::Urgent, ack: true, persistent: false };
+        for up in [false, true] {
+            for set in [true, false] {
+                let (a, b) = (priority::SendOpts { channel: demo::MAIN.into(), burn: true, ..Default::default() }, priority::SendOpts { channel: demo::MAIN.into(), prio, ..Default::default() });
+                for (what, o) in [("burn", a), ("priority", b)] {
+                    let (on, off) = (o.clone(), priority::SendOpts { channel: demo::MAIN.into(), ..Default::default() });
+                    let (from, to) = if set { (off, on) } else { (on, off) };
+                    let (rec, busy) = toggle_run(up, |a| a.send_opts = from.clone(), |a| a.send_opts = to.clone());
+                    smooth(&format!("{what} chip {} scrolled_up={up}", if set { "set" } else { "cleared" }), &rec, busy, up);
                 }
             }
         }
+    }
+
+    /// A click on the priority button opens its popover (it once never did: the demo's "open it" override replaced egui's own click
+    /// handler), the popover stays open while it is used, and Esc closes it.
+    #[test]
+    fn the_real_priority_button_opens_its_popover() {
+        let ctx = egui::Context::default();
+        let mut app = App::new(ctx.clone(), Default::default(), Some(demo::Run::for_scene("main")));
+        app.caps = priority::Caps { priority: true, ack: true, persistent: true, interval_min: 5, burn: true, burn_secs: 600 };
+        let mut t = 0.0f64;
+        let mut frame = |app: &mut App, events: Vec<egui::Event>| {
+            t += 1.0 / 60.0;
+            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(1280.0, 800.0))), time: Some(t), events, ..Default::default() };
+            icons::SEEN.with(|s| s.borrow_mut().clear());
+            ctx.run_ui(input, |ui| app.main_ui(ui)).textures_delta.clear();
+        };
+        for _ in 0..20 {
+            frame(&mut app, vec![]);
+        }
+        let at = icons::SEEN.with(|s| s.borrow().iter().find(|(l, _)| l == "Message priority").map(|(_, r)| r.center())).expect("the priority button is drawn");
+        let click = |down| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: down, modifiers: Default::default() };
+        frame(&mut app, vec![egui::Event::PointerMoved(at)]);
+        frame(&mut app, vec![click(true)]);
+        frame(&mut app, vec![click(false)]);
+        for _ in 0..3 {
+            frame(&mut app, vec![]);
+        }
+        assert!(egui::Popup::is_any_open(&ctx), "the click did not open the popover");
+        frame(&mut app, vec![egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }]);
+        frame(&mut app, vec![]);
+        assert!(!egui::Popup::is_any_open(&ctx), "Esc did not close the popover");
     }
 
     #[test]
