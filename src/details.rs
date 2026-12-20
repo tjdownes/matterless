@@ -133,6 +133,14 @@ pub fn load(c: &Client, id: &str) -> Result<Loaded, String> {
     run().map_err(|e| e.to_string())
 }
 
+/// A change waiting for the user's "Confirm" (shown inline in the window).
+enum Manage {
+    /// The patch body, and the confirmation text.
+    Rename(serde_json::Value, String),
+    /// Make the channel private (`true`) or public.
+    Convert(bool),
+}
+
 pub struct Details {
     id: String,
     /// Number of this window: answers of a save or member change started in an earlier window are dropped.
@@ -146,7 +154,18 @@ pub struct Details {
     header: String,
     purpose: String,
     edit_ready: bool,
+    /// Names as the server last said (cleaned), and their edit boxes.
+    orig_display: String,
+    orig_name: String,
+    display: String,
+    name: String,
+    manage: Option<Manage>,
+    /// The request in flight changes the names (not header and purpose): the answer fills the boxes of that group only.
+    pending_names: bool,
+    /// A save, rename or conversion is in flight.
     saving: bool,
+    /// The outcome of a rename or conversion, shown by their buttons.
+    manage_note: Result<String, String>,
     edit_note: Result<String, String>,
     add_q: String,
     add_asked: String,
@@ -162,6 +181,7 @@ impl App {
     pub fn open_details(&mut self) {
         let Some(id) = self.current.clone().filter(|id| self.channels.iter().any(|c| &c.id == id)) else { return };
         let ch = self.channels.iter().find(|c| c.id == id).cloned();
+        let (dn, un) = ch.as_ref().map_or_else(Default::default, |c| (one_line(&c.display_name, 64), c.name.clone()));
         let (h, p) = ch.map_or_else(Default::default, |c| (clean_header(&c.header), clean_purpose(&c.purpose)));
         self.details = Some(Details {
             id,
@@ -173,7 +193,14 @@ impl App {
             header: h,
             purpose: p,
             edit_ready: false,
+            orig_display: dn.clone(),
+            orig_name: un.clone(),
+            display: dn,
+            name: un,
+            manage: None,
+            pending_names: false,
             saving: false,
+            manage_note: Ok(String::new()),
             edit_note: Ok(String::new()),
             add_q: String::new(),
             add_asked: String::new(),
@@ -210,8 +237,14 @@ impl App {
                     (d.header, d.purpose) = (h.clone(), p.clone()); // untouched boxes follow the server
                 }
                 (d.orig_header, d.orig_purpose, d.edit_ready) = (h, p, true);
+                let dn = one_line(&l.channel.display_name, 64);
+                if d.display == d.orig_display && d.name == d.orig_name {
+                    (d.display, d.name) = (dn.clone(), l.channel.name.clone());
+                }
+                (d.orig_display, d.orig_name) = (dn, l.channel.name.clone());
                 if let Some(c) = self.channels.iter_mut().find(|c| c.id == id) {
-                    (c.header, c.purpose) = (l.channel.header, l.channel.purpose);
+                    (c.header, c.purpose, c.display_name, c.name, c.kind) = (l.channel.header, l.channel.purpose, l.channel.display_name, l.channel.name, l.channel.kind);
+                    self.chan_rev = self.chan_rev.wrapping_add(1);
                 }
                 let ids: Vec<String> = l.roster.rows.iter().map(|r| r.id.clone()).collect();
                 d.roster = Some(Ok(l.roster));
@@ -231,20 +264,68 @@ impl App {
             Err(e) => {
                 let e = clean_to(&format!("Could not save: {e}"), 240);
                 match self.details.as_mut().filter(|_| shown) {
+                    Some(d) if d.pending_names => (d.saving, d.pending_names, d.manage_note) = (false, false, Err(e)),
                     Some(d) => (d.saving, d.edit_note) = (false, Err(e)),
                     None => self.status = e,
                 }
             }
             Ok(ch) => {
-                if let Some(c) = self.channels.iter_mut().find(|c| c.id == id) {
-                    (c.header, c.purpose) = (ch.header.clone(), ch.purpose.clone());
-                }
+                self.apply_channel(&ch);
                 if let Some(d) = self.details.as_mut().filter(|_| shown) {
                     let (h, p) = (clean_header(&ch.header), clean_purpose(&ch.purpose));
-                    (d.header, d.purpose, d.orig_header, d.orig_purpose) = (h.clone(), p.clone(), h, p);
-                    (d.saving, d.edit_note) = (false, Ok("Saved.".into()));
+                    let dn = one_line(&ch.display_name, 64);
+                    if d.pending_names {
+                        (d.display, d.name) = (dn.clone(), ch.name.clone());
+                    } else {
+                        (d.header, d.purpose) = (h.clone(), p.clone());
+                    }
+                    (d.orig_header, d.orig_purpose, d.orig_display, d.orig_name) = (h, p, dn, ch.name.clone());
+                    d.saving = false;
+                    if d.pending_names {
+                        d.manage_note = Ok("Renamed.".into());
+                    } else {
+                        d.edit_note = Ok("Saved.".into());
+                    }
+                    d.pending_names = false;
                     d.seq = 0; // a load that started before the save must not bring the old text back
                 }
+            }
+        }
+    }
+
+    /// The server's version of a channel replaces the sidebar's copy (names, type, header, purpose).
+    fn apply_channel(&mut self, ch: &Channel) {
+        if let Some(c) = self.channels.iter_mut().find(|c| c.id == ch.id) {
+            (c.header, c.purpose, c.display_name, c.name, c.kind) = (ch.header.clone(), ch.purpose.clone(), ch.display_name.clone(), ch.name.clone(), ch.kind.clone());
+            self.chan_rev = self.chan_rev.wrapping_add(1);
+        }
+    }
+
+    /// A public/private conversion finished.
+    pub fn on_converted(&mut self, id: String, win: u64, result: Result<Channel, String>) {
+        if !self.logged_in {
+            return;
+        }
+        let shown = self.details.as_ref().is_some_and(|d| d.id == id && d.win == win);
+        match result {
+            Err(e) => {
+                let e = clean_to(&format!("Could not change the channel type: {e}"), 240);
+                match self.details.as_mut().filter(|_| shown) {
+                    Some(d) => (d.saving, d.manage_note) = (false, Err(e)),
+                    None => self.status = e,
+                }
+            }
+            Ok(ch) => {
+                self.apply_channel(&ch);
+                let note = if ch.kind == "P" { "The channel is now private." } else { "The channel is now public." };
+                match self.details.as_mut().filter(|_| shown) {
+                    Some(d) => {
+                        (d.saving, d.manage_note) = (false, Ok(note.into()));
+                        d.seq = 0;
+                    }
+                    None => self.status = note.into(),
+                }
+                self.chan_owed = true; // the sidebar's grouping may change; the refetch is coalesced with the server's event
             }
         }
     }
@@ -303,6 +384,7 @@ impl App {
         let mut ask_remove: Option<Person> = None;
         let mut do_remove: Option<Person> = None;
         let mut add: Option<Me> = None;
+        let (mut ask_manage, mut cancel_manage, mut confirm_manage) = (None::<Manage>, false, false);
         let presence = &self.presence;
         let resp = egui::Modal::new(ui.make_persistent_id("details"))
             .frame(egui::Frame::new().fill(pal().panel).stroke(Stroke::new(1.0, pal().border)).corner_radius(12).inner_margin(Margin::same(16)))
@@ -325,7 +407,7 @@ impl App {
                         ui.add(egui::TextEdit::singleline(&mut d.purpose).char_limit(PURPOSE_MAX).desired_width(f32::INFINITY).hint_text("No purpose"));
                     });
                     ui.horizontal(|ui| {
-                        let go = egui::Button::new(RichText::new(if d.saving { "Saving…" } else { "Save" }).color(pal().on_accent).strong()).fill(pal().accent);
+                        let go = egui::Button::new(RichText::new(if d.saving { "Working…" } else { "Save" }).color(pal().on_accent).strong()).fill(pal().accent);
                         let changed = patch_body(&d.orig_header, &d.orig_purpose, &d.header, &d.purpose).is_some();
                         save = ui.add_enabled(changed && !d.saving, go).clicked();
                         match &d.edit_note {
@@ -392,6 +474,57 @@ impl App {
                 if editable {
                     ui.add_space(6.0);
                     ui.separator();
+                    ui.label(RichText::new("Name and type").strong().color(pal().text));
+                    ui.add_enabled_ui(d.edit_ready && !d.saving, |ui| {
+                        ui.label(RichText::new("Display name").color(pal().muted));
+                        ui.add(egui::TextEdit::singleline(&mut d.display).char_limit(64).desired_width(f32::INFINITY));
+                        ui.label(RichText::new("Web name (in the channel's address)").color(pal().muted));
+                        ui.add_enabled(ch.name != "town-square", egui::TextEdit::singleline(&mut d.name).char_limit(64).desired_width(f32::INFINITY));
+                    });
+                    let rename = crate::channels::rename_body(&d.orig_display, &d.orig_name, &d.display, &d.name);
+                    ui.horizontal(|ui| {
+                        if ui.add_enabled(matches!(rename, Ok(Some(_))) && !d.saving, egui::Button::new("Rename…")).clicked()
+                            && let Ok(Some(body)) = &rename
+                        {
+                            let mut t = format!("Rename # {} to # {}?", d.orig_display, d.display.trim());
+                            if body.get("name").is_some() {
+                                t += &format!(" Its web name changes from {} to {}, so old links to it stop working.", d.orig_name, d.name.trim());
+                            }
+                            ask_manage = Some(Manage::Rename(body.clone(), t));
+                        }
+                        if ch.name != "town-square" {
+                            let to_private = ch.kind == "O";
+                            if ui.add_enabled(!d.saving, egui::Button::new(if to_private { "Make private…" } else { "Make public…" })).clicked() {
+                                ask_manage = Some(Manage::Convert(to_private));
+                            }
+                        }
+                    });
+                    if let Err(e) = &rename
+                        && (d.display != d.orig_display || d.name != d.orig_name)
+                    {
+                        ui.label(RichText::new(e).size(12.0).color(pal().error_soft));
+                    }
+                    match &d.manage_note {
+                        Ok(t) if !t.is_empty() => drop(ui.label(RichText::new(t).size(12.5).color(pal().muted))),
+                        Err(e) => drop(ui.colored_label(pal().error, e)),
+                        _ => {}
+                    }
+                    if let Some(m) = &d.manage {
+                        ui.add_space(4.0);
+                        let (text, label) = match m {
+                            Manage::Rename(_, t) => (t.clone(), "Rename channel"),
+                            Manage::Convert(true) => (format!("Make {} private? It leaves the channel browser and only people in it can find it. Members stay members.", ch_name(&ch)), "Make private"),
+                            Manage::Convert(false) => (format!("Make {} public? Anyone on the team can then find it, join it and read its history.", ch_name(&ch)), "Make public"),
+                        };
+                        ui.label(RichText::new(text).strong().color(pal().text));
+                        ui.horizontal(|ui| {
+                            cancel_manage = ui.button("Cancel").clicked();
+                            let go = egui::Button::new(RichText::new(label).color(Color32::WHITE).strong()).fill(Color32::from_rgb(0xc0, 0x39, 0x2b));
+                            confirm_manage = ui.add_enabled(!d.saving, go).clicked();
+                        });
+                    }
+                    ui.add_space(6.0);
+                    ui.separator();
                     ui.label(RichText::new("Add people").strong().color(pal().text));
                     let r = ui.add(egui::TextEdit::singleline(&mut d.add_q).char_limit(64).desired_width(f32::INFINITY).hint_text("Search people by name…"));
                     if r.changed() {
@@ -426,8 +559,25 @@ impl App {
                 });
             });
         if save && let Some(body) = patch_body(&d.orig_header, &d.orig_purpose, &d.header, &d.purpose) {
-            (d.saving, d.edit_note) = (true, Ok(String::new()));
+            (d.saving, d.edit_note, d.pending_names) = (true, Ok(String::new()), false);
+            d.manage_note = Ok(String::new());
             self.cmd(Cmd::Patch { id: d.id.clone(), win: d.win, body });
+        }
+        if ask_manage.is_some() {
+            d.manage = ask_manage;
+        }
+        if cancel_manage {
+            d.manage = None;
+        }
+        if confirm_manage && !d.saving && let Some(m) = d.manage.take() {
+            (d.saving, d.manage_note) = (true, Ok(String::new()));
+            match m {
+                Manage::Rename(body, _) => {
+                    d.pending_names = true;
+                    self.cmd(Cmd::Patch { id: d.id.clone(), win: d.win, body });
+                }
+                Manage::Convert(private) => self.cmd(Cmd::Privacy { id: d.id.clone(), win: d.win, private }),
+            }
         }
         if retry {
             d.roster = None;

@@ -49,6 +49,11 @@ impl AdminState {
     }
 }
 
+/// The bit of `Settings::admin_fold` of the category a page is in.
+fn category_bit(p: &pages::Page) -> u16 {
+    pages::CATEGORIES.iter().position(|c| c.pages.iter().any(|q| q.id == p.id)).map_or(0, |i| 1 << i)
+}
+
 /// The next (`step` 1) or previous (-1) entry of a menu list, staying inside it.
 fn step_index(at: usize, step: i32, len: usize) -> usize {
     (at as i32 + step).clamp(0, len.saturating_sub(1) as i32) as usize
@@ -74,6 +79,7 @@ impl App {
         }
         if !self.admin.access.as_ref().is_some_and(Access::any) {
             self.admin.open = None; // permission taken away while it was open
+            self.admin.confirm = None;
         }
     }
 
@@ -93,6 +99,9 @@ impl App {
         }
         let first = self.admin.access.as_ref().and_then(|a| a.visible().first().map(|p| p.id));
         self.admin.open = first;
+        if let Some(p) = first.and_then(pages::find) {
+            self.settings.admin_fold &= !category_bit(p); // the category of the open page is unfolded
+        }
         self.admin.asking = false; // a fresh read: roles may have changed since sign-in
         self.load_admin_access();
     }
@@ -121,6 +130,9 @@ impl App {
             settings::page_pane(ui, area, MENU_W, ("admin_page", at), |ui| page_view(ui, pages::find(at).unwrap_or(page), can_write));
         });
         self.admin.open = if close { None } else { pages::find(at).map(|p| p.id) };
+        if close {
+            self.admin.confirm = None;
+        }
         if fold != self.settings.admin_fold {
             self.settings.admin_fold = fold;
             self.save_settings();
@@ -144,8 +156,10 @@ fn menu_items(ui: &mut egui::Ui, visible: &[&'static pages::Page], at: &mut &'st
         }
         let bit = 1u16 << ci;
         let folded = *fold & bit != 0;
-        let head = ui.add(egui::Button::new(RichText::new(format!("{} {}", if folded { "▸" } else { "▾" }, cat.name)).strong().color(pal().text)).frame(false));
-        head.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{}, {}", cat.name, if folded { "collapsed" } else { "expanded" })));
+        let holds_open = folded && shown.iter().any(|p| p.id == *at); // a folded category still shows where you are
+        let colour = if holds_open { pal().accent } else { pal().text };
+        let head = ui.add(egui::Button::new(RichText::new(format!("{} {}", if folded { "▸" } else { "▾" }, cat.name)).strong().color(colour)).frame(false));
+        head.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{}, {}{}", cat.name, if folded { "collapsed" } else { "expanded" }, if holds_open { ", contains the open page" } else { "" })));
         if head.clicked() {
             *fold ^= bit;
         }
@@ -164,6 +178,7 @@ fn menu_items(ui: &mut egui::Ui, visible: &[&'static pages::Page], at: &mut &'st
         let to = step_index(i, step, entries.len());
         if to != i {
             entries[to].0.request_focus();
+            entries[to].0.scroll_to_me(None);
             if let Some(id) = entries[to].1 {
                 *at = id;
             }
