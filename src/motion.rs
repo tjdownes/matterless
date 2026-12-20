@@ -113,6 +113,31 @@ pub fn modal(ctx: &egui::Context, id: Id) -> egui::Modal {
     m
 }
 
+/// Height-animated group: `open` is 0..=1. At 1 it is drawn normally (and its height remembered under `id`); below 1 it is clipped to
+/// that remembered height times `open` and faded; at 0 the caller skips it. With no remembered height yet it just appears.
+pub fn collapse(ui: &mut egui::Ui, id: Id, open: f32, content: impl FnOnce(&mut egui::Ui)) {
+    let stored = ui.ctx().data(|d| d.get_temp::<f32>(id));
+    let full = match stored {
+        Some(h) if open < 1.0 => h,
+        _ => {
+            let top = ui.cursor().min.y;
+            content(ui);
+            let h = ui.cursor().min.y - top;
+            if stored != Some(h) {
+                ui.ctx().data_mut(|d| d.insert_temp(id, h));
+            }
+            return;
+        }
+    };
+    let h = full * open;
+    let rect = egui::Rect::from_min_size(ui.cursor().min, egui::vec2(ui.available_width(), h));
+    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(rect.min, egui::vec2(rect.width(), f32::MAX / 4.0))));
+    child.set_clip_rect(rect.intersect(ui.clip_rect()));
+    child.multiply_opacity(open);
+    content(&mut child);
+    ui.allocate_space(rect.size());
+}
+
 /// A stable key for `enter` from anything hashable (a channel id, a thread root).
 pub fn key(v: &impl std::hash::Hash) -> u64 {
     use std::hash::Hasher;
@@ -207,6 +232,27 @@ mod tests {
             run(&ctx, 5.0 + n as f64 * 0.01, |_| {}); // closed for a few frames
         }
         run(&ctx, 6.0, |c| assert!(appear(c, id, BASE) < 1.0));
+    }
+
+    #[test]
+    fn collapse_takes_a_share_of_its_remembered_height() {
+        let ctx = egui::Context::default();
+        let id = Id::NULL.with("t5");
+        let mut used = Vec::new();
+        for open in [1.0, 0.5, 0.0f32] {
+            let raw = egui::RawInput::default();
+            let mut out = ctx.run_ui(raw, |ui| {
+                let top = ui.cursor().min.y;
+                if open > 0.0 {
+                    collapse(ui, id, open, |ui| {
+                        ui.allocate_space(egui::vec2(10.0, 100.0));
+                    });
+                }
+                used.push(ui.cursor().min.y - top);
+            });
+            out.textures_delta.clear();
+        }
+        assert!(used[0] >= 100.0 && (used[1] - used[0] / 2.0).abs() < 6.0 /* item spacing */ && used[2] == 0.0, "{used:?}");
     }
 
     #[test]

@@ -858,13 +858,25 @@ impl App {
         }
     }
 
+    fn fold_run(&self, ui: &mut egui::Ui, run: Vec<&(String, &Channel)>, id: egui::Id, open_t: f32, cat: &str, names: &[(&str, &str, Kind)], acts: &mut SideActs) {
+        if run.is_empty() || open_t <= 0.0 {
+            return;
+        }
+        crate::motion::collapse(ui, id, open_t, |ui| {
+            for (label, c) in run {
+                self.chan_row(ui, label, c, Some((cat, names)), acts);
+            }
+        });
+    }
+
     /// The sidebar list while categories are in use: a header per category (click to fold, right-click for sorting and more), its channels below.
     pub fn cats_sidebar(&self, ui: &mut egui::Ui, acts: &mut SideActs) {
         let rows = self.cat_rows();
         let names: Vec<(&str, &str, Kind)> = self.cats.list.iter().map(|c| (c.id.as_str(), c.name.as_str(), c.kind)).collect();
         for (i, (cat, list)) in self.cats.list.iter().zip(&rows).enumerate() {
             let title = if cat.muted { format!("{} (muted)", cat.name) } else { cat.name.clone() };
-            let r = cat_header(ui, &title, cat.collapsed, 0);
+            let (r, open_t) = cat_header_t(ui, &title, cat.collapsed, 0);
+            let run_id = r.id;
             if r.clicked() {
                 acts.cat = Some(CatAct::Collapse(cat.id.clone()));
             }
@@ -900,18 +912,31 @@ impl App {
                     }
                 }
             });
-            for (label, c) in list {
+            // Rows that only an open category shows are grouped in runs, and a run grows or shrinks with the fold; the others stay put.
+            let (mut run, mut n) = (Vec::new(), 0);
+            for row in list {
+                let (label, c) = row;
                 let unread = self.unread.contains_key(&c.id);
-                if is_shown(cat.collapsed, unread, self.current.as_deref() == Some(&c.id)) {
+                if is_shown(true, unread, self.current.as_deref() == Some(&c.id)) {
+                    self.fold_run(ui, std::mem::take(&mut run), run_id.with(n), open_t, cat.id.as_str(), &names, acts);
+                    n += 1;
                     self.chan_row(ui, label, c, Some((cat.id.as_str(), names.as_slice())), acts);
+                } else {
+                    run.push(row);
                 }
             }
+            self.fold_run(ui, run, run_id.with(n), open_t, cat.id.as_str(), &names, acts);
         }
     }
 }
 
 /// A category title row: a small triangle (drawn, so no font is needed) and the name. Clicking folds or unfolds.
 pub fn cat_header(ui: &mut egui::Ui, title: &str, collapsed: bool, mentions: i64) -> egui::Response {
+    cat_header_t(ui, title, collapsed, mentions).0
+}
+
+/// `cat_header`, and how open the category is (0 folded, 1 open, between while it moves) for the rows below it.
+pub fn cat_header_t(ui: &mut egui::Ui, title: &str, collapsed: bool, mentions: i64) -> (egui::Response, f32) {
     ui.add_space(8.0);
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::click());
     let c = rect.left_center() + vec2(18.0, 0.0);
@@ -932,7 +957,7 @@ pub fn cat_header(ui: &mut egui::Ui, title: &str, collapsed: bool, mentions: i64
         format!("{title}, {}", if collapsed { "collapsed" } else { "expanded" })
     };
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label.clone()));
-    resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Click to fold or unfold. Right-click for sorting and more.")
+    (resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Click to fold or unfold. Right-click for sorting and more."), t)
 }
 
 /// (this category's id, every category as (id, name, kind)) for a channel's menu.
