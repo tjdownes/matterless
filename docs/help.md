@@ -83,7 +83,7 @@ matterless remembers the size and position of its window between runs (only that
 
 ## Emoji names
 
-Emoji can be written as `:name:` using either the short GitHub-style name (`:rofl:`) or the full Unicode name that Mattermost uses (`:rolling_on_the_floor_laughing:`). Names the app does not know (custom emoji of your server) show as text. Choosing an emoji from a list sends Mattermost's own name for it. Skin-tone variants are not offered yet.
+Emoji can be written as `:name:` using either the short GitHub-style name (`:rofl:`) or the full Unicode name that Mattermost uses (`:rolling_on_the_floor_laughing:`). Custom emoji of your server show as pictures in reaction chips and the picker, and as `:name:` text in messages. Choosing an emoji from a list sends Mattermost's own name for it. Skin-tone variants are not offered yet.
 
 ## Profiles
 
@@ -213,7 +213,7 @@ Hover over one of your own messages, click **More actions** (the three dots) and
 
 ## Reactions
 
-Reactions show under a message as small chips (the emoji and how many people used it); a chip with a teal outline includes yours. Click a chip to add or remove your reaction. Hover over a message and click the smiley (**Add a reaction**) in the bar to open the picker: it offers common emoji, and typing searches every standard emoji by name (**Esc** closes it). Others' reactions appear live. Emoji that only your server knows (custom emoji) are shown by name as `:name:`; you can still click them to toggle. There is no list of who reacted yet. If a click fails (for example the server refuses), your chip is put back and the reason is shown, and the message is refreshed from the server. After a long disconnect, reactions on messages far above the newest ones are refreshed when you reopen the channel.
+Reactions show under a message as small chips (the emoji and how many people used it); a chip with a teal outline includes yours. Click a chip to add or remove your reaction. Hover over a message and click the smiley (**Add a reaction**) in the bar to open the picker: it offers common emoji, and typing searches every standard emoji by name (**Esc** closes it). Others' reactions appear live. Hover over a chip to see who reacted (up to 10 names, then "and N more"). Emoji that only your server knows (custom emoji) show as their picture on the chip and have a **Custom** section in the picker (the first 48; typing searches them too); the `:` suggestions offer them as well. Animated (GIF) custom emoji, and any picture that cannot be loaded, show as `:name:`; in message text custom emoji are always `:name:`, and the quick bar offers standard emoji only. If a click fails (for example the server refuses), your chip is put back and the reason is shown, and the message is refreshed from the server. After a long disconnect, reactions on messages far above the newest ones are refreshed when you reopen the channel.
 
 ## Threads
 
@@ -227,7 +227,7 @@ If the live connection drops (your laptop slept, Wi-Fi changed, the server resta
 
 ## Not supported yet
 
-Downloading and saving received files, an attach button or pasting an image to send one (dropping files works), files in thread replies, pictures that are only linked in message text (previews the server made for them do show), custom server emoji (and skin-tone emoji), `@mention` highlighting, `~channel` and `/command` completion, a notification for messages that arrived while you were offline (they do raise the unread badge), working live updates behind a web proxy (normal requests honour it, the live connection does not yet), a dock/taskbar badge, clicking a notification to open the channel, custom status text, multiple servers, a light theme, un-archiving or browsing archived channels, channel roles, and video on systems other than macOS. The plan is tracked in beads (`bd list`).
+Downloading and saving received files, an attach button or pasting an image to send one (dropping files works), files in thread replies, pictures that are only linked in message text (previews the server made for them do show), skin-tone emoji, custom emoji inside message text, animated custom emoji, `@mention` highlighting, `~channel` and `/command` completion, a notification for messages that arrived while you were offline (they do raise the unread badge), working live updates behind a web proxy (normal requests honour it, the live connection does not yet), a dock/taskbar badge, clicking a notification to open the channel, custom status text, multiple servers, a light theme, un-archiving or browsing archived channels, channel roles, and video on systems other than macOS. The plan is tracked in beads (`bd list`).
 
 ## Troubleshooting
 
