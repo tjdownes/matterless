@@ -4,6 +4,9 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+### Added (typing indicators)
+- "alice is typing…" above the message box, and the others see when you type.
+
 ### Added (keyboard shortcuts)
 - Alt+Up/Down switch to the previous/next channel; Alt+Shift+Up/Down to the previous/next one with unread messages. Up in an empty message box edits your last message.
 
