@@ -665,10 +665,30 @@ macro_rules! post_view {
 }
 pub(crate) use post_view as view_of; // for `pins.rs`, declared before the macro (the module `post_view` has the same name)
 
+/// Most ids sent in one name lookup, most waiting for the next one, and most remembered as already asked (a hostile server can invent
+/// user ids in live events: none of these may grow without bound).
+const LOOKUP_BATCH: usize = 200;
+const LOOKUP_PENDING: usize = 1000;
+const LOOKUP_ASKED: usize = 5000;
+
+/// Note that `id` should be looked up: false when it already was asked, or when too many wait (it is then not marked asked, so a later
+/// sighting retries). A full `asked` set is emptied (callers skip ids whose name is known).
+fn admit_lookup(asked: &mut HashSet<String>, pending: &mut Vec<String>, id: &str) -> bool {
+    if pending.len() >= LOOKUP_PENDING || asked.contains(id) {
+        return false;
+    }
+    if asked.len() >= LOOKUP_ASKED {
+        asked.clear();
+    }
+    asked.insert(id.to_string());
+    pending.push(id.to_string());
+    true
+}
+
 impl App {
     fn new(ctx: egui::Context, ext_inbox: extlink::Inbox) -> Self {
         theme(&ctx);
-        let (ctx_tx, rx) = channel();
+        let (ctx_tx, rx) = std::sync::mpsc::sync_channel(worker::EVT_QUEUE);
         let (tx, cmd_rx) = channel();
         let (attach_tx, attach_rx) = channel();
         attach::clean_stale(); // pasted pictures of an earlier run
@@ -1015,8 +1035,8 @@ impl App {
     }
 
     fn lookup(&mut self, id: &str) {
-        if self.now >= self.lookups_blocked_until && self.asked.insert(id.to_string()) {
-            self.pending.push(id.to_string());
+        if self.now >= self.lookups_blocked_until && !self.names.contains_key(id) {
+            admit_lookup(&mut self.asked, &mut self.pending, id);
         }
     }
 
@@ -1336,9 +1356,8 @@ impl App {
     }
 
     fn flush_lookups(&mut self) {
-        if !self.pending.is_empty() {
-            let ids = std::mem::take(&mut self.pending);
-            self.cmd(Cmd::Users(ids));
+        for ids in std::mem::take(&mut self.pending).chunks(LOOKUP_BATCH) {
+            self.cmd(Cmd::Users(ids.to_vec()));
         }
     }
 
@@ -4016,6 +4035,25 @@ fn main() -> eframe::Result {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn name_lookups_are_bounded() {
+        let (mut asked, mut pending) = (HashSet::new(), Vec::new());
+        assert!(admit_lookup(&mut asked, &mut pending, "a"));
+        assert!(!admit_lookup(&mut asked, &mut pending, "a"), "asked once");
+        for i in 0..5000 {
+            admit_lookup(&mut asked, &mut pending, &format!("u{i}"));
+        }
+        assert_eq!(pending.len(), LOOKUP_PENDING, "waiting ids are capped");
+        assert!(!asked.contains("u1500"), "an id that was not admitted is not marked asked");
+        pending.clear();
+        for i in 0..LOOKUP_ASKED + 10 {
+            admit_lookup(&mut asked, &mut pending, &format!("v{i}"));
+            pending.clear();
+        }
+        assert!(asked.len() <= LOOKUP_ASKED, "the asked set is emptied when full");
+        assert_eq!(vec![0u8; 450].chunks(LOOKUP_BATCH).count(), 3);
+    }
+
     use super::*;
 
     #[test]
