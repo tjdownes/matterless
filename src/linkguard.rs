@@ -1,0 +1,84 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 TJ Downes
+
+//! Mentions, channel links and the check before opening a link that hides where it goes (spec 043). The rules that read the message are in
+//! `markdown`; this is the app side: the names the rewrite needs, what a click on a mention does, and the question window.
+//! (This module is a child of the crate root, so it can reach `App`'s private fields.)
+
+use super::*;
+
+impl App {
+    /// Rebuild the names `markdown::prepare` styles when something that feeds them changed (cheap test each frame). Bumping `known_gen`
+    /// makes the prepared messages that were drawn with the old names redo themselves.
+    pub fn refresh_known(&mut self) {
+        let key = (self.names.len(), self.channels.len(), self.team, self.server.len(), self.my_id().len());
+        if key == self.known_key {
+            return;
+        }
+        self.known_key = key;
+        self.known_gen += 1;
+        let user_name = |n: &&String| !n.is_empty() && n.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_')); // "(unknown)" and odd names never match
+        self.known = markdown::Known {
+            users: self.names.values().filter(user_name).map(|n| n.to_ascii_lowercase()).collect(),
+            me: self.me.as_ref().map_or(String::new(), |m| m.username.to_ascii_lowercase()),
+            channels: self.channels.iter().filter(|c| matches!(c.kind.as_str(), "O" | "P")).map(|c| c.name.to_ascii_lowercase()).collect(),
+            server: self.server.clone(),
+            team: self.teams.get(self.team).map(|t| t.name.clone()).unwrap_or_default(),
+        };
+    }
+
+    /// Once per frame, after the message list is drawn: clicks on `@name` links open the person's card, and a click on a link whose text
+    /// shows another address than its destination is held back and asked about (`link_ask`).
+    pub fn guard_links(&mut self, ctx: &egui::Context) {
+        for name in markdown::take_mentions(ctx) {
+            let id = self.names.iter().find(|(_, n)| n.eq_ignore_ascii_case(&name)).map(|(id, _)| id.clone());
+            if let Some(id) = id {
+                self.open_profile(id); // @channel, @all, @here and people not known by name do nothing
+            }
+        }
+        let confirmed = self.link_ok.take();
+        let asked = markdown::take_disguised(ctx, &self.guard.borrow(), confirmed.as_deref());
+        if self.link_ask.is_none() {
+            self.link_ask = asked;
+        }
+    }
+
+    /// "This link goes somewhere else than it says": shows both and opens only on a click on Open.
+    pub fn link_confirm_ui(&mut self, ui: &mut egui::Ui) {
+        let Some((shown, dest)) = self.link_ask.clone() else { return };
+        let mut decision = None;
+        let site = url::Url::parse(&dest).ok().and_then(|u| u.host_str().map(str::to_string)).unwrap_or_default();
+        let resp = egui::Modal::new(ui.make_persistent_id("confirm_link"))
+            .frame(egui::Frame::new().fill(PANEL).stroke(Stroke::new(1.0, BORDER)).corner_radius(12).inner_margin(Margin::same(16)))
+            .show(ui.ctx(), |ui| {
+                ui.set_max_width(460.0);
+                ui.label(RichText::new("This link goes somewhere else than it says").strong().size(16.0));
+                ui.add_space(6.0);
+                ui.label(RichText::new("The link shows:").color(MUTED));
+                ui.label(RichText::new(clean_to(&shown, 120)).color(BODY));
+                ui.add_space(4.0);
+                ui.label(RichText::new("But it opens this site:").color(MUTED));
+                ui.label(RichText::new(clean_to(&site, 120)).strong().color(Color32::from_rgb(0xff, 0xd5, 0x8a)));
+                ui.add(egui::Label::new(RichText::new(clean_to(&dest, 400)).size(12.0).color(FAINT)).wrap());
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if ui.button("Cancel").clicked() {
+                        decision = Some(false);
+                    }
+                    if ui.add(egui::Button::new(RichText::new("Open anyway").strong())).clicked() {
+                        decision = Some(true);
+                    }
+                });
+            });
+        match decision {
+            Some(true) => {
+                ui.ctx().open_url(egui::OpenUrl::new_tab(dest.clone())); // `guard_links` lets this one through, then the usual filter checks it
+                self.link_ok = Some(dest);
+                self.link_ask = None;
+            }
+            Some(false) => self.link_ask = None,
+            None if resp.should_close() => self.link_ask = None,
+            None => {}
+        }
+    }
+}

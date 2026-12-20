@@ -4,6 +4,13 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+### Added (drafts, mentions, hostile text)
+- Drafts: what you typed in a channel's or thread's message box is kept per channel and thread when you switch, and across restarts (settings file, owner-only; at most 50, 16,000 characters each, oldest dropped; only for the same server and account; deleted by Sign out). A channel with a draft shows **Draft** in the sidebar. Principle II/III of the constitution now says so (1.3.0).
+- `@name` (known people, `@channel`, `@all`, `@here`; yours in bold) and `~channel` (channels you are in) in messages are drawn as links; clicking a name opens the person's card, a channel opens it. Code, links, images and HTML are never touched.
+- Hostile text: bidirectional controls, zero-width and other invisible characters are removed from usernames, display and team names, channel names, profile text and messages as they arrive (emoji joiners, variation selectors and legitimate non-joiners are kept). Closes mtl-ghy.
+- A link whose text looks like a web address that is a different site from where it goes asks for confirmation, showing the real destination. Closes mtl-6gr.
+- Already present, so unchanged: Copy text, Copy link and Mark as unread in a message's More actions menu (specs 026, 028, 030).
+
 ### Changed (link previews without an image proxy)
 - After signing in the app asks the server whether it has an image proxy (`HasImageProxy`, the same setting the official web app reads). When it has none (the proxy address then answers "cannot be parsed"), link preview pictures load straight from their sites, as the official client does: no "Load preview image" click, and each site sees your address. Public `https` hosts only, same size and format limits. A server with a proxy is unchanged: pictures go through it and a direct load needs your click.
 
