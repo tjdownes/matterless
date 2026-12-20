@@ -58,6 +58,9 @@ mod video_proto;
 mod widgets;
 mod webplayer;
 mod worker;
+#[cfg(test)]
+mod perfbench;
+mod rowcache;
 mod youtube;
 use api::*;
 use attach::{Att, Dest};
@@ -521,10 +524,13 @@ struct App {
     frame: u64,
     want_avatars: std::cell::RefCell<Vec<String>>,
     /// Heights of message rows from the last frame, so rows far off screen are skipped instead of laid out.
-    row_heights: HashMap<String, f32>,
+    row_heights: rowcache::Heights,
+    /// The same for the thread panel's replies.
+    thread_heights: rowcache::Heights,
+    /// Keeps the first visible message in place when rows above it are re-measured.
+    anchor: rowcache::Anchor,
     /// The one post that just arrived at the bottom, for its fade-in (`motion::Fresh`).
     fresh: motion::Fresh,
-    row_width: f32,
     /// Live connection attempts in a row that failed; the banner shows from `desktop::FAILS_BEFORE_BANNER` on.
     ws_fails: u32,
     /// Last new message in the open channel, read out by screen readers (`a11y::announce`).
@@ -860,9 +866,10 @@ impl App {
             deleted: Default::default(),
             frame: 0,
             want_avatars: Default::default(),
-            row_heights: HashMap::new(),
+            row_heights: Default::default(),
+            thread_heights: Default::default(),
+            anchor: Default::default(),
             fresh: motion::Fresh::default(),
-            row_width: 0.0,
             ws_fails: 0,
             announce: Default::default(),
             announce_flip: false,
@@ -1006,7 +1013,8 @@ impl App {
         self.box_ids = [None; 2];
         self.reactions_in_flight = ReactionTracker::default();
         self.row_heights.clear();
-        self.row_width = 0.0;
+        self.thread_heights.clear();
+        self.anchor.reset();
         self.edit_backup.clear();
         self.edit_stash.clear();
         self.deleted.clear();
@@ -1672,6 +1680,7 @@ impl App {
         self.current = Some(id.clone());
         self.posts.clear();
         self.row_heights.clear();
+        self.anchor.reset();
         self.prepared.borrow_mut().clear();
         self.guard.borrow_mut().clear();
         self.more_history = false;
@@ -2657,7 +2666,9 @@ impl App {
                     self.loading_older = None;
                     self.more_history = p.len() >= PAGE;
                     self.counted_replies.extend(p.iter().filter(|x| !x.root_id.is_empty()).map(|x| x.id.clone()));
-                    self.row_heights.clear(); // the old first post may have gained a day divider
+                    if let Some(first) = channel_posts(&self.posts).first() {
+                        self.row_heights.remove(&first.id); // it may have gained or lost a day divider or its grouping
+                    }
                     self.post_cap = usize::MAX; // never trim away what the user asked for (bounded by how far they scroll back)
                     let mut p = p;
                     p.retain(|x| !self.deleted.contains(&x.id));
@@ -3793,12 +3804,20 @@ impl App {
             let line_at = line.and_then(|l| unread::line_index(&shown, &me_line, l.boundary, l.mine));
             let line_id = line_at.map(|n| shown[n].id.clone());
             if line_id != self.unread_state.line_id {
-                self.row_heights.clear(); // the line is part of its row's height: cached heights are wrong once it moves
+                // the line is part of its row's height: only the two rows it leaves and joins are measured again
+                for old in [self.unread_state.line_id.take(), line_id.clone()].into_iter().flatten() {
+                    self.row_heights.remove(&old);
+                }
                 self.unread_state.line_id = line_id;
             }
             // Switching channel fades the list in (opacity only: no layout moves, so the unread jump and stick-to-bottom are untouched).
             ui.multiply_opacity(motion::enter(ui.ctx(), egui::Id::NULL.with("m_chan"), motion::key(&(&self.current, !self.posts.is_empty())), motion::SWITCH));
-            let scroll = egui::ScrollArea::vertical().id_salt("channel_scroll").stick_to_bottom(true).auto_shrink(false).show(ui, |ui| {
+            let mut area = egui::ScrollArea::vertical().id_salt("channel_scroll").stick_to_bottom(true).auto_shrink(false);
+            if let Some(y) = self.anchor.fix.take() {
+                area = area.vertical_scroll_offset(y); // rows above the first visible one were re-measured last frame: put it back
+            }
+            let (mut shift, mut jumped) = (0.0f32, false);
+            let scroll = area.show(ui, |ui| {
                 if self.more_history {
                     ui.vertical_centered(|ui| {
                         if self.loading_older.is_some() {
@@ -3811,18 +3830,20 @@ impl App {
                 let mut prev: Option<&Post> = None;
                 // Laying out formatted text is not free: rows well outside the visible area are replaced by a gap of their last known height.
                 let clip = ui.clip_rect();
-                if (ui.available_width() - self.row_width).abs() > 1.0 {
-                    self.row_heights.clear(); // heights depend on the width
-                    self.row_width = ui.available_width();
-                }
+                // A width change keeps the old heights as estimates: only rows near the view are measured again (see `rowcache`).
+                let margin = if self.row_heights.begin(ui.available_width()) { rowcache::MARGIN_RESIZING } else { rowcache::MARGIN };
+                let content_top = ui.cursor().top();
+                let mut first_visible: Option<(String, f32)> = None;
                 let scroll_to = self.jump.as_ref().and_then(|j| j.scroll(self.now));
                 let ids = (shown.last().map(|p| p.id.as_str()), shown.len().checked_sub(2).map(|i| shown[i].id.as_str()));
                 self.fresh.see(self.current.as_deref().unwrap_or(""), ids.0, ids.1, ui.input(|i| i.time));
                 for (n, p) in shown.iter().copied().enumerate() {
                     let row_top = ui.cursor().top();
-                    if let Some(&h) = self.row_heights.get(&p.id)
-                        && scroll_to != Some(p.id.as_str())
-                        && (row_top + h < clip.top() - 400.0 || row_top > clip.bottom() + 400.0)
+                    if let Some(d) = self.anchor.shift(&p.id, row_top - content_top) {
+                        shift = d;
+                    }
+                    if scroll_to != Some(p.id.as_str())
+                        && let Some(h) = self.row_heights.gap(&p.id, row_top, clip, margin)
                     {
                         ui.allocate_space(vec2(1.0, (h - ui.spacing().item_spacing.y).max(0.0))); // allocate_space adds item spacing itself
                         prev = Some(p);
@@ -3837,6 +3858,7 @@ impl App {
                     }
                     if line_at == Some(n) {
                         if std::mem::take(&mut self.unread_state.scroll) {
+                            jumped = true;
                             ui.scroll_to_cursor(Some(egui::Align::TOP)); // the channel opened with unread messages: start at the first one
                         }
                         new_messages_line(ui);
@@ -3849,18 +3871,31 @@ impl App {
                     actions.push(ui.push_id(&p.id, |ui| draw_post(ui, p, grouped, &view, &mut ask, true)).inner);
                     ui.set_opacity(open);
                     ui.add_space(self.settings.density.gap(grouped, 14.0));
-                    self.row_heights.insert(p.id.clone(), ui.cursor().top() - row_top);
+                    let h = ui.cursor().top() - row_top;
+                    self.row_heights.insert(p.id.clone(), h);
+                    if first_visible.is_none() && row_top + h > clip.top() {
+                        first_visible = Some((p.id.clone(), row_top - content_top));
+                    }
                     if scroll_to == Some(p.id.as_str()) {
+                        jumped = true;
                         ui.scroll_to_rect(egui::Rect::from_x_y_ranges(ui.min_rect().x_range(), row_top..=ui.cursor().top()), Some(egui::Align::Center));
                     }
                     prev = Some(p);
                 }
+                if let Some((id, y)) = first_visible {
+                    self.anchor.set(&id, y);
+                }
                 if std::mem::take(&mut self.unread_state.jump) {
+                    jumped = true;
                     ui.scroll_to_cursor(Some(egui::Align::BOTTOM));
                 }
             });
             // with a "New messages" line, a way back down once the list is not at the bottom
             let at_bottom = scroll.state.unclamped_offset().y + scroll.inner_rect.height() >= scroll.content_size.y - 8.0;
+            if shift.abs() > 0.5 && !at_bottom && !jumped {
+                self.anchor.fix = Some((scroll.state.unclamped_offset().y + shift).max(0.0));
+                ui.ctx().request_repaint();
+            }
             if line_at.is_some() && !at_bottom {
                 let size = vec2(120.0, 28.0);
                 let rect = egui::Rect::from_min_size(egui::pos2(scroll.inner_rect.center().x - size.x / 2.0, scroll.inner_rect.bottom() - size.y - 10.0), size);

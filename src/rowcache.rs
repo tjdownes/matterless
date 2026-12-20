@@ -1,0 +1,121 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 TJ Downes
+
+//! Measured row heights for the long scrolling lists (the channel and the thread panel), and the cull that uses them.
+//!
+//! A row is laid out (expensive: markdown, wrapping) only when it is near the visible area; every other row is replaced by a gap of its
+//! last known height. A change of the list width does **not** drop the heights: they stay as estimates, and each row re-measures itself
+//! when it comes near the view (shortcut: an estimate is the height at the old width, not scaled; the anchor in `Anchor` hides the shift).
+
+use eframe::egui;
+use std::collections::HashMap;
+
+/// How far outside the visible area rows are still laid out, in points (so a fast scroll does not show gaps).
+pub const MARGIN: f32 = 400.0;
+/// The same while the width is changing (a window drag): only what is nearly visible is measured.
+pub const MARGIN_RESIZING: f32 = 120.0;
+
+#[derive(Default)]
+pub struct Heights {
+    map: HashMap<String, f32>,
+    width: f32,
+    /// Rows laid out (not culled) since the last `begin`; the regression test and the benchmark read it.
+    pub laid: usize,
+}
+
+impl Heights {
+    /// Start of a frame at this list width. Returns true when the width moved (estimates may be stale, so use the small margin).
+    pub fn begin(&mut self, width: f32) -> bool {
+        self.laid = 0;
+        let moved = (width - self.width).abs() > 1.0;
+        self.width = width;
+        moved
+    }
+
+    /// `Some(height)` when the row at `top` is far enough outside `clip` to be replaced by a gap of that height.
+    pub fn gap(&self, id: &str, top: f32, clip: egui::Rect, margin: f32) -> Option<f32> {
+        let h = *self.map.get(id)?;
+        (top + h < clip.top() - margin || top > clip.bottom() + margin).then_some(h)
+    }
+
+    #[cfg(test)]
+    pub fn get(&self, id: &str) -> Option<f32> {
+        self.map.get(id).copied()
+    }
+
+    pub fn insert(&mut self, id: String, h: f32) {
+        self.laid += 1;
+        self.map.insert(id, h);
+    }
+
+    pub fn remove(&mut self, id: &str) {
+        self.map.remove(id);
+    }
+
+    pub fn clear(&mut self) {
+        self.map.clear();
+        self.width = 0.0;
+    }
+}
+
+/// Keeps the first visible row where it is when rows above it change height (a stale estimate was replaced by a measurement).
+#[derive(Default)]
+pub struct Anchor {
+    /// The row and its distance from the top of the list content, as of the last frame.
+    at: Option<(String, f32)>,
+    /// The scroll offset to apply at the start of the next frame.
+    pub fix: Option<f32>,
+}
+
+impl Anchor {
+    /// Called for every row in order with its distance `y` from the top of the content: notes where the anchor row is now.
+    /// Returns the shift of the anchor row since last frame, when this row is it.
+    pub fn shift(&self, id: &str, y: f32) -> Option<f32> {
+        self.at.as_ref().filter(|(a, _)| a == id).map(|(_, y0)| y - y0)
+    }
+
+    pub fn set(&mut self, id: &str, y: f32) {
+        self.at = Some((id.to_string(), y));
+    }
+
+    pub fn reset(&mut self) {
+        self.at = None;
+        self.fix = None;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gap_only_outside_margin_and_only_when_measured() {
+        let clip = egui::Rect::from_min_max(egui::pos2(0.0, 1000.0), egui::pos2(100.0, 1600.0));
+        let mut h = Heights::default();
+        assert_eq!(h.gap("a", 0.0, clip, MARGIN), None, "unmeasured rows are laid out");
+        h.insert("a".into(), 50.0);
+        assert_eq!(h.gap("a", 0.0, clip, MARGIN), Some(50.0));
+        assert_eq!(h.gap("a", 700.0, clip, MARGIN), None, "within the margin above the view");
+        assert_eq!(h.gap("a", 2100.0, clip, MARGIN), Some(50.0));
+        assert_eq!(h.gap("a", 2100.0, clip, 600.0), None);
+    }
+
+    #[test]
+    fn width_change_keeps_heights() {
+        let mut h = Heights::default();
+        assert!(h.begin(800.0));
+        h.insert("a".into(), 50.0);
+        assert!(!h.begin(800.5));
+        assert!(h.begin(700.0));
+        assert_eq!(h.get("a"), Some(50.0));
+        assert_eq!(h.laid, 0, "the counter restarts each frame");
+    }
+
+    #[test]
+    fn anchor_reports_the_shift() {
+        let mut a = Anchor::default();
+        a.set("x", 100.0);
+        assert_eq!(a.shift("x", 130.0), Some(30.0));
+        assert_eq!(a.shift("y", 130.0), None);
+    }
+}
