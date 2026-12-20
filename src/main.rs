@@ -2876,6 +2876,7 @@ impl App {
 
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        notify::set_repaint(ui.ctx());
         self.main_ui(ui);
         if let Some(w) = self.custom.take_repaint() {
             ui.ctx().request_repaint_after(w); // an animated custom emoji is on screen: draw its next frame
@@ -3093,7 +3094,7 @@ impl App {
             });
 
         let blocked_hint = notify::show_blocked_hint(self.alerts, notify::delivery_failed());
-        let blocked_extra = if blocked_hint { 30.0 } else { 0.0 }; // room for the two-line hint under the Alerts switch
+        let blocked_extra = if blocked_hint { 42.0 } else { 0.0 }; // room for the up to three-line hint under the Alerts switch
         egui::Panel::left("sidebar").exact_size(260.0).resizable(false).frame(egui::Frame::new().fill(pal().panel)).show(ui, |ui| {
             let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 56.0), Sense::hover());
             let team = self.teams.get(self.team).map_or("", |t| t.display_name.as_str());
@@ -3287,11 +3288,14 @@ impl App {
             let knob_x = if self.alerts { sw.right() - 9.0 } else { sw.left() + 9.0 };
             ui.painter().circle_filled(egui::pos2(knob_x, sw.center().y), 7.0, if self.alerts { pal().on_accent } else { pal().muted });
             r.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, self.alerts, "Desktop alerts"));
+            if r.has_focus() {
+                ui.painter().rect_stroke(r.rect, CornerRadius::same(8), Stroke::new(2.0, pal().accent), egui::StrokeKind::Inside);
+            }
             if r.clicked() {
                 toggle_alerts = true;
             }
             if blocked_hint {
-                let text = if cfg!(target_os = "macos") { "macOS is blocking notifications for matterless: allow them in System Settings > Notifications" } else { "Notifications are being blocked: allow them for matterless in your system settings" };
+                let text = if cfg!(target_os = "macos") { "macOS may be blocking notifications: check System Settings > Notifications." } else { "Notifications may be blocked: check your system settings." };
                 let g = ui.painter().layout(text.to_string(), FontId::proportional(10.5), pal().muted, foot.width() - 28.0);
                 ui.painter().galley(egui::pos2(foot.left() + 14.0, row2.bottom() + 1.0), g, pal().muted);
             }
@@ -3958,6 +3962,9 @@ impl App {
         }
         if toggle_alerts {
             self.alerts = !self.alerts;
+            if self.alerts {
+                notify::clear_failed();
+            }
             if let Err(e) = self.config(&self.server).save() {
                 self.status = e;
             }
