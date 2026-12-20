@@ -180,13 +180,6 @@ impl App {
             self.status = format!("Could not {} the channel: {}", if on { "mute" } else { "unmute" }, clean_to(&e, 200));
         }
     }
-
-    /// The Favorite / Mute items for a channel, shared by the sidebar's right-click menu and the top bar. Returns (toggle favorite, toggle mute).
-    pub fn fav_menu(&self, ui: &mut egui::Ui, id: &str) -> (bool, bool) {
-        let fav = ui.button(if self.fav.favs.contains(id) { "Unfavorite" } else { "Favorite" }).clicked();
-        let mute = ui.button(if self.fav.muted.contains(id) { "Unmute" } else { "Mute" }).clicked();
-        (fav, mute)
-    }
 }
 
 #[cfg(test)]
