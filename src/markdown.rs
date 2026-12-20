@@ -139,12 +139,12 @@ fn emoji_in(s: &str, prev: Option<char>) -> String {
         let emoji = (!before.is_some_and(blocks))
             .then_some(name_end)
             .flatten()
-            .filter(|&end| end > 0 && end <= 32 && after[..end].bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'+' | b'-')))
-            .and_then(|end| emojis::get_by_shortcode(&after[..end]).map(|e| (e, end)));
+            .filter(|&end| end > 0 && end <= 64 && after[..end].bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'+' | b'-')))
+            .and_then(|end| crate::emoji::lookup(&after[..end]).map(|e| (e.glyph.as_str(), end)));
         match emoji {
             Some((e, end)) => {
-                out.push_str(e.as_str());
-                before = e.as_str().chars().next_back();
+                out.push_str(e);
+                before = e.chars().next_back();
                 rest = &after[end + 1..];
             }
             None => {
