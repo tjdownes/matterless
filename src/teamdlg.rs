@@ -539,7 +539,8 @@ fn settings_ui(ui: &egui::Ui, d: &mut Settings, team: &str, icon: Option<&egui::
                     kit::focus_open(ui, &r, dlg.first_frame);
                     Field::new("Description", &mut d.cur.desc).max(DESC_MAX).help("Helps people choose the right team. Maximum of 50 characters.").enabled(!off).show(ui);
                     ui.label(kit::caption("Team icon"));
-                    ui.horizontal(|ui| {
+                    #[cfg_attr(not(test), allow(unused_variables))]
+                    let row = ui.horizontal(|ui| {
                         let (rect, _) = ui.allocate_exact_size(egui::vec2(40.0, 40.0), Sense::hover());
                         ui.painter().rect_filled(rect, CornerRadius::same(10), pal().raised);
                         match icon {
@@ -551,6 +552,8 @@ fn settings_ui(ui: &egui::Ui, d: &mut Settings, team: &str, icon: Option<&egui::
                         ui.painter().rect_stroke(rect, CornerRadius::same(10), Stroke::new(1.0, pal().border), egui::StrokeKind::Inside);
                         ui.label(kit::caption(if icon.is_some() { "The team's icon. Changing it is not available yet." } else { "The icon shows the team's initials. Uploading a picture is not available yet." }));
                     });
+                    #[cfg(test)]
+                    crate::icons::SEEN.with(|v| v.borrow_mut().push(("group icon row".into(), row.response.rect)));
                 }
                 Tab::Access => {
                     ui.add_enabled_ui(!off, |ui| kit::switch_row(ui, "Public team", "Anyone with an account on this server can find and join it. Making a public team private makes the server regenerate its invite link.", &mut d.cur.open));
@@ -560,10 +563,13 @@ fn settings_ui(ui: &egui::Ui, d: &mut Settings, team: &str, icon: Option<&egui::
                     // one left-aligned group: label, button, result note
                     ui.vertical(|ui| {
                         ui.spacing_mut().item_spacing.y = kit::sp::S1;
-                        ui.label(kit::caption("Invite link"));
+                        #[cfg_attr(not(test), allow(unused_variables))]
+                        let l = ui.label(kit::caption("Invite link"));
+                        #[cfg(test)]
+                        crate::icons::SEEN.with(|v| v.borrow_mut().push(("label Invite link".into(), l.rect)));
                         ask_regen = kit::secondary_tip(ui, "Regenerate invite link", !off, "The old link stops working");
                         #[cfg(test)]
-                        crate::icons::SEEN.with(|v| v.borrow_mut().push(("Regenerate invite link".into(), ui.min_rect())));
+                        crate::icons::SEEN.with(|v| v.borrow_mut().push(("group Invite link".into(), ui.min_rect())));
                         if !d.note.is_empty() {
                             ui.label(kit::caption(&d.note));
                         }
@@ -1382,13 +1388,64 @@ mod tests {
         crate::settings::set_light(false);
     }
 
+    fn access_settings() -> Settings {
+        Settings { tab: Tab::Access, orig: Fields::default(), cur: Fields { name: "Lab".into(), desc: "d".into(), open: true, domains: "a.com, b.org".into() }, loaded: true, busy: false, regen: false, error: String::new(), note: "The invite link was regenerated.".into() }
+    }
+
+    fn seen(name: &str) -> Option<egui::Rect> {
+        crate::icons::SEEN.with(|v| v.borrow().iter().find(|(n, _)| n == name).map(|(_, r)| *r))
+    }
+
     #[test]
-    fn the_regenerate_button_sits_inside_the_body_of_a_normal_window() {
-        let mut s = Settings { tab: Tab::Access, orig: Fields::default(), cur: Fields { name: "Lab".into(), desc: "d".into(), open: true, domains: "a.com, b.org".into() }, loaded: true, busy: false, regen: false, error: String::new(), note: String::new() };
-        crate::icons::SEEN.with(|v| v.borrow_mut().clear());
-        let dlg = draw(egui::vec2(1400.0, 900.0), |ui| settings_ui_rect(ui, &mut s));
-        let btn = crate::icons::SEEN.with(|v| v.borrow().iter().find(|(n, _)| n == "Regenerate invite link").map(|(_, r)| *r)).expect("the button was drawn");
-        assert!(btn.bottom() <= dlg.bottom() - 57.0, "{btn:?} clears the footer of {dlg:?}");
+    fn the_invite_link_group_is_aligned_with_the_field_column_and_clear_of_the_footer() {
+        for light in [false, true] {
+            crate::settings::set_light(light);
+            for tab in [Tab::Access, Tab::Info] {
+                let mut s = Settings { tab, ..access_settings() };
+                crate::icons::SEEN.with(|v| v.borrow_mut().clear());
+                let dlg = draw(egui::vec2(1400.0, 900.0), |ui| {
+                    crate::icons::SEEN.with(|v| v.borrow_mut().clear());
+                    settings_ui_rect(ui, &mut s)
+                });
+                let foot = dlg.bottom() - 57.0;
+                if tab == Tab::Access {
+                    let button = seen("button Regenerate invite link").unwrap();
+                    assert!(button.bottom() + 8.0 <= foot, "button {button:?} needs 8 pt above the footer line at {foot}");
+                    let (label, field) = (seen("label Invite link").unwrap(), seen("field Allowed email domains").unwrap());
+                    assert!((label.left() - field.left()).abs() <= 0.5 && (button.left() - label.left()).abs() <= 0.5, "left edges: label {label:?}, button {button:?}, field {field:?}");
+                    assert!(label.bottom() <= button.top(), "button {button:?} under its label {label:?}");
+                }
+                let group = seen(if tab == Tab::Access { "group Invite link" } else { "group icon row" }).expect("the last group was drawn");
+                assert!(group.bottom() + 8.0 <= foot, "{tab:?}: the group {group:?} needs 8 pt above the footer line at {foot}");
+            }
+        }
+        crate::settings::set_light(false);
+    }
+
+    /// Tab into the button of a small window (the body scrolls): it ends up inside the visible body, not under the footer or out of sight.
+    #[test]
+    fn tab_into_the_regenerate_button_scrolls_it_into_view() {
+        let ctx = egui::Context::default();
+        let mut s = access_settings();
+        let mut dlg = egui::Rect::NOTHING;
+        let mut t = 0.0;
+        let tab = |pressed| egui::Event::Key { key: egui::Key::Tab, physical_key: None, pressed, repeat: false, modifiers: egui::Modifiers::NONE };
+        let mut found = None;
+        for n in 0..100 {
+            t += 0.1;
+            let events = if found.is_none() && n >= 3 && n % 4 == 3 { vec![tab(true), tab(false)] } else { vec![] };
+            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(520.0, 420.0))), time: Some(t), events, ..Default::default() };
+            crate::icons::SEEN.with(|v| v.borrow_mut().clear());
+            let mut out = ctx.run_ui(input, |ui| dlg = settings_ui_rect(ui, &mut s));
+            out.textures_delta.clear();
+            if found.is_none() {
+                found = seen("focused button Regenerate invite link").map(|_| n);
+            }
+        }
+        assert!(found.is_some(), "Tab never reached the button");
+        let b = seen("button Regenerate invite link").unwrap();
+        assert!(seen("focused button Regenerate invite link").is_some(), "still focused");
+        assert!(b.bottom() <= dlg.bottom() - 57.0 && b.top() >= dlg.top() + 60.0, "the focused button {b:?} is outside the visible body of {dlg:?}");
     }
 
     fn create_ui_rect(ui: &egui::Ui, d: &mut Create) -> egui::Rect {
