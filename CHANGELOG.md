@@ -8,6 +8,9 @@ All notable changes. Newest first. Update this in every commit that changes beha
 - Fixed: the Saved window showed rows without content (a message with only a video or picture was an empty line, and nothing but the first line of text was ever shown). The window now draws every message with the same code as the channel (formatted text, pictures, video posters, files, link previews).
 - The window is bigger and has search (text, author, channel, file name; capitals and accents ignored, all words must match), filters (channel, person, files, pictures, videos, links, date), sort, "12 of 47", Load more (50 at a time, newest 500), Jump to message, Open thread, Copy link, Unsave with Undo, keyboard (Up/Down, Enter, Delete, Cmd+F, Esc), empty states, and live updates for edited and deleted messages. The same window serves Pinned.
 
+### Security (audit 2026-12-20, `docs/audits/2026-12-20-security-audit.md`)
+- Finding 3: on macOS the download (quarantine) flag is now set on the temporary file before it is renamed into place, so the final name never exists without it. If the flag cannot be set, **Open** is refused with a message in the status line (Save and Show in Finder still work, and Save says the file could not be marked).
+
 ### Changed
 - The four big buttons at the top of the sidebar (Jump to, Threads, Browse channels, Saved messages) are one row of small icons (magnifier, speech bubbles, compass, bookmark) with an immediate tooltip naming each and its keys, a tint while its window is open, and the Threads unread count as a pill on its icon. The channel list gets the room. New setting Sidebar > **Show text labels on the top buttons** (off by default) puts a word under each icon (spec 067).
 

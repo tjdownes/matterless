@@ -490,7 +490,7 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
         Cmd::SaveFile { id, name, dir, open, life } => {
             let (c, out) = (c.clone(), out.clone());
             thread::spawn(move || {
-                let work = || files::download(&c, &id, &name, dir.as_deref());
+                let work = || files::download(&c, &id, &name, dir.as_deref(), open);
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).unwrap_or_else(|_| Err("the download stopped unexpectedly".into()));
                 out.send(Evt::Saved { id, life, name, open, result });
             });
