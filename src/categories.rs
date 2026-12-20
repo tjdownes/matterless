@@ -858,13 +858,13 @@ impl App {
         }
     }
 
-    fn fold_run(&self, ui: &mut egui::Ui, run: Vec<&(String, &Channel)>, id: egui::Id, open_t: f32, cat: &str, names: &[(&str, &str, Kind)], acts: &mut SideActs) {
+    fn fold_run(&self, ui: &mut egui::Ui, run: Vec<&(String, &Channel)>, id: egui::Id, open_t: f32, cat: (&str, &[(&str, &str, Kind)]), acts: &mut SideActs) {
         if run.is_empty() || open_t <= 0.0 {
             return;
         }
         crate::motion::collapse(ui, id, open_t, |ui| {
             for (label, c) in run {
-                self.chan_row(ui, label, c, Some((cat, names)), acts);
+                self.chan_row(ui, label, c, Some(cat), acts);
             }
         });
     }
@@ -918,14 +918,14 @@ impl App {
                 let (label, c) = row;
                 let unread = self.unread.contains_key(&c.id);
                 if is_shown(true, unread, self.current.as_deref() == Some(&c.id)) {
-                    self.fold_run(ui, std::mem::take(&mut run), run_id.with(n), open_t, cat.id.as_str(), &names, acts);
+                    self.fold_run(ui, std::mem::take(&mut run), run_id.with(n), open_t, (cat.id.as_str(), names.as_slice()), acts);
                     n += 1;
                     self.chan_row(ui, label, c, Some((cat.id.as_str(), names.as_slice())), acts);
                 } else {
                     run.push(row);
                 }
             }
-            self.fold_run(ui, run, run_id.with(n), open_t, cat.id.as_str(), &names, acts);
+            self.fold_run(ui, run, run_id.with(n), open_t, (cat.id.as_str(), names.as_slice()), acts);
         }
     }
 }
