@@ -840,8 +840,8 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
             Ok(p) => out.send(Evt::Older(channel, before, p)),
             Err(e) => out.send(Evt::OlderFailed(channel, before, e.to_string())),
         },
-        Cmd::Thread(root) => match c.thread(&root) {
-            Ok(p) => out.send(Evt::ThreadPosts(root, p)),
+        Cmd::Thread(root, cap) => match c.thread(&root, cap) {
+            Ok(f) => out.send(Evt::ThreadPosts(root, cap, f)),
             Err(e) => out.send(Evt::ThreadFailed(root, e.to_string())),
         },
         Cmd::Users(ids) => {
