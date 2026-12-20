@@ -7,6 +7,7 @@ mod channels;
 mod audio;
 mod complete;
 mod emoji;
+mod favorites;
 mod markdown;
 mod media;
 mod notify;
@@ -19,6 +20,7 @@ mod video;
 mod video_proto;
 use api::*;
 use channels::{ChanAct, ChanConfirm, ChanDlg};
+use favorites::{FavState, Section};
 use pins::PinState;
 use store::Config;
 use chrono::{Local, TimeZone};
@@ -70,6 +72,12 @@ enum Cmd {
     SavedList(String),
     /// The ids of my saved messages.
     Flags,
+    /// Favorite or unfavorite a channel (my id, channel id, on).
+    Favorite { me: String, id: String, on: bool },
+    /// Mute or unmute a channel (channel id, on).
+    Mute { id: String, on: bool },
+    /// The ids of my favorite channels.
+    Favs,
     /// My recently used emoji / store them (best effort, own threads).
     Recent,
     SaveRecent(String, String),
@@ -141,6 +149,10 @@ enum Evt {
     PinnedList { channel: String, result: Result<Vec<Post>, String> },
     SavedList { team: String, result: Result<Vec<Post>, String> },
     Flags(Result<Vec<String>, String>),
+    /// A favorite or mute request ended: `error` is the server's reason when it was refused.
+    FavoriteResult { id: String, on: bool, error: Option<String> },
+    MuteResult { id: String, on: bool, error: Option<String> },
+    Favs(Result<Vec<String>, String>),
     /// Message search answer for these terms.
     SearchResults { team: String, terms: String, result: Result<Vec<Post>, String> },
     /// Public channels of `team` matching `term` ("" = the list), for the browse window.
@@ -518,6 +530,25 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
             thread::spawn(move || {
                 let _ = c.save_recent_emojis(&me, &json); // a missed save only means the web app does not see it
             });
+        }
+        // favorites and mute: like pins, on their own threads with their own failure events
+        Cmd::Favorite { me, id, on } => {
+            let (c, out) = (c.clone(), out.clone());
+            thread::spawn(move || {
+                let error = c.set_favorite(&me, &id, on).err().map(|e| e.to_string());
+                out.send(Evt::FavoriteResult { id, on, error });
+            });
+        }
+        Cmd::Mute { id, on } => {
+            let (c, out) = (c.clone(), out.clone());
+            thread::spawn(move || {
+                let error = c.set_muted(&id, on).err().map(|e| e.to_string());
+                out.send(Evt::MuteResult { id, on, error });
+            });
+        }
+        Cmd::Favs => {
+            let (c, out) = (c.clone(), out.clone());
+            thread::spawn(move || out.send(Evt::Favs(c.favorite_ids().map_err(|e| e.to_string()))));
         }
         Cmd::Flags => {
             let (c, out) = (c.clone(), out.clone());
@@ -1380,7 +1411,7 @@ impl Presence {
 }
 
 /// One 32px sidebar row, painted by hand to match the mock-up. True when clicked.
-fn sidebar_row(ui: &mut egui::Ui, label: &str, glyph: Glyph, active: bool, unread: bool, badge: i64) -> bool {
+fn sidebar_row(ui: &mut egui::Ui, label: &str, glyph: Glyph, active: bool, unread: bool, badge: i64, muted: bool) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::click());
     let bg = if active { RAISED } else if resp.hovered() { RAISED.gamma_multiply(0.5) } else { Color32::TRANSPARENT };
     let p = ui.painter_at(rect);
@@ -1395,7 +1426,7 @@ fn sidebar_row(ui: &mut egui::Ui, label: &str, glyph: Glyph, active: bool, unrea
         Glyph::Person(Presence::Dnd) => drop(p.circle_filled(c, 4.5, Color32::from_rgb(0xe0, 0x5a, 0x5a))),
         Glyph::Person(Presence::Offline) => drop(p.circle_stroke(c, 4.0, Stroke::new(1.5, FAINT))),
     }
-    let col = if active || unread { TEXT } else { MUTED };
+    let col = if active || (unread && (!muted || badge > 0)) { TEXT } else if muted { FAINT } else { MUTED };
     p.text(rect.left_center() + vec2(34.0, 0.0), Align2::LEFT_CENTER, label, FontId::proportional(14.0), col);
     if badge > 0 {
         let g = p.layout_no_wrap(badge.to_string(), FontId::proportional(11.0), ON_ACCENT);
@@ -1410,9 +1441,9 @@ fn sidebar_row(ui: &mut egui::Ui, label: &str, glyph: Glyph, active: bool, unrea
             Presence::Dnd => "Do not disturb",
             Presence::Offline => "Offline",
         };
-        return resp.on_hover_text(what).clicked();
+        return resp.on_hover_text(what);
     }
-    resp.clicked()
+    resp
 }
 
 fn section(ui: &mut egui::Ui, title: &str) {
@@ -1560,6 +1591,7 @@ struct App {
     chans: Option<ChanDlg>,
     /// Pinned and saved messages: saved ids, the two list windows, requests in flight.
     pins: PinState,
+    fav: FavState,
     confirm_chan: Option<ChanConfirm>,
     /// Files dropped on the window, waiting to be sent with the next message in this channel: path, name, size.
     attachments: Vec<(std::path::PathBuf, String, u64)>,
@@ -1718,6 +1750,7 @@ impl App {
             logo,
             chans: None,
             pins: PinState::default(),
+            fav: FavState::default(),
             confirm_chan: None,
             attachments: Vec::new(),
             attach_stash: HashMap::new(),
@@ -1813,6 +1846,7 @@ impl App {
         self.chans = None;
         self.about = false;
         self.pins = PinState::default();
+        self.fav = FavState::default();
         self.confirm_chan = None;
         self.attachments.clear();
         self.attach_stash.clear();
@@ -2058,29 +2092,31 @@ impl App {
         if c.display_name.is_empty() { c.name.clone() } else { c.display_name.clone() }
     }
 
-    /// The sidebar's three lists in display order: unread channels, other channels, direct and group messages (each sorted by name).
-    fn sidebar_lists(&self) -> (Rows<'_>, Rows<'_>, Rows<'_>) {
-        let mut chans: Vec<(String, &Channel)> = self.channels.iter().filter(|c| c.kind == "O" || c.kind == "P").map(|c| (self.label(c), c)).collect();
-        let mut dms: Vec<(String, &Channel)> = self.channels.iter().filter(|c| c.kind == "D" || c.kind == "G").map(|c| (self.label(c), c)).collect();
-        let mut unreads: Vec<(String, &Channel)> = vec![];
-        for list in [&mut chans, &mut dms] {
-            let (u, rest): (Vec<_>, Vec<_>) = list.drain(..).partition(|(_, c)| self.unread.contains_key(&c.id));
-            unreads.extend(u);
-            *list = rest;
+    /// The sidebar's four lists in display order: favorites, unread channels, other channels, direct and group messages (each sorted by name).
+    fn sidebar_lists(&self) -> [Rows<'_>; 4] {
+        let mut lists: [Rows<'_>; 4] = Default::default();
+        for c in &self.channels {
+            let at = match favorites::section_of(&c.kind, self.fav.favs.contains(&c.id), self.unread.contains_key(&c.id)) {
+                Section::Favorites => 0,
+                Section::Unreads => 1,
+                Section::Channels => 2,
+                Section::Direct => 3,
+            };
+            lists[at].push((self.label(c), c));
         }
-        for list in [&mut unreads, &mut chans, &mut dms] {
+        for list in &mut lists {
             list.sort_by_key(|(l, _)| l.to_lowercase());
         }
-        (unreads, chans, dms)
+        lists
     }
 
     /// Alt+Up / Alt+Down: the previous / next channel as the sidebar shows them; with `unread_only` (Alt+Shift) the next one with unread messages.
     fn step_channel(&mut self, forward: bool, unread_only: bool) {
         // Plain stepping walks channels then direct messages by name, ignoring the Unreads section: opening a channel clears its unread
         // mark, which would move it between sections and make the order jump under the key.
-        let (u, c, d) = self.sidebar_lists();
+        let [f, u, c, d] = self.sidebar_lists();
         let by_name = |kinds: &[&str]| {
-            let mut v: Vec<(String, String, bool)> = u.iter().chain(c.iter()).chain(d.iter()).filter(|(_, ch)| kinds.contains(&ch.kind.as_str())).map(|(l, ch)| (l.to_lowercase(), ch.id.clone(), self.unread.contains_key(&ch.id))).collect();
+            let mut v: Vec<(String, String, bool)> = f.iter().chain(u.iter()).chain(c.iter()).chain(d.iter()).filter(|(_, ch)| kinds.contains(&ch.kind.as_str())).map(|(l, ch)| (l.to_lowercase(), ch.id.clone(), self.unread.contains_key(&ch.id))).collect();
             v.sort();
             v
         };
@@ -2293,8 +2329,8 @@ impl App {
                         section(ui, "People");
                     }
                     let clicked = match h {
-                        Hit::Chan(i) => sidebar_row(ui, &items[*i].0, items[*i].2, n == sw.sel, false, 0),
-                        Hit::Person(i) => sidebar_row(ui, &people[*i].username, Glyph::Dot, n == sw.sel, false, 0),
+                        Hit::Chan(i) => sidebar_row(ui, &items[*i].0, items[*i].2, n == sw.sel, false, 0, false).clicked(),
+                        Hit::Person(i) => sidebar_row(ui, &people[*i].username, Glyph::Dot, n == sw.sel, false, 0, false).clicked(),
                     };
                     if clicked {
                         chosen = Some(*h);
@@ -2321,7 +2357,7 @@ impl App {
     fn maybe_notify(&mut self, p: &Post, channel: Option<&Channel>, is_dm: bool, mentioned: bool) {
         let mine = p.user_id == self.my_id();
         let open = self.current.as_deref() == Some(&p.channel_id);
-        if !notify::should_notify(self.alerts, mine, is_dm, mentioned, open, self.window_focused) || self.now - self.last_notified.get(&p.channel_id).copied().unwrap_or(-100.0) < 3.0 {
+        if !notify::should_notify(self.alerts, self.fav.muted.contains(&p.channel_id), mine, is_dm, mentioned, open, self.window_focused) || self.now - self.last_notified.get(&p.channel_id).copied().unwrap_or(-100.0) < 3.0 {
             return;
         }
         self.last_notified.insert(p.channel_id.clone(), self.now);
@@ -2386,7 +2422,7 @@ impl App {
                     self.posts.remove(0);
                 }
             }
-        } else if !mine {
+        } else if !mine && favorites::counts_unread(self.fav.muted.contains(&p.channel_id), mentioned) {
             let e = self.unread.entry(p.channel_id).or_default();
             e.0 = e.0.saturating_add(1);
             e.1 += i64::from(is_dm || mentioned);
@@ -2656,6 +2692,7 @@ impl App {
                     self.status.clear();
                     self.teams = t;
                     self.load_flags();
+                    self.load_favs();
                     self.cmd(Cmd::Recent);
                     if !self.teams.is_empty() {
                         self.select_team(0);
@@ -2724,10 +2761,14 @@ impl App {
                 }
                 Evt::Members(team, ms) if self.team_id() == Some(team.as_str()) => {
                     self.unread.clear(); // rebuilt from the server, so reads on other devices are picked up
+                    self.fav.apply_members(&ms);
+                    self.load_favs(); // a retry after a failed first ask
                     for m in ms.into_iter().filter(|m| self.current.as_deref() != Some(&m.channel_id)) {
-                        let total = self.channels.iter().find(|c| c.id == m.channel_id).map_or(0, |c| c.total_msg_count);
+                        let chan = self.channels.iter().find(|c| c.id == m.channel_id);
+                        let total = chan.map_or(0, |c| c.total_msg_count);
+                        let is_dm = chan.is_some_and(|c| c.kind == "D" || c.kind == "G"); // the server counts every direct message as a mention
                         let unread = total.saturating_sub(m.msg_count).max(0);
-                        if unread > 0 {
+                        if unread > 0 && favorites::counts_unread(self.fav.muted.contains(&m.channel_id), m.mention_count > 0 && !is_dm) {
                             self.unread.insert(m.channel_id, (unread, m.mention_count));
                         }
                     }
@@ -2771,6 +2812,9 @@ impl App {
                 Evt::PinnedList { channel, result } => self.on_pinned_list(channel, result),
                 Evt::SavedList { team, result } => self.on_saved_list(team, result),
                 Evt::Flags(r) => self.on_flags(r),
+                Evt::FavoriteResult { id, on, error } => self.on_favorite_result(id, on, error),
+                Evt::MuteResult { id, on, error } => self.on_mute_result(id, on, error),
+                Evt::Favs(r) => self.on_favs(r),
                 Evt::Browse { team, term, result } => self.on_browse(team, term, result),
                 Evt::ChanDone { team, act, id, result } => self.on_chan_done(team, act, id, result),
                 Evt::Dm(c) => {
@@ -2952,6 +2996,8 @@ impl App {
         let mut open_saved = false;
         let mut ask_leave: Option<bool> = None;
         let mut pick_channel = None;
+        let mut toggle_fav: Option<String> = None;
+        let mut toggle_muted: Option<String> = None;
 
         egui::Panel::left("rail")
             .exact_size(64.0)
@@ -3009,13 +3055,13 @@ impl App {
                     open_saved = true;
                 }
             });
-            let (unreads, chans, dms) = self.sidebar_lists();
+            let [favs, unreads, chans, dms] = self.sidebar_lists();
 
             egui::ScrollArea::vertical().max_height(ui.available_height() - 52.0).show(ui, |ui| {
                 ui.add_space(2.0);
-                let groups = [("Unreads", &unreads), ("Channels", &chans), ("Direct messages", &dms)];
+                let groups = [("Favorites", &favs), ("Unreads", &unreads), ("Channels", &chans), ("Direct messages", &dms)];
                 for (title, list) in groups {
-                    if list.is_empty() && title == "Unreads" {
+                    if list.is_empty() && (title == "Unreads" || title == "Favorites") {
                         continue;
                     }
                     section(ui, title);
@@ -3027,9 +3073,22 @@ impl App {
                             _ => Glyph::Dot,
                         };
                         let (n, m) = self.unread.get(&c.id).copied().unwrap_or_default();
-                        if sidebar_row(ui, l, g, self.current.as_deref() == Some(&c.id), n > 0, m) {
+                        let r = sidebar_row(ui, l, g, self.current.as_deref() == Some(&c.id), n > 0, m, self.fav.muted.contains(&c.id));
+                        if r.clicked() {
                             pick_channel = Some(c.id.clone());
                         }
+                        r.context_menu(|ui| {
+                            let (f, mu) = self.fav_menu(ui, &c.id);
+                            if f {
+                                toggle_fav = Some(c.id.clone());
+                            }
+                            if mu {
+                                toggle_muted = Some(c.id.clone());
+                            }
+                            if f || mu {
+                                ui.close();
+                            }
+                        });
                     }
                 }
             });
@@ -3163,6 +3222,15 @@ impl App {
                             }
                             if ui.button("Leave").on_hover_text("Leave this channel").clicked() {
                                 ask_leave = Some(false);
+                            }
+                        }
+                        if let Some(id) = self.current.as_deref() {
+                            let (f, mu) = (self.fav.favs.contains(id), self.fav.muted.contains(id));
+                            if ui.button(if mu { "Unmute" } else { "Mute" }).on_hover_text("Muted channels only show unread marks for mentions and send no desktop notifications").clicked() {
+                                toggle_muted = Some(id.to_string());
+                            }
+                            if ui.button(if f { "Unfavorite" } else { "Favorite" }).on_hover_text("Favorites are listed at the top of the sidebar").clicked() {
+                                toggle_fav = Some(id.to_string());
                             }
                         }
                         if cur.is_some() && ui.button("Pinned").on_hover_text("Pinned messages in this channel").clicked() {
@@ -3508,6 +3576,12 @@ impl App {
         }
         if let (Some(archive), Some((id, name, private))) = (ask_leave, leavable) {
             self.ask_leave(id, name, private, archive);
+        }
+        if let Some(id) = toggle_fav {
+            self.toggle_favorite(id);
+        }
+        if let Some(id) = toggle_muted {
+            self.toggle_mute(id);
         }
         if toggle_alerts {
             self.alerts = !self.alerts;
