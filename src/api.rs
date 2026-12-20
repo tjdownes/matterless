@@ -329,6 +329,13 @@ impl Client {
         Ok(r.body_mut().with_config().limit(crate::media::PICTURE.max_bytes).read_to_vec()?)
     }
 
+    /// The whole file, at most `max` bytes (a longer one is an error, never a truncated success).
+    pub fn file_bytes(&self, file: &str, max: u64) -> R<Vec<u8>> {
+        // a big file on a slow link needs more than the usual 30 s
+        let mut r = self.agent.get(format!("{}/api/v4/files/{}", self.base, safe_id(file)?)).config().timeout_global(Some(Duration::from_secs(120))).build().header("Authorization", format!("Bearer {}", self.token)).call()?;
+        Ok(r.body_mut().with_config().limit(max).read_to_vec()?)
+    }
+
     /// Turn a non-2xx answer into an error carrying the server's own explanation ("edit time limit exceeded", "no permission"...).
     fn explain(mut r: ureq::http::Response<ureq::Body>) -> R<ureq::http::Response<ureq::Body>> {
         if r.status().is_success() {

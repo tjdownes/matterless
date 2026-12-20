@@ -6,6 +6,9 @@ mod markdown;
 mod media;
 mod notify;
 mod store;
+mod video;
+#[path = "video_proto.rs"]
+mod video_proto;
 use api::*;
 use store::Config;
 use chrono::{Local, TimeZone};
@@ -52,6 +55,8 @@ enum Evt {
     ThreadFailed(String, String),
     /// A decoded profile picture (None: could not be fetched or decoded).
     Picture(Key, Option<media::Rgba>),
+    /// A video's poster frame and length (the length is sent first, the poster follows as `Picture`).
+    VideoLength(String, i64),
     /// A post changed text (our own edit, or anyone's, live).
     PostEdited(Post),
     /// (post id, thread root id or "" when not known)
@@ -109,6 +114,8 @@ struct Session {
     /// reads, and a slow picture never holds up the avatars.
     media: Sender<Key>,
     media_pictures: Sender<Key>,
+    /// Videos are big downloads and slow decodes: their own thread, so pictures never wait behind them.
+    media_video: Sender<Key>,
 }
 
 fn worker(rx: Receiver<Cmd>, out: Out) {
@@ -142,9 +149,10 @@ fn spawn_media_thread(c: Client, out: Out, stop: Arc<AtomicBool>) -> Sender<Key>
             let fetch = |key: &Key| match key {
                 Key::Avatar(id) => c.avatar(id),
                 Key::Picture(id) => c.file_preview(id),
+                Key::Video(id) => c.file_bytes(id, video::MAX_PREVIEW_BYTES),
             };
             let fetched = fetch(&key).or_else(|e| {
-                if is_client_error(e.as_ref()) || is_unauthorized(e.as_ref()) {
+                if matches!(key, Key::Video(_)) || is_client_error(e.as_ref()) || is_unauthorized(e.as_ref()) { // a second 30 MB download is not worth it
                     return Err(e);
                 }
                 thread::sleep(std::time::Duration::from_secs(1));
@@ -153,6 +161,13 @@ fn spawn_media_thread(c: Client, out: Out, stop: Arc<AtomicBool>) -> Sender<Key>
             let decode = |bytes: &[u8]| match &key {
                 Key::Avatar(_) => media::decode_avatar(bytes),
                 Key::Picture(_) => media::decode_picture(bytes),
+                Key::Video(id) => match video::poster(bytes.to_vec()) {
+                    Ok(p) => {
+                        out.send(Evt::VideoLength(id.clone(), p.duration_ms));
+                        Ok(p.picture)
+                    }
+                    Err(e) => Err(e),
+                },
             };
             let picture = fetched.ok().and_then(|bytes| std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| decode(&bytes))).ok().and_then(Result::ok));
             if !stop.load(Ordering::Relaxed) {
@@ -209,7 +224,8 @@ fn start_inner(c: Client, pat: bool, sess: &mut Option<Session>, out: &Out) -> R
     // Avatars are small and many; attached pictures are big and slow. Separate threads so a slow picture never holds up the avatars.
     let media = spawn_media_thread(c.clone(), out.clone(), stop.clone());
     let media_pictures = spawn_media_thread(c.clone(), out.clone(), stop.clone());
-    *sess = Some(Session { client: c, stop, pat, media, media_pictures });
+    let media_video = spawn_media_thread(c.clone(), out.clone(), stop.clone());
+    *sess = Some(Session { client: c, stop, pat, media, media_pictures, media_video });
     Ok(())
 }
 
@@ -243,7 +259,11 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
     let c = &session.client;
     match cmd {
         Cmd::Media(key) => {
-            let queue = if matches!(key, Key::Avatar(_)) { &session.media } else { &session.media_pictures };
+            let queue = match key {
+                Key::Avatar(_) => &session.media,
+                Key::Picture(_) => &session.media_pictures,
+                Key::Video(_) => &session.media_video,
+            };
             let _ = queue.send(key);
         }
         Cmd::EditPost { id, message } => match c.edit_post(&id, &message) {
@@ -573,7 +593,10 @@ struct PostView<'a> {
     want_avatars: &'a std::cell::RefCell<Vec<String>>,
     /// Attached pictures by file id: what is loaded, which are wanted, and which were drawn this frame (so they are not evicted).
     files: &'a HashMap<String, PicState>,
-    want_files: &'a std::cell::RefCell<Vec<String>>,
+    want_files: &'a std::cell::RefCell<Vec<(String, bool)>>,
+    /// Length of each video whose poster is known (milliseconds), and whether video previews work at all.
+    video_len: &'a HashMap<String, i64>,
+    video_ok: bool,
     seen_files: &'a std::cell::RefCell<Vec<String>>,
     /// The message being edited: (post id, text so far, still needs keyboard focus).
     editing: &'a std::cell::RefCell<Option<(String, String, bool)>>,
@@ -670,11 +693,53 @@ fn draw_files(ui: &mut egui::Ui, p: &Post, v: &PostView, action: &mut PostAction
                 Some(PicState::Missing) => {} // fall through to the file line
                 _ => {
                     if !v.files.contains_key(&f.id) {
-                        v.want_files.borrow_mut().push(f.id.clone());
+                        v.want_files.borrow_mut().push((f.id.clone(), false));
                     }
                     let (rect, _) = ui.allocate_exact_size(vec2(w, h), Sense::hover());
                     ui.painter().rect_filled(rect, CornerRadius::same(8), PANEL);
                     ui.painter().text(rect.center(), Align2::CENTER_CENTER, "Loading picture…", FontId::proportional(12.0), FAINT);
+                    continue;
+                }
+            }
+        }
+        if f.mime_type.starts_with("video/") && v.video_ok && (1..=video::MAX_PREVIEW_BYTES as i64).contains(&f.size) {
+            let (w, h) = (ui.available_width().clamp(48.0, 360.0), 200.0);
+            let slot = egui::Rect::from_min_size(ui.cursor().min, vec2(w, h));
+            if !ui.is_rect_visible(slot) {
+                ui.allocate_space(vec2(w, h));
+                continue;
+            }
+            v.seen_files.borrow_mut().push(f.id.clone());
+            match v.files.get(&f.id) {
+                Some(PicState::Ready(t)) => {
+                    // the box keeps its size whatever the poster's shape, so nothing jumps when it arrives
+                    let (rect, r) = ui.allocate_exact_size(vec2(w, h), Sense::hover());
+                    ui.painter().rect_filled(rect, CornerRadius::same(8), Color32::BLACK);
+                    let nat = t.resolution_vec2();
+                    let k = (w / nat.x.max(1.0)).min(h / nat.y.max(1.0));
+                    let shown = egui::Rect::from_center_size(rect.center(), nat * k);
+                    ui.put(shown, egui::Image::new((t.id(), nat)).fit_to_exact_size(shown.size()).corner_radius(8));
+                    let c = rect.center();
+                    ui.painter().circle_filled(c, 22.0, Color32::from_black_alpha(150));
+                    ui.painter().add(egui::Shape::convex_polygon(vec![c + vec2(-7.0, -12.0), c + vec2(-7.0, 12.0), c + vec2(13.0, 0.0)], Color32::WHITE, Stroke::NONE));
+                    let secs = v.video_len.get(&f.id).copied().unwrap_or(0) / 1000;
+                    if secs > 0 {
+                        let g = ui.painter().layout_no_wrap(format!("{}:{:02}", secs / 60, secs % 60), FontId::proportional(11.5), Color32::WHITE);
+                        let pos = rect.right_bottom() - g.size() - vec2(8.0, 6.0);
+                        ui.painter().rect_filled(egui::Rect::from_min_size(pos, g.size()).expand2(vec2(4.0, 2.0)), CornerRadius::same(4), Color32::from_black_alpha(170));
+                        ui.painter().galley(pos, g, Color32::WHITE);
+                    }
+                    r.on_hover_text(format!("{name} ({}). Playing videos in the window is coming.", media::human_size(f.size)));
+                    continue;
+                }
+                Some(PicState::Missing) => {} // unreadable or unsupported: fall through to the file line
+                _ => {
+                    if !v.files.contains_key(&f.id) {
+                        v.want_files.borrow_mut().push((f.id.clone(), true));
+                    }
+                    let (rect, _) = ui.allocate_exact_size(vec2(w, h), Sense::hover());
+                    ui.painter().rect_filled(rect, CornerRadius::same(8), PANEL);
+                    ui.painter().text(rect.center(), Align2::CENTER_CENTER, "Loading video…", FontId::proportional(12.0), FAINT);
                     continue;
                 }
             }
@@ -849,6 +914,8 @@ enum Key {
     Avatar(String),
     /// The preview of an attached image (by file id).
     Picture(String),
+    /// The poster frame of an attached video (by file id): fetched whole, decoded in the sandboxed helper process.
+    Video(String),
 }
 
 /// Where a picture stands (avatars: initials are drawn until, and unless, it is `Ready`).
@@ -954,7 +1021,9 @@ struct App {
     /// Attached pictures by file id; at most `MAX_PICTURES` kept, least recently drawn dropped first.
     files: HashMap<String, PicState>,
     file_last_drawn: HashMap<String, u64>,
-    want_files: std::cell::RefCell<Vec<String>>,
+    want_files: std::cell::RefCell<Vec<(String, bool)>>,
+    video_len: HashMap<String, i64>,
+    video_ok: bool,
     seen_files: std::cell::RefCell<Vec<String>>,
     /// The picture shown larger, if any.
     viewer: Option<FileInfo>,
@@ -1055,6 +1124,8 @@ impl App {
             files: HashMap::new(),
             file_last_drawn: HashMap::new(),
             want_files: Default::default(),
+            video_len: Default::default(),
+            video_ok: video::helper_path().is_some(),
             seen_files: Default::default(),
             viewer: None,
             editing: Default::default(),
@@ -1126,6 +1197,7 @@ impl App {
         self.prepared.borrow_mut().clear();
         self.avatars.clear(); // drops the textures
         self.files.clear();
+        self.video_len.clear();
         self.file_last_drawn.clear();
         self.want_files.borrow_mut().clear();
         self.seen_files.borrow_mut().clear();
@@ -1649,11 +1721,14 @@ impl App {
                             let state = picture.map_or(PicState::Missing, |p| PicState::Ready(texture(format!("avatar-{id}"), p, &self.ctx)));
                             self.avatars.insert(id, state);
                         }
-                        Key::Picture(id) => {
+                        Key::Picture(id) | Key::Video(id) => {
                             let state = picture.map_or(PicState::Missing, |p| PicState::Ready(texture(format!("file-{id}"), p, &self.ctx)));
                             self.files.insert(id, state);
                         }
                     }
+                }
+                Evt::VideoLength(id, ms) => {
+                    self.video_len.insert(id, ms);
                 }
                 Evt::PostEdited(p) => {
                     self.edit_backup.remove(&p.id); // confirmed
@@ -2099,7 +2174,7 @@ impl App {
                 });
                 egui::ScrollArea::vertical().id_salt("thread_scroll").stick_to_bottom(true).auto_shrink(false).show(ui, |ui| {
                     egui::Frame::new().inner_margin(Margin::symmetric(18, 12)).show(ui, |ui| {
-                        let view = PostView { names: &self.names, me: &me_id, md: &self.md, prepared: &self.prepared, avatars: &self.avatars, want_avatars: &self.want_avatars, files: &self.files, want_files: &self.want_files, seen_files: &self.seen_files, editing: &self.editing, modal_open: self.switcher.is_some() || self.viewer.is_some() || self.confirm_delete.is_some() || self.picker.is_some() };
+                        let view = PostView { names: &self.names, me: &me_id, md: &self.md, prepared: &self.prepared, avatars: &self.avatars, want_avatars: &self.want_avatars, files: &self.files, want_files: &self.want_files, video_len: &self.video_len, video_ok: self.video_ok, seen_files: &self.seen_files, editing: &self.editing, modal_open: self.switcher.is_some() || self.viewer.is_some() || self.confirm_delete.is_some() || self.picker.is_some() };
                         let mut prev: Option<&Post> = None;
                         for p in th.posts.iter().filter(|p| !p.is_system()) {
                             let grouped = prev.is_some_and(|q| q.user_id == p.user_id && p.create_at.saturating_sub(q.create_at) < 300_000);
@@ -2162,7 +2237,7 @@ impl App {
                 ui.centered_and_justified(|ui| ui.label(RichText::new("Pick a channel to start").size(18.0).color(MUTED)));
                 return;
             }
-            let view = PostView { names: &self.names, me: self.me.as_ref().map_or("", |m| m.id.as_str()), md: &self.md, prepared: &self.prepared, avatars: &self.avatars, want_avatars: &self.want_avatars, files: &self.files, want_files: &self.want_files, seen_files: &self.seen_files, editing: &self.editing, modal_open: self.switcher.is_some() || self.viewer.is_some() || self.confirm_delete.is_some() || self.picker.is_some() };
+            let view = PostView { names: &self.names, me: self.me.as_ref().map_or("", |m| m.id.as_str()), md: &self.md, prepared: &self.prepared, avatars: &self.avatars, want_avatars: &self.want_avatars, files: &self.files, want_files: &self.want_files, video_len: &self.video_len, video_ok: self.video_ok, seen_files: &self.seen_files, editing: &self.editing, modal_open: self.switcher.is_some() || self.viewer.is_some() || self.confirm_delete.is_some() || self.picker.is_some() };
             egui::ScrollArea::vertical().id_salt("channel_scroll").stick_to_bottom(true).auto_shrink(false).show(ui, |ui| {
                 if self.more_history {
                     ui.vertical_centered(|ui| {
@@ -2267,11 +2342,11 @@ impl App {
                 self.cmd(Cmd::Media(Key::Avatar(id)));
             }
         }
-        for id in std::mem::take(&mut *self.want_files.borrow_mut()) {
+        for (id, is_video) in std::mem::take(&mut *self.want_files.borrow_mut()) {
             if let std::collections::hash_map::Entry::Vacant(e) = self.files.entry(id.clone()) {
                 e.insert(PicState::Loading);
                 self.file_last_drawn.insert(id.clone(), self.frame);
-                self.cmd(Cmd::Media(Key::Picture(id)));
+                self.cmd(Cmd::Media(if is_video { Key::Video(id) } else { Key::Picture(id) }));
             }
         }
         for id in std::mem::take(&mut *self.seen_files.borrow_mut()) {
@@ -2280,7 +2355,7 @@ impl App {
         self.evict_pictures();
         if let Some(f) = view_image {
             if !self.files.contains_key(&f.id) {
-                self.want_files.borrow_mut().push(f.id.clone());
+                self.want_files.borrow_mut().push((f.id.clone(), false));
             }
             self.viewer = Some(f);
         }
