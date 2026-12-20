@@ -52,7 +52,7 @@ impl App {
         }
         let view_id = ui.make_persistent_id("about_licences");
         let viewing = ui.data(|d| d.get_temp::<bool>(view_id)).unwrap_or(false);
-        let resp = egui::Modal::new(ui.make_persistent_id("about"))
+        let resp = crate::motion::modal(ui.ctx(), ui.make_persistent_id("about"))
             .frame(egui::Frame::new().fill(pal().panel).stroke(Stroke::new(1.0, pal().border)).corner_radius(12).inner_margin(Margin::same(20)))
             .show(ui.ctx(), |ui| {
                 ui.set_width(if viewing { 680.0 } else { 460.0 });

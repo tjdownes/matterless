@@ -239,6 +239,9 @@ impl App {
             return;
         }
         let mut close = false;
+        let fade = crate::motion::appear(ui.ctx(), egui::Id::NULL.with("cmd_notice"), crate::motion::BASE);
+        let prev = ui.opacity();
+        ui.set_opacity(prev * fade);
         egui::Frame::new().fill(pal().panel).stroke(Stroke::new(1.0, pal().border)).corner_radius(8).inner_margin(Margin::symmetric(12, 8)).show(ui, |ui| {
             ui.horizontal_top(|ui| {
                 ui.add(egui::Label::new(RichText::new(text).color(pal().muted)).wrap());
@@ -247,6 +250,7 @@ impl App {
                 });
             });
         });
+        ui.set_opacity(prev);
         if close {
             self.cmdst.notice = None;
         }

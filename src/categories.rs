@@ -811,7 +811,7 @@ impl App {
         let Some(mut d) = self.cats.dialog.take() else { return };
         let mut decision = None;
         let mut problem: Option<&'static str> = None;
-        egui::Modal::new(ui.make_persistent_id("cat_dialog"))
+        crate::motion::modal(ui.ctx(), ui.make_persistent_id("cat_dialog"))
             .frame(egui::Frame::new().fill(pal().panel).stroke(Stroke::new(1.0, pal().border)).corner_radius(12).inner_margin(Margin::same(16)))
             .show(ui.ctx(), |ui| {
                 ui.set_width(320.0);
@@ -864,7 +864,8 @@ impl App {
         let names: Vec<(&str, &str, Kind)> = self.cats.list.iter().map(|c| (c.id.as_str(), c.name.as_str(), c.kind)).collect();
         for (i, (cat, list)) in self.cats.list.iter().zip(&rows).enumerate() {
             let title = if cat.muted { format!("{} (muted)", cat.name) } else { cat.name.clone() };
-            let r = cat_header(ui, &title, cat.collapsed, 0);
+            let (r, open_t) = cat_header_t(ui, &title, cat.collapsed, 0);
+            let run_id = r.id;
             if r.clicked() {
                 acts.cat = Some(CatAct::Collapse(cat.id.clone()));
             }
@@ -900,22 +901,40 @@ impl App {
                     }
                 }
             });
-            for (label, c) in list {
-                let unread = self.unread.contains_key(&c.id);
-                if is_shown(cat.collapsed, unread, self.current.as_deref() == Some(&c.id)) {
-                    self.chan_row(ui, label, c, Some((cat.id.as_str(), names.as_slice())), acts);
-                }
-            }
+            let current = self.current.as_deref();
+            fold_list(ui, run_id, open_t, list, |(_, c)| self.unread.contains_key(&c.id) || current == Some(&c.id), |(_, c)| &c.id, |ui, (label, c)| self.chan_row(ui, label, c, Some((cat.id.as_str(), names.as_slice())), acts));
         }
     }
 }
 
-/// A category title row: a small triangle (drawn, so no font is needed) and the name. Clicking folds or unfolds.
-pub fn cat_header(ui: &mut egui::Ui, title: &str, collapsed: bool, mentions: i64) -> egui::Response {
+/// Draw `rows` in order. Rows for which `always` is true are drawn as they are; each run of the others folds with `open_t` (0 folded, 1 open)
+/// by height (`motion::collapse`), its remembered height keyed by `base` and the run's first row (`key`). No allocation.
+pub fn fold_list<T>(ui: &mut egui::Ui, base: egui::Id, open_t: f32, rows: &[T], always: impl Fn(&T) -> bool, key: impl Fn(&T) -> &str, mut draw: impl FnMut(&mut egui::Ui, &T)) {
+    let mut start = None;
+    for i in 0..=rows.len() {
+        let keep = rows.get(i).map(&always);
+        if keep == Some(false) {
+            start.get_or_insert(i);
+            continue;
+        }
+        if let Some(a) = start.take() {
+            crate::motion::collapse(ui, base.with(key(&rows[a])), open_t, |ui| rows[a..i].iter().for_each(|r| draw(ui, r)));
+        }
+        if keep == Some(true) {
+            draw(ui, &rows[i]);
+        }
+    }
+}
+
+/// A category title row, and how open the category is (0 folded, 1 open, between while it moves) for the rows below it.
+pub fn cat_header_t(ui: &mut egui::Ui, title: &str, collapsed: bool, mentions: i64) -> (egui::Response, f32) {
     ui.add_space(8.0);
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::click());
     let c = rect.left_center() + vec2(18.0, 0.0);
-    let pts = if collapsed { vec![c + vec2(-2.0, -4.0), c + vec2(-2.0, 4.0), c + vec2(3.0, 0.0)] } else { vec![c + vec2(-4.0, -2.0), c + vec2(4.0, -2.0), c + vec2(0.0, 3.0)] };
+    // the triangle turns between pointing right (folded) and down (open)
+    let t = crate::motion::fade(ui.ctx(), resp.id.with("fold"), !collapsed, crate::motion::BASE);
+    let (a, b) = ([vec2(-2.0, -4.0), vec2(-2.0, 4.0), vec2(3.0, 0.0)], [vec2(-4.0, -2.0), vec2(4.0, -2.0), vec2(0.0, 3.0)]);
+    let pts: Vec<_> = a.iter().zip(&b).map(|(p, q)| c + vec2(crate::motion::lerp(p.x, q.x, t), crate::motion::lerp(p.y, q.y, t))).collect();
     ui.painter().add(egui::Shape::convex_polygon(pts, pal().faint, Stroke::NONE));
     ui.painter().text(rect.left_center() + vec2(30.0, 0.0), Align2::LEFT_CENTER, title.to_uppercase(), FontId::proportional(11.0), if resp.hovered() { pal().muted } else { pal().faint });
     // a folded section keeps its mentions in view
@@ -929,7 +948,7 @@ pub fn cat_header(ui: &mut egui::Ui, title: &str, collapsed: bool, mentions: i64
         format!("{title}, {}", if collapsed { "collapsed" } else { "expanded" })
     };
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label.clone()));
-    resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Click to fold or unfold. Right-click for sorting and more.")
+    (resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Click to fold or unfold. Right-click for sorting and more."), t)
 }
 
 /// (this category's id, every category as (id, name, kind)) for a channel's menu.

@@ -175,8 +175,8 @@ impl crate::App {
         match scene {
             "login" => {}
             "splash" => {
-                self.busy = true;
-                self.status = "signing in…".into();
+                self.url = "chat.example.com".into();
+                self.boot = crate::boot::Boot::new(true); // the real splash: a saved sign-in is being restored
             }
             _ => {
                 self.last_channels.insert(team_id().into(), MAIN.into());

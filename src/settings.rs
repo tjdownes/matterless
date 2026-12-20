@@ -96,6 +96,9 @@ pub struct Settings {
     /// Show animated emoji and GIFs as their first frame only (off by default: they play).
     #[serde(deserialize_with = "lenient")]
     pub still_images: bool,
+    /// No fades, slides or other transitions (off by default). See `motion.rs`.
+    #[serde(deserialize_with = "lenient")]
+    pub reduce_motion: bool,
     /// Off by default (so link pictures load by themselves): when the server has no image proxy, ask before loading a link picture straight from its site.
     #[serde(deserialize_with = "lenient")]
     pub ask_before_direct_pictures: bool,
@@ -535,6 +538,7 @@ fn display_tab(ui: &mut egui::Ui, s: &mut Settings, o: &mut Outcome) {
         s.still_images = !play;
         *c = true;
     }
+    *c |= ui.checkbox(&mut s.reduce_motion, "Reduce motion").on_hover_text("Off by default. On: screens, dialogs and lists change instantly instead of fading or sliding.").changed();
     *c |= ui.checkbox(&mut s.always_timestamps, "Show the time on every message").changed();
     ui.add_space(8.0);
     na(ui, "Teammate name display", "names are shown as usernames.");
@@ -670,7 +674,7 @@ pub fn shell_sized(host: &egui::Ui, id: &str, title: &str, want: egui::Vec2, bod
     // sized in the units of the default text size, so that changing Text size (egui's zoom) does not change the window
     let zoom = host.ctx().zoom_factor().max(0.5);
     let size = fit(want, host.ctx().content_rect().size() * zoom) / zoom;
-    let resp = egui::Modal::new(host.make_persistent_id(id))
+    let resp = crate::motion::modal(host.ctx(), host.make_persistent_id(id))
         .frame(egui::Frame::new().fill(p.panel).stroke(Stroke::new(1.0, p.border)).corner_radius(12).inner_margin(Margin::same(MARGIN as i8)))
         .show(host.ctx(), |ui| {
             // one size for every page: the content is made exactly this big, and the page scrolls inside it

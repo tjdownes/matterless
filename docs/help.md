@@ -26,7 +26,7 @@ Starting the app with `MATTERLESS_TOKEN_FILE=1` stores the sign-in in `session.j
 
 ### Staying signed in
 
-**Stay signed in on this computer** is on by default. It saves your server and username, plus a session token in your system keychain (or, in development mode, the session file). Next time you open matterless it signs you in without asking.
+**Stay signed in on this computer** is on by default. It saves your server and username, plus a session token in your system keychain (or, in development mode, the session file). Next time you open matterless it signs you in without asking: a short "Signing in to <server>…" screen shows instead of the login form (after 3 seconds a **Use a different account** link lets you give up and see the form). If the server rejects the sign-in, or cannot be reached, you get the login form with the reason; an unreachable server keeps your saved sign-in.
 
 - Your password and MFA code are never saved.
 - Untick the box before logging in to be asked every time.
@@ -159,6 +159,7 @@ Hover over a message and a small bar appears at its right: your **three most use
 - **Keyboard only**: every window closes with Esc; see the shortcuts above. Settings has a **Keyboard shortcuts** tab.
 - **Text size** (Settings, Display): Small, Default, Large or Extra large; the whole window scales.
 - **Play animations** (Settings, Display): turn off to show animated emoji and GIFs as a still first frame.
+- **Reduce motion** (Settings, Display): turn on to make screens, dialogs and lists change instantly instead of fading in. Off by default. Nothing is redrawn while the app is idle either way.
 
 ## Mentions and emoji suggestions
 
