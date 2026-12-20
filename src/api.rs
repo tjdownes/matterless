@@ -19,6 +19,15 @@ pub fn safe_id(id: &str) -> R<&str> {
     }
 }
 
+/// Most posts a pinned list keeps, and most saved-post ids kept from my preferences.
+pub const LIST_MAX: usize = 100;
+pub const FLAGS_MAX: usize = 5000;
+
+/// The body that saves or unsaves one post: my preference list `[{user_id, category, name, value}]`. Both ids are checked.
+fn flag_body(me: &str, post: &str) -> R<Value> {
+    Ok(json!([{"user_id": safe_id(me)?, "category": "flagged_post", "name": safe_id(post)?, "value": "true"}]))
+}
+
 /// How many public channels the browser lists at most (the filter box asks the server beyond that).
 pub const BROWSE_MAX: usize = 1000;
 
@@ -133,6 +142,9 @@ pub struct Post {
     /// When the post was last edited (milliseconds; 0 = never).
     #[serde(default)]
     pub edit_at: i64,
+    /// Pinned to its channel (the server's own flag; some events and old servers may lack it).
+    #[serde(default)]
+    pub is_pinned: bool,
     /// "" for a normal message; "system_join_channel" etc. for notices.
     #[serde(default, rename = "type")]
     pub kind: String,
@@ -152,10 +164,23 @@ struct PostList {
     posts: HashMap<String, Post>,
 }
 
-/// The posts of a search answer in the server's order (newest first), without the ones it listed but did not send.
-fn newest_first(mut l: PostList) -> Vec<Post> {
-    let mut out: Vec<Post> = l.order.iter().filter_map(|id| l.posts.remove(id)).collect();
+/// The listed posts (each once; the ones listed but not sent are skipped), in the server's order.
+fn listed(mut l: PostList) -> Vec<Post> {
+    l.order.iter().filter_map(|id| l.posts.remove(id)).collect()
+}
+
+/// The posts of a search answer in the server's order (newest first), at most 50.
+fn newest_first(l: PostList) -> Vec<Post> {
+    let mut out = listed(l);
     out.truncate(50);
+    out
+}
+
+/// Listed posts newest first by their own time (the lists of pinned and saved posts), at most `cap`.
+fn newest_of(l: PostList, cap: usize) -> Vec<Post> {
+    let mut out = listed(l);
+    out.sort_by_key(|p| std::cmp::Reverse(p.create_at));
+    out.truncate(cap);
     out
 }
 
@@ -315,6 +340,37 @@ impl Client {
         Ok(newest_first(l))
     }
 
+    /// Pin (`true`) or unpin one post. The server decides who may; a refusal carries its reason.
+    pub fn pin_post(&self, post: &str, pin: bool) -> R<()> {
+        self.call("POST", &format!("/posts/{}/{}", safe_id(post)?, if pin { "pin" } else { "unpin" }), Some(json!({})))?;
+        Ok(())
+    }
+
+    /// The pinned posts of a channel, newest first, at most `LIST_MAX`.
+    pub fn pinned_posts(&self, channel: &str) -> R<Vec<Post>> {
+        let l: PostList = self.get(&format!("/channels/{}/pinned", safe_id(channel)?))?;
+        Ok(newest_of(l, LIST_MAX))
+    }
+
+    /// The ids of the posts I have saved (flagged), from my preferences; unusable ids are dropped and the list is capped at `FLAGS_MAX`.
+    pub fn flagged_ids(&self) -> R<Vec<String>> {
+        let prefs: Vec<Value> = self.get("/users/me/preferences/flagged_post")?;
+        Ok(prefs.iter().filter(|p| p["value"] == "true").filter_map(|p| p["name"].as_str()).filter(|n| safe_id(n).is_ok()).take(FLAGS_MAX).map(String::from).collect())
+    }
+
+    /// Save (`true`) or unsave one post for me: a `flagged_post` preference, set or deleted.
+    pub fn set_flag(&self, me: &str, post: &str, on: bool) -> R<()> {
+        let body = flag_body(me, post)?;
+        self.call(if on { "PUT" } else { "POST" }, &format!("/users/me/preferences{}", if on { "" } else { "/delete" }), Some(body))?;
+        Ok(())
+    }
+
+    /// My saved posts (newest first, at most 50) in this team's channels and my direct messages.
+    pub fn flagged_posts(&self, team: &str) -> R<Vec<Post>> {
+        let l: PostList = self.get(&format!("/users/me/posts/flagged?per_page=50&team_id={}", safe_id(team)?))?;
+        Ok(newest_of(l, 50))
+    }
+
     pub fn search_users(&self, term: &str) -> R<Vec<Me>> {
         self.post("/users/search", json!({"term": term}))
     }
@@ -445,6 +501,7 @@ impl Client {
         let auth = format!("Bearer {}", self.token);
         let r = match (method, body) {
             ("POST", Some(b)) => self.agent.post(url).config().http_status_as_error(false).build().header("Authorization", auth).send_json(b)?,
+            ("PUT", Some(b)) => self.agent.put(url).config().http_status_as_error(false).build().header("Authorization", auth).send_json(b)?,
             ("DELETE", None) => self.agent.delete(url).config().http_status_as_error(false).build().header("Authorization", auth).call()?,
             _ => self.agent.get(url).config().http_status_as_error(false).build().header("Authorization", auth).call()?,
         };
@@ -879,6 +936,22 @@ mod tests {
         assert!(n("https://chat.example.com/?x=1").is_err());
         assert!(n("https://chat.example.com/#f").is_err());
         assert!(n("").is_err());
+    }
+
+    #[test]
+    fn pinned_and_saved_lists_are_newest_first_once_and_capped_and_flag_bodies_use_safe_ids() {
+        let p = |id: &str, at: i64| format!(r#""{id}":{{"id":"{id}","channel_id":"c","user_id":"u","message":"m","create_at":{at},"is_pinned":true}}"#);
+        let body = format!(r#"{{"order":["a","gone","b","a"],"posts":{{{},{}}}}}"#, p("a", 1), p("b", 5));
+        let l: super::PostList = serde_json::from_str(&body).unwrap();
+        let got = super::newest_of(l, 10);
+        assert_eq!(got.iter().map(|x| x.id.as_str()).collect::<Vec<_>>(), ["b", "a"]);
+        assert!(got.iter().all(|x| x.is_pinned));
+        let l: super::PostList = serde_json::from_str(&body).unwrap();
+        assert_eq!(super::newest_of(l, 1).len(), 1);
+        let v = super::flag_body("me1", "post1").unwrap();
+        assert_eq!(v, serde_json::json!([{"user_id": "me1", "category": "flagged_post", "name": "post1", "value": "true"}]));
+        assert!(super::flag_body("", "post1").is_err());
+        assert!(super::flag_body("me1", "../x").is_err());
     }
 
     #[test]

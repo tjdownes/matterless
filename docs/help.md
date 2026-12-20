@@ -87,6 +87,7 @@ Above the message box you see who is typing in the open channel ("alice is typin
 
 - **Cmd+K** (Ctrl+K): jump to a channel or person.
 - **Cmd+Shift+F** (Ctrl+Shift+F): search messages.
+- **Cmd+Shift+S** (Ctrl+Shift+S): your saved messages.
 - **Alt+Up / Alt+Down**: previous / next channel (channels by name, then direct messages by name). These keys also move the cursor by paragraph in the message box on a Mac; the app takes them first.
 - **Alt+Shift+Up / Alt+Shift+Down**: previous / next channel with unread messages.
 - **Up** in an empty message box: edit your last message in this channel (a message that only has an attachment cannot be edited this way).
@@ -109,6 +110,12 @@ Press **Ctrl+Shift+L** (**Cmd+Shift+L** on a Mac) or click **Browse channels…*
 - **New group message**: search people (two or more letters), click to add 2 to 7, then **Start group message**. Starting the same group again opens the existing conversation. A group cannot gain or lose members later.
 
 **Leave** and **Archive** are in the channel's top bar (public and private channels only, not direct or group messages). Leaving asks first and then opens town square (or another channel); a public channel can be joined again from **Browse channels**, a private one only if someone adds you. The server refuses to let you leave the team's default channels (such as town square): its reason is shown. **Archive** closes the channel for everyone and needs the channel's name typed to confirm; you may not have permission, and then the server says so. Un-archiving is not possible from this app. If a request fails, the reason is shown in the window and nothing changes. Other people's joins, leaves and archives show up in your sidebar the next time the list is refreshed (after a reconnect, a switch of team, or your own action).
+
+## Pinned and saved messages
+
+Hover a message and click **Pin** to pin it to the channel (or **Unpin**), or **Save** to keep it for yourself (or **Unsave**). Pinned messages show "Pinned", saved ones show "Saved" (only you see that). If the server refuses a pin, for example because you may not pin here, the reason is shown and the change is undone. In a narrow thread panel there may be no room for these buttons; use the channel view.
+
+Click **Pinned** in the channel's top bar to list its pinned messages (up to 100, newest first); a click on one, or **Esc**, closes the list. Click **Saved messages** in the sidebar (or press **Ctrl+Shift+S**, **Cmd+Shift+S** on a Mac) to list up to 50 messages you saved in this team and in your direct messages; a click opens that message's channel (it does not yet scroll to the message). Saves made on another device show up after you sign in again.
 
 ## Searching messages
 
