@@ -30,6 +30,7 @@ mod pins;
 mod profile;
 mod unread;
 mod store;
+mod teams;
 mod text;
 mod linkguard;
 mod drafts;
@@ -53,6 +54,7 @@ use profile::ProfileState;
 use unread::UnreadState;
 use settings::{Settings, pal};
 use store::Config;
+use teams::{TeamAct, TeamConfirm, TeamEvent, TeamsDlg};
 use chrono::{Local, TimeZone};
 use eframe::egui::{self, Align2, Color32, CornerRadius, FontId, Margin, RichText, Sense, Stroke, StrokeKind, vec2};
 use std::{
@@ -109,6 +111,12 @@ enum Cmd {
     PinnedList(String),
     /// My saved messages in a team.
     SavedList(String),
+    /// Unread counts of every team; my teams read again; the open teams I could join; join or leave a team (spec 053).
+    TeamUnread,
+    TeamsRefresh,
+    BrowseTeams,
+    JoinTeam { team: String, user: String },
+    LeaveTeam { team: String, user: String },
     /// The ids of my saved messages.
     Flags,
     /// Favorite or unfavorite a channel (my id, channel id, on).
@@ -230,6 +238,12 @@ enum Evt {
     NamesFailed(Vec<String>),
     Me(Me),
     Teams(Vec<Team>),
+    TeamUnread(HashMap<String, (i64, i64)>),
+    TeamsNow(Vec<Team>, Option<String>),
+    TeamsFailed(String),
+    TeamBrowse(Result<Vec<teams::JoinRow>, String>),
+    TeamDone { act: TeamAct, team: String, result: Result<(), String> },
+    TeamEvent(TeamEvent),
     Channels(String, Vec<Channel>),
     Members(String, Vec<Member>),
     /// A channel was marked read: where my read mark stood before (None if the server did not say).
@@ -567,7 +581,7 @@ fn start_inner(c: Client, pat: bool, sess: &mut Option<Session>, out: &Out) -> R
         }
     })?;
     out.send(Evt::Me(me));
-    out.send(Evt::Teams(c.teams()?));
+    out.send(Evt::Teams(teams::order(c.teams()?, &c.teams_order().unwrap_or_default())));
     embeds::set_no_proxy(c.no_image_proxy());
     let stop = Arc::new(AtomicBool::new(false));
     let (c2, o2, s2) = (c.clone(), out.clone(), stop.clone());
@@ -588,6 +602,7 @@ fn start_inner(c: Client, pat: bool, sess: &mut Option<Session>, out: &Out) -> R
                 WsEvent::Typing(c, u) => o2.send(Evt::Typing(c, u, std::time::Instant::now())),
                 WsEvent::Dialog => o2.send(Evt::Dialog),
                 WsEvent::Threads => o2.send(Evt::ThreadsStale),
+                WsEvent::Team(t) => o2.send(Evt::TeamEvent(t)),
                 WsEvent::Categories(t) => o2.send(Evt::CatsStale(t)),
                 WsEvent::Reconnected => o2.send(Evt::Resync),
                 WsEvent::AuthFailed => o2.send(Evt::SessionEnded),
@@ -905,6 +920,45 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
         Cmd::PatchMe(body) => {
             let (c, out) = (c.clone(), out.clone());
             thread::spawn(move || out.send(Evt::MyProfile(c.patch_me(body).map_err(|e| e.to_string()))));
+        }
+        Cmd::TeamUnread => {
+            let (c, out) = (c.clone(), out.clone());
+            thread::spawn(move || {
+                if let Ok(v) = c.team_unread() {
+                    out.send(Evt::TeamUnread(teams::parse_unread(&v)));
+                }
+            });
+        }
+        Cmd::TeamsRefresh => {
+            let (c, out) = (c.clone(), out.clone());
+            thread::spawn(move || match c.teams() {
+                Ok(t) => {
+                    let (order, note) = match c.teams_order() {
+                        Ok(o) => (o, None),
+                        Err(e) => (String::new(), Some(format!("Could not read your team order ({e}): teams are sorted by name."))),
+                    };
+                    out.send(Evt::TeamsNow(teams::order(t, &order), note));
+                }
+                Err(e) => out.send(Evt::TeamsFailed(e.to_string())),
+            });
+        }
+        Cmd::BrowseTeams => {
+            let (c, out) = (c.clone(), out.clone());
+            thread::spawn(move || out.send(Evt::TeamBrowse(c.teams_pages().map(|p| teams::join_rows(&p)).map_err(|e| e.to_string()))));
+        }
+        Cmd::JoinTeam { team, user } => {
+            let (c, out) = (c.clone(), out.clone());
+            thread::spawn(move || {
+                let result = c.join_team(&team, &user).map_err(|e| e.to_string());
+                out.send(Evt::TeamDone { act: TeamAct::Join, team, result });
+            });
+        }
+        Cmd::LeaveTeam { team, user } => {
+            let (c, out) = (c.clone(), out.clone());
+            thread::spawn(move || {
+                let result = c.leave_team(&team, &user).map_err(|e| e.to_string());
+                out.send(Evt::TeamDone { act: TeamAct::Leave, team, result });
+            });
         }
         Cmd::BrowseChannels { team, term } => {
             // up to five requests: not on the worker, which must keep serving everything else
@@ -2315,6 +2369,14 @@ struct App {
     /// A jump to a message in progress (link, search result, pinned or saved message).
     jump: Option<permalink::Jump>,
     confirm_chan: Option<ChanConfirm>,
+    /// Teams (spec 053): the "Join a team" window, the leave confirmation, other teams' (unread, mentions), when they were asked, whether a post in
+    /// an unknown channel wants them sooner, and the team to open once the list that holds it arrives (after a join).
+    teams_dlg: Option<TeamsDlg>,
+    confirm_team: Option<TeamConfirm>,
+    team_unread: HashMap<String, (i64, i64)>,
+    team_unread_asked: f64,
+    team_unread_soon: bool,
+    open_team_after: Option<(String, f64)>,
     /// Files dropped on the window, waiting to be sent with the next message in this channel: path, name, size.
     attachments: Vec<(std::path::PathBuf, String, u64)>,
     /// Attachments of other channels (like drafts), and how many file sends are still uploading.
@@ -2528,6 +2590,12 @@ impl App {
             unread_state: UnreadState::default(),
             jump: None,
             confirm_chan: None,
+            teams_dlg: None,
+            confirm_team: None,
+            team_unread: HashMap::new(),
+            team_unread_asked: -1000.0,
+            team_unread_soon: false,
+            open_team_after: None,
             attachments: Vec::new(),
             attach_stash: HashMap::new(),
             recent: Vec::new(),
@@ -2668,6 +2736,11 @@ impl App {
         self.notif = NotifState::default();
         self.jump = None;
         self.confirm_chan = None;
+        self.teams_dlg = None;
+        self.confirm_team = None;
+        self.team_unread.clear();
+        self.team_unread_asked = -1000.0;
+        self.open_team_after = None;
         self.attachments.clear();
         self.attach_stash.clear();
         self.typing.clear();
@@ -3092,9 +3165,14 @@ impl App {
         }
     }
 
-    fn select_team(&mut self, i: usize) {
+    /// Drop everything that belongs to the open team (before another team opens, or when none is left). Unsent text and attachments of the
+    /// open channel are kept per channel, like on a channel switch.
+    fn drop_team_view(&mut self) {
         if let Some(cur) = self.current.take() {
-            self.drafts.insert(cur, std::mem::take(&mut self.draft));
+            self.drafts.insert(cur.clone(), std::mem::take(&mut self.draft));
+            if !self.attachments.is_empty() {
+                self.attach_stash.insert(cur, std::mem::take(&mut self.attachments));
+            }
         }
         self.unknown_channels.clear();
         self.drop_editor();
@@ -3112,19 +3190,23 @@ impl App {
             self.status.clear();
         }
         self.confirm_chan = None;
-        self.attachments.clear();
-        self.attach_stash.clear();
         self.viewer = None;
         self.player = None;
         self.close_youtube();
-        self.team = i;
-        self.remember(Some(self.teams[i].id.clone()), None);
-        self.restore = true; // this team's list will reopen the channel I last had here
         self.cats.reset(); // another team has its own categories; answers for this one are dropped by team id
         self.channels.clear();
         self.current = None;
         self.posts.clear();
         self.unread_state.reset(false);
+    }
+
+    fn select_team(&mut self, i: usize) {
+        self.drop_team_view();
+        self.team = i;
+        self.team_unread.remove(&self.teams[i].id); // the open team shows no count
+        self.team_unread_soon = true; // the team I left shows its count now
+        self.remember(Some(self.teams[i].id.clone()), None);
+        self.restore = true; // this team's list will reopen the channel I last had here
         self.cmd(Cmd::Channels(self.teams[i].id.clone()));
         self.cats_request();
         self.load_commands();
@@ -3549,6 +3631,7 @@ impl App {
                 let v = self.verdict(&p, true);
                 self.maybe_notify(&p, None, true, v);
             }
+            self.team_unread_soon |= !matches!(channel_type.as_deref(), Some("D" | "G")) && p.user_id != self.my_id(); // maybe another team's post
             self.refresh_channels |= self.unknown_channels.insert(p.channel_id);
             return;
         };
@@ -3663,6 +3746,8 @@ impl App {
                 }
                 Evt::Resync => {
                     self.threads_stale();
+                    self.cmd(Cmd::TeamsRefresh);
+                    self.team_unread_asked = -1000.0;
                     self.cats_request();
                     self.presence_asked = -1000.0; // events may have been missed: ask again now
                     if let Some(t) = self.team_id().map(String::from) {
@@ -4132,6 +4217,12 @@ impl App {
                     }
                 }
                 Evt::Browse { team, term, result } => self.on_browse(team, term, result),
+                Evt::TeamUnread(m) => self.team_unread = m,
+                Evt::TeamsNow(t, note) => self.on_teams_now(t, note),
+                Evt::TeamsFailed(e) => self.on_teams_failed(e),
+                Evt::TeamBrowse(r) => self.on_team_browse(r),
+                Evt::TeamDone { act, team, result } => self.on_team_done(act, team, result),
+                Evt::TeamEvent(e) => self.on_team_event(e),
                 Evt::ChanDone { team, act, id, result } => self.on_chan_done(team, act, id, result),
                 Evt::Profile { id, result } => self.on_profile(id, result),
                 Evt::ProfileDmFailed { id, error } => self.on_profile_dm_failed(id, error),
@@ -4296,6 +4387,7 @@ impl App {
         self.refresh_known();
         self.jump_tick();
         self.threads_tick();
+        self.teams_tick();
         if self.refresh_channels && self.now - self.refreshed_at > 5.0 {
             self.refresh_channels = false;
             self.refreshed_at = self.now;
@@ -4346,6 +4438,9 @@ impl App {
                 self.step_channel(down, shift);
             }
         }
+        if !other_modal && self.switcher.is_none() && self.search.is_none() && let Some(i) = self.team_shortcut(ui) {
+            self.select_team(i);
+        }
         if !other_modal && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::K)) {
             self.switcher = if self.switcher.is_some() { None } else { Some(Switcher::default()) };
         }
@@ -4361,6 +4456,8 @@ impl App {
                 });
         }
         let mut pick_team = None;
+        let mut leave_team: Option<usize> = None;
+        let mut join_team = false;
         let mut sign_out = false;
         let mut toggle_alerts = false;
         let mut open_chans = false;
@@ -4381,21 +4478,53 @@ impl App {
             .resizable(false)
             .frame(egui::Frame::new().fill(pal().rail).inner_margin(Margin::symmetric(12, 14)))
             .show(ui, |ui| {
-                for (i, t) in self.teams.iter().enumerate() {
+                egui::ScrollArea::vertical().auto_shrink([false, false]).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show(ui, |ui| {
+                    ui.add_space(6.0); // room for the first badge, which sticks out above its square
+                    for (i, t) in self.teams.iter().enumerate() {
+                        let (rect, resp) = ui.allocate_exact_size(vec2(40.0, 40.0), Sense::click());
+                        let active = i == self.team;
+                        let badge = if active { teams::Badge::None } else { teams::badge(self.team_unread.get(&t.id)) };
+                        let p = ui.painter();
+                        p.rect_filled(rect, CornerRadius::same(10), if active { pal().raised } else { pal().panel });
+                        p.rect_stroke(rect, CornerRadius::same(10), Stroke::new(1.0, pal().border), StrokeKind::Inside);
+                        p.text(rect.center(), Align2::CENTER_CENTER, initials(&t.display_name), FontId::proportional(14.0), pal().text);
+                        if active {
+                            p.rect_filled(egui::Rect::from_min_size(rect.left_top() + vec2(-10.0, 10.0), vec2(4.0, 20.0)), CornerRadius::same(2), pal().accent);
+                        }
+                        match badge {
+                            teams::Badge::None => {}
+                            teams::Badge::Dot => {
+                                p.circle_filled(rect.right_top() + vec2(-3.0, 3.0), 5.0, pal().text);
+                                p.circle_stroke(rect.right_top() + vec2(-3.0, 3.0), 5.0, Stroke::new(1.0, pal().rail));
+                            }
+                            teams::Badge::Mentions(n) => {
+                                let at = rect.right_top() + vec2(-4.0, 4.0);
+                                p.circle_filled(at, 8.0, pal().badge_bg);
+                                p.text(at, Align2::CENTER_CENTER, teams::badge_text(n), FontId::proportional(if n > 9 { 8.5 } else { 10.0 }), pal().on_badge);
+                            }
+                        }
+                        let label = teams::tip(&t.display_name, badge);
+                        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label.clone()));
+                        let resp = resp.on_hover_text(label);
+                        if resp.clicked() {
+                            pick_team = Some(i);
+                        }
+                        resp.context_menu(|ui| {
+                            if ui.button("Leave team…").clicked() {
+                                leave_team = Some(i);
+                                ui.close();
+                            }
+                        });
+                        ui.add_space(4.0);
+                    }
                     let (rect, resp) = ui.allocate_exact_size(vec2(40.0, 40.0), Sense::click());
-                    let active = i == self.team;
-                    let p = ui.painter();
-                    p.rect_filled(rect, CornerRadius::same(10), if active { pal().raised } else { pal().panel });
-                    p.rect_stroke(rect, CornerRadius::same(10), Stroke::new(1.0, pal().border), StrokeKind::Inside);
-                    p.text(rect.center(), Align2::CENTER_CENTER, initials(&t.display_name), FontId::proportional(14.0), pal().text);
-                    if active {
-                        p.rect_filled(egui::Rect::from_min_size(rect.left_top() + vec2(-10.0, 10.0), vec2(4.0, 20.0)), CornerRadius::same(2), pal().accent);
+                    ui.painter().rect_stroke(rect, CornerRadius::same(10), Stroke::new(1.0, pal().border), StrokeKind::Inside);
+                    ui.painter().text(rect.center(), Align2::CENTER_CENTER, "+", FontId::proportional(20.0), pal().muted);
+                    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Join another team"));
+                    if resp.on_hover_text("Join another team").clicked() {
+                        join_team = true;
                     }
-                    if resp.on_hover_text(&t.display_name).clicked() {
-                        pick_team = Some(i);
-                    }
-                    ui.add_space(4.0);
-                }
+                });
             });
 
         egui::Panel::left("sidebar").exact_size(260.0).resizable(false).frame(egui::Frame::new().fill(pal().panel)).show(ui, |ui| {
@@ -5124,6 +5253,7 @@ impl App {
             self.cats_watch_channels();
         }
         self.chan_confirm_ui(ui);
+        self.team_confirm_ui(ui);
         self.show_picker(ui);
 
         if open_chans {
@@ -5172,6 +5302,12 @@ impl App {
         if let Some(i) = pick_team {
             self.select_team(i);
         }
+        if let Some(i) = leave_team {
+            self.ask_leave_team(i);
+        }
+        if join_team {
+            self.open_join_team();
+        }
         if let Some(id) = pick_channel {
             self.open_channel(id);
         }
@@ -5179,6 +5315,7 @@ impl App {
         self.search_ui(ui);
         self.about_ui(ui);
         self.chans_ui(ui);
+        self.teams_ui(ui);
         self.details_ui(ui);
         self.pins_ui(ui);
         self.files_ui(ui);
@@ -5524,7 +5661,7 @@ mod tests {
 
     #[test]
     fn the_last_team_and_channel_come_back_when_they_still_exist() {
-        let team = |id: &str| Team { id: id.into(), display_name: id.into(), name: id.into() };
+        let team = |id: &str| Team { id: id.into(), display_name: id.into(), name: id.into(), delete_at: 0 };
         let teams = [team("t1"), team("t2")];
         assert_eq!(pick_team("t2", &teams), 1);
         assert_eq!(pick_team("gone", &teams), 0);

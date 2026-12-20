@@ -10,6 +10,12 @@ All notable changes. Newest first. Update this in every commit that changes beha
 - **Files** button in the channel top bar: the channel's files newest first (picture thumbnails, size, uploader, date), Save/Open per row, Load more (`POST /teams/{team}/files/search`).
 - Hardening: a save never recreates the private open folder, leftovers older than a day are swept at startup, answers carry a session number, Retry in the Files window, a note when a save is refused. Known gap: saved files have no quarantine attribute.
 - New module `src/files.rs` (pure logic with unit tests). No new dependency: there is no save-as dialog (`rfd` is not in the tree and would add a platform toolkit), files go to Downloads.
+### Added (teams like the Mattermost desktop client, spec 053)
+- Team rail: other teams show a mention count (`99+`) or an unread dot (`GET /users/me/teams/unread`, read at sign-in, after a reconnect, every 60 s and soon after a post in an unknown channel); hover shows the name and count. Teams follow the `teams_order` preference (read only), else alphabetical. Cmd/Ctrl+1 to 9 switch teams.
+- **+** on the rail opens **Join a team** (open teams from `GET /teams`, `POST /teams/{id}/members`; a refused join says an invitation is needed). Right-click a team: **Leave team…** with a confirmation (`DELETE /teams/{id}/members/{me}`).
+- Live `added_to_team`, `leave_team`, `update_team`, `delete_team` and `restore_team` update the rail; if the open team goes away another opens and the status line says so.
+- Counts use `include_collapsed_threads=true` and the `_root` numbers when the server sends them. Switching team keeps unsent attachments per channel.
+- New module `src/teams.rs` (pure logic with unit tests). `Team` now reads `delete_at`; deleted teams are not shown.
 
 ### Added (sidebar categories, spec 050)
 - The sidebar now shows your Mattermost categories (Favorites, Channels, Direct messages and custom ones) from `GET /users/{me}/teams/{team}/channels/categories`, in the server's order, and keeps them live through the `sidebar_category_*` events (any event, a reconnect or one of my own changes makes the app fetch the list again). If the server has no categories or the call fails, the old grouping is used.

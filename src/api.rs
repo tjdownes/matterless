@@ -61,7 +61,7 @@ pub const BROWSE_MAX: usize = 1000;
 /// Posts per request; a full page means there may be more.
 pub const PAGE: usize = 60;
 
-#[derive(Deserialize, Clone, Debug)]
+#[derive(Deserialize, Clone, Debug, PartialEq)]
 pub struct Team {
     pub id: String,
     /// The name in the team's URLs (`{server}/{name}/channels/...`).
@@ -69,6 +69,9 @@ pub struct Team {
     pub name: String,
     #[serde(deserialize_with = "crate::text::de_name")]
     pub display_name: String,
+    /// When the team was deleted (milliseconds), 0 while it is live.
+    #[serde(default)]
+    pub delete_at: i64,
 }
 
 #[derive(Deserialize, Clone, Debug)]
@@ -650,6 +653,40 @@ impl Client {
         self.get("/users/me/teams")
     }
 
+    /// My `teams_order` preference (comma-separated ids; "" when unset). Read only.
+    pub fn teams_order(&self) -> R<String> {
+        Ok(crate::teams::order_value(&self.call("GET", "/users/me/preferences/teams_order", None)?))
+    }
+
+    /// Unread and mention counts of every team I am in (the server's raw list, read by `teams.rs`).
+    pub fn team_unread(&self) -> R<Value> {
+        self.call("GET", "/users/me/teams/unread?include_collapsed_threads=true", None)
+    }
+
+    /// The pages of `GET /teams` (the teams I could join), at most `MAX_TEAMS` teams.
+    pub fn teams_pages(&self) -> R<Vec<Value>> {
+        let mut pages = Vec::new();
+        for page in 0..(crate::teams::MAX_TEAMS / crate::teams::PAGE_SIZE) as u32 {
+            let v = self.call("GET", &crate::teams::list_path(page), None)?;
+            let full = v.as_array().is_some_and(|a| a.len() >= crate::teams::PAGE_SIZE);
+            pages.push(v);
+            if !full {
+                break;
+            }
+        }
+        Ok(pages)
+    }
+
+    pub fn join_team(&self, team: &str, user: &str) -> R<()> {
+        self.call("POST", &format!("/teams/{}/members", safe_id(team)?), Some(crate::teams::join_body(team, user)?))?;
+        Ok(())
+    }
+
+    pub fn leave_team(&self, team: &str, user: &str) -> R<()> {
+        self.call("DELETE", &crate::teams::member_path(team, user)?, None)?;
+        Ok(())
+    }
+
     pub fn channels(&self, team: &str) -> R<Vec<Channel>> {
         self.get(&format!("/users/me/teams/{team}/channels"))
     }
@@ -981,6 +1018,8 @@ pub enum WsEvent {
     Categories(String),
     /// A followed thread changed (new reply, read, follow or unfollow, here or on another device): the thread list is out of date.
     Threads,
+    /// A team event (`added_to_team`, `leave_team`, `update_team`, `delete_team`, `restore_team`).
+    Team(crate::teams::TeamEvent),
     /// The socket dropped and came back (or came up late): anything sent in between was missed, so refetch.
     Reconnected,
     /// The server rejected the token; retrying would never work.
@@ -1107,6 +1146,9 @@ fn post_change_event(v: &Value) -> Option<WsEvent> {
     }
     if matches!(v["event"].as_str(), Some("thread_updated" | "thread_follow_changed" | "thread_read_changed")) {
         return Some(WsEvent::Threads);
+    }
+    if let Some(e) = crate::teams::event(v) {
+        return Some(WsEvent::Team(e));
     }
     let edited = v["event"] == "post_edited";
     if !edited && v["event"] != "post_deleted" {

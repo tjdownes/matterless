@@ -39,7 +39,7 @@ On a Mac, the first time you may be asked whether matterless can use the keychai
 
 ## Finding your way around
 
-- **Team rail** (far left): one square per team. Click one to switch.
+- **Team rail** (far left): one square per team, in the order of your Mattermost `teams_order` setting (read only; teams not in it follow alphabetically). Click one to switch; hover for the team's full name. Other teams show a red number (mentions waiting, `99+` above 99) or a white dot (unread messages only); the counts are read when you sign in, after a reconnect, every 60 seconds, and a few seconds after a message arrives in a channel of another team. Right-click a team and choose **Leave team…** (see "Teams"). The **+** under the teams opens **Join a team**.
 - **Sidebar**: *Unreads* (when there are any), *Channels* and *Direct messages*. A ring next to a name means a private channel.
 - **Message pane**: the open channel's messages, oldest at the top. Messages from the same person within five minutes are grouped.
 
@@ -127,6 +127,10 @@ Each direct message in the sidebar has a dot in front of the person: green fille
 
 Above the message box you see who is typing in the open channel ("alice is typing…"); it fades after a few seconds or when their message arrives. While you type, others see the same about you (the app tells the server at most every 4 seconds, and never for an empty box). Typing in a thread's reply box is not shown or sent yet.
 
+## Teams
+
+**Join a team**: click **+** under the teams. The window lists the open teams you are not in (up to 200) with their description; **Join** adds you and opens the team. A team that needs an invitation is not listed; if the server refuses a join anyway, the window says an invitation is needed. **Leave a team**: right-click it on the rail, **Leave team…**; you confirm first. You lose access to all of its channels (your messages stay); you can only come back if the team is open or someone invites you, and the server may refuse (for example a team managed by a group). If you leave the open team, matterless opens another one and says so. Live changes show without a restart: you are added to a team, a team is renamed, deleted or restored, or you are removed from it (if the open team goes away another opens and the status line says so). Changing the order of teams is not possible here (the web app does that).
+
 ## The message bar
 
 Hover over a message and a small bar appears at its right: your **three most used reaction emoji** (one click reacts), the smiley to **add a reaction** (opens the picker), a star to **save** the message (click again to unsave), a reply arrow to **reply** in a thread (in the channel list), and **More actions** (three dots) with Edit and Delete (your own messages), Pin to channel / Unpin, Mark as unread, and Copy text. In a narrow panel the least important buttons drop out first (the emoji, then save, then reply, then add reaction; More actions always stays). Your most used emoji follow you: matterless reads and updates the same "recent emoji" list as the Mattermost web app where the server allows it, and starts with a thumbs up, a grinning face and a check mark.
@@ -134,6 +138,7 @@ Hover over a message and a small bar appears at its right: your **three most use
 ## Keyboard shortcuts
 
 - **Cmd+K** (Ctrl+K): jump to a channel or person.
+- **Cmd+1 to Cmd+9** (Ctrl+1 to Ctrl+9): switch to the 1st to 9th team on the rail (not while a window is open).
 - **Cmd+Shift+F** (Ctrl+Shift+F): search messages.
 - **Cmd+Shift+S** (Ctrl+Shift+S): your saved messages.
 - **Alt+Up / Alt+Down**: previous / next channel (channels by name, then direct messages by name). These keys also move the cursor by paragraph in the message box on a Mac; the app takes them first.
