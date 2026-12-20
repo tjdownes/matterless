@@ -532,6 +532,14 @@ impl App {
         self.cmd(Cmd::ChannelFiles { team, channel, name, page: 0, seq: self.fl.seq });
     }
 
+    /// Screenshot scenes: the list as if the server had answered.
+    pub(crate) fn demo_files(&mut self, rows: Vec<Row>) {
+        if let Some(c) = self.fl.dlg.as_ref().map(|d| d.channel.clone()) {
+            let seq = self.fl.seq;
+            self.on_channel_files(c, 0, seq, Ok(Page { sent: rows.len(), rows }));
+        }
+    }
+
     /// The next page (`retry` false) or the page that failed, again (`retry` true; also the first page).
     fn fetch_files(&mut self, retry: bool) {
         let Some(team) = self.team_id().map(str::to_string) else { return };

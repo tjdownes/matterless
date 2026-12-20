@@ -203,6 +203,12 @@ impl App {
         self.threads.stale = true;
     }
 
+    /// Screenshot scenes: the list as if the server had answered the request just made.
+    pub(crate) fn demo_threads(&mut self, page: Page) {
+        let (team, seq) = (self.team_id().unwrap_or_default().to_string(), self.threads.seq);
+        self.on_threads_list(team, seq, String::new(), Ok(page));
+    }
+
     pub fn open_threads(&mut self) {
         self.threads.open = true;
         self.fetch_threads(String::new());

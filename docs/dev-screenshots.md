@@ -30,7 +30,7 @@ written. A bad variable stops the run with code 2.
 
 | Variable | Meaning | Default |
 |---|---|---|
-| `MATTERLESS_SCREENSHOT_SCENE` | `main`, `rich` (code, table, mentions), `rich2` (link card, picture), `rich3` (pin, file, thread link), `settings`, `saved`, `admin`, `thread`, `switcher`, `dm` (Direct Messages window with results and two people picked), `dm2` (its empty box with an error), `picker`, `splash`, `login` | `main` |
+| `MATTERLESS_SCREENSHOT_SCENE` | `main`, `rich` (code, table, mentions), `rich2` (link card, picture), `rich3` (pin, file, thread link), `settings`, `saved`, `admin`, `thread`, `switcher`, `dm` (Direct Messages window with results and two people picked), `dm2` (its empty box with an error), `picker`, `splash`, `login`, and one per dialog for the design audit: `about`, `confirm`, `archive`, `leavechan`, `create`, `browse`, `archived`, `details`, `card`, `myprofile`, `status`, `notif`, `search`, `files`, `threads`, `pinned`, `jointeam`, `leaveteam`, `link`, `catnew` | `main` |
 | `MATTERLESS_SCREENSHOT_SIZE` | window size in points, `WIDTHxHEIGHT` (400 to 4000) | `1280x800` |
 | `MATTERLESS_THEME` | `dark` or `light` | `dark` |
 | `MATTERLESS_SCREENSHOT_HOVER` | `x,y` in points: the pointer is put there (a hover state, a tooltip) | none |
