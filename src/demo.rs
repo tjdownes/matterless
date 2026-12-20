@@ -232,7 +232,11 @@ impl crate::App {
             ("dm", Some(0)) => self.demo_dm(true),
             ("dm2", Some(0)) => self.demo_dm(false),
             ("priority2", Some(0)) => {
-                self.burns.insert("q-4".into(), std::time::Instant::now() + std::time::Duration::from_secs(7 * 60 + 20));
+                self.burns.insert("q-4".into(), crate::priority::Deadline::after_ms((7 * 60 + 20) * 1000));
+                // (the event queue sealed it: the demo opens it by hand)
+                if let Some(p) = self.posts.iter_mut().find(|p| p.id == "q-4") {
+                    p.message = "The vault passphrase is on the sticky note, bottom drawer.".into();
+                }
             }
             ("priority", Some(0)) => {
                 self.send_opts = crate::priority::SendOpts { channel: MAIN.into(), prio: crate::priority::Prio { level: crate::priority::Level::Urgent, ack: true, persistent: true }, burn: true };

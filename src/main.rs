@@ -536,13 +536,17 @@ struct App {
     /// (put back when the send fails, so a burn-on-read message is never quietly sent as a plain one).
     caps: priority::Caps,
     send_opts: priority::SendOpts,
-    in_flight_opts: HashMap<String, priority::SendOpts>,
+    /// Sends not yet answered: the channel and the settings of each, by send number (so each failure restores exactly its own).
+    in_flight_opts: HashMap<u64, (String, priority::SendOpts)>,
+    next_send_id: u64,
+    /// Burn-on-read messages burned or timed out this session: a refetch must not show them again.
+    burned: HashSet<String>,
     /// Settings of sends that failed, per channel: they come back when that channel's box is shown again.
     parked_opts: HashMap<String, priority::SendOpts>,
     /// Burn-on-read messages I opened here: when each burns for me (a local monotonic deadline), and the posts whose acknowledge / reveal /
     /// burn request is still out (a second click is ignored).
-    burns: HashMap<String, std::time::Instant>,
-    act_busy: HashSet<String>,
+    burns: HashMap<String, priority::Deadline>,
+    act_busy: HashMap<(String, &'static str), std::time::Instant>,
     /// The text of messages with an edit in flight, to put back if the server refuses.
     edit_backup: HashMap<String, String>,
     /// Unsaved editor text kept when the channel or team is switched, by post id, offered again when that message is edited.
@@ -902,7 +906,9 @@ impl App {
             in_flight_opts: HashMap::new(),
             parked_opts: HashMap::new(),
             burns: HashMap::new(),
-            act_busy: HashSet::new(),
+            act_busy: HashMap::new(),
+            next_send_id: 0,
+            burned: HashSet::new(),
             edit_backup: HashMap::new(),
             edit_stash: HashMap::new(),
             deleted: Default::default(),
@@ -1033,7 +1039,7 @@ impl App {
         (self.comp_remote, self.comp_sent, self.comp_due) = (None, None, None);
         self.announce = Default::default();
         (self.caps, self.send_opts) = Default::default();
-        (self.in_flight_opts, self.parked_opts, self.burns, self.act_busy) = Default::default();
+        (self.in_flight_opts, self.parked_opts, self.burns, self.act_busy, self.burned) = Default::default();
         self.typing_sent = (String::new(), -100.0);
         self.jump = None;
         self.confirm_chan = None;
@@ -2117,10 +2123,18 @@ impl App {
 
     /// A post is gone (deleted, burned, or its time ran out): out of every list and cache. A burn-on-read message I had opened is announced.
     fn drop_post(&mut self, id: String, event_root: String) {
-        if self.burns.remove(&id).is_some() {
-            let channel = self.posts.iter().find(|p| p.id == id).map(|p| p.channel_id.clone()).or_else(|| self.current.clone()).unwrap_or_default();
-            self.announce_flip = !self.announce_flip;
-            self.announce = (channel, format!("Message burned{}", if self.announce_flip { "\u{200b}" } else { "" }));
+        let gone = self.posts.iter().chain(self.thread.iter().flat_map(|t| t.posts.iter())).find(|p| p.id == id).cloned();
+        let was_open = self.burns.remove(&id).is_some();
+        if let Some(p) = gone.filter(priority::is_burn) {
+            if self.burned.len() > 5000 {
+                self.burned.clear();
+            }
+            self.burned.insert(id.clone());
+            if was_open {
+                self.announce_flip = !self.announce_flip;
+                self.announce = (p.channel_id.clone(), format!("Message burned{}", if self.announce_flip { "\u{200b}" } else { "" }));
+            }
+            self.scrub_burn(&p);
         }
         // Our own delete and its live echo both arrive: the second one must change nothing (not lower the reply count again).
         let first_time = self.deleted.insert(id.clone());
@@ -2158,21 +2172,91 @@ impl App {
 
     /// Messages whose time ran out are dropped, and a repaint is asked for the next one.
     fn sweep_burns(&mut self, ctx: &egui::Context) {
-        let now = std::time::Instant::now();
-        let gone: Vec<String> = self.burns.iter().filter(|(_, d)| **d <= now).map(|(k, _)| k.clone()).collect();
+        let gone: Vec<String> = self.burns.iter().filter(|(_, d)| d.left_ms() <= 0).map(|(k, _)| k.clone()).collect();
         for id in gone {
             self.drop_post(id, String::new());
         }
-        if let Some(next) = self.burns.values().min() {
-            ctx.request_repaint_after(next.saturating_duration_since(now));
+        if let Some(next) = self.burns.values().map(priority::Deadline::left_ms).min() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(next.unsigned_abs().min(1000)));
+        }
+    }
+
+    /// Start the clock of a message I opened. False (and nothing shown) when too many are open: expired ones are cleared first.
+    fn start_burn(&mut self, id: &str, left_ms: i64) -> bool {
+        if self.burns.len() >= 500 {
+            self.burns.retain(|_, d| d.left_ms() > 0);
+        }
+        if self.burns.len() >= 500 {
+            self.status = "Too many burn-on-read messages are open: wait for some to burn.".into();
+            return false;
+        }
+        self.burns.insert(id.to_string(), priority::Deadline::after_ms(left_ms));
+        true
+    }
+
+    /// One request per post and kind at a time (a lost answer frees the button after 30 s).
+    fn begin_act(&mut self, post: &str, what: &'static str) -> bool {
+        let now = std::time::Instant::now();
+        let key = (post.to_string(), what);
+        if self.act_busy.get(&key).is_some_and(|t| now.duration_since(*t) < std::time::Duration::from_secs(30)) {
+            return false;
+        }
+        self.act_busy.insert(key, now);
+        true
+    }
+
+    /// Everything the screen keeps about a burn-on-read post that is gone: the Markdown and link caches, its pictures and previews, and
+    /// the picture viewer and video player when they show one of its files.
+    fn scrub_burn(&mut self, p: &Post) {
+        *self.md.borrow_mut() = Default::default();
+        self.prepared.borrow_mut().clear();
+        self.guard.borrow_mut().clear();
+        for f in &p.metadata.files {
+            self.files.remove(&f.id);
+            self.file_last_drawn.remove(&f.id);
+            self.video_len.remove(&f.id);
+            self.seen_files.borrow_mut().retain(|x| *x != f.id);
+            self.want_files.borrow_mut().retain(|(x, _)| *x != f.id);
+            if self.viewer.as_ref().is_some_and(|v| v.id == f.id) {
+                self.viewer = None;
+            }
+            if self.player.as_ref().is_some_and(|pl| pl.file_id() == f.id) {
+                self.player = None;
+            }
+        }
+        for e in &p.metadata.embeds {
+            let urls: Vec<&String> = match e {
+                embeds::Embed::Card { url, image, .. } => url.iter().chain(image.iter().map(|i| &i.0)).collect(),
+                embeds::Embed::Image { url, .. } => vec![url],
+                embeds::Embed::Quote { .. } => vec![],
+            };
+            for u in urls {
+                embeds::forget(u, &mut self.files, &mut self.preview_ok.borrow_mut());
+            }
+        }
+        self.row_heights.remove(&p.id);
+    }
+
+    /// Every received post passes here once: a burn-on-read post of someone else loses its text and files unless it is open here, and
+    /// one that burned this session is not listed again (see `priority::seal_if_burn`).
+    fn seal_event(&self, e: &mut Evt) {
+        let me = self.my_id().to_string();
+        let list = |v: &mut Vec<Post>| {
+            v.retain(|p| !self.burned.contains(&p.id));
+            v.iter_mut().for_each(|p| priority::seal_if_burn(p, &me, &self.burns));
+        };
+        match e {
+            Evt::Posts(_, v) | Evt::Older(_, _, v) => list(v),
+            Evt::ThreadPosts(_, _, f) => list(&mut f.posts),
+            Evt::Posted(p, _) | Evt::PostedLive(p, _) | Evt::PostEdited(p) => priority::seal_if_burn(p, &me, &self.burns),
+            Evt::Resolved { result: Ok(p), .. } => priority::seal_if_burn(p, &me, &self.burns),
+            Evt::SearchResults { result: Ok((v, _)), .. } | Evt::PinnedList { result: Ok(v), .. } | Evt::SavedList { result: Ok(v), .. } => list(v),
+            _ => {}
         }
     }
 
     /// A new post arrived live (or as the echo of our own send). `channel_type` is only known for live posts.
-    fn on_posted(&mut self, mut p: Post, channel_type: Option<String>) {
-        if priority::is_burn(&p) && p.user_id != self.my_id() {
-            (p.message, p.metadata.files) = Default::default(); // sealed: no text is kept, whatever the server sent
-        }
+    fn on_posted(&mut self, p: Post, channel_type: Option<String>) {
         if let Some(list) = self.typing.get_mut(&p.channel_id) {
             list.retain(|(u, _)| *u != p.user_id); // a message ends "is typing"
             if list.is_empty() {
@@ -2352,7 +2436,8 @@ impl App {
     fn drain(&mut self) {
         self.drain_attach();
         self.pump_uploads();
-        while let Ok(e) = self.rx.try_recv() {
+        while let Ok(mut e) = self.rx.try_recv() {
+            self.seal_event(&mut e);
             // Late events from a session that was just signed out must not repopulate the UI.
             // Late events of a session that was signed out, and of a sign-in the user gave up on or replaced, are dropped.
             if !self.gate.admit(self.logged_in, ev_kind(&e)) {
@@ -2412,8 +2497,8 @@ impl App {
                         self.status = format!("Could not {what} {}: {error}", boot_host(&url));
                     }
                 }
-                Evt::SendFailed { channel, root, msg, files, error } => {
-                    if root.is_empty() && let Some(o) = self.in_flight_opts.remove(&channel) {
+                Evt::SendFailed { channel, root, msg, files, error, send_id } => {
+                    if let Some((_, o)) = self.in_flight_opts.remove(&send_id) {
                         if self.current.as_deref() == Some(&channel) && !self.send_opts.is_set() {
                             self.send_opts = o;
                         } else {
@@ -2639,17 +2724,17 @@ impl App {
                     }
                 }
                 Evt::Caps(c) => self.caps = c,
-                Evt::ActDone(id) => {
-                    self.act_busy.remove(&id);
+                Evt::ActDone(id, what) => {
+                    self.act_busy.remove(&(id, what));
                 }
                 Evt::Revealed(p, server_now) => {
-                    // the time left is the server's `expire_at` against the server's own clock, kept as a local deadline (and never more than
-                    // the configured duration); the clock of this computer plays no part
+                    // the time left is the server's `expire_at` against the server's own clock, kept as a deadline (and never more than
+                    // the configured duration); only for a post that is still here and not burned already
+                    let here = self.posts.iter().chain(self.thread.iter().flat_map(|t| t.posts.iter())).any(|x| x.id == p.id);
                     let left = priority::remaining_ms(p.metadata.expire_at, server_now, i64::from(self.caps.burn_secs) * 1000);
-                    if self.burns.len() < 500 {
-                        self.burns.insert(p.id.clone(), std::time::Instant::now() + std::time::Duration::from_millis(left.unsigned_abs()));
+                    if here && !self.burned.contains(&p.id) && self.start_burn(&p.id, left) {
+                        self.on_edited(*p);
                     }
-                    self.on_edited(*p);
                 }
                 Evt::Notice(text) => self.status = text,
                 Evt::AckChanged(add, a) => {
@@ -2855,8 +2940,8 @@ impl App {
                         a.thumb = Some(ctx.load_texture(format!("att-{uid}"), img, egui::TextureOptions::LINEAR));
                     }
                 }
-                Evt::Posted(p) => {
-                    self.in_flight_opts.remove(&p.channel_id);
+                Evt::Posted(p, send_id) => {
+                    self.in_flight_opts.remove(&send_id);
                     self.on_posted(p, None);
                 }
                 Evt::PostedLive(p, kind) => self.on_posted(p, Some(kind)),
@@ -3942,7 +4027,7 @@ impl App {
                             self.send_opts = o;
                         }
                     }
-                    let mut core = composer::Core { id, draft: &mut self.draft, atts: &mut self.attachments, hint: &hint, preview: self.preview[0], format_on: self.settings.format_bar, keep_keys, modal: any_modal || self.pickers > 0, focused, compact: false, env, send: self.caps.priority_or_burn().then_some((&self.caps, &mut self.send_opts)) };
+                    let mut core = composer::Core { id, draft: &mut self.draft, atts: &mut self.attachments, hint: &hint, preview: self.preview[0], format_on: self.settings.format_bar, keep_keys, modal: any_modal || self.pickers > 0, focused, compact: false, env, send: (self.caps.priority_or_burn() || self.send_opts.is_set()).then_some((&self.caps, &mut self.send_opts)) };
                     let shown = composer::show(ui, &mut core);
                     retry.extend(shown.retry);
                     let bar = shown.bar;
@@ -4023,6 +4108,10 @@ impl App {
             self.status = if gate == attach::Gate::Uploading { attach::STILL } else { attach::FAILED_FILE }.into();
         } else if send && !self.attachments.is_empty() && self.cmdst.is_command(&self.draft) {
             self.status = "A command cannot carry files. Remove the attachments first.".into();
+        } else if send && let Some(why) = self.send_opts.missing(&self.caps) {
+            self.status = why.into(); // nothing is sent, the text and the chips stay
+        } else if send && self.current.as_ref().is_some_and(|ch| self.in_flight_opts.values().any(|(c, o)| c == ch && o.burn)) {
+            self.status = "Wait for the burn-on-read message to be sent first.".into();
         } else if send && (!self.draft.trim().is_empty() || !self.attachments.is_empty())
             && let Some(ch) = self.current.clone() {
                 let msg = std::mem::take(&mut self.draft);
@@ -4032,14 +4121,13 @@ impl App {
                 if files.is_empty() && self.try_command(&ch, "", &msg) {
                     // sent as a command, not as a post
                 } else {
-                    let mut opts = std::mem::take(&mut self.send_opts);
-                    opts.limit(&self.caps);
+                    let opts = std::mem::take(&mut self.send_opts);
+                    self.next_send_id += 1;
+                    let send_id = self.next_send_id;
                     if opts.is_set() {
-                        self.in_flight_opts.insert(ch.clone(), opts.clone());
-                    } else {
-                        self.in_flight_opts.remove(&ch);
+                        self.in_flight_opts.insert(send_id, (ch.clone(), opts.clone()));
                     }
-                    self.cmd(Cmd::Send { channel: ch, root: String::new(), msg, files, opts });
+                    self.cmd(Cmd::Send { channel: ch, root: String::new(), msg, files, opts, send_id });
                 }
             }
 
@@ -4194,14 +4282,14 @@ impl App {
             if let Some(post) = a.pick_reaction {
                 self.picker = Some((PickFor::Reaction(post), String::new(), true));
             }
-            if let Some((post, add)) = a.ack && self.act_busy.insert(post.clone()) {
+            if let Some((post, add)) = a.ack && self.begin_act(&post, "ack") {
                 let me = self.my_id().to_string();
                 self.cmd(Cmd::Ack { me, post, add });
             }
-            if let Some(post) = a.reveal && self.act_busy.insert(post.clone()) {
+            if let Some(post) = a.reveal && self.begin_act(&post, "reveal") {
                 self.cmd(Cmd::Reveal(post));
             }
-            if let Some(post) = a.burn && self.act_busy.insert(post.clone()) {
+            if let Some(post) = a.burn && self.begin_act(&post, "burn") {
                 self.cmd(Cmd::Burn(post));
             }
             if let Some(post) = a.pin {
@@ -4257,7 +4345,7 @@ impl App {
             if files.is_empty() && self.try_command(&channel, &root, &msg) {
                 // sent as a command, not as a post
             } else {
-                self.cmd(Cmd::Send { channel, root, msg, files, opts: Default::default() });
+                self.cmd(Cmd::Send { channel, root, msg, files, opts: Default::default(), send_id: 0 });
             }
         }
         for id in ask {
@@ -4661,6 +4749,97 @@ mod tests {
         assert_eq!(pick_channel(None, &[]), None);
         assert_eq!(remembered_id("abc123"), "abc123");
         assert_eq!(remembered_id("../x"), "");
+    }
+
+    fn burn_app() -> App {
+        let mut app = App::new(egui::Context::default(), Default::default(), Some(demo::Run::for_scene("main")));
+        (app.me, app.channels) = (Some(demo::me()), demo::channels());
+        app.logged_in = true;
+        app
+    }
+
+    fn burn_post(id: &str, user: &str, text: &str) -> Post {
+        serde_json::from_value(serde_json::json!({"id": id, "user_id": user, "channel_id": "c-engineering", "message": text, "type": "burn_on_read", "metadata": {"files": [{"id": "f-1", "name": "a.png"}], "expire_at": 5}})).unwrap()
+    }
+
+    #[test]
+    fn a_burn_post_is_sealed_on_every_ingest_path_unless_it_is_open_here() {
+        let mut app = burn_app();
+        let mut evs = vec![
+            Evt::Posts("c".into(), vec![burn_post("a", "u-ann", "secret")]),
+            Evt::Older("c".into(), "b".into(), vec![burn_post("a", "u-ann", "secret")]),
+            Evt::PostedLive(burn_post("a", "u-ann", "secret"), "O".into()),
+            Evt::PostEdited(burn_post("a", "u-ann", "secret")),
+            Evt::SearchResults { team: "t".into(), terms: String::new(), all: false, page: 0, result: Ok((vec![burn_post("a", "u-ann", "secret")], false)) },
+            Evt::PinnedList { channel: "c".into(), result: Ok(vec![burn_post("a", "u-ann", "secret")]) },
+            Evt::SavedList { team: "t".into(), page: 0, result: Ok(vec![burn_post("a", "u-ann", "secret")]) },
+            Evt::ThreadPosts("r".into(), 1, crate::api::ThreadFetch { posts: vec![burn_post("a", "u-ann", "secret")], ..Default::default() }),
+        ];
+        let text = |e: &Evt| match e {
+            Evt::Posts(_, v) | Evt::Older(_, _, v) => (v[0].message.clone(), v[0].metadata.files.len()),
+            Evt::PostedLive(p, _) | Evt::PostEdited(p) => (p.message.clone(), p.metadata.files.len()),
+            Evt::SearchResults { result: Ok((v, _)), .. } | Evt::PinnedList { result: Ok(v), .. } | Evt::SavedList { result: Ok(v), .. } => (v[0].message.clone(), v[0].metadata.files.len()),
+            Evt::ThreadPosts(_, _, f) => (f.posts[0].message.clone(), f.posts[0].metadata.files.len()),
+            _ => unreachable!(),
+        };
+        for e in &mut evs {
+            app.seal_event(e);
+            assert_eq!(text(e), (String::new(), 0));
+        }
+        // open here: kept; burned this session: not listed again
+        app.burns.insert("a".into(), priority::Deadline::after_ms(60_000));
+        let mut e = Evt::Posts("c".into(), vec![burn_post("a", "u-ann", "secret")]);
+        app.seal_event(&mut e);
+        assert_eq!(text(&e).0, "secret");
+        app.burned.insert("a".into());
+        let mut e = Evt::Posts("c".into(), vec![burn_post("a", "u-ann", "secret")]);
+        app.seal_event(&mut e);
+        assert!(matches!(e, Evt::Posts(_, v) if v.is_empty()));
+    }
+
+    #[test]
+    fn dropping_a_burn_post_clears_the_viewer_the_player_and_the_caches() {
+        let mut app = burn_app();
+        app.burns.insert("a".into(), priority::Deadline::after_ms(60_000));
+        app.posts = vec![burn_post("a", "u-ann", "secret")];
+        let file = app.posts[0].metadata.files[0].clone();
+        app.viewer = Some(file.clone());
+        app.player = Some(player::Player::new(&file));
+        app.files.insert("f-1".into(), PicState::Missing);
+        app.prepared.borrow_mut().insert("a".into(), (String::new(), 0, String::new()));
+        app.drop_post("a".into(), String::new());
+        assert!(app.posts.is_empty() && app.viewer.is_none() && app.player.is_none());
+        assert!(!app.files.contains_key("f-1") && app.prepared.borrow().is_empty());
+        assert!(app.burned.contains("a") && !app.burns.contains_key("a"));
+        assert!(app.announce.1.starts_with("Message burned"));
+        // a second drop (the live echo) announces nothing new
+        app.announce = Default::default();
+        app.drop_post("a".into(), String::new());
+        assert!(app.announce.1.is_empty());
+    }
+
+    #[test]
+    fn each_failed_send_gets_back_its_own_settings() {
+        let mut app = burn_app();
+        app.current = Some("c-engineering".into());
+        let burn = priority::SendOpts { channel: "c-engineering".into(), burn: true, ..Default::default() };
+        let urgent = priority::SendOpts { channel: "c-engineering".into(), prio: priority::Prio { level: priority::Level::Urgent, ..Default::default() }, ..Default::default() };
+        app.in_flight_opts.insert(1, ("c-engineering".into(), burn.clone()));
+        app.in_flight_opts.insert(2, ("c-design".into(), urgent.clone()));
+        let fail = |id| Evt::SendFailed { channel: if id == 1 { "c-engineering" } else { "c-design" }.into(), root: String::new(), msg: "x".into(), files: vec![], error: "no".into(), send_id: id };
+        // the first failure goes back into the open box, the second (another channel) is parked for it
+        app.events.send(fail(2));
+        app.events.send(fail(1));
+        app.drain();
+        assert!(app.send_opts.burn);
+        assert_eq!(app.parked_opts.get("c-design"), Some(&urgent));
+        assert!(app.in_flight_opts.is_empty());
+        // a post answered for one send leaves the other alone
+        app.in_flight_opts.insert(3, ("c-engineering".into(), burn));
+        app.in_flight_opts.insert(4, ("c-engineering".into(), urgent));
+        app.events.send(Evt::Posted(burn_post("n", "u-tj", "x"), 3));
+        app.drain();
+        assert!(app.in_flight_opts.contains_key(&4) && !app.in_flight_opts.contains_key(&3));
     }
 
     /// Row and section menus stay shut under any window; a closed conversation leaves the categories' rows too, and a message opens it again.

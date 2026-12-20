@@ -414,21 +414,21 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
                 Ok(()) => out.send(Evt::AckChanged(add, priority::Ack { user_id: me, post_id: post.clone(), acknowledged_at: 0 })),
                 Err(e) => out.send(Evt::Notice(format!("Could not change your acknowledgement: {e}"))),
             }
-            out.send(Evt::ActDone(post));
+            out.send(Evt::ActDone(post, "ack"));
         }
         Cmd::Reveal(id) => {
             match c.reveal(&id) {
                 Ok((p, now)) => out.send(Evt::Revealed(Box::new(p), now)),
                 Err(e) => out.send(Evt::Notice(format!("Could not open the message: {e}"))),
             }
-            out.send(Evt::ActDone(id));
+            out.send(Evt::ActDone(id, "reveal"));
         }
         Cmd::Burn(id) => {
             match c.burn(&id) {
                 Ok(()) => out.send(Evt::PostDeleted(id.clone(), String::new())),
                 Err(e) => out.send(Evt::Notice(format!("Could not burn the message: {e}"))),
             }
-            out.send(Evt::ActDone(id));
+            out.send(Evt::ActDone(id, "burn"));
         }
         Cmd::DeletePost(id) => match c.delete_post(&id) {
             Ok(()) => out.send(Evt::PostDeleted(id, String::new())),
@@ -846,15 +846,15 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
         }
         // user-triggered and as slow as the integration behind it: in the pool, and a refusal gives the text back like a failed send
         Cmd::Command { team, channel, root, command } => {
-            bg(c, out, fail!(channel, root, command; |e| Evt::SendFailed { channel, root, msg: command, files: Vec::new(), error: e }), move |c, out| match c.execute_command(&team, &channel, &root, &command) {
+            bg(c, out, fail!(channel, root, command; |e| Evt::SendFailed { channel, root, msg: command, files: Vec::new(), error: e, send_id: 0 }), move |c, out| match c.execute_command(&team, &channel, &root, &command) {
                 Ok(v) => out.send(Evt::CommandDone(team, channel, commands::trigger_of(&command).unwrap_or_default(), commands::outcome(&v))),
-                Err(e) => out.send(Evt::SendFailed { channel, root, msg: command, files: Vec::new(), error: e.to_string() }),
+                Err(e) => out.send(Evt::SendFailed { channel, root, msg: command, files: Vec::new(), error: e.to_string(), send_id: 0 }),
             });
         }
         Cmd::Posts(ch) => out.send(Evt::Posts(ch.clone(), c.posts(&ch)?)),
-        Cmd::Send { channel, root, msg, files, opts } => match c.send(&channel, &root, &msg, &attach::ids(&files), &opts) {
-            Ok(p) => out.send(Evt::Posted(p)),
-            Err(e) => out.send(Evt::SendFailed { channel, root, msg, files, error: e.to_string() }),
+        Cmd::Send { channel, root, msg, files, opts, send_id } => match c.send(&channel, &root, &msg, &attach::ids(&files), &opts) {
+            Ok(p) => out.send(Evt::Posted(p, send_id)),
+            Err(e) => out.send(Evt::SendFailed { channel, root, msg, files, error: e.to_string(), send_id }),
         },
         // slow (a file can be 50 MB): its own thread, so the worker keeps serving everything else (and sign-out). The answer is always sent,
         // even when the thread panics.
