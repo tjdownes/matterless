@@ -6,6 +6,7 @@ mod api;
 mod channels;
 mod details;
 mod audio;
+mod commands;
 mod complete;
 mod emoji;
 mod favorites;
@@ -114,6 +115,10 @@ enum Cmd {
     Patch { id: String, win: u64, body: serde_json::Value },
     AddMember { channel: String, win: u64, user: Me },
     RemoveMember { channel: String, win: u64, user: Me },
+    /// The slash commands of a team (best effort).
+    CommandList(String),
+    /// Run a slash command typed in a channel or a thread (`root` is "" in a channel).
+    Command { team: String, channel: String, root: String, command: String },
 }
 
 enum Evt {
@@ -201,6 +206,11 @@ enum Evt {
     ProfileDmFailed { id: String, error: String },
     /// My own profile save ended (the updated user or the server's reason).
     MyProfile(Result<Me, String>),
+    CommandList(String, Vec<commands::Command>),
+    /// A command ran: (team, channel, its trigger, what the server answered).
+    CommandDone(String, String, String, commands::Outcome),
+    /// The server wants to show a dialog.
+    Dialog,
     Posts(String, Vec<Post>),
     Posted(Post),
     /// A post from the live connection, with its channel type.
@@ -418,6 +428,7 @@ fn start_inner(c: Client, pat: bool, sess: &mut Option<Session>, out: &Out) -> R
                 WsEvent::Status(u, s) => o2.send(Evt::Statuses(vec![(u, s)])),
                 WsEvent::Unread(c, at) => o2.send(Evt::UnreadAt(c, at)),
                 WsEvent::Typing(c, u) => o2.send(Evt::Typing(c, u, std::time::Instant::now())),
+                WsEvent::Dialog => o2.send(Evt::Dialog),
                 WsEvent::Reconnected => o2.send(Evt::Resync),
                 WsEvent::AuthFailed => o2.send(Evt::SessionEnded),
                 WsEvent::Connected => o2.send(Evt::Live(true)),
@@ -677,6 +688,23 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
             thread::spawn(move || {
                 let error = c.remove_channel_member(&channel, &user.id).err().map(|e| e.to_string());
                 out.send(Evt::MemberDone { channel, win, user, add: false, error });
+            });
+        }
+        Cmd::CommandList(team) => {
+            // best effort, on its own thread: without the list the built-in commands still work
+            let (c, out) = (c.clone(), out.clone());
+            thread::spawn(move || {
+                if let Ok(v) = c.commands(&team) {
+                    out.send(Evt::CommandList(team, commands::parse_list(&v)));
+                }
+            });
+        }
+        // user-triggered and as slow as the integration behind it: its own thread, and a refusal gives the text back like a failed send
+        Cmd::Command { team, channel, root, command } => {
+            let (c, out) = (c.clone(), out.clone());
+            thread::spawn(move || match c.execute_command(&team, &channel, &root, &command) {
+                Ok(v) => out.send(Evt::CommandDone(team, channel, commands::trigger_of(&command).unwrap_or_default(), commands::outcome(&v))),
+                Err(e) => out.send(Evt::SendFailed { channel, root, msg: command, files: Vec::new(), error: e.to_string() }),
             });
         }
         Cmd::Posts(ch) => out.send(Evt::Posts(ch.clone(), c.posts(&ch)?)),
@@ -1757,6 +1785,8 @@ struct App {
     /// Autocomplete in the message box: the open suggestion list, and a word the user dismissed with Esc.
     comp: Option<Comp>,
     comp_dismissed: Option<complete::Token>,
+    /// Slash commands of this team and the answer of the last one (spec 033).
+    cmdst: commands::State,
     uploading: usize,
     reactions_in_flight: ReactionTracker,
     /// The text of messages with an edit in flight, to put back if the server refuses.
@@ -1912,6 +1942,7 @@ impl App {
             typing_sent: (String::new(), -100.0),
             comp: None,
             comp_dismissed: None,
+            cmdst: Default::default(),
             uploading: 0,
             reactions_in_flight: ReactionTracker::default(),
             edit_backup: HashMap::new(),
@@ -2001,6 +2032,7 @@ impl App {
         self.attachments.clear();
         self.attach_stash.clear();
         self.typing.clear();
+        self.cmdst = Default::default();
         self.presence.clear();
         self.presence_asked = -1000.0;
         self.recent.clear();
@@ -2315,6 +2347,7 @@ impl App {
         self.posts.clear();
         self.unread_state.reset(false);
         self.cmd(Cmd::Channels(self.teams[i].id.clone()));
+        self.load_commands();
     }
 
     fn open_thread(&mut self, root: String) {
@@ -2869,7 +2902,11 @@ impl App {
                         }
                     }
                     self.channels = c;
+                    self.after_channels();
                 }
+                Evt::CommandList(team, list) => self.on_command_list(team, list),
+                Evt::CommandDone(team, channel, trigger, out) => self.on_command_done(team, channel, trigger, out),
+                Evt::Dialog if self.logged_in => self.status = "The server asked for a dialog, which this app does not support yet.".into(),
                 Evt::Posts(ch, p) if self.current.as_deref() == Some(&ch) => {
                     // The server's reply_count already includes the replies it sent us; don't count them again when they echo live.
                     self.counted_replies.extend(p.iter().filter(|x| !x.root_id.is_empty()).map(|x| x.id.clone()));
@@ -3096,6 +3133,9 @@ impl eframe::App for App {
         self.main_ui(ui);
         for l in permalink::take_links(ui.ctx(), &self.server) {
             self.open_link(l); // links into this server open here, before the filter below sees them
+        }
+        if let Some(u) = self.cmdst.open.take() {
+            ui.ctx().open_url(egui::OpenUrl::new_tab(u)); // a command's answer pointed at a web page (https, checked); the filter below sees it too
         }
         markdown::filter_open_url(ui.ctx()); // message links may only open web pages
     }
@@ -3469,6 +3509,7 @@ impl App {
             if !who.is_empty() {
                 ui.ctx().request_repaint_after(std::time::Duration::from_secs(1)); // so the line goes away by itself
             }
+            self.notice_ui(ui);
             let mut accept: Option<usize> = None;
             if !any_modal && let Some(c) = self.comp.as_ref() {
                 for (n, (_, label)) in c.items.iter().enumerate() {
@@ -3574,7 +3615,11 @@ impl App {
                                 None => {
                                     let people: Vec<&str> = self.names.values().map(String::as_str).collect();
                                     let specials = self.current.as_deref().and_then(|id| self.channels.iter().find(|c| c.id == id)).is_some_and(|c| matches!(c.kind.as_str(), "O" | "P"));
-                                    let items = complete::suggest(t.kind, &t.prefix, &people, specials, 6);
+                                    let items = match t.kind {
+                                        complete::Kind::Command => self.cmdst.suggest(&t.prefix),
+                                        complete::Kind::Channel => self.channel_items(&t.prefix),
+                                        _ => complete::suggest(t.kind, &t.prefix, &people, specials, 6),
+                                    };
                                     (!items.is_empty()).then_some(Comp { token: t, cursor: c, items, sel: 0 })
                                 }
                             },
@@ -3598,16 +3643,22 @@ impl App {
         }
         if send && !self.attachments.is_empty() && self.uploading > 0 {
             self.status = "Still uploading the last files. Wait for it to finish.".into();
+        } else if send && !self.attachments.is_empty() && self.cmdst.is_command(&self.draft) {
+            self.status = "A command cannot carry files. Remove the attachments first.".into();
         } else if send && (!self.draft.trim().is_empty() || !self.attachments.is_empty())
             && let Some(ch) = self.current.clone() {
                 let msg = std::mem::take(&mut self.draft);
                 let files: Vec<_> = std::mem::take(&mut self.attachments).into_iter().map(|a| a.0).collect();
                 self.status.clear();
+                if files.is_empty() && self.try_command(&ch, "", &msg) {
+                    // sent as a command, not as a post
+                } else {
                 if !files.is_empty() {
                     self.uploading += 1;
                     self.status = format!("Uploading {} file(s)… the message appears when they are done.", files.len());
                 }
                 self.cmd(Cmd::Send { channel: ch, root: String::new(), msg, files });
+                }
             }
 
         egui::CentralPanel::default().frame(egui::Frame::new().fill(GROUND).inner_margin(Margin::symmetric(24, 12))).show(ui, |ui| {
@@ -3750,7 +3801,9 @@ impl App {
         }
         if let Some((channel, root, msg)) = reply {
             self.status.clear();
-            self.cmd(Cmd::Send { channel, root, msg, files: Vec::new() });
+            if !self.try_command(&channel, &root, &msg) {
+                self.cmd(Cmd::Send { channel, root, msg, files: Vec::new() });
+            }
         }
         for id in ask {
             self.lookup(&id);
