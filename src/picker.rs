@@ -33,6 +33,7 @@ impl App {
             self.cmd(Cmd::CustomEmoji); // the list failed earlier: try again now that someone looks at it
         }
         let screen = ui.ctx().content_rect().size();
+        let now = ui.input(|i| i.time);
         let custom = &self.custom;
         let recent: Vec<&'static emoji::Emoji> = self.recent.iter().filter_map(|(n, _)| emoji::lookup(n)).take(RECENT_SHOWN).collect();
         let resp = egui::Modal::new(ui.make_persistent_id("emoji_picker"))
@@ -141,7 +142,7 @@ impl App {
                             Row::Custom(list) => {
                                 ui.horizontal(|ui| {
                                     for e in list {
-                                        let tex = custom.texture(&e.name); // asks for the picture the first time this row is in view
+                                        let tex = custom.texture_at(&e.name, now, true); // asks for the picture the first time this row is in view
                                         let hit = cell(
                                             ui,
                                             |p, c| match tex {
