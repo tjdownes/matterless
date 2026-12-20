@@ -133,7 +133,10 @@ pub fn save_file(dir: &Path, make_dir: bool, raw_name: &str, fill: impl FnOnce(&
         match create_new(&dest) {
             Ok(_) => {
                 return match std::fs::rename(&tmp, &dest) {
-                    Ok(()) => Ok(dest),
+                    Ok(()) => {
+                        quarantine(&dest);
+                        Ok(dest)
+                    }
                     Err(e) => {
                         let _ = std::fs::remove_file(&tmp);
                         let _ = std::fs::remove_file(&dest);
@@ -150,6 +153,20 @@ pub fn save_file(dir: &Path, make_dir: bool, raw_name: &str, fill: impl FnOnce(&
     }
     let _ = std::fs::remove_file(&tmp);
     Err(io::Error::other("too many files with that name"))
+}
+
+/// The value of the macOS quarantine attribute: `flags;hex unix time;app;` (flag 0081: downloaded, user approval needed).
+pub fn quarantine_value(unix_secs: u64) -> String {
+    format!("0081;{unix_secs:x};Matterless;")
+}
+
+/// Mark a saved file as downloaded from the internet, so macOS Gatekeeper checks it before it runs (best effort: a failure is ignored).
+/// Only on macOS. The program is called by its absolute path and the file name is a separate argument.
+fn quarantine(path: &Path) {
+    if cfg!(target_os = "macos") {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        let _ = std::process::Command::new("/usr/bin/xattr").arg("-w").arg("com.apple.quarantine").arg(quarantine_value(now)).arg(path).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status();
+    }
 }
 
 /// Where "Save" puts files.
@@ -631,6 +648,12 @@ mod tests {
         let d = std::env::temp_dir().join(format!("matterless-test-{}-{:?}", std::process::id(), std::thread::current().id()));
         let _ = std::fs::remove_dir_all(&d);
         d
+    }
+
+    #[test]
+    fn the_quarantine_value_has_the_macos_format() {
+        assert_eq!(quarantine_value(0x6586_1234), "0081;65861234;Matterless;");
+        assert_eq!(quarantine_value(255), "0081;ff;Matterless;");
     }
 
     #[test]

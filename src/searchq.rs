@@ -248,6 +248,11 @@ pub fn claim_recent(list: &mut Vec<String>, saved_owner: &mut String, owner: &st
     changed
 }
 
+/// What goes into the config file: the list and its owner, or nothing when drafts are not kept (the list then lives in memory only).
+pub fn persisted(keep: bool, list: &[String], owner: &str) -> (Vec<String>, String) {
+    if keep { (list.to_vec(), owner.to_string()) } else { (Vec::new(), String::new()) }
+}
+
 /// A list read from the config file, made safe: control characters dropped, cut, no empties or duplicates, bounded.
 pub fn clean_recent(list: Vec<String>) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
@@ -402,6 +407,13 @@ mod tests {
         push_recent(&mut l, &"é".repeat(400));
         assert_eq!(l[0].chars().count(), MAX_QUERY);
         assert_eq!(l.len(), MAX_RECENT);
+    }
+
+    #[test]
+    fn recent_searches_are_written_only_when_drafts_are_kept() {
+        let l = vec!["a".to_string()];
+        assert_eq!(persisted(true, &l, "s|u"), (l.clone(), "s|u".to_string()));
+        assert_eq!(persisted(false, &l, "s|u"), (Vec::new(), String::new()));
     }
 
     #[test]
