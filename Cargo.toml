@@ -39,6 +39,9 @@ rfd = "0.18"
 # only the color-emoji test uses it directly (eframe brings it in for the app itself)
 egui_system_font_provider = "0.38"
 
+[target.'cfg(unix)'.dependencies]
+libc = "0.2" # O_NONBLOCK / O_NOFOLLOW for the upload reader (src/attach.rs): the values differ by platform and CPU. Already in the tree (MIT or Apache-2.0).
+
 [target.'cfg(target_os = "macos")'.dependencies]
 # Files copied in Finder (src/attach.rs). Already in the tree through egui-winit (MIT or Apache-2.0).
 arboard = { version = "3.7", default-features = false }

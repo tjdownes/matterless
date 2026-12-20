@@ -170,9 +170,9 @@ pub fn read_file(p: &Path) -> Result<Vec<u8>, String> {
     #[cfg(unix)]
     {
         // never wait for a writer if the path was swapped for a named pipe since it was checked, and never follow a link it was swapped for
-        // (the kind is checked on the open file). The flag values are the platform's; `libc` is not a direct dependency.
+        // (the kind is checked on the open file).
         use std::os::unix::fs::OpenOptionsExt;
-        o.custom_flags(if cfg!(target_os = "linux") { 0o4000 | 0o400000 } else { 0x4 | 0x100 }); // O_NONBLOCK | O_NOFOLLOW
+        o.custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW);
     }
     let f = o.open(p).map_err(|e| format!("cannot read {}: {e}", upload_name(p)))?;
     let meta = f.metadata().map_err(|e| e.to_string())?;
