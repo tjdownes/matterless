@@ -18,6 +18,11 @@ Owner request: use transitions wherever possible so moving between screens and s
 | Hover highlights of egui widgets | egui hover fade | 160 ms |
 | Category fold / unfold | the arrow turns | 160 ms |
 
+## Notes
+- The native YouTube webview is a separate OS view and ignores fades.
+- `enter` requests repaints only while t < 1. Channel fade key = channel + whether posts are loaded, so it replays when the first posts arrive. Thread fade state is cleared on close so reopening fades again.
+- icons.rs tooltip-delay trick (global_style_mut twice per hovered frame) left as is.
+
 ## Not done (follow-up)
 Dialog 8 px rise and backdrop fade, category height fold, composer growth, attachment cards, autocomplete, toasts, new-message fade, reaction chips, scroll-to-bottom smoothing, thread slide (a width animation re-lays out the message list each frame), splash -> main (no `Boot` state in `next` yet; the screen fade covers login/main).
 
