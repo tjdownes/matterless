@@ -155,6 +155,9 @@ pub struct Palette {
     pub accent: Color32,
     pub on_accent: Color32,
     pub danger: Color32,
+    /// Fill of a mention badge and of a destructive button, and the text on it (white on this red is 5.4:1).
+    pub badge_bg: Color32,
+    pub on_badge: Color32,
     pub error: Color32,
     /// Quieter error text (a failed load), and the notification dialog's.
     pub error_soft: Color32,
@@ -188,6 +191,8 @@ pub static DARK: Palette = Palette {
     accent: rgb(0x3f, 0xd0, 0xb4),
     on_accent: rgb(0x06, 0x24, 0x1e),
     danger: rgb(0xe5, 0x73, 0x73),
+    badge_bg: rgb(0xc0, 0x39, 0x2b),
+    on_badge: rgb(0xff, 0xff, 0xff),
     error: rgb(0xff, 0x8f, 0x8f),
     error_soft: rgb(0xe0, 0x6c, 0x6c),
     error_dialog: rgb(0xe0, 0x6c, 0x5f),
@@ -214,6 +219,8 @@ pub static LIGHT: Palette = Palette {
     accent: rgb(0x0a, 0x7d, 0x69),
     on_accent: rgb(0xff, 0xff, 0xff),
     danger: rgb(0xc6, 0x28, 0x28),
+    badge_bg: rgb(0xc0, 0x39, 0x2b),
+    on_badge: rgb(0xff, 0xff, 0xff),
     error: rgb(0xb3, 0x26, 0x1e),
     error_soft: rgb(0xb3, 0x26, 0x1e),
     error_dialog: rgb(0xb3, 0x26, 0x1e),
