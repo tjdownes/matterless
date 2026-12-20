@@ -4,6 +4,9 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+### Changed (link previews without an image proxy)
+- After signing in the app asks the server whether it has an image proxy (`HasImageProxy`, the same setting the official web app reads). When it has none (the proxy address then answers "cannot be parsed"), link preview pictures load straight from their sites, as the official client does: no "Load preview image" click, and each site sees your address. Public `https` hosts only, same size and format limits. A server with a proxy is unchanged: pictures go through it and a direct load needs your click.
+
 ### Changed (YouTube cards)
 - The YouTube card shows its thumbnail through your server's image proxy and, if the proxy cannot give it (some servers answer "cannot be parsed"), straight from `i.ytimg.com`, which then sees your address. Only YouTube cards do this by themselves. The failure message under the card is gone (a missing picture is just the dark box), and the "Playing…" label stays inside the video.
 

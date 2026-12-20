@@ -29,3 +29,7 @@ Under a message with links the server has already fetched, a small card shows th
 
 ## Out of scope (deferred)
 Bot `message_attachment` cards (they live in `post.props`, not in metadata); a larger view of a preview picture; GIF/animated pictures; per-host "always load" setting; cache of preview pictures across restarts.
+
+## Update 2026-12-20 (owner)
+
+The owner's server has the image proxy switched off (`HasImageProxy` false in `/api/v4/config/client`), so the proxy address always answers 400 "cannot be parsed", while the official web app loads the pictures straight from the sites. The app reads that setting at sign-in and, when the proxy is off, loads card pictures directly (public https hosts, same limits), like the official client. With a proxy nothing changes.
