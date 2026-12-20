@@ -29,6 +29,10 @@ pub struct Limits {
 pub const AVATAR: Limits = Limits { max_bytes: 1 << 20, max_side: 2048, max_alloc: 32 << 20, out_side: 96, square: true };
 pub const PICTURE: Limits = Limits { max_bytes: 8 << 20, max_side: 4096, max_alloc: 96 << 20, out_side: 1024, square: false };
 
+/// Custom emoji: Mattermost keeps them at most 128 px; anything bigger than 512 px or 512 KB is refused, the rest is shrunk to 64 px.
+/// Only PNG and JPEG: an animated GIF is not decoded (the `gif` feature of `image` is off), so it stays `:name:`.
+pub const EMOJI: Limits = Limits { max_bytes: 512 << 10, max_side: 512, max_alloc: 16 << 20, out_side: 64, square: false };
+
 pub fn decode_avatar(bytes: &[u8]) -> Result<Rgba, String> {
     decode(bytes, &AVATAR)
 }
@@ -178,5 +182,17 @@ mod tests {
         cut.truncate(cut.len() / 2);
         assert!(decode_avatar(&cut).is_err()); // truncated
         assert!(decode_avatar(&vec![0x89; (AVATAR.max_bytes + 1) as usize]).is_err()); // too many bytes
+    }
+
+    #[test]
+    fn custom_emoji_are_small_png_or_jpeg_only() {
+        let ok = png(40, 20, ColorType::Rgba8, 7);
+        let e = decode(&ok, &EMOJI).unwrap();
+        assert_eq!((e.width, e.height), (40, 20)); // never enlarged
+        let big = decode(&png(200, 100, ColorType::Rgba8, 7), &EMOJI).unwrap();
+        assert_eq!((big.width, big.height), (64, 32)); // shrunk to 64, aspect kept
+        assert!(decode(&png(600, 10, ColorType::Rgba8, 7), &EMOJI).is_err()); // wider than 512
+        assert!(decode(b"GIF89a\x01\x00\x01\x00\x00\x00\x00;", &EMOJI).is_err()); // animated formats are not decoded
+        assert!(decode(&vec![0u8; (EMOJI.max_bytes + 1) as usize], &EMOJI).is_err());
     }
 }

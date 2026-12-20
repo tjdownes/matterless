@@ -87,6 +87,17 @@ pub fn suggest(kind: Kind, prefix: &str, people: &[&str], specials: bool, max: u
     names
 }
 
+/// Standard and custom emoji suggestions in one list: names that start with `prefix` first (standard before custom), then the others.
+pub fn merge_emoji(standard: Vec<(String, String)>, custom: Vec<(String, String)>, prefix: &str, max: usize) -> Vec<(String, String)> {
+    let p = prefix.to_lowercase();
+    let mut all: Vec<(String, String)> = standard.into_iter().chain(custom).collect();
+    all.sort_by_key(|i| !i.0.trim().trim_matches(':').to_lowercase().starts_with(&p)); // stable: the order inside each group stays
+    let mut seen = std::collections::HashSet::new();
+    all.retain(|i| seen.insert(i.0.clone()));
+    all.truncate(max);
+    all
+}
+
 /// Up to `max` channels for `~prefix` from (URL name, display name) pairs: (text to insert, label). Prefix matches (of either name) first.
 pub fn suggest_channels(prefix: &str, channels: &[(String, String)], max: usize) -> Vec<(String, String)> {
     let p = prefix.to_lowercase();
@@ -204,6 +215,15 @@ mod tests {
         assert_eq!(suggest_commands("", &c, 2).len(), 2);
         assert_eq!(suggest_commands("away", &c, 8)[0].1, "/away  -  Set away");
         assert!(suggest(Kind::Command, "s", &[], true, 5).is_empty());
+    }
+
+    #[test]
+    fn merges_custom_emoji_into_the_suggestions() {
+        let it = |n: &str| (format!(":{n}: "), n.to_string());
+        let m = merge_emoji(vec![it("grin"), it("pa_x")], vec![it("party"), it("PAx"), it("grin")], "pa", 3);
+        assert_eq!(m.iter().map(|x| x.1.as_str()).collect::<Vec<_>>(), ["pa_x", "party", "PAx"]); // prefix matches first, standard before custom, capped
+        assert_eq!(merge_emoji(vec![], vec![it("a")], "a", 5).len(), 1);
+        assert!(merge_emoji(vec![], vec![], "a", 5).is_empty());
     }
 
     #[test]
