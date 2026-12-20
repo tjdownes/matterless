@@ -332,6 +332,40 @@ pub fn show(title: String, body: String, sound: bool, on_click: impl FnOnce() + 
     let _ = tx.send((title, body, sound, Box::new(on_click)));
 }
 
+static DELIVERY_FAILED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+static REPAINT: std::sync::OnceLock<eframe::egui::Context> = std::sync::OnceLock::new();
+
+/// Lets the delivery threads wake the UI when the failure flag flips.
+pub fn set_repaint(ctx: &eframe::egui::Context) {
+    let _ = REPAINT.set(ctx.clone());
+}
+
+/// Forget an old failure (alerts were switched on again: the next delivery decides afresh).
+pub fn clear_failed() {
+    DELIVERY_FAILED.store(false, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Remember whether the last delivery worked (the system refused it, e.g. notifications are blocked for the app).
+fn seen<T, E>(r: Result<T, E>) -> Option<T> {
+    if DELIVERY_FAILED.swap(r.is_err(), std::sync::atomic::Ordering::Relaxed) != r.is_err()
+        && let Some(c) = REPAINT.get()
+    {
+        c.request_repaint(); // the hint appears or clears at once
+    }
+    r.ok()
+}
+
+/// True when the last notification could not be delivered.
+pub fn delivery_failed() -> bool {
+    DELIVERY_FAILED.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// The hint under the Alerts switch: only while alerts are on and the last delivery failed.
+pub fn show_blocked_hint(alerts_on: bool, failed: bool) -> bool {
+    alerts_on && failed
+}
+
 const MAX_WAITERS: usize = 8;
 /// A click-wait older than this stops counting against the cap (macOS may never return from it for an ignored banner).
 const SLOT_TTL: std::time::Duration = std::time::Duration::from_secs(300);
@@ -376,13 +410,13 @@ fn deliver(title: String, body: String, sound: bool, on_click: OnClick) {
         claim_slot(slots, next, std::time::Instant::now(), MAX_WAITERS, SLOT_TTL)
     });
     let Some(id) = id else {
-        let _ = build(&title, &body, sound).show(); // the handle is dropped: sent without waiting
+        let _ = seen(build(&title, &body, sound).show()); // the handle is dropped: sent without waiting
         return;
     };
     let guard = Slot(id);
     let spawned = std::thread::Builder::new().name("notification-wait".into()).spawn(move || {
         let _guard = guard;
-        if let Ok(h) = build(&title, &body, sound).show() {
+        if let Some(h) = seen(build(&title, &body, sound).show()) {
             h.wait_for_action(|action| {
                 if action == "default" {
                     on_click();
@@ -396,7 +430,7 @@ fn deliver(title: String, body: String, sound: bool, on_click: OnClick) {
 
 #[cfg(not(target_os = "macos"))]
 fn deliver(title: String, body: String, sound: bool, _on_click: OnClick) {
-    let _ = build(&title, &body, sound).show();
+    let _ = seen(build(&title, &body, sound).show());
 }
 
 #[cfg(test)]
@@ -437,6 +471,15 @@ mod tests {
     }
 
     const NONE: ChannelProps = ChannelProps { desktop: Level::Default, mark_mentions_only: false, ignore: Ignore::Default };
+
+    #[test]
+    fn blocked_hint_needs_alerts_on_and_a_failed_delivery() {
+        assert!(show_blocked_hint(true, true));
+        assert!(!show_blocked_hint(false, true));
+        assert!(!show_blocked_hint(true, false));
+        assert!(seen::<(), ()>(Err(())).is_none() && delivery_failed());
+        assert!(seen::<(), ()>(Ok(())).is_some() && !delivery_failed());
+    }
 
     #[test]
     fn username_matches_as_a_whole_word_only() {
