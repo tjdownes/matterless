@@ -373,10 +373,19 @@ const FILE_EXTENSIONS: &[&str] = &[
 /// The host a visible link text names, when the text looks like an address: no spaces, a dotted host name with a letters-only ending
 /// (`google.com`, `www.example.org/page`, `https://x.example`) or an IP address.
 fn named_host(shown: &str) -> Option<String> {
-    let t = shown.trim();
-    if t.is_empty() || t.len() > 300 || t.chars().any(char::is_whitespace) {
+    let mut t = shown.trim();
+    if t.is_empty() || t.len() > 300 {
         return None;
     }
+    // "https://paypal.com now": a first word that carries a scheme is the address the reader sees; other text with spaces is a sentence
+    if let Some((first, _)) = t.split_once(char::is_whitespace) {
+        if !first.contains("://") {
+            return None;
+        }
+        t = first;
+    }
+    let defanged = t.get(..4).is_some_and(|p| p.eq_ignore_ascii_case("hxxp")).then(|| format!("http{}", &t[4..])); // "hxxps://bank.com" is how people write a link they mean to be read
+    let t = defanged.as_deref().unwrap_or(t);
     let u = url::Url::parse(&if t.contains("://") { t.to_string() } else { format!("https://{t}") }).ok()?;
     if !matches!(u.scheme(), "http" | "https") {
         return None;
@@ -398,9 +407,22 @@ fn named_host(shown: &str) -> Option<String> {
 }
 
 /// Does a link show an address (`shown`) that is a different site from where it goes (`dest`)?
-fn disguises(shown: &str, dest: &str) -> bool {
-    let (Some(named), Ok(to)) = (named_host(shown), url::Url::parse(dest)) else { return false };
-    matches!(to.scheme(), "http" | "https") && to.host_str().is_some_and(|h| h.trim_end_matches('.').trim_start_matches("www.") != named)
+pub fn disguises(shown: &str, dest: &str) -> bool {
+    let Ok(to) = url::Url::parse(dest) else { return false };
+    if !matches!(to.scheme(), "http" | "https") {
+        return false;
+    }
+    shows_login(shown) || named_host(shown).is_some_and(|named| to.host_str().is_some_and(|h| h.trim_end_matches('.').trim_start_matches("www.") != named))
+}
+
+/// Does the shown address carry a login (`https://paypal.com@evil.example`, also `%40` or a full-width `＠` for the `@`)? Only the part
+/// between `://` and the first `/`, `?` or `#` counts (`https://github.com/a@b` is a path). The URL parser takes what follows the `@` as
+/// the host, so the host comparison alone would call it honest; and an odd spelling may not parse at all.
+fn shows_login(shown: &str) -> bool {
+    let t = shown.split_whitespace().next().unwrap_or(""); // (no scheme: `me.name@example.com` is an e-mail address, not a login)
+    let Some((_, rest)) = t.split_once("://") else { return false };
+    let auth = rest.split(['/', '?', '#']).next().unwrap_or("").to_ascii_lowercase();
+    auth.contains(['@', '＠', '﹫']) || auth.contains("%40")
 }
 
 /// Take every request to open an `@user` link out of the frame's output and return the usernames (one click, one name).
@@ -833,6 +855,31 @@ mod tests {
             ctx.output_mut(|o| o.commands.push(eframe::egui::OutputCommand::OpenUrl(eframe::egui::OpenUrl::new_tab(dest))));
             assert!(take_disguised(&ctx, &watched, None).is_some(), "{dest}");
         }
+    }
+
+    #[test]
+    fn shown_text_with_a_login_or_a_second_word_is_still_checked() {
+        let bad = |shown: &str, dest: &str| assert!(disguises(shown, dest), "{shown} -> {dest}");
+        let ok = |shown: &str, dest: &str| assert!(!disguises(shown, dest), "{shown} -> {dest}");
+        bad("https://paypal.com@evil.com", "https://evil.com"); // same host after the @, but the reader sees paypal.com first
+        bad("https://paypal.com:x@evil.com/", "https://evil.com/");
+        bad("https://user:pw@evil.com", "https://evil.com");
+        bad("https://paypal.com%40evil.com", "https://evil.com"); // each spelling of the @
+        bad("https://paypal.com＠evil.com", "https://evil.com");
+        bad("https://paypal.com﹫evil.com/x", "https://evil.com");
+        bad("hxxps://paypal.com/login", "https://evil.example/");
+        bad("https://paypal.com /login", "https://evil.example/"); // whitespace inside the shown address
+        ok("https://github.com/a@b", "https://github.com/a@b"); // an @ in the path is not a login
+        bad("https://paypal.com now", "https://evil.example/"); // a second word does not hide the address
+        bad("HTTPS://PayPal.COM./login", "https://evil.example/"); // capitals and a trailing dot
+        bad("https://pаypal.com", "https://paypal.com"); // Cyrillic a: punycode differs from the destination
+        bad("https://xn--pypal-4ve.com", "https://paypal.com");
+        ok("HTTPS://PayPal.COM./login", "https://paypal.com/login"); // same site, however written
+        ok("https://bücher.example", "https://xn--bcher-kva.example/");
+        ok("https://www.paypal.com ", "https://paypal.com/");
+        ok("john.doe@example.com", "https://example.com/contact"); // an e-mail address is not a login
+        ok("see https://paypal.com for details", "https://evil.example/"); // a sentence, not an address
+        assert_eq!(disguised_links(&prep("[https://paypal.com@evil.com](https://evil.com)")).len(), 1);
     }
 
     #[test]
