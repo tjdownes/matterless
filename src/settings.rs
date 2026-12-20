@@ -674,7 +674,7 @@ pub fn shell_sized(host: &egui::Ui, id: &str, title: &str, want: egui::Vec2, bod
     // sized in the units of the default text size, so that changing Text size (egui's zoom) does not change the window
     let zoom = host.ctx().zoom_factor().max(0.5);
     let size = fit(want, host.ctx().content_rect().size() * zoom) / zoom;
-    let resp = egui::Modal::new(host.make_persistent_id(id))
+    let resp = crate::motion::modal(host.ctx(), host.make_persistent_id(id))
         .frame(egui::Frame::new().fill(p.panel).stroke(Stroke::new(1.0, p.border)).corner_radius(12).inner_margin(Margin::same(MARGIN as i8)))
         .show(host.ctx(), |ui| {
             // one size for every page: the content is made exactly this big, and the page scrolls inside it

@@ -396,7 +396,7 @@ impl App {
         let recent = self.cstat.recent.clone();
         let (mut save, mut pick, mut cancel) = (false, false, false);
         let picking = self.picker.is_some();
-        let resp = egui::Modal::new(ui.make_persistent_id("custom-status"))
+        let resp = crate::motion::modal(ui.ctx(), ui.make_persistent_id("custom-status"))
             .frame(egui::Frame::new().fill(pal().panel).stroke(Stroke::new(1.0, pal().border)).corner_radius(12).inner_margin(Margin::same(20)))
             .show(ui.ctx(), |ui| {
                 ui.set_width(380.0);

@@ -811,7 +811,7 @@ impl App {
         let Some(mut d) = self.cats.dialog.take() else { return };
         let mut decision = None;
         let mut problem: Option<&'static str> = None;
-        egui::Modal::new(ui.make_persistent_id("cat_dialog"))
+        crate::motion::modal(ui.ctx(), ui.make_persistent_id("cat_dialog"))
             .frame(egui::Frame::new().fill(pal().panel).stroke(Stroke::new(1.0, pal().border)).corner_radius(12).inner_margin(Margin::same(16)))
             .show(ui.ctx(), |ui| {
                 ui.set_width(320.0);
