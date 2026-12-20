@@ -474,9 +474,15 @@ impl Client {
 
     /// Posts matching `terms` in the team's channels I can see, newest first, at most 50. The server understands `from:`, `in:`, `on:`,
     /// `before:`, `after:`, quotes and `-` (exclude) itself.
-    pub fn search_posts(&self, team: &str, terms: &str) -> R<Vec<Post>> {
-        let l: PostList = self.post(&format!("/teams/{}/posts/search", safe_id(team)?), json!({"terms": terms, "is_or_search": false, "per_page": 50}))?;
-        Ok(newest_first(l))
+    pub fn search_posts(&self, team: Option<&str>, terms: &str, page: u32, include_deleted: bool) -> R<(Vec<Post>, bool)> {
+        // no team: the search across all my teams (newer servers); an older one answers with an error, which the window shows
+        let path = match team {
+            Some(t) => format!("/teams/{}/posts/search", safe_id(t)?),
+            None => "/posts/search".to_string(),
+        };
+        let l: PostList = self.post(&path, crate::searchq::request_body(terms, page, include_deleted))?;
+        let full = l.order.len() >= crate::searchq::PER_PAGE as usize;
+        Ok((newest_first(l), full))
     }
 
     /// Pin (`true`) or unpin one post. The server decides who may; a refusal carries its reason.

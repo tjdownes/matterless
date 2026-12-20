@@ -164,6 +164,7 @@ impl App {
             channel: self.channels.iter().find(|c| c.id == p.channel_id).map(|c| clean_name(&self.label(c))),
             when: when(p.create_at).map(|d| crate::settings::format_date_time(&d, self.settings.is_12h(&self.lang), true)).unwrap_or_default(),
             text: one_line(&p.message),
+            marks: Vec::new(),
             post_id: p.id,
             user_id: p.user_id,
         }
