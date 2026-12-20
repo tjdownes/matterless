@@ -56,8 +56,9 @@ fn unicode_prefix(s: &str) -> Option<(Piece, usize)> {
     let ends: Vec<usize> = s.char_indices().skip(1).map(|(i, _)| i).take(MAX_SEQ).chain((s.chars().count() <= MAX_SEQ).then_some(s.len())).collect();
     ends.iter().rev().find_map(|&end| {
         let seq = &s[..end];
-        let with_selector = format!("{seq}\u{FE0F}");
-        emojis::get(seq).or_else(|| emojis::get(&with_selector)).map(|e| (Piece::Glyph(e.as_str()), end))
+        // only the exact (fully qualified) form counts, so `©`, `™`, `↔` stay text; `❤` without its selector is the one common exception
+        let e = emojis::get(seq).filter(|e| e.as_str() == seq).or_else(|| (seq == "\u{2764}").then(|| emojis::get("\u{2764}\u{FE0F}")).flatten());
+        e.map(|e| (Piece::Glyph(e.as_str()), end))
     })
 }
 
@@ -73,7 +74,7 @@ pub fn draw(ui: &mut egui::Ui, pieces: &[Piece], custom: &crate::custom_emoji::S
                 Piece::Glyph(g) => {
                     ui.label(egui::RichText::new(*g).size(size));
                 }
-                Piece::Custom(name) => match custom.texture_at(name, now, ui.is_rect_visible(ui.max_rect())) {
+                Piece::Custom(name) => match custom.texture_at(name, now, ui.is_rect_visible(egui::Rect::from_min_size(ui.cursor().min, egui::vec2(size, size)))) {
                     Some(t) => {
                         let (w, h) = crate::media::fit_size(t.resolution()[0] as i64, t.resolution()[1] as i64, size * 1.4, size * 1.4);
                         ui.add(egui::Image::new((t.id(), egui::vec2(w, h))));
@@ -118,7 +119,7 @@ mod tests {
 
     #[test]
     fn anything_else_is_not_jumbo() {
-        for t in ["", "   \n", "hi", "hi 😀", "😀 hi", "😀 https://x.y", "😀`😀`", "@bob 😀", "1", "#", "*", "😀:", ":", "::", ":smile", "\u{200d}", "😀\u{200d}"] {
+        for t in ["", "   \n", "hi", "hi 😀", "😀 hi", "😀 https://x.y", "😀`😀`", "@bob 😀", "1", "#", "*", "😀:", ":", "::", ":smile", "\u{200d}", "😀\u{200d}", "©", "®", "™", "↔", "▶", "✔", "☺", "ℹ", "2024", "1\u{FE0F}", "😀\u{FE0F}", "😀 :zzq:", ":zzq: 😀"] {
             assert_eq!(count(t), None, "{t:?}");
         }
     }
