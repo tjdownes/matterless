@@ -4203,7 +4203,7 @@ impl App {
     /// Files chosen in the picker or made from a pasted picture arrive here (spec 058).
     fn drain_attach(&mut self) {
         while let Ok(d) = self.attach_rx.try_recv() {
-            if !d.ours && d.epoch == self.attach_gen {
+            if d.picker && d.epoch == self.attach_gen {
                 self.pickers = self.pickers.saturating_sub(1);
             }
             let paths = match d.result {
@@ -5476,6 +5476,24 @@ impl App {
         let mut composer_focus = false;
         let sw_open = self.pickers > 0 || self.link_ask.is_some() || self.switcher.is_some() || self.viewer.is_some() || self.confirm_delete.is_some() || self.picker.is_some() || self.search.is_some() || self.chan_modal() || self.player.is_some() || self.yt.is_some() || self.pins_modal() || self.files_modal() || self.threads_modal() || self.profile_modal() || self.notif_modal() || self.settings_modal() || self.admin_modal();
         let any_modal = sw_open;
+        // Cmd+V with files on the clipboard (Finder) attaches them and swallows the file name that arrives as text; only when the focus is a
+        // message box or nowhere, and only on a paste event (the clipboard is not read otherwise).
+        if !any_modal && self.current.is_some() && ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Paste(_)))) {
+            let focus = ui.memory(|m| m.focused());
+            let in_thread = focus.is_some() && focus == self.box_ids[1];
+            if focus.is_none() || in_thread || focus == self.box_ids[0] {
+                let files = attach::clipboard_files();
+                if !files.is_empty() {
+                    ui.input_mut(|i| i.events.retain(|e| !matches!(e, egui::Event::Paste(_) | egui::Event::PasteImage(_))));
+                    let dest = match (&self.thread, in_thread) {
+                        (Some(th), true) => Dest::Thread(th.root.clone(), th.channel.clone()),
+                        _ => Dest::Channel(self.current.clone().unwrap_or_default()),
+                    };
+                    let _ = self.attach_tx.send(attach::Done { dest, epoch: self.attach_gen, result: Ok(files), ours: false, picker: false });
+                    ui.ctx().request_repaint();
+                }
+            }
+        }
         let me_id = self.my_id().to_string();
         let chan_label = self.thread.as_ref().and_then(|th| self.channels.iter().find(|c| c.id == th.channel)).map(|c| format!("# {}", self.label(c))).unwrap_or_default();
         if let Some(th) = self.thread.as_mut() {

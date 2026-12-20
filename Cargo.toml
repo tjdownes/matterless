@@ -40,6 +40,8 @@ rfd = "0.18"
 egui_system_font_provider = "0.38"
 
 [target.'cfg(target_os = "macos")'.dependencies]
+# Files copied in Finder (src/attach.rs). Already in the tree through egui-winit (MIT or Apache-2.0).
+arboard = { version = "3.7", default-features = false }
 # Dock badge (src/desktop.rs). All three are already in the tree through winit/eframe; the calls used here are safe Rust (MIT or Apache-2.0).
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = ["NSApplication", "NSDockTile", "NSResponder"] }
