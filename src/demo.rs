@@ -27,8 +27,8 @@ pub const MAIN: &str = "c-engineering";
 pub const ROOT: &str = "p-thread";
 const CHART: &str = "f-chart";
 
-pub const SCENES: [&str; 45] = [
-    "rowmenu", "dmmenu", "catmenu", "catmenu2", "main", "rich", "rich2", "rich3", "settings", "saved", "admin", "thread", "switcher", "picker", "splash", "login", "dm", "dm2", "priority", "priority2", "about", "confirm", "archive", "leavechan", "create", "browse", "archived", "details", "card", "myprofile", "status", "notif", "search", "files", "threads", "pinned", "jointeam", "leaveteam", "link", "catnew", "confirmread", "plusmenu", "addmenu", "createtaken", "createcat",
+pub const SCENES: [&str; 50] = [
+    "rowmenu", "dmmenu", "catmenu", "catmenu2", "main", "rich", "rich2", "rich3", "settings", "saved", "admin", "thread", "switcher", "picker", "splash", "login", "dm", "dm2", "priority", "priority2", "about", "confirm", "archive", "leavechan", "create", "browse", "archived", "details", "card", "myprofile", "status", "notif", "search", "files", "threads", "pinned", "jointeam", "leaveteam", "link", "catnew", "confirmread", "plusmenu", "addmenu", "createtaken", "createcat", "teammenu", "createteam", "inviteteam", "teamsettings", "teammembers",
 ];
 
 /// What `MATTERLESS_SCREENSHOT*` asked for.
@@ -311,6 +311,8 @@ impl crate::App {
             ("link", false) => self.link_ask = Some(("example.com/docs".into(), "https://login.example.net/docs?ref=chat".into())),
             ("confirmread", false) => self.rows.confirm_read = Some(("Channels".into(), (0..25).map(|i| format!("c{i}")).collect(), 25)),
             ("catnew", false) => self.demo_cat(false),
+            ("teammenu", false) => drop(self.team_admin.insert(team, true)),
+            ("createteam" | "inviteteam" | "teamsettings" | "teammembers", a) => self.demo_team(scene, a),
             _ => {}
         }
     }

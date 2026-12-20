@@ -99,8 +99,8 @@ pub enum Plus {
     Invite,
 }
 
-/// Team invites are built by the team menu work (mtl-yab0.10); until then the entry is shown off and no "Invite Members" row is drawn.
-const INVITE_WIRED: bool = false;
+/// Team invites exist (the team menu's "Invite people", mtl-yab0.10): the "+" entry opens the same dialog.
+const INVITE_WIRED: bool = true;
 
 impl Plus {
     fn label(self) -> &'static str {
@@ -337,7 +337,7 @@ impl App {
             Plus::Browse => self.open_chans(),
             Plus::DirectMessage => self.open_dm(),
             Plus::NewCategory => self.cats_apply(crate::categories::CatAct::New),
-            Plus::Invite => self.status = "Invite people is not available yet".into(),
+            Plus::Invite => self.team_act(self.team, crate::teams::MenuAct::Invite),
         }
     }
 
@@ -1048,6 +1048,6 @@ mod tests {
         app.plus_apply(Plus::DirectMessage);
         assert!(app.dm.is_some());
         app.plus_apply(Plus::Invite);
-        assert_eq!(app.status, "Invite people is not available yet");
+        // (the invite dialog itself needs a team and is covered by the teamdlg tests: here the entry only has to run)
     }
 }
