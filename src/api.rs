@@ -305,6 +305,16 @@ fn agent() -> ureq::Agent {
     ureq::Agent::new_with_config(ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(30))).max_redirects(0).tls_config(tls).build())
 }
 
+/// A picture from a few well-known thumbnail hosts, fetched straight from them (the user clicked "Load directly"). No sign-in token or
+/// any other header of ours, `https` on port 443 only (see `embeds::direct_ok`), no redirects, 15 s, at most `PICTURE.max_bytes`.
+pub fn direct_image(url: &str) -> R<Vec<u8>> {
+    let url = crate::embeds::direct_ok(url).ok_or("not an address that may be loaded directly")?;
+    let tls = ureq::tls::TlsConfig::builder().root_certs(ureq::tls::RootCerts::PlatformVerifier).build();
+    let agent = ureq::Agent::new_with_config(ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(15))).max_redirects(0).tls_config(tls).build());
+    let mut r = agent.get(url).call()?;
+    Ok(r.body_mut().with_config().limit(crate::media::PICTURE.max_bytes).read_to_vec()?)
+}
+
 /// The same OS-backed certificate checking for the WebSocket. There is deliberately no way to switch verification off.
 fn ws_tls() -> R<Arc<rustls::ClientConfig>> {
     use rustls_platform_verifier::ConfigVerifierExt;

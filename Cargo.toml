@@ -36,3 +36,6 @@ url = "2.5.9"
 [dev-dependencies]
 # only the color-emoji test uses it directly (eframe brings it in for the app itself)
 egui_system_font_provider = "0.38"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+wry = { version = "0.58.2", default-features = false, features = ["os-webview"] }
