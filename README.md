@@ -42,6 +42,8 @@ cargo clippy    # lints
 | `src/markdown.rs` | Message formatting: markdown, emoji, safe links |
 | `src/channels.rs`, `src/commands.rs`, `src/complete.rs` | Browse/create/join channels; slash commands; `@` `~` `:` `/` completion |
 | `src/picker.rs`, `src/pins.rs`, `src/profile.rs`, `src/threads.rs`, `src/unread.rs` | Emoji picker, pinned and saved lists, profile card, threads view, unread line and counts |
+| `url-handler/` | macOS open-URL Apple event receiver for `mattermost://` links (the only crate with unsafe code) |
+| `src/extlink.rs` | accept rules and the pending slot for such links |
 | `src/desktop.rs` | Dock badge text and setter (macOS), the rule for the connection banner |
 | `src/notify.rs` | Desktop notifications, and the pure rules (`decide`) that turn a post, the channel's notify props and my global ones into "notify / mark unread / mention", with whole-word keyword matching compiled once |
 | `src/notifprefs.rs` | Notification preferences: per-channel settings state, the "Notification preferences" dialog, saving to the server, applying the rules to live posts |
