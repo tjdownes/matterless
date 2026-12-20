@@ -282,9 +282,10 @@ pub fn apply_mode(v: Verdict, mode: NotifyMode, post: &Incoming, channel: &Chann
     }
 }
 
-/// Whether the app may show a notification now: the verdict says yes, alerts are on, and I am not looking at that channel.
-pub fn should_show(v: Verdict, alerts: bool, channel_is_open: bool, window_focused: bool) -> bool {
-    alerts && v.desktop && !(channel_is_open && window_focused)
+/// Whether the app may show a notification now: the verdict says yes, alerts are on, I am not looking at that channel, and Do Not Disturb is
+/// off (unread marks and badges follow the verdict and are not affected by it).
+pub fn should_show(v: Verdict, alerts: bool, channel_is_open: bool, window_focused: bool, dnd: bool) -> bool {
+    alerts && !dnd && v.desktop && !(channel_is_open && window_focused)
 }
 
 /// First `max` characters of `text`, with an ellipsis if cut; newlines become spaces.
@@ -607,11 +608,18 @@ mod tests {
     #[test]
     fn nothing_shows_while_you_look_at_the_channel_or_with_alerts_off() {
         let v = Verdict { desktop: true, unread: true, mention: true };
-        assert!(should_show(v, true, false, true));
-        assert!(should_show(v, true, true, false));
-        assert!(!should_show(v, true, true, true));
-        assert!(!should_show(v, false, false, false));
-        assert!(!should_show(Verdict::default(), true, false, false));
+        assert!(should_show(v, true, false, true, false));
+        assert!(should_show(v, true, true, false, false));
+        assert!(!should_show(v, true, true, true, false));
+        assert!(!should_show(v, false, false, false, false));
+        assert!(!should_show(Verdict::default(), true, false, false, false));
+    }
+
+    #[test]
+    fn do_not_disturb_silences_the_popup_but_not_the_unread_mark() {
+        let v = Verdict { desktop: true, unread: true, mention: true };
+        assert!(!should_show(v, true, false, false, true));
+        assert!(v.unread && v.mention, "the verdict itself is unchanged, so unread counts and badges still follow it");
     }
 
     #[test]
