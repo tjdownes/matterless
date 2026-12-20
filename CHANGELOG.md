@@ -4,6 +4,10 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+### Added (permalinks)
+- **Copy link** in a message's More actions menu copies `{server}/{team}/pl/{id}`. Links to this server's messages and channels inside messages open in the app (exact scheme, host and port only; other links are unchanged and still only open when they are http(s) without a login).
+- Opening a message link, a search result, a pinned message or a saved message now jumps to the message: its channel opens, earlier history loads back to it, and it is scrolled to and marked for a few seconds (this was the known gap that these only opened the channel).
+
 ### Added (logo)
 - Logo assets in `assets/logo/`: a dashed speech-bubble mark, wordmark (light and dark), one-colour mark, 1024 px app icon master, PNGs from 1024 to 16 px and a macOS `.icns`, with a README on the design, colours and licence. Not yet used by the app itself.
 
