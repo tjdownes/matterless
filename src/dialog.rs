@@ -35,11 +35,13 @@ const FOOT_H: f32 = 56.0;
 /// Window margin kept free around the dialog.
 const SCREEN_GAP: f32 = 40.0;
 const MIN: Vec2 = vec2(420.0, 320.0);
+/// A fixed-height dialog may be this low in a very small window (its body scrolls).
+const MIN_H: f32 = 200.0;
 
 /// `want` shrunk to fit a window of `screen` points (never below `MIN`).
 pub fn fit(want: Vec2, screen: Vec2) -> Vec2 {
     let room = screen - Vec2::splat(SCREEN_GAP);
-    vec2(want.x.min(room.x).max(MIN.x.min(want.x)), if want.y > 0.0 { want.y.min(room.y).max(MIN.y) } else { 0.0 })
+    vec2(want.x.min(room.x).max(MIN.x.min(want.x)), if want.y > 0.0 { want.y.min(room.y).max(MIN_H) } else { 0.0 })
 }
 
 pub struct Dialog<'a> {
@@ -105,7 +107,7 @@ impl<'a> Dialog<'a> {
         let screen = ctx.content_rect().size();
         let want = self.size.dims();
         let size = fit(vec2(self.width.unwrap_or(want.x), if want.y > 0.0 { want.y } else { self.height.unwrap_or(0.0) }), screen * zoom) / zoom;
-        let max_h = (screen.y * zoom - SCREEN_GAP).max(MIN.y) / zoom;
+        let max_h = (screen.y * zoom - SCREEN_GAP).max(MIN_H) / zoom;
         let mut close = false;
         let mut got = egui::Rect::NOTHING;
         let resp = crate::motion::modal(ctx, host.make_persistent_id(self.id))
@@ -120,9 +122,9 @@ impl<'a> Dialog<'a> {
                         ui.vertical(|ui| {
                             ui.set_max_width(head_w - 28.0 - sp::S2);
                             ui.spacing_mut().item_spacing.y = 2.0;
-                            ui.add(egui::Label::new(RichText::new(self.title).size(crate::kit::TITLE).strong().color(p.text)).truncate()).on_hover_text(self.title);
+                            ui.add(egui::Label::new(RichText::new(self.title).size(crate::kit::TITLE).strong().color(p.text)).wrap());
                             if !self.subtitle.is_empty() {
-                                ui.add(egui::Label::new(crate::kit::caption(self.subtitle)).truncate()).on_hover_text(self.subtitle);
+                                ui.add(egui::Label::new(crate::kit::caption(self.subtitle)).wrap());
                             }
                         });
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| close |= icons::action(ui, Icon::Close, "Close", "Close (Esc)").clicked());
@@ -132,7 +134,7 @@ impl<'a> Dialog<'a> {
                 let foot_h = if self.actions { FOOT_H + 1.0 } else { 0.0 };
                 let fixed = size.y > 0.0;
                 let body_h = if fixed { size.y - head.response.rect.height() - foot_h - 1.0 } else { max_h - head.response.rect.height() - foot_h - 1.0 };
-                content(ui, &Parts { id: self.id, width: size.x, body_h, fixed });
+                content(ui, &Parts { id: self.id, open: opening(ctx, self.id), width: size.x, body_h, fixed });
                 got = ui.min_rect();
             });
         resp.response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Dialog, true, self.title));
@@ -142,9 +144,24 @@ impl<'a> Dialog<'a> {
     }
 }
 
+/// How many times the dialog `id` has been opened: it goes up when a frame passed without it being drawn.
+fn opening(ctx: &egui::Context, id: &str) -> u64 {
+    let pass = ctx.cumulative_pass_nr();
+    ctx.data_mut(|d| {
+        let e = d.get_temp_mut_or_insert_with::<(u64, u64)>(egui::Id::NULL.with(("dialog-opened", id)), || (pass, 0));
+        if pass > e.0 + 1 {
+            e.1 += 1;
+        }
+        e.0 = pass;
+        e.1
+    })
+}
+
 /// The measurements `Dialog::show` hands to its content.
 pub struct Parts {
     id: &'static str,
+    /// Counts the times this dialog was opened, so a shared id starts at the top each time.
+    open: u64,
     width: f32,
     body_h: f32,
     fixed: bool,
@@ -169,7 +186,7 @@ impl Parts {
         } else {
             // the bottom padding is outside the scroll area: a body that is not as tall as it measured itself is never cut flush
             let top = egui::Frame::new().inner_margin(Margin { left: sp::S4 as i8, right: sp::S4 as i8, top: sp::S4 as i8, bottom: 0 });
-            egui::ScrollArea::vertical().id_salt((self.id, "body")).max_height(self.body_h - sp::S4).auto_shrink([false, true]).show(ui, |ui| {
+            egui::ScrollArea::vertical().id_salt((self.id, "body", self.open)).max_height(self.body_h - sp::S4).auto_shrink([false, true]).show(ui, |ui| {
                 top.show(ui, |ui| {
                     ui.spacing_mut().item_spacing = vec2(sp::S2, sp::S2);
                     ui.set_width(area.x);
@@ -198,7 +215,8 @@ mod tests {
     fn a_small_window_shrinks_a_dialog_but_never_below_the_minimum() {
         assert_eq!(fit(Size::Large.dims(), vec2(1400.0, 900.0)), vec2(720.0, 560.0));
         assert_eq!(fit(Size::Xl.dims(), vec2(800.0, 600.0)), vec2(760.0, 560.0));
-        assert_eq!(fit(Size::Large.dims(), vec2(100.0, 100.0)), MIN);
+        assert_eq!(fit(Size::Large.dims(), vec2(100.0, 100.0)), vec2(420.0, MIN_H));
+        assert_eq!(fit(Size::Large.dims(), vec2(900.0, 360.0)).y, 320.0, "a window smaller than the old minimum still gets a dialog that fits");
         assert_eq!(fit(Size::Small.dims(), vec2(1400.0, 900.0)).y, 0.0, "a content-high dialog stays content-high");
     }
 
@@ -294,5 +312,43 @@ mod tests {
         }
         let (rect, _, foot) = draw(vec2(900.0, 500.0), Size::Small, None, 500);
         assert!(rect.height() <= 500.0 - SCREEN_GAP + 1.0 && foot <= rect.bottom() + 1.0, "content-high dialog: window minus margin, footer pinned");
+    }
+
+    #[test]
+    fn a_banner_after_a_full_list_stays_clear_of_the_footer() {
+        let ctx = egui::Context::default();
+        let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(1000.0, 700.0))), ..Default::default() };
+        let (mut banner, mut foot) = (egui::Rect::NOTHING, egui::Rect::NOTHING);
+        for _ in 0..4 {
+            let mut out = ctx.run_ui(input.clone(), |ui| {
+                Dialog::new("t", "T").size(Size::Large).actions().show(ui, |ui, dlg| {
+                    dlg.body(ui, |ui, _| {
+                        egui::ScrollArea::vertical().max_height(crate::kit::list_height(ui, crate::kit::BANNER_H)).show(ui, |ui| (0..200).for_each(|i| drop(ui.label(format!("row {i}")))));
+                        banner = ui.scope(|ui| crate::kit::banner(ui, crate::kit::Tone::Error, "failed")).response.rect;
+                    });
+                    dlg.footer(ui, |ui| foot = ui.max_rect());
+                });
+            });
+            out.textures_delta.clear();
+        }
+        assert!(banner.bottom() <= foot.top(), "banner {banner:?} above footer {foot:?}");
+    }
+
+    #[test]
+    fn accesskit_sees_the_dialog_role() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(800.0, 600.0))), ..Default::default() };
+        let mut found = false;
+        for _ in 0..3 {
+            let mut out = ctx.run_ui(input.clone(), |ui| {
+                Dialog::new("t", "Title here").show(ui, |ui, d| d.body(ui, |ui, _| drop(ui.label("x"))));
+            });
+            out.textures_delta.clear();
+            if let Some(u) = out.platform_output.accesskit_update {
+                found |= u.nodes.iter().any(|(_, n)| n.role() == egui::accesskit::Role::Dialog && n.label() == Some("Title here"));
+            }
+        }
+        assert!(found, "a node with the Dialog role and the title as its name");
     }
 }

@@ -607,7 +607,20 @@ impl App {
                 let note_room = if self.fl.note.is_some() { 40.0 } else { 0.0 };
                 egui::ScrollArea::vertical().max_height((ui.available_height() - note_room).max(120.0)).auto_shrink([false, true]).show(ui, |ui| {
                     for r in &dlg.rows {
-                        crate::kit::list_row(ui, &r.name, 56.0, false, |ui| {
+                        crate::kit::list_row(ui, &r.name, 56.0, false, |ui, row| {
+                            row.actions(ui, |ui| {
+                                if crate::kit::secondary_tip(ui, "Save", true, "Save to your Downloads folder") {
+                                    act = Some((r.id.clone(), r.raw_name.clone(), false));
+                                }
+                                if can_open(&r.raw_name) {
+                                    if crate::kit::secondary_tip(ui, "Open", true, "Open with the program your system uses for it") {
+                                        act = Some((r.id.clone(), r.raw_name.clone(), true));
+                                    }
+                                } else if is_risky(&r.raw_name) {
+                                    ui.label(RichText::new("program, only Save").size(11.0).color(pal().away)).on_hover_text("Programs, scripts and installers are never opened from here");
+                                }
+                            });
+                            row.text(ui, |ui| {
                             let (rect, _) = ui.allocate_exact_size(vec2(44.0, 44.0), Sense::hover());
                             ui.painter().rect_filled(rect, CornerRadius::same(6), pal().ground);
                             if r.thumb && ui.is_rect_visible(rect) {
@@ -623,25 +636,14 @@ impl App {
                                     _ => {}
                                 }
                             }
-                            ui.allocate_ui(vec2(400.0, 44.0), |ui| {
+                            {
                                 ui.vertical(|ui| {
                                     ui.add(egui::Label::new(RichText::new(&r.name).color(pal().text)).truncate());
                                     let who = if r.user_id.is_empty() { "someone".to_string() } else { self.names.get(&r.user_id).map_or_else(|| "…".to_string(), |n| clean_name(n)) };
                                     let date = when(r.create_at).map(|d| crate::settings::format_date_time(&d, twelve, true)).unwrap_or_default();
                                     ui.label(crate::kit::caption(&format!("{}  ·  {who}  ·  {date}", media::human_size(r.size))));
                                 });
-                            });
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                if crate::kit::secondary(ui, "Save", true) {
-                                    act = Some((r.id.clone(), r.raw_name.clone(), false));
-                                }
-                                if can_open(&r.raw_name) {
-                                    if crate::kit::secondary(ui, "Open", true) {
-                                        act = Some((r.id.clone(), r.raw_name.clone(), true));
-                                    }
-                                } else if is_risky(&r.raw_name) {
-                                    ui.label(RichText::new("program, only Save").size(11.0).color(pal().away)).on_hover_text("Programs, scripts and installers are never opened from here");
-                                }
+                            }
                             });
                         });
                     }

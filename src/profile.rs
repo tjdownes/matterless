@@ -275,7 +275,7 @@ impl App {
         let email = field(&me.email, 128);
         let sub = format!("@{}{}", field(&me.username, 64), if email.is_empty() { String::new() } else { format!(" · {email}") });
         let mut enter = false;
-        let resp = crate::dialog::Dialog::new("my-profile", "Your profile").subtitle(&sub).actions().show(ui, |ui, dlg| {
+        let resp = crate::dialog::Dialog::new("my-profile", "Your profile").keep_on_backdrop().subtitle(&sub).actions().show(ui, |ui, dlg| {
             dlg.body(ui, |ui, _| {
                 ui.horizontal_top(|ui| {
                     avatar(ui, &me.id, &me.username, 56.0, avatar_texture(&self.avatars, &me.id));

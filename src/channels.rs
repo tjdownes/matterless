@@ -62,6 +62,13 @@ pub(crate) fn next_seq() -> u64 {
     N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
+/// The word to type to archive a channel: its name, or `ARCHIVE` when the name is empty or has characters nobody can see or type.
+pub(crate) fn confirm_word(name: &str) -> String {
+    let n = name.trim();
+    let odd = |c: char| c.is_control() || matches!(c, '\u{200B}'..='\u{200F}' | '\u{2028}'..='\u{202E}' | '\u{2060}'..='\u{206F}' | '\u{FEFF}');
+    if n.is_empty() || n.chars().any(odd) { "ARCHIVE".into() } else { n.into() }
+}
+
 /// A display name as the server accepts it: trimmed, 2 to 64 characters.
 pub fn check_display_name(s: &str) -> Result<String, String> {
     let t = s.trim();
@@ -406,7 +413,7 @@ impl App {
         let mut to_dm = false;
         let (mut ask_restore, mut cancel_restore) = (None::<String>, false);
         let display = d.name.trim().to_string();
-        let resp = crate::dialog::Dialog::new("chans", "Channels").size(crate::dialog::Size::Medium).height(520.0).actions().show(ui, |ui, dlg| {
+        let resp = crate::dialog::Dialog::new("chans", "Channels").keep_on_backdrop().size(crate::dialog::Size::Medium).height(520.0).actions().show(ui, |ui, dlg| {
             dlg.body(ui, |ui, _| {
                 let before = d.mode;
                 crate::kit::tabs(ui, &mut d.mode, &[(Mode::Browse, "Browse"), (Mode::Create, "Create"), (Mode::Archived, "Archived")]);
@@ -419,7 +426,9 @@ impl App {
                     d.confirm_restore = None;
                 }
                 let focus = std::mem::take(&mut d.focus);
-                let list_h = (ui.available_height() - 44.0).max(80.0);
+                // what is drawn after the list (an error banner, the 1000-channel note) is reserved first, so it never runs into the footer
+                let after = if !d.error.is_empty() && d.mode != Mode::Create { crate::kit::BANNER_H } else { 0.0 } + if d.mode == Mode::Browse && d.asked.1.is_empty() && d.list.as_ref().is_some_and(|l| l.as_ref().is_ok_and(|l| l.len() >= BROWSE_MAX)) { crate::kit::CAPTION_H } else { 0.0 };
+                let list_h = crate::kit::list_height(ui, after);
                 match d.mode {
                     Mode::Browse => {
                         let r = crate::kit::search_field(ui, ui.make_persistent_id("chans-q"), &mut d.query, "Filter public channels you have not joined", 100);
@@ -439,18 +448,20 @@ impl App {
                                 }
                                 egui::ScrollArea::vertical().max_height(list_h).auto_shrink([false, true]).show(ui, |ui| {
                                     for r in rows {
-                                        crate::kit::list_row(ui, &r.title, 44.0, false, |ui| {
-                                            ui.vertical(|ui| {
-                                                ui.spacing_mut().item_spacing.y = 0.0;
-                                                ui.add(egui::Label::new(RichText::new(format!("# {}", r.title)).strong().color(pal().text)).truncate());
-                                                if !r.purpose.is_empty() {
-                                                    ui.add(egui::Label::new(crate::kit::caption(&r.purpose)).truncate());
-                                                }
-                                            });
-                                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                        crate::kit::list_row(ui, &r.title, 44.0, false, |ui, row| {
+                                            row.actions(ui, |ui| {
                                                 if crate::kit::secondary(ui, "Join", !d.busy) {
                                                     (act, join_id) = (Some(ChanAct::Join), r.id.clone());
                                                 }
+                                            });
+                                            row.text(ui, |ui| {
+                                                ui.vertical(|ui| {
+                                                    ui.spacing_mut().item_spacing.y = 0.0;
+                                                    ui.add(egui::Label::new(RichText::new(format!("# {}", r.title)).strong().color(pal().text)).truncate());
+                                                    if !r.purpose.is_empty() {
+                                                        ui.add(egui::Label::new(crate::kit::caption(&r.purpose)).truncate());
+                                                    }
+                                                });
                                             });
                                         });
                                     }
@@ -471,9 +482,8 @@ impl App {
                                 egui::ScrollArea::vertical().max_height(list_h).auto_shrink([false, true]).show(ui, |ui| {
                                     for r in rows {
                                         let asking = d.confirm_restore.as_deref() == Some(r.id.as_str());
-                                        crate::kit::list_row(ui, &r.title, 44.0, false, |ui| {
-                                            ui.add(egui::Label::new(RichText::new(format!("{} {}", if r.private { "🔒" } else { "#" }, r.title)).strong().color(pal().text)).truncate());
-                                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                        crate::kit::list_row(ui, &r.title, 44.0, false, |ui, row| {
+                                            row.actions(ui, |ui| {
                                                 if asking {
                                                     if crate::kit::primary(ui, "Restore", !d.busy) {
                                                         (act, join_id) = (Some(ChanAct::Restore), r.id.clone());
@@ -483,6 +493,7 @@ impl App {
                                                     ask_restore = Some(r.id.clone());
                                                 }
                                             });
+                                            row.text(ui, |ui| drop(ui.add(egui::Label::new(RichText::new(format!("{} {}", if r.private { "🔒" } else { "#" }, r.title)).strong().color(pal().text)).truncate())));
                                         });
                                         if asking {
                                             ui.label(crate::kit::caption(&format!("Restore the {} channel # {} (web name {})? It becomes active again for its members.", if r.private { "private" } else { "public" }, r.title, r.name)));
@@ -552,12 +563,12 @@ impl App {
         let team = self.team_id().map(str::to_string);
         let mut go = false;
         let mut cancel = false;
-        let title = if c.archive { format!("Archive # {} for everyone?", c.name) } else { format!("Leave # {}?", c.name) };
-        let out = crate::dialog::Dialog::new("confirm_chan", &title).actions().show(ui, |ui, dlg| {
+        let title = if c.archive { format!("Archive # {} for everyone?", c.name) } else { format!("Leave {} channel # {}?", if c.private { "private" } else { "public" }, c.name) };
+        let out = crate::dialog::Dialog::new("confirm_chan", &title).keep_on_backdrop().actions().show(ui, |ui, dlg| {
             dlg.body(ui, |ui, _| {
                 if c.archive {
                     ui.label(crate::kit::muted("Nobody can post in it any more and it leaves everyone's sidebar. This cannot be undone from here."));
-                    let prompt = format!("Type the channel name ({}) to confirm", c.name);
+                    let prompt = format!("Type {} to confirm", confirm_word(&c.name));
                     crate::kit::Field::new(&prompt, &mut c.typed).max(130).show(ui);
                 } else {
                     let how = if c.private { "It is private: you can only come back if someone adds you again." } else { "You can join it again from Browse channels." };
@@ -568,12 +579,12 @@ impl App {
                 }
             });
             dlg.footer(ui, |ui| {
-                let ready = !c.busy && (!c.archive || c.typed.trim() == c.name.trim()); // after the body: it has the text of this frame
+                let ready = !c.busy && (!c.archive || c.typed.trim() == confirm_word(&c.name)); // after the body: it has the text of this frame
                 go = crate::kit::danger(ui, if c.archive { "Archive channel" } else { "Leave channel" }, ready);
                 cancel = crate::kit::secondary(ui, "Cancel", true);
             });
         });
-        let go = go && !c.busy && (!c.archive || c.typed.trim() == c.name.trim());
+        let go = go && !c.busy && (!c.archive || c.typed.trim() == confirm_word(&c.name));
         if go && let Some(team) = team {
             c.busy = true;
             c.error.clear();
@@ -591,6 +602,13 @@ mod tests {
 
     fn chan(id: &str, name: &str, kind: &str) -> Channel {
         serde_json::from_value(serde_json::json!({"id": id, "display_name": name, "name": name, "type": kind})).unwrap()
+    }
+
+    #[test]
+    fn archiving_asks_for_the_name_or_a_fixed_word() {
+        assert_eq!(confirm_word(" design "), "design");
+        assert_eq!(confirm_word(""), "ARCHIVE");
+        assert_eq!(confirm_word("de\u{200B}sign"), "ARCHIVE");
     }
 
     #[test]
