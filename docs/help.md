@@ -159,6 +159,7 @@ Hover over a message and a small bar appears at its right: your **three most use
 - **Keyboard only**: every window closes with Esc; see the shortcuts above. Settings has a **Keyboard shortcuts** tab.
 - **Text size** (Settings, Display): Small, Default, Large or Extra large; the whole window scales.
 - **Play animations** (Settings, Display): turn off to show animated emoji and GIFs as a still first frame.
+- **Reduce motion** (Settings, Display): turn on to make screens, dialogs and lists change instantly instead of fading in. Off by default. Nothing is redrawn while the app is idle either way.
 
 ## Mentions and emoji suggestions
 

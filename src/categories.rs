@@ -915,7 +915,10 @@ pub fn cat_header(ui: &mut egui::Ui, title: &str, collapsed: bool, mentions: i64
     ui.add_space(8.0);
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::click());
     let c = rect.left_center() + vec2(18.0, 0.0);
-    let pts = if collapsed { vec![c + vec2(-2.0, -4.0), c + vec2(-2.0, 4.0), c + vec2(3.0, 0.0)] } else { vec![c + vec2(-4.0, -2.0), c + vec2(4.0, -2.0), c + vec2(0.0, 3.0)] };
+    // the triangle turns between pointing right (folded) and down (open)
+    let t = crate::motion::fade(ui.ctx(), resp.id.with("fold"), !collapsed, crate::motion::BASE);
+    let (a, b) = ([vec2(-2.0, -4.0), vec2(-2.0, 4.0), vec2(3.0, 0.0)], [vec2(-4.0, -2.0), vec2(4.0, -2.0), vec2(0.0, 3.0)]);
+    let pts: Vec<_> = a.iter().zip(&b).map(|(p, q)| c + vec2(crate::motion::lerp(p.x, q.x, t), crate::motion::lerp(p.y, q.y, t))).collect();
     ui.painter().add(egui::Shape::convex_polygon(pts, pal().faint, Stroke::NONE));
     ui.painter().text(rect.left_center() + vec2(30.0, 0.0), Align2::LEFT_CENTER, title.to_uppercase(), FontId::proportional(11.0), if resp.hovered() { pal().muted } else { pal().faint });
     // a folded section keeps its mentions in view

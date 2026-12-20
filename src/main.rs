@@ -22,6 +22,7 @@ mod favorites;
 mod files;
 mod markdown;
 mod media;
+mod motion;
 mod mediathreads;
 mod notify;
 mod settings;
@@ -2963,6 +2964,10 @@ impl App {
         }
         settings::set_light(ui.ctx().theme() == egui::Theme::Light);
         settings::set_still(self.settings.still_images);
+        motion::set_reduced(self.settings.reduce_motion);
+        motion::apply_style(ui.ctx());
+        // The screen being shown fades in when it changes (login <-> main).
+        ui.set_opacity(motion::enter(ui.ctx(), egui::Id::NULL.with("m_screen"), self.logged_in as u64, motion::SLOW));
         settings::set_view(&self.settings);
         embeds::set_direct_auto(!self.settings.ask_before_direct_pictures);
         // The setting is the only zoom (egui's Cmd+/- zoom is off, see `setup`), so it is compared with what egui has, not with the last choice.
@@ -3328,6 +3333,7 @@ impl App {
         let chan_label = self.thread.as_ref().and_then(|th| self.channels.iter().find(|c| c.id == th.channel)).map(|c| format!("# {}", self.label(c))).unwrap_or_default();
         if let Some(th) = self.thread.as_mut() {
             egui::Panel::right("thread").exact_size(380.0).resizable(false).frame(egui::Frame::new().fill(pal().panel)).show(ui, |ui| {
+                ui.set_opacity(motion::enter(ui.ctx(), egui::Id::NULL.with("m_thread"), motion::key(&th.root), motion::BASE));
                 let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 56.0), Sense::hover());
                 ui.painter().text(rect.left_center() + vec2(18.0, -9.0), Align2::LEFT_CENTER, "Thread", FontId::proportional(15.0), pal().text);
                 ui.painter().text(rect.left_center() + vec2(18.0, 9.0), Align2::LEFT_CENTER, &chan_label, FontId::proportional(12.0), pal().faint);
@@ -3651,6 +3657,8 @@ impl App {
                 self.row_heights.clear(); // the line is part of its row's height: cached heights are wrong once it moves
                 self.unread_state.line_id = line_id;
             }
+            // Switching channel fades the list in (opacity only: no layout moves, so the unread jump and stick-to-bottom are untouched).
+            ui.set_opacity(motion::enter(ui.ctx(), egui::Id::NULL.with("m_chan"), motion::key(&self.current), motion::SWITCH));
             let scroll = egui::ScrollArea::vertical().id_salt("channel_scroll").stick_to_bottom(true).auto_shrink(false).show(ui, |ui| {
                 if self.more_history {
                     ui.vertical_centered(|ui| {
