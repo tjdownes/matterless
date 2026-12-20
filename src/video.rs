@@ -30,7 +30,8 @@ pub struct Poster {
     pub duration_ms: i64,
 }
 
-/// The helper is expected next to the app binary.
+/// The helper is expected next to the app binary. Only macOS has a sandbox for it (`sandbox-exec`): elsewhere video is off (None), and
+/// ffmpeg is never run unsandboxed. Windows and Linux sandboxes are tracked in mtl-ff4v.1.
 pub fn helper_path() -> Option<PathBuf> {
     if !cfg!(target_os = "macos") {
         return None;
