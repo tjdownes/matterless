@@ -12,7 +12,7 @@ use std::{
     error::Error,
     sync::{
         Arc,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         Mutex, OnceLock, PoisonError,
         mpsc::{Receiver, Sender, SyncSender, sync_channel},
     },
@@ -219,18 +219,32 @@ pub(crate) fn worker(rx: Receiver<Cmd>, out: Out) {
     }
 }
 
-fn stop_session(sess: &mut Option<Session>) {
+/// The number of the newest sign-in attempt (set by the UI): an older one stops between its steps.
+static LIVE_GEN: AtomicU64 = AtomicU64::new(0);
+
+pub(crate) fn set_gen(g: u64) {
+    LIVE_GEN.store(g, Ordering::Relaxed);
+}
+
+fn stale(attempt: u64) -> bool {
+    LIVE_GEN.load(Ordering::Relaxed) != attempt
+}
+
+const CANCELLED: &str = "sign-in cancelled";
+
+/// `logout`: also end the session on the server (not for one the user merely walked away from).
+fn stop_session(sess: &mut Option<Session>, logout: bool) {
     if let Some(s) = sess.take() {
         s.stop.store(true, Ordering::Relaxed);
-        if !s.pat {
+        if logout && !s.pat {
             let _ = s.client.logout(); // best effort: if offline, the token simply stays valid until it expires
         }
     }
 }
 
 /// Load the account, then start the live connection. Fails on an expired token before anything is shown.
-fn start(c: Client, revoke_on_failure: bool, pat: bool, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn Error>> {
-    let r = start_inner(c.clone(), pat, sess, out);
+fn start(c: Client, revoke_on_failure: bool, pat: bool, attempt: u64, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn Error>> {
+    let r = start_inner(c.clone(), pat, attempt, sess, out);
     // For a fresh login, don't leave a live token on the server when we could not finish signing in.
     // Never for a resumed token: a network blip must not destroy a session that is still valid.
     if r.is_err() && revoke_on_failure {
@@ -239,8 +253,8 @@ fn start(c: Client, revoke_on_failure: bool, pat: bool, sess: &mut Option<Sessio
     r
 }
 
-fn start_inner(c: Client, pat: bool, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn Error>> {
-    stop_session(sess); // a second login must not leave the first session's socket running
+fn start_inner(c: Client, pat: bool, attempt: u64, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn Error>> {
+    stop_session(sess, true); // a second login must not leave the first session's socket running
     let me = c.me().map_err(|e| -> Box<dyn Error> {
         if pat && is_unauthorized(e.as_ref()) {
             format!("{TOKEN_REJECTED}: it may be wrong or revoked, or your administrator may have turned personal access tokens off.").into()
@@ -248,8 +262,15 @@ fn start_inner(c: Client, pat: bool, sess: &mut Option<Session>, out: &Out) -> R
             e
         }
     })?;
+    if stale(attempt) {
+        return Err(CANCELLED.into()); // between the steps: the user gave up or started another sign-in
+    }
     out.send(Evt::Me(me));
-    out.send(Evt::Teams(teams::order(c.teams()?, &c.teams_order().unwrap_or_default())));
+    let t = c.teams()?;
+    if stale(attempt) {
+        return Err(CANCELLED.into());
+    }
+    out.send(Evt::Teams(teams::order(t, &c.teams_order().unwrap_or_default())));
     embeds::set_no_proxy(c.no_image_proxy());
     let stop = Arc::new(AtomicBool::new(false));
     let (c2, o2, s2) = (c.clone(), out.clone(), stop.clone());
@@ -301,8 +322,12 @@ fn start_inner(c: Client, pat: bool, sess: &mut Option<Session>, out: &Out) -> R
 /// thread, as does `SaveFile` (a big file would hold one of the pool's few threads; at most 3 uploads run at once, see `attach::Slot`).
 fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn Error>> {
     match cmd {
-        Cmd::Login { url, user, pass, mfa } => return start(Client::login(&url, &user, &pass, &mfa)?, true, false, sess, out),
-        Cmd::LoginToken { url, token } => {
+        Cmd::Login { url, user, pass, mfa, attempt } => {
+            out.send(Evt::Attempt(attempt));
+            return start(Client::login(&url, &user, &pass, &mfa)?, true, false, attempt, sess, out);
+        }
+        Cmd::LoginToken { url, token, attempt } => {
+            out.send(Evt::Attempt(attempt));
             let token = token.trim();
             if token.is_empty() {
                 return Err("Enter your personal access token.".into());
@@ -310,17 +335,22 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
             if token.chars().any(char::is_whitespace) {
                 return Err("A token has no spaces or line breaks: check what you pasted.".into());
             }
-            return start(Client::from_token(&url, token)?, false, true, sess, out);
+            return start(Client::from_token(&url, token)?, false, true, attempt, sess, out);
         }
-        Cmd::Resume { url, token, pat } => {
-            if let Err(e) = Client::from_token(&url, &token).and_then(|c| start(c, false, pat, sess, out)) {
+        Cmd::Resume { url, token, pat, attempt } => {
+            out.send(Evt::Attempt(attempt));
+            if let Err(e) = Client::from_token(&url, &token).and_then(|c| start(c, false, pat, attempt, sess, out)) {
                 let expired = is_unauthorized(e.as_ref()) || (pat && e.to_string().starts_with(TOKEN_REJECTED));
-                out.send(Evt::ResumeFailed { url, pat, expired, error: e.to_string() });
+                out.send(Evt::ResumeFailed { url, pat, expired, unreachable: is_unreachable(e.as_ref()), error: e.to_string() });
             }
             return Ok(());
         }
         Cmd::Logout => {
-            stop_session(sess);
+            stop_session(sess, true);
+            return Ok(());
+        }
+        Cmd::Abandon => {
+            stop_session(sess, false); // the saved token stays valid for the next start
             return Ok(());
         }
         // an upload asked for without a session still gets its answer, or its card would wait for ever
@@ -816,7 +846,7 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
                 Err(_) => out.send(Evt::NamesFailed(ids)),
             }
         }
-        Cmd::Login { .. } | Cmd::LoginToken { .. } | Cmd::Resume { .. } | Cmd::Logout => unreachable!(),
+        Cmd::Login { .. } | Cmd::LoginToken { .. } | Cmd::Resume { .. } | Cmd::Logout | Cmd::Abandon => unreachable!(),
     }
     Ok(())
 }

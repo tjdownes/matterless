@@ -5,6 +5,8 @@
 
 /// Seconds before the splash offers "Use a different account".
 pub const CANCEL_AFTER: f64 = 3.0;
+/// Seconds a restore may take before the form is shown (the saved sign-in is kept).
+pub const RESTORE_TIMEOUT: f64 = 20.0;
 /// Seconds the splash waits for the first channel list before showing the normal loading view.
 pub const LOADING_TIMEOUT: f64 = 10.0;
 
@@ -18,6 +20,11 @@ pub enum Phase {
     Loading,
     /// The normal UI.
     Ready,
+}
+
+/// Whether an event of sign-in attempt `evt` still belongs to the newest attempt `current`.
+pub fn accept(evt: u64, current: u64) -> bool {
+    evt == current
 }
 
 #[derive(Debug)]
@@ -76,12 +83,17 @@ impl Boot {
         self.go(Phase::Login);
     }
 
-    /// Call once per frame with the app's clock; ends a wait that took too long.
-    pub fn tick(&mut self, now: f64) {
+    /// Call once per frame with the app's clock; ends a wait that took too long. True when a restore gave up (show the form, say why).
+    pub fn tick(&mut self, now: f64) -> bool {
         let since = *self.since.get_or_insert(now);
         if self.phase == Phase::Loading && now - since >= LOADING_TIMEOUT {
             self.go(Phase::Ready);
         }
+        if self.phase == Phase::Restoring && now - since >= RESTORE_TIMEOUT {
+            self.go(Phase::Login);
+            return true;
+        }
+        false
     }
 
     pub fn splash(&self) -> bool {
@@ -153,6 +165,30 @@ mod tests {
         b.cancel();
         assert_eq!(b.phase(), Phase::Login);
         assert!(!b.can_cancel(100.0));
+    }
+
+    #[test]
+    fn a_restore_that_never_answers_gives_up() {
+        let mut b = restoring();
+        assert!(!b.tick(RESTORE_TIMEOUT - 0.1));
+        assert!(b.tick(RESTORE_TIMEOUT));
+        assert_eq!(b.phase(), Phase::Login);
+        assert!(!b.tick(RESTORE_TIMEOUT + 1.0));
+    }
+
+    #[test]
+    fn only_the_newest_attempt_is_accepted() {
+        assert!(accept(3, 3));
+        assert!(!accept(2, 3));
+    }
+
+    #[test]
+    fn cancel_then_a_new_login_goes_straight_to_the_app() {
+        let mut b = restoring();
+        b.cancel();
+        b.failed(); // the cancelled attempt's late failure changes nothing
+        b.teams(true); // the new login's teams: no splash, the form was the user's choice
+        assert_eq!(b.phase(), Phase::Ready);
     }
 
     #[test]

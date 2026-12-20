@@ -13,9 +13,12 @@ use crate::{
 use std::{collections::HashMap, sync::Arc};
 
 pub(crate) enum Cmd {
-    Login { url: String, user: String, pass: String, mfa: String },
-    LoginToken { url: String, token: String },
-    Resume { url: String, token: String, pat: bool },
+    /// `attempt`: the attempt's number (`App::sign_gen`); a cancelled or replaced attempt is dropped by the UI and stops early in the worker.
+    Login { url: String, user: String, pass: String, mfa: String, attempt: u64 },
+    LoginToken { url: String, token: String, attempt: u64 },
+    Resume { url: String, token: String, pat: bool, attempt: u64 },
+    /// Stop the session just started by a restore the user gave up on, without revoking its token on the server.
+    Abandon,
     Logout,
     Channels(String),
     Posts(String),
@@ -144,7 +147,9 @@ pub(crate) enum Evt {
     /// What the keychain (or the development session file) holds for the saved server: read off the UI thread at start-up.
     Stored(Result<Option<(String, bool)>, String>),
     /// A saved token was rejected (`expired`) or could not be tried (offline etc.).
-    ResumeFailed { url: String, error: String, expired: bool, pat: bool },
+    ResumeFailed { url: String, error: String, expired: bool, pat: bool, unreachable: bool },
+    /// The worker starts handling attempt `attempt`: the events up to the next marker (`Me`, `Teams`, `Session`, `ResumeFailed`, `Err`) belong to it.
+    Attempt(u64),
     /// The server accepted nothing: give the text back so it is not lost.
     SendFailed { channel: String, root: String, msg: String, files: Vec<Att>, error: String },
     /// An attached file reached the server (its id) or did not (why).

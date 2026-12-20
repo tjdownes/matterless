@@ -5,7 +5,7 @@ All notable changes. Newest first. Update this in every commit that changes beha
 ## Unreleased
 
 ### No login flash at start-up (spec 068)
-- Fixed: with a saved sign-in the login form was drawn from the first frame until the sign-in finished. Now a splash (logo, "Signing in to <server>…", spinner) covers the keychain read, the resume and the wait for the first channel list (at most 10 seconds). After 3 seconds a "Use a different account" link appears. A rejected or unreachable server shows the login form with the usual message ("Could not reach <server>" keeps the saved sign-in). First run, or "Stay signed in" off, shows the form at once.
+- Fixed: with a saved sign-in the login form was drawn from the first frame until the sign-in finished. Now a splash (logo, "Signing in to <server>…", spinner) covers the keychain read, the resume and the wait for the first channel list (at most 10 seconds). After 3 seconds a "Use a different account" link appears. A rejected server shows the login form with the usual message; an unreachable one (or no answer in 20 seconds) shows "Could not reach <server>" and keeps the saved sign-in. Giving up on a restore never revokes the saved token, and its late answers cannot affect a new login. First run, or "Stay signed in" off, shows the form at once.
 - The keychain is read off the thread that paints, and the saved theme is applied before the first frame (no white flash for dark theme).
 
 ### Saved and Pinned windows (spec 066, bead mtl-8k8)
