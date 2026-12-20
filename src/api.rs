@@ -1483,4 +1483,56 @@ mod tests {
         assert!(!m(r#"{"channel_id":"c","msg_count":1,"mention_count":0}"#));
         assert!(!m(r#"{"channel_id":"c","msg_count":1,"mention_count":0,"notify_props":{"mark_unread":5}}"#));
     }
+
+    /// A one-shot local server: reads the request, writes `reply`, closes.
+    fn serve(reply: Vec<u8>) -> String {
+        use std::io::{Read, Write};
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", l.local_addr().unwrap());
+        std::thread::spawn(move || {
+            if let Ok((mut c, _)) = l.accept() {
+                let mut buf = [0u8; 4096];
+                let mut got = Vec::new();
+                while !got.windows(4).any(|w| w == b"\r\n\r\n") {
+                    match c.read(&mut buf) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => got.extend_from_slice(&buf[..n]),
+                    }
+                }
+                let _ = c.write_all(&reply);
+            }
+        });
+        url
+    }
+
+    fn saved_names(dir: &std::path::Path) -> Vec<String> {
+        std::fs::read_dir(dir).map(|r| r.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect()).unwrap_or_default()
+    }
+
+    #[test]
+    fn a_download_over_the_limit_or_cut_short_is_an_error_and_leaves_nothing() {
+        let dir = std::env::temp_dir().join(format!("matterless-dl-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let run = |reply: Vec<u8>, max: u64| {
+            let c = super::Client::from_token(&serve(reply), "t").unwrap();
+            crate::files::save_file(&dir, true, "big.bin", |f| c.download_to("abc", max, f).map(|_| ()).map_err(|e| std::io::Error::other(e.to_string())))
+        };
+        // no Content-Length, closes after more than the limit
+        let mut big = b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n".to_vec();
+        big.extend(std::iter::repeat_n(b'x', 5000));
+        assert!(run(big, 100).is_err());
+        // Content-Length says 1000 but the connection ends after 5 bytes
+        assert!(run(b"HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\nhello".to_vec(), 100).is_err());
+        // Content-Length above the limit
+        let mut huge = b"HTTP/1.1 200 OK\r\nContent-Length: 5000\r\n\r\n".to_vec();
+        huge.extend(std::iter::repeat_n(b'x', 5000));
+        assert!(run(huge, 100).is_err());
+        // a refusal
+        assert!(run(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n".to_vec(), 100).is_err());
+        assert_eq!(saved_names(&dir), Vec::<String>::new(), "nothing, not even a temp file, stays");
+        // and an honest one works
+        let ok = run(b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello".to_vec(), 100).unwrap();
+        assert_eq!(std::fs::read(&ok).unwrap(), b"hello");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

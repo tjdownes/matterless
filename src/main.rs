@@ -166,9 +166,9 @@ enum Cmd {
     /// Read the server's custom emoji list (once per session; again when the picker finds it failed).
     CustomEmoji,
     /// Download a file (into `dir`, else Downloads) under a safe name; `open` says the caller opens it afterwards.
-    SaveFile { id: String, name: String, dir: Option<std::path::PathBuf>, open: bool },
+    SaveFile { id: String, name: String, dir: Option<std::path::PathBuf>, open: bool, life: u64 },
     /// One page of the files of a channel.
-    ChannelFiles { team: String, channel: String, name: String, page: u32 },
+    ChannelFiles { team: String, channel: String, name: String, page: u32, seq: u64 },
 }
 
 enum Evt {
@@ -246,8 +246,8 @@ enum Evt {
     Resolved { post: String, result: Result<Post, String> },
     PinnedList { channel: String, result: Result<Vec<Post>, String> },
     /// A save or open of a file ended: the path it got, or the reason.
-    Saved { id: String, name: String, open: bool, result: Result<std::path::PathBuf, String> },
-    ChannelFiles { channel: String, page: u32, result: Result<files::Page, String> },
+    Saved { id: String, life: u64, name: String, open: bool, result: Result<std::path::PathBuf, String> },
+    ChannelFiles { channel: String, page: u32, seq: u64, result: Result<files::Page, String> },
     SavedList { team: String, result: Result<Vec<Post>, String> },
     Flags(Result<Vec<String>, String>),
     /// A favorite or mute request ended: `error` is the server's reason when it was refused.
@@ -754,18 +754,18 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
                 out.send(Evt::FlagResult { id, on, error });
             });
         }
-        Cmd::SaveFile { id, name, dir, open } => {
+        Cmd::SaveFile { id, name, dir, open, life } => {
             let (c, out) = (c.clone(), out.clone());
             thread::spawn(move || {
                 let result = files::download(&c, &id, &name, dir.as_deref());
-                out.send(Evt::Saved { id, name, open, result });
+                out.send(Evt::Saved { id, life, name, open, result });
             });
         }
-        Cmd::ChannelFiles { team, channel, name, page } => {
+        Cmd::ChannelFiles { team, channel, name, page, seq } => {
             let (c, out) = (c.clone(), out.clone());
             thread::spawn(move || {
                 let result = c.channel_files(&team, &channel, &name, page).map_err(|e| e.to_string());
-                out.send(Evt::ChannelFiles { channel, page, result });
+                out.send(Evt::ChannelFiles { channel, page, seq, result });
             });
         }
         Cmd::PinnedList(channel) => {
@@ -2449,6 +2449,7 @@ impl App {
         let out2 = out.clone();
         thread::spawn(move || worker(cmd_rx, out));
         let logo = about::logo_image().map(|i| ctx.load_texture("logo", i, egui::TextureOptions::LINEAR));
+        thread::spawn(files::sweep_stale);
         let cfg = Config::load();
         let mut app = Self {
             tx,
@@ -2659,7 +2660,7 @@ impl App {
         self.about = false;
         self.pins = PinState::default();
         self.clean_open_dir();
-        self.fl = FileState::default();
+        self.fl.reset();
         self.threads.reset();
         self.profile = ProfileState::default();
         self.fav = FavState::default();
@@ -4110,8 +4111,8 @@ impl App {
                 Evt::PinResult { id, pin, error } => self.on_pin_result(id, pin, error),
                 Evt::FlagResult { id, on, error } => self.on_flag_result(id, on, error),
                 Evt::PinnedList { channel, result } => self.on_pinned_list(channel, result),
-                Evt::Saved { id, name, open, result } => self.on_saved(id, name, open, result),
-                Evt::ChannelFiles { channel, page, result } => self.on_channel_files(channel, page, result),
+                Evt::Saved { id, life, name, open, result } => self.on_saved(id, life, name, open, result),
+                Evt::ChannelFiles { channel, page, seq, result } => self.on_channel_files(channel, page, seq, result),
                 Evt::SavedList { team, result } => self.on_saved_list(team, result),
                 Evt::Flags(r) => self.on_flags(r),
                 Evt::ThreadsList { team, seq, before, result } => self.on_threads_list(team, seq, before, result),
