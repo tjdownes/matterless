@@ -12,6 +12,7 @@ publish = false
 members = ["video-helper"]
 
 [dependencies]
+cpal = "0.18.2" # sound output for the video player (Apache-2.0); no optional backends
 chrono = { version = "0.4.46", default-features = false, features = ["clock"] }
 dirs = "7.0.0"
 eframe = { version = "0.38.1", features = ["persistence"] }
