@@ -130,6 +130,9 @@ pub struct Me {
     pub position: String,
     #[serde(default, deserialize_with = "text")]
     pub email: String,
+    /// My global notification settings (only present on my own user); read by `notify::Prefs::of`, odd values mean defaults.
+    #[serde(default, deserialize_with = "props")]
+    pub notify_props: Option<HashMap<String, Value>>,
 }
 
 /// Longest profile text kept from the server (characters); the windows cut further.
@@ -138,6 +141,14 @@ const TEXT_MAX: usize = 300;
 fn text<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
     let v = Value::deserialize(d)?;
     Ok(v.as_str().unwrap_or_default().chars().take(TEXT_MAX).collect())
+}
+
+/// A props object that is not an object (or has too many entries) reads as absent.
+fn props<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<HashMap<String, Value>>, D::Error> {
+    Ok(match Value::deserialize(d)? {
+        Value::Object(m) if m.len() <= 100 => Some(m.into_iter().collect()),
+        _ => None,
+    })
 }
 
 /// An attachment, as the server describes it in a post's metadata.
@@ -502,6 +513,12 @@ impl Client {
     /// Mute (`true`) or unmute a channel for me.
     pub fn set_muted(&self, channel: &str, muted: bool) -> R<()> {
         self.call("PUT", &format!("/channels/{}/members/me/notify_props", safe_id(channel)?), Some(mute_props(muted)))?;
+        Ok(())
+    }
+
+    /// Save my notification settings for a channel (the server merges them into the other props).
+    pub fn set_notify_props(&self, channel: &str, props: &crate::notify::ChannelProps) -> R<()> {
+        self.call("PUT", &format!("/channels/{}/members/me/notify_props", safe_id(channel)?), Some(props.json()))?;
         Ok(())
     }
 

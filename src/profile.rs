@@ -155,6 +155,7 @@ impl App {
         match result {
             Ok(u) if u.id == self.my_id() => {
                 self.names.insert(u.id.clone(), u.username.clone());
+                self.notif.prefs = notify::Prefs::of(&u);
                 self.me = Some(u);
                 // only the window that is saving closes: one opened again after an Esc keeps its text
                 if self.profile.mine.as_ref().is_some_and(|d| d.saving) {
@@ -334,7 +335,7 @@ mod tests {
     use super::*;
 
     fn user(first: &str, last: &str, nick: &str, pos: &str, email: &str) -> Me {
-        Me { id: "u".into(), username: "jdoe".into(), first_name: first.into(), last_name: last.into(), nickname: nick.into(), position: pos.into(), email: email.into() }
+        Me { id: "u".into(), username: "jdoe".into(), first_name: first.into(), last_name: last.into(), nickname: nick.into(), position: pos.into(), email: email.into(), notify_props: None }
     }
 
     #[test]

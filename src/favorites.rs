@@ -58,6 +58,20 @@ pub struct FavState {
 }
 
 impl FavState {
+    /// A request for this key ("mute:<channel>") is in flight.
+    pub fn is_busy(&self, key: &str) -> bool {
+        self.busy.contains(key)
+    }
+
+    pub fn begin(&mut self, key: String) {
+        self.busy.insert(key);
+    }
+
+    /// The request ended; false if it was not in flight (a session that ended).
+    pub fn end(&mut self, key: &str) -> bool {
+        self.busy.remove(key)
+    }
+
     /// Take the mute state from a fresh list of my channel memberships; a channel whose mute request is in flight keeps what the click set.
     pub fn apply_members(&mut self, ms: &[Member]) {
         let busy = &self.busy;
@@ -129,7 +143,7 @@ impl App {
         self.cmd(Cmd::Mute { id, on });
     }
 
-    fn set_muted_here(&mut self, id: &str, on: bool) {
+    pub fn set_muted_here(&mut self, id: &str, on: bool) {
         if on {
             self.fav.muted.insert(id.to_string());
             if self.unread.get(id).is_some_and(|u| u.1 == 0) {
