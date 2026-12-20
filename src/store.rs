@@ -22,6 +22,8 @@ pub struct Config {
     pub last_team: String,
     #[serde(default)]
     pub last_channels: std::collections::HashMap<String, String>,
+    #[serde(default, deserialize_with = "crate::settings::lenient")]
+    pub settings: crate::settings::Settings,
 }
 
 fn yes() -> bool {
@@ -30,7 +32,7 @@ fn yes() -> bool {
 
 impl Default for Config {
     fn default() -> Self {
-        Self { server: String::new(), username: String::new(), stay_signed_in: true, notifications: true, token_login: false, last_team: String::new(), last_channels: Default::default() }
+        Self { server: String::new(), username: String::new(), stay_signed_in: true, notifications: true, token_login: false, last_team: String::new(), last_channels: Default::default(), settings: Default::default() }
     }
 }
 
@@ -293,13 +295,20 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("matterless-test-{}", std::process::id()));
         let file = dir.join("nested").join("config.json");
         assert_eq!(Config::load_from(&file), Config::default()); // missing file
-        let c = Config { server: "https://chat.example.com".into(), username: "tj".into(), stay_signed_in: false, notifications: false, token_login: true, last_team: "t1".into(), last_channels: [("t1".to_string(), "c1".to_string())].into() };
+        let c = Config { server: "https://chat.example.com".into(), username: "tj".into(), stay_signed_in: false, notifications: false, token_login: true, last_team: "t1".into(), last_channels: [("t1".to_string(), "c1".to_string())].into(), settings: crate::settings::Settings { theme: crate::settings::Theme::Light, sound: true, ..Default::default() } };
         c.save_to(&file).unwrap();
         assert_eq!(Config::load_from(&file), c);
         // a config written before notifications existed still loads, with alerts on
         fs::write(&file, r#"{"server":"https://x","username":"u","stay_signed_in":true}"#).unwrap();
         assert!(Config::load_from(&file).notifications);
         assert!(!Config::load_from(&file).token_login);
+        assert_eq!(Config::load_from(&file).settings, Default::default());
+        // a setting this version does not know (written by a newer one), or a garbage settings object, must not lose the sign-in details
+        for bad in [r#""settings":{"theme":"Purple"}"#, r#""settings":"garbage""#, r#""settings":{"sound":"loud"}"#] {
+            fs::write(&file, format!(r#"{{"server":"https://x","username":"u","stay_signed_in":true,"last_team":"t9",{bad}}}"#)).unwrap();
+            let c = Config::load_from(&file);
+            assert!(c.server == "https://x" && c.username == "u" && c.last_team == "t9", "{bad}");
+        }
         fs::write(&file, "not json").unwrap();
         assert_eq!(Config::load_from(&file), Config::default()); // corrupt file
         let _ = fs::remove_dir_all(dir);

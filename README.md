@@ -52,6 +52,7 @@ cargo clippy    # lints
 | `src/details.rs` | Channel details window: header, purpose, members, add and remove people |
 | `src/favorites.rs` | Favorite and muted channels: sidebar sections, mute rules, requests |
 | `src/permalink.rs` | Message links: building, recognising links to this server, jumping to a message |
+| `src/settings.rs` | Preferences (theme, clock, density, notifications), the dark and light palettes and the Settings window |
 | `src/store.rs` | Saved settings (config file) and the saved sign-in (OS keychain; optional development file) |
 | `tools/bundle-macos.sh` | Builds the macOS app bundle (icon, bundle id, helper inside) |
 | `src/about.rs` | The logo inside the app (window icon, login screen) and the About window with the legal notices |

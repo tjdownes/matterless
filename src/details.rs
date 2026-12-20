@@ -305,45 +305,45 @@ impl App {
         let mut add: Option<Me> = None;
         let presence = &self.presence;
         let resp = egui::Modal::new(ui.make_persistent_id("details"))
-            .frame(egui::Frame::new().fill(PANEL).stroke(Stroke::new(1.0, BORDER)).corner_radius(12).inner_margin(Margin::same(16)))
+            .frame(egui::Frame::new().fill(pal().panel).stroke(Stroke::new(1.0, pal().border)).corner_radius(12).inner_margin(Margin::same(16)))
             .show(ui.ctx(), |ui| {
                 ui.set_width(540.0);
                 let room = (ui.ctx().content_rect().height() - 120.0).max(200.0);
                 egui::ScrollArea::vertical().max_height(room).auto_shrink([false, true]).show(ui, |ui| {
-                ui.label(RichText::new(title).strong().size(17.0).color(TEXT));
+                ui.label(RichText::new(title).strong().size(17.0).color(pal().text));
                 let count = match &d.roster {
                     Some(Ok(r)) => format!(" · {} members", r.count),
                     _ => String::new(),
                 };
-                ui.label(RichText::new(format!("{}{count}", kind_text(&ch.kind))).size(12.5).color(FAINT));
+                ui.label(RichText::new(format!("{}{count}", kind_text(&ch.kind))).size(12.5).color(pal().faint));
                 ui.add_space(8.0);
                 if editable {
-                    ui.label(RichText::new("Header").color(MUTED));
+                    ui.label(RichText::new("Header").color(pal().muted));
                     ui.add_enabled_ui(d.edit_ready && !d.saving, |ui| {
                         ui.add(egui::TextEdit::multiline(&mut d.header).char_limit(HEADER_MAX).desired_rows(3).desired_width(f32::INFINITY).hint_text("No header"));
-                        ui.label(RichText::new("Purpose").color(MUTED));
+                        ui.label(RichText::new("Purpose").color(pal().muted));
                         ui.add(egui::TextEdit::singleline(&mut d.purpose).char_limit(PURPOSE_MAX).desired_width(f32::INFINITY).hint_text("No purpose"));
                     });
                     ui.horizontal(|ui| {
-                        let go = egui::Button::new(RichText::new(if d.saving { "Saving…" } else { "Save" }).color(ON_ACCENT).strong()).fill(ACCENT);
+                        let go = egui::Button::new(RichText::new(if d.saving { "Saving…" } else { "Save" }).color(pal().on_accent).strong()).fill(pal().accent);
                         let changed = patch_body(&d.orig_header, &d.orig_purpose, &d.header, &d.purpose).is_some();
                         save = ui.add_enabled(changed && !d.saving, go).clicked();
                         match &d.edit_note {
-                            Ok(t) => drop(ui.label(RichText::new(t).size(12.5).color(MUTED))),
-                            Err(e) => drop(ui.colored_label(Color32::from_rgb(0xff, 0x8f, 0x8f), e)),
+                            Ok(t) => drop(ui.label(RichText::new(t).size(12.5).color(pal().muted))),
+                            Err(e) => drop(ui.colored_label(pal().error, e)),
                         }
                     });
                 } else {
                     let h = one_line(&ch.header, 400);
-                    ui.label(RichText::new(if h.is_empty() { "No header".to_string() } else { h }).color(BODY));
+                    ui.label(RichText::new(if h.is_empty() { "No header".to_string() } else { h }).color(pal().body));
                 }
                 ui.add_space(8.0);
                 ui.separator();
-                ui.label(RichText::new("Members").strong().color(TEXT));
+                ui.label(RichText::new("Members").strong().color(pal().text));
                 match &d.roster {
-                    None => drop(ui.label(RichText::new("Loading…").color(FAINT))),
+                    None => drop(ui.label(RichText::new("Loading…").color(pal().faint))),
                     Some(Err(e)) => {
-                        ui.colored_label(Color32::from_rgb(0xe0, 0x6c, 0x6c), format!("Could not load the members: {e}"));
+                        ui.colored_label(pal().error_soft, format!("Could not load the members: {e}"));
                         retry = ui.button("Try again").clicked();
                     }
                     Some(Ok(r)) => {
@@ -353,15 +353,15 @@ impl App {
                                     let (rect, _) = ui.allocate_exact_size(vec2(12.0, 12.0), Sense::hover());
                                     let (c, dot) = (rect.center(), ui.painter());
                                     match presence.get(&p.id) {
-                                        Some(Presence::Online) => drop(dot.circle_filled(c, 4.5, Color32::from_rgb(0x4c, 0xc3, 0x6b))),
-                                        Some(Presence::Away) => drop(dot.circle_filled(c, 4.5, Color32::from_rgb(0xe0, 0xa8, 0x3a))),
-                                        Some(Presence::Dnd) => drop(dot.circle_filled(c, 4.5, Color32::from_rgb(0xe0, 0x5a, 0x5a))),
-                                        Some(Presence::Offline) => drop(dot.circle_stroke(c, 4.0, Stroke::new(1.5, FAINT))),
+                                        Some(Presence::Online) => drop(dot.circle_filled(c, 4.5, pal().online)),
+                                        Some(Presence::Away) => drop(dot.circle_filled(c, 4.5, pal().away)),
+                                        Some(Presence::Dnd) => drop(dot.circle_filled(c, 4.5, pal().busy)),
+                                        Some(Presence::Offline) => drop(dot.circle_stroke(c, 4.0, Stroke::new(1.5, pal().faint))),
                                         None => {}
                                     }
-                                    ui.label(RichText::new(&p.name).color(TEXT));
+                                    ui.label(RichText::new(&p.name).color(pal().text));
                                     if p.id == me {
-                                        ui.label(RichText::new("(you)").size(12.0).color(FAINT));
+                                        ui.label(RichText::new("(you)").size(12.0).color(pal().faint));
                                     } else if editable {
                                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                             if ui.add_enabled(!d.member_busy, egui::Button::new("Remove")).clicked() {
@@ -373,14 +373,14 @@ impl App {
                             }
                         });
                         if r.hidden() > 0 {
-                            ui.label(RichText::new(format!("Showing {} of {} members.", r.rows.len(), r.count)).size(12.0).color(FAINT));
+                            ui.label(RichText::new(format!("Showing {} of {} members.", r.rows.len(), r.count)).size(12.0).color(pal().faint));
                         }
                     }
                 }
                 if let Some(p) = &d.confirm_remove {
                     ui.add_space(4.0);
-                    ui.label(RichText::new(format!("Remove {} from {}?", p.name, ch_name(&ch))).strong().color(TEXT));
-                    ui.label(RichText::new(if ch.kind == "P" { "It is private: they can only come back if someone adds them again." } else { "They can join again, since it is public." }).size(12.5).color(MUTED));
+                    ui.label(RichText::new(format!("Remove {} from {}?", p.name, ch_name(&ch))).strong().color(pal().text));
+                    ui.label(RichText::new(if ch.kind == "P" { "It is private: they can only come back if someone adds them again." } else { "They can join again, since it is public." }).size(12.5).color(pal().muted));
                     ui.horizontal(|ui| {
                         cancel_remove = ui.button("Cancel").clicked();
                         let go = egui::Button::new(RichText::new("Remove").color(Color32::WHITE).strong()).fill(Color32::from_rgb(0xc0, 0x39, 0x2b));
@@ -392,7 +392,7 @@ impl App {
                 if editable {
                     ui.add_space(6.0);
                     ui.separator();
-                    ui.label(RichText::new("Add people").strong().color(TEXT));
+                    ui.label(RichText::new("Add people").strong().color(pal().text));
                     let r = ui.add(egui::TextEdit::singleline(&mut d.add_q).char_limit(64).desired_width(f32::INFINITY).hint_text("Search people by name…"));
                     if r.changed() {
                         d.changed_at = now;
@@ -404,7 +404,7 @@ impl App {
                     };
                     for u in d.found.iter().filter(|u| u.id != me && !listed.contains(u.id.as_str()) && safe_id(&u.id).is_ok()).take(6) {
                         ui.horizontal(|ui| {
-                            ui.label(RichText::new(clean_name(&u.username)).color(TEXT));
+                            ui.label(RichText::new(clean_name(&u.username)).color(pal().text));
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                 if ui.add_enabled(!d.member_busy, egui::Button::new("Add")).clicked() {
                                     add = Some(u.clone());
@@ -414,15 +414,15 @@ impl App {
                     }
                 }
                 if !d.member_error.is_empty() {
-                    ui.colored_label(Color32::from_rgb(0xff, 0x8f, 0x8f), &d.member_error);
+                    ui.colored_label(pal().error, &d.member_error);
                 }
                 ui.add_space(6.0);
                 if editable {
-                    ui.label(RichText::new("Editing, adding and removing people need permission in this channel; if the server refuses, its reason is shown.").size(12.0).color(FAINT));
+                    ui.label(RichText::new("Editing, adding and removing people need permission in this channel; if the server refuses, its reason is shown.").size(12.0).color(pal().faint));
                 } else {
-                    ui.label(RichText::new("The people of a direct or group message cannot be changed here.").size(12.0).color(FAINT));
+                    ui.label(RichText::new("The people of a direct or group message cannot be changed here.").size(12.0).color(pal().faint));
                 }
-                ui.label(RichText::new("Esc to close").size(12.0).color(FAINT));
+                ui.label(RichText::new("Esc to close").size(12.0).color(pal().faint));
                 });
             });
         if save && let Some(body) = patch_body(&d.orig_header, &d.orig_purpose, &d.header, &d.purpose) {

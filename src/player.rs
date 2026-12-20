@@ -8,7 +8,8 @@
 use crate::api::FileInfo;
 use crate::audio::{self, AudioOut};
 use crate::video::{Event, Session, VFrame};
-use crate::{ACCENT, BORDER, FAINT, MUTED, PANEL, RAISED, TEXT, media};
+use crate::media;
+use crate::settings::pal;
 use eframe::egui::{self, Align, Align2, Color32, CornerRadius, FontId, Layout, Margin, RichText, Sense, Stroke, vec2};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -473,7 +474,7 @@ impl Player {
         }
         let screen = ctx.content_rect().size();
         let resp = egui::Modal::new(ui.make_persistent_id("video_player"))
-            .frame(egui::Frame::new().fill(PANEL).stroke(Stroke::new(1.0, BORDER)).corner_radius(12).inner_margin(Margin::same(12)))
+            .frame(egui::Frame::new().fill(pal().panel).stroke(Stroke::new(1.0, pal().border)).corner_radius(12).inner_margin(Margin::same(12)))
             .show(&ctx, |ui| self.body(ui, prefs, screen, now));
         std::mem::take(&mut self.close_clicked) || resp.should_close()
     }
@@ -517,13 +518,13 @@ impl Player {
             ui.painter().text(rect.center(), Align2::CENTER_CENTER, text, FontId::proportional(13.0), color);
         };
         match &self.state {
-            State::Downloading => say("Loading video…", FAINT),
+            State::Downloading => say("Loading video…", pal().faint),
             State::Failed(why) => say(why, Color32::from_rgb(0xff, 0xb0, 0xa8)),
-            State::Open if !self.meta => say("Starting…", FAINT),
+            State::Open if !self.meta => say("Starting…", pal().faint),
             State::Open => {}
         }
         if self.meta && self.tex.is_none() && !matches!(self.state, State::Failed(_)) {
-            say("Loading video…", FAINT);
+            say("Loading video…", pal().faint);
         }
         // the close button, top right of the picture
         let close = egui::Rect::from_center_size(rect.right_top() + vec2(-20.0, 20.0), vec2(28.0, 28.0));
@@ -545,7 +546,7 @@ impl Player {
         if let Some(n) = &self.note {
             line.push_str(&format!(" · No sound: {n}."));
         }
-        ui.label(RichText::new(line).size(12.0).color(MUTED));
+        ui.label(RichText::new(line).size(12.0).color(pal().muted));
     }
 
     fn controls(&mut self, ui: &mut egui::Ui, prefs: &mut VideoPrefs, width: f32, now: Instant) {
@@ -567,7 +568,7 @@ impl Player {
             }
             let shown = self.scrub.as_ref().map_or_else(|| self.clock_ms(now), |s| s.target_ms);
             ui.add_space(6.0);
-            ui.label(RichText::new(format!("{} / {}", fmt_time(shown), fmt_time(self.duration_ms))).size(12.5).color(MUTED).monospace());
+            ui.label(RichText::new(format!("{} / {}", fmt_time(shown), fmt_time(self.duration_ms))).size(12.5).color(pal().muted).monospace());
             // right side, from the right: full screen, volume slider, speaker
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let ctx = ui.ctx().clone();
@@ -603,8 +604,8 @@ impl Player {
         };
         let track = egui::Rect::from_center_size(rect.center(), vec2(width, 6.0));
         let done = egui::Rect::from_min_max(track.min, egui::pos2(track.min.x + track.width() * frac, track.max.y));
-        ui.painter().rect_filled(track, CornerRadius::same(3), RAISED);
-        ui.painter().rect_filled(done, CornerRadius::same(3), ACCENT);
+        ui.painter().rect_filled(track, CornerRadius::same(3), pal().raised);
+        ui.painter().rect_filled(done, CornerRadius::same(3), pal().accent);
         ui.painter().circle_filled(egui::pos2(done.max.x, rect.center().y), if resp.hovered() || self.scrub.is_some() { 8.0 } else { 6.0 }, Color32::WHITE);
         if resp.hovered() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -647,10 +648,10 @@ impl Player {
 fn icon_button(ui: &mut egui::Ui, hint: &str, draw: fn(&egui::Painter, egui::Pos2, Color32)) -> egui::Response {
     let (rect, r) = ui.allocate_exact_size(vec2(30.0, 26.0), Sense::click());
     if r.hovered() {
-        ui.painter().rect_filled(rect, CornerRadius::same(6), RAISED);
+        ui.painter().rect_filled(rect, CornerRadius::same(6), pal().raised);
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
-    draw(ui.painter(), rect.center(), if r.hovered() { Color32::WHITE } else { TEXT });
+    draw(ui.painter(), rect.center(), if r.hovered() { pal().strong } else { pal().text });
     r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, hint));
     r.on_hover_text(hint)
 }

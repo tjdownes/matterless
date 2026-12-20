@@ -153,19 +153,19 @@ pub fn draw(ui: &mut egui::Ui, p: &Post, v: &PostView) {
                         _ => host,
                     };
                     if !head.is_empty() {
-                        ui.label(RichText::new(head).size(11.0).color(FAINT));
+                        ui.label(RichText::new(head).size(11.0).color(pal().faint));
                     }
                     match (title.is_empty(), url) {
                         (false, Some(u)) => {
                             ui.hyperlink_to(RichText::new(title).strong(), u);
                         }
                         (false, None) => {
-                            ui.label(RichText::new(title).strong().color(BODY));
+                            ui.label(RichText::new(title).strong().color(pal().body));
                         }
                         _ => {}
                     }
                     if !text.is_empty() {
-                        ui.label(RichText::new(text).size(12.5).color(MUTED));
+                        ui.label(RichText::new(text).size(12.5).color(pal().muted));
                     }
                     if let Some((u, w, h)) = image {
                         picture(ui, v, u, *w, *h);
@@ -173,7 +173,7 @@ pub fn draw(ui: &mut egui::Ui, p: &Post, v: &PostView) {
                 });
             }
             Embed::Image { url, width: w, height: h } => {
-                ui.label(RichText::new(clean_to(url, 90)).size(11.5).color(FAINT));
+                ui.label(RichText::new(clean_to(url, 90)).size(11.5).color(pal().faint));
                 picture(ui, v, url, *w, *h);
             }
             Embed::Quote { user, channel, text } => {
@@ -181,8 +181,8 @@ pub fn draw(ui: &mut egui::Ui, p: &Post, v: &PostView) {
                     ui.set_max_width(width - 20.0);
                     let who = v.names.get(user).map_or_else(|| "Someone".to_string(), |n| clean_name(n));
                     let place = if channel.is_empty() { String::new() } else { format!(" in {channel}") };
-                    ui.label(RichText::new(format!("{who}{place}")).size(11.0).color(FAINT));
-                    ui.label(RichText::new(text).size(12.5).color(BODY));
+                    ui.label(RichText::new(format!("{who}{place}")).size(11.0).color(pal().faint));
+                    ui.label(RichText::new(text).size(12.5).color(pal().body));
                 });
             }
         }
@@ -190,7 +190,7 @@ pub fn draw(ui: &mut egui::Ui, p: &Post, v: &PostView) {
 }
 
 pub fn frame() -> egui::Frame {
-    egui::Frame::new().fill(PANEL).stroke(Stroke::new(1.0, BORDER)).corner_radius(8).inner_margin(Margin::same(8))
+    egui::Frame::new().fill(pal().panel).stroke(Stroke::new(1.0, pal().border)).corner_radius(8).inner_margin(Margin::same(8))
 }
 
 /// Prefix of the picture-map key (and of the consent entry) for a picture loaded directly.
@@ -370,10 +370,10 @@ pub fn failure_ui(ui: &mut egui::Ui, v: &PostView, url: &str, plan: &Plan) {
         Plan::ProxyFailed { .. } => "Your server could not fetch this picture (its image proxy may be switched off, or it is not a picture format this app reads: PNG, JPEG, GIF or WebP).",
         _ => "This picture could not be loaded.",
     };
-    ui.label(RichText::new(text).size(12.0).color(MUTED));
+    ui.label(RichText::new(text).size(12.0).color(pal().muted));
     let k = if matches!(plan, Plan::DirectFailed) { direct_key(url) } else { key(url) };
     if let Some(w) = why(&k) {
-        ui.label(RichText::new(format!("Reason: {w}")).size(11.0).color(FAINT));
+        ui.label(RichText::new(format!("Reason: {w}")).size(11.0).color(pal().faint));
     }
     ui.horizontal_wrapped(|ui| {
         if ui.button("Try again").clicked() && !v.modal_open {
@@ -419,9 +419,9 @@ fn picture(ui: &mut egui::Ui, v: &PostView, url: &str, w: i64, h: i64) {
         }
         Plan::Ask => {
             let host = url::Url::parse(url).ok().and_then(|u| u.host_str().map(|h| clean_to(h, 60))).unwrap_or_default();
-            let r = ui.add_sized([w, h], egui::Button::new(RichText::new("Load preview image").color(BODY)).fill(PANEL).stroke(Stroke::new(1.0, BORDER)).corner_radius(8));
+            let r = ui.add_sized([w, h], egui::Button::new(RichText::new("Load preview image").color(pal().body)).fill(pal().panel).stroke(Stroke::new(1.0, pal().border)).corner_radius(8));
             // (said only here: this is the path that goes through your server)
-            ui.label(RichText::new(format!("From {host}, fetched by your server so that site does not see you.")).size(11.0).color(FAINT));
+            ui.label(RichText::new(format!("From {host}, fetched by your server so that site does not see you.")).size(11.0).color(pal().faint));
             if r.clicked() && !v.modal_open {
                 let mut set = v.previews.borrow_mut();
                 if set.len() < MAX_ALLOWED {
@@ -431,7 +431,7 @@ fn picture(ui: &mut egui::Ui, v: &PostView, url: &str, w: i64, h: i64) {
         }
         Plan::ProxyFailed { .. } | Plan::DirectFailed => {
             // the picture's place stays (same size), so the card keeps its shape and its buttons
-            egui::Frame::new().fill(PANEL).corner_radius(8).inner_margin(Margin::same(8)).show(ui, |ui| {
+            egui::Frame::new().fill(pal().panel).corner_radius(8).inner_margin(Margin::same(8)).show(ui, |ui| {
                 ui.set_min_size(vec2((w - 16.0).max(1.0), (h - 16.0).max(1.0)));
                 ui.set_max_width((w - 16.0).max(1.0));
                 failure_ui(ui, v, url, &plan);
@@ -465,8 +465,8 @@ pub fn thumbnail(ui: &mut egui::Ui, v: &PostView, url: &str, rect: egui::Rect) -
 
 fn placeholder(ui: &mut egui::Ui, w: f32, h: f32, text: &str) {
     let (rect, _) = ui.allocate_exact_size(vec2(w, h), Sense::hover());
-    ui.painter().rect_filled(rect, CornerRadius::same(8), PANEL);
-    ui.painter().text(rect.center(), Align2::CENTER_CENTER, text, FontId::proportional(12.0), FAINT);
+    ui.painter().rect_filled(rect, CornerRadius::same(8), pal().panel);
+    ui.painter().text(rect.center(), Align2::CENTER_CENTER, text, FontId::proportional(12.0), pal().faint);
 }
 
 #[cfg(test)]

@@ -240,9 +240,9 @@ impl App {
             return;
         }
         let mut close = false;
-        egui::Frame::new().fill(PANEL).stroke(Stroke::new(1.0, BORDER)).corner_radius(8).inner_margin(Margin::symmetric(12, 8)).show(ui, |ui| {
+        egui::Frame::new().fill(pal().panel).stroke(Stroke::new(1.0, pal().border)).corner_radius(8).inner_margin(Margin::symmetric(12, 8)).show(ui, |ui| {
             ui.horizontal_top(|ui| {
-                ui.add(egui::Label::new(RichText::new(text).color(MUTED)).wrap());
+                ui.add(egui::Label::new(RichText::new(text).color(pal().muted)).wrap());
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::TOP), |ui| {
                     close = ui.button("✕").on_hover_text("Dismiss").clicked();
                 });

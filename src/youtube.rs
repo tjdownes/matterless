@@ -196,14 +196,14 @@ impl Open {
         let fit = crate::player::fit_box(16.0 / 9.0, vec2((screen.x * 0.82).max(360.0), (screen.y * 0.66).max(200.0)));
         let width = fit.x.max(380.0);
         let resp = egui::Modal::new(egui::Id::NULL.with("youtube_player"))
-            .frame(egui::Frame::new().fill(PANEL).stroke(Stroke::new(1.0, BORDER)).corner_radius(12).inner_margin(Margin::same(12)))
+            .frame(egui::Frame::new().fill(pal().panel).stroke(Stroke::new(1.0, pal().border)).corner_radius(12).inner_margin(Margin::same(12)))
             .show(ctx, |ui| {
                 ui.set_width(width);
                 // the header sits above the picture, never over it: the web view is a native layer above everything egui draws
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new(clean_to(&self.title, 90)).strong().color(TEXT));
+                    ui.label(RichText::new(clean_to(&self.title, 90)).strong().color(pal().text));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.add(egui::Button::new(RichText::new("Close").color(BODY)).fill(RAISED)).on_hover_text("Close (Esc)").clicked() {
+                        if ui.add(egui::Button::new(RichText::new("Close").color(pal().body)).fill(pal().raised)).on_hover_text("Close (Esc)").clicked() {
                             close = true;
                         }
                     });
@@ -217,7 +217,7 @@ impl Open {
                         say(&format!("Could not start the player. {why}"), Color32::from_rgb(0xff, 0xb0, 0xa8));
                     }
                     None => {
-                        say("Starting the player…", FAINT);
+                        say("Starting the player…", pal().faint);
                         self.frames += 1;
                         if self.frames >= 2 {
                             self.rect = Some(rect); // (the first frame of a window is only for measuring)
@@ -228,10 +228,10 @@ impl Open {
                 }
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
-                    if ui.add(egui::Button::new(RichText::new("Open in browser").color(ACCENT)).fill(RAISED)).clicked() {
+                    if ui.add(egui::Button::new(RichText::new("Open in browser").color(pal().accent)).fill(pal().raised)).clicked() {
                         ui.ctx().open_url(egui::OpenUrl::new_tab(watch_url(&self.video))); // checked by `markdown::filter_open_url` like every link
                     }
-                    ui.label(RichText::new("Playing contacts YouTube and Google.").size(12.0).color(MUTED));
+                    ui.label(RichText::new("Playing contacts YouTube and Google.").size(12.0).color(pal().muted));
                 });
             });
         close || resp.should_close()
@@ -357,8 +357,8 @@ pub fn draw(ui: &mut egui::Ui, post: &str, videos: &[Video], embeds: &[Embed], v
         let playing = v.inline.filter(|s| s.post == post && s.video == video.id);
         crate::embeds::frame().show(ui, |ui| {
             ui.set_max_width(width);
-            ui.label(RichText::new(if site.is_empty() { "YouTube".to_string() } else { format!("{site} (youtube.com)") }).size(11.0).color(FAINT));
-            ui.label(RichText::new(&title).strong().color(BODY));
+            ui.label(RichText::new(if site.is_empty() { "YouTube".to_string() } else { format!("{site} (youtube.com)") }).size(11.0).color(pal().faint));
+            ui.label(RichText::new(&title).strong().color(pal().body));
             let size = vec2(width - 16.0, (width - 16.0) * 9.0 / 16.0);
             let (rect, resp) = ui.allocate_exact_size(size, if playing.is_some() { Sense::hover() } else { Sense::click() });
             ui.painter().rect_filled(rect, CornerRadius::same(8), Color32::BLACK);
@@ -375,18 +375,18 @@ pub fn draw(ui: &mut egui::Ui, post: &str, videos: &[Video], embeds: &[Embed], v
                 // clipped to the box: a long line must not poke out at the sides of the video
                 ui.painter_at(rect).text(rect.center(), Align2::CENTER_CENTER, text, FontId::proportional(12.0), Color32::from_rgb(0xe0, 0xe0, 0xe0));
                 ui.horizontal_wrapped(|ui| {
-                    let btn = |t: &str, c: Color32| egui::Button::new(RichText::new(t).color(c)).fill(RAISED);
-                    if ui.add(btn("Larger", BODY)).on_hover_text("Open the bigger player window").clicked() && !v.modal_open {
+                    let btn = |t: &str, c: Color32| egui::Button::new(RichText::new(t).color(c)).fill(pal().raised);
+                    if ui.add(btn("Larger", pal().body)).on_hover_text("Open the bigger player window").clicked() && !v.modal_open {
                         send(ui.ctx(), Click::Larger);
                     }
-                    if ui.add(btn("Open in browser", ACCENT)).clicked() {
+                    if ui.add(btn("Open in browser", pal().accent)).clicked() {
                         ui.ctx().open_url(egui::OpenUrl::new_tab(watch_url(video))); // checked by `markdown::filter_open_url` like every link
                     }
-                    if ui.add(btn("Stop", BODY)).on_hover_text("Stop the video and its sound").clicked() && !v.modal_open {
+                    if ui.add(btn("Stop", pal().body)).on_hover_text("Stop the video and its sound").clicked() && !v.modal_open {
                         send(ui.ctx(), Click::Stop);
                     }
                 });
-                ui.label(RichText::new("Playing contacts YouTube and Google. Over the video the wheel scrolls the video, not the list.").size(11.0).color(MUTED));
+                ui.label(RichText::new("Playing contacts YouTube and Google. Over the video the wheel scrolls the video, not the list.").size(11.0).color(pal().muted));
             } else {
                 let hot = resp.hovered();
                 ui.painter().circle_filled(rect.center(), 24.0, Color32::from_black_alpha(if hot { 220 } else { 160 }));
