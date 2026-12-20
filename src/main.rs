@@ -3086,8 +3086,9 @@ impl App {
         settings::set_still(self.settings.still_images);
         motion::set_reduced(self.settings.reduce_motion);
         motion::apply_style(ui.ctx());
-        // The screen being shown fades in when it changes (login <-> main).
-        ui.multiply_opacity(motion::enter(ui.ctx(), egui::Id::NULL.with("m_screen"), self.logged_in as u64, motion::SLOW));
+        // The screen being shown fades in when it changes (splash -> main, login <-> main).
+        let screen = if self.boot.splash() { 0 } else if !self.logged_in { 1 } else { 2 };
+        ui.multiply_opacity(motion::enter(ui.ctx(), egui::Id::NULL.with("m_screen"), screen, motion::SLOW));
         settings::set_view(&self.settings);
         embeds::set_direct_auto(!self.settings.ask_before_direct_pictures);
         // The setting is the only zoom (egui's Cmd+/- zoom is off, see `setup`), so it is compared with what egui has, not with the last choice.
@@ -3261,21 +3262,20 @@ impl App {
                         if list.is_empty() && (title == "Unreads" || title == "Favorites") {
                             continue;
                         }
+                        let mut open_t = 1.0;
                         if bit == 0 {
                             section(ui, title); // every channel here is unread, so there is nothing to fold
                         } else {
                             let folded = self.settings.fold_mask & bit != 0;
                             let mentions: i64 = list.iter().filter_map(|(_, c)| self.unread.get(&c.id)).map(|u| u.1).sum();
-                            if categories::cat_header(ui, title, folded, mentions).on_hover_text("Click, or press Enter or Space, to fold or unfold").clicked() {
+                            let (r, t) = categories::cat_header_t(ui, title, folded, mentions);
+                            open_t = t;
+                            if r.on_hover_text("Click, or press Enter or Space, to fold or unfold").clicked() {
                                 fold_toggled = Some(bit);
                             }
                         }
-                        for (l, c) in list {
-                            if self.fold_hides(bit, &c.id) {
-                                continue;
-                            }
-                            self.chan_row(ui, l, c, None, &mut acts);
-                        }
+                        let current = self.current.as_deref();
+                        categories::fold_list(ui, egui::Id::NULL.with(("fold", bit)), open_t, list, |(_, c)| bit == 0 || self.unread.contains_key(&c.id) || current == Some(&c.id), |(_, c)| &c.id, |ui, (l, c)| self.chan_row(ui, l, c, None, &mut acts));
                     }
 
                 }

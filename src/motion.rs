@@ -113,29 +113,44 @@ pub fn modal(ctx: &egui::Context, id: Id) -> egui::Modal {
     m
 }
 
-/// Height-animated group: `open` is 0..=1. At 1 it is drawn normally (and its height remembered under `id`); below 1 it is clipped to
-/// that remembered height times `open` and faded; at 0 the caller skips it. With no remembered height yet it just appears.
+/// Height-animated group: `open` is 0..=1. Always drawn in a child with the same id salt (so widget ids do not move when a fold starts or ends),
+/// even at 0 (then without content). The height is measured while drawing and remembered under `id`; below 1 the group is clipped to that
+/// height times `open`, minus the item spacing the layout adds, and faded. With no remembered height yet it is measured invisibly for a frame.
 pub fn collapse(ui: &mut egui::Ui, id: Id, open: f32, content: impl FnOnce(&mut egui::Ui)) {
+    let s = ui.spacing().item_spacing.y;
     let stored = ui.ctx().data(|d| d.get_temp::<f32>(id));
-    let full = match stored {
-        Some(h) if open < 1.0 => h,
-        _ => {
-            let top = ui.cursor().min.y;
-            content(ui);
-            let h = ui.cursor().min.y - top;
-            if stored != Some(h) {
-                ui.ctx().data_mut(|d| d.insert_temp(id, h));
-            }
-            return;
+    let rect = egui::Rect::from_min_size(ui.cursor().min, egui::vec2(ui.available_width(), f32::MAX / 4.0));
+    let mut child = ui.new_child(egui::UiBuilder::new().id_salt(id).max_rect(rect));
+    if open >= 1.0 {
+        content(&mut child);
+        let h = child.min_rect().height();
+        if stored != Some(h) {
+            ui.ctx().data_mut(|d| d.insert_temp(id, h));
+        }
+        ui.allocate_rect(child.min_rect(), egui::Sense::hover());
+        return;
+    }
+    if open <= 0.0 {
+        ui.skip_ahead_auto_ids(1); // the other paths allocate once
+        return;
+    }
+    let h = match stored {
+        Some(h) => {
+            let clip = egui::Rect::from_min_size(rect.min, egui::vec2(rect.width(), h));
+            child.set_clip_rect(clip.intersect(ui.clip_rect()));
+            child.multiply_opacity(open);
+            content(&mut child);
+            h
+        }
+        None => {
+            child.set_invisible();
+            content(&mut child);
+            let h = child.min_rect().height();
+            ui.ctx().data_mut(|d| d.insert_temp(id, h));
+            h
         }
     };
-    let h = full * open;
-    let rect = egui::Rect::from_min_size(ui.cursor().min, egui::vec2(ui.available_width(), h));
-    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(rect.min, egui::vec2(rect.width(), f32::MAX / 4.0))));
-    child.set_clip_rect(rect.intersect(ui.clip_rect()));
-    child.multiply_opacity(open);
-    content(&mut child);
-    ui.allocate_space(rect.size());
+    ui.allocate_space(egui::vec2(rect.width(), ((h + s) * open - s).max(0.0)));
 }
 
 /// Notices when exactly one post arrives at the bottom of the open channel (a live message or my own send), so only that row fades in.
@@ -144,17 +159,21 @@ pub fn collapse(ui: &mut egui::Ui, id: Id, open: f32, content: impl FnOnce(&mut 
 pub struct Fresh {
     chan: String,
     tail: Option<String>,
-    post: Option<(String, f64)>,
+    posts: Vec<(String, f64)>,
 }
 
 impl Fresh {
     /// Call once per frame with the channel, the last post id and the one before it.
     pub fn see(&mut self, chan: &str, last: Option<&str>, before_last: Option<&str>, now: f64) {
+        self.posts.retain(|(_, at)| now - at < BASE as f64);
         if chan != self.chan {
-            *self = Fresh { chan: chan.to_string(), tail: last.map(str::to_string), post: None };
+            *self = Fresh { chan: chan.to_string(), tail: last.map(str::to_string), posts: Vec::new() };
         } else if last != self.tail.as_deref() {
             if self.tail.is_some() && before_last == self.tail.as_deref() && let Some(l) = last {
-                self.post = Some((l.to_string(), now));
+                if self.posts.len() == 3 {
+                    self.posts.remove(0);
+                }
+                self.posts.push((l.to_string(), now)); // a few at once: each keeps its own fade
             }
             self.tail = last.map(str::to_string);
         }
@@ -163,8 +182,8 @@ impl Fresh {
     /// The opacity for post `id` this frame (1 for every other post); asks for a repaint while it fades.
     pub fn alpha(&mut self, ctx: &egui::Context, id: &str, now: f64) -> f32 {
         let secs = dur(BASE) as f64;
-        match &self.post {
-            Some((p, at)) if p == id && secs > 0.0 && now - at < secs => {
+        match self.posts.iter().find(|(p, _)| p == id) {
+            Some((_, at)) if secs > 0.0 && now - at < secs => {
                 ctx.request_repaint();
                 ease_out_cubic(((now - at) / secs) as f32)
             }
@@ -173,29 +192,34 @@ impl Fresh {
     }
 }
 
-/// Hover fade 0..1 for lists of many widgets: only the row under the pointer and the one it just left own an animation, every other row
-/// costs one lookup and no state. `group` names the list (rows of different lists do not compete).
+/// Hover fade 0..1 for lists of many widgets: only the row under the pointer and the last three it left own an animation, every other
+/// row costs one lookup and no state. `group` names the list (rows of different lists do not compete).
 pub fn hover(ctx: &egui::Context, group: &'static str, id: Id, hovered: bool) -> f32 {
-    let key = Id::NULL.with(("m_hover", group));
-    let (cur, prev) = ctx.data(|d| d.get_temp::<(Option<Id>, Option<Id>)>(key)).unwrap_or_default();
-    let (cur, prev) = if hovered && cur != Some(id) {
+    type Recent = [Option<Id>; 4]; // [0] is the hovered one
+    let key = Id::NULL.with(group);
+    let old: Recent = ctx.data(|d| d.get_temp::<Recent>(key)).unwrap_or_default();
+    let mut new = old;
+    if hovered && old[0] != Some(id) {
         // egui returns the target on the first call of an id, so a first call with `false` makes the state start at 0
-        ctx.animate_bool_with_time(id.with("m_hover"), false, dur(0.10));
-        (Some(id), cur)
-    } else if !hovered && cur == Some(id) {
-        (None, Some(id))
-    } else {
-        (cur, prev)
-    };
-    if ctx.data(|d| d.get_temp::<(Option<Id>, Option<Id>)>(key)) != Some((cur, prev)) {
-        ctx.data_mut(|d| d.insert_temp(key, (cur, prev)));
+        ctx.animate_bool_with_time(id.with(0u8), false, dur(FADE_HOVER));
+        new = [Some(id), None, None, None];
+        for (n, r) in (1..).zip(old.into_iter().flatten().filter(|r| *r != id).take(3)) {
+            new[n] = Some(r);
+        }
+    } else if !hovered && old[0] == Some(id) {
+        new = [None, Some(id), old[1], old[2]];
     }
-    if cur == Some(id) || prev == Some(id) {
-        ctx.animate_bool_with_time_and_easing(id.with("m_hover"), cur == Some(id), dur(0.10), egui::emath::easing::cubic_out)
+    if new != old {
+        ctx.data_mut(|d| d.insert_temp(key, new));
+    }
+    if new.contains(&Some(id)) {
+        ctx.animate_bool_with_time_and_easing(id.with(0u8), new[0] == Some(id), dur(FADE_HOVER), egui::emath::easing::cubic_out)
     } else {
         0.0
     }
 }
+
+const FADE_HOVER: f32 = 0.10;
 
 /// A stable key for `enter` from anything hashable (a channel id, a thread root).
 pub fn key(v: &impl std::hash::Hash) -> u64 {
@@ -311,7 +335,7 @@ mod tests {
             });
             out.textures_delta.clear();
         }
-        assert!(used[0] >= 100.0 && (used[1] - used[0] / 2.0).abs() < 6.0 /* item spacing */ && used[2] == 0.0, "{used:?}");
+        assert!(used[0] >= 100.0 && (used[1] - used[0] / 2.0).abs() < 1.0 && used[2] == 0.0, "{used:?}");
     }
 
     #[test]
@@ -364,6 +388,41 @@ mod tests {
         set_reduced(true);
         run(&ctx, 2.0, |c| assert_eq!(hover(c, "g", Id::NULL.with("z"), true), 1.0));
         set_reduced(false);
+    }
+
+    #[test]
+    fn a_few_fresh_posts_each_keep_their_fade() {
+        set_reduced(false);
+        let ctx = egui::Context::default();
+        let mut f = Fresh::default();
+        f.see("c", Some("a"), None, 0.0);
+        f.see("c", Some("b"), Some("a"), 1.0);
+        f.see("c", Some("c"), Some("b"), 1.02);
+        assert!(f.alpha(&ctx, "b", 1.05) < 1.0 && f.alpha(&ctx, "c", 1.05) < 1.0);
+        f.see("c", Some("d"), Some("c"), 1.03);
+        f.see("c", Some("e"), Some("d"), 1.04);
+        assert_eq!(f.alpha(&ctx, "b", 1.05), 1.0, "only the last three fade");
+        assert!(f.alpha(&ctx, "e", 1.05) < 1.0);
+    }
+
+    #[test]
+    fn collapse_keeps_widget_ids_and_does_not_flash_unmeasured() {
+        let ctx = egui::Context::default();
+        let id = Id::NULL.with("t6");
+        let mut ids = Vec::new();
+        let mut shown = Vec::new();
+        for open in [0.5, 1.0, 0.5, 0.0f32] {
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                collapse(ui, id, open, |ui| {
+                    shown.push((open, ui.is_visible()));
+                    ui.allocate_space(egui::vec2(10.0, 50.0));
+                });
+                ids.push(ui.next_auto_id());
+            });
+            out.textures_delta.clear();
+        }
+        assert_eq!(shown[0], (0.5, false), "measured invisibly the first time");
+        assert!(ids.windows(2).all(|w| w[0] == w[1]), "{ids:?}");
     }
 
     #[test]

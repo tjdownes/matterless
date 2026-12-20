@@ -11,7 +11,7 @@ Owner request: use transitions wherever possible so moving between screens and s
 ## What animates
 | Area | Effect | Time |
 |---|---|---|
-| Login <-> main screen | fade in of the screen now shown | 240 ms |
+| Splash / login / main screen | fade in of the screen now shown (`m_screen` is keyed 0 splash, 1 login, 2 main, so splash -> main fades too) | 240 ms |
 | Channel / team switch | message list fades in (opacity only, no layout move) | 140 ms |
 | Thread panel open / thread change | panel fades in | 160 ms |
 | Dialogs, menus, popups, pickers | egui Area fade-in | 160 ms |
@@ -27,17 +27,17 @@ Owner request: use transitions wherever possible so moving between screens and s
 | Area | Effect | Time |
 |---|---|---|
 | Modal dialogs (all but the YouTube player) | backdrop fades in, dialog rises 8 px (`motion::modal`; closing is instant) | 160 ms |
-| Category fold | the rows that fold away shrink/grow in height and fade (`motion::collapse`); unread and open-channel rows stay put | 160 ms |
+| Category fold, and the fixed sections (Favorites, Channels, Direct messages) | the rows that fold away shrink/grow in height and fade (`motion::collapse` through `categories::fold_list`, one helper for both); unread and open-channel rows stay put; the arrow turns | 160 ms |
 | Composer attachment cards, command notice line | fade in | 160 ms |
-| One live post at the bottom (also my own send) | that row fades in (`motion::Fresh`; batches, older pages and channel switches never fade rows) | 160 ms |
-| Sidebar rows, top icon row | hover highlight fades (`motion::hover`: only the hovered row and the one just left hold state) | 100 ms |
+| Up to three live posts at the bottom (also my own send) | each row fades in (`motion::Fresh`; batches, older pages and channel switches never fade rows) | 160 ms |
+| Sidebar rows, top icon row | hover highlight fades (`motion::hover`: only the hovered row and the last three left hold state) | 100 ms |
 | Autocomplete list | egui Area fade-in (already on, from the global animation time) | 160 ms |
 
 ## Not done (follow-up)
-Thread panel slide (a width animation re-lays out the message list each frame; it fades instead), reaction chip add/remove (would need per-chip state on every visible post), status line and toasts, presence dot and progress bar tweens, smooth scroll to bottom (egui's `stick_to_bottom` has no animation), removal of attachment cards (instant), the splash -> main fade (no `Boot` state in `next` yet; `motion::enter` with the boot key is the hook).
+Thread panel slide (a width animation re-lays out the message list each frame; it fades instead), reaction chip add/remove (would need per-chip state on every visible post), status line and toasts, presence dot and progress bar tweens, smooth scroll to bottom (egui's `stick_to_bottom` has no animation), removal of attachment cards (instant).
 
 ## Tests
-`motion::tests`: easing endpoints and monotonic, zero durations when reduced, reduced motion returns the target at once with no repaint requested, a transition requests repaints and then `repaint_delay` is `Duration::MAX` once settled.
+`motion::tests`: easing endpoints and monotonic, `appear` restart after a gap, `collapse` takes the right share of its height (within 1 px, spacing included), keeps widget ids and measures invisibly the first time, `Fresh` (single tail post, batches, channel switch, queue of three, reduced), `hover` (fade in and out, idle afterwards, reduced), zero durations when reduced, reduced motion returns the target at once with no repaint requested, a transition requests repaints and then `repaint_delay` is `Duration::MAX` once settled.
 
 ## Visual review (unverified by eye)
 Check: channel switch fade is not flickery with the unread jump; thread open; login/logout fade; Reduce motion makes all of it instant.
