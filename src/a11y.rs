@@ -159,6 +159,23 @@ mod tests {
     }
 
     #[test]
+    fn placeholders_and_icon_buttons_are_readable() {
+        for (light, p) in [(false, &DARK), (true, &LIGHT)] {
+            let v = crate::settings::visuals(light);
+            let weak = v.weak_text_color();
+            // placeholder (hint) text sits in boxes filled with the extreme background, on panels and on the ground
+            for bg in [v.extreme_bg_color, p.panel, p.ground] {
+                assert!(contrast(weak, bg) >= 4.5, "placeholder text is {:.2}:1 on {bg:?}", contrast(weak, bg));
+            }
+            // the icon buttons' resting colour (muted) and the 22 percent accent tint of a button that is on, with the accent icon on it
+            for bg in [p.ground, p.panel] {
+                assert!(contrast(p.muted, bg) >= 3.0);
+                assert!(contrast(p.accent, blend(p.accent, 0.22, bg)) >= 3.0, "an icon that is on needs 3:1 on its tint");
+            }
+        }
+    }
+
+    #[test]
     fn egui_hyperlink_color_is_the_accent() {
         assert_eq!(crate::settings::visuals(false).hyperlink_color, DARK.accent);
         assert_eq!(crate::settings::visuals(true).hyperlink_color, LIGHT.accent);

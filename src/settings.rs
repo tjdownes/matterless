@@ -405,6 +405,7 @@ pub fn visuals(light: bool) -> egui::Visuals {
     v.window_fill = p.panel;
     v.extreme_bg_color = if light { p.ground } else { p.panel };
     v.hyperlink_color = p.accent;
+    v.weak_text_color = Some(p.faint); // placeholders (hint text) and weak labels: checked at 4.5:1 in a11y.rs
     v.selection.bg_fill = p.accent.gamma_multiply(0.35);
     v.widgets.noninteractive.fg_stroke.color = p.text;
     v.widgets.noninteractive.bg_stroke = Stroke::new(1.0, p.border);
