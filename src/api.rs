@@ -284,6 +284,16 @@ impl Client {
         out
     }
 
+    /// Set my own presence: "online", "away", "dnd" or "offline" (kept until I change it; the server may also set away by itself).
+    pub fn set_status(&self, my_id: &str, status: &str) -> R<()> {
+        if !["online", "away", "dnd", "offline"].contains(&status) {
+            return Err("unknown status".into());
+        }
+        let r = self.agent.put(format!("{}/api/v4/users/{}/status", self.base, safe_id(my_id)?)).config().http_status_as_error(false).build().header("Authorization", format!("Bearer {}", self.token)).send_json(json!({"user_id": my_id, "status": status}))?;
+        Self::explain(r)?;
+        Ok(())
+    }
+
     /// Tell the server I am typing in a channel (best effort; the caller ignores failure).
     pub fn typing(&self, channel: &str) -> R<()> {
         let _: Value = self.post("/users/me/typing", json!({"channel_id": channel, "parent_id": ""}))?;
@@ -809,6 +819,14 @@ mod tests {
         let body = format!(r#"{{"order":{},"posts":{{{}}}}}"#, serde_json::to_string(&ids).unwrap(), ids.iter().map(|i| p(i)).collect::<Vec<_>>().join(","));
         assert_eq!(super::newest_first(serde_json::from_str(&body).unwrap()).len(), 50);
         assert!(super::newest_first(serde_json::from_str(r#"{"order":[],"posts":{}}"#).unwrap()).is_empty());
+    }
+
+    #[test]
+    fn only_the_four_known_statuses_can_be_sent() {
+        let c = super::Client::from_token("https://localhost:1", "t").unwrap();
+        for bad in ["", "Online", "busy", "online\n", "dnd; drop"] {
+            assert_eq!(c.set_status("abc123", bad).unwrap_err().to_string(), "unknown status", "{bad:?}");
+        }
     }
 
     #[test]

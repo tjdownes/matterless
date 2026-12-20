@@ -69,7 +69,7 @@ Not mirrored from the server: `@channel`/`@here`, custom keywords, per-channel m
 
 ## Presence dots
 
-Each direct message in the sidebar has a dot in front of the person: green filled is online, amber is away, red is do not disturb, a grey ring is offline (or unknown). They are fetched at sign-in and after a reconnect, refreshed every minute, and change sooner when your server pushes the change. Hover a dot for its meaning. Only your first 500 direct-message partners are tracked, and you cannot set your own status in matterless yet.
+Each direct message in the sidebar has a dot in front of the person: green filled is online, amber is away, red is do not disturb, a grey ring is offline (or unknown). They are fetched at sign-in and after a reconnect, refreshed every minute, and change sooner when your server pushes the change. Hover a dot for its meaning. Only your first 499 direct-message partners are tracked. To set your own status, click the dot on your picture at the bottom of the sidebar and choose Online, Away, Do not disturb or Offline (custom status text is not supported yet).
 
 ## Typing indicators
 
