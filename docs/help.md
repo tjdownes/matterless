@@ -67,6 +67,15 @@ You get a desktop notification when someone sends you a direct or group message 
 
 Not mirrored from the server: `@channel`/`@here`, custom keywords, per-channel mute. On macOS, notifications from the development build (`cargo run`) are attributed to Finder, because the app has no bundle identity yet; a packaged app will carry its own name and icon. If notifications are blocked or unavailable, nothing appears and the app is otherwise unaffected. On Linux, message text is shown as plain text, never as links or formatting.
 
+## Keyboard shortcuts
+
+- **Cmd+K** (Ctrl+K): jump to a channel or person.
+- **Cmd+Shift+F** (Ctrl+Shift+F): search messages.
+- **Alt+Up / Alt+Down**: previous / next channel (channels by name, then direct messages by name). These keys also move the cursor by paragraph in the message box on a Mac; the app takes them first.
+- **Alt+Shift+Up / Alt+Shift+Down**: previous / next channel with unread messages.
+- **Up** in an empty message box: edit your last message in this channel (a message that only has an attachment cannot be edited this way).
+- **Enter** sends, **Shift+Enter** is a new line, **Esc** closes windows and cancels an edit.
+
 ## Mentions and emoji suggestions
 
 In the message box, type `@` and the start of a name (people you have seen in this session, plus `@channel`, `@all` and `@here` in channels, not in direct messages), or `:` and at least two letters of an emoji name. A list of up to 6 suggestions appears above the box: **Up/Down** to move, **Tab** or **Enter** to insert, **Esc** to close (or click one). The reply box in a thread does not suggest yet, and `~channel` and `/commands` are not completed yet.
