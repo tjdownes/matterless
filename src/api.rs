@@ -157,6 +157,8 @@ pub struct Reaction {
 pub struct Metadata {
     pub files: Vec<FileInfo>,
     pub reactions: Vec<Reaction>,
+    /// Link previews, already cleaned and capped (see `embeds`).
+    pub embeds: Vec<crate::embeds::Embed>,
 }
 
 /// Post metadata is optional decoration: whatever shape the server sends, a bad entry is skipped and never fails the whole page.
@@ -165,7 +167,7 @@ fn lenient_metadata<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Metadata, 
     let files = v.get("files").and_then(Value::as_array).map(|a| a.iter().filter_map(|f| serde_json::from_value::<FileInfo>(f.clone()).ok()).collect()).unwrap_or_default();
     // a reaction with a name that no real server would send (too long, control characters) is dropped, so it can never be displayed
     let reactions = v.get("reactions").and_then(Value::as_array).map(|a| a.iter().filter_map(|r| serde_json::from_value::<Reaction>(r.clone()).ok()).filter(|r| valid_emoji_name(&r.emoji_name)).collect()).unwrap_or_default();
-    Ok(Metadata { files, reactions })
+    Ok(Metadata { files, reactions, embeds: crate::embeds::parse(&v) })
 }
 
 /// Emoji names (standard and custom) go into a URL path: only the characters real names use (letters of either case, digits, `_`, `+`, `-`),
@@ -558,6 +560,14 @@ impl Client {
     /// The server-made preview (a JPEG, at most 1920 px wide) of an attached image; the caller decodes it with strict limits.
     pub fn file_preview(&self, file: &str) -> R<Vec<u8>> {
         let mut r = self.agent.get(format!("{}/api/v4/files/{}/preview", self.base, safe_id(file)?)).header("Authorization", format!("Bearer {}", self.token)).call()?;
+        Ok(r.body_mut().with_config().limit(crate::media::PICTURE.max_bytes).read_to_vec()?)
+    }
+
+    /// A picture from a link, fetched BY THE SERVER through its image proxy (the other site never sees us); at most `PICTURE.max_bytes`.
+    /// A server without the proxy answers an error. Redirects are off (see `agent`), so the token never leaves this server.
+    pub fn proxied_image(&self, url: &str) -> R<Vec<u8>> {
+        let u = crate::embeds::proxy_url(&self.base, url).ok_or("not a web address")?;
+        let mut r = self.agent.get(u).header("Authorization", format!("Bearer {}", self.token)).call()?;
         Ok(r.body_mut().with_config().limit(crate::media::PICTURE.max_bytes).read_to_vec()?)
     }
 

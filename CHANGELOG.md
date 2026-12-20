@@ -4,6 +4,9 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+### Added (link previews)
+- The OpenGraph previews the server stores with a message (`metadata.embeds`) are shown as cards under it: site, title (a safe link), description as plain text, at most 3 per message. Linked pictures and card pictures are click-to-load (**Load preview image**) and are fetched only through the signed-in server's image proxy (`/api/v4/image?url=`, percent-encoded), never from the other site, with the same limits as attached pictures (8 MB, 4096 px, PNG/JPEG). A server without the proxy just leaves the card without a picture. A message permalink shows a small quote. Everything from the server is cleaned and capped; nothing loads by itself.
+
 ### Added (profiles)
 - Click a person's picture or name in the message list (or the thread panel) for a **profile card**: large picture, name, `@username`, nickname, position, email (only if the server shows it to you) and presence, with **Message** (opens the direct message), **Mention** (adds `@username ` to the message box) and **Copy @username**. Clicking your own name opens your profile instead.
 - **Your profile** (click your name at the bottom of the sidebar, or the status menu): edit first name, last name, nickname and position (`PUT /users/me/patch`, only the changed fields are sent). The server's reason is shown if it refuses. Changing the picture and local time on the card are not done.
