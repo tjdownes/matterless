@@ -47,7 +47,7 @@ pub struct PinState {
     /// Requests in flight, "pin:<id>" and "save:<id>": a second click on the same message waits for the first answer.
     busy: HashSet<String>,
     pinned: Option<ListDlg>,
-    saved: Option<ListDlg>,
+    pub(crate) saved: Option<ListDlg>,
 }
 
 impl PinState {
