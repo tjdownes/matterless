@@ -3,7 +3,7 @@
 Owner request: use transitions wherever possible so moving between screens and shifting things is subtler.
 
 ## Design
-- `src/motion.rs`: durations (FAST 100 ms, BASE 160 ms, SLOW 240 ms, SWITCH 140 ms), `ease_out_cubic`, `fade` (bool to 0..1), `enter` (0..1 each time a key changes), `apply_style`.
+- `src/motion.rs`: durations (BASE 160 ms, SLOW 240 ms, SWITCH 140 ms), `ease_out_cubic`, `fade` (bool to 0..1), `enter` (0..1 each time a key changes), `apply_style`.
 - Reduce motion: the existing "Play animations" switch is about GIFs and animated emoji, a different thing, so a new Display setting **Reduce motion** (`Settings::reduce_motion`, off by default) was added. On: every duration is 0, egui's `animation_time` is 0, nothing repaints for motion.
 - `apply_style` sets egui's global `animation_time` to 160 ms, which also drives egui's own Area fade-in (all Modals/Windows/menus/popups: Settings, Admin, Saved/Pinned, channel browser, switcher, profile, confirms, emoji picker), widget hover fades and panel animations.
 - Repaints: only while a transition runs (`animate_*` and `enter` request one only when 0 < t < 1). Ids are fixed names or stable widget ids, so state is bounded; nothing per message row.
