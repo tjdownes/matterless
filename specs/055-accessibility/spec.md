@@ -1,0 +1,19 @@
+# Feature Specification: Accessibility pass
+
+**Feature Branch**: `feat/a11y`
+**Status**: Implemented; the screen-reader and keyboard behaviour is unverified (no screen reader or UI was available when it was written). Contrast is covered by a unit test.
+
+## User Scenarios & Testing
+1. **When** I use a screen reader, **Then** painted controls (sidebar rows, avatars, quick-bar buttons, picker cells, list rows, status dot) have a role and a name with their state, built from cleaned names (`clean_to`).
+2. **When** a message arrives in the open channel, or the connection drops, **Then** it is announced (AccessKit live region).
+3. **When** I use only the keyboard, **Then** Tab reaches each message, its action bar appears and its buttons are the next stops; Cmd+/ lists every shortcut; Esc closes every window.
+4. **When** I pick a larger text size or turn animations off, **Then** the window scales, or animated emoji and GIFs show their first frame.
+
+## Requirements
+- **FR-001**: `a11y::contrast` (WCAG 2.x). A test checks every text/background pair of `DARK` and `LIGHT` against 4.5:1 (3:1 for status dots); decorative borders, `strong`, avatar initials and disabled controls are exempt (listed in the test).
+- **FR-002**: egui's hyperlink colour is the palette accent.
+- **FR-003**: Settings gains `text_size` (egui zoom factor 0.9/1.0/1.15/1.3) and `still_images`, both `#[serde(default)]` and lenient.
+- **FR-004**: `settings::still()` (thread-local, like `pal()`) makes `Anim::at` and `custom_emoji::State::texture_at` return the first frame and ask for no repaint.
+
+## Out of scope / known gaps
+Shift+Tab order follows drawing order, so it visits a message's own buttons before the message stop (known limit). Focus is not returned to the composer when a window closes (egui does not restore it). Focus order is drawing order. No high-contrast theme; reduced-motion does not follow the OS setting. The native video helper window is not accessible.

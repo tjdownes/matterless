@@ -248,10 +248,11 @@ impl App {
                                     let who = self.names.get(&p.user_id).map_or_else(|| "…".to_string(), |n| clean_name(n));
                                     let head = format!("{}  ·  {who}  ·  {}", p.channel.as_deref().unwrap_or("another channel"), p.when);
                                     let r = ui.scope(|ui| {
-                                        ui.label(RichText::new(head).size(11.5).color(pal().faint));
+                                        ui.label(RichText::new(&head).size(11.5).color(pal().faint));
                                         ui.label(RichText::new(&p.text).size(13.5).color(pal().text));
                                     });
                                     let r = ui.interact(r.response.rect, ui.make_persistent_id(("list-hit", saved, &p.post_id)), Sense::click());
+                                    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{}: {}", clean_to(&head, 120), clean_to(&p.text, 160))));
                                     if r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() && p.channel.is_some() {
                                         open = Some(p.post_id.clone());
                                     }
