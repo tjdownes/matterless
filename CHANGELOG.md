@@ -4,6 +4,12 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+### Fixed (owner feedback, round 3)
+- **Reaction chips no longer move when hovered** (they are drawn by hand at a size that does not depend on the pointer; a new test hovers every part of a message and checks that nothing drawn moves).
+- **GIF custom emoji** now show in the picker and on chips (their first frame; they do not animate yet). The size limit for emoji pictures is 1 MB.
+- Hovering a custom emoji that has no picture in the picker says why; `MATTERLESS_DEBUG=1 cargo run` prints every failed picture and its reason to the terminal (development aid).
+- A link-preview picture that cannot be loaded now says why ("Reason: ...") next to Try again, so a server that answers oddly can be told apart from a picture that is not PNG/JPEG.
+
 ### Changed (emoji picker)
 - The reaction picker now has every emoji in scrollable categories with a tab bar, "Frequently used" first and the server's custom emoji last; search covers all of them and Enter picks the first hit.
 - The "N replies" link shows a hand cursor and underline when hovered; hovered buttons no longer grow by a pixel (this may be what made reaction chips seem to shift; it is painting only, so tell me if the shift remains).

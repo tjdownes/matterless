@@ -12,7 +12,7 @@
 ## Requirements
 
 - **FR-001**: The list is read once per session (`GET /emoji?page=N&per_page=200&sort=name`, pages 0..9, stops on a short page; a later failing page ends the list early). Entries need a `safe_id` id and a `valid_emoji_name` name; repeated names are dropped. A failed first page is shown only in the picker, with the server's reason, and asked for again each time the picker opens.
-- **FR-002**: Pictures: `GET /emoji/{id}/image` on a dedicated thread, only for emoji met while drawing (chips on screen; at most 48 in the picker). Limits `media::EMOJI`: 512 KB body, 512 px side, 16 MB decoder memory, shrunk to 64 px; PNG and JPEG only, decoder panics count as a failed picture. Failures are silent and never retried in the session. At most 128 textures are kept; the least recently drawn go first (`pictures_to_evict`).
+- **FR-002**: Pictures: `GET /emoji/{id}/image` on a dedicated thread, only for emoji met while drawing (chips on screen; at most 48 in the picker). Limits `media::EMOJI`: 512 KB body, 512 px side, 16 MB decoder memory, shrunk to 64 px; PNG, JPEG and (since the picker work) GIF, of which only the first frame is used, body limit now 1 MB; decoder panics count as a failed picture. Failures are silent and never retried in the session. At most 128 textures are kept; the least recently drawn go first (`pictures_to_evict`).
 - **FR-003**: `emoji::lookup` and `emoji::search` are unchanged (standard emoji only); custom names live in `custom_emoji.rs`. A standard name always wins over a custom one with the same name.
 - **FR-004**: Autocomplete: `complete::merge_emoji` puts prefix matches first (standard before custom), capped at 6.
 - **FR-005**: Reaction tooltip: `reactors_text`: up to 10 names, cleaned with `clean_name`; unknown ids are looked up once, when hovered.
@@ -21,6 +21,6 @@
 ## Decisions and limits
 
 - **Message text**: custom emoji stay `:name:` text. The egui markdown renderer has no inline images, and `markdown::emoji_outside_code` (fuzzed) turns text into text; a picture would need a second layout path. Not done.
-- **Animated GIF**: not decoded (`image` has only `png` and `jpeg`; `gif` pulls in new crates, which the task excluded). Those emoji keep the text form. Follow-up if wanted: enable the feature and decode the first frame.
+- **Animated GIF**: shown as their first frame (the `gif` feature of `image` is on since spec 038); they do not animate. Follow-up if wanted: animate them like attached GIFs, with care for the repaint cost of many on screen.
 - The quick bar and the recent list offer standard emoji only (`recent::top`).
-- Not verified: behaviour against a real server, the look of chips and the picker, GIF-only servers.
+- Not verified: behaviour against a real server, the look of chips and the picker, GIF emoji on screen.
