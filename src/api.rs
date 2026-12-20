@@ -26,6 +26,9 @@ pub const LIST_MAX: usize = 100;
 pub const FLAGS_MAX: usize = 5000;
 
 /// The body that saves or unsaves one post: my preference list `[{user_id, category, name, value}]`. Both ids are checked.
+/// At most this many of my teams are used (the rail, the icon fetches).
+const MAX_TEAMS: usize = 200;
+
 /// The HTTP verb to use for `method`: only these four are sent, anything else is a GET. The body (or none) never changes the verb: a POST or PUT without one sends `{}`.
 fn verb(method: &str) -> &'static str {
     match method {
@@ -779,7 +782,9 @@ impl Client {
     }
 
     pub fn teams(&self) -> R<Vec<Team>> {
-        self.get_within("/users/me/teams", SIGN_IN_SECS)
+        let mut teams: Vec<Team> = self.get_within("/users/me/teams", SIGN_IN_SECS)?;
+        teams.truncate(MAX_TEAMS); // a hostile server cannot make us fetch thousands of icons
+        Ok(teams)
     }
 
     /// My `teams_order` preference (comma-separated ids; "" when unset). Read only.

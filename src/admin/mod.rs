@@ -34,8 +34,9 @@ pub fn load_access(c: &Client) -> Result<Access, String> {
     roles.sort();
     roles.dedup();
     // "no create permission" proves something only if a team role was read and none was cut off
-    let known = roles.iter().any(|r| r.starts_with("team_")) && roles.len() <= 20;
+    let cut = roles.len() > 20;
     roles.truncate(20);
+    let known = !cut && roles.iter().any(|r| r.starts_with("team_"));
     let answer = c.post_value("/roles/names", json!(roles)).map_err(|e| e.to_string())?;
     let a = Access::from_roles(&roles, &answer);
     Ok(if known { a.with_team_roles() } else { a })
