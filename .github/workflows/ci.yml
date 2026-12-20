@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Copyright (C) 2026 TJ Downes
-# Tests, lints, a release build and dependency checks on every push and pull request. No secrets are used.
+# Tests, lints, a release build and dependency checks on every push and pull request, on macOS, Windows and Linux. No secrets are used.
 # Actions are pinned by full commit SHA (read from the actions' public repositories on 2026-12-20: the tip of the v4 tag and of dtolnay's
 # `stable` branch). To update, look up the new SHA the same way and change the comment too. No build cache is used (it would need its own pin).
 name: ci
@@ -9,7 +9,28 @@ permissions:
   contents: read
 jobs:
   check:
-    runs-on: macos-latest
+    name: check (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    # TEMPORARY (Phase 0 of spec 072): Windows and Linux have never been built; their first runs may fail, and must not block merges.
+    # Remove `experimental` (set it false) once both are green.
+    continue-on-error: ${{ matrix.experimental }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            experimental: false
+            # video-helper needs FFmpeg and only has a sandbox on macOS: Windows and Linux build the app without it (video is off there)
+            ws: --workspace
+          - os: windows-latest
+            experimental: true
+            ws: --workspace --exclude video-helper
+          - os: ubuntu-latest
+            experimental: true
+            ws: --workspace --exclude video-helper
+    defaults:
+      run:
+        shell: bash
     env:
       PKG_CONFIG_PATH: /opt/homebrew/opt/ffmpeg/lib/pkgconfig
     steps:
@@ -20,16 +41,23 @@ jobs:
       - name: No secrets in the tracked files
         run: tools/check-secrets.sh --all
       - name: FFmpeg for the video helper
+        if: runner.os == 'macOS'
         run: brew install ffmpeg pkgconf
+      - name: System libraries (windowing, web view, sound, keychain, notifications)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends pkg-config libgtk-3-dev libasound2-dev libxkbcommon-dev libwayland-dev libssl-dev libdbus-1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev
       - name: Tests
-        run: cargo test --workspace
+        run: cargo test ${{ matrix.ws }}
       - name: Clippy
-        run: cargo clippy --all-targets --workspace -- -D warnings
+        run: cargo clippy --all-targets ${{ matrix.ws }} -- -D warnings
       - name: Release build
-        run: cargo build --release --workspace
+        run: cargo build --release ${{ matrix.ws }}
       - name: The demo and screenshot variables are not in a release build
-        run: test "$(strings target/release/matterless | grep -c 'MATTERLESS_SCREENSHOT' || true)" = 0
+        run: |
+          exe=target/release/matterless; [ "$RUNNER_OS" = Windows ] && exe=$exe.exe
+          if grep -aq MATTERLESS_SCREENSHOT "$exe"; then echo "screenshot variable found in $exe"; exit 1; fi
       - name: Dependency checks
+        if: runner.os == 'macOS' # the audit is about the lock file, not the platform; one run is enough (it also covers the other targets' crates)
         run: |
           cargo install --locked cargo-audit@0.23.0 cargo-deny@0.22.3
           tools/audit.sh
