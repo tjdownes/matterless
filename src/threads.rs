@@ -53,7 +53,7 @@ pub fn parse(v: &Value) -> Page {
             if num(&post["delete_at"]) > 0 {
                 return None;
             }
-            let text = pins::one_line(post["message"].as_str().unwrap_or(""));
+            let text = if post["type"] == "burn_on_read" { "Burn-on-read message".to_string() } else { pins::one_line(post["message"].as_str().unwrap_or("")) };
             Some(Row {
                 id: id.to_string(),
                 channel: channel.to_string(),

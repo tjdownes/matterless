@@ -27,9 +27,8 @@ pub const MAIN: &str = "c-engineering";
 pub const ROOT: &str = "p-thread";
 const CHART: &str = "f-chart";
 
-pub const SCENES: [&str; 34] = [
-    "main", "rich", "rich2", "rich3", "settings", "saved", "admin", "thread", "switcher", "picker", "splash", "login", "dm", "dm2", "about", "confirm", "archive", "leavechan", "create", "browse", "archived", "details", "card", "myprofile", "status",
-    "notif", "search", "files", "threads", "pinned", "jointeam", "leaveteam", "link", "catnew",
+pub const SCENES: [&str; 40] = [
+    "rowmenu", "dmmenu", "catmenu", "catmenu2", "main", "rich", "rich2", "rich3", "settings", "saved", "admin", "thread", "switcher", "picker", "splash", "login", "dm", "dm2", "priority", "priority2", "about", "confirm", "archive", "leavechan", "create", "browse", "archived", "details", "card", "myprofile", "status", "notif", "search", "files", "threads", "pinned", "jointeam", "leaveteam", "link", "catnew",
 ];
 
 /// What `MATTERLESS_SCREENSHOT*` asked for.
@@ -207,6 +206,11 @@ impl crate::App {
         run.tx = Some(tx);
     }
 
+    /// The scene `name` opens a sidebar menu by itself (`rowmenu`, `dmmenu`: a row's; `catmenu`, `catmenu2`: a section title's).
+    pub(crate) fn demo_opens(&self, name: &str) -> bool {
+        self.demo.as_ref().is_some_and(|d| d.scene() == name)
+    }
+
     /// Once per frame, after the window is drawn: the scene's set-up and the screenshot. `true`: the run still needs frames.
     pub(crate) fn demo_tick(&mut self, ctx: &egui::Context) -> bool {
         let Some(run) = self.demo.as_mut() else { return false };
@@ -229,6 +233,18 @@ impl crate::App {
             ("switcher", Some(0)) => self.switcher = Some(crate::Switcher::default()),
             ("dm", Some(0)) => self.demo_dm(true),
             ("dm2", Some(0)) => self.demo_dm(false),
+            ("priority2", Some(0)) => {
+                self.burns.insert("q-4".into(), crate::priority::Deadline::after_ms((7 * 60 + 20) * 1000));
+                // (the event queue sealed it: the demo opens it by hand)
+                if let Some(p) = self.posts.iter_mut().find(|p| p.id == "q-4") {
+                    p.message = "The vault passphrase is on the sticky note, bottom drawer.".into();
+                }
+            }
+            ("priority", Some(0)) => {
+                self.send_opts = crate::priority::SendOpts { channel: MAIN.into(), prio: crate::priority::Prio { level: crate::priority::Level::Urgent, ack: true, persistent: true }, burn: true };
+                self.draft = "Production deploy starts in ten minutes, please stay off main.".into();
+                ctx.data_mut(|d| d.insert_temp(egui::Id::NULL.with("demo_open_priority"), true));
+            }
             ("picker", Some(0)) => self.picker = Some((crate::PickFor::Box { thread: false }, String::new(), true)),
             (s, st) if st.is_some_and(|i| i < 2) => self.demo_dialog(s, st.unwrap_or(0) == 1, &send),
             _ => {}
@@ -456,6 +472,20 @@ pub fn posts() -> Vec<Post> {
     main_posts().into_iter().map(|p| serde_json::from_value(p).unwrap()).collect()
 }
 
+/// The "priority2" scene: labelled messages, one waiting for my acknowledgement, a burn-on-read message to open, one open, and my own.
+fn priority_posts() -> Vec<Post> {
+    let c = MAIN;
+    let v = [
+        post("q-1", c, "ann", -40, "Heads up: the staging database is read-only until the migration finishes.", json!({"metadata": {"priority": {"priority": "important", "requested_ack": false}}})),
+        post("q-2", c, "bob", -30, "The release branch is frozen. Do not merge anything without asking me first.", json!({"metadata": {"priority": {"priority": "urgent", "requested_ack": true, "persistent_notifications": true}, "acknowledgements": [{"user_id": uid("ann"), "post_id": "q-2"}, {"user_id": uid("cy"), "post_id": "q-2"}]}})),
+        post("q-3", c, "cy", -20, "", json!({"type": "burn_on_read"})),
+        post("q-4", c, "dee", -15, "The vault passphrase is on the sticky note, bottom drawer.", json!({"type": "burn_on_read"})),
+        post("q-5", c, "tj", -10, "Please confirm you saw the maintenance window.", json!({"metadata": {"priority": {"priority": "", "requested_ack": true}, "acknowledgements": [{"user_id": uid("eli"), "post_id": "q-5"}]}})),
+        post("q-6", c, "tj", -5, "My own burn-on-read message.", json!({"type": "burn_on_read"})),
+    ];
+    v.into_iter().map(|p| serde_json::from_value(p).unwrap()).collect()
+}
+
 /// A few messages of other channels for the Saved window.
 pub fn saved_posts() -> Vec<Post> {
     let v = [
@@ -486,6 +516,7 @@ pub fn events(scene: &str) -> Vec<Evt> {
     vec![
         Evt::Me(me()),
         Evt::Teams(teams()),
+        Evt::Caps(crate::priority::Caps::parse(&json!({"PostPriority": "true", "PostAcknowledgements": "true", "AllowPersistentNotifications": "true", "PersistentNotificationIntervalMinutes": "5", "EnableBurnOnRead": "true", "FeatureFlagBurnOnRead": "true", "BurnOnReadDurationSeconds": "600"}))),
         Evt::Names(names()),
         Evt::Channels(team_id().into(), channels()),
         Evt::Members(team_id().into(), members()),
@@ -494,7 +525,7 @@ pub fn events(scene: &str) -> Vec<Evt> {
         Evt::Flags(Ok(vec!["p-s1".into(), "p-s2".into(), "p-s3".into()])),
         Evt::Picture(Key::Picture(CHART.into()), Some(chart())),
         // the "rich" scenes end the channel at the first posts, so the code, table, card and picture are in view instead of scrolled away
-        Evt::Posts(MAIN.into(), posts().into_iter().take(match scene { "rich" => 8, "rich2" => 10, "rich3" => 14, _ => usize::MAX }).collect()),
+        Evt::Posts(MAIN.into(), if scene == "priority2" { priority_posts() } else { posts().into_iter().take(match scene { "rich" => 8, "rich2" => 10, "rich3" => 14, _ => usize::MAX }).collect() }),
     ]
 }
 

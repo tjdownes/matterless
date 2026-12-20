@@ -154,6 +154,7 @@ impl PinState {
 
     pub fn live_delete(&mut self, id: &str) {
         for d in [self.pinned.as_mut(), self.saved.as_mut()].into_iter().flatten() {
+            d.heights.remove(id);
             if apply_delete(&mut d.posts, id) {
                 d.rev += 1;
             }

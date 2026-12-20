@@ -5,6 +5,7 @@
 //! and the helpers that clean text from other people for display.
 
 use crate::api::*;
+use crate::priority;
 use crate::posts::{group_reactions, reply_chip, thread_root};
 use crate::settings::pal;
 use crate::{PicState, Want, avatar_at, avatar_texture, custom_emoji, embeds, emoji, files, jumbo, markdown, media, permalink, settings, text, video, when, youtube};
@@ -84,6 +85,8 @@ pub(crate) struct PostView<'a> {
     pub(crate) inline: Option<&'a youtube::Slot>,
     /// The Saved and Pinned windows: no reactions, editing, pinning or deleting, only Save, Reply (open the thread), Copy text and Copy link.
     pub(crate) lean: bool,
+    /// Local deadlines of the burn-on-read messages I opened here (see `priority::burn_state`).
+    pub(crate) burns: &'a HashMap<String, priority::Deadline>,
 }
 
 /// Draw a message body, folded behind "Show more" when it is long (see `markdown::should_fold`). Whether a post is expanded is kept
@@ -135,6 +138,37 @@ fn draw_reactions(ui: &mut egui::Ui, p: &Post, v: &PostView, ask: &mut Vec<Strin
             if resp.clicked() {
                 action.react = Some((p.id.clone(), name));
             }
+        }
+    });
+}
+
+/// A message that asks for acknowledgement: a button for the readers (it toggles mine), and who acknowledged so far.
+fn draw_acks(ui: &mut egui::Ui, p: &Post, v: &PostView, ask: &mut Vec<String>, action: &mut PostAction) {
+    if v.lean || !p.metadata.priority.is_some_and(|x| x.ack) {
+        return;
+    }
+    let mine = p.metadata.acks.iter().any(|a| a.user_id == v.me);
+    ui.horizontal(|ui| {
+        if p.user_id != v.me {
+            let text = if mine { "Acknowledged" } else { "Acknowledge" };
+            let b = egui::Button::new(RichText::new(text).size(12.5).color(if mine { pal().accent } else { pal().on_accent })).fill(if mine { pal().accent.gamma_multiply(0.18) } else { pal().accent });
+            if ui.add_enabled(!v.modal_open, b).on_hover_text(if mine { "Take back my acknowledgement" } else { "Let the sender know you saw this" }).clicked() {
+                action.ack = Some((p.id.clone(), !mine));
+            }
+        }
+        let n = p.metadata.acks.len();
+        if n > 0 {
+            ui.label(RichText::new(format!("{n} acknowledged")).size(12.0).color(pal().muted)).on_hover_ui(|ui| {
+                let who: Vec<String> = p.metadata.acks.iter().take(REACTORS_SHOWN).map(|a| match v.names.get(&a.user_id) {
+                    _ if a.user_id == v.me => "You".to_string(),
+                    Some(n) => clean_name(n),
+                    None => {
+                        ask.push(a.user_id.clone());
+                        "…".to_string()
+                    }
+                }).collect();
+                ui.label(if n > REACTORS_SHOWN { format!("{}\nand {} more", who.join(", "), n - REACTORS_SHOWN) } else { who.join(", ") });
+            });
         }
     });
 }
@@ -193,6 +227,11 @@ pub(crate) struct PostAction {
     pub(crate) unread: Option<String>,
     /// Open this person's profile card.
     pub(crate) profile: Option<String>,
+    /// Acknowledge (true) or take back my acknowledgement of (false) this message.
+    pub(crate) ack: Option<(String, bool)>,
+    /// Open / burn now this burn-on-read message.
+    pub(crate) reveal: Option<String>,
+    pub(crate) burn: Option<String>,
 }
 
 /// File names come from other people: show them as plain text without control characters.
@@ -358,6 +397,28 @@ pub(crate) fn draw_post(ui: &mut egui::Ui, p: &Post, grouped: bool, v: &PostView
     let mut who_clicked = None;
     let row = ui.horizontal_top(|ui| {
         let mut body = |ui: &mut egui::Ui| {
+            let burn = priority::burn_state(p, v.me, priority::left_ms(v.burns, &p.id));
+            // the Saved and Pinned windows never show a burn-on-read text; nor does a message I wrote once the server blanked it
+            let tomb = |ui: &mut egui::Ui, text: &str| drop(ui.label(RichText::new(text).italics().color(pal().faint)));
+            if v.lean && priority::is_burn(p) {
+                return tomb(ui, "Burn-on-read message");
+            }
+            priority::post_labels(ui, p, &burn);
+            match burn {
+                priority::Burn::Sealed => {
+                    ui.label(RichText::new("Burn on read message: it burns for you a while after you open it.").color(pal().muted));
+                    if ui.add_enabled(!v.modal_open, egui::Button::new(RichText::new("Click to reveal").strong().color(pal().on_accent)).fill(pal().accent)).clicked() {
+                        action.reveal = Some(p.id.clone());
+                    }
+                    return;
+                }
+                priority::Burn::Gone => return tomb(ui, "This message has burned."),
+                priority::Burn::Mine if p.message.is_empty() && p.metadata.files.is_empty() => return tomb(ui, "This message has burned."),
+                priority::Burn::Open(_) if ui.add(egui::Label::new(RichText::new("Burn now").size(11.5).color(pal().accent)).sense(Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() => {
+                    action.burn = Some(p.id.clone());
+                }
+                _ => {}
+            }
             if editing_this {
                 // The editor replaces the message text: Enter saves, Shift+Enter is a new line, Esc cancels.
                 let mut cell = v.editing.borrow_mut();
@@ -429,6 +490,7 @@ pub(crate) fn draw_post(ui: &mut egui::Ui, p: &Post, grouped: bool, v: &PostView
             draw_files(ui, p, v, &mut action);
             embeds::draw(ui, p, v);
             draw_reactions(ui, p, v, ask, &mut action);
+            draw_acks(ui, p, v, ask, &mut action);
             if threads
                 && let Some(chip) = reply_chip(p)
                     && {
@@ -498,7 +560,7 @@ pub(crate) fn draw_post(ui: &mut egui::Ui, p: &Post, grouped: bool, v: &PostView
         let stop = ui.interact(rect, ui.make_persistent_id(("msg-focus", &p.id)), Sense::focusable_noninteractive());
         stop.widget_info(|| {
             let who = clean_to(v.names.get(&p.user_id).map_or("?", String::as_str), 40);
-            egui::WidgetInfo::labeled(egui::Role::Article, true, format!("Message from {who}: {}. Tab for actions", clean_to(&p.message, 160)))
+            egui::WidgetInfo::labeled(egui::Role::Article, true, format!("Message from {who}: {}. Tab for actions", if priority::is_burn(p) { "burn-on-read message".to_string() } else { clean_to(&p.message, 160) }))
         });
         let focus_id = ui.make_persistent_id(("bar-focus", &p.id));
         let bar_focus = ui.data(|d| d.get_temp::<bool>(focus_id)).unwrap_or(false);
@@ -557,6 +619,10 @@ fn quick_bar(ui: &mut egui::Ui, p: &Post, rect: egui::Rect, v: &PostView, q: Qui
     let mut tools = bar_tools(room, v.recent.len().min(3), q.threads);
     if v.lean {
         tools.retain(|t| matches!(t, Tool::Save | Tool::Reply | Tool::More));
+    }
+    let burn = priority::is_burn(p);
+    if burn {
+        tools.retain(|t| *t == Tool::More); // the server refuses reactions, replies and edits on it; saving would keep it around
     }
     if tools.is_empty() {
         return false;
@@ -623,18 +689,19 @@ fn quick_bar(ui: &mut egui::Ui, p: &Post, rect: egui::Rect, v: &PostView, q: Qui
         }
     }
     if let Some(r) = more {
+        let burn_hidden = burn && (!q.mine || v.lean); // only the author copies a burn-on-read text
         egui::Popup::menu(&r).show(|ui| {
             ui.set_min_width(150.0);
-            if !v.lean && q.mine && ui.button("Edit").clicked() {
+            if !v.lean && !burn && q.mine && ui.button("Edit").clicked() {
                 action.edit_start = Some((p.id.clone(), p.message.clone()));
             }
-            if !v.lean && ui.button(if p.is_pinned { "Unpin from channel" } else { "Pin to channel" }).clicked() {
+            if !v.lean && !burn && ui.button(if p.is_pinned { "Unpin from channel" } else { "Pin to channel" }).clicked() {
                 action.pin = Some(p.id.clone());
             }
             if !v.lean && ui.button("Mark as unread").clicked() {
                 action.unread = Some(p.id.clone());
             }
-            if !p.message.is_empty() && ui.button("Copy text").clicked() {
+            if !burn_hidden && !p.message.is_empty() && ui.button("Copy text").clicked() {
                 ui.ctx().copy_text(p.message.clone());
             }
             if let Some(url) = v.permalink.and_then(|(server, team)| permalink::link(server, team, &p.id))
@@ -786,7 +853,7 @@ mod tests {
         let flags: HashSet<String> = Default::default();
         let recent = vec!["+1".to_string(), "grinning".to_string(), "white_check_mark".to_string()];
         let custom = custom_emoji::State::default();
-        let view = PostView { twelve: true, always_time, names: &names, me: "me", md: &md, prepared: &prepared, known: &known, known_gen: 0, guard: &guard, avatars: &avatars, want_avatars: &want_avatars, files: &files, want_files: &want_files, now: 0.0, video_len: &video_len, video_ok: false, seen_files: &seen, previews: &previews, editing: &editing, flags: &flags, recent: &recent, modal_open: false, permalink: None, reveal: None, custom: &custom, inline_ok: false, inline: None, lean: false };
+        let view = PostView { twelve: true, always_time, names: &names, me: "me", md: &md, prepared: &prepared, known: &known, known_gen: 0, guard: &guard, avatars: &avatars, want_avatars: &want_avatars, files: &files, want_files: &want_files, now: 0.0, video_len: &video_len, video_ok: false, seen_files: &seen, previews: &previews, editing: &editing, flags: &flags, recent: &recent, modal_open: false, permalink: None, reveal: None, custom: &custom, inline_ok: false, inline: None, lean: false, burns: &Default::default() };
 
         let ctx = egui::Context::default();
         theme(&ctx);

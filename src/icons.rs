@@ -41,6 +41,8 @@ pub enum Icon {
     BellOff,
     Pin,
     Info,
+    Alert,
+    Flame,
     More,
     Gear,
     SignOut,
@@ -254,6 +256,14 @@ pub fn paint(p: &Painter, rect: Rect, icon: Icon, color: Color32) {
             p.circle_stroke(at(12.0, 12.0), 9.0 * u, st);
             dot(12.0, 7.8, 1.3);
             line(&[(12.0, 11.0), (12.0, 17.0)]);
+        }
+        Icon::Alert => {
+            p.circle_stroke(at(12.0, 12.0), 9.0 * u, st);
+            line(&[(12.0, 7.0), (12.0, 13.0)]);
+            dot(12.0, 16.5, 1.3);
+        }
+        Icon::Flame => {
+            poly(&[(12.0, 3.0), (17.0, 9.5), (18.5, 14.5), (16.5, 19.5), (12.0, 21.0), (7.5, 19.5), (5.5, 14.5), (7.0, 10.5), (9.5, 13.0), (10.0, 8.0)]);
         }
         Icon::More => {
             for x in [5.0, 12.0, 19.0] {

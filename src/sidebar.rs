@@ -51,6 +51,21 @@ pub(crate) struct RowFlags {
     pub(crate) draft: bool,
     /// Picture or icon in front of the name instead of the plain glyph (spec 065).
     pub(crate) art: Option<RowArt>,
+    /// The row has a "…" menu button: the badge makes room for it while the row is hot.
+    pub(crate) more: bool,
+}
+
+/// Ids of a row's "…" button and its menu, derived from the row's own.
+pub(crate) fn more_id(row: egui::Id) -> egui::Id {
+    row.with("more")
+}
+pub(crate) fn menu_id(row: egui::Id) -> egui::Id {
+    row.with("menu")
+}
+
+/// The row (or title) shows its "…": the pointer is over it, it or its button has the keyboard focus, or its menu is open.
+pub(crate) fn row_hot(ui: &egui::Ui, r: &egui::Response) -> bool {
+    ui.rect_contains_pointer(r.rect) || r.has_focus() || ui.memory(|m| m.has_focus(more_id(r.id))) || egui::Popup::is_id_open(ui.ctx(), menu_id(r.id))
 }
 
 /// What `sidebar_row` needs to paint a row's lead: its kind, and for a direct message the picture (if loaded) and the fallback colour.
@@ -67,7 +82,12 @@ pub(crate) const ROW_H: f32 = 32.0;
 
 /// One 32px sidebar row, painted by hand to match the mock-up. True when clicked.
 pub(crate) fn sidebar_row(ui: &mut egui::Ui, label: &str, glyph: Glyph, active: bool, unread: bool, badge: i64, flags: RowFlags) -> egui::Response {
-    let RowFlags { muted, draft, art } = flags;
+    sidebar_row_hot(ui, label, glyph, active, unread, badge, flags).0
+}
+
+/// `sidebar_row`, and whether the row is hot (shows its "…"; always false without `flags.more`), worked out once.
+pub(crate) fn sidebar_row_hot(ui: &mut egui::Ui, label: &str, glyph: Glyph, active: bool, unread: bool, badge: i64, flags: RowFlags) -> (egui::Response, bool) {
+    let RowFlags { muted, draft, art, more } = flags;
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_H), Sense::click());
     let presence = match glyph {
         Glyph::Person(Presence::Online) => ", online",
@@ -81,6 +101,7 @@ pub(crate) fn sidebar_row(ui: &mut egui::Ui, label: &str, glyph: Glyph, active: 
         let count = if badge > 0 { format!(", {badge} mentions") } else if unread { ", unread".into() } else { String::new() };
         egui::WidgetInfo::selected(egui::Role::Button, true, active, format!("{kind}{label}{presence}{count}{}{}", if muted { ", muted" } else { "" }, if draft { ", draft" } else { "" }))
     });
+    let hot = more && row_hot(ui, &resp);
     let h = crate::motion::hover(ui.ctx(), "side_row", resp.id, resp.hovered() && !active);
     let bg = if active { pal().raised } else { pal().raised.gamma_multiply(0.5 * h) };
     let p = ui.painter_at(rect);
@@ -100,10 +121,11 @@ pub(crate) fn sidebar_row(ui: &mut egui::Ui, label: &str, glyph: Glyph, active: 
     }
     let col = if active || (unread && (!muted || badge > 0)) { pal().text } else if muted { pal().faint } else { pal().muted };
     p.text(rect.left_center() + vec2(34.0, 0.0), Align2::LEFT_CENTER, label, FontId::proportional(14.0), col);
-    let mut right = rect.right() - 10.0;
+    let shift = if more { 24.0 * crate::motion::hover(ui.ctx(), "row_shift", resp.id, hot) } else { 0.0 }; // (bounded: only the hot row and the last three own state)
+    let mut right = rect.right() - 10.0 - shift;
     if badge > 0 {
         let g = p.layout_no_wrap(badge.to_string(), FontId::proportional(11.0), pal().on_accent);
-        let pill = egui::Rect::from_center_size(rect.right_center() - vec2(10.0 + g.size().x / 2.0 + 6.0, 0.0), vec2(g.size().x + 14.0, 17.0));
+        let pill = egui::Rect::from_center_size(rect.right_center() - vec2(10.0 + shift + g.size().x / 2.0 + 6.0, 0.0), vec2(g.size().x + 14.0, 17.0));
         p.rect_filled(pill, CornerRadius::same(9), pal().accent);
         p.galley(pill.center() - g.size() / 2.0, g, pal().on_accent);
         right = pill.left() - 6.0;
@@ -118,9 +140,9 @@ pub(crate) fn sidebar_row(ui: &mut egui::Ui, label: &str, glyph: Glyph, active: 
             Presence::Dnd => "Do not disturb",
             Presence::Offline => "Offline",
         };
-        return resp.on_hover_text(what);
+        return (resp.on_hover_text(what), hot);
     }
-    resp
+    (resp, hot)
 }
 
 /// A sidebar row's lead (spec 065): a 20 px round picture (initials on a colour until it loads) with the presence dot, a drawn icon,
@@ -176,6 +198,9 @@ impl App {
     pub(crate) fn sidebar_lists(&self) -> [Rows<'_>; 4] {
         let mut lists: [Rows<'_>; 4] = Default::default();
         for c in &self.channels {
+            if self.dm_hidden(c) {
+                continue;
+            }
             let at = match favorites::section_of(&c.kind, self.fav.favs.contains(&c.id), !self.settings.ungroup_unreads && self.unread.contains_key(&c.id)) {
                 Section::Favorites => 0,
                 Section::Unreads => 1,
@@ -187,6 +212,10 @@ impl App {
         for list in &mut lists {
             list.sort_by_cached_key(|(l, _)| l.to_lowercase());
         }
+        let (cur, st) = (self.current.as_deref(), &self.settings);
+        crate::rowmenu::limit_recent(&mut lists[3], st.dm_shown(), |c| cur == Some(c.id.as_str()) || self.unread.contains_key(&c.id));
+        crate::rowmenu::order(&mut lists[2], st.sort_channels_recent);
+        crate::rowmenu::order(&mut lists[3], st.sort_dms_recent);
         lists
     }
 
