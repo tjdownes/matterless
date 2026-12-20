@@ -5,7 +5,7 @@ All notable changes. Newest first. Update this in every commit that changes beha
 ## Unreleased
 
 ### Changed (YouTube cards)
-- YouTube cards no longer fetch a thumbnail: a dark box with a play button and the title. Nothing contacts YouTube, Google or your server's image proxy until you click, and the failed-thumbnail message and buttons are gone from the card. The player shows its own picture once started. A "Playing…" line no longer sticks out beside the video.
+- The YouTube card shows its thumbnail through your server's image proxy and, if the proxy cannot give it (some servers answer "cannot be parsed"), straight from `i.ytimg.com`, which then sees your address. Only YouTube cards do this by themselves. The failure message under the card is gone (a missing picture is just the dark box), and the "Playing…" label stays inside the video.
 
 ### Changed (animated custom emoji)
 - Animated custom emoji (GIF, animated WebP) now play in the picker and on reaction chips (the first 40 frames of each; about 32 animations are kept in memory, never dropping one that is on screen).

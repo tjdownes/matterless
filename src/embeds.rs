@@ -281,7 +281,7 @@ pub enum Plan {
 }
 
 /// The state machine of a link picture, pure. `proxy` and `direct` are the states under the two keys; `proxy_click` and `direct_click`
-/// say whether the user chose a proxied or a direct load; `auto` loads through the proxy without a click (YouTube cards).
+/// say whether the user chose a proxied or a direct load; `auto` loads through the proxy without a click, and straight from the image host if the proxy fails (YouTube cards).
 /// A direct load only ever starts from a click on an allow-listed host.
 pub fn plan(url: &str, proxy: Option<Pic>, direct: Option<Pic>, proxy_click: bool, direct_click: bool, auto: bool) -> Plan {
     let can_direct = direct_ok(url).is_some();
@@ -295,6 +295,8 @@ pub fn plan(url: &str, proxy: Option<Pic>, direct: Option<Pic>, proxy_click: boo
     match proxy {
         Some(Pic::Ready) => Plan::Show(key(url)),
         Some(Pic::Loading) => Plan::Wait(key(url)),
+        // a YouTube card (`auto`) goes straight to the allow-listed image host when the server's proxy cannot give the picture
+        Some(Pic::Missing) if auto && can_direct => Plan::Fetch(direct_key(url)),
         Some(Pic::Missing) => Plan::ProxyFailed { can_direct },
         None if auto || proxy_click => Plan::Fetch(key(url)),
         None => Plan::Ask,
@@ -425,6 +427,29 @@ fn picture(ui: &mut egui::Ui, v: &PostView, url: &str, w: i64, h: i64) {
             });
         }
     }
+}
+
+/// The picture of a YouTube card, drawn into `rect`: loaded by itself: through the server's image proxy, else straight from the allow-listed
+/// image host (see `plan`). The card works without it. A 4:3 thumbnail has bars above and below the
+/// 16:9 picture: they are cropped. Returns what happened, so the card can show a failure line.
+pub fn thumbnail(ui: &mut egui::Ui, v: &PostView, url: &str, rect: egui::Rect) -> Plan {
+    let plan = plan_for(v, url, true);
+    match &plan {
+        Plan::Show(k) => {
+            v.seen_files.borrow_mut().push(k.clone());
+            if let Some(PicState::Ready(t)) = v.files.get(k) {
+                let uv = egui::Rect::from_min_max(egui::pos2(0.0, 0.125), egui::pos2(1.0, 0.875));
+                egui::Image::new((t.id(), t.resolution_vec2())).uv(uv).corner_radius(8).paint_at(ui, rect);
+            }
+        }
+        Plan::Wait(k) => v.seen_files.borrow_mut().push(k.clone()),
+        Plan::Fetch(k) => {
+            v.seen_files.borrow_mut().push(k.clone());
+            v.want_files.borrow_mut().push((k.clone(), Want::Picture));
+        }
+        _ => {}
+    }
+    plan
 }
 
 fn placeholder(ui: &mut egui::Ui, w: f32, h: f32, text: &str) {
@@ -564,6 +589,9 @@ mod tests {
         // a YouTube thumbnail loads by itself through the proxy
         assert_eq!(plan(yt, None, None, false, false, true), Plan::Fetch(key(yt)));
         assert_eq!(plan(yt, Some(Pic::Ready), None, false, false, true), Plan::Show(key(yt)));
+        // a YouTube card tries the image host by itself when the proxy failed; an ordinary card never does
+        assert_eq!(plan(yt, Some(Pic::Missing), None, false, false, true), Plan::Fetch(direct_key(yt)));
+        assert_eq!(plan(other, Some(Pic::Missing), None, false, false, false), Plan::ProxyFailed { can_direct: true });
         // the direct load needs the click, and only exists for allow-listed hosts
         assert_eq!(plan(yt, Some(Pic::Missing), None, true, true, true), Plan::Fetch(direct_key(yt)));
         assert_eq!(plan(other, Some(Pic::Missing), None, true, true, false), Plan::Fetch(direct_key(other)));
