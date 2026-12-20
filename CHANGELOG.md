@@ -4,6 +4,11 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+### Added (custom status and timed Do Not Disturb, spec 051)
+- Custom status: emoji (the reaction picker), up to 100 characters and "Clear after" (Don't clear, 30 minutes, 1 hour, 4 hours, Today, This week) from the status menu; shown after your name in the sidebar and on profile cards; expired statuses are never shown (checked against the clock); Clear custom status. Live `user_updated` events update it.
+- Do Not Disturb with a duration (Don't clear, 30 minutes, 1 hour, 2 hours, Tomorrow 9:00 local time); the menu shows the end time; no desktop notifications while it is on (unread marks and badges still count).
+- New module `src/custom_status.rs` (pure logic with unit tests). `notify::should_show` takes a Do Not Disturb flag.
+
 ### Added (search parity, spec 047)
 - Search window: matched words are highlighted in each result (case-insensitive, whole words, `word*` prefixes, safe for emoji, combining marks and `İ`); "Load more" pages through up to 200 results; `from:` and `in:` suggestions (people from the server, channels you are in; click or Tab); a hint line with the operators and a warning for a bad `on:`/`before:`/`after:` date; the toggle "Include other teams and archived channels" (`POST /posts/search` with `include_deleted_channels`).
 - The last 10 searches are remembered (config file, `recent_searches`, plain text, 256 characters each) and shown as chips when the box is empty, with Clear.
