@@ -10,6 +10,8 @@ All notable changes. Newest first. Update this in every commit that changes beha
 - New formatting bar (**Aa**): Bold, Italic, Strikethrough, Heading, Link, Inline code, Code block, Quote and lists, with Cmd+B, Cmd+I, Cmd+Shift+X, Cmd+Alt+K, Cmd+Alt+E, Cmd+Alt+C, and a read-only **Preview**. It edits the Markdown source (not a WYSIWYG).
 - The emoji button opens the emoji picker and inserts `:name:` at the cursor.
 - Autocomplete: clicking a suggestion row now inserts it for people and emoji too (pressing a row took the focus from the box, which closed the list before the click landed). `@` suggestions skip deactivated accounts and `~` suggestions skip archived channels.
+### Account button
+- Your picture, status dot and name at the bottom of the sidebar are now one button with one hover highlight, a pointer cursor and a focus ring (Tab, then Enter or Space). Clicking the name opens the same account menu as the picture (status, custom status, Your profile, Admin console) instead of the profile directly. A long name is cut with an ellipsis.
 
 ### Admin console shell (spec 060, bead mtl-b37.1)
 - New **Admin console** window (profile menu at the bottom of the sidebar, shown only when your server roles allow it): a fixed-size window like Settings, with a left menu of collapsible categories (About, Reporting, User Management, Environment, Site Configuration, Authentication, Integrations, Plugins, Experimental) and one scrolling page on the right. Folding a category or changing page, text size or screen never resizes it. Up/Down move in the menu; the fold state is remembered in the settings file. Enterprise-only pages are not listed.

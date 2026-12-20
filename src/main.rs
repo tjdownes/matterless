@@ -5285,26 +5285,32 @@ impl App {
             if !self.avatars.contains_key(self.my_id()) {
                 self.want_avatars.borrow_mut().push(self.my_id().to_string());
             }
-            avatar_at(ui, a, self.my_id(), name, avatar_texture(&self.avatars, self.my_id()));
-            // my own presence: a dot on the picture that opens a small menu
+            // the picture, its presence dot and the name are one button that opens the account menu
+            let row = egui::Rect::from_min_max(foot.left_top() + vec2(8.0, 4.0), egui::pos2(foot.right() - 8.0, foot.top() + 44.0));
             let mine = self.presence.get(self.my_id()).copied().unwrap_or(Presence::Online);
-            let dot = a.right_bottom() - vec2(3.0, 3.0);
             let (fill, label) = match mine {
                 Presence::Online => (pal().online, "Online"),
                 Presence::Away => (pal().away, "Away"),
                 Presence::Dnd => (pal().busy, "Do not disturb"),
                 Presence::Offline => (pal().faint, "Offline"),
             };
-            ui.painter().circle_filled(dot, 6.0, pal().panel);
+            let r = ui.interact(row, ui.make_persistent_id("my-account"), Sense::click());
+            r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Account menu, {name}, status {label}")));
+            let r = r.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(if !has_custom { "Account menu".to_string() } else { format!("{my_custom}\nAccount menu") });
+            if r.hovered() || r.has_focus() {
+                ui.painter().rect_filled(row, CornerRadius::same(8), pal().raised);
+            }
+            if r.has_focus() {
+                ui.painter().rect_stroke(row, CornerRadius::same(8), Stroke::new(2.0, pal().accent), egui::StrokeKind::Inside);
+            }
+            avatar_at(ui, a, self.my_id(), name, avatar_texture(&self.avatars, self.my_id()));
+            let dot = a.right_bottom() - vec2(3.0, 3.0);
+            ui.painter().circle_filled(dot, 6.0, if r.hovered() { pal().raised } else { pal().panel });
             if mine == Presence::Offline {
                 ui.painter().circle_stroke(dot, 4.0, Stroke::new(1.5, fill));
             } else {
                 ui.painter().circle_filled(dot, 4.5, fill);
             }
-            let hit = egui::Rect::from_center_size(dot, vec2(18.0, 18.0));
-            let r = ui.interact(hit, ui.make_persistent_id("my-status"), Sense::click());
-            r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Your status: {label}. Change")));
-            let r = r.on_hover_text(format!("{label}. Click to change"));
             if self.me.is_some() {
               egui::Popup::menu(&r).show(|ui| {
                 for (text, value) in [("Online", "online"), ("Away", "away"), ("Offline", "offline")] {
@@ -5340,19 +5346,18 @@ impl App {
                 }
               });
             }
-            let name_rect = ui.painter().text(foot.left_top() + vec2(52.0, 24.0), Align2::LEFT_CENTER, name, FontId::proportional(13.0), pal().text);
             let my_emoji = self.my_custom().map_or("", |c| custom_status::glyph(&c.emoji));
-            if !my_emoji.is_empty() && name_rect.right() + 22.0 < foot.right() - 10.0 {
+            let room = row.right() - 8.0 - (foot.left() + 52.0) - if my_emoji.is_empty() { 0.0 } else { 22.0 };
+            let mut job = egui::text::LayoutJob::simple_singleline(name.to_string(), FontId::proportional(13.0), pal().text);
+            job.wrap = egui::text::TextWrapping { max_width: room, max_rows: 1, break_anywhere: true, overflow_character: Some('…') };
+            let galley = ui.painter().layout_job(job);
+            let name_rect = egui::Align2::LEFT_CENTER.anchor_size(foot.left_top() + vec2(52.0, 24.0), galley.size());
+            ui.painter().galley(name_rect.min, galley, pal().text);
+            if !my_emoji.is_empty() {
                 ui.painter().text(name_rect.right_center() + vec2(5.0, 0.0), Align2::LEFT_CENTER, my_emoji, FontId::proportional(13.0), pal().text);
             }
             if let Some(end) = self.my_custom().and_then(|c| c.expires) {
                 ui.ctx().request_repaint_after(std::time::Duration::from_secs((end - chrono::Utc::now().timestamp()).clamp(1, 60) as u64)); // so it disappears when it ends
-            }
-            let who = egui::Rect::from_min_max(foot.left_top() + vec2(50.0, 4.0), egui::pos2(foot.right() - 10.0, foot.top() + 44.0));
-            let prof = ui.interact(who, ui.make_persistent_id("my-profile-link"), Sense::click());
-            prof.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Your profile"));
-            if self.me.is_some() && prof.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(if !has_custom { "Your profile".to_string() } else { format!("{my_custom}\nYour profile") }).clicked() {
-                open_profile = true;
             }
             if open_profile {
                 self.open_my_profile();
