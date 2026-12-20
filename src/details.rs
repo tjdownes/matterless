@@ -164,6 +164,8 @@ pub struct Details {
     pending_names: bool,
     /// A save, rename or conversion is in flight.
     saving: bool,
+    /// The outcome of a rename or conversion, shown by their buttons.
+    manage_note: Result<String, String>,
     edit_note: Result<String, String>,
     add_q: String,
     add_asked: String,
@@ -198,6 +200,7 @@ impl App {
             manage: None,
             pending_names: false,
             saving: false,
+            manage_note: Ok(String::new()),
             edit_note: Ok(String::new()),
             add_q: String::new(),
             add_asked: String::new(),
@@ -261,6 +264,7 @@ impl App {
             Err(e) => {
                 let e = clean_to(&format!("Could not save: {e}"), 240);
                 match self.details.as_mut().filter(|_| shown) {
+                    Some(d) if d.pending_names => (d.saving, d.pending_names, d.manage_note) = (false, false, Err(e)),
                     Some(d) => (d.saving, d.edit_note) = (false, Err(e)),
                     None => self.status = e,
                 }
@@ -276,7 +280,13 @@ impl App {
                         (d.header, d.purpose) = (h.clone(), p.clone());
                     }
                     (d.orig_header, d.orig_purpose, d.orig_display, d.orig_name) = (h, p, dn, ch.name.clone());
-                    (d.saving, d.edit_note) = (false, Ok("Saved.".into()));
+                    d.saving = false;
+                    if d.pending_names {
+                        d.manage_note = Ok("Renamed.".into());
+                    } else {
+                        d.edit_note = Ok("Saved.".into());
+                    }
+                    d.pending_names = false;
                     d.seq = 0; // a load that started before the save must not bring the old text back
                 }
             }
@@ -301,7 +311,7 @@ impl App {
             Err(e) => {
                 let e = clean_to(&format!("Could not change the channel type: {e}"), 240);
                 match self.details.as_mut().filter(|_| shown) {
-                    Some(d) => (d.saving, d.edit_note) = (false, Err(e)),
+                    Some(d) => (d.saving, d.manage_note) = (false, Err(e)),
                     None => self.status = e,
                 }
             }
@@ -310,14 +320,12 @@ impl App {
                 let note = if ch.kind == "P" { "The channel is now private." } else { "The channel is now public." };
                 match self.details.as_mut().filter(|_| shown) {
                     Some(d) => {
-                        (d.saving, d.edit_note) = (false, Ok(note.into()));
+                        (d.saving, d.manage_note) = (false, Ok(note.into()));
                         d.seq = 0;
                     }
                     None => self.status = note.into(),
                 }
-                if let Some(t) = self.team_id().map(String::from) {
-                    self.cmd(Cmd::Channels(t)); // the sidebar's grouping may change
-                }
+                self.chan_owed = true; // the sidebar's grouping may change; the refetch is coalesced with the server's event
             }
         }
     }
@@ -471,7 +479,7 @@ impl App {
                         ui.label(RichText::new("Display name").color(pal().muted));
                         ui.add(egui::TextEdit::singleline(&mut d.display).char_limit(64).desired_width(f32::INFINITY));
                         ui.label(RichText::new("Web name (in the channel's address)").color(pal().muted));
-                        ui.add(egui::TextEdit::singleline(&mut d.name).char_limit(64).desired_width(f32::INFINITY));
+                        ui.add_enabled(ch.name != "town-square", egui::TextEdit::singleline(&mut d.name).char_limit(64).desired_width(f32::INFINITY));
                     });
                     let rename = crate::channels::rename_body(&d.orig_display, &d.orig_name, &d.display, &d.name);
                     ui.horizontal(|ui| {
@@ -495,6 +503,11 @@ impl App {
                         && (d.display != d.orig_display || d.name != d.orig_name)
                     {
                         ui.label(RichText::new(e).size(12.0).color(pal().error_soft));
+                    }
+                    match &d.manage_note {
+                        Ok(t) if !t.is_empty() => drop(ui.label(RichText::new(t).size(12.5).color(pal().muted))),
+                        Err(e) => drop(ui.colored_label(pal().error, e)),
+                        _ => {}
                     }
                     if let Some(m) = &d.manage {
                         ui.add_space(4.0);
@@ -547,6 +560,7 @@ impl App {
             });
         if save && let Some(body) = patch_body(&d.orig_header, &d.orig_purpose, &d.header, &d.purpose) {
             (d.saving, d.edit_note, d.pending_names) = (true, Ok(String::new()), false);
+            d.manage_note = Ok(String::new());
             self.cmd(Cmd::Patch { id: d.id.clone(), win: d.win, body });
         }
         if ask_manage.is_some() {
@@ -556,7 +570,7 @@ impl App {
             d.manage = None;
         }
         if confirm_manage && !d.saving && let Some(m) = d.manage.take() {
-            (d.saving, d.edit_note) = (true, Ok(String::new()));
+            (d.saving, d.manage_note) = (true, Ok(String::new()));
             match m {
                 Manage::Rename(body, _) => {
                     d.pending_names = true;

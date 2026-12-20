@@ -199,9 +199,9 @@ Press **Ctrl+Shift+L** (**Cmd+Shift+L** on a Mac) or click **Browse channels…*
 
 ## Channel details and members
 
-In public and private channels the Details window also has **Name and type**: edit the display name (2 to 64 characters) and the web name (2 to 64 of lowercase letters, digits, `-` and `_`, starting and ending with a letter or digit), then **Rename...**; a confirmation says what changes (changing the web name breaks old links). **Make private...** / **Make public...** also asks first. Not offered for town square. If you lack permission the server says so in the window and nothing changes.
-
 Click **Details** in the channel's top bar. The window shows the channel's name, its type (public, private, direct or group message), the member count and the members, sorted by name, with a dot for presence when it is known (up to 200 are listed; beyond that it says "Showing 200 of N"). The top bar itself shows the channel's header after its name (one line, cut to the room there is), or the purpose if there is no header.
+
+In public and private channels the Details window also has **Name and type**: edit the display name (2 to 64 characters) and the web name (2 to 64 of lowercase letters, digits, `-` and `_`, starting and ending with a letter or digit), then **Rename...**; a confirmation says what changes (changing the web name breaks old links). **Make private...** / **Make public...** also asks first. Not offered for town square. If you lack permission the server says so in the window and nothing changes.
 
 In a public or private channel you can change the **Header** and **Purpose** and click **Save** (only what you changed is sent). To add someone, type at least two letters of their name under **Add people** and click **Add** next to the person; people who are already members are not offered. **Remove** next to a member asks for confirmation first (you cannot remove yourself here: use **Leave**). Editing, adding and removing need permission in that channel; if the server refuses, its reason is shown in the window and nothing changes. After an add or remove the list is read from the server again. Direct and group messages show the participants and the header read-only. Roles (admin, guest) are not shown yet, and changes other people make while the window is open show up only when you open it again. **Esc** closes the window.
 
