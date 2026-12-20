@@ -9,15 +9,70 @@ use eframe::egui;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, mpsc::Sender};
 
-/// A file waiting to go with a message: path, shown name, size.
-pub type Att = (PathBuf, String, u64);
+/// Where an attached file is: on its way to the server, there (with the id the post will carry), or refused.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Up {
+    Uploading,
+    Done(String),
+    Failed(String),
+}
 
-/// Where a finished pick or paste belongs: a channel's composer (by channel id) or a thread's (by root post id).
+/// A file waiting to go with a message (spec 062): it is uploaded as soon as it is attached, and keeps the id the server gave it.
+#[derive(Clone)]
+pub struct Att {
+    pub path: PathBuf,
+    /// The cleaned name that is shown and was uploaded.
+    pub name: String,
+    pub size: u64,
+    /// Names this file for the answers of its upload and its thumbnail (never reused in a run), so an answer for a chip that was
+    /// removed, or of an earlier sign-in, finds nothing and is dropped.
+    pub uid: u64,
+    pub channel: String,
+    pub up: Up,
+    /// A small picture of an image file (96 px at most), made while it uploads.
+    pub thumb: Option<egui::TextureHandle>,
+}
+
+static UIDS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+/// The state of a box's files, as far as sending goes.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Gate {
+    Ready,
+    Uploading,
+    Failed,
+}
+
+/// May the message go now? Only when every file is on the server.
+pub fn gate(list: &[Att]) -> Gate {
+    if list.iter().any(|a| a.up == Up::Uploading) {
+        Gate::Uploading
+    } else if list.iter().any(|a| matches!(a.up, Up::Failed(_))) {
+        Gate::Failed
+    } else {
+        Gate::Ready
+    }
+}
+
+/// The server's ids of the files that are there.
+pub fn ids(list: &[Att]) -> Vec<String> {
+    list.iter().filter_map(|a| if let Up::Done(id) = &a.up { Some(id.clone()) } else { None }).collect()
+}
+
+/// Shown when Send is pressed while a file is still on its way (cleared again by the answer).
+pub const STILL: &str = "Still uploading the last files. Wait for it to finish.";
+/// Shown when Send is pressed with a file that did not upload.
+pub const FAILED_FILE: &str = "A file did not upload. Retry it or remove it first.";
+
+/// Where a finished pick or paste belongs: a channel's composer (by channel id) or a thread's (root post id, and the channel it is in).
 #[derive(Clone, Debug, PartialEq)]
 pub enum Dest {
     Channel(String),
-    Thread(String),
+    Thread(String, String),
 }
+
+/// A file that was just added and must be uploaded: (uid, channel, path, name).
+pub type Started = (u64, String, PathBuf, String);
 
 /// The answer of a picker or a paste job. `epoch` is the sign-in it started under: an answer from an older one is dropped.
 pub struct Done {
@@ -31,20 +86,50 @@ pub struct Done {
 /// Images larger than this many pixels are refused before anything is encoded (a decompression-bomb guard for the clipboard).
 const MAX_PIXELS: u64 = 32_000_000;
 
-/// Add one file to a composer's list, or say why not. Used by drag and drop, the picker and paste alike.
-pub fn add(list: &mut Vec<Att>, path: &Path) -> Result<(), String> {
+/// Add one file to a composer's list, or say why not. Used by drag and drop, the picker and paste alike. A file that is new
+/// comes back as `Some`: the caller starts its upload.
+pub fn add(list: &mut Vec<Att>, path: &Path, channel: &str) -> Result<Option<Started>, String> {
     match std::fs::symlink_metadata(path) {
         Ok(m) if m.file_type().is_symlink() => Err("Links are not attached; choose the file itself.".into()),
         Ok(m) if m.is_file() && m.len() <= MAX_UPLOAD && list.len() < MAX_ATTACH => {
-            if !list.iter().any(|a| a.0 == path) {
-                list.push((path.to_path_buf(), clean_name(&upload_name(path)), m.len()));
+            if list.iter().any(|a| a.path == path) {
+                return Ok(None);
             }
-            Ok(())
+            let name = clean_name(&upload_name(path));
+            let uid = UIDS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            list.push(Att { path: path.to_path_buf(), name: name.clone(), size: m.len(), uid, channel: channel.to_string(), up: Up::Uploading, thumb: None });
+            Ok(Some((uid, channel.to_string(), path.to_path_buf(), name)))
         }
         Ok(m) if m.is_file() && m.len() > MAX_UPLOAD => Err(format!("{} is bigger than {}.", clean_name(&upload_name(path)), media::human_size(MAX_UPLOAD as i64))),
         Ok(m) if m.is_file() => Err(format!("At most {MAX_ATTACH} files go with one message.")),
         _ => Err("Only files can be attached (not folders).".into()),
     }
+}
+
+/// What a thumbnail may cost: a picture over 24 MB or 8000 px a side gets the plain file card instead; the result is 96 px at most.
+const THUMB: media::Limits = media::Limits { max_bytes: 24 << 20, max_side: 8000, max_alloc: 128 << 20, out_side: 96, square: false, gif: true, webp: true };
+
+/// The thumbnail of an image file's bytes (None for anything else or when it does not decode: the card shows a file icon then).
+pub fn thumbnail(name: &str, bytes: &[u8]) -> Option<media::Rgba> {
+    let n = name.to_ascii_lowercase();
+    [".png", ".jpg", ".jpeg", ".gif", ".webp"].iter().any(|e| n.ends_with(e)).then(|| media::decode(bytes, &THUMB).ok()).flatten()
+}
+
+/// The bytes of a file to upload, with the size checks (the file may have changed since it was attached).
+pub fn read_file(p: &Path) -> Result<Vec<u8>, String> {
+    use std::io::Read;
+    let f = std::fs::File::open(p).map_err(|e| format!("cannot read {}: {e}", upload_name(p)))?;
+    let meta = f.metadata().map_err(|e| e.to_string())?;
+    let big = || format!("{} is not a file or is bigger than {}", upload_name(p), media::human_size(MAX_UPLOAD as i64));
+    if !meta.is_file() || meta.len() > MAX_UPLOAD {
+        return Err(big());
+    }
+    let mut bytes = Vec::with_capacity(meta.len() as usize);
+    f.take(MAX_UPLOAD + 1).read_to_end(&mut bytes).map_err(|e| e.to_string())?; // the file may have grown since the check
+    if bytes.len() as u64 > MAX_UPLOAD {
+        return Err(big());
+    }
+    Ok(bytes)
 }
 
 /// Where pasted images are kept until they are sent: a private folder in the user's cache (owner only).
@@ -186,28 +271,66 @@ mod tests {
         let f = d.join("a.txt");
         std::fs::write(&f, b"hi").unwrap();
         let mut list = Vec::new();
-        assert!(add(&mut list, &f).is_ok());
-        assert!(add(&mut list, &f).is_ok());
+        assert!(add(&mut list, &f, "c").unwrap().is_some());
+        assert!(add(&mut list, &f, "c").unwrap().is_none(), "no second upload of the same file");
         assert_eq!(list.len(), 1, "the same file is added once");
-        assert_eq!(list[0].1, "a.txt");
-        assert_eq!(list[0].2, 2);
-        assert!(add(&mut list, &d).unwrap_err().contains("not folders"));
+        assert_eq!(list[0].name, "a.txt");
+        assert_eq!(list[0].size, 2);
+        assert_eq!(list[0].up, Up::Uploading);
+        assert!(add(&mut list, &d, "c").unwrap_err().contains("not folders"));
         #[cfg(unix)]
         {
             let l = d.join("link");
             std::os::unix::fs::symlink(&f, &l).unwrap();
-            assert!(add(&mut list, &l).unwrap_err().contains("Links"));
+            assert!(add(&mut list, &l, "c").unwrap_err().contains("Links"));
         }
-        assert!(add(&mut list, &d.join("missing")).is_err());
+        assert!(add(&mut list, &d.join("missing"), "c").is_err());
         for n in 0..MAX_ATTACH {
             let g = d.join(format!("f{n}"));
             std::fs::write(&g, b"x").unwrap();
-            let _ = add(&mut list, &g);
+            let _ = add(&mut list, &g, "c");
         }
         assert_eq!(list.len(), MAX_ATTACH);
         let extra = d.join("extra");
         std::fs::write(&extra, b"x").unwrap();
-        assert!(add(&mut list, &extra).unwrap_err().contains("At most"));
+        assert!(add(&mut list, &extra, "c").unwrap_err().contains("At most"));
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    fn att(up: Up) -> Att {
+        Att { path: PathBuf::from("x"), name: "x".into(), size: 1, uid: 1, channel: "c".into(), up, thumb: None }
+    }
+
+    #[test]
+    fn sending_waits_for_every_file_and_uses_their_ids() {
+        assert_eq!(gate(&[]), Gate::Ready);
+        assert_eq!(gate(&[att(Up::Done("a".into()))]), Gate::Ready);
+        assert_eq!(gate(&[att(Up::Done("a".into())), att(Up::Uploading)]), Gate::Uploading);
+        assert_eq!(gate(&[att(Up::Failed("no".into())), att(Up::Uploading)]), Gate::Uploading);
+        assert_eq!(gate(&[att(Up::Failed("no".into())), att(Up::Done("a".into()))]), Gate::Failed);
+        assert_eq!(ids(&[att(Up::Done("a".into())), att(Up::Failed("e".into())), att(Up::Done("b".into()))]), ["a", "b"]);
+    }
+
+    #[test]
+    fn thumbnails_are_small_and_only_for_pictures() {
+        let px = vec![200u8; 4 * 300 * 200];
+        let png = encode_png(&px, 300, 200).unwrap();
+        let t = thumbnail("Photo.PNG", &png).unwrap();
+        assert!(t.width <= 96 && t.height <= 96 && t.width > 0 && t.height > 0);
+        assert_eq!(t.width * 2, t.height * 3, "the shape is kept");
+        assert!(thumbnail("notes.txt", &png).is_none(), "by name: only picture types are tried");
+        assert!(thumbnail("broken.png", b"not a picture").is_none());
+        assert!(thumbnail("empty.png", b"").is_none());
+    }
+
+    #[test]
+    fn reading_a_file_is_bounded() {
+        let d = scratch("read");
+        let f = d.join("a.bin");
+        std::fs::write(&f, b"abc").unwrap();
+        assert_eq!(read_file(&f).unwrap(), b"abc");
+        assert!(read_file(&d).is_err(), "a folder is not a file");
+        assert!(read_file(&d.join("missing")).unwrap_err().contains("cannot read"));
         let _ = std::fs::remove_dir_all(d);
     }
 
