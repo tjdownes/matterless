@@ -4,13 +4,14 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
-- **Windows and Linux build work (spec 072, phase 0)**: CI now tests, lints and builds on macOS, Windows and Linux (the last two are allowed to fail for now). Downloaded files get the Mark-of-the-Web on Windows. The app no longer depends on the macOS link-handler crate elsewhere. Video stays off outside macOS until it has a sandbox. Nothing has been run on Windows or Linux yet.
+- **Windows and Linux build work (spec 072, phase 0)**: CI now tests, lints and builds on macOS, Windows and Linux. Downloaded files get the Mark-of-the-Web on Windows. The app no longer depends on the macOS link-handler crate elsewhere. Video stays off outside macOS until it has a sandbox. Nothing has been run on Windows or Linux yet.
 - **Lint before push**: `tools/lint.sh` (clippy, warnings as errors) runs from the pre-push hook, as CI does.
+- **Docs**: README rewritten (logo, CI and release badges, where to get matterless, measured statistics from the new `tools/stats.sh`, platforms, roadmap); `docs/help.md` has a table of contents, grouped sections, and its duplicated team rail and video player text merged.
 
 ## 0.4.0 (2026-12-20)
 
 > Upgrading from 0.3.0: nothing to do. Settings, drafts and recent searches are new fields in `config.json` (all optional, a missing or wrong one falls back to its default); the keychain entry (service `matterless`, one per server) is unchanged, so you stay signed in. Going back to 0.3.0 works, but 0.3.0 drops the new fields the next time it saves.
-> Almost none of this has been used against a real server yet; see "Known limits" at the end.
+> Used by the maintainer against one self-hosted server (Entry edition); burn-on-read is still being tested there, and other servers, versions and editions are untested. See "Known limits" at the end.
 
 ### Added
 - **Teams**: a team menu (click the team name: Invite people, Team settings, Manage members, Create a team, Join another team, Leave team), Create a team, Invite people (addresses or a copyable invite link), Team settings (name, description, public or private, allowed email domains, Regenerate invite link), Manage members (make or remove admin, remove). Team pictures are shown in the rail and in Team settings. The rail shows unread counts, Join a team and Leave team; live team events update it. A **+** button in the sidebar header has Create new channel, Browse channels, Open a direct message, Create new category and Invite people.
@@ -57,7 +58,7 @@ All notable changes. Newest first. Update this in every commit that changes beha
 - Third-party licences: `THIRD-PARTY-NOTICES.md` and `docs/licence-audit.md`. Open point recorded there: the bundled fonts (Inter, Noto Emoji, Ubuntu-Light) are under the SIL OFL and the Ubuntu Font Licence, which the FSF lists as GPL-incompatible as licences for programs; they are embedded as data (aggregation) and kept.
 
 ### Known limits (read before relying on it)
-- Written from the web client and the server source; most features, especially anything that writes to your account (sidebar categories, burn-on-read and priority, team creation, invitations, member and team settings, channel management), have not been tried on a live server.
+- Written from the web client and the server source, and used by the maintainer against one self-hosted server (Entry edition). Confirmed there: message priority, team creation and invitations, member and team settings, sidebar categories. Burn-on-read is being tested now. Other servers, versions and editions are untested.
 - The screens were checked by tests, not all by eye (transitions, Saved, splash, compact sidebar buttons).
 - Not yet: team icon upload, joining with an invite link, the profile card's local time and last seen, the Admin console pages, multiple servers, channel roles, a native save-as dialog.
 - The app bundle is signed ad hoc and uses Homebrew's FFmpeg from `/opt/homebrew`: it is for this Mac, not for handing to others.
