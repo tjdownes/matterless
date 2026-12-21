@@ -97,22 +97,36 @@ def source(p):
 if args[:1] == ["--fetch-sources"]:
     if len(args) != 2:
         raise SystemExit("usage: tools/ffmpeg-notices.sh --fetch-sources DIR")
-    out = args[1]
-    os.makedirs(out, exist_ok=True)
+    out = os.path.abspath(args[1])  # git -C <repo> resolves a relative -o against the repo
+    os.makedirs(os.path.join(out, "formulae"), exist_ok=True)
+
+    def download(url, want):  # 60 s per request, 3 tries, sha256 checked
+        for attempt in (1, 2, 3):
+            try:
+                with urllib.request.urlopen(url, timeout=60) as r:
+                    data = r.read()
+                break
+            except OSError as e:
+                if attempt == 3:
+                    raise SystemExit("%s: %s" % (url, e))
+        got = hashlib.sha256(data).hexdigest()
+        if got != want:
+            raise SystemExit("%s: sha256 %s does not match Homebrew's %s" % (url, got, want))
+        return data
+
     for f, p in pkgs.items():
         url, _, fname = source(p)
         if fname:
             dest = os.path.join(out, "%s-%s" % (f, fname) if f not in fname else fname)
-            urllib.request.urlretrieve(url, dest)
-            got = hashlib.sha256(open(dest, "rb").read()).hexdigest()
-            if got != p["url"]["checksum"]:
-                raise SystemExit("%s: sha256 %s does not match Homebrew's %s" % (fname, got, p["url"]["checksum"]))
+            open(dest, "wb").write(download(url, p["url"]["checksum"]))
         else:  # a git revision (x264): clone, check out, archive
             rev, repo = p["url"]["revision"], os.path.join(out, f + ".git")
             run("git", "clone", "--quiet", url, repo)
             run("git", "-C", repo, "checkout", "--quiet", rev)
             run("git", "-C", repo, "archive", "--format=tar.gz", "-o", os.path.join(out, "%s-%s-%s.tar.gz" % (f, p["version"], rev[:12])), rev)
             run("rm", "-rf", repo)
+        # the formula is part of the source (patches, build flags): libvpx's has an inline `patch :DATA`
+        open(os.path.join(out, "formulae", f + ".rb"), "wb").write(download("https://raw.githubusercontent.com/Homebrew/homebrew-core/HEAD/" + p["formula"], p["fsha"]))
         print("fetched", f, p["version"])
     sys.exit(0)
 
@@ -150,7 +164,7 @@ if nofile:
     w("### Packages whose Homebrew folder carries no licence file\n")
     w("No text could be copied for: %s. See their upstream pages above; no text is invented here.\n" % ", ".join(nofile))
     print("WARNING: no licence text for: " + ", ".join(nofile), file=sys.stderr)
-open(os.path.join(out_dir, "THIRD-PARTY-FFMPEG.md"), "w").write("\n".join(o))
+open(os.path.join(out_dir, "THIRD-PARTY-FFMPEG.md"), "w", encoding="utf-8").write("\n".join(o))
 
 # ---- SOURCE-OFFER.md ---------------------------------------------------------------------------------------------------------
 tag = "v" + version
@@ -163,13 +177,16 @@ w("The macOS app of matterless %s contains free software libraries under the GNU
   "This is the written offer GPL-3.0 section 6 (and LGPL-2.1 section 6) ask for.\n" % version)
 w("## What you can get\n")
 w("- **matterless itself** (GPL-3.0-or-later): this repository at the tag of the release, %s/tree/%s (archive: %s/archive/refs/tags/%s.tar.gz). The build scripts (`tools/bundle-macos.sh`, `tools/sign-macos.sh`) and the release workflow are in it.\n" % (OWNER, tag, OWNER, tag))
-w("- **The corresponding source of every library below**, exactly the versions in the app: attached to the release page %s as `matterless-%s-third-party-sources.tar` (the source archives named in the table, each checked against the sha256 shown). "
-  "The same files are at the upstream addresses in the table.\n" % (rel, version))
-w("- **For at least three years** from the date of that release, this offer stays valid and the files stay on that release page. If anything is missing there, open an issue at %s/issues or write to the author (github.com/tjdownes) and the source will be sent to you for no more than the cost of doing so.\n" % OWNER)
-w("This offer applies to anyone who received the app from the release page, from the dmg, or from a copy of either.\n")
+w("- **The corresponding source of every library below**, exactly the versions in the app: attached to the release page %s as `matterless-%s-third-party-sources.tar`. It holds the source archives named in the table (each checked against the sha256 shown) and, in the folder `formulae/`, each Homebrew formula (`<package>.rb`, checked against the sha256 shown), which is part of the source because it carries build flags and patches. "
+  "The same archives are at the upstream addresses in the table.\n" % (rel, version))
+w("- **Basis and duration.** The app is distributed by download from that release page, with the source offered from the same page: that is GPL-3.0 section 6(d), and the source stays available there for as long as the app is distributed from there. "
+  "As a fallback this is also a written offer in the sense of section 6(b), valid for at least three years from the date of the release or for as long as the app is distributed, whichever is longer. "
+  "If anything is missing from the release page, open an issue at %s/issues or write to the author (github.com/tjdownes) and the source will be sent to you for no more than the cost of doing so. "
+  "If a release is ever removed or recreated, the source archive is kept and re-attached.\n" % OWNER)
+w("This offer applies to anyone who received the app from the release page, from the dmg, or from a copy of either. This is engineering wording, not legal advice.\n")
 w("## Sources of the bundled libraries\n")
 w("Homebrew builds each library from the upstream source named by its formula; the formula may add patches, so the formula file (path in `Homebrew/homebrew-core`, sha256 of the version used) is part of the source. "
-  "Look it up at `https://github.com/Homebrew/homebrew-core/blob/HEAD/<path>` or the history of that file.\n")
+  "The formulae are in the source tarball (`formulae/`); `https://github.com/Homebrew/homebrew-core/blob/HEAD/<path>` and the history of that file are extra references.\n")
 w("| Package | Version | Upstream source | Checksum | Homebrew formula (path, sha256) |\n|---|---|---|---|---|")
 for f, p in pkgs.items():
     url, ck, _ = source(p)
@@ -185,6 +202,6 @@ w("The libraries in the app are signed together with the app (Developer ID, hard
 w("1. **Build the app yourself** with your own versions: install Homebrew, `brew install ffmpeg pkgconf` (or build FFmpeg from the source above and point `PKG_CONFIG_PATH` at it), clone the matterless repository at the release tag, and run `PKG_CONFIG_PATH=/opt/homebrew/opt/ffmpeg/lib/pkgconfig tools/bundle-macos.sh`. It writes `target/bundle/matterless.app` signed ad hoc with the libraries it found. Needs Apple silicon, Rust and the Xcode command line tools.\n")
 w("2. **Change the app you have**: replace the file in `matterless.app/Contents/Frameworks` with your build (same file name and compatible interface), then sign again with your own identity, ad hoc is `codesign --force --sign - FILE` for each library, then `video-helper`, then `matterless`, then the app, as `tools/bundle-macos.sh` does (ad hoc signatures carry no hardened runtime, so macOS accepts the libraries; the app is then no longer notarized and macOS asks you to allow it once under System Settings, Privacy and Security).\n")
 w("This is not legal advice: the licences themselves (`THIRD-PARTY-FFMPEG.md`, `LICENSE`) are what binds.\n")
-open(os.path.join(out_dir, "SOURCE-OFFER.md"), "w").write("\n".join(s))
+open(os.path.join(out_dir, "SOURCE-OFFER.md"), "w", encoding="utf-8").write("\n".join(s))
 print("%d packages, %d libraries, %d distinct licence texts, ffmpeg %s (%s)" % (len(pkgs), len(libs), len(texts), ffver, ff_lic))
 PY

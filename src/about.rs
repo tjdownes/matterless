@@ -126,6 +126,13 @@ mod tests {
     fn the_native_library_notices_and_offer_are_shown() {
         assert!(THIRD_PARTY_NATIVE.contains("Bundled native libraries (macOS app)") && THIRD_PARTY_NATIVE.contains("SOURCE-OFFER.md"));
         assert!(NOTICES.join(" ").contains("SOURCE-OFFER.md"));
+        // every package in the table's first column must have its licence section, so a stale file fails
+        let table = THIRD_PARTY_NATIVE.lines().skip_while(|l| !l.starts_with("| Package")).skip(2).take_while(|l| l.starts_with('|'));
+        let names: Vec<&str> = table.filter_map(|l| l.split('|').nth(1)).map(str::trim).collect();
+        assert!(names.len() >= 10);
+        for n in names {
+            assert!(THIRD_PARTY_NATIVE.contains(&format!("Used by: {n} (")) || THIRD_PARTY_NATIVE.contains(&format!(", {n} (")), "no licence text for {n}: run tools/ffmpeg-notices.sh");
+        }
     }
 
     /// Every crate in Cargo.lock that is not ours (it has a `source`) must be named in the notices, so a new dependency cannot slip in

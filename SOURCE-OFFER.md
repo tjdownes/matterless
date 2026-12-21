@@ -8,15 +8,15 @@ The macOS app of matterless 0.4.0 contains free software libraries under the GNU
 
 - **matterless itself** (GPL-3.0-or-later): this repository at the tag of the release, https://github.com/tjdownes/matterless/tree/v0.4.0 (archive: https://github.com/tjdownes/matterless/archive/refs/tags/v0.4.0.tar.gz). The build scripts (`tools/bundle-macos.sh`, `tools/sign-macos.sh`) and the release workflow are in it.
 
-- **The corresponding source of every library below**, exactly the versions in the app: attached to the release page https://github.com/tjdownes/matterless/releases/tag/v0.4.0 as `matterless-0.4.0-third-party-sources.tar` (the source archives named in the table, each checked against the sha256 shown). The same files are at the upstream addresses in the table.
+- **The corresponding source of every library below**, exactly the versions in the app: attached to the release page https://github.com/tjdownes/matterless/releases/tag/v0.4.0 as `matterless-0.4.0-third-party-sources.tar`. It holds the source archives named in the table (each checked against the sha256 shown) and, in the folder `formulae/`, each Homebrew formula (`<package>.rb`, checked against the sha256 shown), which is part of the source because it carries build flags and patches. The same archives are at the upstream addresses in the table.
 
-- **For at least three years** from the date of that release, this offer stays valid and the files stay on that release page. If anything is missing there, open an issue at https://github.com/tjdownes/matterless/issues or write to the author (github.com/tjdownes) and the source will be sent to you for no more than the cost of doing so.
+- **Basis and duration.** The app is distributed by download from that release page, with the source offered from the same page: that is GPL-3.0 section 6(d), and the source stays available there for as long as the app is distributed from there. As a fallback this is also a written offer in the sense of section 6(b), valid for at least three years from the date of the release or for as long as the app is distributed, whichever is longer. If anything is missing from the release page, open an issue at https://github.com/tjdownes/matterless/issues or write to the author (github.com/tjdownes) and the source will be sent to you for no more than the cost of doing so. If a release is ever removed or recreated, the source archive is kept and re-attached.
 
-This offer applies to anyone who received the app from the release page, from the dmg, or from a copy of either.
+This offer applies to anyone who received the app from the release page, from the dmg, or from a copy of either. This is engineering wording, not legal advice.
 
 ## Sources of the bundled libraries
 
-Homebrew builds each library from the upstream source named by its formula; the formula may add patches, so the formula file (path in `Homebrew/homebrew-core`, sha256 of the version used) is part of the source. Look it up at `https://github.com/Homebrew/homebrew-core/blob/HEAD/<path>` or the history of that file.
+Homebrew builds each library from the upstream source named by its formula; the formula may add patches, so the formula file (path in `Homebrew/homebrew-core`, sha256 of the version used) is part of the source. The formulae are in the source tarball (`formulae/`); `https://github.com/Homebrew/homebrew-core/blob/HEAD/<path>` and the history of that file are extra references.
 
 | Package | Version | Upstream source | Checksum | Homebrew formula (path, sha256) |
 |---|---|---|---|---|
