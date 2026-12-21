@@ -33,6 +33,7 @@ pub enum Icon {
     Search,
     Threads,
     Compass,
+    Filter,
     Bookmark,
     Star,
     StarFill,
@@ -215,6 +216,9 @@ pub fn paint(p: &Painter, rect: Rect, icon: Icon, color: Color32) {
             p.circle_stroke(at(12.0, 12.0), 9.0 * u, st);
             poly(&[(15.5, 8.5), (13.2, 13.2), (8.5, 15.5), (10.8, 10.8)]);
         }
+        Icon::Filter => {
+            poly(&[(3.0, 4.5), (21.0, 4.5), (14.0, 12.5), (14.0, 20.0), (10.0, 18.0), (10.0, 12.5)]);
+        }
         Icon::Bookmark => {
             poly(&[(6.0, 3.0), (18.0, 3.0), (18.0, 21.0), (12.0, 16.5), (6.0, 21.0)]);
         }
@@ -291,16 +295,17 @@ pub fn paint(p: &Painter, rect: Rect, icon: Icon, color: Color32) {
     }
 }
 
-/// The four buttons under the team name (spec 067).
+/// The five buttons under the team name (spec 067).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Top {
+    Unread,
     Jump,
     Threads,
     Browse,
     Saved,
 }
 
-pub const TOPS: [Top; 4] = [Top::Jump, Top::Threads, Top::Browse, Top::Saved];
+pub const TOPS: [Top; 5] = [Top::Unread, Top::Jump, Top::Threads, Top::Browse, Top::Saved];
 
 /// The modifier key the shortcuts name on this platform.
 pub const MOD: &str = if cfg!(target_os = "macos") { "Cmd" } else { "Ctrl" };
@@ -308,6 +313,7 @@ pub const MOD: &str = if cfg!(target_os = "macos") { "Cmd" } else { "Ctrl" };
 impl Top {
     pub fn icon(self) -> Icon {
         match self {
+            Top::Unread => Icon::Filter,
             Top::Jump => Icon::Search,
             Top::Threads => Icon::Threads,
             Top::Browse => Icon::Compass,
@@ -318,6 +324,7 @@ impl Top {
     /// The short word under the icon when the user asks for text labels.
     pub fn short(self) -> &'static str {
         match self {
+            Top::Unread => "Unread",
             Top::Jump => "Jump to",
             Top::Threads => "Threads",
             Top::Browse => "Browse",
@@ -328,6 +335,7 @@ impl Top {
     /// What a screen reader reads: the full name, and the unread count for Threads.
     pub fn name(self, unread: i64) -> String {
         match self {
+            Top::Unread => "Filter by unread".into(),
             Top::Jump => "Jump to…".into(),
             Top::Threads if unread > 0 => format!("Threads, {unread} unread"),
             Top::Threads => "Threads".into(),
@@ -339,6 +347,7 @@ impl Top {
     /// The tooltip: the name and the keys (`m` is the modifier name, "Cmd" or "Ctrl").
     pub fn tip(self, unread: i64, m: &str) -> String {
         match self {
+            Top::Unread => format!("Filter by unread ({m}+Shift+U)"),
             Top::Jump => format!("Jump to… ({m} K)"),
             Top::Threads => self.name(unread),
             Top::Browse => format!("Browse channels ({m}+Shift+L)"),
@@ -364,7 +373,7 @@ pub const TOP_H: [f32; 2] = [32.0, 46.0];
 
 /// The four top buttons as one left-aligned row, packed with `TOP_GAP` between them. A cell is `TOP_CELL` wide (wider when its label
 /// needs it), so the row stays inside the sidebar. The height depends only on `text`. Returns the one clicked, and the cells' rects.
-pub fn top_row(ui: &mut egui::Ui, unread: i64, open: [bool; 4], text: bool) -> (Option<Top>, [Rect; 4]) {
+pub fn top_row(ui: &mut egui::Ui, unread: i64, open: [bool; TOPS.len()], text: bool) -> (Option<Top>, [Rect; TOPS.len()]) {
     ui.add_space(TOP_PAD);
     let entry = ui.cursor().top();
     let h = TOP_H[text as usize];
@@ -374,14 +383,14 @@ pub fn top_row(ui: &mut egui::Ui, unread: i64, open: [bool; 4], text: bool) -> (
     let widths: Vec<f32> = TOPS
         .into_iter()
         .map(|which| {
-            let lw = if text { ui.painter().layout_no_wrap(which.short().into(), FontId::proportional(11.0), Color32::WHITE).size().x + 10.0 } else { 0.0 };
+            let lw = if text { ui.painter().layout_no_wrap(which.short().into(), FontId::proportional(11.0), Color32::WHITE).size().x + 4.0 } else { 0.0 };
             let extra = if which == Top::Threads { badge_text(unread).map_or(0.0, |t| (pill_width(ui.painter(), &t) - 12.0).max(0.0).ceil()) } else { 0.0 };
             TOP_CELL.max(lw.ceil()) + extra
         })
         .collect();
     // the group of cells is centred in the sidebar width (never closer than TOP_LEFT to the edge)
-    let total = widths.iter().sum::<f32>() + TOP_GAP * 3.0;
-    let (mut x, mut clicked, mut rects) = (row.left() + ((row.width() - total) / 2.0).max(TOP_LEFT), None, [Rect::NOTHING; 4]);
+    let total = widths.iter().sum::<f32>() + TOP_GAP * (TOPS.len() - 1) as f32;
+    let (mut x, mut clicked, mut rects) = (row.left() + ((row.width() - total) / 2.0).max(TOP_LEFT), None, [Rect::NOTHING; TOPS.len()]);
     for (i, (which, on)) in TOPS.into_iter().zip(open).enumerate() {
         // the left edge of the cell is a whole pixel so the icon is not blurred
         let rect = Rect::from_min_size(egui::pos2(x.round(), row.top()), vec2(widths[i], h));
@@ -565,7 +574,8 @@ mod tests {
         assert_eq!(Top::Jump.tip(0, "Ctrl"), "Jump to… (Ctrl K)");
         assert_eq!(Top::Browse.tip(0, "Cmd"), "Browse channels (Cmd+Shift+L)");
         assert_eq!(Top::Saved.tip(0, "Ctrl"), "Saved messages (Ctrl+Shift+S)");
-        assert_eq!(TOPS.map(Top::short), ["Jump to", "Threads", "Browse", "Saved"]);
+        assert_eq!(Top::Unread.tip(0, "Cmd"), "Filter by unread (Cmd+Shift+U)");
+        assert_eq!(TOPS.map(Top::short), ["Unread", "Jump to", "Threads", "Browse", "Saved"]);
     }
 
     #[test]
@@ -591,15 +601,15 @@ mod tests {
     }
 
     /// Runs the row in a 260 pt wide ui under a 56 pt header, as the sidebar does; returns the header bottom, the rects, the cursor after.
-    fn row_in_sidebar(unread: i64, text: bool) -> (f32, [Rect; 4], f32) {
+    fn row_in_sidebar(unread: i64, text: bool) -> (f32, [Rect; TOPS.len()], f32) {
         let ctx = egui::Context::default();
         let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(400.0, 600.0))), ..Default::default() };
-        let (mut header, mut rects, mut after) = (0.0, [Rect::NOTHING; 4], 0.0);
+        let (mut header, mut rects, mut after) = (0.0, [Rect::NOTHING; TOPS.len()], 0.0);
         let mut out = ctx.run_ui(input, |ui| {
             ui.scope_builder(egui::UiBuilder::new().max_rect(Rect::from_min_size(Pos2::ZERO, vec2(260.0, 400.0))), |ui| {
                 let (h, _) = ui.allocate_exact_size(vec2(ui.available_width(), 56.0), Sense::hover());
                 header = h.bottom();
-                rects = top_row(ui, unread, [false; 4], text).1;
+                rects = top_row(ui, unread, [false; TOPS.len()], text).1;
                 after = ui.cursor().top();
             });
         });
@@ -614,7 +624,7 @@ mod tests {
             let top = rects[0].top();
             assert!(top >= header + 8.0, "row top {top} too close to the header bottom {header}");
             assert!(after - rects[0].bottom() >= 6.0, "first section too close to the row");
-            let (l, r) = (rects[0].left(), 260.0 - rects[3].right());
+            let (l, r) = (rects[0].left(), 260.0 - rects[TOPS.len() - 1].right());
             assert!(l >= 4.0 && (l - r).abs() <= 1.0, "the icon group is not centred: left margin {l}, right margin {r}");
             for (i, r) in rects.iter().enumerate() {
                 assert!(r.right() <= 260.0 - 8.0, "button {i} runs past the right margin: {r:?}");
@@ -626,10 +636,10 @@ mod tests {
             // the height never depends on the unread count
             for n in [1, 99, 1000] {
                 let (_, r, _) = row_in_sidebar(n, text);
-                assert!(r[3].right() <= 252.0, "row runs past the margin with {n} unread");
+                assert!(r[TOPS.len() - 1].right() <= 252.0, "row runs past the margin with {n} unread");
                 if !text && n > 99 {
                     // the pill (icon right - 6 .. +width) fits in the grown cell, so it covers 6 x 13 pt of the 22 x 22 icon (16%)
-                    assert!(r[1].width() > TOP_CELL && r[2].left() >= r[1].right() + TOP_GAP - 0.01);
+                    assert!(r[2].width() > TOP_CELL && r[3].left() >= r[2].right() + TOP_GAP - 0.01);
                 }
                 let (_, r, a) = row_in_sidebar(n, text);
                 assert_eq!((r[0].height(), a), (rects[0].height(), after));

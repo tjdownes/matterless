@@ -54,8 +54,9 @@ impl App {
             }
             ui.painter().hline(rect.x_range(), rect.bottom(), Stroke::new(1.0, pal().border));
 
-            let open = [self.switcher.is_some(), self.threads.open, self.chans.is_some(), self.pins.saved.is_some()];
+            let open = [self.unread_only, self.switcher.is_some(), self.threads.open, self.chans.is_some(), self.pins.saved.is_some()];
             match icons::top_row(ui, self.threads.badge(), open, self.settings.top_labels).0 {
+                Some(icons::Top::Unread) => self.unread_only = !self.unread_only,
                 Some(icons::Top::Jump) => self.switcher = Some(Switcher::default()),
                 Some(icons::Top::Threads) => fa.open_threads = true,
                 Some(icons::Top::Browse) => fa.open_chans = true,
@@ -76,9 +77,13 @@ impl App {
                 if self.cats.active() {
                     self.cats_sidebar(ui, &mut acts);
                 } else {
+                    if self.unread_only && !self.channels.is_empty() && !self.teams.is_empty() && [&favs, &unreads, &chans, &dms].iter().all(|l| l.is_empty()) {
+                        ui.add_space(10.0);
+                        ui.label(RichText::new("  No unread channels").size(12.0).color(pal().muted));
+                    }
                     let groups = [("Favorites", &favs, settings::FOLD_FAVORITES), ("Unreads", &unreads, 0), ("Channels", &chans, settings::FOLD_CHANNELS), ("Direct messages", &dms, settings::FOLD_DIRECT)];
                     for (title, list, bit) in groups {
-                        if list.is_empty() && (title == "Unreads" || title == "Favorites") {
+                        if list.is_empty() && (title == "Unreads" || title == "Favorites" || self.unread_only) {
                             continue;
                         }
                         let mut open_t = 1.0;
@@ -107,7 +112,7 @@ impl App {
                         }
                         let current = self.current.as_deref();
                         categories::fold_list(ui, egui::Id::NULL.with(("fold", bit)), open_t, list, |(_, c)| bit == 0 || self.unread.contains_key(&c.id) || current == Some(&c.id), |(_, c)| &c.id, |ui, (l, c)| self.chan_row(ui, l, c, None, &mut acts));
-                        if bit == settings::FOLD_CHANNELS && open_t > 0.0 {
+                        if bit == settings::FOLD_CHANNELS && open_t > 0.0 && !self.unread_only {
                             self.add_channels_row(ui, &mut acts);
                         }
                     }
