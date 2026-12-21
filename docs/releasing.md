@@ -7,7 +7,7 @@ Status: the macOS part is written but has never run on GitHub (spec 072, beads m
 1. On `next`: bump the version in the manifests and lock file, move the CHANGELOG "Unreleased" lines under the new version, hostile review of the release diff, merge `next` into `main` (by pull request).
 2. **Dry run first**: Actions > release > Run workflow, branch `main` (or `next`), leave "dry_run" ticked (the default; only a run on a tag with it unticked, or a pushed tag, can publish). It builds, signs, notarizes and uploads the dmg as a workflow artifact (kept 14 days) but publishes nothing. Download the artifact and verify it (below).
 3. Tag the commit on `main`: `git tag v0.5.0 && git push origin v0.5.0`. The tag must equal `v` plus the `Cargo.toml` version and be on `main`, or the build stops.
-4. The `publish` job creates a **draft** release for the tag (or fills an existing draft) with the dmg and `SHA256SUMS`. It refuses to touch an already published release.
+4. The `publish` job creates a **draft** release for the tag (or fills an existing draft) with the dmg, `SHA256SUMS`, `SOURCE-OFFER.md` and the third-party source archive; the notes of a draft it creates mention the source offer (a draft you made yourself keeps your notes: add the sentence from the FFmpeg checklist). It refuses to touch an already published release.
 5. You read the draft, check the files against `SHA256SUMS`, then press Publish. Nothing publishes by itself.
 
 ## Secrets (GitHub repository secrets, by name only)
@@ -25,7 +25,7 @@ Never paste any of these into an issue, a pull request, a workflow log or a chat
 
 ## What the macOS job does
 
-`tools/sign-macos.sh` (run it yourself with `SKIP_BUNDLE=1` after `tools/bundle-macos.sh`): signs the FFmpeg libraries, `video-helper`, `matterless` and the app with `--options runtime --timestamp` (Developer ID), builds `matterless-<version>-arm64.dmg` (volume "matterless <version>", an Applications link), signs it, submits it with `notarytool --wait`, staples the ticket, then checks `codesign --verify --deep --strict`, `spctl --assess` and `stapler validate`, starts the signed helper once (to catch a refused library), and writes `SHA256SUMS`. In CI `REQUIRE_SIGNING=1` makes any skipped step an error. Run without credentials it ends after an ad hoc dmg and prints "DRY RUN ... NOT fit to publish".
+`tools/sign-macos.sh` (run it yourself with `SKIP_BUNDLE=1` after `tools/bundle-macos.sh`): signs the FFmpeg libraries, `video-helper`, `matterless` and the app with `--options runtime --timestamp` (Developer ID), builds `matterless-<version>-arm64.dmg` (volume "matterless <version>", an Applications link), signs it, submits it with `notarytool --wait`, staples the ticket, then checks `codesign --verify --deep --strict`, `spctl --assess` and `stapler validate`, starts the signed helper once (to catch a refused library), writes `SHA256SUMS` and copies `SOURCE-OFFER.md` next to the dmg. The dmg root holds `matterless.app`, the Applications link and a `Licenses` folder (`SOURCE-OFFER.md`, `THIRD-PARTY-NOTICES.md`, `THIRD-PARTY-FFMPEG.md`, `LICENSE`); the script mounts the dmg and fails when one is missing. In CI `REQUIRE_SIGNING=1` makes any skipped step an error. Run without credentials it ends after an ad hoc dmg and prints "DRY RUN ... NOT fit to publish".
 
 The temporary keychain, the certificate file and the .p8 are created in `$RUNNER_TEMP` with a random keychain password and removed in a final `always()` step.
 
@@ -51,4 +51,14 @@ spctl --assess --type execute -vv /Volumes/matterless*/matterless.app   # source
 
 The app inside the dmg is not stapled itself (only the dmg is), so its first launch after copying needs an online Gatekeeper check. The helper start test in the script runs the helper unsandboxed; the sandboxed path was only checked by hand with ad hoc signing. The runner image (`macos-latest`) and Homebrew's FFmpeg are not pinned, so the minimum macOS for video can drift.
 
-Apple silicon only. The FFmpeg libraries are Homebrew's (whatever the runner installs), and their licence notices and source offer are not in the dmg yet: `docs/licence-audit.md`, bead mtl-ff4v.12. Do not publish a draft before that is decided.
+Apple silicon only. The FFmpeg libraries are Homebrew's (whatever the runner installs).
+
+## FFmpeg licence checklist (decision 2026-12-20: ship the GPL build with notices and a source offer)
+
+Homebrew's FFmpeg and the libraries it needs are bundled in the app. They are GPL-3.0-or-later builds (x264, x265), so the dmg carries their notices and a written source offer (`docs/licence-audit.md`). The build writes `THIRD-PARTY-FFMPEG.md` and `SOURCE-OFFER.md` into the app from the exact Homebrew versions it bundles; the dmg has them, with `THIRD-PARTY-NOTICES.md` and `LICENSE`, in a `Licenses` folder (the script refuses a dmg without them), and the release workflow attaches `SOURCE-OFFER.md` and `matterless-<version>-third-party-sources.tar` (the source archives, each checked against Homebrew's sha256) to the draft. Before you publish a draft:
+
+1. The notices match the release build. The bundle step warns "THIRD-PARTY-FFMPEG.md in the repository differs" when the runner's Homebrew versions are not the ones checked in. The dmg is right either way; to keep the About window and the repository in step, run `tools/ffmpeg-notices.sh` on a Mac with the same Homebrew versions, commit, and re-run.
+2. The recorded FFmpeg build is still what you accept: in the log or in `SOURCE-OFFER.md` the configuration must show `--enable-gpl --enable-version3` and no `--enable-nonfree` (the script stops on nonfree or when `ffmpeg -L` and the flags disagree).
+3. The source offer URLs still work: open the release page, the upstream links and the `Formula/...` paths in `SOURCE-OFFER.md`, and check the `.tar` is attached and complete (12 formulae, x264 as a git archive).
+4. Keep the release page and its files for at least three years (the offer promises it); never delete a published release's source archive.
+5. The licence decision is still the owner's: this is an engineering review, not legal advice. Bead mtl-ff4v.12 (a decoder-only LGPL FFmpeg built from source) stays open as the later way to drop the GPL weight, the encoders and the size.

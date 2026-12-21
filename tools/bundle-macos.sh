@@ -7,7 +7,8 @@
 # plutil/codesign. (The video sandbox profile only allows /opt/homebrew, so an Intel Mac would build but could not play video.)
 # The FFmpeg libraries the video helper needs (with everything they link from /opt/homebrew) are copied into Contents/Frameworks and
 # relinked to @rpath, so the app runs on a Mac without Homebrew. The bundle is signed ad hoc ("-"): good for running on this Mac, not
-# for handing to others (tools/sign-macos.sh does the Developer ID signing, the dmg and notarisation).
+# for handing to others (tools/sign-macos.sh does the Developer ID signing, the dmg and notarisation). The libraries are GPL-3.0-or-later
+# builds: their notices and the source offer go into Contents/Resources (tools/ffmpeg-notices.sh, docs/licence-audit.md).
 set -eu
 
 cd -P "$(dirname "$0")/.."
@@ -26,6 +27,11 @@ cp target/release/video-helper "$APP/Contents/MacOS/video-helper" # the app look
 cp assets/logo/app-icon.icns "$APP/Contents/Resources/matterless.icns"
 cp LICENSE "$APP/Contents/Resources/LICENSE"
 cp THIRD-PARTY-NOTICES.md "$APP/Contents/Resources/THIRD-PARTY-NOTICES.md"
+# Notices and the written source offer for the Homebrew libraries copied below, generated from the exact ones this build links (GPL-3.0 section 6).
+tools/ffmpeg-notices.sh "$APP/Contents/Resources"
+for f in THIRD-PARTY-FFMPEG.md SOURCE-OFFER.md; do
+  cmp -s "$f" "$APP/Contents/Resources/$f" || echo "WARNING: $f in the repository differs from this build's Homebrew versions: run tools/ffmpeg-notices.sh and commit it (the app's About window shows the checked-in copy)" >&2
+done
 
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>

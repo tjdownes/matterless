@@ -44,6 +44,13 @@ jobs:
         run: brew install ffmpeg pkgconf
       - name: Build the app (no secret exists yet, dependency build scripts run here)
         run: tools/bundle-macos.sh
+      - name: Fetch the corresponding source of the bundled libraries (GPL source offer, no secret exists yet)
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          mkdir -p target/release-macos/sources
+          tools/ffmpeg-notices.sh --fetch-sources target/release-macos/sources
+          tar -C target/release-macos/sources -cf "target/release-macos/matterless-$version-third-party-sources.tar" .
+          rm -rf target/release-macos/sources
       - name: Import the signing certificate into a temporary keychain
         env:
           MACOS_CERT_P12_BASE64: ${{ secrets.MACOS_CERT_P12_BASE64 }}
@@ -88,6 +95,8 @@ jobs:
           path: |
             target/release-macos/*.dmg
             target/release-macos/SHA256SUMS
+            target/release-macos/SOURCE-OFFER.md
+            target/release-macos/*-third-party-sources.tar
           if-no-files-found: error
           retention-days: 14
       - name: Remove the temporary keychain and the key files
@@ -119,7 +128,7 @@ jobs:
           if gh release view "$TAG" > /dev/null 2>&1; then
             [ "$(gh release view "$TAG" --json isDraft --jq .isDraft)" = true ] || { echo "release $TAG is already published: not touching it"; exit 1; }
           else
-            gh release create "$TAG" --draft --verify-tag --title "matterless ${TAG#v}" --notes "Draft: see CHANGELOG.md. Verify the dmg against SHA256SUMS before publishing (docs/releasing.md)."
+            gh release create "$TAG" --draft --verify-tag --title "matterless ${TAG#v}" --notes "Draft: see CHANGELOG.md. Verify the dmg against SHA256SUMS before publishing (docs/releasing.md). The macOS app bundles GPL-licensed FFmpeg libraries: the written source offer is SOURCE-OFFER.md (also in the dmg, folder Licenses) and their corresponding source is the attached matterless-*-third-party-sources.tar, available for at least three years."
           fi
           (cd artifacts/macos-dmg && shasum -a 256 -c SHA256SUMS)
-          gh release upload "$TAG" artifacts/macos-dmg/*.dmg artifacts/macos-dmg/SHA256SUMS --clobber
+          gh release upload "$TAG" artifacts/macos-dmg/* --clobber
