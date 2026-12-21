@@ -79,6 +79,8 @@ pub(crate) enum Cmd {
     TeamsRefresh,
     BrowseTeams,
     JoinTeam { team: String, user: String },
+    /// Join the team an invite link or code is for.
+    JoinInvite { code: teams::InviteCode },
     LeaveTeam { team: String, user: String },
     /// A request of the team menu's windows (`teamdlg.rs`); the answer carries `seq` and `team` back.
     TeamReq { seq: u64, team: String, req: crate::teamdlg::TeamReq },

@@ -165,6 +165,52 @@ pub fn join_error(e: &str) -> String {
     }
 }
 
+/// What an invite link or code holds: the team's invite id, or the token of an emailed invitation.
+#[derive(Clone, Debug, PartialEq)]
+pub enum InviteCode {
+    Id(String),
+    Token(String),
+}
+
+/// Reads what was typed or pasted: a bare code, or `{server}/signup_user_complete/?id=..` (a team's link) or `?..&t=..` (an emailed one).
+/// A link must be for the connected server (scheme, host, port, no login, the server's own path); anything else is `None`, so no other
+/// address is ever read, let alone opened. Tokens are 64 characters; every other code is an invite id.
+pub fn parse_invite(server: &str, text: &str) -> Option<InviteCode> {
+    let text = text.trim();
+    let code = |c: &str| (c.len() <= 64 && !c.is_empty() && c.bytes().all(|b| b.is_ascii_alphanumeric())).then(|| if c.len() == 64 { InviteCode::Token(c.into()) } else { InviteCode::Id(c.into()) });
+    if !text.contains(['/', ':', '?']) {
+        return code(text);
+    }
+    let (s, u) = (url::Url::parse(server).ok()?, url::Url::parse(text.get(..300.min(text.len()))?).ok()?);
+    let ok = matches!(s.scheme(), "http" | "https")
+        && u.scheme() == s.scheme()
+        && u.host().is_some()
+        && u.host() == s.host()
+        && u.port_or_known_default() == s.port_or_known_default()
+        && u.username().is_empty()
+        && u.password().is_none()
+        && u.path().trim_end_matches('/') == format!("{}/signup_user_complete", s.path().trim_end_matches('/'));
+    let find = |k: &str| u.query_pairs().find(|(n, _)| n == k).and_then(|(_, v)| code(&v));
+    ok.then(|| find("id").or_else(|| find("t"))).flatten()
+}
+
+/// The path (with its one query parameter) that joins a team by invite.
+pub fn invite_path(c: &InviteCode) -> String {
+    match c {
+        InviteCode::Id(i) => format!("/teams/members/invite?invite_id={i}"),
+        InviteCode::Token(t) => format!("/teams/members/invite?token={t}"),
+    }
+}
+
+/// What to tell when an invite did not work.
+pub fn invite_join_error(e: &str) -> String {
+    match e.split(|c: char| !c.is_ascii_digit()).next().unwrap_or("") {
+        "400" | "404" => "That invite link or code is not valid, or it has expired. Ask for a new one.".into(),
+        "403" => "You may not join this team with that link (it can be limited to some email domains, or to invited people).".into(),
+        _ => clean_to(&format!("Could not join the team: {e}"), 240),
+    }
+}
+
 /// A live team event (the ones the server sends to me or to a team I am in).
 #[derive(Clone, Debug, PartialEq)]
 pub enum TeamEvent {
@@ -252,6 +298,8 @@ pub fn locate(open: Option<&str>, teams: &[Team]) -> Located {
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum TeamAct {
     Join,
+    /// Joined with an invite link or code: the team is the one the server names.
+    JoinInvite,
     Leave,
 }
 
@@ -312,6 +360,8 @@ pub struct TeamsDlg {
     busy: bool,
     error: String,
     list: Option<Result<Vec<JoinRow>, String>>,
+    /// The invite link or code being typed.
+    code: String,
 }
 
 /// The leave-team confirmation.
@@ -418,7 +468,7 @@ impl App {
     /// A join or leave finished.
     pub fn on_team_done(&mut self, act: TeamAct, team: String, result: Result<(), String>) {
         match (act, result) {
-            (TeamAct::Join, Ok(())) => {
+            (TeamAct::Join | TeamAct::JoinInvite, Ok(())) => {
                 self.teams_dlg = None;
                 self.open_team_after = Some((team, self.now + OPEN_AFTER_SECS));
                 self.cmd(Cmd::TeamsRefresh);
@@ -426,6 +476,11 @@ impl App {
             (TeamAct::Join, Err(e)) => {
                 if let Some(d) = self.teams_dlg.as_mut() {
                     (d.busy, d.error) = (false, join_error(&e));
+                }
+            }
+            (TeamAct::JoinInvite, Err(e)) => {
+                if let Some(d) = self.teams_dlg.as_mut() {
+                    (d.busy, d.error) = (false, invite_join_error(&e));
                 }
             }
             (TeamAct::Leave, Ok(())) => {
@@ -492,7 +547,8 @@ impl App {
         let Some(mut d) = self.teams_dlg.take() else { return };
         let me = self.my_id().to_string();
         let mut join: Option<String> = None;
-        let resp = crate::dialog::Dialog::new("join_team", "Join a team").subtitle("Only open teams are listed. A team that needs an invitation is joined from its invite link.").size(crate::dialog::Size::Medium).show(ui, |ui, dlg| {
+        let mut invite = None;
+        let resp = crate::dialog::Dialog::new("join_team", "Join a team").subtitle("Open teams are listed. For any other team, paste its invite link or code.").size(crate::dialog::Size::Medium).show(ui, |ui, dlg| {
             dlg.body(ui, |ui, _| {
                 match &d.list {
                     None => drop(ui.label(crate::kit::muted("Loading…"))),
@@ -522,11 +578,24 @@ impl App {
                         }
                     }
                 }
+                let r = crate::kit::Field::new("Invite link or code", &mut d.code).max(300).hint("Paste an invite link or code").enabled(!d.busy).show(ui);
+                let parsed = parse_invite(&self.server, &d.code);
+                if !d.code.trim().is_empty() && parsed.is_none() {
+                    crate::kit::banner(ui, crate::kit::Tone::Warn, "That is not an invite link for this server, or not a valid code.");
+                }
+                let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                if (crate::kit::secondary(ui, "Join with invite", !d.busy && parsed.is_some()) || enter) && !d.busy {
+                    invite = parsed;
+                }
                 if !d.error.is_empty() {
                     crate::kit::banner(ui, crate::kit::Tone::Error, &d.error);
                 }
             });
         });
+        if let Some(code) = invite {
+            (d.busy, d.error) = (true, String::new());
+            self.cmd(Cmd::JoinInvite { code });
+        }
         if let Some(team) = join {
             (d.busy, d.error) = (true, String::new());
             self.cmd(Cmd::JoinTeam { team, user: me });
@@ -688,6 +757,39 @@ mod tests {
         assert_eq!(member_path("t1", "u1").unwrap(), "/teams/t1/members/u1");
         assert!(join_body("../x", "u1").is_err() && join_body("t1", "").is_err());
         assert!(member_path("t1", "u/1").is_err() && member_path("", "u1").is_err());
+    }
+
+    const SRV: &str = "https://chat.example.com";
+    const TOK: &str = "abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijkl";
+
+    #[test]
+    fn invite_links_and_codes_are_read_strictly() {
+        let id = |s: &str| Some(InviteCode::Id(s.into()));
+        assert_eq!(parse_invite(SRV, " abc123XYZ "), id("abc123XYZ"));
+        assert_eq!(parse_invite(SRV, TOK), Some(InviteCode::Token(TOK.into())));
+        assert_eq!(parse_invite(SRV, "https://chat.example.com/signup_user_complete/?id=abc123"), id("abc123"));
+        assert_eq!(parse_invite(SRV, "https://CHAT.example.com:443/signup_user_complete?id=abc123"), id("abc123"));
+        assert_eq!(parse_invite(SRV, &format!("https://chat.example.com/signup_user_complete/?d=x&t={TOK}")), Some(InviteCode::Token(TOK.into())));
+        assert_eq!(parse_invite("https://h.example/chat", "https://h.example/chat/signup_user_complete/?id=a1"), id("a1"));
+        for bad in ["", "  ", "a b", "a-b", "https://evil.example/signup_user_complete/?id=abc", "http://chat.example.com/signup_user_complete/?id=abc", "https://chat.example.com:8443/signup_user_complete/?id=abc", "https://u:p@chat.example.com/signup_user_complete/?id=abc", "https://chat.example.com.evil.example/signup_user_complete/?id=abc", "https://chat.example.com/other/?id=abc", "https://chat.example.com/signup_user_complete/", "https://chat.example.com/signup_user_complete/?id=a/b", "mattermost://chat.example.com/signup_user_complete/?id=abc", "javascript:alert(1)"] {
+            assert_eq!(parse_invite(SRV, bad), None, "{bad}");
+        }
+        assert_eq!(parse_invite(SRV, &"a".repeat(65)), None);
+        assert_eq!(parse_invite(SRV, &format!("https://chat.example.com/signup_user_complete/?id={}", "a".repeat(400))), None);
+    }
+
+    #[test]
+    fn an_invite_goes_in_one_checked_query_parameter() {
+        assert_eq!(invite_path(&InviteCode::Id("abc".into())), "/teams/members/invite?invite_id=abc");
+        assert_eq!(invite_path(&InviteCode::Token("tok".into())), "/teams/members/invite?token=tok");
+    }
+
+    #[test]
+    fn a_failed_invite_says_why() {
+        assert!(invite_join_error("400 Bad Request: invalid or expired token").contains("expired"));
+        assert!(invite_join_error("404 Not Found: x").contains("not valid"));
+        assert!(invite_join_error("403 Forbidden: domain").contains("may not join"));
+        assert!(invite_join_error("500: boom\n").starts_with("Could not join the team: 500"));
     }
 
     #[test]

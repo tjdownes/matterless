@@ -13,7 +13,7 @@ Each team is a square on the rail, in `teams_order` order (preference category `
 2. Mentions beat the dot; over 99 shows `99+`; the open team shows no badge.
 
 ### User Story 2 - Join a team (Priority: P2)
-**+** on the rail opens "Join a team": `GET /teams?page=&per_page=50` (at most 4 pages, 200 teams), only `allow_open_invite` and not deleted, minus teams I am in. **Join** sends `POST /teams/{id}/members` `{team_id,user_id}`, then the list is read again and the team opens. A refusal says an invitation is needed.
+**+** on the rail opens "Join a team": `GET /teams?page=&per_page=50` (at most 4 pages, 200 teams), only `allow_open_invite` and not deleted, minus teams I am in. **Join** sends `POST /teams/{id}/members` `{team_id,user_id}`, then the list is read again and the team opens. A refusal says an invitation is needed. The same window has **Invite link or code** (`teams::parse_invite`: a bare code, or a link of the connected server only, `/signup_user_complete/?id=` or `?t=` for an emailed token; all else is refused) and **Join with invite** sends `POST /teams/members/invite?invite_id=` or `?token=`; the answer's `team_id` is opened. 400/404 say the code is invalid or expired, 403 that the team limits who may join. Not checked against a real server (endpoint from memory of the Mattermost API; the server source in scratchpad has no teams code).
 
 ### User Story 3 - Leave a team (Priority: P2)
 Right-click a team, **Leave team…**, confirm (states the effect); `DELETE /teams/{id}/members/{me}`. If the open team is left another opens and the status line says so; with no team left the app says to use **+**.
