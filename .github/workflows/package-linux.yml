@@ -25,13 +25,13 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
       - name: Cache the cargo registry and the release build (a cold Rust build is 6+ minutes; caches are scoped per branch, so a pull request cannot poison a tag build)
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: pkg-linux-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+          key: pkg-linux-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}-none
           restore-keys: pkg-linux-${{ runner.os }}-
       - name: The tag matches Cargo.toml
         if: github.ref_type == 'tag'
@@ -44,6 +44,15 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends pkg-config libasound2-dev libxkbcommon-dev libwayland-dev libssl-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev dpkg-dev desktop-file-utils lintian
       - name: Release build
         run: cargo build --release -p matterless --locked
+      - name: Save the cache right after the build, even when a later step fails (a failed packaging step must not throw the 6-minute build away)
+        if: always()
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: pkg-linux-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}-${{ github.run_id }}
       - name: Build the .deb
         run: packaging/linux/build-deb.sh
       - name: Build the AppImage
