@@ -39,7 +39,18 @@
         <RemoveFolder Id="RemoveInstallFolder" On="uninstall" />
         <RemoveFolder Id="RemovePrograms" Directory="ProgramsDir" On="uninstall" />
       </Component>
-      <!-- No mattermost:// registration yet: the app ignores the URL argument on Windows (bead mtl-ff4v.13). -->
+      <!-- mattermost:// links (spec 072, mtl-ff4v.13): per-user keys under HKCU\Software\Classes, so no admin is needed and it only affects this user. They
+           take the scheme from the official Mattermost client for this user (docs/help.md says so). A second component with its own fixed Guid, so the
+           first component's Guid stays unchanged. Windows removes the keys with the component at uninstall. -->
+      <Component Guid="458B459C-A4BE-44B9-945D-9D0305FDF961">
+        <RegistryKey Root="HKCU" Key="Software\Classes\mattermost">
+          <RegistryValue Type="string" Value="URL:Mattermost" />
+          <RegistryValue Name="URL Protocol" Type="string" Value="" />
+          <RegistryKey Key="shell\open\command">
+            <RegistryValue Type="string" Value="&quot;[INSTALLFOLDER]matterless.exe&quot; &quot;%1&quot;" KeyPath="yes" />
+          </RegistryKey>
+        </RegistryKey>
+      </Component>
     </ComponentGroup>
   </Fragment>
 </Wix>

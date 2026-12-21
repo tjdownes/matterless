@@ -25,7 +25,8 @@ Assert (Test-Path "$dir\matterless.exe") 'matterless.exe is in %LOCALAPPDATA%\Pr
 Assert ((Test-Path "$dir\LICENSE") -and (Test-Path "$dir\THIRD-PARTY-NOTICES.md")) 'LICENSE and THIRD-PARTY-NOTICES.md are next to the exe'
 Assert (-not (Test-Path "$dir\video-helper.exe")) 'no video helper'
 Assert (Test-Path $link) 'Start-menu shortcut'
-Assert (-not (Test-Path 'HKCU:\Software\Classes\mattermost\shell')) 'mattermost:// not registered by the msi'
+Assert ((Get-ItemProperty 'HKCU:\Software\Classes\mattermost\shell\open\command').'(default)' -eq "`"$dir\matterless.exe`" `"%1`"") 'mattermost:// is registered for this user'
+Assert ($null -ne (Get-ItemProperty 'HKCU:\Software\Classes\mattermost').'URL Protocol') 'mattermost:// has the URL Protocol value'
 $old = @(Uninstall-Entries)
 Show-Entries $old
 Assert ($old.Count -eq 1) 'one uninstall entry'
@@ -38,9 +39,11 @@ Show-Entries $new
 Assert ($new.Count -eq 1) 'the newer msi replaced the older one (one uninstall entry)'
 Assert ([version]$new[0].DisplayVersion -gt [version]$old[0].DisplayVersion) "version went from $($old[0].DisplayVersion) to $($new[0].DisplayVersion)"
 Assert (Test-Path "$dir\matterless.exe") 'exe still installed after the upgrade'
+Assert (Test-Path 'HKCU:\Software\Classes\mattermost\shell\open\command') 'mattermost:// still registered after the upgrade'
 
 Invoke-Msi '/x' $NewerMsi 'uninstall.log'
 Assert (-not (Test-Path $dir)) 'install folder removed'
 Assert (-not (Test-Path $link)) 'Start-menu shortcut removed'
 Assert (-not (Test-Path 'HKCU:\Software\matterless')) 'HKCU\Software\matterless removed'
+Assert (-not (Test-Path 'HKCU:\Software\Classes\mattermost')) 'mattermost:// registration removed'
 Assert (@(Uninstall-Entries).Count -eq 0) 'no uninstall entry left'

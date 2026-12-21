@@ -63,8 +63,8 @@ Description: Native desktop client for Mattermost
  The session token is kept in the desktop's secret service (gnome-keyring,
  KWallet or KeePassXC). Without one an error is shown and the sign-in is not
  kept; set MATTERLESS_NO_KEYCHAIN=1 to keep nothing on purpose.
- Video previews are not available on Linux yet. The mattermost:// link handler
- is not registered yet.
+ Video previews are not available on Linux yet. It registers itself as the
+ handler for mattermost:// links (the official Mattermost client uses them too).
 CTRL
 cat > "$root/DEBIAN/postinst" <<'POST'
 #!/bin/sh
