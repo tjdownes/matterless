@@ -21,7 +21,91 @@ fn fingerprint(owner: &str, current: &str, draft: &str, thread: (&str, &str), ke
     thread_drafts.iter().fold(sum, |a, (k, v)| a.wrapping_add(h(&["t", k, v])))
 }
 
+/// The channel id of a saved channel draft (`c:<id>`); thread drafts (`t:<root>`) have no channel here, so the list leaves them out.
+fn channel_of(key: &str) -> Option<&str> {
+    key.strip_prefix("c:").filter(|id| !id.is_empty())
+}
+
+/// The first non-blank line of a draft, cleaned and cut to `PREVIEW_CHARS` (only the start of the line is walked).
+const PREVIEW_CHARS: usize = 60;
+fn preview(text: &str) -> String {
+    let line = text.lines().find(|l| !l.trim().is_empty()).unwrap_or_default().trim();
+    crate::post_view::clean_to(&line.chars().take(PREVIEW_CHARS * 4).collect::<String>(), PREVIEW_CHARS)
+}
+
 impl App {
+    /// Recent mentions: the ordinary message search for `@me`, started at once (spec 069).
+    fn open_mentions(&mut self) {
+        if self.search.is_some() {
+            return; // the search window is open: what was typed there stays
+        }
+        // the server's own username (the login text may be an email, or empty for a token sign-in)
+        let (Some(name), true) = (self.me.as_ref().map(|m| m.username.clone()).filter(|n| !n.is_empty()), self.team_id().is_some()) else {
+            self.status = "Recent mentions: your username or team is not known yet.".into();
+            return;
+        };
+        let mut s = PostSearch { query: format!("@{name}"), quiet: true, ..Default::default() };
+        self.run_search(&mut s, 0);
+        self.search = Some(s);
+    }
+
+    /// The two entries at the top of the sidebar list: Recent mentions, and Drafts (count) with the unsent messages of channels, newest
+    /// first, while there are any. A click on a draft opens its channel (which puts the text back in the box); the "x" deletes it.
+    pub(crate) fn sidebar_entries(&self, ui: &mut egui::Ui, fa: &mut FrameActs) {
+        let entry = |ui: &mut egui::Ui, text: String| ui.horizontal(|ui| { ui.add_space(10.0); ui.selectable_label(false, RichText::new(text).size(13.0).color(pal().muted)) }).inner;
+        if entry(ui, "@ Recent mentions".into()).on_hover_text("Messages that mention you").clicked() {
+            fa.open_mentions = true;
+        }
+        let n = self.draft_store.items.iter().filter(|d| channel_of(&d.key).is_some()).count();
+        if n == 0 {
+            return;
+        }
+        if entry(ui, format!("Drafts ({n}) {}", if self.drafts_open { "▾" } else { "▸" })).on_hover_text("Unsent messages, kept on this computer").clicked() {
+            fa.toggle_drafts = true;
+        }
+        if !self.drafts_open {
+            return;
+        }
+        let now = store::unix_now();
+        for d in self.draft_store.items.iter().rev() {
+            let Some(id) = channel_of(&d.key) else { continue };
+            let chan = self.channels.iter().find(|c| c.id == id);
+            let title = chan.map_or_else(|| "Unavailable channel".to_string(), |c| clean_name(&self.label(c)));
+            ui.horizontal(|ui| {
+                ui.add_space(22.0);
+                // the x is placed first, from the right, so a long text can never push it out of the row
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.small_button("x").on_hover_text("Delete this draft").clicked() {
+                        fa.delete_draft = Some(id.to_string());
+                    }
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        let text = format!("{title}  {}", preview(&d.text));
+                        let r = ui.add_enabled(chan.is_some(), egui::Button::new(RichText::new(text).size(12.0).color(pal().muted)).frame(false).truncate());
+                        let tip = if chan.is_some() { format!("{title}, {}", update::age(d.at, now)) } else { "Not in the open team, or you left or archived it".to_string() };
+                        if r.on_hover_text(tip).clicked() {
+                            fa.pick_channel = Some(id.to_string());
+                        }
+                    });
+                });
+            });
+        }
+    }
+
+    /// Apply what `sidebar_entries` asked for.
+    pub(crate) fn apply_entries(&mut self, fa: &mut FrameActs) {
+        if std::mem::take(&mut fa.open_mentions) {
+            self.open_mentions();
+        }
+        self.drafts_open ^= std::mem::take(&mut fa.toggle_drafts);
+        if let Some(id) = fa.delete_draft.take() {
+            if self.current.as_deref() == Some(id.as_str()) {
+                self.draft.clear();
+            }
+            self.drafts.remove(&id);
+            self.sync_drafts();
+        }
+    }
+
     /// Whom the saved drafts belong to: this server and this user id. `None` until both are known.
     fn drafts_owner(&self) -> Option<String> {
         (self.logged_in && !self.server.is_empty() && !self.my_id().is_empty()).then(|| format!("{}\n{}", self.server, self.my_id()))
@@ -94,6 +178,47 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn previews_and_keys() {
+        assert_eq!(preview("\n  \nhello\nsecond"), "hello");
+        assert_eq!(preview(&"é".repeat(100)).chars().count(), PREVIEW_CHARS + 1); // cut, with the ellipsis
+        assert_eq!(preview("a\u{202e}b\u{7}c"), "abc"); // no reordering or control characters
+        assert_eq!(preview(""), "");
+        assert_eq!((channel_of("c:abc"), channel_of("t:abc"), channel_of("c:")), (Some("abc"), None, None));
+    }
+
+    #[test]
+    fn the_entries_delete_a_draft_everywhere_and_open_the_mentions_search() {
+        let mut app = App::new(egui::Context::default(), Default::default(), Some(demo::Run::for_scene("main")));
+        app.me = Some(demo::me());
+        (app.logged_in, app.stay, app.server, app.user) = (true, true, "https://x.test".into(), "a@b.c".into());
+        app.current = Some("c1".into());
+        app.draft = "now".into();
+        app.drafts.insert("c2".into(), "later".into());
+        app.sync_drafts();
+        assert_eq!(app.draft_store.items.len(), 2);
+        let mut fa = FrameActs { delete_draft: Some("c2".into()), toggle_drafts: true, ..Default::default() };
+        app.apply_entries(&mut fa);
+        assert!(app.drafts_open && app.drafts.is_empty());
+        assert_eq!(app.draft_store.items.iter().map(|d| d.key.as_str()).collect::<Vec<_>>(), ["c:c1"]);
+        fa.delete_draft = Some("c1".into()); // the open channel's box is emptied too
+        app.apply_entries(&mut fa);
+        assert!(app.draft.is_empty() && app.draft_store.items.is_empty());
+        fa.open_mentions = true;
+        app.apply_entries(&mut fa);
+        assert!(app.search.is_none() && app.status.contains("not known"), "no team: a note, not a silent nothing");
+        app.teams = demo::teams();
+        app.team = 0;
+        fa.open_mentions = true;
+        app.apply_entries(&mut fa);
+        assert_eq!(app.search.as_ref().map(|s| s.query.as_str()), Some("@tj"), "the server's username, not the login text");
+        assert!(app.recent_searches.is_empty(), "the mention search is not a recent search");
+        app.search.as_mut().unwrap().query = "typed".into();
+        fa.open_mentions = true;
+        app.apply_entries(&mut fa);
+        assert_eq!(app.search.as_ref().map(|s| s.query.as_str()), Some("typed"), "an open search keeps its text");
+    }
 
     #[test]
     fn the_fingerprint_changes_with_any_text_and_not_with_order() {

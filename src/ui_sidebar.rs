@@ -73,6 +73,7 @@ impl App {
             // the list takes all the room that is left above the footer, so the footer sits at the bottom whatever the list length
             egui::ScrollArea::vertical().max_height((ui.available_height() - SIDEBAR_FOOT - blocked_extra).max(40.0)).auto_shrink([false, false]).show(ui, |ui| {
                 ui.add_space(2.0);
+                self.sidebar_entries(ui, fa);
                 let mut acts = SideActs::default();
                 if self.cats.active() {
                     self.cats_sidebar(ui, &mut acts);
