@@ -496,6 +496,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)] // the profile is only used on macOS and the test paths are Unix-style
     fn profile_has_no_write_or_network() {
         let p = profile("/A.app/Contents/MacOS/video-helper");
         assert!(p.contains("(subpath \"/A.app/Contents/Frameworks\")"));
