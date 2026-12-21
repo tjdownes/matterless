@@ -6,7 +6,7 @@
 #   1. tools/bundle-macos.sh builds the app with the FFmpeg libraries inside it (ad hoc signed). SKIP_BUNDLE=1 reuses target/bundle.
 #   2. If the Developer ID identity is in the keychain search list, the app is re-signed with the hardened runtime and a secure
 #      timestamp: the FFmpeg libraries first, then video-helper, then matterless, then the app (never only `--deep`).
-#   3. A .dmg (volume "matterless <version>", with an /Applications link) is made and, when signed, signed too.
+#   3. A .dmg (volume "matterless <version>", an /Applications link, and a Licenses folder with the source offer and notices, checked) is made and, when signed, signed too.
 #   4. If NOTARY_KEY_PATH (a .p8 file), NOTARY_KEY_ID and NOTARY_ISSUER_ID are set, the dmg is notarized with notarytool and stapled.
 #   5. Everything is verified (codesign, spctl, stapler) and a smoke test starts the signed helper (library validation).
 # Without the identity or the notary variables it still finishes, with an ad hoc dmg, and says what it skipped.
@@ -58,12 +58,22 @@ else
   skip "no code signing identity \"$IDENTITY\" in the keychain: the app stays ad hoc signed (set SIGN_IDENTITY)"
 fi
 
-mkdir "$TMP/dmg"
+mkdir "$TMP/dmg" "$TMP/dmg/Licenses"
+# The licences and the written source offer sit next to the app in the dmg (GPL-3.0 section 6); the release page gets SOURCE-OFFER.md too.
+for f in SOURCE-OFFER.md THIRD-PARTY-NOTICES.md THIRD-PARTY-FFMPEG.md LICENSE; do cp "$APP/Contents/Resources/$f" "$TMP/dmg/Licenses/$f"; done
+cp "$APP/Contents/Resources/SOURCE-OFFER.md" "$OUT/SOURCE-OFFER.md"
 mv "$APP" "$TMP/dmg/matterless.app"
 ln -s /Applications "$TMP/dmg/Applications"
 rm -f "$DMG"
 hdiutil create -quiet -volname "matterless $VERSION" -srcfolder "$TMP/dmg" -ov -format UDZO "$DMG"
 [ "$signed" = 1 ] && codesign --force --timestamp --sign "$IDENTITY" "$DMG"
+# The dmg must carry the licence files (mounted read-only under $TMP, then detached).
+mkdir "$TMP/mnt"
+hdiutil attach -quiet -nobrowse -readonly -mountpoint "$TMP/mnt" "$DMG"
+missing=""
+for f in SOURCE-OFFER.md THIRD-PARTY-NOTICES.md THIRD-PARTY-FFMPEG.md LICENSE; do [ -s "$TMP/mnt/Licenses/$f" ] || missing="$missing $f"; done
+hdiutil detach -quiet "$TMP/mnt"
+[ -z "$missing" ] || { echo "the dmg lacks Licenses/:$missing" >&2; exit 1; }
 
 if [ "$signed" = 1 ] && [ -n "${NOTARY_KEY_PATH:-}" ] && [ -n "${NOTARY_KEY_ID:-}" ] && [ -n "${NOTARY_ISSUER_ID:-}" ]; then
   [ -f "$NOTARY_KEY_PATH" ] || { echo "NOTARY_KEY_PATH is not a file" >&2; exit 1; }
