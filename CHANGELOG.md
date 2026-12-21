@@ -4,6 +4,8 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+- **Release build, dmg step**: the first release dry run failed silently after signing (exit 1, no message). `tools/sign-macos.sh` now reports which dmg step failed (create, sign, attach, detach) and retries a busy detach.
+
 ## 0.5.0 (2026-12-21)
 
 - **Release hardening (from the whole-release review and the audits of 2026-12-21)**: `update-tool` now recognises the real Windows (`matterless-<v>-windows-x86_64.msi`) and Linux (`matterless_<v>_amd64.deb`) file names, so `make-manifest.sh` no longer fails on Windows and skips the .deb; the three release workflows tolerate a concurrent draft creation and the Linux one also checks that the tag is on `main`; `tools/check-secrets.sh` also catches signing keys, bare tokens, bearer headers, base64 certificates, passwords with symbols, and `.p8`/`.b64`/`.bak` files (case-insensitive; `*.p8` is git-ignored).

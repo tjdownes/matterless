@@ -65,14 +65,18 @@ cp "$APP/Contents/Resources/SOURCE-OFFER.md" "$OUT/SOURCE-OFFER.md"
 mv "$APP" "$TMP/dmg/matterless.app"
 ln -s /Applications "$TMP/dmg/Applications"
 rm -f "$DMG"
-hdiutil create -quiet -volname "matterless $VERSION" -srcfolder "$TMP/dmg" -ov -format UDZO "$DMG"
-[ "$signed" = 1 ] && codesign --force --timestamp --sign "$IDENTITY" "$DMG"
+# Every step says what failed: a bare `exit 1` cost a whole release run. detach is retried: "resource busy" right after a read is common on CI runners.
+step() { echo "sign-macos.sh: $1" >&2; }
+step "creating the dmg"
+hdiutil create -volname "matterless $VERSION" -srcfolder "$TMP/dmg" -ov -format UDZO "$DMG" || { echo "hdiutil create failed" >&2; exit 1; }
+if [ "$signed" = 1 ]; then step "signing the dmg"; codesign --force --timestamp --sign "$IDENTITY" "$DMG" || { echo "codesign of the dmg failed" >&2; exit 1; }; fi
 # The dmg must carry the licence files (mounted read-only under $TMP, then detached).
 mkdir "$TMP/mnt"
-hdiutil attach -quiet -nobrowse -readonly -mountpoint "$TMP/mnt" "$DMG"
+step "checking the licence files inside the dmg"
+hdiutil attach -nobrowse -readonly -mountpoint "$TMP/mnt" "$DMG" > /dev/null || { echo "hdiutil attach failed" >&2; exit 1; }
 missing=""
 for f in SOURCE-OFFER.md THIRD-PARTY-NOTICES.md THIRD-PARTY-FFMPEG.md LICENSE; do [ -s "$TMP/mnt/Licenses/$f" ] || missing="$missing $f"; done
-hdiutil detach -quiet "$TMP/mnt"
+hdiutil detach "$TMP/mnt" > /dev/null || { sleep 3; hdiutil detach -force "$TMP/mnt" > /dev/null; } || { echo "hdiutil detach failed" >&2; exit 1; }
 [ -z "$missing" ] || { echo "the dmg lacks Licenses/:$missing" >&2; exit 1; }
 
 if [ "$signed" = 1 ] && [ -n "${NOTARY_KEY_PATH:-}" ] && [ -n "${NOTARY_KEY_ID:-}" ] && [ -n "${NOTARY_ISSUER_ID:-}" ]; then
