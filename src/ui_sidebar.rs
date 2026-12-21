@@ -77,7 +77,7 @@ impl App {
                 if self.cats.active() {
                     self.cats_sidebar(ui, &mut acts);
                 } else {
-                    if self.unread_only && [&favs, &unreads, &chans, &dms].iter().all(|l| l.is_empty()) {
+                    if self.unread_only && !self.channels.is_empty() && !self.teams.is_empty() && [&favs, &unreads, &chans, &dms].iter().all(|l| l.is_empty()) {
                         ui.add_space(10.0);
                         ui.label(RichText::new("  No unread channels").size(12.0).color(pal().muted));
                     }

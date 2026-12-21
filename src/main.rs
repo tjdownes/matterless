@@ -1023,6 +1023,7 @@ impl App {
         // `server` is empty if we are signed out before the session was fully established; fall back to the saved one.
         let server = if self.server.is_empty() { Config::load().server } else { self.server.clone() };
         self.logged_in = false;
+        self.unread_only = false;
         self.dm = None;
         self.boot.sign_out();
         self.ext_pending.clear(); // a link that waited for the old session is not for the next one
@@ -1538,6 +1539,12 @@ impl App {
 
     /// Alt+Up / Alt+Down: the previous / next channel as the sidebar shows them; with `unread_only` (Alt+Shift) the next one with unread messages.
     fn step_channel(&mut self, forward: bool, unread_only: bool) {
+        let filter = std::mem::take(&mut self.unread_only); // stepping walks the whole list: the order must not jump under the key
+        self.step_channel_all(forward, unread_only);
+        self.unread_only = filter;
+    }
+
+    fn step_channel_all(&mut self, forward: bool, unread_only: bool) {
         // Plain stepping walks channels then direct messages by name, ignoring the Unreads section: opening a channel clears its unread
         // mark, which would move it between sections and make the order jump under the key.
         if self.cats.active() {
@@ -3168,8 +3175,21 @@ mod tests {
         // "Filter by unread": the quiet DM goes, the open and the unread channels stay; off again, it is back
         app.unread_only = true;
         assert!(!shown(&app) && app.row_hidden(&dm));
+        let others: Vec<String> = app.channels.iter().filter(|c| c.id != dm.id && c.kind != "D").map(|c| c.id.clone()).take(2).collect();
+        let (open_id, unread_id) = (others[0].clone(), others[1].clone());
+        app.current = Some(open_id.clone());
+        app.unread.insert(unread_id.clone(), (1, 0));
         let kept = app.sidebar_lists().iter().flatten().map(|(_, c)| c.id.clone()).collect::<Vec<_>>();
-        assert!(kept.iter().all(|id| app.unread.contains_key(id) || app.current.as_deref() == Some(id.as_str())));
+        assert!(kept.contains(&unread_id) && kept.contains(&open_id), "the unread and the open channel stay");
+        assert!(kept.iter().all(|id| app.unread.contains_key(id) || *id == open_id) && kept.len() < app.channels.len());
+        // Alt+Up / Down still walks everything, and the filter is back afterwards
+        let at = app.current.clone();
+        app.step_channel(true, false);
+        assert!(app.unread_only && app.current != at, "stepping moved on");
+        app.open_channel(at.unwrap());
+        // an empty filter says so (only once channels are loaded)
+        app.unread.clear();
+        assert!(app.sidebar_lists().iter().flatten().all(|(_, c)| Some(c.id.as_str()) == app.current.as_deref()));
         app.unread_only = false;
         assert!(shown(&app));
         // a message in a closed conversation asks for the reopen once

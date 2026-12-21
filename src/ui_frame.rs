@@ -139,7 +139,8 @@ impl App {
         if !other_modal && self.switcher.is_none() && self.search.is_none() && !self.teams.is_empty() && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::S)) {
             self.open_saved();
         }
-        if !other_modal && self.switcher.is_none() && self.search.is_none() && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::U)) {
+        // (Ctrl+Shift+U is the IBus/GTK unicode chord: off the Mac it works only while no text box has the focus)
+        if !other_modal && self.switcher.is_none() && self.search.is_none() && !self.teams.is_empty() && (cfg!(target_os = "macos") || !ui.ctx().egui_wants_keyboard_input()) && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::U)) {
             self.unread_only = !self.unread_only;
         }
         let other_modal = other_modal || self.search.is_some() || self.chan_modal() || self.notif_modal() || self.settings_modal() || self.admin_modal();

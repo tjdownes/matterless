@@ -196,12 +196,6 @@ mod tests {
     }
 
     #[test]
-    fn the_unread_filter_keeps_unread_and_the_open_channel() {
-        assert!(filter_keeps(true, false) && filter_keeps(false, true) && filter_keeps(true, true));
-        assert!(!filter_keeps(false, false));
-    }
-
-    #[test]
     fn favorites_stay_put_and_unreads_leave_their_lists() {
         assert_eq!(section_of("O", true, true), Section::Favorites);
         assert_eq!(section_of("D", true, false), Section::Favorites);

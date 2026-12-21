@@ -128,7 +128,7 @@ matterless remembers the size and position of its window between runs (only that
 - **Cmd+1 to Cmd+9** (Ctrl+1 to Ctrl+9): switch to the 1st to 9th team on the rail (not while a window is open).
 - **Cmd+Shift+F** (Ctrl+Shift+F): search messages.
 - **Cmd+Shift+S** (Ctrl+Shift+S): your saved messages.
-- **Cmd+Shift+U** (Ctrl+Shift+U): filter the sidebar by unread (the funnel at the top; press again to turn it off). Only unread channels and the open one are listed, sections with nothing left are hidden, and "No unread channels" shows when none is. It is not saved: it is off again when the app restarts. Unreads first is the existing setting **Group unread channels separately** (Settings > Sidebar); it does not apply while server categories are on.
+- **Cmd+Shift+U** (Ctrl+Shift+U): filter the sidebar by unread (the funnel at the top; press again to turn it off). Only unread channels and the open one are listed, sections with nothing left are hidden, and "No unread channels" shows when none is. It is not saved: it is off again after a restart or a sign-out. Alt+Up / Alt+Down still step through the whole list. Unreads first is the existing setting **Group unread channels separately** (Settings > Sidebar); it does not apply while server categories are on.
 - **Alt+Up / Alt+Down**: previous / next channel (channels by name, then direct messages by name). These keys also move the cursor by paragraph in the message box on a Mac; the app takes them first.
 - **Alt+Shift+Up / Alt+Shift+Down**: previous / next channel with unread messages.
 - **Up** in an empty message box: edit your last message in this channel (a message that only has an attachment cannot be edited this way).
