@@ -18,7 +18,7 @@ Today only macOS is real. Known macOS-only parts, each needs a portable path or 
 
 ## Phase 1: installers (built in CI from a tag, one workflow)
 
-- **macOS**: signed, notarized `.dmg` (drag to Applications) containing `matterless.app` (universal or arm64 + x86_64), FFmpeg bundled; Developer ID Application signing with hardened runtime and `notarytool`. Credentials are GitHub Actions secrets that only the owner creates; Claude never sees or stores them.
+- **macOS**: signed, notarized `.dmg` (drag to Applications) containing `matterless.app` (universal or arm64 + x86_64), FFmpeg bundled; Developer ID Application signing with hardened runtime and `notarytool`. Credentials are GitHub Actions secrets that only the owner creates; nobody but the owner sees or stores them.
 - **Windows**: `.msi` (WiX Toolset, per-user install by default, no admin needed; Start-menu shortcut, `mattermost://` scheme, upgrade code stable so MSI major upgrades replace the old version). Ships **unsigned for now** (owner, 2026-12-20: SignPath's application asks for an established project reputation, which matterless does not have yet; revisit when it does, or use Azure Trusted Signing or a Certum open-source certificate). The plan below is for SignPath when approved: the certificate is issued to "SignPath Foundation", signing runs through SignPath's GitHub Action with a manual approval per release. Until SignPath approves the project, builds ship unsigned (SmartScreen warns).
 - **Linux**: `.AppImage` (self-contained, supports in-place update) and `.deb` (Ubuntu/Debian; desktop file, icon, `mattermost://` handler). x86_64 first; aarch64 later.
 - Each release attaches the installers, a `SHA256SUMS` file and the signed update manifest.
@@ -36,7 +36,7 @@ Today only macOS is real. Known macOS-only parts, each needs a portable path or 
 - OSI-approved licence for everything shipped, no proprietary parts, actively maintained, already released in the form to be signed (0.4.0 is on GitHub; a Windows build must exist first).
 - Obligations: a "Code signing policy" page (README or project site) with the exact sentence "Free code signing provided by SignPath.io, certificate by SignPath Foundation", team roles, and a privacy statement (matterless sends nothing but Mattermost API calls to the user's own server, plus the update check); product name and version metadata set identically in each build; an uninstaller (MSI provides it); MFA on SignPath and GitHub; sign only matterless binaries (bundled FFmpeg is upstream and stays unsigned, or is signed by its own source).
 - Open: they review "reputation and control" at the start and may decline without appeal; a one-person project (author and approver the same person) is not addressed in the terms: ask SignPath support when applying. The apply form, review time, GitHub Action details and whether MSI plus exe both need signing were not readable: confirm on signpath.org/apply and their docs.
-- The owner applies (account, MFA, form); Claude prepares the policy page, metadata and workflow.
+- The owner applies (account, MFA, form); The policy page, metadata and workflow are prepared in the repository.
 
 ## Phase 1a status (macOS dmg) and the FFmpeg decision
 
@@ -55,7 +55,7 @@ Updater is the highest-risk code in the app: signature before anything is writte
 ## Open questions for the owner
 
 - Apple: which Developer ID certificate and notarization credentials will be added as GitHub secrets (an App Store Connect API key is preferred over an app-specific password)?
-- Does the repository get its own update key now (Claude generates the pair locally, owner stores the private key and adds the secret)?
+- Does the repository get its own update key now (the pair is generated locally by the repository's own tool, the owner stores the private key and adds the secret)?
 
 ## Known limits
 
