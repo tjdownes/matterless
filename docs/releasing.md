@@ -1,0 +1,54 @@
+# Releasing matterless
+
+Status: the macOS part is written but has never run on GitHub (spec 072, beads mtl-ff4v.4 and mtl-ff4v.9). Windows and Linux packages and the update manifest are not part of the workflow yet. Nothing is published until a tag build succeeds and you publish the draft.
+
+## Cut a release
+
+1. On `next`: bump the version in the manifests and lock file, move the CHANGELOG "Unreleased" lines under the new version, hostile review of the release diff, merge `next` into `main` (by pull request).
+2. **Dry run first**: Actions > release > Run workflow, branch `main` (or `next`), leave "dry_run" ticked (the default; only a run on a tag with it unticked, or a pushed tag, can publish). It builds, signs, notarizes and uploads the dmg as a workflow artifact (kept 14 days) but publishes nothing. Download the artifact and verify it (below).
+3. Tag the commit on `main`: `git tag v0.5.0 && git push origin v0.5.0`. The tag must equal `v` plus the `Cargo.toml` version and be on `main`, or the build stops.
+4. The `publish` job creates a **draft** release for the tag (or fills an existing draft) with the dmg and `SHA256SUMS`. It refuses to touch an already published release.
+5. You read the draft, check the files against `SHA256SUMS`, then press Publish. Nothing publishes by itself.
+
+## Secrets (GitHub repository secrets, by name only)
+
+| Name | What it is |
+|---|---|
+| `MACOS_CERT_P12_BASE64` | the Developer ID Application certificate with its private key, as a .p12, base64 encoded |
+| `MACOS_CERT_PASSWORD` | the password of that .p12 |
+| `APPLE_TEAM_ID` | the Apple team id (the workflow picks the "Developer ID Application" identity of this team) |
+| `NOTARY_KEY_P8` | the App Store Connect API key file (`AuthKey_XXXX.p8`), the whole text |
+| `NOTARY_KEY_ID` | the key id of that API key |
+| `NOTARY_ISSUER_ID` | the issuer id of the App Store Connect team |
+
+Never paste any of these into an issue, a pull request, a workflow log or a chat; never commit the .p8 or .p12 (`.gitignore` and `tools/check-secrets.sh` refuse them). The workflow does not run on pull requests, so a fork never gets them. Anyone with write access could push a tag or branch carrying an edited workflow, so **before the first tag**: create a GitHub Environment named `release`, move the six secrets into it (not repository secrets), require your approval for each run, restrict deployment refs to `main`, `next` and `v*`, and add a tag protection rule for `v*`. The job already says `environment: release`. The build (cargo, which runs dependency build scripts) happens before the certificate and key are written; it runs on `v*` tags and on manual runs of `main` or `next`. If one leaks: revoke it at Apple (the API key in App Store Connect, the certificate in the developer account), make a new one, replace the secret.
+
+## What the macOS job does
+
+`tools/sign-macos.sh` (run it yourself with `SKIP_BUNDLE=1` after `tools/bundle-macos.sh`): signs the FFmpeg libraries, `video-helper`, `matterless` and the app with `--options runtime --timestamp` (Developer ID), builds `matterless-<version>-arm64.dmg` (volume "matterless <version>", an Applications link), signs it, submits it with `notarytool --wait`, staples the ticket, then checks `codesign --verify --deep --strict`, `spctl --assess` and `stapler validate`, starts the signed helper once (to catch a refused library), and writes `SHA256SUMS`. In CI `REQUIRE_SIGNING=1` makes any skipped step an error. Run without credentials it ends after an ad hoc dmg and prints "DRY RUN ... NOT fit to publish".
+
+The temporary keychain, the certificate file and the .p8 are created in `$RUNNER_TEMP` with a random keychain password and removed in a final `always()` step.
+
+## Verify a downloaded dmg
+
+```sh
+shasum -a 256 -c SHA256SUMS                       # next to the dmg
+xcrun stapler validate matterless-*.dmg
+spctl --assess --type open --context context:primary-signature -vv matterless-*.dmg
+hdiutil attach -nobrowse matterless-*.dmg         # then, on the mounted app:
+codesign --verify --deep --strict --verbose=2 /Volumes/matterless*/matterless.app
+codesign -dvv /Volumes/matterless*/matterless.app # Authority: Developer ID Application, flags=0x10000(runtime), Timestamp present
+spctl --assess --type execute -vv /Volumes/matterless*/matterless.app   # source=Notarized Developer ID
+```
+
+## If the first real run fails
+
+- "the signed video-helper does not start (exit 134)": library validation refused a library. Re-run with `HELPER_DISABLE_LIB_VALIDATION=1` set in the workflow step (spec 072, "Phase 1a status") and tell the maintainer.
+- Notarization "Invalid": the script prints `notarytool log`; the usual causes are a binary without the hardened runtime or without a secure timestamp.
+- "no Developer ID Application identity": the .p12 holds a different certificate type (an "Apple Distribution" certificate cannot sign a dmg for download) or `APPLE_TEAM_ID` is wrong.
+
+## Known limits
+
+The app inside the dmg is not stapled itself (only the dmg is), so its first launch after copying needs an online Gatekeeper check. The helper start test in the script runs the helper unsandboxed; the sandboxed path was only checked by hand with ad hoc signing. The runner image (`macos-latest`) and Homebrew's FFmpeg are not pinned, so the minimum macOS for video can drift.
+
+Apple silicon only. The FFmpeg libraries are Homebrew's (whatever the runner installs), and their licence notices and source offer are not in the dmg yet: `docs/licence-audit.md`, bead mtl-ff4v.12. Do not publish a draft before that is decided.
