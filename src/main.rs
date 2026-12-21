@@ -703,6 +703,8 @@ fn comp_keys(ui: &mut egui::Ui, c: &mut Comp) -> (bool, bool) {
 
 #[derive(Default)]
 struct PostSearch {
+    /// Started by the app (Recent mentions): not added to the recent searches.
+    quiet: bool,
     query: String,
     /// The team, terms and scope of the request in flight or answered: an answer for anything else is dropped.
     asked: (String, String, bool),
@@ -1860,7 +1862,7 @@ impl App {
             s.more = false;
             s.loading_more = false;
             s.marks = searchq::terms(&terms);
-            if searchq::push_recent(&mut self.recent_searches, &terms) {
+            if !s.quiet && searchq::push_recent(&mut self.recent_searches, &terms) {
                 let _ = self.config(&self.server).save(); // best effort: a recent-searches list is not worth an error
             }
         } else {

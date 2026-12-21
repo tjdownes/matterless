@@ -26,22 +26,25 @@ fn channel_of(key: &str) -> Option<&str> {
     key.strip_prefix("c:").filter(|id| !id.is_empty())
 }
 
-/// The first non-blank line of a draft, cleaned and cut to `PREVIEW_CHARS` (only that much of the text is walked).
+/// The first non-blank line of a draft, cleaned and cut to `PREVIEW_CHARS` (only the start of the line is walked).
 const PREVIEW_CHARS: usize = 60;
 fn preview(text: &str) -> String {
     let line = text.lines().find(|l| !l.trim().is_empty()).unwrap_or_default().trim();
-    let cut: String = line.chars().take(PREVIEW_CHARS + 1).collect();
-    let clean = crate::text::clean(&cut);
-    if clean.chars().count() > PREVIEW_CHARS { format!("{}…", clean.chars().take(PREVIEW_CHARS).collect::<String>()) } else { clean.into_owned() }
+    crate::post_view::clean_to(&line.chars().take(PREVIEW_CHARS * 4).collect::<String>(), PREVIEW_CHARS)
 }
 
 impl App {
     /// Recent mentions: the ordinary message search for `@me`, started at once (spec 069).
     fn open_mentions(&mut self) {
-        if self.user.is_empty() {
-            return;
+        if self.search.is_some() {
+            return; // the search window is open: what was typed there stays
         }
-        let mut s = PostSearch { query: format!("@{}", self.user), ..Default::default() };
+        // the server's own username (the login text may be an email, or empty for a token sign-in)
+        let (Some(name), true) = (self.me.as_ref().map(|m| m.username.clone()).filter(|n| !n.is_empty()), self.team_id().is_some()) else {
+            self.status = "Recent mentions: your username or team is not known yet.".into();
+            return;
+        };
+        let mut s = PostSearch { query: format!("@{name}"), quiet: true, ..Default::default() };
         self.run_search(&mut s, 0);
         self.search = Some(s);
     }
@@ -67,18 +70,22 @@ impl App {
         for d in self.draft_store.items.iter().rev() {
             let Some(id) = channel_of(&d.key) else { continue };
             let chan = self.channels.iter().find(|c| c.id == id);
-            let title = chan.map_or_else(|| "Another team".to_string(), |c| clean_name(&self.label(c)));
+            let title = chan.map_or_else(|| "Unavailable channel".to_string(), |c| clean_name(&self.label(c)));
             ui.horizontal(|ui| {
                 ui.add_space(22.0);
-                let text = format!("{title}  {}", preview(&d.text));
-                let r = ui.add_enabled(chan.is_some(), egui::Button::new(RichText::new(text).size(12.0).color(pal().muted)).frame(false).truncate());
-                if r.on_hover_text(format!("{title}, {}", update::age(d.at, now))).clicked() {
-                    fa.pick_channel = Some(id.to_string());
-                }
+                // the x is placed first, from the right, so a long text can never push it out of the row
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui.small_button("x").on_hover_text("Delete this draft").clicked() {
                         fa.delete_draft = Some(id.to_string());
                     }
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        let text = format!("{title}  {}", preview(&d.text));
+                        let r = ui.add_enabled(chan.is_some(), egui::Button::new(RichText::new(text).size(12.0).color(pal().muted)).frame(false).truncate());
+                        let tip = if chan.is_some() { format!("{title}, {}", update::age(d.at, now)) } else { "Not in the open team, or you left or archived it".to_string() };
+                        if r.on_hover_text(tip).clicked() {
+                            fa.pick_channel = Some(id.to_string());
+                        }
+                    });
                 });
             });
         }
@@ -176,7 +183,7 @@ mod tests {
     fn previews_and_keys() {
         assert_eq!(preview("\n  \nhello\nsecond"), "hello");
         assert_eq!(preview(&"é".repeat(100)).chars().count(), PREVIEW_CHARS + 1); // cut, with the ellipsis
-        assert_eq!(preview("a\u{202e}b"), "ab"); // no reordering characters
+        assert_eq!(preview("a\u{202e}b\u{7}c"), "abc"); // no reordering or control characters
         assert_eq!(preview(""), "");
         assert_eq!((channel_of("c:abc"), channel_of("t:abc"), channel_of("c:")), (Some("abc"), None, None));
     }
@@ -185,7 +192,7 @@ mod tests {
     fn the_entries_delete_a_draft_everywhere_and_open_the_mentions_search() {
         let mut app = App::new(egui::Context::default(), Default::default(), Some(demo::Run::for_scene("main")));
         app.me = Some(demo::me());
-        (app.logged_in, app.stay, app.server, app.user) = (true, true, "https://x.test".into(), "ann".into());
+        (app.logged_in, app.stay, app.server, app.user) = (true, true, "https://x.test".into(), "a@b.c".into());
         app.current = Some("c1".into());
         app.draft = "now".into();
         app.drafts.insert("c2".into(), "later".into());
@@ -200,7 +207,17 @@ mod tests {
         assert!(app.draft.is_empty() && app.draft_store.items.is_empty());
         fa.open_mentions = true;
         app.apply_entries(&mut fa);
-        assert_eq!(app.search.as_ref().map(|s| s.query.as_str()), Some("@ann"));
+        assert!(app.search.is_none() && app.status.contains("not known"), "no team: a note, not a silent nothing");
+        app.teams = demo::teams();
+        app.team = 0;
+        fa.open_mentions = true;
+        app.apply_entries(&mut fa);
+        assert_eq!(app.search.as_ref().map(|s| s.query.as_str()), Some("@tj"), "the server's username, not the login text");
+        assert!(app.recent_searches.is_empty(), "the mention search is not a recent search");
+        app.search.as_mut().unwrap().query = "typed".into();
+        fa.open_mentions = true;
+        app.apply_entries(&mut fa);
+        assert_eq!(app.search.as_ref().map(|s| s.query.as_str()), Some("typed"), "an open search keeps its text");
     }
 
     #[test]
