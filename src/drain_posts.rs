@@ -25,6 +25,7 @@ impl App {
         let left = priority::remaining_ms(p.metadata.expire_at, server_now, cap);
         if let Some(n) = server_now {
             self.burn.note_server_time(n);
+            self.burn_chips_changed();
         }
         if here && !self.burn.burned.contains(&p.id) && self.start_burn(&p.id, left) {
             self.on_edited(*p);
@@ -56,12 +57,22 @@ impl App {
     /// The size of a channel and the server's clock, for the author's view.
     pub(crate) fn on_burn_info(&mut self, channel: String, members: i64, server_now: Option<i64>) {
         self.burn.set_info(channel, members, server_now);
+        self.burn_chips_changed();
+    }
+
+    /// The author's chips may read differently (a new count or clock): their rows are measured again.
+    fn burn_chips_changed(&mut self) {
+        let me = self.my_id().to_string();
+        let ids: Vec<String> = self.posts.iter().filter(|p| p.user_id == me && priority::is_burn(p)).map(|p| p.id.clone()).collect();
+        for id in ids {
+            self.row_heights.remove(&id);
+        }
     }
 
     /// My own burn-on-read post is shown: ask once in a while how many people its channel has, and the server's clock.
-    pub(crate) fn want_burn_info(&mut self, p: &Post) {
-        if priority::is_burn(p) && p.user_id == self.my_id() && self.burn.ask_members(&p.channel_id) {
-            self.cmd(Cmd::MemberCount(p.channel_id.clone()));
+    pub(crate) fn want_burn_info(&mut self, channel: &str) {
+        if self.burn.ask_members(channel) {
+            self.cmd(Cmd::MemberCount(channel.to_string()));
         }
     }
 
@@ -152,13 +163,12 @@ impl App {
         p.retain(|x| !self.deleted.contains(&x.id));
         // keep live posts that arrived while the list was loading, drop ones deleted while we were disconnected
         let held = reconcile(std::mem::take(&mut self.posts), &p);
-        self.posts = merge_posts(p, held, self.post_cap);
+        self.posts = merge_posts(p, held, self.post_cap, self.me.as_ref().map_or("", |m| m.id.as_str()));
         self.unread_posts_in();
-        for i in 0..self.posts.len() {
-            if priority::is_burn(&self.posts[i]) {
-                let p = self.posts[i].clone();
-                self.want_burn_info(&p);
-            }
+        let me = self.my_id().to_string();
+        let mine: Vec<String> = self.posts.iter().filter(|p| p.user_id == me && priority::is_burn(p)).map(|p| p.channel_id.clone()).take(1).collect();
+        for channel in mine {
+            self.want_burn_info(&channel);
         }
     }
 
@@ -172,7 +182,7 @@ impl App {
         self.post_cap = usize::MAX; // never trim away what the user asked for (bounded by how far they scroll back)
         let mut p = p;
         p.retain(|x| !self.deleted.contains(&x.id));
-        self.posts = merge_posts(p, std::mem::take(&mut self.posts), self.post_cap);
+        self.posts = merge_posts(p, std::mem::take(&mut self.posts), self.post_cap, self.me.as_ref().map_or("", |m| m.id.as_str()));
     }
 
     pub(crate) fn on_older_failed(&mut self, error: String) {
@@ -188,7 +198,7 @@ impl App {
             let mut p = fetch.posts;
             p.retain(|x| !self.deleted.contains(&x.id));
             let held = reconcile(std::mem::take(&mut th.posts), &p);
-            th.posts = merge_posts(p, held, usize::MAX);
+            th.posts = merge_posts(p, held, usize::MAX, self.me.as_ref().map_or("", |m| m.id.as_str()));
         }
     }
 

@@ -280,20 +280,29 @@ impl AuthorView {
         self.of.map_or_else(|| format!("Read by {} recipient{}", self.read, if self.read == 1 { "" } else { "s" }), |m| format!("Read by {} of {m} recipients", self.read))
     }
 
-    /// How soon the countdown text changes (milliseconds): every second in the last hour, else every 30 seconds.
+    /// How soon the countdown text changes (milliseconds): at the next second, minute or hour boundary of the unit it shows (seconds in the
+    /// last hour, minutes up to a day, then hours), never sooner than 100 ms or later than a minute.
     pub fn repaint_ms(&self) -> Option<u64> {
         self.left.map(|l| {
             let (Left::Unread(ms) | Left::Everyone(ms)) = l;
-            if ms < 3_600_000 { 1000 } else { 30_000 }
+            let unit = if ms < 3_600_000 { 1000 } else if ms < 86_400_000 { 60_000 } else { 3_600_000 };
+            (if ms % unit == 0 { unit } else { ms % unit }).clamp(100, 60_000).unsigned_abs()
         })
     }
 
     pub fn left_text(&self) -> Option<String> {
         self.left.map(|l| match l {
             Left::Unread(ms) => format!("DELETES UNREAD IN {}", span_text(ms).to_uppercase()),
-            Left::Everyone(ms) => format!("DELETES FOR EVERYONE IN {}", span_text(ms)),
+            Left::Everyone(ms) => format!("DELETES FOR EVERYONE IN {}", span_text(ms).to_uppercase()),
         })
     }
+}
+
+/// A refetched copy `f` of my own burn-on-read post must not lose what live events told me while the request was out: the readers are
+/// united (same bounds) and the later non-zero all-opened deadline kept.
+pub fn keep_progress(f: &mut Post, live: &Post) {
+    add_recipients(&mut f.metadata.recipients, &live.metadata.recipients);
+    f.metadata.expire_at = f.metadata.expire_at.max(live.metadata.expire_at);
 }
 
 /// What a received post is, burn-on-read wise.
@@ -434,8 +443,10 @@ pub fn tag(ui: &mut egui::Ui, icon: Icon, text: &str, color: Color32, close: boo
     tag_tip(ui, icon, text, color, close, None)
 }
 
+type Tip<'a> = Option<&'a dyn Fn() -> String>;
+
 /// `tag` with a hover text (instead of "Remove" when it has no x).
-fn tag_tip(ui: &mut egui::Ui, icon: Icon, text: &str, color: Color32, close: bool, tip: Option<&str>) -> bool {
+fn tag_tip(ui: &mut egui::Ui, icon: Icon, text: &str, color: Color32, close: bool, tip: Tip) -> bool {
     let galley = ui.painter().layout_no_wrap(text.to_string(), FontId::proportional(10.5), color);
     let w = 8.0 + 12.0 + 4.0 + galley.size().x + 8.0 + if close { 16.0 } else { 0.0 };
     let (rect, r) = ui.allocate_exact_size(vec2(w, 20.0), if close { Sense::click() } else { Sense::hover() });
@@ -448,7 +459,7 @@ fn tag_tip(ui: &mut egui::Ui, icon: Icon, text: &str, color: Color32, close: boo
         icons::paint(p, egui::Rect::from_center_size(egui::pos2(rect.right() - 12.0, rect.center().y), vec2(8.0, 8.0)), Icon::Close, color);
     }
     match (close, tip) {
-        (false, Some(tip)) => drop(r.on_hover_text(tip)),
+        (false, Some(tip)) => drop(r.on_hover_ui(|ui| drop(ui.label(tip())))),
         _ => return close && r.on_hover_text("Remove").clicked(),
     }
     false
@@ -526,9 +537,9 @@ pub fn post_labels(ui: &mut egui::Ui, p: &Post, burn: &Burn, me: &str, st: &Burn
                 tag(ui, Icon::Flame, "BURN ON READ", pal().error, false);
                 let wall = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(0));
                 let a = AuthorView::of_post(p, me, st.members.get(&p.channel_id).copied(), st.skew, wall);
-                tag_tip(ui, Icon::Eye, &a.read_text(), pal().muted, false, Some(&a.read_tip()));
+                tag_tip(ui, Icon::Eye, &a.read_text(), pal().muted, false, Some(&|| a.read_tip()));
                 if let (Some(text), Some(again)) = (a.left_text(), a.repaint_ms()) {
-                    tag_tip(ui, Icon::Flame, &text, pal().error, false, Some("When the message is deleted for everyone"));
+                    tag_tip(ui, Icon::Flame, &text, pal().error, false, Some(&|| "When the message is deleted for everyone".into()));
                     ui.ctx().request_repaint_after(std::time::Duration::from_millis(again));
                 }
             }
@@ -842,6 +853,8 @@ mod tests {
         let all = author_post(json!({"props": {"expire_at": now * 2}, "metadata": {"expire_at": now + 5_000 + 272_000, "recipients": ["a"]}}));
         let v = AuthorView::of_post(&all, "me", Some(2), skew, now);
         assert_eq!((v.left, v.left_text().unwrap(), v.repaint_ms()), (Some(Left::Everyone(272_000)), "DELETES FOR EVERYONE IN 04:32".to_string(), Some(1000)));
+        let hours = author_post(json!({"metadata": {"expire_at": now + 5_000 + 7_500_000}}));
+        assert_eq!(AuthorView::of_post(&hours, "me", None, skew, now).left_text().unwrap(), "DELETES FOR EVERYONE IN 2H 5M", "both texts are upper case");
         // no server clock yet: no countdown; no member count: no "of"; a stale count never shows fewer than who read it
         let v = AuthorView::of_post(&unread, "me", None, None, now);
         assert_eq!((v.of, v.left, v.read_text(), v.read_tip()), (None, None, "READ BY 2".to_string(), "Read by 2 recipients".to_string()));
@@ -854,7 +867,9 @@ mod tests {
         assert!(AuthorView::of_post(&huge, "me", None, Some(i64::MAX), i64::MAX).left.is_none(), "overflow never panics");
         assert!(AuthorView::of_post(&huge, "me", None, skew, now).left.is_some());
         assert_eq!(AuthorView::of_post(&author_post(json!({})), "me", None, skew, now).left, None);
-        assert_eq!(AuthorView::of_post(&unread, "me", None, skew, now).repaint_ms(), Some(30_000));
+        assert_eq!(AuthorView::of_post(&unread, "me", None, skew, now).repaint_ms(), Some(60_000), "an hour text changes on the hour: never waits more than a minute");
+        let at = |ms: i64| AuthorView { read: 0, of: None, left: Some(Left::Unread(ms)) }.repaint_ms();
+        assert_eq!((at(272_400), at(7_500_000), at(3_600_000), at(1)), (Some(400), Some(60_000), Some(60_000), Some(100)));
     }
 
     #[test]
