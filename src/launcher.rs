@@ -2,7 +2,7 @@
 // Copyright (C) 2026 TJ Downes
 
 //! Linux launcher count: the `com.canonical.Unity.LauncherEntry` `Update` signal, which KDE's task manager, the Ubuntu dock, Dash to
-//! Dock and others show on the app's launcher icon. Safe Rust over zbus (already in the tree through the keyring crate).
+//! Dock and others show on the app's launcher icon. Safe Rust over zbus (already in the tree through eframe: accesskit_unix).
 //! The launcher matches the signal's uri to `matterless.desktop` (see `packaging/linux`).
 
 use std::collections::HashMap;

@@ -48,14 +48,14 @@ egui_system_font_provider = "0.38"
 libc = "0.2" # O_NONBLOCK / O_NOFOLLOW for the upload reader (src/attach.rs): the values differ by platform and CPU. Already in the tree (MIT or Apache-2.0).
 
 [target.'cfg(windows)'.dependencies]
-taskbar-badge = { path = "taskbar-badge" } # taskbar overlay badge (src/desktop.rs); with url-handler, the only crate with unsafe code
+taskbar-badge = { path = "taskbar-badge" } # taskbar overlay badge (src/desktop.rs); with url-handler, one of two crates with unsafe code
 raw-window-handle = "0.6" # the main window's HWND for it; already in the tree through winit/eframe (MIT or Apache-2.0)
 
 [target.'cfg(target_os = "linux")'.dependencies]
-zbus = "5" # launcher count (src/launcher.rs); already in the tree through the keyring crate (MIT), safe Rust
+zbus = "5" # launcher count (src/launcher.rs); already in the tree through eframe (accesskit_unix, MIT), safe Rust
 
 [target.'cfg(target_os = "macos")'.dependencies]
-url-handler = { path = "url-handler" } # links opened from outside the app (spec 056); the only crate with unsafe code
+url-handler = { path = "url-handler" } # links opened from outside the app (spec 056); one of two crates with unsafe code
 # Files copied in Finder (src/attach.rs). Already in the tree through egui-winit (MIT or Apache-2.0).
 arboard = { version = "3.7", default-features = false }
 # Dock badge (src/desktop.rs). All three are already in the tree through winit/eframe; the calls used here are safe Rust (MIT or Apache-2.0).

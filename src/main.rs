@@ -425,7 +425,9 @@ struct App {
     remember_warned: bool,
     last_notified: HashMap<String, f64>,
     window_focused: bool,
-    title: String,
+    /// The badge label last sent to the title and the app icon, and whether the window was focused then (see `desktop::badge_due`).
+    badge: String,
+    badge_focused: bool,
     md: std::cell::RefCell<egui_commonmark::CommonMarkCache>,
     prepared: std::cell::RefCell<HashMap<String, (String, u64, String)>>,
     /// The names that messages are styled with, what they were built from, and a number that changes when they do (see `refresh_known`).
@@ -990,7 +992,8 @@ impl App {
             remember_warned: false,
             last_notified: HashMap::new(),
             window_focused: true,
-            title: "matterless".into(), // as run_native opened the window
+            badge: String::new(), // the window opens as plain "matterless"
+            badge_focused: false,
             unknown_channels: HashSet::new(),
             drafts: HashMap::new(),
             now: 0.0,
@@ -2146,15 +2149,19 @@ impl App {
         }
     }
 
-    /// Keep the window title and the app icon badge in step with the unread counts (cleared at sign-out, which empties `unread`). Both are
-    /// only sent when the title changes, so a quiet frame costs one pass over the unread map and nothing else.
+    /// Keep the window title and the app icon badge in step with the unread counts (cleared at sign-out, which empties `unread`). Sent only
+    /// when the label changes, and again (icon only) when the window regains focus, in case the first try was lost (no taskbar button yet,
+    /// Explorer restarted); a quiet frame costs one pass over the unread map and no string.
     fn update_badge(&mut self, ctx: &egui::Context) {
         let (mentions, unread) = if self.logged_in { (self.unread.values().map(|u| u.1).sum::<i64>(), self.unread.len()) } else { (0, 0) };
         let label = desktop::badge_label(mentions, unread);
-        let title = desktop::window_title(&label);
-        if title != self.title {
-            ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
-            self.title = title;
+        let regained = self.window_focused && !self.badge_focused;
+        self.badge_focused = self.window_focused;
+        if desktop::badge_due(&self.badge, &label, regained) {
+            if label != self.badge {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Title(desktop::window_title(&label)));
+                self.badge = label.clone();
+            }
             desktop::set_badge(&label);
         }
     }
@@ -2655,7 +2662,6 @@ impl App {
 
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
-        desktop::remember_window(frame);
         notify::set_repaint(ui.ctx());
         self.main_ui(ui);
         self.demo_tick(ui.ctx());
@@ -2701,6 +2707,9 @@ impl eframe::App for App {
     }
 
     fn on_exit(&mut self) {
+        if !self.badge.is_empty() {
+            desktop::set_badge(""); // a launcher count would otherwise outlive the app (Linux)
+        }
         self.flush_prefs(true);
         self.clean_open_dir();
         self.sync_drafts();

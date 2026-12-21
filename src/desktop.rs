@@ -23,6 +23,11 @@ pub fn badge_label(mentions: i64, unread_channels: usize) -> String {
     }
 }
 
+/// Whether the badge must be sent: the label changed, or the window regained focus while one is showing (a retry for a send that was lost).
+pub fn badge_due(last: &str, label: &str, regained_focus: bool) -> bool {
+    label != last || (regained_focus && !label.is_empty())
+}
+
 /// Window title for a badge label: `(3) matterless`, `• matterless` when only unread, plain `matterless` when nothing waits. The OS shows it
 /// in the Windows taskbar tooltip, alt-tab and Linux task lists.
 pub fn window_title(label: &str) -> String {
@@ -110,6 +115,14 @@ mod tests {
         assert_eq!(window_title("•"), "• matterless");
         assert_eq!(window_title("3"), "(3) matterless");
         assert_eq!(window_title("99+"), "(99+) matterless");
+    }
+
+    #[test]
+    fn the_badge_is_sent_on_change_and_resent_on_focus() {
+        assert!(!badge_due("", "", false) && !badge_due("3", "3", false)); // a quiet frame sends nothing
+        assert!(badge_due("", "3", false) && badge_due("3", "", false) && badge_due("3", "•", false));
+        assert!(badge_due("3", "3", true)); // focus regained: try again
+        assert!(!badge_due("", "", true)); // nothing to show, nothing to retry
     }
 
     #[test]
