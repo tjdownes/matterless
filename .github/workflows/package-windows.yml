@@ -1,0 +1,132 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 TJ Downes
+# Windows packages (spec 072 phase 1b, bead mtl-ff4v.5): an .msi, a portable .zip and SHA256SUMS-windows (not SHA256SUMS: the macOS job attaches that name and --clobber would overwrite it). No secrets are used. Pull requests that touch the
+# packaging only build and test it; a v* tag also attaches the files to the DRAFT release (never publishes). Unsigned for now: docs/releasing.md.
+# Actions are pinned by full commit SHA, copied from ci.yml and release.yml.
+name: package-windows
+on:
+  pull_request:
+    paths:
+      - packaging/windows/**
+      - .github/workflows/package-windows.yml
+      - Cargo.toml
+      - Cargo.lock
+  workflow_dispatch:
+  push:
+    tags: ['v*']
+permissions:
+  contents: read
+jobs:
+  build:
+    name: msi and zip
+    runs-on: windows-latest
+    timeout-minutes: 45
+    env:
+      WIX_VERSION: 4.0.6 # last WiX v4 on NuGet (2024-10-05); v5 and later ask for a maintenance-fee EULA. Change it here only.
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0 # the tag check needs main's history
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - name: Cache the cargo registry and the release build (a cold Rust build is 6+ minutes; caches are scoped per branch, so a pull request cannot poison a tag build)
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: pkg-win-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}-none
+          restore-keys: pkg-win-${{ runner.os }}-
+      - name: The tag matches Cargo.toml and is on main
+        if: github.ref_type == 'tag'
+        shell: bash
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          [ "$TAG" = "v$version" ] || { echo "tag $TAG does not match Cargo.toml version $version"; exit 1; }
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main || { echo "tag $TAG is not on main"; exit 1; }
+      - name: Release build (no video helper, video is off on Windows)
+        run: cargo build --release -p matterless --locked
+      - name: Save the cache right after the build, even when a later step fails (a failed packaging step must not throw the 6-minute build away)
+        if: always()
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: pkg-win-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}-${{ github.run_id }}
+      - name: Install WiX
+        run: |
+          dotnet tool install --global wix --version $env:WIX_VERSION
+          Add-Content $env:GITHUB_PATH "$env:USERPROFILE\.dotnet\tools" # for the later steps
+          & "$env:USERPROFILE\.dotnet\tools\wix.exe" --version
+      # SIGN_WINDOWS (repository variable) is the switch for signing. Signing is not written yet, so setting it fails the build instead of
+      # shipping an unsigned file the owner believes is signed. When it is written, sign target\release\matterless.exe HERE (before the msi
+      # is built) and the .msi after build.ps1, then rewrite dist\SHA256SUMS-windows. Example only, not wired up:
+      #   signtool sign /fd SHA256 /tr <timestamp-url> /td SHA256 <certificate options> target\release\matterless.exe
+      - name: Refuse to ship unsigned when signing is switched on
+        if: vars.SIGN_WINDOWS == 'true'
+        run: |
+          Write-Error "SIGN_WINDOWS is set but signing is not implemented yet (docs/releasing.md)"
+          exit 1
+      - name: Build the msi, the zip and SHA256SUMS-windows (the full wix output, ICE warnings included, is in this log; errors fail the step)
+        run: ./packaging/windows/build.ps1
+      - name: Contents of the msi (File table)
+        run: |
+          $db = (New-Object -ComObject WindowsInstaller.Installer).OpenDatabase((Get-ChildItem dist/*.msi).FullName, 0)
+          $v = $db.OpenView('SELECT FileName, FileSize FROM File'); $v.Execute()
+          while ($r = $v.Fetch()) { '{0}  {1} bytes' -f $r.StringData(1), $r.StringData(2) }
+      - name: SHA256SUMS-windows has LF line ends and verifies
+        shell: bash
+        run: |
+          ! grep -q $'\r' dist/SHA256SUMS-windows && (cd dist && sha256sum -c SHA256SUMS-windows)
+      - name: Test a silent per-user install, upgrade and uninstall
+        run: ./packaging/windows/test-install.ps1 -Msi (Get-ChildItem dist/*.msi).FullName -NewerMsi dist/test/matterless-newer.msi
+      - name: Keep the msi logs if a step failed
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: windows-msi-logs
+          path: dist/logs/
+          if-no-files-found: ignore
+          retention-days: 7
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: windows-packages
+          path: |
+            dist/*.msi
+            dist/*.zip
+            dist/SHA256SUMS-windows
+          if-no-files-found: error
+          retention-days: 14
+
+  draft-release:
+    name: attach to the draft release
+    needs: build
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    concurrency:
+      group: release-${{ github.ref_name }} # serializes draft creation with release.yml's publish job
+      cancel-in-progress: false
+    permissions:
+      contents: write # the only job that can write; it only uploads to a DRAFT release, the owner publishes it
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: windows-packages
+          path: artifacts
+      - name: Create the draft release if needed and attach the files
+        run: |
+          printf '%s' "$TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$' || { echo "unexpected tag name"; exit 1; }
+          (cd artifacts && sha256sum -c SHA256SUMS-windows)
+          # release.yml's publish job may create the draft at the same moment: create, and accept that it exists
+          gh release view "$TAG" > /dev/null 2>&1 || gh release create "$TAG" --draft --verify-tag --title "matterless ${TAG#v}" --notes "Draft: see CHANGELOG.md. Verify the Windows files against SHA256SUMS-windows before publishing (docs/releasing.md)." || gh release view "$TAG" > /dev/null
+          [ "$(gh release view "$TAG" --json isDraft --jq .isDraft)" = true ] || { echo "release $TAG is already published: not touching it"; exit 1; }
+          gh release upload "$TAG" artifacts/* --clobber

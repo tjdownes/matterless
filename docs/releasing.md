@@ -1,6 +1,6 @@
 # Releasing matterless
 
-Status: the macOS part is written but has never run on GitHub (spec 072, beads mtl-ff4v.4 and mtl-ff4v.9). Windows packages and the update manifest are not part of the workflow yet; the Linux packages have their own workflow (below). Nothing is published until a tag build succeeds and you publish the draft.
+Status: the macOS part is written but has never run on GitHub (spec 072, beads mtl-ff4v.4 and mtl-ff4v.9). The Windows and Linux packages have their own workflows (below); the update manifest is not part of the workflow yet. Nothing is published until a tag build succeeds and you publish the draft.
 
 ## Cut a release
 
@@ -9,6 +9,17 @@ Status: the macOS part is written but has never run on GitHub (spec 072, beads m
 3. Tag the commit on `main`: `git tag v0.5.0 && git push origin v0.5.0`. The tag must equal `v` plus the `Cargo.toml` version and be on `main`, or the build stops.
 4. The `publish` job creates a **draft** release for the tag (or fills an existing draft) with the dmg, `SHA256SUMS`, `SOURCE-OFFER.md` and the third-party source archive; the notes of a draft it creates mention the source offer (a draft you made yourself keeps your notes: add the sentence from the FFmpeg checklist). It refuses to touch an already published release.
 5. You read the draft, check the files against `SHA256SUMS`, then press Publish. Nothing publishes by itself.
+
+## Windows (`.github/workflows/package-windows.yml`, spec 072 phase 1b)
+
+It builds `matterless-<version>-windows-x86_64.msi`, the portable `.zip` (exe, LICENSE, THIRD-PARTY-NOTICES.md) and `SHA256SUMS-windows` (its own name, so it does not overwrite the macOS `SHA256SUMS`). It uses no secrets and has no `release` environment. On a pull request that touches `packaging/windows/**`, the workflow, `Cargo.toml` or `Cargo.lock`, and on a manual run, it builds, test-installs and uploads the files as a workflow artifact (14 days). On a `v*` tag it also checks the tag against `Cargo.toml` and `main`, then a separate job (the only one with `contents: write`) attaches the files to the DRAFT release, creating the draft if missing and refusing a published one. Publishing stays yours.
+
+- The MSI is per user (HKCU, `%LOCALAPPDATA%\Programs\matterless`), the UpgradeCode in `matterless.wxs` must never change, and the MSI version is `Cargo.toml`'s version without a pre-release suffix (major and minor below 256). It does not register `mattermost://` yet (the app ignores the argument on Windows, so it would take links from the official client and do nothing; bead mtl-ff4v.13).
+- Build and test by hand on Windows: `cargo build --release -p matterless --locked; ./packaging/windows/build.ps1; ./packaging/windows/test-install.ps1 -Msi dist/<the msi> -NewerMsi dist/test/matterless-newer.msi` (needs `dotnet tool install --global wix --version 4.0.6`). The test installs and removes matterless for the current user.
+- WiX is pinned to 4.0.6, the last v4 release on NuGet; later versions ask you to accept the WiX maintenance-fee licence, a decision for the owner.
+- `assets/logo/app-icon.ico` is made by `tools/make-ico.py` from the PNG exports (16 to 256 px); rerun it after changing the logo.
+- **Signing is off.** The files are unsigned and Windows SmartScreen will warn. The repository variable `SIGN_WINDOWS` (Settings > Secrets and variables > Actions > Variables) is the switch for later: while signing is not written, setting it to `true` makes the build fail on purpose, so nothing unsigned goes out believed signed. Where to add it is marked in the workflow (sign the exe before `build.ps1`, the msi after, then rewrite the sums). Options are in bead mtl-ff4v.5 and spec 072.
+- The first run proves: the YAML and pinned actions work; the WiX 4.0.6 install and the `.wxs` compile (the `Root`/`Version` variables, per-user directories, shortcut, HKCU key path, and the ICE validation output of `wix build`, whose warnings are in the log); the File table lists the exe and notices; silent install, upgrade by a higher version and uninstall leave what `test-install.ps1` expects; the zip and sums are made. It does not prove that the app launches, handles a `mattermost://` argument, or looks right under SmartScreen.
 
 ## Linux packages (x86_64)
 

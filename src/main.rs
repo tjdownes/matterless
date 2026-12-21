@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 TJ Downes
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")] // no console window behind a Start-menu launch
 
 mod a11y;
 mod about;

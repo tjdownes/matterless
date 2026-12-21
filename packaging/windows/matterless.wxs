@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<!-- Copyright (C) 2026 TJ Downes -->
+<!-- Windows installer (WiX v4, spec 072 phase 1b). Per user: no admin, installs to %LOCALAPPDATA%\Programs\matterless. Variables come from
+     build.ps1: Version (numeric x.y.z) and Root (absolute path of the repository). Never change UpgradeCode: it is what lets a newer MSI replace an older one. -->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="matterless" Manufacturer="TJ Downes" Version="$(Version)" UpgradeCode="097049F3-24F9-4FBD-98B7-752DBD20D041"
+           Scope="perUser" Compressed="yes" InstallerVersion="500">
+    <SummaryInformation Description="matterless, a native desktop client for Mattermost" />
+    <MajorUpgrade AllowSameVersionUpgrades="yes" DowngradeErrorMessage="A newer version of matterless is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+
+    <Icon Id="AppIcon.ico" SourceFile="$(Root)\assets\logo\app-icon.ico" />
+    <Property Id="ARPPRODUCTICON" Value="AppIcon.ico" />
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/tjdownes/matterless" />
+
+    <StandardDirectory Id="LocalAppDataFolder">
+      <Directory Id="ProgramsDir" Name="Programs">
+        <Directory Id="INSTALLFOLDER" Name="matterless" />
+      </Directory>
+    </StandardDirectory>
+
+    <Feature Id="Main" Title="matterless" Level="1">
+      <ComponentGroupRef Id="App" />
+    </Feature>
+  </Package>
+
+  <Fragment>
+    <ComponentGroup Id="App" Directory="INSTALLFOLDER">
+      <Component Guid="0283D406-15CB-4514-BE43-1A383202C6AF">
+        <!-- A fixed Guid: "*" is refused for a component with both a registry key path and files (WIX0230). Never change it. An HKCU value is the key path: this is a per-user install under LocalAppData with a Start-menu shortcut (ICE38, ICE43) -->
+        <RegistryValue Root="HKCU" Key="Software\matterless" Name="installed" Type="integer" Value="1" KeyPath="yes" />
+        <File Id="Exe" Source="$(Root)\target\release\matterless.exe">
+          <Shortcut Id="StartMenuShortcut" Directory="ProgramMenuFolder" Name="matterless" WorkingDirectory="INSTALLFOLDER"
+                    Icon="AppIcon.ico" Advertise="no" />
+        </File>
+        <File Id="License" Source="$(Root)\LICENSE" />
+        <File Id="Notices" Source="$(Root)\THIRD-PARTY-NOTICES.md" />
+        <RemoveFolder Id="RemoveInstallFolder" On="uninstall" />
+        <RemoveFolder Id="RemovePrograms" Directory="ProgramsDir" On="uninstall" />
+      </Component>
+      <!-- No mattermost:// registration yet: the app ignores the URL argument on Windows (bead mtl-ff4v.13). -->
+    </ComponentGroup>
+  </Fragment>
+</Wix>
