@@ -50,7 +50,7 @@ Written 2026-12-20, not yet run on GitHub: `tools/bundle-macos.sh` (app, FFmpeg 
 
 ## Phase 1c status (Linux x86_64)
 
-Written 2026-12-21, not yet run on GitHub: `packaging/linux/{build-deb.sh,build-appimage.sh,matterless.desktop}` and `.github/workflows/package-linux.yml` (details and what a run proves: `docs/releasing.md`). Verified offline: YAML parses, `bash -n` and shellcheck pass, the appimagetool 1.9.1 sha256 was checked against a real download. Not verified: everything that needs Debian (the dpkg-deb build, computed Depends, lintian, install, AppImage build). The desktop file registers `x-scheme-handler/mattermost`, but the app does not read a URL argument yet (Phase 0 item). aarch64 is later.
+Written 2026-12-21, not yet run on GitHub: `packaging/linux/{build-deb.sh,build-appimage.sh,matterless.desktop}` and `.github/workflows/package-linux.yml` (details and what a run proves: `docs/releasing.md`). Verified offline: YAML parses, `bash -n` and shellcheck pass, the appimagetool 1.9.1 sha256 was checked against a real download. Not verified: everything that needs Debian (the dpkg-deb build, computed Depends, lintian, install, AppImage build). The desktop file does not register `x-scheme-handler/mattermost` and has no `%u`: the app does not read a URL argument yet (Phase 0 item; a bead under mtl-ff4v covers reading it from argv plus single instance, then registering the scheme). Follow-up: the `ubuntu-22.04` runner image will be retired; move to the next oldest LTS runner then. aarch64 is later.
 
 ## Security notes (project tenets)
 

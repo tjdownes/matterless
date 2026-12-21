@@ -37,14 +37,15 @@ License: GPL-3.0+
  The full text is in /usr/share/doc/matterless/LICENSE (GNU General Public License, version 3 or, at your option, any later version).
  The Rust crates compiled into the program have their own licences: see THIRD-PARTY-NOTICES.md in this directory.
 COPY
+chmod 0644 "$root/usr/share/doc/matterless/copyright" "$root/usr/share/doc/matterless/changelog.gz"
 # Linked libraries: dpkg-shlibdeps wants a debian/control and a debian/ directory to exist
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 mkdir "$tmp/debian"
 printf 'Source: matterless\n\nPackage: matterless\nArchitecture: amd64\n' > "$tmp/debian/control"
-linked=$(cd "$tmp" && dpkg-shlibdeps -O -e"$OLDPWD/$root/usr/bin/matterless" 2>/dev/null | sed -n 's/^shlibs:Depends=//p')
+linked=$(cd "$tmp" && dpkg-shlibdeps -O -e"$OLDPWD/$root/usr/bin/matterless" | sed -n 's/^shlibs:Depends=//p')
 [ -n "$linked" ] || { echo "dpkg-shlibdeps found nothing"; exit 1; }
-# Opened with dlopen at run time: Wayland and X11 windowing (winit), OpenGL/EGL (glutin), the keyboard map, the desktop portal and GTK dialogs (rfd, gtk3)
+# Opened with dlopen at run time: Wayland and X11 windowing (winit), OpenGL/EGL (glutin), the keyboard map, and the file dialogs go through xdg-desktop-portal over D-Bus (rfd, no GTK; see Recommends)
 dlopened="libwayland-client0, libwayland-cursor0, libwayland-egl1, libxkbcommon0, libxkbcommon-x11-0, libx11-6, libxcursor1, libxi6, libxrandr2, libgl1, libegl1"
 cat > "$root/DEBIAN/control" <<CTRL
 Package: matterless
@@ -56,12 +57,14 @@ Priority: optional
 Homepage: https://github.com/tjdownes/matterless
 Installed-Size: $(du -sk "$root" | cut -f1)
 Depends: $linked, $dlopened
-Recommends: gnome-keyring | kwalletmanager, xdg-desktop-portal
+Recommends: gnome-keyring | kwalletd5 | kwalletd6 | keepassxc, xdg-desktop-portal
 Description: Native desktop client for Mattermost
  matterless is a fast, native Mattermost client written in Rust with egui.
- The session token is kept in the desktop's secret service (gnome-keyring or
- KWallet); without one, nothing is stored and you sign in on every start.
- Video previews are not available on Linux yet.
+ The session token is kept in the desktop's secret service (gnome-keyring,
+ KWallet or KeePassXC). Without one an error is shown and the sign-in is not
+ kept; set MATTERLESS_NO_KEYCHAIN=1 to keep nothing on purpose.
+ Video previews are not available on Linux yet. The mattermost:// link handler
+ is not registered yet.
 CTRL
 cat > "$root/DEBIAN/postinst" <<'POST'
 #!/bin/sh
@@ -73,10 +76,22 @@ if [ "$1" = configure ]; then
 fi
 exit 0
 POST
-sed 's/configure/remove/' "$root/DEBIAN/postinst" > "$root/DEBIAN/postrm"
+cat > "$root/DEBIAN/postrm" <<'POST'
+#!/bin/sh
+set -e
+if [ "$1" = remove ]; then
+  command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database -q /usr/share/applications || true
+  command -v gtk-update-icon-cache >/dev/null 2>&1 && gtk-update-icon-cache -q -t -f /usr/share/icons/hicolor || true
+fi
+exit 0
+POST
 chmod 0755 "$root/DEBIAN/postinst" "$root/DEBIAN/postrm"
 find "$root" -type d -exec chmod 0755 {} +
+# Reproducible: every file gets the commit time (dpkg-deb stores mtimes)
+SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH:-$(git log -1 --format=%ct)}
+export SOURCE_DATE_EPOCH
+find "$root" -exec touch -h -d "@$SOURCE_DATE_EPOCH" {} +
 deb="$out/matterless_${version}_amd64.deb"
-dpkg-deb --root-owner-group --build "$root" "$deb"
+dpkg-deb --root-owner-group -Zxz --build "$root" "$deb"
 rm -rf "$root"
 echo "$deb"

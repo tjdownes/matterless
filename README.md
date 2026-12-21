@@ -54,7 +54,7 @@ Planned installers (epic `mtl-ff4v`, in the issue tracker; none of these is publ
 |---|---|---|
 | macOS (Apple silicon) | Signed and notarized `.dmg` | build scripts and release workflow written, never run on GitHub yet; nothing published |
 | Windows | `.msi` (unsigned at first) | planned |
-| Linux (x86_64) | AppImage and `.deb` | build scripts and workflow written, never run on GitHub yet; built in CI from a version tag and attached to the draft release, nothing published until a tag build does it |
+| Linux (x86_64) | AppImage and `.deb` | build scripts and workflow written, never run on GitHub yet; a version tag build attaches both to a DRAFT release that the maintainer publishes |
 | All | In-app update check with a signed manifest | planned |
 
 ### Build from source (the way that works today)

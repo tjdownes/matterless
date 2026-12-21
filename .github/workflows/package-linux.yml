@@ -32,7 +32,7 @@ jobs:
           version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
           [ "$TAG" = "v$version" ] || { echo "tag $TAG does not match Cargo.toml version $version"; exit 1; }
       - name: Build libraries and packaging tools
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends pkg-config libgtk-3-dev libasound2-dev libxkbcommon-dev libwayland-dev libssl-dev libdbus-1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev dpkg-dev desktop-file-utils lintian
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends pkg-config libasound2-dev libxkbcommon-dev libwayland-dev libssl-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev dpkg-dev desktop-file-utils lintian
       - name: Release build
         run: cargo build --release -p matterless --locked
       - name: Build the .deb
@@ -41,7 +41,7 @@ jobs:
         run: packaging/linux/build-appimage.sh
       - name: Test the .deb (metadata and contents)
         run: |
-          deb=$(ls target/linux/*.deb)
+          deb=$(ls target/linux/matterless_*_amd64.deb)
           dpkg-deb -I "$deb"
           dpkg-deb -c "$deb" | tee contents.txt
           for f in ./usr/bin/matterless ./usr/share/applications/matterless.desktop ./usr/share/icons/hicolor/256x256/apps/matterless.png \
@@ -54,7 +54,7 @@ jobs:
           desktop-file-validate packaging/linux/matterless.desktop
       - name: Install the .deb, check it, remove it
         run: |
-          sudo apt-get install -y --no-install-recommends ./target/linux/*.deb
+          sudo apt-get install -y --no-install-recommends ./target/linux/matterless_*_amd64.deb
           test -x /usr/bin/matterless
           # the app has no --version (it opens a window): every linked library must resolve
           if ldd /usr/bin/matterless | grep "not found"; then echo "unresolved libraries"; exit 1; fi
@@ -63,7 +63,7 @@ jobs:
           test ! -e /usr/bin/matterless
       - name: Test the AppImage (extracted, runners have no FUSE)
         run: |
-          appimage=$(ls target/linux/*.AppImage)
+          appimage=$(ls target/linux/matterless-*-x86_64.AppImage)
           mkdir appimage-test; cd appimage-test
           "../$appimage" --appimage-extract > /dev/null
           for f in AppRun matterless.desktop matterless.png usr/bin/matterless usr/share/doc/matterless/LICENSE usr/share/doc/matterless/THIRD-PARTY-NOTICES.md; do
@@ -73,13 +73,13 @@ jobs:
           desktop-file-validate squashfs-root/matterless.desktop
           if ldd squashfs-root/usr/bin/matterless | grep "not found"; then echo "unresolved libraries"; exit 1; fi
       - name: Checksums
-        run: cd target/linux && sha256sum ./*.deb ./*.AppImage | sed 's| \./| |' > SHA256SUMS-linux && cat SHA256SUMS-linux
+        run: cd target/linux && sha256sum ./matterless_*_amd64.deb ./matterless-*-x86_64.AppImage | sed 's| \./| |' > SHA256SUMS-linux && cat SHA256SUMS-linux
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: linux-packages
           path: |
-            target/linux/*.deb
-            target/linux/*.AppImage
+            target/linux/matterless_*_amd64.deb
+            target/linux/matterless-*-x86_64.AppImage
             target/linux/SHA256SUMS-linux
           if-no-files-found: error
           retention-days: 14
@@ -110,4 +110,4 @@ jobs:
             gh release create "$TAG" --draft --verify-tag --title "matterless ${TAG#v}" --notes "Draft: see CHANGELOG.md. Verify the files against SHA256SUMS-linux before publishing (docs/releasing.md)."
           fi
           (cd artifacts && sha256sum -c SHA256SUMS-linux)
-          gh release upload "$TAG" artifacts/* --clobber
+          gh release upload "$TAG" artifacts/matterless_*_amd64.deb artifacts/matterless-*-x86_64.AppImage artifacts/SHA256SUMS-linux --clobber

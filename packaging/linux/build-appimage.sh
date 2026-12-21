@@ -3,7 +3,7 @@
 # Copyright (C) 2026 TJ Downes
 #
 # Builds target/linux/matterless-<version>-x86_64.AppImage from target/release/matterless: the binary, the desktop file, the icon and the
-# notices, nothing else. No libraries are bundled: it uses the system's GTK, ALSA, Wayland/X11 and libc, so build it on the OLDEST distro
+# notices, nothing else. No libraries are bundled: it uses the system's ALSA, Wayland/X11 and libc, so build it on the OLDEST distro
 # you support (CI: ubuntu-22.04, glibc 2.35 = the minimum). Install those libraries first (the Depends of the .deb list them).
 # Needs FUSE 2 to run; without it: `./matterless-*.AppImage --appimage-extract-and-run`.
 # Update information: none embedded. Updates are done by the app's own signed updater (spec 072 phase 2), not by appimageupdate; to switch
@@ -17,8 +17,9 @@ out=target/linux
 # appimagetool 1.9.1, release asset read with `gh api repos/AppImage/appimagetool/releases` on 2026-12-21 and hashed after download
 tool_url=https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage
 tool_sha256=ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0
-mkdir -p "$out"
-tool="$out/appimagetool-1.9.1-x86_64.AppImage"
+# the tool lives outside target/linux so no output glob (CI artifacts, release upload) can pick it up
+mkdir -p "$out" target/linux-tools
+tool=target/linux-tools/appimagetool-1.9.1-x86_64.AppImage
 if [ ! -f "$tool" ]; then
   curl --fail --location --proto '=https' --tlsv1.2 --silent --show-error -o "$tool.part" "$tool_url"
   mv "$tool.part" "$tool"
@@ -41,6 +42,6 @@ RUN
 chmod 0755 "$dir/AppRun"
 appimage="$out/matterless-$version-x86_64.AppImage"
 # The tool is itself an AppImage: run it extracted so the build needs no FUSE (CI runners have none)
-ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 "$tool" --no-appstream "$dir" "$appimage"
+SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH:-$(git log -1 --format=%ct)} ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 "$tool" --no-appstream "$dir" "$appimage"
 rm -rf "$dir"
 echo "$appimage"
