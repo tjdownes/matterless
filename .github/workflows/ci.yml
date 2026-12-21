@@ -11,22 +11,16 @@ jobs:
   check:
     name: check (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    # TEMPORARY (Phase 0 of spec 072): Windows and Linux have never been built; their first runs may fail, and must not block merges.
-    # Remove `experimental` (set it false) once both are green.
-    continue-on-error: ${{ matrix.experimental }}
     strategy:
       fail-fast: false
       matrix:
         include:
           - os: macos-latest
-            experimental: false
             # video-helper needs FFmpeg and only has a sandbox on macOS: Windows and Linux build the app without it (video is off there)
             ws: --workspace
           - os: windows-latest
-            experimental: true
             ws: --workspace --exclude video-helper
           - os: ubuntu-latest
-            experimental: true
             ws: --workspace --exclude video-helper
     defaults:
       run:
