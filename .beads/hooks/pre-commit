@@ -60,3 +60,6 @@ fi
 
 # --- matterless: refuse to commit secrets (tools/check-secrets.sh; not part of the beads section above) ---
 if [ -x tools/check-secrets.sh ]; then tools/check-secrets.sh || exit 1; fi
+
+# --- matterless: lint and test before committing code (tools/check.sh); docs-only commits skip it ---
+if [ -x tools/check.sh ] && git diff --cached --name-only | grep -qE '\.(rs|toml|lock|yml)$'; then tools/check.sh || exit 1; fi
