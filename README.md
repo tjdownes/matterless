@@ -55,7 +55,7 @@ Planned installers (epic `mtl-ff4v`, in the issue tracker; none of these is publ
 | macOS (Apple silicon) | Signed and notarized `.dmg` | build scripts and release workflow written, never run on GitHub yet; nothing published |
 | Windows | `.msi` (unsigned at first) | planned |
 | Linux | AppImage and `.deb` | planned |
-| All | In-app update check with a signed manifest | planned |
+| All | In-app update check with a signed manifest | the check and the notice are built (`update-core`, `update-tool`, `src/update.rs`); it stays off until the maintainer sets the signing key. **Installing is manual for now**: "Download" opens the file in your browser. Installing from inside the app is the next step |
 
 ### Build from source (the way that works today)
 
@@ -149,7 +149,7 @@ Measured by [`tools/stats.sh`](tools/stats.sh) on 2026-12-20 at commit `0a6b9da`
 
 - Only `https://` servers (`http://` for `localhost`). The password and MFA code are never stored; the session or personal access token lives in the OS keychain. The settings file holds the server address and username and is readable only by you. Two explicit development opt-ins exist: `MATTERLESS_TOKEN_FILE=1` (an owner-only file) and `MATTERLESS_NO_KEYCHAIN=1` (nothing stored).
 - Certificates are checked against the operating system's trust store (a company CA works); there is no switch to ignore errors.
-- **No telemetry, no analytics, no update check.** The app contacts your Mattermost server. It also contacts other hosts in these cases, all described in the [user guide](docs/help.md#formatted-messages): link pictures from servers without an image proxy are loaded straight from their sites by default (those sites see your IP address; a switch in Settings > Display turns it off), and YouTube cards load YouTube and Google pages when you press Play (they may include ads and tracking).
+- **No telemetry, no analytics.** The app contacts your Mattermost server. It also contacts other hosts in these cases, all described in the [user guide](docs/help.md#formatted-messages): the **update check** (about once a day, and from About: it asks `github.com` for `latest.json` and its signature, sends only a `matterless/<version>` User-Agent and your IP address as any web request does, never your server, name or token, and installs nothing; Settings > Advanced > Check for updates switches it off; it is also off in any build that has no update key set); link pictures from servers without an image proxy are loaded straight from their sites by default (those sites see your IP address; a switch in Settings > Display turns it off), and YouTube cards load YouTube and Google pages when you press Play (they may include ads and tracking).
 - Hostile text is cleaned (reordering and hidden characters), links that show one address but open another ask first, received files are never executed, video decoding runs in a sandboxed helper.
 - Regular audits (hostile review of every branch; Ponytail, security and performance audits per release) are written down in [docs/audits](docs/audits/README.md). `tools/audit.sh` runs `cargo audit` and `cargo deny`; `tools/check-secrets.sh` keeps secrets out of git, in the pre-commit hook and in CI.
 
@@ -222,6 +222,9 @@ MATTERLESS_DEMO=1 cargo run --features demo   # offline demo with fixture data; 
 | `src/linkguard.rs` | `@mention` and `~channel` clicks, and the question before opening a link that shows another address than where it goes |
 | `tools/bundle-macos.sh` | Builds the macOS app bundle (icon, bundle id, helper inside; the build user's home path is removed from the binary) |
 | `src/about.rs` | The logo inside the app (window icon, login screen) and the About window with the legal notices |
+| `update-core/` | The signed update manifest, shared by the app and `update-tool`: parse, ed25519 verification, version rules, URL allow-lists (spec 072) |
+| `update-tool/` | Maintainer tool (not in the app): `keygen`, `manifest`, `sign`, `verify` for `latest.json`; `tools/make-manifest.sh` wraps it for a release |
+| `src/update.rs`, `src/update_ui.rs`, `src/update_key.rs` | The update check (network, schedule, key guard), its banner and About lines, and the compiled-in public key (a placeholder until the maintainer sets it) |
 | `src/custom_status.rs` | Custom status (emoji, text, clear-after) and timed Do Not Disturb: parsing `props.customStatus`, expiry, end times, request bodies, the status dialog |
 | `src/custom_emoji.rs` | The server's custom emoji: list, on-demand pictures with a bounded cache, name search |
 | `src/teamdlg.rs` | The team menu's windows: Create a team, Invite people, Team settings, Manage members (pure rules with tests, one request type, geometry tests) |

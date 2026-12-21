@@ -1,0 +1,202 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 TJ Downes
+
+//! Maintainer tool for the signed update manifest (spec 072 phase 2). Not part of the app.
+//!
+//!   update-tool keygen <dir>                       new key pair: <dir>/update-signing.key (private, 0600) and .pub; prints the public key
+//!   update-tool manifest <assets-dir> --version V --notes <file> --published-at YYYY-MM-DDTHH:MM:SSZ [--min-version V] [--out latest.json]
+//!   update-tool sign <manifest> --key <file|->     writes <manifest>.sig (the key file, or its text on stdin)
+//!   update-tool verify <manifest> --pub <key|file> [--sig <file>]
+//!
+//! What is signed and the file formats are described at the top of `update-core/src/lib.rs`.
+#![forbid(unsafe_code)]
+
+use sha2::{Digest, Sha256};
+use std::{fs, io::Read, io::Write, path::Path, process::ExitCode};
+use update_core::{Asset, Manifest, NOTES_MAX};
+
+type R<T> = Result<T, String>;
+
+const KEY_FILE: &str = "update-signing.key";
+const PUB_FILE: &str = "update-signing.pub";
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match run(&args) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("update-tool: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run(args: &[String]) -> R<()> {
+    let (cmd, rest) = args.split_first().ok_or(USAGE)?;
+    let flag = |name: &str| rest.iter().position(|a| a == name).map(|i| rest.get(i + 1).map(String::as_str).ok_or(format!("{name} needs a value")));
+    let need = |name: &str| flag(name).ok_or(format!("{name} is required"))?;
+    let target = || rest.first().filter(|a| !a.starts_with("--")).map(String::as_str).ok_or(USAGE.to_string()); // the first argument is always the file or folder
+    match cmd.as_str() {
+        "keygen" => keygen(Path::new(target()?)),
+        "sign" => sign(target()?, need("--key")?),
+        "verify" => {
+            let m = target()?;
+            let sig = flag("--sig").transpose()?.map_or_else(|| format!("{m}.sig"), String::from);
+            verify(m, need("--pub")?, &sig)
+        }
+        "manifest" => {
+            let out = flag("--out").transpose()?.unwrap_or("latest.json");
+            let min = flag("--min-version").transpose()?;
+            manifest(Path::new(target()?), need("--version")?, need("--notes")?, need("--published-at")?, min, out)
+        }
+        _ => Err(USAGE.into()),
+    }
+}
+
+const USAGE: &str = "usage: update-tool keygen <dir> | manifest <assets-dir> --version V --notes <file> --published-at T [--min-version V] [--out F] | sign <manifest> --key <file|-> | verify <manifest> --pub <key|file> [--sig F]";
+
+fn keygen(dir: &Path) -> R<()> {
+    let mut seed = [0u8; 32];
+    getrandom::fill(&mut seed).map_err(|e| format!("no random numbers: {e}"))?;
+    let (private, public) = update_core::keypair(seed);
+    fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    // create_new: an existing key is never overwritten
+    write_new(&dir.join(KEY_FILE), &private, true)?;
+    write_new(&dir.join(PUB_FILE), &public, false)?;
+    eprintln!("private key: {} (keep it secret, back it up offline, never commit it; for CI it is the secret UPDATE_SIGNING_KEY)\npublic key, for src/update_key.rs:", dir.join(KEY_FILE).display());
+    println!("{public}");
+    Ok(())
+}
+
+fn write_new(p: &Path, text: &str, private: bool) -> R<()> {
+    let mut o = fs::OpenOptions::new();
+    o.write(true).create_new(true);
+    #[cfg(unix)]
+    if private {
+        std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
+    }
+    let _ = private;
+    o.open(p).and_then(|mut f| writeln!(f, "{text}")).map_err(|e| format!("{}: {e}", p.display()))
+}
+
+/// The private key: a file (refused when other users can read it) or `-` for its text on stdin.
+fn read_key(src: &str) -> R<String> {
+    if src == "-" {
+        let mut s = String::new();
+        std::io::stdin().take(1024).read_to_string(&mut s).map_err(|e| format!("stdin: {e}"))?;
+        return Ok(s);
+    }
+    #[cfg(unix)]
+    if std::os::unix::fs::PermissionsExt::mode(&fs::metadata(src).map_err(|e| format!("{src}: {e}"))?.permissions()) & 0o077 != 0 {
+        return Err(format!("{src} is readable by other users: chmod 600 it"));
+    }
+    fs::read_to_string(src).map_err(|e| format!("{src}: {e}"))
+}
+
+fn sign(manifest: &str, key: &str) -> R<()> {
+    let bytes = fs::read(manifest).map_err(|e| format!("{manifest}: {e}"))?;
+    update_core::parse_manifest(&bytes)?; // never sign something the app would refuse
+    let sig = update_core::sign(&read_key(key)?, &bytes)?;
+    fs::write(format!("{manifest}.sig"), format!("{sig}\n")).map_err(|e| format!("{manifest}.sig: {e}"))?;
+    println!("wrote {manifest}.sig");
+    Ok(())
+}
+
+fn verify(manifest: &str, public: &str, sig: &str) -> R<()> {
+    let public = fs::read_to_string(public).unwrap_or_else(|_| public.to_string()); // a file, or the key itself
+    let (bytes, sig) = (fs::read(manifest).map_err(|e| format!("{manifest}: {e}"))?, fs::read(sig).map_err(|e| format!("{sig}: {e}"))?);
+    update_core::verify(&public, &bytes, &sig)?;
+    let m = update_core::parse_manifest(&bytes)?;
+    println!("ok: version {}, {} download(s), signature valid", m.version, m.assets.len());
+    Ok(())
+}
+
+/// `matterless-<version>-<arch>.<ext>` -> (os, arch, kind); None for a file that is not a download (checksums, source archives).
+fn classify(file: &str, version: &str) -> R<Option<(&'static str, &'static str, &'static str)>> {
+    let Some(rest) = file.strip_prefix(&format!("matterless-{version}-")) else { return Ok(None) };
+    let Some((arch, ext)) = rest.rsplit_once('.') else { return Ok(None) };
+    let (os, kind) = match ext {
+        "dmg" => ("macos", "dmg"),
+        "msi" => ("windows", "msi"),
+        "AppImage" => ("linux", "appimage"),
+        "deb" => ("linux", "deb"),
+        _ => return Ok(None),
+    };
+    let arch = match arch {
+        "arm64" | "aarch64" => "aarch64",
+        "x86_64" | "x64" | "amd64" => "x86_64",
+        _ => return Err(format!("{file}: cannot tell the CPU (name it matterless-{version}-arm64|x86_64.{ext})")),
+    };
+    Ok(Some((os, arch, kind)))
+}
+
+fn manifest(dir: &Path, version: &str, notes: &str, published_at: &str, min_version: Option<&str>, out: &str) -> R<()> {
+    update_core::parse_version(version)?;
+    let mut assets = Vec::new();
+    let mut files: Vec<_> = fs::read_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))?.filter_map(|e| e.ok()).collect();
+    files.sort_by_key(|e| e.file_name()); // the same order every time
+    for e in files {
+        let name = e.file_name().to_string_lossy().into_owned();
+        let Some((os, arch, kind)) = classify(&name, version)? else { continue };
+        let bytes = fs::read(e.path()).map_err(|e| format!("{name}: {e}"))?;
+        let sha256 = Sha256::digest(&bytes).iter().map(|b| format!("{b:02x}")).collect();
+        let url = format!("https://github.com/tjdownes/matterless/releases/download/v{version}/{name}");
+        assets.push(Asset { os: os.into(), arch: arch.into(), kind: kind.into(), url, sha256, size: bytes.len() as u64 });
+    }
+    let notes = fs::read_to_string(notes).map_err(|e| format!("{notes}: {e}"))?;
+    let release_notes = if notes.chars().count() > NOTES_MAX { notes.chars().take(NOTES_MAX - 1).chain(['…']).collect() } else { notes };
+    let m = Manifest { schema: 1, version: version.into(), published_at: published_at.into(), min_version: min_version.map(String::from), release_notes, assets };
+    let json = serde_json::to_string_pretty(&m).map_err(|e| e.to_string())? + "\n";
+    update_core::parse_manifest(json.as_bytes())?; // the same checks the app makes
+    fs::write(out, &json).map_err(|e| format!("{out}: {e}"))?;
+    println!("wrote {out}: version {version}, {} download(s)", m.assets.len());
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn files_are_told_apart() {
+        assert_eq!(classify("matterless-0.5.0-arm64.dmg", "0.5.0").unwrap(), Some(("macos", "aarch64", "dmg")));
+        assert_eq!(classify("matterless-0.5.0-x64.msi", "0.5.0").unwrap(), Some(("windows", "x86_64", "msi")));
+        assert_eq!(classify("matterless-0.5.0-x86_64.AppImage", "0.5.0").unwrap(), Some(("linux", "x86_64", "appimage")));
+        assert_eq!(classify("SHA256SUMS", "0.5.0").unwrap(), None);
+        assert_eq!(classify("matterless-0.5.0-third-party-sources.tar", "0.5.0").unwrap(), None);
+        assert_eq!(classify("matterless-0.4.0-arm64.dmg", "0.5.0").unwrap(), None);
+        assert!(classify("matterless-0.5.0-sparc.dmg", "0.5.0").is_err());
+    }
+
+    /// The whole chain in a scratch folder: files -> manifest -> sign -> verify, and a changed byte breaks it.
+    #[test]
+    fn manifest_sign_verify_round_trip() {
+        let d = std::env::temp_dir().join(format!("update-tool-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(d.join("assets")).unwrap();
+        fs::write(d.join("assets/matterless-0.5.0-arm64.dmg"), b"dmg bytes").unwrap();
+        fs::write(d.join("assets/SHA256SUMS"), b"ignored").unwrap();
+        fs::write(d.join("notes.md"), "## 0.5.0\n- things\n").unwrap();
+        let s = |p: &str| d.join(p).to_string_lossy().into_owned();
+        let a = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        run(&a(&["keygen", &s("keys")])).unwrap();
+        assert!(run(&a(&["keygen", &s("keys")])).is_err(), "an existing key is never overwritten");
+        let public = fs::read_to_string(d.join("keys").join(PUB_FILE)).unwrap();
+        run(&a(&["manifest", &s("assets"), "--version", "0.5.0", "--notes", &s("notes.md"), "--published-at", "2026-12-21T10:00:00Z", "--out", &s("latest.json")])).unwrap();
+        #[cfg(unix)]
+        {
+            assert_eq!(std::os::unix::fs::PermissionsExt::mode(&fs::metadata(d.join("keys").join(KEY_FILE)).unwrap().permissions()) & 0o777, 0o600);
+            fs::set_permissions(d.join("keys").join(KEY_FILE), std::os::unix::fs::PermissionsExt::from_mode(0o644)).unwrap();
+            assert!(run(&a(&["sign", &s("latest.json"), "--key", &s("keys/update-signing.key")])).is_err(), "a group-readable key is refused");
+            fs::set_permissions(d.join("keys").join(KEY_FILE), std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
+        }
+        run(&a(&["sign", &s("latest.json"), "--key", &s("keys/update-signing.key")])).unwrap();
+        run(&a(&["verify", &s("latest.json"), "--pub", public.trim()])).unwrap();
+        let m = update_core::parse_manifest(&fs::read(d.join("latest.json")).unwrap()).unwrap();
+        assert_eq!((m.assets.len(), m.assets[0].size, m.assets[0].sha256.len()), (1, 9, 64));
+        let json = fs::read_to_string(d.join("latest.json")).unwrap();
+        fs::write(d.join("latest.json"), json.replace("things", "thing5")).unwrap();
+        assert!(run(&a(&["verify", &s("latest.json"), "--pub", public.trim()])).is_err());
+        let _ = fs::remove_dir_all(&d);
+    }
+}

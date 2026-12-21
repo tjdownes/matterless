@@ -56,6 +56,7 @@ impl App {
         let view_id = ui.make_persistent_id("about_licences");
         let viewing = ui.data(|d| d.get_temp::<bool>(view_id)).unwrap_or(false);
         let sub = format!("Version {}", env!("CARGO_PKG_VERSION"));
+        let mut check = false;
         let out = if viewing {
             let lines = third_party_lines();
             let row_h = ui.text_style_height(&egui::TextStyle::Monospace);
@@ -89,8 +90,12 @@ impl App {
                 if ui.link(RichText::new("Third-party licences").color(pal().accent)).clicked() {
                     ui.data_mut(|d| d.insert_temp(view_id, true));
                 }
+                check = self.about_update_ui(ui);
             }))
         };
+        if check {
+            self.start_update_check();
+        }
         if out.close {
             if viewing {
                 ui.data_mut(|d| d.insert_temp(view_id, false)); // Esc leaves the licence view first
