@@ -53,8 +53,14 @@ pub(crate) fn reconcile(held: Vec<Post>, fetched: &[Post]) -> Vec<Post> {
     held.into_iter().filter(|h| ids.contains(h.id.as_str()) || h.create_at < lo || h.create_at > hi).collect()
 }
 
-/// Merge freshly fetched posts with ones that arrived live in the meantime: union by id, oldest first, newest `cap` kept.
-pub(crate) fn merge_posts(mut fetched: Vec<Post>, live: Vec<Post>, cap: usize) -> Vec<Post> {
+/// Merge freshly fetched posts with ones that arrived live in the meantime: union by id, oldest first, newest `cap` kept. My own burn-on-read
+/// posts keep what live events told me (readers, the all-opened deadline) when an older answer lacks it (see `priority::keep_progress`).
+pub(crate) fn merge_posts(mut fetched: Vec<Post>, live: Vec<Post>, cap: usize, me: &str) -> Vec<Post> {
+    for f in fetched.iter_mut().filter(|f| f.user_id == me && crate::priority::is_burn(f)) {
+        if let Some(l) = live.iter().find(|l| l.id == f.id && l.user_id == me) {
+            crate::priority::keep_progress(f, l);
+        }
+    }
     let have: HashSet<String> = fetched.iter().map(|p| p.id.clone()).collect();
     fetched.extend(live.into_iter().filter(|x| !have.contains(&x.id)));
     fetched.sort_by_key(|x| x.create_at);
@@ -346,10 +352,31 @@ mod tests {
     }
 
     #[test]
+    fn an_older_page_never_undoes_what_live_events_said_about_my_burn_post() {
+        let mk = |user: &str, rec: &[&str], at: i64| -> Post { serde_json::from_value(serde_json::json!({"id": "b", "user_id": user, "channel_id": "c", "message": "x", "type": "burn_on_read", "create_at": 1, "metadata": {"recipients": rec, "expire_at": at}})).unwrap() };
+        // events first (held: a, b, deadline), then the page that was cut before them (fetched: a only, no deadline)
+        let held = vec![mk("me", &["a", "b", "../x"], 9_000)];
+        let merged = merge_posts(vec![mk("me", &["a"], 0)], held, 10, "me");
+        assert_eq!((merged[0].metadata.recipients.clone(), merged[0].metadata.expire_at), (vec!["a".to_string(), "b".into()], 9_000));
+        // the server's later deadline and newer readers win too; someone else's post is left as fetched
+        let merged = merge_posts(vec![mk("me", &["a", "c"], 12_000)], vec![mk("me", &["b"], 9_000)], 10, "me");
+        assert_eq!((merged[0].metadata.recipients.clone(), merged[0].metadata.expire_at), (vec!["a".to_string(), "c".into(), "b".into()], 12_000));
+        let merged = merge_posts(vec![mk("you", &[], 0)], vec![mk("you", &["b"], 9_000)], 10, "me");
+        assert_eq!((merged[0].metadata.recipients.len(), merged[0].metadata.expire_at), (0, 0));
+        // the union is capped
+        let many: Vec<String> = (0..crate::priority::MAX_RECIPIENTS).map(|i| format!("u{i}")).collect();
+        let held = vec![mk("me", &[], 0)];
+        let mut full = mk("me", &[], 0);
+        full.metadata.recipients = many;
+        let merged = merge_posts(vec![full], held.into_iter().map(|mut h| { h.metadata.recipients = vec!["x".into()]; h }).collect(), 10, "me");
+        assert_eq!(merged[0].metadata.recipients.len(), crate::priority::MAX_RECIPIENTS);
+    }
+
+    #[test]
     fn merge_keeps_live_posts_dedupes_sorts_and_caps() {
-        let merged = merge_posts(vec![post("a", "", 1), post("b", "", 3)], vec![post("b", "", 3), post("c", "", 2)], 10);
+        let merged = merge_posts(vec![post("a", "", 1), post("b", "", 3)], vec![post("b", "", 3), post("c", "", 2)], 10, "");
         assert_eq!(merged.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(), ["a", "c", "b"]);
-        let capped = merge_posts(vec![post("a", "", 1), post("b", "", 2), post("c", "", 3)], vec![], 2);
+        let capped = merge_posts(vec![post("a", "", 1), post("b", "", 2), post("c", "", 3)], vec![], 2, "");
         assert_eq!(capped.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(), ["b", "c"]); // newest kept
     }
 }

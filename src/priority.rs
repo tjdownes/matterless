@@ -182,6 +182,129 @@ impl SendOpts {
     }
 }
 
+/// At most this many readers of one burn-on-read post are kept (a hostile server or a huge channel cannot grow it).
+pub const MAX_RECIPIENTS: usize = 1000;
+
+/// The latest time any server number may mean (year 2100, in milliseconds): bigger values are cut to it, negative ones to 0.
+const MAX_TIME_MS: i64 = 4_102_444_800_000;
+/// The longest reading time kept from a post (31 days).
+const MAX_READ_MS: i64 = 31 * 86_400_000;
+
+pub fn clamp_ms(v: i64) -> i64 {
+    v.clamp(0, MAX_TIME_MS)
+}
+
+/// The ids of the people who opened a burn-on-read post (`metadata.recipients`, or `data.recipients` of an event): valid ids only, each
+/// once, at most `MAX_RECIPIENTS`; anything else (not a list, numbers, odd ids) is skipped.
+pub fn recipients(v: &Value) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
+    let ids = v.as_array().into_iter().flatten().filter_map(Value::as_str).filter(|id| crate::api::safe_id(id).is_ok());
+    ids.filter(|id| seen.insert(*id)).take(MAX_RECIPIENTS).map(String::from).collect()
+}
+
+/// Add readers from a live event to what a post already lists (same bounds as `recipients`).
+pub fn add_recipients(list: &mut Vec<String>, new: &[String]) {
+    for id in new {
+        if list.len() < MAX_RECIPIENTS && !list.contains(id) {
+            list.push(id.clone());
+        }
+    }
+}
+
+/// `props.expire_at` (when an unopened burn-on-read post is deleted for everyone) and `props.read_duration` (how long a reader has, per
+/// post), both milliseconds, 0 when absent or odd.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct BurnProps {
+    pub expire_at: i64,
+    pub read_ms: i64,
+}
+
+impl BurnProps {
+    pub fn from_json(props: &Value) -> BurnProps {
+        BurnProps { expire_at: clamp_ms(props["expire_at"].as_i64().unwrap_or(0)), read_ms: props["read_duration"].as_i64().unwrap_or(0).clamp(0, MAX_READ_MS) }
+    }
+}
+
+/// The server's clock minus this computer's wall clock (ms), from a `Date` header: how far to shift the local clock to read a server time.
+pub fn skew_ms(server_now: i64, wall_ms: i64) -> i64 {
+    clamp_ms(server_now) - wall_ms
+}
+
+/// "6d 18h", "2h 5m" or "04:32": a span of time left, rounded up.
+pub fn span_text(ms: i64) -> String {
+    let s = (ms.max(0) + 999) / 1000;
+    match s {
+        s if s >= 86_400 => format!("{}d {}h", s / 86_400, s % 86_400 / 3600),
+        s if s >= 3600 => format!("{}h {}m", s / 3600, s % 3600 / 60),
+        s => format!("{:02}:{:02}", s / 60, s % 60),
+    }
+}
+
+/// Which deadline a countdown on my own burn-on-read post is: the one for unread posts, or (everyone has opened it) the one for all.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Left {
+    Unread(i64),
+    Everyone(i64),
+}
+
+/// What the author sees on their own burn-on-read post.
+#[derive(Debug, PartialEq)]
+pub struct AuthorView {
+    pub read: usize,
+    /// The other members (`None`: the channel's size is not known).
+    pub of: Option<usize>,
+    pub left: Option<Left>,
+}
+
+impl AuthorView {
+    /// `members`: the channel's member count; `skew`: see `skew_ms` (`None`: no server clock yet, so no countdown: this computer's clock
+    /// alone is never trusted); `wall_ms`: this computer's clock.
+    pub fn of_post(p: &Post, me: &str, members: Option<i64>, skew: Option<i64>, wall_ms: i64) -> AuthorView {
+        let read = p.metadata.recipients.iter().filter(|r| *r != me).count();
+        let of = members.filter(|m| *m >= 2).map(|m| usize::try_from(m - 1).unwrap_or(0).max(read));
+        let left = skew.and_then(|k| {
+            let now = wall_ms.saturating_add(k);
+            let (all, at) = if p.metadata.expire_at > 0 { (true, p.metadata.expire_at) } else { (false, p.burn.expire_at) };
+            let ms = clamp_ms(at) - now;
+            (at > 0 && ms > 0).then_some(if all { Left::Everyone(ms) } else { Left::Unread(ms) })
+        });
+        AuthorView { read, of, left }
+    }
+
+    pub fn read_text(&self) -> String {
+        self.of.map_or_else(|| format!("READ BY {}", self.read), |m| format!("READ BY {} OF {m}", self.read))
+    }
+
+    /// The hover text, as the web client words it.
+    pub fn read_tip(&self) -> String {
+        self.of.map_or_else(|| format!("Read by {} recipient{}", self.read, if self.read == 1 { "" } else { "s" }), |m| format!("Read by {} of {m} recipients", self.read))
+    }
+
+    /// How soon the countdown text changes (milliseconds): at the next second, minute or hour boundary of the unit it shows (seconds in the
+    /// last hour, minutes up to a day, then hours), never sooner than 100 ms or later than a minute.
+    pub fn repaint_ms(&self) -> Option<u64> {
+        self.left.map(|l| {
+            let (Left::Unread(ms) | Left::Everyone(ms)) = l;
+            let unit = if ms < 3_600_000 { 1000 } else if ms < 86_400_000 { 60_000 } else { 3_600_000 };
+            (if ms % unit == 0 { unit } else { ms % unit }).clamp(100, 60_000).unsigned_abs()
+        })
+    }
+
+    pub fn left_text(&self) -> Option<String> {
+        self.left.map(|l| match l {
+            Left::Unread(ms) => format!("DELETES UNREAD IN {}", span_text(ms).to_uppercase()),
+            Left::Everyone(ms) => format!("DELETES FOR EVERYONE IN {}", span_text(ms).to_uppercase()),
+        })
+    }
+}
+
+/// A refetched copy `f` of my own burn-on-read post must not lose what live events told me while the request was out: the readers are
+/// united (same bounds) and the later non-zero all-opened deadline kept.
+pub fn keep_progress(f: &mut Post, live: &Post) {
+    add_recipients(&mut f.metadata.recipients, &live.metadata.recipients);
+    f.metadata.expire_at = f.metadata.expire_at.max(live.metadata.expire_at);
+}
+
 /// What a received post is, burn-on-read wise.
 #[derive(Debug, PartialEq)]
 pub enum Burn {
@@ -301,6 +424,12 @@ pub fn left_ms(burns: &std::collections::HashMap<String, Deadline>, id: &str) ->
     burns.get(id).map(Deadline::left_ms)
 }
 
+/// What a reader is told before opening: the post's own reading time when it carries one, else the configured one, else nothing exact.
+pub fn sealed_text(read_ms: i64, configured_secs: u32) -> String {
+    let secs = if read_ms > 0 { u32::try_from((read_ms + 999) / 1000).unwrap_or(u32::MAX) } else { configured_secs };
+    if secs == 0 { "Burn on read message: it burns for you a while after you open it.".into() } else { format!("Burn on read message: it burns for you {} after you open it.", short_span(secs)) }
+}
+
 /// "9:41" (or "45s") for a time left.
 pub fn left_text(ms: i64) -> String {
     let s = (ms.max(0) + 999) / 1000;
@@ -311,6 +440,13 @@ pub fn left_text(ms: i64) -> String {
 
 /// A small label (a rounded tag with an icon): the priority and burn-on-read marks. With `close`, an x clears it (returns true).
 pub fn tag(ui: &mut egui::Ui, icon: Icon, text: &str, color: Color32, close: bool) -> bool {
+    tag_tip(ui, icon, text, color, close, None)
+}
+
+type Tip<'a> = Option<&'a dyn Fn() -> String>;
+
+/// `tag` with a hover text (instead of "Remove" when it has no x).
+fn tag_tip(ui: &mut egui::Ui, icon: Icon, text: &str, color: Color32, close: bool, tip: Tip) -> bool {
     let galley = ui.painter().layout_no_wrap(text.to_string(), FontId::proportional(10.5), color);
     let w = 8.0 + 12.0 + 4.0 + galley.size().x + 8.0 + if close { 16.0 } else { 0.0 };
     let (rect, r) = ui.allocate_exact_size(vec2(w, 20.0), if close { Sense::click() } else { Sense::hover() });
@@ -322,7 +458,11 @@ pub fn tag(ui: &mut egui::Ui, icon: Icon, text: &str, color: Color32, close: boo
     if close {
         icons::paint(p, egui::Rect::from_center_size(egui::pos2(rect.right() - 12.0, rect.center().y), vec2(8.0, 8.0)), Icon::Close, color);
     }
-    close && r.on_hover_text("Remove").clicked()
+    match (close, tip) {
+        (false, Some(tip)) => drop(r.on_hover_ui(|ui| drop(ui.label(tip())))),
+        _ => return close && r.on_hover_text("Remove").clicked(),
+    }
+    false
 }
 
 /// The chips above the text: what the message will carry, each cleared by its x.
@@ -383,17 +523,26 @@ fn popover(ui: &mut egui::Ui, caps: &Caps, p: &mut Prio) {
 }
 
 /// The label above a message: its priority, and for burn-on-read its mark (with the time left once opened).
-pub fn post_labels(ui: &mut egui::Ui, p: &Post, burn: &Burn) {
+pub fn post_labels(ui: &mut egui::Ui, p: &Post, burn: &Burn, me: &str, st: &BurnState) {
     let prio = p.metadata.priority.unwrap_or_default();
     if prio.level == Level::Standard && matches!(burn, Burn::No) {
         return;
     }
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         if prio.level != Level::Standard {
             tag(ui, Icon::Alert, &prio.level.label().to_uppercase(), prio.level.color(), false);
         }
         match burn {
-            Burn::Mine => drop(tag(ui, Icon::Flame, "BURN ON READ", pal().error, false)),
+            Burn::Mine => {
+                tag(ui, Icon::Flame, "BURN ON READ", pal().error, false);
+                let wall = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(0));
+                let a = AuthorView::of_post(p, me, st.members.get(&p.channel_id).copied(), st.skew, wall);
+                tag_tip(ui, Icon::Eye, &a.read_text(), pal().muted, false, Some(&|| a.read_tip()));
+                if let (Some(text), Some(again)) = (a.left_text(), a.repaint_ms()) {
+                    tag_tip(ui, Icon::Flame, &text, pal().error, false, Some(&|| "When the message is deleted for everyone".into()));
+                    ui.ctx().request_repaint_after(std::time::Duration::from_millis(again));
+                }
+            }
             Burn::Open(ms) => {
                 tag(ui, Icon::Flame, &format!("BURN ON READ · {} LEFT", left_text(*ms)), pal().error, false);
                 ui.ctx().request_repaint_after(std::time::Duration::from_secs(1));
@@ -425,6 +574,49 @@ pub struct BurnState {
     pub burned: std::collections::HashSet<String>,
     /// The posts whose acknowledge / reveal / burn request is still out (a second click is ignored).
     pub act_busy: std::collections::HashMap<(String, &'static str), std::time::Instant>,
+    /// The author's view of my own burn-on-read posts: members per channel, when each channel was last asked, and the server's clock
+    /// minus this computer's (`skew_ms`; `None` until an answer carried it).
+    pub members: std::collections::HashMap<String, i64>,
+    pub asked: std::collections::HashMap<String, std::time::Instant>,
+    pub skew: Option<i64>,
+    /// The reading time the server is configured with (seconds), for a post that does not carry its own.
+    pub secs: u32,
+}
+
+/// Channels whose size is remembered for the author's view.
+const MEMBERS_MAX: usize = 200;
+/// A channel's size is asked again after this long.
+const MEMBERS_TTL: std::time::Duration = std::time::Duration::from_secs(300);
+
+impl BurnState {
+    /// True when the member count of `channel` should be asked now (once per `MEMBERS_TTL`); marks it asked.
+    pub fn ask_members(&mut self, channel: &str) -> bool {
+        let now = std::time::Instant::now();
+        if self.asked.get(channel).is_some_and(|t| now.duration_since(*t) < MEMBERS_TTL) {
+            return false;
+        }
+        if self.asked.len() >= MEMBERS_MAX {
+            self.asked.clear();
+            self.members.clear();
+        }
+        self.asked.insert(channel.to_string(), now);
+        true
+    }
+
+    /// An answer: the channel's size (0 = unknown) and the server's clock.
+    pub fn set_info(&mut self, channel: String, members: i64, server_now: Option<i64>) {
+        if members > 0 && self.asked.contains_key(&channel) {
+            self.members.insert(channel, members);
+        }
+        if let Some(n) = server_now {
+            self.note_server_time(n);
+        }
+    }
+
+    pub fn note_server_time(&mut self, server_now: i64) {
+        let wall = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(0));
+        self.skew = Some(skew_ms(server_now, wall));
+    }
 }
 
 #[cfg(test)]
@@ -603,5 +795,104 @@ mod tests {
         assert!(persistent.missing(&all).is_none() && persistent.missing(&Caps { persistent: false, ..all }).unwrap().contains("Persistent"));
         o.for_channel("b");
         assert!(!o.is_set() && o.channel == "b");
+    }
+
+    fn author_post(extra: serde_json::Value) -> Post {
+        let mut v = json!({"id": "p", "user_id": "me", "channel_id": "c", "message": "x", "type": "burn_on_read", "metadata": {}});
+        for (k, val) in extra.as_object().unwrap() {
+            v[k] = val.clone();
+        }
+        serde_json::from_value(v).unwrap()
+    }
+
+    #[test]
+    fn readers_are_validated_deduplicated_and_capped() {
+        let big: Vec<Value> = (0..10_000).map(|i| json!(format!("u{i}"))).collect();
+        assert_eq!(recipients(&Value::Array(big)).len(), MAX_RECIPIENTS);
+        assert_eq!(recipients(&json!(["a", "a", "b", 5, null, "../x", "", {"x": 1}])), vec!["a", "b"]);
+        assert!(recipients(&json!("a")).is_empty() && recipients(&json!(null)).is_empty());
+        let mut l = vec!["a".to_string()];
+        add_recipients(&mut l, &["a".into(), "b".into()]);
+        assert_eq!(l, ["a", "b"]);
+        let mut full: Vec<String> = (0..MAX_RECIPIENTS).map(|i| format!("u{i}")).collect();
+        add_recipients(&mut full, &["new".into()]);
+        assert_eq!(full.len(), MAX_RECIPIENTS, "live events cannot grow the list either");
+    }
+
+    #[test]
+    fn props_numbers_are_clamped() {
+        let b = BurnProps::from_json(&json!({"expire_at": i64::MAX, "read_duration": -5}));
+        assert_eq!(b, BurnProps { expire_at: MAX_TIME_MS, read_ms: 0 });
+        assert_eq!(BurnProps::from_json(&json!({"expire_at": -9, "read_duration": i64::MAX})), BurnProps { expire_at: 0, read_ms: MAX_READ_MS });
+        assert_eq!(BurnProps::from_json(&json!({"expire_at": "soon", "read_duration": 1.5})), BurnProps::default());
+        assert_eq!(BurnProps::from_json(&json!(7)), BurnProps::default());
+        let p = author_post(json!({"props": {"expire_at": 5000, "read_duration": 60000}, "metadata": {"recipients": ["a", 3, "b"]}}));
+        assert_eq!((p.burn, p.metadata.recipients), (BurnProps { expire_at: 5000, read_ms: 60000 }, vec!["a".to_string(), "b".into()]));
+    }
+
+    #[test]
+    fn spans_read_like_the_web_client() {
+        assert_eq!(span_text((6 * 86_400 + 18 * 3600 + 5) * 1000), "6d 18h");
+        assert_eq!(span_text((2 * 3600 + 5 * 60 + 9) * 1000), "2h 5m");
+        assert_eq!(span_text(272_000), "04:32");
+        assert_eq!(span_text(1), "00:01");
+        assert_eq!(span_text(-50), "00:00");
+    }
+
+    #[test]
+    fn the_author_sees_readers_and_the_right_countdown() {
+        let now = 1_000_000_000;
+        let skew = Some(5_000); // the server is 5 s ahead of this computer
+        let unread = author_post(json!({"props": {"expire_at": now + 5_000 + 90_000_000}, "metadata": {"recipients": ["a", "me", "b"]}}));
+        let v = AuthorView::of_post(&unread, "me", Some(4), skew, now);
+        assert_eq!((v.read, v.of, v.read_text()), (2, Some(3), "READ BY 2 OF 3".to_string()));
+        assert_eq!(v.left, Some(Left::Unread(90_000_000)), "the server clock, not this computer's, decides");
+        assert_eq!(v.left_text().unwrap(), "DELETES UNREAD IN 1D 1H");
+        assert_eq!(v.read_tip(), "Read by 2 of 3 recipients");
+        // everyone opened it: the author's own expire_at wins over the unread deadline
+        let all = author_post(json!({"props": {"expire_at": now * 2}, "metadata": {"expire_at": now + 5_000 + 272_000, "recipients": ["a"]}}));
+        let v = AuthorView::of_post(&all, "me", Some(2), skew, now);
+        assert_eq!((v.left, v.left_text().unwrap(), v.repaint_ms()), (Some(Left::Everyone(272_000)), "DELETES FOR EVERYONE IN 04:32".to_string(), Some(1000)));
+        let hours = author_post(json!({"metadata": {"expire_at": now + 5_000 + 7_500_000}}));
+        assert_eq!(AuthorView::of_post(&hours, "me", None, skew, now).left_text().unwrap(), "DELETES FOR EVERYONE IN 2H 5M", "both texts are upper case");
+        // no server clock yet: no countdown; no member count: no "of"; a stale count never shows fewer than who read it
+        let v = AuthorView::of_post(&unread, "me", None, None, now);
+        assert_eq!((v.of, v.left, v.read_text(), v.read_tip()), (None, None, "READ BY 2".to_string(), "Read by 2 recipients".to_string()));
+        assert_eq!(AuthorView::of_post(&unread, "me", Some(2), skew, now).of, Some(2));
+        assert_eq!(AuthorView::of_post(&unread, "me", Some(1), skew, now).of, None, "a one member channel has no recipients");
+        // hostile and past values
+        let past = author_post(json!({"props": {"expire_at": 1}}));
+        assert_eq!(AuthorView::of_post(&past, "me", None, skew, now).left, None);
+        let huge = author_post(json!({"props": {"expire_at": i64::MAX}}));
+        assert!(AuthorView::of_post(&huge, "me", None, Some(i64::MAX), i64::MAX).left.is_none(), "overflow never panics");
+        assert!(AuthorView::of_post(&huge, "me", None, skew, now).left.is_some());
+        assert_eq!(AuthorView::of_post(&author_post(json!({})), "me", None, skew, now).left, None);
+        assert_eq!(AuthorView::of_post(&unread, "me", None, skew, now).repaint_ms(), Some(60_000), "an hour text changes on the hour: never waits more than a minute");
+        let at = |ms: i64| AuthorView { read: 0, of: None, left: Some(Left::Unread(ms)) }.repaint_ms();
+        assert_eq!((at(272_400), at(7_500_000), at(3_600_000), at(1)), (Some(400), Some(60_000), Some(60_000), Some(100)));
+    }
+
+    #[test]
+    fn the_clock_skew_and_the_member_cache_are_bounded() {
+        assert_eq!(skew_ms(10_000, 4_000), 6_000);
+        assert_eq!(skew_ms(i64::MAX, 0), MAX_TIME_MS);
+        let mut st = BurnState::default();
+        assert!(st.ask_members("c") && !st.ask_members("c"), "asked once per interval");
+        st.set_info("c".into(), 5, Some(MAX_TIME_MS));
+        assert_eq!(st.members.get("c"), Some(&5));
+        assert!(st.skew.is_some());
+        st.set_info("other".into(), 9, None);
+        assert!(!st.members.contains_key("other"), "only channels that were asked");
+        for i in 0..MEMBERS_MAX + 5 {
+            st.ask_members(&format!("c{i}"));
+        }
+        assert!(st.asked.len() <= MEMBERS_MAX);
+    }
+
+    #[test]
+    fn a_reader_is_told_the_posts_own_time_first() {
+        assert!(sealed_text(60_000, 600).contains("1m"));
+        assert!(sealed_text(0, 600).contains("10m"));
+        assert!(!sealed_text(0, 0).contains("10m"));
     }
 }

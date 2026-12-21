@@ -4,6 +4,7 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+- **Burn-on-read, the author's view (spec 071)**: your own burn-on-read message shows who has read it (`READ BY 1 OF 3`, live), the two server-side timers (`DELETES UNREAD IN 6D 17H`, then `DELETES FOR EVERYONE IN 04:32`) and **Delete for everyone**. Readers are told this post's own reading time. Spec 071 corrected: the author can delete at any time. Untested against a live server.
 - **Windows and Linux build work (spec 072, phase 0)**: CI now tests, lints and builds on macOS, Windows and Linux. Downloaded files get the Mark-of-the-Web on Windows. The app no longer depends on the macOS link-handler crate elsewhere. Video stays off outside macOS until it has a sandbox. Nothing has been run on Windows or Linux yet.
 - **Checks before commit and push**: `tools/check.sh` (clippy with warnings as errors, and all tests, in parallel) runs from the pre-commit hook (when code changed) and the pre-push hook, as CI does.
 - **Docs**: README rewritten (logo, CI and release badges, where to get matterless, measured statistics from the new `tools/stats.sh`, platforms, roadmap); `docs/help.md` has a table of contents, grouped sections, and its duplicated team rail and video player text merged.

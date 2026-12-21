@@ -27,8 +27,8 @@ pub const MAIN: &str = "c-engineering";
 pub const ROOT: &str = "p-thread";
 const CHART: &str = "f-chart";
 
-pub const SCENES: [&str; 51] = [
-    "rowmenu", "dmmenu", "catmenu", "catmenu2", "main", "rich", "rich2", "rich3", "settings", "saved", "admin", "thread", "switcher", "picker", "splash", "login", "dm", "dm2", "priority", "priority2", "about", "confirm", "archive", "leavechan", "create", "browse", "archived", "details", "card", "myprofile", "status", "notif", "search", "files", "threads", "pinned", "jointeam", "leaveteam", "link", "catnew", "confirmread", "plusmenu", "addmenu", "createtaken", "createcat", "teammenu", "createteam", "inviteteam", "teamsettings", "teamaccess", "teammembers",
+pub const SCENES: [&str; 52] = [
+    "rowmenu", "dmmenu", "catmenu", "catmenu2", "main", "rich", "rich2", "rich3", "settings", "saved", "admin", "thread", "switcher", "picker", "splash", "login", "dm", "dm2", "priority", "priority2", "confirmburn", "about", "confirm", "archive", "leavechan", "create", "browse", "archived", "details", "card", "myprofile", "status", "notif", "search", "files", "threads", "pinned", "jointeam", "leaveteam", "link", "catnew", "confirmread", "plusmenu", "addmenu", "createtaken", "createcat", "teammenu", "createteam", "inviteteam", "teamsettings", "teamaccess", "teammembers",
 ];
 
 /// What `MATTERLESS_SCREENSHOT*` asked for.
@@ -246,6 +246,14 @@ impl crate::App {
                 if let Some(p) = self.posts.iter_mut().find(|p| p.id == "q-4") {
                     p.message = "The vault passphrase is on the sticky note, bottom drawer.".into();
                 }
+                // the author's view: the channel has 4 members, the server clock agrees with this one, and the deadlines are relative to now
+                let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(0));
+                (self.burn.skew, self.burn.members, self.burn.asked) = (Some(0), [(MAIN.to_string(), 4)].into(), [(MAIN.to_string(), std::time::Instant::now())].into());
+                for (id, unread, all) in [("q-6", (6 * 24 + 18) * 3_600_000, 0), ("q-7", 0, 4 * 60_000 + 32_000)] {
+                    if let Some(p) = self.posts.iter_mut().find(|p| p.id == id) {
+                        (p.burn.expire_at, p.metadata.expire_at) = (if unread > 0 { now + unread } else { 0 }, if all > 0 { now + all } else { 0 });
+                    }
+                }
             }
             ("priority", Some(0)) => {
                 self.send.opts = crate::priority::SendOpts { channel: MAIN.into(), prio: crate::priority::Prio { level: crate::priority::Level::Urgent, ack: true, persistent: true }, burn: true };
@@ -271,6 +279,7 @@ impl crate::App {
         let ann = person("ann", "Ann", "Archer");
         match (scene, answer) {
             ("about", false) => self.about = true,
+            ("confirmburn", false) => self.confirm_delete = Some("q-6".into()),
             ("confirm", false) => self.confirm_delete = self.posts.iter().find(|p| !p.message.is_empty()).map(|p| p.id.clone()),
             ("archive", false) => self.ask_leave("c-design".into(), "design".into(), false, true),
             ("leavechan", false) => self.ask_leave("c-design".into(), "design".into(), true, false),
@@ -497,7 +506,8 @@ fn priority_posts() -> Vec<Post> {
         post("q-3", c, "cy", -20, "", json!({"type": "burn_on_read"})),
         post("q-4", c, "dee", -15, "The vault passphrase is on the sticky note, bottom drawer.", json!({"type": "burn_on_read"})),
         post("q-5", c, "tj", -10, "Please confirm you saw the maintenance window.", json!({"metadata": {"priority": {"priority": "", "requested_ack": true}, "acknowledgements": [{"user_id": uid("eli"), "post_id": "q-5"}]}})),
-        post("q-6", c, "tj", -5, "My own burn-on-read message.", json!({"type": "burn_on_read"})),
+        post("q-6", c, "tj", -5, "My own burn-on-read message.", json!({"type": "burn_on_read", "metadata": {"recipients": [uid("ann")]}})),
+        post("q-7", c, "tj", -3, "Everyone has opened this one.", json!({"type": "burn_on_read", "metadata": {"recipients": [uid("ann"), uid("bob"), uid("cy")]}})),
     ];
     v.into_iter().map(|p| serde_json::from_value(p).unwrap()).collect()
 }
@@ -557,7 +567,7 @@ pub fn events(scene: &str) -> Vec<Evt> {
         Evt::Picture(Key::Picture(CHART.into()), Some(chart())),
         Evt::Picture(Key::TeamIcon("t-america".into(), 1), Some(team_icon())),
         // the "rich" scenes end the channel at the first posts, so the code, table, card and picture are in view instead of scrolled away
-        Evt::Posts(MAIN.into(), if scene == "priority2" { priority_posts() } else { posts().into_iter().take(match scene { "rich" => 8, "rich2" => 10, "rich3" => 14, _ => usize::MAX }).collect() }),
+        Evt::Posts(MAIN.into(), if matches!(scene, "priority2" | "confirmburn") { priority_posts() } else { posts().into_iter().take(match scene { "rich" => 8, "rich2" => 10, "rich3" => 14, _ => usize::MAX }).collect() }),
     ]
 }
 
