@@ -58,5 +58,5 @@ if command -v bd >/dev/null 2>&1; then
 fi
 # --- END BEADS INTEGRATION v1.3.4 ---
 
-# --- matterless: lint before pushing (tools/lint.sh; not part of the beads section above) ---
-if [ -x tools/lint.sh ]; then tools/lint.sh || exit 1; fi
+# --- matterless: lint and test before pushing (tools/check.sh; not part of the beads section above) ---
+if [ -x tools/check.sh ]; then tools/check.sh || exit 1; fi
