@@ -1,0 +1,243 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 TJ Downes
+
+//! The update check in the app (spec 072, phase 2a/2b): when to run it, what to do with the answer, the banner and the About lines.
+//! "Download" opens the file's address in the browser; installing it is the next task (spec 072, phase 2c).
+
+use super::*;
+use update_core::Offer;
+
+/// What the banner or About asked for.
+enum Act {
+    Whats,
+    Download,
+    Later,
+    Skip,
+}
+
+impl App {
+    /// Before every frame: start the automatic check when it is due and ask egui to wake up for the next one (one timer, no polling).
+    /// shortcut: `Instant` does not count the time a laptop sleeps, so after a sleep the next check is late by that long.
+    pub(crate) fn update_tick(&mut self, ctx: &egui::Context) {
+        let Some(at) = self.update.next_at else { return };
+        if self.demo.is_some() || self.settings.no_update_check || !self.update.active {
+            return;
+        }
+        let now = std::time::Instant::now();
+        if now >= at && !self.update.checking {
+            self.update.checking = true;
+            self.update.next_at = Some(now + std::time::Duration::from_secs(update::INTERVAL));
+            worker::check_for_updates(&self.events, false);
+        } else if now < at {
+            ctx.request_repaint_after(at - now);
+        }
+    }
+
+    /// The "Check for updates" button of About.
+    pub(crate) fn start_update_check(&mut self) {
+        if self.update.checking {
+            return;
+        }
+        self.update.line = if self.demo.is_some() {
+            "Demo mode: no network.".into()
+        } else if !self.update.active {
+            "Update checks are not set up in this build (no update key).".into()
+        } else {
+            self.update.checking = true;
+            self.update.manual = true;
+            worker::check_for_updates(&self.events, true);
+            "Checking…".into()
+        };
+    }
+
+    /// The check ended. A failure of an automatic check is silent (it is tried again in an hour); a manual one ends in one clear line.
+    pub(crate) fn on_update(&mut self, manual: bool, result: Result<Option<Offer>, String>) {
+        let manual = manual || std::mem::take(&mut self.update.manual);
+        let u = &mut self.update;
+        u.checking = false;
+        let wait = |secs: u64| Some(std::time::Instant::now() + std::time::Duration::from_secs(secs));
+        match result {
+            Ok(mut found) => {
+                (u.last_check, u.next_at) = (update::now(), wait(update::INTERVAL));
+                if let Some(o) = &found {
+                    if manual {
+                        u.skipped.clear(); // asking for it by hand shows it again
+                        u.dismissed = false;
+                    } else if o.version == u.skipped {
+                        found = None;
+                    }
+                }
+                u.line = found.as_ref().map_or("You have the newest version.".into(), |o| format!("matterless {} is available.", o.version));
+                u.dismissed = u.dismissed && found.as_ref().map(|o| &o.version) == u.found.as_ref().map(|o| &o.version); // a newer find shows again
+                u.found = found;
+                self.save_update_prefs();
+            }
+            Err(e) => {
+                u.next_at = wait(update::RETRY);
+                if manual {
+                    u.line = update::failure_line(&e);
+                }
+            }
+        }
+    }
+
+    /// `last_check` and the skipped version go to the config file: through the app's own state when signed in, and as a change of the
+    /// file's two fields when signed out (the app's state then has no server, which must not replace the saved one).
+    fn save_update_prefs(&mut self) {
+        let saved = if self.server.is_empty() {
+            let mut c = Config::load();
+            (c.last_check, c.skipped_version) = (self.update.last_check, self.update.skipped.clone());
+            c.save()
+        } else {
+            self.config(&self.server).save()
+        };
+        if let Err(e) = saved {
+            eprintln!("matterless: {e}"); // not worth a status line: the check just runs again next time
+        }
+    }
+
+    fn do_update_act(&mut self, ctx: &egui::Context, act: Act) {
+        let Some(o) = self.update.found.clone() else { return };
+        match act {
+            Act::Whats => ctx.open_url(egui::OpenUrl::new_tab(update::release_page(&o.version))),
+            Act::Download => ctx.open_url(egui::OpenUrl::new_tab(update::download_page(&o))),
+            Act::Later => self.update.dismissed = true,
+            Act::Skip => {
+                self.update.skipped = o.version;
+                self.update.found = None;
+                self.save_update_prefs();
+            }
+        }
+    }
+
+    /// The quiet bar under the title: the newest version, what's new, download, later, skip. No animation, no repaint of its own.
+    pub(crate) fn update_banner(&mut self, ui: &mut egui::Ui) {
+        let Some(o) = self.update.found.as_ref().filter(|_| !self.update.dismissed && !self.settings.no_update_check) else { return };
+        let mut act = None;
+        let p = pal();
+        egui::Panel::top("update").exact_size(44.0).resizable(false).frame(egui::Frame::new().fill(p.panel.lerp_to_gamma(p.accent, 0.14)).stroke(Stroke::new(1.0, p.panel.lerp_to_gamma(p.accent, 0.5))).inner_margin(egui::Margin::symmetric(12, 0))).show(ui, |ui| {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if crate::kit::primary(ui, "Download", true) {
+                    act = Some(Act::Download);
+                }
+                if ui.link(RichText::new("Skip this version").color(p.muted)).clicked() {
+                    act = Some(Act::Skip);
+                }
+                if ui.link(RichText::new("Later").color(p.muted)).clicked() {
+                    act = Some(Act::Later);
+                }
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    let r = ui.add(egui::Label::new(RichText::new(format!("matterless {} is available", o.version)).size(13.0).strong().color(p.text)).truncate());
+                    a11y::live(&r, ui.ctx(), egui::accesskit::Live::Polite);
+                    let link = ui.link(RichText::new("What's new").color(p.accent));
+                    // the tooltip text is built only while it is shown (the notes can be long)
+                    if link.on_hover_ui(|ui| {
+                        for l in o.notes.lines().map(|l| clean_to(l, 120)).filter(|l| !l.is_empty()).take(6) {
+                            ui.label(l);
+                        }
+                    }).clicked() {
+                        act = Some(Act::Whats);
+                    }
+                });
+            });
+        });
+        if let Some(a) = act {
+            self.do_update_act(ui.ctx(), a);
+        }
+    }
+
+    /// The update lines of About; true when "Check for updates" was pressed.
+    pub(crate) fn about_update_ui(&self, ui: &mut egui::Ui) -> bool {
+        let u = &self.update;
+        let mut check = false;
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            ui.label(crate::kit::caption("Updates"));
+            let shown = if !u.active { "off in this build (no update key)".to_string() } else if self.settings.no_update_check { "off (Settings > Advanced)".to_string() } else { format!("last checked {}", update::age(u.last_check, update::now())) };
+            ui.label(RichText::new(shown).size(12.5).color(pal().body));
+        });
+        ui.horizontal(|ui| {
+            check = crate::kit::secondary(ui, "Check for updates", !u.checking);
+            if !u.line.is_empty() {
+                ui.label(RichText::new(&u.line).size(12.5).color(pal().body));
+            }
+        });
+        check
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn offer(v: &str) -> Offer {
+        let (os, arch) = update::system();
+        let asset = update_core::Asset { os: os.into(), arch: arch.into(), kind: "dmg".into(), url: format!("https://github.com/tjdownes/matterless/releases/download/v{v}/m.dmg"), sha256: "ab".repeat(32), size: 3 };
+        Offer { version: v.into(), notes: "Fixes".into(), asset }
+    }
+
+    fn app() -> App {
+        App::new(egui::Context::default(), extlink::Inbox::default(), Some(demo::Run::for_scene("main")))
+    }
+
+    #[test]
+    fn a_found_version_shows_until_skipped_and_a_skip_survives_an_automatic_check() {
+        let mut a = app();
+        a.on_update(false, Ok(Some(offer("0.9.0"))));
+        assert_eq!(a.update.found.as_ref().map(|o| o.version.as_str()), Some("0.9.0"));
+        assert!(a.update.last_check > 0 && a.update.next_at.is_some() && !a.update.checking);
+        a.do_update_act(&egui::Context::default(), Act::Skip);
+        assert!(a.update.found.is_none() && a.update.skipped == "0.9.0");
+        a.on_update(false, Ok(Some(offer("0.9.0")))); // the same version again: still skipped
+        assert!(a.update.found.is_none());
+        a.on_update(false, Ok(Some(offer("0.9.1")))); // a newer one is not
+        assert!(a.update.found.is_some());
+        a.update.skipped = "0.9.1".into();
+        a.on_update(true, Ok(Some(offer("0.9.1")))); // asking by hand shows it and forgets the skip
+        assert!(a.update.found.is_some() && a.update.skipped.is_empty());
+        a.on_update(false, Ok(None)); // up to date now (installed by hand)
+        assert!(a.update.found.is_none());
+    }
+
+    #[test]
+    fn later_hides_until_a_newer_version_turns_up() {
+        let mut a = app();
+        a.on_update(false, Ok(Some(offer("0.9.0"))));
+        a.do_update_act(&egui::Context::default(), Act::Later);
+        assert!(a.update.dismissed);
+        a.on_update(false, Ok(Some(offer("0.9.0"))));
+        assert!(a.update.dismissed, "the same version stays dismissed");
+        a.on_update(false, Ok(Some(offer("0.9.2"))));
+        assert!(!a.update.dismissed);
+    }
+
+    #[test]
+    fn a_failed_automatic_check_is_silent_and_a_manual_one_says_why() {
+        let mut a = app();
+        a.on_update(false, Err("the update server answered 503".into()));
+        assert!(a.update.line.is_empty() && a.update.last_check == 0 && a.update.next_at.is_some());
+        a.update.manual = true;
+        a.on_update(false, Err("the update server answered 503".into()));
+        assert_eq!(a.update.line, "Could not check for updates: the update server answered 503");
+        assert_eq!(a.update.last_check, 0, "a failure is not a check");
+    }
+
+    #[test]
+    fn no_check_runs_in_demo_mode_or_with_the_placeholder_key() {
+        let mut a = app();
+        a.start_update_check();
+        assert!(!a.update.checking && a.update.line.contains("Demo"));
+        a.update.next_at = Some(std::time::Instant::now() - std::time::Duration::from_secs(5));
+        a.update_tick(&egui::Context::default());
+        assert!(!a.update.checking);
+    }
+
+    #[test]
+    fn the_update_events_pass_the_gate_signed_out() {
+        let mut a = app();
+        assert!(!a.logged_in);
+        a.events.send(Evt::Update { manual: true, result: Ok(Some(offer("0.9.0"))) });
+        a.drain();
+        assert!(a.update.found.is_some());
+    }
+}
