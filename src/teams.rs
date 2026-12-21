@@ -165,6 +165,9 @@ pub fn join_error(e: &str) -> String {
     }
 }
 
+/// Longest invite text read (an emailed link with a long team name is several hundred characters).
+pub const INVITE_MAX: usize = 1000;
+
 /// What an invite link or code holds: the team's invite id, or the token of an emailed invitation.
 #[derive(Clone, Debug, PartialEq)]
 pub enum InviteCode {
@@ -174,14 +177,19 @@ pub enum InviteCode {
 
 /// Reads what was typed or pasted: a bare code, or `{server}/signup_user_complete/?id=..` (a team's link) or `?..&t=..` (an emailed one).
 /// A link must be for the connected server (scheme, host, port, no login, the server's own path); anything else is `None`, so no other
-/// address is ever read, let alone opened. Tokens are 64 characters; every other code is an invite id.
+/// address is ever read, let alone opened. In a link `id` is an invite id and `t` a token; a bare code is a token when it has 64
+/// characters, else an invite id.
 pub fn parse_invite(server: &str, text: &str) -> Option<InviteCode> {
     let text = text.trim();
-    let code = |c: &str| (c.len() <= 64 && !c.is_empty() && c.bytes().all(|b| b.is_ascii_alphanumeric())).then(|| if c.len() == 64 { InviteCode::Token(c.into()) } else { InviteCode::Id(c.into()) });
+    let code = |c: &str| (c.len() <= 64 && !c.is_empty() && c.bytes().all(|b| b.is_ascii_alphanumeric())).then(|| c.to_string());
     if !text.contains(['/', ':', '?']) {
-        return code(text);
+        return code(text).map(|c| if c.len() == 64 { InviteCode::Token(c) } else { InviteCode::Id(c) });
     }
-    let (s, u) = (url::Url::parse(server).ok()?, url::Url::parse(text.get(..300.min(text.len()))?).ok()?);
+    // an emailed link carries the team name as escaped JSON before the token: long, but never cut (a cut token would be a wrong code)
+    if text.len() > INVITE_MAX {
+        return None;
+    }
+    let (s, u) = (url::Url::parse(server).ok()?, url::Url::parse(text).ok()?);
     let ok = matches!(s.scheme(), "http" | "https")
         && u.scheme() == s.scheme()
         && u.host().is_some()
@@ -191,7 +199,7 @@ pub fn parse_invite(server: &str, text: &str) -> Option<InviteCode> {
         && u.password().is_none()
         && u.path().trim_end_matches('/') == format!("{}/signup_user_complete", s.path().trim_end_matches('/'));
     let find = |k: &str| u.query_pairs().find(|(n, _)| n == k).and_then(|(_, v)| code(&v));
-    ok.then(|| find("id").or_else(|| find("t"))).flatten()
+    ok.then(|| find("id").map(InviteCode::Id).or_else(|| find("t").map(InviteCode::Token))).flatten()
 }
 
 /// The path (with its one query parameter) that joins a team by invite.
@@ -204,9 +212,12 @@ pub fn invite_path(c: &InviteCode) -> String {
 
 /// What to tell when an invite did not work.
 pub fn invite_join_error(e: &str) -> String {
+    // the server answers 400 for several reasons (bad or expired link, email domain, wrong invitation, member limit): only its own words tell them apart
+    let l = e.to_lowercase();
     match e.split(|c: char| !c.is_ascii_digit()).next().unwrap_or("") {
-        "400" | "404" => "That invite link or code is not valid, or it has expired. Ask for a new one.".into(),
-        "403" => "You may not join this team with that link (it can be limited to some email domains, or to invited people).".into(),
+        "404" => "That invite link or code is not valid. Ask for a new one.".into(),
+        "400" if l.contains("invalid") || l.contains("expired") => "That invite link or code is not valid, or it has expired. Ask for a new one.".into(),
+        "403" => "The server does not let you join this team with that link (for example the team is managed by a group, guests cannot use team links, or an access policy denies you).".into(),
         _ => clean_to(&format!("Could not join the team: {e}"), 240),
     }
 }
@@ -578,7 +589,7 @@ impl App {
                         }
                     }
                 }
-                let r = crate::kit::Field::new("Invite link or code", &mut d.code).max(300).hint("Paste an invite link or code").enabled(!d.busy).show(ui);
+                let r = crate::kit::Field::new("Invite link or code", &mut d.code).max(INVITE_MAX).hint("Paste an invite link or code").enabled(!d.busy).show(ui);
                 let parsed = parse_invite(&self.server, &d.code);
                 if !d.code.trim().is_empty() && parsed.is_none() {
                     crate::kit::banner(ui, crate::kit::Tone::Warn, "That is not an invite link for this server, or not a valid code.");
@@ -775,7 +786,11 @@ mod tests {
             assert_eq!(parse_invite(SRV, bad), None, "{bad}");
         }
         assert_eq!(parse_invite(SRV, &"a".repeat(65)), None);
-        assert_eq!(parse_invite(SRV, &format!("https://chat.example.com/signup_user_complete/?id={}", "a".repeat(400))), None);
+        assert_eq!(parse_invite(SRV, &format!("https://chat.example.com/signup_user_complete/?id={}", "a".repeat(INVITE_MAX))), None);
+        let long = format!("https://chat.example.com/signup_user_complete/?d=%7B%22name%22%3A%22{}%22%7D&t={TOK}", "x".repeat(600));
+        assert_eq!(parse_invite(SRV, &long), Some(InviteCode::Token(TOK.into())));
+        assert_eq!(parse_invite(SRV, &format!("https://chat.example.com/signup_user_complete/?id={TOK}")), id(TOK));
+        assert_eq!(parse_invite(SRV, "https://chat.example.com/signup_user_complete/?t=abc"), Some(InviteCode::Token("abc".into())));
     }
 
     #[test]
@@ -787,8 +802,9 @@ mod tests {
     #[test]
     fn a_failed_invite_says_why() {
         assert!(invite_join_error("400 Bad Request: invalid or expired token").contains("expired"));
+        assert!(invite_join_error("400 Bad Request: email domain not allowed").starts_with("Could not join the team: 400"));
         assert!(invite_join_error("404 Not Found: x").contains("not valid"));
-        assert!(invite_join_error("403 Forbidden: domain").contains("may not join"));
+        assert!(invite_join_error("403 Forbidden: domain").contains("does not let you"));
         assert!(invite_join_error("500: boom\n").starts_with("Could not join the team: 500"));
     }
 
