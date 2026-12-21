@@ -544,6 +544,8 @@ struct App {
     recent_dirty: bool,
     /// Fingerprint of the draft texts at the last `sync_drafts` (None: sync on the next call).
     drafts_fp: Option<u64>,
+    /// The sidebar's Drafts entry is unfolded (this session only).
+    drafts_open: bool,
     recent_saved_at: f64,
     /// Settings changed by a live preference event and not yet written, and when the last such write went (see `flush_prefs`).
     prefs_dirty: bool,
@@ -928,6 +930,7 @@ impl App {
             recent_loaded: false,
             recent_dirty: false,
             drafts_fp: None,
+            drafts_open: false,
             recent_saved_at: -100.0,
             prefs_dirty: false,
             prefs_saved_at: -100.0,

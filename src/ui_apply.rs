@@ -247,6 +247,7 @@ impl App {
         if let Some((i, a)) = fa.team_menu_act.take() {
             self.team_act(i, a);
         }
+        self.apply_entries(fa);
         if let Some(id) = fa.pick_channel.take() {
             self.open_channel(id);
         }
