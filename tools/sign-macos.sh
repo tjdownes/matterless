@@ -94,6 +94,10 @@ else
   skip "notarization: needs a signed app and NOTARY_KEY_PATH, NOTARY_KEY_ID, NOTARY_ISSUER_ID"
 fi
 
-(cd "$OUT" && shasum -a 256 "$(basename "$DMG")" > SHA256SUMS)
+# SHA256SUMS covers the dmg, the source offer and (made by the release workflow) the source tarball of the bundled libraries.
+set -- "$(basename "$DMG")" SOURCE-OFFER.md
+for f in "$OUT"/matterless-*-third-party-sources.tar; do [ -f "$f" ] && set -- "$@" "$(basename "$f")"; done
+[ "$#" -gt 2 ] || skip "the source tarball of the bundled libraries is missing (tools/ffmpeg-notices.sh --fetch-sources)"
+(cd "$OUT" && shasum -a 256 "$@" > SHA256SUMS)
 echo "Built $DMG ($(du -h "$DMG" | awk '{print $1}')); checksum in $OUT/SHA256SUMS"
 [ -z "$skipped" ] || printf 'DRY RUN: this dmg is NOT fit to publish. Skipped:%s\n' "$skipped"
