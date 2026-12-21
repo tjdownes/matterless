@@ -37,7 +37,7 @@ Companion to `spec.md`; same format as `specs/060-admin-console/parity-matrix.md
 | "Add Channels" row at the end of Channels | list | built in feat/left-panel-create (was: missing) | | | P2 | `.7` |
 | "Invite Members" row at the end of Direct messages | list | missing (drawn with `.10`, when invite works) | | | P2 | `.7`, `.10` |
 | Find channel box / Jump to (Cmd+K): recent first; channels, DMs, Threads, people | sidebar top | have (people without a DM, max 5; plus a "Create a direct message..." row when nothing matches) | `POST /users/search`, `GET /teams/{t}/channels/search` | | | spec 023/018 |
-| Filter by unread (toggle, Cmd+Shift+U): hides all but unread and the open channel | icon left of Find | missing (an *Unreads* section exists) | client side | | P2 | `.9` |
+| Filter by unread (toggle, Cmd+Shift+U): hides all but unread and the open channel | icon left of Find | built in feat/unread-filter (was: missing; the *Unreads* section already existed) | client side | | P2 | built in feat/unread-filter |
 | Threads entry | top of list | have | `/users/{u}/teams/{t}/threads` | | | 035, mtl-2no |
 | Drafts entry (count) | top of list (appears when drafts exist) | partial (draft dot on rows; no list) | `GET /users/{u}/teams/{t}/drafts` | | P3 | `.15`, mtl-eie |
 | Saved messages / Recent mentions (icons in the top bar) | top bar | have saved / missing mentions | `GET /users/{u}/posts/flagged`, `POST /teams/{t}/posts/search` | | P3 | `.15`, mtl-i46 |
@@ -156,7 +156,7 @@ Seen: Set custom status; Online (tick), Away, Do not disturb (submenu, "Disables
 | Cmd+K | Find channels | have |
 | Cmd+Shift+K | Open the Direct Messages dialog (tooltip on the DM "+") | missing, `.2`/`.13` |
 | Cmd+Shift+L | Browse channels | have |
-| Cmd+Shift+U | Filter by unread (tooltip on the filter icon) | missing, `.9`/`.13` |
+| Cmd+Shift+U | Filter by unread (tooltip on the filter icon) | built in feat/unread-filter (`.9`; the rest of `.13` is open) |
 | Alt+Up / Alt+Down | previous / next channel | have |
 | Alt+Shift+Up / Down | previous / next unread channel | have |
 | Cmd+Shift+A (settings in older versions), Cmd+Shift+M (recent mentions), Cmd+Shift+E (emoji picker), Cmd+/ (shortcut list) | docs, not verified on this server | partial: Cmd+/ and Cmd+, exist; decide in `.13` |

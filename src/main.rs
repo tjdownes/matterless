@@ -375,6 +375,8 @@ struct App {
     draft: String,
     status: String,
     switcher: Option<Switcher>,
+    /// "Filter by unread" (Cmd+Shift+U): the sidebar lists only unread channels and the open one. This session only, like the web app.
+    unread_only: bool,
     /// channel id -> (unread messages, mentions)
     unread: HashMap<String, (i64, i64)>,
     stay: bool,
@@ -834,6 +836,7 @@ impl App {
             draft: String::new(),
             status: String::new(),
             switcher: None,
+            unread_only: false,
             unread: HashMap::new(),
             stay: cfg.stay_signed_in && store::storage() != store::Storage::Off, // never record a "stay signed in" that nothing will honour
             busy: false,
@@ -3162,6 +3165,13 @@ mod tests {
         assert!(!shown(&app) && app.dm_hidden(&dm), "closed: gone from the list (and from the categories' rows, which use the same test)");
         app.reopen_conversation(&dm.id);
         assert!(shown(&app));
+        // "Filter by unread": the quiet DM goes, the open and the unread channels stay; off again, it is back
+        app.unread_only = true;
+        assert!(!shown(&app) && app.row_hidden(&dm));
+        let kept = app.sidebar_lists().iter().flatten().map(|(_, c)| c.id.clone()).collect::<Vec<_>>();
+        assert!(kept.iter().all(|id| app.unread.contains_key(id) || app.current.as_deref() == Some(id.as_str())));
+        app.unread_only = false;
+        assert!(shown(&app));
         // a message in a closed conversation asks for the reopen once
         app.close_conversation(&dm.id);
         let key = dm.name.split("__").nth(1).unwrap().to_string();
@@ -3186,14 +3196,14 @@ mod tests {
                 ctx.run_ui(input, |ui| app.main_ui(ui)).textures_delta.clear(); // egui panics if a TexturesDelta is dropped unhandled
             }
             assert!(app.logged_in && app.current.as_deref() == Some(demo::MAIN) && app.posts.len() >= 35, "the demo session did not come up");
-            let (entry, rects): (f32, [egui::Rect; 4]) = ctx.data(|d| d.get_temp(icons::geom_id())).expect("the row was drawn");
+            let (entry, rects): (f32, [egui::Rect; icons::TOPS.len()]) = ctx.data(|d| d.get_temp(icons::geom_id())).expect("the row was drawn");
             let side = 64.0; // the team rail's width: the sidebar starts there
             assert!(entry >= SIDEBAR_HEAD, "the cursor is {entry}, above the header's divider at {SIDEBAR_HEAD}");
             for (i, r) in rects.iter().enumerate() {
                 assert!(r.top() >= SIDEBAR_HEAD + 8.0, "button {i} (top {}) is closer than 8 pt to the divider at {SIDEBAR_HEAD}", r.top());
                 assert!(r.right() <= side + 260.0 - 8.0, "button {i} runs past the sidebar's right margin");
             }
-            let (l, r) = (rects[0].left() - side, side + 260.0 - rects[3].right());
+            let (l, r) = (rects[0].left() - side, side + 260.0 - rects[icons::TOPS.len() - 1].right());
             assert!((l - r).abs() <= 1.0, "the icon group is not centred in the sidebar: left margin {l}, right margin {r}");
         }
     }

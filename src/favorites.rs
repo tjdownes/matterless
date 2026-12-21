@@ -26,6 +26,11 @@ pub fn section_of(kind: &str, favorite: bool, unread: bool) -> Section {
     }
 }
 
+/// "Filter by unread" keeps a channel that is unread or open.
+pub fn filter_keeps(unread: bool, current: bool) -> bool {
+    unread || current
+}
+
 /// Whether a new message may raise the unread mark: a muted channel only does for a mention.
 pub fn counts_unread(muted: bool, mentioned: bool) -> bool {
     !muted || mentioned
@@ -188,6 +193,12 @@ mod tests {
 
     fn member(id: &str, props: &str) -> Member {
         serde_json::from_str(&format!(r#"{{"channel_id":"{id}","msg_count":0,"mention_count":0,"notify_props":{props}}}"#)).unwrap()
+    }
+
+    #[test]
+    fn the_unread_filter_keeps_unread_and_the_open_channel() {
+        assert!(filter_keeps(true, false) && filter_keeps(false, true) && filter_keeps(true, true));
+        assert!(!filter_keeps(false, false));
     }
 
     #[test]

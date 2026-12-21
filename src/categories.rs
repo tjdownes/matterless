@@ -723,7 +723,7 @@ impl App {
             .zip(&self.cats.list)
             .map(|(m, cat)| {
                 // closed conversations and the "Show N" limit apply here too
-                let mut rows: crate::sidebar::Rows = m.into_iter().filter(|&i| !self.dm_hidden(&self.channels[i])).map(|i| (labels[i].clone(), &self.channels[i])).collect();
+                let mut rows: crate::sidebar::Rows = m.into_iter().filter(|&i| !self.row_hidden(&self.channels[i])).map(|i| (labels[i].clone(), &self.channels[i])).collect();
                 if cat.kind == Kind::Direct {
                     crate::rowmenu::limit_recent(&mut rows, shown, keep);
                 }
@@ -898,8 +898,15 @@ impl App {
     /// The sidebar list while categories are in use: a header per category (click to fold, right-click for sorting and more), its channels below.
     pub fn cats_sidebar(&self, ui: &mut egui::Ui, acts: &mut SideActs) {
         let rows = self.cat_rows();
+        if self.unread_only && rows.iter().all(Vec::is_empty) {
+            ui.add_space(10.0);
+            ui.label(RichText::new("  No unread channels").size(12.0).color(pal().muted));
+        }
         let names: Vec<(&str, &str, Kind)> = self.cats.list.iter().map(|c| (c.id.as_str(), c.name.as_str(), c.kind)).collect();
         for (i, (cat, list)) in self.cats.list.iter().zip(&rows).enumerate() {
+            if self.unread_only && list.is_empty() {
+                continue;
+            }
             let title = if cat.muted { format!("{} (muted)", cat.name) } else { cat.name.clone() };
             let (r, open_t, plus, more) = cat_header_plus(ui, &title, cat.collapsed, 0, (cat.kind == Kind::Direct).then_some(DM_PLUS), !self.menus_blocked());
             acts.open_dm |= plus;
@@ -959,7 +966,7 @@ impl App {
             }
             let current = self.current.as_deref();
             fold_list(ui, run_id, open_t, list, |(_, c)| self.unread.contains_key(&c.id) || current == Some(&c.id), |(_, c)| &c.id, |ui, (label, c)| self.chan_row(ui, label, c, Some((cat.id.as_str(), names.as_slice())), acts));
-            if cat.kind == Kind::Channels && !cat.collapsed {
+            if cat.kind == Kind::Channels && !cat.collapsed && !self.unread_only {
                 self.add_channels_row(ui, acts);
             }
         }

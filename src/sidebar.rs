@@ -198,7 +198,7 @@ impl App {
     pub(crate) fn sidebar_lists(&self) -> [Rows<'_>; 4] {
         let mut lists: [Rows<'_>; 4] = Default::default();
         for c in &self.channels {
-            if self.dm_hidden(c) {
+            if self.row_hidden(c) {
                 continue;
             }
             let at = match favorites::section_of(&c.kind, self.fav.favs.contains(&c.id), !self.settings.ungroup_unreads && self.unread.contains_key(&c.id)) {

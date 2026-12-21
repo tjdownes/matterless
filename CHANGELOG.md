@@ -4,6 +4,8 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+- **Filter by unread (spec 069, `mtl-yab0.9`)**: a funnel button left of Jump to in the sidebar (and Cmd+Shift+U / Ctrl+Shift+U) lists only unread channels and the open one, in both the app's own sections and the server categories; empty sections and the Add Channels row are hidden, and a note shows when nothing is unread. Client side and per session (not saved, as in the web app). The top row now has five buttons (text labels take 4 pt less padding to fit). "Show unreads first" was already the Unreads section (Settings > Sidebar).
+
 - **Release build, dmg step**: the first release dry run failed silently after signing (exit 1, no message). `tools/sign-macos.sh` now reports which dmg step failed (create, sign, attach, detach) and retries a busy detach.
 
 ## 0.5.0 (2026-12-21)

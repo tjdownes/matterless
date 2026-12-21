@@ -34,6 +34,7 @@ pub const SHORTCUTS: &[(&str, &str)] = &[
     ("Cmd+Shift+L", "browse and create channels"),
     ("Cmd+Shift+K", "start a direct or group message"),
     ("Cmd+Shift+S", "saved messages"),
+    ("Cmd+Shift+U", "filter the sidebar by unread (toggle)"),
     ("Alt+Up / Alt+Down", "previous / next channel"),
     ("Alt+Shift+Up / Down", "previous / next channel with unread messages"),
     ("Up (empty message box)", "edit your last message"),
