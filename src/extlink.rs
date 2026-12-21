@@ -12,6 +12,7 @@ pub type Inbox = Arc<Mutex<Option<String>>>;
 
 /// Called for every event, before anything else: drops what is over `MAX_LEN` (the string is already in memory, but it is not kept) and
 /// otherwise replaces the waiting link, so only the newest is kept. Returns whether it was kept.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))] // only the macOS Apple-event handler calls it so far (Windows and Linux: mtl-ff4v.2)
 pub fn offer(slot: &Inbox, raw: String) -> bool {
     let keep = raw.len() <= MAX_LEN;
     if keep {

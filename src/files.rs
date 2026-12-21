@@ -144,7 +144,8 @@ pub fn save_with(dir: &Path, make_dir: bool, raw_name: &str, need_flag: bool, fi
     for n in 0..1000 {
         let dest = dir.join(candidate(&name, n));
         match create_new(&dest) {
-            Ok(_) => {
+            Ok(f) => {
+                drop(f); // an open handle on `dest` would make the rename fail on Windows
                 return match std::fs::rename(&tmp, &dest) {
                     Ok(()) => Ok((dest, flagged)),
                     Err(e) => {
@@ -166,30 +167,53 @@ pub fn save_with(dir: &Path, make_dir: bool, raw_name: &str, need_flag: bool, fi
 }
 
 /// The value of the macOS quarantine attribute: `flags;hex unix time;app;` (flag 0081: downloaded, user approval needed).
+#[cfg(any(target_os = "macos", test))]
 pub fn quarantine_value(unix_secs: u64) -> String {
     format!("0081;{unix_secs:x};Matterless;")
 }
 
 /// Did the `xattr` run succeed? Only a started program that exited with 0 counts.
+#[cfg(any(target_os = "macos", all(unix, test)))]
 fn flag_set(run: io::Result<std::process::ExitStatus>) -> bool {
     run.is_ok_and(|s| s.success())
 }
 
-/// Mark a file as downloaded from the internet, so macOS Gatekeeper checks it before it runs; true when it is set (always true off macOS).
-/// The program is called by its absolute path with an empty environment (`PATH=/usr/bin` only: a poisoned `PYTHONPATH` or `DYLD_*` cannot
+/// What Windows keeps in the `Zone.Identifier` stream of a file from the internet (zone 3): SmartScreen and Office then check it.
+#[cfg(any(windows, test))]
+const ZONE_TRANSFER: &str = "[ZoneTransfer]\r\nZoneId=3\r\n";
+
+/// The name of the file's `Zone.Identifier` alternate data stream (NTFS): the file's own name plus `:Zone.Identifier`.
+#[cfg(any(windows, test))]
+fn zone_stream_path(path: &Path) -> std::ffi::OsString {
+    let mut s = path.as_os_str().to_owned();
+    s.push(":Zone.Identifier");
+    s
+}
+
+/// Mark a file as downloaded from the internet; true when it is set. Off macOS and Windows there is no such flag (true: nothing to set;
+/// a file is still only opened when its name and content pass `open_with_system`).
+/// macOS: `xattr` is called by its absolute path with an empty environment (`PATH=/usr/bin` only: a poisoned `PYTHONPATH` or `DYLD_*` cannot
 /// change what the launcher runs) and the absolute file name as a separate argument.
-/// shortcut: a child process, because the app crate has no unsafe code and `libc::setxattr` needs it; revisit if a safe xattr wrapper is allowed.
+/// Windows: Mark-of-the-Web, written as the `Zone.Identifier` stream; a volume without streams (FAT, exFAT) fails, so such a file is saved
+/// but never opened from here.
+/// shortcut: a child process on macOS, because the app crate has no unsafe code and `libc::setxattr` needs it; revisit if a safe xattr wrapper is allowed.
 fn quarantine(path: &Path) -> bool {
-    if !cfg!(target_os = "macos") {
-        return true;
-    }
     if !path.is_absolute() {
-        return false;
+        return !cfg!(any(target_os = "macos", windows));
     }
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-    let mut c = std::process::Command::new("/usr/bin/xattr");
-    c.env_clear().env("PATH", "/usr/bin").arg("-w").arg("com.apple.quarantine").arg(quarantine_value(now)).arg(path);
-    flag_set(c.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status())
+    #[cfg(target_os = "macos")]
+    {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        let mut c = std::process::Command::new("/usr/bin/xattr");
+        c.env_clear().env("PATH", "/usr/bin").arg("-w").arg("com.apple.quarantine").arg(quarantine_value(now)).arg(path);
+        flag_set(c.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status())
+    }
+    #[cfg(windows)]
+    {
+        std::fs::write(zone_stream_path(path), ZONE_TRANSFER).is_ok()
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
+    true
 }
 
 /// Where "Save" puts files.
@@ -264,6 +288,7 @@ pub fn sweep_stale() {
 pub fn make_open_dir() -> io::Result<PathBuf> {
     let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
     let dir = std::env::temp_dir().join(format!("matterless-open-{}-{nanos}", std::process::id()));
+    #[cfg_attr(not(unix), allow(unused_mut))]
     let mut b = std::fs::DirBuilder::new();
     #[cfg(unix)]
     {
@@ -728,6 +753,13 @@ mod tests {
         d
     }
 
+    #[test]
+    fn the_windows_stream_is_the_file_name_plus_zone_identifier() {
+        assert_eq!(zone_stream_path(Path::new(r"C:\Users\me\Downloads\a.docx")), std::ffi::OsString::from(r"C:\Users\me\Downloads\a.docx:Zone.Identifier"));
+        assert_eq!(ZONE_TRANSFER, "[ZoneTransfer]\r\nZoneId=3\r\n");
+    }
+
+    #[cfg(unix)]
     #[test]
     fn only_a_clean_exit_counts_as_the_flag_being_set() {
         use std::os::unix::process::ExitStatusExt;

@@ -44,6 +44,10 @@ To see the real layout without a server, run the demo and take a picture of it: 
 [![Channels dialog](docs/screenshots/create-dark.png)](docs/screenshots/create-dark.png)
 [![Delete confirmation, light theme](docs/screenshots/confirm-light.png)](docs/screenshots/confirm-light.png)
 
+## Platforms
+
+macOS is the supported platform. Windows and Linux are in progress (spec 072, phase 0): the app is being made to build and pass its tests there in CI, but nothing has been run on either yet. Differences already in place: videos do not play there (the FFmpeg helper only has a sandbox on macOS, so it stays off rather than run unprotected), links from outside the app (`mattermost://`) are macOS only, YouTube plays in the browser, and there is no Dock badge. Downloaded files get the Mark-of-the-Web on Windows (the `Zone.Identifier` stream) and the quarantine flag on macOS; on Linux there is no such flag, and a file is still only opened from the app when its name is on the allow-list and its content fits.
+
 ## Layout
 
 | Path | What it is |
