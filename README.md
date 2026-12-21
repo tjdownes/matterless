@@ -25,7 +25,7 @@ No Electron, no embedded web app: it talks to your server's REST API and WebSock
   <a href="CHANGELOG.md">Changelog</a>
 </p>
 
-> **Early software (0.5.0).** The maintainer has used it against a self-hosted Mattermost server (Entry edition) from the start, but only that one server; burn-on-read is still being tested there (see the known limits). On Windows and Linux it only builds and passes its tests in CI; nobody has run it there yet. Read the [known limits](CHANGELOG.md) before you rely on it. matterless is an independent, unofficial client; it is not made or endorsed by Mattermost, Inc.
+> **Early software (0.5.0).** The maintainer has used it against a self-hosted Mattermost server (Entry edition) from the start, but only that one server; burn-on-read is still being tested there (see the known limits). The Windows installer of 0.5.0 has been installed and used by the maintainer and works; on Linux it only builds and passes its tests in CI, and nobody has run it there yet. Read the [known limits](CHANGELOG.md) before you rely on it. matterless is an independent, unofficial client; it is not made or endorsed by Mattermost, Inc.
 
 ## Why matterless
 
@@ -73,7 +73,7 @@ cargo build --release        # the program: target/release/matterless
   PKG_CONFIG_PATH=/opt/homebrew/opt/ffmpeg/lib/pkgconfig cargo build --release --workspace
   ```
 - **A macOS app.** On an Apple silicon Mac with Homebrew in `/opt/homebrew`, `tools/bundle-macos.sh` builds `target/bundle/matterless.app` (icon, bundle id, the video helper and the FFmpeg libraries it needs inside, copied from Homebrew), then `open target/bundle/matterless.app`. The bundle is **signed ad hoc**: it opens on the Mac that built it, but macOS blocks a copy on another Mac until you allow it in System Settings, Privacy and Security, Open Anyway. It is not notarized. It also takes over `mattermost://` links on that Mac (the official Mattermost Desktop uses the same scheme); see [docs/help.md](docs/help.md#links-to-messages).
-- **Windows and Linux.** CI builds, lints and tests the app on Windows and Linux (since PR 3), but nobody has run it on either yet, video is off there, and there are no installers yet. Linux build prerequisites are the apt packages in [`.github/workflows/ci.yml`](.github/workflows/ci.yml) (pkg-config, GTK 3, ALSA, xkbcommon, Wayland, OpenSSL, D-Bus and xcb development packages); Windows needs only the Rust MSVC toolchain. Expect to fix things; reports are welcome.
+- **Windows and Linux.** CI builds, lints and tests the app on Windows and Linux. The 0.5.0 Windows installer was installed and used by the maintainer on a Windows machine and worked; nobody has run the Linux packages yet. Video is off on both, and the Windows files are unsigned, so SmartScreen warns. Linux build prerequisites are the apt packages in [`.github/workflows/ci.yml`](.github/workflows/ci.yml) (pkg-config, GTK 3, ALSA, xkbcommon, Wayland, OpenSSL, D-Bus and xcb development packages); Windows needs only the Rust MSVC toolchain. Expect to fix things; reports are welcome.
 
 ## Features
 
