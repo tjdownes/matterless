@@ -53,7 +53,7 @@ Planned installers (epic `mtl-ff4v`, in the issue tracker; none of these is publ
 | Platform | Planned artifact | Status |
 |---|---|---|
 | macOS (Apple silicon) | Signed and notarized `.dmg` | build scripts and release workflow written, never run on GitHub yet; nothing published |
-| Windows | `.msi` (unsigned at first) | planned |
+| Windows | `.msi` (per user, no admin) and a portable `.zip`, both unsigned: SmartScreen will warn | packaging and workflow written, never run on GitHub yet; built in CI from `v*` tags and attached to the draft release, so planned until a tag build attaches it |
 | Linux | AppImage and `.deb` | planned |
 | All | In-app update check with a signed manifest | planned |
 

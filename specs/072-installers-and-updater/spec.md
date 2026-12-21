@@ -59,4 +59,6 @@ Updater is the highest-risk code in the app: signature before anything is writte
 
 ## Known limits
 
+Phase 1b (Windows) is written but not yet run in CI: `packaging/windows/matterless.wxs` (WiX 4.0.6, per-user MSI, stable UpgradeCode, `mattermost://` under HKCU, Start-menu shortcut, LICENSE and THIRD-PARTY-NOTICES.md next to the exe, no video helper), `build.ps1` (msi, portable zip, `SHA256SUMS-windows`), `test-install.ps1` (silent install, major upgrade, uninstall) and `.github/workflows/package-windows.yml` (pull requests touching the packaging build and test it; a `v*` tag attaches the files to the draft release). Unsigned (`SIGN_WINDOWS` switch, see `docs/releasing.md`). The app itself does not yet handle a `mattermost://` argument or a single instance on Windows (the registry entry passes the URL as the first argument); the exe carries no embedded icon yet (the shortcut and the Apps list use `assets/logo/app-icon.ico`).
+
 Phase 1a (macOS) is written but not yet run in CI. Nothing in this spec has been verified on Windows or Linux. The macOS dmg is arm64 only (the video sandbox profile allows only `/opt/homebrew`, Apple silicon); an Intel or universal build is not planned.
