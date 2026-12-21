@@ -129,6 +129,7 @@ Everything below is in 0.5.0. Day-to-day use is described in the [user guide](do
 |---|---|
 | macOS (Apple silicon) | Supported and the only platform that is built, tested and used. Video, YouTube playback, notification clicks, Dock badge and `mattermost://` links work here. |
 | Windows, Linux | Build, lint and tests pass in CI; never run by hand. File handling has fallbacks (Mark-of-the-Web on Windows), but video, YouTube playback in the window, notification clicks and `mattermost://` links are not available there. The unread count in the window title, the Windows taskbar overlay badge and the Linux launcher count are written but untried on real machines. |
+| Windows, Linux | Build, lint and tests pass in CI; never run by hand. File handling has fallbacks (Mark-of-the-Web on Windows), a second launch hands its `mattermost://` link to the running app (one instance per user; the Windows MSI and the Linux desktop file register the scheme, which takes it from the official Mattermost client), but this is written, not run: video, YouTube playback in the window, notification clicks and badges are not available there. |
 
 ## The numbers
 
@@ -199,6 +200,8 @@ MATTERLESS_DEMO=1 cargo run --features demo   # offline demo with fixture data; 
 | `src/extlink.rs` | accept rules and the pending slot for such links |
 | `src/desktop.rs` | Badge text, window title and the setter for the app icon (Dock, Windows taskbar, Linux launcher), the rule for the connection banner |
 | `src/launcher.rs` | Linux launcher count over D-Bus (`com.canonical.Unity.LauncherEntry`), safe Rust on zbus |
+| `src/instance.rs` | Windows and Linux: one instance per user (file lock plus a token-guarded loopback port); a second launch hands its link over and exits |
+| `src/desktop.rs` | Dock badge text and setter (macOS), the rule for the connection banner |
 | `src/notify.rs` | Desktop notifications, and the pure rules (`decide`) that turn a post, the channel's notify props and my global ones into "notify / mark unread / mention", with whole-word keyword matching compiled once |
 | `src/notifprefs.rs` | Notification preferences: per-channel settings state, the "Notification preferences" dialog, saving to the server, applying the rules to live posts |
 | `src/video.rs`, `src/video_proto.rs`, `video-helper/` | Video: the app side (sandboxed helper process, watchdogs, reply validation), the wire format, and the FFmpeg helper crate (poster frames and playback decoding) |
