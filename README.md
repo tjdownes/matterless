@@ -53,7 +53,7 @@ Planned installers (epic `mtl-ff4v`, in the issue tracker; none of these is publ
 | Platform | Planned artifact | Status |
 |---|---|---|
 | macOS (Apple silicon) | Signed and notarized `.dmg` | build scripts and release workflow written, never run on GitHub yet; nothing published |
-| Windows | `.msi` (per user, no admin) and a portable `.zip`, both unsigned: SmartScreen will warn | packaging and workflow written, never run on GitHub yet; built in CI from `v*` tags and attached to the draft release, so planned until a tag build attaches it |
+| Windows | `.msi` (per user, no admin) and a portable `.zip`, both unsigned: SmartScreen will warn | built and test-installed (install, upgrade, uninstall) in CI; a version tag build attaches both to a DRAFT release that the maintainer publishes |
 | Linux | AppImage and `.deb` | planned |
 | All | In-app update check with a signed manifest | the check and the notice are built (`update-core`, `update-tool`, `src/update.rs`); it stays off until the maintainer sets the signing key. **Installing is manual for now**: "Download" opens the file in your browser. Installing from inside the app is the next step |
 
