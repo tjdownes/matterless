@@ -26,6 +26,11 @@ pub fn section_of(kind: &str, favorite: bool, unread: bool) -> Section {
     }
 }
 
+/// "Filter by unread" keeps a channel that is unread or open.
+pub fn filter_keeps(unread: bool, current: bool) -> bool {
+    unread || current
+}
+
 /// Whether a new message may raise the unread mark: a muted channel only does for a mention.
 pub fn counts_unread(muted: bool, mentioned: bool) -> bool {
     !muted || mentioned

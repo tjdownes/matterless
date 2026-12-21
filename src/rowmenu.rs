@@ -262,6 +262,11 @@ impl App {
         closed_key(&c.kind, &c.name, &c.id, self.my_id()).is_some_and(|k| self.rows.closed.contains(k)) && self.current.as_deref() != Some(c.id.as_str()) && !self.unread.contains_key(&c.id)
     }
 
+    /// Out of the sidebar: a closed conversation, or (with "Filter by unread" on) anything that is neither unread nor open.
+    pub fn row_hidden(&self, c: &Channel) -> bool {
+        self.dm_hidden(c) || (self.unread_only && !favorites::filter_keeps(self.unread.contains_key(&c.id), self.current.as_deref() == Some(c.id.as_str())))
+    }
+
     /// A window is open: rows and titles show no "…" and open no menu under it.
     pub fn menus_blocked(&self) -> bool {
         self.any_modal()

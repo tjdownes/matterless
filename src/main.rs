@@ -375,6 +375,8 @@ struct App {
     draft: String,
     status: String,
     switcher: Option<Switcher>,
+    /// "Filter by unread" (Cmd+Shift+U): the sidebar lists only unread channels and the open one. This session only, like the web app.
+    unread_only: bool,
     /// channel id -> (unread messages, mentions)
     unread: HashMap<String, (i64, i64)>,
     stay: bool,
@@ -834,6 +836,7 @@ impl App {
             draft: String::new(),
             status: String::new(),
             switcher: None,
+            unread_only: false,
             unread: HashMap::new(),
             stay: cfg.stay_signed_in && store::storage() != store::Storage::Off, // never record a "stay signed in" that nothing will honour
             busy: false,
@@ -1020,6 +1023,7 @@ impl App {
         // `server` is empty if we are signed out before the session was fully established; fall back to the saved one.
         let server = if self.server.is_empty() { Config::load().server } else { self.server.clone() };
         self.logged_in = false;
+        self.unread_only = false;
         self.dm = None;
         self.boot.sign_out();
         self.ext_pending.clear(); // a link that waited for the old session is not for the next one
@@ -1535,6 +1539,12 @@ impl App {
 
     /// Alt+Up / Alt+Down: the previous / next channel as the sidebar shows them; with `unread_only` (Alt+Shift) the next one with unread messages.
     fn step_channel(&mut self, forward: bool, unread_only: bool) {
+        let filter = std::mem::take(&mut self.unread_only); // stepping walks the whole list: the order must not jump under the key
+        self.step_channel_all(forward, unread_only);
+        self.unread_only = filter;
+    }
+
+    fn step_channel_all(&mut self, forward: bool, unread_only: bool) {
         // Plain stepping walks channels then direct messages by name, ignoring the Unreads section: opening a channel clears its unread
         // mark, which would move it between sections and make the order jump under the key.
         if self.cats.active() {
@@ -3162,6 +3172,26 @@ mod tests {
         assert!(!shown(&app) && app.dm_hidden(&dm), "closed: gone from the list (and from the categories' rows, which use the same test)");
         app.reopen_conversation(&dm.id);
         assert!(shown(&app));
+        // "Filter by unread": the quiet DM goes, the open and the unread channels stay; off again, it is back
+        app.unread_only = true;
+        assert!(!shown(&app) && app.row_hidden(&dm));
+        let others: Vec<String> = app.channels.iter().filter(|c| c.id != dm.id && c.kind != "D").map(|c| c.id.clone()).take(2).collect();
+        let (open_id, unread_id) = (others[0].clone(), others[1].clone());
+        app.current = Some(open_id.clone());
+        app.unread.insert(unread_id.clone(), (1, 0));
+        let kept = app.sidebar_lists().iter().flatten().map(|(_, c)| c.id.clone()).collect::<Vec<_>>();
+        assert!(kept.contains(&unread_id) && kept.contains(&open_id), "the unread and the open channel stay");
+        assert!(kept.iter().all(|id| app.unread.contains_key(id) || *id == open_id) && kept.len() < app.channels.len());
+        // Alt+Up / Down still walks everything, and the filter is back afterwards
+        let at = app.current.clone();
+        app.step_channel(true, false);
+        assert!(app.unread_only && app.current != at, "stepping moved on");
+        app.open_channel(at.unwrap());
+        // an empty filter says so (only once channels are loaded)
+        app.unread.clear();
+        assert!(app.sidebar_lists().iter().flatten().all(|(_, c)| Some(c.id.as_str()) == app.current.as_deref()));
+        app.unread_only = false;
+        assert!(shown(&app));
         // a message in a closed conversation asks for the reopen once
         app.close_conversation(&dm.id);
         let key = dm.name.split("__").nth(1).unwrap().to_string();
@@ -3186,14 +3216,14 @@ mod tests {
                 ctx.run_ui(input, |ui| app.main_ui(ui)).textures_delta.clear(); // egui panics if a TexturesDelta is dropped unhandled
             }
             assert!(app.logged_in && app.current.as_deref() == Some(demo::MAIN) && app.posts.len() >= 35, "the demo session did not come up");
-            let (entry, rects): (f32, [egui::Rect; 4]) = ctx.data(|d| d.get_temp(icons::geom_id())).expect("the row was drawn");
+            let (entry, rects): (f32, [egui::Rect; icons::TOPS.len()]) = ctx.data(|d| d.get_temp(icons::geom_id())).expect("the row was drawn");
             let side = 64.0; // the team rail's width: the sidebar starts there
             assert!(entry >= SIDEBAR_HEAD, "the cursor is {entry}, above the header's divider at {SIDEBAR_HEAD}");
             for (i, r) in rects.iter().enumerate() {
                 assert!(r.top() >= SIDEBAR_HEAD + 8.0, "button {i} (top {}) is closer than 8 pt to the divider at {SIDEBAR_HEAD}", r.top());
                 assert!(r.right() <= side + 260.0 - 8.0, "button {i} runs past the sidebar's right margin");
             }
-            let (l, r) = (rects[0].left() - side, side + 260.0 - rects[3].right());
+            let (l, r) = (rects[0].left() - side, side + 260.0 - rects[icons::TOPS.len() - 1].right());
             assert!((l - r).abs() <= 1.0, "the icon group is not centred in the sidebar: left margin {l}, right margin {r}");
         }
     }
