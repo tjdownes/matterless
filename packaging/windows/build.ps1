@@ -32,7 +32,7 @@ Compress-Archive -Path "dist\$name" -DestinationPath "dist\$name.zip"
 Remove-Item "dist\$name" -Recurse
 
 # sha256sum format (lower case hash, two spaces, name, LF line ends, no BOM) so `sha256sum -c` works on Linux; Set-Content would write CRLF
-$lines = Get-ChildItem dist -File | Sort-Object Name | ForEach-Object { "$((Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower())  $($_.Name)" }
+$lines = Get-ChildItem dist -File | Where-Object { $_.Extension -in '.msi', '.zip' } | Sort-Object Name | ForEach-Object { "$((Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower())  $($_.Name)" }
 $sums = (($lines -join "`n") + "`n")
 [IO.File]::WriteAllText((Join-Path $root 'dist\SHA256SUMS-windows'), $sums, [Text.UTF8Encoding]::new($false))
 Write-Host $sums
