@@ -1,6 +1,6 @@
 # Releasing matterless
 
-Status: the macOS part is written but has never run on GitHub (spec 072, beads mtl-ff4v.4 and mtl-ff4v.9). The Windows and Linux packages have their own workflows (below); the update manifest is not part of the workflow yet. Nothing is published until a tag build succeeds and you publish the draft.
+Status: the macOS pipeline has run (dry run and the v0.5.0 tag). The Windows and Linux packages have their own workflows (below); the signed update manifest has its own, `manifest.yml`, run by hand after them (section "The update manifest"). Nothing is published until a tag build succeeds and you publish the draft.
 
 ## Cut a release
 
@@ -32,25 +32,30 @@ It builds `matterless-<version>-windows-x86_64.msi`, the portable `.zip` (exe, L
 - Not in the packages: video (the helper is macOS only), FFmpeg, so no source offer is attached.
 - The first PR run proves: both scripts run, `dpkg-deb -I/-c` contents, lintian (warnings only), install, `ldd` without missing libraries, `desktop-file-validate`, removal, the AppImage extracted and checked. It does not prove that the app starts on a desktop.
 
-## The update manifest (spec 072, phase 2; not wired into the workflow yet)
+## The update manifest (spec 072, phase 2; `.github/workflows/manifest.yml`, run by hand)
+
+After `release.yml`, `package-windows.yml` and `package-linux.yml` have attached their files to the DRAFT release: Actions > manifest > Run workflow, tag `vX.Y.Z`. You approve the `release` environment (it holds `UPDATE_SIGNING_KEY`). It downloads the installers from the draft, takes the notes from the CHANGELOG section of that version, writes, signs and verifies `latest.json`, and attaches it with `latest.json.sig`. It stops for a published release, a tag not on `main`, a version that does not match `Cargo.toml`, or the placeholder key. The manual commands below are the same steps by hand.
 
 The app learns about a new version from `latest.json` and `latest.json.sig`, two more files of the release. They are made after the installers exist, from the files themselves, so the sizes and sha256 are those of the published files.
 
 One-time setup (the maintainer; Claude never holds the private key):
 1. `cargo run -p update-tool -- keygen ~/.matterless-update-key` writes `update-signing.key` (private, mode 0600) and `update-signing.pub` and prints the public key. Back the private key up offline (password manager or an encrypted drive); never commit it.
 2. Replace the placeholder in `src/update_key.rs` with the printed public key and commit. From the first release built with it, apps check for updates; apps built before it never do.
-3. Later: add the repository secret `UPDATE_SIGNING_KEY` (the text of `update-signing.key`) to the `release` environment, and add a step to the publish job that runs `tools/make-manifest.sh <assets-dir> <version> <notes-file>` with `REQUIRE_SIGNING=1` and uploads `latest.json` and `latest.json.sig` with the installers. Until then, run it by hand before publishing the draft.
+3. Add the secret `UPDATE_SIGNING_KEY` (the text of `update-signing.key`) to the `release` environment (done for this repository). The workflow `manifest.yml` uses it, nothing else does.
 
-Before a release that should check for updates, make sure `src/update_key.rs` no longer holds the all-zero placeholder (a build with it ships with updates silently off; a CI guard is not written yet).
+Before a release that should check for updates, make sure `src/update_key.rs` no longer holds the all-zero placeholder (a build with it ships with updates silently off; `manifest.yml` refuses the placeholder, so a release carrying it gets no manifest).
 
 Per release: `UPDATE_SIGNING_KEY="$(cat ~/.matterless-update-key/update-signing.key)" tools/make-manifest.sh <dir with the installers> 0.5.0 <notes.md>` writes `latest.json` into the directory, signs it, and verifies the signature against the key in `src/update_key.rs`. Attach both files to the release. Installers must be named `matterless-<version>-<arm64|aarch64|x86_64|x64|amd64>.<dmg|msi|AppImage|deb>`; other files (SHA256SUMS, source archives) are ignored. Check with `update-tool verify latest.json --pub <public key>`.
 
-Publish the two files **with** the installers in one release, and never edit `latest.json` afterwards (any change breaks the signature: make a new one). Do not mark a release "latest" before both files are attached: the app asks for `releases/latest/download/latest.json`.
+Publish the two files **with** the installers in one release, and never edit `latest.json` afterwards (any change breaks the signature: make a new one). The workflow attaches only to a draft and never publishes: you publish after both files are on it, because the app asks for `releases/latest/download/latest.json`. The workflow also needs exactly one dmg, msi, AppImage and deb on the draft (so the three installer workflows must be finished) and only runs from the `main` branch.
+
+**Risk to know**: the key lives in the `release` environment, whose branch policy also allows `next` and `v*`. The job itself only runs from `main`, but a workflow file edited on `next` could be dispatched from there with your one approval. Removing `next` from the environment's deployment branches closes that (Settings > Environments > release); the approval screen shows the branch, so read it before approving.
 
 ## Secrets (GitHub repository secrets, by name only)
 
 | Name | What it is |
 |---|---|
+| `UPDATE_SIGNING_KEY` (in the `release` environment) | the ed25519 private key that signs `latest.json`; used only by `manifest.yml`, in a step that builds nothing |
 | `MACOS_CERT_P12_BASE64` | the Developer ID Application certificate with its private key, as a .p12, base64 encoded |
 | `MACOS_CERT_PASSWORD` | the password of that .p12 |
 | `APPLE_TEAM_ID` | the Apple team id (the workflow picks the "Developer ID Application" identity of this team) |

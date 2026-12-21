@@ -1,0 +1,67 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 TJ Downes
+# Signed update manifest (spec 072, mtl-ff4v.7, mtl-ff4v.9). By hand only (workflow_dispatch): run it AFTER release.yml, package-windows.yml and
+# package-linux.yml have attached their installers to the DRAFT release of the tag. It downloads those installers, writes latest.json from the
+# files themselves, signs it with the secret UPDATE_SIGNING_KEY (the `release` environment: the owner approves each run) and attaches
+# latest.json and latest.json.sig to the same draft. It never publishes. Details: docs/releasing.md.
+name: manifest
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (for example v0.5.1); its DRAFT release must already hold the dmg, msi, AppImage and deb'
+        required: true
+permissions:
+  contents: read
+jobs:
+  manifest:
+    name: sign latest.json and attach it to the draft
+    if: github.ref == 'refs/heads/main' # the signing key is only ever used by the workflow file on main
+    environment: release
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write # only to upload two files to a DRAFT release
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ inputs.tag }}
+    steps:
+      - name: The tag name is a plain version tag
+        run: |
+          [ "$(printf '%s' "$TAG" | wc -l)" = 0 ] && printf '%s' "$TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$' || { echo "unexpected tag name (only vX.Y.Z; a pre-release is never offered)"; exit 1; }
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ inputs.tag }}
+          fetch-depth: 0 # the tag check needs main's history
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - name: The tag matches Cargo.toml and is on main, and the app has a real update key
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          [ "$TAG" = "v$version" ] || { echo "tag $TAG does not match Cargo.toml version $version"; exit 1; }
+          git merge-base --is-ancestor "$(git rev-parse HEAD)" origin/main || { echo "tag $TAG is not on main"; exit 1; }
+          ! grep -q 'UPDATE_PUBLIC_KEY: &str = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="' src/update_key.rs || { echo "src/update_key.rs still holds the placeholder key"; exit 1; }
+      - name: The release is a draft; download its installers
+        run: |
+          [ "$(gh release view "$TAG" --json isDraft --jq .isDraft)" = true ] || { echo "release $TAG is not a draft: not touching it"; exit 1; }
+          mkdir -p assets
+          gh release download "$TAG" --dir assets --pattern '*.dmg' --pattern '*.msi' --pattern '*.AppImage' --pattern '*.deb'
+          ls -l assets
+          # a manifest signed without a platform would hide the update from it: one of each, or stop
+          for ext in dmg msi AppImage deb; do [ "$(ls assets/*."$ext" 2>/dev/null | wc -l)" = 1 ] || { echo "need exactly one .$ext in the draft (is every installer workflow finished?)"; exit 1; }; done
+      - name: Release notes from the changelog
+        run: |
+          version=${TAG#v}
+          awk -v v="## $version " 'index($0, v) == 1 {on=1; next} /^## / {on=0} on' CHANGELOG.md > notes.md
+          [ -s notes.md ] || { echo "CHANGELOG.md has no section for $version"; exit 1; }
+      - name: Build the tool (no secret exists in this step, so dependency build scripts cannot see the key)
+        run: cargo build --release --locked -p update-tool
+      - name: Write, sign and verify latest.json (the only step that sees the key; it builds nothing)
+        env:
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+          REQUIRE_SIGNING: '1'
+          SKIP_BUILD: '1'
+        run: tools/make-manifest.sh assets "${TAG#v}" notes.md
+      - name: Attach latest.json and its signature to the draft
+        run: gh release upload "$TAG" assets/latest.json assets/latest.json.sig --clobber

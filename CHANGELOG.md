@@ -4,6 +4,8 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+- **Update check is on in builds from this commit**: `src/update_key.rs` holds the real public key (the matching private key stays with the maintainer, offline, and in the `release` environment secret `UPDATE_SIGNING_KEY`). New workflow `manifest.yml` (by hand, after the three installer workflows have attached their files to the draft, approved in the `release` environment) writes `latest.json` from the installers, signs it, verifies it against the compiled key and attaches `latest.json` and `latest.json.sig` to the draft; it refuses a published release, a tag not on `main`, and the placeholder key. 0.5.0 builds carry the placeholder, so they never check; the first release with the real key does.
+
 - **`mattermost://` links on Windows and Linux, one instance per user (spec 072, bead mtl-ff4v.13)**: the app reads a `mattermost://` link from its command line (same strict check and same server rule as the macOS path) and a second launch hands its link to the running instance and exits, or just brings the window forward when it has no link (`src/instance.rs`: an OS file lock that a crash cannot leave stuck, a loopback port, and a random token in an owner-only file). The Windows MSI now registers the scheme for the installing user (HKCU) and the Linux desktop file declares `x-scheme-handler/mattermost` with `%u`. **This takes `mattermost://` links from the official Mattermost client for that user**; docs/help.md says how to give them back. Written and unit-tested on macOS only; not run on Windows or Linux.
 - **Docs**: the maintainer installed the 0.5.0 Windows MSI and used the app on Windows; it worked. Linux packages are still untried by hand.
 
