@@ -29,6 +29,15 @@ jobs:
           fetch-depth: 0 # the tag check needs main's history
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - name: Cache the cargo registry and the release build (a cold Rust build is 6+ minutes; caches are scoped per branch, so a pull request cannot poison a tag build)
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: pkg-win-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: pkg-win-${{ runner.os }}-
       - name: The tag matches Cargo.toml and is on main
         if: github.ref_type == 'tag'
         shell: bash

@@ -27,8 +27,8 @@
 
   <Fragment>
     <ComponentGroup Id="App" Directory="INSTALLFOLDER">
-      <Component>
-        <!-- An HKCU value is the key path: this is a per-user install under LocalAppData with a Start-menu shortcut (ICE38, ICE43) -->
+      <Component Guid="0283D406-15CB-4514-BE43-1A383202C6AF">
+        <!-- A fixed Guid: "*" is refused for a component with both a registry key path and files (WIX0230). Never change it. An HKCU value is the key path: this is a per-user install under LocalAppData with a Start-menu shortcut (ICE38, ICE43) -->
         <RegistryValue Root="HKCU" Key="Software\matterless" Name="installed" Type="integer" Value="1" KeyPath="yes" />
         <File Id="Exe" Source="$(Root)\target\release\matterless.exe">
           <Shortcut Id="StartMenuShortcut" Directory="ProgramMenuFolder" Name="matterless" WorkingDirectory="INSTALLFOLDER"
