@@ -46,14 +46,17 @@ pub fn helper_path() -> Option<PathBuf> {
     (p.is_file() && !p.to_string_lossy().contains(['"', '\\', '\n'])).then_some(p)
 }
 
-/// Deny everything, then allow only what the dynamic loader and the FFmpeg libraries need, read-only.
+/// Deny everything, then allow only what the dynamic loader and the FFmpeg libraries need, read-only. The libraries are Homebrew's (a
+/// development build) or the app bundle's `Contents/Frameworks` (a release: `tools/bundle-macos.sh` copies them there).
 fn profile(helper: &str) -> String {
+    // no grandparent folder: no Frameworks rule at all (an empty subpath would be a rule for nothing sensible)
+    let frameworks = std::path::Path::new(helper).parent().and_then(|d| d.parent()).map(|c| format!("(subpath \"{}\")", c.join("Frameworks").display())).unwrap_or_default();
     format!(
         "(version 1)(deny default)\
          (allow process-exec (literal \"{helper}\"))\
          (allow file-read* (subpath \"/usr/lib\") (subpath \"/System/Library\") (subpath \"/System/Volumes/Preboot/Cryptexes\") \
           (subpath \"/private/var/db/dyld\") (subpath \"/opt/homebrew/lib\") (subpath \"/opt/homebrew/opt\") (subpath \"/opt/homebrew/Cellar\") \
-          (literal \"/\") (literal \"/opt\") (literal \"/opt/homebrew\") (literal \"/dev/null\"))\
+          {frameworks} (literal \"/\") (literal \"/opt\") (literal \"/opt/homebrew\") (literal \"/dev/null\"))\
          (allow file-read-metadata)(allow sysctl-read)\
          (allow mach-lookup (global-name \"com.apple.system.opendirectoryd.libinfo\"))\
          (allow signal (target self))"
@@ -494,7 +497,8 @@ mod tests {
 
     #[test]
     fn profile_has_no_write_or_network() {
-        let p = profile("/x/video-helper");
+        let p = profile("/A.app/Contents/MacOS/video-helper");
+        assert!(p.contains("(subpath \"/A.app/Contents/Frameworks\")"));
         assert!(p.starts_with("(version 1)(deny default)") && !p.contains("network") && !p.contains("file-write") && !p.contains("process-fork"));
     }
 
