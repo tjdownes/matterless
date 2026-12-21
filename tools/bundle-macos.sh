@@ -5,8 +5,10 @@
 # Build matterless as a macOS app bundle: target/bundle/matterless.app (own icon, bundle id, notification identity).
 # Needs: Apple silicon with Homebrew in /opt/homebrew, Rust, FFmpeg for the video helper (brew install ffmpeg), and the macOS tools
 # plutil/codesign. (The video sandbox profile only allows /opt/homebrew, so an Intel Mac would build but could not play video.)
-# The bundle is signed ad hoc ("-"): good for running on this Mac, not for handing to others (that needs a developer certificate
-# and notarisation, which this script does not do).
+# The FFmpeg libraries the video helper needs (with everything they link from /opt/homebrew) are copied into Contents/Frameworks and
+# relinked to @rpath, so the app runs on a Mac without Homebrew. The bundle is signed ad hoc ("-"): good for running on this Mac, not
+# for handing to others (tools/sign-macos.sh does the Developer ID signing, the dmg and notarisation). The libraries are GPL-3.0-or-later
+# builds: their notices and the source offer go into Contents/Resources (tools/ffmpeg-notices.sh, docs/licence-audit.md).
 set -eu
 
 cd -P "$(dirname "$0")/.."
@@ -25,6 +27,11 @@ cp target/release/video-helper "$APP/Contents/MacOS/video-helper" # the app look
 cp assets/logo/app-icon.icns "$APP/Contents/Resources/matterless.icns"
 cp LICENSE "$APP/Contents/Resources/LICENSE"
 cp THIRD-PARTY-NOTICES.md "$APP/Contents/Resources/THIRD-PARTY-NOTICES.md"
+# Notices and the written source offer for the Homebrew libraries copied below, generated from the exact ones this build links (GPL-3.0 section 6).
+tools/ffmpeg-notices.sh "$APP/Contents/Resources"
+for f in THIRD-PARTY-FFMPEG.md SOURCE-OFFER.md; do
+  cmp -s "$f" "$APP/Contents/Resources/$f" || echo "WARNING: $f in the repository differs from this build's Homebrew versions: run tools/ffmpeg-notices.sh and commit it (the app's About window shows the checked-in copy)" >&2
+done
 
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
@@ -53,6 +60,26 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 PLIST
 
 plutil -lint "$APP/Contents/Info.plist"
+
+# Copy every /opt/homebrew library `$1` links (and theirs, recursively) next to the app and point `$1` at the copy.
+FW="$APP/Contents/Frameworks"
+bundle_libs() {
+  otool -L "$1" | tail -n +2 | awk '{print $1}' | while read -r dep; do
+    case "$dep" in /opt/homebrew/*) ;; *) continue ;; esac
+    name=${dep##*/}
+    if [ ! -f "$FW/$name" ]; then
+      cp -L "$dep" "$FW/$name" && chmod u+w "$FW/$name"
+      install_name_tool -id "@rpath/$name" "$FW/$name"
+      bundle_libs "$FW/$name"
+    fi
+    install_name_tool -change "$dep" "@rpath/$name" "$1"
+  done
+}
+mkdir -p "$FW"
+bundle_libs "$APP/Contents/MacOS/video-helper"
+install_name_tool -add_rpath @executable_path/../Frameworks "$APP/Contents/MacOS/video-helper"
+if otool -L "$APP/Contents/MacOS/"* "$FW"/* | grep -q /opt/homebrew; then echo "a library still points into /opt/homebrew" >&2; exit 1; fi
+for f in "$FW"/*; do codesign --force --sign - "$f"; done
 codesign --force --sign - "$APP/Contents/MacOS/video-helper"
 codesign --force --sign - "$APP"
 echo "Built $APP (version $VERSION). Open it with: open $APP"
