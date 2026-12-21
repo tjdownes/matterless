@@ -1177,7 +1177,7 @@ impl Client {
         let mut r = Self::explain(r)?;
         let now = r.headers().get("date").and_then(|d| d.to_str().ok()).and_then(crate::priority::parse_http_date);
         let v: Value = r.body_mut().read_json()?;
-        Ok((v["member_count"].as_i64().unwrap_or(0), now))
+        Ok((v["member_count"].as_i64().unwrap_or(0).clamp(0, 1_000_000), now))
     }
 
     /// Change a channel's header and/or purpose (`body` comes from `details::patch_body`).

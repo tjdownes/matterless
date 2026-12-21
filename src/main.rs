@@ -1264,7 +1264,9 @@ impl App {
     fn show_delete_confirm(&mut self, ui: &mut egui::Ui) {
         let Some(id) = self.confirm_delete.clone() else { return };
         let mut decision = None;
+        let me = self.my_id().to_string();
         let burn = self.posts.iter().chain(self.thread.iter().flat_map(|t| t.posts.iter())).any(|p| p.id == id && priority::is_burn(p));
+        let mine = self.posts.iter().chain(self.thread.iter().flat_map(|t| t.posts.iter())).any(|p| p.id == id && p.user_id == me);
         let out = dialog::Dialog::new("confirm_delete", if burn { "Delete for everyone?" } else { "Delete this message?" }).actions().show(ui, |ui, dlg| {
             dlg.body(ui, |ui, _| {
                 let preview = self.posts.iter().chain(self.thread.iter().flat_map(|t| t.posts.iter())).find(|p| p.id == id).map(|p| if priority::is_burn(p) { String::from("Burn-on-read message") } else { notify::preview(&p.message, 80) });
@@ -1286,7 +1288,7 @@ impl App {
             Some(true) => {
                 if !burn {
                     self.cmd(Cmd::DeletePost(id));
-                } else if self.begin_act(&id, "burn") {
+                } else if mine && self.begin_act(&id, "burn") {
                     self.cmd(Cmd::Burn(id)); // the author's burn deletes it for everyone
                 }
                 self.confirm_delete = None;
@@ -2325,7 +2327,9 @@ impl App {
 
     /// A new post arrived live (or as the echo of our own send). `channel_type` is only known for live posts.
     fn on_posted(&mut self, p: Post, channel_type: Option<String>) {
-        self.want_burn_info(&p);
+        if p.user_id == self.my_id() && priority::is_burn(&p) {
+            self.want_burn_info(&p.channel_id.clone());
+        }
         if let Some(list) = self.typing.get_mut(&p.channel_id) {
             list.retain(|(u, _)| *u != p.user_id); // a message ends "is typing"
             if list.is_empty() {
