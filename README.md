@@ -30,9 +30,9 @@ No Electron, no embedded web app: it talks to your server's REST API and WebSock
 ## Why matterless
 
 - **Native and small.** One Rust program drawn with [egui](https://github.com/emilk/egui): a stripped release binary of about 25 MB, a macOS `.app` of about 26 MB including the video helper (measured, see [Numbers](#the-numbers)).
-- **Fast by design.** The UI thread never waits for the network: ordered requests go through one worker thread, slow ones through a bounded pool, the WebSocket has its own thread. An idle window requests no repaint. Frame cost is measured in a headless benchmark (budgets in [docs/audits](docs/audits/README.md)).
+- **Fast by design.** The UI thread never waits for the network: ordered requests go through one worker thread, slow ones through a bounded pool, the WebSocket has its own thread. An idle window with nothing uploading requests no repaint (a focused text box wakes it twice a second for the cursor). Frame cost is measured in a headless benchmark (budgets in [docs/audits](docs/audits/README.md)).
 - **Careful with your data.** Sign-in token in the OS keychain, passwords never stored, certificates checked against the system trust store with no "ignore errors" switch, no telemetry, hostile text and files handled defensively (see [Security and privacy](#security-and-privacy)).
-- **Free software.** GPL-3.0-or-later, with every dependency licence audited.
+- **Free software.** GPL-3.0-or-later, with the dependency licences reviewed (open questions, such as the bundled fonts, are listed in [docs/licence-audit.md](docs/licence-audit.md)).
 
 ## Screenshots
 
@@ -73,7 +73,7 @@ cargo build --release        # the program: target/release/matterless
   PKG_CONFIG_PATH=/opt/homebrew/opt/ffmpeg/lib/pkgconfig cargo build --release --workspace
   ```
 - **A macOS app.** On an Apple silicon Mac with Homebrew in `/opt/homebrew`, `tools/bundle-macos.sh` builds `target/bundle/matterless.app` (icon, bundle id, helper inside), then `open target/bundle/matterless.app`. The bundle is **signed ad hoc**: it opens on the Mac that built it, but macOS blocks a copy on another Mac until you allow it in System Settings, Privacy and Security, Open Anyway. It is not notarized. It also takes over `mattermost://` links on that Mac (the official Mattermost Desktop uses the same scheme); see [docs/help.md](docs/help.md#links-to-messages).
-- **Windows and Linux.** CI builds, lints and tests the app on Windows and Linux (since PR 3), but nobody has run it on either yet, video is off there, and there are no installers yet. Linux build prerequisites are the apt packages in [`.github/workflows/ci.yml`](.github/workflows/ci.yml) (GTK, ALSA, xkbcommon, Wayland, xcb, pkg-config); Windows needs only the Rust MSVC toolchain. Expect to fix things; reports are welcome.
+- **Windows and Linux.** CI builds, lints and tests the app on Windows and Linux (since PR 3), but nobody has run it on either yet, video is off there, and there are no installers yet. Linux build prerequisites are the apt packages in [`.github/workflows/ci.yml`](.github/workflows/ci.yml) (pkg-config, GTK 3, ALSA, xkbcommon, Wayland, OpenSSL, D-Bus and xcb development packages); Windows needs only the Rust MSVC toolchain. Expect to fix things; reports are welcome.
 
 ## Features
 
@@ -131,7 +131,7 @@ Everything below is in 0.4.0. Day-to-day use is described in the [user guide](do
 
 ## The numbers
 
-Measured by [`tools/stats.sh`](tools/stats.sh) on 2026-12-20 at commit `0a6b9da` (`next`, before this README change). Run it to refresh them.
+Measured by [`tools/stats.sh`](tools/stats.sh) on 2026-12-20 at commit `0a6b9da` (spec 072 came later, so the spec count below is 71) (`next`, before this README change). Run it to refresh them.
 
 | What | Value |
 |---|---|
@@ -143,13 +143,13 @@ Measured by [`tools/stats.sh`](tools/stats.sh) on 2026-12-20 at commit `0a6b9da`
 | Release binary (`target/release/matterless`, stripped) | 25 MB |
 | macOS bundle (`tools/bundle-macos.sh`) | 26 MB |
 | Screenshots (`docs/screenshots/`) | 34 |
-| Known vulnerabilities (`cargo audit`, 2026-12-21 audit) | 0 (5 "unmaintained" notices, none fixable; see [docs/audits](docs/audits/)) |
+| Known vulnerabilities (`cargo audit`, per the security audit in `docs/audits`) | 0 (5 "unmaintained" notices, none fixable; see [docs/audits](docs/audits/)) |
 
 ## Security and privacy
 
 - Only `https://` servers (`http://` for `localhost`). The password and MFA code are never stored; the session or personal access token lives in the OS keychain. The settings file holds the server address and username and is readable only by you. Two explicit development opt-ins exist: `MATTERLESS_TOKEN_FILE=1` (an owner-only file) and `MATTERLESS_NO_KEYCHAIN=1` (nothing stored).
 - Certificates are checked against the operating system's trust store (a company CA works); there is no switch to ignore errors.
-- **No telemetry.** The app contacts your server. Link and YouTube pictures or players contact other hosts only as described in the [user guide](docs/help.md#formatted-messages), mostly after a click.
+- **No telemetry, no analytics, no update check.** The app contacts your Mattermost server. It also contacts other hosts in these cases, all described in the [user guide](docs/help.md#formatted-messages): link pictures from servers without an image proxy are loaded straight from their sites by default (those sites see your IP address; a switch in Settings > Display turns it off), and YouTube cards load YouTube and Google pages when you press Play (they may include ads and tracking).
 - Hostile text is cleaned (reordering and hidden characters), links that show one address but open another ask first, received files are never executed, video decoding runs in a sandboxed helper.
 - Regular audits (hostile review of every branch; Ponytail, security and performance audits per release) are written down in [docs/audits](docs/audits/README.md). `tools/audit.sh` runs `cargo audit` and `cargo deny`; `tools/check-secrets.sh` keeps secrets out of git, in the pre-commit hook and in CI.
 
@@ -167,7 +167,7 @@ MATTERLESS_DEMO=1 cargo run --features demo   # offline demo with fixture data; 
 
 - **Branches.** `main` is production, `next` is development and the primary branch. Work on `feat/<topic>` or `fix/<topic>` cut from `next`; changes reach `next` through a pull request. `next` is merged into `main` only for a release, after a review of the release diff.
 - **Process.** Features are specified with [Spec Kit](.specify/memory/constitution.md) (`specs/`), tasks live in [beads](https://github.com/gastownhall/beads) (`bd ready`). AI agents: read [CLAUDE.md](CLAUDE.md). Docs, `docs/help.md` and the changelog change in the same commit as the code; every change gets a hostile review before it is committed.
-- **CI** (`.github/workflows/ci.yml`, macOS): secret scan, tests, clippy with warnings denied, release build, a check that demo variables are absent from release builds, and `tools/audit.sh`.
+- **CI** (`.github/workflows/ci.yml`; macOS, Windows and Linux): secret scan, tests, clippy with warnings denied, release build and a check that demo variables are absent from release builds; `tools/audit.sh` (cargo audit and deny) runs on macOS only. Locally, `tools/lint.sh` runs from the pre-push hook.
 - **Architecture.** The UI runs on the main thread. One worker thread makes the ordered network calls, a pool of 6 threads the slow or independent ones, one thread holds the WebSocket, and small threads fetch and decode pictures, emoji and video. They talk over channels, so the UI never blocks on the network.
 
 <details>
@@ -261,7 +261,7 @@ Issues and pull requests are welcome on [GitHub](https://github.com/tjdownes/mat
 matterless is free software under the **GNU General Public License, version 3 or (at your option) any later version** (`GPL-3.0-or-later`). Copyright (C) 2026 TJ Downes. The full text is in [LICENSE](LICENSE). You may use, change and share it; if you distribute it or something built from it, you must release that under the GPL with its source. For use in a product that is not released under the GPL, contact the author ([tjdownes](https://github.com/tjdownes)) about a separate commercial licence.
 
 - **Parts.** [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) lists every library and bundled file with its licence text; the About window shows it too, and `tools/bundle-macos.sh` copies it into the app. Regenerate it with `tools/third-party-notices.sh` after any change to `Cargo.lock`. [docs/licence-audit.md](docs/licence-audit.md) judges whether each licence combines into a GPL-3.0-or-later work.
-- **Fonts and data.** Inter (SIL Open Font License, `assets/Inter-LICENSE.txt`) and, from egui's default fonts, Noto Emoji (SIL OFL) and Ubuntu-Light (Ubuntu Font Licence) are embedded as data. The emoji name list comes from iamcal/emoji-data (MIT, `assets/emoji-data-LICENSE.txt`). The logo (`assets/logo/`) is an original work under the same licence and is not Mattermost's logo.
+- **Fonts and data.** Inter (SIL Open Font License, `assets/Inter-LICENSE.txt`) and, from egui's default fonts, Noto Emoji (SIL OFL) and Ubuntu-Light (Ubuntu Font Licence) are embedded as data. The emoji name list comes from iamcal/emoji-data (MIT, `assets/emoji-data-LICENSE.txt`). The logo (`assets/logo/`) is an original work under the same licence and is not Mattermost's logo. Open point: the FSF regards the SIL OFL and the Ubuntu Font Licence as GPL-incompatible as licences for programs; the fonts are embedded as data and kept by the owner's decision, to be revisited before any binary distribution to others ([docs/licence-audit.md](docs/licence-audit.md)).
 - **YouTube** playback on macOS uses the system web view through the `wry` crate (MIT or Apache-2.0); the video is played by YouTube's own embedded player, which belongs to Google.
 - **FFmpeg**, used by the video helper, is installed separately (for example with Homebrew) and is not part of the source or any download from this project.
 - Files made by third-party tools (`.specify/` from Spec Kit; `.beads/`, `AGENTS.md`, `.agents/` and the agent hook files from beads) keep their own licences; they are development aids, not part of the program.
