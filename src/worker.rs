@@ -799,6 +799,15 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
                 out.send(Evt::TeamDone { act: TeamAct::Join, team, result });
             });
         }
+        Cmd::JoinInvite { code } => {
+            bg(c, out, fail!(; |e| Evt::TeamDone { act: TeamAct::JoinInvite, team: String::new(), result: Err(e) }), move |c, out| {
+                let (team, result) = match c.join_invite(&code) {
+                    Ok(t) => (t, Ok(())),
+                    Err(e) => (String::new(), Err(e.to_string())),
+                };
+                out.send(Evt::TeamDone { act: TeamAct::JoinInvite, team, result });
+            });
+        }
         Cmd::LeaveTeam { team, user } => {
             bg(c, out, fail!(team; |e| Evt::TeamDone { act: TeamAct::Leave, team, result: Err(e) }), move |c, out| {
                 let result = c.leave_team(&team, &user).map_err(|e| e.to_string());

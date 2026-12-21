@@ -826,6 +826,12 @@ impl Client {
         Ok(())
     }
 
+    /// Join the team an invite is for (already a member: the server answers with my membership all the same); the team's id.
+    pub fn join_invite(&self, code: &crate::teams::InviteCode) -> R<String> {
+        let m = self.call("POST", &crate::teams::invite_path(code), None)?;
+        Ok(safe_id(m["team_id"].as_str().unwrap_or(""))?.to_string())
+    }
+
     pub fn leave_team(&self, team: &str, user: &str) -> R<()> {
         self.call("DELETE", &crate::teams::member_path(team, user)?, None)?;
         Ok(())
