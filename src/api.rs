@@ -238,8 +238,11 @@ pub struct Metadata {
     /// Priority label, and who acknowledged (spec 071).
     pub priority: Option<crate::priority::Prio>,
     pub acks: Vec<crate::priority::Ack>,
-    /// Burn-on-read: when the post burns for me (0 = not revealed yet, or not such a post).
+    /// Burn-on-read: when the post burns for me (0 = not revealed yet, or not such a post). For the author: when it is deleted for everyone,
+    /// known only once every other member opened it.
     pub expire_at: i64,
+    /// Burn-on-read, author's view only: who opened it so far (valid ids, capped, see `priority::recipients`).
+    pub recipients: Vec<String>,
 }
 
 /// Post metadata is optional decoration: whatever shape the server sends, a bad entry is skipped and never fails the whole page.
@@ -248,7 +251,7 @@ fn lenient_metadata<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Metadata, 
     let files = v.get("files").and_then(Value::as_array).map(|a| a.iter().filter_map(|f| serde_json::from_value::<FileInfo>(f.clone()).ok()).collect()).unwrap_or_default();
     // a reaction with a name that no real server would send (too long, control characters) is dropped, so it can never be displayed
     let reactions = v.get("reactions").and_then(Value::as_array).map(|a| a.iter().filter_map(|r| serde_json::from_value::<Reaction>(r.clone()).ok()).filter(|r| valid_emoji_name(&r.emoji_name)).collect()).unwrap_or_default();
-    Ok(Metadata { files, reactions, embeds: crate::embeds::parse(&v), priority: crate::priority::Prio::from_json(&v["priority"]), acks: crate::priority::acks(&v["acknowledgements"]), expire_at: v["expire_at"].as_i64().unwrap_or(0) })
+    Ok(Metadata { files, reactions, embeds: crate::embeds::parse(&v), priority: crate::priority::Prio::from_json(&v["priority"]), acks: crate::priority::acks(&v["acknowledgements"]), expire_at: v["expire_at"].as_i64().unwrap_or(0), recipients: crate::priority::recipients(&v["recipients"]) })
 }
 
 /// Emoji names (standard and custom) go into a URL path: only the characters real names use (letters of either case, digits, `_`, `+`, `-`),
@@ -289,6 +292,13 @@ pub struct Post {
     pub kind: String,
     #[serde(default, deserialize_with = "lenient_metadata")]
     pub metadata: Metadata,
+    /// Burn-on-read numbers in `props` (the unread deadline and the reading time of this post); anything odd reads as absent.
+    #[serde(default, rename = "props", deserialize_with = "burn_props")]
+    pub burn: crate::priority::BurnProps,
+}
+
+fn burn_props<'de, D: serde::Deserializer<'de>>(d: D) -> Result<crate::priority::BurnProps, D::Error> {
+    Ok(crate::priority::BurnProps::from_json(&Value::deserialize(d)?))
 }
 
 impl Post {
@@ -1161,6 +1171,15 @@ impl Client {
         Ok((ids, count))
     }
 
+    /// A channel's member count (0 when the server does not say) and the server's clock from the answer's `Date` header (milliseconds).
+    pub fn member_count(&self, id: &str) -> R<(i64, Option<i64>)> {
+        let r = self.agent.get(format!("{}/api/v4/channels/{}/stats", self.base, safe_id(id)?)).config().http_status_as_error(false).build().header("Authorization", format!("Bearer {}", self.token)).call()?;
+        let mut r = Self::explain(r)?;
+        let now = r.headers().get("date").and_then(|d| d.to_str().ok()).and_then(crate::priority::parse_http_date);
+        let v: Value = r.body_mut().read_json()?;
+        Ok((v["member_count"].as_i64().unwrap_or(0), now))
+    }
+
     /// Change a channel's header and/or purpose (`body` comes from `details::patch_body`).
     pub fn patch_channel(&self, id: &str, body: Value) -> R<Channel> {
         Ok(serde_json::from_value(self.call("PUT", &format!("/channels/{}/patch", safe_id(id)?), Some(body))?)?)
@@ -1207,6 +1226,9 @@ pub enum WsEvent {
     Reaction(bool, Reaction),
     /// Someone acknowledged (`true`) or took back the acknowledgement of a post.
     Ack(bool, crate::priority::Ack),
+    /// Burn-on-read, to the author: someone opened my post (post id, the new reader), or everyone did (post id, when it is deleted for everyone).
+    BurnRead(String, Vec<String>),
+    BurnAllRead(String, i64),
     /// Someone's presence changed: (user id, status text).
     Status(String, String, Option<i64>),
     /// A user object with `props` arrived (`user_updated`): the user's id and custom status.
@@ -1349,6 +1371,17 @@ fn post_change_event(v: &Value) -> Option<WsEvent> {
     if v["event"] == "post_burned" {
         let id = v["data"]["post_id"].as_str().filter(|id| safe_id(id).is_ok())?;
         return Some(WsEvent::PostDeleted(id.to_string(), String::new()));
+    }
+    // to the author only; the same event also goes to a reader's other devices (with the text, and no `recipients`: ignored here)
+    if v["event"] == "post_revealed" {
+        let post: Value = serde_json::from_str(v["data"]["post"].as_str()?).ok()?;
+        let id = post["id"].as_str().filter(|id| safe_id(id).is_ok())?;
+        let who = crate::priority::recipients(&v["data"]["recipients"]);
+        return (!who.is_empty()).then(|| WsEvent::BurnRead(id.to_string(), who));
+    }
+    if v["event"] == "burn_on_read_all_revealed" {
+        let id = v["data"]["post_id"].as_str().filter(|id| safe_id(id).is_ok())?;
+        return Some(WsEvent::BurnAllRead(id.to_string(), crate::priority::clamp_ms(v["data"]["sender_expire_at"].as_i64()?)));
     }
     if v["event"] == "status_change" {
         let (user, status) = (v["data"]["user_id"].as_str()?, v["data"]["status"].as_str()?);
@@ -1719,6 +1752,12 @@ mod tests {
         assert!(super::post_change_event(&ev("post_acknowledgement_added", r#"{"acknowledgement":"{\"user_id\":\"../x\",\"post_id\":\"p\"}"}"#)).is_none());
         assert!(matches!(super::post_change_event(&ev("post_burned", &format!(r#"{{"post_id":"{id}"}}"#))), Some(super::WsEvent::PostDeleted(p, r)) if p == id && r.is_empty()));
         assert!(super::post_change_event(&ev("post_burned", r#"{"post_id":"../x"}"#)).is_none());
+        // the author hears who opened the post; the reader's own copy of the event (no recipients) and odd values are ignored
+        let post = format!(r#"{{"post":"{{\"id\":\"{id}\"}}","recipients":["{id}","../x",7]}}"#);
+        assert!(matches!(super::post_change_event(&ev("post_revealed", &post)), Some(super::WsEvent::BurnRead(p, who)) if p == id && who == [id.to_string()]));
+        assert!(super::post_change_event(&ev("post_revealed", &format!(r#"{{"post":"{{\"id\":\"{id}\"}}"}}"#))).is_none());
+        assert!(matches!(super::post_change_event(&ev("burn_on_read_all_revealed", &format!(r#"{{"post_id":"{id}","sender_expire_at":9223372036854775807}}"#))), Some(super::WsEvent::BurnAllRead(p, at)) if p == id && at == 4_102_444_800_000));
+        assert!(super::post_change_event(&ev("burn_on_read_all_revealed", &format!(r#"{{"post_id":"{id}"}}"#))).is_none());
     }
 
     #[test]

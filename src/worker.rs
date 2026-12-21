@@ -305,6 +305,8 @@ fn start_inner(c: Client, pat: bool, attempt: u64, sess: &mut Option<Session>, o
                 WsEvent::PostDeleted(id, root) => o2.send(Evt::PostDeleted(id, root)),
                 WsEvent::Reaction(add, r) => o2.send(Evt::ReactionChanged(add, r)),
                 WsEvent::Ack(add, a) => o2.send(Evt::AckChanged(add, a)),
+                WsEvent::BurnRead(id, who) => o2.send(Evt::BurnRead(id, who)),
+                WsEvent::BurnAllRead(id, at) => o2.send(Evt::BurnAllRead(id, at)),
                 WsEvent::Status(u, s, e) => o2.send(Evt::Statuses(vec![(u, s, e)])),
                 WsEvent::UserProps(u, c) => o2.send(Evt::UserProps(u, c)),
                 WsEvent::Unread(c, at) => o2.send(Evt::UnreadAt(c, at)),
@@ -433,10 +435,17 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
             }
             out.send(Evt::ActDone(id, "reveal"));
         }
+        Cmd::MemberCount(channel) => {
+            let ch = channel.clone();
+            bg(c, out, fail!(channel; |_e| Evt::BurnInfo { channel, members: 0, server_now: None }), move |c, out| {
+                let (members, server_now) = c.member_count(&ch).unwrap_or((0, None));
+                out.send(Evt::BurnInfo { channel: ch, members, server_now });
+            });
+        }
         Cmd::Burn(id) => {
             match c.burn(&id) {
                 Ok(()) => out.send(Evt::PostDeleted(id.clone(), String::new())),
-                Err(e) => out.send(Evt::Notice(format!("Could not burn the message: {e}"))),
+                Err(e) => out.send(Evt::Notice(format!("Could not burn or delete the message for everyone: {e}"))),
             }
             out.send(Evt::ActDone(id, "burn"));
         }

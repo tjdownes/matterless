@@ -40,6 +40,8 @@ pub(crate) enum Cmd {
     Ack { me: String, post: String, add: bool },
     Reveal(String),
     Burn(String),
+    /// A channel's member count and the server's clock (for the author's burn-on-read view).
+    MemberCount(String),
     Users(Vec<String>),
     Read(String),
     /// Make this message and the newer ones unread for me (my id, post id, its channel).
@@ -197,6 +199,11 @@ pub(crate) enum Evt {
     Caps(crate::priority::Caps),
     /// A burn-on-read post was opened: the post and the server's clock (ms) from the answer.
     Revealed(Box<Post>, Option<i64>),
+    /// Burn-on-read, author's view: members of a channel (0 = unknown) and the server's clock (ms) from the same answer.
+    BurnInfo { channel: String, members: i64, server_now: Option<i64> },
+    /// Someone opened my burn-on-read post / everyone did and it is deleted for everyone at this time.
+    BurnRead(String, Vec<String>),
+    BurnAllRead(String, i64),
     /// An acknowledge / reveal / burn request for this post is over (answered or failed): its button works again.
     ActDone(String, &'static str),
     /// A line for the status bar (a small action failed).

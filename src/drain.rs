@@ -45,7 +45,10 @@ impl App {
                 Evt::CustomDone { result, set } => self.on_custom_result(result, set),
                 Evt::Statuses(list) => self.on_statuses(list),
                 Evt::Typing(channel, user, arrived) => self.on_typing(channel, user, arrived),
-                Evt::Caps(c) => self.caps = c,
+                Evt::Caps(c) => (self.burn.secs, self.caps) = (c.burn_secs, c),
+                Evt::BurnInfo { channel, members, server_now } => self.on_burn_info(channel, members, server_now),
+                Evt::BurnRead(id, who) => self.on_burn_read(&id, &who),
+                Evt::BurnAllRead(id, at) => self.on_burn_all_read(&id, at),
                 Evt::ActDone(id, what) => { self.burn.act_busy.remove(&(id, what)); }
                 Evt::Revealed(p, server_now) => self.on_revealed(p, server_now),
                 Evt::Notice(text) => self.status = text,
