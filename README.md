@@ -1,54 +1,177 @@
-# matterless
+<p align="center">
+  <img src="assets/logo/app-icon-256.png" alt="matterless logo: a dashed speech bubble" width="128">
+</p>
 
-A native desktop client for [Mattermost](https://mattermost.com), written in Rust with [egui](https://github.com/emilk/egui). It talks to your server's REST API and WebSocket directly and does not embed the web app.
+<h1 align="center">matterless</h1>
 
-Status: early (0.4.0). It covers sign-in (password with MFA, or a personal access token), channels and direct messages, live messages with a connection-lost banner, a Dock badge, unread badges with a new-messages line and mark as unread, threads, loading earlier messages, avatars, attached pictures, formatted messages (tables, task lists, code with copy, Show more) with color emoji, reactions, message priority with acknowledgements and burn-on-read messages, editing and deleting your own messages, desktop notifications, a quick switcher, message search, message links and jumping to a message, pinned and saved messages, a Threads list (threads you follow, follow and unfollow, unread count), favorite and muted channels, sidebar categories (the server's own, experimental option: fold, sort, custom categories, move), channel details (header, purpose, members, adding and removing people), browsing, creating, joining, leaving, archiving and restoring channels, renaming and converting public/private, group messages (a Direct Messages window with people search and recent conversations, from the sidebar, Cmd+Shift+K and the quick switcher), sending text and files (drop, a paperclip button, a pasted picture; files upload at once and show thumbnails; also in thread replies), a message box with icons, a Markdown formatting bar and a preview, saving and opening received files and a channel Files list, typing indicators, presence dots, a custom status and timed Do Not Disturb, a team menu (invite people, team settings, members), profile cards and editing your own profile, custom emoji in reactions and the picker, who reacted (hover), autocomplete (people, emoji, channels, slash commands), running slash commands and keyboard shortcuts. See [docs/help.md](docs/help.md) for how to use it. Videos show a poster frame and play in the window with sound. YouTube links get a preview card and play in place in the message list (macOS). Planned work (including channel roles) is tracked with beads (`bd list`, needs the maintainer's local beads database). Also: a Settings window with a light theme and text size, per-channel notification preferences, search operators, drafts, and a team rail with unread badges, join, create and leave. Almost none of this has been used against a real server yet: see CHANGELOG.md.
+<p align="center"><b>A fast, native desktop client for Mattermost, written in Rust.</b><br>
+No Electron, no embedded web app: it talks to your server's REST API and WebSocket directly.</p>
 
-## Build and run
+<p align="center">
+  <a href="https://github.com/tjdownes/matterless/actions/workflows/ci.yml"><img src="https://github.com/tjdownes/matterless/actions/workflows/ci.yml/badge.svg?branch=next" alt="CI status (next branch)"></a>
+  <a href="https://github.com/tjdownes/matterless/releases"><img src="https://img.shields.io/github/v/release/tjdownes/matterless" alt="Latest release"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0--or--later-blue" alt="License: GPL-3.0-or-later"></a>
+  <img src="https://img.shields.io/badge/platform-macOS-lightgrey" alt="Platform: macOS (supported)">
+  <img src="https://img.shields.io/badge/rust-2024_edition%2C_1.96%2B-orange" alt="Rust 2024 edition, 1.96 or newer">
+</p>
 
-You need a recent stable Rust toolchain (1.96 or newer) and a C compiler (and `cmake` on some platforms), because the TLS library builds C code.
+<p align="center">
+  <a href="#get-matterless">Get it</a> &middot;
+  <a href="#screenshots">Screenshots</a> &middot;
+  <a href="#features">Features</a> &middot;
+  <a href="#quick-start">Quick start</a> &middot;
+  <a href="docs/help.md">User guide</a> &middot;
+  <a href="#development">Development</a> &middot;
+  <a href="CHANGELOG.md">Changelog</a>
+</p>
+
+> **Early software (0.4.0).** Almost none of it has been used against a real Mattermost server yet, and the Windows and Linux builds are not tested at all. Read the [known limits](CHANGELOG.md) before you rely on it. matterless is an independent, unofficial client; it is not made or endorsed by Mattermost, Inc.
+
+## Why matterless
+
+- **Native and small.** One Rust program drawn with [egui](https://github.com/emilk/egui): a stripped release binary of about 25 MB, a macOS `.app` of about 26 MB including the video helper (measured, see [Numbers](#the-numbers)).
+- **Fast by design.** The UI thread never waits for the network: ordered requests go through one worker thread, slow ones through a bounded pool, the WebSocket has its own thread. An idle window requests no repaint. Frame cost is measured in a headless benchmark (budgets in [docs/audits](docs/audits/README.md)).
+- **Careful with your data.** Sign-in token in the OS keychain, passwords never stored, certificates checked against the system trust store with no "ignore errors" switch, no telemetry, hostile text and files handled defensively (see [Security and privacy](#security-and-privacy)).
+- **Free software.** GPL-3.0-or-later, with every dependency licence audited.
+
+## Screenshots
+
+Made from the offline demo mode with fixture data (no real server); see [docs/dev-screenshots.md](docs/dev-screenshots.md).
+
+| Dark | Light |
+|---|---|
+| [![Main window, dark](docs/screenshots/main-dark.png)](docs/screenshots/main-dark.png) | [![Main window, light](docs/screenshots/main-light.png)](docs/screenshots/main-light.png) |
+| [![Message formatting, dark](docs/screenshots/rich-dark.png)](docs/screenshots/rich-dark.png) | [![Message formatting, light](docs/screenshots/rich-light.png)](docs/screenshots/rich-light.png) |
+| [![Thread panel, dark](docs/screenshots/thread-dark.png)](docs/screenshots/thread-dark.png) | [![Settings, light](docs/screenshots/settings-light.png)](docs/screenshots/settings-light.png) |
+
+## Get matterless
+
+**There is no prebuilt download yet.** The [GitHub Releases page](https://github.com/tjdownes/matterless/releases) is the only place binaries will ever be published. v0.4.0 is tagged there with source code only: no installers are attached. Anything else that claims to be a matterless binary is not from this project.
+
+Planned installers (epic `mtl-ff4v`, in the issue tracker; none of these exist yet):
+
+| Platform | Planned artifact | Status |
+|---|---|---|
+| macOS (Apple silicon) | Signed and notarized `.dmg` | planned |
+| Windows | `.msi` (unsigned at first) | planned |
+| Linux | AppImage and `.deb` | planned |
+| All | In-app update check with a signed manifest | planned |
+
+### Build from source (the way that works today)
+
+You need Rust 1.96 or newer and a C compiler (the TLS library builds C code; `cmake` on some systems).
 
 ```bash
-cargo run
+git clone https://github.com/tjdownes/matterless && cd matterless
+git checkout next            # the development branch; main is the last release
+cargo build --release        # the program: target/release/matterless
 ```
 
-Optional, for video poster frames and playback (needs FFmpeg, e.g. `brew install ffmpeg`; the app works without it):
+- **Video (optional, macOS only).** Poster frames and playback need FFmpeg and a helper program. The app works without it. Install it and build the helper with the release build:
+  ```bash
+  brew install ffmpeg pkgconf
+  PKG_CONFIG_PATH=/opt/homebrew/opt/ffmpeg/lib/pkgconfig cargo build --release --workspace
+  ```
+- **A macOS app.** On an Apple silicon Mac with Homebrew in `/opt/homebrew`, `tools/bundle-macos.sh` builds `target/bundle/matterless.app` (icon, bundle id, helper inside), then `open target/bundle/matterless.app`. The bundle is **signed ad hoc**: it opens on the Mac that built it, but macOS blocks a copy on another Mac until you allow it in System Settings, Privacy and Security, Open Anyway. It is not notarized. It also takes over `mattermost://` links on that Mac (the official Mattermost Desktop uses the same scheme); see [docs/help.md](docs/help.md#links-to-messages).
+- **Windows and Linux.** The code has Windows and Linux paths, but nothing builds or tests them yet (CI runs on macOS only; a Windows and Linux matrix is bead `mtl-ff4v.3`). Prerequisites for those systems have not been worked out. Expect to fix things; reports are welcome.
 
-```bash
-PKG_CONFIG_PATH=/opt/homebrew/opt/ffmpeg/lib/pkgconfig cargo build -p video-helper
-```
+## Features
 
-To run it as a normal Mac app (own icon and name in the Dock; Apple silicon with Homebrew in `/opt/homebrew`, FFmpeg installed):
+Everything below is in 0.4.0. Day-to-day use is described in the [user guide](docs/help.md); the full list of changes is in [CHANGELOG.md](CHANGELOG.md).
 
-```bash
-tools/bundle-macos.sh && open target/bundle/matterless.app
-```
+**Messaging**
+- Live messages over WebSocket with a "Connection lost" banner, unread badges, a New messages line, mark as unread, Dock badge (macOS).
+- Formatted messages: tables, task lists, code blocks with copy and highlighting for Rust, Python and TOML, Show more, large emoji-only messages, colour emoji.
+- Reactions (with who reacted), custom emoji, edit and delete your own messages, threads, loading earlier messages, drafts that survive a restart.
+- Message box with a Markdown formatting bar and preview, `@` `~` `:` `/` autocomplete, slash commands, files that upload as soon as you attach them (drop, paperclip, paste).
+- Message priority with acknowledgements and burn-on-read messages (when your server offers them).
 
-The bundle claims the `mattermost://` scheme for every such link on that Mac (the official Mattermost Desktop uses it too). To undo it, set another default app for the scheme (for example `duti -s <bundle id> mattermost`) or delete the app; see [docs/help.md](docs/help.md).
+**Navigation**
+- Quick switcher (Cmd+K), message search with Mattermost operators, links to messages that jump to the message, `mattermost://` links (macOS bundle), pinned and saved messages, a Threads list.
+- Favorites, mute, per-channel notification preferences, sidebar row and section menus, the server's sidebar categories (experimental, off by default).
+- Teams: rail with unread counts, create, join, leave, invite, team settings, members.
+- Channels: browse, create, join, leave, archive, restore, rename, make public or private, details with members, a Files list. Direct and group messages (2 to 7 people).
 
-Other commands:
+**Media and files**
+- Pictures, WebP, animated GIFs and emoji, link preview cards, YouTube cards that play in place (macOS).
+- Video posters and playback with sound in a sandboxed helper process (macOS, needs FFmpeg).
+- Save and Open received files with an allow-list of types and a content check.
 
-```bash
-MATTERLESS_NO_KEYCHAIN=1 cargo run   # never touch the system keychain (log in every time)
-MATTERLESS_TOKEN_FILE=1 cargo run    # development only: keep the sign-in in a private file instead of the keychain
-cargo test      # unit tests
-cargo clippy    # lints
-tools/audit.sh  # cargo audit and cargo deny (policy in deny.toml); CI (.github/workflows/ci.yml) runs tests, clippy -D warnings and these
-MATTERLESS_DEMO=1 cargo run --features demo   # offline demo (the demo and screenshot variables exist only in builds with the `demo` feature; tools/screenshots.sh uses it) with fixture data (nothing is read from or written to your config or keychain)
-```
+**You**
+- Presence dots, custom status, timed Do Not Disturb, profile cards, editing your own profile, desktop notifications that open their channel (macOS).
+- Dark and light themes, text size, Reduce motion, keyboard access and screen-reader names, contrast checked against WCAG AA.
 
-To see the real layout without a server, run the demo and take a picture of it: see [docs/dev-screenshots.md](docs/dev-screenshots.md). The pictures in `docs/screenshots/` (a curated set, dark and light, under 3 MB; `SCENES="..." tools/screenshots.sh` makes any other scene) come from it:
+**Experimental or not finished**
+- Sidebar categories and the Admin console preview (placeholder pages, changes nothing) are off by default.
+- Not supported yet: multiple servers, a tray icon, start at login, skin-tone emoji, mobile-push settings, a time-zone setting, live updates behind a web proxy. The list is in [docs/help.md](docs/help.md#not-supported-yet).
 
-[![Main window](docs/screenshots/main-dark.png)](docs/screenshots/main-dark.png)
-[![Message formatting, light theme](docs/screenshots/rich-light.png)](docs/screenshots/rich-light.png)
-[![Channels dialog](docs/screenshots/create-dark.png)](docs/screenshots/create-dark.png)
-[![Delete confirmation, light theme](docs/screenshots/confirm-light.png)](docs/screenshots/confirm-light.png)
+## Quick start
+
+1. Build and start it (`cargo run --release`, or open the macOS bundle).
+2. Enter your server address (`https://` is added; plain `http://` only for `localhost`), your username and password, and the MFA code if you use one. Accounts that sign in with Google, GitLab or SAML use **Use a personal access token instead**.
+3. Leave **Stay signed in** on to be signed in automatically next time (the token goes to the OS keychain).
+
+| Keys (Ctrl instead of Cmd on Windows and Linux) | Does |
+|---|---|
+| Cmd+K | Jump to a channel or person |
+| Cmd+Shift+F | Search messages |
+| Cmd+Shift+K | Start a direct or group message |
+| Cmd+Shift+L | Browse and create channels |
+| Cmd+Shift+S | Saved messages |
+| Alt+Up / Alt+Down | Previous / next channel |
+| Cmd+1 to Cmd+9 | Switch team |
+| Cmd+, and Cmd+/ | Settings, and the list of shortcuts |
 
 ## Platforms
 
-macOS is the supported platform. Windows and Linux are in progress (spec 072, phase 0): the app is being made to build and pass its tests there in CI, but nothing has been run on either yet. Differences already in place: videos do not play there (the FFmpeg helper only has a sandbox on macOS, so it stays off rather than run unprotected), links from outside the app (`mattermost://`) are macOS only, YouTube plays in the browser, and there is no Dock badge. Downloaded files get the Mark-of-the-Web on Windows (the `Zone.Identifier` stream) and the quarantine flag on macOS; on Linux there is no such flag, and a file is still only opened from the app when its name is on the allow-list and its content fits.
+| Platform | Status |
+|---|---|
+| macOS (Apple silicon) | Supported and the only platform that is built, tested and used. Video, YouTube playback, notification clicks, Dock badge and `mattermost://` links work here. |
+| Windows, Linux | Not tested. The shortcuts, fonts and file handling have fallbacks for them, but CI does not build them yet, and video, YouTube playback, notification clicks and badges are not available there. |
 
-## Layout
+## The numbers
+
+Measured by [`tools/stats.sh`](tools/stats.sh) on 2026-12-20 at commit `0a6b9da` (`next`, before this README change). Run it to refresh them.
+
+| What | Value |
+|---|---|
+| Lines of Rust (app, video helper, URL handler) | 41,436 in 87 files |
+| Unit tests (`cargo test --workspace`) | 646 |
+| Commits | 369 |
+| Feature specs (`specs/`) | 71 |
+| Crates in `Cargo.lock` (the project's own included; some only build on other systems) | 641 |
+| Release binary (`target/release/matterless`, stripped) | 25 MB |
+| macOS bundle (`tools/bundle-macos.sh`) | 26 MB |
+| Screenshots (`docs/screenshots/`) | 34 |
+| Known vulnerabilities (`cargo audit`, 2026-12-21 audit) | 0 (5 "unmaintained" notices, none fixable; see [docs/audits](docs/audits/)) |
+
+## Security and privacy
+
+- Only `https://` servers (`http://` for `localhost`). The password and MFA code are never stored; the session or personal access token lives in the OS keychain. The settings file holds the server address and username and is readable only by you. Two explicit development opt-ins exist: `MATTERLESS_TOKEN_FILE=1` (an owner-only file) and `MATTERLESS_NO_KEYCHAIN=1` (nothing stored).
+- Certificates are checked against the operating system's trust store (a company CA works); there is no switch to ignore errors.
+- **No telemetry.** The app contacts your server. Link and YouTube pictures or players contact other hosts only as described in the [user guide](docs/help.md#formatted-messages), mostly after a click.
+- Hostile text is cleaned (reordering and hidden characters), links that show one address but open another ask first, received files are never executed, video decoding runs in a sandboxed helper.
+- Regular audits (hostile review of every branch; Ponytail, security and performance audits per release) are written down in [docs/audits](docs/audits/README.md). `tools/audit.sh` runs `cargo audit` and `cargo deny`; `tools/check-secrets.sh` keeps secrets out of git, in the pre-commit hook and in CI.
+
+## Development
+
+```bash
+cargo run                      # start the app
+cargo test --workspace         # unit tests
+cargo clippy --all-targets --workspace -- -D warnings
+tools/audit.sh                 # cargo audit and cargo deny (needs: cargo install cargo-audit cargo-deny)
+tools/stats.sh                 # the numbers above
+MATTERLESS_NO_KEYCHAIN=1 cargo run   # never touch the keychain (log in every time)
+MATTERLESS_DEMO=1 cargo run --features demo   # offline demo with fixture data; see docs/dev-screenshots.md
+```
+
+- **Branches.** `main` is production, `next` is development and the primary branch. Work on `feat/<topic>` or `fix/<topic>` cut from `next`; changes reach `next` through a pull request. `next` is merged into `main` only for a release, after a review of the release diff.
+- **Process.** Features are specified with [Spec Kit](.specify/memory/constitution.md) (`specs/`), tasks live in [beads](https://github.com/gastownhall/beads) (`bd ready`). AI agents: read [CLAUDE.md](CLAUDE.md). Docs, `docs/help.md` and the changelog change in the same commit as the code; every change gets a hostile review before it is committed.
+- **CI** (`.github/workflows/ci.yml`, macOS): secret scan, tests, clippy with warnings denied, release build, a check that demo variables are absent from release builds, and `tools/audit.sh`.
+- **Architecture.** The UI runs on the main thread. One worker thread makes the ordered network calls, a pool of 6 threads the slow or independent ones, one thread holds the WebSocket, and small threads fetch and decode pictures, emoji and video. They talk over channels, so the UI never blocks on the network.
+
+<details>
+<summary><b>Project layout</b> (what each source file is)</summary>
 
 | Path | What it is |
 |---|---|
@@ -120,42 +243,31 @@ macOS is the supported platform. Windows and Linux are in progress (spec 072, ph
 
 The design mock-ups live in a design canvas; the main window follows them.
 
-## How the app is built
+</details>
 
-The UI runs on the main thread. One worker thread makes the ordered network calls (send, edit, page loads), a pool of 6 threads with a bounded queue makes the slow or independent ones, one thread holds the WebSocket, and small threads fetch and decode pictures (avatars, attached images, emoji and videos each on their own, and a 3-thread pool for pictures from other sites). They talk to the UI over channels, so the UI never blocks on the network.
+## Roadmap
 
-## Security notes
+- **Installers and a signed self-updater** for macOS, Windows and Linux (epic `mtl-ff4v`; CI on Windows and Linux first).
+- **Admin console** pages (today placeholders).
+- **Real-server testing.** Almost everything in 0.4.0 is unverified against a live server; that comes before more features.
+- The open work is tracked in beads (`bd list`) and the longer list of gaps is in [docs/help.md](docs/help.md#not-supported-yet).
 
-- Only `https://` servers are accepted (`http://` for localhost), so the password and token never travel in the clear.
-- The password and MFA code are never stored. The session token (or personal access token) is kept in the OS keychain (or, only when you start the app with `MATTERLESS_TOKEN_FILE=1` for development, in an owner-only file); the settings file holds only the server address and username, and is readable by you alone (on macOS and Linux; the app creates its settings folder with owner-only access).
-- Certificates are checked against the operating system's trust store (so a company CA installed on the computer works); there is no switch to ignore certificate errors.
+## Contributing
 
-## Branches
+Issues and pull requests are welcome on [GitHub](https://github.com/tjdownes/matterless). Branch from `next`, keep changes small, add a test next to new logic, update the docs and `CHANGELOG.md` with the code, and note that new source files start with the SPDX and copyright lines (see [CLAUDE.md](CLAUDE.md)). Because the owner may offer separate commercial licences, do not submit code copied from other projects without checking its licence.
 
-`main` is production; `next` is the development branch (the primary branch). Work happens on `feat/<topic>` or `fix/<topic>` branches cut from `next` and merged back into it. `next` is merged into `main` for releases.
+## Licence and third-party notices
 
-## Project rules
+matterless is free software under the **GNU General Public License, version 3 or (at your option) any later version** (`GPL-3.0-or-later`). Copyright (C) 2026 TJ Downes. The full text is in [LICENSE](LICENSE). You may use, change and share it; if you distribute it or something built from it, you must release that under the GPL with its source. For use in a product that is not released under the GPL, contact the author ([tjdownes](https://github.com/tjdownes)) about a separate commercial licence.
 
-See [.specify/memory/constitution.md](.specify/memory/constitution.md). In short: no secrets in plain files, a hostile review before every commit, docs updated in the same commit, and branches cleaned up.
+- **Parts.** [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) lists every library and bundled file with its licence text; the About window shows it too, and `tools/bundle-macos.sh` copies it into the app. Regenerate it with `tools/third-party-notices.sh` after any change to `Cargo.lock`. [docs/licence-audit.md](docs/licence-audit.md) judges whether each licence combines into a GPL-3.0-or-later work.
+- **Fonts and data.** Inter (SIL Open Font License, `assets/Inter-LICENSE.txt`) and, from egui's default fonts, Noto Emoji (SIL OFL) and Ubuntu-Light (Ubuntu Font Licence) are embedded as data. The emoji name list comes from iamcal/emoji-data (MIT, `assets/emoji-data-LICENSE.txt`). The logo (`assets/logo/`) is an original work under the same licence and is not Mattermost's logo.
+- **YouTube** playback on macOS uses the system web view through the `wry` crate (MIT or Apache-2.0); the video is played by YouTube's own embedded player, which belongs to Google.
+- **FFmpeg**, used by the video helper, is installed separately (for example with Homebrew) and is not part of the source or any download from this project.
+- Files made by third-party tools (`.specify/` from Spec Kit; `.beads/`, `AGENTS.md`, `.agents/` and the agent hook files from beads) keep their own licences; they are development aids, not part of the program.
+- **Source offer.** The source of a binary release is at https://github.com/tjdownes/matterless at that release's tag. On request to the author, it is also provided on a physical medium for the cost of the copy, for three years after the release, as GPL section 6 allows.
+- **Not affiliated.** Mattermost is a trademark of its owner; this project is not endorsed by or connected with Mattermost, Inc.
 
-## License
+## Acknowledgements
 
-matterless is free software under the **GNU General Public License, version 3 or (at your option) any later version** (`GPL-3.0-or-later`). Copyright (C) 2026 TJ Downes. The full text is in [LICENSE](LICENSE).
-
-In plain words: you may use it for any purpose, including at work, and you may change it and share it, provided that, when you distribute it or something built from it, you also release that under the GPL with its source code. Building this code into a product that you distribute and that is not GPL is not allowed under this license.
-
-**Commercial licensing.** If you want to use this code in a product that is not released under the GPL, contact the author (GitHub: [tjdownes](https://github.com/tjdownes)) about a separate commercial license.
-
-**Third-party parts.** The bundled fonts are Inter (SIL Open Font License, `assets/Inter-LICENSE.txt`) and, from egui's default fonts, Noto Emoji (SIL Open Font License) and Ubuntu-Light (Ubuntu Font Licence; their licence texts are in THIRD-PARTY-NOTICES.md); all are embedded as data; the emoji name list comes from iamcal/emoji-data under the MIT license (`assets/emoji-data-LICENSE.txt`). On macOS, YouTube playback uses the system web view (WKWebView) through the `wry` crate (MIT or Apache-2.0); the video itself is played by YouTube's own embedded player, which belongs to Google. The libraries matterless depends on keep their own licenses (almost all MIT or Apache-2.0). Files generated by third-party tools (`.specify/` from Spec Kit; `.beads/`, `AGENTS.md`, `.agents/` and the agent hook files from beads) belong to those tools and keep their own licenses; they are development aids, not part of the program.
-
-**Not affiliated.** matterless is an independent, unofficial client. Mattermost is a trademark of its owner; this project is not endorsed by or connected with Mattermost, Inc.
-
-### Licences of the parts, and the source offer
-
-- [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) lists every library and bundled file in the program with its licence and the licence text; the About window shows it too (**Third-party licences**), and `tools/bundle-macos.sh` copies it and `LICENSE` into the app's `Resources` folder. Regenerate it with `tools/third-party-notices.sh` after any change to `Cargo.lock` (a unit test fails if a crate is missing).
-- [docs/licence-audit.md](docs/licence-audit.md) judges whether each licence can be combined into a GPL-3.0-or-later work. The owner keeps the bundled fonts (Inter, Noto Emoji, Ubuntu-Light); the audit records the decision and the open risk.
-- **Source offer for binary releases.** The corresponding source of a binary release is at https://github.com/tjdownes/matterless at the tag of that release (`git checkout <tag>`). On request to the author (see above), the source is also provided on a physical medium for the cost of making the copy, for three years after the release, as GPL section 6 allows. FFmpeg, used by the video helper, is installed separately and is not part of the download.
-
-## Keeping secrets out of git
-
-`.gitignore` covers the usual secret file names (`.env`, keys, certificates, `session.json`, `config.json`). `tools/check-secrets.sh` refuses a commit that stages such a file or a line that looks like a key, token or password; it runs from `.beads/hooks/pre-commit` and in CI (`--all`). Mark a reviewed false positive with `# secret-ok` at the end of the line. A secret that was ever pushed must be rotated, not only deleted.
+[egui](https://github.com/emilk/egui) and eframe for the UI, [Mattermost](https://mattermost.com) for the server and its open API, [FFmpeg](https://ffmpeg.org) for video, [Inter](https://rsms.me/inter/) for the typeface, [iamcal/emoji-data](https://github.com/iamcal/emoji-data) for emoji names, and [beads](https://github.com/gastownhall/beads) and [Spec Kit](https://github.com/github/spec-kit) for planning.
