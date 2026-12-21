@@ -544,6 +544,8 @@ struct App {
     recent_dirty: bool,
     /// Fingerprint of the draft texts at the last `sync_drafts` (None: sync on the next call).
     drafts_fp: Option<u64>,
+    /// The sidebar's Drafts entry is unfolded (this session only).
+    drafts_open: bool,
     recent_saved_at: f64,
     /// Settings changed by a live preference event and not yet written, and when the last such write went (see `flush_prefs`).
     prefs_dirty: bool,
@@ -701,6 +703,8 @@ fn comp_keys(ui: &mut egui::Ui, c: &mut Comp) -> (bool, bool) {
 
 #[derive(Default)]
 struct PostSearch {
+    /// Started by the app (Recent mentions): not added to the recent searches.
+    quiet: bool,
     query: String,
     /// The team, terms and scope of the request in flight or answered: an answer for anything else is dropped.
     asked: (String, String, bool),
@@ -928,6 +932,7 @@ impl App {
             recent_loaded: false,
             recent_dirty: false,
             drafts_fp: None,
+            drafts_open: false,
             recent_saved_at: -100.0,
             prefs_dirty: false,
             prefs_saved_at: -100.0,
@@ -1857,7 +1862,7 @@ impl App {
             s.more = false;
             s.loading_more = false;
             s.marks = searchq::terms(&terms);
-            if searchq::push_recent(&mut self.recent_searches, &terms) {
+            if !s.quiet && searchq::push_recent(&mut self.recent_searches, &terms) {
                 let _ = self.config(&self.server).save(); // best effort: a recent-searches list is not worth an error
             }
         } else {
