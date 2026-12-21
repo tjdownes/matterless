@@ -7,7 +7,7 @@
 $ErrorActionPreference = 'Stop'
 $root = (Get-Location).Path
 $exe = Join-Path $root 'target\release\matterless.exe'
-if (-not (Test-Path $exe)) { throw "no $exe: build the release first" }
+if (-not (Test-Path $exe)) { throw "no ${exe}: build the release first" }
 
 # Cargo.toml's [package] version (the first `version =` after the [package] line). An MSI version is numeric major.minor.patch (major and
 # minor below 256, patch below 65535 so the test msi can add one), so a pre-release suffix is dropped.
