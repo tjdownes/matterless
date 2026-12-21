@@ -55,7 +55,7 @@ Planned installers (epic `mtl-ff4v`, in the issue tracker; none of these is publ
 | macOS (Apple silicon) | Signed and notarized `.dmg` | build scripts and release workflow written, never run on GitHub yet; nothing published |
 | Windows | `.msi` (per user, no admin) and a portable `.zip`, both unsigned: SmartScreen will warn | built and test-installed (install, upgrade, uninstall) in CI; a version tag build attaches both to a DRAFT release that the maintainer publishes |
 | Linux (x86_64) | AppImage and `.deb` | built and test-installed in CI; a version tag build attaches both to a DRAFT release that the maintainer publishes |
-| All | In-app update check with a signed manifest | the check and the notice are built (`update-core`, `update-tool`, `src/update.rs`); it stays off until the maintainer sets the signing key. **Installing is manual for now**: "Download" opens the file in your browser. Installing from inside the app is the next step |
+| All | In-app update check with a signed manifest | the check and the notice are built (`update-core`, `update-tool`, `src/update.rs`); it is on in releases built after the maintainer set the signing key (0.5.0 does not check). **Installing is manual for now**: "Download" opens the file in your browser. Installing from inside the app is the next step |
 
 ### Build from source (the way that works today)
 
@@ -225,7 +225,7 @@ MATTERLESS_DEMO=1 cargo run --features demo   # offline demo with fixture data; 
 | `src/about.rs` | The logo inside the app (window icon, login screen) and the About window with the legal notices |
 | `update-core/` | The signed update manifest, shared by the app and `update-tool`: parse, ed25519 verification, version rules, URL allow-lists (spec 072) |
 | `update-tool/` | Maintainer tool (not in the app): `keygen`, `manifest`, `sign`, `verify` for `latest.json`; `tools/make-manifest.sh` wraps it for a release |
-| `src/update.rs`, `src/update_ui.rs`, `src/update_key.rs` | The update check (network, schedule, key guard), its banner and About lines, and the compiled-in public key (a placeholder until the maintainer sets it) |
+| `src/update.rs`, `src/update_ui.rs`, `src/update_key.rs` | The update check (network, schedule, key guard), its banner and About lines, and the compiled-in public key (the maintainer's public key; the all-zero placeholder switches the check off) |
 | `src/custom_status.rs` | Custom status (emoji, text, clear-after) and timed Do Not Disturb: parsing `props.customStatus`, expiry, end times, request bodies, the status dialog |
 | `src/custom_emoji.rs` | The server's custom emoji: list, on-demand pictures with a bounded cache, name search |
 | `src/teamdlg.rs` | The team menu's windows: Create a team, Invite people, Team settings, Manage members (pure rules with tests, one request type, geometry tests) |

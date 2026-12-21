@@ -1,6 +1,6 @@
 # Releasing matterless
 
-Status: the macOS part is written but has never run on GitHub (spec 072, beads mtl-ff4v.4 and mtl-ff4v.9). The Windows and Linux packages have their own workflows (below); the update manifest is not part of the workflow yet. Nothing is published until a tag build succeeds and you publish the draft.
+Status: the macOS pipeline has run (dry run and the v0.5.0 tag). The Windows and Linux packages have their own workflows (below); the signed update manifest has its own, `manifest.yml`, run by hand after them (section "The update manifest"). Nothing is published until a tag build succeeds and you publish the draft.
 
 ## Cut a release
 
@@ -32,7 +32,9 @@ It builds `matterless-<version>-windows-x86_64.msi`, the portable `.zip` (exe, L
 - Not in the packages: video (the helper is macOS only), FFmpeg, so no source offer is attached.
 - The first PR run proves: both scripts run, `dpkg-deb -I/-c` contents, lintian (warnings only), install, `ldd` without missing libraries, `desktop-file-validate`, removal, the AppImage extracted and checked. It does not prove that the app starts on a desktop.
 
-## The update manifest (spec 072, phase 2; not wired into the workflow yet)
+## The update manifest (spec 072, phase 2; `.github/workflows/manifest.yml`, run by hand)
+
+After `release.yml`, `package-windows.yml` and `package-linux.yml` have attached their files to the DRAFT release: Actions > manifest > Run workflow, tag `vX.Y.Z`. You approve the `release` environment (it holds `UPDATE_SIGNING_KEY`). It downloads the installers from the draft, takes the notes from the CHANGELOG section of that version, writes, signs and verifies `latest.json`, and attaches it with `latest.json.sig`. It stops for a published release, a tag not on `main`, a version that does not match `Cargo.toml`, or the placeholder key. The manual commands below are the same steps by hand.
 
 The app learns about a new version from `latest.json` and `latest.json.sig`, two more files of the release. They are made after the installers exist, from the files themselves, so the sizes and sha256 are those of the published files.
 
