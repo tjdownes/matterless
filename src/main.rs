@@ -22,6 +22,8 @@ mod desktop;
 mod dm;
 mod emoji;
 mod extlink;
+#[cfg_attr(target_os = "macos", allow(dead_code))] // macOS has LaunchServices; the module is built there so its tests run
+mod instance;
 mod categories;
 mod rowmenu;
 mod favorites;
@@ -2774,7 +2776,37 @@ fn main() -> eframe::Result {
     // wait in a one-link slot; the window's context (for waking an idle app) is known later.
     let ext_inbox = extlink::Inbox::default();
     let wake = Arc::new(std::sync::OnceLock::<egui::Context>::new());
-    // macOS only for now; Windows (registry scheme + single instance) and Linux (.desktop MimeType) are Phase 0b/1 (mtl-ff4v.2)
+    // Windows and Linux: the link comes on the command line, and a second launch hands it to the running instance and exits (src/instance.rs).
+    // A demo run never takes part, so screenshots do not collide with the real app.
+    #[cfg(not(target_os = "macos"))]
+    let _instance = {
+        let link = std::env::args_os().skip(1).find_map(|a| a.to_str().and_then(extlink::accept));
+        let guard = if demo.is_some() {
+            None
+        } else {
+            let (inbox, wake2) = (ext_inbox.clone(), wake.clone());
+            match instance::start(link.as_deref(), move |m| {
+                // a link that arrives before the window exists waits in the slot; only the raise needs the context
+                if let Some(u) = &m {
+                    extlink::offer(&inbox, u.clone()); // the UI thread raises the window when it takes the link
+                }
+                if let Some(ctx) = wake2.get() {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                    ctx.request_repaint();
+                }
+            }) {
+                instance::Start::Delivered => return Ok(()),
+                instance::Start::Primary(g) => Some(g),
+                instance::Start::Alone => None,
+            }
+        };
+        if let Some(u) = link {
+            extlink::offer(&ext_inbox, u);
+        }
+        guard
+    };
+    // macOS: the open-URL Apple event
     #[cfg(target_os = "macos")]
     {
         let (inbox, wake2) = (ext_inbox.clone(), wake.clone());
