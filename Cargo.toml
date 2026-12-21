@@ -9,7 +9,7 @@ publish = false
 
 # video-helper needs FFmpeg to build, so it is a separate crate: `cargo build` of the app never needs it
 [workspace]
-members = ["video-helper", "url-handler"]
+members = ["video-helper", "url-handler", "update-core", "update-tool"]
 
 [features]
 # The offline demo and the screenshot harness (MATTERLESS_DEMO, MATTERLESS_SCREENSHOT*, see docs/dev-screenshots.md). Off in release and bundle builds:
@@ -37,6 +37,7 @@ serde_json = "1.0.157"
 tungstenite = { version = "0.30.0", features = ["rustls-tls-webpki-roots"] }
 ureq = { version = "3.6.0", features = ["json", "platform-verifier"] }
 url = "2.5.9"
+update-core = { path = "update-core" } # the signed update manifest rules, shared with update-tool (spec 072)
 rfd = "0.18"
 
 [dev-dependencies]

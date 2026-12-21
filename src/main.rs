@@ -65,6 +65,9 @@ mod video;
 mod video_proto;
 mod widgets;
 mod webplayer;
+mod update;
+mod update_key;
+mod update_ui;
 mod worker;
 mod drain;
 mod drain_media;
@@ -167,6 +170,7 @@ fn ev_kind(e: &Evt) -> boot::Ev {
     match e {
         Evt::Attempt(n) => boot::Ev::Attempt(*n),
         Evt::Stored(_) => boot::Ev::Stored,
+        Evt::Update { .. } => boot::Ev::Always,
         Evt::Me(_) | Evt::Teams(_) | Evt::ResumeFailed { .. } | Evt::Err(_) => boot::Ev::Attempted,
         _ => boot::Ev::Other,
     }
@@ -602,6 +606,8 @@ struct App {
     last_tick: std::time::Instant,
     /// Sender for events from desktop callbacks (a clicked notification).
     events: Out,
+    /// The update check: the offer on screen, the schedule, the saved time and skipped version (`update.rs`, `update_ui.rs`).
+    update: update::State,
     /// Channel ids seen in live posts that are not in our list (other teams); we reload the list once per id, not on every post.
     unknown_channels: HashSet<String>,
     /// Unsent text per channel, so a failed send or a channel switch never moves text to another channel.
@@ -960,6 +966,7 @@ impl App {
             badge_counts: (0, 0),
             last_tick: std::time::Instant::now(),
             events: out2,
+            update: update::State { active: update::enabled(), last_check: cfg.last_check, skipped: cfg.skipped_version, next_at: Some(std::time::Instant::now() + std::time::Duration::from_secs(update::delay(cfg.last_check, update::now()))), ..Default::default() },
             alerts: cfg.notifications,
             settings: cfg.settings,
             settings_open: None,
@@ -1140,7 +1147,7 @@ impl App {
 
     fn config(&self, server: &str) -> Config {
         let recents = searchq::persisted(self.keeps_drafts(), &self.recent_searches, &self.recent_owner);
-        Config { server: server.to_string(), username: self.user.clone(), stay_signed_in: self.stay, notifications: self.alerts, settings: self.settings, token_login: self.token_login, last_team: self.last_team.clone(), last_channels: self.last_channels.clone(), drafts: if self.keeps_drafts() { self.draft_store.clone() } else { store::Drafts::default() }, recent_searches: recents.0, recent_owner: recents.1 }
+        Config { server: server.to_string(), username: self.user.clone(), stay_signed_in: self.stay, notifications: self.alerts, settings: self.settings, token_login: self.token_login, last_team: self.last_team.clone(), last_channels: self.last_channels.clone(), drafts: if self.keeps_drafts() { self.draft_store.clone() } else { store::Drafts::default() }, recent_searches: recents.0, recent_owner: recents.1, last_check: self.update.last_check, skipped_version: self.update.skipped.clone() }
     }
 
     /// The remembered searches belong to one server and user: for anyone else they are emptied (needs both to be known).
@@ -2660,6 +2667,7 @@ impl eframe::App for App {
             self.status = clean_to(&self.status, STATUS_MAX);
         }
         self.open_external_links(ctx);
+        self.update_tick(ctx);
         let dt = self.last_tick.elapsed().as_secs_f64();
         self.last_tick = std::time::Instant::now();
         let hidden = ctx.input(|i| i.viewport().occluded == Some(true) || i.viewport().minimized == Some(true));
@@ -2807,6 +2815,7 @@ mod tests {
         // the marker must be let through while signed out, or no sign-in can complete (review 2)
         assert_eq!(ev_kind(&Evt::Attempt(4)), boot::Ev::Attempt(4));
         assert_eq!(ev_kind(&Evt::Stored(Ok(None))), boot::Ev::Stored);
+        assert_eq!(ev_kind(&Evt::Update { manual: false, result: Ok(None) }), boot::Ev::Always);
         assert_eq!(ev_kind(&Evt::Err(String::new())), boot::Ev::Attempted);
         assert_eq!(ev_kind(&Evt::ResumeFailed { url: String::new(), error: String::new(), expired: false, pat: false, unreachable: false }), boot::Ev::Attempted);
         assert_eq!(ev_kind(&Evt::Dialog), boot::Ev::Other);

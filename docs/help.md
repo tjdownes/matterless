@@ -57,6 +57,7 @@ How to use matterless 0.4.0. Settings marked **(account)** live on your Mattermo
 - **Reference**
   - [The channel's top bar and the sidebar's bottom](#the-channels-top-bar-and-the-sidebars-bottom)
   - [About, the logo and the licence](#about-the-logo-and-the-licence)
+  - [Updates](#updates)
   - [Not supported yet](#not-supported-yet)
   - [Troubleshooting](#troubleshooting)
 
@@ -422,7 +423,15 @@ The channel's top bar has icon buttons, left to right: Notifications (bell with 
 
 ## About, the logo and the licence
 
-The window and the login screen show the matterless logo. Click **About** at the top of the sidebar (or **About matterless** on the login screen) to see the version, the licence (GNU GPL version 3 or later, no warranty), that matterless is unofficial and not made by Mattermost, the notices for the parts it uses, and the address of the source code. **Third-party licences** opens the licence text of every library and bundled font (scroll; very long lines are cut, the file `THIRD-PARTY-NOTICES.md` has them whole); **Back** or **Esc** returns to the About window, and **Esc** again (or the **x**) closes it.
+The window and the login screen show the matterless logo. Click **About** at the top of the sidebar (or **About matterless** on the login screen) to see the version, the licence (GNU GPL version 3 or later, no warranty), that matterless is unofficial and not made by Mattermost, the notices for the parts it uses, the address of the source code, and the **Check for updates** button and the time of the last check (see [Updates](#updates)). **Third-party licences** opens the licence text of every library and bundled font (scroll; very long lines are cut, the file `THIRD-PARTY-NOTICES.md` has them whole); **Back** or **Esc** returns to the About window, and **Esc** again (or the **x**) closes it.
+
+## Updates
+
+About an update check once a day (and when you press **Check for updates** in About), matterless asks `github.com` for the small file `latest.json` of the newest release and its signature. The file is only believed if the signature matches the key built into matterless; otherwise nothing happens. The request carries no cookies, no sign-in, and nothing about your server or account (only the version in the User-Agent, and your IP address as for any web page). It does not need you to be signed in, and it installs nothing.
+
+When a newer version exists, a quiet bar appears at the top of the window: **matterless X.Y.Z is available**, **What's new** (opens the release page in your browser; hover for the first lines of the notes), **Download** (opens the installer file for your system in your browser: you install it yourself for now; installing from inside the app comes later), **Later** (hides the bar until the next launch) and **Skip this version** (never mention that version again; a newer one still shows, and pressing **Check for updates** in About shows a skipped version again). A failed automatic check says nothing and tries again in an hour; a failed check from About says why in one line. About also shows when the last check ran.
+
+Settings > Advanced > **Check for updates** switches the daily check off (it is on by default). A build that does not have an update key set (every build until the maintainer adds one) never checks, and About says so.
 
 ## Not supported yet
 

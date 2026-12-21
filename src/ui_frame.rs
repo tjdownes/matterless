@@ -160,6 +160,7 @@ impl App {
 
     /// The "connection lost" bar and the screen-reader announcement of the open channel.
     pub(crate) fn banners(&mut self, ui: &mut egui::Ui) {
+        self.update_banner(ui);
         if desktop::connection_lost(self.ws_fails) {
             egui::Panel::top("offline")
                 .exact_size(32.0)

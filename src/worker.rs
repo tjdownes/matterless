@@ -132,14 +132,30 @@ fn submit(pool: &Pool, out: &Out, fail: Fail, run: Task) {
 /// ones. `f` answers through `out` itself; `fail` says what is answered if it panics or the queue is full. A job still waiting when the
 /// session is signed out is dropped unrun.
 fn bg(c: &Client, out: &Out, fail: Fail, f: impl FnOnce(&Client, &Out) + Send + 'static) {
-    static POOL: OnceLock<Pool> = OnceLock::new();
     let (c, out2) = (c.clone(), out.clone());
     let run = move || {
         if !out2.closed() {
             f(&c, &out2);
         }
     };
-    submit(POOL.get_or_init(|| Pool::new(POOL_THREADS, POOL_QUEUE)), out, fail, Box::new(run));
+    submit(pool(), out, fail, Box::new(run));
+}
+
+/// The one background pool (6 threads, 256 waiting jobs).
+fn pool() -> &'static Pool {
+    static POOL: OnceLock<Pool> = OnceLock::new();
+    POOL.get_or_init(|| Pool::new(POOL_THREADS, POOL_QUEUE))
+}
+
+/// The update check (spec 072) on the same pool. It needs no `Client`, so it has no session token and is not dropped at sign-out; `out`
+/// must be the app's own (ungated) channel. Dropped while one is already queued or running.
+pub(crate) fn check_for_updates(out: &Out, manual: bool) {
+    static RUNNING: AtomicBool = AtomicBool::new(false);
+    let o = out.clone();
+    let run = once(&RUNNING, Box::new(move || o.send(Evt::Update { manual, result: crate::update::check() })));
+    if let Some(run) = run {
+        submit(pool(), out, fail!(; |e| Evt::Update { manual, result: Err(e) }), run);
+    }
 }
 
 /// `task`, unless one of the same kind (`kind`) is still queued or running; the kind is free again when the task ends, panics, is
