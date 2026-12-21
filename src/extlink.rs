@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 TJ Downes
 
-//! `mattermost://` links that arrive from outside the app (macOS "open URL" Apple event, spec 056). The text comes from any other
+//! `mattermost://` links that arrive from outside the app (macOS "open URL" Apple event, spec 056; the command line and the single-instance hand-over on Windows and Linux, `instance.rs`). The text comes from any other
 //! program, so it is checked here before anything looks at it; `permalink::parse` then decides whether it is for the signed-in server.
 
 use std::sync::{Arc, Mutex, PoisonError};
@@ -12,7 +12,6 @@ pub type Inbox = Arc<Mutex<Option<String>>>;
 
 /// Called for every event, before anything else: drops what is over `MAX_LEN` (the string is already in memory, but it is not kept) and
 /// otherwise replaces the waiting link, so only the newest is kept. Returns whether it was kept.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))] // only the macOS Apple-event handler calls it so far (Windows and Linux: mtl-ff4v.2)
 pub fn offer(slot: &Inbox, raw: String) -> bool {
     let keep = raw.len() <= MAX_LEN;
     if keep {

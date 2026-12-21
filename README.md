@@ -128,7 +128,7 @@ Everything below is in 0.5.0. Day-to-day use is described in the [user guide](do
 | Platform | Status |
 |---|---|
 | macOS (Apple silicon) | Supported and the only platform that is built, tested and used. Video, YouTube playback, notification clicks, Dock badge and `mattermost://` links work here. |
-| Windows, Linux | Build, lint and tests pass in CI; never run by hand. File handling has fallbacks (Mark-of-the-Web on Windows), but video, YouTube playback in the window, notification clicks, `mattermost://` links and badges are not available there. |
+| Windows, Linux | Build, lint and tests pass in CI; never run by hand. File handling has fallbacks (Mark-of-the-Web on Windows), a second launch hands its `mattermost://` link to the running app (one instance per user; the Windows MSI and the Linux desktop file register the scheme, which takes it from the official Mattermost client), but this is written, not run: video, YouTube playback in the window, notification clicks and badges are not available there. |
 
 ## The numbers
 
@@ -196,6 +196,7 @@ MATTERLESS_DEMO=1 cargo run --features demo   # offline demo with fixture data; 
 | `src/picker.rs`, `src/pins.rs`, `src/profile.rs`, `src/threads.rs`, `src/unread.rs` | Emoji picker, pinned and saved windows (`src/savedlist.rs`: their search, filter and paging rules), profile card, threads view, unread line and counts |
 | `url-handler/` | macOS open-URL Apple event receiver for `mattermost://` links (the only crate with unsafe code) |
 | `src/extlink.rs` | accept rules and the pending slot for such links |
+| `src/instance.rs` | Windows and Linux: one instance per user (file lock plus a token-guarded loopback port); a second launch hands its link over and exits |
 | `src/desktop.rs` | Dock badge text and setter (macOS), the rule for the connection banner |
 | `src/notify.rs` | Desktop notifications, and the pure rules (`decide`) that turn a post, the channel's notify props and my global ones into "notify / mark unread / mention", with whole-word keyword matching compiled once |
 | `src/notifprefs.rs` | Notification preferences: per-channel settings state, the "Notification preferences" dialog, saving to the server, applying the rules to live posts |
