@@ -24,6 +24,15 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - name: Cache the cargo registry and the release build (a cold Rust build is 6+ minutes; caches are scoped per branch, so a pull request cannot poison a tag build)
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: pkg-linux-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: pkg-linux-${{ runner.os }}-
       - name: The tag matches Cargo.toml
         if: github.ref_type == 'tag'
         env:
