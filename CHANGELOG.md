@@ -5,6 +5,7 @@ All notable changes. Newest first. Update this in every commit that changes beha
 ## Unreleased
 
 - **Join a team with an invite link or code (bead mtl-bil)**: the Join a team window has an **Invite link or code** field. It accepts a bare code, a team link (`/signup_user_complete/?id=`) or an emailed link (`&t=` token), only for the connected server (scheme, host, port and path are checked; no login in the address; nothing is ever opened), and calls `POST /teams/members/invite`. Clear messages for an invalid or expired code and for a refusal; already a member just opens the team. Pure parsing has unit tests.
+- **Windows release files**: `SHA256SUMS-windows` listed the WiX debug file (`.wixpdb`) that is never uploaded, so the tag build's attach job failed on its checksum check (pull request runs do not run that job). It now lists only the `.msi` and the `.zip`.
 
 - **Release build, dmg step**: the first release dry run failed silently after signing (exit 1, no message). `tools/sign-macos.sh` now reports which dmg step failed (create, sign, attach, detach) and retries a busy detach.
 
