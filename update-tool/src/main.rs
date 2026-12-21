@@ -63,7 +63,7 @@ fn keygen(dir: &Path) -> R<()> {
     // create_new: an existing key is never overwritten
     write_new(&dir.join(KEY_FILE), &private, true)?;
     write_new(&dir.join(PUB_FILE), &public, false)?;
-    eprintln!("private key: {} (keep it secret, back it up offline, never commit it; for CI it is the secret UPDATE_SIGNING_KEY)\npublic key, for src/update_key.rs:", dir.join(KEY_FILE).display());
+    eprintln!("private key: {} (keep it secret, back it up offline, never commit it; for CI it is the secret UPDATE_SIGNING_KEY)\npublic key, for src/update_key.rs:", dir.join(KEY_FILE).display()); // secret-ok
     println!("{public}");
     Ok(())
 }
@@ -111,10 +111,12 @@ fn verify(manifest: &str, public: &str, sig: &str) -> R<()> {
     Ok(())
 }
 
-/// `matterless-<version>-<arch>.<ext>` -> (os, arch, kind); None for a file that is not a download (checksums, source archives).
+/// `matterless-<version>-[windows-]<arch>.<ext>` (the .deb uses `_`: `matterless_<version>_amd64.deb`) -> (os, arch, kind); None for a file that is not a download (checksums, source archives).
 fn classify(file: &str, version: &str) -> R<Option<(&'static str, &'static str, &'static str)>> {
+    let file = file.replacen(&format!("matterless_{version}_"), &format!("matterless-{version}-"), 1);
     let Some(rest) = file.strip_prefix(&format!("matterless-{version}-")) else { return Ok(None) };
     let Some((arch, ext)) = rest.rsplit_once('.') else { return Ok(None) };
+    let arch = arch.strip_prefix("windows-").unwrap_or(arch);
     let (os, kind) = match ext {
         "dmg" => ("macos", "dmg"),
         "msi" => ("windows", "msi"),
@@ -162,6 +164,8 @@ mod tests {
         assert_eq!(classify("matterless-0.5.0-arm64.dmg", "0.5.0").unwrap(), Some(("macos", "aarch64", "dmg")));
         assert_eq!(classify("matterless-0.5.0-x64.msi", "0.5.0").unwrap(), Some(("windows", "x86_64", "msi")));
         assert_eq!(classify("matterless-0.5.0-x86_64.AppImage", "0.5.0").unwrap(), Some(("linux", "x86_64", "appimage")));
+        assert_eq!(classify("matterless-0.5.0-windows-x86_64.msi", "0.5.0").unwrap(), Some(("windows", "x86_64", "msi")));
+        assert_eq!(classify("matterless_0.5.0_amd64.deb", "0.5.0").unwrap(), Some(("linux", "x86_64", "deb")));
         assert_eq!(classify("SHA256SUMS", "0.5.0").unwrap(), None);
         assert_eq!(classify("matterless-0.5.0-third-party-sources.tar", "0.5.0").unwrap(), None);
         assert_eq!(classify("matterless-0.4.0-arm64.dmg", "0.5.0").unwrap(), None);

@@ -10,8 +10,8 @@
 set -eu
 cd -P "$(dirname "$0")/.."
 
-NAMES='(^|/)(\.env(\..*)?|\.netrc|\.npmrc|\.pypirc|id_(rsa|dsa|ecdsa|ed25519)(\.pub)?|session\.json|config\.json|config\.prev\.json|credentials(\..*)?|secrets?(\..*)?)$|\.(pem|key|p12|pfx|jks|keystore|kdbx|gpg|asc|token)$'
-LINES='(-----BEGIN [A-Z ]*PRIVATE KEY-----|AKIA[0-9A-Z]{16}|ghp_[A-Za-z0-9]{30,}|gho_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,}|xox[abprs]-[A-Za-z0-9-]{10,}|sk-[A-Za-z0-9]{32,}|AIza[0-9A-Za-z_-]{35}|eyJ[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{10,}|(password|passwd|secret|api[_-]?key|access[_-]?token|auth[_-]?token|private[_-]?key)["'"'"' ]*[:=]["'"'"' ]*[A-Za-z0-9/+_=.-]{16,})'
+NAMES='(^|/)(\.env(\..*)?|\.netrc|\.npmrc|\.pypirc|id_(rsa|dsa|ecdsa|ed25519)(\.pub)?|session\.json|config\.json|config\.prev\.json|credentials(\..*)?|secrets?(\..*)?)$|\.(pem|key|p8|p12|pfx|jks|keystore|kdbx|gpg|asc|token|b64|bak)$'
+LINES='(-----BEGIN [A-Z ]*PRIVATE KEY-----|AKIA[0-9A-Z]{16}|ghp_[A-Za-z0-9]{30,}|gho_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,}|xox[abprs]-[A-Za-z0-9-]{10,}|sk-[A-Za-z0-9]{32,}|AIza[0-9A-Za-z_-]{35}|eyJ[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{10,}|(password|passwd|secret|api[_-]?key|access[_-]?token|auth[_-]?token|private[_-]?key|signing[_-]?key|token|bearer|p12[_-]?base64)["'"'"' ]*[:= ]["'"'"' ]*[A-Za-z0-9/+_=.!@#$%^&*-]{16,})'
 SKIP='^(Cargo\.lock|THIRD-PARTY-NOTICES\.md|docs/licence-audit\.md|vendor/|docs/screenshots/)'
 
 bad=0
@@ -23,7 +23,7 @@ else
   added() { git diff --cached -U0 --no-color | grep -E '^\+' | grep -v '^+++' | grep -I -E -i "$LINES" | grep -v 'secret-ok' || true; }
 fi
 
-hits=$(printf '%s\n' "$files" | grep -v -E "$SKIP" | grep -E "$NAMES" || true)
+hits=$(printf '%s\n' "$files" | grep -v -E "$SKIP" | grep -i -E "$NAMES" || true)
 if [ -n "$hits" ]; then
   echo "check-secrets: these file names usually hold secrets and must not be committed:" >&2
   printf '  %s\n' $hits >&2

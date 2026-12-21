@@ -1,6 +1,6 @@
 # matterless user guide
 
-How to use matterless 0.4.0. Settings marked **(account)** live on your Mattermost server; everything else is stored on this computer. Features that need macOS are marked.
+How to use matterless 0.5.0. Settings marked **(account)** live on your Mattermost server; everything else is stored on this computer. Features that need macOS are marked.
 
 ## Contents
 

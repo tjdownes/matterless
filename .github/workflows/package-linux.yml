@@ -23,6 +23,9 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0 # the tag check needs main's history
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
       - name: Cache the cargo registry and the release build (a cold Rust build is 6+ minutes; caches are scoped per branch, so a pull request cannot poison a tag build)
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
@@ -33,13 +36,14 @@ jobs:
             target
           key: pkg-linux-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}-none
           restore-keys: pkg-linux-${{ runner.os }}-
-      - name: The tag matches Cargo.toml
+      - name: The tag matches Cargo.toml and is on main
         if: github.ref_type == 'tag'
         env:
           TAG: ${{ github.ref_name }}
         run: |
           version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
           [ "$TAG" = "v$version" ] || { echo "tag $TAG does not match Cargo.toml version $version"; exit 1; }
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main || { echo "tag $TAG is not on main"; exit 1; }
       - name: Build libraries and packaging tools
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends pkg-config libasound2-dev libxkbcommon-dev libwayland-dev libssl-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev dpkg-dev desktop-file-utils lintian
       - name: Release build
@@ -109,6 +113,9 @@ jobs:
     needs: build
     if: github.ref_type == 'tag'
     runs-on: ubuntu-22.04
+    concurrency:
+      group: release-${{ github.ref_name }} # serializes draft creation with the other release workflows
+      cancel-in-progress: false
     permissions:
       contents: write
     env:
@@ -122,10 +129,8 @@ jobs:
           path: artifacts
       - name: Create the draft release if needed and attach the files
         run: |
-          if gh release view "$TAG" > /dev/null 2>&1; then
-            [ "$(gh release view "$TAG" --json isDraft --jq .isDraft)" = true ] || { echo "release $TAG is already published: not touching it"; exit 1; }
-          else
-            gh release create "$TAG" --draft --verify-tag --title "matterless ${TAG#v}" --notes "Draft: see CHANGELOG.md. Verify the files against SHA256SUMS-linux before publishing (docs/releasing.md)."
-          fi
+          # another release workflow may create the draft at the same moment: create, and accept that it exists
+          gh release view "$TAG" > /dev/null 2>&1 || gh release create "$TAG" --draft --verify-tag --title "matterless ${TAG#v}" --notes "Draft: see CHANGELOG.md. Verify the files against SHA256SUMS-linux before publishing (docs/releasing.md)." || gh release view "$TAG" > /dev/null
+          [ "$(gh release view "$TAG" --json isDraft --jq .isDraft)" = true ] || { echo "release $TAG is already published: not touching it"; exit 1; }
           (cd artifacts && sha256sum -c SHA256SUMS-linux)
           gh release upload "$TAG" artifacts/matterless_*_amd64.deb artifacts/matterless-*-x86_64.AppImage artifacts/SHA256SUMS-linux --clobber
