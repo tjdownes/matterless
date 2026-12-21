@@ -128,8 +128,7 @@ Everything below is in 0.5.0. Day-to-day use is described in the [user guide](do
 | Platform | Status |
 |---|---|
 | macOS (Apple silicon) | Supported and the only platform that is built, tested and used. Video, YouTube playback, notification clicks, Dock badge and `mattermost://` links work here. |
-| Windows, Linux | Build, lint and tests pass in CI; never run by hand. File handling has fallbacks (Mark-of-the-Web on Windows), but video, YouTube playback in the window, notification clicks and `mattermost://` links are not available there. The unread count in the window title, the Windows taskbar overlay badge and the Linux launcher count are written but untried on real machines. |
-| Windows, Linux | Build, lint and tests pass in CI; never run by hand. File handling has fallbacks (Mark-of-the-Web on Windows), a second launch hands its `mattermost://` link to the running app (one instance per user; the Windows MSI and the Linux desktop file register the scheme, which takes it from the official Mattermost client), but this is written, not run: video, YouTube playback in the window, notification clicks and badges are not available there. |
+| Windows, Linux | Build, lint and tests pass in CI; the Windows installer of 0.5.0 was installed and used by the maintainer, Linux has never been run by hand. File handling has fallbacks (Mark-of-the-Web on Windows), a second launch hands its `mattermost://` link to the running app (one instance per user; the Windows MSI and the Linux desktop file register the scheme, which takes it from the official Mattermost client), but this is written, not run: video, YouTube playback in the window, notification clicks are not available there. The unread count in the window title, the Windows taskbar overlay badge and the Linux launcher count are written but untried on real machines. |
 
 ## The numbers
 
