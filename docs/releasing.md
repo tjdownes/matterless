@@ -1,0 +1,101 @@
+# Releasing matterless
+
+Status: the macOS part is written but has never run on GitHub (spec 072, beads mtl-ff4v.4 and mtl-ff4v.9). The Windows and Linux packages have their own workflows (below); the update manifest is not part of the workflow yet. Nothing is published until a tag build succeeds and you publish the draft.
+
+## Cut a release
+
+1. On `next`: bump the version in the manifests and lock file, move the CHANGELOG "Unreleased" lines under the new version, hostile review of the release diff, merge `next` into `main` (by pull request).
+2. **Dry run first**: Actions > release > Run workflow, branch `main` (or `next`), leave "dry_run" ticked (the default; only a run on a tag with it unticked, or a pushed tag, can publish). It builds, signs, notarizes and uploads the dmg as a workflow artifact (kept 14 days) but publishes nothing. Download the artifact and verify it (below).
+3. Tag the commit on `main`: `git tag v0.5.0 && git push origin v0.5.0`. The tag must equal `v` plus the `Cargo.toml` version and be on `main`, or the build stops.
+4. The `publish` job creates a **draft** release for the tag (or fills an existing draft) with the dmg, `SHA256SUMS`, `SOURCE-OFFER.md` and the third-party source archive; the notes of a draft it creates mention the source offer (a draft you made yourself keeps your notes: add the sentence from the FFmpeg checklist). It refuses to touch an already published release.
+5. You read the draft, check the files against `SHA256SUMS`, then press Publish. Nothing publishes by itself.
+
+## Windows (`.github/workflows/package-windows.yml`, spec 072 phase 1b)
+
+It builds `matterless-<version>-windows-x86_64.msi`, the portable `.zip` (exe, LICENSE, THIRD-PARTY-NOTICES.md) and `SHA256SUMS-windows` (its own name, so it does not overwrite the macOS `SHA256SUMS`). It uses no secrets and has no `release` environment. On a pull request that touches `packaging/windows/**`, the workflow, `Cargo.toml` or `Cargo.lock`, and on a manual run, it builds, test-installs and uploads the files as a workflow artifact (14 days). On a `v*` tag it also checks the tag against `Cargo.toml` and `main`, then a separate job (the only one with `contents: write`) attaches the files to the DRAFT release, creating the draft if missing and refusing a published one. Publishing stays yours.
+
+- The MSI is per user (HKCU, `%LOCALAPPDATA%\Programs\matterless`), the UpgradeCode in `matterless.wxs` must never change, and the MSI version is `Cargo.toml`'s version without a pre-release suffix (major and minor below 256). It does not register `mattermost://` yet (the app ignores the argument on Windows, so it would take links from the official client and do nothing; bead mtl-ff4v.13).
+- Build and test by hand on Windows: `cargo build --release -p matterless --locked; ./packaging/windows/build.ps1; ./packaging/windows/test-install.ps1 -Msi dist/<the msi> -NewerMsi dist/test/matterless-newer.msi` (needs `dotnet tool install --global wix --version 4.0.6`). The test installs and removes matterless for the current user.
+- WiX is pinned to 4.0.6, the last v4 release on NuGet; later versions ask you to accept the WiX maintenance-fee licence, a decision for the owner.
+- `assets/logo/app-icon.ico` is made by `tools/make-ico.py` from the PNG exports (16 to 256 px); rerun it after changing the logo.
+- **Signing is off.** The files are unsigned and Windows SmartScreen will warn. The repository variable `SIGN_WINDOWS` (Settings > Secrets and variables > Actions > Variables) is the switch for later: while signing is not written, setting it to `true` makes the build fail on purpose, so nothing unsigned goes out believed signed. Where to add it is marked in the workflow (sign the exe before `build.ps1`, the msi after, then rewrite the sums). Options are in bead mtl-ff4v.5 and spec 072.
+- The first run proves: the YAML and pinned actions work; the WiX 4.0.6 install and the `.wxs` compile (the `Root`/`Version` variables, per-user directories, shortcut, HKCU key path, and the ICE validation output of `wix build`, whose warnings are in the log); the File table lists the exe and notices; silent install, upgrade by a higher version and uninstall leave what `test-install.ps1` expects; the zip and sums are made. It does not prove that the app launches, handles a `mattermost://` argument, or looks right under SmartScreen.
+
+## Linux packages (x86_64)
+
+`.github/workflows/package-linux.yml` builds `matterless_<version>_amd64.deb` and `matterless-<version>-x86_64.AppImage` on `ubuntu-22.04` (glibc 2.35, so that is the minimum distro; newer ones work). It runs on pull requests touching `packaging/linux/**`, the workflow, `Cargo.toml` or `Cargo.lock`, by hand, and on a `v*` tag; only the tag run has a write job, which attaches both files and `SHA256SUMS-linux` to the draft release (created if missing; a published release is never touched). It needs no secret. Check with `sha256sum -c SHA256SUMS-linux`.
+
+- `.deb`: plain `dpkg-deb`. Depends = the libraries `dpkg-shlibdeps` finds the binary linking, plus the ones winit and glutin open with dlopen (Wayland, X11, xkbcommon, GL/EGL; listed in `build-deb.sh`). File dialogs (rfd) go through xdg-desktop-portal, which is only Recommended, with no GTK. Recommends also a secret service (`gnome-keyring | kwalletd5 | kwalletd6 | keepassxc`): without one, saving the sign-in fails, the app shows the error and the sign-in lasts for that run only (read from `src/store.rs` and `src/drain_session.rs`, not run on Linux); `MATTERLESS_NO_KEYCHAIN=1` keeps nothing and shows no error. The maintainer scripts only refresh desktop and icon caches when those tools exist.
+- AppImage: binary, desktop file, icon and notices only; no libraries bundled (system ALSA, Wayland/X11, glibc). It needs FUSE 2; without it run `./matterless-*.AppImage --appimage-extract-and-run`. appimagetool 1.9.1 is downloaded from its exact release URL and checked against a sha256 in the script. No update information is embedded: updates belong to the app's own signed updater (spec 072 phase 2).
+- The desktop file has no `mattermost://` handler and no `%u` yet: the app does not read a link from its command line, and registering it would take the scheme from the official client. Follow-up bead under mtl-ff4v (read the link from argv, single instance on Windows and Linux, then register the scheme).
+- The workflow runs on `ubuntu-22.04`; GitHub will retire that image, so move to the next oldest LTS runner (and raise the stated minimum) when it does.
+- Not in the packages: video (the helper is macOS only), FFmpeg, so no source offer is attached.
+- The first PR run proves: both scripts run, `dpkg-deb -I/-c` contents, lintian (warnings only), install, `ldd` without missing libraries, `desktop-file-validate`, removal, the AppImage extracted and checked. It does not prove that the app starts on a desktop.
+
+## The update manifest (spec 072, phase 2; not wired into the workflow yet)
+
+The app learns about a new version from `latest.json` and `latest.json.sig`, two more files of the release. They are made after the installers exist, from the files themselves, so the sizes and sha256 are those of the published files.
+
+One-time setup (the maintainer; Claude never holds the private key):
+1. `cargo run -p update-tool -- keygen ~/.matterless-update-key` writes `update-signing.key` (private, mode 0600) and `update-signing.pub` and prints the public key. Back the private key up offline (password manager or an encrypted drive); never commit it.
+2. Replace the placeholder in `src/update_key.rs` with the printed public key and commit. From the first release built with it, apps check for updates; apps built before it never do.
+3. Later: add the repository secret `UPDATE_SIGNING_KEY` (the text of `update-signing.key`) to the `release` environment, and add a step to the publish job that runs `tools/make-manifest.sh <assets-dir> <version> <notes-file>` with `REQUIRE_SIGNING=1` and uploads `latest.json` and `latest.json.sig` with the installers. Until then, run it by hand before publishing the draft.
+
+Before a release that should check for updates, make sure `src/update_key.rs` no longer holds the all-zero placeholder (a build with it ships with updates silently off; a CI guard is not written yet).
+
+Per release: `UPDATE_SIGNING_KEY="$(cat ~/.matterless-update-key/update-signing.key)" tools/make-manifest.sh <dir with the installers> 0.5.0 <notes.md>` writes `latest.json` into the directory, signs it, and verifies the signature against the key in `src/update_key.rs`. Attach both files to the release. Installers must be named `matterless-<version>-<arm64|aarch64|x86_64|x64|amd64>.<dmg|msi|AppImage|deb>`; other files (SHA256SUMS, source archives) are ignored. Check with `update-tool verify latest.json --pub <public key>`.
+
+Publish the two files **with** the installers in one release, and never edit `latest.json` afterwards (any change breaks the signature: make a new one). Do not mark a release "latest" before both files are attached: the app asks for `releases/latest/download/latest.json`.
+
+## Secrets (GitHub repository secrets, by name only)
+
+| Name | What it is |
+|---|---|
+| `MACOS_CERT_P12_BASE64` | the Developer ID Application certificate with its private key, as a .p12, base64 encoded |
+| `MACOS_CERT_PASSWORD` | the password of that .p12 |
+| `APPLE_TEAM_ID` | the Apple team id (the workflow picks the "Developer ID Application" identity of this team) |
+| `NOTARY_KEY_P8` | the App Store Connect API key file (`AuthKey_XXXX.p8`), the whole text |
+| `NOTARY_KEY_ID` | the key id of that API key |
+| `NOTARY_ISSUER_ID` | the issuer id of the App Store Connect team |
+
+Never paste any of these into an issue, a pull request, a workflow log or a chat; never commit the .p8 or .p12 (`.gitignore` and `tools/check-secrets.sh` refuse them). The workflow does not run on pull requests, so a fork never gets them. Anyone with write access could push a tag or branch carrying an edited workflow, so **before the first tag**: create a GitHub Environment named `release`, move the six secrets into it (not repository secrets), require your approval for each run, restrict deployment refs to `main`, `next` and `v*`, and add a tag protection rule for `v*`. The job already says `environment: release`. The build (cargo, which runs dependency build scripts) happens before the certificate and key are written; it runs on `v*` tags and on manual runs of `main` or `next`. If one leaks: revoke it at Apple (the API key in App Store Connect, the certificate in the developer account), make a new one, replace the secret.
+
+## What the macOS job does
+
+`tools/sign-macos.sh` (run it yourself with `SKIP_BUNDLE=1` after `tools/bundle-macos.sh`): signs the FFmpeg libraries, `video-helper`, `matterless` and the app with `--options runtime --timestamp` (Developer ID), builds `matterless-<version>-arm64.dmg` (volume "matterless <version>", an Applications link), signs it, submits it with `notarytool --wait`, staples the ticket, then checks `codesign --verify --deep --strict`, `spctl --assess` and `stapler validate`, starts the signed helper once (to catch a refused library), writes `SHA256SUMS` and copies `SOURCE-OFFER.md` next to the dmg. The dmg root holds `matterless.app`, the Applications link and a `Licenses` folder (`SOURCE-OFFER.md`, `THIRD-PARTY-NOTICES.md`, `THIRD-PARTY-FFMPEG.md`, `LICENSE`); the script mounts the dmg and fails when one is missing. In CI `REQUIRE_SIGNING=1` makes any skipped step an error. Run without credentials it ends after an ad hoc dmg and prints "DRY RUN ... NOT fit to publish".
+
+The temporary keychain, the certificate file and the .p8 are created in `$RUNNER_TEMP` with a random keychain password and removed in a final `always()` step.
+
+## Verify a downloaded dmg
+
+```sh
+shasum -a 256 -c SHA256SUMS                       # next to the dmg
+xcrun stapler validate matterless-*.dmg
+spctl --assess --type open --context context:primary-signature -vv matterless-*.dmg
+hdiutil attach -nobrowse matterless-*.dmg         # then, on the mounted app:
+codesign --verify --deep --strict --verbose=2 /Volumes/matterless*/matterless.app
+codesign -dvv /Volumes/matterless*/matterless.app # Authority: Developer ID Application, flags=0x10000(runtime), Timestamp present
+spctl --assess --type execute -vv /Volumes/matterless*/matterless.app   # source=Notarized Developer ID
+```
+
+## If the first real run fails
+
+- "the signed video-helper does not start (exit 134)": library validation refused a library. Re-run with `HELPER_DISABLE_LIB_VALIDATION=1` set in the workflow step (spec 072, "Phase 1a status") and tell the maintainer.
+- Notarization "Invalid": the script prints `notarytool log`; the usual causes are a binary without the hardened runtime or without a secure timestamp.
+- "no Developer ID Application identity": the .p12 holds a different certificate type (an "Apple Distribution" certificate cannot sign a dmg for download) or `APPLE_TEAM_ID` is wrong.
+
+## Known limits
+
+The app inside the dmg is not stapled itself (only the dmg is), so its first launch after copying needs an online Gatekeeper check. The helper start test in the script runs the helper unsandboxed; the sandboxed path was only checked by hand with ad hoc signing. The runner image (`macos-latest`) and Homebrew's FFmpeg are not pinned, so the minimum macOS for video can drift.
+
+Apple silicon only. The FFmpeg libraries are Homebrew's (whatever the runner installs).
+
+## FFmpeg licence checklist (decision 2026-12-20: ship the GPL build with notices and a source offer)
+
+Homebrew's FFmpeg and the libraries it needs are bundled in the app. They are GPL-3.0-or-later builds (x264, x265), so the dmg carries their notices and a written source offer (`docs/licence-audit.md`). The build writes `THIRD-PARTY-FFMPEG.md` and `SOURCE-OFFER.md` into the app from the exact Homebrew versions it bundles; the dmg has them, with `THIRD-PARTY-NOTICES.md` and `LICENSE`, in a `Licenses` folder (the script refuses a dmg without them), and the release workflow attaches `SOURCE-OFFER.md` and `matterless-<version>-third-party-sources.tar` (the source archives and the Homebrew formulae, each checked against Homebrew's sha256) to the draft. Before you publish a draft:
+
+1. The notices match the release build. The bundle step warns "THIRD-PARTY-FFMPEG.md in the repository differs" when the runner's Homebrew versions are not the ones checked in. The dmg is right either way; to keep the About window and the repository in step, run `tools/ffmpeg-notices.sh` on a Mac with the same Homebrew versions, commit, and re-run.
+2. The recorded FFmpeg build is still what you accept: in the log or in `SOURCE-OFFER.md` the configuration must show `--enable-gpl --enable-version3` and no `--enable-nonfree` (the script stops on nonfree or when `ffmpeg -L` and the flags disagree).
+3. The source offer URLs still work: open the release page, the upstream links and the `Formula/...` paths in `SOURCE-OFFER.md`, and check the `.tar` is attached and complete (12 formulae, x264 as a git archive).
+4. Keep the source tar for every published dmg (the offer, GPL-3.0 section 6(d)/6(b), promises it for as long as the dmg is distributed and at least three years): never delete it from a published release, and if a release is removed or recreated, re-attach the tar (download it first from the workflow run's `macos-dmg` artifact, kept 14 days, or keep your own copy of it with the release's `SHA256SUMS`). `SHA256SUMS` covers the dmg, `SOURCE-OFFER.md` and the tar; the publish job verifies all three. The tar also holds each Homebrew formula in `formulae/` (libvpx's carries a patch). This is engineering wording, not legal advice.
+5. The licence decision is still the owner's: this is an engineering review, not legal advice. Bead mtl-ff4v.12 (a decoder-only LGPL FFmpeg built from source) stays open as the later way to drop the GPL weight, the encoders and the size.

@@ -1,6 +1,6 @@
 [package]
 name = "matterless"
-version = "0.4.0"
+version = "0.5.0"
 edition = "2024"
 description = "A native desktop client for Mattermost"
 rust-version = "1.96" # the locked dependencies (egui 0.38, parlance) need it; re-check after `cargo update`
@@ -9,7 +9,7 @@ publish = false
 
 # video-helper needs FFmpeg to build, so it is a separate crate: `cargo build` of the app never needs it
 [workspace]
-members = ["video-helper", "url-handler"]
+members = ["video-helper", "url-handler", "update-core", "update-tool"]
 
 [features]
 # The offline demo and the screenshot harness (MATTERLESS_DEMO, MATTERLESS_SCREENSHOT*, see docs/dev-screenshots.md). Off in release and bundle builds:
@@ -17,7 +17,6 @@ members = ["video-helper", "url-handler"]
 demo = []
 
 [dependencies]
-url-handler = { path = "url-handler" } # macOS: links opened from outside the app (spec 056); the only crate with unsafe code
 cpal = "0.18.2" # sound output for the video player (Apache-2.0); no optional backends
 chrono = { version = "0.4.46", default-features = false, features = ["clock"] }
 dirs = "7.0.0"
@@ -38,6 +37,7 @@ serde_json = "1.0.157"
 tungstenite = { version = "0.30.0", features = ["rustls-tls-webpki-roots"] }
 ureq = { version = "3.6.0", features = ["json", "platform-verifier"] }
 url = "2.5.9"
+update-core = { path = "update-core" } # the signed update manifest rules, shared with update-tool (spec 072)
 rfd = "0.18"
 
 [dev-dependencies]
@@ -48,6 +48,7 @@ egui_system_font_provider = "0.38"
 libc = "0.2" # O_NONBLOCK / O_NOFOLLOW for the upload reader (src/attach.rs): the values differ by platform and CPU. Already in the tree (MIT or Apache-2.0).
 
 [target.'cfg(target_os = "macos")'.dependencies]
+url-handler = { path = "url-handler" } # links opened from outside the app (spec 056); the only crate with unsafe code
 # Files copied in Finder (src/attach.rs). Already in the tree through egui-winit (MIT or Apache-2.0).
 arboard = { version = "3.7", default-features = false }
 # Dock badge (src/desktop.rs). All three are already in the tree through winit/eframe; the calls used here are safe Rust (MIT or Apache-2.0).

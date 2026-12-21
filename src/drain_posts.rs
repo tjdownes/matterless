@@ -21,9 +21,58 @@ impl App {
         // the time left is the server's `expire_at` against the server's own clock, kept as a deadline (and never more than
         // the configured duration); only for a post that is still here and not burned already
         let here = self.posts.iter().chain(self.thread.iter().flat_map(|t| t.posts.iter())).any(|x| x.id == p.id);
-        let left = priority::remaining_ms(p.metadata.expire_at, server_now, i64::from(self.caps.burn_secs) * 1000);
+        let cap = if p.burn.read_ms > 0 { p.burn.read_ms } else { i64::from(self.caps.burn_secs) * 1000 }; // this post's own reading time first
+        let left = priority::remaining_ms(p.metadata.expire_at, server_now, cap);
+        if let Some(n) = server_now {
+            self.burn.note_server_time(n);
+            self.burn_chips_changed();
+        }
         if here && !self.burn.burned.contains(&p.id) && self.start_burn(&p.id, left) {
             self.on_edited(*p);
+        }
+    }
+
+    /// Run `f` on my own burn-on-read post `id` wherever it is shown; true when there was one.
+    fn with_my_burn(&mut self, id: &str, f: impl Fn(&mut Post)) -> bool {
+        let me = self.my_id().to_string();
+        let mine = |p: &&mut Post| p.id == id && p.user_id == me && priority::is_burn(p);
+        let a = self.posts.iter_mut().filter(mine).map(&f).count();
+        let b = self.thread.as_mut().map_or(0, |t| t.posts.iter_mut().filter(mine).map(&f).count());
+        if a + b > 0 {
+            self.row_heights.remove(id);
+        }
+        a + b > 0
+    }
+
+    /// Someone opened my burn-on-read post (live): they join its readers.
+    pub(crate) fn on_burn_read(&mut self, id: &str, who: &[String]) {
+        self.with_my_burn(id, |p| priority::add_recipients(&mut p.metadata.recipients, who));
+    }
+
+    /// Everyone opened my burn-on-read post: the server's time when it is deleted for everyone starts its countdown.
+    pub(crate) fn on_burn_all_read(&mut self, id: &str, at: i64) {
+        self.with_my_burn(id, |p| p.metadata.expire_at = at);
+    }
+
+    /// The size of a channel and the server's clock, for the author's view.
+    pub(crate) fn on_burn_info(&mut self, channel: String, members: i64, server_now: Option<i64>) {
+        self.burn.set_info(channel, members, server_now);
+        self.burn_chips_changed();
+    }
+
+    /// The author's chips may read differently (a new count or clock): their rows are measured again.
+    fn burn_chips_changed(&mut self) {
+        let me = self.my_id().to_string();
+        let ids: Vec<String> = self.posts.iter().filter(|p| p.user_id == me && priority::is_burn(p)).map(|p| p.id.clone()).collect();
+        for id in ids {
+            self.row_heights.remove(&id);
+        }
+    }
+
+    /// My own burn-on-read post is shown: ask once in a while how many people its channel has, and the server's clock.
+    pub(crate) fn want_burn_info(&mut self, channel: &str) {
+        if self.burn.ask_members(channel) {
+            self.cmd(Cmd::MemberCount(channel.to_string()));
         }
     }
 
@@ -114,8 +163,13 @@ impl App {
         p.retain(|x| !self.deleted.contains(&x.id));
         // keep live posts that arrived while the list was loading, drop ones deleted while we were disconnected
         let held = reconcile(std::mem::take(&mut self.posts), &p);
-        self.posts = merge_posts(p, held, self.post_cap);
+        self.posts = merge_posts(p, held, self.post_cap, self.me.as_ref().map_or("", |m| m.id.as_str()));
         self.unread_posts_in();
+        let me = self.my_id().to_string();
+        let mine: Vec<String> = self.posts.iter().filter(|p| p.user_id == me && priority::is_burn(p)).map(|p| p.channel_id.clone()).take(1).collect();
+        for channel in mine {
+            self.want_burn_info(&channel);
+        }
     }
 
     pub(crate) fn on_older(&mut self, p: Vec<Post>) {
@@ -128,7 +182,7 @@ impl App {
         self.post_cap = usize::MAX; // never trim away what the user asked for (bounded by how far they scroll back)
         let mut p = p;
         p.retain(|x| !self.deleted.contains(&x.id));
-        self.posts = merge_posts(p, std::mem::take(&mut self.posts), self.post_cap);
+        self.posts = merge_posts(p, std::mem::take(&mut self.posts), self.post_cap, self.me.as_ref().map_or("", |m| m.id.as_str()));
     }
 
     pub(crate) fn on_older_failed(&mut self, error: String) {
@@ -144,7 +198,7 @@ impl App {
             let mut p = fetch.posts;
             p.retain(|x| !self.deleted.contains(&x.id));
             let held = reconcile(std::mem::take(&mut th.posts), &p);
-            th.posts = merge_posts(p, held, usize::MAX);
+            th.posts = merge_posts(p, held, usize::MAX, self.me.as_ref().map_or("", |m| m.id.as_str()));
         }
     }
 

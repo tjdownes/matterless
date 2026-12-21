@@ -31,6 +31,8 @@ pub enum Ev {
     Stored,
     /// Belongs to one sign-in attempt: `Me`, `Teams`, `ResumeFailed`, `Err`.
     Attempted,
+    /// Not tied to a session (the update check): applied signed in or out.
+    Always,
     /// Everything else: only while signed in.
     Other,
 }
@@ -56,7 +58,7 @@ impl Gate {
                 self.seen = n;
                 true
             }
-            Ev::Stored => true,
+            Ev::Stored | Ev::Always => true,
             Ev::Attempted => logged_in || accept(self.seen, self.sign),
             Ev::Other => logged_in,
         }
@@ -290,6 +292,13 @@ mod tests {
         let mut g = Gate::default();
         g.next();
         assert!(g.admit(false, Ev::Stored));
+    }
+
+    #[test]
+    fn the_update_check_answers_signed_out_too() {
+        let mut g = Gate::default();
+        g.next();
+        assert!(g.admit(false, Ev::Always) && g.admit(true, Ev::Always));
     }
 
     #[test]

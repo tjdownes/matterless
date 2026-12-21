@@ -132,14 +132,30 @@ fn submit(pool: &Pool, out: &Out, fail: Fail, run: Task) {
 /// ones. `f` answers through `out` itself; `fail` says what is answered if it panics or the queue is full. A job still waiting when the
 /// session is signed out is dropped unrun.
 fn bg(c: &Client, out: &Out, fail: Fail, f: impl FnOnce(&Client, &Out) + Send + 'static) {
-    static POOL: OnceLock<Pool> = OnceLock::new();
     let (c, out2) = (c.clone(), out.clone());
     let run = move || {
         if !out2.closed() {
             f(&c, &out2);
         }
     };
-    submit(POOL.get_or_init(|| Pool::new(POOL_THREADS, POOL_QUEUE)), out, fail, Box::new(run));
+    submit(pool(), out, fail, Box::new(run));
+}
+
+/// The one background pool (6 threads, 256 waiting jobs).
+fn pool() -> &'static Pool {
+    static POOL: OnceLock<Pool> = OnceLock::new();
+    POOL.get_or_init(|| Pool::new(POOL_THREADS, POOL_QUEUE))
+}
+
+/// The update check (spec 072) on the same pool. It needs no `Client`, so it has no session token and is not dropped at sign-out; `out`
+/// must be the app's own (ungated) channel. Dropped while one is already queued or running.
+pub(crate) fn check_for_updates(out: &Out, manual: bool) {
+    static RUNNING: AtomicBool = AtomicBool::new(false);
+    let o = out.clone();
+    let run = once(&RUNNING, Box::new(move || o.send(Evt::Update { manual, result: crate::update::check() })));
+    if let Some(run) = run {
+        submit(pool(), out, fail!(; |e| Evt::Update { manual, result: Err(e) }), run);
+    }
 }
 
 /// `task`, unless one of the same kind (`kind`) is still queued or running; the kind is free again when the task ends, panics, is
@@ -305,6 +321,8 @@ fn start_inner(c: Client, pat: bool, attempt: u64, sess: &mut Option<Session>, o
                 WsEvent::PostDeleted(id, root) => o2.send(Evt::PostDeleted(id, root)),
                 WsEvent::Reaction(add, r) => o2.send(Evt::ReactionChanged(add, r)),
                 WsEvent::Ack(add, a) => o2.send(Evt::AckChanged(add, a)),
+                WsEvent::BurnRead(id, who) => o2.send(Evt::BurnRead(id, who)),
+                WsEvent::BurnAllRead(id, at) => o2.send(Evt::BurnAllRead(id, at)),
                 WsEvent::Status(u, s, e) => o2.send(Evt::Statuses(vec![(u, s, e)])),
                 WsEvent::UserProps(u, c) => o2.send(Evt::UserProps(u, c)),
                 WsEvent::Unread(c, at) => o2.send(Evt::UnreadAt(c, at)),
@@ -433,10 +451,17 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
             }
             out.send(Evt::ActDone(id, "reveal"));
         }
+        Cmd::MemberCount(channel) => {
+            let ch = channel.clone();
+            bg(c, out, fail!(channel; |_e| Evt::BurnInfo { channel, members: 0, server_now: None }), move |c, out| {
+                let (members, server_now) = c.member_count(&ch).unwrap_or((0, None));
+                out.send(Evt::BurnInfo { channel: ch, members, server_now });
+            });
+        }
         Cmd::Burn(id) => {
             match c.burn(&id) {
                 Ok(()) => out.send(Evt::PostDeleted(id.clone(), String::new())),
-                Err(e) => out.send(Evt::Notice(format!("Could not burn the message: {e}"))),
+                Err(e) => out.send(Evt::Notice(format!("Could not burn or delete the message for everyone: {e}"))),
             }
             out.send(Evt::ActDone(id, "burn"));
         }
