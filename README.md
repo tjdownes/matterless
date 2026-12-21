@@ -167,7 +167,7 @@ MATTERLESS_DEMO=1 cargo run --features demo   # offline demo with fixture data; 
 
 - **Branches.** `main` is production, `next` is development and the primary branch. Work on `feat/<topic>` or `fix/<topic>` cut from `next`; changes reach `next` through a pull request. `next` is merged into `main` only for a release, after a review of the release diff.
 - **Process.** Features are specified with [Spec Kit](.specify/memory/constitution.md) (`specs/`), tasks live in [beads](https://github.com/gastownhall/beads) (`bd ready`). AI agents: read [CLAUDE.md](CLAUDE.md). Docs, `docs/help.md` and the changelog change in the same commit as the code; every change gets a hostile review before it is committed.
-- **CI** (`.github/workflows/ci.yml`; macOS, Windows and Linux): secret scan, tests, clippy with warnings denied, release build and a check that demo variables are absent from release builds; `tools/audit.sh` (cargo audit and deny) runs on macOS only. Locally, `tools/lint.sh` runs from the pre-push hook.
+- **CI** (`.github/workflows/ci.yml`; macOS, Windows and Linux): secret scan, tests, clippy with warnings denied, release build and a check that demo variables are absent from release builds; `tools/audit.sh` (cargo audit and deny) runs on macOS only. Locally, `tools/check.sh` (the same clippy and tests) runs from the pre-commit and pre-push hooks.
 - **Architecture.** The UI runs on the main thread. One worker thread makes the ordered network calls, a pool of 6 threads the slow or independent ones, one thread holds the WebSocket, and small threads fetch and decode pictures, emoji and video. They talk over channels, so the UI never blocks on the network.
 
 <details>
