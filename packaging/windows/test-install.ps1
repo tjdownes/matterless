@@ -13,8 +13,11 @@ function Invoke-Msi($flag, $file, $log) {
     $p = Start-Process msiexec.exe -ArgumentList $flag, "`"$((Resolve-Path $file).Path)`"", '/qn', '/l*v', "`"$(Join-Path $logs $log)`"" -Wait -PassThru
     if ($p.ExitCode -ne 0) { throw "msiexec $flag $file exited with $($p.ExitCode) (see logs/$log)" }
 }
-function Uninstall-Entries { Get-ChildItem 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall' -ErrorAction SilentlyContinue |
-    Where-Object { (Get-ItemProperty $_.PSPath).DisplayName -eq 'matterless' } | ForEach-Object { Get-ItemProperty $_.PSPath } }
+# Every Add/Remove Programs entry of ours: per-user (HKCU) and, in case the package went per machine by mistake, HKLM (both views)
+$arpRoots = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall', 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall', 'HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall'
+function Uninstall-Entries { foreach ($root in $arpRoots) { Get-ChildItem $root -ErrorAction SilentlyContinue | ForEach-Object {
+    $p = Get-ItemProperty $_.PSPath; if ($p.DisplayName -eq 'matterless') { $p | Add-Member -NotePropertyName Root -NotePropertyValue $root -PassThru } } } }
+function Show-Entries($entries) { foreach ($e in $entries) { "  entry: $($e.Root)\$($e.PSChildName) DisplayName=$($e.DisplayName) DisplayVersion=$($e.DisplayVersion)" } }
 function Assert($ok, $what) { if (-not $ok) { throw "FAILED: $what" } ; "ok: $what" }
 
 Invoke-Msi '/i' $Msi 'install.log'
@@ -24,10 +27,13 @@ Assert (-not (Test-Path "$dir\video-helper.exe")) 'no video helper'
 Assert (Test-Path $link) 'Start-menu shortcut'
 Assert (-not (Test-Path 'HKCU:\Software\Classes\mattermost\shell')) 'mattermost:// not registered by the msi'
 $old = @(Uninstall-Entries)
-Assert ($old.Count -eq 1) 'one uninstall entry (HKCU, no admin)'
+Show-Entries $old
+Assert ($old.Count -eq 1) 'one uninstall entry'
+Assert ($old[0].Root -like 'HKCU:*') 'the uninstall entry is per user (HKCU)'
 
 Invoke-Msi '/i' $NewerMsi 'upgrade.log'
 $new = @(Uninstall-Entries)
+Show-Entries $new
 Assert ($new.Count -eq 1) 'the newer msi replaced the older one (one uninstall entry)'
 Assert ([version]$new[0].DisplayVersion -gt [version]$old[0].DisplayVersion) "version went from $($old[0].DisplayVersion) to $($new[0].DisplayVersion)"
 Assert (Test-Path "$dir\matterless.exe") 'exe still installed after the upgrade'
