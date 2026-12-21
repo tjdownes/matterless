@@ -4,6 +4,7 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+- **macOS release build, not yet run in CI (spec 072, phase 1a)**: `tools/bundle-macos.sh` now copies the FFmpeg libraries into the app (`Contents/Frameworks`, relinked), so video previews no longer need Homebrew on the Mac (the video sandbox allows reading that folder); the libraries are built for the macOS of the Mac that built them, so video needs a macOS at least that new. New `tools/sign-macos.sh` signs with Developer ID and the hardened runtime, builds the dmg, notarizes and verifies it (a dry run without credentials makes an ad hoc dmg and says what it skipped). New `.github/workflows/release.yml` (tag or manual run) builds it on a macOS runner and attaches it to a draft release; `docs/releasing.md` says how. No installer is published yet.
 - **Windows and Linux build work (spec 072, phase 0)**: CI now tests, lints and builds on macOS, Windows and Linux. Downloaded files get the Mark-of-the-Web on Windows. The app no longer depends on the macOS link-handler crate elsewhere. Video stays off outside macOS until it has a sandbox. Nothing has been run on Windows or Linux yet.
 - **Lint before push**: `tools/lint.sh` (clippy, warnings as errors) runs from the pre-push hook, as CI does.
 - **Docs**: README rewritten (logo, CI and release badges, where to get matterless, measured statistics from the new `tools/stats.sh`, platforms, roadmap); `docs/help.md` has a table of contents, grouped sections, and its duplicated team rail and video player text merged.

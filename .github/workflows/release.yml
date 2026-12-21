@@ -1,0 +1,125 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 TJ Downes
+# Release build (spec 072, beads mtl-ff4v.4 and mtl-ff4v.9). Runs ONLY on a version tag (v*) or by hand (workflow_dispatch). It never runs on
+# pull_request, so a fork's pull request never sees a secret. Steps that use secrets read them from `env:` (never pasted into a script) and
+# nothing prints them. How to cut a release and which secrets exist (by name): docs/releasing.md.
+# Actions are pinned by full commit SHA, as in ci.yml; the two artifact actions were read from their public repositories on 2026-12-20 (the
+# tip of the v4 tag). To update, look up the new SHA the same way and change the comment too.
+name: release
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Build, sign, notarize and upload the artifacts, but never publish
+        type: boolean
+        default: true
+permissions:
+  contents: read
+jobs:
+  macos:
+    name: macOS dmg (signed, notarized)
+    # secrets only on a tag or on the two long-lived branches, never on a feature branch
+    if: github.ref_type == 'tag' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/next'
+    environment: release # put the six secrets in this environment, with required reviewers and a v* tag rule (docs/releasing.md)
+    runs-on: macos-latest # Apple silicon: the dmg is arm64 (the video sandbox profile only allows /opt/homebrew)
+    timeout-minutes: 90
+    env:
+      PKG_CONFIG_PATH: /opt/homebrew/opt/ffmpeg/lib/pkgconfig
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0 # the tag check below needs main's history
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - name: The tag matches Cargo.toml and is on main
+        if: github.ref_type == 'tag'
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          [ "$TAG" = "v$version" ] || { echo "tag $TAG does not match Cargo.toml version $version"; exit 1; }
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main || { echo "tag $TAG is not on main"; exit 1; }
+      - name: FFmpeg for the video helper
+        run: brew install ffmpeg pkgconf
+      - name: Build the app (no secret exists yet, dependency build scripts run here)
+        run: tools/bundle-macos.sh
+      - name: Import the signing certificate into a temporary keychain
+        env:
+          MACOS_CERT_P12_BASE64: ${{ secrets.MACOS_CERT_P12_BASE64 }}
+          MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          umask 077
+          keychain_pw=$(openssl rand -base64 24)
+          echo "::add-mask::$keychain_pw"
+          keychain="$RUNNER_TEMP/release.keychain-db"
+          cert="$RUNNER_TEMP/cert.p12"
+          echo "KEYCHAIN_PATH=$keychain" >> "$GITHUB_ENV"
+          printf '%s' "$MACOS_CERT_P12_BASE64" | base64 --decode > "$cert"
+          security create-keychain -p "$keychain_pw" "$keychain"
+          security set-keychain-settings -lut 3600 "$keychain"
+          security unlock-keychain -p "$keychain_pw" "$keychain"
+          security import "$cert" -k "$keychain" -P "$MACOS_CERT_PASSWORD" -T /usr/bin/codesign
+          rm -f "$cert"
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$keychain_pw" "$keychain" > /dev/null
+          # shellcheck disable=SC2046 # the existing search list, one quoted path per line
+          security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
+          identity=$(security find-identity -v -p codesigning "$keychain" | sed -n 's/.*"\(Developer ID Application: .*('"$APPLE_TEAM_ID"')\)".*/\1/p' | head -1)
+          [ -n "$identity" ] || { echo "no Developer ID Application identity for the team in the certificate"; exit 1; }
+          echo "SIGN_IDENTITY=$identity" >> "$GITHUB_ENV"
+      - name: Write the notarization API key
+        env:
+          NOTARY_KEY_P8: ${{ secrets.NOTARY_KEY_P8 }}
+        run: |
+          umask 077
+          printf '%s\n' "$NOTARY_KEY_P8" > "$RUNNER_TEMP/AuthKey.p8"
+      - name: Build, sign, notarize and verify the dmg
+        env:
+          NOTARY_KEY_PATH: ${{ runner.temp }}/AuthKey.p8
+          NOTARY_KEY_ID: ${{ secrets.NOTARY_KEY_ID }}
+          NOTARY_ISSUER_ID: ${{ secrets.NOTARY_ISSUER_ID }}
+          REQUIRE_SIGNING: '1'
+          SKIP_BUNDLE: '1' # built above, before any secret was written
+        run: tools/sign-macos.sh
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: macos-dmg
+          path: |
+            target/release-macos/*.dmg
+            target/release-macos/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 14
+      - name: Remove the temporary keychain and the key files
+        if: always()
+        run: |
+          [ -z "${KEYCHAIN_PATH:-}" ] || security delete-keychain "$KEYCHAIN_PATH" || true
+          rm -f "$RUNNER_TEMP/cert.p12" "$RUNNER_TEMP/AuthKey.p8"
+
+  # TODO windows (mtl-ff4v.5, signing mtl-ff4v.10) and linux (mtl-ff4v.6): packaging jobs go here, each uploading its own artifact
+  # and listed in `needs` of `publish`. The signed update manifest (mtl-ff4v.7) is added to the same release by `publish`.
+
+  publish:
+    name: attach to the draft release
+    needs: macos
+    if: github.ref_type == 'tag' && inputs.dry_run != true
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # the only job that can write; it only uploads to a DRAFT release, the owner publishes it
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          path: artifacts
+      - name: Create the draft release if needed and attach the files
+        run: |
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            [ "$(gh release view "$TAG" --json isDraft --jq .isDraft)" = true ] || { echo "release $TAG is already published: not touching it"; exit 1; }
+          else
+            gh release create "$TAG" --draft --verify-tag --title "matterless ${TAG#v}" --notes "Draft: see CHANGELOG.md. Verify the dmg against SHA256SUMS before publishing (docs/releasing.md)."
+          fi
+          (cd artifacts/macos-dmg && shasum -a 256 -c SHA256SUMS)
+          gh release upload "$TAG" artifacts/macos-dmg/*.dmg artifacts/macos-dmg/SHA256SUMS --clobber
