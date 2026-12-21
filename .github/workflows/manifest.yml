@@ -16,6 +16,7 @@ permissions:
 jobs:
   manifest:
     name: sign latest.json and attach it to the draft
+    if: github.ref == 'refs/heads/main' # the signing key is only ever used by the workflow file on main
     environment: release
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -27,7 +28,8 @@ jobs:
       TAG: ${{ inputs.tag }}
     steps:
       - name: The tag name is a plain version tag
-        run: printf '%s' "$TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$' || { echo "unexpected tag name (only vX.Y.Z; a pre-release is never offered)"; exit 1; }
+        run: |
+          [ "$(printf '%s' "$TAG" | wc -l)" = 0 ] && printf '%s' "$TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$' || { echo "unexpected tag name (only vX.Y.Z; a pre-release is never offered)"; exit 1; }
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ inputs.tag }}
@@ -46,15 +48,20 @@ jobs:
           mkdir -p assets
           gh release download "$TAG" --dir assets --pattern '*.dmg' --pattern '*.msi' --pattern '*.AppImage' --pattern '*.deb'
           ls -l assets
+          # a manifest signed without a platform would hide the update from it: one of each, or stop
+          for ext in dmg msi AppImage deb; do [ "$(ls assets/*."$ext" 2>/dev/null | wc -l)" = 1 ] || { echo "need exactly one .$ext in the draft (is every installer workflow finished?)"; exit 1; }; done
       - name: Release notes from the changelog
         run: |
           version=${TAG#v}
           awk -v v="## $version " 'index($0, v) == 1 {on=1; next} /^## / {on=0} on' CHANGELOG.md > notes.md
           [ -s notes.md ] || { echo "CHANGELOG.md has no section for $version"; exit 1; }
-      - name: Write, sign and verify latest.json
+      - name: Build the tool (no secret exists in this step, so dependency build scripts cannot see the key)
+        run: cargo build --release --locked -p update-tool
+      - name: Write, sign and verify latest.json (the only step that sees the key; it builds nothing)
         env:
           UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
           REQUIRE_SIGNING: '1'
+          SKIP_BUILD: '1'
         run: tools/make-manifest.sh assets "${TAG#v}" notes.md
       - name: Attach latest.json and its signature to the draft
         run: gh release upload "$TAG" assets/latest.json assets/latest.json.sig --clobber
