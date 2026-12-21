@@ -21,9 +21,47 @@ impl App {
         // the time left is the server's `expire_at` against the server's own clock, kept as a deadline (and never more than
         // the configured duration); only for a post that is still here and not burned already
         let here = self.posts.iter().chain(self.thread.iter().flat_map(|t| t.posts.iter())).any(|x| x.id == p.id);
-        let left = priority::remaining_ms(p.metadata.expire_at, server_now, i64::from(self.caps.burn_secs) * 1000);
+        let cap = if p.burn.read_ms > 0 { p.burn.read_ms } else { i64::from(self.caps.burn_secs) * 1000 }; // this post's own reading time first
+        let left = priority::remaining_ms(p.metadata.expire_at, server_now, cap);
+        if let Some(n) = server_now {
+            self.burn.note_server_time(n);
+        }
         if here && !self.burn.burned.contains(&p.id) && self.start_burn(&p.id, left) {
             self.on_edited(*p);
+        }
+    }
+
+    /// Run `f` on my own burn-on-read post `id` wherever it is shown; true when there was one.
+    fn with_my_burn(&mut self, id: &str, f: impl Fn(&mut Post)) -> bool {
+        let me = self.my_id().to_string();
+        let mine = |p: &&mut Post| p.id == id && p.user_id == me && priority::is_burn(p);
+        let a = self.posts.iter_mut().filter(mine).map(&f).count();
+        let b = self.thread.as_mut().map_or(0, |t| t.posts.iter_mut().filter(mine).map(&f).count());
+        if a + b > 0 {
+            self.row_heights.remove(id);
+        }
+        a + b > 0
+    }
+
+    /// Someone opened my burn-on-read post (live): they join its readers.
+    pub(crate) fn on_burn_read(&mut self, id: &str, who: &[String]) {
+        self.with_my_burn(id, |p| priority::add_recipients(&mut p.metadata.recipients, who));
+    }
+
+    /// Everyone opened my burn-on-read post: the server's time when it is deleted for everyone starts its countdown.
+    pub(crate) fn on_burn_all_read(&mut self, id: &str, at: i64) {
+        self.with_my_burn(id, |p| p.metadata.expire_at = at);
+    }
+
+    /// The size of a channel and the server's clock, for the author's view.
+    pub(crate) fn on_burn_info(&mut self, channel: String, members: i64, server_now: Option<i64>) {
+        self.burn.set_info(channel, members, server_now);
+    }
+
+    /// My own burn-on-read post is shown: ask once in a while how many people its channel has, and the server's clock.
+    pub(crate) fn want_burn_info(&mut self, p: &Post) {
+        if priority::is_burn(p) && p.user_id == self.my_id() && self.burn.ask_members(&p.channel_id) {
+            self.cmd(Cmd::MemberCount(p.channel_id.clone()));
         }
     }
 
@@ -116,6 +154,12 @@ impl App {
         let held = reconcile(std::mem::take(&mut self.posts), &p);
         self.posts = merge_posts(p, held, self.post_cap);
         self.unread_posts_in();
+        for i in 0..self.posts.len() {
+            if priority::is_burn(&self.posts[i]) {
+                let p = self.posts[i].clone();
+                self.want_burn_info(&p);
+            }
+        }
     }
 
     pub(crate) fn on_older(&mut self, p: Vec<Post>) {

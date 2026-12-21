@@ -751,7 +751,7 @@ enum Hit {
 /// place (the main list only).
 macro_rules! post_view {
     ($app:ident, $modal_open:expr, $inline_ok:expr, $inline:expr) => {
-        PostView { twelve: $app.settings.is_12h(&$app.lang), always_time: $app.settings.always_timestamps, names: &$app.names, me: $app.me.as_ref().map_or("", |m| m.id.as_str()), md: &$app.md, prepared: &$app.prepared, known: &$app.known, known_gen: $app.known_gen, guard: &$app.guard, avatars: &$app.avatars, want_avatars: &$app.want_avatars, files: &$app.files, want_files: &$app.want_files, now: $app.now, video_len: &$app.video_len, video_ok: $app.video_ok, seen_files: &$app.seen_files, previews: &$app.preview_ok, custom: &$app.custom, editing: &$app.editing, flags: &$app.pins.flags, recent: &$app.recent_top, modal_open: $modal_open, permalink: permalink::parts(&$app.server, $app.teams.get($app.team)), reveal: $app.jump.as_ref().and_then(|j| j.mark($app.now)), inline_ok: $inline_ok, inline: $inline, lean: false, burns: &$app.burn.burns }
+        PostView { twelve: $app.settings.is_12h(&$app.lang), always_time: $app.settings.always_timestamps, names: &$app.names, me: $app.me.as_ref().map_or("", |m| m.id.as_str()), md: &$app.md, prepared: &$app.prepared, known: &$app.known, known_gen: $app.known_gen, guard: &$app.guard, avatars: &$app.avatars, want_avatars: &$app.want_avatars, files: &$app.files, want_files: &$app.want_files, now: $app.now, video_len: &$app.video_len, video_ok: $app.video_ok, seen_files: &$app.seen_files, previews: &$app.preview_ok, custom: &$app.custom, editing: &$app.editing, flags: &$app.pins.flags, recent: &$app.recent_top, modal_open: $modal_open, permalink: permalink::parts(&$app.server, $app.teams.get($app.team)), reveal: $app.jump.as_ref().and_then(|j| j.mark($app.now)), inline_ok: $inline_ok, inline: $inline, lean: false, burn: &$app.burn }
     };
 }
 pub(crate) use post_view as view_of; // for `pins.rs`, declared before the macro (the module `post_view` has the same name)
@@ -1264,13 +1264,14 @@ impl App {
     fn show_delete_confirm(&mut self, ui: &mut egui::Ui) {
         let Some(id) = self.confirm_delete.clone() else { return };
         let mut decision = None;
-        let out = dialog::Dialog::new("confirm_delete", "Delete this message?").actions().show(ui, |ui, dlg| {
+        let burn = self.posts.iter().chain(self.thread.iter().flat_map(|t| t.posts.iter())).any(|p| p.id == id && priority::is_burn(p));
+        let out = dialog::Dialog::new("confirm_delete", if burn { "Delete for everyone?" } else { "Delete this message?" }).actions().show(ui, |ui, dlg| {
             dlg.body(ui, |ui, _| {
                 let preview = self.posts.iter().chain(self.thread.iter().flat_map(|t| t.posts.iter())).find(|p| p.id == id).map(|p| if priority::is_burn(p) { String::from("Burn-on-read message") } else { notify::preview(&p.message, 80) });
                 if let Some(text) = preview {
                     ui.label(RichText::new(format!("“{text}”")).color(pal().body));
                 }
-                ui.label(kit::muted("It is removed for everyone and cannot be undone."));
+                ui.label(kit::muted(if burn { "It is removed for every reader, whether they opened it or not, and cannot be undone." } else { "It is removed for everyone and cannot be undone." }));
             });
             dlg.footer(ui, |ui| {
                 if kit::danger(ui, "Delete", true) {
@@ -1283,7 +1284,11 @@ impl App {
         });
         match decision {
             Some(true) => {
-                self.cmd(Cmd::DeletePost(id));
+                if !burn {
+                    self.cmd(Cmd::DeletePost(id));
+                } else if self.begin_act(&id, "burn") {
+                    self.cmd(Cmd::Burn(id)); // the author's burn deletes it for everyone
+                }
                 self.confirm_delete = None;
             }
             Some(false) => self.confirm_delete = None,
@@ -2320,6 +2325,7 @@ impl App {
 
     /// A new post arrived live (or as the echo of our own send). `channel_type` is only known for live posts.
     fn on_posted(&mut self, p: Post, channel_type: Option<String>) {
+        self.want_burn_info(&p);
         if let Some(list) = self.typing.get_mut(&p.channel_id) {
             list.retain(|(u, _)| *u != p.user_id); // a message ends "is typing"
             if list.is_empty() {
@@ -3049,6 +3055,23 @@ mod tests {
         assert!(!blocked(&app), "an answer that never came stops blocking after 60 s");
         app.send.in_flight.get_mut(&1).unwrap().2 = std::time::Instant::now();
         assert!(blocked(&app));
+    }
+
+    #[test]
+    fn the_author_hears_who_opened_the_post_and_when_everyone_did() {
+        let mut app = burn_app();
+        let me = app.my_id().to_string();
+        app.posts = vec![burn_post("mine", &me, "x"), burn_post("theirs", "u-ann", "")];
+        for id in ["mine", "theirs", "unknown"] {
+            app.on_burn_read(id, &["u-bob".into()]);
+            app.on_burn_read(id, &["u-bob".into(), "u-cy".into()]);
+            app.on_burn_all_read(id, 9_000);
+        }
+        assert_eq!(app.posts[0].metadata.recipients, ["u-bob", "u-cy"]);
+        assert_eq!(app.posts[0].metadata.expire_at, 9_000);
+        assert!(app.posts[1].metadata.recipients.is_empty() && app.posts[1].metadata.expire_at == 5, "only my own posts have a reader list");
+        // the events are admitted only while signed in (the same gate as every other live event)
+        assert!(matches!(ev_kind(&Evt::BurnRead("p".into(), vec![])), boot::Ev::Other) && matches!(ev_kind(&Evt::BurnAllRead("p".into(), 1)), boot::Ev::Other));
     }
 
     #[test]

@@ -86,7 +86,7 @@ pub(crate) struct PostView<'a> {
     /// The Saved and Pinned windows: no reactions, editing, pinning or deleting, only Save, Reply (open the thread), Copy text and Copy link.
     pub(crate) lean: bool,
     /// Local deadlines of the burn-on-read messages I opened here (see `priority::burn_state`).
-    pub(crate) burns: &'a HashMap<String, priority::Deadline>,
+    pub(crate) burn: &'a priority::BurnState,
 }
 
 /// Draw a message body, folded behind "Show more" when it is long (see `markdown::should_fold`). Whether a post is expanded is kept
@@ -406,16 +406,16 @@ pub(crate) fn draw_post(ui: &mut egui::Ui, p: &Post, grouped: bool, v: &PostView
     let mut who_clicked = None;
     let row = ui.horizontal_top(|ui| {
         let mut body = |ui: &mut egui::Ui| {
-            let burn = priority::burn_state(p, v.me, priority::left_ms(v.burns, &p.id));
+            let burn = priority::burn_state(p, v.me, priority::left_ms(&v.burn.burns, &p.id));
             // the Saved and Pinned windows never show a burn-on-read text; nor does a message I wrote once the server blanked it
             let tomb = |ui: &mut egui::Ui, text: &str| drop(ui.label(RichText::new(text).italics().color(pal().faint)));
             if v.lean && priority::is_burn(p) {
                 return tomb(ui, "Burn-on-read message");
             }
-            priority::post_labels(ui, p, &burn);
+            priority::post_labels(ui, p, &burn, v.me, v.burn);
             match burn {
                 priority::Burn::Sealed => {
-                    ui.label(RichText::new("Burn on read message: it burns for you a while after you open it.").color(pal().muted));
+                    ui.label(RichText::new(priority::sealed_text(p.burn.read_ms, v.burn.secs)).color(pal().muted));
                     if ui.add_enabled(!v.modal_open, egui::Button::new(RichText::new("Click to reveal").strong().color(pal().on_accent)).fill(pal().accent)).clicked() {
                         action.reveal = Some(p.id.clone());
                     }
@@ -423,6 +423,9 @@ pub(crate) fn draw_post(ui: &mut egui::Ui, p: &Post, grouped: bool, v: &PostView
                 }
                 priority::Burn::Gone => return tomb(ui, "This message has burned."),
                 priority::Burn::Mine if p.message.is_empty() && p.metadata.files.is_empty() => return tomb(ui, "This message has burned."),
+                priority::Burn::Mine if ui.add_enabled(!v.modal_open, egui::Label::new(RichText::new("Delete for everyone").size(11.5).color(pal().accent)).sense(Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() => {
+                    action.delete = Some(p.id.clone());
+                }
                 priority::Burn::Open(_) if ui.add(egui::Label::new(RichText::new("Burn now").size(11.5).color(pal().accent)).sense(Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() => {
                     action.burn = Some(p.id.clone());
                 }
@@ -865,7 +868,7 @@ mod tests {
         let flags: HashSet<String> = Default::default();
         let recent = vec!["+1".to_string(), "grinning".to_string(), "white_check_mark".to_string()];
         let custom = custom_emoji::State::default();
-        let view = PostView { twelve: true, always_time, names: &names, me: "me", md: &md, prepared: &prepared, known: &known, known_gen: 0, guard: &guard, avatars: &avatars, want_avatars: &want_avatars, files: &files, want_files: &want_files, now: 0.0, video_len: &video_len, video_ok: false, seen_files: &seen, previews: &previews, editing: &editing, flags: &flags, recent: &recent, modal_open: false, permalink: None, reveal: None, custom: &custom, inline_ok: false, inline: None, lean: false, burns: &Default::default() };
+        let view = PostView { twelve: true, always_time, names: &names, me: "me", md: &md, prepared: &prepared, known: &known, known_gen: 0, guard: &guard, avatars: &avatars, want_avatars: &want_avatars, files: &files, want_files: &want_files, now: 0.0, video_len: &video_len, video_ok: false, seen_files: &seen, previews: &previews, editing: &editing, flags: &flags, recent: &recent, modal_open: false, permalink: None, reveal: None, custom: &custom, inline_ok: false, inline: None, lean: false, burn: &Default::default() };
 
         let ctx = egui::Context::default();
         theme(&ctx);
