@@ -590,7 +590,8 @@ mod tests {
     fn quick(f: impl FnOnce() -> String) -> String {
         let t = std::time::Instant::now();
         let out = f();
-        assert!(t.elapsed().as_secs_f32() < 2.0, "too slow: {:?}", t.elapsed());
+        // a quadratic blow-up takes minutes; 10 s leaves room for a loaded CI runner (Windows once took 2.2 s)
+        assert!(t.elapsed().as_secs_f32() < 10.0, "too slow: {:?}", t.elapsed());
         out
     }
 
