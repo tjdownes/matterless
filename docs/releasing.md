@@ -1,6 +1,6 @@
 # Releasing matterless
 
-Status: the macOS part is written but has never run on GitHub (spec 072, beads mtl-ff4v.4 and mtl-ff4v.9). Windows and Linux packages and the update manifest are not part of the workflow yet. Nothing is published until a tag build succeeds and you publish the draft.
+Status: the macOS part is written but has never run on GitHub (spec 072, beads mtl-ff4v.4 and mtl-ff4v.9). Windows packages and the update manifest are not part of the workflow yet; the Linux packages have their own workflow (below). Nothing is published until a tag build succeeds and you publish the draft.
 
 ## Cut a release
 
@@ -9,6 +9,15 @@ Status: the macOS part is written but has never run on GitHub (spec 072, beads m
 3. Tag the commit on `main`: `git tag v0.5.0 && git push origin v0.5.0`. The tag must equal `v` plus the `Cargo.toml` version and be on `main`, or the build stops.
 4. The `publish` job creates a **draft** release for the tag (or fills an existing draft) with the dmg, `SHA256SUMS`, `SOURCE-OFFER.md` and the third-party source archive; the notes of a draft it creates mention the source offer (a draft you made yourself keeps your notes: add the sentence from the FFmpeg checklist). It refuses to touch an already published release.
 5. You read the draft, check the files against `SHA256SUMS`, then press Publish. Nothing publishes by itself.
+
+## Linux packages (x86_64)
+
+`.github/workflows/package-linux.yml` builds `matterless_<version>_amd64.deb` and `matterless-<version>-x86_64.AppImage` on `ubuntu-22.04` (glibc 2.35, so that is the minimum distro; newer ones work). It runs on pull requests touching `packaging/linux/**`, the workflow, `Cargo.toml` or `Cargo.lock`, by hand, and on a `v*` tag; only the tag run has a write job, which attaches both files and `SHA256SUMS-linux` to the draft release (created if missing; a published release is never touched). It needs no secret. Check with `sha256sum -c SHA256SUMS-linux`.
+
+- `.deb`: plain `dpkg-deb`. Depends = the libraries `dpkg-shlibdeps` finds the binary linking, plus the ones winit, glutin and rfd open with dlopen (Wayland, X11, xkbcommon, GL/EGL; listed in `build-deb.sh`). The maintainer scripts only refresh desktop and icon caches when those tools exist.
+- AppImage: binary, desktop file, icon and notices only; no libraries bundled (system GTK, ALSA, Wayland/X11, glibc). It needs FUSE 2; without it run `./matterless-*.AppImage --appimage-extract-and-run`. appimagetool 1.9.1 is downloaded from its exact release URL and checked against a sha256 in the script. No update information is embedded: updates belong to the app's own signed updater (spec 072 phase 2).
+- Not in the packages: video (the helper is macOS only), FFmpeg, so no source offer is attached.
+- The first PR run proves: both scripts run, `dpkg-deb -I/-c` contents, lintian (warnings only), install, `ldd` without missing libraries, `desktop-file-validate`, removal, the AppImage extracted and checked. It does not prove that the app starts on a desktop.
 
 ## Secrets (GitHub repository secrets, by name only)
 
