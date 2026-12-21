@@ -4,6 +4,8 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+- **Lint before push**: `tools/lint.sh` (clippy, warnings as errors) runs from the pre-push hook, as CI does.
+
 ## 0.4.0 (2026-12-20)
 
 > Upgrading from 0.3.0: nothing to do. Settings, drafts and recent searches are new fields in `config.json` (all optional, a missing or wrong one falls back to its default); the keychain entry (service `matterless`, one per server) is unchanged, so you stay signed in. Going back to 0.3.0 works, but 0.3.0 drops the new fields the next time it saves.
