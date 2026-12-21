@@ -4,6 +4,8 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+- **Windows release files**: `SHA256SUMS-windows` listed the WiX debug file (`.wixpdb`) that is never uploaded, so the tag build's attach job failed on its checksum check (pull request runs do not run that job). It now lists only the `.msi` and the `.zip`.
+
 - **Release build, dmg step**: the first release dry run failed silently after signing (exit 1, no message). `tools/sign-macos.sh` now reports which dmg step failed (create, sign, attach, detach) and retries a busy detach.
 
 ## 0.5.0 (2026-12-21)
