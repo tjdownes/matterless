@@ -2930,7 +2930,7 @@ dependencies = [
 
 [[package]]
 name = "matterless"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "arboard",
  "chrono",
@@ -5328,7 +5328,7 @@ checksum = "8ecb6da28b8a351d773b68d5825ac39017e680750f980f3a1a85cd8dd28a47c1"
 
 [[package]]
 name = "update-core"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "base64",
  "ed25519-dalek",
@@ -5340,7 +5340,7 @@ dependencies = [
 
 [[package]]
 name = "update-tool"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "getrandom 0.4.4",
  "serde_json",
@@ -5395,7 +5395,7 @@ dependencies = [
 
 [[package]]
 name = "url-handler"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "objc2 0.6.5",
  "objc2-foundation 0.3.2",
@@ -5486,7 +5486,7 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
 name = "video-helper"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "ffmpeg-next",
  "ffmpeg-sys-next",

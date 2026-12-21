@@ -25,7 +25,7 @@ No Electron, no embedded web app: it talks to your server's REST API and WebSock
   <a href="CHANGELOG.md">Changelog</a>
 </p>
 
-> **Early software (0.4.0).** The maintainer has used it against a self-hosted Mattermost server (Entry edition) from the start, but only that one server; burn-on-read is still being tested there (see the known limits). On Windows and Linux it only builds and passes its tests in CI; nobody has run it there yet. Read the [known limits](CHANGELOG.md) before you rely on it. matterless is an independent, unofficial client; it is not made or endorsed by Mattermost, Inc.
+> **Early software (0.5.0).** The maintainer has used it against a self-hosted Mattermost server (Entry edition) from the start, but only that one server; burn-on-read is still being tested there (see the known limits). On Windows and Linux it only builds and passes its tests in CI; nobody has run it there yet. Read the [known limits](CHANGELOG.md) before you rely on it. matterless is an independent, unofficial client; it is not made or endorsed by Mattermost, Inc.
 
 ## Why matterless
 
@@ -77,7 +77,7 @@ cargo build --release        # the program: target/release/matterless
 
 ## Features
 
-Everything below is in 0.4.0. Day-to-day use is described in the [user guide](docs/help.md); the full list of changes is in [CHANGELOG.md](CHANGELOG.md).
+Everything below is in 0.5.0. Day-to-day use is described in the [user guide](docs/help.md); the full list of changes is in [CHANGELOG.md](CHANGELOG.md).
 
 **Messaging**
 - Live messages over WebSocket with a "Connection lost" banner, unread badges, a New messages line, mark as unread, Dock badge (macOS).
@@ -252,7 +252,7 @@ The design mock-ups live in a design canvas; the main window follows them.
 
 - **Installers and a signed self-updater** for macOS, Windows and Linux (epic `mtl-ff4v`, [spec 072](specs/072-installers-and-updater/spec.md); the Windows and Linux CI is in place).
 - **Admin console** pages (today placeholders).
-- **More server testing.** Most of 0.4.0, including message priority, team creation and invitations, member and team settings and sidebar categories, has been used by the maintainer against one self-hosted Entry-edition server. Still to confirm: burn-on-read (testing now), and other servers, versions and editions.
+- **More server testing.** Most of 0.4.0 and 0.5.0, including message priority, team creation and invitations, member and team settings and sidebar categories, has been used by the maintainer against one self-hosted Entry-edition server. Still to confirm: burn-on-read (testing now), and other servers, versions and editions.
 - The open work is tracked in beads (`bd list`) and the longer list of gaps is in [docs/help.md](docs/help.md#not-supported-yet).
 
 ## Contributing

@@ -1,6 +1,6 @@
 [package]
 name = "update-tool"
-version = "0.4.0"
+version = "0.5.0"
 edition = "2024"
 description = "Maintainer tool: update signing keys, latest.json and its signature. Not shipped in the app."
 rust-version = "1.96"
