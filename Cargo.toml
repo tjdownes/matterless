@@ -9,7 +9,7 @@ publish = false
 
 # video-helper needs FFmpeg to build, so it is a separate crate: `cargo build` of the app never needs it
 [workspace]
-members = ["video-helper", "url-handler", "update-core", "update-tool"]
+members = ["video-helper", "url-handler", "update-core", "update-tool", "taskbar-badge"]
 
 [features]
 # The offline demo and the screenshot harness (MATTERLESS_DEMO, MATTERLESS_SCREENSHOT*, see docs/dev-screenshots.md). Off in release and bundle builds:
@@ -46,6 +46,13 @@ egui_system_font_provider = "0.38"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2" # O_NONBLOCK / O_NOFOLLOW for the upload reader (src/attach.rs): the values differ by platform and CPU. Already in the tree (MIT or Apache-2.0).
+
+[target.'cfg(windows)'.dependencies]
+taskbar-badge = { path = "taskbar-badge" } # taskbar overlay badge (src/desktop.rs); with url-handler, the only crate with unsafe code
+raw-window-handle = "0.6" # the main window's HWND for it; already in the tree through winit/eframe (MIT or Apache-2.0)
+
+[target.'cfg(target_os = "linux")'.dependencies]
+zbus = "5" # launcher count (src/launcher.rs); already in the tree through the keyring crate (MIT), safe Rust
 
 [target.'cfg(target_os = "macos")'.dependencies]
 url-handler = { path = "url-handler" } # links opened from outside the app (spec 056); the only crate with unsafe code

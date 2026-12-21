@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 TJ Downes
 
-//! Desktop integration: the Dock badge (macOS) and the rule for when the "connection lost" banner shows. The label and the rule are
-//! plain functions with tests; the only platform call is `set_badge`, which is safe Rust (objc2 wraps the Objective-C calls).
+//! Desktop integration: the unread badge on the app icon (Dock on macOS, taskbar overlay on Windows, launcher count on Linux), the window
+//! title that carries the same count, and the rule for when the "connection lost" banner shows. The label, title and rule are plain
+//! functions with tests; the only platform call is `set_badge`, which is safe Rust here (the Windows COM code is in `taskbar-badge`).
 
 /// Consecutive failed connection attempts (the first one that drops a working link counts as one) before the banner shows.
 pub const FAILS_BEFORE_BANNER: u32 = 3;
@@ -22,8 +23,42 @@ pub fn badge_label(mentions: i64, unread_channels: usize) -> String {
     }
 }
 
-/// Put `label` on the Dock icon (empty clears it). Must be called on the main thread (the UI thread is); elsewhere it does nothing.
-/// No-op off macOS.
+/// Window title for a badge label: `(3) matterless`, `• matterless` when only unread, plain `matterless` when nothing waits. The OS shows it
+/// in the Windows taskbar tooltip, alt-tab and Linux task lists.
+pub fn window_title(label: &str) -> String {
+    match label {
+        "" => "matterless".into(),
+        "•" => "• matterless".into(),
+        n => format!("({n}) matterless"),
+    }
+}
+
+/// Linux launcher count (`com.canonical.Unity.LauncherEntry`): the mention count, shown only while it is above zero (the launcher has no
+/// dot, so unread-only shows nothing there).
+#[cfg(any(target_os = "linux", test))]
+pub fn launcher_count(label: &str) -> (i64, bool) {
+    let n = label.trim_end_matches('+').parse::<i64>().unwrap_or(0);
+    (n, n > 0)
+}
+
+/// The window handle the taskbar overlay needs, remembered from the UI thread (`eframe::Frame` is not available where the badge is set).
+#[cfg(windows)]
+static HWND: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+
+/// Remember the main window's handle. Call from `App::ui` and `App::logic` (cheap). No-op off Windows.
+#[cfg(windows)]
+pub fn remember_window(frame: &eframe::Frame) {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    if let Ok(RawWindowHandle::Win32(h)) = frame.window_handle().map(|w| w.as_raw()) {
+        HWND.store(h.hwnd.get(), std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+#[cfg(not(windows))]
+pub fn remember_window(_frame: &eframe::Frame) {}
+
+/// Put `label` on the app icon (empty clears it). Must be called on the main thread (the UI thread is). macOS: Dock badge (elsewhere on
+/// macOS it does nothing off the main thread); Windows: taskbar overlay icon; Linux: launcher count, nothing without a session bus.
 #[cfg(target_os = "macos")]
 pub fn set_badge(label: &str) {
     use objc2::MainThreadMarker;
@@ -38,7 +73,20 @@ pub fn set_badge(label: &str) {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(windows)]
+pub fn set_badge(label: &str) {
+    let hwnd = HWND.load(std::sync::atomic::Ordering::Relaxed);
+    if hwnd != 0 {
+        taskbar_badge::set_overlay(hwnd, label);
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub fn set_badge(label: &str) {
+    crate::launcher::set_count(launcher_count(label));
+}
+
+#[cfg(not(any(target_os = "macos", windows, target_os = "linux")))]
 pub fn set_badge(_label: &str) {}
 
 #[cfg(test)]
@@ -54,6 +102,22 @@ mod tests {
         assert_eq!(badge_label(99, 1), "99");
         assert_eq!(badge_label(100, 1), "99+");
         assert_eq!(badge_label(-2, 0), ""); // a bad count never shows
+    }
+
+    #[test]
+    fn the_title_carries_the_badge() {
+        assert_eq!(window_title(""), "matterless");
+        assert_eq!(window_title("•"), "• matterless");
+        assert_eq!(window_title("3"), "(3) matterless");
+        assert_eq!(window_title("99+"), "(99+) matterless");
+    }
+
+    #[test]
+    fn the_launcher_shows_mentions_only() {
+        assert_eq!(launcher_count(""), (0, false));
+        assert_eq!(launcher_count("•"), (0, false));
+        assert_eq!(launcher_count("7"), (7, true));
+        assert_eq!(launcher_count("99+"), (99, true));
     }
 
     #[test]

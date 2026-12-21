@@ -6,7 +6,7 @@
 set -eu
 cd "$(dirname "$0")/.."
 export PKG_CONFIG_PATH="${PKG_CONFIG_PATH:-/opt/homebrew/opt/ffmpeg/lib/pkgconfig}"
-src() { find src video-helper/src url-handler/src -name '*.rs'; }
+src() { find src video-helper/src url-handler/src taskbar-badge/src -name '*.rs'; }
 loc=$(src | xargs cat | wc -l | tr -d ' ')
 files=$(src | wc -l | tr -d ' ')
 commits=$(git rev-list --count HEAD)

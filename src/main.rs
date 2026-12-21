@@ -19,6 +19,8 @@ mod embeds;
 mod custom_emoji;
 mod demo;
 mod desktop;
+#[cfg(target_os = "linux")]
+mod launcher;
 mod dm;
 mod emoji;
 mod extlink;
@@ -604,8 +606,6 @@ struct App {
     /// Last new message in the open channel, read out by screen readers (`a11y::announce`).
     announce: (String, String),
     announce_flip: bool,
-    /// What the Dock badge shows now (so it is only set when it changes).
-    badge_counts: (i64, usize),
     /// Time of the last `logic` call, to advance `now` while the window is hidden (egui's clock stands still then).
     last_tick: std::time::Instant,
     /// Sender for events from desktop callbacks (a clicked notification).
@@ -971,7 +971,6 @@ impl App {
             ws_fails: 0,
             announce: Default::default(),
             announce_flip: false,
-            badge_counts: (0, 0),
             last_tick: std::time::Instant::now(),
             events: out2,
             update: update::State { active: update::enabled(), last_check: cfg.last_check, skipped: cfg.skipped_version, next_at: Some(std::time::Instant::now() + std::time::Duration::from_secs(update::delay(cfg.last_check, update::now()))), ..Default::default() },
@@ -991,7 +990,7 @@ impl App {
             remember_warned: false,
             last_notified: HashMap::new(),
             window_focused: true,
-            title: String::new(),
+            title: "matterless".into(), // as run_native opened the window
             unknown_channels: HashSet::new(),
             drafts: HashMap::new(),
             now: 0.0,
@@ -2147,12 +2146,16 @@ impl App {
         }
     }
 
-    /// Keep the Dock badge in step with the unread counts (cleared at sign-out, which empties `unread`).
-    fn update_badge(&mut self) {
-        let counts = if self.logged_in { (self.unread.values().map(|u| u.1).sum::<i64>(), self.unread.len()) } else { (0, 0) };
-        if counts != self.badge_counts {
-            self.badge_counts = counts;
-            desktop::set_badge(&desktop::badge_label(counts.0, counts.1));
+    /// Keep the window title and the app icon badge in step with the unread counts (cleared at sign-out, which empties `unread`). Both are
+    /// only sent when the title changes, so a quiet frame costs one pass over the unread map and nothing else.
+    fn update_badge(&mut self, ctx: &egui::Context) {
+        let (mentions, unread) = if self.logged_in { (self.unread.values().map(|u| u.1).sum::<i64>(), self.unread.len()) } else { (0, 0) };
+        let label = desktop::badge_label(mentions, unread);
+        let title = desktop::window_title(&label);
+        if title != self.title {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
+            self.title = title;
+            desktop::set_badge(&label);
         }
     }
 
@@ -2652,6 +2655,7 @@ impl App {
 
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        desktop::remember_window(frame);
         notify::set_repaint(ui.ctx());
         self.main_ui(ui);
         self.demo_tick(ui.ctx());
@@ -2676,7 +2680,8 @@ impl eframe::App for App {
 
     /// Runs before every frame, and alone (no egui pass) while the window is hidden, minimised or covered: the worker wakes egui with
     /// `request_repaint` for every event, so this is where live events are applied then and the Dock badge and notifications keep up.
-    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        desktop::remember_window(frame);
         // The one place every status text passes before it is drawn: whatever its source (a server's words included), it is a clean, short line.
         if self.status.len() > STATUS_MAX || text::dirty(&self.status) || self.status.contains(['\n', '\r', '\t']) {
             self.status = clean_to(&self.status, STATUS_MAX);
@@ -2690,7 +2695,7 @@ impl eframe::App for App {
             self.now += dt; // egui's clock is that of the last drawn frame: keep the notification throttle moving
             self.window_focused = false; // nobody is looking: notify even for the open channel
             self.drain();
-            self.update_badge();
+            self.update_badge(ctx);
             self.sweep_burns(ctx);
         }
     }

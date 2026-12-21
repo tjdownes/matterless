@@ -80,7 +80,7 @@ cargo build --release        # the program: target/release/matterless
 Everything below is in 0.5.0. Day-to-day use is described in the [user guide](docs/help.md); the full list of changes is in [CHANGELOG.md](CHANGELOG.md).
 
 **Messaging**
-- Live messages over WebSocket with a "Connection lost" banner, unread badges, a New messages line, mark as unread, Dock badge (macOS).
+- Live messages over WebSocket with a "Connection lost" banner, unread badges, a New messages line, mark as unread, Dock badge (macOS), taskbar badge (Windows) and launcher count (Linux), and the same count in the window title.
 - Formatted messages: tables, task lists, code blocks with copy and highlighting for Rust, Python and TOML, Show more, large emoji-only messages, colour emoji.
 - Reactions (with who reacted), custom emoji, edit and delete your own messages, threads, loading earlier messages, drafts that survive a restart (listed under Drafts in the sidebar), Recent mentions.
 - Message box with a Markdown formatting bar and preview, `@` `~` `:` `/` autocomplete, slash commands, files that upload as soon as you attach them (drop, paperclip, paste).
@@ -128,7 +128,7 @@ Everything below is in 0.5.0. Day-to-day use is described in the [user guide](do
 | Platform | Status |
 |---|---|
 | macOS (Apple silicon) | Supported and the only platform that is built, tested and used. Video, YouTube playback, notification clicks, Dock badge and `mattermost://` links work here. |
-| Windows, Linux | Build, lint and tests pass in CI; never run by hand. File handling has fallbacks (Mark-of-the-Web on Windows), but video, YouTube playback in the window, notification clicks, `mattermost://` links and badges are not available there. |
+| Windows, Linux | Build, lint and tests pass in CI; never run by hand. File handling has fallbacks (Mark-of-the-Web on Windows), but video, YouTube playback in the window, notification clicks and `mattermost://` links are not available there. The unread count in the window title, the Windows taskbar overlay badge and the Linux launcher count are written but untried on real machines. |
 
 ## The numbers
 
@@ -194,9 +194,11 @@ MATTERLESS_DEMO=1 cargo run --features demo   # offline demo with fixture data; 
 | `src/markdown.rs` | Message formatting: markdown, emoji, safe links |
 | `src/channels.rs`, `src/commands.rs`, `src/complete.rs` | Browse/create/join channels and the sidebar "+" menus; slash commands; `@` `~` `:` `/` completion |
 | `src/picker.rs`, `src/pins.rs`, `src/profile.rs`, `src/threads.rs`, `src/unread.rs` | Emoji picker, pinned and saved windows (`src/savedlist.rs`: their search, filter and paging rules), profile card, threads view, unread line and counts |
-| `url-handler/` | macOS open-URL Apple event receiver for `mattermost://` links (the only crate with unsafe code) |
+| `url-handler/` | macOS open-URL Apple event receiver for `mattermost://` links (one of two crates with unsafe code) |
+| `taskbar-badge/` | Windows taskbar overlay badge (`ITaskbarList3`), icon drawn in code (the other crate with unsafe code) |
 | `src/extlink.rs` | accept rules and the pending slot for such links |
-| `src/desktop.rs` | Dock badge text and setter (macOS), the rule for the connection banner |
+| `src/desktop.rs` | Badge text, window title and the setter for the app icon (Dock, Windows taskbar, Linux launcher), the rule for the connection banner |
+| `src/launcher.rs` | Linux launcher count over D-Bus (`com.canonical.Unity.LauncherEntry`), safe Rust on zbus |
 | `src/notify.rs` | Desktop notifications, and the pure rules (`decide`) that turn a post, the channel's notify props and my global ones into "notify / mark unread / mention", with whole-word keyword matching compiled once |
 | `src/notifprefs.rs` | Notification preferences: per-channel settings state, the "Notification preferences" dialog, saving to the server, applying the rules to live posts |
 | `src/video.rs`, `src/video_proto.rs`, `video-helper/` | Video: the app side (sandboxed helper process, watchdogs, reply validation), the wire format, and the FFmpeg helper crate (poster frames and playback decoding) |

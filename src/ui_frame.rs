@@ -86,14 +86,8 @@ impl App {
         if self.refresh_channels {
             ui.ctx().request_repaint_after(std::time::Duration::from_secs(1)); // wake up to retry the throttled refresh
         }
-        // Computed before the login early-return, so signing out resets the title instead of leaking the count.
-        let mentions_waiting: i64 = if self.logged_in { self.unread.values().map(|u| u.1).sum() } else { 0 };
-        let title = if mentions_waiting > 0 { format!("({mentions_waiting}) matterless") } else { "matterless".to_string() };
-        if title != self.title {
-            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
-            self.title = title;
-        }
-        self.update_badge();
+        // Before the login early-return, so signing out resets the title and badge instead of leaking the count.
+        self.update_badge(ui.ctx());
         self.sweep_burns(ui.ctx());
         if self.applied_theme != Some(self.settings.theme) {
             self.applied_theme = Some(self.settings.theme);
