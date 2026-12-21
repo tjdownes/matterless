@@ -99,7 +99,7 @@ On a Mac, the first time you may be asked whether matterless can use the keychai
 
 ## Running as a Mac app
 
-From the source folder, `tools/bundle-macos.sh` builds `target/bundle/matterless.app`. Drag it to Applications if you like. Built on your own Mac it opens normally (it is signed only for that Mac; copied to another Mac, macOS blocks it until you allow it in System Settings, Privacy & Security, Open Anyway). The first start may ask to allow keychain access to your saved sign-in: choose **Always Allow** (it may ask again after you rebuild; if you decline, you just sign in again). Video needs FFmpeg from Homebrew (`brew install ffmpeg`, Apple silicon). Desktop notifications still appear under macOS's generic sender.
+From the source folder, `tools/bundle-macos.sh` builds `target/bundle/matterless.app`. Drag it to Applications if you like. Built on your own Mac it opens normally (it is signed only for that Mac; copied to another Mac, macOS blocks it until you allow it in System Settings, Privacy & Security, Open Anyway). The first start may ask to allow keychain access to your saved sign-in: choose **Always Allow** (it may ask again after you rebuild; if you decline, you just sign in again). To build it you need FFmpeg from Homebrew (`brew install ffmpeg`, Apple silicon); the app then carries its own copy of the FFmpeg libraries, and video previews work on a Mac that is at least as new as the one that built it (the libraries are built for that macOS version; everything else works on macOS 11 and later). Desktop notifications still appear under macOS's generic sender.
 
 ## Where you left off
 

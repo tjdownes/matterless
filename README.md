@@ -48,11 +48,11 @@ Made from the offline demo mode with fixture data (no real server); see [docs/de
 
 **There is no prebuilt download yet.** The [GitHub Releases page](https://github.com/tjdownes/matterless/releases) is the only place binaries will ever be published. v0.4.0 is tagged there with source code only: no installers are attached. Anything else that claims to be a matterless binary is not from this project.
 
-Planned installers (epic `mtl-ff4v`, in the issue tracker; none of these exist yet):
+Planned installers (epic `mtl-ff4v`, in the issue tracker; none of these is published yet):
 
 | Platform | Planned artifact | Status |
 |---|---|---|
-| macOS (Apple silicon) | Signed and notarized `.dmg` | planned |
+| macOS (Apple silicon) | Signed and notarized `.dmg` | build scripts and release workflow written, never run on GitHub yet; nothing published |
 | Windows | `.msi` (unsigned at first) | planned |
 | Linux | AppImage and `.deb` | planned |
 | All | In-app update check with a signed manifest | planned |
@@ -72,7 +72,7 @@ cargo build --release        # the program: target/release/matterless
   brew install ffmpeg pkgconf
   PKG_CONFIG_PATH=/opt/homebrew/opt/ffmpeg/lib/pkgconfig cargo build --release --workspace
   ```
-- **A macOS app.** On an Apple silicon Mac with Homebrew in `/opt/homebrew`, `tools/bundle-macos.sh` builds `target/bundle/matterless.app` (icon, bundle id, helper inside), then `open target/bundle/matterless.app`. The bundle is **signed ad hoc**: it opens on the Mac that built it, but macOS blocks a copy on another Mac until you allow it in System Settings, Privacy and Security, Open Anyway. It is not notarized. It also takes over `mattermost://` links on that Mac (the official Mattermost Desktop uses the same scheme); see [docs/help.md](docs/help.md#links-to-messages).
+- **A macOS app.** On an Apple silicon Mac with Homebrew in `/opt/homebrew`, `tools/bundle-macos.sh` builds `target/bundle/matterless.app` (icon, bundle id, the video helper and the FFmpeg libraries it needs inside, copied from Homebrew), then `open target/bundle/matterless.app`. The bundle is **signed ad hoc**: it opens on the Mac that built it, but macOS blocks a copy on another Mac until you allow it in System Settings, Privacy and Security, Open Anyway. It is not notarized. It also takes over `mattermost://` links on that Mac (the official Mattermost Desktop uses the same scheme); see [docs/help.md](docs/help.md#links-to-messages).
 - **Windows and Linux.** CI builds, lints and tests the app on Windows and Linux (since PR 3), but nobody has run it on either yet, video is off there, and there are no installers yet. Linux build prerequisites are the apt packages in [`.github/workflows/ci.yml`](.github/workflows/ci.yml) (pkg-config, GTK 3, ALSA, xkbcommon, Wayland, OpenSSL, D-Bus and xcb development packages); Windows needs only the Rust MSVC toolchain. Expect to fix things; reports are welcome.
 
 ## Features
@@ -263,7 +263,7 @@ matterless is free software under the **GNU General Public License, version 3 or
 - **Parts.** [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) lists every library and bundled file with its licence text; the About window shows it too, and `tools/bundle-macos.sh` copies it into the app. Regenerate it with `tools/third-party-notices.sh` after any change to `Cargo.lock`. [docs/licence-audit.md](docs/licence-audit.md) judges whether each licence combines into a GPL-3.0-or-later work.
 - **Fonts and data.** Inter (SIL Open Font License, `assets/Inter-LICENSE.txt`) and, from egui's default fonts, Noto Emoji (SIL OFL) and Ubuntu-Light (Ubuntu Font Licence) are embedded as data. The emoji name list comes from iamcal/emoji-data (MIT, `assets/emoji-data-LICENSE.txt`). The logo (`assets/logo/`) is an original work under the same licence and is not Mattermost's logo. Open point: the FSF regards the SIL OFL and the Ubuntu Font Licence as GPL-incompatible as licences for programs; the fonts are embedded as data and kept by the owner's decision, to be revisited before any binary distribution to others ([docs/licence-audit.md](docs/licence-audit.md)).
 - **YouTube** playback on macOS uses the system web view through the `wry` crate (MIT or Apache-2.0); the video is played by YouTube's own embedded player, which belongs to Google.
-- **FFmpeg**, used by the video helper, is installed separately (for example with Homebrew) and is not part of the source or any download from this project.
+- **FFmpeg**, used by the video helper, is not part of the source. A development build uses Homebrew's copy; `tools/bundle-macos.sh` copies Homebrew's FFmpeg libraries (GPL-3.0-or-later with x264 and x265) into the macOS app bundle. Their licence notices and source offer are still to be added before any dmg is published ([docs/licence-audit.md](docs/licence-audit.md)).
 - Files made by third-party tools (`.specify/` from Spec Kit; `.beads/`, `AGENTS.md`, `.agents/` and the agent hook files from beads) keep their own licences; they are development aids, not part of the program.
 - **Source offer.** The source of a binary release is at https://github.com/tjdownes/matterless at that release's tag. On request to the author, it is also provided on a physical medium for the cost of the copy, for three years after the release, as GPL section 6 allows.
 - **Not affiliated.** Mattermost is a trademark of its owner; this project is not endorsed by or connected with Mattermost, Inc.
