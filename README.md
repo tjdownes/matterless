@@ -11,7 +11,7 @@ No Electron, no embedded web app: it talks to your server's REST API and WebSock
   <a href="https://github.com/tjdownes/matterless/actions/workflows/ci.yml"><img src="https://github.com/tjdownes/matterless/actions/workflows/ci.yml/badge.svg?branch=next" alt="CI status (next branch)"></a>
   <a href="https://github.com/tjdownes/matterless/releases"><img src="https://img.shields.io/github/v/release/tjdownes/matterless" alt="Latest release"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0--or--later-blue" alt="License: GPL-3.0-or-later"></a>
-  <img src="https://img.shields.io/badge/platform-macOS-lightgrey" alt="Platform: macOS (supported)">
+  <img src="https://img.shields.io/badge/platform-macOS_%C2%B7_Windows_%C2%B7_Linux-lightgrey" alt="Platforms: macOS supported; Windows and Linux build and test in CI">
   <img src="https://img.shields.io/badge/rust-2024_edition%2C_1.96%2B-orange" alt="Rust 2024 edition, 1.96 or newer">
 </p>
 
@@ -25,7 +25,7 @@ No Electron, no embedded web app: it talks to your server's REST API and WebSock
   <a href="CHANGELOG.md">Changelog</a>
 </p>
 
-> **Early software (0.4.0).** Almost none of it has been used against a real Mattermost server yet, and the Windows and Linux builds are not tested at all. Read the [known limits](CHANGELOG.md) before you rely on it. matterless is an independent, unofficial client; it is not made or endorsed by Mattermost, Inc.
+> **Early software (0.4.0).** Almost none of it has been used against a real Mattermost server yet, and on Windows and Linux it only builds and passes its tests in CI; nobody has run it there yet. Read the [known limits](CHANGELOG.md) before you rely on it. matterless is an independent, unofficial client; it is not made or endorsed by Mattermost, Inc.
 
 ## Why matterless
 
@@ -73,7 +73,7 @@ cargo build --release        # the program: target/release/matterless
   PKG_CONFIG_PATH=/opt/homebrew/opt/ffmpeg/lib/pkgconfig cargo build --release --workspace
   ```
 - **A macOS app.** On an Apple silicon Mac with Homebrew in `/opt/homebrew`, `tools/bundle-macos.sh` builds `target/bundle/matterless.app` (icon, bundle id, helper inside), then `open target/bundle/matterless.app`. The bundle is **signed ad hoc**: it opens on the Mac that built it, but macOS blocks a copy on another Mac until you allow it in System Settings, Privacy and Security, Open Anyway. It is not notarized. It also takes over `mattermost://` links on that Mac (the official Mattermost Desktop uses the same scheme); see [docs/help.md](docs/help.md#links-to-messages).
-- **Windows and Linux.** The code has Windows and Linux paths, but nothing builds or tests them yet (CI runs on macOS only; a Windows and Linux matrix is bead `mtl-ff4v.3`). Prerequisites for those systems have not been worked out. Expect to fix things; reports are welcome.
+- **Windows and Linux.** CI builds, lints and tests the app on Windows and Linux (since PR 3), but nobody has run it on either yet, video is off there, and there are no installers yet. Linux build prerequisites are the apt packages in [`.github/workflows/ci.yml`](.github/workflows/ci.yml) (GTK, ALSA, xkbcommon, Wayland, xcb, pkg-config); Windows needs only the Rust MSVC toolchain. Expect to fix things; reports are welcome.
 
 ## Features
 
@@ -127,7 +127,7 @@ Everything below is in 0.4.0. Day-to-day use is described in the [user guide](do
 | Platform | Status |
 |---|---|
 | macOS (Apple silicon) | Supported and the only platform that is built, tested and used. Video, YouTube playback, notification clicks, Dock badge and `mattermost://` links work here. |
-| Windows, Linux | Not tested. The shortcuts, fonts and file handling have fallbacks for them, but CI does not build them yet, and video, YouTube playback, notification clicks and badges are not available there. |
+| Windows, Linux | Build, lint and tests pass in CI; never run by hand. File handling has fallbacks (Mark-of-the-Web on Windows), but video, YouTube playback in the window, notification clicks, `mattermost://` links and badges are not available there. |
 
 ## The numbers
 
@@ -247,7 +247,7 @@ The design mock-ups live in a design canvas; the main window follows them.
 
 ## Roadmap
 
-- **Installers and a signed self-updater** for macOS, Windows and Linux (epic `mtl-ff4v`; CI on Windows and Linux first).
+- **Installers and a signed self-updater** for macOS, Windows and Linux (epic `mtl-ff4v`, [spec 072](specs/072-installers-and-updater/spec.md); the Windows and Linux CI is in place).
 - **Admin console** pages (today placeholders).
 - **Real-server testing.** Almost everything in 0.4.0 is unverified against a live server; that comes before more features.
 - The open work is tracked in beads (`bd list`) and the longer list of gaps is in [docs/help.md](docs/help.md#not-supported-yet).
