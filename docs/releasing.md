@@ -1,6 +1,6 @@
 # Releasing matterless
 
-Status: the macOS part is written but has never run on GitHub (spec 072, beads mtl-ff4v.4 and mtl-ff4v.9). The Windows package has its own workflow (below, also never run); Linux packages and the update manifest do not exist yet. Nothing is published until a tag build succeeds and you publish the draft.
+Status: the macOS part is written but has never run on GitHub (spec 072, beads mtl-ff4v.4 and mtl-ff4v.9). The Windows and Linux packages have their own workflows (below); the update manifest is not part of the workflow yet. Nothing is published until a tag build succeeds and you publish the draft.
 
 ## Cut a release
 
@@ -20,6 +20,17 @@ It builds `matterless-<version>-windows-x86_64.msi`, the portable `.zip` (exe, L
 - `assets/logo/app-icon.ico` is made by `tools/make-ico.py` from the PNG exports (16 to 256 px); rerun it after changing the logo.
 - **Signing is off.** The files are unsigned and Windows SmartScreen will warn. The repository variable `SIGN_WINDOWS` (Settings > Secrets and variables > Actions > Variables) is the switch for later: while signing is not written, setting it to `true` makes the build fail on purpose, so nothing unsigned goes out believed signed. Where to add it is marked in the workflow (sign the exe before `build.ps1`, the msi after, then rewrite the sums). Options are in bead mtl-ff4v.5 and spec 072.
 - The first run proves: the YAML and pinned actions work; the WiX 4.0.6 install and the `.wxs` compile (the `Root`/`Version` variables, per-user directories, shortcut, HKCU key path, and the ICE validation output of `wix build`, whose warnings are in the log); the File table lists the exe and notices; silent install, upgrade by a higher version and uninstall leave what `test-install.ps1` expects; the zip and sums are made. It does not prove that the app launches, handles a `mattermost://` argument, or looks right under SmartScreen.
+
+## Linux packages (x86_64)
+
+`.github/workflows/package-linux.yml` builds `matterless_<version>_amd64.deb` and `matterless-<version>-x86_64.AppImage` on `ubuntu-22.04` (glibc 2.35, so that is the minimum distro; newer ones work). It runs on pull requests touching `packaging/linux/**`, the workflow, `Cargo.toml` or `Cargo.lock`, by hand, and on a `v*` tag; only the tag run has a write job, which attaches both files and `SHA256SUMS-linux` to the draft release (created if missing; a published release is never touched). It needs no secret. Check with `sha256sum -c SHA256SUMS-linux`.
+
+- `.deb`: plain `dpkg-deb`. Depends = the libraries `dpkg-shlibdeps` finds the binary linking, plus the ones winit and glutin open with dlopen (Wayland, X11, xkbcommon, GL/EGL; listed in `build-deb.sh`). File dialogs (rfd) go through xdg-desktop-portal, which is only Recommended, with no GTK. Recommends also a secret service (`gnome-keyring | kwalletd5 | kwalletd6 | keepassxc`): without one, saving the sign-in fails, the app shows the error and the sign-in lasts for that run only (read from `src/store.rs` and `src/drain_session.rs`, not run on Linux); `MATTERLESS_NO_KEYCHAIN=1` keeps nothing and shows no error. The maintainer scripts only refresh desktop and icon caches when those tools exist.
+- AppImage: binary, desktop file, icon and notices only; no libraries bundled (system ALSA, Wayland/X11, glibc). It needs FUSE 2; without it run `./matterless-*.AppImage --appimage-extract-and-run`. appimagetool 1.9.1 is downloaded from its exact release URL and checked against a sha256 in the script. No update information is embedded: updates belong to the app's own signed updater (spec 072 phase 2).
+- The desktop file has no `mattermost://` handler and no `%u` yet: the app does not read a link from its command line, and registering it would take the scheme from the official client. Follow-up bead under mtl-ff4v (read the link from argv, single instance on Windows and Linux, then register the scheme).
+- The workflow runs on `ubuntu-22.04`; GitHub will retire that image, so move to the next oldest LTS runner (and raise the stated minimum) when it does.
+- Not in the packages: video (the helper is macOS only), FFmpeg, so no source offer is attached.
+- The first PR run proves: both scripts run, `dpkg-deb -I/-c` contents, lintian (warnings only), install, `ldd` without missing libraries, `desktop-file-validate`, removal, the AppImage extracted and checked. It does not prove that the app starts on a desktop.
 
 ## The update manifest (spec 072, phase 2; not wired into the workflow yet)
 
