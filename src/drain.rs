@@ -21,6 +21,7 @@ impl App {
                 Evt::Session { server, token } => self.on_session(server, token),
                 Evt::Attempt(_) => {} // recorded by `gate.admit`
                 Evt::Stored(r) => self.on_stored(r),
+                Evt::Update { manual, result } => self.on_update(manual, result),
                 Evt::ResumeFailed { url, error, expired, pat, unreachable } => self.on_resume_failed(url, error, expired, pat, unreachable),
                 Evt::SendFailed { channel, root, msg, files, error, send_id } => self.on_send_failed(channel, root, msg, files, error, send_id),
                 Evt::Resync => self.on_resync(),

@@ -21,6 +21,21 @@ Status: the macOS part is written but has never run on GitHub (spec 072, beads m
 - Not in the packages: video (the helper is macOS only), FFmpeg, so no source offer is attached.
 - The first PR run proves: both scripts run, `dpkg-deb -I/-c` contents, lintian (warnings only), install, `ldd` without missing libraries, `desktop-file-validate`, removal, the AppImage extracted and checked. It does not prove that the app starts on a desktop.
 
+## The update manifest (spec 072, phase 2; not wired into the workflow yet)
+
+The app learns about a new version from `latest.json` and `latest.json.sig`, two more files of the release. They are made after the installers exist, from the files themselves, so the sizes and sha256 are those of the published files.
+
+One-time setup (the maintainer; Claude never holds the private key):
+1. `cargo run -p update-tool -- keygen ~/.matterless-update-key` writes `update-signing.key` (private, mode 0600) and `update-signing.pub` and prints the public key. Back the private key up offline (password manager or an encrypted drive); never commit it.
+2. Replace the placeholder in `src/update_key.rs` with the printed public key and commit. From the first release built with it, apps check for updates; apps built before it never do.
+3. Later: add the repository secret `UPDATE_SIGNING_KEY` (the text of `update-signing.key`) to the `release` environment, and add a step to the publish job that runs `tools/make-manifest.sh <assets-dir> <version> <notes-file>` with `REQUIRE_SIGNING=1` and uploads `latest.json` and `latest.json.sig` with the installers. Until then, run it by hand before publishing the draft.
+
+Before a release that should check for updates, make sure `src/update_key.rs` no longer holds the all-zero placeholder (a build with it ships with updates silently off; a CI guard is not written yet).
+
+Per release: `UPDATE_SIGNING_KEY="$(cat ~/.matterless-update-key/update-signing.key)" tools/make-manifest.sh <dir with the installers> 0.5.0 <notes.md>` writes `latest.json` into the directory, signs it, and verifies the signature against the key in `src/update_key.rs`. Attach both files to the release. Installers must be named `matterless-<version>-<arm64|aarch64|x86_64|x64|amd64>.<dmg|msi|AppImage|deb>`; other files (SHA256SUMS, source archives) are ignored. Check with `update-tool verify latest.json --pub <public key>`.
+
+Publish the two files **with** the installers in one release, and never edit `latest.json` afterwards (any change breaks the signature: make a new one). Do not mark a release "latest" before both files are attached: the app asks for `releases/latest/download/latest.json`.
+
 ## Secrets (GitHub repository secrets, by name only)
 
 | Name | What it is |

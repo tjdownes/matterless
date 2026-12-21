@@ -141,6 +141,9 @@ pub struct Settings {
     /// How many direct messages the sidebar lists (10, 15, 20 or 40; 0 = the server's default, 20): `sidebar_settings.limit_visible_dms_gms`.
     #[serde(deserialize_with = "lenient")]
     pub dm_limit: u8,
+    /// Inverted, so that the default is on: ask GitHub about once a day whether a newer version exists (spec 072; no identity is sent).
+    #[serde(deserialize_with = "lenient")]
+    pub no_update_check: bool,
 }
 
 /// The numbers the "Show" menu of the Direct messages section offers.
@@ -649,6 +652,12 @@ fn advanced_tab(ui: &mut egui::Ui, s: &mut Settings, o: &mut Outcome) {
     na(ui, "Scroll position when viewing an unread channel", "a channel opens at its newest message.");
     na(ui, "Unread count on the tab", "the window title and the Dock show the unread count already.");
     heading(ui, "This app");
+    let mut check = !s.no_update_check;
+    if ui.checkbox(&mut check, "Check for updates").on_hover_text("About once a day, asks github.com for a small signed file that names the newest version. It sends no server address, name or token, and installs nothing. You can also check from About.").changed() {
+        s.no_update_check = !check;
+        o.changed = true;
+    }
+    ui.add_space(8.0);
     na(ui, "Start at login", "not built yet (planned).");
     na(ui, "Tray icon", "not built yet (planned).");
     na(ui, "Flash the taskbar or bounce the Dock icon", "not built yet.");

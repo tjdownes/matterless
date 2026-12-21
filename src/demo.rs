@@ -27,8 +27,8 @@ pub const MAIN: &str = "c-engineering";
 pub const ROOT: &str = "p-thread";
 const CHART: &str = "f-chart";
 
-pub const SCENES: [&str; 52] = [
-    "rowmenu", "dmmenu", "catmenu", "catmenu2", "main", "rich", "rich2", "rich3", "settings", "saved", "admin", "thread", "switcher", "picker", "splash", "login", "dm", "dm2", "priority", "priority2", "confirmburn", "about", "confirm", "archive", "leavechan", "create", "browse", "archived", "details", "card", "myprofile", "status", "notif", "search", "files", "threads", "pinned", "jointeam", "leaveteam", "link", "catnew", "confirmread", "plusmenu", "addmenu", "createtaken", "createcat", "teammenu", "createteam", "inviteteam", "teamsettings", "teamaccess", "teammembers",
+pub const SCENES: [&str; 54] = [
+    "update", "aboutupdate", "rowmenu", "dmmenu", "catmenu", "catmenu2", "main", "rich", "rich2", "rich3", "settings", "saved", "admin", "thread", "switcher", "picker", "splash", "login", "dm", "dm2", "priority", "priority2", "confirmburn", "about", "confirm", "archive", "leavechan", "create", "browse", "archived", "details", "card", "myprofile", "status", "notif", "search", "files", "threads", "pinned", "jointeam", "leaveteam", "link", "catnew", "confirmread", "plusmenu", "addmenu", "createtaken", "createcat", "teammenu", "createteam", "inviteteam", "teamsettings", "teamaccess", "teammembers",
 ];
 
 /// What `MATTERLESS_SCREENSHOT*` asked for.
@@ -260,6 +260,7 @@ impl crate::App {
                 self.draft = "Production deploy starts in ten minutes, please stay off main.".into();
                 ctx.data_mut(|d| d.insert_temp(egui::Id::NULL.with("demo_open_priority"), true));
             }
+            ("update", Some(0)) => (self.update.active, self.update.found) = (true, Some(demo_offer())),
             ("picker", Some(0)) => self.picker = Some((crate::PickFor::Box { thread: false }, String::new(), true)),
             (s, st) if st.is_some_and(|i| i < 2) => self.demo_dialog(s, st.unwrap_or(0) == 1, &send),
             _ => {}
@@ -271,6 +272,12 @@ impl crate::App {
     }
 }
 
+/// The newer version the update scenes announce.
+fn demo_offer() -> update_core::Offer {
+    let asset = update_core::Asset { os: "macos".into(), arch: "aarch64".into(), kind: "dmg".into(), url: "https://github.com/tjdownes/matterless/releases/download/v0.5.0/matterless-0.5.0-arm64.dmg".into(), sha256: "ab".repeat(32), size: 30_000_000 };
+    update_core::Offer { version: "0.5.0".into(), notes: "Read receipts.\nDelete for everyone.\nFaster start-up.".into(), asset }
+}
+
 impl crate::App {
     /// The dialog scenes of the design audit: stage 0 opens the window, stage 1 answers its request with fixtures.
     fn demo_dialog(&mut self, scene: &str, answer: bool, _send: &dyn Fn(Evt)) {
@@ -279,6 +286,12 @@ impl crate::App {
         let ann = person("ann", "Ann", "Archer");
         match (scene, answer) {
             ("about", false) => self.about = true,
+            ("aboutupdate", false) => {
+                self.about = true;
+                self.update.active = true;
+                (self.update.last_check, self.update.found) = (crate::update::now() - 3 * 3600, Some(demo_offer()));
+                self.update.line = "matterless 0.5.0 is available.".into();
+            }
             ("confirmburn", false) => self.confirm_delete = Some("q-6".into()),
             ("confirm", false) => self.confirm_delete = self.posts.iter().find(|p| !p.message.is_empty()).map(|p| p.id.clone()),
             ("archive", false) => self.ask_leave("c-design".into(), "design".into(), false, true),
