@@ -7,7 +7,7 @@
   <Package Name="matterless" Manufacturer="TJ Downes" Version="$(Version)" UpgradeCode="097049F3-24F9-4FBD-98B7-752DBD20D041"
            Scope="perUser" Compressed="yes" InstallerVersion="500">
     <SummaryInformation Description="matterless, a native desktop client for Mattermost" />
-    <MajorUpgrade DowngradeErrorMessage="A newer version of matterless is already installed." />
+    <MajorUpgrade AllowSameVersionUpgrades="yes" DowngradeErrorMessage="A newer version of matterless is already installed." />
     <MediaTemplate EmbedCab="yes" />
 
     <Icon Id="AppIcon.ico" SourceFile="$(Root)\assets\logo\app-icon.ico" />
@@ -15,7 +15,7 @@
     <Property Id="ARPURLINFOABOUT" Value="https://github.com/tjdownes/matterless" />
 
     <StandardDirectory Id="LocalAppDataFolder">
-      <Directory Id="ProgramsFolder" Name="Programs">
+      <Directory Id="ProgramsDir" Name="Programs">
         <Directory Id="INSTALLFOLDER" Name="matterless" />
       </Directory>
     </StandardDirectory>
@@ -28,24 +28,18 @@
   <Fragment>
     <ComponentGroup Id="App" Directory="INSTALLFOLDER">
       <Component>
-        <File Id="Exe" Source="$(Root)\target\release\matterless.exe" KeyPath="yes">
+        <!-- An HKCU value is the key path: this is a per-user install under LocalAppData with a Start-menu shortcut (ICE38, ICE43) -->
+        <RegistryValue Root="HKCU" Key="Software\matterless" Name="installed" Type="integer" Value="1" KeyPath="yes" />
+        <File Id="Exe" Source="$(Root)\target\release\matterless.exe">
           <Shortcut Id="StartMenuShortcut" Directory="ProgramMenuFolder" Name="matterless" WorkingDirectory="INSTALLFOLDER"
                     Icon="AppIcon.ico" Advertise="no" />
         </File>
         <File Id="License" Source="$(Root)\LICENSE" />
         <File Id="Notices" Source="$(Root)\THIRD-PARTY-NOTICES.md" />
         <RemoveFolder Id="RemoveInstallFolder" On="uninstall" />
+        <RemoveFolder Id="RemovePrograms" Directory="ProgramsDir" On="uninstall" />
       </Component>
-      <!-- The mattermost:// scheme for this user only (HKCU), so no admin is needed; removed on uninstall -->
-      <Component>
-        <RegistryKey Root="HKCU" Key="Software\Classes\mattermost">
-          <RegistryValue Type="string" Value="URL:Mattermost link" KeyPath="yes" />
-          <RegistryValue Name="URL Protocol" Type="string" Value="" />
-          <RegistryKey Key="shell\open\command">
-            <RegistryValue Type="string" Value="&quot;[INSTALLFOLDER]matterless.exe&quot; &quot;%1&quot;" />
-          </RegistryKey>
-        </RegistryKey>
-      </Component>
+      <!-- No mattermost:// registration yet: the app ignores the URL argument on Windows (bead mtl-ff4v.13). -->
     </ComponentGroup>
   </Fragment>
 </Wix>

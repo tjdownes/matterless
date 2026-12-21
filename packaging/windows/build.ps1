@@ -9,10 +9,12 @@ $root = (Get-Location).Path
 $exe = Join-Path $root 'target\release\matterless.exe'
 if (-not (Test-Path $exe)) { throw "no $exe: build the release first" }
 
-# Cargo.toml's package version. An MSI version is numeric major.minor.patch (major and minor below 256), so a pre-release suffix is dropped.
-$version = (Select-String -Path Cargo.toml -Pattern '^version = "(.*)"' | Select-Object -First 1).Matches[0].Groups[1].Value
+# Cargo.toml's [package] version (the first `version =` after the [package] line). An MSI version is numeric major.minor.patch (major and
+# minor below 256, patch below 65535 so the test msi can add one), so a pre-release suffix is dropped.
+$pkg = ((Get-Content Cargo.toml -Raw) -split '(?m)^\[package\]\s*$')[1]
+$version = [regex]::Match($pkg, '(?m)^version = "([^"]+)"').Groups[1].Value
 $msiVersion = ($version -split '-')[0]
-if ($msiVersion -notmatch '^(\d+)\.(\d+)\.(\d+)$' -or [int]$Matches[1] -gt 255 -or [int]$Matches[2] -gt 255) { throw "version $version cannot be an MSI version" }
+if ($msiVersion -notmatch '^(\d+)\.(\d+)\.(\d+)$' -or [int]$Matches[1] -gt 255 -or [int]$Matches[2] -gt 255 -or [int]$Matches[3] -ge 65535) { throw "version '$version' cannot be an MSI version" }
 $newer = "$($Matches[1]).$($Matches[2]).$([int]$Matches[3] + 1)"
 
 $name = "matterless-$version-windows-x86_64"
@@ -29,7 +31,8 @@ Copy-Item $exe, LICENSE, THIRD-PARTY-NOTICES.md "dist\$name"
 Compress-Archive -Path "dist\$name" -DestinationPath "dist\$name.zip"
 Remove-Item "dist\$name" -Recurse
 
-# sha256sum format (hash, two spaces, name; lower case) so `sha256sum -c` works on any system
-Get-ChildItem dist -File | Sort-Object Name | ForEach-Object { "$((Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower())  $($_.Name)" } |
-    Set-Content dist\SHA256SUMS-windows -Encoding ascii
-Get-Content dist\SHA256SUMS-windows
+# sha256sum format (lower case hash, two spaces, name, LF line ends, no BOM) so `sha256sum -c` works on Linux; Set-Content would write CRLF
+$lines = Get-ChildItem dist -File | Sort-Object Name | ForEach-Object { "$((Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower())  $($_.Name)" }
+$sums = (($lines -join "`n") + "`n")
+[IO.File]::WriteAllText((Join-Path $root 'dist\SHA256SUMS-windows'), $sums, [Text.UTF8Encoding]::new($false))
+Write-Host $sums

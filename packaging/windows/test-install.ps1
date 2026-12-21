@@ -7,7 +7,6 @@ param([Parameter(Mandatory)][string]$Msi, [Parameter(Mandatory)][string]$NewerMs
 $ErrorActionPreference = 'Stop'
 $dir = Join-Path $env:LOCALAPPDATA 'Programs\matterless'
 $link = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\matterless.lnk'
-$scheme = 'HKCU:\Software\Classes\mattermost'
 $logs = New-Item -ItemType Directory -Force (Join-Path (Split-Path $Msi) 'logs')
 
 function Invoke-Msi($flag, $file, $log) {
@@ -23,8 +22,7 @@ Assert (Test-Path "$dir\matterless.exe") 'matterless.exe is in %LOCALAPPDATA%\Pr
 Assert ((Test-Path "$dir\LICENSE") -and (Test-Path "$dir\THIRD-PARTY-NOTICES.md")) 'LICENSE and THIRD-PARTY-NOTICES.md are next to the exe'
 Assert (-not (Test-Path "$dir\video-helper.exe")) 'no video helper'
 Assert (Test-Path $link) 'Start-menu shortcut'
-Assert ((Get-ItemProperty "$scheme\shell\open\command").'(default)' -eq "`"$dir\matterless.exe`" `"%1`"") 'mattermost:// opens matterless.exe "%1"'
-Assert ($null -ne (Get-ItemProperty $scheme).'URL Protocol') 'URL Protocol value is set'
+Assert (-not (Test-Path 'HKCU:\Software\Classes\mattermost\shell')) 'mattermost:// not registered by the msi'
 $old = @(Uninstall-Entries)
 Assert ($old.Count -eq 1) 'one uninstall entry (HKCU, no admin)'
 
@@ -37,5 +35,5 @@ Assert (Test-Path "$dir\matterless.exe") 'exe still installed after the upgrade'
 Invoke-Msi '/x' $NewerMsi 'uninstall.log'
 Assert (-not (Test-Path $dir)) 'install folder removed'
 Assert (-not (Test-Path $link)) 'Start-menu shortcut removed'
-Assert (-not (Test-Path $scheme)) 'mattermost:// registry key removed'
+Assert (-not (Test-Path 'HKCU:\Software\matterless')) 'HKCU\Software\matterless removed'
 Assert (@(Uninstall-Entries).Count -eq 0) 'no uninstall entry left'

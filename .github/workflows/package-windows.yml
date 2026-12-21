@@ -27,6 +27,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0 # the tag check needs main's history
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
       - name: The tag matches Cargo.toml and is on main
         if: github.ref_type == 'tag'
@@ -53,13 +54,17 @@ jobs:
         run: |
           Write-Error "SIGN_WINDOWS is set but signing is not implemented yet (docs/releasing.md)"
           exit 1
-      - name: Build the msi, the zip and SHA256SUMS-windows
+      - name: Build the msi, the zip and SHA256SUMS-windows (the full wix output, ICE warnings included, is in this log; errors fail the step)
         run: ./packaging/windows/build.ps1
       - name: Contents of the msi (File table)
         run: |
           $db = (New-Object -ComObject WindowsInstaller.Installer).OpenDatabase((Get-ChildItem dist/*.msi).FullName, 0)
           $v = $db.OpenView('SELECT FileName, FileSize FROM File'); $v.Execute()
           while ($r = $v.Fetch()) { '{0}  {1} bytes' -f $r.StringData(1), $r.StringData(2) }
+      - name: SHA256SUMS-windows has LF line ends and verifies
+        shell: bash
+        run: |
+          ! grep -q $'\r' dist/SHA256SUMS-windows && (cd dist && sha256sum -c SHA256SUMS-windows)
       - name: Test a silent per-user install, upgrade and uninstall
         run: ./packaging/windows/test-install.ps1 -Msi (Get-ChildItem dist/*.msi).FullName -NewerMsi dist/test/matterless-newer.msi
       - name: Keep the msi logs if a step failed
@@ -85,6 +90,9 @@ jobs:
     needs: build
     if: github.ref_type == 'tag'
     runs-on: ubuntu-latest
+    concurrency:
+      group: release-${{ github.ref_name }} # serializes draft creation with release.yml's publish job
+      cancel-in-progress: false
     permissions:
       contents: write # the only job that can write; it only uploads to a DRAFT release, the owner publishes it
     env:
@@ -98,6 +106,7 @@ jobs:
           path: artifacts
       - name: Create the draft release if needed and attach the files
         run: |
+          printf '%s' "$TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$' || { echo "unexpected tag name"; exit 1; }
           (cd artifacts && sha256sum -c SHA256SUMS-windows)
           # release.yml's publish job may create the draft at the same moment: create, and accept that it exists
           gh release view "$TAG" > /dev/null 2>&1 || gh release create "$TAG" --draft --verify-tag --title "matterless ${TAG#v}" --notes "Draft: see CHANGELOG.md. Verify the Windows files against SHA256SUMS-windows before publishing (docs/releasing.md)." || gh release view "$TAG" > /dev/null

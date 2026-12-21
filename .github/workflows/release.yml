@@ -113,6 +113,7 @@ jobs:
     needs: macos
     if: github.ref_type == 'tag' && inputs.dry_run != true
     runs-on: ubuntu-latest
+    concurrency: { group: 'release-${{ github.ref_name }}', cancel-in-progress: false } # one draft creation at a time, with package-windows.yml
     permissions:
       contents: write # the only job that can write; it only uploads to a DRAFT release, the owner publishes it
     env:
