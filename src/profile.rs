@@ -165,6 +165,13 @@ pub struct ProfileState {
     picture_error: String,
 }
 
+impl ProfileState {
+    /// Close the windows (a team switch). The upload flag stays: the request is still running.
+    pub fn close(&mut self) {
+        *self = Self { uploading: self.uploading, ..Default::default() };
+    }
+}
+
 impl App {
     pub fn profile_modal(&self) -> bool {
         self.profile.card.is_some() || self.profile.mine.is_some() || self.cstat_modal()
@@ -600,6 +607,7 @@ mod tests {
     fn one_upload_at_a_time_and_its_failure_is_shown() {
         let mut app = App::new(egui::Context::default(), Default::default(), Some(crate::demo::Run::for_scene("main")));
         app.upload_picture("x".into());
+        app.drop_team_view();
         assert!(app.profile.uploading);
         app.on_picture_set(Err("locked\u{202E}".into()));
         assert!(!app.profile.uploading);

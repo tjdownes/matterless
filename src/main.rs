@@ -1621,7 +1621,7 @@ impl App {
         self.picker = None;
         self.search = None;
         self.chans = None;
-        self.profile = ProfileState::default();
+        self.profile.close(); // an upload on its way stays counted
         self.details = None;
         self.pins.close_lists();
         self.fl.close();
