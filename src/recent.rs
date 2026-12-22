@@ -86,6 +86,7 @@ mod tests {
     fn unknown_and_duplicate_emoji_are_not_offered() {
         let l = vec![("some_custom_emoji".to_string(), 9), ("thumbsup".to_string(), 5), ("+1".to_string(), 4), ("tada".to_string(), 1), ("melting_face".to_string(), 8)];
         assert_eq!(top(&l, 3), ["+1", "tada", "grinning"]);
+        assert_eq!(top(&[("+1_dark_skin_tone".to_string(), 2)], 1), ["+1_dark_skin_tone"]); // a toned one is offered
     }
 
     #[test]

@@ -27,7 +27,7 @@ const SERVER_EMOJI: EmojiVersion = EmojiVersion::new(13, 0);
 const TONES: [(&str, SkinTone); 5] = [("_light_skin_tone", SkinTone::Light), ("_medium_light_skin_tone", SkinTone::MediumLight), ("_medium_skin_tone", SkinTone::Medium), ("_medium_dark_skin_tone", SkinTone::MediumDark), ("_dark_skin_tone", SkinTone::Dark)];
 
 /// Emoji that can be toned but have no single-tone name on the server (checked against its `emoji_data.go`): not offered toned.
-const NO_TONES: &str = "couple_with_heart couplekiss dancers handshake man-heart-man man-kiss-man man-wrestling men-with-bunny-ears-partying people_holding_hands woman-heart-man woman-heart-woman woman-kiss-man woman-kiss-woman woman-wrestling women-with-bunny-ears-partying wrestlers";
+const NO_TONES: &str = "couple_with_heart couplekiss dancers handshake man-heart-man man-kiss-man man-wrestling man-with-bunny-ears-partying people_holding_hands woman-heart-man woman-heart-woman woman-kiss-man woman-kiss-woman woman-wrestling woman-with-bunny-ears-partying wrestlers";
 
 pub struct Emoji {
     pub glyph: String,
@@ -76,7 +76,8 @@ pub fn in_group(g: usize) -> &'static [&'static Emoji] {
 
 /// Whether the server knows `e`, so it may be offered (lists, recently used).
 pub fn offered(e: &Emoji) -> bool {
-    e.own > 0
+    // (a toned variant has no `own` names, to stay out of lists and search; it only exists for an emoji the server knows)
+    e.own > 0 || e.send.ends_with("_skin_tone")
 }
 
 /// `e` in my skin tone (1 lightest to 5 darkest); `e` itself for 0, anything else, or an emoji without tones.
@@ -299,9 +300,11 @@ mod tests {
             assert!(search(n, 50).iter().all(|x| x.glyph != e.glyph), "{n}");
             assert!(in_group(e.group).iter().all(|x| x.glyph != e.glyph), "{n}");
         }
-        for n in ["smiling_face_with_tear", "ninja", "mx_claus"] {
+        for n in ["smiling_face_with_tear", "ninja", "mx_claus", "+1_medium_skin_tone"] {
             assert!(offered(lookup(n).unwrap()), "{n}");
         }
+        assert_eq!(lookup("women-with-bunny-ears-partying").unwrap().send, "woman-with-bunny-ears-partying"); // the server's spelling
+        assert_eq!(lookup("men-with-bunny-ears-partying").unwrap().send, "man-with-bunny-ears-partying");
     }
 
     #[test]

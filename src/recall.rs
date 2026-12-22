@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 TJ Downes
 
-//! Ctrl+Up / Ctrl+Down in a message box (Cmd too): the messages I sent from this box before. Kept in memory only, forgotten on sign-out.
+//! Ctrl+Up / Ctrl+Down in a message box (Cmd too): the messages I sent from this box before. It starts in an empty box and goes on
+//! only while the box holds the recalled text unchanged, so typed text is never replaced. Kept in memory only, forgotten on sign-out.
 
 use eframe::egui;
 use std::collections::HashMap;
@@ -14,8 +15,6 @@ struct Past {
     sent: Vec<String>,
     /// The entry last put in the box; it only counts while the box still holds exactly that text.
     at: usize,
-    /// What was in the box before the first step back.
-    typed: String,
 }
 
 /// Per box: the key is `typing_scope` (channel, or channel and thread).
@@ -37,26 +36,27 @@ impl Recall {
         p.at = p.sent.len(); // the next step back starts at the newest
     }
 
-    /// The text the box should show after a step back (`up`) or forward; None when the key is not ours.
-    fn step(&mut self, scope: &str, draft: &str, up: bool) -> Option<String> {
-        let p = self.0.get_mut(scope)?;
-        let recalling = p.sent.get(p.at).is_some_and(|s| s == draft);
-        if up {
-            if !recalling {
-                p.typed = draft.to_string();
-                p.at = p.sent.len();
-            }
-            p.at = p.at.saturating_sub(1);
-        } else if recalling {
-            p.at += 1;
-        } else {
-            return None;
-        }
-        Some(p.sent.get(p.at).unwrap_or(&p.typed).clone())
+    /// Whether the box holds a recalled text, unchanged (no suggestion list then: Enter sends).
+    pub fn holds(&self, scope: &str, draft: &str) -> bool {
+        self.0.get(scope).is_some_and(|p| p.sent.get(p.at).is_some_and(|s| s == draft))
     }
 
-    /// Handle the keys for the focused box `id`; true when the draft was replaced.
-    pub fn keys(&mut self, ui: &egui::Ui, id: egui::Id, scope: &str, draft: &mut String) -> bool {
+    /// The text the box should show after a step back (`up`) or forward (empty past the newest); None when the key is not ours.
+    fn step(&mut self, scope: &str, draft: &str, up: bool) -> Option<String> {
+        let recalling = self.holds(scope, draft);
+        let p = self.0.get_mut(scope)?;
+        if !recalling {
+            if !up || !draft.is_empty() {
+                return None;
+            }
+            p.at = p.sent.len();
+        }
+        p.at = if up { p.at.saturating_sub(1) } else { p.at + 1 };
+        Some(p.sent.get(p.at).cloned().unwrap_or_default())
+    }
+
+    /// Handle the keys for the focused box `id`.
+    pub fn keys(&mut self, ui: &egui::Ui, id: egui::Id, scope: &str, draft: &mut String) {
         for (key, up) in [(egui::Key::ArrowUp, true), (egui::Key::ArrowDown, false)] {
             // (with Shift or Alt the keys select text or change channel)
             let ours = |e: &egui::Event| matches!(e, egui::Event::Key { key: k, pressed: true, modifiers: m, .. } if *k == key && !m.shift && !m.alt && (m.ctrl || m.command));
@@ -66,10 +66,9 @@ impl Recall {
                 *draft = text;
                 let end = draft.chars().count();
                 crate::composer::set_selection(ui.ctx(), id, (end, end));
-                return true;
+                return;
             }
         }
-        false
     }
 }
 
@@ -78,23 +77,24 @@ mod tests {
     use super::*;
 
     #[test]
-    fn steps_back_and_forward_and_keeps_what_was_typed() {
+    fn starts_in_an_empty_box_and_goes_on_only_while_the_text_is_unchanged() {
         let mut r = Recall::default();
         assert_eq!(r.step("c", "", true), None); // nothing sent: the key stays the text box's
         for m in ["one", "two", "two", "  "] {
             r.push("c", m);
         }
-        assert_eq!(r.step("c", "half", false), None); // not recalling
-        assert_eq!(r.step("c", "half", true).as_deref(), Some("two"));
+        assert_eq!(r.step("c", "half", true), None); // typed text is never replaced
+        assert_eq!(r.step("c", "", false), None);
+        assert_eq!(r.step("c", "", true).as_deref(), Some("two"));
+        assert!(r.holds("c", "two") && !r.holds("c", "two!"));
         assert_eq!(r.step("c", "two", true).as_deref(), Some("one")); // the repeat was kept once, the blank not at all
         assert_eq!(r.step("c", "one", true).as_deref(), Some("one")); // stays at the oldest
         assert_eq!(r.step("c", "one", false).as_deref(), Some("two"));
-        assert_eq!(r.step("c", "two", false).as_deref(), Some("half"));
-        assert_eq!(r.step("c", "half", false), None);
-        // a recalled text that was edited counts as typed: it comes back
-        assert_eq!(r.step("c", "half", true).as_deref(), Some("two"));
-        assert_eq!(r.step("c", "two!", true).as_deref(), Some("two"));
-        assert_eq!(r.step("c", "two", false).as_deref(), Some("two!"));
+        assert_eq!(r.step("c", "two", false).as_deref(), Some(""));
+        assert_eq!(r.step("c", "", false), None);
+        assert_eq!(r.step("c", "", true).as_deref(), Some("two"));
+        assert_eq!(r.step("c", "two!", true), None); // edited: it is typed text now
+        assert_eq!(r.step("c", "two!", false), None);
         assert_eq!(r.step("other", "", true), None); // per box
     }
 
@@ -115,16 +115,26 @@ mod tests {
         for b in [0, 1] {
             let id = app.box_ids[b].unwrap();
             let draft = |app: &mut App| if b == 0 { app.draft.clone() } else { app.thread.as_ref().unwrap().draft.clone() };
-            let text = format!("box {b}");
+            let text = format!("box {b} @a");
             if b == 0 { app.draft = text.clone() } else { app.thread.as_mut().unwrap().draft = text.clone() }
             ctx.memory_mut(|m| m.request_focus(id));
             frame(&mut app, vec![]);
+            app.comp = None; // (setting the text by hand may have opened the list)
+            app.comp_dismissed = None;
             frame(&mut app, key(egui::Key::Enter, egui::Modifiers::NONE));
             assert_eq!(draft(&mut app), "", "box {b}: sent");
             frame(&mut app, key(egui::Key::ArrowUp, egui::Modifiers::COMMAND));
             assert_eq!(draft(&mut app), text, "box {b}: back, its own list");
+            frame(&mut app, vec![]);
+            assert!(app.comp.is_none(), "box {b}: no suggestions for a recalled text");
+            frame(&mut app, key(egui::Key::Enter, egui::Modifiers::NONE));
+            assert_eq!(draft(&mut app), "", "box {b}: Enter sends it");
+            frame(&mut app, key(egui::Key::ArrowUp, egui::Modifiers::COMMAND));
             frame(&mut app, key(egui::Key::ArrowDown, egui::Modifiers::COMMAND));
             assert_eq!(draft(&mut app), "", "box {b}: forward");
+            if b == 0 { app.draft = "typed".into() } else { app.thread.as_mut().unwrap().draft = "typed".into() }
+            frame(&mut app, key(egui::Key::ArrowUp, egui::Modifiers::COMMAND));
+            assert_eq!(draft(&mut app), "typed", "box {b}: typed text stays");
         }
     }
 
