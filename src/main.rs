@@ -19,6 +19,7 @@ mod commands;
 mod custom_status;
 mod complete;
 mod embeds;
+mod social;
 mod custom_emoji;
 mod demo;
 mod desktop;

@@ -106,6 +106,8 @@ impl App {
         ui.multiply_opacity(motion::enter(ui.ctx(), egui::Id::NULL.with("m_screen"), screen, motion::SLOW));
         settings::set_view(&self.settings);
         embeds::set_direct_auto(!self.settings.ask_before_direct_pictures);
+        // "ask before loading from other sites" switches the lookups off too
+        social::set_on(!self.settings.no_social_previews && !self.settings.ask_before_direct_pictures);
         // The setting is the only zoom (egui's Cmd+/- zoom is off, see `setup`), so it is compared with what egui has, not with the last choice.
         if (ui.ctx().zoom_factor() - self.settings.text_size.zoom()).abs() > 1e-3 {
             ui.ctx().set_zoom_factor(self.settings.text_size.zoom());

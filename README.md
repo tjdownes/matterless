@@ -93,7 +93,7 @@ Everything below is in 0.5.0. Day-to-day use is described in the [user guide](do
 - Channels: browse (paged, as you scroll), create, join, leave, archive, restore, rename, make public or private, turn a group message into a channel, make channel admins, details with members, a Files list. Direct and group messages (2 to 7 people).
 
 **Media and files**
-- Pictures, WebP, animated GIFs and emoji, link preview cards, YouTube cards that play in place (macOS).
+- Pictures, WebP, animated GIFs and emoji, link preview cards (X and TikTok links are looked up from your computer), YouTube cards that play in place (macOS).
 - Video posters and playback with sound in a sandboxed helper process (macOS, needs FFmpeg).
 - Save and Open received files with an allow-list of types and a content check; preview pictures (next and previous) and text files in the app; copy public links where the server allows them.
 
@@ -220,6 +220,7 @@ MATTERLESS_DEMO=1 cargo run --features demo   # offline demo with fixture data; 
 | `src/composer.rs`, `src/icons.rs`, `src/format.rs` | The message box (spec 062): file cards, text area or Markdown preview, the icon toolbar; painter-drawn icons; the pure Markdown-source edits of the formatting bar |
 | `src/media.rs` | Safe decoding and sizing of pictures that come from the network (avatars, attached images) |
 | `src/youtube.rs`, `src/webplayer.rs` | YouTube links: finding and validating video addresses, the preview card (thumbnail via the server's image proxy, else from `i.ytimg.com`), the in-place player and the player window, and the native web view (`wry`, macOS only) with its navigation allow-list |
+| `src/social.rs` | X and TikTok previews from their oEmbed services (hostile replies: plain text and one picture address only) |
 | `src/embeds.rs` | Link previews from post metadata: lenient parsing, cleaning and caps, the server-proxy address for preview pictures, and the cards |
 | `src/details.rs` | Channel details window: header, purpose, members, add and remove people |
 | `src/categories.rs` | Sidebar categories from the server: parsing (bounded, hostile-safe), layout and sort modes, moves, the request bodies, the refetch state, the category header and the name dialog |

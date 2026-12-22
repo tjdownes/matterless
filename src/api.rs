@@ -481,6 +481,11 @@ impl ureq::unversioned::resolver::Resolver for PublicOnly {
 /// `https` on port 443 only and a real host name (see `embeds::direct_ok`); only public addresses (`PublicOnly`); no proxy from the
 /// environment; no redirects; 8 s; at most `PICTURE.max_bytes` (the picture limits are checked by the decoder).
 pub fn direct_image(url: &str) -> R<Vec<u8>> {
+    direct_get(url, crate::media::PICTURE.max_bytes)
+}
+
+/// The same rules for any small reply from another site (`social` uses it for oEmbed).
+pub fn direct_get(url: &str, limit: u64) -> R<Vec<u8>> {
     let url = crate::embeds::direct_ok(url).ok_or("not an address that may be loaded directly")?;
     let tls = ureq::tls::TlsConfig::builder().root_certs(ureq::tls::RootCerts::PlatformVerifier).build();
     let config = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(8))).max_redirects(0).proxy(None).tls_config(tls).build();
@@ -489,7 +494,7 @@ pub fn direct_image(url: &str) -> R<Vec<u8>> {
     if !r.status().is_success() {
         return Err(format!("the site answered {}", r.status()).into());
     }
-    Ok(r.body_mut().with_config().limit(crate::media::PICTURE.max_bytes).read_to_vec()?)
+    Ok(r.body_mut().with_config().limit(limit).read_to_vec()?)
 }
 
 /// The same OS-backed certificate checking for the WebSocket. There is deliberately no way to switch verification off.
