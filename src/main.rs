@@ -758,6 +758,8 @@ struct Switcher {
 enum Hit {
     Chan(usize),
     Person(usize),
+    /// The profile card of a person (right-click or Shift+click).
+    Card(usize),
     /// "Create a direct message": the typed text matched nobody.
     NewDm,
 }
@@ -2071,6 +2073,7 @@ impl App {
             rows.push(Hit::NewDm);
         }
 
+        let shift_enter = ui.input_mut(|i| i.consume_key(egui::Modifiers::SHIFT, egui::Key::Enter));
         let (down, up, enter) = ui.input_mut(|i| {
             (i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown), i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp), i.consume_key(egui::Modifiers::NONE, egui::Key::Enter))
         });
@@ -2082,8 +2085,11 @@ impl App {
         }
         sw.sel = sw.sel.min(rows.len().saturating_sub(1));
         let mut chosen = enter.then(|| rows.get(sw.sel).copied()).flatten();
+        if shift_enter && let Some(Hit::Person(i)) = rows.get(sw.sel) {
+            chosen = Some(Hit::Card(*i)); // the keyboard way to a person's card
+        }
 
-        let resp = crate::dialog::Dialog::new("switcher", "Find channels").subtitle("Type to find a channel or person. Up and Down browse, Enter opens.").show(ui, |ui, dlg| {
+        let resp = crate::dialog::Dialog::new("switcher", "Find channels").subtitle("Type to find a channel or person. Up and Down browse, Enter opens; Shift+Enter or right-click a person for their profile.").show(ui, |ui, dlg| {
             let first = dlg.first_frame;
             dlg.body(ui, |ui, _| {
                 let r = crate::kit::search_field(ui, ui.make_persistent_id("switcher-q"), &mut sw.query, "Jump to a channel or person", 512);
@@ -2095,7 +2101,14 @@ impl App {
                     }
                     let clicked = match h {
                         Hit::Chan(i) => sidebar_row(ui, &items[*i].0, items[*i].2, n == sw.sel, false, 0, RowFlags::default()).clicked(),
-                        Hit::Person(i) => sidebar_row(ui, &people[*i].username, Glyph::Dot, n == sw.sel, false, 0, RowFlags::default()).clicked(),
+                        Hit::Person(i) => {
+                            let r = sidebar_row(ui, &people[*i].username, Glyph::Dot, n == sw.sel, false, 0, RowFlags::default());
+                            if r.secondary_clicked() || (r.clicked() && ui.input(|s| s.modifiers.shift)) {
+                                chosen = Some(Hit::Card(*i));
+                            }
+                            r.clicked() && chosen.is_none()
+                        }
+                        Hit::Card(_) => false,
                         Hit::NewDm => sidebar_row(ui, "Create a direct message…", Glyph::Dot, n == sw.sel, false, 0, RowFlags::default()).clicked(),
                     };
                     if clicked {
@@ -2112,6 +2125,10 @@ impl App {
             Some(Hit::Person(i)) => {
                 self.names.insert(people[i].id.clone(), people[i].username.clone());
                 self.cmd(Cmd::Dm(people[i].id.clone()));
+            }
+            Some(Hit::Card(i)) => {
+                self.names.insert(people[i].id.clone(), people[i].username.clone());
+                self.open_profile(people[i].id.clone());
             }
             Some(Hit::NewDm) => {
                 self.open_dm_with(q);

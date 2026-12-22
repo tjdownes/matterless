@@ -96,7 +96,7 @@ Menu seen on a DM: **Open in new window**, **Mark as Unread**, **Favorite**, **M
 | Favorite / Mute / Move to | have / have / have | as above | | | |
 | Mark as unread | see section 4 | | | P1 | `.4` |
 | Close Conversation | built in feat/left-panel-rows (was: missing) | `PUT /users/me/preferences` (`direct_channel_show` / `group_channel_show` false); reopens on new message or opening | | P1 | `.4` |
-| View profile (from row) | missing (not in web's row menu either; web opens the card from the avatar elsewhere) | `GET /users/{id}` | | P1 | `.3` |
+| View profile (from row) | built in feat/profile-card (was: missing): "View profile" in a direct message row's menu; the card also opens from member lists, pins/search authors and the quick switcher (right-click or Shift+click a person) | `GET /users/{id}`, `GET /users/{id}/status` | | P1 | `.3` |
 | Group message rows (numbered badge) | have | | | | 023 |
 | Sort Recent activity / Alphabetical; Show N | built in feat/left-panel-rows (was: partial) | | | | `.5` |
 
