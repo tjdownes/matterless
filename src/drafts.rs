@@ -35,7 +35,7 @@ fn preview(text: &str) -> String {
 
 impl App {
     /// Recent mentions: the ordinary message search for `@me`, started at once (spec 069).
-    fn open_mentions(&mut self) {
+    pub(crate) fn open_mentions(&mut self) {
         if self.search.is_some() {
             return; // the search window is open: what was typed there stays
         }
