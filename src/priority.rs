@@ -105,6 +105,8 @@ pub struct Caps {
     pub burn_secs: u32,
     /// Ask before @all, @channel or @here in a big channel.
     pub confirm_mentions: bool,
+    /// Public file links are switched on.
+    pub public_link: bool,
 }
 
 impl Caps {
@@ -123,6 +125,7 @@ impl Caps {
             burn: on("EnableBurnOnRead") && on("FeatureFlagBurnOnRead"),
             burn_secs: num("BurnOnReadDurationSeconds"),
             confirm_mentions: on("EnableConfirmNotificationsToChannel"),
+            public_link: on("EnablePublicLink"),
         }
     }
 }

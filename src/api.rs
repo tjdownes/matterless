@@ -1042,6 +1042,12 @@ impl Client {
         Ok(r.body_mut().with_config().limit(max).read_to_vec()?)
     }
 
+    /// A link to the file that works without signing in (the server must allow public links).
+    pub fn public_link(&self, file: &str) -> R<String> {
+        let v: Value = self.get(&format!("/files/{}/link", safe_id(file)?))?;
+        v["link"].as_str().and_then(crate::preview::safe_link).ok_or_else(|| "the server did not send a usable link".into())
+    }
+
     /// Stream a whole file into `w`, at most `max` bytes (a longer one is an error, never a truncated success); returns the bytes written.
     pub fn download_to(&self, file: &str, max: u64, w: &mut impl std::io::Write) -> R<u64> {
         let mut r = self.agent.get(format!("{}/api/v4/files/{}", self.base, safe_id(file)?)).config().timeout_global(Some(Duration::from_secs(600))).build().header("Authorization", format!("Bearer {}", self.token)).call()?;

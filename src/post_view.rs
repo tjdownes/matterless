@@ -63,6 +63,8 @@ pub(crate) struct PostView<'a> {
     /// Length of each video whose poster is known (milliseconds), and whether video previews work at all.
     pub(crate) video_len: &'a HashMap<String, i64>,
     pub(crate) video_ok: bool,
+    /// The server allows public file links.
+    pub(crate) public_link: bool,
     pub(crate) seen_files: &'a std::cell::RefCell<Vec<String>>,
     /// Link preview pictures the user clicked to load this session.
     pub(crate) previews: &'a std::cell::RefCell<HashSet<String>>,
@@ -241,6 +243,8 @@ pub(crate) struct PostAction {
     pub(crate) video: Option<FileInfo>,
     /// Save (false) or open (true) this attachment: (id, name, open).
     pub(crate) file: Option<(String, String, bool)>,
+    /// Copy the public link of this file (id).
+    pub(crate) link: Option<String>,
     /// Start editing this message: (id, text).
     pub(crate) edit_start: Option<(String, String)>,
     /// Send this edit: (id, new text).
@@ -288,8 +292,8 @@ fn draw_files(ui: &mut egui::Ui, p: &Post, v: &PostView, action: &mut PostAction
     for f in &p.metadata.files {
         let name = clean_name(&f.name);
         // a GIF is recognised by its type or its name (servers differ), and needs no server preview: we fetch the original
-        let gif = f.mime_type.eq_ignore_ascii_case("image/gif") || (f.mime_type.starts_with("application/octet-stream") && name.to_ascii_lowercase().ends_with(".gif"));
-        if gif || (f.has_preview_image && f.mime_type.starts_with("image/")) {
+        let gif = crate::preview::is_gif(f);
+        if crate::preview::is_picture(f) {
             // At most the width that is really available (a thread panel is narrower than the channel).
             let (w, h) = media::fit_size(f.width, f.height, ui.available_width().clamp(48.0, 360.0), 280.0);
             let slot = egui::Rect::from_min_size(ui.cursor().min, vec2(w, h));
@@ -390,9 +394,16 @@ fn draw_files(ui: &mut egui::Ui, p: &Post, v: &PostView, action: &mut PostAction
         let kind = if f.mime_type.starts_with("video/") { "Video" } else { "File" };
         ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new(format!("{kind}: {name} ({})", media::human_size(f.size))).size(12.5).color(pal().muted));
+            // viewing is allowed for a burn-on-read file too; `image` opens the viewer, which shows text for a text file
+            if crate::preview::can_text(f) && ui.small_button("Preview").on_hover_text("Read it here").clicked() {
+                action.image = Some(f.clone());
+            }
             if burn {
                 ui.label(RichText::new("view only").size(11.0).color(pal().faint));
             } else {
+                if v.public_link && ui.small_button("Copy link").on_hover_text(crate::preview::LINK_HINT).clicked() {
+                    action.link = Some(f.id.clone());
+                }
                 file_buttons(ui, f, action);
             }
         });
@@ -935,7 +946,7 @@ mod tests {
         let flags: HashSet<String> = Default::default();
         let recent = vec!["+1".to_string(), "grinning".to_string(), "white_check_mark".to_string()];
         let custom = custom_emoji::State::default();
-        let view = PostView { twelve: true, always_time, names: &names, me: "me", md: &md, prepared: &prepared, known: &known, known_gen: 0, guard: &guard, avatars: &avatars, want_avatars: &want_avatars, files: &files, want_files: &want_files, now: 0.0, video_len: &video_len, video_ok: false, seen_files: &seen, previews: &previews, editing: &editing, flags: &flags, recent: &recent, modal_open: false, rights: &Default::default(), permalink: None, reveal: None, custom: &custom, inline_ok: false, inline: None, lean: false, burn: &Default::default() };
+        let view = PostView { twelve: true, always_time, names: &names, me: "me", md: &md, prepared: &prepared, known: &known, known_gen: 0, guard: &guard, avatars: &avatars, want_avatars: &want_avatars, files: &files, want_files: &want_files, now: 0.0, video_len: &video_len, video_ok: false, seen_files: &seen, previews: &previews, editing: &editing, flags: &flags, recent: &recent, modal_open: false, rights: &Default::default(), permalink: None, reveal: None, custom: &custom, inline_ok: false, inline: None, lean: false, burn: &Default::default(), public_link: false };
 
         let ctx = egui::Context::default();
         theme(&ctx);

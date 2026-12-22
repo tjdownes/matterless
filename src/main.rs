@@ -48,6 +48,7 @@ mod searchq;
 mod permalink;
 mod picker;
 mod post_view;
+mod preview;
 mod posts;
 mod proto;
 mod format;
@@ -782,7 +783,7 @@ enum Hit {
 /// place (the main list only).
 macro_rules! post_view {
     ($app:ident, $modal_open:expr, $inline_ok:expr, $inline:expr) => {
-        PostView { twelve: $app.settings.is_12h(&$app.lang), always_time: $app.settings.always_timestamps, names: &$app.names, me: $app.me.as_ref().map_or("", |m| m.id.as_str()), md: &$app.md, prepared: &$app.prepared, known: &$app.known, known_gen: $app.known_gen, guard: &$app.guard, avatars: &$app.avatars, want_avatars: &$app.want_avatars, files: &$app.files, want_files: &$app.want_files, now: $app.now, video_len: &$app.video_len, video_ok: $app.video_ok, seen_files: &$app.seen_files, previews: &$app.preview_ok, custom: &$app.custom, editing: &$app.editing, flags: &$app.pins.flags, recent: &$app.recent_top, modal_open: $modal_open, rights: &$app.history.rights, permalink: permalink::parts(&$app.server, $app.teams.get($app.team)), reveal: $app.jump.as_ref().and_then(|j| j.mark($app.now)), inline_ok: $inline_ok, inline: $inline, lean: false, burn: &$app.burn }
+        PostView { twelve: $app.settings.is_12h(&$app.lang), always_time: $app.settings.always_timestamps, names: &$app.names, me: $app.me.as_ref().map_or("", |m| m.id.as_str()), md: &$app.md, prepared: &$app.prepared, known: &$app.known, known_gen: $app.known_gen, guard: &$app.guard, avatars: &$app.avatars, want_avatars: &$app.want_avatars, files: &$app.files, want_files: &$app.want_files, now: $app.now, video_len: &$app.video_len, video_ok: $app.video_ok, seen_files: &$app.seen_files, previews: &$app.preview_ok, custom: &$app.custom, editing: &$app.editing, flags: &$app.pins.flags, recent: &$app.recent_top, modal_open: $modal_open, rights: &$app.history.rights, permalink: permalink::parts(&$app.server, $app.teams.get($app.team)), reveal: $app.jump.as_ref().and_then(|j| j.mark($app.now)), inline_ok: $inline_ok, inline: $inline, lean: false, burn: &$app.burn, public_link: $app.caps.public_link }
     };
 }
 pub(crate) use post_view as view_of; // for `pins.rs`, declared before the macro (the module `post_view` has the same name)
@@ -1360,63 +1361,6 @@ impl App {
             Some(false) => self.confirm_post = None,
             None if out.close => self.confirm_post = None,
             None => {}
-        }
-    }
-
-    /// The larger view of a picture: a window over everything, Esc or a click outside closes it.
-    fn show_viewer(&mut self, ui: &mut egui::Ui) {
-        let Some(f) = self.viewer.clone() else { return };
-        let screen = ui.ctx().content_rect().size();
-        let (mut act, mut show, mut dismiss): (Option<bool>, bool, bool) = (None, false, false);
-        let resp = crate::motion::modal(ui.ctx(), ui.make_persistent_id("picture_viewer"))
-            .frame(egui::Frame::new().fill(pal().panel).stroke(Stroke::new(1.0, pal().border)).corner_radius(12).inner_margin(Margin::same(12)))
-            .show(ui.ctx(), |ui| {
-                match self.files.get(&f.id) {
-                    Some(PicState::Ready(_) | PicState::Animated(_)) => {
-                        let now = self.now;
-                        let t = match self.files.get(&f.id) {
-                            Some(PicState::Animated(a)) => {
-                                let (t, wait) = a.at(now);
-                                if let Some(wait) = wait {
-                                    ui.ctx().request_repaint_after(wait);
-                                }
-                                t
-                            }
-                            Some(PicState::Ready(t)) => t,
-                            _ => return,
-                        };
-                        let natural = t.resolution_vec2();
-                        // fit the window, enlarging a small picture by at most 2x
-                        let scale = ((screen.x * 0.8) / natural.x.max(1.0)).min((screen.y * 0.75) / natural.y.max(1.0)).clamp(0.01, 2.0);
-                        ui.add(egui::Image::new((t.id(), natural)).fit_to_exact_size(natural * scale).corner_radius(8));
-                        ui.label(RichText::new(format!("{} ({})", clean_name(&f.name), media::human_size(f.size))).color(pal().muted));
-                    }
-                    Some(PicState::Missing) => {
-                        ui.label(RichText::new("This picture could not be loaded.").color(pal().muted));
-                    }
-                    _ => {
-                        ui.label(RichText::new("Loading picture…").color(pal().muted));
-                    }
-                }
-                ui.horizontal(|ui| {
-                    if self.is_burn_file(&f.id) {
-                        return; // view only
-                    }
-                    if ui.button("Save").on_hover_text("Save to your Downloads folder").clicked() {
-                        act = Some(false);
-                    }
-                    if files::can_open(&f.name) && ui.button("Open").on_hover_text("Open with the program your system uses for it").clicked() {
-                        act = Some(true);
-                    }
-                });
-                (show, dismiss) = files::note_row(&self.fl.note, ui);
-            });
-        if let Some(open) = act {
-            self.file_action(&f.id, &f.name, open);
-        }
-        self.note_clicks(show, dismiss);
-        if resp.should_close() {
-            self.viewer = None;
         }
     }
 

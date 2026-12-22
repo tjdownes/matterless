@@ -391,6 +391,9 @@ impl App {
                 if let Some((id, name, open)) = a.file {
                     self.file_action(&id, &name, open);
                 }
+                if let Some(id) = a.link {
+                    self.copy_public_link(&id);
+                }
                 if let Some(id) = a.save {
                     let was = self.pins.flags.contains(&id);
                     if self.save_to(id.clone(), !was) && saved && was {

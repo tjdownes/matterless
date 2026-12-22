@@ -253,9 +253,9 @@ Web list from the product docs, not tested. matterless's list is in `docs/help.m
 | Feature | Status | Endpoint(s) | Perm | Phase | Evidence / Bead |
 |---|---|---|---|---|---|
 | Picture viewer (larger view, Save) | have | | | | spec 010, 054 |
-| Next and previous picture in a post | missing | | | P3 | `mtl-w9hp` |
-| PDF, text, code and audio preview inside the app | missing | `GET /files/{f}/preview` | | P3 | `mtl-w9hp` (today: Open with the system, safe types only) |
-| Copy public link | missing | `GET /files/{f}/link` | get_public_link | P3 | `mtl-w9hp` |
+| Next and previous picture in a post | have | `GET /files/{f}/preview` | | | help.md "Attachments and pictures"; `src/preview.rs` |
+| PDF, text, code and audio preview inside the app | partial | `GET /files/{f}` | | P3 | text and code built (`src/preview.rs`); PDF and audio `mtl-d0td` |
+| Copy public link | have | `GET /files/{f}/link` | | | help.md "Saving and opening files"; server setting `EnablePublicLink` |
 | Native save-as dialog | missing | | | P3 | `mtl-5tq` |
 | Files of a channel, search | have | `POST /teams/{t}/files/search` | | | spec 054 |
 
@@ -290,10 +290,10 @@ Counts are rows with a status other than `out`. Score = (have + half of partial)
 | 11. Themes | 2 | 0 | 1 | 0 | 3 | 67% |
 | 12. Teams and servers | 3 | 0 | 2 | 0 | 5 | 60% |
 | 13. Deep links | 2 | 1 | 1 | 0 | 4 | 62% |
-| 14. File preview | 2 | 0 | 4 | 0 | 6 | 33% |
+| 14. File preview | 4 | 1 | 1 | 0 | 6 | 75% |
 | 15. Performance and offline behaviour | 3 | 1 | 3 | 0 | 7 | 50% |
-| **Total** | 106 | 17 | 49 | 12 | 172 | **67%** |
+| **Total** | 108 | 18 | 46 | 12 | 172 | **68%** |
 
-**Overall: 67%** (106 have + half of 17 partial, over 172 in-scope items).
+**Overall: 68%** (108 have + half of 18 partial, over 172 in-scope items).
 
 **How reliable is this number?** Roughly plus or minus 10 points. The items are my own list of the web app's features from the product docs and memory, not a walk of a live web client, so a feature I forgot is not counted (the real score is probably lower), and rows are uneven in size (one row for the whole formatting bar, one each for MFA and sessions). `have` means the code and help text say so and a unit test or spec exists in most cases; none of it was run against a server or looked at on screen in this pass, and Windows and Linux were not run by hand. Items marked `out` are not counted. Several old beads are open although built, so bead status was not used as evidence. Redo the count after a walk of the web client, as was done for specs 060 and 069.
