@@ -10,6 +10,7 @@ impl App {
     pub(crate) fn on_window_event(&mut self, e: Evt) {
         match e {
             Evt::Resolved { post, result } => self.on_resolved(post, result),
+            Evt::Located { link, result } => self.on_located(link, result),
             Evt::PinResult { id, pin, error } => self.on_pin_result(id, pin, error),
             Evt::FlagResult { id, on, error } => self.on_flag_result(id, on, error),
             Evt::PinnedList { channel, result } => self.on_pinned_list(channel, result),

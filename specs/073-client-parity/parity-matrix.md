@@ -60,7 +60,7 @@ Companion to `spec.md`; same format as `specs/069-left-panel-parity/parity-matri
 | Mark as unread | have | `POST /users/{u}/posts/{p}/set_unread` | | | spec 028; help.md "Unread messages" |
 | Copy link and copy text | have | | | | spec 030, 026 |
 | Open a permalink in the same team | have | `GET /posts/{p}`, `GET /channels/{c}/posts?before` | | | spec 030; help.md "Links to messages" |
-| Open a permalink to another team or an unjoined public channel | partial | | | P3 | notice only; `mtl-0pd` |
+| Open a permalink to another team or an unjoined public channel | have | `GET /posts/{p}/info`, `GET /teams/{t}/channels/name/{n}`, `POST /channels/{c}/members` | | | join is confirmed first; help.md "Links to messages" |
 | Edit history (click Edited) | have | `GET /posts/{p}/edit_history` | | P3 | `mtl-044a` |
 | "(edited)" marker | have | | | | spec 012 |
 | Reminders (Remind me) | missing | `POST /users/{u}/posts/{p}/reminder` | | P3 | `mtl-1xm` |
@@ -249,7 +249,7 @@ Web list from the product docs, not tested. matterless's list is in `docs/help.m
 | `https://server/team/pl/{id}` and channel links open in the app | have | | | | spec 030; help.md "Links to messages" |
 | `mattermost://` links (macOS, Windows, Linux) | have | | | | spec 031, 072; `src/extlink.rs`, `src/instance.rs`; Windows and Linux written, not run |
 | `/team/messages/@user` direct-message links | missing | | | P4 | `mtl-j14` |
-| Link to another team or unjoined channel: switch or join | partial | | | P3 | `mtl-0pd`, `mtl-bnf` |
+| Link to another team or unjoined channel: switch or join | have | | | | `src/permalink.rs`; `~channel` chips of unjoined channels stay `mtl-bnf` |
 
 ## 14. File preview
 

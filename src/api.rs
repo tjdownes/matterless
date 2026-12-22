@@ -892,6 +892,22 @@ impl Client {
         Ok(serde_json::from_value(self.call("GET", &format!("/posts/{}", safe_id(id)?), None)?)?)
     }
 
+    /// Where a link points: a message's channel and team (`/posts/{id}/info`, which also answers for channels I have not joined), or
+    /// a channel of `team` by its name.
+    pub fn locate(&self, team: &str, link: &crate::permalink::Link) -> R<crate::permalink::Place> {
+        use crate::permalink::{Link, Place};
+        match link {
+            Link::Post(id) => Place::from_info(&self.call("GET", &format!("/posts/{}/info", safe_id(id)?), None)?).ok_or_else(|| "unexpected answer".into()),
+            Link::Channel { name, .. } => {
+                let team = safe_id(team)?;
+                let c: Channel = serde_json::from_value(self.call("GET", &format!("/teams/{team}/channels/name/{}", safe_id(name)?), None)?)?;
+                safe_id(&c.id)?;
+                // only asked for a channel that is not in my list
+                Ok(Place { team: team.into(), channel: c.id, name: crate::clean_to(&c.display_name, 64), open: c.kind == "O", in_team: true, in_channel: false })
+            }
+        }
+    }
+
     /// The page of posts just before the post with id `before`.
     pub fn posts_before(&self, channel: &str, before: &str) -> R<Vec<Post>> {
         self.fetch_posts(&format!("/channels/{}/posts?per_page={PAGE}&before={}", safe_id(channel)?, safe_id(before)?))

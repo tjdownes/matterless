@@ -358,7 +358,7 @@ fn start_inner(c: Client, pat: bool, attempt: u64, sess: &mut Option<Session>, o
 
 /// Which commands run where. Inline on the one worker thread (so they happen in the order the user gave them, and a later page load
 /// never overtakes the read mark or the send before it): `Send`, `EditPost`, `React`, `DeletePost`, `Posts`, `Older`, `Thread`, `Read`,
-/// `SetUnread` (after `Read`), `SetUnreadLast`, `ConvShow`, `Channels`, `Users`, `Resolve`, `Dm`, `SetStatus`, `Join`, `Create`, `Leave`, `Archive`. Everything else is independent of
+/// `SetUnread` (after `Read`), `SetUnreadLast`, `ConvShow`, `Channels`, `Users`, `Resolve`, `Locate`, `Dm`, `SetStatus`, `Join`, `Create`, `Leave`, `Archive`. Everything else is independent of
 /// those and goes through `bg` (one-line arms), with its own result event, so a slow server never holds up a send; `Upload` has its own
 /// thread, as does `SaveFile` (a big file would hold one of the pool's few threads; at most 3 uploads run at once, see `attach::Slot`).
 fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn Error>> {
@@ -761,6 +761,7 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
             bg(c, out, fail!(; |e| Evt::Favs(Err(e))), move |c, out| out.send(Evt::Favs(c.favorite_ids().map_err(|e| e.to_string()))));
         }
         Cmd::Resolve(id) => out.send(Evt::Resolved { result: c.post_by_id(&id).map_err(|e| e.to_string()), post: id }),
+        Cmd::Locate { team, link } => out.send(Evt::Located { result: c.locate(&team, &link).map_err(|e| e.to_string()), link }),
         Cmd::Prefs => {
             bg(c, out, fail!(; |e| Evt::Prefs(Err(e))), move |c, out| out.send(Evt::Prefs(c.preferences().map_err(|e| e.to_string()))));
         }

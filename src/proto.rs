@@ -71,6 +71,8 @@ pub(crate) enum Cmd {
     Flag { me: String, id: String, on: bool },
     /// Which channel a message is in (for a jump to it).
     Resolve(String),
+    /// Where a link points (the team it was asked from, the link).
+    Locate { team: String, link: crate::permalink::Link },
     /// The pinned messages of a channel.
     PinnedList(String),
     /// One page of my saved messages in a team.
@@ -290,6 +292,7 @@ pub(crate) enum Evt {
     FlagResult { id: String, on: bool, error: Option<String> },
     /// The message a jump asked for, or the server's reason.
     Resolved { post: String, result: Result<Post, String> },
+    Located { link: crate::permalink::Link, result: Result<crate::permalink::Place, String> },
     PinnedList { channel: String, result: Result<Vec<Post>, String> },
     /// A save or open of a file ended: the path it got, or the reason.
     Saved { id: String, life: u64, name: String, open: bool, result: Result<(std::path::PathBuf, bool), String> },

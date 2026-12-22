@@ -207,7 +207,7 @@ impl App {
         }
         match out.goto.map(|g| goto(&self.server, &g)) {
             Some(Goto::Here(l)) => {
-                if matches!(&l, permalink::Link::Channel { name, .. } if !self.channels.iter().any(|c| &c.name == name)) {
+                if matches!(&l, permalink::Link::Channel { team, name } if self.teams.get(self.team).is_some_and(|t| &t.name == team) && !self.channels.iter().any(|c| &c.name == name)) {
                     self.cmdst.goto_after = Some(l); // not in the list yet: open it when the reloaded list is here
                     if !CHANNEL_TRIGGERS.contains(&trigger.as_str()) && let Some(t) = self.team_id().map(String::from) {
                         self.cmd(Cmd::Channels(t));
