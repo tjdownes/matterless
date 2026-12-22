@@ -60,6 +60,8 @@ impl App {
                 Evt::NamesFailed(ids) => self.on_names_failed(ids),
                 Evt::Me(m) => self.on_me(m),
                 Evt::AdminAccess { epoch, result } => self.on_admin_access(epoch, result),
+                Evt::Rights { user, channel, result } => self.on_rights(user, channel, result),
+                Evt::History { seq, result } => self.on_history(seq, result),
                 Evt::AdminUsers { epoch, seq, result } => self.on_admin_users(epoch, seq, result),
                 Evt::AdminTeams { epoch, seq, result } => self.on_admin_teams(epoch, seq, result),
                 Evt::AdminChannels { epoch, seq, result } => self.on_admin_channels(epoch, seq, result),

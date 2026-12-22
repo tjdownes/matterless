@@ -82,7 +82,7 @@ Everything below is in 0.5.0. Day-to-day use is described in the [user guide](do
 **Messaging**
 - Live messages over WebSocket with a "Connection lost" banner, unread badges, a New messages line, mark as unread, Dock badge (macOS), taskbar badge (Windows) and launcher count (Linux), and the same count in the window title.
 - Formatted messages: tables, task lists, code blocks with copy and highlighting for Rust, Python and TOML, Show more, large emoji-only messages, colour emoji.
-- Reactions (with who reacted), custom emoji, edit and delete your own messages, threads, loading earlier messages, drafts that survive a restart (listed under Drafts in the sidebar), Recent mentions.
+- Reactions (with who reacted), custom emoji, edit and delete messages (your own; others' with the server permission), edit history of your own messages, threads, loading earlier messages, drafts that survive a restart (listed under Drafts in the sidebar), Recent mentions.
 - Message box with a Markdown formatting bar and preview, `@` `~` `:` `/` autocomplete, slash commands, files that upload as soon as you attach them (drop, paperclip, paste).
 - Message priority with acknowledgements and burn-on-read messages (when your server offers them).
 
@@ -224,6 +224,7 @@ MATTERLESS_DEMO=1 cargo run --features demo   # offline demo with fixture data; 
 | `src/settings.rs` | Preferences (theme, clock, density, notifications), the dark and light palettes and the fixed-size Settings window |
 | `src/store.rs` | Saved settings (config file, including unsent drafts) and the saved sign-in (OS keychain; optional development file) |
 | `src/text.rs` | Hostile text: removes reordering and hidden characters from names and messages, keeping emoji joiners |
+| `src/history.rs` | Earlier versions of my edited messages, and my rights over other people's messages in a channel |
 | `src/drafts.rs` | Drafts kept per channel and thread between switches and restarts (app side; the rules are in `store.rs`), and the sidebar's Drafts and Recent mentions entries |
 | `src/linkguard.rs` | `@mention` and `~channel` clicks, and the question before opening a link that shows another address than where it goes |
 | `tools/bundle-macos.sh` | Builds the macOS app bundle (icon, bundle id, helper inside; the build user's home path is removed from the binary) |

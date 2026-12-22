@@ -29,6 +29,7 @@ mod instance;
 mod categories;
 mod rowmenu;
 mod favorites;
+mod history;
 mod files;
 mod markdown;
 mod media;
@@ -467,9 +468,11 @@ struct App {
     /// The video playing in place in the message list (spec 042), and where its card was drawn this frame.
     inline: Option<youtube::Inline>,
     placed: Option<youtube::Placed>,
-    /// The message being edited (post id, text so far), and the message waiting for a delete confirmation.
+    /// The message being edited: post id, text so far, and whether the box still has to take the focus.
     editing: std::cell::RefCell<Option<(String, String, bool)>>,
-    confirm_delete: Option<String>,
+    /// The message a confirmation is open about: with a text, "save this over someone's message?"; without, "delete it?".
+    confirm_post: Option<(String, Option<String>)>,
+    history: history::HistoryState,
     /// A post that was sent as burn-on-read but came back as a normal one: the banner above the box offers to delete it.
     unburned: Option<(String, String)>,
     /// Ids of files that belong to a burn-on-read post I have seen (recorded before the post is sealed, so a Files-window row for one is
@@ -772,7 +775,7 @@ enum Hit {
 /// place (the main list only).
 macro_rules! post_view {
     ($app:ident, $modal_open:expr, $inline_ok:expr, $inline:expr) => {
-        PostView { twelve: $app.settings.is_12h(&$app.lang), always_time: $app.settings.always_timestamps, names: &$app.names, me: $app.me.as_ref().map_or("", |m| m.id.as_str()), md: &$app.md, prepared: &$app.prepared, known: &$app.known, known_gen: $app.known_gen, guard: &$app.guard, avatars: &$app.avatars, want_avatars: &$app.want_avatars, files: &$app.files, want_files: &$app.want_files, now: $app.now, video_len: &$app.video_len, video_ok: $app.video_ok, seen_files: &$app.seen_files, previews: &$app.preview_ok, custom: &$app.custom, editing: &$app.editing, flags: &$app.pins.flags, recent: &$app.recent_top, modal_open: $modal_open, permalink: permalink::parts(&$app.server, $app.teams.get($app.team)), reveal: $app.jump.as_ref().and_then(|j| j.mark($app.now)), inline_ok: $inline_ok, inline: $inline, lean: false, burn: &$app.burn }
+        PostView { twelve: $app.settings.is_12h(&$app.lang), always_time: $app.settings.always_timestamps, names: &$app.names, me: $app.me.as_ref().map_or("", |m| m.id.as_str()), md: &$app.md, prepared: &$app.prepared, known: &$app.known, known_gen: $app.known_gen, guard: &$app.guard, avatars: &$app.avatars, want_avatars: &$app.want_avatars, files: &$app.files, want_files: &$app.want_files, now: $app.now, video_len: &$app.video_len, video_ok: $app.video_ok, seen_files: &$app.seen_files, previews: &$app.preview_ok, custom: &$app.custom, editing: &$app.editing, flags: &$app.pins.flags, recent: &$app.recent_top, modal_open: $modal_open, rights: &$app.history.rights, permalink: permalink::parts(&$app.server, $app.teams.get($app.team)), reveal: $app.jump.as_ref().and_then(|j| j.mark($app.now)), inline_ok: $inline_ok, inline: $inline, lean: false, burn: &$app.burn }
     };
 }
 pub(crate) use post_view as view_of; // for `pins.rs`, declared before the macro (the module `post_view` has the same name)
@@ -891,7 +894,8 @@ impl App {
             placed: None,
             web: Default::default(),
             editing: Default::default(),
-            confirm_delete: None,
+            confirm_post: None,
+            history: Default::default(),
             unburned: None,
             burn_files: Default::default(),
             picker: None,
@@ -1079,7 +1083,8 @@ impl App {
         self.player = None; // stops the helper and the sound
         self.close_youtube();
         *self.editing.borrow_mut() = None;
-        self.confirm_delete = None;
+        self.confirm_post = None;
+        self.history = self.history.next_session();
         self.picker = None;
         self.cstat = CStatState::default();
         self.search = None;
@@ -1182,7 +1187,7 @@ impl App {
 
     /// Whether a modal window is open: keys and clicks belong to it, not to the message boxes and lists behind it.
     pub(crate) fn any_modal(&self) -> bool {
-        self.pickers > 0 || self.link_ask.is_some() || self.switcher.is_some() || self.viewer.is_some() || self.confirm_delete.is_some() || self.picker.is_some() || self.search.is_some() || self.chan_modal() || self.team_modal() || self.player.is_some() || self.yt.is_some() || self.pins_modal() || self.files_modal() || self.threads_modal() || self.profile_modal() || self.notif_modal() || self.settings_modal() || self.admin_modal()
+        self.pickers > 0 || self.link_ask.is_some() || self.switcher.is_some() || self.viewer.is_some() || self.confirm_post.is_some() || self.history.open.is_some() || self.picker.is_some() || self.search.is_some() || self.chan_modal() || self.team_modal() || self.player.is_some() || self.yt.is_some() || self.pins_modal() || self.files_modal() || self.threads_modal() || self.profile_modal() || self.notif_modal() || self.settings_modal() || self.admin_modal()
     }
 
     fn my_id(&self) -> &str {
@@ -1288,22 +1293,40 @@ impl App {
             self.row_heights.remove(&r.post_id); // chips change the row's height
         }
     }
-    fn show_delete_confirm(&mut self, ui: &mut egui::Ui) {
-        let Some(id) = self.confirm_delete.clone() else { return };
+    /// The question before a message is deleted, or before my edit is saved over someone else's message.
+    fn show_post_confirm(&mut self, ui: &mut egui::Ui) {
+        let Some((id, save)) = self.confirm_post.clone() else { return };
         let mut decision = None;
         let me = self.my_id().to_string();
-        let burn = self.posts.iter().chain(self.thread.iter().flat_map(|t| t.posts.iter())).any(|p| p.id == id && priority::is_burn(p));
-        let mine = self.posts.iter().chain(self.thread.iter().flat_map(|t| t.posts.iter())).any(|p| p.id == id && p.user_id == me);
-        let out = dialog::Dialog::new("confirm_delete", if burn { "Delete for everyone?" } else { "Delete this message?" }).actions().show(ui, |ui, dlg| {
+        let post = self.posts.iter().chain(self.thread.iter().flat_map(|t| t.posts.iter())).find(|p| p.id == id);
+        let burn = post.is_some_and(priority::is_burn);
+        let mine = post.is_some_and(|p| p.user_id == me);
+        let author = post.filter(|_| !mine).map(|p| self.names.get(&p.user_id).map_or_else(|| "someone else".to_string(), |n| clean_to(n, 40)));
+        let preview = match &save {
+            Some(text) => Some(notify::preview(text, 80)),
+            None => post.map(|p| if burn { String::from("Burn-on-read message") } else { notify::preview(&p.message, 80) }),
+        };
+        let title = match (&save, burn) {
+            (Some(_), _) => "Change someone else's message?",
+            (None, true) => "Delete for everyone?",
+            (None, false) => "Delete this message?",
+        };
+        let out = dialog::Dialog::new("confirm_delete", title).actions().show(ui, |ui, dlg| {
             dlg.body(ui, |ui, _| {
-                let preview = self.posts.iter().chain(self.thread.iter().flat_map(|t| t.posts.iter())).find(|p| p.id == id).map(|p| if priority::is_burn(p) { String::from("Burn-on-read message") } else { notify::preview(&p.message, 80) });
-                if let Some(text) = preview {
+                if let Some(who) = &author {
+                    ui.label(kit::muted(&format!("Written by {who}.")));
+                }
+                if let Some(text) = &preview {
                     ui.label(RichText::new(format!("“{text}”")).color(pal().body));
                 }
-                ui.label(kit::muted(if burn { "It is removed for every reader, whether they opened it or not, and cannot be undone." } else { "It is removed for everyone and cannot be undone." }));
+                ui.label(kit::muted(match (&save, burn) {
+                    (Some(_), _) => "Everyone will see your text in place of theirs, marked as edited.",
+                    (None, true) => "It is removed for every reader, whether they opened it or not, and cannot be undone.",
+                    (None, false) => "It is removed for everyone and cannot be undone.",
+                }));
             });
             dlg.footer(ui, |ui| {
-                if kit::danger(ui, "Delete", true) {
+                if if save.is_some() { kit::primary(ui, "Save", true) } else { kit::danger(ui, "Delete", true) } {
                     decision = Some(true);
                 }
                 if kit::secondary(ui, "Cancel", true) {
@@ -1313,15 +1336,17 @@ impl App {
         });
         match decision {
             Some(true) => {
-                if !burn {
+                if let Some(text) = save {
+                    self.finish_edit(id, text);
+                } else if !burn {
                     self.cmd(Cmd::DeletePost(id));
                 } else if mine && self.begin_act(&id, "burn") {
                     self.cmd(Cmd::Burn(id)); // the author's burn deletes it for everyone
                 }
-                self.confirm_delete = None;
+                self.confirm_post = None;
             }
-            Some(false) => self.confirm_delete = None,
-            None if out.close => self.confirm_delete = None,
+            Some(false) => self.confirm_post = None,
+            None if out.close => self.confirm_post = None,
             None => {}
         }
     }
@@ -1393,7 +1418,7 @@ impl App {
 
     /// Any window or picker over the message list (not the YouTube player window itself).
     fn other_windows(&self) -> bool {
-        self.pickers > 0 || self.link_ask.is_some() || self.switcher.is_some() || self.viewer.is_some() || self.confirm_delete.is_some() || self.picker.is_some() || self.search.is_some() || self.chan_modal() || self.player.is_some() || self.pins_modal() || self.files_modal() || self.threads_modal() || self.profile_modal() || self.notif_modal() || self.settings_modal() || self.admin_modal()
+        self.pickers > 0 || self.link_ask.is_some() || self.switcher.is_some() || self.viewer.is_some() || self.confirm_post.is_some() || self.history.open.is_some() || self.picker.is_some() || self.search.is_some() || self.chan_modal() || self.player.is_some() || self.pins_modal() || self.files_modal() || self.threads_modal() || self.profile_modal() || self.notif_modal() || self.settings_modal() || self.admin_modal()
     }
 
     /// Clicks on YouTube cards: play in place in the list, open the player window ("Larger", or a card outside the main list), stop.
@@ -1612,7 +1637,8 @@ impl App {
         self.unread.clear(); // counted for the old team's channels; the new team's member list rebuilds it (other teams' counts are on the rail)
         self.drop_editor();
         self.close_thread();
-        self.confirm_delete = None;
+        self.confirm_post = None;
+        self.history.open = None;
         self.picker = None;
         self.search = None;
         self.chans = None;
@@ -1811,7 +1837,8 @@ impl App {
         self.remember(None, Some(id.clone()));
         self.drop_editor();
         self.close_thread();
-        self.confirm_delete = None;
+        self.confirm_post = None;
+        self.history.open = None;
         self.player = None; // another channel: the video stops
         self.close_youtube();
         self.edit_backup.clear();
@@ -1836,6 +1863,7 @@ impl App {
         self.preview = [false; 2];
         self.draft = self.drafts.remove(&id).unwrap_or_default();
         self.current = Some(id.clone());
+        self.load_rights_for(&id);
         self.posts.clear();
         self.row_heights.clear();
         self.anchor.reset();
@@ -2276,8 +2304,11 @@ impl App {
             *self.editing.borrow_mut() = None;
             self.status = "The message you were editing was deleted.".into();
         }
-        if self.confirm_delete.as_deref() == Some(id.as_str()) {
-            self.confirm_delete = None;
+        if self.confirm_post.as_ref().is_some_and(|(c, _)| *c == id) {
+            self.confirm_post = None;
+        }
+        if self.history.open.as_ref().is_some_and(|h| h.post == id) {
+            self.history.open = None;
         }
         if self.unburned.as_ref().is_some_and(|(_, u)| *u == id) {
             self.unburned = None;

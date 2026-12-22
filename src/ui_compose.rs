@@ -32,7 +32,7 @@ impl App {
                 ui.horizontal(|ui| {
                     ui.colored_label(pal().error, "The server did not apply burn-on-read: your last message is a normal message.");
                     if kit::danger(ui, "Delete message", true) {
-                        self.confirm_delete = Some(id);
+                        self.confirm_post = Some((id, None));
                     }
                     if kit::secondary(ui, "Dismiss", true) {
                         self.unburned = None;

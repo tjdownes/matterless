@@ -34,7 +34,7 @@ Companion to `spec.md`; same format as `specs/069-left-panel-parity/parity-matri
 | Paste files copied in Finder (macOS) | partial | | | P2 | works per spec 064; open bug `mtl-70m` |
 | Edit own message (Up in empty box, menu, Esc cancels) | have | `PUT /posts/{p}/patch` | edit_post | | spec 012; help.md |
 | Delete own message (confirm) | have | `DELETE /posts/{p}` | delete_post | | spec 012 |
-| Edit or delete other people's messages | missing | same, with `*_others_posts` | edit_others_posts, delete_others_posts | P3 | `mtl-fo2h` |
+| Edit or delete other people's messages | have | same, with `*_others_posts` | edit_others_posts, delete_others_posts | P3 | `mtl-fo2h` |
 | Ephemeral answer to a slash command | have | `POST /commands/execute` (response_type ephemeral) | | | `src/commands.rs`; help.md "Slash commands" |
 | Ephemeral posts pushed by the server (bots, hints) | missing | `WS ephemeral_message` | | P3 | `mtl-l60f` |
 | Message priority and acknowledgement (set) | have | `POST /posts` (metadata.priority) | | | spec 071; `src/priority.rs` |
@@ -61,7 +61,7 @@ Companion to `spec.md`; same format as `specs/069-left-panel-parity/parity-matri
 | Copy link and copy text | have | | | | spec 030, 026 |
 | Open a permalink in the same team | have | `GET /posts/{p}`, `GET /channels/{c}/posts?before` | | | spec 030; help.md "Links to messages" |
 | Open a permalink to another team or an unjoined public channel | partial | | | P3 | notice only; `mtl-0pd` |
-| Edit history (click Edited) | missing | `GET /posts/{p}/edit_history` | | P3 | `mtl-044a` |
+| Edit history (click Edited) | have | `GET /posts/{p}/edit_history` | | P3 | `mtl-044a` |
 | "(edited)" marker | have | | | | spec 012 |
 | Reminders (Remind me) | missing | `POST /users/{u}/posts/{p}/reminder` | | P3 | `mtl-1xm` |
 | Forward a message | missing | `POST /posts` with a permalink | create_post | P3 | `mtl-1xm` |
