@@ -87,10 +87,10 @@ Everything below is in 0.5.0. Day-to-day use is described in the [user guide](do
 - Message priority with acknowledgements and burn-on-read messages (when your server offers them).
 
 **Navigation**
-- Quick switcher (Cmd+K), message search with Mattermost operators, links to messages that jump to the message, `mattermost://` links (macOS bundle), pinned and saved messages, a Threads list.
+- Quick switcher (Cmd+K), message search with Mattermost operators, links to messages that jump to the message, forwarding a message (only a public channel's can leave it) and reminders about one, `mattermost://` links (macOS bundle), pinned and saved messages, a Threads list.
 - Favorites, mute, per-channel notification preferences, sidebar row and section menus, the server's sidebar categories (experimental, off by default; drag and drop to move channels and categories).
 - Teams: rail with unread counts, create, join (open teams, or by invite link or code), leave, invite, team settings, members.
-- Channels: browse (paged, as you scroll), create, join, leave, archive, restore, rename, make public or private, details with members, a Files list. Direct and group messages (2 to 7 people).
+- Channels: browse (paged, as you scroll), create, join, leave, archive, restore, rename, make public or private, turn a group message into a channel, make channel admins, details with members, a Files list. Direct and group messages (2 to 7 people).
 
 **Media and files**
 - Pictures, WebP, animated GIFs and emoji, link preview cards, YouTube cards that play in place (macOS).
@@ -190,7 +190,7 @@ MATTERLESS_DEMO=1 cargo run --features demo   # offline demo with fixture data; 
 | `src/drain.rs` | `App::drain`: the receive loop, the gate that drops late events of a session that ended, and one line per event |
 | `src/drain_session.rs`, `src/drain_posts.rs`, `src/drain_media.rs`, `src/drain_misc.rs`, `src/drain_windows.rs` | The event handlers by family: sign-in and session, posts and channels, pictures and uploads, presence and search, answers for windows and lists |
 | `src/worker.rs` | The worker side: the REST worker thread (ordered commands inline), the bounded background pool for slow calls (`bg`), the signed-in session, and `handle` (one `Cmd` in, `Evt`s out) |
-| `src/mediathreads.rs` | The picture, emoji and video threads of a session: one queue per kind, fetch with one retry, panic-safe decode |
+| `src/mediathreads.rs` | The picture, emoji and video threads of a session: one queue per kind, fetch with one retry (rate limits waited out), panic-safe decode |
 | `src/preview.rs` | The file viewer: pictures with next and previous, plain text preview with caps, public links |
 | `src/post_view.rs` | Drawing a message: `PostView` (what the list and the thread panel hand over), `draw_post`, reaction chips, attachments, the hover quick bar, and the display cleaning of names |
 | `src/sidebar.rs` | The sidebar: `sidebar_row` with its lead picture or icon and presence dot, section titles, the order of the four lists (`sidebar_lists`), which folded channels stay hidden |
@@ -214,7 +214,7 @@ MATTERLESS_DEMO=1 cargo run --features demo   # offline demo with fixture data; 
 | `src/notifprefs.rs` | Notification preferences: per-channel settings state, the "Notification preferences" dialog, saving to the server, applying the rules to live posts |
 | `src/video.rs`, `src/video_proto.rs`, `video-helper/` | Video: the app side (sandboxed helper process, watchdogs, reply validation), the wire format, and the FFmpeg helper crate (poster frames and playback decoding) |
 | `src/player.rs`, `src/audio.rs` | The in-window video player (clock, picture choice, seek bar) and the sound output (cpal, a ring buffer, volume) |
-| `src/admin/` (`mod.rs`, `confirm.rs`, `pages.rs`, `perms.rs`, `users.rs`, `teams.rs`, `channels.rs`) | Admin console preview shell (hidden unless Settings > Advanced turns it on) (spec 060): the left-menu window, permission gating from the server's roles, and the shared confirmation dialog; the Users page (read-only list, search, filters, detail) is `users.rs`, the Teams page (read-only, server-paged list, search, detail) `teams.rs` and the Channels page (the same, with type and archived filters) `channels.rs`; the other pages come with their own beads |
+| `src/admin/` (`mod.rs`, `confirm.rs`, `pages.rs`, `perms.rs`, `list.rs`, `users.rs`, `teams.rs`, `channels.rs`) | Admin console preview shell (hidden unless Settings > Advanced turns it on) (spec 060): the left-menu window, permission gating from the server's roles, and the shared confirmation dialog; the Users page (read-only list, search, filters, detail) is `users.rs`, the Teams page (read-only, server-paged list, search, detail) `teams.rs` and the Channels page (the same, with type and archived filters) `channels.rs`; what the three list pages share (state and stale-answer rules, search box, table, pager, detail sheet) is `list.rs`; the other pages come with their own beads |
 | `src/boot.rs` | Start-up state machine (spec 068): splash while a saved sign-in is restored, never the login form |
 | `src/attach.rs` | Attaching files: the shared checks, the early upload state of each file, thumbnails, the native file picker on its own thread, a pasted picture made into a PNG |
 | `src/composer.rs`, `src/icons.rs`, `src/format.rs` | The message box (spec 062): file cards, text area or Markdown preview, the icon toolbar; painter-drawn icons; the pure Markdown-source edits of the formatting bar |
@@ -226,6 +226,7 @@ MATTERLESS_DEMO=1 cargo run --features demo   # offline demo with fixture data; 
 | `src/favorites.rs` | Favorite and muted channels: sidebar sections, mute rules, requests |
 | `src/rowmenu.rs` | Sidebar row menus (hover "..."), section title menus, close conversation, mark category as read |
 | `src/files.rs` | Received files (spec 054): hostile-name sanitising, saving to Downloads (never overwrites), opening with the system only for an allow-list of types, the channel Files window |
+| `src/forward.rs` | Forwarding a message (what may go where) and reminders about one |
 | `src/permalink.rs` | Message links: building, recognising links to this server, jumping to a message |
 | `src/a11y.rs` | WCAG contrast math and its palette test, the shortcut list, screen-reader live-region helpers |
 | `src/serverprefs.rs` | Account preferences kept on the server (read at sign-in, written from Settings) and my notification settings |

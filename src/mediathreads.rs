@@ -117,15 +117,32 @@ pub(crate) fn media_loop(c: &Client, out: &Out, stop: &Arc<AtomicBool>, mut hand
     tx
 }
 
-/// `f`, and once more after a second for a network hiccup (never for a 4xx, which answers the same way again, nor when `retry` is off).
-fn with_retry(retry: bool, f: impl Fn() -> Result<Vec<u8>, Box<dyn Error>>) -> Result<Vec<u8>, Box<dyn Error>> {
-    f().or_else(|e| {
-        if !retry || is_client_error(e.as_ref()) || is_unauthorized(e.as_ref()) {
+/// How many times one fetch waits out a rate limit before it gives up.
+const RATE_WAITS: u32 = 3;
+
+/// `f`, waiting as the server asks while it answers 429 (whatever `retry` says: nothing was fetched; this also holds back the rest of the
+/// queue), and once more after a second for a network hiccup (never for a 4xx, which answers the same way again, nor when `retry` is
+/// off). `closed` ends the waiting.
+fn with_retry(retry: bool, closed: impl Fn() -> bool, f: impl Fn() -> Result<Vec<u8>, Box<dyn Error>>) -> Result<Vec<u8>, Box<dyn Error>> {
+    let mut r = f();
+    for _ in 0..RATE_WAITS {
+        let Some(wait) = r.as_ref().err().and_then(|e| e.downcast_ref::<RateLimited>()).map(|l| l.0) else { break };
+        if !api::pause(wait, &closed) {
+            return r;
+        }
+        r = f();
+    }
+    r.or_else(|e| {
+        if !retry || e.is::<RateLimited>() || is_client_error(e.as_ref()) || is_unauthorized(e.as_ref()) || !api::pause(std::time::Duration::from_secs(1), &closed) {
             return Err(e);
         }
-        thread::sleep(std::time::Duration::from_secs(1));
         f()
     })
+}
+
+/// A link picture gets one try: the image proxy may pass another site's 429 through, and a hostile link must not stall the queue.
+fn fetch_picture(link: bool, closed: impl Fn() -> bool, f: impl Fn() -> Result<Vec<u8>, Box<dyn Error>>) -> Result<Vec<u8>, Box<dyn Error>> {
+    if link { f() } else { with_retry(true, closed, f) }
 }
 
 /// A decoder panic (a bug in a library) is a failed picture with this reason, not a dead thread.
@@ -141,8 +158,8 @@ fn decode_fetched<T>(fetched: Result<Vec<u8>, Box<dyn Error>>, decode: impl FnOn
 
 pub(crate) fn load_avatar(c: &Client, out: &Out, key: Key) {
     let fetched = match &key {
-        Key::Avatar(id) => with_retry(true, || c.avatar(id)),
-        Key::TeamIcon(id, _) => with_retry(true, || c.team_icon(id)),
+        Key::Avatar(id) => with_retry(true, || out.closed(), || c.avatar(id)),
+        Key::TeamIcon(id, _) => with_retry(true, || out.closed(), || c.team_icon(id)),
         _ => return,
     };
     let picture = decode_fetched(fetched, media::decode_avatar).ok();
@@ -159,7 +176,7 @@ pub(crate) fn load_picture(c: &Client, out: &Out, key: Key) {
                 Some(url) => c.proxied_image(url),
                 None => c.file_preview(id),
             };
-            let picture = decode_fetched(with_retry(!link, fetch), |b| embeds::decode_for(id, b));
+            let picture = decode_fetched(fetch_picture(link, || out.closed(), fetch), |b| embeds::decode_for(id, b));
             if let (Err(e), true) = (&picture, link) {
                 embeds::note_failure(id, e);
             }
@@ -167,7 +184,7 @@ pub(crate) fn load_picture(c: &Client, out: &Out, key: Key) {
         }
         Key::Gif(id) => {
             // the original file, all frames; any failure falls back to the still preview (see `Evt::Animation`)
-            let anim = c.file_bytes(id, media::GIF_MAX_BYTES).map_err(|e| format!("download failed: {e}")).and_then(|b| guarded("the decoder crashed", || media::decode_gif(&b)));
+            let anim = with_retry(false, || out.closed(), || c.file_bytes(id, media::GIF_MAX_BYTES)).map_err(|e| format!("download failed: {e}")).and_then(|b| guarded("the decoder crashed", || media::decode_gif(&b)));
             out.send(Evt::Animation(id.clone(), anim));
         }
         _ => {}
@@ -182,14 +199,14 @@ pub(crate) fn load_poster(c: &Client, out: &Out, cache: &VideoCache, key: Key) {
         out.send(Evt::VideoLength(id.clone(), p.duration_ms));
         Ok(p.picture)
     };
-    let picture = decode_fetched(c.file_bytes(id, video::MAX_PREVIEW_BYTES), poster).ok();
+    let picture = decode_fetched(with_retry(false, || out.closed(), || c.file_bytes(id, video::MAX_PREVIEW_BYTES)), poster).ok();
     out.send(Evt::Picture(key, picture));
 }
 
 /// A custom emoji: still or animated (GIF, WebP); a failure says why (the picker's hover text).
 pub(crate) fn load_emoji(c: &Client, out: &Out, key: Key) {
     let Key::Emoji(id) = &key else { return };
-    match decode_fetched(with_retry(true, || c.emoji_image(id)), media::decode_emoji) {
+    match decode_fetched(with_retry(true, || out.closed(), || c.emoji_image(id)), media::decode_emoji) {
         Ok(media::EmojiPicture::Still(p)) => out.send(Evt::Picture(key, Some(p))),
         Ok(media::EmojiPicture::Animated(a)) => out.send(Evt::EmojiAnim(id.clone(), a)),
         Err(e) => {
@@ -206,9 +223,36 @@ mod tests {
     #[test]
     fn no_second_try_when_retry_is_off() {
         let calls = std::cell::Cell::new(0);
-        let r = with_retry(false, || {
+        let r = with_retry(false, || false, || {
             calls.set(calls.get() + 1);
             Err("boom".into())
+        });
+        assert!(r.is_err());
+        assert_eq!(calls.get(), 1);
+    }
+
+    #[test]
+    fn a_rate_limit_is_waited_out_and_sign_out_ends_it() {
+        let calls = std::cell::Cell::new(0);
+        let limited = || {
+            calls.set(calls.get() + 1);
+            match calls.get() {
+                1 => Err(RateLimited(std::time::Duration::from_millis(1)).into()),
+                _ => Ok(vec![1]),
+            }
+        };
+        assert!(with_retry(false, || false, limited).is_ok());
+        assert_eq!(calls.replace(0), 2);
+        assert!(with_retry(true, || true, limited).is_err());
+        assert_eq!(calls.get(), 1);
+    }
+
+    #[test]
+    fn a_rate_limited_link_picture_is_not_waited_for() {
+        let calls = std::cell::Cell::new(0);
+        let r = fetch_picture(true, || false, || {
+            calls.set(calls.get() + 1);
+            Err(RateLimited(std::time::Duration::from_secs(60)).into())
         });
         assert!(r.is_err());
         assert_eq!(calls.get(), 1);

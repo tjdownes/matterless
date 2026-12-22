@@ -63,8 +63,8 @@ Companion to `spec.md`; same format as `specs/069-left-panel-parity/parity-matri
 | Open a permalink to another team or an unjoined public channel | partial | | | P3 | notice only; `mtl-0pd` |
 | Edit history (click Edited) | have | `GET /posts/{p}/edit_history` | | P3 | `mtl-044a` |
 | "(edited)" marker | have | | | | spec 012 |
-| Reminders (Remind me) | missing | `POST /users/{u}/posts/{p}/reminder` | | P3 | `mtl-1xm` |
-| Forward a message | missing | `POST /posts` with a permalink | create_post | P3 | `mtl-1xm` |
+| Reminders (Remind me) | have | `POST /users/{u}/posts/{p}/reminder` | | | help.md "Remind me"; custom time is typed |
+| Forward a message | have | `POST /posts` with a permalink | create_post | | help.md "Forward"; public source only leaves its channel; no unjoined destinations |
 | Message priority label, Acknowledge, who acknowledged | have | `POST/DELETE /users/{u}/posts/{p}/ack` | | | spec 071 |
 | Burn-on-read: reveal, countdown, burn now, author view | have | `POST /posts/{p}/reveal`, `DELETE /posts/{p}/burn` | | | spec 071 |
 | System messages: joined, left, added, removed, renamed, header, purpose | have | posts of type `system_*` | | | help.md "Finding your way around"; `src/post_view.rs` (`draw_notice`); the server's text as one line, not combined ("A and B joined") |
@@ -105,10 +105,11 @@ Companion to `spec.md`; same format as `specs/069-left-panel-parity/parity-matri
 | Header bar: name, header or purpose, buttons | have | `GET /channels/{c}`, `GET /channels/{c}/stats` | member | | Markdown popup, member count button; spec 038; help.md "Channel details" |
 | Channel intro at the top ("Beginning of...") | have | client side | | | header, purpose, Add people; help.md "Channel details" |
 | Details window: type, members, add and remove | have | `GET /channels/{c}/members`, `POST/DELETE /channels/{c}/members` | manage_*_members | | spec 032; help.md "Channel details" |
-| Members list beyond 200, roles shown | partial | `GET /channels/{c}/members?page` | | P3 | cap 200, no roles; `mtl-vwq` |
+| Members list beyond 200, roles shown | partial | `GET /channels/{c}/members?page` | | P3 | cap 200, only admins marked; `mtl-vwq` |
 | Edit header and purpose | have | `PUT /channels/{c}/patch` | manage_*_channel_properties | | spec 032 |
 | Rename, change public/private, archive, restore | have | `PUT /channels/{c}/patch`, `PUT .../privacy`, `DELETE /channels/{c}`, `POST .../restore` | | | spec 061, 023 |
-| Convert a group message to a channel | missing | `POST /channels/{c}/convert_to_channel` | | P2 | `mtl-7c6` |
+| Convert a group message to a channel | have | `GET /channels/{c}/common_teams`, `POST /channels/{c}/convert_to_channel` | create_private_channel, not guest | | spec 061; not run against a real server |
+| Channel admin role (give, remove) | have | `PUT /channels/{c}/members/{u}/schemeRoles` | manage_channel_roles | | spec 061; not run against a real server |
 | Notification preferences per channel | have | `PUT /channels/{c}/members/{u}/notify_props` | member | | spec 044; help.md "Notifications" |
 | Mute a channel | have | same (`mark_unread` mention) | | | spec 029 |
 | Favorite a channel | have | `POST .../categories` (favorites) | | | spec 029, 050 |
@@ -270,7 +271,7 @@ Web list from the product docs, not tested. matterless's list is in `docs/help.m
 | Measured frame cost, row height cache, no repaint when idle | have | | | | README "Fast by design"; `src/perfbench.rs`, `src/rowcache.rs`; `docs/audits` |
 | Paged history, bounded memory (posts, pictures, rows) | have | | | | spec 004; help.md "Earlier messages" |
 | Reconnect with a "Connection lost" banner and resync | have | | | | spec 001; help.md "The connection banner" |
-| Reconnect back-off with jitter, 429 Retry-After | missing | | | P2 | `mtl-7m9` |
+| Reconnect back-off with jitter, 429 Retry-After | have | | | | spec 001; help.md "The connection banner" (`mtl-7m9`) |
 | Live connection through a web proxy | missing | | | P2 | `mtl-227`, `mtl-xf7` |
 | Sidebar cost with thousands of channels | partial | | | P2 | measured 2.5 to 3.6 ms at 3500 rows; `mtl-n1ts` |
 | Optimistic send, Retry or Delete on a failed post; message cache for reading offline | partial | `POST /posts` (pending_post_id) | | P3 | pending row, Retry, Delete (help.md "Writing"); no message cache |
