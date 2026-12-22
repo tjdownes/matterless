@@ -4,6 +4,7 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+- **Fixed: a slash command ignored burn-on-read and priority (bead mtl-rf9y)**: `/me text` with the flame on posted a permanent message. A command is now refused while either is on, and the text stays.
 - **Fixed: burn-on-read text could be saved to disk and later sent as a permanent message (bead mtl-ioiz)**: switching channel cleared the flame but kept the text. The burn-on-read and priority settings now stay with each channel's draft until the app quits, and a draft with burn-on-read on is never written to disk (so it is also not in the Drafts list).
 - **Mattermost theme presets (bead mtl-v3dq)**: Settings, Display, Theme also offers Denim, Sapphire, Quartz and Indigo, with their own sidebar and team rail colours. Hex values come from the web app's source; a few are adjusted to keep WCAG AA (tested), and mention badges are white on the blue sidebars. In every theme, unread sidebar rows now also have a bar at the left and muted rows a crossed bell, so neither rests on colour alone. The choice is local: the account's theme is not read or written, and custom colours are not offered.
 - **A sent message shows at once (bead mtl-rlda)**: it appears as **Sending…** under the messages; if it fails it stays there with **Retry** (same `pending_post_id`, so a quick retry is not posted twice) and **Delete**, instead of the text going back into the box. Failed and still-unsent text is saved with the drafts. A burn-on-read send no longer makes the next send wait.

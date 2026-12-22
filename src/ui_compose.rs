@@ -216,6 +216,9 @@ impl App {
             self.status = if gate == attach::Gate::Uploading { attach::STILL } else { attach::FAILED_FILE }.into();
         } else if send && !self.attachments.is_empty() && self.cmdst.is_command(&self.draft) {
             self.status = "A command cannot carry files. Remove the attachments first.".into();
+        } else if send && self.send.opts.is_set() && self.cmdst.is_command(&self.draft) {
+            // the server would run it and post its text as an ordinary, permanent message
+            self.status = "A command cannot use priority or burn-on-read. Turn them off to run it.".into();
         } else if send && let Some(why) = self.send.opts.missing(&self.caps) {
             self.status = why.into(); // nothing is sent, the text and the chips stay
         } else if send && (!self.draft.trim().is_empty() || !self.attachments.is_empty())

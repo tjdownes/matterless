@@ -335,6 +335,25 @@ mod app_tests {
     }
 
     #[test]
+    fn a_command_is_refused_while_priority_or_burn_is_on() {
+        for burn in [true, false] {
+            let (ctx, mut app) = app();
+            let ch = app.current.clone().unwrap();
+            (app.caps.burn, app.caps.priority) = (true, true);
+            app.send.switch_box(&ch);
+            app.send.opts.burn = burn;
+            if !burn {
+                app.send.opts.prio.level = priority::Level::Urgent;
+            }
+            let opts = app.send.opts.clone();
+            app.draft = "/me @all waves".into();
+            press(&ctx, &mut app, 0);
+            assert!(app.status.starts_with("A command cannot use") && app.mass.is_none() && app.send.unsent.is_empty());
+            assert!(app.draft == "/me @all waves" && app.send.opts == opts, "text and chips stay");
+        }
+    }
+
+    #[test]
     fn a_direct_message_is_never_asked_about() {
         let (ctx, mut app) = app();
         let ch = app.current.clone().unwrap();

@@ -289,7 +289,7 @@ A message whose first word is a command the server knows (the list comes from th
 
 - To post text that starts with a slash, start with `//` (it is posted as typed, both slashes) or with a space. Any first word that looks like a command name is sent to the server, even one it does not list (so a command is never posted by accident); an unknown one (a typo, `/home`) comes back with the server's reason and your text. A path with a second slash (`/usr/bin`) is posted as text.
 - What the command answers for you alone (an ephemeral answer, for example "You are now away") shows in a box above the message box until you dismiss it with the cross or change team. Answers that the server posts in the channel appear as normal messages.
-- If the server refuses the command, the reason is shown and your text comes back into the box. A command cannot carry attached files.
+- If the server refuses the command, the reason is shown and your text comes back into the box. A command cannot carry attached files, priority or burn-on-read: with either switched on in the channel box it is not run, and your text stays.
 - A command that points somewhere (for example `/join`) takes you there when it is a page of this server; an `https` address opens in your browser; anything else is not opened.
 - Status commands refresh your status dot; join, leave, msg and similar reload the channel list.
 - Commands that need a dialog (forms of integrations and apps) are not supported yet: the status line says so.
