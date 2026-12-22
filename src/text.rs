@@ -50,6 +50,11 @@ fn special(c: char, mode: Mode) -> bool {
     always_invisible(c, mode) || matches!(c, '\u{200C}' | '\u{200D}' | '\u{FE0E}' | '\u{FE0F}' | '\u{E0020}'..='\u{E007F}') || (c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
 }
 
+/// True when nothing in the first `max` characters of `s` would be drawn (spaces, controls, invisible characters).
+pub fn blank(s: &str, max: usize) -> bool {
+    s.chars().take(max).all(|c| c.is_whitespace() || c.is_control() || always_invisible(c, Mode::Name) || special(c, Mode::Name))
+}
+
 /// True when `clean` (message mode) would change `s`: a cheap test, so that a clean message is never copied.
 pub fn dirty(s: &str) -> bool {
     s.chars().any(|c| special(c, Mode::Message))

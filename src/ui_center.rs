@@ -220,7 +220,14 @@ impl App {
             let view = crate::view_of!(self, self.any_modal(), true, slot.as_ref()); // live: a picker may have opened since the frame began
             let me_line = self.my_id().to_string();
             let line = self.unread_state.line;
-            let shown = channel_posts(&self.posts);
+            let my_name = self.me.as_ref().map_or("", |m| m.username.as_str()).to_string();
+            let shown = channel_posts(&self.posts, self.settings.hide_join_leave.then_some(my_name.as_str()));
+            self.row_heights.filter(self.settings.hide_join_leave);
+            let now = chrono::Local::now();
+            // "Today" and "Yesterday" change at midnight, also in a window nobody touches
+            if !shown.is_empty() {
+                ui.ctx().request_repaint_after(settings::until_midnight(&now));
+            }
             let line_at = line.and_then(|l| unread::line_index(&shown, &me_line, l.boundary, l.mine));
             let line_id = line_at.map(|n| shown[n].id.clone());
             if line_id != self.unread_state.line_id {
@@ -314,7 +321,7 @@ impl App {
                     let new_day = t.map(|d| d.date_naive()) != pt.map(|d| d.date_naive());
                     if prev.is_none() || new_day {
                         ui.add_space(8.0);
-                        day_divider(ui, &t.map(|d| d.format("%a, %b %-d").to_string()).unwrap_or_default());
+                        day_divider(ui, &t.map(|d| settings::day_label(d.date_naive(), now.date_naive())).unwrap_or_default());
                         ui.add_space(8.0);
                     }
                     if line_at == Some(n) {
@@ -329,11 +336,15 @@ impl App {
                         new_messages_line(ui);
                         ui.add_space(4.0);
                     }
-                    let grouped = !new_day && !(line_at == Some(n)) && prev.is_some_and(|q| q.user_id == p.user_id && p.create_at.saturating_sub(q.create_at) < 300_000);
+                    let grouped = !new_day && line_at != Some(n) && rowcache::grouped(prev, p);
                     // a stable id per post, so widget state (code-block scrolling, copy buttons) does not shift when rows are culled
                     let (open, fade) = (ui.opacity(), self.fresh.alpha(ui.ctx(), &p.id, ui.input(|i| i.time)));
                     ui.set_opacity(open * fade);
-                    fa.actions.push(ui.push_id(&p.id, |ui| draw_post(ui, p, grouped, &view, &mut fa.ask, true)).inner);
+                    if p.is_system() {
+                        draw_notice(ui, p, &view);
+                    } else {
+                        fa.actions.push(ui.push_id(&p.id, |ui| draw_post(ui, p, grouped, &view, &mut fa.ask, true)).inner);
+                    }
                     ui.set_opacity(open);
                     ui.add_space(self.settings.density.gap(grouped, 14.0));
                     let h = ui.cursor().top() - row_top;

@@ -21,7 +21,7 @@ impl App {
         // the time left is the server's `expire_at` against the server's own clock, kept as a deadline (and never more than
         // the configured duration); only for a post that is still here and not burned already
         let here = self.posts.iter().chain(self.thread.iter().flat_map(|t| t.posts.iter())).any(|x| x.id == p.id);
-        let cap = if p.burn.read_ms > 0 { p.burn.read_ms } else { i64::from(self.caps.burn_secs) * 1000 }; // this post's own reading time first
+        let cap = if p.props.read_ms > 0 { p.props.read_ms } else { i64::from(self.caps.burn_secs) * 1000 }; // this post's own reading time first
         let left = priority::remaining_ms(p.metadata.expire_at, server_now, cap);
         if let Some(n) = server_now {
             self.burn.note_server_time(n);
@@ -150,6 +150,10 @@ impl App {
                 self.open_channel(id);
             }
         }
+        // a channel opened before it was in the list (a link, a new message) could not be asked about then
+        if let Some(id) = self.current.clone() {
+            self.load_rights_for(&id);
+        }
     }
 
     pub(crate) fn on_posts(&mut self, p: Vec<Post>) {
@@ -187,7 +191,8 @@ impl App {
         self.loading_older = None;
         self.more_history = p.len() >= PAGE;
         self.counted_replies.extend(p.iter().filter(|x| !x.root_id.is_empty()).map(|x| x.id.clone()));
-        if let Some(first) = channel_posts(&self.posts).first() {
+        let hide = self.me.as_ref().filter(|_| self.settings.hide_join_leave).map(|m| m.username.as_str());
+        if let Some(first) = channel_posts(&self.posts, hide).first() {
             self.row_heights.remove(&first.id); // it may have gained or lost a day divider or its grouping
         }
         self.post_cap = usize::MAX; // never trim away what the user asked for (bounded by how far they scroll back)
