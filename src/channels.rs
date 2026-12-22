@@ -363,7 +363,7 @@ impl App {
             }
             let mut b = egui::Button::new(it.label());
             if let Some(k) = it.shortcut() {
-                b = b.shortcut_text(RichText::new(k).color(pal().faint));
+                b = b.shortcut_text(RichText::new(k).color(ui.visuals().weak_text_color()));
             }
             let r = ui.add(b);
             if r.clicked() {

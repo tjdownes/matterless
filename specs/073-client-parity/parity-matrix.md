@@ -226,7 +226,7 @@ Web list from the product docs, not tested. matterless's list is in `docs/help.m
 | Feature | Status | Endpoint(s) | Perm | Phase | Evidence / Bead |
 |---|---|---|---|---|---|
 | Dark, Light, follow system | have | | | | spec 045, 059; `src/settings.rs` (`Theme`) |
-| Mattermost preset themes (Denim, Sapphire, Quartz, Indigo) and custom colours | missing | `PUT /users/me/preferences` (theme) | | P3 | `mtl-v3dq` |
+| Mattermost preset themes (Denim, Sapphire, Quartz, Indigo) and custom colours | partial: presets kept locally; no custom colours, the account's theme is not synced | `PUT /users/me/preferences` (theme) | | P3 | `src/settings.rs`; `mtl-v3dq` |
 | Compact and standard message display | have | preference | | | `specs/059-settings-parity` |
 
 ## 12. Teams and servers
@@ -287,13 +287,13 @@ Counts are rows with a status other than `out`. Score = (have + half of partial)
 | 8. Calls | 0 | 0 | 0 | 2 | 0 | n/a |
 | 9. Keyboard shortcuts | 5 | 0 | 3 | 1 | 8 | 62% |
 | 10. Accessibility | 6 | 2 | 2 | 0 | 10 | 70% |
-| 11. Themes | 2 | 0 | 1 | 0 | 3 | 67% |
+| 11. Themes | 2 | 1 | 0 | 0 | 3 | 83% |
 | 12. Teams and servers | 3 | 0 | 2 | 0 | 5 | 60% |
 | 13. Deep links | 2 | 1 | 1 | 0 | 4 | 62% |
 | 14. File preview | 2 | 0 | 4 | 0 | 6 | 33% |
 | 15. Performance and offline behaviour | 3 | 1 | 3 | 0 | 7 | 50% |
-| **Total** | 106 | 17 | 49 | 12 | 172 | **67%** |
+| **Total** | 106 | 18 | 48 | 12 | 172 | **67%** |
 
-**Overall: 67%** (106 have + half of 17 partial, over 172 in-scope items).
+**Overall: 67%** (106 have + half of 18 partial, over 172 in-scope items).
 
 **How reliable is this number?** Roughly plus or minus 10 points. The items are my own list of the web app's features from the product docs and memory, not a walk of a live web client, so a feature I forgot is not counted (the real score is probably lower), and rows are uneven in size (one row for the whole formatting bar, one each for MFA and sessions). `have` means the code and help text say so and a unit test or spec exists in most cases; none of it was run against a server or looked at on screen in this pass, and Windows and Linux were not run by hand. Items marked `out` are not counted. Several old beads are open although built, so bead status was not used as evidence. Redo the count after a walk of the web client, as was done for specs 060 and 069.

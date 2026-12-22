@@ -99,7 +99,7 @@ Everything below is in 0.5.0. Day-to-day use is described in the [user guide](do
 
 **You**
 - Presence dots, custom status, timed Do Not Disturb, profile cards (local time, last online, Add to channel; also from a DM row and the quick switcher), editing your own profile, desktop notifications that open their channel (macOS).
-- Dark and light themes, text size, Reduce motion, keyboard access and screen-reader names, contrast checked against WCAG AA.
+- Dark, light and Mattermost's Denim, Sapphire, Quartz and Indigo themes, text size, Reduce motion, keyboard access and screen-reader names, contrast checked against WCAG AA.
 
 **Experimental or not finished**
 - Sidebar categories and the Admin console preview (read-only Users, Teams and Channels pages, the rest placeholders; changes nothing) are off by default.
@@ -221,7 +221,7 @@ MATTERLESS_DEMO=1 cargo run --features demo   # offline demo with fixture data; 
 | `src/permalink.rs` | Message links: building, recognising links to this server, jumping to a message |
 | `src/a11y.rs` | WCAG contrast math and its palette test, the shortcut list, screen-reader live-region helpers |
 | `src/serverprefs.rs` | Account preferences kept on the server (read at sign-in, written from Settings) and my notification settings |
-| `src/settings.rs` | Preferences (theme, clock, density, notifications), the dark and light palettes and the fixed-size Settings window |
+| `src/settings.rs` | Preferences (theme, clock, density, notifications), the theme palettes and the fixed-size Settings window |
 | `src/store.rs` | Saved settings (config file, including unsent drafts) and the saved sign-in (OS keychain; optional development file) |
 | `src/text.rs` | Hostile text: removes reordering and hidden characters from names and messages, keeping emoji joiners |
 | `src/history.rs` | Earlier versions of my edited messages, and my rights over other people's messages in a channel |
