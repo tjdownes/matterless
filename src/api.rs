@@ -2239,7 +2239,11 @@ mod tests {
                         Ok(n) => got.extend_from_slice(&buf[..n]),
                     }
                 }
+                drop(l); // one shot: a second request must be refused, not wait in the backlog while this one drains
                 let _ = c.write_all(&reply);
+                // closing with the request body still unread resets the connection on Windows, losing the reply
+                let _ = c.shutdown(std::net::Shutdown::Write);
+                while matches!(c.read(&mut buf), Ok(1..)) {}
             }
         });
         url
