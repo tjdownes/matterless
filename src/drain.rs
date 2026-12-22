@@ -60,6 +60,7 @@ impl App {
                 Evt::NamesFailed(ids) => self.on_names_failed(ids),
                 Evt::Me(m) => self.on_me(m),
                 Evt::AdminAccess { epoch, result } => self.on_admin_access(epoch, result),
+                Evt::AdminUsers { epoch, seq, result } => self.on_admin_users(epoch, seq, result),
                 Evt::Teams(t) => self.on_teams(t),
                 Evt::Channels(team, c) if self.team_id() == Some(team.as_str()) => self.on_channels(c),
                 Evt::CommandList(team, list) => self.on_command_list(team, list),
