@@ -507,10 +507,12 @@ pub fn icon(ui: &mut egui::Ui, v: &PostView, url: &str, rect: egui::Rect) -> boo
     if !ui.is_rect_visible(rect) {
         return false;
     }
-    let plan = icon_plan(url, pic_of(v.files.get(&key(url))), pic_of(v.files.get(&direct_key(url))), NO_PROXY.load(Relaxed), DIRECT_AUTO.load(Relaxed));
+    let no_proxy = NO_PROXY.load(Relaxed);
+    let plan = icon_plan(url, pic_of(v.files.get(&key(url))), pic_of(v.files.get(&direct_key(url))), no_proxy, DIRECT_AUTO.load(Relaxed));
+    // drawn, whatever its state (a failed one too): never evicted, and so never refetched, while on screen
+    v.seen_files.borrow_mut().push(if no_proxy { direct_key(url) } else { key(url) });
     match plan {
         Plan::Show(k) => {
-            v.seen_files.borrow_mut().push(k.clone());
             let Some(PicState::Ready(t)) = v.files.get(&k) else { return false };
             let size = t.resolution_vec2();
             let side = size.x.min(size.y);
@@ -519,12 +521,7 @@ pub fn icon(ui: &mut egui::Ui, v: &PostView, url: &str, rect: egui::Rect) -> boo
             egui::Image::new((t.id(), size)).uv(uv).corner_radius(8).paint_at(ui, rect);
             true
         }
-        Plan::Wait(k) => {
-            v.seen_files.borrow_mut().push(k);
-            false
-        }
         Plan::Fetch(k) => {
-            v.seen_files.borrow_mut().push(k.clone());
             v.want_files.borrow_mut().push((k, Want::Picture));
             false
         }

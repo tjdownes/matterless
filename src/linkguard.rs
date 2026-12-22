@@ -51,7 +51,7 @@ impl App {
         if let Some(tag) = markdown::take_tags(ctx).pop()
             && self.team_id().is_some()
         {
-            // the Saved and Pinned windows would cover the results
+            // close the Saved and Pinned windows: a jump from a result would land behind them
             self.pins.close_lists();
             self.open_search(format!("#{tag}"));
             ctx.request_repaint(); // this runs after the frame was drawn
