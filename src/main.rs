@@ -9,6 +9,7 @@ mod attach;
 mod away;
 mod boot;
 mod botpost;
+mod cards;
 mod api;
 mod channels;
 mod details;
@@ -2257,6 +2258,7 @@ impl App {
             self.row_heights.remove(&p.id);
         }
         self.pins.live_edit(&p);
+        self.cmdst.edited(&p);
     }
 
     /// A post is gone (deleted, burned, or its time ran out): out of every list and cache. A burn-on-read message I had opened is announced.
@@ -2276,6 +2278,7 @@ impl App {
         }
         // Our own delete and its live echo both arrive: the second one must change nothing (not lower the reply count again).
         let first_time = self.deleted.insert(id.clone());
+        self.cmdst.notes.retain(|n| n.id != id);
         if self.deleted.len() > 5000 {
             self.deleted.clear(); // events cover every channel; the set only needs to outlive a refetch in flight
             self.deleted.insert(id.clone());

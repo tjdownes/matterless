@@ -6,6 +6,7 @@
 
 use crate::api::*;
 use crate::botpost;
+use crate::cards;
 use crate::priority;
 use crate::posts::{group_reactions, reply_chip, thread_root};
 use crate::settings::pal;
@@ -551,7 +552,7 @@ pub(crate) fn draw_post(ui: &mut egui::Ui, p: &Post, grouped: bool, v: &PostView
                 && let Some(pieces) = jumbo::is_emoji_only(&p.message, |n| v.custom.id(n).is_some())
             {
                 jumbo::draw(ui, &pieces, v.custom, v.now);
-            } else {
+            } else if !p.message.is_empty() || p.props.cards.is_empty() {
                 folded(ui, &p.id, &p.message, |ui| markdown_body(ui, &p.id, &p.message, v));
             }
             if p.edit_at > 0 && !editing_this {
@@ -581,6 +582,7 @@ pub(crate) fn draw_post(ui: &mut egui::Ui, p: &Post, grouped: bool, v: &PostView
                 });
             }
             draw_files(ui, p, v, &mut action);
+            cards::draw_post_cards(ui, p, v);
             embeds::draw(ui, p, v);
             draw_reactions(ui, p, v, ask, &mut action);
             draw_acks(ui, p, v, ask, &mut action);

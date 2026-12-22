@@ -211,6 +211,8 @@ pub(crate) enum Evt {
     CustomEmoji(Result<Vec<custom_emoji::Emoji>, String>),
     /// A post changed text (our own edit, or anyone's, live).
     PostEdited(Post),
+    /// A post the server showed to me alone (it is not stored).
+    Ephemeral(Post),
     /// (post id, thread root id or "" when not known)
     PostDeleted(String, String),
     EditFailed { id: String, message: String, error: String },

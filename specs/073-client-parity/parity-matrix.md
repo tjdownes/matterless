@@ -36,7 +36,7 @@ Companion to `spec.md`; same format as `specs/069-left-panel-parity/parity-matri
 | Delete own message (confirm) | have | `DELETE /posts/{p}` | delete_post | | spec 012 |
 | Edit or delete other people's messages | have | same, with `*_others_posts` | edit_others_posts, delete_others_posts | P3 | `mtl-fo2h` |
 | Ephemeral answer to a slash command | have | `POST /commands/execute` (response_type ephemeral) | | | `src/commands.rs`; help.md "Slash commands" |
-| Ephemeral posts pushed by the server (bots, hints) | missing | `WS ephemeral_message` | | P3 | `mtl-l60f` |
+| Ephemeral posts pushed by the server (bots, hints) | have | `WS ephemeral_message` | | | shown above the message box; help.md "Slash commands" |
 | Message priority and acknowledgement (set) | have | `POST /posts` (metadata.priority) | | | spec 071; `src/priority.rs` |
 | Burn-on-read (set) | have | `POST /posts` (type burn_on_read) | | | spec 071 |
 | Typing indicator, channel (send and show) | have | `WS user_typing` | | | spec 019; help.md "Typing indicators" |
@@ -90,7 +90,8 @@ Companion to `spec.md`; same format as `specs/069-left-panel-parity/parity-matri
 | Link previews (OpenGraph cards) | have | `metadata.embeds`, `GET /image` | | | spec 036; `src/embeds.rs` |
 | YouTube card and in-place player | have | | | | spec 039, 042 (macOS) |
 | Permalink quote preview | have | `metadata.embeds` (permalink) | | | spec 036 |
-| Bot message attachments (coloured cards, buttons) | missing | `props.attachments`, `POST /posts/{p}/actions/{a}` | | P3 | `mtl-bje` |
+| Bot message attachments (coloured cards) | have | `props.attachments` | | | read-only; `src/cards.rs` |
+| Buttons and menus on bot cards | missing | `POST /posts/{p}/actions/{a}` | | P3 | `mtl-38ky` |
 | BOT tag, overridden username and icon | have | `props.from_webhook`, `from_bot`, `override_username`, `override_icon_url` | | | help.md; emoji icons not drawn; `src/botpost.rs` |
 | Hostile text cleaning, link-target warning | have | | | | spec 049; `src/linkguard.rs` |
 | Message bar on hover (react, save, reply, more) | have | | | | spec 026 |

@@ -152,8 +152,8 @@ fn raw_guess(p: &crate::api::Post, prev: Option<&crate::api::Post>, width: f32) 
     let lines = p.message.split('\n').map(|l| l.chars().count().div_ceil(per_line).max(1)).sum::<usize>().min(100);
     let m = &p.metadata;
     let kind = usize::from(grouped) | usize::from(!m.files.is_empty()) << 1 | usize::from(p.message.contains("```")) << 2
-        | usize::from(p.message.starts_with('|') || p.message.contains("\n|")) << 3 | usize::from(!m.embeds.is_empty()) << 4 | usize::from(!m.reactions.is_empty()) << 5;
-    (kind, if grouped { 4.0 } else { 30.0 } + 17.0 * lines as f32 + 40.0 * m.files.len() as f32)
+        | usize::from(p.message.starts_with('|') || p.message.contains("\n|")) << 3 | usize::from(!m.embeds.is_empty() || !p.props.cards.is_empty()) << 4 | usize::from(!m.reactions.is_empty()) << 5;
+    (kind, if grouped { 4.0 } else { 30.0 } + 17.0 * lines as f32 + 40.0 * m.files.len() as f32 + crate::cards::height_guess(&p.props.cards))
 }
 
 /// The window a cold list that sticks to the bottom lays out: the last `clip.height()` points of the estimated content, so the newest
