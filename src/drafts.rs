@@ -75,7 +75,9 @@ impl App {
                 ui.add_space(22.0);
                 // the x is placed first, from the right, so a long text can never push it out of the row
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.small_button("x").on_hover_text("Delete this draft").clicked() {
+                    let failed = self.send.unsent.iter().any(|u| u.channel == id && u.root.is_empty() && u.error.is_some() && !u.opts.burn);
+                    let tip = if failed { "Delete this draft. This also discards the message that failed to send, and its files" } else { "Delete this draft" };
+                    if ui.small_button("x").on_hover_text(tip).clicked() {
                         fa.delete_draft = Some(id.to_string());
                     }
                     ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
@@ -102,7 +104,7 @@ impl App {
                 self.draft.clear();
             }
             self.drafts.remove(&id);
-            self.send.unsent.retain(|u| u.error.is_none() || !u.root.is_empty() || u.channel != id);
+            self.send.unsent.retain(|u| u.error.is_none() || u.opts.burn || !u.root.is_empty() || u.channel != id); // only what the list shows
             self.sync_drafts();
         }
     }
@@ -122,7 +124,7 @@ impl App {
         let Some(owner) = self.drafts_owner() else { return };
         // nothing allocated while nothing changed: a fingerprint of everything the saved copy is made from (entry order does not matter)
         let fp = fingerprint(&owner, self.current.as_deref().unwrap_or(""), &self.draft, self.thread.as_ref().map_or(("", ""), |t| (t.root.as_str(), t.draft.as_str())), self.keeps_drafts(), &self.drafts, &self.thread_drafts);
-        let failed = || self.send.unsent.iter().filter(|u| u.error.is_some() && !u.msg.is_empty());
+        let failed = || self.send.unsent.iter().filter(|u| u.error.is_some() && !u.opts.burn && !u.msg.is_empty()); // burn-on-read text never reaches the disk
         let fp = failed().fold(fp, |a, u| {
             use std::hash::{Hash, Hasher};
             let mut h = std::collections::hash_map::DefaultHasher::new();

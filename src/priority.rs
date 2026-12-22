@@ -52,7 +52,7 @@ impl Level {
             Level::Urgent => "urgent",
         }
     }
-    fn color(self) -> Color32 {
+    pub(crate) fn color(self) -> Color32 {
         if self == Level::Urgent { pal().error } else { pal().accent }
     }
 }

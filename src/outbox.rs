@@ -34,6 +34,12 @@ pub fn rows<'a>(ui: &mut egui::Ui, list: impl Iterator<Item = &'a Unsent>, act: 
             let reply = if u.root.is_empty() { "" } else { ", reply in a thread" };
             let state = if u.error.is_some() { "Not sent" } else { "Sending…" };
             ui.label(RichText::new(format!("You: {state}{reply}")).size(11.5).color(if u.error.is_some() { pal().error } else { pal().faint }));
+            if u.opts.prio.is_set() {
+                ui.label(RichText::new(u.opts.prio.chip_text()).size(11.0).color(u.opts.prio.level.color()));
+            }
+            if u.opts.burn {
+                ui.label(RichText::new("BURN ON READ").size(11.0).color(pal().error));
+            }
             if !u.msg.is_empty() {
                 ui.add(egui::Label::new(RichText::new(&u.msg).color(pal().muted)).wrap());
             }
@@ -62,6 +68,19 @@ impl App {
         let pending_id = format!("{}:{}:{}", self.my_id(), chrono::Utc::now().timestamp_millis(), self.send.next_id);
         self.send.unsent.push(Unsent { channel, root, msg, files, opts, pending_id, send_id: 0, error: None });
         self.dispatch(self.send.unsent.len() - 1);
+        // the sender sees the pending row, also from further up
+        let u = &self.send.unsent[self.send.unsent.len() - 1];
+        if u.root.is_empty() {
+            self.unread_state.jump |= self.current.as_ref() == Some(&u.channel);
+        } else {
+            self.thread_jump |= self.thread.as_ref().is_some_and(|t| t.root == u.root);
+        }
+        self.ctx.request_repaint();
+    }
+
+    /// A message of this channel failed to send: its sidebar row is marked like one with a draft.
+    pub(crate) fn has_failed(&self, channel: &str) -> bool {
+        self.send.unsent.iter().any(|u| u.channel == channel && u.error.is_some())
     }
 
     fn dispatch(&mut self, i: usize) {
@@ -126,8 +145,8 @@ mod tests {
     #[test]
     fn a_failed_send_keeps_its_text_and_settings_and_retries_under_the_same_pending_id() {
         let mut app = app();
-        let burn = priority::SendOpts { channel: "c-engineering".into(), burn: true, ..Default::default() };
-        app.post_message("c-engineering".into(), String::new(), "hi".into(), vec![], burn.clone());
+        let urgent = priority::SendOpts { channel: "c-engineering".into(), prio: priority::Prio { level: priority::Level::Urgent, ..Default::default() }, ..Default::default() };
+        app.post_message("c-engineering".into(), String::new(), "hi".into(), vec![], urgent.clone());
         let (first, pending) = (app.send.unsent[0].send_id, app.send.unsent[0].pending_id.clone());
         app.apply_unsent(Act::Delete(first));
         assert_eq!(app.send.unsent.len(), 1, "a send still on its way cannot be deleted");
@@ -138,7 +157,7 @@ mod tests {
         assert_eq!(app.draft_store.items[0].text, "hi\nnext", "a failed text survives a restart");
         app.apply_unsent(Act::Retry(first));
         let u = &app.send.unsent[0];
-        assert!(u.error.is_none() && u.send_id != first && u.pending_id == pending && u.opts == burn);
+        assert!(u.error.is_none() && u.send_id != first && u.pending_id == pending && u.opts == urgent);
         fail(&mut app, first); // a stale answer
         assert!(app.send.unsent[0].error.is_none());
         let id = app.send.unsent[0].send_id;
@@ -174,5 +193,26 @@ mod tests {
         app.events.send(Evt::Posted(p, id));
         app.drain();
         assert!(app.send.unsent.is_empty());
+    }
+
+    #[test]
+    fn burn_text_stays_off_disk_a_failure_marks_the_row_and_leaving_drops_it() {
+        let mut app = app();
+        let burn = priority::SendOpts { channel: "c-design".into(), burn: true, ..Default::default() };
+        app.post_message("c-design".into(), String::new(), "secret".into(), vec![], burn);
+        assert!(!app.unread_state.jump, "another channel: the view stays");
+        app.post_message("c-engineering".into(), String::new(), "hi".into(), vec![], Default::default());
+        assert!(app.unread_state.jump && !app.has_failed("c-design"));
+        app.give_up_pending(); // closing: both count as failed
+        app.sync_drafts();
+        assert_eq!(app.draft_store.items.iter().map(|d| d.text.as_str()).collect::<Vec<_>>(), ["hi"]);
+        let id = app.send.unsent[0].send_id;
+        app.events.send(Evt::SendFailed { channel: "c-design".into(), root: String::new(), msg: "secret".into(), error: "no".into(), send_id: id });
+        app.drain();
+        app.sync_drafts();
+        assert!(!format!("{:?}", app.draft_store.items.iter().map(|d| &d.text).collect::<Vec<_>>()).contains("secret"));
+        assert!(app.has_failed("c-design"));
+        app.forget_channel("c-design");
+        assert!(!app.has_failed("c-design") && app.send.unsent.len() == 1);
     }
 }
