@@ -178,10 +178,10 @@ impl App {
             return;
         }
         self.mark_current_read();
-        let ids: Vec<String> = self.unread.keys().cloned().collect();
+        let ids = crate::rowmenu::read_batch(self.unread.keys().map(String::as_str));
         if !ids.is_empty() {
-            let n = ids.len();
-            self.mark_all_read(ids, n);
+            let total = self.unread.len();
+            self.mark_all_read(ids, total);
         }
         if self.threads.total_unread > 0 {
             self.read_all_threads();

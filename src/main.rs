@@ -1079,6 +1079,7 @@ impl App {
             attach::forget(&a.path); // pasted pictures do not outlive the sign-in
         }
         self.thread = None;
+        (self.last_thread, self.focus_reply) = (None, false);
         self.thread_drafts.clear();
         self.prepared.borrow_mut().clear();
         self.guard.borrow_mut().clear();

@@ -154,7 +154,8 @@ impl App {
             self.picker = Some((PickFor::Box { thread: in_reply }, String::new(), true));
         }
         // (exactly Cmd: consume_key alone would also take Cmd+Shift+U, which is left to the system while typing off the Mac)
-        if free && ui.input_mut(|i| !i.modifiers.shift && !i.modifiers.alt && i.consume_key(cmd, egui::Key::U)) {
+        // (not while a message is being edited: files would join the next message, not that one)
+        if free && self.editing.borrow().is_none() && ui.input_mut(|i| !i.modifiers.shift && !i.modifiers.alt && i.consume_key(cmd, egui::Key::U)) {
             let dest = match &self.thread {
                 Some(th) if in_reply => Some(Dest::Thread(th.root.clone(), th.channel.clone())),
                 _ => self.current.clone().map(Dest::Channel),
@@ -192,7 +193,11 @@ impl App {
 
     /// Cmd+.: close the open thread, or reopen the one last closed in this channel.
     fn toggle_thread(&mut self) {
-        if self.thread.is_some() {
+        if let Some(th) = &self.thread {
+            // an edit of one of its messages would be left without a box: put the text away first
+            if self.editing.borrow().as_ref().is_some_and(|(id, ..)| th.posts.iter().any(|p| p.id == *id)) {
+                self.drop_editor();
+            }
             self.close_thread();
         } else if let Some((channel, root)) = self.last_thread.clone() && self.current.as_ref() == Some(&channel) {
             self.open_thread(root);
@@ -210,9 +215,13 @@ impl App {
         if taken {
             return;
         }
-        let (esc, m) = ui.input(|i| (i.key_pressed(egui::Key::Escape), i.modifiers));
-        if !esc || m.alt || m.command || m.ctrl {
-        } else if m.shift {
+        // a new press only (a key held after closing a window must not go on to mark things), with the modifiers it was pressed with
+        let press = ui.input(|i| i.events.iter().find_map(|e| match e {
+            egui::Event::Key { key: egui::Key::Escape, pressed: true, repeat: false, modifiers, .. } => Some(*modifiers),
+            _ => None,
+        }));
+        let Some(m) = press.filter(|m| !m.alt && !m.command && !m.ctrl) else { return };
+        if m.shift {
             self.ask_read_all();
         } else {
             self.mark_current_read();
@@ -252,6 +261,27 @@ mod tests {
         frame(app, ctx, vec![egui::Event::ModifiersChanged(modifiers), egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers }]);
         frame(app, ctx, vec![egui::Event::ModifiersChanged(Default::default()), egui::Event::Key { key, physical_key: None, pressed: false, repeat: false, modifiers: Default::default() }]);
         frame(app, ctx, vec![]);
+    }
+
+    #[test]
+    fn a_held_esc_does_nothing_and_mark_all_is_capped() {
+        let ctx = egui::Context::default();
+        let mut app = App::new(ctx.clone(), Default::default(), Some(demo::Run::for_scene("main")));
+        for _ in 0..8 {
+            frame(&mut app, &ctx, vec![]);
+        }
+        let esc = || vec![egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }];
+        let here = app.current.clone().unwrap();
+        frame(&mut app, &ctx, esc());
+        app.unread.insert(here.clone(), (1, 0));
+        frame(&mut app, &ctx, esc()); // no release in between: egui marks it a repeat
+        assert!(app.unread.contains_key(&here));
+
+        app.unread = (0..250).map(|n| (format!("{n:026}"), (1, 0))).collect();
+        let team = app.team_id().unwrap().to_string();
+        app.read_all(&team);
+        assert_eq!(app.unread.len(), 50);
+        assert_eq!(app.status, crate::rowmenu::read_status(200, 250));
     }
 
     #[test]
