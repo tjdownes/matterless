@@ -140,6 +140,11 @@ fn with_retry(retry: bool, closed: impl Fn() -> bool, f: impl Fn() -> Result<Vec
     })
 }
 
+/// A link picture gets one try: the image proxy may pass another site's 429 through, and a hostile link must not stall the queue.
+fn fetch_picture(link: bool, closed: impl Fn() -> bool, f: impl Fn() -> Result<Vec<u8>, Box<dyn Error>>) -> Result<Vec<u8>, Box<dyn Error>> {
+    if link { f() } else { with_retry(true, closed, f) }
+}
+
 /// A decoder panic (a bug in a library) is a failed picture with this reason, not a dead thread.
 fn guarded<T>(crashed: &str, f: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or_else(|_| Err(crashed.into()))
@@ -171,7 +176,7 @@ pub(crate) fn load_picture(c: &Client, out: &Out, key: Key) {
                 Some(url) => c.proxied_image(url),
                 None => c.file_preview(id),
             };
-            let picture = decode_fetched(with_retry(!link, || out.closed(), fetch), |b| embeds::decode_for(id, b));
+            let picture = decode_fetched(fetch_picture(link, || out.closed(), fetch), |b| embeds::decode_for(id, b));
             if let (Err(e), true) = (&picture, link) {
                 embeds::note_failure(id, e);
             }
@@ -239,6 +244,17 @@ mod tests {
         assert!(with_retry(false, || false, limited).is_ok());
         assert_eq!(calls.replace(0), 2);
         assert!(with_retry(true, || true, limited).is_err());
+        assert_eq!(calls.get(), 1);
+    }
+
+    #[test]
+    fn a_rate_limited_link_picture_is_not_waited_for() {
+        let calls = std::cell::Cell::new(0);
+        let r = fetch_picture(true, || false, || {
+            calls.set(calls.get() + 1);
+            Err(RateLimited(std::time::Duration::from_secs(60)).into())
+        });
+        assert!(r.is_err());
         assert_eq!(calls.get(), 1);
     }
 
