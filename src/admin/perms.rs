@@ -16,7 +16,7 @@ const PERMS_MAX: usize = 1000;
 pub struct Access {
     /// The system administrator: every page, read and write.
     all: bool,
-    /// Only `sysconsole_*` names and the two channel-creation names are kept; nothing else is needed here.
+    /// Only `sysconsole_*` names, the two channel-creation names and `manage_team` are kept; nothing else is needed here.
     perms: HashSet<String>,
     /// The roles asked about included my team roles (otherwise a missing channel permission proves nothing).
     team_roles: bool,
@@ -42,7 +42,7 @@ impl Access {
                 if a.perms.len() >= PERMS_MAX {
                     break;
                 }
-                if let Some(p) = p.as_str().filter(|p| (p.starts_with("sysconsole_") || CREATE.contains(p)) && clean_name(p)) {
+                if let Some(p) = p.as_str().filter(|p| (p.starts_with("sysconsole_") || CREATE.contains(p) || *p == "manage_team") && clean_name(p)) {
                     a.perms.insert(p.to_string());
                 }
             }
@@ -60,6 +60,11 @@ impl Access {
     /// shortcut: the roles of all my teams are pooled, so a team where I may not create may still show the option; the server refuses there.
     pub fn can_create_channel(&self, private: bool) -> bool {
         self.all || !self.team_roles || self.perms.contains(CREATE[private as usize])
+    }
+
+    /// I may restore archived channels. Unknown counts as yes, like `can_create_channel` (and with the same pooling of teams).
+    pub fn can_restore_channel(&self) -> bool {
+        self.all || !self.team_roles || self.perms.contains("manage_team")
     }
 
     /// The page may be shown: the user may read it (or write it, which includes reading).
@@ -164,5 +169,7 @@ mod tests {
         assert!(a.can_create_channel(false) && !a.can_create_channel(true));
         assert!(roles(&["system_admin"], &[]).with_team_roles().can_create_channel(true), "an administrator may");
         assert!(!roles(&["system_user"], &["sysconsole_read_about"]).with_team_roles().can_create_channel(false));
+        assert!(!roles(&["system_user"], &[]).with_team_roles().can_restore_channel());
+        assert!(roles(&["team_admin"], &["manage_team"]).with_team_roles().can_restore_channel());
     }
 }

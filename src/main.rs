@@ -513,6 +513,8 @@ struct App {
     chan_owed: bool,
     /// Ids of the last channel list the server gave for this team (what `gone` is measured against).
     server_chans: HashSet<String>,
+    /// Group messages turned into channels in this session, see `on_channels`.
+    converting: std::collections::HashMap<String, bool>,
     chan_fetched_at: f64,
     /// Pinned and saved messages: saved ids, the two list windows, requests in flight.
     pins: PinState,
@@ -939,6 +941,7 @@ impl App {
             details_seq: 0,
             chan_owed: false,
             server_chans: HashSet::new(),
+            converting: Default::default(),
             chan_fetched_at: -1000.0,
             pins: PinState::default(),
             fl: FileState::default(),
@@ -1125,6 +1128,7 @@ impl App {
         self.confirm_post = None;
         self.post_dlg = None;
         self.history = self.history.next_session();
+        self.converting.clear();
         self.picker = None;
         self.cstat = CStatState::default();
         self.search = None;

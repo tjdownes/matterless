@@ -140,6 +140,11 @@ impl App {
         self.admin.access.as_ref().is_none_or(|a| a.can_create_channel(private))
     }
 
+    /// Archived channels offer "Restore…" (the server asks for `manage_team`).
+    pub fn may_restore_channel(&self) -> bool {
+        self.admin.access.as_ref().is_none_or(Access::can_restore_channel)
+    }
+
     /// The "Admin console" menu entry is shown (the preview switch is on and my roles allow something).
     pub fn admin_entry(&self) -> bool {
         self.settings.show_admin_preview && self.admin.access.as_ref().is_some_and(Access::any)
