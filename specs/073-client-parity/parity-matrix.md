@@ -1,0 +1,299 @@
+# Parity matrix: everyday client, Mattermost web app vs matterless
+
+Companion to `spec.md`; same format as `specs/069-left-panel-parity/parity-matrix.md` and `specs/060-admin-console/parity-matrix.md`. Rule: **parity except plugins and enterprise**.
+
+- **Status**: `have`, `partial`, `missing`, `out` (plugin, enterprise, mobile-only, or not in the web app). The first word of the Status cell is the status; the rest is a note.
+- **Endpoint**: all paths are `docs` (the public REST API reference and product knowledge), **not tested** against a server and not seen in a network log. Relative to `/api/v4`. `WS` = a WebSocket event or action.
+- **Perm**: server permission that gates it (Mattermost names). "member" = being in the channel.
+- **Phase**: P1 first, P2, P3. Equal to the bead's priority. Empty on `have` and `out`.
+- **Evidence / Bead**: for `have` and `partial`, the spec folder, `docs/help.md` section or `src/` file the status was read from; for `missing` and `partial`, the bead (`mtl-...`) that tracks the gap. Several old beads are still open although the work is built (`mtl-2no`, `mtl-mib`, `mtl-i46`, `mtl-bvu`, `mtl-b20`); they are cited only as specs, never as gaps.
+- Areas already covered elsewhere are linked, not repeated: search `specs/047-search-parity`, settings `specs/059-settings-parity`, left panel `specs/069-left-panel-parity`, admin console `specs/060-admin-console`.
+- Statuses come from reading the code and docs (grep for the symbol, then the help text). Nothing was run against a server in this pass, and nothing was checked by eye in the app.
+
+## 1. Message composer
+
+| Feature | Status | Endpoint(s) | Perm | Phase | Evidence / Bead |
+|---|---|---|---|---|---|
+| Formatting bar: bold, italic, strike, heading, link, code, code block, quote, lists | have | | | | spec 062; help.md "The message box" |
+| Markdown preview | have | | | | spec 062 |
+| Formatting keyboard shortcuts (Cmd+B, Cmd+I, and others) | have | | | | spec 062; help.md |
+| Emoji picker (categories, search, recent, custom) | have | `GET /emoji`, `GET /users/me/preferences` (recent_emojis) | | | spec 041, 037; `src/emoji.rs`, `src/picker.rs` |
+| Emoji autocomplete `:na` | have | | | | spec 017, 057; `src/complete.rs` |
+| Skin-tone choice for emoji | missing | `PUT /users/me/preferences` (emoji, skin_tone) | | P3 | `mtl-g8am` |
+| `@user`, `@channel`, `@all`, `@here` autocomplete | have | `POST /users/autocomplete`, `GET /users/search` | member | | spec 017, 057; help.md "Autocomplete" |
+| `~channel` autocomplete | have | `GET /teams/{t}/channels/autocomplete` | | | spec 057; `src/complete.rs` |
+| User group mentions `@group` | out | | | | enterprise (user groups) |
+| Confirm before @all/@channel in a big channel | missing | `GET /channels/{c}/stats` | | P3 | `mtl-8x9x` |
+| Slash commands: list, autocomplete, run, ephemeral answer | have | `GET /teams/{t}/commands`, `POST /commands/execute` | | | spec 033; `src/commands.rs` |
+| Slash commands that open a dialog (integrations) | missing | `POST /actions/dialogs/submit`, `WS open_dialog` | | P3 | `mtl-511m` |
+| Scheduled posts (schedule, list, edit, delete, send now) | missing | `POST /posts/schedule`, `GET /posts/scheduled/team/{t}`, `PUT/DELETE /posts/schedule/{id}` | create_post | P2 | `mtl-9zd` |
+| Drafts kept locally (channel and thread), restored after restart | have | | | | spec 049; help.md "Drafts"; `src/drafts.rs` |
+| Drafts synced with the server (other devices) | missing | `POST /drafts`, `GET /users/{u}/teams/{t}/drafts`, `DELETE /users/{u}/channels/{c}/drafts` | | P3 | `mtl-otu`, `mtl-gwq` |
+| File upload: picker, drop, upload at once, progress, retry, limits | have | `POST /files` | upload_file | | spec 016, 058; help.md "Sending files" |
+| Paste a picture from the clipboard | have | `POST /files` | upload_file | | spec 064; `src/attach.rs` |
+| Paste files copied in Finder (macOS) | partial | | | P2 | works per spec 064; open bug `mtl-70m` |
+| Edit own message (Up in empty box, menu, Esc cancels) | have | `PUT /posts/{p}/patch` | edit_post | | spec 012; help.md |
+| Delete own message (confirm) | have | `DELETE /posts/{p}` | delete_post | | spec 012 |
+| Edit or delete other people's messages | missing | same, with `*_others_posts` | edit_others_posts, delete_others_posts | P3 | `mtl-fo2h` |
+| Ephemeral answer to a slash command | have | `POST /commands/execute` (response_type ephemeral) | | | `src/commands.rs`; help.md "Slash commands" |
+| Ephemeral posts pushed by the server (bots, hints) | missing | `WS ephemeral_message` | | P3 | `mtl-l60f` |
+| Message priority and acknowledgement (set) | have | `POST /posts` (metadata.priority) | | | spec 071; `src/priority.rs` |
+| Burn-on-read (set) | have | `POST /posts` (type burn_on_read) | | | spec 071 |
+| Typing indicator, channel (send and show) | have | `WS user_typing` | | | spec 019; help.md "Typing indicators" |
+| Typing indicator, thread reply box | missing | `WS user_typing` with parent_id | | P3 | `mtl-8v4i` |
+| Up arrow edits the last message | have | | | | help.md "Keyboard shortcuts" |
+| Ctrl+Up/Down recalls earlier sent texts | missing | client side | | P3 | `mtl-hgep` |
+| Send with Enter or Ctrl+Enter | have | preference `send_on_ctrl_enter` | | | spec 059 |
+| Spell check in the box | missing | client side | | P3 | `mtl-3e54` |
+
+## 2. Message list
+
+| Feature | Status | Endpoint(s) | Perm | Phase | Evidence / Bead |
+|---|---|---|---|---|---|
+| Reactions: add, remove, counts, who reacted, live | have | `POST /reactions`, `DELETE /users/{u}/posts/{p}/reactions/{e}` | add_reaction, remove_reaction | | spec 013; help.md "Reactions" |
+| Quick reactions in the hover bar (three most used) | have | | | | spec 026; `src/recent.rs` |
+| Reply in a thread (right panel), live replies | have | `GET /posts/{p}/thread`, `POST /posts` (root_id) | | | spec 002; help.md "Threads" |
+| Collapsed reply threads: Threads list, follow, unfollow, unread | have | `GET /users/{u}/teams/{t}/threads`, `PUT .../threads/{id}/following` | | | spec 035; `src/threads.rs` (details in section 4) |
+| Collapsed reply threads: replies hidden from the channel list | partial | | | P3 | channel shows replies marked "Reply in a thread"; `mtl-de2` |
+| Pin and unpin | have | `POST /posts/{p}/pin`, `/unpin` | manage_public/private_channel_properties | | spec 025; `src/api.rs` |
+| Save (flag) and unsave | have | `PUT /users/{u}/preferences` (flagged_post) | | | spec 025, 066 |
+| Mark as unread | have | `POST /users/{u}/posts/{p}/set_unread` | | | spec 028; help.md "Unread messages" |
+| Copy link and copy text | have | | | | spec 030, 026 |
+| Open a permalink in the same team | have | `GET /posts/{p}`, `GET /channels/{c}/posts?before` | | | spec 030; help.md "Links to messages" |
+| Open a permalink to another team or an unjoined public channel | partial | | | P3 | notice only; `mtl-0pd` |
+| Edit history (click Edited) | missing | `GET /posts/{p}/edit_history` | | P3 | `mtl-044a` |
+| "(edited)" marker | have | | | | spec 012 |
+| Reminders (Remind me) | missing | `POST /users/{u}/posts/{p}/reminder` | | P3 | `mtl-1xm` |
+| Forward a message | missing | `POST /posts` with a permalink | create_post | P3 | `mtl-1xm` |
+| Message priority label, Acknowledge, who acknowledged | have | `POST/DELETE /users/{u}/posts/{p}/ack` | | | spec 071 |
+| Burn-on-read: reveal, countdown, burn now, author view | have | `POST /posts/{p}/reveal`, `DELETE /posts/{p}/burn` | | | spec 071 |
+| System messages: joined, left, added, removed, renamed, header, purpose | missing | posts of type `system_*` | | P2 | hidden today (help.md "Finding your way around"); `mtl-eii1` |
+| Date separators (Today, Yesterday, date) | missing | client side | | P2 | `mtl-jav0` |
+| Unread line "New messages" and Jump to latest | have | `GET /users/{u}/channels/{c}/...` (read state) | | | spec 028 |
+| Jump to a date | out | | | | not in the web app as far as the docs show; not tested |
+| Load earlier messages | have | `GET /channels/{c}/posts?before=` | read_channel | | spec 004; help.md "Earlier messages" |
+| Markdown: headings, emphasis, lists, quotes, links, rules | have | | | | spec 007, 048; `src/markdown.rs` |
+| Markdown tables and task lists | have | | | | spec 048; help.md "Message formatting" |
+| Code blocks with copy; syntax colours | partial | | | P3 | copy and fold done; colours for Rust, Python, TOML only; `mtl-5o6` |
+| LaTeX (code block `latex`, inline) | missing | client side (server flag `EnableLatex`, `EnableInlineLatex`) | | P3 | `mtl-nciv` |
+| Show more / Show less on long messages | have | | | | help.md "Message formatting" |
+| Large emoji-only messages | have | | | | spec 063; `src/jumbo.rs` |
+| Custom emoji inside message text (pictures) | partial | `GET /emoji/{id}/image` | | P4 | shown as `:name:` in text, pictures on chips; `mtl-2fh` |
+| Emoji in text from colour font, `:name:` | have | | | | spec 011, 024 |
+| `@mention` and `~channel` links, mention highlight | have | | | | spec 049; help.md "Odd links" |
+| Hashtags as links that search | missing | | | P3 | `mtl-jlwm` |
+| Images attached to a post, click to enlarge | have | `GET /files/{f}`, `/files/{f}/preview` | | | spec 010; help.md "Attachments" |
+| Pictures linked in message text (Markdown images) | partial | `GET /image?url=` | | P3 | shown as links, link-preview pictures click-to-load; `mtl-dix` |
+| Animated GIF | have | | | | help.md "Animated pictures" |
+| Video poster and playback | have | | | | spec 014; macOS only (other systems `mtl-ff4v.1`) |
+| File attachments: Save, Open | have | `GET /files/{f}` | | | spec 054 |
+| Link previews (OpenGraph cards) | have | `metadata.embeds`, `GET /image` | | | spec 036; `src/embeds.rs` |
+| YouTube card and in-place player | have | | | | spec 039, 042 (macOS) |
+| Permalink quote preview | have | `metadata.embeds` (permalink) | | | spec 036 |
+| Bot message attachments (coloured cards, buttons) | missing | `props.attachments`, `POST /posts/{p}/actions/{a}` | | P3 | `mtl-bje` |
+| BOT tag, overridden username and icon | missing | `props.override_username` | | P3 | `mtl-b9t0` |
+| Hostile text cleaning, link-target warning | have | | | | spec 049; `src/linkguard.rs` |
+| Message bar on hover (react, save, reply, more) | have | | | | spec 026 |
+| Report a post, content flagging | out | | | | enterprise (content flagging) |
+| Auto-translation | out | | | | enterprise |
+
+## 3. Channel view
+
+| Feature | Status | Endpoint(s) | Perm | Phase | Evidence / Bead |
+|---|---|---|---|---|---|
+| Header bar: name, header or purpose, buttons | partial | `GET /channels/{c}` | member | P3 | one plain line cut to the room; no Markdown, no full text, no member count button; `mtl-7cnu`; spec 038 |
+| Channel intro at the top ("Beginning of...") | missing | client side | | P3 | `mtl-60sr` |
+| Details window: type, members, add and remove | have | `GET /channels/{c}/members`, `POST/DELETE /channels/{c}/members` | manage_*_members | | spec 032; help.md "Channel details" |
+| Members list beyond 200, roles shown | partial | `GET /channels/{c}/members?page` | | P3 | cap 200, no roles; `mtl-vwq` |
+| Edit header and purpose | have | `PUT /channels/{c}/patch` | manage_*_channel_properties | | spec 032 |
+| Rename, change public/private, archive, restore | have | `PUT /channels/{c}/patch`, `PUT .../privacy`, `DELETE /channels/{c}`, `POST .../restore` | | | spec 061, 023 |
+| Convert a group message to a channel | missing | `POST /channels/{c}/convert_to_channel` | | P2 | `mtl-7c6` |
+| Notification preferences per channel | have | `PUT /channels/{c}/members/{u}/notify_props` | member | | spec 044; help.md "Notifications" |
+| Mute a channel | have | same (`mark_unread` mention) | | | spec 029 |
+| Favorite a channel | have | `POST .../categories` (favorites) | | | spec 029, 050 |
+| Pinned messages window | have | `GET /channels/{c}/pinned` | | | spec 025 |
+| Files list of the channel | have | `POST /teams/{t}/files/search` | | | spec 054; `mtl-tmu` (unverified on a real server) |
+| Channel bookmarks bar | missing | `GET/POST/PATCH/DELETE /channels/{c}/bookmarks` | add_bookmark_*_channel | P3 | `mtl-1y6` |
+| Join and leave messages (show or hide) | missing | preference `advanced_settings/join_leave` | | P2 | `mtl-eii1` (same as system messages) |
+| Channel banner | out | | | | enterprise |
+| Browse, create, join, leave channel | have | | | | see `specs/069-left-panel-parity` |
+| Calls, huddles | out | | | | plugin (Calls) |
+
+## 4. Threads view, mentions, saved, pinned, recent
+
+| Feature | Status | Endpoint(s) | Perm | Phase | Evidence / Bead |
+|---|---|---|---|---|---|
+| Threads list for the team, newest reply first | have | `GET /users/{u}/teams/{t}/threads` | | | spec 035; `src/threads.rs` |
+| Unread count pill on Threads | have | `GET /users/{u}/teams/{t}/threads?unread=true` | | | spec 035, 069 |
+| Follow, unfollow, mark all read | have | `PUT/DELETE .../threads/{id}/following`, `PUT .../threads/read` | | | spec 035 |
+| Unreads / All tabs, jump to a thread's latest reply | missing | `GET .../threads?unread=true` | | P3 | `mtl-gwq` |
+| Thread panel: reply, close, load earlier replies | have | `GET /posts/{p}/thread` | | | spec 002 |
+| Recent mentions | have | `POST /teams/{t}/posts/search` | | | spec 049, 069 (`mtl-yab0.15`) |
+| Saved messages window, filters, unsave, undo | have | `GET /users/{u}/posts/flagged` | | | spec 066, 025 |
+| Pinned messages window | have | `GET /channels/{c}/pinned` | | | spec 025 |
+| Recent searches | have | | | | spec 047 |
+| Search and its operators | have | | | | `specs/047-search-parity` |
+
+## 5. Presence and custom status
+
+| Feature | Status | Endpoint(s) | Perm | Phase | Evidence / Bead |
+|---|---|---|---|---|---|
+| Presence dots for DM partners, live | have | `POST /users/status/ids`, `WS status_change` | | | spec 020 |
+| Set own status: online, away, offline | have | `PUT /users/{u}/status` | | | spec 021 |
+| Do not disturb with duration, end time shown | have | `PUT /users/{u}/status` (dnd_end_time) | | | spec 021; help.md "Presence dots" |
+| Custom status: emoji, text, clear after | have | `PUT /users/{u}/status/custom`, `DELETE` | | | spec 051; `src/custom_status.rs` |
+| Custom status of others on their card | have | `GET /users/{u}` props | | | spec 051, 034 |
+| Custom status in sidebar rows and message headers | missing | | | P3 | `mtl-w2e` |
+| Custom status with a custom emoji or a date and time | partial | | | P3 | `mtl-w2e` |
+| Automatic Away after inactivity | missing | `WS user_update_active_status` | | P3 | `mtl-76fk` |
+| Do-not-disturb schedule | out | | | | not in the web app (durations only); not tested |
+| Out of office auto-replies | out | | | | enterprise; settings part in `specs/059-settings-parity` |
+
+## 6. Notifications
+
+| Feature | Status | Endpoint(s) | Perm | Phase | Evidence / Bead |
+|---|---|---|---|---|---|
+| Desktop notification for DMs and mentions | have | `WS posted` | | | spec 003; `src/notify.rs` |
+| Rules: keywords, first name, @channel, thread replies, levels | have | `PUT /users/{u}/patch` (notify_props) | | | spec 044, 059; help.md "Notifications" |
+| Per-channel notification level | have | `PUT /channels/{c}/members/{u}/notify_props` | | | spec 044 |
+| Sound | have | | | | `specs/059-settings-parity`; `src/notify.rs` |
+| Click opens the channel | partial | | | P4 | macOS only; `mtl-gty` |
+| Dock, taskbar, launcher and title unread badge | have | | | | spec 072; `src/launcher.rs`, `src/desktop.rs` |
+| Messages that arrived while offline notify | missing | | | P3 | `mtl-7ie` |
+| Live update of notification settings from other devices | partial | `WS preferences_changed` | | P3 | re-read at each channel refresh; `mtl-ukk` |
+| Detect blocked system notifications | partial | | | P3 | best effort hint only; `mtl-kel` |
+| Tray icon, start at login | missing | | | P3 | `mtl-dm6` |
+| Mobile push, email notifications | out | | | | not a desktop feature (server sends them) |
+
+## 7. Profile and account
+
+| Feature | Status | Endpoint(s) | Perm | Phase | Evidence / Bead |
+|---|---|---|---|---|---|
+| Profile card (from mention, author, member list, DM row, switcher) | have | `GET /users/{u}` | | | spec 034, 069; help.md "Profiles" |
+| Edit own name, nickname, position | have | `PUT /users/me/patch` | | | spec 034; help.md "Profiles" |
+| Change profile picture | missing | `POST /users/{u}/image`, `DELETE /users/{u}/image` | | P2 | `mtl-d0x` |
+| Change username or email | missing | `PUT /users/me/patch`, `PUT /users/{u}/email/verify...` | | P2 | `mtl-9t9` |
+| Change password | missing | `PUT /users/{u}/password` | | P2 | `mtl-9t9` |
+| Multi-factor setup and removal | missing | `POST /users/{u}/mfa/generate`, `/mfa` | | P2 | `mtl-9t9` |
+| Active sessions, revoke | missing | `GET /users/{u}/sessions`, `POST .../sessions/revoke` | | P2 | `mtl-9t9` |
+| Personal access tokens: create, revoke | missing | `POST /users/{u}/tokens`, `/tokens/revoke` | create_user_access_token | P2 | `mtl-9t9` |
+| Sign in with password and MFA code | have | `POST /users/login` | | | spec 005; help.md "Signing in" |
+| Sign in with a personal access token | have | | | | spec 005 |
+| Sign in through SSO in a browser (OAuth, SAML button) | missing | `GET /oauth/...` | | P3 | `mtl-sgy` |
+| Stay signed in (token in the OS keychain), sign out | have | `POST /users/logout` | | | spec 008; help.md |
+| Language, time zone, display settings | partial | `PUT /users/me/preferences` | | P3 | `specs/059-settings-parity`; time zone `mtl-vsd`, languages `mtl-sjr` |
+
+## 8. Calls
+
+| Feature | Status | Endpoint(s) | Perm | Phase | Evidence / Bead |
+|---|---|---|---|---|---|
+| Voice and video calls, screen share, huddles | out | | | | plugin (Calls) |
+| Boards, Playbooks, Copilot | out | | | | plugins |
+
+## 9. Keyboard shortcuts
+
+Web list from the product docs, not tested. matterless's list is in `docs/help.md` "Keyboard shortcuts" and Settings > Keyboard shortcuts.
+
+| Feature | Status | Endpoint(s) | Perm | Phase | Evidence / Bead |
+|---|---|---|---|---|---|
+| Quick switcher (Ctrl/Cmd+K) | have | | | | spec 018, 023 |
+| Previous and next channel (Alt+Up/Down), next unread (Alt+Shift+Up/Down) | have | | | | spec 018 |
+| Browse channels, new DM, search, saved, unread filter, teams 1 to 9 | have | | | | spec 018, 053, 069 |
+| Settings and the shortcuts list (Cmd+, and Cmd+/) | have | | | | spec 045 |
+| Edit last message (Up) | have | | | | spec 012 |
+| Recall sent texts (Ctrl+Up) | missing | | | P3 | `mtl-hgep` |
+| Escape marks the channel read | missing | `POST /channels/members/me/view` | | P2 | `mtl-l7d` |
+| Recent mentions (Ctrl+Shift+M), upload (Ctrl+U), account settings (Ctrl+Shift+A) | missing | | | P2 | `mtl-l7d` |
+| Customise shortcuts | out | | | | not in the web app |
+
+## 10. Accessibility
+
+| Feature | Status | Endpoint(s) | Perm | Phase | Evidence / Bead |
+|---|---|---|---|---|---|
+| Names for buttons, rows, avatars (screen reader tree) | have | | | | spec 055; `src/a11y.rs` |
+| New message and "Connection lost" announced | have | | | | spec 055; help.md "Accessibility" |
+| Verified with VoiceOver and other readers | partial | | | P2 | written for AccessKit, not tried with a reader; `mtl-0w0` |
+| Keyboard-only use: Tab order, Esc closes, menus | have | | | | spec 055, i6wm dialog kit `mtl-i6wm.4` for checks |
+| Focus returns to the box after a window closes | missing | | | P3 | `mtl-x2n` |
+| Contrast AA in both themes (tested) | have | | | | spec 055; help.md |
+| Text size (four steps) | have | | | | spec 055 |
+| Reduce motion (setting) | have | | | | spec 070 |
+| Follow the OS reduced-motion and text-size settings | missing | | | P4 | `mtl-q0k` |
+| Full accessibility review | partial | | | P2 | `mtl-3ax` |
+
+## 11. Themes
+
+| Feature | Status | Endpoint(s) | Perm | Phase | Evidence / Bead |
+|---|---|---|---|---|---|
+| Dark, Light, follow system | have | | | | spec 045, 059; `src/settings.rs` (`Theme`) |
+| Mattermost preset themes (Denim, Sapphire, Quartz, Indigo) and custom colours | missing | `PUT /users/me/preferences` (theme) | | P3 | `mtl-v3dq` |
+| Compact and standard message display | have | preference | | | `specs/059-settings-parity` |
+
+## 12. Teams and servers
+
+| Feature | Status | Endpoint(s) | Perm | Phase | Evidence / Bead |
+|---|---|---|---|---|---|
+| Several teams: rail, badges, switch, Cmd+1 to 9, last channel per team | have | `GET /users/me/teams`, `/teams/unread` | | | spec 053; `specs/069-left-panel-parity` |
+| Create, join, leave, invite, settings, members | have | | | | spec 053; `specs/069-left-panel-parity` |
+| Live team events | have | `WS added_to_team`, `leave_team`, `update_team` | | | spec 053 |
+| Drag to reorder teams | missing | `PUT /users/{u}/preferences` (teams_order) | | P3 | `mtl-vvrt`, `mtl-7dd` |
+| Several servers at once | missing | | | P3 | `mtl-v69` |
+
+## 13. Deep links
+
+| Feature | Status | Endpoint(s) | Perm | Phase | Evidence / Bead |
+|---|---|---|---|---|---|
+| `https://server/team/pl/{id}` and channel links open in the app | have | | | | spec 030; help.md "Links to messages" |
+| `mattermost://` links (macOS, Windows, Linux) | have | | | | spec 031, 072; `src/extlink.rs`, `src/instance.rs`; Windows and Linux written, not run |
+| `/team/messages/@user` direct-message links | missing | | | P4 | `mtl-j14` |
+| Link to another team or unjoined channel: switch or join | partial | | | P3 | `mtl-0pd`, `mtl-bnf` |
+
+## 14. File preview
+
+| Feature | Status | Endpoint(s) | Perm | Phase | Evidence / Bead |
+|---|---|---|---|---|---|
+| Picture viewer (larger view, Save) | have | | | | spec 010, 054 |
+| Next and previous picture in a post | missing | | | P3 | `mtl-w9hp` |
+| PDF, text, code and audio preview inside the app | missing | `GET /files/{f}/preview` | | P3 | `mtl-w9hp` (today: Open with the system, safe types only) |
+| Copy public link | missing | `GET /files/{f}/link` | get_public_link | P3 | `mtl-w9hp` |
+| Native save-as dialog | missing | | | P3 | `mtl-5tq` |
+| Files of a channel, search | have | `POST /teams/{t}/files/search` | | | spec 054 |
+
+## 15. Performance and offline behaviour
+
+| Feature | Status | Endpoint(s) | Perm | Phase | Evidence / Bead |
+|---|---|---|---|---|---|
+| Measured frame cost, row height cache, no repaint when idle | have | | | | README "Fast by design"; `src/perfbench.rs`, `src/rowcache.rs`; `docs/audits` |
+| Paged history, bounded memory (posts, pictures, rows) | have | | | | spec 004; help.md "Earlier messages" |
+| Reconnect with a "Connection lost" banner and resync | have | | | | spec 001; help.md "The connection banner" |
+| Reconnect back-off with jitter, 429 Retry-After | missing | | | P2 | `mtl-7m9` |
+| Live connection through a web proxy | missing | | | P2 | `mtl-227`, `mtl-xf7` |
+| Sidebar cost with thousands of channels | partial | | | P2 | measured 2.5 to 3.6 ms at 3500 rows; `mtl-n1ts` |
+| Optimistic send, Retry or Delete on a failed post; message cache for reading offline | missing | `POST /posts` (pending_post_id) | | P3 | `mtl-rlda` |
+
+## Summary
+
+Counts are rows with a status other than `out`. Score = (have + half of partial) / in scope.
+
+| Area | have | partial | missing | out | In scope | Score |
+|---|---|---|---|---|---|---|
+| 1. Message composer | 19 | 1 | 10 | 1 | 30 | 65% |
+| 2. Message list | 29 | 5 | 9 | 3 | 43 | 73% |
+| 3. Channel view | 9 | 2 | 4 | 2 | 15 | 67% |
+| 4. Threads view, mentions, saved, pinned, recent | 9 | 0 | 1 | 0 | 10 | 90% |
+| 5. Presence and custom status | 5 | 1 | 2 | 2 | 8 | 69% |
+| 6. Notifications | 5 | 3 | 2 | 1 | 10 | 65% |
+| 7. Profile and account | 5 | 1 | 7 | 0 | 13 | 42% |
+| 8. Calls | 0 | 0 | 0 | 2 | 0 | n/a |
+| 9. Keyboard shortcuts | 5 | 0 | 3 | 1 | 8 | 62% |
+| 10. Accessibility | 6 | 2 | 2 | 0 | 10 | 70% |
+| 11. Themes | 2 | 0 | 1 | 0 | 3 | 67% |
+| 12. Teams and servers | 3 | 0 | 2 | 0 | 5 | 60% |
+| 13. Deep links | 2 | 1 | 1 | 0 | 4 | 62% |
+| 14. File preview | 2 | 0 | 4 | 0 | 6 | 33% |
+| 15. Performance and offline behaviour | 3 | 1 | 3 | 0 | 7 | 50% |
+| **Total** | 104 | 17 | 51 | 12 | 172 | **65%** |
+
+**Overall: 65%** (104 have + half of 17 partial, over 172 in-scope items).
+
+**How reliable is this number?** Roughly plus or minus 10 points. The items are my own list of the web app's features from the product docs and memory, not a walk of a live web client, so a feature I forgot is not counted (the real score is probably lower), and rows are uneven in size (one row for the whole formatting bar, one each for MFA and sessions). `have` means the code and help text say so and a unit test or spec exists in most cases; none of it was run against a server or looked at on screen in this pass, and Windows and Linux were not run by hand. Items marked `out` are not counted. Several old beads are open although built, so bead status was not used as evidence. Redo the count after a walk of the web client, as was done for specs 060 and 069.
