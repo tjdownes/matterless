@@ -346,8 +346,12 @@ impl App {
         let verb = if add { "add" } else { "remove" };
         let who = clean_name(&user.username);
         let Some(d) = self.details.as_mut().filter(|d| d.id == channel && d.win == win) else {
-            if let Some(e) = error {
-                self.status = clean_to(&format!("Could not {verb} {who}: {e}"), 240);
+            let chan = self.channels.iter().find(|c| c.id == channel).map_or_else(|| "the channel".to_string(), ch_name);
+            match error {
+                Some(e) if add => self.status = crate::profile::add_note(&who, &chan, Some(&e)),
+                Some(e) => self.status = clean_to(&format!("Could not {verb} {who}: {e}"), 240),
+                None if add => self.status = crate::profile::add_note(&who, &chan, None),
+                None => {}
             }
             return;
         };
