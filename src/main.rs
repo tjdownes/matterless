@@ -3007,6 +3007,13 @@ mod tests {
         for _ in 0..3 {
             let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
                 ui.label(RichText::new("hi 😄 🎉 👍").size(32.0));
+                // a skin tone (and one inside a joined sequence) is one glyph, not a figure followed by a colour swatch
+                let width = |s: &str| ui.painter().layout_no_wrap(s.into(), egui::FontId::proportional(32.0), Color32::WHITE).size().x;
+                if std::path::Path::new("/System/Library/Fonts/Apple Color Emoji.ttc").exists() {
+                    for (toned, plain) in [("👍🏽", "👍"), ("👩🏽\u{200D}⚕\u{FE0F}", "👍")] {
+                        assert!(width(toned) < width(plain) * 1.5, "{toned}: {} against {}", width(toned), width(plain));
+                    }
+                }
             });
             for deltas in out.textures_delta.set.values() {
                 for d in deltas {

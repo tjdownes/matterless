@@ -19,7 +19,7 @@ Companion to `spec.md`; same format as `specs/069-left-panel-parity/parity-matri
 | Formatting keyboard shortcuts (Cmd+B, Cmd+I, and others) | have | | | | spec 062; help.md |
 | Emoji picker (categories, search, recent, custom) | have | `GET /emoji`, `GET /users/me/preferences` (recent_emojis) | | | spec 041, 037; `src/emoji.rs`, `src/picker.rs` |
 | Emoji autocomplete `:na` | have | | | | spec 017, 057; `src/complete.rs` |
-| Skin-tone choice for emoji | missing | `PUT /users/me/preferences` (emoji, skin_tone) | | P3 | `mtl-g8am` |
+| Skin-tone choice for emoji | have | `PUT /users/me/preferences` (emoji, emoji_skintone) | | | help.md "Emoji names"; `mtl-g8am` |
 | `@user`, `@channel`, `@all`, `@here` autocomplete | have | `POST /users/autocomplete`, `GET /users/search` | member | | spec 017, 057; help.md "Autocomplete" |
 | `~channel` autocomplete | have | `GET /teams/{t}/channels/autocomplete` | | | spec 057; `src/complete.rs` |
 | User group mentions `@group` | out | | | | enterprise (user groups) |

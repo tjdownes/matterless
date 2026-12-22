@@ -144,6 +144,9 @@ pub struct Settings {
     /// How many direct messages the sidebar lists (10, 15, 20 or 40; 0 = the server's default, 20): `sidebar_settings.limit_visible_dms_gms`.
     #[serde(deserialize_with = "lenient")]
     pub dm_limit: u8,
+    /// The skin tone of picked emoji (1 lightest to 5 darkest, 0 none): `emoji.emoji_skintone`.
+    #[serde(deserialize_with = "lenient")]
+    pub skin_tone: u8,
     /// Inverted, so that the default is on: ask GitHub about once a day whether a newer version exists (spec 072; no identity is sent).
     #[serde(deserialize_with = "lenient")]
     pub no_update_check: bool,

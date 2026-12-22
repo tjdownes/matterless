@@ -465,7 +465,7 @@ impl App {
     }
 
     /// A preference changed elsewhere (`preferences_changed`, `preference_changed`; `deleted` for `preferences_deleted`): conversations I
-    /// closed or opened on another device, and the sidebar settings. My own unconfirmed changes win.
+    /// closed or opened on another device, the sidebar settings and the emoji skin tone. My own unconfirmed changes win.
     /// Say so when a change of mine was never answered and the server's state took over.
     pub fn note_lost(&mut self, lost: usize) {
         if lost > 0 {
