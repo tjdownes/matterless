@@ -60,7 +60,7 @@ impl App {
                 ui.horizontal(|ui| {
                     ui.colored_label(pal().error, "The server did not apply burn-on-read: your last message is a normal message.");
                     if kit::danger(ui, "Delete message", true) {
-                        self.confirm_delete = Some(id);
+                        self.confirm_post = Some((id, None));
                     }
                     if kit::secondary(ui, "Dismiss", true) {
                         self.unburned = None;
@@ -97,7 +97,7 @@ impl App {
                     if !any_modal && focused && self.comp.is_none() && self.draft.is_empty() && self.attachments.is_empty() && self.editing.borrow().is_none() && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp)) {
                         // my newest message among the ones the list really shows (not join notices, not replies hidden under a loaded root)
                         let me = self.my_id();
-                        if let Some(p) = channel_posts(&self.posts).into_iter().rev().find(|p| !me.is_empty() && p.user_id == me && !p.id.is_empty() && !priority::is_burn(p)) {
+                        if let Some(p) = channel_posts(&self.posts, None).into_iter().rev().find(|p| !p.is_system() && !me.is_empty() && p.user_id == me && !p.id.is_empty() && !priority::is_burn(p)) {
                             if p.message.is_empty() {
                                 self.status = "Your last message has no text to edit.".into();
                             } else {
