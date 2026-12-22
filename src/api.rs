@@ -2240,6 +2240,9 @@ mod tests {
                     }
                 }
                 let _ = c.write_all(&reply);
+                // closing with the request body still unread resets the connection on Windows, losing the reply
+                let _ = c.shutdown(std::net::Shutdown::Write);
+                while matches!(c.read(&mut buf), Ok(1..)) {}
             }
         });
         url
