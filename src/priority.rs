@@ -52,7 +52,7 @@ impl Level {
             Level::Urgent => "urgent",
         }
     }
-    fn color(self) -> Color32 {
+    pub(crate) fn color(self) -> Color32 {
         if self == Level::Urgent { pal().error } else { pal().accent }
     }
 }
@@ -103,6 +103,9 @@ pub struct Caps {
     pub interval_min: u32,
     pub burn: bool,
     pub burn_secs: u32,
+    /// Webhooks may replace the name / picture of their posts.
+    pub override_name: bool,
+    pub override_icon: bool,
     /// Ask before @all, @channel or @here in a big channel.
     pub confirm_mentions: bool,
     /// Public file links are switched on.
@@ -124,6 +127,8 @@ impl Caps {
             interval_min: num("PersistentNotificationIntervalMinutes").clamp(1, 1440),
             burn: on("EnableBurnOnRead") && on("FeatureFlagBurnOnRead"),
             burn_secs: num("BurnOnReadDurationSeconds"),
+            override_name: on("EnablePostUsernameOverride"),
+            override_icon: on("EnablePostIconOverride"),
             confirm_mentions: on("EnableConfirmNotificationsToChannel"),
             public_link: on("EnablePublicLink"),
         }
@@ -227,6 +232,8 @@ pub struct PostProps {
     /// The old and new value of a header or purpose change.
     pub old: String,
     pub new: String,
+    /// The bot and webhook marks of the same `props` object.
+    pub bot: crate::botpost::BotProps,
 }
 
 impl PostProps {
@@ -235,7 +242,7 @@ impl PostProps {
         let about = ["username", "addedUsername", "removedUsername"].iter().filter_map(|k| props[*k].as_str()).filter(username).map(String::from).collect();
         let text = |a: &str, b: &str| props[a].as_str().or_else(|| props[b].as_str()).unwrap_or("").chars().take(600).collect();
         let (old, new) = (text("old_header", "old_purpose"), text("new_header", "new_purpose"));
-        PostProps { old, new, expire_at: clamp_ms(props["expire_at"].as_i64().unwrap_or(0)), read_ms: props["read_duration"].as_i64().unwrap_or(0).clamp(0, MAX_READ_MS), about }
+        PostProps { old, new, expire_at: clamp_ms(props["expire_at"].as_i64().unwrap_or(0)), read_ms: props["read_duration"].as_i64().unwrap_or(0).clamp(0, MAX_READ_MS), about, bot: crate::botpost::BotProps::from_json(props) }
     }
 }
 
@@ -569,13 +576,12 @@ pub fn post_labels(ui: &mut egui::Ui, p: &Post, burn: &Burn, me: &str, st: &Burn
 /// What the channel box is about to send and the sends still out. Reset with the session, except `next_id` (a send number is never reused).
 #[derive(Default)]
 pub struct SendState {
-    /// What the channel box will send with its text, and what the last send carried (put back when the send fails, so a burn-on-read
-    /// message is never quietly sent as a plain one).
+    /// What the channel box will send with its text.
     pub opts: SendOpts,
-    /// Sends not yet answered: the channel and the settings of each, by send number (so each failure restores exactly its own).
-    pub in_flight: std::collections::HashMap<u64, (String, SendOpts, std::time::Instant)>,
-    /// Settings of sends that failed, per channel: they come back when that channel's box is shown again.
-    pub parked: std::collections::HashMap<String, SendOpts>,
+    /// The settings of sends not yet answered, by send number: the answer is checked against them.
+    pub in_flight: std::collections::HashMap<u64, SendOpts>,
+    /// Messages the server has not confirmed (see `outbox`).
+    pub unsent: Vec<crate::outbox::Unsent>,
     pub next_id: u64,
 }
 

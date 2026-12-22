@@ -54,6 +54,8 @@ impl App {
     pub(crate) fn on_picture(&mut self, key: Key, picture: Option<media::Rgba>) {
         let texture = |name: String, p: media::Rgba, ctx: &egui::Context| ctx.load_texture(name, egui::ColorImage::from_rgba_unmultiplied([p.width, p.height], &p.data), egui::TextureOptions::LINEAR);
         match key {
+            // a new picture that fails to load leaves the one I have
+            Key::Avatar(id) if picture.is_none() && matches!(self.avatars.get(&id), Some(PicState::Ready(_))) => {}
             Key::Avatar(id) => {
                 let state = picture.map_or(PicState::Missing, |p| PicState::Ready(texture(format!("avatar-{id}"), p, &self.ctx)));
                 self.avatars.insert(id, state);

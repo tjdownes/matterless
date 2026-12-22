@@ -1122,7 +1122,11 @@ impl App {
             Dragged::Cat { name, .. } => name,
         };
         let layer = egui::LayerId::new(egui::Order::Tooltip, egui::Id::NULL.with("sidebar_drag"));
-        ui.ctx().layer_painter(layer).text(p + vec2(14.0, 10.0), Align2::LEFT_TOP, name, FontId::proportional(13.0), pal().text);
+        let painter = ui.ctx().layer_painter(layer);
+        let g = painter.layout_no_wrap(name.to_string(), FontId::proportional(13.0), pal().text);
+        let at = p + vec2(14.0, 10.0);
+        painter.rect_filled(egui::Rect::from_min_size(at, g.size()).expand(3.0), 4.0, pal().panel); // the name may hang over the content
+        painter.galley(at, g, pal().text);
     }
 }
 
@@ -1230,7 +1234,7 @@ impl App {
             presence: person.and_then(|u| self.presence.get(u).copied()).unwrap_or(Presence::Offline),
         });
         let blocked = self.menus_blocked();
-        let (r, hot) = crate::sidebar::sidebar_row_hot(ui, label, g, self.current.as_deref() == Some(&c.id), n > 0, m, RowFlags { muted: self.fav.muted.contains(&c.id), draft: self.current.as_deref() != Some(c.id.as_str()) && self.drafts.get(&c.id).is_some_and(|d| !d.trim().is_empty()), art, more: !blocked, drag: cat.is_some() && !blocked });
+        let (r, hot) = crate::sidebar::sidebar_row_hot(ui, label, g, self.current.as_deref() == Some(&c.id), n > 0, m, RowFlags { muted: self.fav.muted.contains(&c.id), draft: self.current.as_deref() != Some(c.id.as_str()) && (self.drafts.get(&c.id).is_some_and(|d| !d.trim().is_empty()) || self.has_failed(&c.id)), art, more: !blocked, drag: cat.is_some() && !blocked });
         if let Some(u) = person
             && ui.is_rect_visible(r.rect)
         {

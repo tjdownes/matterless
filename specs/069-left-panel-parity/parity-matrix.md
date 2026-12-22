@@ -154,12 +154,12 @@ Seen: Set custom status; Online (tick), Away, Do not disturb (submenu, "Disables
 | Shortcut | Does | Status |
 |---|---|---|
 | Cmd+K | Find channels | have |
-| Cmd+Shift+K | Open the Direct Messages dialog (tooltip on the DM "+") | missing, `.2`/`.13` |
+| Cmd+Shift+K | Open the Direct Messages dialog (tooltip on the DM "+") | have |
 | Cmd+Shift+L | Browse channels | have |
 | Cmd+Shift+U | Filter by unread (tooltip on the filter icon) | built in feat/unread-filter (`.9`; the rest of `.13` is open) |
 | Alt+Up / Alt+Down | previous / next channel | have |
 | Alt+Shift+Up / Down | previous / next unread channel | have |
-| Cmd+Shift+A (settings in older versions), Cmd+Shift+M (recent mentions), Cmd+Shift+E (emoji picker), Cmd+/ (shortcut list) | docs, not verified on this server | partial: Cmd+/ and Cmd+, exist; decide in `.13` |
+| Cmd+Shift+A (settings in older versions), Cmd+Shift+M (recent mentions), Cmd+Shift+E (emoji picker), Cmd+/ (shortcut list) | docs, not verified on this server | have (`mtl-l7d`) |
 | Cmd+1..9 | switch team | have |
 
 ## 11. Counts and states worth copying

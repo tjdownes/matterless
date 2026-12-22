@@ -121,8 +121,12 @@ impl App {
             if files.is_empty() && self.try_command(&channel, &root, &msg) {
                 // sent as a command, not as a post
             } else {
-                self.cmd(Cmd::Send { channel, root, msg, files, opts: Default::default(), send_id: 0 });
+                self.post_message(channel, root, msg, files, Default::default());
             }
+        }
+        if let Some(act) = fa.unsent.take() {
+            self.apply_unsent(act);
+            ui.ctx().request_repaint();
         }
         for id in std::mem::take(&mut fa.ask) {
             self.lookup(&id);

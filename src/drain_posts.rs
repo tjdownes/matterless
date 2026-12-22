@@ -7,7 +7,8 @@ use super::*;
 
 impl App {
     pub(crate) fn on_post_sent(&mut self, p: Post, send_id: u64) {
-        if let Some((_, o, _)) = self.send.in_flight.remove(&send_id)
+        self.send.unsent.retain(|u| u.send_id != send_id);
+        if let Some(o) = self.send.in_flight.remove(&send_id)
             && let Some(warn) = priority::unapplied(&o, &p)
         {
             self.status = warn;
