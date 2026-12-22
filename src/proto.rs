@@ -336,8 +336,9 @@ pub(crate) enum Evt {
     Restored { team: String, id: String, win: u64, result: Result<Channel, String> },
     /// The channel list is out of date; the user and team it names, if any (ignored when it names another user or team).
     ChannelsStale(Option<String>, Option<String>),
-    /// An add (`true`) or remove of a channel member ended: `error` is the server's reason when it was refused.
+    /// An add, remove or admin change of a channel member ended: `error` is the server's reason when it was refused.
     MemberDone { channel: String, win: u64, user: Me, act: crate::details::MemberAct, error: Option<String> },
+    /// A group message was (or could not be) turned into a channel of `team`.
     GroupConverted { id: String, win: u64, team: String, result: Result<Channel, String> },
     Dm(Channel),
     /// A profile card's answer (user id, the user or the server's reason).

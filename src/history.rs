@@ -17,6 +17,8 @@ const RIGHTS_FRESH: f64 = 300.0;
 /// What I may do with other people's messages in one channel, and with the channel itself (`details`).
 #[derive(Clone, Copy, Default, PartialEq, Debug)]
 pub struct Rights {
+    /// An answer arrived (false while asking, or when it failed).
+    pub known: bool,
     pub edit: bool,
     pub delete: bool,
     pub rename_public: bool,
@@ -30,6 +32,7 @@ pub struct Rights {
 fn rights_of(roles: &Value) -> Rights {
     let has = |want: &str| roles.as_array().into_iter().flatten().any(|r| r["permissions"].as_array().is_some_and(|p| p.iter().any(|x| x.as_str() == Some(want))));
     Rights {
+        known: true,
         edit: has("edit_others_posts"),
         delete: has("delete_others_posts"),
         rename_public: has("manage_public_channel_properties"),
@@ -194,10 +197,10 @@ mod tests {
     #[test]
     fn rights_come_from_any_of_my_roles_and_nothing_odd() {
         let r = rights_of(&json!([{"permissions": ["create_post"]}, {"permissions": [5, "delete_others_posts"]}]));
-        assert_eq!(r, Rights { delete: true, ..Default::default() });
-        assert_eq!(rights_of(&json!([{"permissions": ["edit_others_posts"]}])), Rights { edit: true, ..Default::default() });
+        assert_eq!(r, Rights { known: true, delete: true, ..Default::default() });
+        assert_eq!(rights_of(&json!([{"permissions": ["edit_others_posts"]}])), Rights { known: true, edit: true, ..Default::default() });
         for odd in [json!(null), json!("edit_others_posts"), json!([{"permissions": "edit_others_posts"}, 1])] {
-            assert_eq!(rights_of(&odd), Rights::default());
+            assert_eq!(rights_of(&odd), Rights { known: true, ..Default::default() });
         }
     }
 

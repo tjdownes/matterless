@@ -9,7 +9,7 @@
 In the Details window of a public or private channel: display name and web name boxes. **Rename...** is on only when something changed and both names pass the server's rules (display 2 to 64 characters; web name 2 to 64 of `a-z 0-9 _ -`, starting and ending with a letter or digit). A confirmation names the old and new names (and warns that a new web name breaks old links). Only changed fields are sent (`PUT /channels/{id}/patch`). A refusal is shown in the window.
 
 ### User Story 2 - Public or private (P1)
-**Make private...** / **Make public...** (not for town square) confirms, then `PUT /channels/{id}/privacy`. Rename and privacy are offered only when my roles in the channel allow them. The sidebar copy of the channel is updated and the list is refetched.
+**Make private...** / **Make public...** (not for town square) confirms, then `PUT /channels/{id}/privacy`. Rename and privacy are offered when my roles in the channel allow them, or are unknown. The sidebar copy of the channel is updated and the list is refetched.
 
 ### User Story 3 - Archived channels (P1)
 An **Archived channels** tab in the browser (`GET /teams/{id}/channels/deleted`, first 200) with **Restore...** and a confirmation (`POST /channels/{id}/restore`). The restored channel is not opened; the list is refetched and a status line says so.

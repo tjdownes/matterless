@@ -174,8 +174,15 @@ enum Manage {
     Rename(serde_json::Value, String),
     /// Make the channel private (`true`) or public.
     Convert(bool),
-    /// Turn the group message into a channel (the confirmation text; the choices are in `Details::group`).
-    Group(String),
+    /// Turn the group message into a channel: exactly what the confirmation names, whatever is typed or picked after it was shown.
+    Group { team: String, name: String, display: String, text: String },
+}
+
+/// The conversion to confirm, taken from the form as it is now.
+fn group_manage(g: &GroupForm, team: &(String, String)) -> Manage {
+    let (name, display) = (g.url.trim().to_string(), g.name.trim().to_string());
+    let text = format!("Convert this group message into the private channel # {display} (web name {name}) in the team {}? This cannot be undone. Everyone in it stays a member, and people added later can read the whole history.", team.1);
+    Manage::Group { team: team.0.clone(), name, display, text }
 }
 
 /// The "turn this group message into a channel" form.
@@ -271,7 +278,7 @@ impl App {
     pub(crate) fn demo_details(&mut self, users: Vec<Me>) {
         let Some(d) = self.details.as_mut() else { return };
         let ids: Vec<String> = users.iter().map(|u| u.id.clone()).collect();
-        self.history.rights.insert(d.id.clone(), (self.now, crate::history::Rights { rename_public: true, to_private: true, member_roles: true, ..Default::default() }));
+        self.history.rights.insert(d.id.clone(), (self.now, crate::history::Rights { known: true, rename_public: true, to_private: true, member_roles: true, ..Default::default() }));
         d.roster = Some(Ok(Roster::new(&ids, users, 0, MEMBERS_MAX)));
         (d.header, d.purpose, d.edit_ready) = ("Sprint 42 board: https://example.com/board".into(), "Where engineering talks".into(), true);
     }
@@ -406,6 +413,7 @@ impl App {
         let shown = self.details.as_ref().is_some_and(|d| d.id == id && d.win == win);
         let ch = match result {
             Err(e) => {
+                self.converting.remove(&id);
                 let e = clean_to(&format!("Could not convert the group message: {e}"), 240);
                 match self.details.as_mut().filter(|_| shown) {
                     Some(d) => (d.saving, d.manage_note) = (false, Err(e)),
@@ -416,6 +424,7 @@ impl App {
             }
             Ok(ch) => ch,
         };
+        self.converting.insert(id.clone(), true);
         self.apply_channel(&ch);
         self.history.rights.remove(&id); // they were asked for a group message, without a team
         if shown {
@@ -492,10 +501,11 @@ impl App {
         let Some(ch) = self.channels.iter().find(|c| c.id == d.id).cloned() else { return }; // the channel is gone (archived, left): close
         let (me, now) = (self.my_id().to_string(), self.now);
         let editable = ch.kind == "O" || ch.kind == "P";
-        // what my roles allow here (nothing until the answer arrives, like the web client)
+        // what my roles allow here
         let rights = self.history.rights.get(&d.id).map_or_else(Default::default, |(_, r)| *r);
-        let may_rename = if ch.kind == "P" { rights.rename_private } else { rights.rename_public };
-        let may_convert = ch.name != "town-square" && if ch.kind == "P" { rights.to_public } else { rights.to_private };
+        // rename and type: unknown roles (not answered, or the request failed) count as allowed, the server decides; admin roles need a yes
+        let may_rename = !rights.known || if ch.kind == "P" { rights.rename_private } else { rights.rename_public };
+        let may_convert = ch.name != "town-square" && (!rights.known || if ch.kind == "P" { rights.to_public } else { rights.to_private });
         let may_group = ch.kind == "G" && self.may_create_channel(true);
         let title = format!("{} {}", if ch.kind == "D" { "@" } else { "#" }, clean_name(&self.label(&ch)));
         let q = d.add_q.trim().to_string();
@@ -633,7 +643,7 @@ impl App {
                             }
                             let problem = crate::channels::check_display_name(&g.name).err().or_else(|| crate::channels::url_problem(&g.url, &[]));
                             if crate::kit::secondary(ui, "Convert to channel…", problem.is_none() && !d.saving) {
-                                ask_manage = Some(Manage::Group(format!("Convert this group message into the private channel # {} in the team {}? This cannot be undone. Everyone in it stays a member, and people added later can read the whole history.", g.name.trim(), teams[g.team].1)));
+                                ask_manage = Some(group_manage(g, &teams[g.team]));
                             }
                             if let Some(e) = problem.filter(|_| !g.name.is_empty() || !g.url.is_empty()) {
                                 ui.label(RichText::new(e).size(crate::kit::CAPTION).color(pal().error));
@@ -679,7 +689,7 @@ impl App {
                 if let Some(m) = &d.manage {
                     let (text, label) = match m {
                         Manage::Rename(_, t) => (t.clone(), "Rename channel"),
-                        Manage::Group(t) => (t.clone(), "Convert to channel"),
+                        Manage::Group { text, .. } => (text.clone(), "Convert to channel"),
                         Manage::Convert(true) => (format!("Make {} private? It leaves the channel browser and only people in it can find it. Members stay members.", ch_name(&ch)), "Make private"),
                         Manage::Convert(false) => (format!("Make {} public? Anyone on the team can then find it, join it and read its history.", ch_name(&ch)), "Make public"),
                     };
@@ -737,16 +747,9 @@ impl App {
                     self.cmd(Cmd::Patch { id: d.id.clone(), win: d.win, body });
                 }
                 Manage::Convert(private) => self.cmd(Cmd::Privacy { id: d.id.clone(), win: d.win, private }),
-                Manage::Group(_) => {
-                    if let Some(Ok(teams)) = &d.group.teams
-                        && let Some((team, _)) = teams.get(d.group.team)
-                    {
-                        // should the change be announced before the answer, a list without it must not drop the unsent text
-                        self.server_chans.retain(|i| i != &d.id);
-                        self.cmd(Cmd::ConvertGroup { id: d.id.clone(), win: d.win, team: team.clone(), name: d.group.url.trim().into(), display: d.group.name.trim().into() });
-                    } else {
-                        d.saving = false;
-                    }
+                Manage::Group { team, name, display, .. } => {
+                    self.converting.insert(d.id.clone(), false);
+                    self.cmd(Cmd::ConvertGroup { id: d.id.clone(), win: d.win, team, name, display });
                 }
             }
         }
@@ -877,6 +880,37 @@ mod tests {
         app.on_group_converted("g1".into(), 1, "other-team".into(), Ok(Channel { kind: "P".into(), ..group }));
         assert!(!app.channels.iter().any(|c| c.id == "g1"));
         assert_eq!(app.drafts.get("g1").map(String::as_str), Some("unsent"));
+    }
+
+    #[test]
+    fn the_confirmed_conversion_is_not_changed_by_later_typing() {
+        let mut g = GroupForm { name: " Plans ".into(), url: "plans".into(), ..Default::default() };
+        let m = group_manage(&g, &("t1".into(), "One".into()));
+        (g.name, g.url, g.team) = ("Other".into(), "other".into(), 1);
+        let Manage::Group { team, name, display, text } = m else { panic!("not a group conversion") };
+        assert_eq!((team.as_str(), name.as_str(), display.as_str()), ("t1", "plans", "Plans"));
+        assert!(text.contains("# Plans (web name plans) in the team One?"));
+    }
+
+    #[test]
+    fn a_list_refresh_during_a_conversion_keeps_the_group_and_its_draft() {
+        let mut app = App::new(egui::Context::default(), Default::default(), Some(crate::demo::Run::for_scene("main")));
+        (app.me, app.channels, app.logged_in) = (Some(crate::demo::me()), crate::demo::channels(), true);
+        let group: Channel = serde_json::from_value(serde_json::json!({"id": "g1", "display_name": "a, b", "name": "x", "type": "G"})).unwrap();
+        let rest = app.channels.clone();
+        let with: Vec<Channel> = rest.iter().cloned().chain([group.clone()]).collect();
+        app.drafts.insert("g1".into(), "unsent".into());
+        app.converting.insert("g1".into(), false);
+        app.on_channels(with.clone()); // an older answer
+        app.on_channels(rest.clone()); // the server has moved it
+        assert!(app.channels.iter().any(|c| c.id == "g1"), "kept while the request runs");
+        app.on_group_converted("g1".into(), 1, "other-team".into(), Ok(Channel { kind: "P".into(), ..group.clone() }));
+        app.on_channels(with); // a late answer from before the conversion
+        app.on_channels(rest);
+        assert!(!app.channels.iter().any(|c| c.id == "g1"));
+        assert_eq!(app.drafts.get("g1").map(String::as_str), Some("unsent"));
+        app.on_channels(vec![Channel { kind: "P".into(), ..group }]); // its new team lists it
+        assert!(app.converting.is_empty());
     }
 
     #[test]
