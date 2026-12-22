@@ -152,6 +152,8 @@ pub(crate) enum Cmd {
     /// Change a channel's header and/or purpose (the patch body).
     Patch { id: String, win: u64, body: serde_json::Value },
     Privacy { id: String, win: u64, private: bool },
+    ConvertGroup { id: String, win: u64, team: String, name: String, display: String },
+    MemberRole { channel: String, win: u64, user: Me, admin: bool },
     ArchivedChannels { team: String, seq: u64 },
     Restore { team: String, id: String, win: u64 },
     AddMember { channel: String, win: u64, user: Me },
@@ -335,7 +337,8 @@ pub(crate) enum Evt {
     /// The channel list is out of date; the user and team it names, if any (ignored when it names another user or team).
     ChannelsStale(Option<String>, Option<String>),
     /// An add (`true`) or remove of a channel member ended: `error` is the server's reason when it was refused.
-    MemberDone { channel: String, win: u64, user: Me, add: bool, error: Option<String> },
+    MemberDone { channel: String, win: u64, user: Me, act: crate::details::MemberAct, error: Option<String> },
+    GroupConverted { id: String, win: u64, team: String, result: Result<Channel, String> },
     Dm(Channel),
     /// A profile card's answer (user id, the user or the server's reason).
     Profile { id: String, result: Result<Me, String> },

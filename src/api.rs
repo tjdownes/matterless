@@ -124,6 +124,9 @@ pub struct Channel {
     pub delete_at: i64,
 }
 
+/// A channel member as the list shows them: user id, channel admin, guest.
+pub type ChannelRole = (String, bool, bool);
+
 #[derive(Deserialize, Clone, Debug)]
 pub struct Member {
     pub channel_id: String,
@@ -1228,11 +1231,11 @@ impl Client {
         Ok(serde_json::from_value(self.call("GET", &format!("/channels/{}", safe_id(id)?), None)?)?)
     }
 
-    /// The user ids of a channel's members (the first `per_page`), and how many members it has in all (0 when the server does not say).
-    pub fn channel_members(&self, id: &str, per_page: usize) -> R<(Vec<String>, i64)> {
+    /// A channel's members (the first `per_page`: user id, channel admin, guest) and how many it has in all (0 when the server does not say).
+    pub fn channel_members(&self, id: &str, per_page: usize) -> R<(Vec<ChannelRole>, i64)> {
         let id = safe_id(id)?;
         let v = self.call("GET", &format!("/channels/{}/members?page=0&per_page={per_page}", safe_id(id)?), None)?;
-        let ids = v.as_array().into_iter().flatten().filter_map(|m| m["user_id"].as_str().map(String::from)).collect();
+        let ids = v.as_array().into_iter().flatten().filter_map(|m| m["user_id"].as_str().map(|u| (u.to_string(), m["scheme_admin"] == true, m["scheme_guest"] == true))).collect();
         let count = self.call("GET", &format!("/channels/{}/stats", safe_id(id)?), None).ok().and_then(|s| s["member_count"].as_i64()).unwrap_or(0);
         Ok((ids, count))
     }
@@ -1274,6 +1277,24 @@ impl Client {
     pub fn remove_channel_member(&self, channel: &str, user: &str) -> R<()> {
         self.call("DELETE", &format!("/channels/{}/members/{}", safe_id(channel)?, safe_id(user)?), None)?;
         Ok(())
+    }
+
+    pub fn set_channel_admin(&self, channel: &str, user: &str, admin: bool) -> R<()> {
+        let path = format!("/channels/{}/members/{}/schemeRoles", safe_id(channel)?, safe_id(user)?);
+        self.call("PUT", &path, Some(json!({"scheme_admin": admin, "scheme_user": true})))?;
+        Ok(())
+    }
+
+    /// The teams every member of a group message belongs to (where it can become a channel). Guests are refused (403).
+    pub fn common_teams(&self, channel: &str) -> R<Value> {
+        self.get(&format!("/channels/{}/common_teams", safe_id(channel)?))
+    }
+
+    /// Turn a group message into a private channel of `team`.
+    pub fn convert_group(&self, id: &str, team: &str, name: &str, display: &str) -> R<Channel> {
+        let id = safe_id(id)?;
+        let body = json!({"channel_id": id, "team_id": safe_id(team)?, "name": name, "display_name": display});
+        Ok(serde_json::from_value(self.call("POST", &format!("/channels/{id}/convert_to_channel"), Some(body))?)?)
     }
 
     pub fn users_by_ids(&self, ids: &[String]) -> R<Vec<Me>> {

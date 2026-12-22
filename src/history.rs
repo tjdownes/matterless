@@ -14,17 +14,30 @@ const TEXT_MAX: usize = 16_383;
 /// My rights in a channel are asked again when it is opened this long after the last time.
 const RIGHTS_FRESH: f64 = 300.0;
 
-/// What I may do with other people's messages in one channel.
+/// What I may do with other people's messages in one channel, and with the channel itself (`details`).
 #[derive(Clone, Copy, Default, PartialEq, Debug)]
 pub struct Rights {
     pub edit: bool,
     pub delete: bool,
+    pub rename_public: bool,
+    pub rename_private: bool,
+    pub to_private: bool,
+    pub to_public: bool,
+    pub member_roles: bool,
 }
 
 /// From the answer of `POST /roles/names`.
 fn rights_of(roles: &Value) -> Rights {
     let has = |want: &str| roles.as_array().into_iter().flatten().any(|r| r["permissions"].as_array().is_some_and(|p| p.iter().any(|x| x.as_str() == Some(want))));
-    Rights { edit: has("edit_others_posts"), delete: has("delete_others_posts") }
+    Rights {
+        edit: has("edit_others_posts"),
+        delete: has("delete_others_posts"),
+        rename_public: has("manage_public_channel_properties"),
+        rename_private: has("manage_private_channel_properties"),
+        to_private: has("convert_public_channel_to_private"),
+        to_public: has("convert_private_channel_to_public"),
+        member_roles: has("manage_channel_roles"),
+    }
 }
 
 /// My system, team and channel roles together, as the server adds them up. Runs on a worker thread.
@@ -181,8 +194,8 @@ mod tests {
     #[test]
     fn rights_come_from_any_of_my_roles_and_nothing_odd() {
         let r = rights_of(&json!([{"permissions": ["create_post"]}, {"permissions": [5, "delete_others_posts"]}]));
-        assert_eq!(r, Rights { edit: false, delete: true });
-        assert_eq!(rights_of(&json!([{"permissions": ["edit_others_posts"]}])), Rights { edit: true, delete: false });
+        assert_eq!(r, Rights { delete: true, ..Default::default() });
+        assert_eq!(rights_of(&json!([{"permissions": ["edit_others_posts"]}])), Rights { edit: true, ..Default::default() });
         for odd in [json!(null), json!("edit_others_posts"), json!([{"permissions": "edit_others_posts"}, 1])] {
             assert_eq!(rights_of(&odd), Rights::default());
         }
@@ -194,7 +207,7 @@ mod tests {
         (app.me, app.channels) = (Some(crate::demo::me()), crate::demo::channels());
         let (me, id) = (app.my_id().to_string(), app.channels[0].id.clone());
         app.load_rights_for(&id);
-        let yes = Rights { edit: true, delete: true };
+        let yes = Rights { edit: true, delete: true, ..Default::default() };
         app.on_rights("someone-else".into(), id.clone(), Ok(yes));
         assert_eq!(app.history.rights[&id].1, Rights::default(), "an answer for another account is dropped");
         app.on_rights(me.clone(), id.clone(), Ok(yes));
