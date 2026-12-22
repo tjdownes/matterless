@@ -19,11 +19,11 @@ Companion to `spec.md`; same format as `specs/069-left-panel-parity/parity-matri
 | Formatting keyboard shortcuts (Cmd+B, Cmd+I, and others) | have | | | | spec 062; help.md |
 | Emoji picker (categories, search, recent, custom) | have | `GET /emoji`, `GET /users/me/preferences` (recent_emojis) | | | spec 041, 037; `src/emoji.rs`, `src/picker.rs` |
 | Emoji autocomplete `:na` | have | | | | spec 017, 057; `src/complete.rs` |
-| Skin-tone choice for emoji | missing | `PUT /users/me/preferences` (emoji, skin_tone) | | P3 | `mtl-g8am` |
+| Skin-tone choice for emoji | have | `PUT /users/me/preferences` (emoji, emoji_skintone) | | | help.md "Emoji names"; `mtl-g8am` |
 | `@user`, `@channel`, `@all`, `@here` autocomplete | have | `POST /users/autocomplete`, `GET /users/search` | member | | spec 017, 057; help.md "Autocomplete" |
 | `~channel` autocomplete | have | `GET /teams/{t}/channels/autocomplete` | | | spec 057; `src/complete.rs` |
 | User group mentions `@group` | out | | | | enterprise (user groups) |
-| Confirm before @all/@channel in a big channel | missing | `GET /channels/{c}/stats` | | P3 | `mtl-8x9x` |
+| Confirm before @all/@channel/@here in a big channel | have | `GET /channels/{c}/stats` | member | | help.md "Before notifying a whole channel"; `mtl-8x9x` |
 | Slash commands: list, autocomplete, run, ephemeral answer | have | `GET /teams/{t}/commands`, `POST /commands/execute` | | | spec 033; `src/commands.rs` |
 | Slash commands that open a dialog (integrations) | missing | `POST /actions/dialogs/submit`, `WS open_dialog` | | P3 | `mtl-511m` |
 | Scheduled posts (schedule, list, edit, delete, send now) | missing | `POST /posts/schedule`, `GET /posts/scheduled/team/{t}`, `PUT/DELETE /posts/schedule/{id}` | create_post | P2 | `mtl-9zd` |
@@ -34,13 +34,13 @@ Companion to `spec.md`; same format as `specs/069-left-panel-parity/parity-matri
 | Paste files copied in Finder (macOS) | partial | | | P2 | works per spec 064; open bug `mtl-70m` |
 | Edit own message (Up in empty box, menu, Esc cancels) | have | `PUT /posts/{p}/patch` | edit_post | | spec 012; help.md |
 | Delete own message (confirm) | have | `DELETE /posts/{p}` | delete_post | | spec 012 |
-| Edit or delete other people's messages | missing | same, with `*_others_posts` | edit_others_posts, delete_others_posts | P3 | `mtl-fo2h` |
+| Edit or delete other people's messages | have | same, with `*_others_posts` | edit_others_posts, delete_others_posts | P3 | `mtl-fo2h` |
 | Ephemeral answer to a slash command | have | `POST /commands/execute` (response_type ephemeral) | | | `src/commands.rs`; help.md "Slash commands" |
 | Ephemeral posts pushed by the server (bots, hints) | missing | `WS ephemeral_message` | | P3 | `mtl-l60f` |
 | Message priority and acknowledgement (set) | have | `POST /posts` (metadata.priority) | | | spec 071; `src/priority.rs` |
 | Burn-on-read (set) | have | `POST /posts` (type burn_on_read) | | | spec 071 |
 | Typing indicator, channel (send and show) | have | `WS user_typing` | | | spec 019; help.md "Typing indicators" |
-| Typing indicator, thread reply box | missing | `WS user_typing` with parent_id | | P3 | `mtl-8v4i` |
+| Typing indicator, thread reply box | have | `WS user_typing` with parent_id | | | help.md "Typing indicators"; `mtl-8v4i` |
 | Up arrow edits the last message | have | | | | help.md "Keyboard shortcuts" |
 | Ctrl+Up/Down recalls earlier sent texts | missing | client side | | P3 | `mtl-hgep` |
 | Send with Enter or Ctrl+Enter | have | preference `send_on_ctrl_enter` | | | spec 059 |
@@ -61,14 +61,14 @@ Companion to `spec.md`; same format as `specs/069-left-panel-parity/parity-matri
 | Copy link and copy text | have | | | | spec 030, 026 |
 | Open a permalink in the same team | have | `GET /posts/{p}`, `GET /channels/{c}/posts?before` | | | spec 030; help.md "Links to messages" |
 | Open a permalink to another team or an unjoined public channel | partial | | | P3 | notice only; `mtl-0pd` |
-| Edit history (click Edited) | missing | `GET /posts/{p}/edit_history` | | P3 | `mtl-044a` |
+| Edit history (click Edited) | have | `GET /posts/{p}/edit_history` | | P3 | `mtl-044a` |
 | "(edited)" marker | have | | | | spec 012 |
 | Reminders (Remind me) | missing | `POST /users/{u}/posts/{p}/reminder` | | P3 | `mtl-1xm` |
 | Forward a message | missing | `POST /posts` with a permalink | create_post | P3 | `mtl-1xm` |
 | Message priority label, Acknowledge, who acknowledged | have | `POST/DELETE /users/{u}/posts/{p}/ack` | | | spec 071 |
 | Burn-on-read: reveal, countdown, burn now, author view | have | `POST /posts/{p}/reveal`, `DELETE /posts/{p}/burn` | | | spec 071 |
-| System messages: joined, left, added, removed, renamed, header, purpose | missing | posts of type `system_*` | | P2 | hidden today (help.md "Finding your way around"); `mtl-eii1` |
-| Date separators (Today, Yesterday, date) | missing | client side | | P2 | `mtl-jav0` |
+| System messages: joined, left, added, removed, renamed, header, purpose | have | posts of type `system_*` | | | help.md "Finding your way around"; `src/post_view.rs` (`draw_notice`); the server's text as one line, not combined ("A and B joined") |
+| Date separators (Today, Yesterday, date) | have | client side | | | help.md "Finding your way around"; `settings::day_label`; channel list only (not the thread panel) |
 | Unread line "New messages" and Jump to latest | have | `GET /users/{u}/channels/{c}/...` (read state) | | | spec 028 |
 | Jump to a date | out | | | | not in the web app as far as the docs show; not tested |
 | Load earlier messages | have | `GET /channels/{c}/posts?before=` | read_channel | | spec 004; help.md "Earlier messages" |
@@ -101,8 +101,8 @@ Companion to `spec.md`; same format as `specs/069-left-panel-parity/parity-matri
 
 | Feature | Status | Endpoint(s) | Perm | Phase | Evidence / Bead |
 |---|---|---|---|---|---|
-| Header bar: name, header or purpose, buttons | partial | `GET /channels/{c}` | member | P3 | one plain line cut to the room; no Markdown, no full text, no member count button; `mtl-7cnu`; spec 038 |
-| Channel intro at the top ("Beginning of...") | missing | client side | | P3 | `mtl-60sr` |
+| Header bar: name, header or purpose, buttons | have | `GET /channels/{c}`, `GET /channels/{c}/stats` | member | | Markdown popup, member count button; spec 038; help.md "Channel details" |
+| Channel intro at the top ("Beginning of...") | have | client side | | | header, purpose, Add people; help.md "Channel details" |
 | Details window: type, members, add and remove | have | `GET /channels/{c}/members`, `POST/DELETE /channels/{c}/members` | manage_*_members | | spec 032; help.md "Channel details" |
 | Members list beyond 200, roles shown | partial | `GET /channels/{c}/members?page` | | P3 | cap 200, no roles; `mtl-vwq` |
 | Edit header and purpose | have | `PUT /channels/{c}/patch` | manage_*_channel_properties | | spec 032 |
@@ -114,7 +114,7 @@ Companion to `spec.md`; same format as `specs/069-left-panel-parity/parity-matri
 | Pinned messages window | have | `GET /channels/{c}/pinned` | | | spec 025 |
 | Files list of the channel | have | `POST /teams/{t}/files/search` | | | spec 054; `mtl-tmu` (unverified on a real server) |
 | Channel bookmarks bar | missing | `GET/POST/PATCH/DELETE /channels/{c}/bookmarks` | add_bookmark_*_channel | P3 | `mtl-1y6` |
-| Join and leave messages (show or hide) | missing | preference `advanced_settings/join_leave` | | P2 | `mtl-eii1` (same as system messages) |
+| Join and leave messages (show or hide) | have | preference `advanced_settings/join_leave` | | | Settings, Display; `src/serverprefs.rs` |
 | Channel banner | out | | | | enterprise |
 | Browse, create, join, leave channel | have | | | | see `specs/069-left-panel-parity` |
 | Calls, huddles | out | | | | plugin (Calls) |
@@ -277,7 +277,7 @@ Counts are rows with a status other than `out`. Score = (have + half of partial)
 
 | Area | have | partial | missing | out | In scope | Score |
 |---|---|---|---|---|---|---|
-| 1. Message composer | 19 | 1 | 10 | 1 | 30 | 65% |
+| 1. Message composer | 21 | 1 | 8 | 1 | 30 | 72% |
 | 2. Message list | 29 | 5 | 9 | 3 | 43 | 73% |
 | 3. Channel view | 9 | 2 | 4 | 2 | 15 | 67% |
 | 4. Threads view, mentions, saved, pinned, recent | 9 | 0 | 1 | 0 | 10 | 90% |
@@ -292,8 +292,8 @@ Counts are rows with a status other than `out`. Score = (have + half of partial)
 | 13. Deep links | 2 | 1 | 1 | 0 | 4 | 62% |
 | 14. File preview | 2 | 0 | 4 | 0 | 6 | 33% |
 | 15. Performance and offline behaviour | 3 | 1 | 3 | 0 | 7 | 50% |
-| **Total** | 104 | 17 | 51 | 12 | 172 | **65%** |
+| **Total** | 106 | 17 | 49 | 12 | 172 | **67%** |
 
-**Overall: 65%** (104 have + half of 17 partial, over 172 in-scope items).
+**Overall: 67%** (106 have + half of 17 partial, over 172 in-scope items).
 
 **How reliable is this number?** Roughly plus or minus 10 points. The items are my own list of the web app's features from the product docs and memory, not a walk of a live web client, so a feature I forgot is not counted (the real score is probably lower), and rows are uneven in size (one row for the whole formatting bar, one each for MFA and sessions). `have` means the code and help text say so and a unit test or spec exists in most cases; none of it was run against a server or looked at on screen in this pass, and Windows and Linux were not run by hand. Items marked `out` are not counted. Several old beads are open although built, so bead status was not used as evidence. Redo the count after a walk of the web client, as was done for specs 060 and 069.

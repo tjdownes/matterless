@@ -5,7 +5,35 @@
 
 use super::*;
 
+/// A row that is always there (empty when nobody types), so the list above does not jump when someone starts or stops.
+pub(crate) fn typing_row(ui: &mut egui::Ui, text: &str) {
+    ui.add(egui::Label::new(RichText::new(if text.is_empty() { " " } else { text }).size(12.0).color(pal().faint)).truncate());
+    if !text.is_empty() {
+        ui.ctx().request_repaint_after(std::time::Duration::from_secs(1)); // so the line goes away by itself
+    }
+}
+
 impl App {
+    /// "x is typing…" for a `typing_scope` ("" when nobody is).
+    pub(crate) fn typing_text(&self, scope: Option<&str>) -> String {
+        let who: Vec<String> = scope.and_then(|s| self.typing.get(s)).map_or_else(Vec::new, |list| list.iter().filter(|(_, t)| self.now - t < TYPING_SHOWN).map(|(u, _)| self.names.get(u).map_or_else(|| "Someone".to_string(), |n| clean_name(n))).collect());
+        typing_line(&who.iter().map(String::as_str).collect::<Vec<_>>())
+    }
+
+    /// Tell the others I am typing, at most every 4 seconds per box.
+    pub(crate) fn say_typing(&mut self, channel: String, root: String) {
+        let scope = typing_scope(&channel, &root);
+        if self.typing_sent.0 != scope || self.now - self.typing_sent.1 > 4.0 {
+            self.typing_sent = (scope, self.now);
+            self.cmd(Cmd::Typing(channel, root));
+        }
+    }
+
+    /// Does `msg` in this channel go through the @all confirmation? Not in a direct message, a channel known to be small, or a command.
+    pub(crate) fn mass_applies(&self, channel: &str, msg: &str) -> bool {
+        self.caps.confirm_mentions && !massmention::quiet_command(&self.cmdst, msg) && !self.known_small(channel) && !self.channels.iter().any(|c| c.id == channel && c.kind == "D")
+    }
+
     /// Files dropped on the window, then the message box at the bottom with its typing line and suggestions. Returns whether Send was asked for.
     pub(crate) fn compose_panel(&mut self, ui: &mut egui::Ui, fa: &mut FrameActs) -> bool {
         let any_modal = fa.any_modal;
@@ -32,7 +60,7 @@ impl App {
                 ui.horizontal(|ui| {
                     ui.colored_label(pal().error, "The server did not apply burn-on-read: your last message is a normal message.");
                     if kit::danger(ui, "Delete message", true) {
-                        self.confirm_delete = Some(id);
+                        self.confirm_post = Some((id, None));
                     }
                     if kit::secondary(ui, "Dismiss", true) {
                         self.unburned = None;
@@ -40,11 +68,7 @@ impl App {
                 });
             }
             // a row that is always there (empty when nobody types), so the message list does not jump when someone starts or stops
-            let who: Vec<String> = self.current.as_ref().and_then(|c| self.typing.get(c)).map_or_else(Vec::new, |list| list.iter().filter(|(_, t)| self.now - t < TYPING_SHOWN).map(|(u, _)| self.names.get(u).map_or_else(|| "Someone".to_string(), |n| clean_name(n))).collect());
-            ui.label(RichText::new(if who.is_empty() { " ".to_string() } else { typing_line(&who.iter().map(String::as_str).collect::<Vec<_>>()) }).size(12.0).color(pal().faint));
-            if !who.is_empty() {
-                ui.ctx().request_repaint_after(std::time::Duration::from_secs(1)); // so the line goes away by itself
-            }
+            typing_row(ui, &self.typing_text(self.current.as_deref()));
             self.notice_ui(ui);
             self.file_note_ui(ui);
             let mut accept: Option<usize> = self.comp_click.take_if(|c| !c.0).map(|c| c.1);
@@ -73,7 +97,7 @@ impl App {
                     if !any_modal && focused && self.comp.is_none() && self.draft.is_empty() && self.attachments.is_empty() && self.editing.borrow().is_none() && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp)) {
                         // my newest message among the ones the list really shows (not join notices, not replies hidden under a loaded root)
                         let me = self.my_id();
-                        if let Some(p) = channel_posts(&self.posts).into_iter().rev().find(|p| !me.is_empty() && p.user_id == me && !p.id.is_empty() && !priority::is_burn(p)) {
+                        if let Some(p) = channel_posts(&self.posts, None).into_iter().rev().find(|p| !p.is_system() && !me.is_empty() && p.user_id == me && !p.id.is_empty() && !priority::is_burn(p)) {
                             if p.message.is_empty() {
                                 self.status = "Your last message has no text to edit.".into();
                             } else {
@@ -99,9 +123,8 @@ impl App {
                         let r = out.response;
                         r_focus = r.has_focus();
                         // tell the others I am typing (at most every 4 seconds, never for an empty box)
-                        if r.changed() && !self.draft.trim().is_empty() && let Some(ch) = self.current.clone() && (self.typing_sent.0 != ch || self.now - self.typing_sent.1 > 4.0) {
-                            self.typing_sent = (ch.clone(), self.now);
-                            self.cmd(Cmd::Typing(ch));
+                        if r.changed() && !self.draft.trim().is_empty() && let Some(ch) = self.current.clone() {
+                            self.say_typing(ch, String::new());
                         }
                         // Work out the suggestions for the word at the cursor (a new list only when the word changed).
                         let cursor: Option<usize> = out.cursor_range.map(|c| c.primary.index.into());
@@ -173,6 +196,12 @@ impl App {
             self.retry_upload(uid);
         }
         let gate = attach::gate(&self.attachments);
+        let confirmed = self.current.as_ref().and_then(|ch| massmention::take_confirmed(&mut self.mass, ch, ""));
+        let send = send || confirmed.is_some();
+        if confirmed.is_some() {
+            self.mass_focus = Some(0); // the dialog had the focus
+            ui.ctx().request_repaint();
+        }
         if send && !self.attachments.is_empty() && gate != attach::Gate::Ready {
             self.status = if gate == attach::Gate::Uploading { attach::STILL } else { attach::FAILED_FILE }.into();
         } else if send && !self.attachments.is_empty() && self.cmdst.is_command(&self.draft) {
@@ -183,6 +212,10 @@ impl App {
             self.status = "Wait for the burn-on-read message to be sent first.".into();
         } else if send && (!self.draft.trim().is_empty() || !self.attachments.is_empty())
             && let Some(ch) = self.current.clone() {
+                let on = self.mass_applies(&ch, &self.draft);
+                if massmention::hold(&mut self.mass, on, confirmed.as_deref(), &ch, "", &self.draft) {
+                    return; // asked first: the text stays in the box
+                }
                 let msg = std::mem::take(&mut self.draft);
                 let files = std::mem::take(&mut self.attachments);
                 self.status.clear();

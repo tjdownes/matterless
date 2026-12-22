@@ -3,6 +3,7 @@
 
 //! The messages between the threads: `Cmd` (UI to worker), `Evt` (worker and WebSocket to UI) and `Key` (a picture the media threads may fetch).
 
+use crate::history;
 use crate::{
     admin,
     api::{self, Channel, Me, Member, Post, Reaction, Team, UnreadAt},
@@ -50,8 +51,8 @@ pub(crate) enum Cmd {
     SetUnreadLast { me: String, channel: String },
     /// Show or hide a conversation in my sidebar: the `direct_channel_show` / `group_channel_show` preference (`name`: the other person's id, or the channel id).
     ConvShow { me: String, cat: &'static str, name: String, show: bool, seq: u64 },
-    /// Tell the server I am typing in this channel.
-    Typing(String),
+    /// Tell the server I am typing: channel id, thread root id ("" for the channel box).
+    Typing(String, String),
     /// People (`@`) or channels (`~`) matching `prefix` for the message box; `seq` tells the answer apart from older ones.
     Complete { seq: u64, kind: complete::Kind, team: String, channel: String, prefix: String },
     /// Ask for the presence of these people.
@@ -88,10 +89,16 @@ pub(crate) enum Cmd {
     Flags,
     /// Read my roles and what they allow in the Admin console (the number of the sign-in that asked).
     AdminAccess(u64),
+    /// My rights over other people's messages in a channel (`team` is "" for a direct or group message).
+    Rights { user: String, team: String, channel: String },
+    /// Earlier versions of a post of mine.
+    History { seq: u64, post: String },
     /// A read of the Admin console's Users page (sign-in number, request number, what to read).
     AdminUsers { epoch: u64, seq: u64, req: admin::UsersReq },
     /// A read of the Admin console's Teams page (the same numbers).
     AdminTeams { epoch: u64, seq: u64, req: admin::TeamsReq },
+    /// A read of the Admin console's Channels page (the same numbers).
+    AdminChannels { epoch: u64, seq: u64, req: admin::ChannelsReq },
     /// Favorite or unfavorite a channel (my id, channel id, on).
     Favorite { me: String, id: String, on: bool },
     /// Mute or unmute a channel (channel id, on).
@@ -229,7 +236,7 @@ pub(crate) enum Evt {
     Statuses(Vec<(String, String, Option<i64>)>),
     /// A live user update carrying `props`: (user id, custom status).
     UserProps(String, Option<custom_status::CustomStatus>),
-    /// Someone is typing in a channel (channel id, user id, when the event arrived).
+    /// Someone is typing (`api::typing_scope`, user id, when the event arrived).
     Typing(String, String, std::time::Instant),
     ReactionFailed { reaction: Reaction, add: bool, error: String },
     /// A reaction request was accepted by the server.
@@ -249,8 +256,11 @@ pub(crate) enum Evt {
     NamesFailed(Vec<String>),
     Me(Me),
     AdminAccess { epoch: u64, result: Result<admin::Access, String> },
+    Rights { user: String, channel: String, result: Result<history::Rights, String> },
+    History { seq: u64, result: Result<Vec<history::Version>, String> },
     AdminUsers { epoch: u64, seq: u64, result: Result<admin::UsersAns, String> },
     AdminTeams { epoch: u64, seq: u64, result: Result<admin::TeamsAns, String> },
+    AdminChannels { epoch: u64, seq: u64, result: Result<admin::ChannelsAns, String> },
     Teams(Vec<Team>),
     TeamUnread(HashMap<String, (i64, i64)>),
     TeamsNow(Vec<Team>, Option<String>),

@@ -30,8 +30,10 @@ mod instance;
 mod categories;
 mod rowmenu;
 mod favorites;
+mod history;
 mod files;
 mod markdown;
+mod massmention;
 mod media;
 mod motion;
 mod mediathreads;
@@ -104,7 +106,7 @@ use files::State as FileState;
 use notifprefs::NotifState;
 use pins::PinState;
 use proto::{Cmd, Evt, Key};
-use post_view::{PostAction, PostView, clean_name, clean_to, draw_post};
+use post_view::{PostAction, PostView, clean_name, clean_to, draw_notice, draw_post};
 use posts::{ReactionTracker, apply_delete, apply_edit, apply_reaction, apply_reply, channel_posts, edit_failure_message, gap_survivors, merge_posts, oldest_id, reconcile, set_message};
 use threads::ThreadsState;
 use profile::ProfileState;
@@ -468,9 +470,11 @@ struct App {
     /// The video playing in place in the message list (spec 042), and where its card was drawn this frame.
     inline: Option<youtube::Inline>,
     placed: Option<youtube::Placed>,
-    /// The message being edited (post id, text so far), and the message waiting for a delete confirmation.
+    /// The message being edited: post id, text so far, and whether the box still has to take the focus.
     editing: std::cell::RefCell<Option<(String, String, bool)>>,
-    confirm_delete: Option<String>,
+    /// The message a confirmation is open about: with a text, "save this over someone's message?"; without, "delete it?".
+    confirm_post: Option<(String, Option<String>)>,
+    history: history::HistoryState,
     /// A post that was sent as burn-on-read but came back as a normal one: the banner above the box offers to delete it.
     unburned: Option<(String, String)>,
     /// Ids of files that belong to a burn-on-read post I have seen (recorded before the post is sealed, so a Files-window row for one is
@@ -562,9 +566,15 @@ struct App {
     /// Presence of the people I have direct messages with (and anyone the server tells us about, bounded), and when I last asked.
     presence: HashMap<String, Presence>,
     presence_asked: f64,
-    /// Who is typing where: channel id -> (user id, time it was last seen); and where and when I last told the server I am typing.
+    /// Who is typing where: `typing_scope` -> (user id, time it was last seen); and where and when I last told the server I am typing.
     typing: HashMap<String, Vec<(String, f64)>>,
     typing_sent: (String, f64),
+    /// A message with @all, @channel or @here waiting to be confirmed.
+    mass: Option<massmention::Mass>,
+    /// The box (0 channel, 1 reply) that gets the focus back once that dialog is gone.
+    mass_focus: Option<usize>,
+    /// Channel sizes lately seen (and when), so a small channel is not even asked about.
+    mass_counts: HashMap<String, (i64, std::time::Instant)>,
     /// Autocomplete in the message box: the open suggestion list, and a word the user dismissed with Esc.
     comp: Option<Comp>,
     comp_dismissed: Option<complete::Token>,
@@ -774,7 +784,7 @@ enum Hit {
 /// place (the main list only).
 macro_rules! post_view {
     ($app:ident, $modal_open:expr, $inline_ok:expr, $inline:expr) => {
-        PostView { twelve: $app.settings.is_12h(&$app.lang), always_time: $app.settings.always_timestamps, names: &$app.names, me: $app.me.as_ref().map_or("", |m| m.id.as_str()), md: &$app.md, prepared: &$app.prepared, known: &$app.known, known_gen: $app.known_gen, guard: &$app.guard, avatars: &$app.avatars, want_avatars: &$app.want_avatars, files: &$app.files, want_files: &$app.want_files, now: $app.now, video_len: &$app.video_len, video_ok: $app.video_ok, seen_files: &$app.seen_files, previews: &$app.preview_ok, custom: &$app.custom, editing: &$app.editing, flags: &$app.pins.flags, recent: &$app.recent_top, modal_open: $modal_open, permalink: permalink::parts(&$app.server, $app.teams.get($app.team)), reveal: $app.jump.as_ref().and_then(|j| j.mark($app.now)), inline_ok: $inline_ok, inline: $inline, lean: false, burn: &$app.burn, caps: &$app.caps }
+        PostView { twelve: $app.settings.is_12h(&$app.lang), always_time: $app.settings.always_timestamps, names: &$app.names, me: $app.me.as_ref().map_or("", |m| m.id.as_str()), md: &$app.md, prepared: &$app.prepared, known: &$app.known, known_gen: $app.known_gen, guard: &$app.guard, avatars: &$app.avatars, want_avatars: &$app.want_avatars, files: &$app.files, want_files: &$app.want_files, now: $app.now, video_len: &$app.video_len, video_ok: $app.video_ok, seen_files: &$app.seen_files, previews: &$app.preview_ok, custom: &$app.custom, editing: &$app.editing, flags: &$app.pins.flags, recent: &$app.recent_top, modal_open: $modal_open, rights: &$app.history.rights, permalink: permalink::parts(&$app.server, $app.teams.get($app.team)), reveal: $app.jump.as_ref().and_then(|j| j.mark($app.now)), inline_ok: $inline_ok, inline: $inline, lean: false, burn: &$app.burn, caps: &$app.caps }
     };
 }
 pub(crate) use post_view as view_of; // for `pins.rs`, declared before the macro (the module `post_view` has the same name)
@@ -893,7 +903,8 @@ impl App {
             placed: None,
             web: Default::default(),
             editing: Default::default(),
-            confirm_delete: None,
+            confirm_post: None,
+            history: Default::default(),
             unburned: None,
             burn_files: Default::default(),
             picker: None,
@@ -953,6 +964,9 @@ impl App {
             presence_asked: -1000.0,
             typing: HashMap::new(),
             typing_sent: (String::new(), -100.0),
+            mass: None,
+            mass_focus: None,
+            mass_counts: HashMap::new(),
             comp: None,
             comp_dismissed: None,
             comp_remote: None,
@@ -1081,7 +1095,8 @@ impl App {
         self.player = None; // stops the helper and the sound
         self.close_youtube();
         *self.editing.borrow_mut() = None;
-        self.confirm_delete = None;
+        self.confirm_post = None;
+        self.history = self.history.next_session();
         self.picker = None;
         self.cstat = CStatState::default();
         self.search = None;
@@ -1109,6 +1124,8 @@ impl App {
         self.burn = Default::default();
         (self.unburned, self.burn_files) = Default::default();
         self.typing_sent = (String::new(), -100.0);
+        self.mass = None;
+        self.mass_counts.clear();
         self.jump = None;
         self.confirm_chan = None;
         self.teams_dlg = None;
@@ -1184,7 +1201,7 @@ impl App {
 
     /// Whether a modal window is open: keys and clicks belong to it, not to the message boxes and lists behind it.
     pub(crate) fn any_modal(&self) -> bool {
-        self.pickers > 0 || self.link_ask.is_some() || self.switcher.is_some() || self.viewer.is_some() || self.confirm_delete.is_some() || self.picker.is_some() || self.search.is_some() || self.chan_modal() || self.team_modal() || self.player.is_some() || self.yt.is_some() || self.pins_modal() || self.files_modal() || self.threads_modal() || self.profile_modal() || self.notif_modal() || self.settings_modal() || self.admin_modal()
+        self.pickers > 0 || self.link_ask.is_some() || self.switcher.is_some() || self.viewer.is_some() || self.confirm_post.is_some() || self.history.open.is_some() || self.picker.is_some() || self.search.is_some() || self.chan_modal() || self.team_modal() || self.player.is_some() || self.yt.is_some() || self.pins_modal() || self.files_modal() || self.threads_modal() || self.profile_modal() || self.notif_modal() || self.settings_modal() || self.admin_modal()
     }
 
     fn my_id(&self) -> &str {
@@ -1290,22 +1307,40 @@ impl App {
             self.row_heights.remove(&r.post_id); // chips change the row's height
         }
     }
-    fn show_delete_confirm(&mut self, ui: &mut egui::Ui) {
-        let Some(id) = self.confirm_delete.clone() else { return };
+    /// The question before a message is deleted, or before my edit is saved over someone else's message.
+    fn show_post_confirm(&mut self, ui: &mut egui::Ui) {
+        let Some((id, save)) = self.confirm_post.clone() else { return };
         let mut decision = None;
         let me = self.my_id().to_string();
-        let burn = self.posts.iter().chain(self.thread.iter().flat_map(|t| t.posts.iter())).any(|p| p.id == id && priority::is_burn(p));
-        let mine = self.posts.iter().chain(self.thread.iter().flat_map(|t| t.posts.iter())).any(|p| p.id == id && p.user_id == me);
-        let out = dialog::Dialog::new("confirm_delete", if burn { "Delete for everyone?" } else { "Delete this message?" }).actions().show(ui, |ui, dlg| {
+        let post = self.posts.iter().chain(self.thread.iter().flat_map(|t| t.posts.iter())).find(|p| p.id == id);
+        let burn = post.is_some_and(priority::is_burn);
+        let mine = post.is_some_and(|p| p.user_id == me);
+        let author = post.filter(|_| !mine).map(|p| self.names.get(&p.user_id).map_or_else(|| "someone else".to_string(), |n| clean_to(n, 40)));
+        let preview = match &save {
+            Some(text) => Some(notify::preview(text, 80)),
+            None => post.map(|p| if burn { String::from("Burn-on-read message") } else { notify::preview(&p.message, 80) }),
+        };
+        let title = match (&save, burn) {
+            (Some(_), _) => "Change someone else's message?",
+            (None, true) => "Delete for everyone?",
+            (None, false) => "Delete this message?",
+        };
+        let out = dialog::Dialog::new("confirm_delete", title).actions().show(ui, |ui, dlg| {
             dlg.body(ui, |ui, _| {
-                let preview = self.posts.iter().chain(self.thread.iter().flat_map(|t| t.posts.iter())).find(|p| p.id == id).map(|p| if priority::is_burn(p) { String::from("Burn-on-read message") } else { notify::preview(&p.message, 80) });
-                if let Some(text) = preview {
+                if let Some(who) = &author {
+                    ui.label(kit::muted(&format!("Written by {who}.")));
+                }
+                if let Some(text) = &preview {
                     ui.label(RichText::new(format!("“{text}”")).color(pal().body));
                 }
-                ui.label(kit::muted(if burn { "It is removed for every reader, whether they opened it or not, and cannot be undone." } else { "It is removed for everyone and cannot be undone." }));
+                ui.label(kit::muted(match (&save, burn) {
+                    (Some(_), _) => "Everyone will see your text in place of theirs, marked as edited.",
+                    (None, true) => "It is removed for every reader, whether they opened it or not, and cannot be undone.",
+                    (None, false) => "It is removed for everyone and cannot be undone.",
+                }));
             });
             dlg.footer(ui, |ui| {
-                if kit::danger(ui, "Delete", true) {
+                if if save.is_some() { kit::primary(ui, "Save", true) } else { kit::danger(ui, "Delete", true) } {
                     decision = Some(true);
                 }
                 if kit::secondary(ui, "Cancel", true) {
@@ -1315,15 +1350,17 @@ impl App {
         });
         match decision {
             Some(true) => {
-                if !burn {
+                if let Some(text) = save {
+                    self.finish_edit(id, text);
+                } else if !burn {
                     self.cmd(Cmd::DeletePost(id));
                 } else if mine && self.begin_act(&id, "burn") {
                     self.cmd(Cmd::Burn(id)); // the author's burn deletes it for everyone
                 }
-                self.confirm_delete = None;
+                self.confirm_post = None;
             }
-            Some(false) => self.confirm_delete = None,
-            None if out.close => self.confirm_delete = None,
+            Some(false) => self.confirm_post = None,
+            None if out.close => self.confirm_post = None,
             None => {}
         }
     }
@@ -1395,7 +1432,7 @@ impl App {
 
     /// Any window or picker over the message list (not the YouTube player window itself).
     fn other_windows(&self) -> bool {
-        self.pickers > 0 || self.link_ask.is_some() || self.switcher.is_some() || self.viewer.is_some() || self.confirm_delete.is_some() || self.picker.is_some() || self.search.is_some() || self.chan_modal() || self.player.is_some() || self.pins_modal() || self.files_modal() || self.threads_modal() || self.profile_modal() || self.notif_modal() || self.settings_modal() || self.admin_modal()
+        self.pickers > 0 || self.link_ask.is_some() || self.switcher.is_some() || self.viewer.is_some() || self.confirm_post.is_some() || self.history.open.is_some() || self.picker.is_some() || self.search.is_some() || self.chan_modal() || self.player.is_some() || self.pins_modal() || self.files_modal() || self.threads_modal() || self.profile_modal() || self.notif_modal() || self.settings_modal() || self.admin_modal()
     }
 
     /// Clicks on YouTube cards: play in place in the list, open the player window ("Larger", or a card outside the main list), stop.
@@ -1614,7 +1651,8 @@ impl App {
         self.unread.clear(); // counted for the old team's channels; the new team's member list rebuilds it (other teams' counts are on the rail)
         self.drop_editor();
         self.close_thread();
-        self.confirm_delete = None;
+        self.confirm_post = None;
+        self.history.open = None;
         self.picker = None;
         self.search = None;
         self.chans = None;
@@ -1813,7 +1851,8 @@ impl App {
         self.remember(None, Some(id.clone()));
         self.drop_editor();
         self.close_thread();
-        self.confirm_delete = None;
+        self.confirm_post = None;
+        self.history.open = None;
         self.player = None; // another channel: the video stops
         self.close_youtube();
         self.edit_backup.clear();
@@ -1838,6 +1877,7 @@ impl App {
         self.preview = [false; 2];
         self.draft = self.drafts.remove(&id).unwrap_or_default();
         self.current = Some(id.clone());
+        self.load_rights_for(&id);
         self.posts.clear();
         self.row_heights.clear();
         self.anchor.reset();
@@ -2280,8 +2320,11 @@ impl App {
             *self.editing.borrow_mut() = None;
             self.status = "The message you were editing was deleted.".into();
         }
-        if self.confirm_delete.as_deref() == Some(id.as_str()) {
-            self.confirm_delete = None;
+        if self.confirm_post.as_ref().is_some_and(|(c, _)| *c == id) {
+            self.confirm_post = None;
+        }
+        if self.history.open.as_ref().is_some_and(|h| h.post == id) {
+            self.history.open = None;
         }
         if self.unburned.as_ref().is_some_and(|(_, u)| *u == id) {
             self.unburned = None;
@@ -2386,15 +2429,26 @@ impl App {
         }
     }
 
+    /// Something new arrived in the open channel: mark it read, or, if I marked it unread, count it.
+    fn read_open_channel(&mut self, channel: &str) {
+        if self.unread_state.hold {
+            let e = self.unread.entry(channel.to_string()).or_default();
+            e.0 = e.0.saturating_add(1);
+        } else {
+            self.cmd(Cmd::Read(channel.to_string()));
+        }
+    }
+
     /// A new post arrived live (or as the echo of our own send). `channel_type` is only known for live posts.
     fn on_posted(&mut self, p: Post, channel_type: Option<String>) {
         if p.user_id == self.my_id() && priority::is_burn(&p) {
             self.want_burn_info(&p.channel_id.clone());
         }
-        if let Some(list) = self.typing.get_mut(&p.channel_id) {
-            list.retain(|(u, _)| *u != p.user_id); // a message ends "is typing"
+        let scope = typing_scope(&p.channel_id, &p.root_id);
+        if let Some(list) = self.typing.get_mut(&scope) {
+            list.retain(|(u, _)| *u != p.user_id); // a message ends "is typing" (a reply: in its thread)
             if list.is_empty() {
-                self.typing.remove(&p.channel_id);
+                self.typing.remove(&scope);
             }
         }
         let Some(channel) = self.channels.iter().find(|c| c.id == p.channel_id).cloned() else {
@@ -2409,7 +2463,18 @@ impl App {
             return;
         };
         if p.is_system() {
-            return; // joins/leaves are not messages
+            // a notice, not a message: shown in the open channel, never announced or notified
+            if !p.is_join_leave() && self.current.as_deref() == Some(&p.channel_id) {
+                self.read_open_channel(&p.channel_id); // the server counts these as unread (join and leave notices it does not)
+            }
+            if self.current.as_deref() == Some(&p.channel_id) && !self.posts.iter().any(|x| x.id == p.id) {
+                let at = self.posts.partition_point(|x| x.create_at <= p.create_at);
+                self.posts.insert(at, p);
+                if self.posts.len() > self.post_cap {
+                    self.posts.remove(0);
+                }
+            }
+            return;
         }
         if let Some(c) = self.channels.iter_mut().find(|c| c.id == p.channel_id) {
             c.last_post_at = c.last_post_at.max(p.create_at); // "recent" sorting follows live posts
@@ -2434,12 +2499,7 @@ impl App {
         }
         if self.current.as_deref() == Some(&p.channel_id) {
             if !mine {
-                if self.unread_state.hold {
-                    let e = self.unread.entry(p.channel_id.clone()).or_default(); // marked unread by me: it stays unread, and grows
-                    e.0 = e.0.saturating_add(1);
-                } else {
-                    self.cmd(Cmd::Read(p.channel_id.clone()));
-                }
+                self.read_open_channel(&p.channel_id);
             }
             let hidden_in_thread = !p.root_id.is_empty() && self.posts.iter().any(|x| x.id == p.root_id);
             if !hidden_in_thread && !self.posts.iter().any(|x| x.id == p.id) {
@@ -2454,6 +2514,7 @@ impl App {
                 self.unread_state.jump |= mine; // sending jumps to the bottom, even from further up (others' posts only stick when already there)
                 if self.posts.len() > self.post_cap {
                     self.posts.remove(0);
+                    self.more_history = true; // the channel's beginning is no longer loaded
                 }
             }
         } else if !mine && v.unread {
@@ -2963,6 +3024,13 @@ mod tests {
         for _ in 0..3 {
             let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
                 ui.label(RichText::new("hi 😄 🎉 👍").size(32.0));
+                // a skin tone (and one inside a joined sequence) is one glyph, not a figure followed by a colour swatch
+                let width = |s: &str| ui.painter().layout_no_wrap(s.into(), egui::FontId::proportional(32.0), Color32::WHITE).size().x;
+                if std::path::Path::new("/System/Library/Fonts/Apple Color Emoji.ttc").exists() {
+                    for (toned, plain) in [("👍🏽", "👍"), ("👩🏽\u{200D}⚕\u{FE0F}", "👍")] {
+                        assert!(width(toned) < width(plain) * 1.5, "{toned}: {} against {}", width(toned), width(plain));
+                    }
+                }
             });
             for deltas in out.textures_delta.set.values() {
                 for d in deltas {
@@ -3347,6 +3415,93 @@ mod tests {
         assert!(text.iter().any(|t| t.0.contains(':') && t.0.ends_with('M')), "the time is still shown: {text:?}");
     }
 
+    #[test]
+    fn a_live_notice_is_shown_but_is_not_a_message() {
+        let ctx = egui::Context::default();
+        let mut app = App::new(ctx.clone(), Default::default(), Some(demo::Run::for_scene("main")));
+        for _ in 0..8 {
+            ctx.run_ui(Default::default(), |ui| app.main_ui(ui)).textures_delta.clear();
+        }
+        let (held, unread) = (app.posts.len(), app.unread.clone());
+        assert_eq!(app.current.as_deref(), Some(demo::MAIN));
+        let notice: Post = serde_json::from_value(serde_json::json!({"id": "sys1", "user_id": "u9", "channel_id": demo::MAIN, "message": "ann left the channel.", "type": "system_leave_channel", "create_at": i64::MAX})).unwrap();
+        let (tx, sent) = std::sync::mpsc::channel();
+        app.tx = tx;
+        let reads = || sent.try_iter().filter(|c| matches!(c, Cmd::Read(ch) if ch == demo::MAIN)).count();
+        app.on_posted(notice.clone(), None);
+        app.on_posted(notice.clone(), None);
+        assert_eq!((app.posts.len(), app.posts.last().map(|p| p.id.as_str())), (held + 1, Some("sys1")), "shown once");
+        assert_eq!((app.unread.clone(), reads()), (unread, 0), "the server does not count a leave notice");
+        let mut header = notice;
+        (header.id, header.kind) = ("sys2".into(), "system_header_change".into());
+        app.on_posted(header, None);
+        assert_eq!(reads(), 1, "a header change counts on the server, so the open channel is marked read");
+    }
+
+    /// Every text of a demo frame `secs` into the run, with the pointer where given.
+    fn demo_texts(ctx: &egui::Context, app: &mut App, secs: f64, pointer: Option<egui::Pos2>) -> Vec<(String, egui::Pos2)> {
+        fn walk(s: &egui::Shape, out: &mut Vec<(String, egui::Pos2)>) {
+            match s {
+                egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
+                egui::Shape::Text(t) => out.push((t.galley.text().to_string(), t.pos)),
+                _ => {}
+            }
+        }
+        let mut input = egui::RawInput { time: Some(secs), screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(1280.0, 800.0))), ..Default::default() };
+        input.events.extend(pointer.map(egui::Event::PointerMoved));
+        let mut out = ctx.run_ui(input, |ui| app.main_ui(ui));
+        out.textures_delta.clear();
+        let mut text = vec![];
+        out.shapes.iter().for_each(|s| walk(&s.shape, &mut text));
+        text
+    }
+
+    #[test]
+    fn hovering_a_time_shows_the_full_date_and_the_join_switch_remeasures_the_rows() {
+        let ctx = egui::Context::default();
+        let mut app = App::new(ctx.clone(), Default::default(), Some(demo::Run::for_scene("main")));
+        for i in 0..8 {
+            demo_texts(&ctx, &mut app, f64::from(i) * 0.1, None);
+        }
+        let mine: Post = app.posts.last().unwrap().clone();
+        let at = mine.create_at + 1;
+        let notice: Post = serde_json::from_value(serde_json::json!({"id": "sys1", "user_id": "u9", "channel_id": demo::MAIN, "message": "zed left the channel.", "type": "system_leave_channel", "create_at": at, "props": {"username": "zed"}})).unwrap();
+        app.on_posted(notice, None);
+        let mut after = mine.clone();
+        (after.id, after.create_at, after.message) = ("after".into(), at + 1, "after the notice".into());
+        app.on_posted(after, None);
+        let mut secs = 1.0;
+        for _ in 0..6 {
+            secs += 0.1;
+            demo_texts(&ctx, &mut app, secs, None);
+        }
+        // the time of the notice, and the time in the header above the message after it: each shows the full date after the pointer rests
+        let texts = demo_texts(&ctx, &mut app, secs, None);
+        let y_of = |needle: &str| texts.iter().find(|t| t.0.contains(needle)).unwrap_or_else(|| panic!("{needle} is not drawn")).1.y;
+        let time = settings::format_time(&when(at).unwrap(), app.settings.is_12h(&app.lang));
+        for row in [y_of("zed left"), y_of("after the notice") - 20.0] {
+            let pos = texts.iter().filter(|t| t.0 == time).min_by_key(|t| (t.1.y - row).abs() as i32).expect("a time is drawn").1 + vec2(4.0, 4.0);
+            demo_texts(&ctx, &mut app, secs, Some(egui::pos2(1.0, 1.0)));
+            let mut shown = false;
+            for n in 0..20 {
+                secs += 0.2;
+                // moved there once, then at rest (a repeated move event would count as movement)
+                shown |= demo_texts(&ctx, &mut app, secs, (n == 0).then_some(pos)).iter().any(|t| t.0.contains("day, "));
+            }
+            assert!(shown, "no full date when the pointer rests at {pos:?}");
+        }
+        // join and leave messages off: the notice goes, and the row after it (grouped now) is measured again
+        let tall = app.row_heights.height("after", || (0, 0.0));
+        app.settings.hide_join_leave = true;
+        for _ in 0..4 {
+            secs += 0.1;
+            demo_texts(&ctx, &mut app, secs, Some(egui::pos2(1.0, 1.0)));
+        }
+        assert!(!demo_texts(&ctx, &mut app, secs, None).iter().any(|t| t.0.contains("zed left")));
+        let short = app.row_heights.height("after", || (0, 0.0));
+        assert!(short < tall, "the row after the notice kept its old height: {tall} then {short}");
+    }
+
     /// The whole window, as `MATTERLESS_DEMO` shows it, drawn headlessly: the sidebar's top row must clear the header's divider. A toy `Ui`
     /// had passed while the real sidebar (where the About button's `put` moved the cursor up) drew the row on top of the divider.
     #[test]
@@ -3449,12 +3604,24 @@ mod tests {
                     let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(width, 800.0))), ..Default::default() };
                     ctx.run_ui(input, |ui| app.main_ui(ui)).textures_delta.clear();
                     app.demo_tick(&ctx); // the scene's set-up (the thread is opened here)
+                    // a long header must not push the buttons off the bar, and a known member count widens the count button
+                    for c in &mut app.channels {
+                        c.header = "a very long header ".repeat(50);
+                    }
+                    let id = app.current.clone().unwrap();
+                    app.burn.members.insert(id, 123_456);
                 }
                 assert_eq!(app.thread.is_some(), scene == "thread", "{scene}: the thread panel");
                 let seen = icons::SEEN.with(|s| s.borrow().clone());
                 let get = |n: &str| seen.iter().find(|(l, _)| l == n).map(|(_, r)| *r);
                 let head = ["Notifications", "Mute", "Favorite", "Pinned messages", "Files", "Details", "More actions"];
                 let btns: Vec<(String, egui::Rect)> = seen.iter().filter(|(l, _)| head.contains(&l.as_str())).cloned().collect();
+                if let (Some(m), Some((_, first))) = (get("Members"), btns.first()) {
+                    let title = get("title").expect("the title was drawn");
+                    assert!(m.left() >= title.right() + 4.0 && m.right() < first.left(), "{scene} {width}: the member button overlaps: {m:?}");
+                    assert!(get("purpose").is_none_or(|p| p.left() >= m.right() && p.right() <= first.left()), "{scene} {width}: the header text overlaps");
+                }
+                assert!(scene != "main" || width < 900.0 || get("Members").is_some(), "{scene} {width}: no member button");
                 assert!(btns.windows(2).all(|w| w[0].1.left() < w[1].1.left()), "{scene} {width}: header buttons are not created left to right (Tab order): {btns:?}");
                 let title = get("title").expect("the title was drawn");
                 assert!(get("More actions").is_some(), "{scene} {width}: a public channel can be left, so the menu is always there");

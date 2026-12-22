@@ -8,7 +8,7 @@
 //! shortcut: no archived filter (the server's list has none: archived teams come with the rest and are marked), no member list (Manage members
 //! in the team menu has one); both come with the write beads.
 const FORBIDDEN: &str = "The server shows only the teams you may list, and you may list none. Ask a system administrator for permission to list teams.";
-use super::users::{Line, cl, dash, day, friendly, ms, table, when, yes_no};
+use super::users::{page_of, Line, cl, dash, day, friendly, ms, table, when, yes_no};
 use crate::api::{Client, safe_id};
 use crate::settings::pal;
 use eframe::egui::{self, RichText};
@@ -86,15 +86,8 @@ pub fn search_body(q: &Query) -> Value {
     json!({"term": q.term, "page": q.page, "per_page": PER_PAGE})
 }
 
-/// Rows and "is there a next page" from either answer shape: `{teams, total_count}` or a bare array (a full page then means maybe more).
 fn rows_of(v: &Value, page: u32) -> (Vec<Row>, bool) {
-    let list = if v.is_array() { v } else { &v["teams"] };
-    let rows: Vec<Row> = list.as_array().into_iter().flatten().filter_map(row).take(PER_PAGE).collect();
-    let more = match v["total_count"].as_u64() {
-        Some(total) => (page as u64 + 1) * (PER_PAGE as u64) < total,
-        None => list.as_array().is_some_and(|a| a.len() >= PER_PAGE),
-    };
-    (rows, more)
+    page_of(v, "teams", page, PER_PAGE, row)
 }
 
 /// The list answer; an unpaged search never has a next page.
@@ -337,7 +330,7 @@ mod tests {
     fn rows_are_cleaned_capped_and_need_a_valid_id() {
         let v = json!({"id": "abc123", "display_name": "En\u{202e}g\nx", "name": "n".repeat(500), "type": "I", "description": "d".repeat(900), "delete_at": 5, "invite_id": "SECRET"});
         let r = row(&v).unwrap();
-        assert_eq!(r.display_name, "Engx");
+        assert_eq!(r.display_name, "Eng x");
         assert!(r.name.chars().count() <= 65 && r.description.chars().count() <= 256);
         assert_eq!((r.access, r.archived), ("Invite only", true));
         assert!(!format!("{r:?}").contains("SECRET"));

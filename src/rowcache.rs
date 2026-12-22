@@ -23,6 +23,8 @@ const EDITED: usize = usize::MAX;
 pub struct Heights {
     map: HashMap<String, f32>,
     width: f32,
+    /// Join and leave notices are filtered out of the list these heights were measured in.
+    hides_joins: bool,
     /// Every row is laid out (a screen reader needs them in its tree).
     all: bool,
     /// Rows laid out (not culled) since the last `begin`; the regression test and the benchmark read it.
@@ -105,6 +107,13 @@ impl Heights {
         self.map.is_empty()
     }
 
+    /// The join/leave switch changes which rows follow which (day dividers, grouping): measure again, whoever flipped it.
+    pub fn filter(&mut self, hides_joins: bool) {
+        if std::mem::replace(&mut self.hides_joins, hides_joins) != hides_joins {
+            self.clear();
+        }
+    }
+
     pub fn clear(&mut self) {
         self.map.clear();
         self.est.clear();
@@ -126,15 +135,20 @@ pub fn raw(p: &crate::api::Post, prev: Option<&crate::api::Post>, width: f32) ->
 #[cfg(test)]
 thread_local!(pub static TEST_SCALE: std::cell::Cell<f32> = const { std::cell::Cell::new(1.0) });
 
-/// Whether `p` continues `prev`'s group (no avatar and header): same author within 5 minutes. A webhook post never does, on either side:
-/// it is posted under its creator's account and may carry another name.
+/// Whether `p` continues `prev`'s group (no avatar and header): same author within 5 minutes, and neither is a system notice or a webhook
+/// post (that one is posted under its creator's account and may carry another name).
 pub fn grouped(prev: Option<&crate::api::Post>, p: &crate::api::Post) -> bool {
-    !p.burn.bot.webhook && prev.is_some_and(|q| !q.burn.bot.webhook && q.user_id == p.user_id && p.create_at.saturating_sub(q.create_at) < 300_000)
+    let alone = |x: &crate::api::Post| x.is_system() || x.props.bot.webhook;
+    !alone(p) && prev.is_some_and(|q| !alone(q) && q.user_id == p.user_id && p.create_at.saturating_sub(q.create_at) < 300_000)
 }
 
 fn raw_guess(p: &crate::api::Post, prev: Option<&crate::api::Post>, width: f32) -> (usize, f32) {
     let grouped = grouped(prev, p);
     let per_line = (width / 7.0).max(20.0) as usize; // characters per wrapped line (a glyph is 7 points or more)
+    if p.is_system() {
+        let lines = p.message.chars().take(crate::post_view::NOTICE_CHARS).count().div_ceil(per_line).max(1);
+        return (1 << 6, 4.0 + 17.0 * lines as f32);
+    }
     let lines = p.message.split('\n').map(|l| l.chars().count().div_ceil(per_line).max(1)).sum::<usize>().min(100);
     let m = &p.metadata;
     let kind = usize::from(grouped) | usize::from(!m.files.is_empty()) << 1 | usize::from(p.message.contains("```")) << 2

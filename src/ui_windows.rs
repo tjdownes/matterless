@@ -14,7 +14,8 @@ impl App {
         for url in embeds::take_retries(ui.ctx()) {
             embeds::forget(&url, &mut self.files, &mut self.preview_ok.borrow_mut()); // "Try again" on a preview picture
         }
-        self.show_delete_confirm(ui);
+        self.show_post_confirm(ui);
+        self.show_history(ui);
         self.show_notif_dialog(ui);
         self.show_cat_dialog(ui);
         self.link_confirm_ui(ui);
@@ -25,6 +26,7 @@ impl App {
         }
         self.chan_confirm_ui(ui);
         self.team_confirm_ui(ui);
+        self.mass_ui(ui);
         self.show_picker(ui);
     }
 

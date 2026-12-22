@@ -3,6 +3,7 @@
 
 //! The worker side: the thread that does the REST calls, the signed-in `Session`, the media threads and `handle`, the one place a `Cmd` becomes work.
 
+use crate::history;
 use crate::api::*;
 use crate::mediathreads::*;
 use crate::proto::{Cmd, Evt, Key};
@@ -503,6 +504,15 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
                 }
             });
         }
+        Cmd::Rights { user, team, channel } => {
+            bg(c, out, fail!(user, channel; |e| Evt::Rights { user: user.clone(), channel: channel.clone(), result: Err(e) }), move |c, out| {
+                let result = history::load_rights(c, &team, &channel);
+                out.send(Evt::Rights { user, channel, result })
+            });
+        }
+        Cmd::History { seq, post } => {
+            bg(c, out, fail!(; |e| Evt::History { seq, result: Err(e) }), move |c, out| out.send(Evt::History { seq, result: history::load_versions(c, &post) }));
+        }
         Cmd::AdminAccess(epoch) => {
             bg(c, out, fail!(; |e| Evt::AdminAccess { epoch, result: Err(e) }), move |c, out| out.send(Evt::AdminAccess { epoch, result: admin::load_access(c) }));
         }
@@ -511,6 +521,9 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
         }
         Cmd::AdminTeams { epoch, seq, req } => {
             bg(c, out, fail!(; |e| Evt::AdminTeams { epoch, seq, result: Err(e) }), move |c, out| out.send(Evt::AdminTeams { epoch, seq, result: admin::fetch_teams(c, req) }));
+        }
+        Cmd::AdminChannels { epoch, seq, req } => {
+            bg(c, out, fail!(; |e| Evt::AdminChannels { epoch, seq, result: Err(e) }), move |c, out| out.send(Evt::AdminChannels { epoch, seq, result: admin::fetch_channels(c, req) }));
         }
         Cmd::SetCustom(body) => {
             // the PUT is the success signal; reading me again is a bonus
@@ -535,10 +548,10 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
                 bg(c, out, Fail::Silent, poll);
             }
         }
-        Cmd::Typing(ch) => {
+        Cmd::Typing(ch, root) => {
             // best effort, and in the pool so a slow server cannot hold up real work
             bg_once(&TYPING, c, out, move |c, _| {
-                let _ = c.typing(&ch);
+                let _ = c.typing(&ch, &root);
             });
         }
         // in the pool (one request per pause in typing must not queue behind sends and page loads); a failure just shows no people

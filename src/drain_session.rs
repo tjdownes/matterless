@@ -138,7 +138,7 @@ impl App {
         if click_applies(&user, self.my_id()) && self.channels.iter().any(|c| c.id == channel) {
             if self.current.as_deref() != Some(&channel) {
                 // a window with edits in it (details, delete, picker, files, notification settings, settings) is not thrown away by a click elsewhere
-                if self.chan_modal() || self.files_modal() || self.notif_modal() || self.settings_modal() || self.admin_modal() || self.confirm_delete.is_some() || self.picker.is_some() {
+                if self.chan_modal() || self.files_modal() || self.notif_modal() || self.settings_modal() || self.admin_modal() || self.confirm_post.is_some() || self.picker.is_some() {
                     self.status = "A notification was clicked: close this window first to open that channel.".into();
                 } else {
                     self.open_channel(channel);
