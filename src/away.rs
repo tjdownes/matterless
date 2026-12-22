@@ -34,17 +34,18 @@ pub fn note_input(ctx: &egui::Context) {
 }
 
 /// How long I have been without input.
+#[cfg(target_os = "macos")]
 pub fn idle() -> Duration {
-    #[cfg(target_os = "macos")]
-    let system = {
-        use objc2_core_graphics::{CGEventSource, CGEventSourceStateID, CGEventType};
-        // the type with all bits set is "any input event" (`kCGAnyInputEventType`)
-        let secs = CGEventSource::seconds_since_last_event_type(CGEventSourceStateID::CombinedSessionState, CGEventType(u32::MAX));
-        Some(Duration::try_from_secs_f64(secs).unwrap_or_default())
-    };
-    #[cfg(not(target_os = "macos"))]
-    let system: Option<Duration> = None;
-    system.unwrap_or_else(|| last_input().get_or_insert_with(Instant::now).elapsed())
+    use objc2_core_graphics::{CGEventSource, CGEventSourceStateID, CGEventType};
+    // the type with all bits set is "any input event" (`kCGAnyInputEventType`)
+    let secs = CGEventSource::seconds_since_last_event_type(CGEventSourceStateID::CombinedSessionState, CGEventType(u32::MAX));
+    Duration::try_from_secs_f64(secs).unwrap_or_default()
+}
+
+/// How long I have been without input in this window.
+#[cfg(not(target_os = "macos"))]
+pub fn idle() -> Duration {
+    last_input().get_or_insert_with(Instant::now).elapsed()
 }
 
 /// What one connection has told the server (a new connection starts clean: the server sets me online when it connects).
