@@ -6,6 +6,7 @@
 //! The pages are filled in by their own beads; each placeholder says what will be there. Nothing here changes anything on the server.
 mod channels;
 mod confirm;
+mod list;
 mod pages;
 mod perms;
 mod teams;
@@ -71,6 +72,12 @@ impl AdminState {
     pub fn next_session(&self) -> AdminState {
         AdminState { epoch: self.epoch + 1, ..Default::default() }
     }
+
+    fn reset_pages(&mut self) {
+        self.users.reset();
+        self.teams.reset();
+        self.channels.reset();
+    }
 }
 
 /// The bit of `Settings::admin_fold` of the category a page is in.
@@ -106,9 +113,7 @@ impl App {
             self.admin.confirm = None;
         }
         if self.admin.open.is_none() {
-            self.admin.users.reset();
-            self.admin.teams.reset();
-            self.admin.channels.reset();
+            self.admin.reset_pages();
         }
     }
 
@@ -145,25 +150,15 @@ impl App {
         self.admin.open.is_some() || self.admin.confirm.is_some()
     }
 
-    /// Screenshot scene `adminusers`: the Users page with fixture rows.
-    pub fn demo_admin_users(&mut self) {
+    /// Screenshot scenes `adminusers`, `adminteams`, `adminchannels`: that page with fixture rows.
+    pub fn demo_admin(&mut self, page: &'static str) {
         self.open_admin();
-        self.admin.open = Some("users");
-        self.admin.users.demo();
-    }
-
-    /// Screenshot scene `adminteams`: the Teams page with fixture rows.
-    pub fn demo_admin_teams(&mut self) {
-        self.open_admin();
-        self.admin.open = Some("teams");
-        self.admin.teams.demo();
-    }
-
-    /// Screenshot scene `adminchannels`: the Channels page with fixture rows.
-    pub fn demo_admin_channels(&mut self) {
-        self.open_admin();
-        self.admin.open = Some("channels");
-        self.admin.channels.demo();
+        self.admin.open = Some(page);
+        match page {
+            "users" => self.admin.users.demo(),
+            "teams" => self.admin.teams.demo(),
+            _ => self.admin.channels.demo(),
+        }
     }
 
     pub fn open_admin(&mut self) {
@@ -197,38 +192,30 @@ impl App {
             return;
         };
         let (mut at, mut fold) = (page.id, self.settings.admin_fold);
-        let (twelve, mut ask, mut ask_teams, mut ask_channels) = (self.settings.is_12h(&self.lang), None, None, None);
+        let (twelve, epoch, mut ask) = (self.settings.is_12h(&self.lang), self.admin.epoch, None);
         let (users, teams, channels) = (&mut self.admin.users, &mut self.admin.teams, &mut self.admin.channels);
         let (close, _) = settings::shell(ui, "admin", "Admin console", |ui, area| {
             settings::side_pane(ui, area, MENU_W, |ui| menu(ui, &visible, &mut at, &mut fold));
             let can_write = access.can_write(pages::find(at).unwrap_or(page));
             settings::page_pane(ui, area, MENU_W, ("admin_page", at), |ui| {
                 if at == "users" {
-                    ask = users::view(ui, users, twelve);
+                    ask = users::view(ui, users, twelve).map(|(seq, req)| Cmd::AdminUsers { epoch, seq, req });
                 } else if at == "teams" {
-                    ask_teams = teams::view(ui, teams, twelve);
+                    ask = teams::view(ui, teams, twelve).map(|(seq, req)| Cmd::AdminTeams { epoch, seq, req });
                 } else if at == "channels" {
-                    ask_channels = channels::view(ui, channels, twelve);
+                    ask = channels::view(ui, channels, twelve).map(|(seq, req)| Cmd::AdminChannels { epoch, seq, req });
                 } else {
                     page_view(ui, pages::find(at).unwrap_or(page), can_write);
                 }
             });
         });
         self.admin.open = if close { None } else { pages::find(at).map(|p| p.id) };
-        if let Some((seq, req)) = ask {
-            self.cmd(Cmd::AdminUsers { epoch: self.admin.epoch, seq, req });
-        }
-        if let Some((seq, req)) = ask_teams {
-            self.cmd(Cmd::AdminTeams { epoch: self.admin.epoch, seq, req });
-        }
-        if let Some((seq, req)) = ask_channels {
-            self.cmd(Cmd::AdminChannels { epoch: self.admin.epoch, seq, req });
+        if let Some(cmd) = ask {
+            self.cmd(cmd);
         }
         if close {
             self.admin.confirm = None;
-            self.admin.users.reset();
-            self.admin.teams.reset();
-            self.admin.channels.reset();
+            self.admin.reset_pages();
         }
         if fold != self.settings.admin_fold {
             self.settings.admin_fold = fold;
