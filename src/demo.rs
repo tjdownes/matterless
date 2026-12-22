@@ -257,7 +257,7 @@ impl crate::App {
                 (self.burn.skew, self.burn.members, self.burn.asked) = (Some(0), [(MAIN.to_string(), 4)].into(), [(MAIN.to_string(), std::time::Instant::now())].into());
                 for (id, unread, all) in [("q-6", (6 * 24 + 18) * 3_600_000, 0), ("q-7", 0, 4 * 60_000 + 32_000)] {
                     if let Some(p) = self.posts.iter_mut().find(|p| p.id == id) {
-                        (p.burn.expire_at, p.metadata.expire_at) = (if unread > 0 { now + unread } else { 0 }, if all > 0 { now + all } else { 0 });
+                        (p.props.expire_at, p.metadata.expire_at) = (if unread > 0 { now + unread } else { 0 }, if all > 0 { now + all } else { 0 });
                     }
                 }
             }
@@ -468,13 +468,14 @@ fn main_posts() -> Vec<Value> {
         That round trip used to block the first frame; now the window opens at once with the last layout and fills in when the answer arrives. The remaining cost is the first channel list, which on a large team is a few hundred rows, \
         so we only lay out what is visible and keep the heights of the rest from the last frame. If you see the list jump while scrolling, tell me which channel it was.";
     let mut v = vec![
-        json!({"id": "p-join", "channel_id": c, "user_id": uid("lee"), "create_at": BASE - 1500 * MIN, "message": "lee joined the channel.", "type": "system_join_channel"}),
+        json!({"id": "p-join", "channel_id": c, "user_id": uid("lee"), "create_at": BASE - 1500 * MIN, "message": "lee joined the channel.", "type": "system_join_channel", "props": {"username": "lee"}}),
         post("p-1", c, "ann", -1490, "Morning all. Standup notes are in the thread below.", json!({})),
         post("p-2", c, "bob", -1480, "**Release 0.4** is cut. Highlights:\n\n- faster startup\n- a *new* sidebar\n- `Cmd+K` switcher\n\nSee the [changelog](https://example.com/changelog) for the rest.", json!({"metadata": {"reactions": [{"user_id": uid("ann"), "post_id": "p-2", "emoji_name": "tada"}, {"user_id": uid("cy"), "post_id": "p-2", "emoji_name": "tada"}, {"user_id": ME, "post_id": "p-2", "emoji_name": "+1"}]}})),
         post("p-3", c, "cy", -1470, "Here is the fix:\n\n```rust\nfn resume(token: &str) -> Result<Session, Error> {\n    let s = client.get(\"/users/me\").bearer(token).send()?;\n    Ok(Session::from(s))\n}\n```", json!({})),
         post("p-4", c, "dee", -1460, "Timings from this morning:\n\n| Step | Before | After |\n|---|---|---|\n| Window up | 410 ms | 90 ms |\n| First channel | 1.2 s | 0.6 s |\n| Full list | 2.8 s | 1.1 s |", json!({})),
         post("p-5", c, "eli", -1440, long, json!({})),
         post("p-6", c, "fay", -1430, "🎉🎉🎉", json!({"metadata": {"reactions": [{"user_id": uid("eli"), "post_id": "p-6", "emoji_name": "rocket"}]}})),
+        json!({"id": "p-header", "channel_id": c, "user_id": uid("ann"), "create_at": BASE - 1425 * MIN, "message": "@ann updated the channel header to: Release notes and standups", "type": "system_header_change", "props": {"username": "ann", "new_header": "Release notes and standups"}}),
         post("p-7", c, "gus", -1420, "@tj can you review #214 when you have a minute? Also cc @ann, and see ~design for the mockups.", json!({})),
         post("p-8", c, "hal", -1410, "Have you seen this? https://example.com/blog/zero-copy-parsing", json!({"metadata": {"embeds": [{"type": "opengraph", "url": "https://example.com/blog/zero-copy-parsing", "data": {"site_name": "Example Engineering", "title": "Zero-copy parsing in practice", "description": "How we cut allocations in the hot path by borrowing from the input buffer instead of copying it, and what it cost in lifetimes."}}]}})),
         post("p-9", c, "ivy", -1400, "Throughput after the change (640x360):", json!({"metadata": {"files": [{"id": CHART, "name": "throughput.png", "size": 48211, "mime_type": "image/png", "width": 640, "height": 360, "has_preview_image": true}]}})),

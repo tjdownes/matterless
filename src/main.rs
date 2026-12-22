@@ -103,7 +103,7 @@ use files::State as FileState;
 use notifprefs::NotifState;
 use pins::PinState;
 use proto::{Cmd, Evt, Key};
-use post_view::{PostAction, PostView, clean_name, clean_to, draw_post};
+use post_view::{PostAction, PostView, clean_name, clean_to, draw_notice, draw_post};
 use posts::{ReactionTracker, apply_delete, apply_edit, apply_reaction, apply_reply, channel_posts, edit_failure_message, gap_survivors, merge_posts, oldest_id, reconcile, set_message};
 use threads::ThreadsState;
 use profile::ProfileState;
@@ -2382,6 +2382,16 @@ impl App {
         }
     }
 
+    /// Something new arrived in the open channel: mark it read, or, if I marked it unread, count it.
+    fn read_open_channel(&mut self, channel: &str) {
+        if self.unread_state.hold {
+            let e = self.unread.entry(channel.to_string()).or_default();
+            e.0 = e.0.saturating_add(1);
+        } else {
+            self.cmd(Cmd::Read(channel.to_string()));
+        }
+    }
+
     /// A new post arrived live (or as the echo of our own send). `channel_type` is only known for live posts.
     fn on_posted(&mut self, p: Post, channel_type: Option<String>) {
         if p.user_id == self.my_id() && priority::is_burn(&p) {
@@ -2405,7 +2415,18 @@ impl App {
             return;
         };
         if p.is_system() {
-            return; // joins/leaves are not messages
+            // a notice, not a message: shown in the open channel, never announced or notified
+            if !p.is_join_leave() && self.current.as_deref() == Some(&p.channel_id) {
+                self.read_open_channel(&p.channel_id); // the server counts these as unread (join and leave notices it does not)
+            }
+            if self.current.as_deref() == Some(&p.channel_id) && !self.posts.iter().any(|x| x.id == p.id) {
+                let at = self.posts.partition_point(|x| x.create_at <= p.create_at);
+                self.posts.insert(at, p);
+                if self.posts.len() > self.post_cap {
+                    self.posts.remove(0);
+                }
+            }
+            return;
         }
         if let Some(c) = self.channels.iter_mut().find(|c| c.id == p.channel_id) {
             c.last_post_at = c.last_post_at.max(p.create_at); // "recent" sorting follows live posts
@@ -2430,12 +2451,7 @@ impl App {
         }
         if self.current.as_deref() == Some(&p.channel_id) {
             if !mine {
-                if self.unread_state.hold {
-                    let e = self.unread.entry(p.channel_id.clone()).or_default(); // marked unread by me: it stays unread, and grows
-                    e.0 = e.0.saturating_add(1);
-                } else {
-                    self.cmd(Cmd::Read(p.channel_id.clone()));
-                }
+                self.read_open_channel(&p.channel_id);
             }
             let hidden_in_thread = !p.root_id.is_empty() && self.posts.iter().any(|x| x.id == p.root_id);
             if !hidden_in_thread && !self.posts.iter().any(|x| x.id == p.id) {
@@ -3274,6 +3290,93 @@ mod tests {
         assert!(!app.dm_hidden(&dm) || app.unread.contains_key(&dm.id));
         app.on_posted(post, None);
         assert_eq!(app.rows.pending(&key), Some(first), "a second message writes nothing more");
+    }
+
+    #[test]
+    fn a_live_notice_is_shown_but_is_not_a_message() {
+        let ctx = egui::Context::default();
+        let mut app = App::new(ctx.clone(), Default::default(), Some(demo::Run::for_scene("main")));
+        for _ in 0..8 {
+            ctx.run_ui(Default::default(), |ui| app.main_ui(ui)).textures_delta.clear();
+        }
+        let (held, unread) = (app.posts.len(), app.unread.clone());
+        assert_eq!(app.current.as_deref(), Some(demo::MAIN));
+        let notice: Post = serde_json::from_value(serde_json::json!({"id": "sys1", "user_id": "u9", "channel_id": demo::MAIN, "message": "ann left the channel.", "type": "system_leave_channel", "create_at": i64::MAX})).unwrap();
+        let (tx, sent) = std::sync::mpsc::channel();
+        app.tx = tx;
+        let reads = || sent.try_iter().filter(|c| matches!(c, Cmd::Read(ch) if ch == demo::MAIN)).count();
+        app.on_posted(notice.clone(), None);
+        app.on_posted(notice.clone(), None);
+        assert_eq!((app.posts.len(), app.posts.last().map(|p| p.id.as_str())), (held + 1, Some("sys1")), "shown once");
+        assert_eq!((app.unread.clone(), reads()), (unread, 0), "the server does not count a leave notice");
+        let mut header = notice;
+        (header.id, header.kind) = ("sys2".into(), "system_header_change".into());
+        app.on_posted(header, None);
+        assert_eq!(reads(), 1, "a header change counts on the server, so the open channel is marked read");
+    }
+
+    /// Every text of a demo frame `secs` into the run, with the pointer where given.
+    fn demo_texts(ctx: &egui::Context, app: &mut App, secs: f64, pointer: Option<egui::Pos2>) -> Vec<(String, egui::Pos2)> {
+        fn walk(s: &egui::Shape, out: &mut Vec<(String, egui::Pos2)>) {
+            match s {
+                egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
+                egui::Shape::Text(t) => out.push((t.galley.text().to_string(), t.pos)),
+                _ => {}
+            }
+        }
+        let mut input = egui::RawInput { time: Some(secs), screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(1280.0, 800.0))), ..Default::default() };
+        input.events.extend(pointer.map(egui::Event::PointerMoved));
+        let mut out = ctx.run_ui(input, |ui| app.main_ui(ui));
+        out.textures_delta.clear();
+        let mut text = vec![];
+        out.shapes.iter().for_each(|s| walk(&s.shape, &mut text));
+        text
+    }
+
+    #[test]
+    fn hovering_a_time_shows_the_full_date_and_the_join_switch_remeasures_the_rows() {
+        let ctx = egui::Context::default();
+        let mut app = App::new(ctx.clone(), Default::default(), Some(demo::Run::for_scene("main")));
+        for i in 0..8 {
+            demo_texts(&ctx, &mut app, f64::from(i) * 0.1, None);
+        }
+        let mine: Post = app.posts.last().unwrap().clone();
+        let at = mine.create_at + 1;
+        let notice: Post = serde_json::from_value(serde_json::json!({"id": "sys1", "user_id": "u9", "channel_id": demo::MAIN, "message": "zed left the channel.", "type": "system_leave_channel", "create_at": at, "props": {"username": "zed"}})).unwrap();
+        app.on_posted(notice, None);
+        let mut after = mine.clone();
+        (after.id, after.create_at, after.message) = ("after".into(), at + 1, "after the notice".into());
+        app.on_posted(after, None);
+        let mut secs = 1.0;
+        for _ in 0..6 {
+            secs += 0.1;
+            demo_texts(&ctx, &mut app, secs, None);
+        }
+        // the time of the notice, and the time in the header above the message after it: each shows the full date after the pointer rests
+        let texts = demo_texts(&ctx, &mut app, secs, None);
+        let y_of = |needle: &str| texts.iter().find(|t| t.0.contains(needle)).unwrap_or_else(|| panic!("{needle} is not drawn")).1.y;
+        let time = settings::format_time(&when(at).unwrap(), app.settings.is_12h(&app.lang));
+        for row in [y_of("zed left"), y_of("after the notice") - 20.0] {
+            let pos = texts.iter().filter(|t| t.0 == time).min_by_key(|t| (t.1.y - row).abs() as i32).expect("a time is drawn").1 + vec2(4.0, 4.0);
+            demo_texts(&ctx, &mut app, secs, Some(egui::pos2(1.0, 1.0)));
+            let mut shown = false;
+            for n in 0..20 {
+                secs += 0.2;
+                // moved there once, then at rest (a repeated move event would count as movement)
+                shown |= demo_texts(&ctx, &mut app, secs, (n == 0).then_some(pos)).iter().any(|t| t.0.contains("day, "));
+            }
+            assert!(shown, "no full date when the pointer rests at {pos:?}");
+        }
+        // join and leave messages off: the notice goes, and the row after it (grouped now) is measured again
+        let tall = app.row_heights.height("after", || (0, 0.0));
+        app.settings.hide_join_leave = true;
+        for _ in 0..4 {
+            secs += 0.1;
+            demo_texts(&ctx, &mut app, secs, Some(egui::pos2(1.0, 1.0)));
+        }
+        assert!(!demo_texts(&ctx, &mut app, secs, None).iter().any(|t| t.0.contains("zed left")));
+        let short = app.row_heights.height("after", || (0, 0.0));
+        assert!(short < tall, "the row after the notice kept its old height: {tall} then {short}");
     }
 
     /// The whole window, as `MATTERLESS_DEMO` shows it, drawn headlessly: the sidebar's top row must clear the header's divider. A toy `Ui`

@@ -110,6 +110,9 @@ pub struct Settings {
     pub hide_link_previews: bool,
     #[serde(deserialize_with = "lenient")]
     pub hide_inline_images: bool,
+    /// Join and leave messages are hidden (`advanced_settings.join_leave`); the ones about me still show.
+    #[serde(deserialize_with = "lenient")]
+    pub hide_join_leave: bool,
     /// Unread channels get their own sidebar section (off: they stay in their normal section).
     #[serde(deserialize_with = "lenient")]
     pub ungroup_unreads: bool,
@@ -269,6 +272,35 @@ pub fn format_time(t: &impl Timelike, twelve: bool) -> String {
     } else {
         format!("{:02}:{:02}", t.hour(), t.minute())
     }
+}
+
+/// The text of a day divider: "Today", "Yesterday", else weekday and date (with the year when it is not this one).
+pub fn day_label(day: chrono::NaiveDate, today: chrono::NaiveDate) -> String {
+    if day == today {
+        "Today".into()
+    } else if Some(day) == today.pred_opt() {
+        "Yesterday".into()
+    } else if day.year() == today.year() {
+        day.format("%a, %b %-d").to_string()
+    } else {
+        day.format("%a, %b %-d, %Y").to_string()
+    }
+}
+
+/// How long until the date changes in `now`'s time zone (a day with a clock change is not 24 hours long). An hour when the next midnight
+/// does not exist there (some zones jump over it), after which it is asked again.
+pub fn until_midnight<T: chrono::TimeZone>(now: &chrono::DateTime<T>) -> std::time::Duration {
+    let next = now.date_naive().succ_opt().and_then(|d| d.and_hms_opt(0, 0, 0)).and_then(|t| t.and_local_timezone(now.timezone()).earliest());
+    let left = next.and_then(|n| n.signed_duration_since(now.clone()).to_std().ok());
+    left.map_or(std::time::Duration::from_secs(3600), |d| d + std::time::Duration::from_secs(1))
+}
+
+/// "Saturday, December 19, 2026 3:05 PM", for the hover text of a time.
+pub fn full_date<T: chrono::TimeZone>(t: &chrono::DateTime<T>, twelve: bool) -> String
+where
+    T::Offset: std::fmt::Display,
+{
+    format!("{} {}", t.format("%A, %B %-d, %Y"), format_time(t, twelve))
 }
 
 /// "Dec 19, 2026 3:05 PM" (with the year) or "Dec 19 3:05 PM", for lists.
@@ -549,6 +581,11 @@ fn display_tab(ui: &mut egui::Ui, s: &mut Settings, o: &mut Outcome) {
         s.hide_inline_images = !pics;
         *c = true;
     }
+    let mut joins = !s.hide_join_leave;
+    if ui.checkbox(&mut joins, "Show join and leave messages (account)").on_hover_text("Off: who joined, left, was added or removed is not listed, except when it is about you.").changed() {
+        s.hide_join_leave = !joins;
+        *c = true;
+    }
     let mut play = !s.still_images;
     if ui.checkbox(&mut play, "Play animations").on_hover_text("Off: animated emoji and GIFs show their first frame only.").changed() {
         s.still_images = !play;
@@ -647,7 +684,6 @@ fn advanced_tab(ui: &mut egui::Ui, s: &mut Settings, o: &mut Outcome) {
         o.changed = true;
     }
     ui.add_space(8.0);
-    na(ui, "Show join and leave messages", "system messages are never shown.");
     na(ui, "Sync drafts with the server", "drafts stay on this computer.");
     na(ui, "Scroll position when viewing an unread channel", "a channel opens at its newest message.");
     na(ui, "Unread count on the tab", "the window title and the Dock show the unread count already.");
@@ -764,6 +800,27 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn the_wait_for_midnight_follows_the_clock_change() {
+        use chrono::TimeZone;
+        // the day Paris puts its clocks back is 25 hours long
+        let now = chrono_tz::Europe::Paris.with_ymd_and_hms(2026, 10, 25, 0, 30, 0).unwrap();
+        assert_eq!(until_midnight(&now).as_secs(), 24 * 3600 + 1800 + 1);
+    }
+
+    #[test]
+    fn day_labels_and_full_dates() {
+        let d = |y, m, day| chrono::NaiveDate::from_ymd_opt(y, m, day).unwrap();
+        let today = d(2026, 1, 1);
+        assert_eq!(day_label(today, today), "Today");
+        assert_eq!(day_label(d(2025, 12, 31), today), "Yesterday");
+        assert_eq!(day_label(d(2025, 12, 30), today), "Tue, Dec 30, 2025");
+        assert_eq!(day_label(d(2026, 12, 19), d(2026, 12, 21)), "Sat, Dec 19");
+        let t = chrono::TimeZone::with_ymd_and_hms(&chrono::Utc, 2026, 12, 19, 15, 5, 0).unwrap();
+        assert_eq!(full_date(&t, true), "Saturday, December 19, 2026 3:05 PM");
+        assert_eq!(full_date(&t, false), "Saturday, December 19, 2026 15:05");
+    }
     use chrono::NaiveTime;
 
     #[test]

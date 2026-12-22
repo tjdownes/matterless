@@ -67,8 +67,8 @@ Companion to `spec.md`; same format as `specs/069-left-panel-parity/parity-matri
 | Forward a message | missing | `POST /posts` with a permalink | create_post | P3 | `mtl-1xm` |
 | Message priority label, Acknowledge, who acknowledged | have | `POST/DELETE /users/{u}/posts/{p}/ack` | | | spec 071 |
 | Burn-on-read: reveal, countdown, burn now, author view | have | `POST /posts/{p}/reveal`, `DELETE /posts/{p}/burn` | | | spec 071 |
-| System messages: joined, left, added, removed, renamed, header, purpose | missing | posts of type `system_*` | | P2 | hidden today (help.md "Finding your way around"); `mtl-eii1` |
-| Date separators (Today, Yesterday, date) | missing | client side | | P2 | `mtl-jav0` |
+| System messages: joined, left, added, removed, renamed, header, purpose | have | posts of type `system_*` | | | help.md "Finding your way around"; `src/post_view.rs` (`draw_notice`); the server's text as one line, not combined ("A and B joined") |
+| Date separators (Today, Yesterday, date) | have | client side | | | help.md "Finding your way around"; `settings::day_label`; channel list only (not the thread panel) |
 | Unread line "New messages" and Jump to latest | have | `GET /users/{u}/channels/{c}/...` (read state) | | | spec 028 |
 | Jump to a date | out | | | | not in the web app as far as the docs show; not tested |
 | Load earlier messages | have | `GET /channels/{c}/posts?before=` | read_channel | | spec 004; help.md "Earlier messages" |
@@ -114,7 +114,7 @@ Companion to `spec.md`; same format as `specs/069-left-panel-parity/parity-matri
 | Pinned messages window | have | `GET /channels/{c}/pinned` | | | spec 025 |
 | Files list of the channel | have | `POST /teams/{t}/files/search` | | | spec 054; `mtl-tmu` (unverified on a real server) |
 | Channel bookmarks bar | missing | `GET/POST/PATCH/DELETE /channels/{c}/bookmarks` | add_bookmark_*_channel | P3 | `mtl-1y6` |
-| Join and leave messages (show or hide) | missing | preference `advanced_settings/join_leave` | | P2 | `mtl-eii1` (same as system messages) |
+| Join and leave messages (show or hide) | have | preference `advanced_settings/join_leave` | | | Settings, Display; `src/serverprefs.rs` |
 | Channel banner | out | | | | enterprise |
 | Browse, create, join, leave channel | have | | | | see `specs/069-left-panel-parity` |
 | Calls, huddles | out | | | | plugin (Calls) |

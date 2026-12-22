@@ -15,12 +15,13 @@ pub const KEYS_CHARS: usize = 200;
 /// Most preferences read from one answer (the list also holds every saved post and favorite).
 const SCAN_MAX: usize = 50_000;
 /// The preferences the app reads and writes: (category, name).
-const SYNCED: [(&str, &str); 7] = [
+const SYNCED: [(&str, &str); 8] = [
     ("display_settings", "military_time"),
     ("display_settings", "message_display"),
     ("display_settings", "link_previews"),
     ("display_settings", "collapse_previews"),
     ("advanced_settings", "send_on_ctrl_enter"),
+    ("advanced_settings", "join_leave"),
     ("sidebar_settings", "show_unread_section"),
     ("sidebar_settings", "limit_visible_dms_gms"),
 ];
@@ -42,6 +43,7 @@ pub fn render(s: &Settings, name: &str) -> Option<&'static str> {
             SendMode::CtrlEnter => "true",
             SendMode::CtrlEnterInCode => "code_block_ctrl_enter",
         },
+        "join_leave" => b(!s.hide_join_leave),
         "show_unread_section" => b(!s.ungroup_unreads),
         "limit_visible_dms_gms" => match s.dm_shown() {
             10 => "10",
@@ -77,6 +79,7 @@ pub fn apply(s: &mut Settings, cat: &str, name: &str, value: &str) -> bool {
         ("send_on_ctrl_enter", "false", _) => s.send_mode = SendMode::Enter,
         ("send_on_ctrl_enter", "true", _) => s.send_mode = SendMode::CtrlEnter,
         ("send_on_ctrl_enter", "code_block_ctrl_enter", _) => s.send_mode = SendMode::CtrlEnterInCode,
+        ("join_leave", _, Some(f)) => s.hide_join_leave = !f,
         ("show_unread_section", _, Some(f)) => s.ungroup_unreads = !f,
         ("limit_visible_dms_gms", "10" | "15" | "20" | "40", _) => s.dm_limit = value.parse().unwrap_or(20),
         _ => return false,
@@ -92,6 +95,7 @@ fn restore(s: &mut Settings, prev: &Settings, name: &str) {
         "link_previews" => s.hide_link_previews = prev.hide_link_previews,
         "collapse_previews" => s.hide_inline_images = prev.hide_inline_images,
         "send_on_ctrl_enter" => s.send_mode = prev.send_mode,
+        "join_leave" => s.hide_join_leave = prev.hide_join_leave,
         "show_unread_section" => s.ungroup_unreads = prev.ungroup_unreads,
         "limit_visible_dms_gms" => s.dm_limit = prev.dm_limit,
         _ => {}
@@ -355,6 +359,13 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn the_join_leave_preference_is_read_and_written() {
+        let s = merged(&Settings::default(), &[pref("advanced_settings", "join_leave", "false".into())], &HashSet::new());
+        assert!(s.hide_join_leave);
+        assert_eq!(diff(&s, &Settings::default()).iter().map(|i| (i.cat, i.name, i.value.as_str())).collect::<Vec<_>>(), [("advanced_settings", "join_leave", "true")]);
     }
 
     #[test]
