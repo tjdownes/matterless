@@ -9,15 +9,11 @@
 //! team name) and no `GET /channels/{id}` (a search row is the whole channel); the member count is read only in the detail (one request per
 //! row is not cheap); no member list, which comes with the write bead.
 const FORBIDDEN: &str = "You do not have permission to see channels. Ask a system administrator for the Channels read permission.";
-use super::users::{Line, cl, dash, day, friendly, ms, page_of, table, when};
+use super::list::{self, Ask, Item, Line, PER_PAGE, Paged, Pager, cl, combo, dash, day, friendly, ms, page_of, reason, table, title, when};
 use crate::api::{Client, safe_id};
-use crate::settings::pal;
-use eframe::egui::{self, RichText};
+use eframe::egui;
 use serde_json::{Value, json};
 
-/// Rows per page (a smaller page than the server's 200 keeps the table light).
-pub const PER_PAGE: usize = 50;
-const TERM_MAX: usize = 100;
 /// Column widths as shares of the table: channel, name, team, type, status, purpose.
 const COLS: [f32; 6] = [0.20, 0.15, 0.15, 0.09, 0.10, 0.31];
 
@@ -105,11 +101,6 @@ fn members(v: &Value) -> Result<i64, String> {
     v["member_count"].as_i64().ok_or_else(|| "unexpected answer".into())
 }
 
-/// Why the member count is missing, in a few words.
-fn stats_reason(e: &str) -> String {
-    if e.starts_with("403") { "no permission".into() } else { cl(&json!(e), 60) }
-}
-
 /// Runs on a worker thread.
 pub fn fetch(c: &Client, req: Req) -> Result<Ans, String> {
     let err = |e: Box<dyn std::error::Error>| friendly(&e.to_string(), FORBIDDEN);
@@ -121,187 +112,94 @@ pub fn fetch(c: &Client, req: Req) -> Result<Ans, String> {
         }
         Req::Members(id) => {
             let id = safe_id(&id).map_err(|e| e.to_string())?;
-            let n = c.get_value(&format!("/channels/{id}/stats")).map_err(|e| stats_reason(&e.to_string())).and_then(|v| members(&v)); // best effort
+            let n = c.get_value(&format!("/channels/{id}/stats")).map_err(|e| reason(&e.to_string())).and_then(|v| members(&v)); // best effort
             Ok(Ans::Members(id.to_string(), n))
         }
     }
 }
 
-#[derive(Default)]
-pub struct ChannelsState {
-    /// Counts requests; only the answer with the newest list number (or detail number) is used.
-    seq: u64,
-    list_seq: u64,
-    detail_seq: u64,
-    started: bool,
-    q: Query,
-    term_edit: String,
-    rows: Vec<Row>,
-    more: bool,
-    loading: bool,
-    err: Option<String>,
-    open: Option<Row>,
-    count: Option<Result<i64, String>>,
+impl Paged for Query {
+    fn parts(&mut self) -> (&mut String, &mut u32) {
+        (&mut self.term, &mut self.page)
+    }
+}
+
+impl Item for Row {
+    fn id(&self) -> &str {
+        &self.id
+    }
+}
+
+/// The detail request answers only the member count.
+pub type ChannelsState = Pager<Query, Row, i64>;
+
+fn request((seq, ask): (u64, Ask<Query>)) -> (u64, Req) {
+    (seq, match ask { Ask::List(q) => Req::List(q), Ask::Detail(id) => Req::Members(id) })
 }
 
 impl ChannelsState {
-    /// Forgets everything (the console closed) but not the count: an answer still on its way carries an older number and is ignored.
-    pub fn reset(&mut self) {
-        let n = self.seq + 1;
-        *self = ChannelsState { seq: n, list_seq: n, detail_seq: n, ..Default::default() };
-    }
-
-    fn ask_list(&mut self) -> (u64, Req) {
-        self.started = true;
-        self.seq += 1;
-        self.list_seq = self.seq;
-        self.loading = true;
-        self.err = None;
-        self.more = false;
-        self.rows.clear(); // the old page is dropped, not shown under the new query
-        (self.seq, Req::List(self.q.clone()))
-    }
-
-    fn ask_detail(&mut self, row: Row) -> (u64, Req) {
-        self.seq += 1;
-        self.detail_seq = self.seq;
-        self.count = None;
-        let id = row.id.clone();
-        self.open = Some(row);
-        (self.seq, Req::Members(id))
-    }
-
     /// An answer from the worker.
     pub fn apply(&mut self, seq: u64, r: Result<Ans, String>) {
         match r {
-            Ok(Ans::List { rows, more }) if seq == self.list_seq => (self.rows, self.more, self.loading) = (rows, more, false),
-            Ok(Ans::Members(id, n)) if seq == self.detail_seq && self.open.as_ref().is_some_and(|o| o.id == id) => self.count = Some(n),
-            Err(e) if seq == self.list_seq => (self.err, self.loading) = (Some(e), false),
-            Err(e) if seq == self.detail_seq && self.open.is_some() => self.count = Some(Err(cl(&json!(e), 60))),
-            _ => {} // an older query
+            Ok(Ans::List { rows, more }) => self.listed(seq, rows, more, false),
+            Ok(Ans::Members(id, n)) => self.found(seq, &id, n),
+            // a list error is shown whole, a count error inside the detail's line
+            Err(e) if seq == self.list_seq => self.failed(seq, e),
+            Err(e) => self.failed(seq, cl(&json!(e), 60)),
         }
     }
 
     /// Fixture rows for the screenshot harness (demo mode sends no requests).
     pub fn demo(&mut self) {
         let chans = [("Town Square", "town-square", "O", "Engineering", "Company-wide announcements", 0), ("Off-Topic", "off-topic", "O", "Engineering", "Water cooler chat", 0), ("Release planning", "release-planning", "P", "Engineering", "Dates and blockers", 0), ("Design reviews", "design-reviews", "P", "Design", "", 0), ("Hiring", "hiring", "P", "Leadership", "Open roles", 0), ("Old project", "old-project", "O", "Support", "Closed in 2025", 1_797_000_000_000i64)];
-        self.rows = chans.iter().enumerate().filter_map(|(i, (d, n, t, team, p, off))| row(&json!({"id": format!("c{i}"), "display_name": d, "name": n, "type": t, "team_display_name": team, "purpose": p, "delete_at": off, "create_at": 1_700_000_000_000i64}))).collect();
-        self.started = true;
+        self.fill(chans.iter().enumerate().filter_map(|(i, (d, n, t, team, p, off))| row(&json!({"id": format!("c{i}"), "display_name": d, "name": n, "type": t, "team_display_name": team, "purpose": p, "delete_at": off, "create_at": 1_700_000_000_000i64}))).collect());
     }
-}
-
-fn combo<T: Copy + PartialEq>(ui: &mut egui::Ui, salt: &str, cur: &mut T, items: [(T, &str); 3]) -> bool {
-    let mut changed = false;
-    egui::ComboBox::from_id_salt(salt).selected_text(items.iter().find(|(k, _)| k == cur).map_or("", |(_, l)| l)).show_ui(ui, |ui| {
-        for (k, l) in items {
-            changed |= ui.selectable_value(cur, k, l).clicked();
-        }
-    });
-    changed
 }
 
 /// The page. Returns the request to send, if one is due.
 pub fn view(ui: &mut egui::Ui, st: &mut ChannelsState, twelve: bool) -> Option<(u64, Req)> {
-    ui.heading("Channels");
-    ui.label(RichText::new("Read-only: channels are listed and shown here, not changed.").color(pal().muted));
-    ui.add_space(6.0);
+    let texts = list::Texts { title: "Channels", what: "channels", hint: "Search name or purpose" };
+    list::intro(ui, &texts);
     if st.open.is_some() {
-        return detail_view(ui, st, twelve);
+        detail_view(ui, st, twelve);
+        return None;
     }
-    let mut ask = !st.started;
-    ui.horizontal(|ui| {
-        let r = ui.add(egui::TextEdit::singleline(&mut st.term_edit).hint_text("Search name or purpose").char_limit(TERM_MAX).desired_width(220.0));
-        if (r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))) || ui.button("Search").clicked() {
-            st.q.term = st.term_edit.trim().to_string();
-            (st.q.page, ask) = (0, true);
-        }
+    let filters = |ui: &mut egui::Ui, q: &mut Query| {
         let kinds = [(Kind::Any, "Any type"), (Kind::Public, "Public"), (Kind::Private, "Private")];
         let states = [(Archived::Any, "Any status"), (Archived::Active, "Active"), (Archived::Only, "Archived")];
-        if combo(ui, "admin_channels_kind", &mut st.q.kind, kinds) | combo(ui, "admin_channels_archived", &mut st.q.archived, states) {
-            (st.q.page, ask) = (0, true);
-        }
-    });
-    let mut out = ask.then(|| st.ask_list());
-    ui.add_space(4.0);
-    if let Some(e) = st.err.clone() {
-        ui.colored_label(pal().danger, e);
-        if ui.button("Try again").clicked() {
-            out = Some(st.ask_list());
-        }
-    } else if st.loading {
-        ui.label(RichText::new("Loading…").color(pal().muted));
-    } else if st.rows.is_empty() {
-        ui.label(RichText::new(if st.q.page > 0 { "No more channels." } else { "No channels match." }).color(pal().muted));
-    } else {
-        let from = st.q.page as usize * PER_PAGE;
-        ui.label(RichText::new(format!("Showing {} to {}", from + 1, from + st.rows.len())).color(pal().muted));
-    }
-    ui.add_space(4.0);
-    if !st.rows.is_empty()
-        && let Some(row) = channels_table(ui, st)
-    {
-        out = Some(st.ask_detail(row));
-    }
-    if st.q.page > 0 || st.more {
-        ui.horizontal(|ui| {
-            if ui.add_enabled(st.q.page > 0 && !st.loading, egui::Button::new("‹ Previous")).clicked() {
-                st.q.page -= 1;
-                out = Some(st.ask_list());
-            }
-            ui.label(format!("Page {}", st.q.page + 1));
-            if ui.add_enabled(st.more && !st.loading, egui::Button::new("Next ›")).clicked() {
-                st.q.page += 1;
-                out = Some(st.ask_list());
-            }
-        });
-    }
-    out
-}
-
-fn title(r: &Row) -> &str {
-    if r.display_name.is_empty() { &r.name } else { &r.display_name }
+        combo(ui, "admin_channels_kind", &mut q.kind, &kinds) | combo(ui, "admin_channels_archived", &mut q.archived, &states)
+    };
+    let line = |st: &mut ChannelsState| st.rows.is_empty().then(|| "No channels match.".into());
+    list::list(ui, st, &texts, filters, line, channels_table).map(request)
 }
 
 fn status(r: &Row) -> &'static str {
     if r.archived_at > 0 { "Archived" } else { "Active" }
 }
 
-fn channels_table(ui: &mut egui::Ui, st: &ChannelsState) -> Option<Row> {
+fn channels_table(ui: &mut egui::Ui, rows: &[Row]) -> Option<usize> {
     let line = |r: &Row| Line {
-        cells: vec![title(r).into(), dash(&r.name).into(), dash(&r.team).into(), r.kind.into(), status(r).into(), dash(&r.purpose).into()],
+        cells: vec![title(&r.display_name, &r.name).into(), dash(&r.name).into(), dash(&r.team).into(), r.kind.into(), status(r).into(), dash(&r.purpose).into()],
         dim: r.archived_at > 0,
-        hover: format!("{} (~{}), {}", title(r), r.name, dash(&r.team)),
-        label: format!("{}, {}, {}, {}. Opens the channel", title(r), dash(&r.team), r.kind.to_lowercase(), status(r).to_lowercase()),
+        hover: format!("{} (~{}), {}", title(&r.display_name, &r.name), r.name, dash(&r.team)),
+        label: format!("{}, {}, {}, {}. Opens the channel", title(&r.display_name, &r.name), dash(&r.team), r.kind.to_lowercase(), status(r).to_lowercase()),
     };
-    table(ui, "admin_channels_rows", &["Channel", "Web name", "Team", "Type", "Status", "Purpose"], &COLS, &st.rows, line).map(|i| st.rows[i].clone())
+    table(ui, "admin_channels_rows", &["Channel", "Web name", "Team", "Type", "Status", "Purpose"], &COLS, rows, line)
 }
 
-fn detail_view(ui: &mut egui::Ui, st: &mut ChannelsState, twelve: bool) -> Option<(u64, Req)> {
-    if ui.button("‹ Back to channels").clicked() {
-        (st.open, st.count) = (None, None);
-        return None;
+fn detail_view(ui: &mut egui::Ui, st: &mut ChannelsState, twelve: bool) {
+    if list::back(ui, st, "channels") {
+        return;
     }
-    ui.add_space(6.0);
-    let r = st.open.as_ref()?;
-    ui.label(RichText::new(title(r)).heading());
-    if r.archived_at > 0 {
-        ui.colored_label(pal().danger, format!("Archived {}", when(r.archived_at, twelve)));
-    }
-    ui.add_space(6.0);
-    let count = match &st.count {
+    let Some(r) = st.open.as_ref() else { return };
+    let gone = (r.archived_at > 0).then(|| format!("Archived {}", when(r.archived_at, twelve)));
+    let count = match &st.detail {
         None => "Loading…".to_string(),
         Some(Err(why)) => format!("Not available ({why})"),
         Some(Ok(n)) => n.to_string(),
     };
     let lines = [("Name", dash(&r.display_name).to_string()), ("Web name", dash(&r.name).to_string()), ("Team", dash(&r.team).to_string()), ("Type", r.kind.to_string()), ("Purpose", dash(&r.purpose).to_string()), ("Header", dash(&r.header).to_string()), ("Members", count), ("Created", day(r.created))];
-    egui::Grid::new("admin_channel_detail").num_columns(2).spacing([16.0, 6.0]).show(ui, |ui| {
-        for (k, v) in lines {
-            ui.label(RichText::new(k).color(pal().muted));
-            ui.add(egui::Label::new(v).wrap());
-            ui.end_row();
-        }
-    });
-    None
+    list::sheet(ui, "admin_channel_detail", title(&r.display_name, &r.name), gone, lines);
 }
 
 #[cfg(test)]
@@ -350,7 +248,7 @@ mod tests {
     fn the_member_count_is_strict_and_a_refusal_is_short() {
         assert_eq!(members(&json!({"member_count": 7, "guest_count": 1})), Ok(7));
         assert!(members(&json!({"guest_count": 1})).is_err(), "no count is an error, not zero");
-        assert_eq!(stats_reason("403 Forbidden: x"), "no permission");
+        assert_eq!(reason("403 Forbidden: x"), "no permission");
         assert!(friendly("403 Forbidden: x", FORBIDDEN).contains("Channels read"));
     }
 
@@ -387,15 +285,15 @@ mod tests {
         let (d1, _) = s.ask_detail(r.clone());
         let (d2, _) = s.ask_detail(r);
         s.apply(d1, Ok(Ans::Members("new1".into(), Ok(3))));
-        assert!(s.count.is_none());
+        assert!(s.detail.is_none());
         s.apply(d2, Ok(Ans::Members("other".into(), Ok(3))));
-        assert!(s.count.is_none(), "another channel's count is not shown");
+        assert!(s.detail.is_none(), "another channel's count is not shown");
         s.apply(d2, Ok(Ans::Members("new1".into(), Ok(3))));
-        assert_eq!(s.count, Some(Ok(3)));
+        assert_eq!(s.detail, Some(Ok(3)));
         let (d3, _) = s.ask_detail(row(&json!({"id": "new1"})).unwrap());
         s.open = None; // Back to channels
         s.apply(d3, Err("boom".into()));
-        assert!(s.count.is_none());
+        assert!(s.detail.is_none());
     }
 
     #[test]

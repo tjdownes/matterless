@@ -264,7 +264,9 @@ The **Files** button in a channel's top bar lists the files shared in that chann
 
 ## The connection banner
 
-If the live connection drops (your laptop slept, Wi-Fi changed, the server restarted), after three failed reconnect attempts in a row (a few seconds of trying) an amber banner appears at the top: "Connection lost, retrying…". It goes away on its own when the connection is back, and the open channel and unread counts refresh. While it shows, new messages from others will not appear, and a message you send may fail if you are offline; if it does, it stays under the messages with **Retry** and **Delete**.
+If the live connection drops (your laptop slept, Wi-Fi changed, the server restarted), after three failed reconnect attempts in a row (about ten to fifteen seconds of trying) an amber banner appears at the top: "Connection lost, retrying…". It goes away on its own when the connection is back, and the open channel and unread counts refresh. The waits between attempts grow from 3 seconds to about a minute (at most a minute and a half, with a random part so that many computers do not come back at the same moment), so after a long outage the app can take that long to notice the server is back. While it shows, new messages from others will not appear, and a message you send may fail if you are offline; if it does, it stays under the messages with **Retry** and **Delete**.
+
+If the server says it is getting too many requests (a rate limit), the app never sends a message or other change again by itself: you see **the server is busy (rate limit), try again in N s** and can retry. Pictures and video poster frames wait as long as the server asks (at most a minute at a time, three times) and then load; link and webhook pictures, playing a video and saving a file fail at once.
 
 ## Sending messages
 

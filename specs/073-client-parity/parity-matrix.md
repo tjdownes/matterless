@@ -269,7 +269,7 @@ Web list from the product docs, not tested. matterless's list is in `docs/help.m
 | Measured frame cost, row height cache, no repaint when idle | have | | | | README "Fast by design"; `src/perfbench.rs`, `src/rowcache.rs`; `docs/audits` |
 | Paged history, bounded memory (posts, pictures, rows) | have | | | | spec 004; help.md "Earlier messages" |
 | Reconnect with a "Connection lost" banner and resync | have | | | | spec 001; help.md "The connection banner" |
-| Reconnect back-off with jitter, 429 Retry-After | missing | | | P2 | `mtl-7m9` |
+| Reconnect back-off with jitter, 429 Retry-After | have | | | | spec 001; help.md "The connection banner" (`mtl-7m9`) |
 | Live connection through a web proxy | missing | | | P2 | `mtl-227`, `mtl-xf7` |
 | Sidebar cost with thousands of channels | partial | | | P2 | measured 2.5 to 3.6 ms at 3500 rows; `mtl-n1ts` |
 | Optimistic send, Retry or Delete on a failed post; message cache for reading offline | partial | `POST /posts` (pending_post_id) | | P3 | pending row, Retry, Delete (help.md "Writing"); no message cache |
