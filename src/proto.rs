@@ -173,6 +173,9 @@ pub(crate) enum Cmd {
     SaveFile { id: String, name: String, dir: Option<std::path::PathBuf>, open: bool, life: u64 },
     /// One page of the files of a channel.
     ChannelFiles { team: String, channel: String, name: String, page: u32, seq: u64 },
+    /// The text of a file for the preview, and its public link (`life`, `seq`: see `files::State`).
+    FileText { id: String, life: u64 },
+    PublicLink { id: String, life: u64, seq: u64 },
 }
 
 pub(crate) enum Evt {
@@ -291,6 +294,8 @@ pub(crate) enum Evt {
     /// A save or open of a file ended: the path it got, or the reason.
     Saved { id: String, life: u64, name: String, open: bool, result: Result<(std::path::PathBuf, bool), String> },
     ChannelFiles { channel: String, page: u32, seq: u64, result: Result<files::Page, String> },
+    FileText { id: String, life: u64, result: Result<Vec<String>, String> },
+    PublicLink { life: u64, seq: u64, result: Result<String, String> },
     SavedList { team: String, page: u32, result: Result<Vec<Post>, String> },
     Flags(Result<Vec<String>, String>),
     Prefs(Result<Vec<serde_json::Value>, String>),
