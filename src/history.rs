@@ -32,15 +32,16 @@ fn rights_of(roles: &Value) -> Rights {
 pub fn load_rights(c: &Client, team: &str, channel: &str) -> Result<Rights, String> {
     let get = |path: String| c.get_value(&path).map_err(|e| e.to_string());
     // (someone may look into a channel or team without being a member; any other failure must not pass for "no rights")
-    let member = |path: String| match get(path) {
+    let member = |answer: Result<Value, String>| match answer {
         Err(e) if e.starts_with("403") || e.starts_with("404") => Ok(None),
         other => other.map(Some),
     };
+    let kept = |path: &str| c.roles_kept(path).map_err(|e| e.to_string());
     let channel = safe_id(channel).map_err(|e| e.to_string())?;
-    let mut answers = vec![get("/users/me".into())?];
-    answers.extend(member(format!("/channels/{channel}/members/me"))?);
+    let mut answers = vec![kept("/users/me")?];
+    answers.extend(member(get(format!("/channels/{channel}/members/me")))?);
     if !team.is_empty() {
-        answers.extend(member(format!("/teams/{}/members/me", safe_id(team).map_err(|e| e.to_string())?))?);
+        answers.extend(member(kept(&format!("/teams/{}/members/me", safe_id(team).map_err(|e| e.to_string())?)))?);
     }
     let mut roles: Vec<String> = answers.iter().flat_map(|a| admin::role_names(a["roles"].as_str().unwrap_or(""))).collect();
     roles.sort();
@@ -99,7 +100,7 @@ impl HistoryState {
 
 impl App {
     /// Ask what I may do in the open channel, unless it was asked a moment ago.
-    /// shortcut: up to four requests each time (my user and team roles are asked again per channel); keep those two once per session if it shows.
+    /// Two requests each time (channel membership and role permissions); my user and team roles are kept for the sign-in (`roles_kept`).
     pub(crate) fn load_rights_for(&mut self, id: &str) {
         let Some(c) = self.channels.iter().find(|c| c.id == id) else { return };
         if self.history.rights.get(id).is_some_and(|(at, _)| self.now - at < RIGHTS_FRESH) {

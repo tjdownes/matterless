@@ -3,7 +3,7 @@
 
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
-use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
+use std::sync::{Arc, Mutex, PoisonError, atomic::{AtomicBool, Ordering}};
 use std::net::TcpStream;
 use std::{collections::HashMap, error::Error, io, time::Duration};
 use tungstenite::{Message, stream::MaybeTlsStream};
@@ -427,6 +427,8 @@ pub struct Client {
     base: String,
     token: String,
     agent: ureq::Agent,
+    /// Answers of `roles_kept`, by path; lives and dies with the sign-in.
+    kept: Arc<Mutex<HashMap<String, Value>>>,
 }
 
 /// Turn what the user typed into a base URL (`https://host[:port][/path]`), or say why it is unusable.
@@ -524,7 +526,7 @@ impl Client {
 
     /// Reuse a saved session token. Nothing is checked here: the first request (`me`) fails with 401 if it has expired.
     pub fn from_token(url: &str, token: &str) -> R<Self> {
-        Ok(Self { base: normalize(url)?, token: token.to_string(), agent: agent() })
+        Ok(Self { base: normalize(url)?, token: token.to_string(), agent: agent(), kept: Default::default() })
     }
 
     pub fn logout(&self) -> R<()> {
@@ -548,7 +550,7 @@ impl Client {
             return Err(crate::clean_to(&format!("{}: {} ({})", resp.status(), v["message"].as_str().unwrap_or("login failed"), v["id"].as_str().unwrap_or("?")), ERR_MAX).into());
         }
         let token = resp.headers().get("Token").ok_or("no token in login response")?.to_str()?.to_string();
-        Ok(Self { base, token, agent })
+        Ok(Self { base, token, agent, kept: Default::default() })
     }
 
     fn get<T: DeserializeOwned>(&self, path: &str) -> R<T> {
@@ -808,6 +810,18 @@ impl Client {
     /// A GET or POST answered as raw JSON, for the Admin console (which reads only the fields it needs and skips the rest).
     pub fn get_value(&self, path: &str) -> R<Value> {
         self.call("GET", path, None)
+    }
+
+    /// The `roles` of `/users/me` or of my team membership, asked once per sign-in (a failure is not kept).
+    /// shortcut: a role changed meanwhile shows after the next start or sign-in (it only decides which menu items are drawn; the server
+    /// still decides); drop the entry on `user_role_updated` / `memberrole_updated` if that matters.
+    pub fn roles_kept(&self, path: &str) -> R<Value> {
+        if let Some(v) = self.kept.lock().unwrap_or_else(PoisonError::into_inner).get(path) {
+            return Ok(v.clone());
+        }
+        let v = json!({"roles": self.get_value(path)?["roles"]});
+        self.kept.lock().unwrap_or_else(PoisonError::into_inner).insert(path.to_string(), v.clone());
+        Ok(v)
     }
 
     pub fn post_value(&self, path: &str, body: Value) -> R<Value> {
@@ -2111,6 +2125,16 @@ mod tests {
             }
         });
         url
+    }
+
+    #[test]
+    fn my_roles_are_asked_once_and_a_failure_is_not_kept() {
+        let ok = |body: &str| format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}", body.len()).into_bytes();
+        let c = super::Client::from_token(&serve(ok(r#"{"roles":"system_user","email":"x"}"#)), "t").unwrap();
+        let first = c.roles_kept("/users/me").unwrap();
+        assert_eq!(first, serde_json::json!({"roles": "system_user"}));
+        assert_eq!(c.clone().roles_kept("/users/me").unwrap(), first, "the server answers once only");
+        assert!(c.roles_kept("/teams/t/members/me").is_err() && c.kept.lock().unwrap().len() == 1);
     }
 
     #[test]

@@ -325,6 +325,8 @@ const MAX_AVATARS: usize = 300;
 const NEW_AVATARS: usize = 20;
 /// Attached pictures kept as textures (about 4 MB each at most).
 const MAX_PICTURES: usize = 16;
+/// Webhook pictures kept as textures, apart from the attached ones: decoded at 96 px (36 KB each, about 9 MB in all).
+const MAX_ICONS: usize = 256;
 
 fn when(ms: i64) -> Option<chrono::DateTime<Local>> {
     Local.timestamp_millis_opt(ms).single()
@@ -460,7 +462,7 @@ struct App {
     avatars: HashMap<String, PicState>,
     /// Team icons by team id: the `last_team_icon_update` each was asked for, and its picture. One entry per team (an old stamp is replaced).
     team_icons: HashMap<String, (i64, PicState)>,
-    /// Attached pictures by file id; at most `MAX_PICTURES` kept, least recently drawn dropped first.
+    /// Attached pictures by file id; at most `MAX_PICTURES` kept (webhook pictures: `MAX_ICONS`), least recently drawn dropped first.
     files: HashMap<String, PicState>,
     file_last_drawn: HashMap<String, u64>,
     /// Frame each sidebar avatar was last drawn at (for dropping the least recent textures).
@@ -1244,7 +1246,6 @@ impl App {
         }
     }
 
-    /// Keep at most `MAX_PICTURES` decoded pictures in memory (see `pictures_to_evict`).
     /// Keep at most MAX_AVATARS decoded avatars: the sidebar's least recently drawn go first (see `pictures_to_evict`; pictures only the
     /// message list draws carry no stamp and count as drawn now).
     fn evict_avatars(&mut self) {
@@ -1274,10 +1275,14 @@ impl App {
         }
     }
 
+    /// Keep at most `MAX_PICTURES` attached and `MAX_ICONS` webhook pictures decoded in memory (see `pictures_to_evict`).
     fn evict_pictures(&mut self) {
-        let ready: Vec<(String, u64)> = self.files.iter().filter(|(_, st)| matches!(st, PicState::Ready(_) | PicState::Animated(_))).map(|(id, _)| (id.clone(), self.file_last_drawn.get(id).copied().unwrap_or(0))).collect();
+        let ready = self.files.iter().filter(|(_, st)| matches!(st, PicState::Ready(_) | PicState::Animated(_))).map(|(id, _)| (id.clone(), self.file_last_drawn.get(id).copied().unwrap_or(0)));
+        let (icons, pictures): (Vec<_>, Vec<_>) = ready.partition(|(id, _)| embeds::is_icon_key(id));
         let viewing = self.viewer.as_ref().map(|f| f.id.as_str());
-        for id in pictures_to_evict(&ready, MAX_PICTURES, self.frame, viewing) {
+        let mut gone = pictures_to_evict(&pictures, MAX_PICTURES, self.frame, viewing);
+        gone.extend(pictures_to_evict(&icons, MAX_ICONS, self.frame, None));
+        for id in gone {
             self.files.remove(&id);
             self.file_last_drawn.remove(&id);
         }
@@ -2916,6 +2921,21 @@ fn main() -> eframe::Result {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn webhook_pictures_do_not_crowd_out_attached_ones() {
+        let ctx = egui::Context::default();
+        let mut app = App::new(ctx.clone(), Default::default(), None);
+        let t = ctx.load_texture("t", egui::ColorImage::new([1, 1], vec![Color32::BLACK]), Default::default());
+        for i in 0..30 {
+            app.files.insert(format!("icon:https://x.example/{i}"), PicState::Ready(t.clone()));
+            app.files.insert(format!("file{i}"), PicState::Ready(t.clone()));
+        }
+        app.frame = 100;
+        app.evict_pictures();
+        let icons = app.files.keys().filter(|k| embeds::is_icon_key(k)).count();
+        assert_eq!((icons, app.files.len() - icons), (30, MAX_PICTURES));
+    }
+
     #[test]
     fn name_lookups_are_bounded() {
         let (mut asked, mut pending) = (HashSet::new(), Vec::new());
