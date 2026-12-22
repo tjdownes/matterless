@@ -125,7 +125,7 @@ impl App {
                     let keep_keys = self.comp.as_ref().is_some_and(|c| !c.thread);
                     let env = composer::Env { known: &self.known, md: &self.md, guard: &self.guard };
                     if let Some(ch) = &self.current {
-                        self.send.opts.for_channel(ch);
+                        self.send.switch_box(ch);
                     }
                     let mut core = composer::Core { id, draft: &mut self.draft, atts: &mut self.attachments, hint: &hint, preview: self.preview[0], format_on: self.settings.format_bar, keep_keys, modal: any_modal || self.pickers > 0, focused, compact: false, env, send: (self.caps.priority_or_burn() || self.send.opts.is_set()).then_some((&self.caps, &mut self.send.opts)) };
                     let shown = composer::show(ui, &mut core);
@@ -220,6 +220,9 @@ impl App {
             self.status = if gate == attach::Gate::Uploading { attach::STILL } else { attach::FAILED_FILE }.into();
         } else if send && !self.attachments.is_empty() && self.cmdst.is_command(&self.draft) {
             self.status = "A command cannot carry files. Remove the attachments first.".into();
+        } else if send && self.send.opts.is_set() && self.cmdst.is_command(&self.draft) {
+            // the server would run it and post its text as an ordinary, permanent message
+            self.status = "A command cannot use priority or burn-on-read. Turn them off to run it.".into();
         } else if send && let Some(why) = self.send.opts.missing(&self.caps) {
             self.status = why.into(); // nothing is sent, the text and the chips stay
         } else if send && (!self.draft.trim().is_empty() || !self.attachments.is_empty())
@@ -229,6 +232,7 @@ impl App {
                     return; // asked first: the text stays in the box
                 }
                 let msg = std::mem::take(&mut self.draft);
+                self.forget_undo(0);
                 let files = std::mem::take(&mut self.attachments);
                 self.status.clear();
                 self.preview[0] = false;

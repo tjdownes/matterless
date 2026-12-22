@@ -105,10 +105,14 @@ impl App {
         }
         self.drafts_open ^= std::mem::take(&mut fa.toggle_drafts);
         if let Some(id) = fa.delete_draft.take() {
-            if self.current.as_deref() == Some(id.as_str()) {
-                self.draft.clear();
+            // a burn-on-read draft is not in the list, so the "x" (on a failed message of that channel) leaves it alone
+            if self.send.burn_channels().all(|c| c != id) {
+                if self.current.as_deref() == Some(id.as_str()) {
+                    self.draft.clear();
+                }
+                self.drafts.remove(&id);
+                self.send.kept.remove(&id);
             }
-            self.drafts.remove(&id);
             self.send.unsent.retain(|u| u.error.is_none() || u.opts.burn || !u.root.is_empty() || u.channel != id); // only what the list shows
             self.sync_drafts();
         }
@@ -136,6 +140,12 @@ impl App {
             (&u.pending_id, &u.msg).hash(&mut h);
             a.wrapping_add(h.finish())
         });
+        let fp = self.send.burn_channels().fold(fp, |a, c| {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            ("burn", c).hash(&mut h);
+            a.wrapping_add(h.finish())
+        });
         if self.drafts_fp == Some(fp) {
             return;
         }
@@ -156,6 +166,8 @@ impl App {
         }
         live.extend(self.drafts.iter().filter(|(c, _)| self.current.as_ref() != Some(*c)).map(|(c, t)| (format!("c:{c}"), t.as_str())));
         live.extend(self.thread_drafts.iter().filter(|(r, _)| self.thread.as_ref().is_none_or(|th| th.root != **r)).map(|(r, t)| (format!("t:{r}"), t.as_str())));
+        // text typed with burn-on-read on stays in memory: it is never written
+        live.retain(|(key, _)| channel_of(key).is_none_or(|c| self.send.burn_channels().all(|b| b != c)));
         // messages that failed to send are unsent text too: they come back in their box after a restart, ahead of what is typed there
         let mut kept: Vec<(String, String)> = Vec::new();
         for u in failed() {
@@ -174,8 +186,13 @@ impl App {
             }
         }
         live.extend(kept.iter().map(|(k, t)| (k.clone(), t.as_str())));
+        // saved text of a box that now has burn-on-read on
+        let burnt: Vec<store::Draft> = self.draft_store.items.iter().filter(|d| channel_of(&d.key).is_some_and(|c| self.send.burn_channels().any(|b| b == c))).cloned().collect();
         if self.draft_store.update(&owner, &live) {
             self.remember_dirty = true;
+            if burnt.iter().any(|old| !self.draft_store.items.iter().any(|d| d.key == old.key && d.text == old.text)) {
+                self.flush_remembered(true); // it must leave the disk now, not after the throttle
+            }
         }
     }
 
@@ -252,6 +269,86 @@ mod tests {
         fa.open_mentions = true;
         app.apply_entries(&mut fa);
         assert_eq!(app.search.as_ref().map(|s| s.query.as_str()), Some("typed"), "an open search keeps its text");
+    }
+
+    #[test]
+    fn burn_stays_with_its_draft_across_a_switch_and_is_never_saved() {
+        let mut app = App::new(egui::Context::default(), Default::default(), Some(demo::Run::for_scene("main")));
+        (app.me, app.channels) = (Some(demo::me()), demo::channels());
+        (app.logged_in, app.stay, app.server) = (true, true, "https://x.test".into());
+        app.open_channel("c-engineering".into());
+        app.draft = "secret".into();
+        app.sync_drafts();
+        assert_eq!(app.draft_store.items.len(), 1);
+        (app.now, app.remember_saved_at) = (100.0, 99.0); // the throttle would still wait
+        app.send.opts.burn = true; // turned on after typing: the saved copy goes away
+        app.sync_drafts();
+        assert!(app.draft_store.items.is_empty() && !app.remember_dirty, "written at once");
+        app.open_channel("c-design".into());
+        assert!(!app.send.opts.burn && app.draft.is_empty(), "nothing is carried into another channel");
+        app.give_up_pending(); // quitting from another channel
+        app.sync_drafts();
+        assert!(app.draft_store.items.is_empty());
+        app.open_channel("c-engineering".into());
+        assert!(app.send.opts.burn && app.draft == "secret");
+        app.sync_drafts(); // quitting from that channel
+        assert!(app.draft_store.items.is_empty());
+        app.send.opts.burn = false;
+        app.sync_drafts();
+        assert_eq!(app.draft_store.items[0].text, "secret", "an ordinary draft is saved again");
+    }
+
+    #[test]
+    fn the_x_of_a_failed_message_leaves_a_hidden_burn_draft() {
+        let mut app = App::new(egui::Context::default(), Default::default(), Some(demo::Run::for_scene("main")));
+        (app.me, app.channels) = (Some(demo::me()), demo::channels());
+        (app.logged_in, app.stay, app.server) = (true, true, "https://x.test".into());
+        app.open_channel("c-engineering".into());
+        app.post_message("c-engineering".into(), String::new(), "failed".into(), vec![], Default::default());
+        app.give_up_pending();
+        app.draft = "secret".into();
+        app.send.opts.burn = true;
+        app.sync_drafts();
+        assert_eq!(app.draft_store.items[0].text, "failed");
+        app.apply_entries(&mut FrameActs { delete_draft: Some("c-engineering".into()), ..Default::default() });
+        assert!(app.send.unsent.is_empty() && app.draft_store.items.is_empty());
+        assert!(app.draft == "secret" && app.send.opts.burn);
+    }
+
+    #[test]
+    fn undo_never_brings_text_into_another_channel_or_back_after_a_send() {
+        let ctx = egui::Context::default();
+        let mut app = App::new(ctx.clone(), Default::default(), Some(demo::Run::for_scene("main")));
+        let frame = |app: &mut App, events: Vec<egui::Event>| {
+            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 800.0))), events, ..Default::default() };
+            ctx.run_ui(input, |ui| app.main_ui(ui)).textures_delta.clear();
+        };
+        let key = |key, modifiers| vec![egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers }];
+        // type (so the box has an undo history), leave by switching or by sending, then Cmd+Z in the box
+        for send in [false, true] {
+            frame(&mut app, vec![]);
+            app.open_channel("c-engineering".into());
+            app.caps.burn = true;
+            app.send.opts.burn = true;
+            app.draft = "secret".into();
+            ctx.memory_mut(|m| m.request_focus(app.box_ids[0].unwrap()));
+            frame(&mut app, vec![]);
+            frame(&mut app, vec![]);
+            if send {
+                frame(&mut app, key(egui::Key::Enter, egui::Modifiers::NONE));
+            } else {
+                app.open_channel("c-design".into());
+            }
+            assert!(app.draft.is_empty(), "send {send}");
+            ctx.memory_mut(|m| m.request_focus(app.box_ids[0].unwrap()));
+            frame(&mut app, vec![]);
+            frame(&mut app, key(egui::Key::Z, egui::Modifiers::COMMAND));
+            assert_eq!(app.draft, "", "send {send}");
+            frame(&mut app, key(egui::Key::ArrowUp, egui::Modifiers::COMMAND));
+            assert_eq!(app.draft, "", "send {send}: a burn-on-read text is never recalled");
+            app.draft.clear();
+            app.send = Default::default();
+        }
     }
 
     #[test]
