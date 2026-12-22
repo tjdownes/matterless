@@ -28,7 +28,7 @@ pub enum Embed {
 }
 
 /// Plain text from a third party: one line, no control or invisible characters, at most `max` characters.
-fn plain(t: &str, max: usize) -> String {
+pub(crate) fn plain(t: &str, max: usize) -> String {
     let bounded: String = t.chars().take(max * 4).map(|c| if c.is_whitespace() { ' ' } else { c }).collect();
     let squeezed = bounded.split_whitespace().collect::<Vec<_>>().join(" ");
     let t = clean_to(&squeezed, max);
@@ -153,6 +153,7 @@ pub fn draw(ui: &mut egui::Ui, p: &Post, v: &PostView) {
     // YouTube videos get their own card (spec 039); the server's plain preview of the same link is not drawn twice
     let videos = if crate::settings::hide_link_previews() { Vec::new() } else { youtube::find(&p.message, &p.metadata.embeds) };
     youtube::draw(ui, &p.id, &videos, &p.metadata.embeds, v);
+    crate::social::draw(ui, p, v);
     for e in &p.metadata.embeds {
         match e {
             Embed::Card { .. } if crate::settings::hide_link_previews() => continue,

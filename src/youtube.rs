@@ -84,7 +84,7 @@ pub fn parse(address: &str) -> Option<Video> {
 }
 
 /// The first few web addresses written in a message (a markdown link's target and a `<...>` address included).
-fn addresses(text: &str) -> impl Iterator<Item = &str> {
+pub(crate) fn addresses(text: &str) -> impl Iterator<Item = &str> {
     text.match_indices("https://").take(MAX_CANDIDATES).map(move |(i, _)| {
         let rest = &text[i..];
         let end = rest.find(|c: char| c.is_whitespace() || matches!(c, ')' | '>' | '<' | ']' | '"' | '\'' | '|' | '`')).unwrap_or(rest.len());
