@@ -132,7 +132,8 @@ pub(crate) enum Cmd {
     Direct(String),
     /// Change my own profile (the body has only the changed fields).
     PatchMe(serde_json::Value),
-    BrowseChannels { team: String, term: String },
+    /// One page of the browser's list; `seq` is the window's request number (a newer one cancels a queued older one).
+    BrowseChannels { team: String, term: String, page: u32, seq: u64 },
     Join { team: String, id: String },
     CreateChannel { team: String, name: String, display: String, purpose: String, private: bool },
     Leave { team: String, id: String },
@@ -305,7 +306,7 @@ pub(crate) enum Evt {
     Completed { seq: u64, first: Vec<(String, String)>, second: Vec<(String, String)> },
     SearchResults { team: String, terms: String, all: bool, page: u32, result: Result<(Vec<Post>, bool), String> },
     /// Public channels of `team` matching `term` ("" = the list), for the browse window.
-    Browse { team: String, term: String, result: Result<Vec<Channel>, String> },
+    Browse { team: String, term: String, page: u32, seq: u64, result: Result<Vec<Channel>, String> },
     /// A join/create/leave/archive/group request finished: the channel (join, create, group) or nothing (leave, archive).
     ChanDone { team: String, act: ChanAct, id: String, result: Result<Option<Channel>, String> },
     /// The details window's channel and members (or the server's reason), for the request with this number.

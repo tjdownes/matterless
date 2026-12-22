@@ -90,7 +90,7 @@ Everything below is in 0.5.0. Day-to-day use is described in the [user guide](do
 - Quick switcher (Cmd+K), message search with Mattermost operators, links to messages that jump to the message, `mattermost://` links (macOS bundle), pinned and saved messages, a Threads list.
 - Favorites, mute, per-channel notification preferences, sidebar row and section menus, the server's sidebar categories (experimental, off by default; drag and drop to move channels and categories).
 - Teams: rail with unread counts, create, join (open teams, or by invite link or code), leave, invite, team settings, members.
-- Channels: browse, create, join, leave, archive, restore, rename, make public or private, details with members, a Files list. Direct and group messages (2 to 7 people).
+- Channels: browse (paged, as you scroll), create, join, leave, archive, restore, rename, make public or private, details with members, a Files list. Direct and group messages (2 to 7 people).
 
 **Media and files**
 - Pictures, WebP, animated GIFs and emoji, link preview cards, YouTube cards that play in place (macOS).

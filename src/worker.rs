@@ -834,11 +834,17 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
                 out.send(Evt::TeamAns { seq, team, req, result });
             });
         }
-        Cmd::BrowseChannels { team, term } => {
-            // up to five requests: not on the worker, which must keep serving everything else
-            bg(c, out, fail!(team, term; |e| Evt::Browse { team, term, result: Err(e) }), move |c, out| {
-                let result = c.browse_channels(&team, &term).map_err(|e| e.to_string());
-                out.send(Evt::Browse { team, term, result });
+        Cmd::BrowseChannels { team, term, page, seq } => {
+            // one request per job, in the pool (not on the worker, which keeps serving everything else); a job still queued when a newer
+            // request (new filter, reopened window) arrives is skipped
+            static LATEST: AtomicU64 = AtomicU64::new(0);
+            LATEST.store(seq, Ordering::SeqCst);
+            bg(c, out, fail!(team, term; |e| Evt::Browse { team, term, page, seq, result: Err(e) }), move |c, out| {
+                if LATEST.load(Ordering::SeqCst) != seq {
+                    return;
+                }
+                let result = c.browse_channels(&team, &term, page).map_err(|e| e.to_string());
+                out.send(Evt::Browse { team, term, page, seq, result });
             });
         }
         Cmd::Join { team, id } => {
