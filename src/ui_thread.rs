@@ -104,6 +104,10 @@ impl App {
                             fa.emoji_into = Some(true);
                         }
                         let confirmed = massmention::take_confirmed(&mut self.mass, &th.channel, &th.root);
+                        if confirmed.is_some() {
+                            self.mass_focus = Some(1); // the dialog had the focus
+                            ui.ctx().request_repaint();
+                        }
                         if (bar.send || enter || confirmed.is_some()) && (!th.draft.trim().is_empty() || !th.attachments.is_empty()) {
                             let files = !th.attachments.is_empty();
                             if files && gate != attach::Gate::Ready {

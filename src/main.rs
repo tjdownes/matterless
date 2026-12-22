@@ -567,6 +567,8 @@ struct App {
     typing_sent: (String, f64),
     /// A message with @all, @channel or @here waiting to be confirmed.
     mass: Option<massmention::Mass>,
+    /// The box (0 channel, 1 reply) that gets the focus back once that dialog is gone.
+    mass_focus: Option<usize>,
     /// Autocomplete in the message box: the open suggestion list, and a word the user dismissed with Esc.
     comp: Option<Comp>,
     comp_dismissed: Option<complete::Token>,
@@ -955,6 +957,7 @@ impl App {
             typing: HashMap::new(),
             typing_sent: (String::new(), -100.0),
             mass: None,
+            mass_focus: None,
             comp: None,
             comp_dismissed: None,
             comp_remote: None,

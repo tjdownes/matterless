@@ -198,6 +198,10 @@ impl App {
         let gate = attach::gate(&self.attachments);
         let confirmed = self.current.as_ref().and_then(|ch| massmention::take_confirmed(&mut self.mass, ch, ""));
         let send = send || confirmed.is_some();
+        if confirmed.is_some() {
+            self.mass_focus = Some(0); // the dialog had the focus
+            ui.ctx().request_repaint();
+        }
         if send && !self.attachments.is_empty() && gate != attach::Gate::Ready {
             self.status = if gate == attach::Gate::Uploading { attach::STILL } else { attach::FAILED_FILE }.into();
         } else if send && !self.attachments.is_empty() && self.cmdst.is_command(&self.draft) {

@@ -73,6 +73,10 @@ impl App {
     }
 
     pub(crate) fn mass_ui(&mut self, ui: &mut egui::Ui) {
+        // the frame after the dialog went: its modal layer no longer takes the focus away from the box
+        if let Some(id) = self.mass_focus.take().and_then(|b| self.box_ids[b]) {
+            ui.memory_mut(|mem| mem.request_focus(id));
+        }
         let Some(mut m) = self.mass.take() else { return };
         // the box it came from is gone (another channel, the thread closed): forget it, the text is kept as a draft
         let there = if m.root.is_empty() { self.current.as_ref() == Some(&m.channel) } else { self.thread.as_ref().is_some_and(|t| t.root == m.root) };
@@ -85,6 +89,10 @@ impl App {
         }
         if !std::mem::replace(&mut m.asked, true) {
             self.cmd(Cmd::MemberCount(m.channel.clone()));
+            // or a second Enter, a moment later, still types into the box
+            if let Some(id) = self.box_ids[usize::from(!m.root.is_empty())] {
+                ui.memory_mut(|mem| mem.surrender_focus(id));
+            }
         }
         let (mut go, mut cancel) = (false, false);
         let title = format!("Notify everyone with @{}?", m.word);
@@ -103,15 +111,14 @@ impl App {
             });
         });
         let cancel = cancel || out.close;
-        if (go || cancel)
-            && let Some(id) = self.box_ids[usize::from(!m.root.is_empty())]
-        {
-            ui.memory_mut(|mem| mem.request_focus(id));
-        }
-        if !cancel {
+        if cancel {
+            self.mass_focus = Some(usize::from(!m.root.is_empty()));
+        } else {
             m.ok = go;
             self.mass = Some(m);
-            ui.ctx().request_repaint();
+        }
+        if go || cancel {
+            ui.ctx().request_repaint(); // one more frame: the box sends it, or takes the focus back
         }
     }
 }
@@ -207,6 +214,76 @@ mod app_tests {
             *draft(&mut app, b) = "@all again".into();
             press(&ctx, &mut app, b);
             assert!(app.mass.is_none() && draft(&mut app, b).is_empty(), "box {b}: setting off");
+        }
+    }
+
+    /// Frames as an assistive technology sees them; returns the node id of the dialog's "Send" button (mid-window, unlike the boxes' own), if it is up.
+    fn send_button(ctx: &egui::Context, app: &mut App) -> Option<egui::accesskit::NodeId> {
+        ctx.enable_accesskit();
+        let mut found = None;
+        for _ in 0..3 {
+            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 800.0))), ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| app.main_ui(ui));
+            out.textures_delta.clear();
+            if let Some(u) = out.platform_output.accesskit_update {
+                found = u.nodes.iter().find(|(_, n)| n.role() == egui::accesskit::Role::Button && n.label() == Some("Send") && n.bounds().is_some_and(|b| b.y0 < 600.0)).map(|(id, _)| *id).or(found);
+            }
+        }
+        found
+    }
+
+    #[test]
+    fn the_dialog_buttons_send_exactly_once_or_keep_the_text() {
+        for b in [0, 1] {
+            let (ctx, mut app) = app();
+            let ch = app.current.clone().unwrap();
+            if b == 1 {
+                let root = app.posts[0].id.clone();
+                app.open_thread(root);
+                frame(&ctx, &mut app, vec![]);
+            }
+            let (tx, rx) = std::sync::mpsc::channel();
+            app.tx = tx;
+            let sends = || rx.try_iter().filter(|c| matches!(c, Cmd::Send { .. })).count();
+            let focused = |ctx: &egui::Context, app: &App| ctx.memory(|m| m.focused()) == app.box_ids[b];
+
+            // Esc, and a second Enter right after the dialog opened, send nothing
+            *draft(&mut app, b) = "@all hello".into();
+            press(&ctx, &mut app, b);
+            app.on_burn_info(ch.clone(), 6, None);
+            frame(&ctx, &mut app, enter());
+            frame(&ctx, &mut app, vec![]);
+            assert!(app.mass.as_ref().is_some_and(massmention::Mass::open), "box {b}: a double Enter must not confirm");
+            let esc = egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
+            frame(&ctx, &mut app, vec![esc]);
+            frame(&ctx, &mut app, vec![]);
+            assert!(app.mass.is_none(), "box {b}: Esc");
+            assert!(focused(&ctx, &app), "box {b}: Esc focus {:?}", ctx.memory(|m| m.focused()));
+            assert_eq!((draft(&mut app, b).as_str(), sends()), ("@all hello", 0));
+
+            // the Send button sends once
+            press(&ctx, &mut app, b);
+            app.on_burn_info(ch.clone(), 6, None);
+            let target = send_button(&ctx, &mut app).expect("a Send button");
+            let click = egui::accesskit::ActionRequest { action: egui::accesskit::Action::Click, target_tree: egui::accesskit::TreeId::ROOT, target_node: target, data: None };
+            frame(&ctx, &mut app, vec![egui::Event::AccessKitActionRequest(click)]);
+            for _ in 0..3 {
+                frame(&ctx, &mut app, vec![]);
+            }
+            let state = (app.mass.as_ref().map(|m| m.ok), draft(&mut app, b).clone(), ctx.memory(|m| m.focused()), app.box_ids[b]);
+            assert!(app.mass.is_none() && draft(&mut app, b).is_empty() && focused(&ctx, &app), "box {b}: sent {state:?}");
+            assert_eq!(sends(), 1, "box {b}");
+
+            // five members: goes by itself, the box keeps the focus
+            *draft(&mut app, b) = "@all small".into();
+            press(&ctx, &mut app, b);
+            frame(&ctx, &mut app, vec![]);
+            app.on_burn_info(ch.clone(), 5, None);
+            for _ in 0..3 {
+                frame(&ctx, &mut app, vec![]);
+            }
+            assert!(focused(&ctx, &app), "box {b}: focus after an automatic send");
+            assert_eq!(sends(), 1, "box {b}");
         }
     }
 
