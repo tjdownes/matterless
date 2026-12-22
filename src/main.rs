@@ -43,6 +43,7 @@ mod serverprefs;
 mod notifprefs;
 mod player;
 mod priority;
+mod recall;
 mod recent;
 mod searchq;
 mod permalink;
@@ -405,6 +406,8 @@ struct App {
     post_cap: usize,
     /// Unsent thread replies by root id, kept when the panel is closed.
     thread_drafts: HashMap<String, String>,
+    /// Messages I sent, for Ctrl+Up / Ctrl+Down (memory only).
+    recall: recall::Recall,
     /// Ids of replies already counted in a root post's `reply_count`.
     counted_replies: HashSet<String>,
     /// Desktop notifications on/off (saved in the config).
@@ -873,6 +876,7 @@ impl App {
             history_known: false,
             post_cap: MAX_POSTS,
             thread_drafts: HashMap::new(),
+            recall: Default::default(),
             counted_replies: HashSet::new(),
             md: Default::default(),
             prepared: Default::default(),
@@ -1074,6 +1078,7 @@ impl App {
         }
         self.thread = None;
         self.thread_drafts.clear();
+        self.recall = Default::default();
         self.prepared.borrow_mut().clear();
         self.guard.borrow_mut().clear();
         self.link_ask = None;

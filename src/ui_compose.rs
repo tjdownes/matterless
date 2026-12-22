@@ -105,6 +105,9 @@ impl App {
                             }
                         }
                     }
+                    if !any_modal && focused && let Some(ch) = &self.current && self.recall.keys(ui, id, &typing_scope(ch, ""), &mut self.draft) {
+                        self.comp = None;
+                    }
                     let enter = !any_modal && focused && ui.input_mut(|i| settings::send_pressed(i, self.settings.send_mode, &self.draft));
                     let keep_keys = self.comp.as_ref().is_some_and(|c| !c.thread);
                     let env = composer::Env { known: &self.known, md: &self.md, guard: &self.guard };
@@ -220,6 +223,9 @@ impl App {
                 let files = std::mem::take(&mut self.attachments);
                 self.status.clear();
                 self.preview[0] = false;
+                if !self.send.opts.burn {
+                    self.recall.push(&typing_scope(&ch, ""), &msg); // never a burn-on-read text
+                }
                 if files.is_empty() && self.try_command(&ch, "", &msg) {
                     // sent as a command, not as a post
                 } else {

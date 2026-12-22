@@ -44,12 +44,12 @@ pub fn top(list: &[(String, u32)], n: usize) -> Vec<String> {
     v.sort_by_key(|(_, c)| std::cmp::Reverse(*c)); // stable: equal counts keep the recency order
     let mut out: Vec<String> = Vec::new();
     let mut glyphs: Vec<&str> = Vec::new();
-    // only emoji this app can draw, and each emoji once (`+1` and `thumbsup` are the same one)
+    // only emoji this app can draw and the server knows, and each emoji once (`+1` and `thumbsup` are the same one)
     for name in v.into_iter().map(|(name, _)| name.as_str()).chain(DEFAULTS) {
         if out.len() >= n {
             break;
         }
-        if let Some(e) = crate::emoji::lookup(name)
+        if let Some(e) = crate::emoji::lookup(name).filter(|e| crate::emoji::offered(e))
             && !glyphs.contains(&e.glyph.as_str())
         {
             glyphs.push(e.glyph.as_str());
@@ -84,7 +84,7 @@ mod tests {
 
     #[test]
     fn unknown_and_duplicate_emoji_are_not_offered() {
-        let l = vec![("some_custom_emoji".to_string(), 9), ("thumbsup".to_string(), 5), ("+1".to_string(), 4), ("tada".to_string(), 1)];
+        let l = vec![("some_custom_emoji".to_string(), 9), ("thumbsup".to_string(), 5), ("+1".to_string(), 4), ("tada".to_string(), 1), ("melting_face".to_string(), 8)];
         assert_eq!(top(&l, 3), ["+1", "tada", "grinning"]);
     }
 
