@@ -111,6 +111,36 @@ fn folded(ui: &mut egui::Ui, post_id: &str, text: &str, body: impl FnOnce(&mut e
     }
 }
 
+/// A message's text as Markdown (also the channel header and purpose): hostile characters and images removed, links that show another
+/// address than they go to watched. `key` names the cached result of `markdown::prepare`.
+pub(crate) fn markdown_body(ui: &mut egui::Ui, key: &str, text: &str, v: &PostView) {
+    let plain = markdown::is_plain(text);
+    if plain && !text::dirty(text) {
+        ui.add(egui::Label::new(RichText::new(text).color(pal().body)).wrap());
+        return;
+    }
+    let mut cache = v.prepared.borrow_mut();
+    let mut guard = v.guard.borrow_mut();
+    if guard.len() > 4000 {
+        // bounded: both are redone together, so no prepared message can be left without its links being watched
+        guard.clear();
+        cache.clear();
+    }
+    // valid while the text and the known names are unchanged (an edit with the same length must still re-render)
+    if cache.get(key).is_none_or(|(t, gen_, _)| *t != text || *gen_ != v.known_gen) {
+        // a plain text that holds hostile characters is cleaned once here (and drawn as plain text below), not every frame
+        let prepared = if plain { text::clean(text).into_owned() } else { markdown::prepare(text, v.known) };
+        guard.extend(markdown::disguised_links(&prepared));
+        cache.insert(key.to_string(), (text.to_string(), v.known_gen, prepared));
+    }
+    drop(guard);
+    if plain {
+        ui.add(egui::Label::new(RichText::new(&cache[key].2).color(pal().body)).wrap());
+    } else {
+        egui_commonmark::CommonMarkViewer::new().show(ui, &mut v.md.borrow_mut(), &cache[key].2);
+    }
+}
+
 /// The reaction chips under a message: emoji and count, highlighted when I reacted; a click toggles mine.
 fn draw_reactions(ui: &mut egui::Ui, p: &Post, v: &PostView, ask: &mut Vec<String>, action: &mut PostAction) {
     if v.lean {
@@ -458,33 +488,8 @@ pub(crate) fn draw_post(ui: &mut egui::Ui, p: &Post, grouped: bool, v: &PostView
                 && let Some(pieces) = jumbo::is_emoji_only(&p.message, |n| v.custom.id(n).is_some())
             {
                 jumbo::draw(ui, &pieces, v.custom, v.now);
-            } else if markdown::is_plain(&p.message) && !text::dirty(&p.message) {
-                folded(ui, &p.id, &p.message, |ui| {
-                    ui.add(egui::Label::new(RichText::new(&p.message).color(pal().body)).wrap());
-                });
             } else {
-                let mut cache = v.prepared.borrow_mut();
-                let mut guard = v.guard.borrow_mut();
-                if guard.len() > 4000 {
-                    // bounded: both are redone together, so no prepared message can be left without its links being watched
-                    guard.clear();
-                    cache.clear();
-                }
-                // keyed by post id, valid while the message text and the known names are unchanged (an edit with the same length must still re-render)
-                if cache.get(&p.id).is_none_or(|(text, gen_, _)| *text != p.message || *gen_ != v.known_gen) {
-                    // a plain message that holds hostile characters is cleaned once here (and drawn as plain text below), not every frame
-                    let prepared = if markdown::is_plain(&p.message) { text::clean(&p.message).into_owned() } else { markdown::prepare(&p.message, v.known) };
-                    guard.extend(markdown::disguised_links(&prepared));
-                    cache.insert(p.id.clone(), (p.message.clone(), v.known_gen, prepared));
-                }
-                drop(guard);
-                folded(ui, &p.id, &p.message, |ui| {
-                    if markdown::is_plain(&p.message) {
-                        ui.add(egui::Label::new(RichText::new(&cache[&p.id].2).color(pal().body)).wrap());
-                    } else {
-                        egui_commonmark::CommonMarkViewer::new().show(ui, &mut v.md.borrow_mut(), &cache[&p.id].2);
-                    }
-                });
+                folded(ui, &p.id, &p.message, |ui| markdown_body(ui, &p.id, &p.message, v));
             }
             if p.edit_at > 0 && !editing_this {
                 ui.label(RichText::new("(edited)").size(11.0).color(pal().faint));

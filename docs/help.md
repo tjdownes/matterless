@@ -303,7 +303,11 @@ Press **Ctrl+Shift+L** (**Cmd+Shift+L** on a Mac) or click the compass at the to
 
 ## Channel details and members
 
-Click **Details** in the channel's top bar. The window shows the channel's name, its type (public, private, direct or group message), the member count and the members, sorted by name, with a dot for presence when it is known (up to 200 are listed; beyond that it says "Showing 200 of N"). The top bar itself shows the channel's header after its name (one line, cut to the room there is), or the purpose if there is no header.
+**The top bar** shows, after the channel name, a **member count** button (a people icon and the number; click it to open the window below; not in direct messages, and left out when there is too little room, for example beside an open thread) and the channel's header, or its purpose if there is no header, on one line cut to the room there is. Click that text to see the whole header and purpose with their formatting; click outside or press **Esc** to close. The count is read from the server when you open a channel and at most every five minutes, and again when the window below loads.
+
+**Where a channel begins:** once the oldest message is loaded, an introduction sits above it: the channel's name, its header and purpose with their formatting and, in a public or private channel, an **Add people** button (it opens the window below; the box for adding is at the bottom).
+
+Click **Details** in the channel's top bar. The window shows the channel's name, its type (public, private, direct or group message), the member count and the members, sorted by name, with a dot for presence when it is known (up to 200 are listed; beyond that it says "Showing 200 of N").
 
 In public and private channels the Details window also has **Name and type**: edit the display name (2 to 64 characters) and the web name (2 to 64 of lowercase letters, digits, `-` and `_`, starting and ending with a letter or digit), then **Rename...**; a confirmation says what changes (changing the web name breaks old links). **Make private...** / **Make public...** also asks first. Not offered for town square. If you lack permission the server says so in the window and nothing changes.
 
@@ -425,7 +429,7 @@ The window keeps one size. The menu on the left lists the categories; click a ca
 
 ## The channel's top bar and the sidebar's bottom
 
-The channel's top bar has icon buttons, left to right: Notifications (bell with a dot), Mute (crossed bell, tinted while muted), Favorite (star, filled and tinted while it is a favorite), Pinned messages (pin), Files, Details (i) and a **...** menu with Leave channel and Archive channel. Hover an icon for its name. When the window or the thread panel leaves too little room, the icons furthest left move into the **...** menu (with their names) so that the channel name is never covered; the purpose is cut with an ellipsis and shows in full when you hover it. Code blocks in messages have a small copy icon at the top right (a 28 pt button; it shows a tick after copying, which stays until the pointer leaves it). Dialogs (Settings, Admin console, Saved, Pinned, Files, the switcher and the others) all dim the window behind them the same way.
+The channel's top bar has icon buttons, left to right: Notifications (bell with a dot), Mute (crossed bell, tinted while muted), Favorite (star, filled and tinted while it is a favorite), Pinned messages (pin), Files, Details (i) and a **...** menu with Leave channel and Archive channel. Hover an icon for its name. When the window or the thread panel leaves too little room, the icons furthest left move into the **...** menu (with their names) so that the channel name is never covered; the header or purpose is cut with an ellipsis and shows in full when you click it. Code blocks in messages have a small copy icon at the top right (a 28 pt button; it shows a tick after copying, which stays until the pointer leaves it). Dialogs (Settings, Admin console, Saved, Pinned, Files, the switcher and the others) all dim the window behind them the same way.
 
 ## About, the logo and the licence
 
