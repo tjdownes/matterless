@@ -308,18 +308,26 @@ pub struct Post {
     pub kind: String,
     #[serde(default, deserialize_with = "lenient_metadata")]
     pub metadata: Metadata,
-    /// Burn-on-read numbers in `props` (the unread deadline and the reading time of this post); anything odd reads as absent.
-    #[serde(default, rename = "props", deserialize_with = "burn_props")]
-    pub burn: crate::priority::BurnProps,
+    /// What the app reads from `props` (burn-on-read numbers, who a join/leave notice is about); anything odd reads as absent.
+    #[serde(default, deserialize_with = "post_props")]
+    pub props: crate::priority::PostProps,
 }
 
-fn burn_props<'de, D: serde::Deserializer<'de>>(d: D) -> Result<crate::priority::BurnProps, D::Error> {
-    Ok(crate::priority::BurnProps::from_json(&Value::deserialize(d)?))
+fn post_props<'de, D: serde::Deserializer<'de>>(d: D) -> Result<crate::priority::PostProps, D::Error> {
+    Ok(crate::priority::PostProps::from_json(&Value::deserialize(d)?))
 }
 
 impl Post {
     pub fn is_system(&self) -> bool {
         self.kind.starts_with("system_")
+    }
+
+    /// A join, leave, add or remove notice: the types the "join and leave messages" preference hides.
+    pub fn is_join_leave(&self) -> bool {
+        matches!(
+            self.kind.strip_prefix("system_"),
+            Some("join_leave" | "join_channel" | "leave_channel" | "add_remove" | "add_to_channel" | "remove_from_channel" | "join_team" | "leave_team" | "add_to_team" | "remove_from_team")
+        )
     }
 }
 

@@ -103,7 +103,7 @@ use files::State as FileState;
 use notifprefs::NotifState;
 use pins::PinState;
 use proto::{Cmd, Evt, Key};
-use post_view::{PostAction, PostView, clean_name, clean_to, draw_post};
+use post_view::{PostAction, PostView, clean_name, clean_to, draw_notice, draw_post};
 use posts::{ReactionTracker, apply_delete, apply_edit, apply_reaction, apply_reply, channel_posts, edit_failure_message, gap_survivors, merge_posts, oldest_id, reconcile, set_message};
 use threads::ThreadsState;
 use profile::ProfileState;
@@ -2405,7 +2405,15 @@ impl App {
             return;
         };
         if p.is_system() {
-            return; // joins/leaves are not messages
+            // a notice, not a message: shown in the open channel, but never unread, announced or notified
+            if self.current.as_deref() == Some(&p.channel_id) && !self.posts.iter().any(|x| x.id == p.id) {
+                let at = self.posts.partition_point(|x| x.create_at <= p.create_at);
+                self.posts.insert(at, p);
+                if self.posts.len() > self.post_cap {
+                    self.posts.remove(0);
+                }
+            }
+            return;
         }
         if let Some(c) = self.channels.iter_mut().find(|c| c.id == p.channel_id) {
             c.last_post_at = c.last_post_at.max(p.create_at); // "recent" sorting follows live posts
@@ -3274,6 +3282,22 @@ mod tests {
         assert!(!app.dm_hidden(&dm) || app.unread.contains_key(&dm.id));
         app.on_posted(post, None);
         assert_eq!(app.rows.pending(&key), Some(first), "a second message writes nothing more");
+    }
+
+    #[test]
+    fn a_live_notice_is_shown_but_is_not_a_message() {
+        let ctx = egui::Context::default();
+        let mut app = App::new(ctx.clone(), Default::default(), Some(demo::Run::for_scene("main")));
+        for _ in 0..8 {
+            ctx.run_ui(Default::default(), |ui| app.main_ui(ui)).textures_delta.clear();
+        }
+        let (held, unread) = (app.posts.len(), app.unread.clone());
+        assert_eq!(app.current.as_deref(), Some(demo::MAIN));
+        let notice: Post = serde_json::from_value(serde_json::json!({"id": "sys1", "user_id": "u9", "channel_id": demo::MAIN, "message": "ann left the channel.", "type": "system_leave_channel", "create_at": i64::MAX})).unwrap();
+        app.on_posted(notice.clone(), None);
+        app.on_posted(notice, None);
+        assert_eq!((app.posts.len(), app.posts.last().map(|p| p.id.as_str())), (held + 1, Some("sys1")), "shown once");
+        assert_eq!(app.unread, unread);
     }
 
     /// The whole window, as `MATTERLESS_DEMO` shows it, drawn headlessly: the sidebar's top row must clear the header's divider. A toy `Ui`

@@ -109,7 +109,7 @@ impl App {
 
     fn settle_line(&mut self) {
         let me = self.my_id().to_string();
-        let shown = channel_posts(&self.posts);
+        let shown = channel_posts(&self.posts, None);
         self.unread_state.settle(&shown, &me); // a moved line re-measures its two rows where it is drawn (main.rs)
     }
 

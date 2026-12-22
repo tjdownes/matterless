@@ -114,7 +114,8 @@ When you start the app, it opens the team and channel you were in when you last 
 - **Sidebar**: *Unreads* (when there are any), *Channels* and *Direct messages*. In front of each name: a globe (public channel), a lock (private), a box (archived), a round badge with a number (group message: how many other people), or the person's round picture with a presence dot (direct message). Turn **Show profile pictures and icons in the sidebar** off in Settings (Sidebar) for the plain list, where a ring means a private channel.
 - **Message pane**: the open channel's messages, oldest at the top. Messages from the same person within five minutes are grouped.
 
-System notices (people joining or leaving, renames, header changes) are hidden.
+- **Dates**: a line marks each new day (**Today**, **Yesterday**, else the weekday and date, with the year when it is not this one). Hover a message's time for the full date.
+- **System messages**: people joining, leaving, being added or removed, and channel renames, header and purpose changes show as quiet one-line notices (plain text, cut after 300 characters; no links, reactions or replies). They never count as unread or notify. To hide the join, leave, add and remove ones, turn off **Show join and leave messages (account)** in Settings, Display; notices about you still show. Threads do not list notices.
 
 ## The window
 
