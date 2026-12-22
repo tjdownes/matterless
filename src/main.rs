@@ -19,6 +19,8 @@ mod embeds;
 mod custom_emoji;
 mod demo;
 mod desktop;
+#[cfg(target_os = "linux")]
+mod launcher;
 mod dm;
 mod emoji;
 mod extlink;
@@ -425,7 +427,9 @@ struct App {
     remember_warned: bool,
     last_notified: HashMap<String, f64>,
     window_focused: bool,
-    title: String,
+    /// The badge label last sent to the title and the app icon, and whether the window was focused then (see `desktop::badge_due`).
+    badge: String,
+    badge_focused: bool,
     md: std::cell::RefCell<egui_commonmark::CommonMarkCache>,
     prepared: std::cell::RefCell<HashMap<String, (String, u64, String)>>,
     /// The names that messages are styled with, what they were built from, and a number that changes when they do (see `refresh_known`).
@@ -606,8 +610,6 @@ struct App {
     /// Last new message in the open channel, read out by screen readers (`a11y::announce`).
     announce: (String, String),
     announce_flip: bool,
-    /// What the Dock badge shows now (so it is only set when it changes).
-    badge_counts: (i64, usize),
     /// Time of the last `logic` call, to advance `now` while the window is hidden (egui's clock stands still then).
     last_tick: std::time::Instant,
     /// Sender for events from desktop callbacks (a clicked notification).
@@ -973,7 +975,6 @@ impl App {
             ws_fails: 0,
             announce: Default::default(),
             announce_flip: false,
-            badge_counts: (0, 0),
             last_tick: std::time::Instant::now(),
             events: out2,
             update: update::State { active: update::enabled(), last_check: cfg.last_check, skipped: cfg.skipped_version, next_at: Some(std::time::Instant::now() + std::time::Duration::from_secs(update::delay(cfg.last_check, update::now()))), ..Default::default() },
@@ -993,7 +994,8 @@ impl App {
             remember_warned: false,
             last_notified: HashMap::new(),
             window_focused: true,
-            title: String::new(),
+            badge: String::new(), // the window opens as plain "matterless"
+            badge_focused: false,
             unknown_channels: HashSet::new(),
             drafts: HashMap::new(),
             now: 0.0,
@@ -2149,12 +2151,20 @@ impl App {
         }
     }
 
-    /// Keep the Dock badge in step with the unread counts (cleared at sign-out, which empties `unread`).
-    fn update_badge(&mut self) {
-        let counts = if self.logged_in { (self.unread.values().map(|u| u.1).sum::<i64>(), self.unread.len()) } else { (0, 0) };
-        if counts != self.badge_counts {
-            self.badge_counts = counts;
-            desktop::set_badge(&desktop::badge_label(counts.0, counts.1));
+    /// Keep the window title and the app icon badge in step with the unread counts (cleared at sign-out, which empties `unread`). Sent only
+    /// when the label changes, and again (icon only) when the window regains focus, in case the first try was lost (no taskbar button yet,
+    /// Explorer restarted); a quiet frame costs one pass over the unread map and no string.
+    fn update_badge(&mut self, ctx: &egui::Context) {
+        let (mentions, unread) = if self.logged_in { (self.unread.values().map(|u| u.1).sum::<i64>(), self.unread.len()) } else { (0, 0) };
+        let label = desktop::badge_label(mentions, unread);
+        let regained = self.window_focused && !self.badge_focused;
+        self.badge_focused = self.window_focused;
+        if desktop::badge_due(&self.badge, &label, regained) {
+            if label != self.badge {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Title(desktop::window_title(&label)));
+                self.badge = label.clone();
+            }
+            desktop::set_badge(&label);
         }
     }
 
@@ -2678,7 +2688,8 @@ impl eframe::App for App {
 
     /// Runs before every frame, and alone (no egui pass) while the window is hidden, minimised or covered: the worker wakes egui with
     /// `request_repaint` for every event, so this is where live events are applied then and the Dock badge and notifications keep up.
-    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        desktop::remember_window(frame);
         // The one place every status text passes before it is drawn: whatever its source (a server's words included), it is a clean, short line.
         if self.status.len() > STATUS_MAX || text::dirty(&self.status) || self.status.contains(['\n', '\r', '\t']) {
             self.status = clean_to(&self.status, STATUS_MAX);
@@ -2692,12 +2703,15 @@ impl eframe::App for App {
             self.now += dt; // egui's clock is that of the last drawn frame: keep the notification throttle moving
             self.window_focused = false; // nobody is looking: notify even for the open channel
             self.drain();
-            self.update_badge();
+            self.update_badge(ctx);
             self.sweep_burns(ctx);
         }
     }
 
     fn on_exit(&mut self) {
+        if !self.badge.is_empty() {
+            desktop::set_badge(""); // a launcher count would otherwise outlive the app (Linux)
+        }
         self.flush_prefs(true);
         self.clean_open_dir();
         self.sync_drafts();

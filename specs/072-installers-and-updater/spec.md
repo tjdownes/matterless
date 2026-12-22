@@ -12,7 +12,7 @@ Today only macOS is real. Known macOS-only parts, each needs a portable path or 
 - `video-helper` runs ffmpeg under `sandbox-exec` with `/opt/homebrew` paths (`src/video.rs`). Windows and Linux need another sandbox (Linux: bubblewrap or seccomp/landlock when available; Windows: restricted token / job object) or video off until it exists. FFmpeg must ship inside the installer (licence check: LGPL build, `ffmpeg -L`; bead mtl-ehk).
 - Downloads use `/usr/bin/xattr` quarantine and `/usr/bin/open` (`src/files.rs`): Windows needs Mark-of-the-Web (zone identifier stream) and `explorer`/`ShellExecute`; Linux `xdg-open`.
 - `url-handler/` is Apple events only: Windows registry scheme + single-instance handoff; Linux `.desktop` MimeType + single instance.
-- Dock badge, notification click, YouTube web view (wry), clipboard file paste, keychain (`keyring` already cross-platform).
+- Dock badge (done for Windows taskbar overlay and the Linux Unity launcher count: `taskbar-badge/`, `src/launcher.rs`; both untried on real machines), notification click, YouTube web view (wry), clipboard file paste, keychain (`keyring` already cross-platform).
 - CI builds and tests on `windows-latest` and `ubuntu-latest` as well as macOS before any packaging.
 - Licence audit for Linux/Windows targets (bead mtl-53n).
 

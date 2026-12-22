@@ -2,7 +2,7 @@
 // Copyright (C) 2026 TJ Downes
 
 //! Receives the macOS "open this URL" Apple event (`kAEGetURL`) that winit does not expose, and hands each URL string to a callback.
-//! This is the only crate of the project with `unsafe`; off macOS `install` does nothing.
+//! This is one of two crates of the project with `unsafe` (the other is `taskbar-badge`); off macOS `install` does nothing.
 
 /// Register `on_url` for every URL the system hands to this process. Call once, on the main thread, before the event loop starts (a
 /// launch by link delivers its event right after start-up). It creates the shared NSApplication first (as winit would), so that
