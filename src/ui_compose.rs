@@ -123,9 +123,6 @@ impl App {
                     let env = composer::Env { known: &self.known, md: &self.md, guard: &self.guard };
                     if let Some(ch) = &self.current {
                         self.send.opts.for_channel(ch);
-                        if !self.send.opts.is_set() && let Some(o) = self.send.parked.remove(ch) {
-                            self.send.opts = o;
-                        }
                     }
                     let mut core = composer::Core { id, draft: &mut self.draft, atts: &mut self.attachments, hint: &hint, preview: self.preview[0], format_on: self.settings.format_bar, keep_keys, modal: any_modal || self.pickers > 0, focused, compact: false, env, send: (self.caps.priority_or_burn() || self.send.opts.is_set()).then_some((&self.caps, &mut self.send.opts)) };
                     let shown = composer::show(ui, &mut core);
@@ -221,8 +218,6 @@ impl App {
             self.status = "A command cannot carry files. Remove the attachments first.".into();
         } else if send && let Some(why) = self.send.opts.missing(&self.caps) {
             self.status = why.into(); // nothing is sent, the text and the chips stay
-        } else if send && self.current.as_ref().is_some_and(|ch| self.send.in_flight.values().any(|(c, o, at)| c == ch && o.burn && at.elapsed() < std::time::Duration::from_secs(60))) {
-            self.status = "Wait for the burn-on-read message to be sent first.".into();
         } else if send && (!self.draft.trim().is_empty() || !self.attachments.is_empty())
             && let Some(ch) = self.current.clone() {
                 let on = self.mass_applies(&ch, &self.draft);
@@ -237,12 +232,7 @@ impl App {
                     // sent as a command, not as a post
                 } else {
                     let opts = std::mem::take(&mut self.send.opts);
-                    self.send.next_id += 1;
-                    let send_id = self.send.next_id;
-                    if opts.is_set() {
-                        self.send.in_flight.insert(send_id, (ch.clone(), opts.clone(), std::time::Instant::now()));
-                    }
-                    self.cmd(Cmd::Send { channel: ch, root: String::new(), msg, files, opts, send_id });
+                    self.post_message(ch, String::new(), msg, files, opts);
                 }
             }
     }

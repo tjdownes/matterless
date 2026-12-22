@@ -39,6 +39,7 @@ mod media;
 mod motion;
 mod mediathreads;
 mod notify;
+mod outbox;
 mod settings;
 mod sidebar;
 mod serverprefs;
@@ -1054,6 +1055,7 @@ impl App {
     /// Mattermost shows a token only once).
     fn sign_out_keeping(&mut self, keep_saved: bool) {
         self.flush_prefs(true);
+        self.give_up_pending();
         self.sync_drafts(); // what is typed now is saved before the boxes are emptied below
         self.flush_remembered(true);
         self.cmd(Cmd::Logout);
@@ -1128,7 +1130,7 @@ impl App {
         (self.comp_remote, self.comp_sent, self.comp_due) = (None, None, None);
         self.announce = Default::default();
         self.caps = Default::default();
-        (self.send.opts, self.send.in_flight, self.send.parked) = Default::default(); // (`next_id` goes on counting)
+        (self.send.opts, self.send.in_flight, self.send.unsent) = Default::default(); // (`next_id` goes on counting)
         self.burn = Default::default();
         (self.unburned, self.burn_files) = Default::default();
         self.typing_sent = (String::new(), -100.0);
@@ -2450,6 +2452,7 @@ impl App {
 
     /// A new post arrived live (or as the echo of our own send). `channel_type` is only known for live posts.
     fn on_posted(&mut self, p: Post, channel_type: Option<String>) {
+        self.delivered(&p);
         if p.user_id == self.my_id() && priority::is_burn(&p) {
             self.want_burn_info(&p.channel_id.clone());
         }
@@ -2818,6 +2821,7 @@ impl eframe::App for App {
         }
         self.flush_prefs(true);
         self.clean_open_dir();
+        self.give_up_pending();
         self.sync_drafts();
         self.flush_remembered(true); // the last channel change may still be waiting for its write
         if self.recent_dirty && self.recent_loaded {
@@ -3233,19 +3237,6 @@ mod tests {
     }
 
     #[test]
-    fn a_stale_burn_send_does_not_block_its_channel() {
-        let mut app = burn_app();
-        app.current = Some("c-engineering".into());
-        let opts = priority::SendOpts { channel: "c-engineering".into(), burn: true, ..Default::default() };
-        let old = std::time::Instant::now().checked_sub(std::time::Duration::from_secs(61)).unwrap();
-        app.send.in_flight.insert(1, ("c-engineering".into(), opts, old));
-        let blocked = |a: &App| a.current.as_ref().is_some_and(|ch| a.send.in_flight.values().any(|(c, o, at)| c == ch && o.burn && at.elapsed() < std::time::Duration::from_secs(60)));
-        assert!(!blocked(&app), "an answer that never came stops blocking after 60 s");
-        app.send.in_flight.get_mut(&1).unwrap().2 = std::time::Instant::now();
-        assert!(blocked(&app));
-    }
-
-    #[test]
     fn the_author_hears_who_opened_the_post_and_when_everyone_did() {
         let mut app = burn_app();
         let me = app.my_id().to_string();
@@ -3267,7 +3258,7 @@ mod tests {
         let mut app = burn_app();
         let burn = priority::SendOpts { channel: "c-engineering".into(), burn: true, ..Default::default() };
         let plain: Post = serde_json::from_value(serde_json::json!({"id": "n1", "user_id": "u-tj", "channel_id": "c-engineering", "message": "secret"})).unwrap();
-        app.send.in_flight.insert(7, ("c-engineering".into(), burn.clone(), std::time::Instant::now()));
+        app.send.in_flight.insert(7, burn.clone());
         app.events.send(Evt::Posted(plain, 7));
         app.drain();
         assert!(app.status.contains("did not apply burn-on-read"));
@@ -3275,7 +3266,7 @@ mod tests {
         // an honoured send says nothing
         app.status.clear();
         app.unburned = None;
-        app.send.in_flight.insert(8, ("c-engineering".into(), burn, std::time::Instant::now()));
+        app.send.in_flight.insert(8, burn);
         app.events.send(Evt::Posted(burn_post("n2", "u-tj", "x"), 8));
         app.drain();
         assert!(app.status.is_empty() && app.unburned.is_none());
@@ -3283,30 +3274,6 @@ mod tests {
         app.unburned = Some(("c-engineering".into(), "n1".into()));
         app.drop_post("n1".into(), String::new());
         assert!(app.unburned.is_none());
-    }
-
-    #[test]
-    fn each_failed_send_gets_back_its_own_settings() {
-        let mut app = burn_app();
-        app.current = Some("c-engineering".into());
-        let burn = priority::SendOpts { channel: "c-engineering".into(), burn: true, ..Default::default() };
-        let urgent = priority::SendOpts { channel: "c-engineering".into(), prio: priority::Prio { level: priority::Level::Urgent, ..Default::default() }, ..Default::default() };
-        app.send.in_flight.insert(1, ("c-engineering".into(), burn.clone(), std::time::Instant::now()));
-        app.send.in_flight.insert(2, ("c-design".into(), urgent.clone(), std::time::Instant::now()));
-        let fail = |id| Evt::SendFailed { channel: if id == 1 { "c-engineering" } else { "c-design" }.into(), root: String::new(), msg: "x".into(), files: vec![], error: "no".into(), send_id: id };
-        // the first failure goes back into the open box, the second (another channel) is parked for it
-        app.events.send(fail(2));
-        app.events.send(fail(1));
-        app.drain();
-        assert!(app.send.opts.burn);
-        assert_eq!(app.send.parked.get("c-design"), Some(&urgent));
-        assert!(app.send.in_flight.is_empty());
-        // a post answered for one send leaves the other alone
-        app.send.in_flight.insert(3, ("c-engineering".into(), burn, std::time::Instant::now()));
-        app.send.in_flight.insert(4, ("c-engineering".into(), urgent, std::time::Instant::now()));
-        app.events.send(Evt::Posted(burn_post("n", "u-tj", "x"), 3));
-        app.drain();
-        assert!(app.send.in_flight.contains_key(&4) && !app.send.in_flight.contains_key(&3));
     }
 
     /// Row and section menus stay shut under any window; a closed conversation leaves the categories' rows too, and a message opens it again.

@@ -241,13 +241,13 @@ pub(crate) fn worker(rx: Receiver<Cmd>, out: Out) {
     let mut sess = None;
     for cmd in rx {
         // what a panicking send needs to give its text back
-        let send = if let Cmd::Send { channel, root, msg, files, send_id, .. } = &cmd { Some((channel.clone(), root.clone(), msg.clone(), files.clone(), *send_id)) } else { None };
+        let send = if let Cmd::Send { channel, root, msg, send_id, .. } = &cmd { Some((channel.clone(), root.clone(), msg.clone(), *send_id)) } else { None };
         // a panic in any inline arm must not end the one ordered worker: report it (the user interface clears its busy flags on `Evt::Err`)
         match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| handle(cmd, &mut sess, &out))) {
             Ok(Ok(())) => {}
             Ok(Err(e)) => out.send(Evt::Err(e.to_string())),
             Err(_) => match send {
-                Some((channel, root, msg, files, send_id)) => out.send(Evt::SendFailed { channel, root, msg, files, error: PANICKED.to_string(), send_id }),
+                Some((channel, root, msg, send_id)) => out.send(Evt::SendFailed { channel, root, msg, error: PANICKED.to_string(), send_id }),
                 None => out.send(Evt::Err(PANICKED.to_string())),
             },
         }
@@ -401,8 +401,8 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
             return Ok(());
         }
         // a send asked for without a session still gets its answer, or its text and settings would never come back
-        Cmd::Send { channel, root, msg, files, send_id, .. } if sess.is_none() => {
-            out.send(Evt::SendFailed { channel, root, msg, files, error: "not signed in".into(), send_id });
+        Cmd::Send { channel, root, msg, send_id, .. } if sess.is_none() => {
+            out.send(Evt::SendFailed { channel, root, msg, error: "not signed in".into(), send_id });
             return Ok(());
         }
         _ => {}
@@ -935,15 +935,15 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
         }
         // user-triggered and as slow as the integration behind it: in the pool, and a refusal gives the text back like a failed send
         Cmd::Command { team, channel, root, command } => {
-            bg(c, out, fail!(channel, root, command; |e| Evt::SendFailed { channel, root, msg: command, files: Vec::new(), error: e, send_id: 0 }), move |c, out| match c.execute_command(&team, &channel, &root, &command) {
+            bg(c, out, fail!(channel, root, command; |e| Evt::SendFailed { channel, root, msg: command, error: e, send_id: 0 }), move |c, out| match c.execute_command(&team, &channel, &root, &command) {
                 Ok(v) => out.send(Evt::CommandDone(team, channel, commands::trigger_of(&command).unwrap_or_default(), commands::outcome(&v))),
-                Err(e) => out.send(Evt::SendFailed { channel, root, msg: command, files: Vec::new(), error: e.to_string(), send_id: 0 }),
+                Err(e) => out.send(Evt::SendFailed { channel, root, msg: command, error: e.to_string(), send_id: 0 }),
             });
         }
         Cmd::Posts(ch) => out.send(Evt::Posts(ch.clone(), c.posts(&ch)?)),
-        Cmd::Send { channel, root, msg, files, opts, send_id } => match c.send(&channel, &root, &msg, &attach::ids(&files), &opts) {
+        Cmd::Send { channel, root, msg, files, opts, pending_id, send_id } => match c.send(&channel, &root, &msg, &attach::ids(&files), &opts, &pending_id) {
             Ok(p) => out.send(Evt::Posted(p, send_id)),
-            Err(e) => out.send(Evt::SendFailed { channel, root, msg, files, error: e.to_string(), send_id }),
+            Err(e) => out.send(Evt::SendFailed { channel, root, msg, error: e.to_string(), send_id }),
         },
         // slow (a file can be 50 MB): its own thread, so the worker keeps serving everything else (and sign-out). The answer is always sent,
         // even when the thread panics.
@@ -1069,7 +1069,7 @@ mod tests {
     fn a_send_without_a_session_is_answered_and_gives_its_text_back() {
         let (o, rx) = out();
         let (tx, crx) = std::sync::mpsc::channel();
-        tx.send(Cmd::Send { channel: "c".into(), root: String::new(), msg: "text".into(), files: vec![], opts: Default::default(), send_id: 7 }).unwrap();
+        tx.send(Cmd::Send { channel: "c".into(), root: String::new(), msg: "text".into(), files: vec![], opts: Default::default(), pending_id: String::new(), send_id: 7 }).unwrap();
         drop(tx);
         worker(crx, o);
         assert!(matches!(rx.try_recv(), Ok(Evt::SendFailed { send_id: 7, msg, .. }) if msg == "text"));

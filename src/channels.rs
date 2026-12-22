@@ -498,6 +498,7 @@ impl App {
         self.unread.remove(id);
         self.drafts.remove(id);
         self.attach_stash.remove(id);
+        self.send.unsent.retain(|u| u.channel != id);
         if self.confirm_chan.as_ref().is_some_and(|c| c.id == id) {
             self.confirm_chan = None;
         }

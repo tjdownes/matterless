@@ -272,7 +272,7 @@ Web list from the product docs, not tested. matterless's list is in `docs/help.m
 | Reconnect back-off with jitter, 429 Retry-After | missing | | | P2 | `mtl-7m9` |
 | Live connection through a web proxy | missing | | | P2 | `mtl-227`, `mtl-xf7` |
 | Sidebar cost with thousands of channels | partial | | | P2 | measured 2.5 to 3.6 ms at 3500 rows; `mtl-n1ts` |
-| Optimistic send, Retry or Delete on a failed post; message cache for reading offline | missing | `POST /posts` (pending_post_id) | | P3 | `mtl-rlda` |
+| Optimistic send, Retry or Delete on a failed post; message cache for reading offline | partial | `POST /posts` (pending_post_id) | | P3 | pending row, Retry, Delete (help.md "Writing"); no message cache |
 
 ## Summary
 
@@ -294,9 +294,9 @@ Counts are rows with a status other than `out`. Score = (have + half of partial)
 | 12. Teams and servers | 3 | 0 | 2 | 0 | 5 | 60% |
 | 13. Deep links | 2 | 1 | 1 | 0 | 4 | 62% |
 | 14. File preview | 2 | 0 | 4 | 0 | 6 | 33% |
-| 15. Performance and offline behaviour | 3 | 1 | 3 | 0 | 7 | 50% |
-| **Total** | 110 | 19 | 46 | 12 | 175 | **68%** |
+| 15. Performance and offline behaviour | 3 | 2 | 2 | 0 | 7 | 57% |
+| **Total** | 110 | 20 | 45 | 12 | 175 | **69%** |
 
-**Overall: 68%** (110 have + half of 19 partial, over 175 in-scope items).
+**Overall: 69%** (110 have + half of 20 partial, over 175 in-scope items).
 
 **How reliable is this number?** Roughly plus or minus 10 points. The items are my own list of the web app's features from the product docs and memory, not a walk of a live web client, so a feature I forgot is not counted (the real score is probably lower), and rows are uneven in size (one row for the whole formatting bar, one each for MFA and sessions). `have` means the code and help text say so and a unit test or spec exists in most cases; none of it was run against a server or looked at on screen in this pass, and Windows and Linux were not run by hand. Items marked `out` are not counted. Several old beads are open although built, so bead status was not used as evidence. Redo the count after a walk of the web client, as was done for specs 060 and 069.

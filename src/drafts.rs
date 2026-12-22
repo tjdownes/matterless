@@ -80,7 +80,9 @@ impl App {
                 ui.add_space(22.0);
                 // the x is placed first, from the right, so a long text can never push it out of the row
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.small_button("x").on_hover_text("Delete this draft").clicked() {
+                    let failed = self.send.unsent.iter().any(|u| u.channel == id && u.root.is_empty() && u.error.is_some() && !u.opts.burn);
+                    let tip = if failed { "Delete this draft. This also discards the message that failed to send, and its files" } else { "Delete this draft" };
+                    if ui.small_button("x").on_hover_text(tip).clicked() {
                         fa.delete_draft = Some(id.to_string());
                     }
                     ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
@@ -107,6 +109,7 @@ impl App {
                 self.draft.clear();
             }
             self.drafts.remove(&id);
+            self.send.unsent.retain(|u| u.error.is_none() || u.opts.burn || !u.root.is_empty() || u.channel != id); // only what the list shows
             self.sync_drafts();
         }
     }
@@ -126,6 +129,13 @@ impl App {
         let Some(owner) = self.drafts_owner() else { return };
         // nothing allocated while nothing changed: a fingerprint of everything the saved copy is made from (entry order does not matter)
         let fp = fingerprint(&owner, self.current.as_deref().unwrap_or(""), &self.draft, self.thread.as_ref().map_or(("", ""), |t| (t.root.as_str(), t.draft.as_str())), self.keeps_drafts(), &self.drafts, &self.thread_drafts);
+        let failed = || self.send.unsent.iter().filter(|u| u.error.is_some() && !u.opts.burn && !u.msg.is_empty()); // burn-on-read text never reaches the disk
+        let fp = failed().fold(fp, |a, u| {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            (&u.pending_id, &u.msg).hash(&mut h);
+            a.wrapping_add(h.finish())
+        });
         if self.drafts_fp == Some(fp) {
             return;
         }
@@ -146,6 +156,24 @@ impl App {
         }
         live.extend(self.drafts.iter().filter(|(c, _)| self.current.as_ref() != Some(*c)).map(|(c, t)| (format!("c:{c}"), t.as_str())));
         live.extend(self.thread_drafts.iter().filter(|(r, _)| self.thread.as_ref().is_none_or(|th| th.root != **r)).map(|(r, t)| (format!("t:{r}"), t.as_str())));
+        // messages that failed to send are unsent text too: they come back in their box after a restart, ahead of what is typed there
+        let mut kept: Vec<(String, String)> = Vec::new();
+        for u in failed() {
+            let key = if u.root.is_empty() { format!("c:{}", u.channel) } else { format!("t:{}", u.root) };
+            match kept.iter_mut().find(|k| k.0 == key) {
+                Some(k) => k.1 = format!("{}\n{}", k.1, u.msg),
+                None => kept.push((key, u.msg.clone())),
+            }
+        }
+        for (key, text) in &mut kept {
+            if let Some(i) = live.iter().position(|l| l.0 == *key) {
+                let typed = live.swap_remove(i).1;
+                if !typed.is_empty() {
+                    *text = format!("{text}\n{typed}");
+                }
+            }
+        }
+        live.extend(kept.iter().map(|(k, t)| (k.clone(), t.as_str())));
         if self.draft_store.update(&owner, &live) {
             self.remember_dirty = true;
         }
@@ -170,6 +198,7 @@ impl App {
     pub fn wipe_drafts(&mut self) -> Option<String> {
         self.drafts.clear();
         self.draft.clear();
+        self.send.unsent.clear();
         self.thread_drafts.clear();
         if let Some(th) = self.thread.as_mut() {
             th.draft.clear();

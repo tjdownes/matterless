@@ -297,6 +297,9 @@ pub struct Post {
     pub root_id: String,
     #[serde(default)]
     pub reply_count: i64,
+    /// The sender's own id for a send, echoed in the answer and the live event (not stored by the server).
+    #[serde(default)]
+    pub pending_post_id: String,
     /// When the post was last edited (milliseconds; 0 = never).
     #[serde(default)]
     pub edit_at: i64,
@@ -886,8 +889,8 @@ impl Client {
     }
 
     /// `root` is the thread's root post id, or "" for a new top-level post. `file_ids` are files already uploaded to this channel.
-    pub fn send(&self, channel: &str, root: &str, message: &str, file_ids: &[String], opts: &crate::priority::SendOpts) -> R<Post> {
-        let mut body = json!({"channel_id": channel, "root_id": root, "message": message, "file_ids": file_ids});
+    pub fn send(&self, channel: &str, root: &str, message: &str, file_ids: &[String], opts: &crate::priority::SendOpts, pending_id: &str) -> R<Post> {
+        let mut body = json!({"channel_id": channel, "root_id": root, "message": message, "file_ids": file_ids, "pending_post_id": pending_id});
         opts.add_to(&mut body);
         Ok(serde_json::from_value(self.call("POST", "/posts", Some(body))?)?)
     }

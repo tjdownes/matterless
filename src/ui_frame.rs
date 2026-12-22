@@ -13,6 +13,7 @@ pub(crate) struct FrameActs {
     pub team_menu_act: Option<(usize, teams::MenuAct)>,
     pub ask_role: Option<usize>,
     pub sign_out: bool,
+    pub unsent: Option<crate::outbox::Act>,
     pub toggle_alerts: bool,
     pub open_chans: bool,
     pub open_dm: bool,

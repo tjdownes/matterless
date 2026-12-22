@@ -52,7 +52,7 @@ impl Level {
             Level::Urgent => "urgent",
         }
     }
-    fn color(self) -> Color32 {
+    pub(crate) fn color(self) -> Color32 {
         if self == Level::Urgent { pal().error } else { pal().accent }
     }
 }
@@ -573,13 +573,12 @@ pub fn post_labels(ui: &mut egui::Ui, p: &Post, burn: &Burn, me: &str, st: &Burn
 /// What the channel box is about to send and the sends still out. Reset with the session, except `next_id` (a send number is never reused).
 #[derive(Default)]
 pub struct SendState {
-    /// What the channel box will send with its text, and what the last send carried (put back when the send fails, so a burn-on-read
-    /// message is never quietly sent as a plain one).
+    /// What the channel box will send with its text.
     pub opts: SendOpts,
-    /// Sends not yet answered: the channel and the settings of each, by send number (so each failure restores exactly its own).
-    pub in_flight: std::collections::HashMap<u64, (String, SendOpts, std::time::Instant)>,
-    /// Settings of sends that failed, per channel: they come back when that channel's box is shown again.
-    pub parked: std::collections::HashMap<String, SendOpts>,
+    /// The settings of sends not yet answered, by send number: the answer is checked against them.
+    pub in_flight: std::collections::HashMap<u64, SendOpts>,
+    /// Messages the server has not confirmed (see `outbox`).
+    pub unsent: Vec<crate::outbox::Unsent>,
     pub next_id: u64,
 }
 
