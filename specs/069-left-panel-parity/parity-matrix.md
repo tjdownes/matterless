@@ -24,7 +24,7 @@ Companion to `spec.md`; same format as `specs/060-admin-console/parity-matrix.md
 | Team settings: Access (Public or Private team, allowed email domains, Invite code + Regenerate) | team menu | built in feat/left-panel-teams (open invite, allowed domains, regenerate with confirm) | `PUT /teams/{t}/patch`, `POST /teams/{t}/regenerate_invite_id` | manage_team | P2 | `.12`; invite code is secret-equivalent |
 | Manage members (list, roles, remove) | team menu | built in feat/left-panel-teams (list, search, role toggle, remove) | `GET /teams/{t}/members`, `PUT /teams/{t}/members/{u}/schemeRoles`, `DELETE ...` | manage_team, manage_roles, remove_user_from_team | P3 | mtl-wbm (narrowed) |
 | Leave team (confirm) | team menu | have | `DELETE /teams/{t}/members/{me}` | | | 053 |
-| Drag to reorder teams | rail | missing (order read-only) | `PUT /users/{u}/preferences` (teams_order) | | P3 | `.14` |
+| Drag to reorder teams | rail | missing (order read-only; still open in `.14`) | `PUT /users/{u}/preferences` (teams_order) | | P3 | `.14` |
 | Cmd+1..9 switch team | keyboard | have | | | | 053 |
 | Plugin icons in the product menu (Boards, Playbooks, Calls) | grid menu top-left | out | | | | |
 
@@ -62,7 +62,7 @@ Web defaults: **Favorites**, **Channels**, **Direct messages** (plus custom). Th
 | Delete category (custom only; channels go back home) | built in feat/left-panel-rows (was: partial (confirm exists)) | `DELETE .../categories/{c}` | | P1 | `.5` |
 | "Open a direct message" item in the DM header menu | partial: the "+" on the title and Cmd+Shift+K open the window; the menu itself comes with `.7` | | | P1 | `.2` |
 | Hover "+" on the Direct messages header ("Write a direct message", Cmd+Shift+K) | have (tooltip "Create a direct message (Cmd+Shift+K)") | | | P1 | `.2` |
-| Drag and drop channels between and inside categories; drag categories | missing | `PUT .../categories`, `PUT .../categories/order` | | P3 | `.14` (mtl-8b1) |
+| Drag and drop channels between and inside categories; drag categories | built in feat/sidebar-dnd (was: missing) | `PUT .../categories`, `PUT .../categories/order` | | P3 | `.14` (mtl-8b1) |
 | Server categories on by default (today experimental, off) | partial | | | P2 | `.16` |
 | Default grouping when categories are off keeps working | have | | | | 050 |
 
