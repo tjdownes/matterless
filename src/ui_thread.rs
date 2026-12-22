@@ -33,7 +33,7 @@ impl App {
         fa.th_accept = self.comp_click.take_if(|c| c.0).map(|c| c.1);
         let follow_now = self.thread.as_ref().and_then(|t| self.threads.follow_label(&t.root));
         let chan_label = self.thread.as_ref().and_then(|th| self.channels.iter().find(|c| c.id == th.channel)).map(|c| format!("# {}", self.label(c))).unwrap_or_default();
-        let typing = self.typing_text(self.thread.as_ref().map(|t| t.root.as_str()));
+        let typing = self.typing_text(self.thread.as_ref().map(|t| typing_scope(&t.channel, &t.root)).as_deref());
         // worked out here: inside the panel the thread is borrowed
         let mass_on = self.thread.as_ref().is_some_and(|t| self.mass_applies(&t.channel, ""));
         if let Some(th) = self.thread.as_mut() {
@@ -114,7 +114,7 @@ impl App {
                                 fa.thread_note = Some(if gate == attach::Gate::Uploading { attach::STILL } else { attach::FAILED_FILE });
                             } else if files && self.cmdst.is_command(&th.draft) {
                                 fa.thread_note = Some("A command cannot carry files. Remove the attachments first.");
-                            } else if !massmention::hold(&mut self.mass, mass_on && !self.cmdst.is_command(&th.draft), confirmed.as_deref(), &th.channel, &th.root, &th.draft) {
+                            } else if !massmention::hold(&mut self.mass, mass_on && !massmention::quiet_command(&self.cmdst, &th.draft), confirmed.as_deref(), &th.channel, &th.root, &th.draft) {
                                 self.preview[1] = false;
                                 fa.reply = Some((th.channel.clone(), th.root.clone(), std::mem::take(&mut th.draft), std::mem::take(&mut th.attachments)));
                             }

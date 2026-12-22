@@ -1250,7 +1250,7 @@ pub enum WsEvent {
     Status(String, String, Option<i64>),
     /// A user object with `props` arrived (`user_updated`): the user's id and custom status.
     UserProps(String, Option<crate::custom_status::CustomStatus>),
-    /// Someone is typing: (channel id, or the thread's root id for a reply box; user id).
+    /// Someone is typing: (`typing_scope` of the channel and thread, user id).
     Typing(String, String),
     /// My read mark of a channel moved back ("mark as unread", here or on another device): the channel and where it stands now.
     Unread(String, UnreadAt),
@@ -1374,6 +1374,12 @@ fn prefs_event(v: &Value) -> Option<WsEvent> {
 }
 
 /// `post_edited` / `post_deleted` events: `data.post` is the whole post as a JSON string. Anything else (or an unreadable post) is ignored.
+/// The key of a "who is typing" line: the channel, or the channel and thread root. Both, because the sender chooses `parent_id`: it must
+/// never show under another channel or that channel's thread.
+pub fn typing_scope(channel: &str, root: &str) -> String {
+    if root.is_empty() { channel.to_string() } else { format!("{channel}/{root}") }
+}
+
 fn post_change_event(v: &Value) -> Option<WsEvent> {
     if matches!(v["event"].as_str(), Some("channel_updated" | "channel_converted" | "channel_restored")) {
         return Some(WsEvent::ChannelChanged);
@@ -1421,8 +1427,8 @@ fn post_change_event(v: &Value) -> Option<WsEvent> {
     }
     if v["event"] == "typing" {
         let (user, channel) = (v["data"]["user_id"].as_str()?, v["broadcast"]["channel_id"].as_str()?);
-        let scope = v["data"]["parent_id"].as_str().filter(|p| !p.is_empty()).unwrap_or(channel);
-        return (safe_id(user).is_ok() && safe_id(channel).is_ok() && safe_id(scope).is_ok()).then(|| WsEvent::Typing(scope.to_string(), user.to_string()));
+        let root = v["data"]["parent_id"].as_str().unwrap_or("");
+        return (safe_id(user).is_ok() && safe_id(channel).is_ok() && (root.is_empty() || safe_id(root).is_ok())).then(|| WsEvent::Typing(typing_scope(channel, root), user.to_string()));
     }
     if v["event"] == "open_dialog" {
         return Some(WsEvent::Dialog);
@@ -1847,7 +1853,7 @@ mod tests {
         assert!(matches!(super::post_change_event(&serde_json::from_str(r#"{"event":"open_dialog","data":{"dialog":"{}"}}"#).unwrap()), Some(super::WsEvent::Dialog)));
         assert!(super::post_change_event(&serde_json::from_str(r#"{"event":"post_unread","data":{},"broadcast":{"channel_id":"../x"}}"#).unwrap()).is_none());
         match super::post_change_event(&serde_json::from_str(r#"{"event":"typing","data":{"user_id":"u1","parent_id":"root1"},"broadcast":{"channel_id":"c1"}}"#).unwrap()) {
-            Some(super::WsEvent::Typing(c, u)) => assert_eq!((c.as_str(), u.as_str()), ("root1", "u1")),
+            Some(super::WsEvent::Typing(c, u)) => assert_eq!((c.as_str(), u.as_str()), ("c1/root1", "u1")),
             _ => panic!("a reply box must be keyed by its thread"),
         }
         for not_typing in [r#"{"event":"typing","data":{"user_id":"u1","parent_id":"../x"},"broadcast":{"channel_id":"c1"}}"#, r#"{"event":"typing","data":{"user_id":"u1"},"broadcast":{}}"#, r#"{"event":"typing","data":{"user_id":"../x"},"broadcast":{"channel_id":"c1"}}"#] {

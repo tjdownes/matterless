@@ -14,7 +14,7 @@ pub(crate) fn typing_row(ui: &mut egui::Ui, text: &str) {
 }
 
 impl App {
-    /// "x is typing…" for a channel id or thread root id ("" when nobody is).
+    /// "x is typing…" for a `typing_scope` ("" when nobody is).
     pub(crate) fn typing_text(&self, scope: Option<&str>) -> String {
         let who: Vec<String> = scope.and_then(|s| self.typing.get(s)).map_or_else(Vec::new, |list| list.iter().filter(|(_, t)| self.now - t < TYPING_SHOWN).map(|(u, _)| self.names.get(u).map_or_else(|| "Someone".to_string(), |n| clean_name(n))).collect());
         typing_line(&who.iter().map(String::as_str).collect::<Vec<_>>())
@@ -22,16 +22,16 @@ impl App {
 
     /// Tell the others I am typing, at most every 4 seconds per box.
     pub(crate) fn say_typing(&mut self, channel: String, root: String) {
-        let scope = if root.is_empty() { &channel } else { &root };
-        if self.typing_sent.0 != *scope || self.now - self.typing_sent.1 > 4.0 {
-            self.typing_sent = (scope.clone(), self.now);
+        let scope = typing_scope(&channel, &root);
+        if self.typing_sent.0 != scope || self.now - self.typing_sent.1 > 4.0 {
+            self.typing_sent = (scope, self.now);
             self.cmd(Cmd::Typing(channel, root));
         }
     }
 
-    /// Does `msg` in this channel go through the @all confirmation? Not in a direct message, not a slash command.
+    /// Does `msg` in this channel go through the @all confirmation? Not in a direct message, a channel known to be small, or a command.
     pub(crate) fn mass_applies(&self, channel: &str, msg: &str) -> bool {
-        self.caps.confirm_mentions && !self.cmdst.is_command(msg) && !self.channels.iter().any(|c| c.id == channel && c.kind == "D")
+        self.caps.confirm_mentions && !massmention::quiet_command(&self.cmdst, msg) && !self.known_small(channel) && !self.channels.iter().any(|c| c.id == channel && c.kind == "D")
     }
 
     /// Files dropped on the window, then the message box at the bottom with its typing line and suggestions. Returns whether Send was asked for.

@@ -229,7 +229,7 @@ pub(crate) enum Evt {
     Statuses(Vec<(String, String, Option<i64>)>),
     /// A live user update carrying `props`: (user id, custom status).
     UserProps(String, Option<custom_status::CustomStatus>),
-    /// Someone is typing (channel id or thread root id, user id, when the event arrived).
+    /// Someone is typing (`api::typing_scope`, user id, when the event arrived).
     Typing(String, String, std::time::Instant),
     ReactionFailed { reaction: Reaction, add: bool, error: String },
     /// A reaction request was accepted by the server.

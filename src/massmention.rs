@@ -9,6 +9,15 @@ use super::*;
 
 /// The web app asks when a channel has more members than this.
 const NOTIFY_ALL_MEMBERS: i64 = 5;
+/// shortcut: a count this old is still believed, so a channel that just grew past five is not asked about; follow membership events if
+/// that matters.
+const COUNT_TTL: std::time::Duration = std::time::Duration::from_secs(300);
+const COUNTS_MAX: usize = 200;
+
+/// A slash command whose text is not posted as a message (`/me` and `/shrug` are, so they are asked about like any other).
+pub fn quiet_command(cmds: &commands::State, msg: &str) -> bool {
+    cmds.is_command(msg) && !matches!(commands::trigger_of(msg).as_deref(), Some("me" | "shrug"))
+}
 
 /// A message held back until it is confirmed.
 pub struct Mass {
@@ -65,11 +74,21 @@ pub fn hold(slot: &mut Option<Mass>, on: bool, confirmed: Option<&str>, channel:
 impl App {
     /// A channel's member count arrived: a small channel needs no question.
     pub(crate) fn mass_members(&mut self, channel: &str, members: i64) {
+        if members > 0 {
+            if self.mass_counts.len() >= COUNTS_MAX {
+                self.mass_counts.clear();
+            }
+            self.mass_counts.insert(channel.to_string(), (members, std::time::Instant::now()));
+        }
         if let Some(m) = self.mass.as_mut().filter(|m| m.channel == channel && m.members.is_none()) {
             m.members = Some(members);
             m.ok |= (1..=NOTIFY_ALL_MEMBERS).contains(&members);
             self.ctx.request_repaint();
         }
+    }
+
+    pub(crate) fn known_small(&self, channel: &str) -> bool {
+        self.mass_counts.get(channel).is_some_and(|(n, at)| *n <= NOTIFY_ALL_MEMBERS && at.elapsed() < COUNT_TTL)
     }
 
     pub(crate) fn mass_ui(&mut self, ui: &mut egui::Ui) {
@@ -210,6 +229,9 @@ mod app_tests {
             app.on_burn_info(ch.clone(), 5, None); // small: goes without a question
             frame(&ctx, &mut app, vec![]);
             assert!(app.mass.is_none() && draft(&mut app, b).is_empty(), "box {b}: sent");
+            *draft(&mut app, b) = "@all next".into();
+            press(&ctx, &mut app, b);
+            assert!(app.mass.is_none() && draft(&mut app, b).is_empty(), "box {b}: known to be small, no dialog at all");
             app.caps.confirm_mentions = false;
             *draft(&mut app, b) = "@all again".into();
             press(&ctx, &mut app, b);
@@ -288,6 +310,62 @@ mod app_tests {
     }
 
     #[test]
+    fn a_parent_id_cannot_put_typing_under_another_channel_or_thread() {
+        let (ctx, mut app) = app();
+        let ch = app.current.clone().unwrap();
+        let root = app.posts[0].id.clone();
+        app.open_thread(root.clone());
+        frame(&ctx, &mut app, vec![]);
+        // sent from another channel, naming this channel, or this thread, as its parent
+        for parent in [&ch, &root] {
+            app.on_typing(typing_scope("elsewhere", parent), "u-bob".into(), std::time::Instant::now());
+        }
+        assert!(app.typing_text(Some(&ch)).is_empty());
+        assert!(app.typing_text(Some(&typing_scope(&ch, &root))).is_empty());
+    }
+
+    #[test]
+    fn me_and_shrug_ask_other_commands_do_not() {
+        for (text, asks) in [("/me @all waves", true), ("/shrug @here ok", true), ("/SHRUG @channel ok", true), ("/echo @all ok", false), ("/usr/bin @all ok", true)] {
+            let (ctx, mut app) = app();
+            app.draft = text.into();
+            press(&ctx, &mut app, 0);
+            assert_eq!(app.mass.is_some(), asks, "{text}");
+        }
+    }
+
+    #[test]
+    fn a_direct_message_is_never_asked_about() {
+        let (ctx, mut app) = app();
+        let ch = app.current.clone().unwrap();
+        app.channels.iter_mut().find(|c| c.id == ch).unwrap().kind = "D".into();
+        app.draft = "@all hello".into();
+        press(&ctx, &mut app, 0);
+        assert!(app.mass.is_none() && app.draft.is_empty());
+    }
+
+    #[test]
+    fn attachments_and_priority_survive_cancel() {
+        let (ctx, mut app) = app();
+        let ch = app.current.clone().unwrap();
+        app.caps.priority = true;
+        app.send.opts.for_channel(&ch);
+        app.send.opts.prio.level = priority::Level::Urgent;
+        let opts = app.send.opts.clone();
+        app.attachments.push(Att { path: "x".into(), name: "x".into(), size: 1, uid: 1, channel: ch.clone(), up: attach::Up::Done("f1".into()), since: None, attempt: 0, thumb: None });
+        app.draft = "@all hello".into();
+        press(&ctx, &mut app, 0);
+        assert!(app.mass.is_some());
+        frame(&ctx, &mut app, vec![]);
+        let esc = egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
+        frame(&ctx, &mut app, vec![esc]);
+        frame(&ctx, &mut app, vec![]);
+        assert!(app.mass.is_none());
+        assert_eq!((app.draft.as_str(), app.attachments.len()), ("@all hello", 1));
+        assert!(app.send.opts == opts, "priority kept");
+    }
+
+    #[test]
     fn a_question_is_dropped_when_its_box_goes_away() {
         let (ctx, mut app) = app();
         app.draft = "@here now".into();
@@ -303,12 +381,12 @@ mod app_tests {
         let (ctx, mut app) = app();
         let ch = app.current.clone().unwrap();
         app.on_typing(ch.clone(), "u-ann".into(), std::time::Instant::now());
-        app.on_typing("root1".into(), "u-bob".into(), std::time::Instant::now());
+        app.on_typing(typing_scope(&ch, "root1"), "u-bob".into(), std::time::Instant::now());
         frame(&ctx, &mut app, vec![]);
-        assert!(app.typing_text(Some(&ch)).ends_with("is typing…") && app.typing_text(Some("root1")).ends_with("is typing…"));
+        assert!(app.typing_text(Some(&ch)).ends_with("is typing…") && app.typing_text(Some(&typing_scope(&ch, "root1"))).ends_with("is typing…"));
         let reply: Post = serde_json::from_value(serde_json::json!({"id": "p9", "channel_id": ch, "root_id": "root1", "user_id": "u-bob", "message": "hi", "create_at": 1})).unwrap();
         app.on_posted(reply, None);
-        assert!(app.typing_text(Some("root1")).is_empty(), "the reply ends it");
+        assert!(app.typing_text(Some(&typing_scope(&ch, "root1"))).is_empty(), "the reply ends it");
         assert!(!app.typing_text(Some(&ch)).is_empty(), "the channel line stays");
     }
 }
