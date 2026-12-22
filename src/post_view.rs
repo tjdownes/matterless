@@ -681,7 +681,7 @@ pub(crate) fn draw_post(ui: &mut egui::Ui, p: &Post, grouped: bool, v: &PostView
         stop.widget_info(|| {
             let who = clean_to(as_name.unwrap_or_else(|| v.names.get(&p.user_id).map_or("?", String::as_str)), 40);
             let who = if p.props.bot.bot { format!("{who} (bot)") } else { who };
-            egui::WidgetInfo::labeled(egui::Role::Article, true, format!("Message from {who}: {}. Tab for actions", if priority::is_burn(p) { "burn-on-read message".to_string() } else { clean_to(&p.message, 160) }))
+            egui::WidgetInfo::labeled(egui::Role::Article, true, format!("Message from {who}: {}. Tab for actions", if priority::is_burn(p) { "burn-on-read message".to_string() } else { clean_to(p.preview_text(), 160) }))
         });
         let focus_id = ui.make_persistent_id(("bar-focus", &p.id));
         let bar_focus = ui.data(|d| d.get_temp::<bool>(focus_id)).unwrap_or(false);

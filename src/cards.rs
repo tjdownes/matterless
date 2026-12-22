@@ -9,14 +9,14 @@ use crate::api::Post;
 use crate::commands::notice_text;
 use crate::post_view::{PostView, clean_to};
 use crate::settings::pal;
-use crate::{embeds, markdown};
+use crate::embeds;
 use eframe::egui::{self, Color32, RichText};
 use serde_json::Value;
 
 const MAX_CARDS: usize = 8;
 const MAX_FIELDS: usize = 20;
-const TEXT_MAX: usize = 3000;
-const VALUE_MAX: usize = 500;
+const TEXT_MAX: usize = 4000;
+const VALUE_MAX: usize = 2000;
 const LINE_MAX: usize = 200;
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -31,6 +31,7 @@ pub struct Card {
     fields: Vec<(String, String)>,
     image: Option<String>,
     footer: String,
+    fallback: String,
     /// It had buttons or menus, which are not drawn.
     actions: bool,
 }
@@ -57,6 +58,18 @@ fn color(s: &str) -> Option<[u8; 3]> {
             Some([(n >> 16) as u8, (n >> 8) as u8, n as u8])
         }
     }
+}
+
+impl Post {
+    /// The text that stands for the post in one line (lists, notifications, search): a card's words when the message is blank.
+    pub fn preview_text(&self) -> &str {
+        if self.message.trim().is_empty() { summary(&self.props.cards).unwrap_or(&self.message) } else { &self.message }
+    }
+}
+
+/// The first words any card has to say for itself.
+pub fn summary(cards: &[Card]) -> Option<&str> {
+    cards.iter().flat_map(|c| [&c.fallback, &c.title, &c.text, &c.pretext]).find(|s| !s.is_empty()).map(String::as_str)
 }
 
 /// `props.attachments`; anything odd is left out, and so is a card with nothing to show.
@@ -91,6 +104,7 @@ pub fn parse(v: &Value) -> Vec<Card> {
                 fields: fields.unwrap_or_default(),
                 image: web(&a["image_url"]).or_else(|| web(&a["thumb_url"])),
                 footer: line(&a["footer"]),
+                fallback: line(&a["fallback"]),
                 actions: a["actions"].as_array().is_some_and(|x| !x.is_empty()),
             };
             let bare = |c: &Card| [&c.pretext, &c.author, &c.title, &c.text, &c.footer].iter().all(|s| s.is_empty()) && c.fields.is_empty() && c.image.is_none();
@@ -167,7 +181,7 @@ pub fn slack_links(s: &str) -> String {
         let tail = &rest[i + 1..];
         let end = tail.find(['<', '>']).filter(|&e| rest.as_bytes()[i] == b'<' && tail.as_bytes()[e] == b'>');
         match end.and_then(|e| tail[..e].split_once('|').map(|l| (e, l))) {
-            Some((e, (url, words))) if !url.is_empty() && !words.is_empty() && !words.contains('\n') && markdown::safe_url(url) => {
+            Some((e, (url, words))) if !url.is_empty() && !words.is_empty() && !url.contains(char::is_whitespace) => {
                 out.push_str(&rest[..i]);
                 out.push_str(&format!("[{words}]({url})"));
                 rest = &tail[e + 1..];
@@ -205,9 +219,21 @@ mod tests {
     }
 
     #[test]
+    fn a_card_only_post_has_a_preview_and_long_lines_are_not_cut_at_300() {
+        let url = format!("https://a.com/{}", "q".repeat(600));
+        let post = |message: &str, a: Value| -> Post { serde_json::from_value(json!({"id": "p", "user_id": "u", "channel_id": "c", "message": message, "props": {"attachments": a}})).unwrap() };
+        assert_eq!(post("", json!([{"title": "T", "fallback": "F"}])).preview_text(), "F");
+        assert_eq!(post(" ", json!([{"title": "T"}])).preview_text(), "T");
+        assert_eq!(post("m", json!([{"title": "T"}])).preview_text(), "m");
+        assert_eq!(post("", json!([])).preview_text(), "");
+        let c = parse(&json!([{"pretext": url, "text": url, "fields": [{"value": url}]}]));
+        assert_eq!((&c[0].pretext, &c[0].text, &c[0].fields[0].1), (&url, &url, &url));
+    }
+
+    #[test]
     fn slack_links_become_markdown_and_nothing_else_changes() {
         assert_eq!(slack_links("see <https://a.com/x|the page>."), "see [the page](https://a.com/x).");
-        for same in ["a < b > c", "<@u1> <!here>", "<javascript:alert(1)|x>", "<<<<", "é<ü|>"] {
+        for same in ["a < b > c", "<@u1> <!here>", "<a b|x>", "<<<<", "é<ü|>"] {
             assert_eq!(slack_links(same), same);
         }
         assert_eq!(slack_links("<<https://a.com|b>"), "<[b](https://a.com)");

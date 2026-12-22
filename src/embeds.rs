@@ -86,7 +86,9 @@ fn one(e: &Value, images: Option<&Value>) -> Option<Embed> {
             if s(post, "type") == "burn_on_read" {
                 return None; // never quote a burn-on-read message
             }
-            let text = plain(s(post, "message").lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or(""), 200);
+            let cards = crate::cards::parse(&post["props"]["attachments"]);
+            let said = s(post, "message").lines().map(str::trim).find(|l| !l.is_empty()).or_else(|| crate::cards::summary(&cards)).unwrap_or("");
+            let text = plain(said, 200);
             let user = s(post, "user_id").to_string();
             if text.is_empty() || api::safe_id(&user).is_err() {
                 return None;
@@ -216,14 +218,20 @@ pub fn draw(ui: &mut egui::Ui, p: &Post, v: &PostView) {
 
 /// A link whose words are a third party's: words that name another site than the link goes to are asked about, like a message link.
 pub fn guarded_link(ui: &mut egui::Ui, v: &PostView, words: RichText, title: &str, url: &str) {
-    if markdown::disguises(title, url) {
-        let mut g = v.guard.borrow_mut();
-        if g.len() > 4000 {
-            g.clear(); // as in `post_view`: the next frame fills it again; a full guard must never let a link through
-        }
-        g.insert(url.to_string(), title.to_string());
-    }
+    watch(&mut v.guard.borrow_mut(), &mut v.prepared.borrow_mut(), title, url);
     ui.hyperlink_to(words, url);
+}
+
+fn watch<T>(guard: &mut HashMap<String, String>, prepared: &mut HashMap<String, T>, title: &str, url: &str) {
+    if !markdown::disguises(title, url) {
+        return;
+    }
+    if guard.len() > 4000 {
+        // bounded, as in `post_view`: prepared messages go too, so they are prepared again and their links watched again
+        guard.clear();
+        prepared.clear();
+    }
+    guard.insert(url.to_string(), title.to_string());
 }
 
 pub fn frame() -> egui::Frame {
@@ -589,6 +597,14 @@ fn placeholder(ui: &mut egui::Ui, w: f32, h: f32, text: &str) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_full_link_guard_forgets_the_prepared_messages_with_it() {
+        let mut guard: super::HashMap<String, String> = (0..4001).map(|i| (i.to_string(), String::new())).collect();
+        let mut prepared: super::HashMap<String, ()> = [("p".to_string(), ())].into();
+        super::watch(&mut guard, &mut prepared, "bank.com", "https://evil.com");
+        assert!(prepared.is_empty() && guard.len() == 1 && guard.contains_key("https://evil.com"));
+    }
+
     use super::*;
     use serde_json::json;
 

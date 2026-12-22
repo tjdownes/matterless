@@ -13,8 +13,10 @@ use serde_json::Value;
 const MAX_COMMANDS: usize = 200;
 const MAX_TRIGGER: usize = 64;
 /// Most lines and longest line of an answer shown to the user.
-const NOTICE_LINES: usize = 12;
-const NOTICE_LINE: usize = 300;
+const NOTICE_LINES: usize = 40;
+/// Long enough for an address in the middle of a line; the whole text is bounded too.
+const NOTICE_LINE: usize = 4000;
+const NOTICE_TOTAL: usize = 16_000;
 
 /// Commands every Mattermost server has, used for running (and completing) a command before the server's list has arrived or when it
 /// could not be read. A trigger the server does not know is refused by the server with its reason and the text comes back.
@@ -75,7 +77,8 @@ pub struct Outcome {
 
 /// The answer text as plain, cleaned lines: control characters and invisible marks are gone, lines and their number are capped.
 pub fn notice_text(text: &str) -> Option<String> {
-    let all: Vec<&str> = text.lines().collect();
+    let bounded = text.char_indices().nth(NOTICE_TOTAL).map_or(text, |(i, _)| &text[..i]);
+    let all: Vec<&str> = bounded.lines().collect();
     let mut lines: Vec<String> = all.iter().take(NOTICE_LINES).map(|l| clean_to(l, NOTICE_LINE)).collect();
     if all.len() > NOTICE_LINES {
         lines.push("…".into());
@@ -84,11 +87,17 @@ pub fn notice_text(text: &str) -> Option<String> {
     (!t.trim().is_empty()).then(|| t.trim().to_string())
 }
 
+/// `notice_text` of a command answer or a private post: Slack links become Markdown first, so both copies of an answer read the same.
+fn answer_text(text: &str) -> Option<String> {
+    let bounded = text.char_indices().nth(NOTICE_TOTAL).map_or(text, |(i, _)| &text[..i]);
+    notice_text(&cards::slack_links(bounded))
+}
+
 /// Read the server's answer. An `in_channel` answer is posted by the server itself (it arrives like any message), so only the other kinds
 /// (ephemeral, or none given) are shown. `trigger_id` and dialogs are not looked at: a dialog arrives as its own live event.
 pub fn outcome(v: &Value) -> Outcome {
     let shown = v["response_type"].as_str() != Some("in_channel");
-    Outcome { notice: if shown { v["text"].as_str().and_then(notice_text) } else { None }, goto: v["goto_location"].as_str().filter(|g| !g.is_empty() && g.len() <= 2048).map(String::from) }
+    Outcome { notice: if shown { v["text"].as_str().and_then(answer_text) } else { None }, goto: v["goto_location"].as_str().filter(|g| !g.is_empty() && g.len() <= 2048).map(String::from) }
 }
 
 /// What to do with a `goto_location`.
@@ -135,6 +144,8 @@ pub struct Note {
     cards: Vec<cards::Card>,
     /// It answers a command I ran. The server sends such an answer twice (the HTTP answer and a live event): the two are one note.
     answer: bool,
+    /// It came after the last command was sent, so it may be that command's other copy.
+    fresh: bool,
 }
 
 /// What the app keeps about commands. Reset on sign-out and team switch.
@@ -153,7 +164,7 @@ pub struct State {
 
 impl State {
     fn push(&mut self, note: Note) {
-        self.notes.push(note);
+        self.notes.push(Note { fresh: true, ..note });
         if self.notes.len() > MAX_NOTES {
             self.notes.remove(0);
         }
@@ -161,30 +172,36 @@ impl State {
 
     /// A command's HTTP answer.
     fn answered(&mut self, channel: String, text: String) {
-        let text = cards::slack_links(&text);
-        match self.notes.iter_mut().find(|n| !n.answer && n.channel == channel && n.text == text) {
+        match self.notes.iter_mut().find(|n| n.fresh && !n.answer && n.channel == channel && n.text == text) {
             Some(n) => n.answer = true,
             None => self.push(Note { channel, text, answer: true, ..Default::default() }),
         }
     }
 
+    /// A command is being sent: the last answer here goes, and no older note can stand in for the new one.
+    fn asked(&mut self, channel: &str) {
+        self.notes.retain(|n| !n.answer || n.channel != channel);
+        self.notes.iter_mut().for_each(|n| n.fresh = false);
+    }
+
     /// A live ephemeral post.
     fn ephemeral(&mut self, p: &api::Post) {
-        let text = notice_text(&p.message).unwrap_or_default();
+        let text = answer_text(&p.message).unwrap_or_default();
         let cards = p.props.cards.clone();
         if text.is_empty() && cards.is_empty() {
+            self.notes.retain(|n| n.id != p.id); // edited to nothing
             return;
         }
         let twin = |n: &Note| n.id == p.id || (n.id.is_empty() && n.answer && n.channel == p.channel_id && n.text == text);
         match self.notes.iter_mut().find(|n| twin(n)) {
             Some(n) => (n.id, n.text, n.cards) = (p.id.clone(), text, cards),
-            None => self.push(Note { channel: p.channel_id.clone(), id: p.id.clone(), text, cards, answer: false }),
+            None => self.push(Note { channel: p.channel_id.clone(), id: p.id.clone(), text, cards, ..Default::default() }),
         }
     }
 
     /// The server changed an ephemeral post (a `post_edited` for its id).
     pub fn edited(&mut self, p: &api::Post) {
-        if self.notes.iter().any(|n| n.id == p.id) {
+        if !p.id.is_empty() && self.notes.iter().any(|n| n.id == p.id) {
             self.ephemeral(p);
         }
     }
@@ -230,7 +247,7 @@ impl App {
         let Some(trigger) = trigger_of(msg).filter(|_| self.cmdst.is_command(msg)) else { return false };
         let Some(team) = self.team_id().map(String::from) else { return false };
         self.status = format!("Running /{trigger}…");
-        self.cmdst.notes.retain(|n| !n.answer || n.channel != channel); // the last command's answer goes
+        self.cmdst.asked(channel);
         self.cmdst.goto_after = None;
         self.cmd(Cmd::Command { team, channel: channel.to_string(), root: root.to_string(), command: msg.trim_end().to_string() });
         true
@@ -384,17 +401,40 @@ mod tests {
 
     #[test]
     fn a_command_answer_that_arrives_twice_is_one_note() {
+        let raw = format!("{} <mailto:a@b.c|mail> <ftp://x|f> <https://a.com/{}|here>", "w".repeat(500), "p".repeat(900));
+        let raw = raw.as_str();
         for http_first in [true, false] {
             let mut s = State::default();
             for step in if http_first { [0, 1] } else { [1, 0] } {
                 match step {
-                    0 => s.answered("c".into(), "see <https://a.com|here>".into()),
-                    _ => s.ephemeral(&eph("p1", "c", "see [here](https://a.com)")),
+                    0 => s.answered("c".into(), outcome(&json!({"text": raw})).notice.unwrap()),
+                    _ => s.ephemeral(&eph("p1", "c", &raw.replace("<mailto:a@b.c|mail>", "[mail](mailto:a@b.c)"))),
                 }
             }
             assert_eq!(s.notes.len(), 1, "http first: {http_first}");
             assert!(s.notes[0].id == "p1" && s.notes[0].answer);
         }
+    }
+
+    #[test]
+    fn an_old_private_note_does_not_swallow_a_new_answer_and_an_empty_edit_removes_it() {
+        let mut s = State::default();
+        s.ephemeral(&eph("old", "c", "done"));
+        s.asked("c");
+        s.answered("c".into(), "done".into());
+        assert_eq!(s.notes.len(), 2);
+        s.ephemeral(&eph("new", "c", "done"));
+        assert_eq!((s.notes.len(), s.notes[1].id.as_str()), (2, "new"));
+        s.edited(&eph("old", "c", " "));
+        assert_eq!(s.notes.len(), 1);
+    }
+
+    #[test]
+    fn a_long_line_keeps_its_address_and_stays_bounded() {
+        let url = format!("https://a.com/{}", "q".repeat(600));
+        assert_eq!(notice_text(&format!("{} {url}", "w".repeat(400))).unwrap().split(' ').nth(1), Some(url.as_str()));
+        let huge = notice_text(&format!("{}\n", "x".repeat(3999)).repeat(100)).unwrap();
+        assert!(huge.chars().count() <= NOTICE_TOTAL + 8, "{}", huge.len());
     }
 
     #[test]

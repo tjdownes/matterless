@@ -116,7 +116,7 @@ impl Filters {
 
 /// What a post is searched for: its text, its author's and channel's names and its file names, folded.
 fn haystack(p: &Post, author: &str, channel: &str) -> String {
-    let mut h: String = if crate::priority::is_burn(p) { String::new() } else { p.message.chars().take(HAY_CHARS).collect() };
+    let mut h: String = if crate::priority::is_burn(p) { String::new() } else { p.preview_text().chars().take(HAY_CHARS).collect() };
     for part in [author, channel].into_iter().chain(p.metadata.files.iter().map(|f| f.name.as_str())) {
         h.push(' ');
         h.extend(part.chars().take(120));

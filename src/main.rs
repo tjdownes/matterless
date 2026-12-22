@@ -1346,7 +1346,7 @@ impl App {
         let author = post.filter(|_| !mine).map(|p| self.names.get(&p.user_id).map_or_else(|| "someone else".to_string(), |n| clean_to(n, 40)));
         let preview = match &save {
             Some(text) => Some(notify::preview(text, 80)),
-            None => post.map(|p| if burn { String::from("Burn-on-read message") } else { notify::preview(&p.message, 80) }),
+            None => post.map(|p| if burn { String::from("Burn-on-read message") } else { notify::preview(p.preview_text(), 80) }),
         };
         let title = match (&save, burn) {
             (Some(_), _) => "Change someone else's message?",
@@ -2237,7 +2237,7 @@ impl App {
             _ => who,
         };
         let (out, channel, user) = (self.events.clone(), p.channel_id.clone(), self.my_id().to_string());
-        notify::show(title, priority::alert_text(p).map_or_else(|| notify::preview(&p.message, 120), String::from), self.settings.sound, move || out.send(Evt::OpenChannel { user, channel }));
+        notify::show(title, priority::alert_text(p).map_or_else(|| notify::preview(p.preview_text(), 120), String::from), self.settings.sound, move || out.send(Evt::OpenChannel { user, channel }));
     }
 
     /// A post was changed (by anyone), or a burn-on-read post was opened.
@@ -2494,7 +2494,7 @@ impl App {
                     let who = self.names.get(&p.user_id).map_or_else(|| "Someone".to_string(), |n| clean_to(n, 40));
                     self.announce_flip = !self.announce_flip;
                     // the zero-width mark makes two identical messages in a row different text, so both are read
-                    self.announce = (p.channel_id.clone(), format!("{who}: {}{}", priority::alert_text(&p).map_or_else(|| clean_to(&p.message, 200), String::from), if self.announce_flip { "\u{200b}" } else { "" }));
+                    self.announce = (p.channel_id.clone(), format!("{who}: {}{}", priority::alert_text(&p).map_or_else(|| clean_to(p.preview_text(), 200), String::from), if self.announce_flip { "\u{200b}" } else { "" }));
                 }
                 let at = self.posts.partition_point(|x| x.create_at <= p.create_at);
                 self.posts.insert(at, p);
