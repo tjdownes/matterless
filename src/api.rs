@@ -496,11 +496,6 @@ pub fn is_unreachable(e: &(dyn Error + 'static)) -> bool {
     matches!(e.downcast_ref::<ureq::Error>(), Some(ureq::Error::Io(_) | ureq::Error::Timeout(_) | ureq::Error::HostNotFound | ureq::Error::ConnectionFailed | ureq::Error::StatusCode(500..=599)))
 }
 
-/// True when a request's error text (`explain`: "401 Unauthorized: ...") says the session was rejected.
-pub fn is_rejected_text(e: &str) -> bool {
-    e.starts_with("401 ")
-}
-
 /// True when the error is an HTTP 401 (bad or expired credentials).
 pub fn is_unauthorized(e: &(dyn Error + 'static)) -> bool {
     matches!(e.downcast_ref::<ureq::Error>(), Some(ureq::Error::StatusCode(401)))

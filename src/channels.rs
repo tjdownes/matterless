@@ -152,6 +152,11 @@ fn add_browse_rows(rows: &mut Vec<ChanRow>, list: Vec<Channel>) {
     rows.extend(new);
 }
 
+/// The next page is wanted when the rows on screen end within 30 of the last one kept.
+fn near_end(end: usize, len: usize) -> bool {
+    end + 30 >= len
+}
+
 /// A number nobody used before, for telling windows and requests apart.
 pub(crate) fn next_seq() -> u64 {
     static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -419,8 +424,9 @@ impl App {
             Err(e) => d.more_err = clean_to(&e, 200),
             Ok(list) => {
                 let mut rows = d.list.take().and_then(Result::ok).unwrap_or_default();
-                d.more = d.asked.1.is_empty() && list.len() >= BROWSE_PAGE;
+                let (before, full) = (rows.len(), list.len() >= BROWSE_PAGE);
                 add_browse_rows(&mut rows, list);
+                d.more = d.asked.1.is_empty() && full && rows.len() > before; // a page that adds nothing ends the list
                 if !d.asked.1.is_empty() {
                     rows.sort_by_key(|r| r.title.to_lowercase()); // the search answers once, in no order
                 }
@@ -660,14 +666,15 @@ impl App {
                             None => drop(ui.label(crate::kit::muted("Loading…"))),
                             Some(Err(e)) => crate::kit::banner(ui, crate::kit::Tone::Error, &format!("Could not list channels: {e}")),
                             Some(Ok(rows)) => {
+                                // shortcut: the visible rows are filtered against the joined set again every frame (5000 rows at most, only while this window is open); keep the result when it shows
                                 let rows: Vec<&ChanRow> = rows.iter().filter(|r| !joined.contains(r.id.as_str())).collect();
                                 if rows.is_empty() && !(d.more || d.loading) {
                                     crate::kit::empty_state(ui, Icon::Compass, "No channels to join");
                                 }
                                 // only the rows on screen are drawn; the next page is asked for when the end is near (or nothing is left to show)
-                                let near_end = |end: usize| d.more && !d.loading && d.more_err.is_empty() && end + 30 >= rows.len();
+                                let ready = d.more && !d.loading && d.more_err.is_empty();
                                 crate::kit::scroll_top(egui::ScrollArea::vertical().max_height(list_h).auto_shrink([false, true]), first).show_rows(ui, 44.0, rows.len(), |ui, range| {
-                                    want_more |= near_end(range.end);
+                                    want_more |= ready && near_end(range.end, rows.len());
                                     for r in &rows[range] {
                                         crate::kit::list_row(ui, &r.title, 44.0, false, |ui, row| {
                                             row.actions(ui, |ui| {
@@ -1075,9 +1082,27 @@ mod tests {
     }
 
     #[test]
-    fn a_rejected_session_is_told_from_other_failures() {
-        assert!(crate::api::is_rejected_text("401 Unauthorized: Invalid or expired session"));
-        assert!(!crate::api::is_rejected_text("403 Forbidden: no") && !crate::api::is_rejected_text("500 Internal Server Error: 401 x"));
+    fn the_next_page_is_asked_for_near_the_end_of_the_rows() {
+        assert!(near_end(0, 0), "an empty list asks");
+        assert!(near_end(10, 40) && near_end(39, 40) && near_end(5, 20), "few rows: always near the end");
+        assert!(!near_end(10, 500) && near_end(470, 500), "many rows: only near the end");
+    }
+
+    #[test]
+    fn a_page_that_adds_nothing_ends_the_list() {
+        let ctx = egui::Context::default();
+        let mut app = App::new(ctx.clone(), Default::default(), Some(crate::demo::Run::for_scene("main")));
+        run(&mut app, &ctx, 1280.0, 3);
+        app.open_chans();
+        let team = app.team_id().unwrap().to_string();
+        let seq = next_seq();
+        let d = app.chans.as_mut().unwrap();
+        (d.asked, d.seq, d.loading) = ((team.clone(), String::new()), seq, true);
+        app.on_browse(team.clone(), String::new(), 0, seq, Ok(page_of(0, BROWSE_PAGE)));
+        assert!(app.chans.as_ref().unwrap().more);
+        app.on_browse(team, String::new(), 1, seq, Ok(page_of(0, BROWSE_PAGE))); // a full page of repeats (a proxy that ignores `page`)
+        let d = app.chans.as_ref().unwrap();
+        assert!(!d.more && d.list.as_ref().unwrap().as_ref().unwrap().len() == BROWSE_PAGE);
     }
 
     #[test]

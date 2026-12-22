@@ -841,10 +841,7 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
                     return;
                 }
                 let result = c.browse_channels(&team, &term, page).map_err(|e| e.to_string());
-                out.send(match &result {
-                    Err(e) if is_rejected_text(e) => Evt::SessionEnded, // like the live connection's rejection
-                    _ => Evt::Browse { team, term, page, seq, result },
-                });
+                out.send(Evt::Browse { team, term, page, seq, result });
             });
         }
         Cmd::Join { team, id } => {

@@ -504,11 +504,11 @@ fn perf_dialogs() {
         none,
     );
     dialog(
-        "browse channels, first page",
+        "browse channels, 5000 rows",
         |a| a.open_chans(),
         |a, c| {
             if let Cmd::BrowseChannels { team, term, page, seq } = c {
-                let list = (0..200).map(|n| serde_json::from_value(serde_json::json!({"id": id("b", n), "display_name": format!("Browse {n}"), "name": format!("br{n}"), "type": "O", "purpose": format!("About {n}")})).unwrap()).collect();
+                let list = (0..200).map(|n| n + page as usize * 200).map(|n| serde_json::from_value(serde_json::json!({"id": id("b", n), "display_name": format!("Browse {n}"), "name": format!("br{n}"), "type": "O", "purpose": format!("About {n}")})).unwrap()).collect();
                 a.on_browse(team, term, page, seq, Ok(list));
             }
         },
