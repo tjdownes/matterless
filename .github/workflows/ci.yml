@@ -1,10 +1,16 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Copyright (C) 2026 TJ Downes
-# Tests, lints, a release build and dependency checks on every push and pull request, on macOS, Windows and Linux. No secrets are used.
+# Tests, lints, a release build and dependency checks on every pull request and every push to next or main, on macOS, Windows and Linux. No secrets are used.
 # Actions are pinned by full commit SHA (read from the actions' public repositories on 2026-12-20: the tip of the v4 tag and of dtolnay's
 # `stable` branch). To update, look up the new SHA the same way and change the comment too. No build cache is used (it would need its own pin).
 name: ci
-on: [push, pull_request]
+on:
+  push:
+    branches: [next, main] # a feature branch runs once, on its pull request
+  pull_request:
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }} # a new push to a pull request replaces its old run
 permissions:
   contents: read
 jobs:

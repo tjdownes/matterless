@@ -1,0 +1,246 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 TJ Downes
+
+//! Earlier versions of a message I edited (the "(edited)" marker), and whether my roles let me change or remove other people's messages.
+//! This only decides what is drawn; the server decides what is allowed.
+
+use super::*;
+use crate::api::{Client, safe_id};
+use serde_json::{Value, json};
+
+/// Most versions shown (the newest ones) and most characters of each (the server's own message limit).
+const VERSIONS_MAX: usize = 50;
+const TEXT_MAX: usize = 16_383;
+/// My rights in a channel are asked again when it is opened this long after the last time.
+const RIGHTS_FRESH: f64 = 300.0;
+
+/// What I may do with other people's messages in one channel.
+#[derive(Clone, Copy, Default, PartialEq, Debug)]
+pub struct Rights {
+    pub edit: bool,
+    pub delete: bool,
+}
+
+/// From the answer of `POST /roles/names`.
+fn rights_of(roles: &Value) -> Rights {
+    let has = |want: &str| roles.as_array().into_iter().flatten().any(|r| r["permissions"].as_array().is_some_and(|p| p.iter().any(|x| x.as_str() == Some(want))));
+    Rights { edit: has("edit_others_posts"), delete: has("delete_others_posts") }
+}
+
+/// My system, team and channel roles together, as the server adds them up. Runs on a worker thread.
+/// `team` is "" for a direct or group message.
+pub fn load_rights(c: &Client, team: &str, channel: &str) -> Result<Rights, String> {
+    let get = |path: String| c.get_value(&path).map_err(|e| e.to_string());
+    // (someone may look into a channel or team without being a member; any other failure must not pass for "no rights")
+    let member = |path: String| match get(path) {
+        Err(e) if e.starts_with("403") || e.starts_with("404") => Ok(None),
+        other => other.map(Some),
+    };
+    let channel = safe_id(channel).map_err(|e| e.to_string())?;
+    let mut answers = vec![get("/users/me".into())?];
+    answers.extend(member(format!("/channels/{channel}/members/me"))?);
+    if !team.is_empty() {
+        answers.extend(member(format!("/teams/{}/members/me", safe_id(team).map_err(|e| e.to_string())?))?);
+    }
+    let mut roles: Vec<String> = answers.iter().flat_map(|a| admin::role_names(a["roles"].as_str().unwrap_or(""))).collect();
+    roles.sort();
+    roles.dedup();
+    if roles.is_empty() {
+        return Ok(Rights::default());
+    }
+    Ok(rights_of(&c.post_value("/roles/names", json!(roles)).map_err(|e| e.to_string())?))
+}
+
+/// One earlier text of a message and when it was written.
+#[derive(PartialEq, Debug)]
+pub struct Version {
+    pub at: i64,
+    pub text: String,
+}
+
+/// The answer of `GET /posts/{id}/edit_history` (old copies of the post, newest first).
+fn versions(answer: &Value) -> Vec<Version> {
+    let old = answer.as_array().into_iter().flatten().filter(|p| p.is_object()).take(VERSIONS_MAX);
+    old.map(|p| {
+        let edit = p["edit_at"].as_i64().unwrap_or(0);
+        let at = if edit > 0 { edit } else { p["create_at"].as_i64().unwrap_or(0) };
+        let message: String = p["message"].as_str().unwrap_or("").chars().take(TEXT_MAX).collect();
+        Version { at, text: crate::text::clean(&message).into_owned() }
+    })
+    .collect()
+}
+
+pub fn load_versions(c: &Client, post: &str) -> Result<Vec<Version>, String> {
+    let post = safe_id(post).map_err(|e| e.to_string())?;
+    c.get_value(&format!("/posts/{post}/edit_history")).map(|v| versions(&v)).map_err(|e| e.to_string())
+}
+
+/// The open history window. `seq` tells its answer from that of a window opened earlier.
+pub struct History {
+    pub post: String,
+    seq: u64,
+    load: Option<Result<Vec<Version>, String>>,
+}
+
+#[derive(Default)]
+pub struct HistoryState {
+    pub open: Option<History>,
+    /// By channel id: when asked, and the last answer. Dropped at sign-out.
+    pub rights: std::collections::HashMap<String, (f64, Rights)>,
+    seq: u64,
+}
+
+impl HistoryState {
+    /// Empty state for the next sign-in; the numbering goes on, so a late answer is not taken for a new one.
+    pub fn next_session(&self) -> HistoryState {
+        HistoryState { seq: self.seq, ..Default::default() }
+    }
+}
+
+impl App {
+    /// Ask what I may do in the open channel, unless it was asked a moment ago.
+    /// shortcut: up to four requests each time (my user and team roles are asked again per channel); keep those two once per session if it shows.
+    pub(crate) fn load_rights_for(&mut self, id: &str) {
+        let Some(c) = self.channels.iter().find(|c| c.id == id) else { return };
+        if self.history.rights.get(id).is_some_and(|(at, _)| self.now - at < RIGHTS_FRESH) {
+            return;
+        }
+        if self.my_id().is_empty() {
+            return; // its answer could not be matched to me
+        }
+        let team = if matches!(c.kind.as_str(), "D" | "G") { String::new() } else { self.team_id().unwrap_or("").to_string() };
+        let last = self.history.rights.get(id).map_or_else(Rights::default, |(_, r)| *r);
+        self.history.rights.insert(id.to_string(), (self.now, last));
+        let user = self.my_id().to_string();
+        self.cmd(Cmd::Rights { user, team, channel: id.to_string() });
+    }
+
+    pub(crate) fn on_rights(&mut self, user: String, channel: String, result: Result<Rights, String>) {
+        if user != self.my_id() {
+            return; // an answer for an account that has signed out
+        }
+        let Some(entry) = self.history.rights.get_mut(&channel) else { return };
+        match result {
+            Ok(r) => entry.1 = r,
+            Err(_) => entry.0 = f64::NEG_INFINITY, // ask again at the next visit
+        }
+    }
+
+    pub(crate) fn open_history(&mut self, post: String) {
+        self.history.seq += 1;
+        let seq = self.history.seq;
+        self.history.open = Some(History { post: post.clone(), seq, load: None });
+        self.cmd(Cmd::History { seq, post });
+    }
+
+    pub(crate) fn on_history(&mut self, seq: u64, result: Result<Vec<Version>, String>) {
+        if let Some(h) = self.history.open.as_mut().filter(|h| h.seq == seq) {
+            h.load = Some(result);
+        }
+    }
+
+    pub(crate) fn show_history(&mut self, ui: &mut egui::Ui) {
+        let Some(h) = self.history.open.as_ref() else { return };
+        let twelve = self.settings.is_12h(&self.lang);
+        let out = dialog::Dialog::new("edit_history", "Edit history").subtitle("Earlier versions, newest first").size(dialog::Size::Large).show(ui, |ui, dlg| {
+            dlg.body(ui, |ui, area| {
+                let note = |ui: &mut egui::Ui, text: &str| drop(ui.label(kit::muted(text)));
+                match &h.load {
+                    None => note(ui, "Loading…"),
+                    Some(Err(e)) if !e.starts_with("404") => kit::banner(ui, kit::Tone::Error, &format!("Could not load the history: {}", clean_to(e, 200))),
+                    Some(Ok(list)) if !list.is_empty() => {
+                        egui::ScrollArea::vertical().id_salt("versions").max_height(area.y).auto_shrink([false, false]).show(ui, |ui| {
+                            for (n, v) in list.iter().enumerate() {
+                                if n > 0 {
+                                    ui.separator();
+                                }
+                                ui.label(kit::caption(&when(v.at).map(|d| settings::format_date_time(&d, twelve, true)).unwrap_or_default()));
+                                if v.text.is_empty() {
+                                    note(ui, "(no text)");
+                                } else {
+                                    ui.add(egui::Label::new(egui::RichText::new(&v.text).color(settings::pal().body)).wrap());
+                                }
+                            }
+                        });
+                    }
+                    _ => note(ui, "No earlier versions are available."),
+                }
+            });
+        });
+        if out.close {
+            self.history.open = None;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rights_come_from_any_of_my_roles_and_nothing_odd() {
+        let r = rights_of(&json!([{"permissions": ["create_post"]}, {"permissions": [5, "delete_others_posts"]}]));
+        assert_eq!(r, Rights { edit: false, delete: true });
+        assert_eq!(rights_of(&json!([{"permissions": ["edit_others_posts"]}])), Rights { edit: true, delete: false });
+        for odd in [json!(null), json!("edit_others_posts"), json!([{"permissions": "edit_others_posts"}, 1])] {
+            assert_eq!(rights_of(&odd), Rights::default());
+        }
+    }
+
+    #[test]
+    fn my_own_and_a_late_answer_are_told_apart() {
+        let mut app = App::new(egui::Context::default(), Default::default(), Some(crate::demo::Run::for_scene("main")));
+        (app.me, app.channels) = (Some(crate::demo::me()), crate::demo::channels());
+        let (me, id) = (app.my_id().to_string(), app.channels[0].id.clone());
+        app.load_rights_for(&id);
+        let yes = Rights { edit: true, delete: true };
+        app.on_rights("someone-else".into(), id.clone(), Ok(yes));
+        assert_eq!(app.history.rights[&id].1, Rights::default(), "an answer for another account is dropped");
+        app.on_rights(me.clone(), id.clone(), Ok(yes));
+        assert_eq!(app.history.rights[&id].1, yes);
+        app.on_rights(me, id.clone(), Err("500".into()));
+        assert_eq!(app.history.rights[&id].1, yes, "a failed refresh keeps what is known");
+        app.open_history("p1".into());
+        let old = app.history.seq;
+        app.history = app.history.next_session();
+        assert!(app.history.rights.is_empty() && app.history.open.is_none());
+        app.open_history("p2".into());
+        app.on_history(old, Ok(Vec::new()));
+        assert!(app.history.open.as_ref().is_some_and(|h| h.load.is_none()), "the earlier window's answer is ignored");
+    }
+
+    #[test]
+    fn saving_over_someone_elses_message_asks_first_and_a_delete_closes_the_windows() {
+        let mut app = App::new(egui::Context::default(), Default::default(), Some(crate::demo::Run::for_scene("main")));
+        app.me = Some(crate::demo::me());
+        let me = app.my_id().to_string();
+        let post = |id: &str, user: &str| serde_json::from_value::<Post>(json!({"id": id, "user_id": user, "channel_id": "c", "message": "old"})).unwrap();
+        app.posts = vec![post("mine", &me), post("theirs", "u-ann")];
+        let save = |app: &mut App, id: &str| {
+            *app.editing.borrow_mut() = Some((id.into(), "new".into(), false));
+            let mut fa = FrameActs::default();
+            fa.actions.push(post_view::PostAction { edit_save: Some((id.into(), "new".into())), ..Default::default() });
+            app.apply_post_actions(&mut fa);
+        };
+        save(&mut app, "theirs");
+        assert_eq!(app.confirm_post, Some(("theirs".into(), Some("new".into()))));
+        assert!(app.editing.borrow().is_some(), "the editor waits for the answer");
+        assert_eq!(app.posts[1].message, "old");
+        app.history.open = Some(History { post: "theirs".into(), seq: 1, load: None });
+        app.drop_post("theirs".into(), String::new());
+        assert!(app.confirm_post.is_none() && app.history.open.is_none());
+        save(&mut app, "mine");
+        assert!(app.confirm_post.is_none() && app.editing.borrow().is_none());
+        assert_eq!(app.posts[0].message, "new");
+    }
+
+    #[test]
+    fn versions_are_cleaned_capped_and_dated() {
+        let v = versions(&json!([{"message": "two\u{202e}", "create_at": 1, "edit_at": 5}, 7, {"message": "one", "create_at": 1, "edit_at": 0}, {}]));
+        assert_eq!(v, vec![Version { at: 5, text: "two".into() }, Version { at: 1, text: "one".into() }, Version { at: 0, text: String::new() }]);
+        let many: Vec<Value> = (0..VERSIONS_MAX + 5).map(|_| json!({"message": "x".repeat(TEXT_MAX + 5)})).collect();
+        let v = versions(&json!(many));
+        assert_eq!((v.len(), v[0].text.len()), (VERSIONS_MAX, TEXT_MAX));
+        assert!(versions(&json!({"id": "x"})).is_empty());
+    }
+}

@@ -34,7 +34,7 @@ Companion to `spec.md`; same format as `specs/069-left-panel-parity/parity-matri
 | Paste files copied in Finder (macOS) | partial | | | P2 | works per spec 064; open bug `mtl-70m` |
 | Edit own message (Up in empty box, menu, Esc cancels) | have | `PUT /posts/{p}/patch` | edit_post | | spec 012; help.md |
 | Delete own message (confirm) | have | `DELETE /posts/{p}` | delete_post | | spec 012 |
-| Edit or delete other people's messages | missing | same, with `*_others_posts` | edit_others_posts, delete_others_posts | P3 | `mtl-fo2h` |
+| Edit or delete other people's messages | have | same, with `*_others_posts` | edit_others_posts, delete_others_posts | P3 | `mtl-fo2h` |
 | Ephemeral answer to a slash command | have | `POST /commands/execute` (response_type ephemeral) | | | `src/commands.rs`; help.md "Slash commands" |
 | Ephemeral posts pushed by the server (bots, hints) | missing | `WS ephemeral_message` | | P3 | `mtl-l60f` |
 | Message priority and acknowledgement (set) | have | `POST /posts` (metadata.priority) | | | spec 071; `src/priority.rs` |
@@ -61,14 +61,14 @@ Companion to `spec.md`; same format as `specs/069-left-panel-parity/parity-matri
 | Copy link and copy text | have | | | | spec 030, 026 |
 | Open a permalink in the same team | have | `GET /posts/{p}`, `GET /channels/{c}/posts?before` | | | spec 030; help.md "Links to messages" |
 | Open a permalink to another team or an unjoined public channel | partial | | | P3 | notice only; `mtl-0pd` |
-| Edit history (click Edited) | missing | `GET /posts/{p}/edit_history` | | P3 | `mtl-044a` |
+| Edit history (click Edited) | have | `GET /posts/{p}/edit_history` | | P3 | `mtl-044a` |
 | "(edited)" marker | have | | | | spec 012 |
 | Reminders (Remind me) | missing | `POST /users/{u}/posts/{p}/reminder` | | P3 | `mtl-1xm` |
 | Forward a message | missing | `POST /posts` with a permalink | create_post | P3 | `mtl-1xm` |
 | Message priority label, Acknowledge, who acknowledged | have | `POST/DELETE /users/{u}/posts/{p}/ack` | | | spec 071 |
 | Burn-on-read: reveal, countdown, burn now, author view | have | `POST /posts/{p}/reveal`, `DELETE /posts/{p}/burn` | | | spec 071 |
-| System messages: joined, left, added, removed, renamed, header, purpose | missing | posts of type `system_*` | | P2 | hidden today (help.md "Finding your way around"); `mtl-eii1` |
-| Date separators (Today, Yesterday, date) | missing | client side | | P2 | `mtl-jav0` |
+| System messages: joined, left, added, removed, renamed, header, purpose | have | posts of type `system_*` | | | help.md "Finding your way around"; `src/post_view.rs` (`draw_notice`); the server's text as one line, not combined ("A and B joined") |
+| Date separators (Today, Yesterday, date) | have | client side | | | help.md "Finding your way around"; `settings::day_label`; channel list only (not the thread panel) |
 | Unread line "New messages" and Jump to latest | have | `GET /users/{u}/channels/{c}/...` (read state) | | | spec 028 |
 | Jump to a date | out | | | | not in the web app as far as the docs show; not tested |
 | Load earlier messages | have | `GET /channels/{c}/posts?before=` | read_channel | | spec 004; help.md "Earlier messages" |
@@ -101,8 +101,8 @@ Companion to `spec.md`; same format as `specs/069-left-panel-parity/parity-matri
 
 | Feature | Status | Endpoint(s) | Perm | Phase | Evidence / Bead |
 |---|---|---|---|---|---|
-| Header bar: name, header or purpose, buttons | partial | `GET /channels/{c}` | member | P3 | one plain line cut to the room; no Markdown, no full text, no member count button; `mtl-7cnu`; spec 038 |
-| Channel intro at the top ("Beginning of...") | missing | client side | | P3 | `mtl-60sr` |
+| Header bar: name, header or purpose, buttons | have | `GET /channels/{c}`, `GET /channels/{c}/stats` | member | | Markdown popup, member count button; spec 038; help.md "Channel details" |
+| Channel intro at the top ("Beginning of...") | have | client side | | | header, purpose, Add people; help.md "Channel details" |
 | Details window: type, members, add and remove | have | `GET /channels/{c}/members`, `POST/DELETE /channels/{c}/members` | manage_*_members | | spec 032; help.md "Channel details" |
 | Members list beyond 200, roles shown | partial | `GET /channels/{c}/members?page` | | P3 | cap 200, no roles; `mtl-vwq` |
 | Edit header and purpose | have | `PUT /channels/{c}/patch` | manage_*_channel_properties | | spec 032 |
@@ -114,7 +114,7 @@ Companion to `spec.md`; same format as `specs/069-left-panel-parity/parity-matri
 | Pinned messages window | have | `GET /channels/{c}/pinned` | | | spec 025 |
 | Files list of the channel | have | `POST /teams/{t}/files/search` | | | spec 054; `mtl-tmu` (unverified on a real server) |
 | Channel bookmarks bar | missing | `GET/POST/PATCH/DELETE /channels/{c}/bookmarks` | add_bookmark_*_channel | P3 | `mtl-1y6` |
-| Join and leave messages (show or hide) | missing | preference `advanced_settings/join_leave` | | P2 | `mtl-eii1` (same as system messages) |
+| Join and leave messages (show or hide) | have | preference `advanced_settings/join_leave` | | | Settings, Display; `src/serverprefs.rs` |
 | Channel banner | out | | | | enterprise |
 | Browse, create, join, leave channel | have | | | | see `specs/069-left-panel-parity` |
 | Calls, huddles | out | | | | plugin (Calls) |

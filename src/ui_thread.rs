@@ -148,7 +148,7 @@ impl App {
                                 prev = Some(p);
                                 continue;
                             }
-                            let grouped = prev.is_some_and(|q| q.user_id == p.user_id && p.create_at.saturating_sub(q.create_at) < 300_000);
+                            let grouped = rowcache::grouped(prev, p);
                             fa.actions.push(ui.push_id(&p.id, |ui| draw_post(ui, p, grouped, &view, &mut fa.ask, false)).inner);
                             ui.add_space(self.settings.density.gap(grouped, 12.0));
                             th_heights.insert(p.id.clone(), ui.cursor().top() - row_top);

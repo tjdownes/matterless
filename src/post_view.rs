@@ -74,6 +74,8 @@ pub(crate) struct PostView<'a> {
     pub(crate) recent: &'a [String],
     /// A modal window (switcher, picture viewer, delete confirmation) is open: keys belong to it.
     pub(crate) modal_open: bool,
+    /// My rights over other people's messages, by channel id (see `history`).
+    pub(crate) rights: &'a std::collections::HashMap<String, (f64, crate::history::Rights)>,
     /// Server address and team URL name, when a link to a message can be copied.
     pub(crate) permalink: Option<(&'a str, &'a str)>,
     /// The messages a jump has just arrived at (marked for a moment).
@@ -108,6 +110,36 @@ fn folded(ui: &mut egui::Ui, post_id: &str, text: &str, body: impl FnOnce(&mut e
     };
     if overflow && ui.add(egui::Button::new(RichText::new(if open { "Show less" } else { "Show more…" }).size(12.0).color(pal().accent)).frame(false)).clicked() {
         ui.data_mut(|d| if open { d.remove::<bool>(key); } else { d.insert_temp(key, true); });
+    }
+}
+
+/// A message's text as Markdown (also the channel header and purpose): hostile characters and images removed, links that show another
+/// address than they go to watched. `key` names the cached result of `markdown::prepare`.
+pub(crate) fn markdown_body(ui: &mut egui::Ui, key: &str, text: &str, v: &PostView) {
+    let plain = markdown::is_plain(text);
+    if plain && !text::dirty(text) {
+        ui.add(egui::Label::new(RichText::new(text).color(pal().body)).wrap());
+        return;
+    }
+    let mut cache = v.prepared.borrow_mut();
+    let mut guard = v.guard.borrow_mut();
+    if guard.len() > 4000 {
+        // bounded: both are redone together, so no prepared message can be left without its links being watched
+        guard.clear();
+        cache.clear();
+    }
+    // valid while the text and the known names are unchanged (an edit with the same length must still re-render)
+    if cache.get(key).is_none_or(|(t, gen_, _)| *t != text || *gen_ != v.known_gen) {
+        // a plain text that holds hostile characters is cleaned once here (and drawn as plain text below), not every frame
+        let prepared = if plain { text::clean(text).into_owned() } else { markdown::prepare(text, v.known) };
+        guard.extend(markdown::disguised_links(&prepared));
+        cache.insert(key.to_string(), (text.to_string(), v.known_gen, prepared));
+    }
+    drop(guard);
+    if plain {
+        ui.add(egui::Label::new(RichText::new(&cache[key].2).color(pal().body)).wrap());
+    } else {
+        egui_commonmark::CommonMarkViewer::new().show(ui, &mut v.md.borrow_mut(), &cache[key].2);
     }
 }
 
@@ -214,6 +246,8 @@ pub(crate) struct PostAction {
     /// Send this edit: (id, new text).
     pub(crate) edit_save: Option<(String, String)>,
     pub(crate) edit_cancel: bool,
+    /// Show the earlier versions of this post.
+    pub(crate) history: Option<String>,
     /// Ask before deleting this message.
     pub(crate) delete: Option<String>,
     /// Toggle my reaction: (post id, emoji name).
@@ -391,6 +425,50 @@ fn file_menu(ui: &mut egui::Ui, f: &FileInfo, action: &mut PostAction) {
     }
 }
 
+/// Longest system notice shown (characters): a header change carries the whole old and new header.
+pub(crate) const NOTICE_CHARS: usize = 300;
+
+/// A system notice as one line of plain text: the server's words are trusted no more than anyone's (cleaned, capped, no links or markdown).
+/// A header or purpose change is put together from its parts, each cut on its own, so a long old value cannot push the new one out.
+pub(crate) fn notice_text(p: &Post) -> String {
+    let flat = |s: &str, max| clean_to(&s.chars().take(max * 2).map(|c| if c.is_whitespace() { ' ' } else { c }).collect::<String>(), max);
+    let what = match p.kind.as_str() {
+        "system_header_change" => "header",
+        "system_purpose_change" => "purpose",
+        _ => return flat(&p.message, NOTICE_CHARS),
+    };
+    let (old, new) = (flat(&p.props.old, 80), flat(&p.props.new, 150));
+    match (p.props.about.first(), old.trim().is_empty(), new.trim().is_empty()) {
+        (Some(who), false, false) => format!("@{who} updated the channel {what} from: {old} to: {new}"),
+        (Some(who), true, false) => format!("@{who} updated the channel {what} to: {new}"),
+        (Some(who), false, true) => format!("@{who} removed the channel {what} (was: {old})"),
+        _ => flat(&p.message, NOTICE_CHARS),
+    }
+}
+
+/// A system notice (joined, left, header changed...): a muted line with its time, no avatar, no actions.
+pub(crate) fn draw_notice(ui: &mut egui::Ui, p: &Post, v: &PostView) {
+    let row = ui.horizontal_top(|ui| {
+        time_label(ui, when(p.create_at), v.twelve, 10.0, Some(48.0));
+        ui.add(egui::Label::new(RichText::new(notice_text(p)).color(pal().muted)).wrap());
+    });
+    if v.reveal.is_some_and(|(a, b)| p.id == a || p.id == b) {
+        ui.painter().rect_filled(row.response.rect.expand2(vec2(8.0, 3.0)), CornerRadius::same(6), pal().accent.gamma_multiply(0.16));
+    }
+}
+
+/// A message's time; hovering it shows the full date. With `gutter`, it is centered in that width (the avatar column).
+fn time_label(ui: &mut egui::Ui, t: Option<chrono::DateTime<chrono::Local>>, twelve: bool, size: f32, gutter: Option<f32>) {
+    let label = egui::Label::new(RichText::new(t.map(|d| settings::format_time(&d, twelve)).unwrap_or_default()).size(size).color(pal().faint));
+    let r = match gutter {
+        Some(w) => ui.add_sized([w, 14.0], label.truncate()),
+        None => ui.add(label),
+    };
+    if let Some(d) = t {
+        r.on_hover_ui(|ui| drop(ui.label(settings::full_date(&d, twelve))));
+    }
+}
+
 /// Draw one message. With `threads`, show the "N replies" chip and a Reply button on hover; returns the thread to open if one was clicked.
 /// Ids whose names are unknown are pushed to `ask`.
 pub(crate) fn draw_post(ui: &mut egui::Ui, p: &Post, grouped: bool, v: &PostView, ask: &mut Vec<String>, threads: bool) -> PostAction {
@@ -415,7 +493,7 @@ pub(crate) fn draw_post(ui: &mut egui::Ui, p: &Post, grouped: bool, v: &PostView
             priority::post_labels(ui, p, &burn, v.me, v.burn);
             match burn {
                 priority::Burn::Sealed => {
-                    ui.label(RichText::new(priority::sealed_text(p.burn.read_ms, v.burn.secs)).color(pal().muted));
+                    ui.label(RichText::new(priority::sealed_text(p.props.read_ms, v.burn.secs)).color(pal().muted));
                     if ui.add_enabled(!v.modal_open, egui::Button::new(RichText::new("Click to reveal").strong().color(pal().on_accent)).fill(pal().accent)).clicked() {
                         action.reveal = Some(p.id.clone());
                     }
@@ -458,36 +536,24 @@ pub(crate) fn draw_post(ui: &mut egui::Ui, p: &Post, grouped: bool, v: &PostView
                 && let Some(pieces) = jumbo::is_emoji_only(&p.message, |n| v.custom.id(n).is_some())
             {
                 jumbo::draw(ui, &pieces, v.custom, v.now);
-            } else if markdown::is_plain(&p.message) && !text::dirty(&p.message) {
-                folded(ui, &p.id, &p.message, |ui| {
-                    ui.add(egui::Label::new(RichText::new(&p.message).color(pal().body)).wrap());
-                });
             } else {
-                let mut cache = v.prepared.borrow_mut();
-                let mut guard = v.guard.borrow_mut();
-                if guard.len() > 4000 {
-                    // bounded: both are redone together, so no prepared message can be left without its links being watched
-                    guard.clear();
-                    cache.clear();
-                }
-                // keyed by post id, valid while the message text and the known names are unchanged (an edit with the same length must still re-render)
-                if cache.get(&p.id).is_none_or(|(text, gen_, _)| *text != p.message || *gen_ != v.known_gen) {
-                    // a plain message that holds hostile characters is cleaned once here (and drawn as plain text below), not every frame
-                    let prepared = if markdown::is_plain(&p.message) { text::clean(&p.message).into_owned() } else { markdown::prepare(&p.message, v.known) };
-                    guard.extend(markdown::disguised_links(&prepared));
-                    cache.insert(p.id.clone(), (p.message.clone(), v.known_gen, prepared));
-                }
-                drop(guard);
-                folded(ui, &p.id, &p.message, |ui| {
-                    if markdown::is_plain(&p.message) {
-                        ui.add(egui::Label::new(RichText::new(&cache[&p.id].2).color(pal().body)).wrap());
-                    } else {
-                        egui_commonmark::CommonMarkViewer::new().show(ui, &mut v.md.borrow_mut(), &cache[&p.id].2);
-                    }
-                });
+                folded(ui, &p.id, &p.message, |ui| markdown_body(ui, &p.id, &p.message, v));
             }
             if p.edit_at > 0 && !editing_this {
-                ui.label(RichText::new("(edited)").size(11.0).color(pal().faint));
+                // the server shows the history to the author only
+                let marker = RichText::new("(edited)").size(11.0).color(pal().faint);
+                if v.lean || p.user_id != v.me || priority::is_burn(p) {
+                    ui.label(marker);
+                } else {
+                    let r = ui.add(egui::Label::new(marker).sense(Sense::click()));
+                    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Link, true, "Edited. Show the earlier versions"));
+                    if r.hovered() || r.has_focus() {
+                        ui.painter().hline(r.rect.x_range(), r.rect.bottom() - 1.0, Stroke::new(1.0, pal().faint));
+                    }
+                    if r.on_hover_text("Show the earlier versions").on_hover_cursor(egui::CursorIcon::PointingHand).clicked() && !v.modal_open {
+                        action.history = Some(p.id.clone());
+                    }
+                }
             }
             if p.is_pinned || v.flags.contains(&p.id) {
                 ui.horizontal(|ui| {
@@ -522,7 +588,7 @@ pub(crate) fn draw_post(ui: &mut egui::Ui, p: &Post, grouped: bool, v: &PostView
         if grouped {
             if v.always_time {
                 // the time sits in the avatar gutter, which keeps its 48 points either way
-                ui.add_sized([48.0, 14.0], egui::Label::new(RichText::new(t.map(|d| settings::format_time(&d, v.twelve)).unwrap_or_default()).size(10.0).color(pal().faint)).truncate());
+                time_label(ui, t, v.twelve, 10.0, Some(48.0));
             } else {
                 ui.add_space(48.0);
             }
@@ -543,7 +609,7 @@ pub(crate) fn draw_post(ui: &mut egui::Ui, p: &Post, grouped: bool, v: &PostView
                     if (who.clicked() || pic_click.clicked()) && !v.modal_open {
                         who_clicked = Some(p.user_id.clone());
                     }
-                    ui.label(RichText::new(t.map(|d| settings::format_time(&d, v.twelve)).unwrap_or_default()).size(12.0).color(pal().faint));
+                    time_label(ui, t, v.twelve, 12.0, None);
                 });
                 body(ui);
             });
@@ -707,7 +773,8 @@ fn quick_bar(ui: &mut egui::Ui, p: &Post, rect: egui::Rect, v: &PostView, q: Qui
         let burn_hidden = burn && (!q.mine || v.lean); // only the author copies a burn-on-read text
         egui::Popup::menu(&r).show(|ui| {
             ui.set_min_width(150.0);
-            if !v.lean && !burn && q.mine && ui.button("Edit").clicked() {
+            let may = v.rights.get(&p.channel_id).map_or_else(Default::default, |(_, r)| *r);
+            if !v.lean && !burn && (q.mine || may.edit) && ui.button("Edit").clicked() {
                 action.edit_start = Some((p.id.clone(), p.message.clone()));
             }
             if !v.lean && !burn && ui.button(if p.is_pinned { "Unpin from channel" } else { "Pin to channel" }).clicked() {
@@ -724,7 +791,7 @@ fn quick_bar(ui: &mut egui::Ui, p: &Post, rect: egui::Rect, v: &PostView, q: Qui
             {
                 ui.ctx().copy_text(url);
             }
-            if !v.lean && q.mine && ui.add(egui::Button::new(RichText::new("Delete").color(pal().danger))).clicked() {
+            if !v.lean && (q.mine || (may.delete && !burn)) && ui.add(egui::Button::new(RichText::new("Delete").color(pal().danger))).clicked() {
                 action.delete = Some(p.id.clone());
             }
         });
@@ -868,7 +935,7 @@ mod tests {
         let flags: HashSet<String> = Default::default();
         let recent = vec!["+1".to_string(), "grinning".to_string(), "white_check_mark".to_string()];
         let custom = custom_emoji::State::default();
-        let view = PostView { twelve: true, always_time, names: &names, me: "me", md: &md, prepared: &prepared, known: &known, known_gen: 0, guard: &guard, avatars: &avatars, want_avatars: &want_avatars, files: &files, want_files: &want_files, now: 0.0, video_len: &video_len, video_ok: false, seen_files: &seen, previews: &previews, editing: &editing, flags: &flags, recent: &recent, modal_open: false, permalink: None, reveal: None, custom: &custom, inline_ok: false, inline: None, lean: false, burn: &Default::default() };
+        let view = PostView { twelve: true, always_time, names: &names, me: "me", md: &md, prepared: &prepared, known: &known, known_gen: 0, guard: &guard, avatars: &avatars, want_avatars: &want_avatars, files: &files, want_files: &want_files, now: 0.0, video_len: &video_len, video_ok: false, seen_files: &seen, previews: &previews, editing: &editing, flags: &flags, recent: &recent, modal_open: false, rights: &Default::default(), permalink: None, reveal: None, custom: &custom, inline_ok: false, inline: None, lean: false, burn: &Default::default() };
 
         let ctx = egui::Context::default();
         theme(&ctx);

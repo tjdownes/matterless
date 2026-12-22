@@ -254,8 +254,9 @@ impl App {
                     (c.header, c.purpose, c.display_name, c.name, c.kind) = (l.channel.header, l.channel.purpose, l.channel.display_name, l.channel.name, l.channel.kind);
                     self.chan_rev = self.chan_rev.wrapping_add(1);
                 }
-                let ids: Vec<String> = l.roster.rows.iter().map(|r| r.id.clone()).collect();
+                let (ids, count): (Vec<String>, i64) = (l.roster.rows.iter().map(|r| r.id.clone()).collect(), l.roster.count);
                 d.roster = Some(Ok(l.roster));
+                self.on_burn_info(id, count, None); // the header's member count follows
                 if !ids.is_empty() {
                     self.cmd(Cmd::Statuses(ids));
                 }
