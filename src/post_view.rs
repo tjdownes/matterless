@@ -401,7 +401,7 @@ fn draw_files(ui: &mut egui::Ui, p: &Post, v: &PostView, action: &mut PostAction
             if burn {
                 ui.label(RichText::new("view only").size(11.0).color(pal().faint));
             } else {
-                if v.public_link && ui.small_button("Copy link").on_hover_text(crate::preview::LINK_HINT).clicked() {
+                if v.public_link && ui.small_button("Copy public link").on_hover_text(crate::preview::LINK_HINT).clicked() {
                     action.link = Some(f.id.clone());
                 }
                 file_buttons(ui, f, action);

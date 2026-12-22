@@ -1795,6 +1795,8 @@ impl App {
         self.close_thread();
         self.confirm_post = None;
         self.history.open = None;
+        self.viewer = None; // it may show a burn-on-read file, whose post is no longer watched here
+        self.fl.preview = None;
         self.player = None; // another channel: the video stops
         self.close_youtube();
         self.edit_backup.clear();

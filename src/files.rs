@@ -441,6 +441,13 @@ pub struct Note {
     path: Option<PathBuf>,
 }
 
+#[cfg(test)]
+impl Note {
+    pub(crate) fn text(&self) -> &str {
+        &self.text
+    }
+}
+
 struct Dlg {
     channel: String,
     title: String,
@@ -694,7 +701,7 @@ impl App {
                                 if (preview::is_picture(&info) || preview::can_text(&info)) && crate::kit::secondary_tip(ui, "Preview", true, "See it here") {
                                     view = Some(info);
                                 }
-                                if public_link && crate::kit::secondary_tip(ui, "Copy link", true, preview::LINK_HINT) {
+                                if public_link && crate::kit::secondary_tip(ui, "Copy public link", true, preview::LINK_HINT) {
                                     link = Some(r.id.clone());
                                 }
                                 if crate::kit::secondary_tip(ui, "Save", true, "Save to your Downloads folder") {
@@ -749,6 +756,7 @@ impl App {
             self.file_action(&id, &name, open);
         }
         if let Some(f) = view {
+            self.drop_still(&f);
             self.viewer = Some(f);
             ui.ctx().request_repaint();
         }

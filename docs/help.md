@@ -236,7 +236,7 @@ To show a video's poster frame, matterless downloads the whole file automaticall
 
 **Preview** shows a text or code file inside matterless (by its name: `.txt`, `.md`, `.log`, `.json`, `.csv`, common source code and configuration files; up to 1 MB, the first 5,000 lines and 1,000 characters of each). It is shown as plain text: nothing is rendered or run. PDF and audio files have no preview; use **Open**.
 
-If your server has public file links switched on, **Copy link** (**Copy public link** in the larger view) puts one on the clipboard. **Anyone who has that link can see the file without signing in**, so share it with care. Burn-on-read files have no link.
+If your server has public file links switched on, **Copy public link** (under the message, in the Files window and in the larger view) puts one on the clipboard. **Anyone who has that link can see the file without signing in**, so share it with care. Burn-on-read files have no link.
 
 Every attachment has a **Save** button (pictures and videos: right-click, or the buttons in the larger picture view). Nothing is downloaded until you click. The file goes to your **Downloads** folder; a name that is taken gets ` (1)`, ` (2)` and so on, so nothing is ever overwritten. The name from the server is cleaned first: only the last path part is kept, hidden and reordering characters, leading dots and Windows device names (such as `CON`) are removed, and the name is cut to 120 characters (the extension stays). Files are saved as plain read-write documents, never executable, at most 100 MB. A line above the message box says "Saving…", then where the file went, with **Show in Finder**.
 

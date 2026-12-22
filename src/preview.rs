@@ -124,6 +124,13 @@ impl App {
         Some((found.0.cloned(), found.1.cloned(), found.2, found.3))
     }
 
+    /// A GIF's still thumbnail has the same id as the GIF itself: forget it, so the viewer fetches the animation.
+    pub(crate) fn drop_still(&mut self, f: &FileInfo) {
+        if is_gif(f) && f.size <= media::GIF_MAX_BYTES as i64 && !matches!(self.files.get(&f.id), Some(PicState::Animated(_))) {
+            self.files.remove(&f.id);
+        }
+    }
+
     /// The viewer: a window over everything, Esc or a click outside closes it.
     pub(crate) fn show_viewer(&mut self, ui: &mut egui::Ui) {
         let Some(f) = self.viewer.clone() else {
@@ -280,6 +287,49 @@ mod tests {
         assert_eq!((p.unwrap().id.as_str(), n.unwrap().id.as_str(), at, of), ("a", "c", 2, 3));
         assert!(neighbours(all.iter(), "a").unwrap().0.is_none() && neighbours(all.iter(), "c").unwrap().1.is_none());
         assert!(neighbours(all.iter(), "t").is_none());
+    }
+
+    fn app() -> App {
+        let mut app = App::new(egui::Context::default(), Default::default(), Some(demo::Run::for_scene("main")));
+        (app.me, app.channels) = (Some(demo::me()), demo::channels());
+        app.logged_in = true;
+        app.caps.public_link = true;
+        app
+    }
+
+    #[test]
+    fn switching_channel_closes_the_viewer() {
+        let mut app = app();
+        app.viewer = Some(file("t", "a.txt", "text/plain", false));
+        app.fl.preview = Some(Text { id: "t".into(), lines: Some(Ok(vec!["secret".into()])) });
+        app.open_channel(app.channels[0].id.clone());
+        assert!(app.viewer.is_none() && app.fl.preview.is_none());
+    }
+
+    #[test]
+    fn a_gifs_still_thumbnail_is_dropped_before_viewing() {
+        let mut app = app();
+        app.files.insert("g".into(), PicState::Missing);
+        app.files.insert("p".into(), PicState::Missing);
+        app.drop_still(&file("g", "a.gif", "image/gif", true));
+        app.drop_still(&file("p", "a.png", "image/png", true));
+        assert!(!app.files.contains_key("g") && app.files.contains_key("p"));
+    }
+
+    #[test]
+    fn a_burn_file_gets_no_public_link_and_stale_answers_are_dropped() {
+        let mut app = app();
+        app.burn_files.borrow_mut().insert("b".into());
+        app.copy_public_link("b");
+        assert_eq!(app.fl.link_seq, 0);
+        app.copy_public_link("a");
+        app.copy_public_link("c");
+        let waiting = app.fl.note.as_ref().map(|n| n.text().to_string());
+        app.on_public_link(app.fl.life, app.fl.link_seq - 1, Err("old request".into()));
+        app.on_public_link(app.fl.life + 1, app.fl.link_seq, Err("old session".into()));
+        assert_eq!(app.fl.note.as_ref().map(|n| n.text().to_string()), waiting);
+        app.on_public_link(app.fl.life, app.fl.link_seq, Err("refused".into()));
+        assert!(app.fl.note.as_ref().is_some_and(|n| n.text().contains("refused")));
     }
 
     #[test]
