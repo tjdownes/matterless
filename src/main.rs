@@ -33,6 +33,7 @@ mod rowmenu;
 mod favorites;
 mod history;
 mod files;
+mod forward;
 mod markdown;
 mod massmention;
 mod media;
@@ -487,6 +488,8 @@ struct App {
     editing: std::cell::RefCell<Option<(String, String, bool)>>,
     /// The message a confirmation is open about: with a text, "save this over someone's message?"; without, "delete it?".
     confirm_post: Option<(String, Option<String>)>,
+    /// The Forward or custom reminder window.
+    post_dlg: Option<forward::PostDlg>,
     history: history::HistoryState,
     /// A post that was sent as burn-on-read but came back as a normal one: the banner above the box offers to delete it.
     unburned: Option<(String, String)>,
@@ -922,6 +925,7 @@ impl App {
             web: Default::default(),
             editing: Default::default(),
             confirm_post: None,
+            post_dlg: None,
             history: Default::default(),
             unburned: None,
             burn_files: Default::default(),
@@ -1119,6 +1123,7 @@ impl App {
         self.close_youtube();
         *self.editing.borrow_mut() = None;
         self.confirm_post = None;
+        self.post_dlg = None;
         self.history = self.history.next_session();
         self.picker = None;
         self.cstat = CStatState::default();
@@ -1225,7 +1230,7 @@ impl App {
 
     /// Whether a modal window is open: keys and clicks belong to it, not to the message boxes and lists behind it.
     pub(crate) fn any_modal(&self) -> bool {
-        self.pickers > 0 || self.link_ask.is_some() || self.switcher.is_some() || self.viewer.is_some() || self.confirm_post.is_some() || self.history.open.is_some() || self.picker.is_some() || self.search.is_some() || self.chan_modal() || self.team_modal() || self.player.is_some() || self.yt.is_some() || self.pins_modal() || self.files_modal() || self.threads_modal() || self.profile_modal() || self.notif_modal() || self.settings_modal() || self.admin_modal()
+        self.pickers > 0 || self.link_ask.is_some() || self.switcher.is_some() || self.viewer.is_some() || self.confirm_post.is_some() || self.post_dlg.is_some() || self.history.open.is_some() || self.picker.is_some() || self.search.is_some() || self.chan_modal() || self.team_modal() || self.player.is_some() || self.yt.is_some() || self.pins_modal() || self.files_modal() || self.threads_modal() || self.profile_modal() || self.notif_modal() || self.settings_modal() || self.admin_modal()
     }
 
     fn my_id(&self) -> &str {
@@ -1402,7 +1407,7 @@ impl App {
 
     /// Any window or picker over the message list (not the YouTube player window itself).
     fn other_windows(&self) -> bool {
-        self.pickers > 0 || self.link_ask.is_some() || self.switcher.is_some() || self.viewer.is_some() || self.confirm_post.is_some() || self.history.open.is_some() || self.picker.is_some() || self.search.is_some() || self.chan_modal() || self.player.is_some() || self.pins_modal() || self.files_modal() || self.threads_modal() || self.profile_modal() || self.notif_modal() || self.settings_modal() || self.admin_modal()
+        self.pickers > 0 || self.link_ask.is_some() || self.switcher.is_some() || self.viewer.is_some() || self.confirm_post.is_some() || self.post_dlg.is_some() || self.history.open.is_some() || self.picker.is_some() || self.search.is_some() || self.chan_modal() || self.player.is_some() || self.pins_modal() || self.files_modal() || self.threads_modal() || self.profile_modal() || self.notif_modal() || self.settings_modal() || self.admin_modal()
     }
 
     /// Clicks on YouTube cards: play in place in the list, open the player window ("Larger", or a card outside the main list), stop.
@@ -1622,6 +1627,7 @@ impl App {
         self.drop_editor();
         self.close_thread();
         self.confirm_post = None;
+        self.post_dlg = None;
         self.history.open = None;
         self.picker = None;
         self.search = None;
@@ -1831,6 +1837,7 @@ impl App {
         self.drop_editor();
         self.close_thread();
         self.confirm_post = None;
+        self.post_dlg = None;
         self.history.open = None;
         self.viewer = None; // it may show a burn-on-read file, whose post is no longer watched here
         self.fl.preview = None;
@@ -2307,6 +2314,9 @@ impl App {
         }
         if self.confirm_post.as_ref().is_some_and(|(c, _)| *c == id) {
             self.confirm_post = None;
+        }
+        if self.post_dlg.as_ref().is_some_and(|d| d.post() == id) {
+            self.post_dlg = None;
         }
         if self.history.open.as_ref().is_some_and(|h| h.post == id) {
             self.history.open = None;

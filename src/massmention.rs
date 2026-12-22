@@ -98,7 +98,10 @@ impl App {
         }
         let Some(mut m) = self.mass.take() else { return };
         // the box it came from is gone (another channel, the thread closed): forget it, the text is kept as a draft
-        let there = if m.root.is_empty() { self.current.as_ref() == Some(&m.channel) } else { self.thread.as_ref().is_some_and(|t| t.root == m.root) };
+        let forward = m.root == crate::forward::MASS_ROOT;
+        let there = if forward {
+            matches!(&self.post_dlg, Some(crate::forward::PostDlg::Forward { dest: Some(d), .. }) if *d == m.channel)
+        } else if m.root.is_empty() { self.current.as_ref() == Some(&m.channel) } else { self.thread.as_ref().is_some_and(|t| t.root == m.root) };
         if !there {
             return;
         }
@@ -109,7 +112,8 @@ impl App {
         if !std::mem::replace(&mut m.asked, true) {
             self.cmd(Cmd::MemberCount(m.channel.clone()));
             // or a second Enter, a moment later, still types into the box
-            if let Some(id) = self.box_ids[usize::from(!m.root.is_empty())] {
+            let held = if forward { ui.memory(|mem| mem.focused()) } else { self.box_ids[usize::from(!m.root.is_empty())] };
+            if let Some(id) = held {
                 ui.memory_mut(|mem| mem.surrender_focus(id));
             }
         }
@@ -130,9 +134,9 @@ impl App {
             });
         });
         let cancel = cancel || out.close;
-        if cancel {
+        if cancel && !forward {
             self.mass_focus = Some(usize::from(!m.root.is_empty()));
-        } else {
+        } else if !cancel {
             m.ok = go;
             self.mass = Some(m);
         }

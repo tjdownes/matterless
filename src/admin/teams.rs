@@ -8,15 +8,11 @@
 //! shortcut: no archived filter (the server's list has none: archived teams come with the rest and are marked), no member list (Manage members
 //! in the team menu has one); both come with the write beads.
 const FORBIDDEN: &str = "The server shows only the teams you may list, and you may list none. Ask a system administrator for permission to list teams.";
-use super::users::{page_of, Line, cl, dash, day, friendly, ms, table, when, yes_no};
+use super::list::{self, Ask, Item, Line, PER_PAGE, Paged, Pager, cl, dash, day, friendly, ms, page_of, reason, table, title, when, yes_no};
 use crate::api::{Client, safe_id};
-use crate::settings::pal;
-use eframe::egui::{self, RichText};
+use eframe::egui;
 use serde_json::{Value, json};
 
-/// Rows per page (a smaller page than the server's 200 keeps the table light).
-pub const PER_PAGE: usize = 50;
-const TERM_MAX: usize = 100;
 /// Column widths as shares of the table: name, web name, access, status, description.
 const COLS: [f32; 5] = [0.24, 0.18, 0.12, 0.12, 0.34];
 
@@ -101,11 +97,6 @@ fn is_unpaged_refusal(e: &str) -> bool {
     e.starts_with("501")
 }
 
-/// Why the member count is missing, in a few words.
-fn stats_reason(e: &str) -> String {
-    if e.starts_with("403") { "no permission".into() } else { cl(&json!(e), 60) }
-}
-
 /// Runs on a worker thread.
 pub fn fetch(c: &Client, req: Req) -> Result<Ans, String> {
     let err = |e: Box<dyn std::error::Error>| friendly(&e.to_string(), FORBIDDEN);
@@ -122,171 +113,85 @@ pub fn fetch(c: &Client, req: Req) -> Result<Ans, String> {
         Req::Detail(id) => {
             let id = safe_id(&id).map_err(|e| e.to_string())?;
             let v = c.get_value(&format!("/teams/{id}")).map_err(err)?;
-            let stats = c.get_value(&format!("/teams/{id}/stats")).map_err(|e| stats_reason(&e.to_string())); // best effort
+            let stats = c.get_value(&format!("/teams/{id}/stats")).map_err(|e| reason(&e.to_string())); // best effort
             detail(&v, stats.as_ref().map_err(Clone::clone)).map(|d| Ans::Detail(Box::new(d))).ok_or_else(|| "the server sent a team without a valid id".to_string())
         }
     }
 }
 
-#[derive(Default)]
-pub struct TeamsState {
-    /// Counts requests; only the answer with the newest list number (or detail number) is used.
-    seq: u64,
-    list_seq: u64,
-    detail_seq: u64,
-    started: bool,
-    q: Query,
-    term_edit: String,
-    rows: Vec<Row>,
-    more: bool,
-    unpaged: bool,
-    loading: bool,
-    err: Option<String>,
-    open: Option<Row>,
-    detail: Option<Detail>,
-    detail_err: Option<String>,
+impl Paged for Query {
+    fn parts(&mut self) -> (&mut String, &mut u32) {
+        (&mut self.term, &mut self.page)
+    }
+}
+
+impl Item for Row {
+    fn id(&self) -> &str {
+        &self.id
+    }
+}
+
+pub type TeamsState = Pager<Query, Row, Detail>;
+
+fn request((seq, ask): (u64, Ask<Query>)) -> (u64, Req) {
+    (seq, match ask { Ask::List(q) => Req::List(q), Ask::Detail(id) => Req::Detail(id) })
 }
 
 impl TeamsState {
-    /// Forgets everything (the console closed) but not the count: an answer still on its way carries an older number and is ignored.
-    pub fn reset(&mut self) {
-        let n = self.seq + 1;
-        *self = TeamsState { seq: n, list_seq: n, detail_seq: n, ..Default::default() };
-    }
-
-    fn ask_list(&mut self) -> (u64, Req) {
-        self.started = true;
-        self.seq += 1;
-        self.list_seq = self.seq;
-        self.loading = true;
-        self.err = None;
-        (self.more, self.unpaged) = (false, false);
-        self.rows.clear(); // the old page is dropped, not shown under the new query
-        (self.seq, Req::List(self.q.clone()))
-    }
-
-    fn ask_detail(&mut self, row: Row) -> (u64, Req) {
-        self.seq += 1;
-        self.detail_seq = self.seq;
-        self.detail = None;
-        self.detail_err = None;
-        let id = row.id.clone();
-        self.open = Some(row);
-        (self.seq, Req::Detail(id))
-    }
-
     /// An answer from the worker.
     pub fn apply(&mut self, seq: u64, r: Result<Ans, String>) {
         match r {
-            Ok(Ans::List { rows, more, unpaged }) if seq == self.list_seq => (self.rows, self.more, self.unpaged, self.loading) = (rows, more, unpaged, false),
-            Ok(Ans::Detail(d)) if seq == self.detail_seq && self.open.as_ref().is_some_and(|o| o.id == d.row.id) => self.detail = Some(*d),
-            Err(e) if seq == self.list_seq => (self.err, self.loading) = (Some(e), false),
-            Err(e) if seq == self.detail_seq && self.open.is_some() => self.detail_err = Some(e),
-            _ => {} // an older query
+            Ok(Ans::List { rows, more, unpaged }) => self.listed(seq, rows, more, unpaged),
+            Ok(Ans::Detail(d)) => self.found(seq, &d.row.id.clone(), Ok(*d)),
+            Err(e) => self.failed(seq, e),
         }
     }
 
     /// Fixture rows for the screenshot harness (demo mode sends no requests).
     pub fn demo(&mut self) {
         let teams = [("Engineering", "engineering", "O", "Everything we build and ship", 0), ("Design", "design", "O", "Product design and research", 0), ("Leadership", "leadership", "I", "", 0), ("Support", "support", "I", "Customer questions and escalations", 0), ("Old project", "old-project", "I", "Closed in 2025", 1_797_000_000_000i64)];
-        self.rows = teams.iter().enumerate().filter_map(|(i, (d, n, t, desc, off))| row(&json!({"id": format!("t{i}"), "display_name": d, "name": n, "type": t, "description": desc, "delete_at": off}))).collect();
-        self.started = true;
+        self.fill(teams.iter().enumerate().filter_map(|(i, (d, n, t, desc, off))| row(&json!({"id": format!("t{i}"), "display_name": d, "name": n, "type": t, "description": desc, "delete_at": off}))).collect());
     }
 }
 
 /// The page. Returns the request to send, if one is due.
 pub fn view(ui: &mut egui::Ui, st: &mut TeamsState, twelve: bool) -> Option<(u64, Req)> {
-    ui.heading("Teams");
-    ui.label(RichText::new("Read-only: teams are listed and shown here, not changed.").color(pal().muted));
-    ui.add_space(6.0);
+    let texts = list::Texts { title: "Teams", what: "teams", hint: "Search team name" };
+    list::intro(ui, &texts);
     if st.open.is_some() {
-        return detail_view(ui, st, twelve);
+        detail_view(ui, st, twelve);
+        return None;
     }
-    let mut ask = !st.started;
-    ui.horizontal(|ui| {
-        let r = ui.add(egui::TextEdit::singleline(&mut st.term_edit).hint_text("Search team name").char_limit(TERM_MAX).desired_width(220.0));
-        if (r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))) || ui.button("Search").clicked() {
-            st.q.term = st.term_edit.trim().to_string();
-            (st.q.page, ask) = (0, true);
+    let line = |st: &mut TeamsState| {
+        if st.rows.is_empty() {
+            Some(if st.q.term.is_empty() { "No teams match." } else { "No teams found for this search (only teams you may list are searched)." }.into())
+        } else {
+            st.note.then(|| format!("{} found. Paging is not available for your permissions: these are the first matches, narrow the search to see others.", st.rows.len()))
         }
-    });
-    let mut out = ask.then(|| st.ask_list());
-    ui.add_space(4.0);
-    if let Some(e) = st.err.clone() {
-        ui.colored_label(pal().danger, e);
-        if ui.button("Try again").clicked() {
-            out = Some(st.ask_list());
-        }
-    } else if st.loading {
-        ui.label(RichText::new("Loading…").color(pal().muted));
-    } else if st.rows.is_empty() {
-        let none = if st.q.page > 0 { "No more teams." } else if st.q.term.is_empty() { "No teams match." } else { "No teams found for this search (only teams you may list are searched)." };
-        ui.label(RichText::new(none).color(pal().muted));
-    } else if st.unpaged {
-        ui.label(RichText::new(format!("{} found. Paging is not available for your permissions: these are the first matches, narrow the search to see others.", st.rows.len())).color(pal().muted));
-    } else {
-        let from = st.q.page as usize * PER_PAGE;
-        ui.label(RichText::new(format!("Showing {} to {}", from + 1, from + st.rows.len())).color(pal().muted));
-    }
-    ui.add_space(4.0);
-    if !st.rows.is_empty()
-        && let Some(row) = teams_table(ui, st)
-    {
-        out = Some(st.ask_detail(row));
-    }
-    if st.q.page > 0 || st.more {
-        ui.horizontal(|ui| {
-            if ui.add_enabled(st.q.page > 0 && !st.loading, egui::Button::new("‹ Previous")).clicked() {
-                st.q.page -= 1;
-                out = Some(st.ask_list());
-            }
-            ui.label(format!("Page {}", st.q.page + 1));
-            if ui.add_enabled(st.more && !st.loading, egui::Button::new("Next ›")).clicked() {
-                st.q.page += 1;
-                out = Some(st.ask_list());
-            }
-        });
-    }
-    out
+    };
+    list::list(ui, st, &texts, |_, _| false, line, teams_table).map(request)
 }
 
-fn title(r: &Row) -> &str {
-    if r.display_name.is_empty() { &r.name } else { &r.display_name }
-}
-
-fn teams_table(ui: &mut egui::Ui, st: &TeamsState) -> Option<Row> {
+fn teams_table(ui: &mut egui::Ui, rows: &[Row]) -> Option<usize> {
     let line = |r: &Row| {
         let status = if r.archived { "Archived" } else { "Active" };
         Line {
-            cells: vec![title(r).into(), dash(&r.name).into(), r.access.into(), status.into(), dash(&r.description).into()],
+            cells: vec![title(&r.display_name, &r.name).into(), dash(&r.name).into(), r.access.into(), status.into(), dash(&r.description).into()],
             dim: r.archived,
-            hover: format!("{} (~{})", title(r), r.name),
-            label: format!("{}, {}, {}. Opens the team", title(r), r.access, status.to_lowercase()),
+            hover: format!("{} (~{})", title(&r.display_name, &r.name), r.name),
+            label: format!("{}, {}, {}. Opens the team", title(&r.display_name, &r.name), r.access, status.to_lowercase()),
         }
     };
-    table(ui, "admin_teams_rows", &["Team", "Web name", "Access", "Status", "Description"], &COLS, &st.rows, line).map(|i| st.rows[i].clone())
+    table(ui, "admin_teams_rows", &["Team", "Web name", "Access", "Status", "Description"], &COLS, rows, line)
 }
 
-fn detail_view(ui: &mut egui::Ui, st: &mut TeamsState, twelve: bool) -> Option<(u64, Req)> {
-    if ui.button("‹ Back to teams").clicked() {
-        (st.open, st.detail, st.detail_err) = (None, None, None);
-        return None;
+fn detail_view(ui: &mut egui::Ui, st: &mut TeamsState, twelve: bool) {
+    if list::back(ui, st, "teams") {
+        return;
     }
-    ui.add_space(6.0);
-    if let Some(e) = &st.detail_err {
-        ui.colored_label(pal().danger, e);
-        return None;
-    }
-    let Some(d) = &st.detail else {
-        ui.label(RichText::new("Loading…").color(pal().muted));
-        return None;
-    };
+    let Some(d) = list::loaded(ui, &st.detail) else { return };
     let r = &d.row;
-    ui.label(RichText::new(title(r)).heading());
-    if r.archived {
-        ui.colored_label(pal().danger, format!("Archived {}", when(d.archived_at, twelve)));
-    }
-    ui.add_space(6.0);
+    let gone = r.archived.then(|| format!("Archived {}", when(d.archived_at, twelve)));
     let members = match &d.members {
         Err(why) => format!("Not available ({why})"),
         Ok((all, active)) => format!("{all} ({active} active)"),
@@ -301,14 +206,7 @@ fn detail_view(ui: &mut egui::Ui, st: &mut TeamsState, twelve: bool) -> Option<(
         ("Members", members),
         ("Created", day(d.created)),
     ];
-    egui::Grid::new("admin_team_detail").num_columns(2).spacing([16.0, 6.0]).show(ui, |ui| {
-        for (k, v) in lines {
-            ui.label(RichText::new(k).color(pal().muted));
-            ui.add(egui::Label::new(v).wrap());
-            ui.end_row();
-        }
-    });
-    None
+    list::sheet(ui, "admin_team_detail", title(&r.display_name, &r.name), gone, lines);
 }
 
 #[cfg(test)]
@@ -359,7 +257,7 @@ mod tests {
         assert!(!format!("{d:?}").contains("SECRET"));
         let s = json!({"total_member_count": 7, "active_member_count": 5});
         assert_eq!(detail(&v, Ok(&s)).unwrap().members, Ok((7, 5)));
-        assert_eq!(stats_reason("403 Forbidden: x"), "no permission");
+        assert_eq!(reason("403 Forbidden: x"), "no permission");
         assert!(friendly("403 Forbidden: x", FORBIDDEN).contains("may list"));
         assert!(detail(&v, Ok(&json!({"active_member_count": 1}))).unwrap().members.is_err(), "no count is an error, not zero");
     }
@@ -374,9 +272,9 @@ mod tests {
         let mut s = TeamsState::default();
         let (n, _) = s.ask_list();
         s.apply(n, Ok(list_ans(&full, 0, true)));
-        assert!(s.unpaged);
+        assert!(s.note);
         s.ask_list();
-        assert!(!s.unpaged);
+        assert!(!s.note);
     }
 
     #[test]
@@ -386,7 +284,7 @@ mod tests {
         let (d, _) = s.ask_detail(r);
         s.open = None; // Back to teams
         s.apply(d, Err("boom".into()));
-        assert!(s.detail_err.is_none());
+        assert!(s.detail.is_none());
     }
 
     #[test]

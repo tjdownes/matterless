@@ -15,6 +15,7 @@ impl App {
             embeds::forget(&url, &mut self.files, &mut self.preview_ok.borrow_mut()); // "Try again" on a preview picture
         }
         self.show_post_confirm(ui);
+        self.show_post_dlg(ui);
         self.show_history(ui);
         self.show_notif_dialog(ui);
         self.show_cat_dialog(ui);

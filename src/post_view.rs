@@ -264,6 +264,10 @@ pub(crate) struct PostAction {
     pub(crate) save: Option<String>,
     /// Make this message and the newer ones unread.
     pub(crate) unread: Option<String>,
+    /// Forward this message.
+    pub(crate) forward: Option<String>,
+    /// Remind me of this message at this time (unix seconds); `None` asks for one.
+    pub(crate) remind: Option<(String, Option<i64>)>,
     /// Open this person's profile card.
     pub(crate) profile: Option<String>,
     /// Acknowledge (true) or take back my acknowledgement of (false) this message.
@@ -823,6 +827,21 @@ fn quick_bar(ui: &mut egui::Ui, p: &Post, rect: egui::Rect, v: &PostView, q: Qui
             }
             if !v.lean && ui.button("Mark as unread").clicked() {
                 action.unread = Some(p.id.clone());
+            }
+            if !v.lean && crate::forward::forwardable(p) && v.permalink.is_some() && ui.button("Forward").clicked() {
+                action.forward = Some(p.id.clone());
+            }
+            if !v.lean && !p.kind.starts_with("system_") {
+                ui.menu_button("Remind me", |ui| {
+                    for d in &crate::custom_status::DndFor::ALL[1..] {
+                        if ui.button(d.label()).clicked() {
+                            action.remind = Some((p.id.clone(), d.end(&chrono::Local::now())));
+                        }
+                    }
+                    if ui.button("Custom…").clicked() {
+                        action.remind = Some((p.id.clone(), None));
+                    }
+                });
             }
             if !burn_hidden && !p.message.is_empty() && ui.button("Copy text").clicked() {
                 ui.ctx().copy_text(p.message.clone());

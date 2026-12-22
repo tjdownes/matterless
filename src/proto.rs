@@ -14,6 +14,8 @@ use crate::{
 use std::{collections::HashMap, sync::Arc};
 
 pub(crate) enum Cmd {
+    /// Remind me of a post at `at` (unix seconds).
+    Remind { me: String, post: String, at: i64 },
     /// `attempt`: the attempt's number (`App::gate`); a cancelled or replaced attempt is dropped by the UI and stops early in the worker.
     Login { url: String, user: String, pass: String, mfa: String, attempt: u64 },
     LoginToken { url: String, token: String, attempt: u64 },

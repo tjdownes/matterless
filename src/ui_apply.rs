@@ -70,6 +70,12 @@ impl App {
             if let Some(post) = a.unread {
                 self.mark_unread(post);
             }
+            if let Some(id) = a.forward {
+                self.open_forward(id);
+            }
+            if let Some((id, at)) = a.remind {
+                self.remind(id, at);
+            }
             if let Some(id) = a.profile {
                 self.open_profile(id);
             }
