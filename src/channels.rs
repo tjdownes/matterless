@@ -228,6 +228,11 @@ fn archived_rows(list: Vec<Channel>) -> Vec<ArchRow> {
 }
 
 /// Where to go after leaving `leaving`: town square if it is there, else the first public channel, private channel, or anything else.
+/// Does a channel event, naming this user and team (or none), make my list stale?
+pub(crate) fn stale_for(user: Option<&str>, team: Option<&str>, me: &str, my_team: Option<&str>) -> bool {
+    user.is_none_or(|u| u == me) && team.is_none_or(|t| Some(t) == my_team)
+}
+
 pub(crate) fn next_after_leave(channels: &[Channel], leaving: &str) -> Option<String> {
     let rank = |c: &Channel| match (c.name.as_str(), c.kind.as_str()) {
         ("town-square", _) => 0,
@@ -463,6 +468,37 @@ impl App {
         }
     }
 
+    /// Everything kept for a channel I am no longer in: unread marks (the badge sums them), drafts, attachments, dialogs.
+    pub(crate) fn forget_channel(&mut self, id: &str) {
+        self.unread.remove(id);
+        self.drafts.remove(id);
+        self.attach_stash.remove(id);
+        if self.confirm_chan.as_ref().is_some_and(|c| c.id == id) {
+            self.confirm_chan = None;
+        }
+        self.close_notif_dialog_for(Some(id));
+    }
+
+    /// The open channel is gone from `self.channels`: its unsent text is dropped (returns whether there was any), then the next
+    /// channel opens, or the view is emptied when there is none. The one cleanup for leaving, archiving and losing a channel.
+    pub(crate) fn leave_current(&mut self) -> bool {
+        let had = !self.draft.trim().is_empty() || !self.attachments.is_empty();
+        (self.draft, self.attachments) = Default::default();
+        match next_after_leave(&self.channels, "") {
+            Some(n) => self.open_channel(n),
+            None => {
+                self.drop_editor();
+                self.close_thread();
+                (self.current, self.comp) = (None, None);
+                (self.details, self.jump) = (None, None);
+                self.fl.close();
+                self.unread_state.reset(false);
+                self.posts.clear();
+            }
+        }
+        had
+    }
+
     /// A join, create, leave, archive or group request finished.
     pub fn on_chan_done(&mut self, team: String, act: ChanAct, id: String, result: Result<Option<Channel>, String>) {
         if !self.logged_in {
@@ -523,26 +559,10 @@ impl App {
                 }
                 self.channels.retain(|c| c.id != id);
                 self.chan_rev = self.chan_rev.wrapping_add(1);
-                self.unread.remove(&id);
                 if self.current.as_deref() == Some(id.as_str()) {
-                    match next_after_leave(&self.channels, &id) {
-                        Some(n) => self.open_channel(n),
-                        None => {
-                            self.drop_editor();
-                            self.close_thread();
-                            (self.current, self.comp) = (None, None);
-                            (self.details, self.jump) = (None, None);
-                            self.fl.close();
-                            self.unread_state.reset(false);
-                            self.posts.clear();
-                            self.draft.clear();
-                            self.attachments.clear();
-                        }
-                    }
+                    self.leave_current();
                 }
-                self.close_notif_dialog_for(Some(&id));
-                self.drafts.remove(&id);
-                self.attach_stash.remove(&id);
+                self.forget_channel(&id);
                 self.cmd(Cmd::Channels(team));
             }
         }
@@ -1044,5 +1064,60 @@ mod tests {
         assert!(app.dm.is_some());
         app.plus_apply(Plus::Invite);
         // (the invite dialog itself needs a team and is covered by the teamdlg tests: here the entry only has to run)
+    }
+
+    fn lost_app() -> (App, Vec<Channel>) {
+        let mut app = App::new(egui::Context::default(), Default::default(), Some(crate::demo::Run::for_scene("main")));
+        let all = vec![chan("A", "alpha", "O"), chan("B", "town-square", "O")];
+        app.server_chans = all.iter().map(|c| c.id.clone()).collect();
+        app.channels = all.clone();
+        app.current = Some("A".into());
+        (app, all)
+    }
+
+    #[test]
+    fn a_channel_that_vanishes_moves_me_on_and_is_forgotten() {
+        let (mut app, all) = lost_app();
+        app.draft = "half typed".into();
+        app.unread.insert("A".into(), (3, 1));
+        app.drafts.insert("A".into(), "old".into());
+        app.on_channels(vec![all[1].clone()]);
+        assert_eq!(app.current.as_deref(), Some("B"));
+        assert!(!app.unread.contains_key("A") && !app.drafts.contains_key("A") && app.draft.is_empty());
+        assert!(app.status.contains("removed, archived or deleted") && app.status.contains("dropped"), "{}", app.status);
+    }
+
+    #[test]
+    fn losing_the_only_channel_empties_the_view() {
+        let (mut app, all) = lost_app();
+        app.channels.truncate(1);
+        app.server_chans = ["A".to_string()].into();
+        app.posts.push(serde_json::from_value(serde_json::json!({"id": "p1", "channel_id": "A", "user_id": "u", "message": "hi"})).unwrap());
+        app.draft = "x".into();
+        app.on_channels(vec![]);
+        assert!(app.current.is_none() && app.posts.is_empty() && app.draft.is_empty());
+        let _ = all;
+    }
+
+    #[test]
+    fn a_channel_opened_here_survives_an_older_list() {
+        let (mut app, all) = lost_app();
+        let x = chan("X", "fresh", "O");
+        app.channels.push(x.clone()); // what a join, create or direct message does
+        app.open_channel("X".into());
+        app.on_channels(all); // asked before the join: no X
+        assert_eq!(app.current.as_deref(), Some("X"));
+        assert!(app.channels.iter().any(|c| c.id == "X"));
+        app.on_channels(vec![chan("A", "alpha", "O"), x]); // now the server knows it
+        app.on_channels(vec![chan("A", "alpha", "O")]); // and later it is gone
+        assert_eq!(app.current.as_deref(), Some("A"));
+    }
+
+    #[test]
+    fn channel_events_for_other_users_or_teams_do_not_refetch() {
+        assert!(stale_for(None, None, "me", Some("t1")));
+        assert!(stale_for(Some("me"), Some("t1"), "me", Some("t1")));
+        assert!(!stale_for(Some("other"), None, "me", Some("t1")));
+        assert!(!stale_for(Some("me"), Some("t2"), "me", Some("t1")));
     }
 }

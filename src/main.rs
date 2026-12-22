@@ -490,6 +490,8 @@ struct App {
     details_seq: u64,
     /// Channel events owe a refetch of the list; at most one per second (`chan_refetch_tick`).
     chan_owed: bool,
+    /// Ids of the last channel list the server gave for this team (what `gone` is measured against).
+    server_chans: HashSet<String>,
     chan_fetched_at: f64,
     /// Pinned and saved messages: saved ids, the two list windows, requests in flight.
     pins: PinState,
@@ -899,6 +901,7 @@ impl App {
             details: None,
             details_seq: 0,
             chan_owed: false,
+            server_chans: HashSet::new(),
             chan_fetched_at: -1000.0,
             pins: PinState::default(),
             fl: FileState::default(),
@@ -1039,6 +1042,7 @@ impl App {
         self.me = None;
         self.teams.clear();
         self.channels.clear();
+        self.server_chans.clear();
         self.current = None;
         self.posts.clear();
         self.unread.clear();
@@ -1624,6 +1628,7 @@ impl App {
         self.close_youtube();
         self.cats.reset(); // another team has its own categories; answers for this one are dropped by team id
         self.channels.clear();
+        self.server_chans.clear();
         self.current = None;
         self.posts.clear();
         self.unread_state.reset(false);
