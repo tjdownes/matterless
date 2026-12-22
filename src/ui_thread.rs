@@ -166,6 +166,7 @@ impl App {
                             th_heights.insert(p.id.clone(), ui.cursor().top() - row_top);
                             prev = Some(p);
                         }
+                        crate::outbox::rows(ui, self.send.unsent.iter().filter(|u| u.root == th.root), &mut fa.unsent);
                         if std::mem::take(&mut self.thread_jump) {
                             ui.scroll_to_cursor(Some(egui::Align::BOTTOM));
                         }

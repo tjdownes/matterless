@@ -189,6 +189,7 @@ MATTERLESS_DEMO=1 cargo run --features demo   # offline demo with fixture data; 
 | `src/sidebar.rs` | The sidebar: `sidebar_row` with its lead picture or icon and presence dot, section titles, the order of the four lists (`sidebar_lists`), which folded channels stay hidden |
 | `src/widgets.rs` | Small shared widgets: the user's picture or coloured initials, day dividers, the labelled text field |
 | `src/priority.rs` | Message priority, acknowledgements and burn-on-read: server capabilities, what a message is sent with, how a received post is classified, the tags, the composer buttons and popover |
+| `src/outbox.rs` | Optimistic send: messages the server has not confirmed, their pending rows with Retry and Delete |
 | `src/posts.rs` | Pure helpers on post lists: merge fetched and live posts, apply live edits, deletes, reactions and replies, reaction tracking |
 | `src/proto.rs` | The messages between threads: `Cmd` (UI to worker), `Evt` (worker and WebSocket to UI), `Key` (a picture to fetch) |
 | `src/api.rs` | Mattermost REST and WebSocket client, data types |
