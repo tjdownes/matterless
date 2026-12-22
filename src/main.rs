@@ -2073,6 +2073,7 @@ impl App {
             rows.push(Hit::NewDm);
         }
 
+        let shift_enter = ui.input_mut(|i| i.consume_key(egui::Modifiers::SHIFT, egui::Key::Enter));
         let (down, up, enter) = ui.input_mut(|i| {
             (i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown), i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp), i.consume_key(egui::Modifiers::NONE, egui::Key::Enter))
         });
@@ -2084,8 +2085,11 @@ impl App {
         }
         sw.sel = sw.sel.min(rows.len().saturating_sub(1));
         let mut chosen = enter.then(|| rows.get(sw.sel).copied()).flatten();
+        if shift_enter && let Some(Hit::Person(i)) = rows.get(sw.sel) {
+            chosen = Some(Hit::Card(*i)); // the keyboard way to a person's card
+        }
 
-        let resp = crate::dialog::Dialog::new("switcher", "Find channels").subtitle("Type to find a channel or person. Up and Down browse, Enter opens; right-click a person for their profile.").show(ui, |ui, dlg| {
+        let resp = crate::dialog::Dialog::new("switcher", "Find channels").subtitle("Type to find a channel or person. Up and Down browse, Enter opens; Shift+Enter or right-click a person for their profile.").show(ui, |ui, dlg| {
             let first = dlg.first_frame;
             dlg.body(ui, |ui, _| {
                 let r = crate::kit::search_field(ui, ui.make_persistent_id("switcher-q"), &mut sw.query, "Jump to a channel or person", 512);

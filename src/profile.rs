@@ -10,6 +10,8 @@ use serde_json::Value;
 /// Longest first name, last name and nickname, and longest position, that I may send (the server's own limits).
 const NAME_MAX: usize = 64;
 const POSITION_MAX: usize = 128;
+/// Channels listed under "Add to channel".
+const ADDABLE_MAX: usize = 50;
 
 /// Text from the server or from a text box, made safe to show and to send: control and invisible characters dropped, trimmed, cut to `max`.
 fn field(s: &str, max: usize) -> String {
@@ -49,12 +51,22 @@ fn last_online(p: Option<Presence>, seen_ms: i64, now_s: i64) -> Option<String> 
     (matches!(p, Some(Presence::Offline | Presence::Away)) && seen_ms > 0).then(|| crate::update::age(seen_ms / 1000, now_s))
 }
 
-/// The channels a person can be added to, as (id, label): open and private ones that are not archived, by name, at most `max`.
-fn addable(channels: &[Channel], max: usize) -> Vec<(String, String)> {
+/// The channels a person can be added to, as (id, label): open and private ones that are not archived, by name, at most `max`, and how many
+/// more there are. shortcut: no filter box, so channels past `max` cannot be picked here (use the channel's Details window).
+fn addable(channels: &[Channel], max: usize) -> (Vec<(String, String)>, usize) {
     let mut v: Vec<_> = channels.iter().filter(|c| matches!(c.kind.as_str(), "O" | "P") && c.delete_at == 0 && safe_id(&c.id).is_ok()).map(|c| (c.id.clone(), clean_name(if c.display_name.is_empty() { &c.name } else { &c.display_name }).to_string())).collect();
     v.sort_by_cached_key(|(_, l)| l.to_lowercase());
+    let more = v.len().saturating_sub(max);
     v.truncate(max);
-    v
+    (v, more)
+}
+
+/// The status line after "Add to channel": names the person and the channel (`who` is never empty: the card falls back to the id).
+pub fn add_note(who: &str, channel: &str, error: Option<&str>) -> String {
+    match error {
+        Some(e) => clean_to(&format!("Could not add {who} to {channel}: {e}"), 240),
+        None => clean_to(&format!("Added {who} to {channel}."), 240),
+    }
 }
 
 fn details(u: &Me) -> Details {
@@ -245,7 +257,7 @@ impl App {
         let presence = self.presence.get(&card.id).copied();
         let custom = self.custom_of(&card.id).map(custom_status::line).filter(|l| !l.is_empty());
         let (mut message, mut mention, mut copy, mut pick_toggle, mut add_to) = (false, false, false, false, None);
-        let channels = if card.picking { addable(&self.channels, 50) } else { vec![] };
+        let (channels, more) = if card.picking { addable(&self.channels, ADDABLE_MAX) } else { Default::default() };
         let h12 = self.settings.is_12h(&self.lang);
         let d = card.shown.as_ref().and_then(|r| r.as_ref().ok());
         let name = d.map(|d| d.username.clone()).or(known).unwrap_or_default();
@@ -293,6 +305,9 @@ impl App {
                         if channels.is_empty() {
                             ui.label(crate::kit::muted("No channels."));
                         }
+                        if more > 0 {
+                            ui.label(crate::kit::muted(&format!("{more} more not shown")));
+                        }
                     });
                 }
                 if !card.error.is_empty() {
@@ -322,7 +337,7 @@ impl App {
             card.picking = !card.picking;
         }
         if let Some(ch) = add_to {
-            let user = Me { id: id.clone(), username: username.clone().unwrap_or_default(), ..Default::default() };
+            let user = Me { id: id.clone(), username: if name.is_empty() { id.clone() } else { name.clone() }, ..Default::default() };
             self.cmd(Cmd::AddMember { channel: ch, win: u64::MAX, user }); // no details window has that number: the answer goes to the status line
             keep = false;
         }
@@ -478,9 +493,10 @@ mod tests {
     #[test]
     fn only_live_channels_can_be_added_to() {
         let ch = |id: &str, kind: &str, name: &str, gone: i64| Channel { id: id.repeat(26), kind: kind.into(), display_name: name.into(), name: name.into(), purpose: String::new(), header: String::new(), total_msg_count: 0, last_post_at: 0, delete_at: gone };
-        let v = addable(&[ch("a", "O", "Zed", 0), ch("b", "P", "alpha", 0), ch("c", "D", "dm", 0), ch("d", "O", "old", 5), ch("e", "G", "grp", 0)], 10);
+        let (v, more) = addable(&[ch("a", "O", "Zed", 0), ch("b", "P", "alpha", 0), ch("c", "D", "dm", 0), ch("d", "O", "old", 5), ch("e", "G", "grp", 0)], 10);
+        assert_eq!(more, 0);
         assert_eq!(v.iter().map(|(_, l)| l.as_str()).collect::<Vec<_>>(), ["alpha", "Zed"]);
-        assert_eq!(addable(&[ch("a", "O", "x", 0), ch("b", "O", "y", 0)], 1).len(), 1);
+        assert_eq!(addable(&[ch("a", "O", "x", 0), ch("b", "O", "y", 0), ch("c", "O", "z", 0)], 1).1, 2);
     }
 
     #[test]
@@ -495,5 +511,11 @@ mod tests {
         assert_eq!(app.profile.card.as_ref().map(|c| (c.id.as_str(), c.seen, c.picking)), Some((b.as_str(), 0, false)));
         app.on_profile_seen(a, 7);
         assert_eq!(app.profile.card.as_ref().map(|c| c.seen), Some(0));
+    }
+
+    #[test]
+    fn the_add_note_names_both_and_cleans_the_reason() {
+        assert_eq!(add_note("ann", "# town-square", None), "Added ann to # town-square.");
+        assert_eq!(add_note("ann", "# dev", Some("no\u{202E}pe")), "Could not add ann to # dev: nope");
     }
 }

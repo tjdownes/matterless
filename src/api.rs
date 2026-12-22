@@ -1167,12 +1167,12 @@ impl Client {
         Ok(())
     }
 
-    /// One user's full profile (what the server's privacy settings allow me to see).
     /// When they were last active (milliseconds; 0 when the server does not say).
     pub fn last_activity(&self, id: &str) -> R<i64> {
         Ok(self.call("GET", &format!("/users/{}/status", safe_id(id)?), None)?["last_activity_at"].as_i64().unwrap_or(0))
     }
 
+    /// One user's full profile (what the server's privacy settings allow me to see).
     pub fn user(&self, id: &str) -> R<Me> {
         Ok(serde_json::from_value(self.call("GET", &format!("/users/{}", safe_id(id)?), None)?)?)
     }

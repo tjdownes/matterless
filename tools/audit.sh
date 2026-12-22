@@ -5,7 +5,7 @@
 # Needs `cargo install cargo-audit cargo-deny` (they fetch the public advisory database).
 set -eu
 cd "$(dirname "$0")/.."
-# The 5 known "unmaintained" notices (no fix exists) are accepted in deny.toml; the same ones are ignored here so a new one fails.
+# The 6 known "unmaintained" notices (no fix exists) are accepted in deny.toml; the same ones are ignored here so a new one fails.
 cargo audit --deny warnings \
   --ignore RUSTSEC-2026-0543 --ignore RUSTSEC-2026-0555 --ignore RUSTSEC-2026-0192 --ignore RUSTSEC-2026-0371 --ignore RUSTSEC-2026-0370 --ignore RUSTSEC-2026-0372
 cargo deny --workspace check
