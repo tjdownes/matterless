@@ -103,6 +103,9 @@ pub struct Caps {
     pub interval_min: u32,
     pub burn: bool,
     pub burn_secs: u32,
+    /// Webhooks may replace the name / picture of their posts.
+    pub override_name: bool,
+    pub override_icon: bool,
 }
 
 impl Caps {
@@ -120,6 +123,8 @@ impl Caps {
             interval_min: num("PersistentNotificationIntervalMinutes").clamp(1, 1440),
             burn: on("EnableBurnOnRead") && on("FeatureFlagBurnOnRead"),
             burn_secs: num("BurnOnReadDurationSeconds"),
+            override_name: on("EnablePostUsernameOverride"),
+            override_icon: on("EnablePostIconOverride"),
         }
     }
 }
@@ -213,15 +218,17 @@ pub fn add_recipients(list: &mut Vec<String>, new: &[String]) {
 
 /// `props.expire_at` (when an unopened burn-on-read post is deleted for everyone) and `props.read_duration` (how long a reader has, per
 /// post), both milliseconds, 0 when absent or odd.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct BurnProps {
     pub expire_at: i64,
     pub read_ms: i64,
+    /// The bot and webhook marks of the same `props` object.
+    pub bot: crate::botpost::BotProps,
 }
 
 impl BurnProps {
     pub fn from_json(props: &Value) -> BurnProps {
-        BurnProps { expire_at: clamp_ms(props["expire_at"].as_i64().unwrap_or(0)), read_ms: props["read_duration"].as_i64().unwrap_or(0).clamp(0, MAX_READ_MS) }
+        BurnProps { expire_at: clamp_ms(props["expire_at"].as_i64().unwrap_or(0)), read_ms: props["read_duration"].as_i64().unwrap_or(0).clamp(0, MAX_READ_MS), bot: crate::botpost::BotProps::from_json(props) }
     }
 }
 
@@ -627,7 +634,7 @@ mod tests {
     fn server_capabilities_are_read_from_the_string_switches() {
         let v = json!({"PostPriority": "true", "PostAcknowledgements": "true", "AllowPersistentNotifications": "false", "PersistentNotificationIntervalMinutes": "5",
             "EnableBurnOnRead": "true", "FeatureFlagBurnOnRead": "true", "BurnOnReadDurationSeconds": "600"});
-        assert_eq!(Caps::parse(&v), Caps { priority: true, ack: true, persistent: false, interval_min: 5, burn: true, burn_secs: 600 });
+        assert_eq!(Caps::parse(&v), Caps { priority: true, ack: true, persistent: false, interval_min: 5, burn: true, burn_secs: 600, override_name: false, override_icon: false });
         assert_eq!(Caps::parse(&json!({})), Caps { interval_min: 1, ..Default::default() }); // nothing offered
         let off = Caps::parse(&json!({"PostPriority": "false", "PostAcknowledgements": "true", "EnableBurnOnRead": "true"}));
         assert!(!off.priority && !off.ack && !off.burn, "acknowledgements need priority; burn-on-read needs its flag too");
@@ -822,12 +829,12 @@ mod tests {
     #[test]
     fn props_numbers_are_clamped() {
         let b = BurnProps::from_json(&json!({"expire_at": i64::MAX, "read_duration": -5}));
-        assert_eq!(b, BurnProps { expire_at: MAX_TIME_MS, read_ms: 0 });
-        assert_eq!(BurnProps::from_json(&json!({"expire_at": -9, "read_duration": i64::MAX})), BurnProps { expire_at: 0, read_ms: MAX_READ_MS });
+        assert_eq!(b, BurnProps { expire_at: MAX_TIME_MS, read_ms: 0, ..Default::default() });
+        assert_eq!(BurnProps::from_json(&json!({"expire_at": -9, "read_duration": i64::MAX})), BurnProps { expire_at: 0, read_ms: MAX_READ_MS, ..Default::default() });
         assert_eq!(BurnProps::from_json(&json!({"expire_at": "soon", "read_duration": 1.5})), BurnProps::default());
         assert_eq!(BurnProps::from_json(&json!(7)), BurnProps::default());
         let p = author_post(json!({"props": {"expire_at": 5000, "read_duration": 60000}, "metadata": {"recipients": ["a", 3, "b"]}}));
-        assert_eq!((p.burn, p.metadata.recipients), (BurnProps { expire_at: 5000, read_ms: 60000 }, vec!["a".to_string(), "b".into()]));
+        assert_eq!((p.burn, p.metadata.recipients), (BurnProps { expire_at: 5000, read_ms: 60000, ..Default::default() }, vec!["a".to_string(), "b".into()]));
     }
 
     #[test]

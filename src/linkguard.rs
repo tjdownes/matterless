@@ -48,6 +48,14 @@ impl App {
                 self.open_profile(id); // @channel, @all, @here and people not known by name do nothing
             }
         }
+        if let Some(tag) = markdown::take_tags(ctx).pop()
+            && self.team_id().is_some()
+        {
+            // the Saved and Pinned windows would cover the results
+            self.pins.close_lists();
+            self.open_search(format!("#{tag}"));
+            ctx.request_repaint(); // this runs after the frame was drawn
+        }
         let confirmed = self.link_ok.take();
         let asked = markdown::take_disguised(ctx, &self.guard.borrow(), confirmed.as_deref());
         if self.link_ask.is_none() {

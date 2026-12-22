@@ -110,6 +110,7 @@ impl App {
                             marks: searchq::highlight(&text, &marks),
                             text,
                             post_id: p.id,
+                            bot: p.burn.bot,
                             user_id: p.user_id,
                         }
                     })

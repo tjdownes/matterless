@@ -35,7 +35,7 @@ fn plain(t: &str, max: usize) -> String {
 }
 
 /// A web address worth keeping, in its normalised form (the parser also drops tabs and newlines hidden inside it).
-fn web(u: &str) -> Option<String> {
+pub(crate) fn web(u: &str) -> Option<String> {
     if u.len() > MAX_URL || !markdown::safe_url(u) {
         return None;
     }
@@ -492,6 +492,46 @@ fn picture(ui: &mut egui::Ui, v: &PostView, url: &str, w: i64, h: i64) {
     }
 }
 
+/// The plan for a webhook's override picture, which loads by itself: through the server's proxy ONLY when it has one (a failure never
+/// falls back to the other site), else directly under the same rules as link pictures.
+fn icon_plan(url: &str, proxy: Option<Pic>, direct: Option<Pic>, no_proxy: bool, auto_direct: bool) -> Plan {
+    match no_proxy {
+        true => plan_no_proxy(url, direct, false, auto_direct, false),
+        false => plan(url, proxy, None, true, false, false),
+    }
+}
+
+/// Draw a webhook's override picture, cropped square into `rect`. False: not (yet) there, the caller draws initials.
+pub fn icon(ui: &mut egui::Ui, v: &PostView, url: &str, rect: egui::Rect) -> bool {
+    use std::sync::atomic::Ordering::Relaxed;
+    if !ui.is_rect_visible(rect) {
+        return false;
+    }
+    let plan = icon_plan(url, pic_of(v.files.get(&key(url))), pic_of(v.files.get(&direct_key(url))), NO_PROXY.load(Relaxed), DIRECT_AUTO.load(Relaxed));
+    match plan {
+        Plan::Show(k) => {
+            v.seen_files.borrow_mut().push(k.clone());
+            let Some(PicState::Ready(t)) = v.files.get(&k) else { return false };
+            let size = t.resolution_vec2();
+            let side = size.x.min(size.y);
+            let half = egui::vec2(side / size.x.max(1.0), side / size.y.max(1.0)) / 2.0;
+            let uv = egui::Rect::from_min_max(egui::pos2(0.5, 0.5) - half, egui::pos2(0.5, 0.5) + half);
+            egui::Image::new((t.id(), size)).uv(uv).corner_radius(8).paint_at(ui, rect);
+            true
+        }
+        Plan::Wait(k) => {
+            v.seen_files.borrow_mut().push(k);
+            false
+        }
+        Plan::Fetch(k) => {
+            v.seen_files.borrow_mut().push(k.clone());
+            v.want_files.borrow_mut().push((k, Want::Picture));
+            false
+        }
+        _ => false,
+    }
+}
+
 /// The picture of a YouTube card, drawn into `rect`: loaded by itself: through the server's image proxy, else straight from the allow-listed
 /// image host (see `plan`). The card works without it. A 4:3 thumbnail has bars above and below the
 /// 16:9 picture: they are cropped. Returns what happened, so the card can show a failure line.
@@ -525,6 +565,16 @@ fn placeholder(ui: &mut egui::Ui, w: f32, h: f32, text: &str) {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_webhook_picture_never_goes_around_the_server_proxy() {
+        let u = "https://img.example.com/i.png";
+        assert_eq!(icon_plan(u, None, None, false, true), Plan::Fetch(key(u)));
+        assert_eq!(icon_plan(u, Some(Pic::Missing), None, false, true), Plan::ProxyFailed { can_direct: true }, "no direct load");
+        assert_eq!(icon_plan(u, None, None, true, true), Plan::Fetch(direct_key(u)));
+        assert_eq!(icon_plan(u, None, None, true, false), Plan::AskDirect, "the setting is honoured");
+        assert_eq!(icon_plan("https://127.0.0.1/i.png", None, None, true, true), Plan::ProxyFailed { can_direct: false });
+    }
 
     #[test]
     fn an_opengraph_card_is_cleaned_and_capped() {

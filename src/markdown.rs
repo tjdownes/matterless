@@ -27,6 +27,20 @@ pub struct Known {
 /// `filter_open_url` would drop it anyway.
 pub const MENTION_SCHEME: &str = "ml-user:";
 
+/// Link target of a `#hashtag`: a click searches for it (see `take_tags`).
+pub const TAG_SCHEME: &str = "ml-tag:";
+
+/// A hashtag without its `#`, as the web app reads one: a letter, then letters, digits, `-`, `_` or `.`, ending in a letter or digit,
+/// at least 3 and at most 64 characters.
+/// shortcut: the server's `MinimumHashtagLength` is assumed to be its default 3; read it from the client config if one changes it.
+fn is_tag(s: &str) -> bool {
+    (3..=64).contains(&s.chars().count()) && s.chars().next().is_some_and(char::is_alphabetic) && s.chars().all(tag_char) && s.ends_with(char::is_alphanumeric)
+}
+
+fn tag_char(c: char) -> bool {
+    c.is_alphanumeric() || matches!(c, '-' | '_' | '.')
+}
+
 /// Longer messages (in characters) are drawn as plain text: layout of rich text is not free and every visible message is laid out each frame.
 const MAX_RICH: usize = 8_000;
 
@@ -260,7 +274,7 @@ fn escaped(s: &str) -> String {
 /// A mention of me is bold. Only text is touched: code, links, images, HTML and reference definitions are left exactly as they are
 /// (found with the parser, as for emoji). A click on a user opens their card and on a channel opens it (see `take_mentions`, `permalink`).
 fn styled_names(text: &str, k: &Known) -> String {
-    if !text.contains(['@', '~']) || (k.users.is_empty() && k.channels.is_empty()) {
+    if !text.contains('#') && (!text.contains(['@', '~']) || (k.users.is_empty() && k.channels.is_empty())) {
         return text.to_string();
     }
     let mut skip: Vec<Range<usize>> = Parser::new_ext(text, opts())
@@ -294,7 +308,7 @@ fn styled_names(text: &str, k: &Known) -> String {
             continue;
         }
         let c = text[i..].chars().next().unwrap_or(' ');
-        let link = if matches!(c, '@' | '~') && starts_word(text, i) { name_link(text, i, c, k) } else { None };
+        let link = if matches!(c, '@' | '~' | '#') && starts_word(text, i) { name_link(text, i, c, k) } else { None };
         match link {
             Some((len, replacement)) => {
                 out.push_str(&text[pos..i]);
@@ -312,6 +326,11 @@ fn styled_names(text: &str, k: &Known) -> String {
 /// If a mention or channel name starts at `i` (the `@` or `~`), the length of what to replace and the link that replaces it.
 fn name_link(text: &str, i: usize, marker: char, k: &Known) -> Option<(usize, String)> {
     let rest = &text[i + 1..];
+    if marker == '#' {
+        let word = &rest[..rest.find(|c| !tag_char(c)).unwrap_or(rest.len())];
+        let tag = word.trim_end_matches(['.', '-', '_']);
+        return is_tag(tag).then(|| (tag.len() + 1, format!("[{}]({TAG_SCHEME}{tag})", escaped(&format!("#{tag}")))));
+    }
     if marker == '@' {
         let mut name = &rest[..rest.find(|c| !user_char(c)).unwrap_or(rest.len())];
         loop {
@@ -427,17 +446,30 @@ fn shows_login(shown: &str) -> bool {
 
 /// Take every request to open an `@user` link out of the frame's output and return the usernames (one click, one name).
 pub fn take_mentions(ctx: &eframe::egui::Context) -> Vec<String> {
+    let mut found = take_scheme(ctx, MENTION_SCHEME);
+    found.truncate(1);
+    found
+}
+
+/// The same for `#hashtag` links. A message can write such a link by hand, so what is not a plain tag is dropped.
+pub fn take_tags(ctx: &eframe::egui::Context) -> Vec<String> {
+    let mut found = take_scheme(ctx, TAG_SCHEME);
+    found.retain(|t| is_tag(t));
+    found.truncate(1);
+    found
+}
+
+fn take_scheme(ctx: &eframe::egui::Context, scheme: &str) -> Vec<String> {
     let mut found = vec![];
     ctx.output_mut(|o| {
         o.commands.retain(|c| match c {
-            eframe::egui::OutputCommand::OpenUrl(u) if u.url.starts_with(MENTION_SCHEME) => {
-                found.push(u.url[MENTION_SCHEME.len()..].to_string());
+            eframe::egui::OutputCommand::OpenUrl(u) if u.url.starts_with(scheme) => {
+                found.push(u.url[scheme.len()..].to_string());
                 false
             }
             _ => true,
         })
     });
-    found.truncate(1);
     found
 }
 
@@ -704,6 +736,29 @@ mod tests {
 
     fn styled(t: &str) -> String {
         prepare(t, &known())
+    }
+
+    #[test]
+    fn hashtags_become_search_links_only_where_they_are_hashtags() {
+        let k = Known::default(); // no names known: tags are still linked
+        assert_eq!(styled_names("#bug and (#v1.2), #été.", &k), "[#bug](ml-tag:bug) and ([#v1.2](ml-tag:v1.2)), [#été](ml-tag:été).");
+        assert_eq!(styled_names("_#dev_ops_", &k), "_[#dev\\_ops](ml-tag:dev_ops)_");
+        for plain in ["#ab", "#123", "# heading", "a#bug", "https://x.example/#anchor", "`#code`", "```\n#code\n```", "[#no](https://x.example)", "&#39;"] {
+            assert_eq!(styled_names(plain, &k), plain);
+        }
+        assert!(prepare("#bug", &k).contains("ml-tag:bug"));
+    }
+
+    #[test]
+    fn a_handwritten_tag_link_cannot_search_for_anything_else() {
+        let ctx = eframe::egui::Context::default();
+        ctx.begin_pass(Default::default());
+        for dest in ["ml-tag:from:bob", "ml-tag:a b c", "ml-tag:x", "ml-tag:good_one", "https://example.com/"] {
+            ctx.output_mut(|o| o.commands.push(eframe::egui::OutputCommand::OpenUrl(eframe::egui::OpenUrl::new_tab(dest))));
+        }
+        assert_eq!(take_tags(&ctx), ["good_one"]);
+        assert_eq!(ctx.output(|o| o.commands.len()), 1, "only the web link is left");
+        ctx.end_pass().textures_delta.clear();
     }
 
     #[test]

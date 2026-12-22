@@ -126,8 +126,14 @@ pub fn raw(p: &crate::api::Post, prev: Option<&crate::api::Post>, width: f32) ->
 #[cfg(test)]
 thread_local!(pub static TEST_SCALE: std::cell::Cell<f32> = const { std::cell::Cell::new(1.0) });
 
+/// Whether `p` continues `prev`'s group (no avatar and header): same author within 5 minutes. A webhook post never does, on either side:
+/// it is posted under its creator's account and may carry another name.
+pub fn grouped(prev: Option<&crate::api::Post>, p: &crate::api::Post) -> bool {
+    !p.burn.bot.webhook && prev.is_some_and(|q| !q.burn.bot.webhook && q.user_id == p.user_id && p.create_at.saturating_sub(q.create_at) < 300_000)
+}
+
 fn raw_guess(p: &crate::api::Post, prev: Option<&crate::api::Post>, width: f32) -> (usize, f32) {
-    let grouped = prev.is_some_and(|q| q.user_id == p.user_id && p.create_at.saturating_sub(q.create_at) < 300_000);
+    let grouped = grouped(prev, p);
     let per_line = (width / 7.0).max(20.0) as usize; // characters per wrapped line (a glyph is 7 points or more)
     let lines = p.message.split('\n').map(|l| l.chars().count().div_ceil(per_line).max(1)).sum::<usize>().min(100);
     let m = &p.metadata;
@@ -173,6 +179,14 @@ impl Anchor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_webhook_post_never_joins_a_group() {
+        let post = |props: serde_json::Value| -> crate::api::Post { serde_json::from_value(serde_json::json!({"id": "p", "user_id": "u", "channel_id": "c", "message": "x", "create_at": 1, "props": props})).unwrap() };
+        let (mine, hook, bot) = (post(serde_json::json!({})), post(serde_json::json!({"from_webhook": "true"})), post(serde_json::json!({"from_bot": "true"})));
+        assert!(grouped(Some(&mine), &mine) && grouped(Some(&bot), &bot));
+        assert!(!grouped(Some(&mine), &hook) && !grouped(Some(&hook), &mine) && !grouped(Some(&hook), &hook));
+    }
 
     #[test]
     fn gap_only_outside_margin_and_only_when_measured() {

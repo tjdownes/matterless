@@ -237,7 +237,7 @@ impl App {
                         new_messages_line(ui);
                         ui.add_space(4.0);
                     }
-                    let grouped = !new_day && !(line_at == Some(n)) && prev.is_some_and(|q| q.user_id == p.user_id && p.create_at.saturating_sub(q.create_at) < 300_000);
+                    let grouped = !new_day && !(line_at == Some(n)) && rowcache::grouped(prev, p);
                     // a stable id per post, so widget state (code-block scrolling, copy buttons) does not shift when rows are culled
                     let (open, fade) = (ui.opacity(), self.fresh.alpha(ui.ctx(), &p.id, ui.input(|i| i.time)));
                     ui.set_opacity(open * fade);
