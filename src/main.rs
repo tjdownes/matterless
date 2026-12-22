@@ -46,11 +46,13 @@ mod serverprefs;
 mod notifprefs;
 mod player;
 mod priority;
+mod recall;
 mod recent;
 mod searchq;
 mod permalink;
 mod picker;
 mod post_view;
+mod preview;
 mod posts;
 mod proto;
 mod format;
@@ -323,6 +325,8 @@ const MAX_AVATARS: usize = 300;
 const NEW_AVATARS: usize = 20;
 /// Attached pictures kept as textures (about 4 MB each at most).
 const MAX_PICTURES: usize = 16;
+/// Webhook pictures kept as textures, apart from the attached ones: decoded at 96 px (36 KB each, about 9 MB in all).
+const MAX_ICONS: usize = 256;
 
 fn when(ms: i64) -> Option<chrono::DateTime<Local>> {
     Local.timestamp_millis_opt(ms).single()
@@ -413,6 +417,8 @@ struct App {
     post_cap: usize,
     /// Unsent thread replies by root id, kept when the panel is closed.
     thread_drafts: HashMap<String, String>,
+    /// Messages I sent, for Ctrl+Up / Ctrl+Down (memory only).
+    recall: recall::Recall,
     /// Ids of replies already counted in a root post's `reply_count`.
     counted_replies: HashSet<String>,
     /// Desktop notifications on/off (saved in the config).
@@ -456,7 +462,7 @@ struct App {
     avatars: HashMap<String, PicState>,
     /// Team icons by team id: the `last_team_icon_update` each was asked for, and its picture. One entry per team (an old stamp is replaced).
     team_icons: HashMap<String, (i64, PicState)>,
-    /// Attached pictures by file id; at most `MAX_PICTURES` kept, least recently drawn dropped first.
+    /// Attached pictures by file id; at most `MAX_PICTURES` kept (webhook pictures: `MAX_ICONS`), least recently drawn dropped first.
     files: HashMap<String, PicState>,
     file_last_drawn: HashMap<String, u64>,
     /// Frame each sidebar avatar was last drawn at (for dropping the least recent textures).
@@ -886,6 +892,7 @@ impl App {
             history_known: false,
             post_cap: MAX_POSTS,
             thread_drafts: HashMap::new(),
+            recall: Default::default(),
             counted_replies: HashSet::new(),
             md: Default::default(),
             prepared: Default::default(),
@@ -1091,6 +1098,7 @@ impl App {
         self.thread = None;
         (self.last_thread, self.focus_reply) = (None, false);
         self.thread_drafts.clear();
+        self.recall = Default::default();
         self.prepared.borrow_mut().clear();
         self.guard.borrow_mut().clear();
         self.link_ask = None;
@@ -1239,7 +1247,6 @@ impl App {
         }
     }
 
-    /// Keep at most `MAX_PICTURES` decoded pictures in memory (see `pictures_to_evict`).
     /// Keep at most MAX_AVATARS decoded avatars: the sidebar's least recently drawn go first (see `pictures_to_evict`; pictures only the
     /// message list draws carry no stamp and count as drawn now).
     fn evict_avatars(&mut self) {
@@ -1269,10 +1276,14 @@ impl App {
         }
     }
 
+    /// Keep at most `MAX_PICTURES` attached and `MAX_ICONS` webhook pictures decoded in memory (see `pictures_to_evict`).
     fn evict_pictures(&mut self) {
-        let ready: Vec<(String, u64)> = self.files.iter().filter(|(_, st)| matches!(st, PicState::Ready(_) | PicState::Animated(_))).map(|(id, _)| (id.clone(), self.file_last_drawn.get(id).copied().unwrap_or(0))).collect();
+        let ready = self.files.iter().filter(|(_, st)| matches!(st, PicState::Ready(_) | PicState::Animated(_))).map(|(id, _)| (id.clone(), self.file_last_drawn.get(id).copied().unwrap_or(0)));
+        let (icons, pictures): (Vec<_>, Vec<_>) = ready.partition(|(id, _)| embeds::is_icon_key(id));
         let viewing = self.viewer.as_ref().map(|f| f.id.as_str());
-        for id in pictures_to_evict(&ready, MAX_PICTURES, self.frame, viewing) {
+        let mut gone = pictures_to_evict(&pictures, MAX_PICTURES, self.frame, viewing);
+        gone.extend(pictures_to_evict(&icons, MAX_ICONS, self.frame, None));
+        for id in gone {
             self.files.remove(&id);
             self.file_last_drawn.remove(&id);
         }
@@ -1378,63 +1389,6 @@ impl App {
             Some(false) => self.confirm_post = None,
             None if out.close => self.confirm_post = None,
             None => {}
-        }
-    }
-
-    /// The larger view of a picture: a window over everything, Esc or a click outside closes it.
-    fn show_viewer(&mut self, ui: &mut egui::Ui) {
-        let Some(f) = self.viewer.clone() else { return };
-        let screen = ui.ctx().content_rect().size();
-        let (mut act, mut show, mut dismiss): (Option<bool>, bool, bool) = (None, false, false);
-        let resp = crate::motion::modal(ui.ctx(), ui.make_persistent_id("picture_viewer"))
-            .frame(egui::Frame::new().fill(pal().panel).stroke(Stroke::new(1.0, pal().border)).corner_radius(12).inner_margin(Margin::same(12)))
-            .show(ui.ctx(), |ui| {
-                match self.files.get(&f.id) {
-                    Some(PicState::Ready(_) | PicState::Animated(_)) => {
-                        let now = self.now;
-                        let t = match self.files.get(&f.id) {
-                            Some(PicState::Animated(a)) => {
-                                let (t, wait) = a.at(now);
-                                if let Some(wait) = wait {
-                                    ui.ctx().request_repaint_after(wait);
-                                }
-                                t
-                            }
-                            Some(PicState::Ready(t)) => t,
-                            _ => return,
-                        };
-                        let natural = t.resolution_vec2();
-                        // fit the window, enlarging a small picture by at most 2x
-                        let scale = ((screen.x * 0.8) / natural.x.max(1.0)).min((screen.y * 0.75) / natural.y.max(1.0)).clamp(0.01, 2.0);
-                        ui.add(egui::Image::new((t.id(), natural)).fit_to_exact_size(natural * scale).corner_radius(8));
-                        ui.label(RichText::new(format!("{} ({})", clean_name(&f.name), media::human_size(f.size))).color(pal().muted));
-                    }
-                    Some(PicState::Missing) => {
-                        ui.label(RichText::new("This picture could not be loaded.").color(pal().muted));
-                    }
-                    _ => {
-                        ui.label(RichText::new("Loading picture…").color(pal().muted));
-                    }
-                }
-                ui.horizontal(|ui| {
-                    if self.is_burn_file(&f.id) {
-                        return; // view only
-                    }
-                    if ui.button("Save").on_hover_text("Save to your Downloads folder").clicked() {
-                        act = Some(false);
-                    }
-                    if files::can_open(&f.name) && ui.button("Open").on_hover_text("Open with the program your system uses for it").clicked() {
-                        act = Some(true);
-                    }
-                });
-                (show, dismiss) = files::note_row(&self.fl.note, ui);
-            });
-        if let Some(open) = act {
-            self.file_action(&f.id, &f.name, open);
-        }
-        self.note_clicks(show, dismiss);
-        if resp.should_close() {
-            self.viewer = None;
         }
     }
 
@@ -1878,6 +1832,8 @@ impl App {
         self.close_thread();
         self.confirm_post = None;
         self.history.open = None;
+        self.viewer = None; // it may show a burn-on-read file, whose post is no longer watched here
+        self.fl.preview = None;
         self.player = None; // another channel: the video stops
         self.close_youtube();
         self.edit_backup.clear();
@@ -2976,6 +2932,21 @@ fn main() -> eframe::Result {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn webhook_pictures_do_not_crowd_out_attached_ones() {
+        let ctx = egui::Context::default();
+        let mut app = App::new(ctx.clone(), Default::default(), None);
+        let t = ctx.load_texture("t", egui::ColorImage::new([1, 1], vec![Color32::BLACK]), Default::default());
+        for i in 0..30 {
+            app.files.insert(format!("icon:https://x.example/{i}"), PicState::Ready(t.clone()));
+            app.files.insert(format!("file{i}"), PicState::Ready(t.clone()));
+        }
+        app.frame = 100;
+        app.evict_pictures();
+        let icons = app.files.keys().filter(|k| embeds::is_icon_key(k)).count();
+        assert_eq!((icons, app.files.len() - icons), (30, MAX_PICTURES));
+    }
+
     #[test]
     fn name_lookups_are_bounded() {
         let (mut asked, mut pending) = (HashSet::new(), Vec::new());

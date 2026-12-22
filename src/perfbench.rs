@@ -406,7 +406,7 @@ fn many_channels(app: &mut App, from: usize, to: usize) {
 #[test]
 #[ignore = "measurement, run by hand (see docs/audits/README.md)"]
 fn perf_scenes_idle() {
-    const ALLOWED_BUSY: [(&str, &str); 2] = [("splash", "the boot splash animates until the sign-in answers"), ("priority2", "a burn-on-read countdown ticks once a second")];
+    const ALLOWED_BUSY: [(&str, &str); 3] = [("splash", "the boot splash animates until the sign-in answers"), ("priority2", "a burn-on-read countdown ticks once a second"), ("card", "the profile card's local time and last online are redrawn every 30 s")];
     let mut bad = vec![];
     for scene in demo::SCENES {
         let mut line = format!("scene {scene:<12}");

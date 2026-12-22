@@ -296,6 +296,7 @@ fn styled_names(text: &str, k: &Known) -> String {
     let mut pos = 0; // everything before it is in `out`
     let mut s = skip.iter().peekable();
     let mut i = 0;
+    let mut chunk = (0, usize::MAX); // the last `address_chunk` asked for
     while i < text.len() {
         while s.peek().is_some_and(|r| r.end <= i) {
             s.next();
@@ -308,7 +309,11 @@ fn styled_names(text: &str, k: &Known) -> String {
             continue;
         }
         let c = text[i..].chars().next().unwrap_or(' ');
-        let link = if matches!(c, '@' | '~' | '#') && starts_word(text, i) { name_link(text, i, c, k) } else { None };
+        if c == '#' && i >= chunk.0 {
+            chunk = address_chunk(text, i);
+        }
+        // a tag is none inside a bare address (`https://x.example/(#part)`, `www.x.example/_#part`)
+        let link = if matches!(c, '@' | '~' | '#') && starts_word(text, i) && !(c == '#' && i >= chunk.1) { name_link(text, i, c, k) } else { None };
         match link {
             Some((len, replacement)) => {
                 out.push_str(&text[pos..i]);
@@ -323,15 +328,25 @@ fn styled_names(text: &str, k: &Known) -> String {
     out
 }
 
+/// The whitespace-free chunk around `i`: where it ends, and from which byte on it is inside a bare address (just after the first `://`
+/// or `www.`; `usize::MAX`: never). Looked up once per chunk, so many `#` in one long word stay cheap.
+fn address_chunk(text: &str, i: usize) -> (usize, usize) {
+    #[cfg(test)]
+    CHUNKS_READ.with(|n| n.set(n.get() + 1));
+    let start = i - text[..i].rsplit(char::is_whitespace).next().map_or(0, str::len);
+    let end = text[i..].find(char::is_whitespace).map_or(text.len(), |n| i + n);
+    let lower = text[start..end].to_ascii_lowercase();
+    let from = ["://", "www."].iter().filter_map(|m| lower.find(m).map(|p| start + p + m.len())).min();
+    (end, from.unwrap_or(usize::MAX))
+}
+
+#[cfg(test)]
+thread_local!(static CHUNKS_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) });
+
 /// If a mention or channel name starts at `i` (the `@` or `~`), the length of what to replace and the link that replaces it.
 fn name_link(text: &str, i: usize, marker: char, k: &Known) -> Option<(usize, String)> {
     let rest = &text[i + 1..];
     if marker == '#' {
-        // not inside a bare address (`https://x.example/(#part)`, `www.x.example/_#part`)
-        let chunk = text[..i].rsplit(char::is_whitespace).next().unwrap_or("").to_ascii_lowercase();
-        if chunk.contains("://") || chunk.contains("www.") {
-            return None;
-        }
         let word = &rest[..rest.find(|c| !tag_char(c)).unwrap_or(rest.len())];
         let tag = word.trim_end_matches(['.', '-', '_']);
         return is_tag(tag).then(|| (tag.len() + 1, format!("[{}]({TAG_SCHEME}{tag})", escaped(&format!("#{tag}")))));
@@ -339,7 +354,7 @@ fn name_link(text: &str, i: usize, marker: char, k: &Known) -> Option<(usize, St
     if marker == '@' {
         let mut name = &rest[..rest.find(|c| !user_char(c)).unwrap_or(rest.len())];
         loop {
-            let lower = name.to_ascii_lowercase();
+            let lower = if name.len() <= 64 { name.to_ascii_lowercase() } else { String::new() }; // 64: the longest username; lowercasing every trim was quadratic
             if matches!(lower.as_str(), "channel" | "all" | "here") || k.users.contains(&lower) {
                 let strong = lower == k.me;
                 let shown = escaped(&format!("@{name}"));
@@ -752,6 +767,18 @@ mod tests {
             assert_eq!(styled_names(plain, &k), plain);
         }
         assert!(prepare("#bug", &k).contains("ml-tag:bug"));
+    }
+
+    #[test]
+    fn each_word_is_checked_for_an_address_once() {
+        let text = format!("{} https://x.example/{} ok #yes", "(#aaa".repeat(3000), "(#bbb".repeat(3000));
+        CHUNKS_READ.with(|n| n.set(0));
+        let out = prepare(&text, &Known::default());
+        assert_eq!(CHUNKS_READ.with(|n| n.get()), 3);
+        assert_eq!(out.matches("ml-tag:aaa").count(), 3000);
+        assert!(!out.contains("ml-tag:bbb") && out.contains("ml-tag:yes"));
+        // only what follows the marker is inside the address
+        assert!(prepare("(#abc)www.x.example", &Known::default()).contains("ml-tag:abc"));
     }
 
     #[test]

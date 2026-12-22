@@ -344,6 +344,8 @@ mod tests {
             frame(&mut app, vec![]);
             frame(&mut app, key(egui::Key::Z, egui::Modifiers::COMMAND));
             assert_eq!(app.draft, "", "send {send}");
+            frame(&mut app, key(egui::Key::ArrowUp, egui::Modifiers::COMMAND));
+            assert_eq!(app.draft, "", "send {send}: a burn-on-read text is never recalled");
             app.draft.clear();
             app.send = Default::default();
         }

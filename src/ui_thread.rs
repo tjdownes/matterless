@@ -79,6 +79,9 @@ impl App {
                             }
                         }
                         fa.thread_focus = ui.memory(|m| m.has_focus(id));
+                        if !any_modal && fa.thread_focus {
+                            self.recall.keys(ui, id, &typing_scope(&th.channel, &th.root), &mut th.draft);
+                        }
                         let enter = !any_modal && fa.thread_focus && ui.input_mut(|i| settings::send_pressed(i, settings::send_mode(), &th.draft));
                         let keep_keys = self.comp.as_ref().is_some_and(|c| c.thread);
                         let env = composer::Env { known: &self.known, md: &self.md, guard: &self.guard };
@@ -92,7 +95,7 @@ impl App {
                                 fa.thread_typing = Some((th.channel.clone(), th.root.clone()));
                             }
                             let selecting = out.cursor_range.is_some_and(|c| c.primary.index != c.secondary.index);
-                            if !any_modal && !selecting && fa.th_focus {
+                            if !any_modal && !selecting && fa.th_focus && !self.recall.holds(&typing_scope(&th.channel, &th.root), &th.draft) {
                                 fa.th_word = out.cursor_range.map(|c| usize::from(c.primary.index)).and_then(|c| complete::token_at(&th.draft, c).map(|t| (t, c)));
                             }
                         }
