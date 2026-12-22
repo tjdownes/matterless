@@ -145,7 +145,7 @@ Companion to `spec.md`; same format as `specs/069-left-panel-parity/parity-matri
 | Custom status of others on their card | have | `GET /users/{u}` props | | | spec 051, 034 |
 | Custom status in sidebar rows and message headers | missing | | | P3 | `mtl-w2e` |
 | Custom status with a custom emoji or a date and time | partial | | | P3 | `mtl-w2e` |
-| Automatic Away after inactivity | missing | `WS user_update_active_status` | | P3 | `mtl-76fk` |
+| Automatic Away after inactivity | partial (system idle on macOS; Windows and Linux see input in the app window only) | `WS user_update_active_status` | | P3 | help.md "Presence dots"; `src/away.rs`; `mtl-2ehs` |
 | Do-not-disturb schedule | out | | | | not in the web app (durations only); not tested |
 | Out of office auto-replies | out | | | | enterprise; settings part in `specs/059-settings-parity` |
 
@@ -171,7 +171,7 @@ Companion to `spec.md`; same format as `specs/069-left-panel-parity/parity-matri
 |---|---|---|---|---|---|
 | Profile card (from mention, author, member list, DM row, switcher) | have | `GET /users/{u}` | | | spec 034, 069; help.md "Profiles" |
 | Edit own name, nickname, position | have | `PUT /users/me/patch` | | | spec 034; help.md "Profiles" |
-| Change profile picture | missing | `POST /users/{u}/image`, `DELETE /users/{u}/image` | | P2 | `mtl-d0x` |
+| Change profile picture | partial (upload built; going back to the default picture is not) | `POST /users/{u}/image`, `DELETE /users/{u}/image` | | P3 | help.md "Profiles"; `mtl-d0x` |
 | Change username or email | missing | `PUT /users/me/patch`, `PUT /users/{u}/email/verify...` | | P2 | `mtl-9t9` |
 | Change password | missing | `PUT /users/{u}/password` | | P2 | `mtl-9t9` |
 | Multi-factor setup and removal | missing | `POST /users/{u}/mfa/generate`, `/mfa` | | P2 | `mtl-9t9` |
@@ -281,9 +281,9 @@ Counts are rows with a status other than `out`. Score = (have + half of partial)
 | 2. Message list | 29 | 5 | 9 | 3 | 43 | 73% |
 | 3. Channel view | 9 | 2 | 4 | 2 | 15 | 67% |
 | 4. Threads view, mentions, saved, pinned, recent | 9 | 0 | 1 | 0 | 10 | 90% |
-| 5. Presence and custom status | 5 | 1 | 2 | 2 | 8 | 69% |
+| 5. Presence and custom status | 5 | 2 | 1 | 2 | 8 | 75% |
 | 6. Notifications | 5 | 3 | 2 | 1 | 10 | 65% |
-| 7. Profile and account | 5 | 1 | 7 | 0 | 13 | 42% |
+| 7. Profile and account | 5 | 2 | 6 | 0 | 13 | 46% |
 | 8. Calls | 0 | 0 | 0 | 2 | 0 | n/a |
 | 9. Keyboard shortcuts | 5 | 0 | 3 | 1 | 8 | 62% |
 | 10. Accessibility | 6 | 2 | 2 | 0 | 10 | 70% |
@@ -292,8 +292,8 @@ Counts are rows with a status other than `out`. Score = (have + half of partial)
 | 13. Deep links | 2 | 1 | 1 | 0 | 4 | 62% |
 | 14. File preview | 2 | 0 | 4 | 0 | 6 | 33% |
 | 15. Performance and offline behaviour | 3 | 1 | 3 | 0 | 7 | 50% |
-| **Total** | 106 | 17 | 49 | 12 | 172 | **67%** |
+| **Total** | 106 | 19 | 47 | 12 | 172 | **67%** |
 
-**Overall: 67%** (106 have + half of 17 partial, over 172 in-scope items).
+**Overall: 67%** (106 have + half of 19 partial, over 172 in-scope items).
 
 **How reliable is this number?** Roughly plus or minus 10 points. The items are my own list of the web app's features from the product docs and memory, not a walk of a live web client, so a feature I forgot is not counted (the real score is probably lower), and rows are uneven in size (one row for the whole formatting bar, one each for MFA and sessions). `have` means the code and help text say so and a unit test or spec exists in most cases; none of it was run against a server or looked at on screen in this pass, and Windows and Linux were not run by hand. Items marked `out` are not counted. Several old beads are open although built, so bead status was not used as evidence. Redo the count after a walk of the web client, as was done for specs 060 and 069.
