@@ -74,6 +74,8 @@ pub(crate) struct PostView<'a> {
     pub(crate) recent: &'a [String],
     /// A modal window (switcher, picture viewer, delete confirmation) is open: keys belong to it.
     pub(crate) modal_open: bool,
+    /// My rights over other people's messages, by channel id (see `history`).
+    pub(crate) rights: &'a std::collections::HashMap<String, (f64, crate::history::Rights)>,
     /// Server address and team URL name, when a link to a message can be copied.
     pub(crate) permalink: Option<(&'a str, &'a str)>,
     /// The messages a jump has just arrived at (marked for a moment).
@@ -214,6 +216,8 @@ pub(crate) struct PostAction {
     /// Send this edit: (id, new text).
     pub(crate) edit_save: Option<(String, String)>,
     pub(crate) edit_cancel: bool,
+    /// Show the earlier versions of this post.
+    pub(crate) history: Option<String>,
     /// Ask before deleting this message.
     pub(crate) delete: Option<String>,
     /// Toggle my reaction: (post id, emoji name).
@@ -487,7 +491,20 @@ pub(crate) fn draw_post(ui: &mut egui::Ui, p: &Post, grouped: bool, v: &PostView
                 });
             }
             if p.edit_at > 0 && !editing_this {
-                ui.label(RichText::new("(edited)").size(11.0).color(pal().faint));
+                // the server shows the history to the author only
+                let marker = RichText::new("(edited)").size(11.0).color(pal().faint);
+                if v.lean || p.user_id != v.me || priority::is_burn(p) {
+                    ui.label(marker);
+                } else {
+                    let r = ui.add(egui::Label::new(marker).sense(Sense::click()));
+                    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Link, true, "Edited. Show the earlier versions"));
+                    if r.hovered() || r.has_focus() {
+                        ui.painter().hline(r.rect.x_range(), r.rect.bottom() - 1.0, Stroke::new(1.0, pal().faint));
+                    }
+                    if r.on_hover_text("Show the earlier versions").on_hover_cursor(egui::CursorIcon::PointingHand).clicked() && !v.modal_open {
+                        action.history = Some(p.id.clone());
+                    }
+                }
             }
             if p.is_pinned || v.flags.contains(&p.id) {
                 ui.horizontal(|ui| {
@@ -707,7 +724,8 @@ fn quick_bar(ui: &mut egui::Ui, p: &Post, rect: egui::Rect, v: &PostView, q: Qui
         let burn_hidden = burn && (!q.mine || v.lean); // only the author copies a burn-on-read text
         egui::Popup::menu(&r).show(|ui| {
             ui.set_min_width(150.0);
-            if !v.lean && !burn && q.mine && ui.button("Edit").clicked() {
+            let may = v.rights.get(&p.channel_id).map_or_else(Default::default, |(_, r)| *r);
+            if !v.lean && !burn && (q.mine || may.edit) && ui.button("Edit").clicked() {
                 action.edit_start = Some((p.id.clone(), p.message.clone()));
             }
             if !v.lean && !burn && ui.button(if p.is_pinned { "Unpin from channel" } else { "Pin to channel" }).clicked() {
@@ -724,7 +742,7 @@ fn quick_bar(ui: &mut egui::Ui, p: &Post, rect: egui::Rect, v: &PostView, q: Qui
             {
                 ui.ctx().copy_text(url);
             }
-            if !v.lean && q.mine && ui.add(egui::Button::new(RichText::new("Delete").color(pal().danger))).clicked() {
+            if !v.lean && (q.mine || (may.delete && !burn)) && ui.add(egui::Button::new(RichText::new("Delete").color(pal().danger))).clicked() {
                 action.delete = Some(p.id.clone());
             }
         });
@@ -868,7 +886,7 @@ mod tests {
         let flags: HashSet<String> = Default::default();
         let recent = vec!["+1".to_string(), "grinning".to_string(), "white_check_mark".to_string()];
         let custom = custom_emoji::State::default();
-        let view = PostView { twelve: true, always_time, names: &names, me: "me", md: &md, prepared: &prepared, known: &known, known_gen: 0, guard: &guard, avatars: &avatars, want_avatars: &want_avatars, files: &files, want_files: &want_files, now: 0.0, video_len: &video_len, video_ok: false, seen_files: &seen, previews: &previews, editing: &editing, flags: &flags, recent: &recent, modal_open: false, permalink: None, reveal: None, custom: &custom, inline_ok: false, inline: None, lean: false, burn: &Default::default() };
+        let view = PostView { twelve: true, always_time, names: &names, me: "me", md: &md, prepared: &prepared, known: &known, known_gen: 0, guard: &guard, avatars: &avatars, want_avatars: &want_avatars, files: &files, want_files: &want_files, now: 0.0, video_len: &video_len, video_ok: false, seen_files: &seen, previews: &previews, editing: &editing, flags: &flags, recent: &recent, modal_open: false, rights: &Default::default(), permalink: None, reveal: None, custom: &custom, inline_ok: false, inline: None, lean: false, burn: &Default::default() };
 
         let ctx = egui::Context::default();
         theme(&ctx);

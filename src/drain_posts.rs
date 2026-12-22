@@ -150,6 +150,10 @@ impl App {
                 self.open_channel(id);
             }
         }
+        // a channel opened before it was in the list (a link, a new message) could not be asked about then
+        if let Some(id) = self.current.clone() {
+            self.load_rights_for(&id);
+        }
     }
 
     pub(crate) fn on_posts(&mut self, p: Vec<Post>) {

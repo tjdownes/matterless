@@ -14,7 +14,7 @@ use crate::api::Client;
 use crate::settings::{self, pal};
 use crate::{App, Cmd};
 use eframe::egui::{self, RichText};
-pub use perms::Access;
+pub use perms::{Access, role_names};
 use serde_json::json;
 
 pub use confirm::{Answer, Confirm};

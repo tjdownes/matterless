@@ -296,8 +296,8 @@ impl crate::App {
                 (self.update.last_check, self.update.found) = (crate::update::now() - 3 * 3600, Some(demo_offer()));
                 self.update.line = "matterless 0.5.0 is available.".into();
             }
-            ("confirmburn", false) => self.confirm_delete = Some("q-6".into()),
-            ("confirm", false) => self.confirm_delete = self.posts.iter().find(|p| !p.message.is_empty()).map(|p| p.id.clone()),
+            ("confirmburn", false) => self.confirm_post = Some(("q-6".into(), None)),
+            ("confirm", false) => self.confirm_post = self.posts.iter().find(|p| !p.message.is_empty()).map(|p| (p.id.clone(), None)),
             ("archive", false) => self.ask_leave("c-design".into(), "design".into(), false, true),
             ("leavechan", false) => self.ask_leave("c-design".into(), "design".into(), true, false),
             ("create", false) => self.demo_chans("create"),

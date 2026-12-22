@@ -3,6 +3,7 @@
 
 //! The messages between the threads: `Cmd` (UI to worker), `Evt` (worker and WebSocket to UI) and `Key` (a picture the media threads may fetch).
 
+use crate::history;
 use crate::{
     admin,
     api::{self, Channel, Me, Member, Post, Reaction, Team, UnreadAt},
@@ -88,6 +89,10 @@ pub(crate) enum Cmd {
     Flags,
     /// Read my roles and what they allow in the Admin console (the number of the sign-in that asked).
     AdminAccess(u64),
+    /// My rights over other people's messages in a channel (`team` is "" for a direct or group message).
+    Rights { user: String, team: String, channel: String },
+    /// Earlier versions of a post of mine.
+    History { seq: u64, post: String },
     /// A read of the Admin console's Users page (sign-in number, request number, what to read).
     AdminUsers { epoch: u64, seq: u64, req: admin::UsersReq },
     /// A read of the Admin console's Teams page (the same numbers).
@@ -249,6 +254,8 @@ pub(crate) enum Evt {
     NamesFailed(Vec<String>),
     Me(Me),
     AdminAccess { epoch: u64, result: Result<admin::Access, String> },
+    Rights { user: String, channel: String, result: Result<history::Rights, String> },
+    History { seq: u64, result: Result<Vec<history::Version>, String> },
     AdminUsers { epoch: u64, seq: u64, result: Result<admin::UsersAns, String> },
     AdminTeams { epoch: u64, seq: u64, result: Result<admin::TeamsAns, String> },
     Teams(Vec<Team>),
