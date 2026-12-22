@@ -87,7 +87,7 @@ Everything below is in 0.5.0. Day-to-day use is described in the [user guide](do
 - Message priority with acknowledgements and burn-on-read messages (when your server offers them).
 
 **Navigation**
-- Quick switcher (Cmd+K), message search with Mattermost operators, links to messages that jump to the message, `mattermost://` links (macOS bundle), pinned and saved messages, a Threads list.
+- Quick switcher (Cmd+K), message search with Mattermost operators, links to messages that jump to the message, forwarding a message (only a public channel's can leave it) and reminders about one, `mattermost://` links (macOS bundle), pinned and saved messages, a Threads list.
 - Favorites, mute, per-channel notification preferences, sidebar row and section menus, the server's sidebar categories (experimental, off by default; drag and drop to move channels and categories).
 - Teams: rail with unread counts, create, join (open teams, or by invite link or code), leave, invite, team settings, members.
 - Channels: browse (paged, as you scroll), create, join, leave, archive, restore, rename, make public or private, details with members, a Files list. Direct and group messages (2 to 7 people).
@@ -226,6 +226,7 @@ MATTERLESS_DEMO=1 cargo run --features demo   # offline demo with fixture data; 
 | `src/favorites.rs` | Favorite and muted channels: sidebar sections, mute rules, requests |
 | `src/rowmenu.rs` | Sidebar row menus (hover "..."), section title menus, close conversation, mark category as read |
 | `src/files.rs` | Received files (spec 054): hostile-name sanitising, saving to Downloads (never overwrites), opening with the system only for an allow-list of types, the channel Files window |
+| `src/forward.rs` | Forwarding a message (what may go where) and reminders about one |
 | `src/permalink.rs` | Message links: building, recognising links to this server, jumping to a message |
 | `src/a11y.rs` | WCAG contrast math and its palette test, the shortcut list, screen-reader live-region helpers |
 | `src/serverprefs.rs` | Account preferences kept on the server (read at sign-in, written from Settings) and my notification settings |

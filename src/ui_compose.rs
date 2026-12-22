@@ -31,7 +31,12 @@ impl App {
 
     /// Does `msg` in this channel go through the @all confirmation? Not in a direct message, a channel known to be small, or a command.
     pub(crate) fn mass_applies(&self, channel: &str, msg: &str) -> bool {
-        self.caps.confirm_mentions && !massmention::quiet_command(&self.cmdst, msg) && !self.known_small(channel) && !self.channels.iter().any(|c| c.id == channel && c.kind == "D")
+        !massmention::quiet_command(&self.cmdst, msg) && self.mass_channel(channel)
+    }
+
+    /// Is a channel-wide mention asked about in this channel?
+    pub(crate) fn mass_channel(&self, channel: &str) -> bool {
+        self.caps.confirm_mentions && !self.known_small(channel) && !self.channels.iter().any(|c| c.id == channel && c.kind == "D")
     }
 
     /// Files dropped on the window, then the message box at the bottom with its typing line and suggestions. Returns whether Send was asked for.
@@ -54,7 +59,7 @@ impl App {
         let mut edit_last: Option<(String, String)> = None;
         egui::Panel::bottom("compose").frame(egui::Frame::new().fill(pal().ground).inner_margin(Margin { left: 24, right: 24, top: 0, bottom: 20 })).show(ui, |ui| {
             if !self.status.is_empty() {
-                ui.colored_label(if self.status.ends_with('…') { pal().muted } else { pal().error }, &self.status);
+                ui.colored_label(crate::forward::status_color(&self.status), &self.status);
             }
             if let Some((_, id)) = self.unburned.clone().filter(|(c, _)| self.current.as_deref() == Some(c.as_str())) {
                 ui.horizontal(|ui| {

@@ -982,6 +982,12 @@ impl Client {
         self.call(if add { "POST" } else { "DELETE" }, &path, add.then(|| json!({}))).map(drop)
     }
 
+    /// Ask the server to remind `me` of a post at `at` (unix seconds).
+    pub fn remind(&self, me: &str, post: &str, at: i64) -> R<()> {
+        let path = format!("/users/{}/posts/{}/reminder", safe_id(me)?, safe_id(post)?);
+        self.call("POST", &path, Some(json!({"target_time": at}))).map(drop)
+    }
+
     /// Open a burn-on-read post: the post (with its text and `expire_at`) and the server's own clock from the answer's `Date` header
     /// (milliseconds), so the time left never depends on this computer's clock.
     pub fn reveal(&self, post: &str) -> R<(Post, Option<i64>)> {
