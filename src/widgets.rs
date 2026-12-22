@@ -64,7 +64,8 @@ pub(crate) fn avatar_at(ui: &mut egui::Ui, rect: egui::Rect, id: &str, name: &st
 }
 
 pub(crate) fn day_divider(ui: &mut egui::Ui, text: &str) {
-    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 20.0), Sense::hover());
+    let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), 20.0), Sense::hover());
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, text)); // painted text is not in the screen reader's tree
     let font = FontId::proportional(12.0);
     let w = ui.painter().layout_no_wrap(text.into(), font, pal().faint).size().x;
     let (y, mid) = (rect.center().y, rect.center().x);

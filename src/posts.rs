@@ -38,10 +38,13 @@ pub(crate) fn apply_reply(posts: &mut [Post], counted: &mut HashSet<String>, rep
     }
 }
 
-/// What the channel list shows: replies live in their thread, unless their root is not loaded (then they would be invisible).
-pub(crate) fn channel_posts(posts: &[Post]) -> Vec<&Post> {
+/// What the channel list shows: replies live in their thread, unless their root is not loaded (then they would be invisible). System notices
+/// are always here (the thread panel skips them). With `hide_joins` (my username: join and leave messages are switched off) the join/leave
+/// notices are dropped, except the ones about me, as the web app does.
+pub(crate) fn channel_posts<'a>(posts: &'a [Post], hide_joins: Option<&str>) -> Vec<&'a Post> {
     let roots: HashSet<&str> = posts.iter().filter(|p| p.root_id.is_empty()).map(|p| p.id.as_str()).collect();
-    posts.iter().filter(|p| !p.is_system() && (p.root_id.is_empty() || !roots.contains(p.root_id.as_str()))).collect()
+    let notice = |p: &Post| !crate::text::blank(&p.message, crate::post_view::NOTICE_CHARS * 2) && hide_joins.is_none_or(|me| !p.is_join_leave() || p.props.about.iter().any(|u| u == me));
+    posts.iter().filter(|p| if p.is_system() { notice(p) } else { p.root_id.is_empty() || !roots.contains(p.root_id.as_str()) }).collect()
 }
 
 /// Which held posts survive a refetch of a page: a post inside the fetched time range that the server no longer returns was deleted
@@ -207,9 +210,72 @@ mod tests {
     }
 
     #[test]
+    fn notices_are_listed_and_the_join_leave_switch_keeps_those_about_me() {
+        let notice = |id: &str, kind: &str, message: &str, props: serde_json::Value| -> Post {
+            serde_json::from_value(serde_json::json!({"id": id, "user_id": "u", "channel_id": "c", "message": message, "type": kind, "props": props})).unwrap()
+        };
+        let posts = vec![
+            notice("join", "system_join_channel", "ann joined", serde_json::json!({"username": "ann"})),
+            notice("added", "system_add_to_channel", "tj added by ann", serde_json::json!({"username": "ann", "addedUsername": "tj"})),
+            notice("removed", "system_remove_from_channel", "bob removed", serde_json::json!({"removedUsername": "bob"})),
+            notice("header", "system_header_change", "ann changed the header", serde_json::json!({"username": "ann"})),
+            notice("blank", "system_generic", " \n ", serde_json::json!({})),
+            notice("odd", "system_leave_channel", "x left", serde_json::json!({"username": 7, "addedUsername": "t j", "removedUsername": "x".repeat(1000)})),
+        ];
+        let ids = |hide| channel_posts(&posts, hide).iter().map(|p| p.id.as_str()).collect::<Vec<_>>();
+        assert_eq!(ids(None), ["join", "added", "removed", "header", "odd"]);
+        assert_eq!(ids(Some("tj")), ["added", "header"]);
+        assert!(posts[5].props.about.is_empty(), "ill-formed usernames are not kept");
+        let reply = serde_json::from_value::<Post>(serde_json::json!({"id": "r", "user_id": "u", "channel_id": "c", "message": "added", "type": "system_add_to_channel", "root_id": "join"})).unwrap();
+        assert_eq!(channel_posts(&[posts[0].clone(), reply], None).len(), 2, "a notice made in a thread is not lost (the thread panel skips notices)");
+    }
+
+    #[test]
+    fn a_notice_never_joins_a_message_group() {
+        let a = post("a", "", 1);
+        let mut sys = post("b", "", 2);
+        sys.kind = "system_join_channel".into();
+        let c = post("c", "", 3);
+        assert!(crate::rowcache::grouped(Some(&a), &c));
+        assert!(!crate::rowcache::grouped(Some(&a), &sys) && !crate::rowcache::grouped(Some(&sys), &c) && !crate::rowcache::grouped(None, &c));
+    }
+
+    #[test]
+    fn a_notice_is_one_capped_line_without_hidden_characters() {
+        let mut p = post("n", "", 1);
+        p.message = format!("a\nb\u{202e}c\u{7} {}", "x".repeat(20_000));
+        let text = crate::post_view::notice_text(&p);
+        assert!(text.starts_with("a bc ") && text.chars().count() <= crate::post_view::NOTICE_CHARS + 1 && !text.chars().any(|c| c.is_control() || c == '\u{202e}'), "{text:?}");
+    }
+
+    #[test]
+    fn a_long_header_change_still_shows_the_new_header() {
+        let change = |old: &str, new: &str| -> String {
+            let p: Post = serde_json::from_value(serde_json::json!({"id": "h", "user_id": "u", "channel_id": "c", "message": "server text", "type": "system_header_change", "props": {"username": "ann", "old_header": old, "new_header": new}})).unwrap();
+            crate::post_view::notice_text(&p)
+        };
+        let text = change(&"o".repeat(5000), "fresh\n\u{202e}news");
+        assert!(text.starts_with("@ann updated the channel header from: ooo") && text.ends_with("to: fresh news") && text.len() < 200, "{text}");
+        assert_eq!(change("", "n"), "@ann updated the channel header to: n");
+        assert_eq!(change("o", ""), "@ann removed the channel header (was: o)");
+        assert_eq!(change("", ""), "server text");
+    }
+
+    #[test]
+    fn an_auto_reply_is_a_message_and_an_invisible_notice_is_not_listed() {
+        let mut reply = post("r", "root", 1);
+        reply.kind = "system_auto_responder".into();
+        let mut ghost = post("g", "", 2);
+        (ghost.kind, ghost.message) = ("system_generic".into(), "\u{200b}\u{2060} \u{feff}".into());
+        assert!(!reply.is_system());
+        let posts = [post("root", "", 0), reply, ghost];
+        assert_eq!(channel_posts(&posts, None).iter().map(|p| p.id.as_str()).collect::<Vec<_>>(), ["root"], "the auto reply lives in its thread, like any reply");
+    }
+
+    #[test]
     fn replies_are_listed_in_the_channel_only_when_their_root_is_missing() {
         let posts = vec![post("a", "", 1), post("b", "a", 2), post("c", "gone", 3), post("d", "", 4)];
-        let ids: Vec<&str> = channel_posts(&posts).iter().map(|p| p.id.as_str()).collect();
+        let ids: Vec<&str> = channel_posts(&posts, None).iter().map(|p| p.id.as_str()).collect();
         assert_eq!(ids, ["a", "c", "d"]); // b is shown in a's thread; c's root is not loaded so it stays visible
         assert_eq!(thread_root(&posts[1]), "a");
         assert_eq!(thread_root(&posts[0]), "a");
