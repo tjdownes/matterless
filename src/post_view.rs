@@ -549,16 +549,28 @@ pub(crate) fn draw_post(ui: &mut egui::Ui, p: &Post, grouped: bool, v: &PostView
                     avatar_at(ui, pic, &p.user_id, account, avatar_texture(v.avatars, &p.user_id));
                 }
             }
-            let who_name = || clean_to(account, 40);
-            pic_click.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Profile of {}", who_name())));
+            // an override name is not the profile that opens, and a screen reader hears that
+            let profile_label = || match as_name {
+                Some(n) => format!("Bot message shown as {n}. Opens the profile of the account that posted it"),
+                None => format!("Profile of {}{}", clean_to(account, 40), if p.burn.bot.bot { " (bot)" } else { "" }),
+            };
+            pic_click.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, profile_label()));
             let pic_click = pic_click.on_hover_cursor(egui::CursorIcon::PointingHand);
             ui.vertical(|ui| {
                 ui.horizontal(|ui| {
-                    let who = ui.add(egui::Label::new(RichText::new(name.unwrap_or("…")).strong()).sense(Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand);
-                    who.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Profile of {}", who_name())));
+                    // before the name, so no name can push it off a narrow panel
                     if p.burn.bot.bot {
                         botpost::tag(ui);
                     }
+                    let label = egui::Label::new(RichText::new(name.unwrap_or("…")).strong()).sense(Sense::click());
+                    let who = if as_name.is_some() {
+                        let room = (ui.available_width() - 70.0).max(40.0); // the time stays visible too
+                        ui.scope(|ui| { ui.set_max_width(room); ui.add(label.truncate()) }).inner
+                    } else {
+                        ui.add(label)
+                    };
+                    let who = who.on_hover_cursor(egui::CursorIcon::PointingHand);
+                    who.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, profile_label()));
                     if (who.clicked() || pic_click.clicked()) && !v.modal_open {
                         who_clicked = Some(p.user_id.clone());
                     }

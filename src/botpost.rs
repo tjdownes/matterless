@@ -2,7 +2,8 @@
 // Copyright (C) 2026 TJ Downes
 
 //! Bot and webhook posts: the `props` that mark them and may replace the name and picture. Everything here is another party's text.
-//! The server strips the override props from posts people write themselves; we still never show an override without the BOT tag.
+//! The server strips the override props from posts people write on it (federated posts are exempt), so an override is never shown without
+//! the BOT tag.
 
 use crate::priority::Caps;
 use crate::settings::pal;
@@ -29,8 +30,9 @@ impl BotProps {
     pub fn from_json(props: &Value) -> BotProps {
         let yes = |k: &str| props[k].as_str() == Some("true") || props[k].as_bool() == Some(true);
         let webhook = yes("from_webhook");
-        // the input is bounded before cleaning, so a huge name costs nothing
-        let name = props["override_username"].as_str().map(|s| crate::clean_to(&s.chars().take(NAME_MAX * 4).collect::<String>(), NAME_MAX).trim().to_string());
+        // runs of any Unicode space become one (padding cannot push things off screen); bounded first, so a huge name costs nothing
+        let squeeze = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
+        let name = props["override_username"].as_str().map(|s| squeeze(&crate::clean_to(&squeeze(&s.chars().take(NAME_MAX * 25).collect::<String>()), NAME_MAX)));
         BotProps {
             webhook,
             bot: webhook || yes("from_bot"),
@@ -76,6 +78,12 @@ mod tests {
         assert_eq!((forged.bot, forged.name(&on()), forged.icon(&on())), (false, None, None));
         let bot = BotProps::from_json(&json!({"from_bot": "true", "override_username": "admin"}));
         assert!(bot.bot && !bot.webhook && bot.name(&on()).is_none());
+    }
+
+    #[test]
+    fn space_padding_in_a_name_is_collapsed() {
+        let p = BotProps::from_json(&json!({"from_webhook": "true", "override_username": format!("\u{3000}\u{a0} a \u{200b} \u{2003}\n\t{}b", "\u{3000}".repeat(200))}));
+        assert_eq!(p.name(&on()), Some("a b"));
     }
 
     #[test]

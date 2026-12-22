@@ -327,6 +327,11 @@ fn styled_names(text: &str, k: &Known) -> String {
 fn name_link(text: &str, i: usize, marker: char, k: &Known) -> Option<(usize, String)> {
     let rest = &text[i + 1..];
     if marker == '#' {
+        // not inside a bare address (`https://x.example/(#part)`, `www.x.example/_#part`)
+        let chunk = text[..i].rsplit(char::is_whitespace).next().unwrap_or("").to_ascii_lowercase();
+        if chunk.contains("://") || chunk.contains("www.") {
+            return None;
+        }
         let word = &rest[..rest.find(|c| !tag_char(c)).unwrap_or(rest.len())];
         let tag = word.trim_end_matches(['.', '-', '_']);
         return is_tag(tag).then(|| (tag.len() + 1, format!("[{}]({TAG_SCHEME}{tag})", escaped(&format!("#{tag}")))));
@@ -743,7 +748,7 @@ mod tests {
         let k = Known::default(); // no names known: tags are still linked
         assert_eq!(styled_names("#bug and (#v1.2), #été.", &k), "[#bug](ml-tag:bug) and ([#v1.2](ml-tag:v1.2)), [#été](ml-tag:été).");
         assert_eq!(styled_names("_#dev_ops_", &k), "_[#dev\\_ops](ml-tag:dev_ops)_");
-        for plain in ["#ab", "#123", "# heading", "a#bug", "https://x.example/#anchor", "`#code`", "```\n#code\n```", "[#no](https://x.example)", "&#39;"] {
+        for plain in ["#ab", "#123", "# heading", "a#bug", "https://x.example/#anchor", "https://x.example/(#anchor)", "see http://x.example/a_#anchor", "WWW.x.example/?q='#anchor", "`#code`", "```\n#code\n```", "[#no](https://x.example)", "&#39;"] {
             assert_eq!(styled_names(plain, &k), plain);
         }
         assert!(prepare("#bug", &k).contains("ml-tag:bug"));

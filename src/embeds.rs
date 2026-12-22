@@ -7,6 +7,7 @@
 //! (`/api/v4/image?url=`), so the other site sees the server, not you. The pure rules are at the top, with tests; the drawing is below
 //! (this module is a child of the crate root, so it can reach `PostView` and the palette).
 
+use crate::botpost::BotProps;
 use super::*;
 use serde_json::Value;
 
@@ -23,7 +24,7 @@ pub enum Embed {
     /// A linked picture.
     Image { url: String, width: i64, height: i64 },
     /// A message linked by its permalink: who wrote it (user id), in which channel, and its first line.
-    Quote { user: String, channel: String, text: String },
+    Quote { user: String, channel: String, text: String, bot: BotProps },
 }
 
 /// Plain text from a third party: one line, no control or invisible characters, at most `max` characters.
@@ -90,7 +91,7 @@ fn one(e: &Value, images: Option<&Value>) -> Option<Embed> {
             if text.is_empty() || api::safe_id(&user).is_err() {
                 return None;
             }
-            Some(Embed::Quote { user, channel: plain(s(data, "channel_display_name"), 60), text })
+            Some(Embed::Quote { user, channel: plain(s(data, "channel_display_name"), 60), text, bot: BotProps::from_json(&post["props"]) })
         }
         _ => None, // "link" (nothing to show) and "message_attachment" (not carried in metadata) are not drawn
     }
@@ -121,7 +122,20 @@ pub fn proxy_urls(base: &str, target: &str) -> Vec<String> {
 
 /// The address behind a picture-map key made by `key`.
 pub fn target_of(key: &str) -> Option<&str> {
-    key.strip_prefix(KEY_PREFIX)
+    key.strip_prefix(KEY_PREFIX).or_else(|| key.strip_prefix(ICON_PREFIX))
+}
+
+/// Keys of webhook pictures: apart from link pictures of the same address, as they are decoded small.
+const ICON_PREFIX: &str = "icon:";
+const DIRECT_ICON_PREFIX: &str = "direct-icon:";
+
+fn is_icon_key(key: &str) -> bool {
+    key.starts_with(ICON_PREFIX) || key.starts_with(DIRECT_ICON_PREFIX)
+}
+
+/// Decode what a link or webhook picture's address answered, at the size its key is for.
+pub fn decode_for(key: &str, bytes: &[u8]) -> Result<crate::media::Rgba, String> {
+    crate::media::decode(bytes, if is_icon_key(key) { &crate::media::ICON } else { &crate::media::PICTURE })
 }
 
 fn key(url: &str) -> String {
@@ -192,12 +206,17 @@ pub fn draw(ui: &mut egui::Ui, p: &Post, v: &PostView) {
                 ui.label(RichText::new(clean_to(url, 90)).size(11.5).color(pal().faint));
                 picture(ui, v, url, *w, *h);
             }
-            Embed::Quote { user, channel, text } => {
+            Embed::Quote { user, channel, text, bot } => {
                 frame().show(ui, |ui| {
                     ui.set_max_width(width - 20.0);
-                    let who = v.names.get(user).map_or_else(|| "Someone".to_string(), |n| clean_name(n));
+                    let who = bot.name(v.caps).map_or_else(|| v.names.get(user).map_or_else(|| "Someone".to_string(), |n| clean_name(n)), str::to_string);
                     let place = if channel.is_empty() { String::new() } else { format!(" in {channel}") };
-                    ui.label(RichText::new(format!("{who}{place}")).size(11.0).color(pal().faint));
+                    ui.horizontal_wrapped(|ui| {
+                        if bot.bot {
+                            crate::botpost::tag(ui);
+                        }
+                        ui.label(RichText::new(format!("{who}{place}")).size(11.0).color(pal().faint));
+                    });
                     ui.label(RichText::new(text).size(12.5).color(pal().body));
                 });
             }
@@ -214,7 +233,7 @@ pub const DIRECT_PREFIX: &str = "direct:";
 
 /// The address behind a picture-map key made by `direct_key`.
 pub fn direct_target(key: &str) -> Option<&str> {
-    key.strip_prefix(DIRECT_PREFIX)
+    key.strip_prefix(DIRECT_PREFIX).or_else(|| key.strip_prefix(DIRECT_ICON_PREFIX))
 }
 
 fn direct_key(url: &str) -> String {
@@ -495,30 +514,38 @@ fn picture(ui: &mut egui::Ui, v: &PostView, url: &str, w: i64, h: i64) {
 /// The plan for a webhook's override picture, which loads by itself: through the server's proxy ONLY when it has one (a failure never
 /// falls back to the other site), else directly under the same rules as link pictures.
 fn icon_plan(url: &str, proxy: Option<Pic>, direct: Option<Pic>, no_proxy: bool, auto_direct: bool) -> Plan {
-    match no_proxy {
+    let plan = match no_proxy {
         true => plan_no_proxy(url, direct, false, auto_direct, false),
         false => plan(url, proxy, None, true, false, false),
+    };
+    // the same plan under the icon keys
+    let own = |k: String| match direct_target(&k) {
+        Some(u) => format!("{DIRECT_ICON_PREFIX}{u}"),
+        None => format!("{ICON_PREFIX}{url}"),
+    };
+    match plan {
+        Plan::Show(k) => Plan::Show(own(k)),
+        Plan::Wait(k) => Plan::Wait(own(k)),
+        Plan::Fetch(k) => Plan::Fetch(own(k)),
+        p => p,
     }
 }
 
-/// Draw a webhook's override picture, cropped square into `rect`. False: not (yet) there, the caller draws initials.
+/// Draw a webhook's override picture (decoded square) into `rect`. False: not (yet) there, the caller draws initials.
 pub fn icon(ui: &mut egui::Ui, v: &PostView, url: &str, rect: egui::Rect) -> bool {
     use std::sync::atomic::Ordering::Relaxed;
     if !ui.is_rect_visible(rect) {
         return false;
     }
     let no_proxy = NO_PROXY.load(Relaxed);
-    let plan = icon_plan(url, pic_of(v.files.get(&key(url))), pic_of(v.files.get(&direct_key(url))), no_proxy, DIRECT_AUTO.load(Relaxed));
+    let (proxied, direct) = (format!("{ICON_PREFIX}{url}"), format!("{DIRECT_ICON_PREFIX}{url}"));
+    let plan = icon_plan(url, pic_of(v.files.get(&proxied)), pic_of(v.files.get(&direct)), no_proxy, DIRECT_AUTO.load(Relaxed));
     // drawn, whatever its state (a failed one too): never evicted, and so never refetched, while on screen
-    v.seen_files.borrow_mut().push(if no_proxy { direct_key(url) } else { key(url) });
+    v.seen_files.borrow_mut().push(if no_proxy { direct } else { proxied });
     match plan {
         Plan::Show(k) => {
             let Some(PicState::Ready(t)) = v.files.get(&k) else { return false };
-            let size = t.resolution_vec2();
-            let side = size.x.min(size.y);
-            let half = egui::vec2(side / size.x.max(1.0), side / size.y.max(1.0)) / 2.0;
-            let uv = egui::Rect::from_min_max(egui::pos2(0.5, 0.5) - half, egui::pos2(0.5, 0.5) + half);
-            egui::Image::new((t.id(), size)).uv(uv).corner_radius(8).paint_at(ui, rect);
+            egui::Image::new((t.id(), t.resolution_vec2())).corner_radius(8).paint_at(ui, rect);
             true
         }
         Plan::Fetch(k) => {
@@ -566,9 +593,11 @@ mod tests {
     #[test]
     fn a_webhook_picture_never_goes_around_the_server_proxy() {
         let u = "https://img.example.com/i.png";
-        assert_eq!(icon_plan(u, None, None, false, true), Plan::Fetch(key(u)));
+        let (proxied, direct) = (format!("icon:{u}"), format!("direct-icon:{u}"));
+        assert_eq!(icon_plan(u, None, None, false, true), Plan::Fetch(proxied.clone()));
+        assert!(target_of(&proxied) == Some(u) && direct_target(&direct) == Some(u) && is_icon_key(&proxied) && is_icon_key(&direct) && !is_icon_key(&key(u)));
         assert_eq!(icon_plan(u, Some(Pic::Missing), None, false, true), Plan::ProxyFailed { can_direct: true }, "no direct load");
-        assert_eq!(icon_plan(u, None, None, true, true), Plan::Fetch(direct_key(u)));
+        assert_eq!(icon_plan(u, None, None, true, true), Plan::Fetch(direct));
         assert_eq!(icon_plan(u, None, None, true, false), Plan::AskDirect, "the setting is honoured");
         assert_eq!(icon_plan("https://127.0.0.1/i.png", None, None, true, true), Plan::ProxyFailed { can_direct: false });
     }
@@ -617,7 +646,10 @@ mod tests {
     #[test]
     fn a_permalink_becomes_a_quote_with_its_first_line() {
         let m = json!({"embeds":[{"type":"permalink","data":{"channel_display_name":"Town Square","post":{"user_id":"abc123","message":"\n  first line\nsecond"}}}]});
-        assert_eq!(parse(&m), [Embed::Quote { user: "abc123".into(), channel: "Town Square".into(), text: "first line".into() }]);
+        assert_eq!(parse(&m), [Embed::Quote { user: "abc123".into(), channel: "Town Square".into(), text: "first line".into(), bot: Default::default() }]);
+        let mut hook = m.clone();
+        hook["embeds"][0]["data"]["post"]["props"] = serde_json::json!({"from_webhook": "true"});
+        assert!(matches!(&parse(&hook)[..], [Embed::Quote { bot, .. }] if bot.bot));
         let mut burn = m.clone();
         burn["embeds"][0]["data"]["post"]["type"] = serde_json::json!("burn_on_read");
         assert!(parse(&burn).is_empty(), "a burn-on-read message is never quoted");
