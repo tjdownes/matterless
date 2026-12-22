@@ -4,8 +4,10 @@
 //! Emoji names. Mattermost's own names come from the emoji-datasource list (`assets/emoji-names.tsv`, generated from iamcal/emoji-data,
 //! MIT, see `assets/emoji-data-LICENSE.txt`); those are what is shown, searched and sent. The `emojis` crate adds the Unicode names
 //! and the GitHub-style shortcodes (`:rofl:`) as extra spellings, so both kinds of name are understood when reading.
-//! Skin-tone variants are left out (Mattermost writes them as `:+1::skin-tone-2:`, which is not supported yet).
+//! Skin-tone variants are named `<name>_<tone>_skin_tone` as on the server. They are readable by name but not listed or searched;
+//! `toned` gives the variant of a listed emoji. Mixed-tone couples are not offered.
 
+use emojis::SkinTone;
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
@@ -17,6 +19,12 @@ const DATA: &str = include_str!("../assets/emoji-names.tsv");
 /// Other spellings Mattermost accepts that are in none of the lists.
 const ALIASES: [(&str, &str); 6] = [("simple_smile", "slightly_smiling_face"), ("face_palm", "facepalm"), ("man-facepalming", "man_facepalming"), ("woman-facepalming", "woman_facepalming"), ("man-shrugging", "man_shrugging"), ("woman-shrugging", "woman_shrugging")];
 
+/// The five tones, lightest first: (name suffix on the server, the crate's tone).
+const TONES: [(&str, SkinTone); 5] = [("_light_skin_tone", SkinTone::Light), ("_medium_light_skin_tone", SkinTone::MediumLight), ("_medium_skin_tone", SkinTone::Medium), ("_medium_dark_skin_tone", SkinTone::MediumDark), ("_dark_skin_tone", SkinTone::Dark)];
+
+/// Emoji that can be toned but have no single-tone name on the server (checked against its `emoji_data.go`): not offered toned.
+const NO_TONES: &str = "ballet_dancer couple_with_heart couplekiss dancers hand_with_index_finger_and_thumb_crossed handshake heart_hands index_pointing_at_the_viewer leftwards_hand leftwards_pushing_hand man-heart-man man-kiss-man man-wrestling man_in_manual_wheelchair_facing_right man_in_motorized_wheelchair_facing_right man_kneeling_facing_right man_running_facing_right man_walking_facing_right man_with_beard man_with_white_cane_facing_right men-with-bunny-ears-partying palm_down_hand palm_up_hand people_holding_hands person_in_manual_wheelchair_facing_right person_in_motorized_wheelchair_facing_right person_kneeling_facing_right person_running_facing_right person_walking_facing_right person_with_crown person_with_white_cane_facing_right pregnant_man pregnant_person rightwards_hand rightwards_pushing_hand woman-heart-man woman-heart-woman woman-kiss-man woman-kiss-woman woman-wrestling woman_in_manual_wheelchair_facing_right woman_in_motorized_wheelchair_facing_right woman_kneeling_facing_right woman_running_facing_right woman_walking_facing_right woman_with_beard woman_with_white_cane_facing_right women-with-bunny-ears-partying wrestlers";
+
 pub struct Emoji {
     pub glyph: String,
     /// The name to send (Mattermost's first name for it).
@@ -27,6 +35,8 @@ pub struct Emoji {
     own: usize,
     /// Index into `GROUPS` (the picker's categories).
     pub group: usize,
+    /// Where the five toned variants are in the table (itself where the server has no name for one); None: no tones.
+    tones: Option<[usize; 5]>,
 }
 
 /// The picker's categories: title and a tab icon.
@@ -58,6 +68,12 @@ pub fn in_group(g: usize) -> &'static [&'static Emoji] {
     })
     .get(g)
     .map_or(&[], Vec::as_slice)
+}
+
+/// `e` in my skin tone (1 lightest to 5 darkest); `e` itself for 0, anything else, or an emoji without tones.
+pub fn toned(e: &'static Emoji, tone: u8) -> &'static Emoji {
+    let i = usize::from(tone).checked_sub(1).and_then(|t| e.tones.and_then(|v| v.get(t).copied()));
+    i.map_or(e, |i| &table().all[i])
 }
 
 /// `Rolling on the floor laughing` -> `rolling_on_the_floor_laughing`: lower case, words joined with `_`, punctuation dropped.
@@ -100,7 +116,8 @@ fn table() -> &'static Table {
             }
         }
         let mut all: Vec<Emoji> = Vec::new();
-        for e in emojis::iter().filter(|e| e.skin_tone().is_none()) {
+        let mut toneable: Vec<(usize, &'static emojis::Emoji)> = Vec::new();
+        for e in emojis::iter() {
             let mut names = datasource.remove(&key(e.as_str())).map(|(_, n)| n).unwrap_or_default();
             let known = !names.is_empty();
             let own = names.len();
@@ -120,13 +137,28 @@ fn table() -> &'static Table {
             let own = kept;
             let send = if known { names[0].clone() } else { e.shortcode().map_or_else(|| norm(e.name()), str::to_string) };
             if good_name(&send) {
-                all.push(Emoji { glyph: e.as_str().to_string(), send, names, own, group: group_index(e.group()) });
+                if own > 0 && e.skin_tone().is_some() && !NO_TONES.split(' ').any(|n| n == send) {
+                    toneable.push((all.len(), e));
+                }
+                all.push(Emoji { glyph: e.as_str().to_string(), send, names, own, group: group_index(e.group()), tones: None });
             }
         }
         // anything the list has that the crate lacks (newer versions, odd ones)
         for (_, (glyph, names)) in datasource {
             let own = names.len();
-            all.push(Emoji { send: names[0].clone(), glyph, names, own, group: 7 });
+            all.push(Emoji { send: names[0].clone(), glyph, names, own, group: 7, tones: None });
+        }
+        for (base, e) in toneable {
+            let mut at = [base; 5];
+            for (slot, (suffix, tone)) in at.iter_mut().zip(TONES) {
+                let Some(v) = e.with_skin_tone(tone) else { continue };
+                let names: Vec<String> = all[base].names.iter().map(|n| format!("{n}{suffix}")).filter(|n| good_name(n)).collect();
+                let Some(send) = names.first().cloned() else { continue }; // longer than the server takes
+                let group = all[base].group;
+                *slot = all.len();
+                all.push(Emoji { glyph: v.as_str().to_string(), send, names, own: 0, group, tones: None });
+            }
+            all[base].tones = Some(at);
         }
         let mut by_name: HashMap<String, usize> = HashMap::new();
         // Mattermost's first names, then its other names, then the extra spellings: an extra spelling never beats a Mattermost name
@@ -248,6 +280,27 @@ mod tests {
         assert!(seen.len() > 1700, "{}", seen.len());
         assert!(in_group(99).is_empty());
         assert!(in_group(0).iter().any(|e| e.glyph == "🤣"));
+    }
+
+    #[test]
+    fn skin_tones_use_the_servers_names() {
+        let up = lookup("+1").unwrap();
+        assert_eq!((toned(up, 3).glyph.as_str(), toned(up, 3).send.as_str()), ("👍🏽", "+1_medium_skin_tone"));
+        assert_eq!(lookup("thumbsup_dark_skin_tone").map(|e| e.glyph.as_str()), Some("👍🏿"));
+        assert_eq!(lookup("woman_health_worker_light_skin_tone").map(|e| e.glyph.as_str()), Some("👩🏻\u{200D}⚕️"));
+        for (e, t) in [(up, 0), (up, 6), (lookup("smile").unwrap(), 2), (toned(up, 1), 5)] {
+            assert_eq!(toned(e, t).send, e.send);
+        }
+        assert_eq!(up.group, 1); // toneable emoji are listed with their category
+        let hands = lookup("handshake").unwrap();
+        assert_eq!(toned(hands, 2).send, "handshake"); // no name on the server
+        for e in &table().all {
+            for t in 1..=5 {
+                let v = toned(e, t);
+                assert!(good_name(&v.send), "{}", v.send);
+                assert_eq!(lookup(&v.send).map(|x| x.glyph.as_str()), Some(v.glyph.as_str()), "{}", v.send);
+            }
+        }
     }
 
     #[test]

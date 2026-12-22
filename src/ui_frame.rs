@@ -49,6 +49,8 @@ pub(crate) struct FrameActs {
     pub th_word: Option<Word>,
     pub th_id: Option<egui::Id>,
     pub th_focus: bool,
+    /// I typed in the reply box: (channel, thread root).
+    pub thread_typing: Option<(String, String)>,
     pub thread_pick: Option<(String, String)>,
     pub retry: Vec<u64>,
     /// The emoji button of a box was pressed (true: the thread box).
@@ -116,7 +118,7 @@ impl App {
 
     /// The window-wide keys (settings, search, jump, channel and team stepping), taken only while no modal window has the keyboard.
     pub(crate) fn shortcuts(&mut self, ui: &mut egui::Ui) {
-        let other_modal = self.pickers > 0 || self.link_ask.is_some() || self.picker.is_some() || self.viewer.is_some() || self.confirm_delete.is_some() || self.chan_modal() || self.player.is_some() || self.yt.is_some() || self.pins_modal() || self.files_modal() || self.threads_modal() || self.profile_modal() || self.notif_modal() || self.settings_modal() || self.admin_modal();
+        let other_modal = self.pickers > 0 || self.link_ask.is_some() || self.picker.is_some() || self.viewer.is_some() || self.confirm_post.is_some() || self.history.open.is_some() || self.chan_modal() || self.player.is_some() || self.yt.is_some() || self.pins_modal() || self.files_modal() || self.threads_modal() || self.profile_modal() || self.notif_modal() || self.settings_modal() || self.admin_modal();
         if (self.settings_modal() || (!other_modal && self.switcher.is_none() && self.search.is_none())) && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Comma)) {
             self.settings_open = if self.settings_open.is_some() { None } else { Some(settings::Tab::default()) };
         }

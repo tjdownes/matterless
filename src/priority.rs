@@ -94,7 +94,7 @@ impl Prio {
     }
 }
 
-/// What the server offers (from `GET /config/client?format=old`; every switch is a string "true"/"false" there). Off when unreadable.
+/// What the server offers and asks for (from `GET /config/client?format=old`; every switch is a string "true"/"false" there). Off when unreadable.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Caps {
     pub priority: bool,
@@ -103,6 +103,8 @@ pub struct Caps {
     pub interval_min: u32,
     pub burn: bool,
     pub burn_secs: u32,
+    /// Ask before @all, @channel or @here in a big channel.
+    pub confirm_mentions: bool,
 }
 
 impl Caps {
@@ -120,6 +122,7 @@ impl Caps {
             interval_min: num("PersistentNotificationIntervalMinutes").clamp(1, 1440),
             burn: on("EnableBurnOnRead") && on("FeatureFlagBurnOnRead"),
             burn_secs: num("BurnOnReadDurationSeconds"),
+            confirm_mentions: on("EnableConfirmNotificationsToChannel"),
         }
     }
 }
@@ -212,16 +215,24 @@ pub fn add_recipients(list: &mut Vec<String>, new: &[String]) {
 }
 
 /// `props.expire_at` (when an unopened burn-on-read post is deleted for everyone) and `props.read_duration` (how long a reader has, per
-/// post), both milliseconds, 0 when absent or odd.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct BurnProps {
+/// post), both milliseconds, 0 when absent or odd. `about`: the people a join/leave notice concerns (well-formed usernames only).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PostProps {
     pub expire_at: i64,
     pub read_ms: i64,
+    pub about: Vec<String>,
+    /// The old and new value of a header or purpose change.
+    pub old: String,
+    pub new: String,
 }
 
-impl BurnProps {
-    pub fn from_json(props: &Value) -> BurnProps {
-        BurnProps { expire_at: clamp_ms(props["expire_at"].as_i64().unwrap_or(0)), read_ms: props["read_duration"].as_i64().unwrap_or(0).clamp(0, MAX_READ_MS) }
+impl PostProps {
+    pub fn from_json(props: &Value) -> PostProps {
+        let username = |s: &&str| !s.is_empty() && s.len() <= 64 && s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'));
+        let about = ["username", "addedUsername", "removedUsername"].iter().filter_map(|k| props[*k].as_str()).filter(username).map(String::from).collect();
+        let text = |a: &str, b: &str| props[a].as_str().or_else(|| props[b].as_str()).unwrap_or("").chars().take(600).collect();
+        let (old, new) = (text("old_header", "old_purpose"), text("new_header", "new_purpose"));
+        PostProps { old, new, expire_at: clamp_ms(props["expire_at"].as_i64().unwrap_or(0)), read_ms: props["read_duration"].as_i64().unwrap_or(0).clamp(0, MAX_READ_MS), about }
     }
 }
 
@@ -264,7 +275,7 @@ impl AuthorView {
         let of = members.filter(|m| *m >= 2).map(|m| usize::try_from(m - 1).unwrap_or(0).max(read));
         let left = skew.and_then(|k| {
             let now = wall_ms.saturating_add(k);
-            let (all, at) = if p.metadata.expire_at > 0 { (true, p.metadata.expire_at) } else { (false, p.burn.expire_at) };
+            let (all, at) = if p.metadata.expire_at > 0 { (true, p.metadata.expire_at) } else { (false, p.props.expire_at) };
             let ms = clamp_ms(at) - now;
             (at > 0 && ms > 0).then_some(if all { Left::Everyone(ms) } else { Left::Unread(ms) })
         });
@@ -627,7 +638,7 @@ mod tests {
     fn server_capabilities_are_read_from_the_string_switches() {
         let v = json!({"PostPriority": "true", "PostAcknowledgements": "true", "AllowPersistentNotifications": "false", "PersistentNotificationIntervalMinutes": "5",
             "EnableBurnOnRead": "true", "FeatureFlagBurnOnRead": "true", "BurnOnReadDurationSeconds": "600"});
-        assert_eq!(Caps::parse(&v), Caps { priority: true, ack: true, persistent: false, interval_min: 5, burn: true, burn_secs: 600 });
+        assert_eq!(Caps::parse(&v), Caps { priority: true, ack: true, persistent: false, interval_min: 5, burn: true, burn_secs: 600, ..Default::default() });
         assert_eq!(Caps::parse(&json!({})), Caps { interval_min: 1, ..Default::default() }); // nothing offered
         let off = Caps::parse(&json!({"PostPriority": "false", "PostAcknowledgements": "true", "EnableBurnOnRead": "true"}));
         assert!(!off.priority && !off.ack && !off.burn, "acknowledgements need priority; burn-on-read needs its flag too");
@@ -821,13 +832,13 @@ mod tests {
 
     #[test]
     fn props_numbers_are_clamped() {
-        let b = BurnProps::from_json(&json!({"expire_at": i64::MAX, "read_duration": -5}));
-        assert_eq!(b, BurnProps { expire_at: MAX_TIME_MS, read_ms: 0 });
-        assert_eq!(BurnProps::from_json(&json!({"expire_at": -9, "read_duration": i64::MAX})), BurnProps { expire_at: 0, read_ms: MAX_READ_MS });
-        assert_eq!(BurnProps::from_json(&json!({"expire_at": "soon", "read_duration": 1.5})), BurnProps::default());
-        assert_eq!(BurnProps::from_json(&json!(7)), BurnProps::default());
+        let b = PostProps::from_json(&json!({"expire_at": i64::MAX, "read_duration": -5}));
+        assert_eq!(b, PostProps { expire_at: MAX_TIME_MS, read_ms: 0, ..Default::default() });
+        assert_eq!(PostProps::from_json(&json!({"expire_at": -9, "read_duration": i64::MAX})), PostProps { expire_at: 0, read_ms: MAX_READ_MS, ..Default::default() });
+        assert_eq!(PostProps::from_json(&json!({"expire_at": "soon", "read_duration": 1.5})), PostProps::default());
+        assert_eq!(PostProps::from_json(&json!(7)), PostProps::default());
         let p = author_post(json!({"props": {"expire_at": 5000, "read_duration": 60000}, "metadata": {"recipients": ["a", 3, "b"]}}));
-        assert_eq!((p.burn, p.metadata.recipients), (BurnProps { expire_at: 5000, read_ms: 60000 }, vec!["a".to_string(), "b".into()]));
+        assert_eq!((p.props, p.metadata.recipients), (PostProps { expire_at: 5000, read_ms: 60000, ..Default::default() }, vec!["a".to_string(), "b".into()]));
     }
 
     #[test]

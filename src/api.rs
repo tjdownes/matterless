@@ -308,18 +308,27 @@ pub struct Post {
     pub kind: String,
     #[serde(default, deserialize_with = "lenient_metadata")]
     pub metadata: Metadata,
-    /// Burn-on-read numbers in `props` (the unread deadline and the reading time of this post); anything odd reads as absent.
-    #[serde(default, rename = "props", deserialize_with = "burn_props")]
-    pub burn: crate::priority::BurnProps,
+    /// What the app reads from `props` (burn-on-read numbers, who a join/leave notice is about); anything odd reads as absent.
+    #[serde(default, deserialize_with = "post_props")]
+    pub props: crate::priority::PostProps,
 }
 
-fn burn_props<'de, D: serde::Deserializer<'de>>(d: D) -> Result<crate::priority::BurnProps, D::Error> {
-    Ok(crate::priority::BurnProps::from_json(&Value::deserialize(d)?))
+fn post_props<'de, D: serde::Deserializer<'de>>(d: D) -> Result<crate::priority::PostProps, D::Error> {
+    Ok(crate::priority::PostProps::from_json(&Value::deserialize(d)?))
 }
 
 impl Post {
+    /// A notice drawn as one line. An automatic reply is not one: it is a person's message.
     pub fn is_system(&self) -> bool {
-        self.kind.starts_with("system_")
+        self.kind.starts_with("system_") && self.kind != "system_auto_responder"
+    }
+
+    /// A join, leave, add or remove notice: the types the "join and leave messages" preference hides.
+    pub fn is_join_leave(&self) -> bool {
+        matches!(
+            self.kind.strip_prefix("system_"),
+            Some("join_leave" | "join_channel" | "leave_channel" | "add_remove" | "add_to_channel" | "remove_from_channel" | "join_team" | "leave_team" | "add_to_team" | "remove_from_team")
+        )
     }
 }
 
@@ -625,9 +634,9 @@ impl Client {
         self.call("POST", "/commands/execute", Some(body))
     }
 
-    /// Tell the server I am typing in a channel (best effort; the caller ignores failure).
-    pub fn typing(&self, channel: &str) -> R<()> {
-        let _: Value = self.post("/users/me/typing", json!({"channel_id": channel, "parent_id": ""}))?;
+    /// Tell the server I am typing in a channel, or (`root` not empty) in a thread of it (best effort; the caller ignores failure).
+    pub fn typing(&self, channel: &str, root: &str) -> R<()> {
+        let _: Value = self.post("/users/me/typing", json!({"channel_id": channel, "parent_id": root}))?;
         Ok(())
     }
 
@@ -1267,7 +1276,7 @@ pub enum WsEvent {
     Status(String, String, Option<i64>),
     /// A user object with `props` arrived (`user_updated`): the user's id and custom status.
     UserProps(String, Option<crate::custom_status::CustomStatus>),
-    /// Someone is typing in a channel: (channel id, user id). Typing in a thread (reply box) is ignored.
+    /// Someone is typing: (`typing_scope` of the channel and thread, user id).
     Typing(String, String),
     /// My read mark of a channel moved back ("mark as unread", here or on another device): the channel and where it stands now.
     Unread(String, UnreadAt),
@@ -1393,17 +1402,23 @@ pub fn ws_loop(c: Client, stop: Arc<AtomicBool>, mut on: impl FnMut(WsEvent)) {
 const PREFS_LIVE_MAX: usize = 100;
 
 /// `preferences_changed` and `preferences_deleted` carry a JSON list in `data.preferences`, `preference_changed` one object in `data.preference`
-/// (both as strings). Only the sidebar's preferences are kept; anything else (or an unreadable value) is ignored.
+/// (both as strings). Only the sidebar's and the emoji skin tone's preferences are kept; anything else (or an unreadable value) is ignored.
 fn prefs_event(v: &Value) -> Option<WsEvent> {
     let one = v["event"] == "preference_changed";
     let text = v["data"][if one { "preference" } else { "preferences" }].as_str()?;
     let parsed: Value = serde_json::from_str(text).ok()?;
     let items = if one { vec![parsed] } else { parsed.as_array()?.iter().take(PREFS_LIVE_MAX).cloned().collect() };
-    let keep: Vec<Value> = items.into_iter().filter(|p| matches!(p["category"].as_str(), Some("direct_channel_show" | "group_channel_show" | "sidebar_settings"))).collect();
+    let keep: Vec<Value> = items.into_iter().filter(|p| matches!(p["category"].as_str(), Some("direct_channel_show" | "group_channel_show" | "sidebar_settings" | "emoji"))).collect();
     (!keep.is_empty()).then(|| WsEvent::Prefs(keep, v["event"] == "preferences_deleted"))
 }
 
 /// `post_edited` / `post_deleted` events: `data.post` is the whole post as a JSON string. Anything else (or an unreadable post) is ignored.
+/// The key of a "who is typing" line: the channel, or the channel and thread root. Both, because the sender chooses `parent_id`: it must
+/// never show under another channel or that channel's thread.
+pub fn typing_scope(channel: &str, root: &str) -> String {
+    if root.is_empty() { channel.to_string() } else { format!("{channel}/{root}") }
+}
+
 fn post_change_event(v: &Value) -> Option<WsEvent> {
     if matches!(v["event"].as_str(), Some("channel_updated" | "channel_converted" | "channel_restored")) {
         return Some(WsEvent::ChannelChanged);
@@ -1451,8 +1466,8 @@ fn post_change_event(v: &Value) -> Option<WsEvent> {
     }
     if v["event"] == "typing" {
         let (user, channel) = (v["data"]["user_id"].as_str()?, v["broadcast"]["channel_id"].as_str()?);
-        let in_thread = v["data"]["parent_id"].as_str().is_some_and(|p| !p.is_empty());
-        return (!in_thread && safe_id(user).is_ok() && safe_id(channel).is_ok()).then(|| WsEvent::Typing(channel.to_string(), user.to_string()));
+        let root = v["data"]["parent_id"].as_str().unwrap_or("");
+        return (safe_id(user).is_ok() && safe_id(channel).is_ok() && (root.is_empty() || safe_id(root).is_ok())).then(|| WsEvent::Typing(typing_scope(channel, root), user.to_string()));
     }
     if v["event"] == "open_dialog" {
         return Some(WsEvent::Dialog);
@@ -1879,6 +1894,8 @@ mod tests {
             _ => panic!("changed"),
         }
         assert!(matches!(super::post_change_event(&ev("preferences_deleted", "preferences", list.into())), Some(super::WsEvent::Prefs(_, true))));
+        let tone = r#"{"category":"emoji","name":"emoji_skintone","value":"1F3FB"}"#;
+        assert!(matches!(super::post_change_event(&ev("preference_changed", "preference", tone.into())), Some(super::WsEvent::Prefs(l, false)) if l.len() == 1));
         let one = r#"{"category":"sidebar_settings","name":"limit_visible_dms_gms","value":"40"}"#;
         assert!(matches!(super::post_change_event(&ev("preference_changed", "preference", one.into())), Some(super::WsEvent::Prefs(l, false)) if l.len() == 1));
         assert!(super::post_change_event(&ev("preferences_changed", "preferences", r#"[{"category":"theme"}]"#.into())).is_none());
@@ -1920,7 +1937,11 @@ mod tests {
         }
         assert!(matches!(super::post_change_event(&serde_json::from_str(r#"{"event":"open_dialog","data":{"dialog":"{}"}}"#).unwrap()), Some(super::WsEvent::Dialog)));
         assert!(super::post_change_event(&serde_json::from_str(r#"{"event":"post_unread","data":{},"broadcast":{"channel_id":"../x"}}"#).unwrap()).is_none());
-        for not_typing in [r#"{"event":"typing","data":{"user_id":"u1","parent_id":"root"},"broadcast":{"channel_id":"c1"}}"#, r#"{"event":"typing","data":{"user_id":"u1"},"broadcast":{}}"#, r#"{"event":"typing","data":{"user_id":"../x"},"broadcast":{"channel_id":"c1"}}"#] {
+        match super::post_change_event(&serde_json::from_str(r#"{"event":"typing","data":{"user_id":"u1","parent_id":"root1"},"broadcast":{"channel_id":"c1"}}"#).unwrap()) {
+            Some(super::WsEvent::Typing(c, u)) => assert_eq!((c.as_str(), u.as_str()), ("c1/root1", "u1")),
+            _ => panic!("a reply box must be keyed by its thread"),
+        }
+        for not_typing in [r#"{"event":"typing","data":{"user_id":"u1","parent_id":"../x"},"broadcast":{"channel_id":"c1"}}"#, r#"{"event":"typing","data":{"user_id":"u1"},"broadcast":{}}"#, r#"{"event":"typing","data":{"user_id":"../x"},"broadcast":{"channel_id":"c1"}}"#] {
             assert!(super::post_change_event(&serde_json::from_str(not_typing).unwrap()).is_none(), "{not_typing}");
         }
         for e in ["thread_updated", "thread_follow_changed", "thread_read_changed"] {
