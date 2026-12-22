@@ -379,6 +379,17 @@ fn search_note(shown: usize, cut: bool, status: Status) -> String {
 /// Column widths as shares of the table: user, email, role, last activity, status.
 const COLS: [f32; 5] = [0.24, 0.29, 0.15, 0.16, 0.16];
 
+/// Rows and "is there a next page" from a server-paged answer: `{<key>, total_count}` or a bare array (a full page then means maybe more).
+pub(super) fn page_of<T>(v: &Value, key: &str, page: u32, per: usize, f: impl Fn(&Value) -> Option<T>) -> (Vec<T>, bool) {
+    let list = if v.is_array() { v } else { &v[key] };
+    let rows = list.as_array().into_iter().flatten().filter_map(f).take(per).collect();
+    let more = match v["total_count"].as_u64() {
+        Some(total) => (page as u64 + 1) * (per as u64) < total,
+        None => list.as_array().is_some_and(|a| a.len() >= per),
+    };
+    (rows, more)
+}
+
 /// What a table row shows: its cells, whether it is dimmed (archived, deactivated), the hover text and the screen-reader label.
 pub(super) struct Line {
     pub cells: Vec<String>,
