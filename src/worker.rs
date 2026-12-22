@@ -765,6 +765,13 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
         Cmd::Profile(id) => {
             bg(c, out, fail!(id; |e| Evt::Profile { result: Err(e), id }), move |c, out| out.send(Evt::Profile { result: c.user(&id).map_err(|e| e.to_string()), id }));
         }
+        Cmd::ProfileSeen(id) => {
+            bg(c, out, Fail::Silent, move |c, out| {
+                if let Ok(at) = c.last_activity(&id) {
+                    out.send(Evt::ProfileSeen { id, at });
+                }
+            });
+        }
         Cmd::Direct(id) => {
             bg(c, out, fail!(id; |e| Evt::ProfileDmFailed { id, error: e }), move |c, out| match c.direct(&id) {
                 Ok(ch) => out.send(Evt::Dm(ch)),

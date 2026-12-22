@@ -3,9 +3,10 @@
 all-features = false
 
 [advisories]
-# The 5 known advisories are all "unmaintained" notices with no fix; see docs/audits/2026-12-21-security-audit-2.md. A new advisory fails the check.
+# The 6 known advisories are all "unmaintained" notices with no fix; see docs/audits/2026-12-21-security-audit-2.md. A new advisory fails the check.
 ignore = [
     { id = "RUSTSEC-2026-0543", reason = "chrono is unmaintained; no vulnerability. Used all over for local time zones and date maths (custom status, search dates), so replacing it is a project of its own." },
+    { id = "RUSTSEC-2026-0555", reason = "chrono-tz is unmaintained; no vulnerability. Only the time zone database lookup for the profile card's local time; zone names are length-capped and parsed before use." },
     { id = "RUSTSEC-2026-0192", reason = "ttf-parser is unmaintained; pulled in by egui's text stack, fonts are the bundled ones." },
     { id = "RUSTSEC-2026-0371", reason = "zbus_names is unmaintained; Linux D-Bus (keyring, notifications) only, not in the macOS binary." },
     { id = "RUSTSEC-2026-0370", reason = "zvariant is unmaintained; Linux D-Bus only, not in the macOS binary." },

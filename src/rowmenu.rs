@@ -30,6 +30,7 @@ pub enum Item {
     MoveTo,
     CopyLink,
     AddMembers,
+    Profile,
     Sep,
     Close,
     Leave,
@@ -55,6 +56,7 @@ pub fn items(f: &Facts) -> Vec<Item> {
     v.extend(f.move_to.then_some(Item::MoveTo));
     v.extend(f.link.then_some(Item::CopyLink));
     v.extend(channel.then_some(Item::AddMembers));
+    v.extend((f.kind == "D").then_some(Item::Profile));
     v.push(Item::Sep);
     if channel {
         v.extend((f.kind != "O" || f.name != "town-square").then_some(Item::Leave));
@@ -209,6 +211,8 @@ pub enum RowAct {
     Unread(String),
     CopyLink(String),
     AddMembers(String),
+    /// The card of the other person in a direct message (their user id).
+    Profile(String),
     Close(String),
     Leave { id: String, name: String, private: bool },
 }
@@ -331,6 +335,7 @@ impl App {
                 }
                 Item::CopyLink => ("Copy link", self.row_link(c).map(RowAct::CopyLink)),
                 Item::AddMembers => ("Add members…", Some(RowAct::AddMembers(id.clone()))),
+                Item::Profile => ("View profile", dm_other(&c.name, self.my_id()).map(|u| RowAct::Profile(u.to_string()))),
                 Item::Close => {
                     if ui.button(RichText::new("Close conversation").color(pal().error)).clicked() {
                         acts.row = Some(RowAct::Close(id.clone()));
@@ -402,6 +407,7 @@ impl App {
                 }
                 self.open_details();
             }
+            RowAct::Profile(user) => self.open_profile(user),
             RowAct::Close(id) => self.close_conversation(&id),
             RowAct::Leave { id, name, private } => self.ask_leave(id, name, private, false),
             RowAct::Read(_) => {}
@@ -576,6 +582,14 @@ mod tests {
         for kind in ["D", "G"] {
             let v = items(&facts(kind, "x"));
             assert!(v.contains(&Item::Close) && !v.contains(&Item::Leave) && !v.contains(&Item::AddMembers), "{kind}: {v:?}");
+        }
+    }
+
+    #[test]
+    fn only_a_direct_message_row_can_show_a_profile() {
+        assert!(items(&facts("D", "a__b")).contains(&Item::Profile));
+        for kind in ["G", "O", "P"] {
+            assert!(!items(&facts(kind, "x")).contains(&Item::Profile), "{kind}");
         }
     }
 

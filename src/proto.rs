@@ -124,6 +124,8 @@ pub(crate) enum Cmd {
     DmOpen { ids: Vec<String>, seq: u64 },
     /// A person's full profile for the card.
     Profile(String),
+    /// When this person was last active (for the profile card).
+    ProfileSeen(String),
     /// Open a direct message from the profile card (failures go to the card).
     Direct(String),
     /// Change my own profile (the body has only the changed fields).
@@ -316,6 +318,7 @@ pub(crate) enum Evt {
     /// A profile card's answer (user id, the user or the server's reason).
     Profile { id: String, result: Result<Me, String> },
     ProfileDmFailed { id: String, error: String },
+    ProfileSeen { id: String, at: i64 },
     /// My own profile save ended (the updated user or the server's reason).
     MyProfile(Result<Me, String>),
     CommandList(String, Vec<commands::Command>),
