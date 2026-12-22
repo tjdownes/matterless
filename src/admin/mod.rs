@@ -4,6 +4,7 @@
 //! The Admin console (spec 060): administer the server from the app, as the web System Console does.
 //! This is the shell: a fixed-size window like Settings, with a left menu of collapsible categories and one page on the right.
 //! The pages are filled in by their own beads; each placeholder says what will be there. Nothing here changes anything on the server.
+mod channels;
 mod confirm;
 mod pages;
 mod perms;
@@ -17,6 +18,7 @@ use eframe::egui::{self, RichText};
 pub use perms::{Access, role_names};
 use serde_json::json;
 
+pub use channels::{Ans as ChannelsAns, Req as ChannelsReq, fetch as fetch_channels};
 pub use confirm::{Answer, Confirm};
 pub use teams::{Ans as TeamsAns, Req as TeamsReq, fetch as fetch_teams};
 pub use users::{Ans as UsersAns, Req as UsersReq, fetch as fetch_users};
@@ -60,6 +62,8 @@ pub struct AdminState {
     users: users::UsersState,
     /// The Teams page: the same, dropped when the console closes.
     teams: teams::TeamsState,
+    /// The Channels page: the same.
+    channels: channels::ChannelsState,
 }
 
 impl AdminState {
@@ -104,6 +108,7 @@ impl App {
         if self.admin.open.is_none() {
             self.admin.users.reset();
             self.admin.teams.reset();
+            self.admin.channels.reset();
         }
     }
 
@@ -116,6 +121,12 @@ impl App {
     pub fn on_admin_teams(&mut self, epoch: u64, seq: u64, r: Result<TeamsAns, String>) {
         if epoch == self.admin.epoch {
             self.admin.teams.apply(seq, r);
+        }
+    }
+
+    pub fn on_admin_channels(&mut self, epoch: u64, seq: u64, r: Result<ChannelsAns, String>) {
+        if epoch == self.admin.epoch {
+            self.admin.channels.apply(seq, r);
         }
     }
 
@@ -146,6 +157,13 @@ impl App {
         self.open_admin();
         self.admin.open = Some("teams");
         self.admin.teams.demo();
+    }
+
+    /// Screenshot scene `adminchannels`: the Channels page with fixture rows.
+    pub fn demo_admin_channels(&mut self) {
+        self.open_admin();
+        self.admin.open = Some("channels");
+        self.admin.channels.demo();
     }
 
     pub fn open_admin(&mut self) {
@@ -179,8 +197,8 @@ impl App {
             return;
         };
         let (mut at, mut fold) = (page.id, self.settings.admin_fold);
-        let (twelve, mut ask, mut ask_teams) = (self.settings.is_12h(&self.lang), None, None);
-        let (users, teams) = (&mut self.admin.users, &mut self.admin.teams);
+        let (twelve, mut ask, mut ask_teams, mut ask_channels) = (self.settings.is_12h(&self.lang), None, None, None);
+        let (users, teams, channels) = (&mut self.admin.users, &mut self.admin.teams, &mut self.admin.channels);
         let (close, _) = settings::shell(ui, "admin", "Admin console", |ui, area| {
             settings::side_pane(ui, area, MENU_W, |ui| menu(ui, &visible, &mut at, &mut fold));
             let can_write = access.can_write(pages::find(at).unwrap_or(page));
@@ -189,6 +207,8 @@ impl App {
                     ask = users::view(ui, users, twelve);
                 } else if at == "teams" {
                     ask_teams = teams::view(ui, teams, twelve);
+                } else if at == "channels" {
+                    ask_channels = channels::view(ui, channels, twelve);
                 } else {
                     page_view(ui, pages::find(at).unwrap_or(page), can_write);
                 }
@@ -201,10 +221,14 @@ impl App {
         if let Some((seq, req)) = ask_teams {
             self.cmd(Cmd::AdminTeams { epoch: self.admin.epoch, seq, req });
         }
+        if let Some((seq, req)) = ask_channels {
+            self.cmd(Cmd::AdminChannels { epoch: self.admin.epoch, seq, req });
+        }
         if close {
             self.admin.confirm = None;
             self.admin.users.reset();
             self.admin.teams.reset();
+            self.admin.channels.reset();
         }
         if fold != self.settings.admin_fold {
             self.settings.admin_fold = fold;
