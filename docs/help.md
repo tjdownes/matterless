@@ -179,7 +179,7 @@ If a link shows an address but goes to another site (`[google.com](https://evil.
 
 ## Emoji names
 
-Emoji can be written as `:name:` using either the short GitHub-style name (`:rofl:`) or the full Unicode name that Mattermost uses (`:rolling_on_the_floor_laughing:`). Custom emoji of your server show as pictures in reaction chips and the picker, and as `:name:` text in messages. Choosing an emoji from a list sends Mattermost's own name for it. Skin-tone variants are not offered yet. A message made only of emoji (up to 27, nothing else, no attached file) is shown large, and server emoji in such a message show as pictures.
+Emoji can be written as `:name:` using either the short GitHub-style name (`:rofl:`) or the full Unicode name that Mattermost uses (`:rolling_on_the_floor_laughing:`). Custom emoji of your server show as pictures in reaction chips and the picker, and as `:name:` text in messages. Choosing an emoji from a list sends Mattermost's own name for it. At the bottom of the emoji picker you choose a **skin tone**: the emoji in the categories and search results that come in tones are then shown, inserted and sent in it (`:+1_medium_skin_tone:`). The choice is your account's (the same preference the web and mobile apps use), so it follows you between devices. Recently used emoji keep the tone you used them with. Emoji of two or more people that the server only names with two tones (couples, handshake) and some of the newest emoji have no tone; mixed tones are not offered. `:` autocomplete and the quick reactions offer the plain emoji unless you used a toned one. A message made only of emoji (up to 27, nothing else, no attached file) is shown large, and server emoji in such a message show as pictures.
 
 ## Earlier messages
 
@@ -441,7 +441,7 @@ Settings > Advanced > **Check for updates** switches the daily check off (it is 
 
 ## Not supported yet
 
-A native save-as dialog for received files (they go to Downloads), fetching a picture from a link in message text yourself (only the previews the server made for such links show, see Link previews), skin-tone emoji, custom emoji inside message text, a notification for messages that arrived while you were offline (they do raise the unread badge), working live updates behind a web proxy (normal requests honour it, the live connection does not yet), clicking a notification to open the channel on Windows and Linux, a tray icon or start at login, a time-zone setting, a custom status in lists and message headers, a date-and-time "clear after", multiple servers, channel roles, converting group messages to channels, and video on systems other than macOS. The plan is tracked in beads (`bd list`).
+A native save-as dialog for received files (they go to Downloads), fetching a picture from a link in message text yourself (only the previews the server made for such links show, see Link previews), custom emoji inside message text, a notification for messages that arrived while you were offline (they do raise the unread badge), working live updates behind a web proxy (normal requests honour it, the live connection does not yet), clicking a notification to open the channel on Windows and Linux, a tray icon or start at login, a time-zone setting, a custom status in lists and message headers, a date-and-time "clear after", multiple servers, channel roles, converting group messages to channels, and video on systems other than macOS. The plan is tracked in beads (`bd list`).
 
 ## Troubleshooting
 

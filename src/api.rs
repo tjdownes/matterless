@@ -1363,13 +1363,13 @@ pub fn ws_loop(c: Client, stop: Arc<AtomicBool>, mut on: impl FnMut(WsEvent)) {
 const PREFS_LIVE_MAX: usize = 100;
 
 /// `preferences_changed` and `preferences_deleted` carry a JSON list in `data.preferences`, `preference_changed` one object in `data.preference`
-/// (both as strings). Only the sidebar's preferences are kept; anything else (or an unreadable value) is ignored.
+/// (both as strings). Only the sidebar's and the emoji skin tone's preferences are kept; anything else (or an unreadable value) is ignored.
 fn prefs_event(v: &Value) -> Option<WsEvent> {
     let one = v["event"] == "preference_changed";
     let text = v["data"][if one { "preference" } else { "preferences" }].as_str()?;
     let parsed: Value = serde_json::from_str(text).ok()?;
     let items = if one { vec![parsed] } else { parsed.as_array()?.iter().take(PREFS_LIVE_MAX).cloned().collect() };
-    let keep: Vec<Value> = items.into_iter().filter(|p| matches!(p["category"].as_str(), Some("direct_channel_show" | "group_channel_show" | "sidebar_settings"))).collect();
+    let keep: Vec<Value> = items.into_iter().filter(|p| matches!(p["category"].as_str(), Some("direct_channel_show" | "group_channel_show" | "sidebar_settings" | "emoji"))).collect();
     (!keep.is_empty()).then(|| WsEvent::Prefs(keep, v["event"] == "preferences_deleted"))
 }
 
@@ -1805,6 +1805,8 @@ mod tests {
             _ => panic!("changed"),
         }
         assert!(matches!(super::post_change_event(&ev("preferences_deleted", "preferences", list.into())), Some(super::WsEvent::Prefs(_, true))));
+        let tone = r#"{"category":"emoji","name":"emoji_skintone","value":"1F3FB"}"#;
+        assert!(matches!(super::post_change_event(&ev("preference_changed", "preference", tone.into())), Some(super::WsEvent::Prefs(l, false)) if l.len() == 1));
         let one = r#"{"category":"sidebar_settings","name":"limit_visible_dms_gms","value":"40"}"#;
         assert!(matches!(super::post_change_event(&ev("preference_changed", "preference", one.into())), Some(super::WsEvent::Prefs(l, false)) if l.len() == 1));
         assert!(super::post_change_event(&ev("preferences_changed", "preferences", r#"[{"category":"theme"}]"#.into())).is_none());

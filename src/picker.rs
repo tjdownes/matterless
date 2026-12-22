@@ -11,11 +11,13 @@ const COLS: usize = 9;
 const CELL: f32 = 38.0;
 const ROW_H: f32 = 38.0;
 const RECENT_SHOWN: usize = COLS * 2;
+const TONE_NAMES: [&str; 6] = ["No", "Light", "Medium light", "Medium", "Medium dark", "Dark"];
 
 /// One line of the scrolling list.
 enum Row<'a> {
     Header(String),
-    Standard(&'a [&'static emoji::Emoji]),
+    /// Emoji and the skin tone to show them in (recently used ones keep the tone they were used with).
+    Standard(&'a [&'static emoji::Emoji], u8),
     Custom(Vec<&'a custom_emoji::Emoji>),
 }
 
@@ -29,6 +31,8 @@ impl App {
     pub fn show_picker(&mut self, ui: &mut egui::Ui) {
         let Some((post, mut query, mut needs_focus)) = self.picker.take() else { return };
         let mut chosen: Option<Pick> = None;
+        let tone = self.settings.skin_tone;
+        let mut new_tone = None;
         if needs_focus && self.custom.retry() {
             self.cmd(Cmd::CustomEmoji); // the list failed earlier: try again now that someone looks at it
         }
@@ -56,10 +60,10 @@ impl App {
                 let mut tabs: Vec<(&str, usize)> = Vec::new(); // (icon, first row)
                 let mut first_hit: Option<Pick> = None;
                 if searching {
-                    first_hit = hits.first().map(|e| Pick::Name(e.send.clone()));
+                    first_hit = hits.first().map(|e| Pick::Name(emoji::toned(e, tone).send.clone()));
                     if !hits.is_empty() {
                         rows.push(Row::Header("Results".into()));
-                        rows.extend(hits.chunks(COLS).map(Row::Standard));
+                        rows.extend(hits.chunks(COLS).map(|c| Row::Standard(c, tone)));
                     }
                     if first_hit.is_none() {
                         first_hit = found.first().map(|e| Pick::Name(e.name.clone()));
@@ -72,12 +76,12 @@ impl App {
                     if !recent.is_empty() {
                         tabs.push(("🕘", rows.len()));
                         rows.push(Row::Header("Frequently used".into()));
-                        rows.extend(recent.chunks(COLS).map(Row::Standard));
+                        rows.extend(recent.chunks(COLS).map(|c| Row::Standard(c, 0)));
                     }
                     for (g, (title, icon)) in emoji::GROUPS.iter().enumerate() {
                         tabs.push((icon, rows.len()));
                         rows.push(Row::Header((*title).into()));
-                        rows.extend(emoji::in_group(g).chunks(COLS).map(Row::Standard));
+                        rows.extend(emoji::in_group(g).chunks(COLS).map(|c| Row::Standard(c, tone)));
                     }
                     if !all.is_empty() || custom.error().is_some() || custom.loading() {
                         tabs.push(("★", rows.len()));
@@ -100,7 +104,7 @@ impl App {
                 }
                 ui.add_space(4.0);
 
-                let height = (ui.available_height() - 26.0).max(60.0); // what the dialog leaves (it is as high as the window allows)
+                let height = (ui.available_height() - 34.0).max(60.0); // what the dialog leaves (it is as high as the window allows)
                 let mut area = egui::ScrollArea::vertical().max_height(height).auto_shrink([false, false]);
                 // a different query is a different list: start it at the top (browsing and searching share one scroll position)
                 let qid = ui.make_persistent_id("picker-last-query");
@@ -128,9 +132,10 @@ impl App {
                                 let (rect, _) = ui.allocate_exact_size(vec2(width, ROW_H), Sense::hover());
                                 ui.painter().text(rect.left_center() + vec2(4.0, 6.0), Align2::LEFT_CENTER, t, FontId::proportional(12.0), pal().muted);
                             }
-                            Row::Standard(list) => {
+                            Row::Standard(list, tone) => {
                                 ui.horizontal(|ui| {
                                     for e in *list {
+                                        let e = emoji::toned(e, *tone);
                                         if cell(ui, |p, c| { p.text(c, Align2::CENTER_CENTER, e.glyph.as_str(), FontId::proportional(23.0), pal().text); }, &format!(":{}:", e.send)) {
                                             chosen = Some(Pick::Name(e.send.clone()));
                                         }
@@ -176,12 +181,28 @@ impl App {
                         r.request_focus(); // nothing to pick: keep typing
                     }
                 }
-                if !searching {
-                    ui.add_space(4.0);
-                    ui.label(crate::kit::caption("Scroll, use the tabs above, or type to search"));
-                }
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    ui.label(crate::kit::caption("Skin tone"));
+                    ui.add_space(8.0);
+                    let hand = emoji::lookup("hand");
+                    for (t, label) in (0u8..).zip(TONE_NAMES) {
+                        let glyph = hand.map_or("✋", |h| emoji::toned(h, t).glyph.as_str());
+                        let r = ui.add(egui::Button::new(RichText::new(glyph).size(17.0)).selected(t == tone).frame_when_inactive(t == tone));
+                        r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, t == tone, format!("{label} skin tone")));
+                        if r.on_hover_text(format!("{label} skin tone")).clicked() {
+                            new_tone = Some(t);
+                        }
+                    }
+                });
             });
         });
+        if let Some(t) = new_tone {
+            let old = self.settings;
+            self.settings.skin_tone = t;
+            self.write_prefs(serverprefs::diff(&old, &self.settings));
+            self.save_settings();
+        }
         match chosen {
             Some(Pick::Name(name)) => match post {
                 PickFor::Box { thread } => self.emoji_into_box(ui.ctx(), thread, &name),
