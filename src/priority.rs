@@ -108,6 +108,8 @@ pub struct Caps {
     pub override_icon: bool,
     /// Ask before @all, @channel or @here in a big channel.
     pub confirm_mentions: bool,
+    /// Public file links are switched on.
+    pub public_link: bool,
 }
 
 impl Caps {
@@ -128,6 +130,7 @@ impl Caps {
             override_name: on("EnablePostUsernameOverride"),
             override_icon: on("EnablePostIconOverride"),
             confirm_mentions: on("EnableConfirmNotificationsToChannel"),
+            public_link: on("EnablePublicLink"),
         }
     }
 }

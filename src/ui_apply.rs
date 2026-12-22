@@ -21,6 +21,9 @@ impl App {
             if let Some((id, name, open)) = a.file {
                 self.file_action(&id, &name, open);
             }
+            if let Some(id) = a.link {
+                self.copy_public_link(&id);
+            }
             if let Some((id, text)) = a.edit_start {
                 self.begin_edit(id, text);
             }
@@ -115,6 +118,7 @@ impl App {
         }
         if let Some((channel, root, msg, files)) = fa.reply.take() {
             self.status.clear();
+            self.recall.push(&typing_scope(&channel, &root), &msg);
             if files.is_empty() && self.try_command(&channel, &root, &msg) {
                 // sent as a command, not as a post
             } else {
@@ -175,10 +179,13 @@ impl App {
             self.cmd(Cmd::Media(Key::Emoji(id)));
         }
         if let Some(f) = fa.view_image.take() {
-            if !self.files.contains_key(&f.id) {
-                self.want_files.borrow_mut().push((f.id.clone(), Want::Picture));
-            }
+            ui.ctx().memory_mut(|m| {
+                if let Some(id) = m.focused() {
+                    m.surrender_focus(id); // the arrow keys belong to the viewer, not the message box
+                }
+            });
             self.viewer = Some(f);
+            ui.ctx().request_repaint(); // the viewer asks for what it shows when it is drawn
         }
         if let Some(f) = fa.play_video.take() {
             self.viewer = None;

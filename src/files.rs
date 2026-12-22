@@ -45,7 +45,7 @@ fn split_ext(name: &str) -> (&str, &str) {
     }
 }
 
-fn ext_of(name: &str) -> String {
+pub(crate) fn ext_of(name: &str) -> String {
     split_ext(name).1.trim_start_matches('.').to_lowercase()
 }
 
@@ -441,6 +441,13 @@ pub struct Note {
     path: Option<PathBuf>,
 }
 
+#[cfg(test)]
+impl Note {
+    pub(crate) fn text(&self) -> &str {
+        &self.text
+    }
+}
+
 struct Dlg {
     channel: String,
     title: String,
@@ -464,6 +471,9 @@ pub struct State {
     pub life: u64,
     /// Moves on whenever the Files window opens or closes: a late page of an earlier window is dropped.
     seq: u64,
+    /// The text shown in the viewer, and the number of the newest public link asked for.
+    pub(crate) preview: Option<preview::Text>,
+    pub(crate) link_seq: u64,
 }
 
 impl State {
@@ -497,7 +507,7 @@ impl App {
         self.fl.dlg.is_some()
     }
 
-    fn note(&mut self, text: String, path: Option<PathBuf>) {
+    pub(crate) fn note(&mut self, text: String, path: Option<PathBuf>) {
         self.fl.note = Some(Note { text, path });
     }
 
@@ -659,6 +669,8 @@ impl App {
     pub fn files_ui(&mut self, ui: &mut egui::Ui) {
         let Some(dlg) = self.fl.dlg.take() else { return };
         let mut act: Option<(String, String, bool)> = None;
+        let (mut view, mut link): (Option<FileInfo>, Option<String>) = (None, None);
+        let public_link = self.caps.public_link;
         let (mut more, mut retry, mut show, mut close_note) = (false, false, false, false);
         let twelve = self.settings.is_12h(&self.lang);
         let resp = crate::dialog::Dialog::new("files-list", &dlg.title).size(crate::dialog::Size::Large).show(ui, |ui, dlg_parts| {
@@ -684,6 +696,13 @@ impl App {
                                 if burn {
                                     ui.label(RichText::new("view only").size(11.0).color(pal().faint));
                                     return;
+                                }
+                                let info = preview::row_info(r);
+                                if (preview::is_picture(&info) || preview::can_text(&info)) && crate::kit::secondary_tip(ui, "Preview", true, "See it here") {
+                                    view = Some(info);
+                                }
+                                if public_link && crate::kit::secondary_tip(ui, "Copy public link", true, preview::LINK_HINT) {
+                                    link = Some(r.id.clone());
                                 }
                                 if crate::kit::secondary_tip(ui, "Save", true, "Save to your Downloads folder") {
                                     act = Some((r.id.clone(), r.raw_name.clone(), false));
@@ -735,6 +754,14 @@ impl App {
         }
         if let Some((id, name, open)) = act {
             self.file_action(&id, &name, open);
+        }
+        if let Some(f) = view {
+            self.drop_still(&f);
+            self.viewer = Some(f);
+            ui.ctx().request_repaint();
+        }
+        if let Some(id) = link {
+            self.copy_public_link(&id);
         }
         if more || retry {
             self.fetch_files(retry);

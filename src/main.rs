@@ -46,11 +46,13 @@ mod serverprefs;
 mod notifprefs;
 mod player;
 mod priority;
+mod recall;
 mod recent;
 mod searchq;
 mod permalink;
 mod picker;
 mod post_view;
+mod preview;
 mod posts;
 mod proto;
 mod format;
@@ -415,6 +417,8 @@ struct App {
     post_cap: usize,
     /// Unsent thread replies by root id, kept when the panel is closed.
     thread_drafts: HashMap<String, String>,
+    /// Messages I sent, for Ctrl+Up / Ctrl+Down (memory only).
+    recall: recall::Recall,
     /// Ids of replies already counted in a root post's `reply_count`.
     counted_replies: HashSet<String>,
     /// Desktop notifications on/off (saved in the config).
@@ -888,6 +892,7 @@ impl App {
             history_known: false,
             post_cap: MAX_POSTS,
             thread_drafts: HashMap::new(),
+            recall: Default::default(),
             counted_replies: HashSet::new(),
             md: Default::default(),
             prepared: Default::default(),
@@ -1093,6 +1098,7 @@ impl App {
         self.thread = None;
         (self.last_thread, self.focus_reply) = (None, false);
         self.thread_drafts.clear();
+        self.recall = Default::default();
         self.prepared.borrow_mut().clear();
         self.guard.borrow_mut().clear();
         self.link_ask = None;
@@ -1382,63 +1388,6 @@ impl App {
             Some(false) => self.confirm_post = None,
             None if out.close => self.confirm_post = None,
             None => {}
-        }
-    }
-
-    /// The larger view of a picture: a window over everything, Esc or a click outside closes it.
-    fn show_viewer(&mut self, ui: &mut egui::Ui) {
-        let Some(f) = self.viewer.clone() else { return };
-        let screen = ui.ctx().content_rect().size();
-        let (mut act, mut show, mut dismiss): (Option<bool>, bool, bool) = (None, false, false);
-        let resp = crate::motion::modal(ui.ctx(), ui.make_persistent_id("picture_viewer"))
-            .frame(egui::Frame::new().fill(pal().panel).stroke(Stroke::new(1.0, pal().border)).corner_radius(12).inner_margin(Margin::same(12)))
-            .show(ui.ctx(), |ui| {
-                match self.files.get(&f.id) {
-                    Some(PicState::Ready(_) | PicState::Animated(_)) => {
-                        let now = self.now;
-                        let t = match self.files.get(&f.id) {
-                            Some(PicState::Animated(a)) => {
-                                let (t, wait) = a.at(now);
-                                if let Some(wait) = wait {
-                                    ui.ctx().request_repaint_after(wait);
-                                }
-                                t
-                            }
-                            Some(PicState::Ready(t)) => t,
-                            _ => return,
-                        };
-                        let natural = t.resolution_vec2();
-                        // fit the window, enlarging a small picture by at most 2x
-                        let scale = ((screen.x * 0.8) / natural.x.max(1.0)).min((screen.y * 0.75) / natural.y.max(1.0)).clamp(0.01, 2.0);
-                        ui.add(egui::Image::new((t.id(), natural)).fit_to_exact_size(natural * scale).corner_radius(8));
-                        ui.label(RichText::new(format!("{} ({})", clean_name(&f.name), media::human_size(f.size))).color(pal().muted));
-                    }
-                    Some(PicState::Missing) => {
-                        ui.label(RichText::new("This picture could not be loaded.").color(pal().muted));
-                    }
-                    _ => {
-                        ui.label(RichText::new("Loading picture…").color(pal().muted));
-                    }
-                }
-                ui.horizontal(|ui| {
-                    if self.is_burn_file(&f.id) {
-                        return; // view only
-                    }
-                    if ui.button("Save").on_hover_text("Save to your Downloads folder").clicked() {
-                        act = Some(false);
-                    }
-                    if files::can_open(&f.name) && ui.button("Open").on_hover_text("Open with the program your system uses for it").clicked() {
-                        act = Some(true);
-                    }
-                });
-                (show, dismiss) = files::note_row(&self.fl.note, ui);
-            });
-        if let Some(open) = act {
-            self.file_action(&f.id, &f.name, open);
-        }
-        self.note_clicks(show, dismiss);
-        if resp.should_close() {
-            self.viewer = None;
         }
     }
 
@@ -1874,6 +1823,8 @@ impl App {
         self.close_thread();
         self.confirm_post = None;
         self.history.open = None;
+        self.viewer = None; // it may show a burn-on-read file, whose post is no longer watched here
+        self.fl.preview = None;
         self.player = None; // another channel: the video stops
         self.close_youtube();
         self.edit_backup.clear();

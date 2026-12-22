@@ -45,6 +45,7 @@ pub const SHORTCUTS: &[(&str, &str)] = &[
     ("Alt+Up / Alt+Down", "previous / next channel"),
     ("Alt+Shift+Up / Down", "previous / next channel with unread messages"),
     ("Up (empty message box)", "edit your last message"),
+    ("Ctrl+Up / Down (Cmd too)", "earlier messages you sent (empty message box)"),
     ("Enter / Shift+Enter", "send / new line"),
     ("Cmd+B / Cmd+I / Cmd+Shift+X", "bold / italic / strikethrough in the message box (when its formatting bar is on)"),
     ("Cmd+Alt+K / E / C (Ctrl+Shift+K / E / C elsewhere)", "link / inline code / code block in the message box (when its formatting bar is on)"),

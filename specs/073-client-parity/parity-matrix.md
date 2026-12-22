@@ -42,7 +42,7 @@ Companion to `spec.md`; same format as `specs/069-left-panel-parity/parity-matri
 | Typing indicator, channel (send and show) | have | `WS user_typing` | | | spec 019; help.md "Typing indicators" |
 | Typing indicator, thread reply box | have | `WS user_typing` with parent_id | | | help.md "Typing indicators"; `mtl-8v4i` |
 | Up arrow edits the last message | have | | | | help.md "Keyboard shortcuts" |
-| Ctrl+Up/Down recalls earlier sent texts | missing | client side | | P3 | `mtl-hgep` |
+| Ctrl+Up/Down recalls earlier sent texts | have | client side | | | help.md "Keyboard shortcuts"; `src/recall.rs` |
 | Send with Enter or Ctrl+Enter | have | preference `send_on_ctrl_enter` | | | spec 059 |
 | Spell check in the box | missing | client side | | P3 | `mtl-3e54` |
 
@@ -201,7 +201,7 @@ Web list from the product docs, not tested. matterless's list is in `docs/help.m
 | Browse channels, new DM, search, saved, unread filter, teams 1 to 9 | have | | | | spec 018, 053, 069 |
 | Settings and the shortcuts list (Cmd+, and Cmd+/) | have | | | | spec 045 |
 | Edit last message (Up) | have | | | | spec 012 |
-| Recall sent texts (Ctrl+Up) | missing | | | P3 | `mtl-hgep` |
+| Recall sent texts (Ctrl+Up) | have | | | | `src/recall.rs` |
 | Escape marks the channel read | have | `POST /channels/members/me/view` | | | help.md "Keyboard shortcuts" |
 | Mark all read (Shift+Esc) | have | the channel view endpoint, `PUT /users/me/teams/{t}/threads/read` | | | asks first; help.md |
 | Recent mentions (Ctrl+Shift+M), upload (Ctrl+U), account settings (Ctrl+Shift+A) | have | | | | help.md |
@@ -256,9 +256,9 @@ Web list from the product docs, not tested. matterless's list is in `docs/help.m
 | Feature | Status | Endpoint(s) | Perm | Phase | Evidence / Bead |
 |---|---|---|---|---|---|
 | Picture viewer (larger view, Save) | have | | | | spec 010, 054 |
-| Next and previous picture in a post | missing | | | P3 | `mtl-w9hp` |
-| PDF, text, code and audio preview inside the app | missing | `GET /files/{f}/preview` | | P3 | `mtl-w9hp` (today: Open with the system, safe types only) |
-| Copy public link | missing | `GET /files/{f}/link` | get_public_link | P3 | `mtl-w9hp` |
+| Next and previous picture in a post | have | `GET /files/{f}/preview` | | | help.md "Attachments and pictures"; `src/preview.rs` |
+| PDF, text, code and audio preview inside the app | partial | `GET /files/{f}` | | P3 | text and code built (`src/preview.rs`); PDF and audio `mtl-d0td` |
+| Copy public link | have | `GET /files/{f}/link` | | | help.md "Saving and opening files"; server setting `EnablePublicLink` |
 | Native save-as dialog | missing | | | P3 | `mtl-5tq` |
 | Files of a channel, search | have | `POST /teams/{t}/files/search` | | | spec 054 |
 
@@ -293,10 +293,10 @@ Counts are rows with a status other than `out`. Score = (have + half of partial)
 | 11. Themes | 2 | 1 | 0 | 0 | 3 | 83% |
 | 12. Teams and servers | 3 | 0 | 2 | 0 | 5 | 60% |
 | 13. Deep links | 2 | 1 | 1 | 0 | 4 | 62% |
-| 14. File preview | 2 | 0 | 4 | 0 | 6 | 33% |
+| 14. File preview | 4 | 1 | 1 | 0 | 6 | 75% |
 | 15. Performance and offline behaviour | 3 | 2 | 2 | 0 | 7 | 57% |
-| **Total** | 110 | 21 | 44 | 12 | 175 | **69%** |
+| **Total** | 112 | 22 | 41 | 12 | 175 | **70%** |
 
-**Overall: 69%** (110 have + half of 21 partial, over 175 in-scope items).
+**Overall: 70%** (112 have + half of 22 partial, over 175 in-scope items).
 
 **How reliable is this number?** Roughly plus or minus 10 points. The items are my own list of the web app's features from the product docs and memory, not a walk of a live web client, so a feature I forgot is not counted (the real score is probably lower), and rows are uneven in size (one row for the whole formatting bar, one each for MFA and sessions). `have` means the code and help text say so and a unit test or spec exists in most cases; none of it was run against a server or looked at on screen in this pass, and Windows and Linux were not run by hand. Items marked `out` are not counted. Several old beads are open although built, so bead status was not used as evidence. Redo the count after a walk of the web client, as was done for specs 060 and 069.
