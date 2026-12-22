@@ -226,6 +226,7 @@ MATTERLESS_DEMO=1 cargo run --features demo   # offline demo with fixture data; 
 | `src/text.rs` | Hostile text: removes reordering and hidden characters from names and messages, keeping emoji joiners |
 | `src/history.rs` | Earlier versions of my edited messages, and my rights over other people's messages in a channel |
 | `src/drafts.rs` | Drafts kept per channel and thread between switches and restarts (app side; the rules are in `store.rs`), and the sidebar's Drafts and Recent mentions entries |
+| `src/massmention.rs` | The question before `@all`, `@channel` or `@here` in a channel with more than 5 members (and how a mention is recognised) |
 | `src/linkguard.rs` | `@mention` and `~channel` clicks, and the question before opening a link that shows another address than where it goes |
 | `tools/bundle-macos.sh` | Builds the macOS app bundle (icon, bundle id, helper inside; the build user's home path is removed from the binary) |
 | `src/about.rs` | The logo inside the app (window icon, login screen) and the About window with the legal notices |

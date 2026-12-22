@@ -23,7 +23,7 @@ Companion to `spec.md`; same format as `specs/069-left-panel-parity/parity-matri
 | `@user`, `@channel`, `@all`, `@here` autocomplete | have | `POST /users/autocomplete`, `GET /users/search` | member | | spec 017, 057; help.md "Autocomplete" |
 | `~channel` autocomplete | have | `GET /teams/{t}/channels/autocomplete` | | | spec 057; `src/complete.rs` |
 | User group mentions `@group` | out | | | | enterprise (user groups) |
-| Confirm before @all/@channel in a big channel | missing | `GET /channels/{c}/stats` | | P3 | `mtl-8x9x` |
+| Confirm before @all/@channel/@here in a big channel | have | `GET /channels/{c}/stats` | member | | help.md "Before notifying a whole channel"; `mtl-8x9x` |
 | Slash commands: list, autocomplete, run, ephemeral answer | have | `GET /teams/{t}/commands`, `POST /commands/execute` | | | spec 033; `src/commands.rs` |
 | Slash commands that open a dialog (integrations) | missing | `POST /actions/dialogs/submit`, `WS open_dialog` | | P3 | `mtl-511m` |
 | Scheduled posts (schedule, list, edit, delete, send now) | missing | `POST /posts/schedule`, `GET /posts/scheduled/team/{t}`, `PUT/DELETE /posts/schedule/{id}` | create_post | P2 | `mtl-9zd` |
@@ -40,7 +40,7 @@ Companion to `spec.md`; same format as `specs/069-left-panel-parity/parity-matri
 | Message priority and acknowledgement (set) | have | `POST /posts` (metadata.priority) | | | spec 071; `src/priority.rs` |
 | Burn-on-read (set) | have | `POST /posts` (type burn_on_read) | | | spec 071 |
 | Typing indicator, channel (send and show) | have | `WS user_typing` | | | spec 019; help.md "Typing indicators" |
-| Typing indicator, thread reply box | missing | `WS user_typing` with parent_id | | P3 | `mtl-8v4i` |
+| Typing indicator, thread reply box | have | `WS user_typing` with parent_id | | | help.md "Typing indicators"; `mtl-8v4i` |
 | Up arrow edits the last message | have | | | | help.md "Keyboard shortcuts" |
 | Ctrl+Up/Down recalls earlier sent texts | missing | client side | | P3 | `mtl-hgep` |
 | Send with Enter or Ctrl+Enter | have | preference `send_on_ctrl_enter` | | | spec 059 |
@@ -277,7 +277,7 @@ Counts are rows with a status other than `out`. Score = (have + half of partial)
 
 | Area | have | partial | missing | out | In scope | Score |
 |---|---|---|---|---|---|---|
-| 1. Message composer | 19 | 1 | 10 | 1 | 30 | 65% |
+| 1. Message composer | 21 | 1 | 8 | 1 | 30 | 72% |
 | 2. Message list | 29 | 5 | 9 | 3 | 43 | 73% |
 | 3. Channel view | 9 | 2 | 4 | 2 | 15 | 67% |
 | 4. Threads view, mentions, saved, pinned, recent | 9 | 0 | 1 | 0 | 10 | 90% |
@@ -292,8 +292,8 @@ Counts are rows with a status other than `out`. Score = (have + half of partial)
 | 13. Deep links | 2 | 1 | 1 | 0 | 4 | 62% |
 | 14. File preview | 2 | 0 | 4 | 0 | 6 | 33% |
 | 15. Performance and offline behaviour | 3 | 1 | 3 | 0 | 7 | 50% |
-| **Total** | 104 | 17 | 51 | 12 | 172 | **65%** |
+| **Total** | 106 | 17 | 49 | 12 | 172 | **67%** |
 
-**Overall: 65%** (104 have + half of 17 partial, over 172 in-scope items).
+**Overall: 67%** (106 have + half of 17 partial, over 172 in-scope items).
 
 **How reliable is this number?** Roughly plus or minus 10 points. The items are my own list of the web app's features from the product docs and memory, not a walk of a live web client, so a feature I forgot is not counted (the real score is probably lower), and rows are uneven in size (one row for the whole formatting bar, one each for MFA and sessions). `have` means the code and help text say so and a unit test or spec exists in most cases; none of it was run against a server or looked at on screen in this pass, and Windows and Linux were not run by hand. Items marked `out` are not counted. Several old beads are open although built, so bead status was not used as evidence. Redo the count after a walk of the web client, as was done for specs 060 and 069.

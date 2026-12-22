@@ -32,6 +32,7 @@ mod favorites;
 mod history;
 mod files;
 mod markdown;
+mod massmention;
 mod media;
 mod motion;
 mod mediathreads;
@@ -564,9 +565,15 @@ struct App {
     /// Presence of the people I have direct messages with (and anyone the server tells us about, bounded), and when I last asked.
     presence: HashMap<String, Presence>,
     presence_asked: f64,
-    /// Who is typing where: channel id -> (user id, time it was last seen); and where and when I last told the server I am typing.
+    /// Who is typing where: `typing_scope` -> (user id, time it was last seen); and where and when I last told the server I am typing.
     typing: HashMap<String, Vec<(String, f64)>>,
     typing_sent: (String, f64),
+    /// A message with @all, @channel or @here waiting to be confirmed.
+    mass: Option<massmention::Mass>,
+    /// The box (0 channel, 1 reply) that gets the focus back once that dialog is gone.
+    mass_focus: Option<usize>,
+    /// Channel sizes lately seen (and when), so a small channel is not even asked about.
+    mass_counts: HashMap<String, (i64, std::time::Instant)>,
     /// Autocomplete in the message box: the open suggestion list, and a word the user dismissed with Esc.
     comp: Option<Comp>,
     comp_dismissed: Option<complete::Token>,
@@ -955,6 +962,9 @@ impl App {
             presence_asked: -1000.0,
             typing: HashMap::new(),
             typing_sent: (String::new(), -100.0),
+            mass: None,
+            mass_focus: None,
+            mass_counts: HashMap::new(),
             comp: None,
             comp_dismissed: None,
             comp_remote: None,
@@ -1112,6 +1122,8 @@ impl App {
         self.burn = Default::default();
         (self.unburned, self.burn_files) = Default::default();
         self.typing_sent = (String::new(), -100.0);
+        self.mass = None;
+        self.mass_counts.clear();
         self.jump = None;
         self.confirm_chan = None;
         self.teams_dlg = None;
@@ -2428,10 +2440,11 @@ impl App {
         if p.user_id == self.my_id() && priority::is_burn(&p) {
             self.want_burn_info(&p.channel_id.clone());
         }
-        if let Some(list) = self.typing.get_mut(&p.channel_id) {
-            list.retain(|(u, _)| *u != p.user_id); // a message ends "is typing"
+        let scope = typing_scope(&p.channel_id, &p.root_id);
+        if let Some(list) = self.typing.get_mut(&scope) {
+            list.retain(|(u, _)| *u != p.user_id); // a message ends "is typing" (a reply: in its thread)
             if list.is_empty() {
-                self.typing.remove(&p.channel_id);
+                self.typing.remove(&scope);
             }
         }
         let Some(channel) = self.channels.iter().find(|c| c.id == p.channel_id).cloned() else {
@@ -3583,7 +3596,7 @@ mod tests {
     fn toggle_run(scrolled_up: bool, before: impl Fn(&mut App), after: impl Fn(&mut App)) -> (Vec<(f32, f32, f32, f32)>, bool) {
         let ctx = egui::Context::default();
         let mut app = App::new(ctx.clone(), Default::default(), Some(demo::Run::for_scene("main")));
-        app.caps = priority::Caps { priority: true, ack: true, persistent: true, interval_min: 5, burn: true, burn_secs: 600 };
+        app.caps = priority::Caps { priority: true, ack: true, persistent: true, interval_min: 5, burn: true, burn_secs: 600, ..Default::default() };
         before(&mut app);
         let mut t = 0.0f64;
         let mut frame = |app: &mut App, events: Vec<egui::Event>| {
@@ -3669,7 +3682,7 @@ mod tests {
     fn the_real_priority_button_opens_its_popover() {
         let ctx = egui::Context::default();
         let mut app = App::new(ctx.clone(), Default::default(), Some(demo::Run::for_scene("main")));
-        app.caps = priority::Caps { priority: true, ack: true, persistent: true, interval_min: 5, burn: true, burn_secs: 600 };
+        app.caps = priority::Caps { priority: true, ack: true, persistent: true, interval_min: 5, burn: true, burn_secs: 600, ..Default::default() };
         let mut t = 0.0f64;
         let mut frame = |app: &mut App, events: Vec<egui::Event>| {
             t += 1.0 / 60.0;

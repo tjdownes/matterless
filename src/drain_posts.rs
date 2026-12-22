@@ -56,6 +56,7 @@ impl App {
 
     /// The size of a channel and the server's clock, for the author's view.
     pub(crate) fn on_burn_info(&mut self, channel: String, members: i64, server_now: Option<i64>) {
+        self.mass_members(&channel, members);
         self.burn.set_info(channel, members, server_now);
         self.burn_chips_changed();
     }

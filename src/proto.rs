@@ -51,8 +51,8 @@ pub(crate) enum Cmd {
     SetUnreadLast { me: String, channel: String },
     /// Show or hide a conversation in my sidebar: the `direct_channel_show` / `group_channel_show` preference (`name`: the other person's id, or the channel id).
     ConvShow { me: String, cat: &'static str, name: String, show: bool, seq: u64 },
-    /// Tell the server I am typing in this channel.
-    Typing(String),
+    /// Tell the server I am typing: channel id, thread root id ("" for the channel box).
+    Typing(String, String),
     /// People (`@`) or channels (`~`) matching `prefix` for the message box; `seq` tells the answer apart from older ones.
     Complete { seq: u64, kind: complete::Kind, team: String, channel: String, prefix: String },
     /// Ask for the presence of these people.
@@ -236,7 +236,7 @@ pub(crate) enum Evt {
     Statuses(Vec<(String, String, Option<i64>)>),
     /// A live user update carrying `props`: (user id, custom status).
     UserProps(String, Option<custom_status::CustomStatus>),
-    /// Someone is typing in a channel (channel id, user id, when the event arrived).
+    /// Someone is typing (`api::typing_scope`, user id, when the event arrived).
     Typing(String, String, std::time::Instant),
     ReactionFailed { reaction: Reaction, add: bool, error: String },
     /// A reaction request was accepted by the server.

@@ -548,10 +548,10 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
                 bg(c, out, Fail::Silent, poll);
             }
         }
-        Cmd::Typing(ch) => {
+        Cmd::Typing(ch, root) => {
             // best effort, and in the pool so a slow server cannot hold up real work
             bg_once(&TYPING, c, out, move |c, _| {
-                let _ = c.typing(&ch);
+                let _ = c.typing(&ch, &root);
             });
         }
         // in the pool (one request per pause in typing must not queue behind sends and page loads); a failure just shows no people

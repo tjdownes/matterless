@@ -94,7 +94,7 @@ impl Prio {
     }
 }
 
-/// What the server offers (from `GET /config/client?format=old`; every switch is a string "true"/"false" there). Off when unreadable.
+/// What the server offers and asks for (from `GET /config/client?format=old`; every switch is a string "true"/"false" there). Off when unreadable.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Caps {
     pub priority: bool,
@@ -103,6 +103,8 @@ pub struct Caps {
     pub interval_min: u32,
     pub burn: bool,
     pub burn_secs: u32,
+    /// Ask before @all, @channel or @here in a big channel.
+    pub confirm_mentions: bool,
 }
 
 impl Caps {
@@ -120,6 +122,7 @@ impl Caps {
             interval_min: num("PersistentNotificationIntervalMinutes").clamp(1, 1440),
             burn: on("EnableBurnOnRead") && on("FeatureFlagBurnOnRead"),
             burn_secs: num("BurnOnReadDurationSeconds"),
+            confirm_mentions: on("EnableConfirmNotificationsToChannel"),
         }
     }
 }
@@ -635,7 +638,7 @@ mod tests {
     fn server_capabilities_are_read_from_the_string_switches() {
         let v = json!({"PostPriority": "true", "PostAcknowledgements": "true", "AllowPersistentNotifications": "false", "PersistentNotificationIntervalMinutes": "5",
             "EnableBurnOnRead": "true", "FeatureFlagBurnOnRead": "true", "BurnOnReadDurationSeconds": "600"});
-        assert_eq!(Caps::parse(&v), Caps { priority: true, ack: true, persistent: false, interval_min: 5, burn: true, burn_secs: 600 });
+        assert_eq!(Caps::parse(&v), Caps { priority: true, ack: true, persistent: false, interval_min: 5, burn: true, burn_secs: 600, ..Default::default() });
         assert_eq!(Caps::parse(&json!({})), Caps { interval_min: 1, ..Default::default() }); // nothing offered
         let off = Caps::parse(&json!({"PostPriority": "false", "PostAcknowledgements": "true", "EnableBurnOnRead": "true"}));
         assert!(!off.priority && !off.ack && !off.burn, "acknowledgements need priority; burn-on-read needs its flag too");
