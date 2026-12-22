@@ -121,11 +121,21 @@ impl App {
                 self.lookup(o);
             }
         }
-        let gone: Vec<String> = self.channels.iter().filter(|o| !c.iter().any(|n| n.id == o.id)).map(|o| o.id.clone()).collect();
-        for g in &gone {
-            self.close_notif_dialog_for(Some(g));
-        }
+        // Gone = in the last list the server gave, not in this one (a channel I just joined or opened is not yet in an older list).
+        let gone: Vec<String> = self.server_chans.iter().filter(|o| !c.iter().any(|n| &n.id == *o)).cloned().collect();
+        let local: Vec<Channel> = self.channels.iter().filter(|o| !self.server_chans.contains(&o.id) && !c.iter().any(|n| n.id == o.id)).cloned().collect();
+        self.server_chans = c.iter().map(|n| n.id.clone()).collect();
         self.channels = c;
+        self.channels.extend(local); // joined or opened here, not in this (older) answer yet
+        // a channel I was in is gone elsewhere (removed, archived, deleted): never leave me reading it
+        let lost = self.current.as_ref().is_some_and(|id| gone.contains(id));
+        let had_draft = lost && self.leave_current();
+        for g in &gone {
+            self.forget_channel(g);
+        }
+        if lost {
+            self.status = format!("That channel was removed, archived or deleted.{}", if had_draft { " Your unsent text was dropped." } else { "" });
+        }
         self.boot.channels();
         self.chan_rev = self.chan_rev.wrapping_add(1);
         self.cats_watch_channels();

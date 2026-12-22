@@ -1272,6 +1272,8 @@ pub enum WsEvent {
     Threads,
     /// A channel was renamed, edited, converted or restored (`channel_updated`, `channel_converted`, `channel_restored`): refetch the list.
     ChannelChanged,
+    /// I was added to or removed from a channel, or one was deleted (`user_added`, `user_removed`, `channel_deleted`): refetch the list. Carries the user and the team the event names (`None` when it names none).
+    ChannelMember(Option<String>, Option<String>),
     /// A team event (`added_to_team`, `leave_team`, `update_team`, `delete_team`, `restore_team`).
     Team(crate::teams::TeamEvent),
     /// The socket dropped and came back (or came up late): anything sent in between was missed, so refetch.
@@ -1382,6 +1384,13 @@ fn prefs_event(v: &Value) -> Option<WsEvent> {
 /// `post_edited` / `post_deleted` events: `data.post` is the whole post as a JSON string. Anything else (or an unreadable post) is ignored.
 fn post_change_event(v: &Value) -> Option<WsEvent> {
     if matches!(v["event"].as_str(), Some("channel_updated" | "channel_converted" | "channel_restored")) {
+        return Some(WsEvent::ChannelChanged);
+    }
+    if matches!(v["event"].as_str(), Some("user_added" | "user_removed")) {
+        let key = |k: &str| v["data"][k].as_str().map(String::from);
+        return Some(WsEvent::ChannelMember(key("user_id"), key("team_id")));
+    }
+    if v["event"] == "channel_deleted" {
         return Some(WsEvent::ChannelChanged);
     }
     if v["event"] == "reaction_added" || v["event"] == "reaction_removed" {
@@ -1686,10 +1695,20 @@ mod tests {
 
     #[test]
     fn channel_events_ask_for_a_refetch() {
-        for e in ["channel_updated", "channel_converted", "channel_restored"] {
+        for e in ["channel_updated", "channel_converted", "channel_restored", "channel_deleted"] {
             let v = serde_json::from_str::<super::Value>(&format!(r#"{{"event":"{e}","data":{{}}}}"#)).unwrap();
             assert!(matches!(super::post_change_event(&v), Some(super::WsEvent::ChannelChanged)), "{e}");
         }
+    }
+
+    #[test]
+    fn membership_events_name_their_user() {
+        let ev = |e: &str, d: &str| serde_json::from_str::<super::Value>(&format!(r#"{{"event":"{e}","data":{d}}}"#)).unwrap();
+        assert!(matches!(super::post_change_event(&ev("user_added", r#"{"user_id":"u1"}"#)), Some(super::WsEvent::ChannelMember(Some(u), None)) if u == "u1"));
+        assert!(matches!(super::post_change_event(&ev("user_added", r#"{"user_id":"u1","team_id":"t1"}"#)), Some(super::WsEvent::ChannelMember(_, Some(t))) if t == "t1"));
+        // to the removed user: channel_id and remover_id, no user_id; the channel-scoped copy names the user
+        assert!(matches!(super::post_change_event(&ev("user_removed", r#"{"channel_id":"c","remover_id":"r"}"#)), Some(super::WsEvent::ChannelMember(None, None))));
+        assert!(matches!(super::post_change_event(&ev("user_removed", r#"{"user_id":"u2","remover_id":"r"}"#)), Some(super::WsEvent::ChannelMember(Some(u), None)) if u == "u2"));
     }
 
     #[test]
