@@ -210,7 +210,7 @@ pub fn view(ui: &mut egui::Ui, st: &mut ChannelsState, twelve: bool) -> Option<(
     }
     let mut ask = !st.started;
     ui.horizontal(|ui| {
-        let r = ui.add(egui::TextEdit::singleline(&mut st.term_edit).hint_text("Search channel name").char_limit(TERM_MAX).desired_width(220.0));
+        let r = ui.add(egui::TextEdit::singleline(&mut st.term_edit).hint_text("Search name or purpose").char_limit(TERM_MAX).desired_width(220.0));
         if (r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))) || ui.button("Search").clicked() {
             st.q.term = st.term_edit.trim().to_string();
             (st.q.page, ask) = (0, true);
@@ -329,7 +329,7 @@ mod tests {
     fn rows_are_cleaned_capped_and_need_a_valid_id() {
         let v = json!({"id": "abc123", "display_name": "Pri\u{202e}v\nx", "name": "n".repeat(500), "type": "P", "team_display_name": "Eng", "team_name": "eng", "purpose": "d".repeat(900), "header": "h".repeat(900), "delete_at": 5, "team_id": "SECRET"});
         let r = row(&v).unwrap();
-        assert_eq!((r.display_name.as_str(), r.team.as_str(), r.kind, r.archived_at), ("Privx", "Eng", "Private", 5));
+        assert_eq!((r.display_name.as_str(), r.team.as_str(), r.kind, r.archived_at), ("Priv x", "Eng", "Private", 5));
         assert!(r.name.chars().count() <= 65 && r.purpose.chars().count() <= 256 && r.header.chars().count() <= 501);
         assert!(!format!("{r:?}").contains("SECRET"), "the team id is not read");
         assert!(row(&json!({"id": "../x"})).is_none() && row(&json!({"name": "a"})).is_none());

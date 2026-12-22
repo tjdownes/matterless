@@ -80,7 +80,7 @@ pub enum Ans {
 
 /// One cleaned, capped line of server text.
 pub(super) fn cl(v: &Value, max: usize) -> String {
-    clean_to(v.as_str().unwrap_or(""), max)
+    clean_to(&v.as_str().unwrap_or("").replace(['\n', '\r', '\t'], " "), max) // a line break must not glue two words
 }
 
 pub(super) fn ms(v: &Value) -> i64 {
