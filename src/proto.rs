@@ -24,7 +24,7 @@ pub(crate) enum Cmd {
     Channels(String),
     Posts(String),
     /// `files` are all uploaded already (their ids go with the post).
-    Send { channel: String, root: String, msg: String, files: Vec<Att>, opts: crate::priority::SendOpts, send_id: u64 },
+    Send { channel: String, root: String, msg: String, files: Vec<Att>, opts: crate::priority::SendOpts, pending_id: String, send_id: u64 },
     /// Upload one attached file now (spec 062): `uid` names it in the answers.
     Upload { uid: u64, attempt: u32, channel: String, path: std::path::PathBuf, name: String },
     /// A thread: the root id and how many posts to keep (root included, newest replies win).
@@ -133,6 +133,8 @@ pub(crate) enum Cmd {
     DmOpen { ids: Vec<String>, seq: u64 },
     /// A person's full profile for the card.
     Profile(String),
+    /// Upload this file as my profile picture (my id, file).
+    SetPicture(String, std::path::PathBuf),
     /// When this person was last active (for the profile card).
     ProfileSeen(String),
     /// Open a direct message from the profile card (failures go to the card).
@@ -184,7 +186,7 @@ pub(crate) enum Evt {
     /// The worker starts handling attempt `attempt`: the events up to the next marker (`Me`, `Teams`, `Session`, `ResumeFailed`, `Err`) belong to it.
     Attempt(u64),
     /// The server accepted nothing: give the text back so it is not lost.
-    SendFailed { channel: String, root: String, msg: String, files: Vec<Att>, error: String, send_id: u64 },
+    SendFailed { channel: String, root: String, msg: String, error: String, send_id: u64 },
     /// An attached file reached the server (its id) or did not (why).
     Uploaded { uid: u64, attempt: u32, result: Result<String, String> },
     /// The thumbnail of an attached picture.
@@ -336,6 +338,7 @@ pub(crate) enum Evt {
     ProfileSeen { id: String, at: i64 },
     /// My own profile save ended (the updated user or the server's reason).
     MyProfile(Result<Me, String>),
+    PictureSet(Result<(), String>),
     CommandList(String, Vec<commands::Command>),
     /// A page of followed threads for the request with this number (or the server's reason).
     ThreadsList { team: String, seq: u64, before: String, result: Result<threads::Page, String> },

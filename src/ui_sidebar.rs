@@ -10,10 +10,12 @@ impl App {
     pub(crate) fn sidebar(&mut self, ui: &mut egui::Ui, fa: &mut FrameActs) {
         let blocked_hint = notify::show_blocked_hint(self.alerts, notify::delivery_failed());
         let blocked_extra = if blocked_hint { 42.0 } else { 0.0 }; // room for the up to three-line hint under the Alerts switch
-        egui::Panel::left("sidebar").exact_size(260.0).resizable(false).frame(egui::Frame::new().fill(pal().panel)).show(ui, |ui| {
-            self.sidebar_head(ui, fa);
-            self.sidebar_scroll(ui, fa, blocked_extra);
-            self.sidebar_foot(ui, fa, blocked_extra, blocked_hint);
+        settings::sidebar_colors(ui, |ui| {
+            egui::Panel::left("sidebar").exact_size(260.0).resizable(false).frame(egui::Frame::new().fill(pal().panel)).show(ui, |ui| {
+                self.sidebar_head(ui, fa);
+                self.sidebar_scroll(ui, fa, blocked_extra);
+                self.sidebar_foot(ui, fa, blocked_extra, blocked_hint);
+            });
         });
     }
 

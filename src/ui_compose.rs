@@ -94,6 +94,19 @@ impl App {
                     if let Some(n) = accept.take() {
                         self.comp_accept(ui.ctx(), id, n, false);
                     }
+                    // Shift+Up in an empty box opens the thread of the newest message (before the Up below: egui matches that with Shift too)
+                    if !any_modal && focused && self.comp.is_none() && self.draft.is_empty() && self.attachments.is_empty() && ui.input_mut(|i| i.modifiers.shift && !i.modifiers.alt && i.consume_key(egui::Modifiers::SHIFT, egui::Key::ArrowUp))
+                        && let Some(p) = channel_posts(&self.posts, None).into_iter().rev().find(|p| !p.is_system() && !priority::is_burn(p))
+                    {
+                        let root = if p.root_id.is_empty() { &p.id } else { &p.root_id };
+                        if safe_id(root).is_ok() {
+                            if self.thread.as_ref().is_none_or(|t| t.root != *root) {
+                                fa.open_thread = Some(root.clone());
+                            }
+                            self.focus_reply = true;
+                            ui.ctx().request_repaint();
+                        }
+                    }
                     if !any_modal && focused && self.comp.is_none() && self.draft.is_empty() && self.attachments.is_empty() && self.editing.borrow().is_none() && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp)) {
                         // my newest message among the ones the list really shows (not join notices, not replies hidden under a loaded root)
                         let me = self.my_id();
@@ -113,9 +126,6 @@ impl App {
                     let env = composer::Env { known: &self.known, md: &self.md, guard: &self.guard };
                     if let Some(ch) = &self.current {
                         self.send.opts.for_channel(ch);
-                        if !self.send.opts.is_set() && let Some(o) = self.send.parked.remove(ch) {
-                            self.send.opts = o;
-                        }
                     }
                     let mut core = composer::Core { id, draft: &mut self.draft, atts: &mut self.attachments, hint: &hint, preview: self.preview[0], format_on: self.settings.format_bar, keep_keys, modal: any_modal || self.pickers > 0, focused, compact: false, env, send: (self.caps.priority_or_burn() || self.send.opts.is_set()).then_some((&self.caps, &mut self.send.opts)) };
                     let shown = composer::show(ui, &mut core);
@@ -212,8 +222,6 @@ impl App {
             self.status = "A command cannot carry files. Remove the attachments first.".into();
         } else if send && let Some(why) = self.send.opts.missing(&self.caps) {
             self.status = why.into(); // nothing is sent, the text and the chips stay
-        } else if send && self.current.as_ref().is_some_and(|ch| self.send.in_flight.values().any(|(c, o, at)| c == ch && o.burn && at.elapsed() < std::time::Duration::from_secs(60))) {
-            self.status = "Wait for the burn-on-read message to be sent first.".into();
         } else if send && (!self.draft.trim().is_empty() || !self.attachments.is_empty())
             && let Some(ch) = self.current.clone() {
                 let on = self.mass_applies(&ch, &self.draft);
@@ -231,12 +239,7 @@ impl App {
                     // sent as a command, not as a post
                 } else {
                     let opts = std::mem::take(&mut self.send.opts);
-                    self.send.next_id += 1;
-                    let send_id = self.send.next_id;
-                    if opts.is_set() {
-                        self.send.in_flight.insert(send_id, (ch.clone(), opts.clone(), std::time::Instant::now()));
-                    }
-                    self.cmd(Cmd::Send { channel: ch, root: String::new(), msg, files, opts, send_id });
+                    self.post_message(ch, String::new(), msg, files, opts);
                 }
             }
     }

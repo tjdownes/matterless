@@ -331,7 +331,7 @@ pub struct ChanConfirm {
 impl App {
     pub fn chan_modal(&self) -> bool {
         // (the About window and the category name dialog count too: they are modal windows and every modal guard asks this)
-        self.chans.is_some() || self.dm.is_some() || self.confirm_chan.is_some() || self.about || self.details.is_some() || self.cats_modal() || self.teams_dlg.is_some() || self.confirm_team.is_some() || self.rows.confirm_read.is_some() || self.mass.as_ref().is_some_and(massmention::Mass::open)
+        self.chans.is_some() || self.dm.is_some() || self.confirm_chan.is_some() || self.about || self.details.is_some() || self.cats_modal() || self.teams_dlg.is_some() || self.confirm_team.is_some() || self.rows.confirm_read.is_some() || self.rows.confirm_all.is_some() || self.mass.as_ref().is_some_and(massmention::Mass::open)
     }
 
     pub fn open_chans(&mut self) {
@@ -363,7 +363,7 @@ impl App {
             }
             let mut b = egui::Button::new(it.label());
             if let Some(k) = it.shortcut() {
-                b = b.shortcut_text(RichText::new(k).color(pal().faint));
+                b = b.shortcut_text(RichText::new(k).color(ui.visuals().weak_text_color()));
             }
             let r = ui.add(b);
             if r.clicked() {
@@ -498,6 +498,7 @@ impl App {
         self.unread.remove(id);
         self.drafts.remove(id);
         self.attach_stash.remove(id);
+        self.send.unsent.retain(|u| u.channel != id);
         if self.confirm_chan.as_ref().is_some_and(|c| c.id == id) {
             self.confirm_chan = None;
         }

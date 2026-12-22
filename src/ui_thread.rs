@@ -65,6 +65,9 @@ impl App {
                         let id = ui.make_persistent_id("thread_composer");
                         fa.th_id = Some(id);
                         self.box_ids[1] = Some(id);
+                        if std::mem::take(&mut self.focus_reply) {
+                            ui.memory_mut(|m| m.request_focus(id));
+                        }
                         if !any_modal && ui.memory(|m| m.has_focus(id)) && let Some(c) = self.comp.as_mut().filter(|c| c.thread) {
                             let (take, esc) = comp_keys(ui, c);
                             if take {
@@ -169,6 +172,7 @@ impl App {
                             th_heights.insert(p.id.clone(), ui.cursor().top() - row_top);
                             prev = Some(p);
                         }
+                        crate::outbox::rows(ui, self.send.unsent.iter().filter(|u| u.root == th.root), &mut fa.unsent);
                         if std::mem::take(&mut self.thread_jump) {
                             ui.scroll_to_cursor(Some(egui::Align::BOTTOM));
                         }
