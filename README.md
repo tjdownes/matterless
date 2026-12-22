@@ -82,7 +82,7 @@ Everything below is in 0.5.0. Day-to-day use is described in the [user guide](do
 **Messaging**
 - Live messages over WebSocket with a "Connection lost" banner, unread badges, a New messages line, mark as unread, Dock badge (macOS), taskbar badge (Windows) and launcher count (Linux), and the same count in the window title.
 - Formatted messages: tables, task lists, code blocks with copy and highlighting for Rust, Python and TOML, Show more, large emoji-only messages, colour emoji.
-- Reactions (with who reacted), custom emoji, emoji skin tones, edit and delete messages (your own; others' with the server permission), edit history of your own messages, threads, loading earlier messages, drafts that survive a restart (listed under Drafts in the sidebar), Recent mentions.
+- Reactions (with who reacted), custom emoji, emoji skin tones, edit and delete messages (your own; others' with the server permission), edit history of your own messages, threads, loading earlier messages, drafts that survive a restart (listed under Drafts in the sidebar), Recent mentions, `#hashtags` that search on click, and a BOT tag on bot and webhook posts (with the webhook's own name and picture when the server allows it).
 - Message box with a Markdown formatting bar and preview, `@` `~` `:` `/` autocomplete, slash commands, files that upload as soon as you attach them (drop, paperclip, paste).
 - Message priority with acknowledgements and burn-on-read messages (when your server offers them).
 
@@ -98,7 +98,7 @@ Everything below is in 0.5.0. Day-to-day use is described in the [user guide](do
 - Save and Open received files with an allow-list of types and a content check.
 
 **You**
-- Presence dots, custom status, timed Do Not Disturb, profile cards (local time, last online, Add to channel; also from a DM row and the quick switcher), editing your own profile, desktop notifications that open their channel (macOS).
+- Presence dots, custom status, timed Do Not Disturb, profile cards (local time, last online, Add to channel; also from a DM row and the quick switcher), editing your own profile (and picture), automatic Away when idle, desktop notifications that open their channel (macOS).
 - Dark, light and Mattermost's Denim, Sapphire, Quartz and Indigo themes, text size, Reduce motion, keyboard access and screen-reader names, contrast checked against WCAG AA.
 
 **Experimental or not finished**
@@ -121,7 +121,12 @@ Everything below is in 0.5.0. Day-to-day use is described in the [user guide](do
 | Cmd+Shift+U | Filter the sidebar by unread (toggle) |
 | Alt+Up / Alt+Down | Previous / next channel |
 | Cmd+1 to Cmd+9 | Switch team |
-| Cmd+, and Cmd+/ | Settings, and the list of shortcuts |
+| Cmd+, (or Cmd+Shift+A) and Cmd+/ | Settings, and the list of shortcuts |
+| Cmd+Shift+M | Recent mentions |
+| Cmd+U | Attach files |
+| Cmd+Shift+E | Emoji picker (Windows and Linux: outside text boxes) |
+| Cmd+. and Shift+Up | Close or reopen the thread; reply to the newest message |
+| Esc and Shift+Esc | Mark the channel read; mark everything in the team read (asks first) |
 
 ## Platforms
 
@@ -181,6 +186,7 @@ MATTERLESS_DEMO=1 cargo run --features demo   # offline demo with fixture data; 
 | `src/ui_frame.rs` | The start of a frame, the window-wide shortcuts, and `FrameActs`: what the panels ask for and pass to each other during a frame |
 | `src/ui_rail.rs`, `src/ui_sidebar.rs`, `src/ui_thread.rs`, `src/ui_center.rs`, `src/ui_compose.rs` | The panels, in layout order: team rail, sidebar (head, lists, footer), thread panel, channel header, channel intro and message list, message box |
 | `src/ui_apply.rs`, `src/ui_windows.rs` | What a frame applies after drawing its panels (row actions, requests, pictures asked for, sidebar and header choices), and the modal windows drawn on top |
+| `src/away.rs` | Reads my idle time (system-wide on macOS) for the live connection to tell the server, so my dot turns Away and back |
 | `src/drain.rs` | `App::drain`: the receive loop, the gate that drops late events of a session that ended, and one line per event |
 | `src/drain_session.rs`, `src/drain_posts.rs`, `src/drain_media.rs`, `src/drain_misc.rs`, `src/drain_windows.rs` | The event handlers by family: sign-in and session, posts and channels, pictures and uploads, presence and search, answers for windows and lists |
 | `src/worker.rs` | The worker side: the REST worker thread (ordered commands inline), the bounded background pool for slow calls (`bg`), the signed-in session, and `handle` (one `Cmd` in, `Evt`s out) |
@@ -189,6 +195,7 @@ MATTERLESS_DEMO=1 cargo run --features demo   # offline demo with fixture data; 
 | `src/sidebar.rs` | The sidebar: `sidebar_row` with its lead picture or icon and presence dot, section titles, the order of the four lists (`sidebar_lists`), which folded channels stay hidden |
 | `src/widgets.rs` | Small shared widgets: the user's picture or coloured initials, day dividers, the labelled text field |
 | `src/priority.rs` | Message priority, acknowledgements and burn-on-read: server capabilities, what a message is sent with, how a received post is classified, the tags, the composer buttons and popover |
+| `src/outbox.rs` | Optimistic send: messages the server has not confirmed, their pending rows with Retry and Delete |
 | `src/posts.rs` | Pure helpers on post lists: merge fetched and live posts, apply live edits, deletes, reactions and replies, reaction tracking |
 | `src/proto.rs` | The messages between threads: `Cmd` (UI to worker), `Evt` (worker and WebSocket to UI), `Key` (a picture to fetch) |
 | `src/api.rs` | Mattermost REST and WebSocket client, data types |
@@ -226,8 +233,9 @@ MATTERLESS_DEMO=1 cargo run --features demo   # offline demo with fixture data; 
 | `src/text.rs` | Hostile text: removes reordering and hidden characters from names and messages, keeping emoji joiners |
 | `src/history.rs` | Earlier versions of my edited messages, and my rights over other people's messages in a channel |
 | `src/drafts.rs` | Drafts kept per channel and thread between switches and restarts (app side; the rules are in `store.rs`), and the sidebar's Drafts and Recent mentions entries |
+| `src/botpost.rs` | Bot and webhook posts: the `props` behind the BOT tag and the overridden name and picture |
 | `src/massmention.rs` | The question before `@all`, `@channel` or `@here` in a channel with more than 5 members (and how a mention is recognised) |
-| `src/linkguard.rs` | `@mention` and `~channel` clicks, and the question before opening a link that shows another address than where it goes |
+| `src/linkguard.rs` | `@mention`, `~channel` and `#hashtag` clicks, and the question before opening a link that shows another address than where it goes |
 | `tools/bundle-macos.sh` | Builds the macOS app bundle (icon, bundle id, helper inside; the build user's home path is removed from the binary) |
 | `src/about.rs` | The logo inside the app (window icon, login screen) and the About window with the legal notices |
 | `update-core/` | The signed update manifest, shared by the app and `update-tool`: parse, ed25519 verification, version rules, URL allow-lists (spec 072) |

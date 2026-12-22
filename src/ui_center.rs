@@ -363,6 +363,10 @@ impl App {
                     }
                     prev = Some(p);
                 }
+                // after the rows, so they never enter the height cache; a failed reply shows here too while its thread is closed
+                let open = self.thread.as_ref().map(|t| t.root.as_str());
+                let here = self.send.unsent.iter().filter(|u| self.current.as_ref() == Some(&u.channel) && (u.root.is_empty() || u.error.is_some() && open != Some(u.root.as_str())));
+                crate::outbox::rows(ui, here, &mut fa.unsent);
                 if std::mem::take(&mut self.unread_state.jump) {
                     jumped = true;
                     ui.scroll_to_cursor(Some(egui::Align::BOTTOM));

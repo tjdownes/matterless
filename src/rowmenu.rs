@@ -135,6 +135,8 @@ pub struct RowState {
     sent_at: Option<std::time::Instant>,
     /// "Mark category as read" waits for a yes: (section title, channels).
     pub confirm_read: Option<(String, Vec<String>, usize)>,
+    /// Shift+Esc asked "mark all as read?" in this team.
+    pub confirm_all: Option<String>,
 }
 
 /// Write numbers never repeat in a run, also across sign-outs, so a late answer of an earlier session cannot match a new write.
@@ -512,7 +514,7 @@ impl App {
         }
     }
 
-    fn mark_all_read(&mut self, ids: Vec<String>, total: usize) {
+    pub(crate) fn mark_all_read(&mut self, ids: Vec<String>, total: usize) {
         for id in &ids {
             self.unread.remove(id);
         }
@@ -535,8 +537,28 @@ impl App {
         ctx.request_repaint_after(READ_EVERY);
     }
 
+    fn read_all_confirm_ui(&mut self, ui: &mut egui::Ui) {
+        let Some(team) = self.rows.confirm_all.take() else { return };
+        let (mut go, mut cancel) = (false, false);
+        let resp = crate::dialog::Dialog::new("confirm_all", "Mark all messages as read?").actions().show(ui, |ui, dlg| {
+            dlg.body(ui, |ui, _| {
+                ui.label(crate::kit::muted("Channels, threads and direct messages of this team lose their unread marks."));
+            });
+            dlg.footer(ui, |ui| {
+                go = crate::kit::primary(ui, "Mark all read", true);
+                cancel = crate::kit::secondary(ui, "Cancel", true);
+            });
+        });
+        if go {
+            self.read_all(&team);
+        } else if !cancel && !resp.close {
+            self.rows.confirm_all = Some(team);
+        }
+    }
+
     /// The question before marking more than 20 channels read.
     pub fn read_confirm_ui(&mut self, ui: &mut egui::Ui) {
+        self.read_all_confirm_ui(ui);
         let Some((title, ids, total)) = self.rows.confirm_read.take() else { return };
         let (mut go, mut cancel) = (false, false);
         let resp = crate::dialog::Dialog::new("confirm_read", &format!("Mark {} channels as read?", ids.len())).actions().show(ui, |ui, dlg| {

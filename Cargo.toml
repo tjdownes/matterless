@@ -62,6 +62,7 @@ url-handler = { path = "url-handler" } # links opened from outside the app (spec
 arboard = { version = "3.7", default-features = false }
 # Dock badge (src/desktop.rs). All three are already in the tree through winit/eframe; the calls used here are safe Rust (MIT or Apache-2.0).
 objc2 = "0.6"
+objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "CGEventSource", "CGEventTypes"] }
 objc2-app-kit = { version = "0.3", default-features = false, features = ["NSApplication", "NSDockTile", "NSResponder"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["NSString"] }
 wry = { version = "0.58.2", default-features = false, features = ["os-webview"] }

@@ -62,39 +62,16 @@ impl App {
         }
     }
 
-    pub(crate) fn on_send_failed(&mut self, channel: String, root: String, msg: String, files: Vec<Att>, error: String, send_id: u64) {
-        if let Some((_, o, _)) = self.send.in_flight.remove(&send_id) {
-            if self.current.as_deref() == Some(&channel) && !self.send.opts.is_set() {
-                self.send.opts = o;
-            } else {
-                if self.send.parked.len() > 64 {
-                    self.send.parked.clear();
-                }
-                self.send.parked.insert(channel.clone(), o); // comes back when that channel's box is shown
+    /// A message keeps its text in its pending row; a command (`send_id` 0) puts it back in the box.
+    pub(crate) fn on_send_failed(&mut self, channel: String, root: String, msg: String, error: String, send_id: u64) {
+        if send_id != 0 {
+            self.send.in_flight.remove(&send_id);
+            // not found: the live event showed that it arrived after all, or it belongs to an earlier sign-in
+            if let Some(u) = self.send.unsent.iter_mut().find(|u| u.send_id == send_id) {
+                self.status = format!("Message not sent: {error}");
+                u.error = Some(error);
             }
-        }
-        // Files that were going with it come back too (a root-less send is a channel message; for another channel they wait with its draft).
-        let mut skipped = 0;
-        if !files.is_empty() {
-            let list = if !root.is_empty() {
-                match self.thread.as_mut() {
-                    Some(th) if th.root == root => &mut th.attachments,
-                    _ => self.thread_attach.entry(root.clone()).or_default(), // the thread was closed: they wait for it
-                }
-            } else if self.current.as_deref() == Some(&channel) {
-                &mut self.attachments
-            } else {
-                self.attach_stash.entry(channel.clone()).or_default()
-            };
-            // they are on the server already (their ids are kept): sending again posts them without a new upload
-            for f in files {
-                if list.len() >= MAX_ATTACH || list.iter().any(|x| x.uid == f.uid || x.path == f.path) {
-                    skipped += 1;
-                    attach::forget(&f.path);
-                } else {
-                    list.push(f);
-                }
-            }
+            return;
         }
         // Put the text back where it was written; if something new was typed there already, keep both.
         let draft = match self.thread.as_mut() {
@@ -107,9 +84,6 @@ impl App {
             Some(d) => {
                 *d = if d.is_empty() { msg } else { format!("{msg}\n{d}") };
                 self.status = format!("Message not sent: {error}");
-                if skipped > 0 {
-                    self.status.push_str(&format!(" ({skipped} file(s) could not be put back.)"));
-                }
             }
             None => self.status = format!("Reply not sent: {error}. Your text was: {msg}"),
         }
