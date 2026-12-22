@@ -518,6 +518,10 @@ struct App {
     jump: Option<permalink::Jump>,
     /// my own reply just landed in the open thread: scroll its list to the bottom once
     thread_jump: bool,
+    /// The thread closed last, (channel, root), so Cmd+. can reopen it.
+    last_thread: Option<(String, String)>,
+    /// Give the reply box the keyboard the next time it is drawn (Shift+Up, Cmd+.).
+    focus_reply: bool,
     confirm_chan: Option<ChanConfirm>,
     /// Teams (spec 053): the "Join a team" window, the leave confirmation, other teams' (unread, mentions), when they were asked, whether a post in
     /// an unknown channel wants them sooner, and the team to open once the list that holds it arrives (after a join).
@@ -929,6 +933,8 @@ impl App {
             unread_state: UnreadState::default(),
             jump: None,
             thread_jump: false,
+            last_thread: None,
+            focus_reply: false,
             confirm_chan: None,
             teams_dlg: None,
             confirm_team: None,
@@ -1791,6 +1797,7 @@ impl App {
         }
         self.preview[1] = false;
         if let Some(th) = self.thread.take() {
+            self.last_thread = Some((th.channel.clone(), th.root.clone()));
             motion::reset(&self.ctx, egui::Id::NULL.with("m_thread"));
             if !th.attachments.is_empty() {
                 self.thread_attach.insert(th.root.clone(), th.attachments);
@@ -2832,6 +2839,7 @@ impl App {
         if !self.logged_in {
             return self.login_screen(ui);
         }
+        let esc_taken = self.esc_taken(ui.ctx());
         self.shortcuts(ui);
         self.banners(ui);
         let mut fa = FrameActs::default();
@@ -2852,6 +2860,7 @@ impl App {
             return; // signed out
         }
         self.windows_late(ui);
+        self.escape_keys(ui, esc_taken);
     }
 }
 

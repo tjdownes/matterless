@@ -1,7 +1,7 @@
 # Feature Specification: Keyboard shortcuts (first set)
 
 **Feature Branch**: `feat/shortcuts` (bead `mtl-l7d`)
-**Status**: Implemented: channel stepping and "edit my last message". Others (mark all read, shortcut help window, thread navigation) are not.
+**Status**: Implemented: channel stepping and "edit my last message". Mark all read, the shortcut list and thread navigation came later (mtl-l7d; `docs/help.md`).
 
 ## User Scenarios & Testing
 
@@ -26,4 +26,4 @@ With the message box empty and focused, **Up** opens my most recent message in t
 
 ## Out of scope
 
-Mark all read, a shortcut cheat-sheet, rebinding, thread navigation.
+Rebinding.

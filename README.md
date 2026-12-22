@@ -121,7 +121,12 @@ Everything below is in 0.5.0. Day-to-day use is described in the [user guide](do
 | Cmd+Shift+U | Filter the sidebar by unread (toggle) |
 | Alt+Up / Alt+Down | Previous / next channel |
 | Cmd+1 to Cmd+9 | Switch team |
-| Cmd+, and Cmd+/ | Settings, and the list of shortcuts |
+| Cmd+, (or Cmd+Shift+A) and Cmd+/ | Settings, and the list of shortcuts |
+| Cmd+Shift+M | Recent mentions |
+| Cmd+U | Attach files |
+| Cmd+Shift+E | Emoji picker (Windows and Linux: outside text boxes) |
+| Cmd+. and Shift+Up | Close or reopen the thread; reply to the newest message |
+| Esc and Shift+Esc | Mark the channel read; mark everything in the team read (asks first) |
 
 ## Platforms
 

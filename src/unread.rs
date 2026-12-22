@@ -62,6 +62,13 @@ impl UnreadState {
         }
     }
 
+    /// Esc: the line and the "marked unread" hold are gone. Returns whether either was there.
+    pub fn dismiss(&mut self) -> bool {
+        let had = self.line.take().is_some() | std::mem::take(&mut self.hold);
+        (self.wait, self.scroll, self.seek) = (false, false, 0);
+        had
+    }
+
     /// The first page of posts is in. The read answer is queued before the posts on the one worker thread, so if it is not here yet it
     /// failed: give up (a later read would only say "just now").
     pub fn posts_in(&mut self) {
@@ -148,6 +155,36 @@ impl App {
             st.wait = false; // a late answer to the open must not replace this
             st.hold = true;
             st.scroll = false;
+        }
+    }
+
+    /// Esc: the open channel is read, even one I marked unread. Nothing is sent when there is nothing to clear.
+    pub fn mark_current_read(&mut self) {
+        let Some(channel) = self.current.clone() else { return };
+        if self.unread_state.dismiss() | self.unread.remove(&channel).is_some() {
+            self.cmd(Cmd::Read(channel));
+        }
+    }
+
+    /// Shift+Esc: ask before everything in this team is marked read.
+    pub fn ask_read_all(&mut self) {
+        let anything = !self.unread.is_empty() || self.threads.total_unread > 0 || self.unread_state.hold;
+        self.rows.confirm_all = self.team_id().filter(|_| anything).map(String::from);
+    }
+
+    /// The answer was yes (`team`: where it was asked; after a team change nothing happens).
+    pub fn read_all(&mut self, team: &str) {
+        if self.team_id() != Some(team) {
+            return;
+        }
+        self.mark_current_read();
+        let ids: Vec<String> = self.unread.keys().cloned().collect();
+        if !ids.is_empty() {
+            let n = ids.len();
+            self.mark_all_read(ids, n);
+        }
+        if self.threads.total_unread > 0 {
+            self.read_all_threads();
         }
     }
 

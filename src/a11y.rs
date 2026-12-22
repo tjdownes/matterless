@@ -27,7 +27,7 @@ pub fn announce(ui: &mut egui::Ui, text: &str) {
 /// Every shortcut, as (keys, what), for the Settings "Keyboard shortcuts" tab. Keep in step with docs/help.md.
 pub const SHORTCUTS: &[(&str, &str)] = &[
     ("Cmd+K", "jump to a channel or person"),
-    ("Cmd+,", "Settings"),
+    ("Cmd+, or Cmd+Shift+A", "Settings"),
     ("Cmd+/", "this list"),
     ("Cmd+1 to Cmd+9", "switch to the 1st to 9th team"),
     ("Cmd+Shift+F", "search messages"),
@@ -35,6 +35,13 @@ pub const SHORTCUTS: &[(&str, &str)] = &[
     ("Cmd+Shift+K", "start a direct or group message"),
     ("Cmd+Shift+S", "saved messages"),
     ("Cmd+Shift+U", "filter the sidebar by unread (toggle)"),
+    ("Cmd+Shift+M", "recent mentions"),
+    ("Cmd+U", "attach files"),
+    ("Cmd+Shift+E (Mac; elsewhere outside text boxes)", "emoji picker"),
+    ("Cmd+.", "close the thread, or reopen the last one"),
+    ("Shift+Up (empty message box)", "reply to the newest message in its thread"),
+    ("Esc", "mark the open channel read"),
+    ("Shift+Esc", "mark everything in the team read (asks first)"),
     ("Alt+Up / Alt+Down", "previous / next channel"),
     ("Alt+Shift+Up / Down", "previous / next channel with unread messages"),
     ("Up (empty message box)", "edit your last message"),

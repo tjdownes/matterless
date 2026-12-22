@@ -202,8 +202,11 @@ Web list from the product docs, not tested. matterless's list is in `docs/help.m
 | Settings and the shortcuts list (Cmd+, and Cmd+/) | have | | | | spec 045 |
 | Edit last message (Up) | have | | | | spec 012 |
 | Recall sent texts (Ctrl+Up) | missing | | | P3 | `mtl-hgep` |
-| Escape marks the channel read | missing | `POST /channels/members/me/view` | | P2 | `mtl-l7d` |
-| Recent mentions (Ctrl+Shift+M), upload (Ctrl+U), account settings (Ctrl+Shift+A) | missing | | | P2 | `mtl-l7d` |
+| Escape marks the channel read | have | `POST /channels/members/me/view` | | | help.md "Keyboard shortcuts" |
+| Mark all read (Shift+Esc) | have | the channel view endpoint, `PUT /users/me/teams/{t}/threads/read` | | | asks first; help.md |
+| Recent mentions (Ctrl+Shift+M), upload (Ctrl+U), account settings (Ctrl+Shift+A) | have | | | | help.md |
+| Reply to last message (Shift+Up), thread panel toggle (Ctrl+.), emoji picker (Ctrl+Shift+E) | have | | | | help.md |
+| Focus the message box, history back and forward, react to last message, previous and next team, channel info | missing | | | P3 | Ctrl+Shift+L is Browse channels here |
 | Customise shortcuts | out | | | | not in the web app |
 
 ## 10. Accessibility
@@ -285,15 +288,15 @@ Counts are rows with a status other than `out`. Score = (have + half of partial)
 | 6. Notifications | 5 | 3 | 2 | 1 | 10 | 65% |
 | 7. Profile and account | 5 | 1 | 7 | 0 | 13 | 42% |
 | 8. Calls | 0 | 0 | 0 | 2 | 0 | n/a |
-| 9. Keyboard shortcuts | 5 | 0 | 3 | 1 | 8 | 62% |
+| 9. Keyboard shortcuts | 9 | 0 | 2 | 1 | 11 | 82% |
 | 10. Accessibility | 6 | 2 | 2 | 0 | 10 | 70% |
 | 11. Themes | 2 | 0 | 1 | 0 | 3 | 67% |
 | 12. Teams and servers | 3 | 0 | 2 | 0 | 5 | 60% |
 | 13. Deep links | 2 | 1 | 1 | 0 | 4 | 62% |
 | 14. File preview | 2 | 0 | 4 | 0 | 6 | 33% |
 | 15. Performance and offline behaviour | 3 | 1 | 3 | 0 | 7 | 50% |
-| **Total** | 106 | 17 | 49 | 12 | 172 | **67%** |
+| **Total** | 110 | 17 | 48 | 12 | 175 | **68%** |
 
-**Overall: 67%** (106 have + half of 17 partial, over 172 in-scope items).
+**Overall: 68%** (110 have + half of 17 partial, over 175 in-scope items).
 
 **How reliable is this number?** Roughly plus or minus 10 points. The items are my own list of the web app's features from the product docs and memory, not a walk of a live web client, so a feature I forgot is not counted (the real score is probably lower), and rows are uneven in size (one row for the whole formatting bar, one each for MFA and sessions). `have` means the code and help text say so and a unit test or spec exists in most cases; none of it was run against a server or looked at on screen in this pass, and Windows and Linux were not run by hand. Items marked `out` are not counted. Several old beads are open although built, so bead status was not used as evidence. Redo the count after a walk of the web client, as was done for specs 060 and 069.
