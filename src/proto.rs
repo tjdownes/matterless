@@ -133,6 +133,8 @@ pub(crate) enum Cmd {
     DmOpen { ids: Vec<String>, seq: u64 },
     /// A person's full profile for the card.
     Profile(String),
+    /// Upload this file as my profile picture (my id, file).
+    SetPicture(String, std::path::PathBuf),
     /// When this person was last active (for the profile card).
     ProfileSeen(String),
     /// Open a direct message from the profile card (failures go to the card).
@@ -336,6 +338,7 @@ pub(crate) enum Evt {
     ProfileSeen { id: String, at: i64 },
     /// My own profile save ended (the updated user or the server's reason).
     MyProfile(Result<Me, String>),
+    PictureSet(Result<(), String>),
     CommandList(String, Vec<commands::Command>),
     /// A page of followed threads for the request with this number (or the server's reason).
     ThreadsList { team: String, seq: u64, before: String, result: Result<threads::Page, String> },

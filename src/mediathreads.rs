@@ -78,7 +78,7 @@ pub(crate) fn spawn_direct_pool(out: Out, stop: Arc<AtomicBool>) -> Sender<Key> 
                 let Some(url) = embeds::direct_target(id) else { continue };
                 // a panic anywhere in fetch or decode is a failed picture, not a dead worker
                 let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match api::direct_image(url) {
-                    Ok(bytes) => media::decode_picture(&bytes).map_err(|e| format!("the answer ({} bytes) could not be read as a picture: {e}", bytes.len())),
+                    Ok(bytes) => embeds::decode_for(id, &bytes).map_err(|e| format!("the answer ({} bytes) could not be read as a picture: {e}", bytes.len())),
                     Err(e) => Err(e.to_string()),
                 }));
                 let picture = match done {
@@ -159,7 +159,7 @@ pub(crate) fn load_picture(c: &Client, out: &Out, key: Key) {
                 Some(url) => c.proxied_image(url),
                 None => c.file_preview(id),
             };
-            let picture = decode_fetched(with_retry(!link, fetch), media::decode_picture);
+            let picture = decode_fetched(with_retry(!link, fetch), |b| embeds::decode_for(id, b));
             if let (Err(e), true) = (&picture, link) {
                 embeds::note_failure(id, e);
             }

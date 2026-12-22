@@ -5,6 +5,7 @@
 //! and the helpers that clean text from other people for display.
 
 use crate::api::*;
+use crate::botpost;
 use crate::priority;
 use crate::posts::{group_reactions, reply_chip, thread_root};
 use crate::settings::pal;
@@ -89,6 +90,8 @@ pub(crate) struct PostView<'a> {
     pub(crate) lean: bool,
     /// Local deadlines of the burn-on-read messages I opened here (see `priority::burn_state`).
     pub(crate) burn: &'a priority::BurnState,
+    /// Whether webhooks may replace their posts' name and picture.
+    pub(crate) caps: &'a priority::Caps,
 }
 
 /// Draw a message body, folded behind "Show more" when it is long (see `markdown::should_fold`). Whether a post is expanded is kept
@@ -477,6 +480,9 @@ pub(crate) fn draw_post(ui: &mut egui::Ui, p: &Post, grouped: bool, v: &PostView
     if name.is_none() {
         ask.push(p.user_id.clone());
     }
+    // a webhook's own name and picture (also over "You": a hook I made posts with my id)
+    let as_name = p.props.bot.name(v.caps);
+    let name = as_name.or(name);
     let mut open = None;
     let mut action = PostAction::default();
     let width = ui.available_width();
@@ -594,18 +600,43 @@ pub(crate) fn draw_post(ui: &mut egui::Ui, p: &Post, grouped: bool, v: &PostView
             }
             ui.vertical(body);
         } else {
-            if !v.avatars.contains_key(&p.user_id) {
-                v.want_avatars.borrow_mut().push(p.user_id.clone());
-            }
+            let account = as_name.unwrap_or_else(|| v.names.get(&p.user_id).map_or("?", String::as_str));
             let (pic, pic_click) = ui.allocate_exact_size(vec2(36.0, 36.0), Sense::click());
-            avatar_at(ui, pic, &p.user_id, v.names.get(&p.user_id).map_or("?", String::as_str), avatar_texture(v.avatars, &p.user_id));
-            let who_name = || clean_to(v.names.get(&p.user_id).map_or("?", String::as_str), 40);
-            pic_click.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Profile of {}", who_name())));
+            match p.props.bot.icon(v.caps) {
+                Some(url) => {
+                    if !url.is_some_and(|u| embeds::icon(ui, v, u, pic)) {
+                        avatar_at(ui, pic, account, account, None);
+                    }
+                }
+                None => {
+                    if !v.avatars.contains_key(&p.user_id) {
+                        v.want_avatars.borrow_mut().push(p.user_id.clone());
+                    }
+                    avatar_at(ui, pic, &p.user_id, account, avatar_texture(v.avatars, &p.user_id));
+                }
+            }
+            // an override name is not the profile that opens, and a screen reader hears that
+            let profile_label = || match as_name {
+                Some(n) => format!("Bot message shown as {n}. Opens the profile of the account that posted it"),
+                None => format!("Profile of {}{}", clean_to(account, 40), if p.props.bot.bot { " (bot)" } else { "" }),
+            };
+            pic_click.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, profile_label()));
             let pic_click = pic_click.on_hover_cursor(egui::CursorIcon::PointingHand);
             ui.vertical(|ui| {
                 ui.horizontal(|ui| {
-                    let who = ui.add(egui::Label::new(RichText::new(name.unwrap_or("…")).strong()).sense(Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand);
-                    who.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Profile of {}", who_name())));
+                    // before the name, so no name can push it off a narrow panel
+                    if p.props.bot.bot {
+                        botpost::tag(ui);
+                    }
+                    let label = egui::Label::new(RichText::new(name.unwrap_or("…")).strong()).sense(Sense::click());
+                    let who = if as_name.is_some() {
+                        let room = (ui.available_width() - 70.0).max(40.0); // the time stays visible too
+                        ui.scope(|ui| { ui.set_max_width(room); ui.add(label.truncate()) }).inner
+                    } else {
+                        ui.add(label)
+                    };
+                    let who = who.on_hover_cursor(egui::CursorIcon::PointingHand);
+                    who.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, profile_label()));
                     if (who.clicked() || pic_click.clicked()) && !v.modal_open {
                         who_clicked = Some(p.user_id.clone());
                     }
@@ -637,7 +668,8 @@ pub(crate) fn draw_post(ui: &mut egui::Ui, p: &Post, grouped: bool, v: &PostView
         // of its buttons has the focus, not only under the pointer.
         let stop = ui.interact(rect, ui.make_persistent_id(("msg-focus", &p.id)), Sense::focusable_noninteractive());
         stop.widget_info(|| {
-            let who = clean_to(v.names.get(&p.user_id).map_or("?", String::as_str), 40);
+            let who = clean_to(as_name.unwrap_or_else(|| v.names.get(&p.user_id).map_or("?", String::as_str)), 40);
+            let who = if p.props.bot.bot { format!("{who} (bot)") } else { who };
             egui::WidgetInfo::labeled(egui::Role::Article, true, format!("Message from {who}: {}. Tab for actions", if priority::is_burn(p) { "burn-on-read message".to_string() } else { clean_to(&p.message, 160) }))
         });
         let focus_id = ui.make_persistent_id(("bar-focus", &p.id));
@@ -935,7 +967,7 @@ mod tests {
         let flags: HashSet<String> = Default::default();
         let recent = vec!["+1".to_string(), "grinning".to_string(), "white_check_mark".to_string()];
         let custom = custom_emoji::State::default();
-        let view = PostView { twelve: true, always_time, names: &names, me: "me", md: &md, prepared: &prepared, known: &known, known_gen: 0, guard: &guard, avatars: &avatars, want_avatars: &want_avatars, files: &files, want_files: &want_files, now: 0.0, video_len: &video_len, video_ok: false, seen_files: &seen, previews: &previews, editing: &editing, flags: &flags, recent: &recent, modal_open: false, rights: &Default::default(), permalink: None, reveal: None, custom: &custom, inline_ok: false, inline: None, lean: false, burn: &Default::default() };
+        let view = PostView { twelve: true, always_time, names: &names, me: "me", md: &md, prepared: &prepared, known: &known, known_gen: 0, guard: &guard, avatars: &avatars, want_avatars: &want_avatars, files: &files, want_files: &want_files, now: 0.0, video_len: &video_len, video_ok: false, seen_files: &seen, previews: &previews, editing: &editing, flags: &flags, recent: &recent, modal_open: false, rights: &Default::default(), permalink: None, reveal: None, custom: &custom, inline_ok: false, inline: None, lean: false, burn: &Default::default(), caps: &Default::default() };
 
         let ctx = egui::Context::default();
         theme(&ctx);

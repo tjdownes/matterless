@@ -798,6 +798,12 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
         Cmd::PatchMe(body) => {
             bg(c, out, fail!(; |e| Evt::MyProfile(Err(e))), move |c, out| out.send(Evt::MyProfile(c.patch_me(body).map_err(|e| e.to_string()))));
         }
+        Cmd::SetPicture(me, path) => {
+            bg(c, out, fail!(; |e| Evt::PictureSet(Err(e))), move |c, out| {
+                let done = crate::profile::read_picture(&path).and_then(|bytes| c.set_picture(&me, &bytes).map_err(|e| e.to_string()));
+                out.send(Evt::PictureSet(done));
+            });
+        }
         Cmd::TeamUnread => {
             bg(c, out, Fail::Silent, move |c, out| {
                 if let Ok(v) = c.team_unread() {

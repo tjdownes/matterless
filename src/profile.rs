@@ -10,8 +10,29 @@ use serde_json::Value;
 /// Longest first name, last name and nickname, and longest position, that I may send (the server's own limits).
 const NAME_MAX: usize = 64;
 const POSITION_MAX: usize = 128;
+/// Largest picture file I upload.
+const PICTURE_MAX: u64 = 10 << 20;
 /// Channels listed under "Add to channel".
 const ADDABLE_MAX: usize = 50;
+
+/// The bytes of a file to upload as my picture: a PNG or JPEG of at most `PICTURE_MAX` bytes. Runs off the UI thread.
+pub fn read_picture(path: &std::path::Path) -> Result<Vec<u8>, String> {
+    use std::io::Read;
+    let unreadable = |e: std::io::Error| format!("The file could not be read: {e}");
+    // checked before opening: opening a pipe would wait for ever
+    if !std::fs::metadata(path).map_err(unreadable)?.is_file() {
+        return Err("Choose a picture file.".into());
+    }
+    let mut bytes = Vec::new();
+    std::fs::File::open(path).map_err(unreadable)?.take(PICTURE_MAX + 1).read_to_end(&mut bytes).map_err(unreadable)?;
+    if bytes.len() as u64 > PICTURE_MAX {
+        return Err(format!("The picture is bigger than {}.", media::human_size(PICTURE_MAX as i64)));
+    }
+    match image::guess_format(&bytes) {
+        Ok(image::ImageFormat::Png | image::ImageFormat::Jpeg) => Ok(bytes),
+        _ => Err("Choose a PNG or JPEG picture.".into()),
+    }
+}
 
 /// Text from the server or from a text box, made safe to show and to send: control and invisible characters dropped, trimmed, cut to `max`.
 fn field(s: &str, max: usize) -> String {
@@ -139,6 +160,16 @@ struct MyDlg {
 pub struct ProfileState {
     card: Option<Card>,
     mine: Option<MyDlg>,
+    /// A picture is on its way to the server (kept when the window is closed and opened again, so there is only one at a time).
+    uploading: bool,
+    picture_error: String,
+}
+
+impl ProfileState {
+    /// Close the windows (a team switch). The upload flag stays: the request is still running.
+    pub fn close(&mut self) {
+        *self = Self { uploading: self.uploading, ..Default::default() };
+    }
 }
 
 impl App {
@@ -163,6 +194,7 @@ impl App {
 
     pub fn open_my_profile(&mut self) {
         if let Some(me) = &self.me {
+            self.profile.picture_error.clear();
             self.profile.mine = Some(MyDlg { first: field(&me.first_name, NAME_MAX), last: field(&me.last_name, NAME_MAX), nickname: field(&me.nickname, NAME_MAX), position: field(&me.position, POSITION_MAX), saving: false, error: String::new() });
         }
     }
@@ -232,6 +264,33 @@ impl App {
                     d.saving = false;
                     d.error = clean_to(&e, 200);
                 }
+            }
+        }
+    }
+
+    /// The picker answered with a file.
+    pub(crate) fn upload_picture(&mut self, path: std::path::PathBuf) {
+        if !self.profile.uploading {
+            self.profile.uploading = true;
+            self.profile.picture_error.clear();
+            self.cmd(Cmd::SetPicture(self.my_id().to_string(), path));
+        }
+    }
+
+    pub(crate) fn on_picture_set(&mut self, result: Result<(), String>) {
+        self.profile.uploading = false;
+        match result {
+            Ok(()) => {
+                // the old picture stays on screen until the new one is here
+                self.cmd(Cmd::Media(Key::Avatar(self.my_id().to_string())));
+                self.status = "Picture changed.".to_string();
+            }
+            Err(e) => {
+                let e = clean_to(&e, 200);
+                if self.profile.mine.is_none() {
+                    self.status = format!("Could not change your picture: {e}");
+                }
+                self.profile.picture_error = e;
             }
         }
     }
@@ -354,7 +413,7 @@ impl App {
     fn my_profile_ui(&mut self, ui: &mut egui::Ui) {
         let Some(mut d) = self.profile.mine.take() else { return };
         let Some(me) = self.me.clone() else { return };
-        let (mut save, mut changed, mut cancel) = (false, false, false);
+        let (mut save, mut changed, mut cancel, mut choose) = (false, false, false, false);
         let email = field(&me.email, 128);
         let sub = format!("@{}{}", field(&me.username, 64), if email.is_empty() { String::new() } else { format!(" · {email}") });
         let mut enter = false;
@@ -362,7 +421,11 @@ impl App {
         let resp = crate::dialog::Dialog::new("my-profile", "Your profile").keep_on_backdrop().dirty(dirty).subtitle(&sub).actions().show(ui, |ui, dlg| {
             dlg.body(ui, |ui, _| {
                 ui.horizontal_top(|ui| {
-                    avatar(ui, &me.id, &me.username, 56.0, avatar_texture(&self.avatars, &me.id));
+                    ui.vertical(|ui| {
+                        avatar(ui, &me.id, &me.username, 56.0, avatar_texture(&self.avatars, &me.id));
+                        let label = if self.profile.uploading { "Uploading…" } else { "Change picture…" };
+                        choose = crate::kit::secondary_tip(ui, label, !self.profile.uploading && self.pickers == 0, "A PNG or JPEG of at most 10 MB; it changes at once, without Save");
+                    });
                     ui.vertical(|ui| {
                         for (label, text, max) in [("First name", &mut d.first, NAME_MAX), ("Last name", &mut d.last, NAME_MAX), ("Nickname", &mut d.nickname, NAME_MAX), ("Position", &mut d.position, POSITION_MAX)] {
                             let r = crate::kit::Field::new(label, text).max(max).enabled(!d.saving).show(ui);
@@ -373,7 +436,10 @@ impl App {
                 if !d.error.is_empty() {
                     crate::kit::banner(ui, crate::kit::Tone::Error, &format!("Could not save: {}", d.error));
                 }
-                ui.label(crate::kit::caption("Your picture is changed on the server's website; the server may lock some fields."));
+                if !self.profile.picture_error.is_empty() {
+                    crate::kit::banner(ui, crate::kit::Tone::Error, &format!("Could not change your picture: {}", self.profile.picture_error));
+                }
+                ui.label(crate::kit::caption("The server may lock some fields."));
             });
             changed = patch_body(&me, &d.first, &d.last, &d.nickname, &d.position).is_some();
             dlg.footer(ui, |ui| {
@@ -385,6 +451,10 @@ impl App {
                 }
             });
         });
+        if choose {
+            self.pickers += 1;
+            attach::pick(ui.ctx(), &self.attach_tx, Dest::Avatar, self.attach_gen);
+        }
         if save && let Some(body) = patch_body(&me, &d.first, &d.last, &d.nickname, &d.position) {
             d.saving = true;
             d.error.clear();
@@ -511,6 +581,38 @@ mod tests {
         assert_eq!(app.profile.card.as_ref().map(|c| (c.id.as_str(), c.seen, c.picking)), Some((b.as_str(), 0, false)));
         app.on_profile_seen(a, 7);
         assert_eq!(app.profile.card.as_ref().map(|c| c.seen), Some(0));
+    }
+
+    #[test]
+    fn only_a_small_png_or_jpeg_file_is_read_for_upload() {
+        let d = std::env::temp_dir().join(format!("matterless-picture-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let file = |name: &str, bytes: &[u8]| {
+            std::fs::write(d.join(name), bytes).unwrap();
+            read_picture(&d.join(name))
+        };
+        let png = b"\x89PNG\r\n\x1a\nrest";
+        assert_eq!(file("a", png).unwrap(), png);
+        assert!(file("b", b"\xff\xd8\xffrest").is_ok());
+        assert!(file("c.png", b"GIF89a").unwrap_err().contains("PNG or JPEG"), "the content decides, not the name");
+        let mut big = png.to_vec();
+        big.resize(PICTURE_MAX as usize + 1, 0);
+        assert!(file("d", &big).unwrap_err().contains("bigger"));
+        assert!(read_picture(&d).is_err(), "a folder");
+        assert!(read_picture(&d.join("missing")).is_err());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn one_upload_at_a_time_and_its_failure_is_shown() {
+        let mut app = App::new(egui::Context::default(), Default::default(), Some(crate::demo::Run::for_scene("main")));
+        app.upload_picture("x".into());
+        app.drop_team_view();
+        assert!(app.profile.uploading);
+        app.on_picture_set(Err("locked\u{202E}".into()));
+        assert!(!app.profile.uploading);
+        assert_eq!(app.profile.picture_error, "locked");
+        assert_eq!(app.status, "Could not change your picture: locked");
     }
 
     #[test]

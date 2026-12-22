@@ -44,7 +44,12 @@ impl App {
             self.status = "Recent mentions: your username or team is not known yet.".into();
             return;
         };
-        let mut s = PostSearch { query: format!("@{name}"), quiet: true, ..Default::default() };
+        self.open_search(format!("@{name}"));
+    }
+
+    /// Open the search window on `query` and search at once. Not remembered as a recent search: the user did not type it.
+    pub(crate) fn open_search(&mut self, query: String) {
+        let mut s = PostSearch { query, quiet: true, ..Default::default() };
         self.run_search(&mut s, 0);
         self.search = Some(s);
     }
