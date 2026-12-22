@@ -38,7 +38,7 @@ impl App {
                     self.cats_request();
                 }
             }
-            Evt::Browse { team, term, result } => self.on_browse(team, term, result),
+            Evt::Browse { team, term, page, seq, result } => self.on_browse(team, term, page, seq, result),
             Evt::TeamUnread(m) => self.team_unread = m,
             Evt::TeamsNow(t, note) => self.on_teams_now(t, note),
             Evt::TeamsFailed(e) => self.on_teams_failed(e),

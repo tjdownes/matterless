@@ -140,17 +140,16 @@ pub struct ChanRow {
     pub purpose: String,
 }
 
-/// The server's answer as rows: public channels only, ids that are safe in a URL, each channel once, sorted by name, at most `BROWSE_MAX`.
-fn browse_rows(list: Vec<Channel>) -> Vec<ChanRow> {
-    let mut seen = HashSet::new();
-    let mut rows: Vec<ChanRow> = list
+/// Add what the server answered to `rows`: public channels only, ids that are safe in a URL, each channel once, text cleaned, at most `BROWSE_MAX` rows in all.
+fn add_browse_rows(rows: &mut Vec<ChanRow>, list: Vec<Channel>) {
+    let mut seen: HashSet<String> = rows.iter().map(|r| r.id.clone()).collect();
+    let room = BROWSE_MAX.saturating_sub(rows.len());
+    let new = list
         .into_iter()
         .filter(|c| c.kind == "O" && safe_id(&c.id).is_ok() && seen.insert(c.id.clone()))
         .map(|c| ChanRow { title: clean_to(if c.display_name.trim().is_empty() { &c.name } else { &c.display_name }, 64), purpose: clean_to(&c.purpose.split_whitespace().collect::<Vec<_>>().join(" "), 120), id: c.id })
-        .take(BROWSE_MAX)
-        .collect();
-    rows.sort_by_key(|r| r.title.to_lowercase());
-    rows
+        .take(room);
+    rows.extend(new);
 }
 
 /// A number nobody used before, for telling windows and requests apart.
@@ -285,6 +284,13 @@ pub struct ChanDlg {
     query: String,
     /// (team, terms) of the browse request in flight or answered: an answer for anything else is dropped.
     asked: (String, String),
+    /// The number of that request (answers carry it) and the next page to ask; `more`: a full page came back, so there may be another.
+    pub(crate) seq: u64,
+    page: u32,
+    more: bool,
+    /// A page is being fetched; why the last page failed (the rows already listed stay).
+    loading: bool,
+    more_err: String,
     list: Option<Result<Vec<ChanRow>, String>>,
     name: String,
     /// The web name (`/team/channels/<url>`): follows the display name until `url_edited`; `url_edit` shows its box.
@@ -404,10 +410,23 @@ impl App {
         self.confirm_chan = Some(ChanConfirm { id, name, private, archive, typed: String::new(), busy: false, error: String::new() });
     }
 
-    /// The answer to a browse request (dropped unless it is for what the window asks now).
-    pub fn on_browse(&mut self, team: String, term: String, result: Result<Vec<Channel>, String>) {
-        if let Some(d) = self.chans.as_mut().filter(|d| d.asked == (team.clone(), term.clone())) {
-            d.list = Some(result.map(browse_rows).map_err(|e| clean_to(&e, 200)));
+    /// The answer to one page of a browse request (dropped unless it is the page the window asked for now).
+    pub fn on_browse(&mut self, team: String, term: String, page: u32, seq: u64, result: Result<Vec<Channel>, String>) {
+        let Some(d) = self.chans.as_mut().filter(|d| d.seq == seq && d.page == page && d.asked == (team, term)) else { return };
+        d.loading = false;
+        match result {
+            Err(e) if page == 0 => d.list = Some(Err(clean_to(&e, 200))),
+            Err(e) => d.more_err = clean_to(&e, 200),
+            Ok(list) => {
+                let mut rows = d.list.take().and_then(Result::ok).unwrap_or_default();
+                d.more = d.asked.1.is_empty() && list.len() >= BROWSE_PAGE;
+                add_browse_rows(&mut rows, list);
+                if !d.asked.1.is_empty() {
+                    rows.sort_by_key(|r| r.title.to_lowercase()); // the search answers once, in no order
+                }
+                d.more &= rows.len() < BROWSE_MAX;
+                (d.page, d.list) = (page + 1, Some(Ok(rows)));
+            }
         }
     }
 
@@ -579,8 +598,8 @@ impl App {
                 let terms = d.query.trim().to_string();
                 if d.asked != (team.clone(), terms.clone()) && (terms.is_empty() || settled) {
                     d.asked = (team.clone(), terms.clone());
-                    d.list = None;
-                    self.cmd(Cmd::BrowseChannels { team: team.clone(), term: terms });
+                    (d.list, d.seq, d.page, d.more, d.loading, d.more_err) = (None, next_seq(), 0, false, true, String::new());
+                    self.cmd(Cmd::BrowseChannels { team: team.clone(), term: terms, page: 0, seq: d.seq });
                 }
             }
             Mode::Archived => {
@@ -599,6 +618,7 @@ impl App {
         let mut act: Option<ChanAct> = None;
         let mut join_id = String::new();
         let mut to_dm = false;
+        let mut want_more = false;
         let (mut ask_restore, mut cancel_restore) = (None::<String>, false);
         let taken: Vec<&str> = self.channels.iter().filter(|c| c.kind == "O" || c.kind == "P").map(|c| c.name.as_str()).collect();
         let (can_pub, can_priv) = (self.may_create_channel(false), self.may_create_channel(true));
@@ -622,8 +642,10 @@ impl App {
                     d.confirm_restore = None;
                 }
                 let focus = std::mem::take(&mut d.focus);
-                // what is drawn after the list (an error banner, the 1000-channel note) is reserved first, so it never runs into the footer
-                let after = if !d.error.is_empty() && d.mode != Mode::Create { crate::kit::BANNER_H } else { 0.0 } + if d.mode == Mode::Browse && d.asked.1.is_empty() && d.list.as_ref().is_some_and(|l| l.as_ref().is_ok_and(|l| l.len() >= BROWSE_MAX)) { crate::kit::CAPTION_H } else { 0.0 };
+                // what is drawn after the list (an error banner, the paging line) is reserved first, so it never runs into the footer
+                let total = d.list.as_ref().and_then(|l| l.as_ref().ok()).map_or(0, Vec::len);
+                let paging = d.mode == Mode::Browse && matches!(d.list, Some(Ok(_))) && (d.more || d.loading || !d.more_err.is_empty() || total >= BROWSE_MAX);
+                let after = if !d.error.is_empty() && d.mode != Mode::Create { crate::kit::BANNER_H } else { 0.0 } + if paging { crate::kit::BANNER_H } else { 0.0 };
                 let list_h = crate::kit::list_height(ui, after);
                 match d.mode {
                     Mode::Browse => {
@@ -639,11 +661,14 @@ impl App {
                             Some(Err(e)) => crate::kit::banner(ui, crate::kit::Tone::Error, &format!("Could not list channels: {e}")),
                             Some(Ok(rows)) => {
                                 let rows: Vec<&ChanRow> = rows.iter().filter(|r| !joined.contains(r.id.as_str())).collect();
-                                if rows.is_empty() {
+                                if rows.is_empty() && !(d.more || d.loading) {
                                     crate::kit::empty_state(ui, Icon::Compass, "No channels to join");
                                 }
-                                crate::kit::scroll_top(egui::ScrollArea::vertical().max_height(list_h).auto_shrink([false, true]), first).show(ui, |ui| {
-                                    for r in rows {
+                                // only the rows on screen are drawn; the next page is asked for when the end is near (or nothing is left to show)
+                                let near_end = |end: usize| d.more && !d.loading && d.more_err.is_empty() && end + 30 >= rows.len();
+                                crate::kit::scroll_top(egui::ScrollArea::vertical().max_height(list_h).auto_shrink([false, true]), first).show_rows(ui, 44.0, rows.len(), |ui, range| {
+                                    want_more |= near_end(range.end);
+                                    for r in &rows[range] {
                                         crate::kit::list_row(ui, &r.title, 44.0, false, |ui, row| {
                                             row.actions(ui, |ui| {
                                                 if crate::kit::secondary(ui, "Join", !d.busy) {
@@ -662,8 +687,17 @@ impl App {
                                         });
                                     }
                                 });
-                                if d.asked.1.is_empty() && d.list.as_ref().is_some_and(|l| l.as_ref().is_ok_and(|l| l.len() >= BROWSE_MAX)) {
-                                    ui.label(crate::kit::caption(&format!("Only the first {BROWSE_MAX} channels are listed: use the filter to search them all.")));
+                                if paging {
+                                    if d.loading {
+                                        ui.label(crate::kit::caption("Loading more channels…"));
+                                    } else if !d.more_err.is_empty() {
+                                        ui.horizontal(|ui| {
+                                            ui.add(egui::Label::new(crate::kit::caption(&format!("Could not load more: {}", d.more_err))).truncate());
+                                            want_more |= crate::kit::secondary(ui, "Try again", true);
+                                        });
+                                    } else if total >= BROWSE_MAX {
+                                        ui.label(crate::kit::caption(&format!("Only the first {BROWSE_MAX} channels are listed: type more of the name to narrow them.")));
+                                    }
                                 }
                             }
                         }
@@ -785,6 +819,10 @@ impl App {
                 to_dm = crate::kit::secondary(ui, "Direct messages…", true);
             });
         });
+        if want_more && d.more && !d.loading {
+            (d.loading, d.more_err) = (true, String::new());
+            self.cmd(Cmd::BrowseChannels { team: team.clone(), term: d.asked.1.clone(), page: d.page, seq: d.seq });
+        }
         if ask_restore.is_some() {
             d.confirm_restore = ask_restore;
         }
@@ -972,16 +1010,74 @@ mod tests {
     }
 
     #[test]
-    fn browse_rows_keep_public_safe_unique_channels_sorted_and_clean() {
+    fn browse_rows_keep_public_safe_unique_channels_clean_and_capped() {
         let mut evil = chan("e1", "x", "O");
         evil.display_name = "Zeta\u{202E}\nchan".into();
         evil.purpose = format!("line one\n  line two {}", "p".repeat(500));
         let list = vec![chan("b1", "beta", "O"), chan("p1", "secret", "P"), chan("a1", "Alpha", "O"), chan("b1", "beta", "O"), chan("bad id/..", "x", "O"), chan("d1", "dm", "D"), evil];
-        let rows = browse_rows(list);
-        assert_eq!(rows.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), ["a1", "b1", "e1"]);
+        let mut rows = vec![];
+        add_browse_rows(&mut rows, list);
+        assert_eq!(rows.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), ["b1", "a1", "e1"], "the server's order is kept");
         assert_eq!(rows[2].title, "Zetachan");
         assert!(rows[2].purpose.starts_with("line one line two p") && rows[2].purpose.chars().count() == 121);
-        assert!(browse_rows(vec![]).is_empty());
+        add_browse_rows(&mut rows, vec![chan("a1", "Alpha", "O"), chan("c1", "gamma", "O")]); // a later page: a repeat is not listed twice
+        assert_eq!(rows.len(), 4);
+        let many: Vec<Channel> = (0..BROWSE_MAX + 10).map(|n| chan(&format!("m{n}"), "m", "O")).collect();
+        add_browse_rows(&mut rows, many);
+        assert_eq!(rows.len(), BROWSE_MAX);
+        add_browse_rows(&mut rows, vec![chan("z9", "z", "O")]);
+        assert_eq!(rows.len(), BROWSE_MAX, "the cap holds on later pages");
+    }
+
+    fn page_of(from: usize, n: usize) -> Vec<Channel> {
+        (from..from + n).map(|i| chan(&format!("p{i}"), &format!("c{i}"), "O")).collect()
+    }
+
+    #[test]
+    fn browse_pages_load_on_demand_and_stale_answers_are_dropped() {
+        let ctx = egui::Context::default();
+        let mut app = App::new(ctx.clone(), Default::default(), Some(crate::demo::Run::for_scene("main")));
+        run(&mut app, &ctx, 1280.0, 3);
+        app.open_chans();
+        let team = app.team_id().unwrap().to_string();
+        let ask = |app: &App| { let d = app.chans.as_ref().unwrap(); (d.seq, d.page, d.asked.1.clone()) };
+        app.chans.as_mut().unwrap().asked = (team.clone(), String::new());
+        let seq = next_seq();
+        let d = app.chans.as_mut().unwrap();
+        (d.seq, d.loading) = (seq, true);
+        app.on_browse(team.clone(), String::new(), 0, seq, Ok(page_of(0, BROWSE_PAGE)));
+        let d = app.chans.as_ref().unwrap();
+        assert!(d.more && !d.loading && d.page == 1);
+        // the same page again, a page of another request and a page out of turn change nothing
+        app.on_browse(team.clone(), String::new(), 0, seq, Ok(page_of(1000, 5)));
+        app.on_browse(team.clone(), String::new(), 1, seq + 1, Ok(page_of(1000, 5)));
+        app.on_browse(team.clone(), String::new(), 2, seq, Ok(page_of(1000, 5)));
+        assert_eq!(app.chans.as_ref().unwrap().list.as_ref().unwrap().as_ref().unwrap().len(), BROWSE_PAGE);
+        // a failed later page keeps the rows and can be asked again; a short page ends the list
+        app.on_browse(team.clone(), String::new(), 1, seq, Err("boom".into()));
+        let d = app.chans.as_ref().unwrap();
+        assert!(d.more && d.more_err == "boom" && d.page == 1 && d.list.as_ref().unwrap().is_ok());
+        app.on_browse(team.clone(), String::new(), 1, seq, Ok(page_of(BROWSE_PAGE, 7)));
+        let d = app.chans.as_ref().unwrap();
+        assert!(!d.more && d.page == 2 && d.list.as_ref().unwrap().as_ref().unwrap().len() == BROWSE_PAGE + 7);
+        // a new filter is a new request: the old answers no longer fit
+        app.chans.as_mut().unwrap().query = "ab".into();
+        app.chans.as_mut().unwrap().changed_at = -10.0;
+        run(&mut app, &ctx, 1280.0, 3);
+        let (seq2, page, term) = ask(&app);
+        assert!(seq2 != seq && page == 0 && term == "ab");
+        app.on_browse(team.clone(), String::new(), 2, seq, Ok(page_of(0, 3)));
+        assert!(app.chans.as_ref().unwrap().list.is_none());
+        app.on_browse(team, "ab".into(), 0, seq2, Ok(vec![chan("z1", "Zed", "O"), chan("a1", "alpha", "O")]));
+        let d = app.chans.as_ref().unwrap();
+        assert!(!d.more, "a search has no more pages");
+        assert_eq!(d.list.as_ref().unwrap().as_ref().unwrap().iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), ["a1", "z1"]);
+    }
+
+    #[test]
+    fn a_rejected_session_is_told_from_other_failures() {
+        assert!(crate::api::is_rejected_text("401 Unauthorized: Invalid or expired session"));
+        assert!(!crate::api::is_rejected_text("403 Forbidden: no") && !crate::api::is_rejected_text("500 Internal Server Error: 401 x"));
     }
 
     #[test]

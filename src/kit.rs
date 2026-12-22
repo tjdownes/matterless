@@ -343,13 +343,11 @@ pub fn list_row(ui: &mut egui::Ui, label: &str, height: f32, selected: bool, add
     r
 }
 
-/// The height a list may take in a fixed-size body: what is left, minus `reserve` for what is drawn after it (a banner is `BANNER_H`,
-/// a caption `CAPTION_H`), so nothing after the list runs into the footer.
+/// The height a list may take in a fixed-size body: what is left, minus `reserve` for what is drawn after it (a banner or a line with a button is `BANNER_H`), so nothing after the list runs into the footer.
 pub fn list_height(ui: &egui::Ui, reserve: f32) -> f32 {
     (ui.available_height() - reserve).max(80.0)
 }
 pub const BANNER_H: f32 = 52.0;
-pub const CAPTION_H: f32 = 24.0;
 
 /// `s` cut in the middle with an ellipsis to at most `max` characters (the end of a host name is the part that matters).
 pub fn middle(s: &str, max: usize) -> String {
