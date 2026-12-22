@@ -86,14 +86,16 @@ fn one(e: &Value, images: Option<&Value>) -> Option<Embed> {
             if s(post, "type") == "burn_on_read" {
                 return None; // never quote a burn-on-read message
             }
-            let text = plain(s(post, "message").lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or(""), 200);
+            let cards = crate::cards::parse(&post["props"]["attachments"]);
+            let said = s(post, "message").lines().map(str::trim).find(|l| !l.is_empty()).or_else(|| crate::cards::summary(&cards)).unwrap_or("");
+            let text = plain(said, 200);
             let user = s(post, "user_id").to_string();
             if text.is_empty() || api::safe_id(&user).is_err() {
                 return None;
             }
             Some(Embed::Quote { user, channel: plain(s(data, "channel_display_name"), 60), text, bot: BotProps::from_json(&post["props"]) })
         }
-        _ => None, // "link" (nothing to show) and "message_attachment" (not carried in metadata) are not drawn
+        _ => None, // "link" (nothing to show); "message_attachment" is drawn from the post's props (see `cards`)
     }
 }
 
@@ -178,17 +180,7 @@ pub fn draw(ui: &mut egui::Ui, p: &Post, v: &PostView) {
                         ui.label(RichText::new(head).size(11.0).color(pal().faint));
                     }
                     match (title.is_empty(), url) {
-                        (false, Some(u)) => {
-                            // the title is the third party's words: a title that names another site than the link goes to is asked about, like a message link
-                            if markdown::disguises(title, u) {
-                                let mut g = v.guard.borrow_mut();
-                                if g.len() > 4000 {
-                                    g.clear(); // as in `post_view`: the next frame fills it again; a full guard must never let a link through
-                                }
-                                g.insert(u.clone(), title.clone());
-                            }
-                            ui.hyperlink_to(RichText::new(title).strong(), u);
-                        }
+                        (false, Some(u)) => guarded_link(ui, v, RichText::new(title).strong(), title, u),
                         (false, None) => {
                             ui.label(RichText::new(title).strong().color(pal().body));
                         }
@@ -222,6 +214,24 @@ pub fn draw(ui: &mut egui::Ui, p: &Post, v: &PostView) {
             }
         }
     }
+}
+
+/// A link whose words are a third party's: words that name another site than the link goes to are asked about, like a message link.
+pub fn guarded_link(ui: &mut egui::Ui, v: &PostView, words: RichText, title: &str, url: &str) {
+    watch(&mut v.guard.borrow_mut(), &mut v.prepared.borrow_mut(), title, url);
+    ui.hyperlink_to(words, url);
+}
+
+fn watch<T>(guard: &mut HashMap<String, String>, prepared: &mut HashMap<String, T>, title: &str, url: &str) {
+    if !markdown::disguises(title, url) {
+        return;
+    }
+    if guard.len() > 4000 {
+        // bounded, as in `post_view`: prepared messages go too, so they are prepared again and their links watched again
+        guard.clear();
+        prepared.clear();
+    }
+    guard.insert(url.to_string(), title.to_string());
 }
 
 pub fn frame() -> egui::Frame {
@@ -451,7 +461,7 @@ pub fn failure_ui(ui: &mut egui::Ui, v: &PostView, url: &str, plan: &Plan) {
 
 /// A preview picture: a button until clicked, then fetched through the server's proxy. If that fails the picture's place stays, with
 /// the reason and a way to retry (and, for a few well-known thumbnail hosts, to load it directly).
-fn picture(ui: &mut egui::Ui, v: &PostView, url: &str, w: i64, h: i64) {
+pub fn picture(ui: &mut egui::Ui, v: &PostView, url: &str, w: i64, h: i64) {
     let (w, h) = media::fit_size(w, h, ui.available_width().clamp(48.0, 360.0), 240.0);
     let plan = plan_for(v, url, false);
     // a failure needs room for its message and buttons, on screen or off
@@ -587,6 +597,14 @@ fn placeholder(ui: &mut egui::Ui, w: f32, h: f32, text: &str) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_full_link_guard_forgets_the_prepared_messages_with_it() {
+        let mut guard: super::HashMap<String, String> = (0..4001).map(|i| (i.to_string(), String::new())).collect();
+        let mut prepared: super::HashMap<String, ()> = [("p".to_string(), ())].into();
+        super::watch(&mut guard, &mut prepared, "bank.com", "https://evil.com");
+        assert!(prepared.is_empty() && guard.len() == 1 && guard.contains_key("https://evil.com"));
+    }
+
     use super::*;
     use serde_json::json;
 

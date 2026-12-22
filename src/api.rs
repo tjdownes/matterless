@@ -1381,6 +1381,8 @@ pub enum WsEvent {
     Post(Box<Post>, String),
     /// A post was edited (by anyone).
     PostEdited(Box<Post>),
+    /// A post only I can see (`ephemeral_message`).
+    Ephemeral(Box<Post>),
     /// A post was deleted: (its id, the id of the thread root it belonged to, "" if none).
     PostDeleted(String, String),
     /// Someone added (`true`) or removed (`false`) a reaction.
@@ -1609,6 +1611,10 @@ fn post_change_event(v: &Value) -> Option<WsEvent> {
     }
     if let Some(e) = crate::teams::event(v) {
         return Some(WsEvent::Team(e));
+    }
+    if v["event"] == "ephemeral_message" {
+        let p: Post = serde_json::from_str(v["data"]["post"].as_str()?).ok()?;
+        return (safe_id(&p.id).is_ok() && safe_id(&p.channel_id).is_ok()).then(|| WsEvent::Ephemeral(Box::new(p)));
     }
     let edited = v["event"] == "post_edited";
     if !edited && v["event"] != "post_deleted" {
@@ -2116,7 +2122,10 @@ mod tests {
             assert!(super::post_change_event(&bad).is_none(), "{e}");
             assert!(matches!(super::post_change_event(&ev(e, "{}")), Some(super::WsEvent::Categories(t)) if t.is_empty()), "{e}"); // no team: every team
         }
-        for junk in [ev("post_edited", r#"{}"#), ev("post_edited", r#"{"post":"not json"}"#), ev("post_edited", r#"{"post":5}"#), ev("typing", r#"{}"#), ev("post_deleted", r#"{"post":"{}"}"#)] {
+        let eph = |id: &str| ev("ephemeral_message", &serde_json::json!({"post": serde_json::json!({"id": id, "user_id": "u", "channel_id": "c", "message": "m", "type": "system_ephemeral"}).to_string()}).to_string());
+        assert!(matches!(super::post_change_event(&eph("p1")), Some(super::WsEvent::Ephemeral(p)) if p.id == "p1"));
+        assert!(super::post_change_event(&eph("../x")).is_none());
+        for junk in [ev("ephemeral_message", r#"{}"#), ev("post_edited", r#"{}"#), ev("post_edited", r#"{"post":"not json"}"#), ev("post_edited", r#"{"post":5}"#), ev("typing", r#"{}"#), ev("post_deleted", r#"{"post":"{}"}"#)] {
             assert!(super::post_change_event(&junk).is_none());
         }
     }

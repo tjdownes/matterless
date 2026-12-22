@@ -320,6 +320,7 @@ fn start_inner(c: Client, pat: bool, attempt: u64, sess: &mut Option<Session>, o
             match e {
                 WsEvent::Post(p, kind) => o2.send(Evt::PostedLive(*p, kind)),
                 WsEvent::PostEdited(p) => o2.send(Evt::PostEdited(*p)),
+                WsEvent::Ephemeral(p) => o2.send(Evt::Ephemeral(*p)),
                 WsEvent::PostDeleted(id, root) => o2.send(Evt::PostDeleted(id, root)),
                 WsEvent::Reaction(add, r) => o2.send(Evt::ReactionChanged(add, r)),
                 WsEvent::Ack(add, a) => o2.send(Evt::AckChanged(add, a)),

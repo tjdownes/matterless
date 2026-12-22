@@ -6,6 +6,7 @@
 
 use crate::api::*;
 use crate::botpost;
+use crate::cards;
 use crate::priority;
 use crate::posts::{group_reactions, reply_chip, thread_root};
 use crate::settings::pal;
@@ -555,7 +556,7 @@ pub(crate) fn draw_post(ui: &mut egui::Ui, p: &Post, grouped: bool, v: &PostView
                 && let Some(pieces) = jumbo::is_emoji_only(&p.message, |n| v.custom.id(n).is_some())
             {
                 jumbo::draw(ui, &pieces, v.custom, v.now);
-            } else {
+            } else if !p.message.is_empty() || p.props.cards.is_empty() {
                 folded(ui, &p.id, &p.message, |ui| markdown_body(ui, &p.id, &p.message, v));
             }
             if p.edit_at > 0 && !editing_this {
@@ -585,6 +586,7 @@ pub(crate) fn draw_post(ui: &mut egui::Ui, p: &Post, grouped: bool, v: &PostView
                 });
             }
             draw_files(ui, p, v, &mut action);
+            cards::draw_post_cards(ui, p, v);
             embeds::draw(ui, p, v);
             draw_reactions(ui, p, v, ask, &mut action);
             draw_acks(ui, p, v, ask, &mut action);
@@ -683,7 +685,7 @@ pub(crate) fn draw_post(ui: &mut egui::Ui, p: &Post, grouped: bool, v: &PostView
         stop.widget_info(|| {
             let who = clean_to(as_name.unwrap_or_else(|| v.names.get(&p.user_id).map_or("?", String::as_str)), 40);
             let who = if p.props.bot.bot { format!("{who} (bot)") } else { who };
-            egui::WidgetInfo::labeled(egui::Role::Article, true, format!("Message from {who}: {}. Tab for actions", if priority::is_burn(p) { "burn-on-read message".to_string() } else { clean_to(&p.message, 160) }))
+            egui::WidgetInfo::labeled(egui::Role::Article, true, format!("Message from {who}: {}. Tab for actions", if priority::is_burn(p) { "burn-on-read message".to_string() } else { clean_to(p.preview_text(), 160) }))
         });
         let focus_id = ui.make_persistent_id(("bar-focus", &p.id));
         let bar_focus = ui.data(|d| d.get_temp::<bool>(focus_id)).unwrap_or(false);
