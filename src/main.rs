@@ -3300,6 +3300,70 @@ mod tests {
         assert_eq!(app.unread, unread);
     }
 
+    /// Every text of a demo frame `secs` into the run, with the pointer where given.
+    fn demo_texts(ctx: &egui::Context, app: &mut App, secs: f64, pointer: Option<egui::Pos2>) -> Vec<(String, egui::Pos2)> {
+        fn walk(s: &egui::Shape, out: &mut Vec<(String, egui::Pos2)>) {
+            match s {
+                egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
+                egui::Shape::Text(t) => out.push((t.galley.text().to_string(), t.pos)),
+                _ => {}
+            }
+        }
+        let mut input = egui::RawInput { time: Some(secs), screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(1280.0, 800.0))), ..Default::default() };
+        input.events.extend(pointer.map(egui::Event::PointerMoved));
+        let mut out = ctx.run_ui(input, |ui| app.main_ui(ui));
+        out.textures_delta.clear();
+        let mut text = vec![];
+        out.shapes.iter().for_each(|s| walk(&s.shape, &mut text));
+        text
+    }
+
+    #[test]
+    fn hovering_a_time_shows_the_full_date_and_the_join_switch_remeasures_the_rows() {
+        let ctx = egui::Context::default();
+        let mut app = App::new(ctx.clone(), Default::default(), Some(demo::Run::for_scene("main")));
+        for i in 0..8 {
+            demo_texts(&ctx, &mut app, f64::from(i) * 0.1, None);
+        }
+        let mine: Post = app.posts.last().unwrap().clone();
+        let at = mine.create_at + 1;
+        let notice: Post = serde_json::from_value(serde_json::json!({"id": "sys1", "user_id": "u9", "channel_id": demo::MAIN, "message": "zed left the channel.", "type": "system_leave_channel", "create_at": at, "props": {"username": "zed"}})).unwrap();
+        app.on_posted(notice, None);
+        let mut after = mine.clone();
+        (after.id, after.create_at, after.message) = ("after".into(), at + 1, "after the notice".into());
+        app.on_posted(after, None);
+        let mut secs = 1.0;
+        for _ in 0..6 {
+            secs += 0.1;
+            demo_texts(&ctx, &mut app, secs, None);
+        }
+        // the time of the notice, and the time in the header above the message after it: each shows the full date after the pointer rests
+        let texts = demo_texts(&ctx, &mut app, secs, None);
+        let y_of = |needle: &str| texts.iter().find(|t| t.0.contains(needle)).unwrap_or_else(|| panic!("{needle} is not drawn")).1.y;
+        let time = settings::format_time(&when(at).unwrap(), app.settings.is_12h(&app.lang));
+        for row in [y_of("zed left"), y_of("after the notice") - 20.0] {
+            let pos = texts.iter().filter(|t| t.0 == time).min_by_key(|t| (t.1.y - row).abs() as i32).expect("a time is drawn").1 + vec2(4.0, 4.0);
+            demo_texts(&ctx, &mut app, secs, Some(egui::pos2(1.0, 1.0)));
+            let mut shown = false;
+            for n in 0..20 {
+                secs += 0.2;
+                // moved there once, then at rest (a repeated move event would count as movement)
+                shown |= demo_texts(&ctx, &mut app, secs, (n == 0).then_some(pos)).iter().any(|t| t.0.contains("day, "));
+            }
+            assert!(shown, "no full date when the pointer rests at {pos:?}");
+        }
+        // join and leave messages off: the notice goes, and the row after it (grouped now) is measured again
+        let tall = app.row_heights.height("after", || (0, 0.0));
+        app.settings.hide_join_leave = true;
+        for _ in 0..4 {
+            secs += 0.1;
+            demo_texts(&ctx, &mut app, secs, Some(egui::pos2(1.0, 1.0)));
+        }
+        assert!(!demo_texts(&ctx, &mut app, secs, None).iter().any(|t| t.0.contains("zed left")));
+        let short = app.row_heights.height("after", || (0, 0.0));
+        assert!(short < tall, "the row after the notice kept its old height: {tall} then {short}");
+    }
+
     /// The whole window, as `MATTERLESS_DEMO` shows it, drawn headlessly: the sidebar's top row must clear the header's divider. A toy `Ui`
     /// had passed while the real sidebar (where the About button's `put` moved the cursor up) drew the row on top of the divider.
     #[test]

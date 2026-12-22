@@ -23,6 +23,8 @@ const EDITED: usize = usize::MAX;
 pub struct Heights {
     map: HashMap<String, f32>,
     width: f32,
+    /// Join and leave notices are filtered out of the list these heights were measured in.
+    hides_joins: bool,
     /// Every row is laid out (a screen reader needs them in its tree).
     all: bool,
     /// Rows laid out (not culled) since the last `begin`; the regression test and the benchmark read it.
@@ -103,6 +105,13 @@ impl Heights {
     /// Nothing measured yet: a channel or thread just opened.
     pub fn is_empty(&self) -> bool {
         self.map.is_empty()
+    }
+
+    /// The join/leave switch changes which rows follow which (day dividers, grouping): measure again, whoever flipped it.
+    pub fn filter(&mut self, hides_joins: bool) {
+        if std::mem::replace(&mut self.hides_joins, hides_joins) != hides_joins {
+            self.clear();
+        }
     }
 
     pub fn clear(&mut self) {

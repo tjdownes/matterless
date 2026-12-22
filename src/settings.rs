@@ -676,7 +676,6 @@ fn advanced_tab(ui: &mut egui::Ui, s: &mut Settings, o: &mut Outcome) {
         o.changed = true;
     }
     ui.add_space(8.0);
-    na(ui, "Show join and leave messages", "system messages are never shown.");
     na(ui, "Sync drafts with the server", "drafts stay on this computer.");
     na(ui, "Scroll position when viewing an unread channel", "a channel opens at its newest message.");
     na(ui, "Unread count on the tab", "the window title and the Dock show the unread count already.");
