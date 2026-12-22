@@ -7,6 +7,7 @@
 //! neither be shown nor logged.
 //! shortcut: no archived filter (the server's list has none: archived teams come with the rest and are marked), no member list (Manage members
 //! in the team menu has one); both come with the write beads.
+const FORBIDDEN: &str = "The server shows only the teams you may list, and you may list none. Ask a system administrator for permission to list teams.";
 use super::users::{Line, cl, dash, day, friendly, ms, table, when, yes_no};
 use crate::api::{Client, safe_id};
 use crate::settings::pal;
@@ -54,7 +55,8 @@ pub enum Req {
 }
 
 pub enum Ans {
-    List { rows: Vec<Row>, more: bool },
+    /// `unpaged`: the server would not page the search for this account's permissions, so these are its first matches only.
+    List { rows: Vec<Row>, more: bool, unpaged: bool },
     Detail(Box<Detail>),
 }
 
@@ -69,7 +71,7 @@ pub fn row(v: &Value) -> Option<Row> {
 }
 
 fn detail(v: &Value, stats: Result<&Value, String>) -> Option<Detail> {
-    let members = stats.map(|s| (s["total_member_count"].as_i64().unwrap_or(0), s["active_member_count"].as_i64().unwrap_or(0)));
+    let members = stats.and_then(|s| Ok((s["total_member_count"].as_i64().ok_or("unexpected answer")?, s["active_member_count"].as_i64().unwrap_or(0))));
     let domains = cl(&v["allowed_domains"], 300);
     Some(Detail { row: row(v)?, joinable: v["allow_open_invite"].as_bool(), domains, created: ms(&v["create_at"]), archived_at: ms(&v["delete_at"]), members })
 }
@@ -95,6 +97,17 @@ fn rows_of(v: &Value, page: u32) -> (Vec<Row>, bool) {
     (rows, more)
 }
 
+/// The list answer; an unpaged search never has a next page.
+fn list_ans(v: &Value, page: u32, unpaged: bool) -> Ans {
+    let (rows, more) = rows_of(v, page);
+    Ans::List { rows, more: more && !unpaged, unpaged }
+}
+
+/// The server answers 501 to a paged search from an account that may list only public or only private teams.
+fn is_unpaged_refusal(e: &str) -> bool {
+    e.starts_with("501")
+}
+
 /// Why the member count is missing, in a few words.
 fn stats_reason(e: &str) -> String {
     if e.starts_with("403") { "no permission".into() } else { cl(&json!(e), 60) }
@@ -102,12 +115,16 @@ fn stats_reason(e: &str) -> String {
 
 /// Runs on a worker thread.
 pub fn fetch(c: &Client, req: Req) -> Result<Ans, String> {
-    let err = |e: Box<dyn std::error::Error>| friendly(&e.to_string(), "teams");
+    let err = |e: Box<dyn std::error::Error>| friendly(&e.to_string(), FORBIDDEN);
     match req {
         Req::List(q) => {
-            let v = if q.term.is_empty() { c.get_value(&list_path(q.page)) } else { c.post_value("/teams/search", search_body(&q)) }.map_err(err)?;
-            let (rows, more) = rows_of(&v, q.page);
-            Ok(Ans::List { rows, more })
+            if q.term.is_empty() {
+                return Ok(list_ans(&c.get_value(&list_path(q.page)).map_err(err)?, q.page, false));
+            }
+            match c.post_value("/teams/search", search_body(&q)) {
+                Err(e) if is_unpaged_refusal(&e.to_string()) => Ok(list_ans(&c.post_value("/teams/search", json!({"term": q.term})).map_err(err)?, 0, true)),
+                r => Ok(list_ans(&r.map_err(err)?, q.page, false)),
+            }
         }
         Req::Detail(id) => {
             let id = safe_id(&id).map_err(|e| e.to_string())?;
@@ -129,6 +146,7 @@ pub struct TeamsState {
     term_edit: String,
     rows: Vec<Row>,
     more: bool,
+    unpaged: bool,
     loading: bool,
     err: Option<String>,
     open: Option<Row>,
@@ -149,7 +167,7 @@ impl TeamsState {
         self.list_seq = self.seq;
         self.loading = true;
         self.err = None;
-        self.more = false;
+        (self.more, self.unpaged) = (false, false);
         self.rows.clear(); // the old page is dropped, not shown under the new query
         (self.seq, Req::List(self.q.clone()))
     }
@@ -167,10 +185,10 @@ impl TeamsState {
     /// An answer from the worker.
     pub fn apply(&mut self, seq: u64, r: Result<Ans, String>) {
         match r {
-            Ok(Ans::List { rows, more }) if seq == self.list_seq => (self.rows, self.more, self.loading) = (rows, more, false),
+            Ok(Ans::List { rows, more, unpaged }) if seq == self.list_seq => (self.rows, self.more, self.unpaged, self.loading) = (rows, more, unpaged, false),
             Ok(Ans::Detail(d)) if seq == self.detail_seq && self.open.as_ref().is_some_and(|o| o.id == d.row.id) => self.detail = Some(*d),
             Err(e) if seq == self.list_seq => (self.err, self.loading) = (Some(e), false),
-            Err(e) if seq == self.detail_seq => self.detail_err = Some(e),
+            Err(e) if seq == self.detail_seq && self.open.is_some() => self.detail_err = Some(e),
             _ => {} // an older query
         }
     }
@@ -209,7 +227,10 @@ pub fn view(ui: &mut egui::Ui, st: &mut TeamsState, twelve: bool) -> Option<(u64
     } else if st.loading {
         ui.label(RichText::new("Loading…").color(pal().muted));
     } else if st.rows.is_empty() {
-        ui.label(RichText::new(if st.q.page > 0 { "No more teams." } else { "No teams match." }).color(pal().muted));
+        let none = if st.q.page > 0 { "No more teams." } else if st.q.term.is_empty() { "No teams match." } else { "No teams found for this search (only teams you may list are searched)." };
+        ui.label(RichText::new(none).color(pal().muted));
+    } else if st.unpaged {
+        ui.label(RichText::new(format!("{} found. Paging is not available for your permissions: these are the first matches, narrow the search to see others.", st.rows.len())).color(pal().muted));
     } else {
         let from = st.q.page as usize * PER_PAGE;
         ui.label(RichText::new(format!("Showing {} to {}", from + 1, from + st.rows.len())).color(pal().muted));
@@ -346,7 +367,33 @@ mod tests {
         let s = json!({"total_member_count": 7, "active_member_count": 5});
         assert_eq!(detail(&v, Ok(&s)).unwrap().members, Ok((7, 5)));
         assert_eq!(stats_reason("403 Forbidden: x"), "no permission");
-        assert!(friendly("403 Forbidden: x", "teams").contains("teams read permission"));
+        assert!(friendly("403 Forbidden: x", FORBIDDEN).contains("may list"));
+        assert!(detail(&v, Ok(&json!({"active_member_count": 1}))).unwrap().members.is_err(), "no count is an error, not zero");
+    }
+
+    #[test]
+    fn a_search_the_server_will_not_page_is_retried_without_a_next_page() {
+        assert!(is_unpaged_refusal("501 Not Implemented: pagination") && !is_unpaged_refusal("403 Forbidden"));
+        let full = json!((0..50).map(|i| json!({"id": format!("t{i}")})).collect::<Vec<_>>());
+        assert!(matches!(list_ans(&full, 0, false), Ans::List { more: true, .. }));
+        let Ans::List { rows, more, unpaged } = list_ans(&full, 0, true) else { panic!() };
+        assert_eq!((rows.len(), more, unpaged), (50, false, true), "a full bare page has no next page when unpaged");
+        let mut s = TeamsState::default();
+        let (n, _) = s.ask_list();
+        s.apply(n, Ok(list_ans(&full, 0, true)));
+        assert!(s.unpaged);
+        s.ask_list();
+        assert!(!s.unpaged);
+    }
+
+    #[test]
+    fn a_detail_error_after_going_back_is_dropped() {
+        let mut s = TeamsState::default();
+        let r = row(&json!({"id": "a1"})).unwrap();
+        let (d, _) = s.ask_detail(r);
+        s.open = None; // Back to teams
+        s.apply(d, Err("boom".into()));
+        assert!(s.detail_err.is_none());
     }
 
     #[test]
@@ -356,7 +403,7 @@ mod tests {
         s.reset();
         let (new, _) = s.ask_list();
         assert_ne!(old, new);
-        let rows = |id: &str| Ans::List { rows: vec![row(&json!({"id": id})).unwrap()], more: false };
+        let rows = |id: &str| Ans::List { rows: vec![row(&json!({"id": id})).unwrap()], more: false, unpaged: false };
         s.apply(old, Ok(rows("old1")));
         assert!(s.rows.is_empty() && s.loading, "the slow answer from before the close changes nothing");
         s.apply(new, Ok(rows("new1")));
@@ -372,7 +419,7 @@ mod tests {
         let mut s = TeamsState::default();
         let (first, _) = s.ask_list();
         let (second, _) = s.ask_list();
-        let rows = |id: &str| Ans::List { rows: vec![row(&json!({"id": id})).unwrap()], more: true };
+        let rows = |id: &str| Ans::List { rows: vec![row(&json!({"id": id})).unwrap()], more: true, unpaged: false };
         s.apply(first, Ok(rows("old1")));
         assert!(s.rows.is_empty() && s.loading);
         s.apply(first, Err("boom".into()));
@@ -401,7 +448,7 @@ mod tests {
         };
         let n = run(&mut s).expect("the first frame asks for the list");
         assert!(run(&mut s).is_none(), "and only once");
-        s.apply(n, Ok(Ans::List { rows: (0..500).map(|i| row(&json!({"id": format!("t{i}"), "name": "x"})).unwrap()).collect(), more: false }));
+        s.apply(n, Ok(Ans::List { rows: (0..500).map(|i| row(&json!({"id": format!("t{i}"), "name": "x"})).unwrap()).collect(), more: false, unpaged: false }));
         assert!(run(&mut s).is_none());
         s.apply(s.list_seq, Err("403 Forbidden: x".into()));
         assert!(run(&mut s).is_none());

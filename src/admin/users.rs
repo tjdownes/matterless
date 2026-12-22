@@ -156,7 +156,7 @@ fn rows_of(v: &Value, q: &Query, cap: usize) -> Vec<Row> {
 
 /// Runs on a worker thread.
 pub fn fetch(c: &Client, req: Req) -> Result<Ans, String> {
-    let err = |e: Box<dyn std::error::Error>| friendly(&e.to_string(), "users");
+    let err = |e: Box<dyn std::error::Error>| friendly(&e.to_string(), FORBIDDEN);
     match req {
         Req::List(q) if q.term.is_empty() => {
             let v = c.get_value(&list_path(&q)).map_err(err)?;
@@ -182,10 +182,12 @@ fn teams_reason(e: &str) -> String {
     if e.starts_with("403") { "no permission".into() } else { clean_to(e, 60) }
 }
 
-/// The server's refusal in words an administrator can act on (`what`: "users", "teams").
-pub(super) fn friendly(e: &str, what: &str) -> String {
+const FORBIDDEN: &str = "You do not have permission to see users. Ask a system administrator for the Users read permission.";
+
+/// The server's refusal in words an administrator can act on (`forbidden`: what a 403 means on this page).
+pub(super) fn friendly(e: &str, forbidden: &str) -> String {
     if e.starts_with("403") {
-        format!("You do not have permission to see {what}. Ask a system administrator for the {what} read permission.")
+        forbidden.into()
     } else if e.starts_with("401") {
         "Your session has ended. Sign in again.".into()
     } else {
@@ -569,9 +571,9 @@ mod tests {
 
     #[test]
     fn refusals_are_explained() {
-        assert!(friendly("403 Forbidden: nope", "users").contains("permission"));
-        assert!(friendly("401 Unauthorized: x", "users").contains("Sign in"));
-        assert_eq!(friendly("502 Bad Gateway: x", "users"), "502 Bad Gateway: x");
+        assert!(friendly("403 Forbidden: nope", FORBIDDEN).contains("permission"));
+        assert!(friendly("401 Unauthorized: x", FORBIDDEN).contains("Sign in"));
+        assert_eq!(friendly("502 Bad Gateway: x", FORBIDDEN), "502 Bad Gateway: x");
     }
 
     #[test]
