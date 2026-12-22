@@ -6,6 +6,7 @@ mod a11y;
 mod about;
 mod admin;
 mod attach;
+mod away;
 mod boot;
 mod api;
 mod channels;
@@ -500,6 +501,8 @@ struct App {
     /// Collapsed reply threads: the list window, unread count, follow states.
     threads: ThreadsState,
     profile: ProfileState,
+    /// What the server was last told about my being here (mtl-76fk).
+    activity: away::Activity,
     fav: FavState,
     rows: rowmenu::RowState,
     sp: serverprefs::PrefsState,
@@ -909,6 +912,7 @@ impl App {
             fl: FileState::default(),
             threads: ThreadsState::default(),
             profile: ProfileState::default(),
+            activity: Default::default(),
             fav: FavState::default(),
             rows: Default::default(),
             sp: Default::default(),
@@ -1091,6 +1095,7 @@ impl App {
         self.fl.reset();
         self.threads.reset();
         self.profile = ProfileState::default();
+        self.activity = Default::default();
         self.fav = FavState::default();
         self.rows = Default::default();
         self.sp = self.sp.next_session(); // an answer from before is told apart by its number
@@ -2472,11 +2477,18 @@ impl App {
                     continue;
                 }
             };
+            if d.dest == Dest::Avatar {
+                if d.epoch == self.attach_gen && let Some(p) = paths.into_iter().next() {
+                    self.upload_picture(p);
+                }
+                continue;
+            }
             // Where it belongs now: the composer it was started for, whichever is open at this moment. An answer of an older sign-in is dropped.
             let open_thread = matches!(&d.dest, Dest::Thread(r, _) if self.thread.as_ref().is_some_and(|t| t.root == *r));
             let mut room = attach::MAX_PENDING_ALL.saturating_sub(self.all_atts().map(|a| a.size).sum());
             let (list, channel) = match &d.dest {
                 _ if d.epoch != self.attach_gen => (None, String::new()),
+                Dest::Avatar => (None, String::new()), // handled above
                 Dest::Channel(c) if self.current.as_ref() == Some(c) => (Some(&mut self.attachments), c.clone()),
                 Dest::Channel(c) => (Some(self.attach_stash.entry(c.clone()).or_default()), c.clone()),
                 Dest::Thread(_, ch) if open_thread => (self.thread.as_mut().map(|t| &mut t.attachments), ch.clone()),
@@ -2687,6 +2699,7 @@ impl App {
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         notify::set_repaint(ui.ctx());
+        self.activity_tick(ui.ctx(), true);
         self.main_ui(ui);
         self.demo_tick(ui.ctx());
         if let Some(w) = self.custom.take_repaint() {
@@ -2727,6 +2740,7 @@ impl eframe::App for App {
             self.drain();
             self.update_badge(ctx);
             self.sweep_burns(ctx);
+            self.activity_tick(ctx, false);
         }
     }
 

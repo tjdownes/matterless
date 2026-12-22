@@ -98,7 +98,7 @@ Everything below is in 0.5.0. Day-to-day use is described in the [user guide](do
 - Save and Open received files with an allow-list of types and a content check.
 
 **You**
-- Presence dots, custom status, timed Do Not Disturb, profile cards (local time, last online, Add to channel; also from a DM row and the quick switcher), editing your own profile, desktop notifications that open their channel (macOS).
+- Presence dots, custom status, timed Do Not Disturb, profile cards (local time, last online, Add to channel; also from a DM row and the quick switcher), editing your own profile (and picture), automatic Away when idle, desktop notifications that open their channel (macOS).
 - Dark and light themes, text size, Reduce motion, keyboard access and screen-reader names, contrast checked against WCAG AA.
 
 **Experimental or not finished**
@@ -181,6 +181,7 @@ MATTERLESS_DEMO=1 cargo run --features demo   # offline demo with fixture data; 
 | `src/ui_frame.rs` | The start of a frame, the window-wide shortcuts, and `FrameActs`: what the panels ask for and pass to each other during a frame |
 | `src/ui_rail.rs`, `src/ui_sidebar.rs`, `src/ui_thread.rs`, `src/ui_center.rs`, `src/ui_compose.rs` | The panels, in layout order: team rail, sidebar (head, lists, footer), thread panel, channel header and message list, message box |
 | `src/ui_apply.rs`, `src/ui_windows.rs` | What a frame applies after drawing its panels (row actions, requests, pictures asked for, sidebar and header choices), and the modal windows drawn on top |
+| `src/away.rs` | Tells the server when I am active or idle, so my dot turns Away and back |
 | `src/drain.rs` | `App::drain`: the receive loop, the gate that drops late events of a session that ended, and one line per event |
 | `src/drain_session.rs`, `src/drain_posts.rs`, `src/drain_media.rs`, `src/drain_misc.rs`, `src/drain_windows.rs` | The event handlers by family: sign-in and session, posts and channels, pictures and uploads, presence and search, answers for windows and lists |
 | `src/worker.rs` | The worker side: the REST worker thread (ordered commands inline), the bounded background pool for slow calls (`bg`), the signed-in session, and `handle` (one `Cmd` in, `Evt`s out) |

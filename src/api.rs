@@ -3,7 +3,7 @@
 
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
-use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
+use std::sync::{Arc, atomic::{AtomicBool, AtomicU8, Ordering}};
 use std::net::TcpStream;
 use std::{collections::HashMap, error::Error, io, time::Duration};
 use tungstenite::{Message, stream::MaybeTlsStream};
@@ -944,6 +944,23 @@ impl Client {
         Ok(r.body_mut().with_config().limit(crate::media::AVATAR.max_bytes).read_to_vec()?)
     }
 
+    /// Replace my profile picture (`POST /users/{id}/image`, a multipart field called `image`). The caller has checked type and size.
+    pub fn set_picture(&self, my_id: &str, bytes: &[u8]) -> R<()> {
+        const EDGE: &str = "matterless-picture-3f9c1d7a5b8e42f6";
+        let r = self
+            .agent
+            .post(format!("{}/api/v4/users/{}/image", self.base, safe_id(my_id)?))
+            .config()
+            .timeout_global(Some(Duration::from_secs(120)))
+            .http_status_as_error(false)
+            .build()
+            .header("Authorization", format!("Bearer {}", self.token))
+            .header("Content-Type", &format!("multipart/form-data; boundary={EDGE}"))
+            .send(&multipart_image(EDGE, bytes)[..])?;
+        Self::explain(r)?;
+        Ok(())
+    }
+
     /// A team's icon, as the server stores it (at most `MAX_AVATAR_BYTES`); decoded with the avatar limits.
     pub fn team_icon(&self, team: &str) -> R<Vec<u8>> {
         let mut r = self.agent.get(format!("{}/api/v4/teams/{}/image", self.base, safe_id(team)?)).header("Authorization", format!("Bearer {}", self.token)).call()?;
@@ -1325,8 +1342,25 @@ fn next_fails(prev: u32, announced: bool, uptime: Duration) -> u32 {
     if announced && uptime >= STABLE { 1 } else { prev.saturating_add(1) }
 }
 
+/// Values of the activity report handed to `ws_loop` (0: nothing to report).
+pub const ACTIVE: u8 = 1;
+pub const IDLE: u8 = 2;
+
+/// How long a read waits, which is also the longest an activity report waits to be sent.
+const WS_TICK: Duration = Duration::from_secs(2);
+
+/// The `user_update_active_status` action. `manual` is false, so a status I chose myself is never changed by it.
+fn activity_message(seq: u64, state: u8) -> String {
+    json!({"seq": seq, "action": "user_update_active_status", "data": {"user_is_active": state == ACTIVE, "manual": false}}).to_string()
+}
+
+/// A `FAIL` reply that ends the connection: any 401, or a failed authentication (request 1). A refused later request does not.
+fn ws_fatal(v: &Value) -> bool {
+    v["status"] == "FAIL" && (v["error"]["status_code"] == 401 || v["seq_reply"].as_u64().is_none_or(|n| n <= 1))
+}
+
 /// Runs until `stop` is set or the server rejects the token. Reconnects every 3s.
-pub fn ws_loop(c: Client, stop: Arc<AtomicBool>, mut on: impl FnMut(WsEvent)) {
+pub fn ws_loop(c: Client, stop: Arc<AtomicBool>, activity: &AtomicU8, mut on: impl FnMut(WsEvent)) {
     let url = format!("{}/api/v4/websocket", c.base.replacen("http", "ws", 1));
     let mut attempts = 0u32;
     let mut link = Link { previous_uptime: STABLE, announced: false, owed_refetch: false };
@@ -1337,7 +1371,7 @@ pub fn ws_loop(c: Client, stop: Arc<AtomicBool>, mut on: impl FnMut(WsEvent)) {
         attempts += 1;
         let started = std::time::Instant::now();
         link.announced = false;
-        let r = ws_once(&c, &url, &stop, later, &mut link, &mut on);
+        let r = ws_once(&c, &url, &stop, activity, later, &mut link, &mut on);
         if link.announced {
             link.previous_uptime = started.elapsed();
         }
@@ -1493,16 +1527,29 @@ fn ws_connect(url: &str) -> R<tungstenite::WebSocket<MaybeTlsStream<TcpStream>>>
     Ok(ws)
 }
 
-fn ws_once(c: &Client, url: &str, stop: &AtomicBool, later: bool, link: &mut Link, on: &mut impl FnMut(WsEvent)) -> R<()> {
+fn ws_once(c: &Client, url: &str, stop: &AtomicBool, activity: &AtomicU8, later: bool, link: &mut Link, on: &mut impl FnMut(WsEvent)) -> R<()> {
     let mut ws = ws_connect(url)?;
     if stop.load(Ordering::Relaxed) {
         return Ok(()); // signed out while connecting
     }
     ws.send(Message::text(json!({"seq": 1, "action": "authentication_challenge", "data": {"token": c.token}}).to_string()))?;
-    // A dead connection (sleep, Wi-Fi change) never errors on its own: after 3 silent 30s periods (~90s) give up and reconnect.
-    let (mut silent, mut announced) = (0, false);
+    // the handshake had the long timeout; from here reads are short so a waiting activity report goes out soon
+    match ws.get_ref() {
+        MaybeTlsStream::Plain(s) => s.set_read_timeout(Some(WS_TICK))?,
+        MaybeTlsStream::Rustls(s) => s.sock.set_read_timeout(Some(WS_TICK))?,
+        _ => {}
+    }
+    // A dead connection (sleep, Wi-Fi change) never errors on its own: ping after 30s of silence, after ~90s give up and reconnect.
+    let (mut heard, mut pinged, mut announced, mut seq) = (std::time::Instant::now(), std::time::Instant::now(), false, 1);
     let up_since = std::time::Instant::now();
     while !stop.load(Ordering::Relaxed) {
+        if announced {
+            let state = activity.swap(0, Ordering::Relaxed);
+            if state != 0 {
+                seq += 1;
+                ws.send(Message::text(activity_message(seq, state)))?;
+            }
+        }
         let frame = ws.read();
         if stop.load(Ordering::Relaxed) {
             break; // signed out while blocked in the read: emit nothing for a dead session
@@ -1513,11 +1560,14 @@ fn ws_once(c: &Client, url: &str, stop: &AtomicBool, later: bool, link: &mut Lin
         }
         match frame {
             Ok(Message::Text(t)) => {
-                silent = 0;
+                heard = std::time::Instant::now();
                 let Ok(v) = serde_json::from_str::<Value>(&t) else { continue };
-                if v["status"] == "FAIL" {
+                if ws_fatal(&v) {
                     // Only a 401 means the session is over; anything else (server hiccup) is retried.
                     return Err(if v["error"]["status_code"] == 401 { Box::new(AuthFailed) } else { "websocket authentication failed".into() });
+                }
+                if v["status"] == "FAIL" {
+                    continue; // a refused activity report
                 }
                 // The first frame after authenticating proves the connection works; only then ask the UI to refetch.
                 // (A server that accepts and immediately closes never gets here, so it cannot cause a refetch storm.)
@@ -1541,18 +1591,26 @@ fn ws_once(c: &Client, url: &str, stop: &AtomicBool, later: bool, link: &mut Lin
                     on(WsEvent::Post(Box::new(p), v["data"]["channel_type"].as_str().unwrap_or("").to_string()));
                 }
             }
-            Ok(_) => silent = 0,
+            Ok(_) => heard = std::time::Instant::now(),
             Err(tungstenite::Error::Io(e)) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => {
-                silent += 1;
-                if silent >= 3 {
+                if heard.elapsed() >= Duration::from_secs(90) {
                     return Err("connection went quiet".into());
                 }
-                ws.send(Message::Ping(Default::default()))?;
+                if heard.elapsed() >= Duration::from_secs(30) && pinged.elapsed() >= Duration::from_secs(30) {
+                    pinged = std::time::Instant::now();
+                    ws.send(Message::Ping(Default::default()))?;
+                }
             }
             Err(e) => return Err(e.into()),
         }
     }
     Ok(())
+}
+
+/// A `multipart/form-data` body with one file field, `image`.
+fn multipart_image(edge: &str, bytes: &[u8]) -> Vec<u8> {
+    let head = format!("--{edge}\r\nContent-Disposition: form-data; name=\"image\"; filename=\"picture\"\r\nContent-Type: application/octet-stream\r\n\r\n");
+    [head.as_bytes(), bytes, format!("\r\n--{edge}--\r\n").as_bytes()].concat()
 }
 
 /// The people of one list of the server's `@` answer: at most 20, entries that do not parse and deactivated accounts are left out.
@@ -1568,6 +1626,28 @@ fn parse_completable_channels(v: &Value) -> Vec<Channel> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_picture_is_sent_as_the_image_field() {
+        assert_eq!(super::multipart_image("E", b"abc"), b"--E\r\nContent-Disposition: form-data; name=\"image\"; filename=\"picture\"\r\nContent-Type: application/octet-stream\r\n\r\nabc\r\n--E--\r\n");
+    }
+
+    #[test]
+    fn the_activity_report_is_never_manual() {
+        let v: serde_json::Value = serde_json::from_str(&super::activity_message(2, super::IDLE)).unwrap();
+        assert_eq!(v, serde_json::json!({"seq": 2, "action": "user_update_active_status", "data": {"user_is_active": false, "manual": false}}));
+        assert!(super::activity_message(3, super::ACTIVE).contains(r#""user_is_active":true"#));
+    }
+
+    #[test]
+    fn only_a_lost_session_or_a_failed_sign_in_ends_the_connection() {
+        let fatal = |s: &str| super::ws_fatal(&serde_json::from_str(s).unwrap());
+        assert!(fatal(r#"{"status":"FAIL","seq_reply":1,"error":{"status_code":500}}"#));
+        assert!(fatal(r#"{"status":"FAIL","error":{}}"#));
+        assert!(fatal(r#"{"status":"FAIL","seq_reply":5,"error":{"status_code":401}}"#));
+        assert!(!fatal(r#"{"status":"FAIL","seq_reply":5,"error":{"status_code":400}}"#));
+        assert!(!fatal(r#"{"status":"OK","seq_reply":1}"#));
+    }
+
     #[test]
     fn a_post_or_put_without_a_body_is_still_a_post_or_put() {
         for (method, want) in [("POST", "POST"), ("PUT", "PUT"), ("DELETE", "DELETE"), ("GET", "GET"), ("PATCH", "GET")] {
