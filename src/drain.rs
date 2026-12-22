@@ -62,6 +62,7 @@ impl App {
                 Evt::AdminAccess { epoch, result } => self.on_admin_access(epoch, result),
                 Evt::AdminUsers { epoch, seq, result } => self.on_admin_users(epoch, seq, result),
                 Evt::AdminTeams { epoch, seq, result } => self.on_admin_teams(epoch, seq, result),
+                Evt::AdminChannels { epoch, seq, result } => self.on_admin_channels(epoch, seq, result),
                 Evt::Teams(t) => self.on_teams(t),
                 Evt::Channels(team, c) if self.team_id() == Some(team.as_str()) => self.on_channels(c),
                 Evt::CommandList(team, list) => self.on_command_list(team, list),
