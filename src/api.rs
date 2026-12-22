@@ -70,8 +70,10 @@ pub fn thread_path(team: &str, thread: &str, suffix: &str) -> R<String> {
     Ok(format!("/users/me/teams/{}/threads/{}{suffix}", safe_id(team)?, safe_id(thread)?))
 }
 
-/// How many public channels the browser lists at most (the filter box asks the server beyond that).
-pub const BROWSE_MAX: usize = 1000;
+/// How many public channels the browser keeps at most; the filter box asks the server for the rest.
+pub const BROWSE_MAX: usize = 5000;
+/// Channels per page of the browser (the server's own maximum `per_page`).
+pub const BROWSE_PAGE: usize = 200;
 
 /// Posts per request; a full page means there may be more.
 pub const PAGE: usize = 60;
@@ -1097,22 +1099,12 @@ impl Client {
         Ok(Self::explain(r)?.body_mut().read_json().unwrap_or_default())
     }
 
-    /// Public channels of a team (the first `BROWSE_MAX` when `term` is empty, else the server's search for `term`), joined or not.
-    pub fn browse_channels(&self, team: &str, term: &str) -> R<Vec<Channel>> {
+    /// One page (`BROWSE_PAGE` channels, by display name, from page 0) of the public channels of a team, joined or not; or, for a
+    /// non-empty `term`, the server's search (it has no paging: the caller caps what it keeps).
+    pub fn browse_channels(&self, team: &str, term: &str, page: u32) -> R<Vec<Channel>> {
         let team = safe_id(team)?;
-        if !term.is_empty() {
-            return Ok(serde_json::from_value(self.call("POST", &format!("/teams/{}/channels/search", safe_id(team)?), Some(json!({"term": term})))?)?);
-        }
-        let mut all: Vec<Channel> = vec![];
-        for page in 0..BROWSE_MAX / 200 {
-            let got: Vec<Channel> = serde_json::from_value(self.call("GET", &format!("/teams/{}/channels?page={page}&per_page=200", safe_id(team)?), None)?)?;
-            let full = got.len() >= 200;
-            all.extend(got);
-            if !full {
-                break;
-            }
-        }
-        Ok(all)
+        let v = if term.is_empty() { self.call("GET", &format!("/teams/{team}/channels?page={page}&per_page={BROWSE_PAGE}"), None)? } else { self.call("POST", &format!("/teams/{team}/channels/search"), Some(json!({"term": term})))? };
+        Ok(serde_json::from_value(v)?)
     }
 
     pub fn join_channel(&self, channel: &str) -> R<Channel> {
