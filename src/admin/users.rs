@@ -79,11 +79,11 @@ pub enum Ans {
 }
 
 /// One cleaned, capped line of server text.
-fn cl(v: &Value, max: usize) -> String {
+pub(super) fn cl(v: &Value, max: usize) -> String {
     clean_to(v.as_str().unwrap_or(""), max)
 }
 
-fn ms(v: &Value) -> i64 {
+pub(super) fn ms(v: &Value) -> i64 {
     v.as_i64().filter(|n| *n > 0).unwrap_or(0)
 }
 
@@ -156,7 +156,7 @@ fn rows_of(v: &Value, q: &Query, cap: usize) -> Vec<Row> {
 
 /// Runs on a worker thread.
 pub fn fetch(c: &Client, req: Req) -> Result<Ans, String> {
-    let err = |e: Box<dyn std::error::Error>| friendly(&e.to_string());
+    let err = |e: Box<dyn std::error::Error>| friendly(&e.to_string(), "users");
     match req {
         Req::List(q) if q.term.is_empty() => {
             let v = c.get_value(&list_path(&q)).map_err(err)?;
@@ -182,10 +182,10 @@ fn teams_reason(e: &str) -> String {
     if e.starts_with("403") { "no permission".into() } else { clean_to(e, 60) }
 }
 
-/// The server's refusal in words an administrator can act on.
-pub fn friendly(e: &str) -> String {
+/// The server's refusal in words an administrator can act on (`what`: "users", "teams").
+pub(super) fn friendly(e: &str, what: &str) -> String {
     if e.starts_with("403") {
-        "You do not have permission to see users. Ask a system administrator for the Users read permission.".into()
+        format!("You do not have permission to see {what}. Ask a system administrator for the {what} read permission.")
     } else if e.starts_with("401") {
         "Your session has ended. Sign in again.".into()
     } else {
@@ -263,7 +263,7 @@ impl UsersState {
     }
 }
 
-fn when(ms: i64, twelve: bool) -> String {
+pub(super) fn when(ms: i64, twelve: bool) -> String {
     match Local.timestamp_millis_opt(ms).single() {
         Some(t) if ms > 0 => settings::format_date_time(&t, twelve, true),
         _ => "-".into(),
@@ -271,18 +271,18 @@ fn when(ms: i64, twelve: bool) -> String {
 }
 
 /// "2026-12-17", for the list's narrow column.
-fn day(ms: i64) -> String {
+pub(super) fn day(ms: i64) -> String {
     match Local.timestamp_millis_opt(ms).single() {
         Some(t) if ms > 0 => t.format("%Y-%m-%d").to_string(),
         _ => "-".into(),
     }
 }
 
-fn dash(s: &str) -> &str {
+pub(super) fn dash(s: &str) -> &str {
     if s.is_empty() { "-" } else { s }
 }
 
-fn yes_no(v: Option<bool>) -> &'static str {
+pub(super) fn yes_no(v: Option<bool>) -> &'static str {
     match v {
         Some(true) => "Yes",
         Some(false) => "No",
@@ -345,7 +345,7 @@ pub fn view(ui: &mut egui::Ui, st: &mut UsersState, twelve: bool) -> Option<(u64
     }
     ui.add_space(4.0);
     if !st.rows.is_empty()
-        && let Some(row) = table(ui, st)
+        && let Some(row) = users_table(ui, st)
     {
         out = Some(st.ask_detail(row));
     }
@@ -377,40 +377,60 @@ fn search_note(shown: usize, cut: bool, status: Status) -> String {
 /// Column widths as shares of the table: user, email, role, last activity, status.
 const COLS: [f32; 5] = [0.24, 0.29, 0.15, 0.16, 0.16];
 
-fn table(ui: &mut egui::Ui, st: &UsersState) -> Option<Row> {
+/// What a table row shows: its cells, whether it is dimmed (archived, deactivated), the hover text and the screen-reader label.
+pub(super) struct Line {
+    pub cells: Vec<String>,
+    pub dim: bool,
+    pub hover: String,
+    pub label: String,
+}
+
+/// A virtualised table (only the visible rows are built) of clickable rows; returns the index of the row clicked. `cols` are shares of the width.
+pub(super) fn table<T>(ui: &mut egui::Ui, salt: &str, heads: &[&str], cols: &[f32], rows: &[T], line: impl Fn(&T) -> Line) -> Option<usize> {
     let w = ui.available_width();
-    let widths = COLS.map(|c| c * w);
+    let widths: Vec<f32> = cols.iter().map(|c| c * w).collect();
     let cell = |ui: &mut egui::Ui, x: f32, i: usize, rect: egui::Rect, text: egui::WidgetText| {
         let r = egui::Rect::from_min_size(egui::pos2(rect.min.x + x, rect.min.y), egui::vec2(widths[i] - 6.0, rect.height()));
         ui.scope_builder(egui::UiBuilder::new().max_rect(r).layout(egui::Layout::left_to_right(egui::Align::Center)), |ui| ui.add(egui::Label::new(text).truncate()));
     };
     let xs: Vec<f32> = widths.iter().scan(0.0, |a, w| { let x = *a; *a += w; Some(x) }).collect();
     let (head, _) = ui.allocate_exact_size(egui::vec2(w, ROW_H), egui::Sense::hover());
-    for (i, t) in ["User", "Email", "Role", "Last activity", "Status"].iter().enumerate() {
+    for (i, t) in heads.iter().enumerate() {
         cell(ui, xs[i], i, head, RichText::new(*t).strong().into());
     }
     let mut picked = None;
-    egui::ScrollArea::vertical().id_salt("admin_users_rows").max_height(TABLE_H).auto_shrink([false, true]).show_rows(ui, ROW_H, st.rows.len(), |ui, range| {
-        for row in &st.rows[range] {
+    egui::ScrollArea::vertical().id_salt(salt).max_height(TABLE_H).auto_shrink([false, true]).show_rows(ui, ROW_H, rows.len(), |ui, range| {
+        for (n, row) in rows.iter().enumerate().skip(range.start).take(range.len()) {
+            let l = line(row);
             let (rect, r) = ui.allocate_exact_size(egui::vec2(w, ROW_H), egui::Sense::click());
-            let who = if row.name.is_empty() { row.username.clone() } else { format!("{} (@{})", row.name, row.username) };
-            let r = r.on_hover_text(&who);
-            r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{who}, {}, {}. Opens the user", row.role, if row.off { "deactivated" } else { "active" })));
+            let r = r.on_hover_text(&l.hover);
+            r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, l.label.clone()));
             if r.hovered() {
                 ui.painter().rect_filled(rect, 3.0, pal().raised);
             }
-            let dim = |s: &str| -> egui::WidgetText { if row.off { RichText::new(s.to_string()).color(pal().muted).into() } else { s.to_string().into() } };
-            cell(ui, xs[0], 0, rect, dim(if row.name.is_empty() { &row.username } else { &row.name }));
-            cell(ui, xs[1], 1, rect, dim(dash(&row.email)));
-            cell(ui, xs[2], 2, rect, dim(&row.role));
-            cell(ui, xs[3], 3, rect, dim(&day(row.active_at)));
-            cell(ui, xs[4], 4, rect, dim(if row.off { "Deactivated" } else { "Active" }));
+            for (i, c) in l.cells.into_iter().enumerate() {
+                cell(ui, xs[i], i, rect, if l.dim { RichText::new(c).color(pal().muted).into() } else { c.into() });
+            }
             if r.clicked() {
-                picked = Some(row.clone());
+                picked = Some(n);
             }
         }
     });
     picked
+}
+
+fn users_table(ui: &mut egui::Ui, st: &UsersState) -> Option<Row> {
+    let line = |row: &Row| {
+        let who = if row.name.is_empty() { row.username.clone() } else { format!("{} (@{})", row.name, row.username) };
+        let status = if row.off { "Deactivated" } else { "Active" };
+        Line {
+            cells: vec![if row.name.is_empty() { row.username.clone() } else { row.name.clone() }, dash(&row.email).into(), row.role.clone(), day(row.active_at), status.into()],
+            dim: row.off,
+            label: format!("{who}, {}, {}. Opens the user", row.role, status.to_lowercase()),
+            hover: who,
+        }
+    };
+    table(ui, "admin_users_rows", &["User", "Email", "Role", "Last activity", "Status"], &COLS, &st.rows, line).map(|i| st.rows[i].clone())
 }
 
 fn detail_view(ui: &mut egui::Ui, st: &mut UsersState, twelve: bool) -> Option<(u64, Req)> {
@@ -549,9 +569,9 @@ mod tests {
 
     #[test]
     fn refusals_are_explained() {
-        assert!(friendly("403 Forbidden: nope").contains("permission"));
-        assert!(friendly("401 Unauthorized: x").contains("Sign in"));
-        assert_eq!(friendly("502 Bad Gateway: x"), "502 Bad Gateway: x");
+        assert!(friendly("403 Forbidden: nope", "users").contains("permission"));
+        assert!(friendly("401 Unauthorized: x", "users").contains("Sign in"));
+        assert_eq!(friendly("502 Bad Gateway: x", "users"), "502 Bad Gateway: x");
     }
 
     #[test]

@@ -90,6 +90,8 @@ pub(crate) enum Cmd {
     AdminAccess(u64),
     /// A read of the Admin console's Users page (sign-in number, request number, what to read).
     AdminUsers { epoch: u64, seq: u64, req: admin::UsersReq },
+    /// A read of the Admin console's Teams page (the same numbers).
+    AdminTeams { epoch: u64, seq: u64, req: admin::TeamsReq },
     /// Favorite or unfavorite a channel (my id, channel id, on).
     Favorite { me: String, id: String, on: bool },
     /// Mute or unmute a channel (channel id, on).
@@ -247,6 +249,7 @@ pub(crate) enum Evt {
     Me(Me),
     AdminAccess { epoch: u64, result: Result<admin::Access, String> },
     AdminUsers { epoch: u64, seq: u64, result: Result<admin::UsersAns, String> },
+    AdminTeams { epoch: u64, seq: u64, result: Result<admin::TeamsAns, String> },
     Teams(Vec<Team>),
     TeamUnread(HashMap<String, (i64, i64)>),
     TeamsNow(Vec<Team>, Option<String>),

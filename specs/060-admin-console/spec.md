@@ -119,7 +119,7 @@ Order is enforced with `bd dep`. Each bead is sized for one subagent session.
 | 1 | mtl-b37.3 (A9) | Read-only config viewer, Feature Flags, env locks, masked secrets | A1 |
 | 1 | mtl-b37.4 (A3) | Users list and detail (built, read-only: `GET /users` page/per_page 50/role/active/inactive, `POST /users/search` limit 100, `GET /users/{id}` and `/teams`; no team filter yet; TO CHECK on a real server: whether `last_activity_at` is filled in list answers, whether emails are blank for read-only and user-manager admins, and the per_page and search limit caps) | A1 |
 | 1 | mtl-b37.5 (A4) | User actions (deactivate, roles, reset password, MFA, verify email, sessions, patch) | A3 |
-| 1 | mtl-b37.6 (A5) | Teams list/detail, archive, privacy, members | A1 |
+| 1 | mtl-b37.6 (A5) | Teams list/detail (built, read-only: `GET /teams` page/per_page 50/include_total_count, `POST /teams/search` page+per_page, `GET /teams/{id}` and `/stats`; no archived filter since the server has none, no member list; invite id never read; TO CHECK on a real server: that a paged search answers `{teams, total_count}`, and whether archived teams appear in the list), then archive, privacy, members | A1 |
 | 1 | mtl-b37.7 (A6) | Channels list/detail, privacy, archive, members | A1 |
 | 1 | mtl-b37.8 (A7) | Permission schemes viewer | A1 |
 | 2 | mtl-b37.9 (B1) | Config edit engine (patch, diff, confirm, locks, validation) | A9 |
