@@ -11,6 +11,18 @@ use chrono::TimeZone;
 /// The server's longest post, in characters. shortcut: a server with a smaller `MaxPostSize` refuses a long comment with its own error.
 const MAX_POST: usize = 16383;
 const ROWS: usize = 8;
+/// The "thread root" under which the @all confirmation holds a forward comment (no post id looks like this).
+pub const MASS_ROOT: &str = "forward";
+const REMINDER_SET: &str = "Reminder set.";
+
+/// The line above the message box is red for errors; progress ("…") and a confirmation are not errors.
+pub fn status_color(status: &str) -> egui::Color32 {
+    if status.ends_with('…') || status == REMINDER_SET { pal().muted } else { pal().error }
+}
+
+pub fn reminder_status(result: Result<(), String>) -> String {
+    result.map_or_else(|e| format!("Could not set the reminder: {e}"), |()| REMINDER_SET.into())
+}
 
 /// May a message of channel `source` (of type `kind`) be forwarded to channel `dest`?
 pub fn may_forward(kind: &str, source: &str, dest: &str) -> bool {
@@ -22,20 +34,30 @@ pub fn forwardable(p: &Post) -> bool {
     !p.kind.starts_with("system_") && !priority::is_burn(p)
 }
 
+/// Comment then link, as the web app. The server quotes only the first link of a post, so a comment with a link of its own goes after ours.
 fn message(comment: &str, link: &str) -> String {
     let c = comment.trim();
-    if c.is_empty() { link.to_string() } else { format!("{c}\n{link}") }
+    if c.is_empty() {
+        link.to_string()
+    } else if c.contains("://") || c.contains("www.") {
+        format!("{link}\n{c}")
+    } else {
+        format!("{c}\n{link}")
+    }
 }
 
 /// A typed "YYYY-MM-DD HH:MM" (local time) as unix seconds, only if it is after `now`.
 pub fn reminder_time<Tz: TimeZone>(text: &str, now: &chrono::DateTime<Tz>) -> Option<i64> {
     let t = chrono::NaiveDateTime::parse_from_str(text.trim(), "%Y-%m-%d %H:%M").ok()?;
-    let at = now.timezone().from_local_datetime(&t).latest()?.timestamp();
+    // a time the clock jumps over (daylight saving) means the same time an hour later
+    let local = |t| now.timezone().from_local_datetime(&t).latest();
+    let at = local(t).or_else(|| local(t.checked_add_signed(chrono::TimeDelta::hours(1))?))?.timestamp();
     (at > now.timestamp()).then_some(at)
 }
 
 pub enum PostDlg {
-    Forward { post: String, source: String, query: String, dest: Option<String>, comment: String },
+    /// `error`: why the last press of Forward was refused.
+    Forward { post: String, source: String, query: String, dest: Option<String>, comment: String, error: Option<&'static str> },
     Remind { post: String, when: String },
 }
 
@@ -56,7 +78,8 @@ impl App {
         let Some(p) = self.held_post(&id).filter(|p| forwardable(p)) else { return };
         let Some(c) = self.channels.iter().find(|c| c.id == p.channel_id) else { return };
         let dest = (c.kind != "O").then(|| c.id.clone());
-        self.post_dlg = Some(PostDlg::Forward { post: id, source: c.id.clone(), query: String::new(), dest, comment: String::new() });
+        dialog::forget_discard(&self.ctx, "forward"); // an earlier window may have been dropped while it asked
+        self.post_dlg = Some(PostDlg::Forward { post: id, source: c.id.clone(), query: String::new(), dest, comment: String::new(), error: None });
     }
 
     /// `at`: unix seconds; `None` asks for a date and time first.
@@ -74,21 +97,34 @@ impl App {
         }
     }
 
-    /// Send the forward, checking everything again: the channels may have changed while the window was open. False when refused.
-    fn forward(&mut self, post: &str, source: &str, dest: &str, comment: &str) -> bool {
+    /// The name and glyph of a destination, as the quick switcher shows them. A person whose name has not loaded is told apart by id.
+    fn dest_row(&self, c: &Channel) -> (String, Glyph) {
+        let glyph = match c.kind.as_str() {
+            "P" => Glyph::Ring,
+            "O" => Glyph::Hash,
+            _ => Glyph::Dot,
+        };
+        let label = match dm_other(&c.name, self.my_id()).filter(|id| c.kind == "D" && !self.names.contains_key(*id)) {
+            Some(id) => format!("Direct message (name not loaded, {})", clean_to(id, 6)),
+            None => clean_to(&self.label(c), 64),
+        };
+        (label, glyph)
+    }
+
+    /// Send the forward, checking everything again: the channels may have changed while the window was open.
+    fn forward(&mut self, post: &str, source: &str, dest: &str, comment: &str) -> Result<(), &'static str> {
         let link = permalink::parts(&self.server, self.teams.get(self.team)).and_then(|(s, t)| permalink::link(s, t, post));
         let ok = self.held_post(post).is_some_and(|p| forwardable(p) && p.channel_id == source)
             && self.channels.iter().find(|c| c.id == source).is_some_and(|c| may_forward(&c.kind, source, dest))
             && self.channels.iter().any(|c| c.id == dest && c.delete_at == 0);
         let Some(msg) = link.filter(|_| ok).map(|l| message(comment, &l)).filter(|m| m.chars().count() <= MAX_POST) else {
-            self.status = "This message can no longer be forwarded there.".into();
-            return false;
+            return Err("This message can no longer be forwarded there.");
         };
         self.post_message(dest.to_string(), String::new(), msg, Vec::new(), Default::default());
         if source != dest {
             self.open_channel(dest.to_string());
         }
-        true
+        Ok(())
     }
 
     pub(crate) fn show_post_dlg(&mut self, ui: &mut egui::Ui) {
@@ -114,7 +150,7 @@ impl App {
                     });
                 })
             }
-            PostDlg::Forward { post, source, query, dest, comment } => {
+            PostDlg::Forward { post, source, query, dest, comment, error } => {
                 let Some(from) = self.channels.iter().find(|c| c.id == *source) else { return };
                 let open = from.kind == "O";
                 let note = match from.kind.as_str() {
@@ -126,32 +162,38 @@ impl App {
                     let who = self.names.get(&p.user_id).map_or_else(|| "someone".to_string(), |n| clean_to(n, 40));
                     format!("{who}: {}", notify::preview(&p.message, 160))
                 });
-                let rows: Vec<(String, String)> = if open {
+                let rows: Vec<(String, String, Glyph)> = if open {
                     let live: Vec<&Channel> = self.channels.iter().filter(|c| c.delete_at == 0).collect();
                     let labels: Vec<String> = live.iter().map(|c| self.label(c)).collect();
-                    filter(&labels, query, ROWS).into_iter().map(|i| (live[i].id.clone(), labels[i].clone())).collect()
+                    filter(&labels, query, ROWS).into_iter().map(|i| (live[i].id.clone(), self.dest_row(live[i]))).map(|(id, (label, glyph))| (id, label, glyph)).collect()
                 } else {
                     Vec::new()
                 };
-                let chosen = dest.as_ref().and_then(|d| self.channels.iter().find(|c| c.id == *d)).map(|c| self.label(c));
+                let chosen = dest.as_ref().and_then(|d| self.channels.iter().find(|c| c.id == *d)).map(|c| self.dest_row(c));
                 let limit = MAX_POST.saturating_sub(self.server.len() + 100); // room for the link
                 dialog::Dialog::new("forward", "Forward message").actions().dirty(!comment.trim().is_empty()).show(ui, |ui, dlg| {
                     let first = dlg.first_frame;
                     dlg.body(ui, |ui, area| {
                         egui::ScrollArea::vertical().id_salt("forward_body").max_height(area.y).show(ui, |ui| {
+                            if let Some(error) = error {
+                                kit::banner(ui, kit::Tone::Error, error);
+                            }
                             if let Some(note) = &note {
                                 kit::banner(ui, kit::Tone::Info, note);
                             } else {
                                 let r = kit::search_field(ui, ui.make_persistent_id("forward-q"), query, "Find a channel or person", 512);
                                 kit::focus_open(ui, &r, first);
-                                for (id, label) in &rows {
-                                    if ui.selectable_label(dest.as_ref() == Some(id), clean_to(label, 64)).clicked() {
+                                for (id, label, glyph) in &rows {
+                                    if sidebar_row(ui, label, *glyph, dest.as_ref() == Some(id), false, 0, RowFlags::default()).clicked() {
                                         *dest = Some(id.clone());
                                     }
                                 }
-                                if let Some(name) = &chosen {
-                                    ui.label(kit::caption(&format!("To: {}", clean_to(name, 64))));
-                                }
+                            }
+                            if let Some((name, glyph)) = &chosen {
+                                ui.horizontal(|ui| {
+                                    ui.label(kit::caption("To:"));
+                                    sidebar_row(ui, name, *glyph, false, false, 0, RowFlags::default());
+                                });
                             }
                             ui.add(egui::TextEdit::multiline(comment).hint_text("Add a comment (optional)").desired_rows(3).desired_width(f32::INFINITY).char_limit(limit));
                             if let Some(text) = &preview {
@@ -166,20 +208,27 @@ impl App {
                 })
             }
         };
-        if go {
-            match &d {
-                PostDlg::Remind { post, when } => {
-                    if let Some(at) = reminder_time(when, &chrono::Local::now()) {
-                        self.remind(post.clone(), Some(at));
-                        return;
-                    }
-                }
-                PostDlg::Forward { post, source, dest: Some(dest), comment, .. } => {
-                    self.forward(post, source, dest, comment);
+        match &mut d {
+            PostDlg::Remind { post, when } if go => {
+                if let Some(at) = reminder_time(when, &chrono::Local::now()) {
+                    self.remind(post.clone(), Some(at));
                     return;
                 }
-                PostDlg::Forward { .. } => {}
             }
+            PostDlg::Forward { post, source, dest: Some(dest), comment, error, .. } => {
+                // the answer of the @all question, asked on an earlier press
+                let confirmed = massmention::take_confirmed(&mut self.mass, dest, MASS_ROOT);
+                if go || confirmed.is_some() {
+                    let on = self.mass_channel(dest); // never a command here, so a leading "/" is no exemption
+                    if !massmention::hold(&mut self.mass, on, confirmed.as_deref(), dest, MASS_ROOT, comment) {
+                        match self.forward(post, source, dest, comment) {
+                            Ok(()) => return,
+                            Err(why) => *error = Some(why),
+                        }
+                    }
+                }
+            }
+            _ => {}
         }
         if !cancel && !out.close {
             self.post_dlg = Some(d);
@@ -203,6 +252,7 @@ mod tests {
     fn the_message_is_the_comment_then_the_link() {
         assert_eq!(message("  ", "L"), "L");
         assert_eq!(message(" see this \n", "L"), "see this\nL");
+        assert_eq!(message("see https://x.example", "L"), "L\nsee https://x.example");
     }
 
     #[test]
@@ -215,6 +265,50 @@ mod tests {
     }
 
     #[test]
+    fn a_time_the_clock_skips_is_read_an_hour_later() {
+        let zone = chrono_tz::America::New_York;
+        let now = zone.with_ymd_and_hms(2027, 3, 1, 0, 0, 0).unwrap();
+        assert_eq!(reminder_time("2027-03-14 02:30", &now), Some(zone.with_ymd_and_hms(2027, 3, 14, 3, 30, 0).unwrap().timestamp()));
+    }
+
+    #[test]
+    fn a_reminder_that_was_set_is_not_shown_as_an_error() {
+        assert_eq!(status_color(&reminder_status(Ok(()))), pal().muted);
+        assert_eq!(status_color(&reminder_status(Err("500".into()))), pal().error);
+    }
+
+    #[test]
+    fn a_channel_wide_mention_in_a_comment_asks_first() {
+        let mut app = App::new(egui::Context::default(), Default::default(), Some(crate::demo::Run::for_scene("main")));
+        (app.me, app.channels, app.server) = (Some(crate::demo::me()), crate::demo::channels(), "https://chat.example.com".into());
+        app.teams = vec![serde_json::from_value(serde_json::json!({"id": "t", "name": "team", "display_name": "T"})).unwrap()];
+        app.team = 0;
+        app.caps.confirm_mentions = true;
+        app.channels[0].kind = "O".into();
+        let a = app.channels[0].id.clone();
+        app.posts = vec![serde_json::from_value(serde_json::json!({"id": "p1", "user_id": "u", "channel_id": a, "message": "m"})).unwrap()];
+        app.post_dlg = Some(PostDlg::Forward { post: "p1".into(), source: a.clone(), query: String::new(), dest: Some(a.clone()), comment: "/x @all".into(), error: None });
+        let ctx = app.ctx.clone();
+        let frame = |app: &mut App, events| {
+            ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| {
+                app.show_post_dlg(ui);
+                app.mass_ui(ui);
+            })
+            .textures_delta
+            .clear();
+        };
+        // what a press of Forward does when the rule applies
+        let on = app.mass_channel(&a);
+        assert!(massmention::hold(&mut app.mass, on, None, &a, MASS_ROOT, "/x @all"));
+        frame(&mut app, vec![]);
+        assert!(app.mass.as_ref().is_some_and(massmention::Mass::open) && app.send.unsent.is_empty());
+        app.mass_members(&a, 3); // a small channel needs no question: it goes on the next frame
+        frame(&mut app, vec![]);
+        assert!(app.post_dlg.is_none() && app.mass.is_none());
+        assert_eq!(app.send.unsent.len(), 1);
+    }
+
+    #[test]
     fn a_private_message_is_never_posted_elsewhere() {
         let mut app = App::new(egui::Context::default(), Default::default(), Some(crate::demo::Run::for_scene("main")));
         (app.me, app.channels, app.server) = (Some(crate::demo::me()), crate::demo::channels(), "https://chat.example.com".into());
@@ -223,21 +317,21 @@ mod tests {
         (app.channels[0].kind, app.channels[1].kind) = ("P".into(), "O".into());
         let (a, b) = (app.channels[0].id.clone(), app.channels[1].id.clone());
         app.posts = vec![serde_json::from_value(serde_json::json!({"id": "p1", "user_id": "u", "channel_id": a, "message": "secret"})).unwrap()];
-        assert!(!app.forward("p1", &a, &b, ""));
+        assert!(app.forward("p1", &a, &b, "").is_err());
         assert!(app.send.unsent.is_empty());
-        assert!(app.forward("p1", &a, &a, "note"));
+        assert!(app.forward("p1", &a, &a, "note").is_ok());
         assert_eq!(app.send.unsent.len(), 1);
         assert_eq!((app.send.unsent[0].channel.as_str(), app.send.unsent[0].msg.as_str()), (a.as_str(), "note\nhttps://chat.example.com/team/pl/p1"));
         // both windows draw and stay open without input
         app.open_forward("p1".into());
         app.remind("p1".into(), None);
-        for dlg in [app.post_dlg.take(), Some(PostDlg::Forward { post: "p1".into(), source: b.clone(), query: String::new(), dest: None, comment: String::new() })] {
+        for dlg in [app.post_dlg.take(), Some(PostDlg::Forward { post: "p1".into(), source: b.clone(), query: String::new(), dest: None, comment: String::new(), error: None })] {
             app.post_dlg = dlg;
             let ctx = app.ctx.clone();
             ctx.run_ui(Default::default(), |ui| app.show_post_dlg(ui)).textures_delta.clear();
             assert!(app.post_dlg.is_some());
         }
         app.posts[0].kind = "burn_on_read".into();
-        assert!(!app.forward("p1", &a, &a, ""));
+        assert!(app.forward("p1", &a, &a, "").is_err());
     }
 }
