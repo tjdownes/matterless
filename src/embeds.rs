@@ -129,7 +129,7 @@ pub fn target_of(key: &str) -> Option<&str> {
 const ICON_PREFIX: &str = "icon:";
 const DIRECT_ICON_PREFIX: &str = "direct-icon:";
 
-fn is_icon_key(key: &str) -> bool {
+pub(crate) fn is_icon_key(key: &str) -> bool {
     key.starts_with(ICON_PREFIX) || key.starts_with(DIRECT_ICON_PREFIX)
 }
 
