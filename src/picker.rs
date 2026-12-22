@@ -211,7 +211,7 @@ impl App {
                 PickFor::Reaction(_) => self.status = "That emoji cannot be used as a reaction.".into(),
             },
             None if resp.close => {}
-            None => self.picker = Some((post, query, needs_focus)),
+            None => self.picker = Some((post, query, needs_focus || new_tone.is_some())), // a tone click took the focus: back to the search
         }
         if self.custom.has_wants() {
             ui.ctx().request_repaint(); // the pictures are asked for after this frame; make sure there is one
@@ -228,4 +228,44 @@ fn cell(ui: &mut egui::Ui, draw: impl FnOnce(&egui::Painter, egui::Pos2), tip: &
     draw(ui.painter(), rect.center());
     r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tip));
     r.on_hover_text(tip).on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn frame(ctx: &egui::Context, a: &mut App, events: Vec<egui::Event>) -> Option<egui::accesskit::TreeUpdate> {
+        let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(900.0, 800.0))), events, ..Default::default() };
+        let mut out = ctx.run_ui(input, |ui| a.show_picker(ui));
+        out.textures_delta.clear();
+        out.platform_output.accesskit_update
+    }
+
+    #[test]
+    fn a_chosen_skin_tone_is_saved_and_used_by_the_next_pick() {
+        store::set_demo(); // no config file is written
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut a = App::new(ctx.clone(), Default::default(), None);
+        a.me = serde_json::from_value(serde_json::json!({"id": "u1", "username": "tj"})).ok();
+        a.box_ids[0] = Some(egui::Id::NULL.with("box"));
+        a.picker = Some((PickFor::Box { thread: false }, String::new(), true));
+        frame(&ctx, &mut a, vec![]);
+        let tree = frame(&ctx, &mut a, vec![]).expect("accesskit is on");
+        let b = tree.nodes.iter().find(|(_, n)| n.label() == Some("Medium skin tone")).and_then(|(_, n)| n.bounds()).expect("the tone button");
+        let pos = egui::pos2(((b.x0 + b.x1) / 2.0) as f32, ((b.y0 + b.y1) / 2.0) as f32);
+        let click = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+        frame(&ctx, &mut a, vec![egui::Event::PointerMoved(pos), click(true)]);
+        frame(&ctx, &mut a, vec![click(false)]);
+        assert_eq!(a.settings.skin_tone, 3);
+        assert!(serverprefs::inflight(&a.sp).contains("emoji"), "sent to the server");
+        assert!(a.picker.is_some(), "choosing a tone does not close the picker");
+
+        // search and Enter: the hit goes into the box in that tone
+        a.picker = Some((PickFor::Box { thread: false }, "+1".into(), true));
+        frame(&ctx, &mut a, vec![]);
+        frame(&ctx, &mut a, vec![egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }]);
+        assert!(a.picker.is_none());
+        assert_eq!(a.draft, ":+1_medium_skin_tone: ");
+    }
 }
