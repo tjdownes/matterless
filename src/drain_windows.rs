@@ -55,7 +55,7 @@ impl App {
             Evt::Converted { id, win, result } => self.on_converted(id, win, result),
             Evt::Archived { team, seq, result } => self.on_archived(team, seq, result),
             Evt::Restored { team, id, win, result } => self.on_restored(team, id, win, result),
-            Evt::ChannelsStale => self.chan_owed = true,
+            Evt::ChannelsStale(u) => self.chan_owed |= u.is_none_or(|u| u == self.my_id()),
             Evt::MemberDone { channel, win, user, add, error } => self.on_member_done(channel, win, user, add, error),
             Evt::Dm(c) => self.on_dm_opened(c),
             Evt::DmPeople { seq, result } => self.on_dm_people(seq, result),

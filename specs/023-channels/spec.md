@@ -33,4 +33,7 @@ The tab was replaced by the Direct Messages window (spec 069): search people, pi
 
 ## Out of scope (beads)
 
-Archived channels (list, unarchive), live updates of other people's joins/leaves/archives (WebSocket `user_added`, `user_removed`, `channel_deleted` events: the sidebar refreshes on its next reload), adding people to a channel, editing a channel, private channel browsing for admins, more than 1000 channels without a filter, group members shown by name in the sidebar label (the server's display name is used).
+Archived channels (list, unarchive), adding people to a channel, editing a channel, private channel browsing for admins, more than 1000 channels without a filter, group members shown by name in the sidebar label (the server's display name is used).
+
+## Live membership (bead mtl-3pp.1)
+`user_added` and `user_removed` (kept only when they name me or no user) and `channel_deleted` (data: `channel_id`, `delete_at`, broadcast to the team for open channels) set the throttled channel refetch. If the open channel is in the old list but not the new one, the next channel opens and the status line says so. Checked against `server/channels/app/channel.go`: `user_added` data is `user_id`, `team_id`; the `user_removed` publish site was not read (truncated), so its data keys are assumed.

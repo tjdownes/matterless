@@ -228,7 +228,7 @@ fn archived_rows(list: Vec<Channel>) -> Vec<ArchRow> {
 }
 
 /// Where to go after leaving `leaving`: town square if it is there, else the first public channel, private channel, or anything else.
-fn next_after_leave(channels: &[Channel], leaving: &str) -> Option<String> {
+pub(crate) fn next_after_leave(channels: &[Channel], leaving: &str) -> Option<String> {
     let rank = |c: &Channel| match (c.name.as_str(), c.kind.as_str()) {
         ("town-square", _) => 0,
         (_, "O") => 1,

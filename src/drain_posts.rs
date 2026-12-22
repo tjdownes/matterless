@@ -125,7 +125,15 @@ impl App {
         for g in &gone {
             self.close_notif_dialog_for(Some(g));
         }
+        // my channel went away elsewhere (removed, deleted, archived): never leave me reading it
+        let lost = self.current.clone().filter(|id| self.channels.iter().any(|o| &o.id == id) && !c.iter().any(|n| &n.id == id));
         self.channels = c;
+        if let Some(id) = lost {
+            self.status = "You are no longer in that channel.".into();
+            if let Some(n) = crate::channels::next_after_leave(&self.channels, &id) {
+                self.open_channel(n);
+            }
+        }
         self.boot.channels();
         self.chan_rev = self.chan_rev.wrapping_add(1);
         self.cats_watch_channels();

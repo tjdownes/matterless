@@ -306,7 +306,8 @@ pub(crate) enum Evt {
     Converted { id: String, win: u64, result: Result<Channel, String> },
     Archived { team: String, seq: u64, result: Result<Vec<Channel>, String> },
     Restored { team: String, id: String, win: u64, result: Result<Channel, String> },
-    ChannelsStale,
+    /// The channel list is out of date; `Some(user)` when the event is only about that user (ignored unless it is me).
+    ChannelsStale(Option<String>),
     /// An add (`true`) or remove of a channel member ended: `error` is the server's reason when it was refused.
     MemberDone { channel: String, win: u64, user: Me, add: bool, error: Option<String> },
     Dm(Channel),
