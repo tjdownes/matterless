@@ -82,7 +82,7 @@ Everything below is in 0.5.0. Day-to-day use is described in the [user guide](do
 **Messaging**
 - Live messages over WebSocket with a "Connection lost" banner, unread badges, a New messages line, mark as unread, Dock badge (macOS), taskbar badge (Windows) and launcher count (Linux), and the same count in the window title.
 - Formatted messages: tables, task lists, code blocks with copy and highlighting for Rust, Python and TOML, Show more, large emoji-only messages, colour emoji.
-- Reactions (with who reacted), custom emoji, emoji skin tones, edit and delete messages (your own; others' with the server permission), edit history of your own messages, threads, loading earlier messages, drafts that survive a restart (listed under Drafts in the sidebar), Recent mentions, `#hashtags` that search on click, and a BOT tag on bot and webhook posts (with the webhook's own name and picture when the server allows it).
+- Reactions (with who reacted), custom emoji, emoji skin tones, recall of sent messages (Ctrl/Cmd+Up), edit and delete messages (your own; others' with the server permission), edit history of your own messages, threads, loading earlier messages, drafts that survive a restart (listed under Drafts in the sidebar), Recent mentions, `#hashtags` that search on click, and a BOT tag on bot and webhook posts (with the webhook's own name and picture when the server allows it).
 - Message box with a Markdown formatting bar and preview, `@` `~` `:` `/` autocomplete, slash commands, files that upload as soon as you attach them (drop, paperclip, paste).
 - Message priority with acknowledgements and burn-on-read messages (when your server offers them).
 

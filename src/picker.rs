@@ -39,7 +39,7 @@ impl App {
         let screen = ui.ctx().content_rect().size();
         let now = ui.input(|i| i.time);
         let custom = &self.custom;
-        let recent: Vec<&'static emoji::Emoji> = self.recent.iter().filter_map(|(n, _)| emoji::lookup(n)).take(RECENT_SHOWN).collect();
+        let recent: Vec<&'static emoji::Emoji> = self.recent.iter().filter_map(|(n, _)| emoji::lookup(n).filter(|e| emoji::offered(e))).take(RECENT_SHOWN).collect();
         let width = COLS as f32 * CELL + 16.0;
         let title = if matches!(post, PickFor::Reaction(_)) { "Add a reaction" } else { "Choose an emoji" };
         let resp = crate::dialog::Dialog::new("emoji_picker", title).width(width).height((screen.y * 0.55).clamp(200.0, 430.0) + 190.0).show(ui, |ui, dlg| {

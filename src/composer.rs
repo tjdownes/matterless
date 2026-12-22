@@ -324,7 +324,7 @@ pub fn selection(ctx: &egui::Context, id: egui::Id, text: &str) -> Sel {
     })
 }
 
-fn set_selection(ctx: &egui::Context, id: egui::Id, sel: Sel) {
+pub fn set_selection(ctx: &egui::Context, id: egui::Id, sel: Sel) {
     let mut st = egui::TextEdit::load_state(ctx, id).unwrap_or_default();
     st.cursor.set_char_range(Some(CCursorRange::two(CCursor::new(sel.0), CCursor::new(sel.1))));
     st.store(ctx, id);

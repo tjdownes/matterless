@@ -42,7 +42,7 @@ Companion to `spec.md`; same format as `specs/069-left-panel-parity/parity-matri
 | Typing indicator, channel (send and show) | have | `WS user_typing` | | | spec 019; help.md "Typing indicators" |
 | Typing indicator, thread reply box | have | `WS user_typing` with parent_id | | | help.md "Typing indicators"; `mtl-8v4i` |
 | Up arrow edits the last message | have | | | | help.md "Keyboard shortcuts" |
-| Ctrl+Up/Down recalls earlier sent texts | missing | client side | | P3 | `mtl-hgep` |
+| Ctrl+Up/Down recalls earlier sent texts | have | client side | | | help.md "Keyboard shortcuts"; `src/recall.rs` |
 | Send with Enter or Ctrl+Enter | have | preference `send_on_ctrl_enter` | | | spec 059 |
 | Spell check in the box | missing | client side | | P3 | `mtl-3e54` |
 
@@ -201,7 +201,7 @@ Web list from the product docs, not tested. matterless's list is in `docs/help.m
 | Browse channels, new DM, search, saved, unread filter, teams 1 to 9 | have | | | | spec 018, 053, 069 |
 | Settings and the shortcuts list (Cmd+, and Cmd+/) | have | | | | spec 045 |
 | Edit last message (Up) | have | | | | spec 012 |
-| Recall sent texts (Ctrl+Up) | missing | | | P3 | `mtl-hgep` |
+| Recall sent texts (Ctrl+Up) | have | | | | `src/recall.rs` |
 | Escape marks the channel read | have | `POST /channels/members/me/view` | | | help.md "Keyboard shortcuts" |
 | Mark all read (Shift+Esc) | have | the channel view endpoint, `PUT /users/me/teams/{t}/threads/read` | | | asks first; help.md |
 | Recent mentions (Ctrl+Shift+M), upload (Ctrl+U), account settings (Ctrl+Shift+A) | have | | | | help.md |

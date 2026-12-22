@@ -118,6 +118,7 @@ impl App {
         }
         if let Some((channel, root, msg, files)) = fa.reply.take() {
             self.status.clear();
+            self.recall.push(&typing_scope(&channel, &root), &msg);
             if files.is_empty() && self.try_command(&channel, &root, &msg) {
                 // sent as a command, not as a post
             } else {
