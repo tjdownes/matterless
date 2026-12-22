@@ -2,7 +2,8 @@
 // Copyright (C) 2026 TJ Downes
 
 //! Optimistic send: a message is shown as pending at once and keeps its text and files here until the server has it. A failed one offers
-//! Retry (same `pending_post_id`, so the server does not post it twice) and Delete. Pending rows are never part of `App::posts`.
+//! Retry (same `pending_post_id`; the server only recognises it for 30 s, so a later retry of a message that did arrive posts it twice)
+//! and Delete. Pending rows are never part of `App::posts`.
 
 use super::*;
 

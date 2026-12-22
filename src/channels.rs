@@ -497,6 +497,7 @@ impl App {
     pub(crate) fn forget_channel(&mut self, id: &str) {
         self.unread.remove(id);
         self.drafts.remove(id);
+        self.send.kept.remove(id);
         self.attach_stash.remove(id);
         self.send.unsent.retain(|u| u.channel != id);
         if self.confirm_chan.as_ref().is_some_and(|c| c.id == id) {
@@ -510,6 +511,7 @@ impl App {
     pub(crate) fn leave_current(&mut self) -> bool {
         let had = !self.draft.trim().is_empty() || !self.attachments.is_empty();
         (self.draft, self.attachments) = Default::default();
+        self.send.opts = Default::default(); // the dropped text's settings are not kept for a return
         match next_after_leave(&self.channels, "") {
             Some(n) => self.open_channel(n),
             None => {

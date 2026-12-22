@@ -1892,6 +1892,7 @@ impl App {
         self.attachments = self.attach_stash.remove(&id).unwrap_or_default();
         self.preview = [false; 2];
         self.draft = self.drafts.remove(&id).unwrap_or_default();
+        self.send.switch_box(&id); // its priority and burn-on-read come back with the text
         self.current = Some(id.clone());
         self.load_rights_for(&id);
         self.posts.clear();

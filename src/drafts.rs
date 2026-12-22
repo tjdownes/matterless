@@ -109,6 +109,7 @@ impl App {
                 self.draft.clear();
             }
             self.drafts.remove(&id);
+            self.send.kept.remove(&id);
             self.send.unsent.retain(|u| u.error.is_none() || u.opts.burn || !u.root.is_empty() || u.channel != id); // only what the list shows
             self.sync_drafts();
         }
@@ -136,6 +137,12 @@ impl App {
             (&u.pending_id, &u.msg).hash(&mut h);
             a.wrapping_add(h.finish())
         });
+        let fp = self.send.burn_channels().fold(fp, |a, c| {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            ("burn", c).hash(&mut h);
+            a.wrapping_add(h.finish())
+        });
         if self.drafts_fp == Some(fp) {
             return;
         }
@@ -156,6 +163,8 @@ impl App {
         }
         live.extend(self.drafts.iter().filter(|(c, _)| self.current.as_ref() != Some(*c)).map(|(c, t)| (format!("c:{c}"), t.as_str())));
         live.extend(self.thread_drafts.iter().filter(|(r, _)| self.thread.as_ref().is_none_or(|th| th.root != **r)).map(|(r, t)| (format!("t:{r}"), t.as_str())));
+        // text typed with burn-on-read on stays in memory: it is never written
+        live.retain(|(key, _)| channel_of(key).is_none_or(|c| self.send.burn_channels().all(|b| b != c)));
         // messages that failed to send are unsent text too: they come back in their box after a restart, ahead of what is typed there
         let mut kept: Vec<(String, String)> = Vec::new();
         for u in failed() {
@@ -252,6 +261,32 @@ mod tests {
         fa.open_mentions = true;
         app.apply_entries(&mut fa);
         assert_eq!(app.search.as_ref().map(|s| s.query.as_str()), Some("typed"), "an open search keeps its text");
+    }
+
+    #[test]
+    fn burn_stays_with_its_draft_across_a_switch_and_is_never_saved() {
+        let mut app = App::new(egui::Context::default(), Default::default(), Some(demo::Run::for_scene("main")));
+        (app.me, app.channels) = (Some(demo::me()), demo::channels());
+        (app.logged_in, app.stay, app.server) = (true, true, "https://x.test".into());
+        app.open_channel("c-engineering".into());
+        app.draft = "secret".into();
+        app.sync_drafts();
+        assert_eq!(app.draft_store.items.len(), 1);
+        app.send.opts.burn = true; // turned on after typing: the saved copy goes away
+        app.sync_drafts();
+        assert!(app.draft_store.items.is_empty());
+        app.open_channel("c-design".into());
+        assert!(!app.send.opts.burn && app.draft.is_empty(), "nothing is carried into another channel");
+        app.give_up_pending(); // quitting from another channel
+        app.sync_drafts();
+        assert!(app.draft_store.items.is_empty());
+        app.open_channel("c-engineering".into());
+        assert!(app.send.opts.burn && app.draft == "secret");
+        app.sync_drafts(); // quitting from that channel
+        assert!(app.draft_store.items.is_empty());
+        app.send.opts.burn = false;
+        app.sync_drafts();
+        assert_eq!(app.draft_store.items[0].text, "secret", "an ordinary draft is saved again");
     }
 
     #[test]

@@ -349,7 +349,7 @@ mod app_tests {
         let (ctx, mut app) = app();
         let ch = app.current.clone().unwrap();
         app.caps.priority = true;
-        app.send.opts.for_channel(&ch);
+        app.send.switch_box(&ch);
         app.send.opts.prio.level = priority::Level::Urgent;
         let opts = app.send.opts.clone();
         app.attachments.push(Att { path: "x".into(), name: "x".into(), size: 1, uid: 1, channel: ch.clone(), up: attach::Up::Done("f1".into()), since: None, attempt: 0, thumb: None });

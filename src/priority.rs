@@ -142,8 +142,8 @@ pub fn short_span(secs: u32) -> String {
     }
 }
 
-/// What the channel box will send beyond the text: priority and burn-on-read, for one channel (a switch to another channel resets it,
-/// so an "urgent" is never carried into the wrong place).
+/// What the channel box will send beyond the text: priority and burn-on-read, for one channel. It stays with that channel's draft (see
+/// `SendState::switch_box`), so an "urgent" is never carried into the wrong place and burn-on-read text never turns into a plain message.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SendOpts {
     pub channel: String,
@@ -152,13 +152,6 @@ pub struct SendOpts {
 }
 
 impl SendOpts {
-    /// Forget everything when the box moved to another channel.
-    pub fn for_channel(&mut self, channel: &str) {
-        if self.channel != channel {
-            *self = SendOpts { channel: channel.to_string(), ..Default::default() };
-        }
-    }
-
     pub fn is_set(&self) -> bool {
         self.prio.is_set() || self.burn
     }
@@ -575,11 +568,32 @@ pub fn post_labels(ui: &mut egui::Ui, p: &Post, burn: &Burn, me: &str, st: &Burn
 pub struct SendState {
     /// What the channel box will send with its text.
     pub opts: SendOpts,
+    /// The settings of the drafts of the other channels, by channel id (memory only).
+    pub kept: std::collections::HashMap<String, SendOpts>,
     /// The settings of sends not yet answered, by send number: the answer is checked against them.
     pub in_flight: std::collections::HashMap<u64, SendOpts>,
     /// Messages the server has not confirmed (see `outbox`).
     pub unsent: Vec<crate::outbox::Unsent>,
     pub next_id: u64,
+}
+
+impl SendState {
+    /// The box moved to `channel`: the settings of the draft left behind are kept, those of this channel's draft come back.
+    pub fn switch_box(&mut self, channel: &str) {
+        if self.opts.channel == channel {
+            return;
+        }
+        let new = self.kept.remove(channel).unwrap_or_else(|| SendOpts { channel: channel.to_string(), ..Default::default() });
+        let old = std::mem::replace(&mut self.opts, new);
+        if old.is_set() {
+            self.kept.insert(old.channel.clone(), old);
+        }
+    }
+
+    /// The channels whose draft has burn-on-read on: that text is never saved.
+    pub fn burn_channels(&self) -> impl Iterator<Item = &str> {
+        std::iter::once(&self.opts).chain(self.kept.values()).filter(|o| o.burn).map(|o| o.channel.as_str())
+    }
 }
 
 /// Burn-on-read this session. Reset with the session.
@@ -796,10 +810,14 @@ mod tests {
     }
 
     #[test]
-    fn switching_channel_forgets_the_settings() {
-        let mut o = SendOpts { channel: "a".into(), burn: true, prio: Prio { level: Level::Urgent, ..Default::default() } };
-        o.for_channel("a");
-        assert!(o.is_set());
+    fn settings_stay_with_their_channel_and_are_never_downgraded() {
+        let o = SendOpts { channel: "a".into(), burn: true, prio: Prio { level: Level::Urgent, ..Default::default() } };
+        let mut s = SendState { opts: o.clone(), ..Default::default() };
+        s.switch_box("a");
+        s.switch_box("b");
+        assert!(!s.opts.is_set() && s.burn_channels().eq(["a"]), "not carried over, still known to be burn");
+        s.switch_box("a");
+        assert!(s.opts == o && s.kept.is_empty());
         assert!(o.missing(&Caps { burn: true, priority: true, ..Default::default() }).is_none());
         assert!(o.missing(&Caps { priority: true, ..Default::default() }).unwrap().contains("Burn-on-read"), "caps lost: refused, never sent plain");
         let urgent = SendOpts { prio: Prio { level: Level::Urgent, ..Default::default() }, ..Default::default() };
@@ -810,8 +828,6 @@ mod tests {
         assert!(ack.missing(&all).is_none() && ack.missing(&Caps { ack: false, ..all.clone() }).unwrap().contains("Acknowledgement"));
         let persistent = SendOpts { prio: Prio { level: Level::Urgent, persistent: true, ..Default::default() }, ..Default::default() };
         assert!(persistent.missing(&all).is_none() && persistent.missing(&Caps { persistent: false, ..all }).unwrap().contains("Persistent"));
-        o.for_channel("b");
-        assert!(!o.is_set() && o.channel == "b");
     }
 
     fn author_post(extra: serde_json::Value) -> Post {
