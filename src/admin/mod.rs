@@ -98,7 +98,7 @@ impl App {
             self.admin.confirm = None;
         }
         if self.admin.open.is_none() {
-            self.admin.users = Default::default();
+            self.admin.users.reset();
         }
     }
 
@@ -179,7 +179,8 @@ impl App {
             self.cmd(Cmd::AdminUsers { epoch: self.admin.epoch, seq, req });
         }
         if close {
-            (self.admin.confirm, self.admin.users) = (None, Default::default());
+            self.admin.confirm = None;
+            self.admin.users.reset();
         }
         if fold != self.settings.admin_fold {
             self.settings.admin_fold = fold;

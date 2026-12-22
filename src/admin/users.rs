@@ -63,8 +63,8 @@ pub struct Detail {
     pub created: i64,
     pub deactivated: i64,
     pub password_at: i64,
-    /// `None`: the server refused or failed the team list.
-    pub teams: Option<Vec<String>>,
+    /// `Err`: why the server's team list could not be read (short, cleaned).
+    pub teams: Result<Vec<String>, String>,
 }
 
 pub enum Req {
@@ -73,7 +73,8 @@ pub enum Req {
 }
 
 pub enum Ans {
-    List { rows: Vec<Row>, more: bool },
+    /// `cut`: a search returned as many matches as it may, so the list can be incomplete.
+    List { rows: Vec<Row>, more: bool, cut: bool },
     Detail(Box<Detail>),
 }
 
@@ -103,8 +104,8 @@ pub fn row(v: &Value) -> Option<Row> {
     Some(Row { id, username: cl(&v["username"], 64), name, email: cl(&v["email"], 100), role: role_label(&roles), active_at: ms(&v["last_activity_at"]), off: ms(&v["delete_at"]) > 0 })
 }
 
-fn detail(v: &Value, teams: Option<&Value>) -> Option<Detail> {
-    let teams = teams.and_then(Value::as_array).map(|a| a.iter().take(TEAMS_MAX).map(|t| cl(&t["display_name"], 60)).filter(|n| !n.is_empty()).collect());
+fn detail(v: &Value, teams: Result<&Value, String>) -> Option<Detail> {
+    let teams = teams.map(|t| t.as_array().into_iter().flatten().take(TEAMS_MAX).map(|t| cl(&t["display_name"], 60)).filter(|n| !n.is_empty()).collect());
     let sign_in = match v["auth_service"].as_str().unwrap_or("") {
         "" => "Email and password".to_string(),
         other => clean_to(other, 20),
@@ -160,19 +161,25 @@ pub fn fetch(c: &Client, req: Req) -> Result<Ans, String> {
         Req::List(q) if q.term.is_empty() => {
             let v = c.get_value(&list_path(&q)).map_err(err)?;
             let more = v.as_array().is_some_and(|a| a.len() >= PER_PAGE);
-            Ok(Ans::List { rows: rows_of(&v, &q, PER_PAGE), more })
+            Ok(Ans::List { rows: rows_of(&v, &q, PER_PAGE), more, cut: false })
         }
         Req::List(q) => {
             let v = c.post_value("/users/search", search_body(&q)).map_err(err)?;
-            Ok(Ans::List { rows: rows_of(&v, &q, SEARCH_MAX), more: false })
+            let cut = v.as_array().is_some_and(|a| a.len() >= SEARCH_MAX);
+            Ok(Ans::List { rows: rows_of(&v, &q, SEARCH_MAX), more: false, cut })
         }
         Req::Detail(id) => {
             let id = safe_id(&id).map_err(|e| e.to_string())?;
             let v = c.get_value(&format!("/users/{id}")).map_err(err)?;
-            let teams = c.get_value(&format!("/users/{id}/teams")).ok(); // best effort: shown as "not available"
-            detail(&v, teams.as_ref()).map(|d| Ans::Detail(Box::new(d))).ok_or_else(|| "the server sent a user without a valid id".to_string())
+            let teams = c.get_value(&format!("/users/{id}/teams")).map_err(|e| teams_reason(&e.to_string())); // best effort
+            detail(&v, teams.as_ref().map_err(Clone::clone)).map(|d| Ans::Detail(Box::new(d))).ok_or_else(|| "the server sent a user without a valid id".to_string())
         }
     }
+}
+
+/// Why the team list is missing, in a few words.
+fn teams_reason(e: &str) -> String {
+    if e.starts_with("403") { "no permission".into() } else { clean_to(e, 60) }
 }
 
 /// The server's refusal in words an administrator can act on.
@@ -197,6 +204,7 @@ pub struct UsersState {
     term_edit: String,
     rows: Vec<Row>,
     more: bool,
+    cut: bool,
     loading: bool,
     err: Option<String>,
     open: Option<Row>,
@@ -205,12 +213,19 @@ pub struct UsersState {
 }
 
 impl UsersState {
+    /// Forgets everything (the console closed) but not the count: an answer still on its way carries an older number and is ignored.
+    pub fn reset(&mut self) {
+        let n = self.seq + 1;
+        *self = UsersState { seq: n, list_seq: n, detail_seq: n, ..Default::default() };
+    }
+
     fn ask_list(&mut self) -> (u64, Req) {
         self.started = true;
         self.seq += 1;
         self.list_seq = self.seq;
         self.loading = true;
         self.err = None;
+        (self.more, self.cut) = (false, false);
         self.rows.clear(); // the old page is dropped, not shown under the new query
         (self.seq, Req::List(self.q.clone()))
     }
@@ -228,7 +243,7 @@ impl UsersState {
     /// An answer from the worker.
     pub fn apply(&mut self, seq: u64, r: Result<Ans, String>) {
         match r {
-            Ok(Ans::List { rows, more }) if seq == self.list_seq => (self.rows, self.more, self.loading) = (rows, more, false),
+            Ok(Ans::List { rows, more, cut }) if seq == self.list_seq => (self.rows, self.more, self.cut, self.loading) = (rows, more, cut, false),
             Ok(Ans::Detail(d)) if seq == self.detail_seq && self.open.as_ref().is_some_and(|o| o.id == d.row.id) => self.detail = Some(*d),
             Err(e) if seq == self.list_seq => (self.err, self.loading) = (Some(e), false),
             Err(e) if seq == self.detail_seq => self.detail_err = Some(e),
@@ -321,9 +336,9 @@ pub fn view(ui: &mut egui::Ui, st: &mut UsersState, twelve: bool) -> Option<(u64
     } else if st.loading {
         ui.label(RichText::new("Loading…").color(pal().muted));
     } else if st.rows.is_empty() {
-        ui.label(RichText::new("No users match.").color(pal().muted));
+        ui.label(RichText::new(if st.q.page > 0 { "No more users." } else { "No users match." }).color(pal().muted));
     } else if !st.q.term.is_empty() {
-        ui.label(RichText::new(format!("{} found (the first {SEARCH_MAX} at most; narrow the search to see others)", st.rows.len())).color(pal().muted));
+        ui.label(RichText::new(search_note(st.rows.len(), st.cut, st.q.status)).color(pal().muted));
     } else {
         let from = st.q.page as usize * PER_PAGE;
         ui.label(RichText::new(format!("Showing {} to {}", from + 1, from + st.rows.len())).color(pal().muted));
@@ -348,6 +363,15 @@ pub fn view(ui: &mut egui::Ui, st: &mut UsersState, twelve: bool) -> Option<(u64
         });
     }
     out
+}
+
+/// The line over search results: says so when the server's cap may have hidden matches (a Deactivated filter is applied after the cap).
+fn search_note(shown: usize, cut: bool, status: Status) -> String {
+    match (cut, status) {
+        (false, _) => format!("{shown} found"),
+        (true, Status::Deactivated) => format!("{shown} deactivated, filtered from the first {SEARCH_MAX} matches; others may be missing, narrow the search"),
+        (true, _) => format!("{shown} shown, the first {SEARCH_MAX} matches; narrow the search to see others"),
+    }
 }
 
 /// Column widths as shares of the table: user, email, role, last activity, status.
@@ -411,9 +435,9 @@ fn detail_view(ui: &mut egui::Ui, st: &mut UsersState, twelve: bool) -> Option<(
     ui.add_space(6.0);
     let roles = if d.roles.is_empty() { "-".to_string() } else { d.roles.iter().map(|x| ROLES.iter().find(|(k, _)| k == x).map_or(x.as_str(), |(_, l)| l)).collect::<Vec<_>>().join(", ") };
     let teams = match &d.teams {
-        None => "Not available".to_string(),
-        Some(t) if t.is_empty() => "None".to_string(),
-        Some(t) => t.join(", "),
+        Err(why) => format!("Not available ({why})"),
+        Ok(t) if t.is_empty() => "None".to_string(),
+        Ok(t) => t.join(", "),
     };
     let lines = [
         ("Email", dash(&r.email).to_string()),
@@ -485,10 +509,42 @@ mod tests {
     #[test]
     fn detail_survives_a_refused_team_list() {
         let v = json!({"id": "a1", "username": "a", "auth_service": "gitlab", "mfa_active": true});
-        let d = detail(&v, None).unwrap();
-        assert_eq!((d.teams, d.sign_in.as_str(), d.mfa), (None, "gitlab", Some(true)));
+        let d = detail(&v, Err("no permission".into())).unwrap();
+        assert_eq!((d.teams, d.sign_in.as_str(), d.mfa), (Err("no permission".to_string()), "gitlab", Some(true)));
+        assert_eq!(teams_reason("403 Forbidden: x"), "no permission");
         let t = json!([{"display_name": "Ops"}, {"display_name": ""}]);
-        assert_eq!(detail(&v, Some(&t)).unwrap().teams, Some(vec!["Ops".to_string()]));
+        assert_eq!(detail(&v, Ok(&t)).unwrap().teams, Ok(vec!["Ops".to_string()]));
+    }
+
+    #[test]
+    fn a_capped_search_with_the_deactivated_filter_says_rows_may_be_missing() {
+        // 99 active people and one deactivated one match: the cap is reached, the filter keeps one
+        let all: Vec<Value> = (0..100).map(|i| json!({"id": format!("u{i}"), "delete_at": if i == 7 { 5 } else { 0 }})).collect();
+        let kept = rows_of(&json!(all), &q("a", "", Status::Deactivated, 0), SEARCH_MAX);
+        assert_eq!(kept.len(), 1);
+        let note = search_note(kept.len(), true, Status::Deactivated);
+        assert!(note.contains("first 100") && note.contains("missing"), "{note}");
+        assert_eq!(search_note(3, false, Status::Deactivated), "3 found");
+        assert!(search_note(100, true, Status::All).contains("narrow"));
+    }
+
+    #[test]
+    fn closing_and_reopening_ignores_answers_to_the_old_page() {
+        let mut s = UsersState::default();
+        let (old, _) = s.ask_list();
+        s.reset();
+        let (new, _) = s.ask_list();
+        assert_ne!(old, new);
+        let rows = |id: &str| Ans::List { rows: vec![row(&json!({"id": id})).unwrap()], more: false, cut: false };
+        s.apply(old, Ok(rows("old1")));
+        assert!(s.rows.is_empty() && s.loading, "the slow answer from before the close changes nothing");
+        s.apply(new, Ok(rows("new1")));
+        assert_eq!(s.rows[0].id, "new1");
+        // also when nothing was asked after the reset: an old answer matches no number
+        let (late, _) = s.ask_list();
+        s.reset();
+        s.apply(late, Ok(rows("late")));
+        assert!(s.rows.is_empty());
     }
 
     #[test]
@@ -503,7 +559,7 @@ mod tests {
         let mut s = UsersState::default();
         let (first, _) = s.ask_list();
         let (second, _) = s.ask_list();
-        let rows = |id: &str| Ans::List { rows: vec![row(&json!({"id": id})).unwrap()], more: true };
+        let rows = |id: &str| Ans::List { rows: vec![row(&json!({"id": id})).unwrap()], more: true, cut: false };
         s.apply(first, Ok(rows("old1")));
         assert!(s.rows.is_empty() && s.loading);
         s.apply(first, Err("boom".into()));
@@ -514,7 +570,7 @@ mod tests {
         let r = s.rows[0].clone();
         let (d1, _) = s.ask_detail(r.clone());
         let (d2, _) = s.ask_detail(r);
-        let det = |id: &str| Ans::Detail(Box::new(detail(&json!({"id": id}), None).unwrap()));
+        let det = |id: &str| Ans::Detail(Box::new(detail(&json!({"id": id}), Err("x".into())).unwrap()));
         s.apply(d1, Ok(det("new1")));
         assert!(s.detail.is_none());
         s.apply(d2, Ok(det("new1")));
@@ -533,7 +589,7 @@ mod tests {
         };
         let n = run(&mut s).expect("the first frame asks for the list");
         assert!(run(&mut s).is_none(), "and only once");
-        s.apply(n, Ok(Ans::List { rows: (0..500).map(|i| row(&json!({"id": format!("u{i}"), "username": "x"})).unwrap()).collect(), more: false }));
+        s.apply(n, Ok(Ans::List { rows: (0..500).map(|i| row(&json!({"id": format!("u{i}"), "username": "x"})).unwrap()).collect(), more: false, cut: false }));
         assert!(run(&mut s).is_none());
         s.apply(s.list_seq, Err("403 Forbidden: x".into()));
         assert!(run(&mut s).is_none());
