@@ -277,7 +277,7 @@ impl App {
         }
         match out.goto.map(|g| goto(&self.server, &g)) {
             Some(Goto::Here(l)) => {
-                if matches!(&l, permalink::Link::Channel { name, .. } if !self.channels.iter().any(|c| &c.name == name)) {
+                if matches!(&l, permalink::Link::Channel { team, name } if self.teams.get(self.team).is_some_and(|t| &t.name == team) && !self.channels.iter().any(|c| &c.name == name)) {
                     self.cmdst.goto_after = Some(l); // not in the list yet: open it when the reloaded list is here
                     if !CHANNEL_TRIGGERS.contains(&trigger.as_str()) && let Some(t) = self.team_id().map(String::from) {
                         self.cmd(Cmd::Channels(t));
@@ -295,7 +295,7 @@ impl App {
     /// The channel list was reloaded: open the page a command asked for, if it is there now.
     pub fn after_channels(&mut self) {
         // an older answer (asked before the join) may come first: keep waiting until the channel is in the list
-        if matches!(&self.cmdst.goto_after, Some(permalink::Link::Channel { name, .. }) if self.channels.iter().any(|c| &c.name == name))
+        if matches!(&self.cmdst.goto_after, Some(permalink::Link::Channel { team, name }) if self.teams.get(self.team).is_some_and(|t| &t.name == team) && self.channels.iter().any(|c| &c.name == name))
             && let Some(l) = self.cmdst.goto_after.take()
         {
             self.open_link(l);

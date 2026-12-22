@@ -331,7 +331,7 @@ pub struct ChanConfirm {
 impl App {
     pub fn chan_modal(&self) -> bool {
         // (the About window and the category name dialog count too: they are modal windows and every modal guard asks this)
-        self.chans.is_some() || self.dm.is_some() || self.confirm_chan.is_some() || self.about || self.details.is_some() || self.cats_modal() || self.teams_dlg.is_some() || self.confirm_team.is_some() || self.rows.confirm_read.is_some() || self.rows.confirm_all.is_some() || self.mass.as_ref().is_some_and(massmention::Mass::open)
+        self.chans.is_some() || self.dm.is_some() || self.confirm_chan.is_some() || matches!(self.jump, Some(permalink::Jump::Confirm(_))) || self.about || self.details.is_some() || self.cats_modal() || self.teams_dlg.is_some() || self.confirm_team.is_some() || self.rows.confirm_read.is_some() || self.rows.confirm_all.is_some() || self.mass.as_ref().is_some_and(massmention::Mass::open)
     }
 
     pub fn open_chans(&mut self) {
@@ -533,6 +533,9 @@ impl App {
             return; // an answer from a session that has ended
         }
         let here = self.team_id() == Some(team.as_str());
+        if act == ChanAct::Join && here && self.on_link_joined(&id, &result) {
+            return;
+        }
         match result {
             Err(e) => {
                 let e = if act == ChanAct::Create && e.to_lowercase().contains("already exists") { TAKEN.to_string() } else { clean_to(&format!("Could not {}: {e}", act.verb()), 240) };

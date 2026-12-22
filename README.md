@@ -87,7 +87,7 @@ Everything below is in 0.5.0. Day-to-day use is described in the [user guide](do
 - Message priority with acknowledgements and burn-on-read messages (when your server offers them).
 
 **Navigation**
-- Quick switcher (Cmd+K), message search with Mattermost operators, links to messages that jump to the message, forwarding a message (only a public channel's can leave it) and reminders about one, `mattermost://` links (macOS bundle), pinned and saved messages, a Threads list.
+- Quick switcher (Cmd+K), message search with Mattermost operators, links to messages that jump to the message (switching team, or asking before joining a public channel), forwarding a message (only a public channel's can leave it) and reminders about one, `mattermost://` links (macOS bundle), pinned and saved messages, a Threads list.
 - Favorites, mute, per-channel notification preferences, sidebar row and section menus, the server's sidebar categories (experimental, off by default; drag and drop to move channels and categories).
 - Teams: rail with unread counts, create, join (open teams, or by invite link or code), leave, invite, team settings, members.
 - Channels: browse (paged, as you scroll), create, join, leave, archive, restore, rename, make public or private, turn a group message into a channel, make channel admins, details with members, a Files list. Direct and group messages (2 to 7 people).

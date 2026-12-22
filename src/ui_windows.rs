@@ -65,6 +65,7 @@ impl App {
         self.search_ui(ui);
         self.about_ui(ui);
         self.chans_ui(ui);
+        self.join_link_ui(ui);
         self.dm_ui(ui);
         self.teams_ui(ui);
         self.team_dlg_ui(ui);

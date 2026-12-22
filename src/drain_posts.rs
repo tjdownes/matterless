@@ -159,6 +159,7 @@ impl App {
         if let Some(id) = self.current.clone() {
             self.load_rights_for(&id);
         }
+        self.resume_link(); // last: the restored channel must be open before a link moves on from it
     }
 
     pub(crate) fn on_posts(&mut self, p: Vec<Post>) {

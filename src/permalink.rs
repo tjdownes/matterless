@@ -45,7 +45,7 @@ pub fn parts<'a>(server: &'a str, team: Option<&'a Team>) -> Option<(&'a str, &'
 const MM_SCHEME: &str = "mattermost://";
 
 /// What a link to this server points at.
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Link {
     Post(String),
     Channel { team: String, name: String },
@@ -212,10 +212,56 @@ impl Seeker {
     }
 }
 
-/// The state of a jump to a message.
+/// Where a link points, as the server describes it (for a channel that is not in my list).
+#[derive(Debug, PartialEq)]
+pub struct Place {
+    /// Empty for a direct or group message.
+    pub team: String,
+    pub channel: String,
+    pub name: String,
+    pub open: bool,
+    pub in_team: bool,
+    pub in_channel: bool,
+}
+
+impl Place {
+    /// From `GET /posts/{id}/info`; `None` when the ids are not usable.
+    pub fn from_info(v: &serde_json::Value) -> Option<Self> {
+        let s = |k: &str| v[k].as_str().unwrap_or("");
+        let (team, channel) = (s("team_id"), s("channel_id"));
+        ((team.is_empty() || safe_id(team).is_ok()) && safe_id(channel).is_ok()).then(|| Self {
+            team: team.into(),
+            channel: channel.into(),
+            name: clean_to(s("channel_display_name"), 64),
+            open: s("channel_type") == "O",
+            // a direct or group message has no team to be in
+            in_team: team.is_empty() || v["has_joined_team"] == true,
+            in_channel: v["has_joined_channel"] == true,
+        })
+    }
+}
+
+/// A join waiting for my yes.
+pub struct Join {
+    team: String,
+    channel: String,
+    name: String,
+    link: Link,
+    from: Option<String>,
+}
+
+/// The state of a jump to a message or channel.
 pub enum Jump {
+    /// Moved to another team: `link` is followed again when that team's channel list arrives.
+    Switching { team: String, link: Link, started: f64 },
+    /// Asked the server where a link points; `why` is shown if it does not say.
+    Finding { link: Link, why: String, switched: bool, from: Option<String>, started: f64 },
+    /// Asking me whether to join the channel.
+    Confirm(Join),
+    /// The join is on its way.
+    Joining { channel: String, link: Link, from: Option<String>, started: f64 },
     /// Asked the server which channel the message is in (and when it was written).
-    Resolving { post: String, from: Option<String>, started: f64 },
+    Resolving { post: String, switched: bool, from: Option<String>, started: f64 },
     /// The channel is open; loading earlier pages until the message is held.
     Seeking { channel: String, seeker: Seeker },
     /// The message is held: scroll to `scroll` (the thread's root when the message is a reply shown under it) and mark both.
@@ -241,40 +287,171 @@ impl Jump {
 }
 
 const LOADING: &str = "Opening the message…";
+const NOT_LISTED: &str = "it is in a channel that is not in your list";
+const NOT_MEMBER: &str = "That link is for a team you are not a member of.";
+/// One link moves me to another team once at most, whatever the server says next.
+const SWITCHED: &str = "the server now says it is in yet another team";
 
 impl App {
     /// Open a link that points into this server.
     pub fn open_link(&mut self, l: Link) {
+        self.follow(l, false);
+    }
+
+    /// `switched`: this link has already moved me to another team.
+    fn follow(&mut self, l: Link, switched: bool) {
         match l {
-            Link::Post(id) => self.jump_to(id),
+            Link::Post(id) => self.jump_post(id, switched),
             Link::Channel { team, name } => {
+                self.jump = None; // a newer link replaces whatever was on its way
+                self.clear_progress();
                 if self.teams.get(self.team).is_none_or(|t| t.name != team) {
-                    self.status = "That link is for another team. Switch to it first.".into();
+                    match self.teams.iter().position(|t| t.name == team) {
+                        Some(i) if !switched => self.switch_for(i, Link::Channel { team, name }),
+                        Some(_) => self.fail_link(&Link::Channel { team, name }, SWITCHED),
+                        None => self.status = NOT_MEMBER.into(),
+                    }
                 } else if let Some(c) = self.channels.iter().find(|c| c.name == name).map(|c| c.id.clone()) {
                     if self.current.as_deref() != Some(&c) {
                         self.open_channel(c);
                     }
                 } else {
-                    self.status = "That channel is not in your list. Browse channels (Ctrl/Cmd+Shift+L) to join it.".into();
+                    self.find(Link::Channel { team, name }, "that channel cannot be found".into(), switched);
                 }
             }
         }
     }
 
+    /// Open team `i` and follow `link` once its channel list is here.
+    fn switch_for(&mut self, i: usize, link: Link) {
+        self.select_team(i);
+        self.status = "Opening the link…".into();
+        self.jump = Some(Jump::Switching { team: self.teams[i].id.clone(), link, started: self.now });
+    }
+
+    /// The channel list arrived: go on with a link that moved me to this team.
+    pub fn resume_link(&mut self) {
+        if matches!(&self.jump, Some(Jump::Switching { team, .. }) if self.team_id() == Some(team.as_str()))
+            && let Some(Jump::Switching { link, .. }) = self.jump.take()
+        {
+            self.status.clear();
+            self.follow(link, true);
+        }
+    }
+
+    /// Ask the server where a link points (its channel is not in my list).
+    fn find(&mut self, link: Link, why: String, switched: bool) {
+        let Some(team) = self.team_id().map(String::from) else { return };
+        self.status = "Opening the link…".into();
+        self.jump = Some(Jump::Finding { link: link.clone(), why, switched, from: self.current.clone(), started: self.now });
+        self.cmd(Cmd::Locate { team, link });
+    }
+
+    /// The server's answer to `Cmd::Locate`: go to the other team, ask about joining, or say why not.
+    pub fn on_located(&mut self, link: Link, result: Result<Place, String>) {
+        let Some(Jump::Finding { link: want, why, switched, from, .. }) = &self.jump else { return };
+        if *want != link || *from != self.current {
+            return;
+        }
+        let (why, switched) = (why.clone(), *switched);
+        // (a server without `/posts/{id}/info` answers with an error: the first reason says more)
+        let Ok(p) = result else { return self.fail_link(&link, &why) };
+        self.jump = None;
+        self.status.clear();
+        if !p.in_team {
+            self.status = NOT_MEMBER.into();
+        } else if !p.team.is_empty() && self.team_id() != Some(p.team.as_str()) {
+            match self.teams.iter().position(|t| t.id == p.team) {
+                Some(i) if !switched => self.switch_for(i, link),
+                Some(_) => self.fail_link(&link, SWITCHED),
+                None => self.status = NOT_MEMBER.into(),
+            }
+        } else if p.in_channel || self.channels.iter().any(|c| c.id == p.channel) {
+            // the list is behind (or the channel is archived): no second round, which could go on for ever
+            self.cmd(Cmd::Channels(self.team_id().unwrap_or_default().to_string()));
+            self.fail_link(&link, &why);
+        } else if p.open && !p.team.is_empty() {
+            self.jump = Some(Jump::Confirm(Join { team: p.team, channel: p.channel, name: p.name, link, from: self.current.clone() }));
+        } else {
+            self.fail_link(&link, "it is in a private channel you are not in");
+        }
+    }
+
+    /// The question before joining a channel a link points into.
+    pub fn join_link_ui(&mut self, ui: &mut egui::Ui) {
+        let Some(Jump::Confirm(j)) = &self.jump else { return };
+        let title = format!("Join # {}?", j.name);
+        let (mut go, mut cancel) = (false, false);
+        let out = crate::dialog::Dialog::new("join_link", &title).keep_on_backdrop().actions().show(ui, |ui, dlg| {
+            dlg.body(ui, |ui, _| drop(ui.label(crate::kit::muted("The link points into a public channel you have not joined. Joining adds you as a member, and others in it can see that."))));
+            dlg.footer(ui, |ui| {
+                go = crate::kit::primary(ui, "Join channel", true);
+                cancel = crate::kit::secondary(ui, "Cancel", true);
+            });
+        });
+        if go {
+            self.join_confirmed();
+        } else if cancel || out.close {
+            self.jump = None;
+        }
+    }
+
+    fn join_confirmed(&mut self) {
+        let Some(Jump::Confirm(j)) = self.jump.take_if(|j| matches!(j, Jump::Confirm(_))) else { return };
+        self.status = "Joining the channel…".into();
+        self.jump = Some(Jump::Joining { channel: j.channel.clone(), link: j.link, from: j.from, started: self.now });
+        self.cmd(Cmd::Join { team: j.team, id: j.channel });
+    }
+
+    /// A join finished. True when it was the one a link asked for and has been dealt with here.
+    pub fn on_link_joined(&mut self, id: &str, result: &Result<Option<Channel>, String>) -> bool {
+        if !matches!(&self.jump, Some(Jump::Joining { channel, .. }) if channel == id) {
+            return false;
+        }
+        let Some(Jump::Joining { link, from, .. }) = self.jump.take() else { return false };
+        self.status.clear();
+        match result {
+            Ok(Some(c)) if c.id == id => {
+                if !self.channels.iter().any(|x| x.id == c.id) {
+                    self.channels.push(c.clone());
+                    self.chan_rev = self.chan_rev.wrapping_add(1);
+                }
+                // gone elsewhere meanwhile: the channel is joined, but I am not pulled away
+                if from == self.current {
+                    self.open_channel(c.id.clone());
+                    if let Link::Post(post) = link {
+                        self.jump_post(post, true);
+                    }
+                }
+            }
+            Ok(_) => self.status = "The server sent something else.".into(),
+            Err(e) => self.status = clean_to(&format!("Could not join: {e}"), 240),
+        }
+        if let Some(t) = self.team_id().map(String::from) {
+            self.cmd(Cmd::Channels(t)); // the server's list decides what the sidebar shows
+        }
+        true
+    }
+
     /// Show a message: from a link, a search result, a pinned or a saved message. Held posts need no request; otherwise the server says
     /// which channel it is in (a refusal is shown with its reason), that channel opens and its history loads back to the message.
     pub fn jump_to(&mut self, post: String) {
+        self.jump_post(post, false);
+    }
+
+    fn jump_post(&mut self, post: String, switched: bool) {
         if safe_id(&post).is_err() {
             self.status = "That link does not point at a message.".into();
             return;
         }
         if self.posts.iter().any(|p| p.id == post) {
             self.jump = None;
+            self.clear_progress();
             self.reveal(post);
             return;
         }
         self.status = LOADING.into();
-        self.jump = Some(Jump::Resolving { post: post.clone(), from: self.current.clone(), started: self.now });
+        self.jump = Some(Jump::Resolving { post: post.clone(), switched, from: self.current.clone(), started: self.now });
         self.cmd(Cmd::Resolve(post));
     }
 
@@ -294,24 +471,40 @@ impl App {
         self.jump = Some(Jump::Reveal { post, scroll, started: self.now });
     }
 
+    /// Drop a "…ing" status line of mine; anything else there stays.
+    fn clear_progress(&mut self) {
+        if self.status.ends_with('…') {
+            self.status.clear();
+        }
+    }
+
     fn fail(&mut self, why: &str) {
         self.jump = None;
         self.status = format!("Could not open the message: {}", clean_to(why, 200));
     }
 
+    /// `fail` for either kind of link.
+    fn fail_link(&mut self, link: &Link, why: &str) {
+        self.fail(why);
+        if matches!(link, Link::Channel { .. }) {
+            self.status = format!("Could not open the channel: {}. Public channels are listed in Browse channels (Ctrl/Cmd+Shift+L).", clean_to(why, 200));
+        }
+    }
+
     /// The server's answer to `Cmd::Resolve`. Dropped unless it is the one we wait for and I am still where I was.
     pub fn on_resolved(&mut self, id: String, result: Result<Post, String>) {
-        let Some(Jump::Resolving { post, from, .. }) = &self.jump else { return };
+        let Some(Jump::Resolving { post, switched, from, .. }) = &self.jump else { return };
+        let switched = *switched;
         if *post != id || *from != self.current {
             return;
         }
         let p = match result {
             Ok(p) if p.id == id && safe_id(&p.channel_id).is_ok() => p,
             Ok(_) => return self.fail("the server sent something else"),
-            Err(e) => return self.fail(&e),
+            Err(e) => return self.find(Link::Post(id), e, switched),
         };
         if !self.channels.iter().any(|c| c.id == p.channel_id) {
-            return self.fail("it is in a channel that is not in your list for this team (another team, or a channel you have not joined)");
+            return self.find(Link::Post(id), NOT_LISTED.into(), switched);
         }
         if self.current.as_deref() != Some(&p.channel_id) {
             self.open_channel(p.channel_id.clone());
@@ -322,8 +515,13 @@ impl App {
     /// Once per frame: move a jump along, drop it when I went elsewhere or it ran out.
     pub fn jump_tick(&mut self) {
         let Some(j) = self.jump.take() else { return };
-        self.ctx.request_repaint_after(std::time::Duration::from_millis(200));
+        if !matches!(j, Jump::Confirm(_)) {
+            self.ctx.request_repaint_after(std::time::Duration::from_millis(200)); // an open question needs no ticking
+        }
         match j {
+            Jump::Switching { started, .. } if self.now - started > TIMEOUT => self.clear_progress(),
+            Jump::Finding { from, started, .. } | Jump::Joining { from, started, .. } if from != self.current || self.now - started > TIMEOUT => self.clear_progress(),
+            Jump::Confirm(j) if j.from != self.current => {}
             Jump::Resolving { from, started, .. } if from != self.current || self.now - started > TIMEOUT => {
                 if self.status == LOADING {
                     self.status.clear();
@@ -556,5 +754,87 @@ mod tests {
         assert_eq!(j.scroll(11.0), None);
         assert_eq!(j.mark(10.0 + MARK_SECS), None);
         assert!(Jump::Seeking { channel: "c".into(), seeker: Seeker::new("p".into(), 1, 0.0) }.mark(0.0).is_none());
+    }
+
+    #[test]
+    fn post_info_with_unusable_ids_is_refused() {
+        use serde_json::json;
+        assert_eq!(Place::from_info(&json!({"channel_id": "../x", "team_id": "t"})), None);
+        assert_eq!(Place::from_info(&json!({"channel_id": "c", "team_id": "a/b"})), None);
+        assert_eq!(Place::from_info(&json!({})), None);
+        let p = Place::from_info(&json!({"channel_id": "c", "team_id": "", "channel_type": "D", "channel_display_name": "a\u{202E}b\n"})).unwrap();
+        assert!(p.in_team && !p.open && !p.in_channel && p.name == "ab");
+        assert!(!Place::from_info(&json!({"channel_id": "c", "team_id": "t", "has_joined_team": "true"})).unwrap().in_team);
+    }
+
+    /// A demo window after one frame.
+    fn app() -> App {
+        let ctx = egui::Context::default();
+        let mut app = App::new(ctx.clone(), Default::default(), Some(demo::Run::for_scene("main")));
+        ctx.run_ui(Default::default(), |ui| app.main_ui(ui)).textures_delta.clear();
+        app
+    }
+
+    fn channel(id: &str) -> Channel {
+        serde_json::from_value(serde_json::json!({"id": id, "type": "O", "name": "secret-plans", "display_name": "Plans"})).unwrap()
+    }
+
+    fn place(app: &App, open: bool) -> Place {
+        Place { team: app.team_id().unwrap().into(), channel: "c-new".into(), name: "Plans".into(), open, in_team: true, in_channel: false }
+    }
+
+    #[test]
+    fn a_link_to_an_unjoined_channel_joins_only_after_a_yes() {
+        let mut app = app();
+        let link = Link::Channel { team: app.teams[app.team].name.clone(), name: "secret-plans".into() };
+        let before = app.current.clone();
+        app.open_link(link.clone());
+        assert!(matches!(app.jump, Some(Jump::Finding { .. })));
+        app.on_located(link.clone(), Ok(place(&app, false)));
+        assert!(app.jump.is_none() && app.status.contains("private"), "{}", app.status);
+        app.open_link(link.clone());
+        app.on_located(link.clone(), Ok(place(&app, true)));
+        assert!(matches!(app.jump, Some(Jump::Confirm(_))) && app.any_modal() && app.current == before);
+        app.join_confirmed();
+        app.join_confirmed(); // a second click does nothing
+        assert!(matches!(app.jump, Some(Jump::Joining { .. })) && !app.any_modal());
+        let team = app.team_id().unwrap().to_string();
+        app.on_chan_done(team, channels::ChanAct::Join, "c-new".into(), Ok(Some(channel("c-new"))));
+        assert!(app.jump.is_none() && app.current.as_deref() == Some("c-new"));
+        // an answer nobody waits for changes nothing
+        app.on_located(link, Ok(place(&app, true)));
+        assert!(app.jump.is_none());
+    }
+
+    #[test]
+    fn a_link_to_another_team_switches_and_goes_on_when_its_channels_arrive() {
+        let mut app = app();
+        app.open_link(Link::Channel { team: "nobody".into(), name: "x".into() });
+        assert!(app.jump.is_none() && app.status == NOT_MEMBER);
+        app.open_link(Link::Channel { team: "ops".into(), name: "secret-plans".into() });
+        assert!(app.team_id() == Some("t-ops") && matches!(app.jump, Some(Jump::Switching { .. })));
+        app.on_channels(vec![channel("c-ops")]);
+        assert!(app.jump.is_none() && app.current.as_deref() == Some("c-ops"));
+    }
+
+    #[test]
+    fn one_link_switches_teams_once_and_a_channel_failure_says_channel() {
+        let mut app = app();
+        let link = Link::Post("p-far".into());
+        app.find(link.clone(), "why".into(), false);
+        app.on_located(link.clone(), Ok(Place { team: "t-ops".into(), ..place(&app, true) }));
+        assert!(matches!(app.jump, Some(Jump::Switching { .. })));
+        app.on_channels(vec![channel("c-ops")]);
+        app.on_resolved("p-far".into(), Err("no".into()));
+        app.on_located(link, Ok(Place { team: "t-america".into(), ..place(&app, true) }));
+        assert!(app.jump.is_none() && app.team_id() == Some("t-ops") && app.status.contains("another team"), "{}", app.status);
+
+        let link = Link::Channel { team: "ops".into(), name: "gone".into() };
+        app.open_link(link.clone());
+        app.open_link(Link::Channel { team: "ops".into(), name: "secret-plans".into() });
+        assert!(app.jump.is_none() && app.status.is_empty(), "{}", app.status);
+        app.open_link(link.clone());
+        app.on_located(link, Err("404".into()));
+        assert!(app.status.starts_with("Could not open the channel") && app.status.contains("Browse channels"));
     }
 }
