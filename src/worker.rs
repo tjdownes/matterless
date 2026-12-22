@@ -439,6 +439,10 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
                 Err(e) => out.send(Evt::ReactionFailed { reaction, add, error: e.to_string() }),
             }
         }
+        Cmd::Remind { me, post, at } => out.send(Evt::Notice(match c.remind(&me, &post, at) {
+            Ok(()) => "Reminder set.".into(),
+            Err(e) => format!("Could not set the reminder: {e}"),
+        })),
         Cmd::Ack { me, post, add } => {
             match c.ack(&me, &post, add) {
                 Ok(()) => out.send(Evt::AckChanged(add, priority::Ack { user_id: me, post_id: post.clone(), acknowledged_at: 0 })),

@@ -63,8 +63,8 @@ Companion to `spec.md`; same format as `specs/069-left-panel-parity/parity-matri
 | Open a permalink to another team or an unjoined public channel | partial | | | P3 | notice only; `mtl-0pd` |
 | Edit history (click Edited) | have | `GET /posts/{p}/edit_history` | | P3 | `mtl-044a` |
 | "(edited)" marker | have | | | | spec 012 |
-| Reminders (Remind me) | missing | `POST /users/{u}/posts/{p}/reminder` | | P3 | `mtl-1xm` |
-| Forward a message | missing | `POST /posts` with a permalink | create_post | P3 | `mtl-1xm` |
+| Reminders (Remind me) | have | `POST /users/{u}/posts/{p}/reminder` | | | help.md "Remind me"; custom time is typed |
+| Forward a message | have | `POST /posts` with a permalink | create_post | | help.md "Forward"; public source only leaves its channel; no unjoined destinations |
 | Message priority label, Acknowledge, who acknowledged | have | `POST/DELETE /users/{u}/posts/{p}/ack` | | | spec 071 |
 | Burn-on-read: reveal, countdown, burn now, author view | have | `POST /posts/{p}/reveal`, `DELETE /posts/{p}/burn` | | | spec 071 |
 | System messages: joined, left, added, removed, renamed, header, purpose | have | posts of type `system_*` | | | help.md "Finding your way around"; `src/post_view.rs` (`draw_notice`); the server's text as one line, not combined ("A and B joined") |
