@@ -62,7 +62,7 @@ pub fn find(text: &str, embeds: &[Embed]) -> Vec<String> {
     let served: Vec<String> = embeds.iter().filter_map(|e| if let Embed::Card { url: Some(u), .. } = e { parse(u) } else { None }).collect();
     let mut out: Vec<String> = Vec::new();
     for l in crate::youtube::addresses(text).filter_map(parse) {
-        if out.len() < MAX_CARDS && !out.contains(&l) && !served.contains(&l) {
+        if out.len() < MAX_CARDS && !out.iter().chain(&served).any(|o| id(o) == id(&l)) {
             out.push(l);
         }
     }
@@ -142,21 +142,26 @@ fn endpoint(url: &str) -> String {
     format!("https://publish.x.com/oembed?omit_script=true&dnt=true&url={q}")
 }
 
-/// The card for a link, starting its fetch if it was never asked for. At most `MAX_FETCHING` run at once; the rest ask again later.
-fn card(ctx: &egui::Context, l: &String) -> Option<Card> {
+/// The post's number: the same post under another host or handle is the same post.
+fn id(url: &str) -> &str {
+    url.rsplit('/').next().unwrap_or(url)
+}
+
+/// The card for a link, starting its fetch if it was never asked for and `may_fetch`. At most `MAX_FETCHING` run at once; the rest ask again later.
+fn card(ctx: &egui::Context, l: &str, may_fetch: bool) -> Option<Card> {
     let mut guard = CACHE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let cache = guard.get_or_insert_default();
     if let Some(state) = cache.get(l) {
         return state.clone().flatten();
     }
-    if cache.values().filter(|s| s.is_none()).count() >= MAX_FETCHING {
+    if !may_fetch || cache.values().filter(|s| s.is_none()).count() >= MAX_FETCHING {
         return None;
     }
     if cache.len() >= MAX_KEPT {
         cache.retain(|_, s| s.is_none());
     }
-    cache.insert(l.clone(), None);
-    let (link, ctx) = (l.clone(), ctx.clone());
+    cache.insert(l.to_string(), None);
+    let (link, ctx) = (l.to_string(), ctx.clone());
     std::thread::spawn(move || {
         // shortcut: a failed lookup stays failed until the app restarts; add a retry if that bites
         let got = api::direct_get(&endpoint(&link), MAX_REPLY).ok().and_then(|b| read(&b));
@@ -167,15 +172,14 @@ fn card(ctx: &egui::Context, l: &String) -> Option<Card> {
 }
 
 pub fn draw(ui: &mut egui::Ui, p: &Post, v: &PostView) {
-    if !ON.load(Ordering::Relaxed) || crate::settings::hide_link_previews() {
+    // an opened burn-on-read message is nobody else's business, and demo mode is offline
+    if !ON.load(Ordering::Relaxed) || crate::settings::hide_link_previews() || crate::priority::is_burn(p) || crate::store::demo() {
         return;
     }
     for l in find(&p.message, &p.metadata.embeds) {
-        // nothing is asked of the site for a message that is not on screen
-        if !ui.is_rect_visible(egui::Rect::from_min_size(ui.cursor().min, vec2(1.0, 1.0))) {
-            return;
-        }
-        let Some(c) = card(ui.ctx(), &l) else { continue };
+        // X is asked only about a message on screen; a card already fetched is always drawn, so row heights do not change with scrolling
+        let visible = ui.is_rect_visible(egui::Rect::from_min_size(ui.cursor().min, vec2(1.0, 1.0)));
+        let Some(c) = card(ui.ctx(), &l, visible) else { continue };
         let width = ui.available_width().clamp(48.0, 420.0);
         crate::embeds::frame().show(ui, |ui| {
             ui.set_max_width(width - 20.0);
@@ -199,8 +203,19 @@ mod tests {
             assert_eq!(parse(bad), None, "{bad}");
         }
         assert_eq!(find("see (https://x.com/a/status/1) and https://x.com/a/status/1.", &[]).len(), 1);
-        let served = Embed::Card { site: String::new(), title: "t".into(), text: String::new(), url: Some("https://x.com/a/status/1?s=1".into()), image: None };
+        let served = Embed::Card { site: String::new(), title: "t".into(), text: String::new(), url: Some("https://twitter.com/A/status/1?s=1".into()), image: None };
         assert!(find("https://x.com/a/status/1", &[served]).is_empty());
+    }
+
+    #[test]
+    fn a_fetched_card_is_given_even_when_nothing_may_be_fetched() {
+        let ctx = egui::Context::default();
+        let l = "https://x.com/test/status/999";
+        assert_eq!(card(&ctx, l, false), None);
+        assert!(!CACHE.lock().unwrap().get_or_insert_default().contains_key(l), "nothing was started");
+        let c = Card { author: "a".into(), text: String::new() };
+        CACHE.lock().unwrap().get_or_insert_default().insert(l.into(), Some(Some(c.clone())));
+        assert_eq!(card(&ctx, l, false), Some(c));
     }
 
     #[test]
