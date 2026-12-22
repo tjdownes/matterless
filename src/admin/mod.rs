@@ -7,6 +7,7 @@
 mod confirm;
 mod pages;
 mod perms;
+mod users;
 
 use crate::api::Client;
 use crate::settings::{self, pal};
@@ -16,6 +17,7 @@ pub use perms::Access;
 use serde_json::json;
 
 pub use confirm::{Answer, Confirm};
+pub use users::{Ans as UsersAns, Req as UsersReq, fetch as fetch_users};
 
 const MENU_W: f32 = 210.0;
 
@@ -52,6 +54,8 @@ pub struct AdminState {
     /// The open page (an id from `pages`); `None` means the console is closed.
     open: Option<&'static str>,
     confirm: Option<Confirm>,
+    /// The Users page: one page of rows at most, dropped when the console closes.
+    users: users::UsersState,
 }
 
 impl AdminState {
@@ -93,6 +97,15 @@ impl App {
             self.admin.open = None; // permission taken away while it was open
             self.admin.confirm = None;
         }
+        if self.admin.open.is_none() {
+            self.admin.users = Default::default();
+        }
+    }
+
+    pub fn on_admin_users(&mut self, epoch: u64, seq: u64, r: Result<UsersAns, String>) {
+        if epoch == self.admin.epoch {
+            self.admin.users.apply(seq, r);
+        }
     }
 
     /// The Create channel dialog offers public (`private` false) or private channels: only when my roles are known not to allow it is it hidden.
@@ -108,6 +121,13 @@ impl App {
     /// The console (or its confirmation) is open: it counts as a modal for the keyboard shortcuts and the composer.
     pub fn admin_modal(&self) -> bool {
         self.admin.open.is_some() || self.admin.confirm.is_some()
+    }
+
+    /// Screenshot scene `adminusers`: the Users page with fixture rows.
+    pub fn demo_admin_users(&mut self) {
+        self.open_admin();
+        self.admin.open = Some("users");
+        self.admin.users.demo();
     }
 
     pub fn open_admin(&mut self) {
@@ -141,14 +161,25 @@ impl App {
             return;
         };
         let (mut at, mut fold) = (page.id, self.settings.admin_fold);
+        let (twelve, mut ask) = (self.settings.is_12h(&self.lang), None);
+        let users = &mut self.admin.users;
         let (close, _) = settings::shell(ui, "admin", "Admin console", |ui, area| {
             settings::side_pane(ui, area, MENU_W, |ui| menu(ui, &visible, &mut at, &mut fold));
             let can_write = access.can_write(pages::find(at).unwrap_or(page));
-            settings::page_pane(ui, area, MENU_W, ("admin_page", at), |ui| page_view(ui, pages::find(at).unwrap_or(page), can_write));
+            settings::page_pane(ui, area, MENU_W, ("admin_page", at), |ui| {
+                if at == "users" {
+                    ask = users::view(ui, users, twelve);
+                } else {
+                    page_view(ui, pages::find(at).unwrap_or(page), can_write);
+                }
+            });
         });
         self.admin.open = if close { None } else { pages::find(at).map(|p| p.id) };
+        if let Some((seq, req)) = ask {
+            self.cmd(Cmd::AdminUsers { epoch: self.admin.epoch, seq, req });
+        }
         if close {
-            self.admin.confirm = None;
+            (self.admin.confirm, self.admin.users) = (None, Default::default());
         }
         if fold != self.settings.admin_fold {
             self.settings.admin_fold = fold;

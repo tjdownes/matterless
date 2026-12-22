@@ -117,7 +117,7 @@ Order is enforced with `bd dep`. Each bead is sized for one subagent session.
 | 1 | mtl-b37.1 (A1) | Console shell, left collapsible menu, fixed size, permission gating, confirm helper | none |
 | 1 | mtl-b37.2 (A2) | About/Edition, Workspace Optimization, System and Team Statistics | A1 |
 | 1 | mtl-b37.3 (A9) | Read-only config viewer, Feature Flags, env locks, masked secrets | A1 |
-| 1 | mtl-b37.4 (A3) | Users list and detail | A1 |
+| 1 | mtl-b37.4 (A3) | Users list and detail (built, read-only: `GET /users` page/per_page 50/role/active/inactive, `POST /users/search` limit 100, `GET /users/{id}` and `/teams`; no team filter yet) | A1 |
 | 1 | mtl-b37.5 (A4) | User actions (deactivate, roles, reset password, MFA, verify email, sessions, patch) | A3 |
 | 1 | mtl-b37.6 (A5) | Teams list/detail, archive, privacy, members | A1 |
 | 1 | mtl-b37.7 (A6) | Channels list/detail, privacy, archive, members | A1 |

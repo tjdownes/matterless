@@ -505,6 +505,9 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
         Cmd::AdminAccess(epoch) => {
             bg(c, out, fail!(; |e| Evt::AdminAccess { epoch, result: Err(e) }), move |c, out| out.send(Evt::AdminAccess { epoch, result: admin::load_access(c) }));
         }
+        Cmd::AdminUsers { epoch, seq, req } => {
+            bg(c, out, fail!(; |e| Evt::AdminUsers { epoch, seq, result: Err(e) }), move |c, out| out.send(Evt::AdminUsers { epoch, seq, result: admin::fetch_users(c, req) }));
+        }
         Cmd::SetCustom(body) => {
             // the PUT is the success signal; reading me again is a bonus
             bg(c, out, fail!(body; |e| Evt::CustomDone { result: Err(e), set: Some(body) }), move |c, out| out.send(Evt::CustomDone { result: c.set_custom(Some(body.clone())).map(|_| c.me().ok()).map_err(|e| e.to_string()), set: Some(body) }));
