@@ -501,6 +501,60 @@ pub fn is_client_error(e: &(dyn Error + 'static)) -> bool {
     matches!(e.downcast_ref::<ureq::Error>(), Some(ureq::Error::StatusCode(s)) if (400..500).contains(s) && !matches!(s, 401 | 403 | 408 | 429))
 }
 
+/// Longest wait a server's `Retry-After` can ask of us.
+const RETRY_AFTER_MAX: u64 = 60;
+
+/// HTTP 429. Mattermost's rate limiter refuses before the request is handled. The wait is what the server asked, bounded.
+#[derive(Debug)]
+pub struct RateLimited(pub Duration);
+
+impl std::fmt::Display for RateLimited {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "429 Too Many Requests: the server is busy (rate limit), try again in {} s", self.0.as_secs())
+    }
+}
+
+impl Error for RateLimited {}
+
+/// `Retry-After` (seconds or an HTTP date, read against the answer's `Date`), else `X-RateLimit-Reset`, else 5 s; 1..=`RETRY_AFTER_MAX`.
+fn retry_after(h: &ureq::http::HeaderMap) -> Duration {
+    let text = |k: &str| h.get(k).and_then(|v| v.to_str().ok()).map(str::trim);
+    let date = |k: &str| text(k).and_then(crate::priority::parse_http_date);
+    let secs = text("retry-after")
+        .and_then(|v| v.parse::<u64>().ok())
+        .or_else(|| Some((date("retry-after")?.saturating_sub(date("date")?).max(0) / 1000) as u64))
+        .or_else(|| text("x-ratelimit-reset").and_then(|v| v.parse().ok()));
+    Duration::from_secs(secs.unwrap_or(5).clamp(1, RETRY_AFTER_MAX))
+}
+
+/// For requests made with `http_status_as_error(false)`: 429 becomes `RateLimited`, any other non-2xx the usual `ureq` status error.
+fn checked(r: ureq::http::Response<ureq::Body>) -> R<ureq::http::Response<ureq::Body>> {
+    match r.status() {
+        s if s.is_success() => Ok(r),
+        s if s.as_u16() == 429 => Err(RateLimited(retry_after(r.headers())).into()),
+        s => Err(ureq::Error::StatusCode(s.as_u16()).into()),
+    }
+}
+
+/// Sleep for `d`, looking at `stopped` often; false when it stopped.
+pub fn pause(d: Duration, stopped: impl Fn() -> bool) -> bool {
+    let end = std::time::Instant::now() + d;
+    while !stopped() {
+        let left = end.saturating_duration_since(std::time::Instant::now());
+        if left.is_zero() {
+            return true;
+        }
+        std::thread::sleep(left.min(Duration::from_millis(200)));
+    }
+    false
+}
+
+/// The wait before reconnect number `fails`: 3 s doubling to 60 s, plus up to half as much again so clients do not return in step.
+fn backoff(fails: u32, random: u32) -> Duration {
+    let base = (3000u64 << fails.saturating_sub(1).min(5)).min(60_000);
+    Duration::from_millis(base + u64::from(random) % (base / 2))
+}
+
 /// Seconds each sign-in step (login, `me`, `teams`) may take. Worst case a new login waits this long behind a hung restore, which
 /// stops after its current call (`worker::stale`). shortcut: the steps still run on the one worker thread (bead mtl-st1q).
 const SIGN_IN_SECS: u64 = 10;
@@ -553,18 +607,24 @@ impl Client {
         Ok(Self { base, token, agent, kept: Default::default() })
     }
 
+    /// An authorised GET with its own time limit; 429 and other refusals are errors (see `checked`).
+    fn fetch(&self, url: String, secs: u64) -> R<ureq::http::Response<ureq::Body>> {
+        checked(self.agent.get(url).config().http_status_as_error(false).timeout_global(Some(Duration::from_secs(secs))).build().header("Authorization", format!("Bearer {}", self.token)).call()?)
+    }
+
     fn get<T: DeserializeOwned>(&self, path: &str) -> R<T> {
         self.get_within(path, 30)
     }
 
     /// A GET that gives up after `secs` (the sign-in steps use `SIGN_IN_SECS`, so a hung server cannot hold up the next attempt for long).
     fn get_within<T: DeserializeOwned>(&self, path: &str, secs: u64) -> R<T> {
-        let mut r = self.agent.get(format!("{}/api/v4{path}", self.base)).config().timeout_global(Some(Duration::from_secs(secs))).build().header("Authorization", format!("Bearer {}", self.token)).call()?;
+        let mut r = self.fetch(format!("{}/api/v4{path}", self.base), secs)?;
         Ok(r.body_mut().read_json()?)
     }
 
     fn post<T: DeserializeOwned>(&self, path: &str, body: Value) -> R<T> {
-        let mut r = self.agent.post(format!("{}/api/v4{path}", self.base)).header("Authorization", format!("Bearer {}", self.token)).send_json(body)?;
+        let r = self.agent.post(format!("{}/api/v4{path}", self.base)).config().http_status_as_error(false).build().header("Authorization", format!("Bearer {}", self.token)).send_json(body)?;
+        let mut r = checked(r)?;
         Ok(r.body_mut().read_json()?)
     }
 
@@ -579,8 +639,10 @@ impl Client {
         let ids: Vec<&str> = ids.iter().filter_map(|i| safe_id(i).ok()).collect();
         let mut out = Vec::new();
         for chunk in ids.chunks(100) {
-            if let Ok(v) = self.post::<Value>("/users/status/ids", json!(chunk)) {
-                out.extend(v.as_array().into_iter().flatten().filter_map(|s| Some((s["user_id"].as_str()?.to_string(), s["status"].as_str()?.chars().take(16).collect::<String>(), s["dnd_end_time"].as_i64()))));
+            match self.post::<Value>("/users/status/ids", json!(chunk)) {
+                Ok(v) => out.extend(v.as_array().into_iter().flatten().filter_map(|s| Some((s["user_id"].as_str()?.to_string(), s["status"].as_str()?.chars().take(16).collect::<String>(), s["dnd_end_time"].as_i64())))),
+                Err(e) if e.is::<RateLimited>() => break, // do not keep hammering: the next poll asks again
+                Err(_) => {}
             }
         }
         out
@@ -898,7 +960,7 @@ impl Client {
     }
 
     fn fetch_posts(&self, path: &str) -> R<Vec<Post>> {
-        let mut r = self.agent.get(format!("{}/api/v4{path}", self.base)).header("Authorization", format!("Bearer {}", self.token)).call()?;
+        let mut r = self.fetch(format!("{}/api/v4{path}", self.base), 30)?;
         oldest_first(&r.body_mut().read_to_string()?)
     }
 
@@ -959,14 +1021,14 @@ impl Client {
             if let Some((id, at)) = from {
                 path += &format!("&fromPost={}&fromCreateAt={at}", safe_id(id)?);
             }
-            let mut r = self.agent.get(path).header("Authorization", format!("Bearer {}", self.token)).call()?;
+            let mut r = self.fetch(path, 30)?;
             oldest_first(&r.body_mut().read_to_string()?)
         })
     }
 
     /// A user's profile picture, as the server stores it (at most `MAX_AVATAR_BYTES`); the caller decodes it with strict limits.
     pub fn avatar(&self, user: &str) -> R<Vec<u8>> {
-        let mut r = self.agent.get(format!("{}/api/v4/users/{}/image", self.base, safe_id(user)?)).header("Authorization", format!("Bearer {}", self.token)).call()?;
+        let mut r = self.fetch(format!("{}/api/v4/users/{}/image", self.base, safe_id(user)?), 30)?;
         Ok(r.body_mut().with_config().limit(crate::media::AVATAR.max_bytes).read_to_vec()?)
     }
 
@@ -989,7 +1051,7 @@ impl Client {
 
     /// A team's icon, as the server stores it (at most `MAX_AVATAR_BYTES`); decoded with the avatar limits.
     pub fn team_icon(&self, team: &str) -> R<Vec<u8>> {
-        let mut r = self.agent.get(format!("{}/api/v4/teams/{}/image", self.base, safe_id(team)?)).header("Authorization", format!("Bearer {}", self.token)).call()?;
+        let mut r = self.fetch(format!("{}/api/v4/teams/{}/image", self.base, safe_id(team)?), 30)?;
         Ok(r.body_mut().with_config().limit(crate::media::AVATAR.max_bytes).read_to_vec()?)
     }
 
@@ -1018,13 +1080,13 @@ impl Client {
 
     /// The picture of a custom emoji (at most `media::EMOJI.max_bytes`); the caller decodes it with strict limits.
     pub fn emoji_image(&self, id: &str) -> R<Vec<u8>> {
-        let mut r = self.agent.get(format!("{}/api/v4/emoji/{}/image", self.base, safe_id(id)?)).header("Authorization", format!("Bearer {}", self.token)).call()?;
+        let mut r = self.fetch(format!("{}/api/v4/emoji/{}/image", self.base, safe_id(id)?), 30)?;
         Ok(r.body_mut().with_config().limit(crate::media::EMOJI.max_bytes).read_to_vec()?)
     }
 
     /// The server-made preview (a JPEG, at most 1920 px wide) of an attached image; the caller decodes it with strict limits.
     pub fn file_preview(&self, file: &str) -> R<Vec<u8>> {
-        let mut r = self.agent.get(format!("{}/api/v4/files/{}/preview", self.base, safe_id(file)?)).header("Authorization", format!("Bearer {}", self.token)).call()?;
+        let mut r = self.fetch(format!("{}/api/v4/files/{}/preview", self.base, safe_id(file)?), 30)?;
         Ok(r.body_mut().with_config().limit(crate::media::PICTURE.max_bytes).read_to_vec()?)
     }
 
@@ -1060,6 +1122,9 @@ impl Client {
         if status.is_redirection() {
             return Err("the server's image proxy is switched off (it answered with a redirect)".into());
         }
+        if status.as_u16() == 429 {
+            return Err(RateLimited(retry_after(r.headers())).into());
+        }
         if !status.is_success() {
             // the server's own words, if it gave any (a JSON {"message": ...} or a short text)
             let body = r.body_mut().with_config().limit(4096).read_to_string().unwrap_or_default();
@@ -1072,7 +1137,7 @@ impl Client {
     /// The whole file, at most `max` bytes (a longer one is an error, never a truncated success).
     pub fn file_bytes(&self, file: &str, max: u64) -> R<Vec<u8>> {
         // a big file on a slow link needs more than the usual 30 s
-        let mut r = self.agent.get(format!("{}/api/v4/files/{}", self.base, safe_id(file)?)).config().timeout_global(Some(Duration::from_secs(120))).build().header("Authorization", format!("Bearer {}", self.token)).call()?;
+        let mut r = self.fetch(format!("{}/api/v4/files/{}", self.base, safe_id(file)?), 120)?;
         Ok(r.body_mut().with_config().limit(max).read_to_vec()?)
     }
 
@@ -1084,7 +1149,7 @@ impl Client {
 
     /// Stream a whole file into `w`, at most `max` bytes (a longer one is an error, never a truncated success); returns the bytes written.
     pub fn download_to(&self, file: &str, max: u64, w: &mut impl std::io::Write) -> R<u64> {
-        let mut r = self.agent.get(format!("{}/api/v4/files/{}", self.base, safe_id(file)?)).config().timeout_global(Some(Duration::from_secs(600))).build().header("Authorization", format!("Bearer {}", self.token)).call()?;
+        let mut r = self.fetch(format!("{}/api/v4/files/{}", self.base, safe_id(file)?), 600)?;
         Ok(std::io::copy(&mut r.body_mut().with_config().limit(max).reader(), w)?)
     }
 
@@ -1098,6 +1163,9 @@ impl Client {
     fn explain(mut r: ureq::http::Response<ureq::Body>) -> R<ureq::http::Response<ureq::Body>> {
         if r.status().is_success() {
             return Ok(r);
+        }
+        if r.status().as_u16() == 429 {
+            return Err(RateLimited(retry_after(r.headers())).into()); // the body is just "limit exceeded"
         }
         let v: Value = r.body_mut().read_json().unwrap_or_default();
         Err(crate::clean_to(&format!("{}: {}", r.status(), v["message"].as_str().unwrap_or("the server refused the request")), ERR_MAX).into()) // the server's words: one clean line
@@ -1387,7 +1455,7 @@ fn ws_fatal(v: &Value) -> bool {
     v["status"] == "FAIL" && (v["error"]["status_code"] == 401 || v["seq_reply"].as_u64().is_none_or(|n| n <= 1))
 }
 
-/// Runs until `stop` is set or the server rejects the token. Reconnects every 3s.
+/// Runs until `stop` is set or the server rejects the token. Reconnects with growing, jittered waits (`backoff`).
 pub fn ws_loop(c: Client, stop: Arc<AtomicBool>, mut on: impl FnMut(WsEvent)) {
     let url = format!("{}/api/v4/websocket", c.base.replacen("http", "ws", 1));
     let mut attempts = 0u32;
@@ -1410,12 +1478,14 @@ pub fn ws_loop(c: Client, stop: Arc<AtomicBool>, mut on: impl FnMut(WsEvent)) {
                 }
                 return;
             }
-            _ => {
+            r => {
                 fails = next_fails(fails, link.announced, started.elapsed());
                 if !stop.load(Ordering::Relaxed) {
                     on(WsEvent::Retry(fails));
                 }
-                std::thread::sleep(Duration::from_secs(3));
+                let asked = r.err().and_then(|e| e.downcast_ref::<RateLimited>().map(|l| l.0));
+                let wait = backoff(fails, getrandom::u32().unwrap_or(0)).max(asked.unwrap_or_default());
+                pause(wait, || stop.load(Ordering::Relaxed));
             }
         }
     }
@@ -1555,6 +1625,11 @@ fn ws_connect(url: &str) -> R<tungstenite::WebSocket<MaybeTlsStream<TcpStream>>>
             && r.status().as_u16() == 401
         {
             return Box::new(AuthFailed);
+        }
+        if let tungstenite::HandshakeError::Failure(tungstenite::Error::Http(r)) = &e
+            && r.status().as_u16() == 429
+        {
+            return Box::new(RateLimited(retry_after(r.headers())));
         }
         format!("websocket handshake failed: {e}").into()
     })?;
@@ -1858,6 +1933,43 @@ mod tests {
             assert!(e.contains("invalid peer certificate"), "{bad} over ureq: expected a certificate error, got: {e}");
         }
         assert!(super::agent().get("https://github.com").call().is_ok());
+    }
+
+    #[test]
+    fn retry_after_is_read_and_bounded() {
+        let wait = |pairs: &[(&'static str, &str)]| {
+            let h = pairs.iter().map(|(k, v)| (ureq::http::HeaderName::from_static(k), v.parse().unwrap())).collect();
+            super::retry_after(&h).as_secs()
+        };
+        assert_eq!(wait(&[("retry-after", "7")]), 7);
+        assert_eq!(wait(&[("x-ratelimit-reset", "3")]), 3);
+        assert_eq!(wait(&[("retry-after", "Wed, 21 Oct 2026 07:28:09 GMT"), ("date", "Wed, 21 Oct 2026 07:28:00 GMT")]), 9);
+        for (hostile, want) in [("18446744073709551615", super::RETRY_AFTER_MAX), ("0", 1), ("-3", 5), ("soon", 5)] {
+            assert_eq!(wait(&[("retry-after", hostile)]), want, "{hostile}");
+        }
+        assert_eq!(wait(&[]), 5);
+    }
+
+    #[test]
+    fn a_429_is_typed_and_a_post_is_sent_once() {
+        let base = serve(b"HTTP/1.1 429 Too Many Requests\r\nRetry-After: 2\r\nContent-Length: 14\r\nConnection: close\r\n\r\nlimit exceeded".to_vec());
+        let c = super::Client::from_token(&base, "t").unwrap();
+        let e = c.send("abc", "", "hi", &[], &Default::default(), "p").expect_err("refused");
+        assert_eq!(e.downcast_ref::<super::RateLimited>().map(|l| l.0.as_secs()), Some(2), "{e}");
+        assert!(!super::is_client_error(e.as_ref()) && !super::is_unauthorized(e.as_ref()));
+    }
+
+    #[test]
+    fn reconnect_waits_grow_and_stay_bounded() {
+        let secs = |fails, random| super::backoff(fails, random).as_millis() / 1000;
+        assert_eq!([1, 2, 3, 4, 5, 6, u32::MAX].map(|n| secs(n, 0)), [3, 6, 12, 24, 48, 60, 60]);
+        assert!(super::backoff(u32::MAX, u32::MAX) < std::time::Duration::from_secs(90));
+        assert_ne!(super::backoff(2, 1), super::backoff(2, 2000));
+    }
+
+    #[test]
+    fn a_stopped_pause_returns_at_once() {
+        assert!(!super::pause(std::time::Duration::from_secs(60), || true));
     }
 
     #[test]
