@@ -15,6 +15,8 @@ impl App {
             Evt::PinnedList { channel, result } => self.on_pinned_list(channel, result),
             Evt::Saved { id, life, name, open, result } => self.on_saved(id, life, name, open, result),
             Evt::ChannelFiles { channel, page, seq, result } => self.on_channel_files(channel, page, seq, result),
+            Evt::FileText { id, life, result } => self.on_file_text(id, life, result),
+            Evt::PublicLink { life, seq, result } => self.on_public_link(life, seq, result),
             Evt::SavedList { team, page, result } => self.on_saved_list(team, page, result),
             Evt::Flags(r) => self.on_flags(r),
             Evt::Prefs(r) => self.on_prefs(r),

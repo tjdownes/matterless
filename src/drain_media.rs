@@ -72,6 +72,7 @@ impl App {
                 self.custom.on_picture(id, t);
             }
             Key::Emoji(_) => {}
+            Key::Picture(id) if matches!(self.files.get(&id), Some(PicState::Animated(_))) => {}
             Key::Picture(id) | Key::Video(id) | Key::Gif(id) => {
                 let state = picture.map_or(PicState::Missing, |p| PicState::Ready(texture(format!("file-{id}"), p, &self.ctx)));
                 self.files.insert(id, state);
