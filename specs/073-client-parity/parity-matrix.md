@@ -81,7 +81,7 @@ Companion to `spec.md`; same format as `specs/069-left-panel-parity/parity-matri
 | Custom emoji inside message text (pictures) | partial | `GET /emoji/{id}/image` | | P4 | shown as `:name:` in text, pictures on chips; `mtl-2fh` |
 | Emoji in text from colour font, `:name:` | have | | | | spec 011, 024 |
 | `@mention` and `~channel` links, mention highlight | have | | | | spec 049; help.md "Odd links" |
-| Hashtags as links that search | missing | | | P3 | `mtl-jlwm` |
+| Hashtags as links that search | have | `POST /teams/{t}/posts/search` | | | help.md |
 | Images attached to a post, click to enlarge | have | `GET /files/{f}`, `/files/{f}/preview` | | | spec 010; help.md "Attachments" |
 | Pictures linked in message text (Markdown images) | partial | `GET /image?url=` | | P3 | shown as links, link-preview pictures click-to-load; `mtl-dix` |
 | Animated GIF | have | | | | help.md "Animated pictures" |
@@ -91,7 +91,7 @@ Companion to `spec.md`; same format as `specs/069-left-panel-parity/parity-matri
 | YouTube card and in-place player | have | | | | spec 039, 042 (macOS) |
 | Permalink quote preview | have | `metadata.embeds` (permalink) | | | spec 036 |
 | Bot message attachments (coloured cards, buttons) | missing | `props.attachments`, `POST /posts/{p}/actions/{a}` | | P3 | `mtl-bje` |
-| BOT tag, overridden username and icon | missing | `props.override_username` | | P3 | `mtl-b9t0` |
+| BOT tag, overridden username and icon | have | `props.from_webhook`, `from_bot`, `override_username`, `override_icon_url` | | | help.md; emoji icons not drawn; `src/botpost.rs` |
 | Hostile text cleaning, link-target warning | have | | | | spec 049; `src/linkguard.rs` |
 | Message bar on hover (react, save, reply, more) | have | | | | spec 026 |
 | Report a post, content flagging | out | | | | enterprise (content flagging) |

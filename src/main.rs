@@ -8,6 +8,7 @@ mod admin;
 mod attach;
 mod away;
 mod boot;
+mod botpost;
 mod api;
 mod channels;
 mod details;
@@ -749,6 +750,7 @@ struct PostSearch {
 /// One result, prepared once when the answer arrives (cleaned text, channel name) so drawing it is cheap.
 struct SearchRow {
     post_id: String,
+    bot: botpost::BotProps,
     channel: Option<String>,
     user_id: String,
     when: String,
@@ -783,7 +785,7 @@ enum Hit {
 /// place (the main list only).
 macro_rules! post_view {
     ($app:ident, $modal_open:expr, $inline_ok:expr, $inline:expr) => {
-        PostView { twelve: $app.settings.is_12h(&$app.lang), always_time: $app.settings.always_timestamps, names: &$app.names, me: $app.me.as_ref().map_or("", |m| m.id.as_str()), md: &$app.md, prepared: &$app.prepared, known: &$app.known, known_gen: $app.known_gen, guard: &$app.guard, avatars: &$app.avatars, want_avatars: &$app.want_avatars, files: &$app.files, want_files: &$app.want_files, now: $app.now, video_len: &$app.video_len, video_ok: $app.video_ok, seen_files: &$app.seen_files, previews: &$app.preview_ok, custom: &$app.custom, editing: &$app.editing, flags: &$app.pins.flags, recent: &$app.recent_top, modal_open: $modal_open, rights: &$app.history.rights, permalink: permalink::parts(&$app.server, $app.teams.get($app.team)), reveal: $app.jump.as_ref().and_then(|j| j.mark($app.now)), inline_ok: $inline_ok, inline: $inline, lean: false, burn: &$app.burn }
+        PostView { twelve: $app.settings.is_12h(&$app.lang), always_time: $app.settings.always_timestamps, names: &$app.names, me: $app.me.as_ref().map_or("", |m| m.id.as_str()), md: &$app.md, prepared: &$app.prepared, known: &$app.known, known_gen: $app.known_gen, guard: &$app.guard, avatars: &$app.avatars, want_avatars: &$app.want_avatars, files: &$app.files, want_files: &$app.want_files, now: $app.now, video_len: &$app.video_len, video_ok: $app.video_ok, seen_files: &$app.seen_files, previews: &$app.preview_ok, custom: &$app.custom, editing: &$app.editing, flags: &$app.pins.flags, recent: &$app.recent_top, modal_open: $modal_open, rights: &$app.history.rights, permalink: permalink::parts(&$app.server, $app.teams.get($app.team)), reveal: $app.jump.as_ref().and_then(|j| j.mark($app.now)), inline_ok: $inline_ok, inline: $inline, lean: false, burn: &$app.burn, caps: &$app.caps }
     };
 }
 pub(crate) use post_view as view_of; // for `pins.rs`, declared before the macro (the module `post_view` has the same name)
@@ -1951,6 +1953,7 @@ impl App {
         // Enter searches again unless this very search is still in flight (so an error can be retried)
         let busy = s.results.is_none() && team.as_ref().is_some_and(|t| s.asked == (t.clone(), terms.clone(), s.all));
         if enter && !terms.is_empty() && !busy {
+            s.quiet = false; // the user's own search now: remembered like any other
             self.run_search(&mut s, 0);
         }
         // people for `from:`: ask the server once per typed prefix
@@ -2022,7 +2025,8 @@ impl App {
                         Some(Ok(posts)) => {
                             crate::kit::scroll_top(egui::ScrollArea::vertical().max_height(ui.available_height().max(120.0)).auto_shrink([false, true]), first).show(ui, |ui| {
                                 for p in posts {
-                                    let who = self.names.get(&p.user_id).map_or_else(|| "…".to_string(), |n| clean_name(n));
+                                    let who = p.bot.name(&self.caps).map(str::to_string).unwrap_or_else(|| self.names.get(&p.user_id).map_or_else(|| "…".to_string(), |n| clean_name(n)));
+                                    let who = if p.bot.bot { format!("[BOT] {who}") } else { who };
                                     let head = format!("{}  ·  {who}  ·  {}", p.channel.as_deref().unwrap_or("another channel"), p.when);
                                     let r = ui.scope(|ui| {
                                         ui.label(RichText::new(&head).size(11.5).color(pal().faint));
@@ -3351,6 +3355,73 @@ mod tests {
         assert!(!app.dm_hidden(&dm) || app.unread.contains_key(&dm.id));
         app.on_posted(post, None);
         assert_eq!(app.rows.pending(&key), Some(first), "a second message writes nothing more");
+    }
+
+    #[test]
+    fn a_webhook_post_is_tagged_and_a_hashtag_click_searches() {
+        fn walk(s: &egui::Shape, out: &mut Vec<String>) {
+            match s {
+                egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
+                egui::Shape::Text(t) => out.push(t.galley.text().to_string()),
+                _ => {}
+            }
+        }
+        let ctx = egui::Context::default();
+        let mut app = App::new(ctx.clone(), Default::default(), Some(demo::Run::for_scene("main")));
+        let draw = |app: &mut App| {
+            let mut text = vec![];
+            for _ in 0..8 {
+                let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(1280.0, 800.0))), ..Default::default() };
+                let mut out = ctx.run_ui(input, |ui| app.main_ui(ui));
+                out.textures_delta.clear();
+                text.clear();
+                out.shapes.iter().for_each(|s| walk(&s.shape, &mut text));
+            }
+            text
+        };
+        draw(&mut app);
+        let me = app.my_id().to_string();
+        let hook: Post = serde_json::from_value(serde_json::json!({"id": "hook1", "user_id": me, "channel_id": demo::MAIN, "message": "build done", "create_at": i64::MAX / 2, "props": {"from_webhook": "true", "override_username": "Deploy hook"}})).unwrap();
+        app.on_posted(hook, None);
+        let text = draw(&mut app);
+        assert!(text.iter().any(|t| t == " BOT ") && !text.iter().any(|t| t == "Deploy hook"), "tagged, but no override until the server allows it");
+        app.caps.override_name = true;
+        assert!(draw(&mut app).iter().any(|t| t == "Deploy hook"));
+        ctx.begin_pass(Default::default());
+        ctx.output_mut(|o| o.commands.push(egui::OutputCommand::OpenUrl(egui::OpenUrl::new_tab("ml-tag:release"))));
+        app.guard_links(&ctx);
+        ctx.end_pass().textures_delta.clear();
+        assert_eq!(app.search.as_ref().map(|s| (s.query.as_str(), s.quiet)), Some(("#release", true)));
+    }
+
+    #[test]
+    fn a_long_webhook_name_cannot_push_the_bot_tag_out_of_a_narrow_panel() {
+        fn walk(s: &egui::Shape, out: &mut Vec<(String, egui::Rect)>) {
+            match s {
+                egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
+                egui::Shape::Text(t) => out.push((t.galley.text().to_string(), t.visual_bounding_rect())),
+                _ => {}
+            }
+        }
+        let ctx = egui::Context::default();
+        let mut app = App::new(ctx.clone(), Default::default(), Some(demo::Run::for_scene("main")));
+        app.caps.override_name = true;
+        let name = format!("{}{}end", "M".repeat(40), "\u{3000}".repeat(30));
+        let post: Post = serde_json::from_value(serde_json::json!({"id": "h", "user_id": "u9", "channel_id": demo::MAIN, "message": "x", "create_at": 1_700_000_000_000i64, "props": {"from_webhook": "true", "override_username": name}})).unwrap();
+        let mut text = vec![];
+        for _ in 0..3 {
+            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(380.0, 400.0))), ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| {
+                let view = view_of!(app, false, false, None);
+                draw_post(ui, &post, false, &view, &mut vec![], false);
+            });
+            out.textures_delta.clear();
+            text.clear();
+            out.shapes.iter().for_each(|s| walk(&s.shape, &mut text));
+        }
+        let tag = text.iter().find(|t| t.0 == " BOT ").expect("the tag is drawn");
+        assert!(tag.1.right() <= 380.0 && text.iter().all(|t| t.1.right() <= 381.0), "{text:?}");
+        assert!(text.iter().any(|t| t.0.contains(':') && t.0.ends_with('M')), "the time is still shown: {text:?}");
     }
 
     #[test]

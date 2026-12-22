@@ -103,6 +103,9 @@ pub struct Caps {
     pub interval_min: u32,
     pub burn: bool,
     pub burn_secs: u32,
+    /// Webhooks may replace the name / picture of their posts.
+    pub override_name: bool,
+    pub override_icon: bool,
     /// Ask before @all, @channel or @here in a big channel.
     pub confirm_mentions: bool,
 }
@@ -122,6 +125,8 @@ impl Caps {
             interval_min: num("PersistentNotificationIntervalMinutes").clamp(1, 1440),
             burn: on("EnableBurnOnRead") && on("FeatureFlagBurnOnRead"),
             burn_secs: num("BurnOnReadDurationSeconds"),
+            override_name: on("EnablePostUsernameOverride"),
+            override_icon: on("EnablePostIconOverride"),
             confirm_mentions: on("EnableConfirmNotificationsToChannel"),
         }
     }
@@ -224,6 +229,8 @@ pub struct PostProps {
     /// The old and new value of a header or purpose change.
     pub old: String,
     pub new: String,
+    /// The bot and webhook marks of the same `props` object.
+    pub bot: crate::botpost::BotProps,
 }
 
 impl PostProps {
@@ -232,7 +239,7 @@ impl PostProps {
         let about = ["username", "addedUsername", "removedUsername"].iter().filter_map(|k| props[*k].as_str()).filter(username).map(String::from).collect();
         let text = |a: &str, b: &str| props[a].as_str().or_else(|| props[b].as_str()).unwrap_or("").chars().take(600).collect();
         let (old, new) = (text("old_header", "old_purpose"), text("new_header", "new_purpose"));
-        PostProps { old, new, expire_at: clamp_ms(props["expire_at"].as_i64().unwrap_or(0)), read_ms: props["read_duration"].as_i64().unwrap_or(0).clamp(0, MAX_READ_MS), about }
+        PostProps { old, new, expire_at: clamp_ms(props["expire_at"].as_i64().unwrap_or(0)), read_ms: props["read_duration"].as_i64().unwrap_or(0).clamp(0, MAX_READ_MS), about, bot: crate::botpost::BotProps::from_json(props) }
     }
 }
 
