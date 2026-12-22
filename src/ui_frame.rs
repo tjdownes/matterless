@@ -139,6 +139,36 @@ impl App {
         if !other_modal && self.switcher.is_none() && self.search.is_none() && !self.teams.is_empty() && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::S)) {
             self.open_saved();
         }
+        // Cmd+Shift+A, Cmd+Shift+M, Cmd+Shift+E, Cmd+U, Cmd+. (the web client's keys)
+        let free = !other_modal && self.switcher.is_none() && self.search.is_none();
+        let cmd = egui::Modifiers::COMMAND;
+        let shifted = cmd | egui::Modifiers::SHIFT;
+        let in_reply = self.thread.is_some() && self.box_ids[1].is_some() && ui.memory(|m| m.focused()) == self.box_ids[1];
+        if (self.settings_modal() || free) && ui.input_mut(|i| i.consume_key(shifted, egui::Key::A)) {
+            self.settings_open = if self.settings_open.is_some() { None } else { Some(settings::Tab::default()) };
+        }
+        if free && ui.input_mut(|i| i.consume_key(shifted, egui::Key::M)) {
+            self.open_mentions();
+        }
+        // (Ctrl+Shift+E is the message box's inline code button off the Mac, like Ctrl+Shift+K)
+        if free && self.current.is_some() && (cfg!(target_os = "macos") || !ui.ctx().egui_wants_keyboard_input()) && ui.input_mut(|i| i.consume_key(shifted, egui::Key::E)) {
+            self.picker = Some((PickFor::Box { thread: in_reply }, String::new(), true));
+        }
+        // (exactly Cmd: consume_key alone would also take Cmd+Shift+U, which is left to the system while typing off the Mac)
+        // (not while a message is being edited: files would join the next message, not that one)
+        if free && self.editing.borrow().is_none() && ui.input_mut(|i| !i.modifiers.shift && !i.modifiers.alt && i.consume_key(cmd, egui::Key::U)) {
+            let dest = match &self.thread {
+                Some(th) if in_reply => Some(Dest::Thread(th.root.clone(), th.channel.clone())),
+                _ => self.current.clone().map(Dest::Channel),
+            };
+            if let Some(dest) = dest {
+                self.pickers += 1;
+                attach::pick(ui.ctx(), &self.attach_tx, dest, self.attach_gen);
+            }
+        }
+        if free && ui.input_mut(|i| !i.modifiers.shift && !i.modifiers.alt && i.consume_key(cmd, egui::Key::Period)) {
+            self.toggle_thread();
+        }
         // (Ctrl+Shift+U is the IBus/GTK unicode chord: off the Mac it works only while no text box has the focus)
         if !other_modal && self.switcher.is_none() && self.search.is_none() && !self.teams.is_empty() && (cfg!(target_os = "macos") || !ui.ctx().egui_wants_keyboard_input()) && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::U)) {
             self.unread_only = !self.unread_only;
@@ -162,6 +192,43 @@ impl App {
         }
     }
 
+    /// Cmd+.: close the open thread, or reopen the one last closed in this channel.
+    fn toggle_thread(&mut self) {
+        if let Some(th) = &self.thread {
+            // an edit of one of its messages would be left without a box: put the text away first
+            if self.editing.borrow().as_ref().is_some_and(|(id, ..)| th.posts.iter().any(|p| p.id == *id)) {
+                self.drop_editor();
+            }
+            self.close_thread();
+        } else if let Some((channel, root)) = self.last_thread.clone() && self.current.as_ref() == Some(&channel) {
+            self.open_thread(root);
+            self.focus_reply = true;
+        }
+    }
+
+    /// Does something else own Esc this frame? Asked before the panels draw: a menu or list that Esc closes is gone afterwards.
+    pub(crate) fn esc_taken(&self, ctx: &egui::Context) -> bool {
+        self.any_modal() || self.comp.is_some() || self.editing.borrow().is_some() || egui::Popup::is_any_open(ctx) || egui::DragAndDrop::has_any_payload(ctx)
+    }
+
+    /// Esc marks the open channel read, Shift+Esc everything in the team. Run after the panels, so whoever used the key has taken it.
+    pub(crate) fn escape_keys(&mut self, ui: &mut egui::Ui, taken: bool) {
+        if taken {
+            return;
+        }
+        // a new press only (a key held after closing a window must not go on to mark things), with the modifiers it was pressed with
+        let press = ui.input(|i| i.events.iter().find_map(|e| match e {
+            egui::Event::Key { key: egui::Key::Escape, pressed: true, repeat: false, modifiers, .. } => Some(*modifiers),
+            _ => None,
+        }));
+        let Some(m) = press.filter(|m| !m.alt && !m.command && !m.ctrl) else { return };
+        if m.shift {
+            self.ask_read_all();
+        } else {
+            self.mark_current_read();
+        }
+    }
+
     /// The "connection lost" bar and the screen-reader announcement of the open channel.
     pub(crate) fn banners(&mut self, ui: &mut egui::Ui) {
         self.update_banner(ui);
@@ -180,5 +247,98 @@ impl App {
         if self.current.as_deref() == Some(self.announce.0.as_str()) {
             a11y::announce(ui, &self.announce.1); // (only for the channel that is open: a stale line is never read after a switch)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn frame(app: &mut App, ctx: &egui::Context, events: Vec<egui::Event>) {
+        ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| app.main_ui(ui)).textures_delta.clear();
+    }
+
+    fn press(app: &mut App, ctx: &egui::Context, key: egui::Key, modifiers: egui::Modifiers) {
+        frame(app, ctx, vec![egui::Event::ModifiersChanged(modifiers), egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers }]);
+        frame(app, ctx, vec![egui::Event::ModifiersChanged(Default::default()), egui::Event::Key { key, physical_key: None, pressed: false, repeat: false, modifiers: Default::default() }]);
+        frame(app, ctx, vec![]);
+    }
+
+    #[test]
+    fn a_held_esc_does_nothing_and_mark_all_is_capped() {
+        let ctx = egui::Context::default();
+        let mut app = App::new(ctx.clone(), Default::default(), Some(demo::Run::for_scene("main")));
+        for _ in 0..8 {
+            frame(&mut app, &ctx, vec![]);
+        }
+        let esc = || vec![egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }];
+        let here = app.current.clone().unwrap();
+        frame(&mut app, &ctx, esc());
+        app.unread.insert(here.clone(), (1, 0));
+        frame(&mut app, &ctx, esc()); // no release in between: egui marks it a repeat
+        assert!(app.unread.contains_key(&here));
+
+        app.unread = (0..250).map(|n| (format!("{n:026}"), (1, 0))).collect();
+        let team = app.team_id().unwrap().to_string();
+        app.read_all(&team);
+        assert_eq!(app.unread.len(), 50);
+        assert_eq!(app.status, crate::rowmenu::read_status(200, 250));
+    }
+
+    #[test]
+    fn esc_shift_up_and_cmd_period() {
+        use egui::{Key, Modifiers as M};
+        let ctx = egui::Context::default();
+        let mut app = App::new(ctx.clone(), Default::default(), Some(demo::Run::for_scene("main")));
+        for _ in 0..8 {
+            frame(&mut app, &ctx, vec![]);
+        }
+        let (tx, sent) = std::sync::mpsc::channel();
+        app.tx = tx;
+        let reads = || sent.try_iter().filter(|c| matches!(c, Cmd::Read(_))).count();
+        let here = app.current.clone().unwrap();
+
+        // Esc closes the switcher and nothing else; the next one marks the channel read; with nothing unread it sends nothing
+        app.unread.insert(here.clone(), (2, 0));
+        press(&mut app, &ctx, Key::K, M::COMMAND);
+        press(&mut app, &ctx, Key::Escape, M::NONE);
+        assert!(app.switcher.is_none() && app.unread.contains_key(&here));
+        press(&mut app, &ctx, Key::Escape, M::NONE);
+        assert!(!app.unread.contains_key(&here));
+        assert_eq!(reads(), 1);
+        press(&mut app, &ctx, Key::Escape, M::NONE);
+        assert_eq!(reads(), 0);
+
+        // Shift+Esc asks first; Esc on the question changes nothing
+        app.unread.insert("other".into(), (1, 0));
+        press(&mut app, &ctx, Key::Escape, M::SHIFT);
+        assert!(app.rows.confirm_all.is_some());
+        press(&mut app, &ctx, Key::Escape, M::NONE);
+        assert!(app.rows.confirm_all.is_none() && app.unread.contains_key("other"));
+        let team = app.team_id().unwrap().to_string();
+        app.read_all("another team");
+        assert!(app.unread.contains_key("other"));
+        app.read_all(&team);
+        assert!(app.unread.is_empty());
+
+        // Shift+Up in the empty box opens a thread with the reply box focused; Cmd+. closes it and reopens it
+        let composer = app.box_ids[0].unwrap();
+        ctx.memory_mut(|m| m.request_focus(composer));
+        frame(&mut app, &ctx, vec![]);
+        press(&mut app, &ctx, Key::ArrowUp, M::SHIFT);
+        let root = app.thread.as_ref().expect("a thread opened").root.clone();
+        assert_eq!(ctx.memory(|m| m.focused()), app.box_ids[1]);
+        assert!(app.editing.borrow().is_none(), "Shift+Up is not Up");
+        press(&mut app, &ctx, Key::Period, M::COMMAND);
+        assert!(app.thread.is_none());
+        press(&mut app, &ctx, Key::Period, M::COMMAND);
+        assert_eq!(app.thread.as_ref().map(|t| t.root.clone()), Some(root));
+
+        // the web client's keys
+        press(&mut app, &ctx, Key::A, M::COMMAND | M::SHIFT);
+        assert!(app.settings_open.is_some());
+        press(&mut app, &ctx, Key::Escape, M::NONE);
+        press(&mut app, &ctx, Key::M, M::COMMAND | M::SHIFT);
+        assert!(app.search.is_some());
     }
 }

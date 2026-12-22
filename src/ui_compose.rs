@@ -94,6 +94,19 @@ impl App {
                     if let Some(n) = accept.take() {
                         self.comp_accept(ui.ctx(), id, n, false);
                     }
+                    // Shift+Up in an empty box opens the thread of the newest message (before the Up below: egui matches that with Shift too)
+                    if !any_modal && focused && self.comp.is_none() && self.draft.is_empty() && self.attachments.is_empty() && ui.input_mut(|i| i.modifiers.shift && !i.modifiers.alt && i.consume_key(egui::Modifiers::SHIFT, egui::Key::ArrowUp))
+                        && let Some(p) = channel_posts(&self.posts, None).into_iter().rev().find(|p| !p.is_system() && !priority::is_burn(p))
+                    {
+                        let root = if p.root_id.is_empty() { &p.id } else { &p.root_id };
+                        if safe_id(root).is_ok() {
+                            if self.thread.as_ref().is_none_or(|t| t.root != *root) {
+                                fa.open_thread = Some(root.clone());
+                            }
+                            self.focus_reply = true;
+                            ui.ctx().request_repaint();
+                        }
+                    }
                     if !any_modal && focused && self.comp.is_none() && self.draft.is_empty() && self.attachments.is_empty() && self.editing.borrow().is_none() && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp)) {
                         // my newest message among the ones the list really shows (not join notices, not replies hidden under a loaded root)
                         let me = self.my_id();

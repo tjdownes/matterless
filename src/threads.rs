@@ -115,7 +115,7 @@ pub enum Act {
 pub struct ThreadsState {
     pub(crate) open: bool,
     rows: Vec<Row>,
-    total_unread: i64,
+    pub(crate) total_unread: i64,
     /// The first answer came (rows may still be empty).
     loaded: bool,
     /// The server does not use collapsed reply threads.

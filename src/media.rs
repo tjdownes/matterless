@@ -33,6 +33,9 @@ pub struct Limits {
 pub const AVATAR: Limits = Limits { max_bytes: 1 << 20, max_side: 2048, max_alloc: 32 << 20, out_side: 96, square: true, gif: false, webp: false };
 pub const PICTURE: Limits = Limits { max_bytes: 8 << 20, max_side: 4096, max_alloc: 96 << 20, out_side: 1024, square: false, gif: false, webp: true };
 
+/// A webhook's picture: fetched like a link picture, kept at avatar size.
+pub const ICON: Limits = Limits { out_side: 96, square: true, ..PICTURE };
+
 /// Custom emoji: Mattermost keeps them at most 128 px; anything bigger than 1024 px or 1 MB is refused, the rest is shrunk to 64 px.
 /// PNG, JPEG, GIF and WebP (an animated one plays: see `decode_emoji`).
 pub const EMOJI: Limits = Limits { max_bytes: 1 << 20, max_side: 1024, max_alloc: 16 << 20, out_side: 64, square: false, gif: true, webp: true };
@@ -41,6 +44,7 @@ pub fn decode_avatar(bytes: &[u8]) -> Result<Rgba, String> {
     decode(bytes, &AVATAR)
 }
 
+#[cfg(test)]
 pub fn decode_picture(bytes: &[u8]) -> Result<Rgba, String> {
     decode(bytes, &PICTURE)
 }
