@@ -1167,6 +1167,7 @@ impl App {
         self.custom = Default::default(); // drops the textures
         for id in self.box_ids.into_iter().flatten() {
             self.ctx.data_mut(|d| d.remove::<(u64, String)>(id.with("prepared"))); // the cached preview of a draft
+            self.ctx.data_mut(|d| d.remove::<egui::text_edit::TextEditState>(id)); // undo history must not outlive the sign-in
         }
         self.preview = [false; 2];
         self.box_ids = [None; 2];
