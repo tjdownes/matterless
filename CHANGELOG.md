@@ -4,7 +4,7 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
-- **X and TikTok link previews.** Links to posts and videos there now get a card. The app asks X or TikTok directly (they see your address); on by default, with a switch in Settings > Advanced.
+- **X link previews.** Links to posts on X now get a card with the author and text. The app asks X directly (X sees your address); on by default, with a switch in Settings > Advanced.
 
 - **Links to another team or an unjoined public channel (bead mtl-0pd)**: a message or channel link into another of your teams switches team and then opens it; into a public channel you have not joined it asks **Join # channel?** first and never joins by itself. This also applies to search results and saved messages from other teams. Unit and demo-window tests; not run against a real server.
 - **Bot cards and private messages (beads mtl-bje, mtl-l60f)**: message attachments from integrations are shown as read-only cards (no buttons or menus). Messages the server shows to you alone (`ephemeral_message`: hints, bot replies) now appear, marked **Only visible to you**, in the box above the message box, with command answers. Unit and demo-window tests; not run against a real server.

@@ -107,7 +107,7 @@ pub struct Settings {
     /// Off by default (so link pictures load by themselves): when the server has no image proxy, ask before loading a link picture straight from its site.
     #[serde(deserialize_with = "lenient")]
     pub ask_before_direct_pictures: bool,
-    /// Off by default (so lookups are on): do not ask X or TikTok for previews of their links (see `social`).
+    /// Off by default (so lookups are on): do not ask X for previews of its links (see `social`).
     #[serde(deserialize_with = "lenient")]
     pub no_social_previews: bool,
     /// Off by default: show the Admin console entry in the account menu (its pages are placeholders).
@@ -839,7 +839,7 @@ fn advanced_tab(ui: &mut egui::Ui, s: &mut Settings, o: &mut Outcome) {
         o.changed = true;
     }
     let mut social = !s.no_social_previews;
-    if ui.checkbox(&mut social, "Ask X and TikTok for previews of their links").on_hover_text("Those sites give your server nothing to preview, so this computer asks them. They see your address. Off, or with the setting above off: the link stays plain.").changed() {
+    if ui.checkbox(&mut social, "Ask X for previews of its links").on_hover_text("X gives your server nothing to preview, so this computer asks X. X sees your address. Off, or with the setting above off: the link stays plain.").changed() {
         s.no_social_previews = !social;
         o.changed = true;
     }
