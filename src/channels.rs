@@ -39,7 +39,7 @@ fn fold(c: char) -> Option<&'static str> {
 /// The URL name (`name` in the API) for a display name: lowercase `a-z 0-9 _ -`, accents dropped (`é` is `e`), every other run of characters
 /// (spaces, punctuation, other scripts) becomes one `-`, no leading or trailing `-`/`_`, at most 64 characters, at least 2. `None` when nothing
 /// usable is left (an all-symbol or non-Latin name): the dialog then asks for a web name.
-fn slug(display: &str) -> Option<String> {
+pub(crate) fn slug(display: &str) -> Option<String> {
     let mut out = String::new();
     for c in display.trim().chars().flat_map(char::to_lowercase) {
         if c.is_ascii_alphanumeric() || c == '_' {
@@ -634,6 +634,7 @@ impl App {
         let (mut ask_restore, mut cancel_restore) = (None::<String>, false);
         let taken: Vec<&str> = self.channels.iter().filter(|c| c.kind == "O" || c.kind == "P").map(|c| c.name.as_str()).collect();
         let (can_pub, can_priv) = (self.may_create_channel(false), self.may_create_channel(true));
+        let can_restore = self.may_restore_channel();
         let cats: Vec<(&str, &str)> = if self.cats.active() { self.cats.list.iter().filter(|c| crate::categories::can_move_to(c.kind, "O")).map(|c| (c.id.as_str(), c.name.as_str())).collect() } else { Vec::new() };
         let home = crate::categories::home_id(&self.cats.list, "O").map(str::to_string);
         let team_name = self.teams.get(self.team).map_or("", |t| t.name.as_str()).to_string();
@@ -732,7 +733,7 @@ impl App {
                                                         (act, join_id) = (Some(ChanAct::Restore), r.id.clone());
                                                     }
                                                     cancel_restore |= crate::kit::secondary(ui, "Cancel", true);
-                                                } else if crate::kit::secondary(ui, "Restore…", !d.busy) {
+                                                } else if can_restore && crate::kit::secondary(ui, "Restore…", !d.busy) {
                                                     ask_restore = Some(r.id.clone());
                                                 }
                                             });

@@ -36,7 +36,7 @@ Companion to `spec.md`; same format as `specs/069-left-panel-parity/parity-matri
 | Delete own message (confirm) | have | `DELETE /posts/{p}` | delete_post | | spec 012 |
 | Edit or delete other people's messages | have | same, with `*_others_posts` | edit_others_posts, delete_others_posts | P3 | `mtl-fo2h` |
 | Ephemeral answer to a slash command | have | `POST /commands/execute` (response_type ephemeral) | | | `src/commands.rs`; help.md "Slash commands" |
-| Ephemeral posts pushed by the server (bots, hints) | missing | `WS ephemeral_message` | | P3 | `mtl-l60f` |
+| Ephemeral posts pushed by the server (bots, hints) | have | `WS ephemeral_message` | | | shown above the message box; help.md "Slash commands" |
 | Message priority and acknowledgement (set) | have | `POST /posts` (metadata.priority) | | | spec 071; `src/priority.rs` |
 | Burn-on-read (set) | have | `POST /posts` (type burn_on_read) | | | spec 071 |
 | Typing indicator, channel (send and show) | have | `WS user_typing` | | | spec 019; help.md "Typing indicators" |
@@ -90,7 +90,8 @@ Companion to `spec.md`; same format as `specs/069-left-panel-parity/parity-matri
 | Link previews (OpenGraph cards) | have | `metadata.embeds`, `GET /image` | | | spec 036; `src/embeds.rs` |
 | YouTube card and in-place player | have | | | | spec 039, 042 (macOS) |
 | Permalink quote preview | have | `metadata.embeds` (permalink) | | | spec 036 |
-| Bot message attachments (coloured cards, buttons) | missing | `props.attachments`, `POST /posts/{p}/actions/{a}` | | P3 | `mtl-bje` |
+| Bot message attachments (coloured cards) | have | `props.attachments` | | | read-only; `src/cards.rs` |
+| Buttons and menus on bot cards | missing | `POST /posts/{p}/actions/{a}` | | P3 | `mtl-38ky` |
 | BOT tag, overridden username and icon | have | `props.from_webhook`, `from_bot`, `override_username`, `override_icon_url` | | | help.md; emoji icons not drawn; `src/botpost.rs` |
 | Hostile text cleaning, link-target warning | have | | | | spec 049; `src/linkguard.rs` |
 | Message bar on hover (react, save, reply, more) | have | | | | spec 026 |
@@ -104,10 +105,11 @@ Companion to `spec.md`; same format as `specs/069-left-panel-parity/parity-matri
 | Header bar: name, header or purpose, buttons | have | `GET /channels/{c}`, `GET /channels/{c}/stats` | member | | Markdown popup, member count button; spec 038; help.md "Channel details" |
 | Channel intro at the top ("Beginning of...") | have | client side | | | header, purpose, Add people; help.md "Channel details" |
 | Details window: type, members, add and remove | have | `GET /channels/{c}/members`, `POST/DELETE /channels/{c}/members` | manage_*_members | | spec 032; help.md "Channel details" |
-| Members list beyond 200, roles shown | partial | `GET /channels/{c}/members?page` | | P3 | cap 200, no roles; `mtl-vwq` |
+| Members list beyond 200, roles shown | partial | `GET /channels/{c}/members?page` | | P3 | cap 200, only admins marked; `mtl-vwq` |
 | Edit header and purpose | have | `PUT /channels/{c}/patch` | manage_*_channel_properties | | spec 032 |
 | Rename, change public/private, archive, restore | have | `PUT /channels/{c}/patch`, `PUT .../privacy`, `DELETE /channels/{c}`, `POST .../restore` | | | spec 061, 023 |
-| Convert a group message to a channel | missing | `POST /channels/{c}/convert_to_channel` | | P2 | `mtl-7c6` |
+| Convert a group message to a channel | have | `GET /channels/{c}/common_teams`, `POST /channels/{c}/convert_to_channel` | create_private_channel, not guest | | spec 061; not run against a real server |
+| Channel admin role (give, remove) | have | `PUT /channels/{c}/members/{u}/schemeRoles` | manage_channel_roles | | spec 061; not run against a real server |
 | Notification preferences per channel | have | `PUT /channels/{c}/members/{u}/notify_props` | member | | spec 044; help.md "Notifications" |
 | Mute a channel | have | same (`mark_unread` mention) | | | spec 029 |
 | Favorite a channel | have | `POST .../categories` (favorites) | | | spec 029, 050 |

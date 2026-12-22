@@ -3,6 +3,7 @@
 
 //! The worker side: the thread that does the REST calls, the signed-in `Session`, the media threads and `handle`, the one place a `Cmd` becomes work.
 
+use crate::details::MemberAct;
 use crate::history;
 use crate::api::*;
 use crate::mediathreads::*;
@@ -319,6 +320,7 @@ fn start_inner(c: Client, pat: bool, attempt: u64, sess: &mut Option<Session>, o
             match e {
                 WsEvent::Post(p, kind) => o2.send(Evt::PostedLive(*p, kind)),
                 WsEvent::PostEdited(p) => o2.send(Evt::PostEdited(*p)),
+                WsEvent::Ephemeral(p) => o2.send(Evt::Ephemeral(*p)),
                 WsEvent::PostDeleted(id, root) => o2.send(Evt::PostDeleted(id, root)),
                 WsEvent::Reaction(add, r) => o2.send(Evt::ReactionChanged(add, r)),
                 WsEvent::Ack(add, a) => o2.send(Evt::AckChanged(add, a)),
@@ -928,15 +930,27 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
             });
         }
         Cmd::AddMember { channel, win, user } => {
-            bg(c, out, fail!(channel, user; |e| Evt::MemberDone { channel, win, user, add: true, error: Some(e) }), move |c, out| {
+            bg(c, out, fail!(channel, user; |e| Evt::MemberDone { channel, win, user, act: MemberAct::Add, error: Some(e) }), move |c, out| {
                 let error = c.add_channel_member(&channel, &user.id).err().map(|e| e.to_string());
-                out.send(Evt::MemberDone { channel, win, user, add: true, error });
+                out.send(Evt::MemberDone { channel, win, user, act: MemberAct::Add, error });
             });
         }
         Cmd::RemoveMember { channel, win, user } => {
-            bg(c, out, fail!(channel, user; |e| Evt::MemberDone { channel, win, user, add: false, error: Some(e) }), move |c, out| {
+            bg(c, out, fail!(channel, user; |e| Evt::MemberDone { channel, win, user, act: MemberAct::Remove, error: Some(e) }), move |c, out| {
                 let error = c.remove_channel_member(&channel, &user.id).err().map(|e| e.to_string());
-                out.send(Evt::MemberDone { channel, win, user, add: false, error });
+                out.send(Evt::MemberDone { channel, win, user, act: MemberAct::Remove, error });
+            });
+        }
+        Cmd::MemberRole { channel, win, user, admin } => {
+            bg(c, out, fail!(channel, user; |e| Evt::MemberDone { channel, win, user, act: MemberAct::Admin(admin), error: Some(e) }), move |c, out| {
+                let error = c.set_channel_admin(&channel, &user.id, admin).err().map(|e| e.to_string());
+                out.send(Evt::MemberDone { channel, win, user, act: MemberAct::Admin(admin), error });
+            });
+        }
+        Cmd::ConvertGroup { id, win, team, name, display } => {
+            bg(c, out, fail!(id, team; |e| Evt::GroupConverted { id, win, team, result: Err(e) }), move |c, out| {
+                let result = c.convert_group(&id, &team, &name, &display).map_err(|e| e.to_string());
+                out.send(Evt::GroupConverted { id, win, team, result });
             });
         }
         Cmd::CommandList(team) => {

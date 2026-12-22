@@ -53,7 +53,8 @@ pub fn parse(v: &Value) -> Page {
             if num(&post["delete_at"]) > 0 {
                 return None;
             }
-            let text = if post["type"] == "burn_on_read" { "Burn-on-read message".to_string() } else { pins::one_line(post["message"].as_str().unwrap_or("")) };
+            let cards = crate::cards::parse(&post["props"]["attachments"]);
+            let text = if post["type"] == "burn_on_read" { "Burn-on-read message".to_string() } else { pins::one_line(post["message"].as_str().filter(|m| !m.trim().is_empty()).or_else(|| crate::cards::summary(&cards)).unwrap_or("")) };
             Some(Row {
                 id: id.to_string(),
                 channel: channel.to_string(),

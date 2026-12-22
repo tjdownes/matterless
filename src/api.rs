@@ -124,6 +124,9 @@ pub struct Channel {
     pub delete_at: i64,
 }
 
+/// A channel member as the list shows them: user id, channel admin, guest.
+pub type ChannelRole = (String, bool, bool);
+
 #[derive(Deserialize, Clone, Debug)]
 pub struct Member {
     pub channel_id: String,
@@ -1318,11 +1321,11 @@ impl Client {
         Ok(serde_json::from_value(self.call("GET", &format!("/channels/{}", safe_id(id)?), None)?)?)
     }
 
-    /// The user ids of a channel's members (the first `per_page`), and how many members it has in all (0 when the server does not say).
-    pub fn channel_members(&self, id: &str, per_page: usize) -> R<(Vec<String>, i64)> {
+    /// A channel's members (the first `per_page`: user id, channel admin, guest) and how many it has in all (0 when the server does not say).
+    pub fn channel_members(&self, id: &str, per_page: usize) -> R<(Vec<ChannelRole>, i64)> {
         let id = safe_id(id)?;
         let v = self.call("GET", &format!("/channels/{}/members?page=0&per_page={per_page}", safe_id(id)?), None)?;
-        let ids = v.as_array().into_iter().flatten().filter_map(|m| m["user_id"].as_str().map(String::from)).collect();
+        let ids = v.as_array().into_iter().flatten().filter_map(|m| m["user_id"].as_str().map(|u| (u.to_string(), m["scheme_admin"] == true, m["scheme_guest"] == true))).collect();
         let count = self.call("GET", &format!("/channels/{}/stats", safe_id(id)?), None).ok().and_then(|s| s["member_count"].as_i64()).unwrap_or(0);
         Ok((ids, count))
     }
@@ -1366,6 +1369,24 @@ impl Client {
         Ok(())
     }
 
+    pub fn set_channel_admin(&self, channel: &str, user: &str, admin: bool) -> R<()> {
+        let path = format!("/channels/{}/members/{}/schemeRoles", safe_id(channel)?, safe_id(user)?);
+        self.call("PUT", &path, Some(json!({"scheme_admin": admin, "scheme_user": true})))?;
+        Ok(())
+    }
+
+    /// The teams every member of a group message belongs to (where it can become a channel). Guests are refused (403).
+    pub fn common_teams(&self, channel: &str) -> R<Value> {
+        self.get(&format!("/channels/{}/common_teams", safe_id(channel)?))
+    }
+
+    /// Turn a group message into a private channel of `team`.
+    pub fn convert_group(&self, id: &str, team: &str, name: &str, display: &str) -> R<Channel> {
+        let id = safe_id(id)?;
+        let body = json!({"channel_id": id, "team_id": safe_id(team)?, "name": name, "display_name": display});
+        Ok(serde_json::from_value(self.call("POST", &format!("/channels/{id}/convert_to_channel"), Some(body))?)?)
+    }
+
     pub fn users_by_ids(&self, ids: &[String]) -> R<Vec<Me>> {
         self.post("/users/ids", json!(ids))
     }
@@ -1376,6 +1397,8 @@ pub enum WsEvent {
     Post(Box<Post>, String),
     /// A post was edited (by anyone).
     PostEdited(Box<Post>),
+    /// A post only I can see (`ephemeral_message`).
+    Ephemeral(Box<Post>),
     /// A post was deleted: (its id, the id of the thread root it belonged to, "" if none).
     PostDeleted(String, String),
     /// Someone added (`true`) or removed (`false`) a reaction.
@@ -1604,6 +1627,10 @@ fn post_change_event(v: &Value) -> Option<WsEvent> {
     }
     if let Some(e) = crate::teams::event(v) {
         return Some(WsEvent::Team(e));
+    }
+    if v["event"] == "ephemeral_message" {
+        let p: Post = serde_json::from_str(v["data"]["post"].as_str()?).ok()?;
+        return (safe_id(&p.id).is_ok() && safe_id(&p.channel_id).is_ok()).then(|| WsEvent::Ephemeral(Box::new(p)));
     }
     let edited = v["event"] == "post_edited";
     if !edited && v["event"] != "post_deleted" {
@@ -2111,7 +2138,10 @@ mod tests {
             assert!(super::post_change_event(&bad).is_none(), "{e}");
             assert!(matches!(super::post_change_event(&ev(e, "{}")), Some(super::WsEvent::Categories(t)) if t.is_empty()), "{e}"); // no team: every team
         }
-        for junk in [ev("post_edited", r#"{}"#), ev("post_edited", r#"{"post":"not json"}"#), ev("post_edited", r#"{"post":5}"#), ev("typing", r#"{}"#), ev("post_deleted", r#"{"post":"{}"}"#)] {
+        let eph = |id: &str| ev("ephemeral_message", &serde_json::json!({"post": serde_json::json!({"id": id, "user_id": "u", "channel_id": "c", "message": "m", "type": "system_ephemeral"}).to_string()}).to_string());
+        assert!(matches!(super::post_change_event(&eph("p1")), Some(super::WsEvent::Ephemeral(p)) if p.id == "p1"));
+        assert!(super::post_change_event(&eph("../x")).is_none());
+        for junk in [ev("ephemeral_message", r#"{}"#), ev("post_edited", r#"{}"#), ev("post_edited", r#"{"post":"not json"}"#), ev("post_edited", r#"{"post":5}"#), ev("typing", r#"{}"#), ev("post_deleted", r#"{"post":"{}"}"#)] {
             assert!(super::post_change_event(&junk).is_none());
         }
     }
@@ -2255,7 +2285,11 @@ mod tests {
                         Ok(n) => got.extend_from_slice(&buf[..n]),
                     }
                 }
+                drop(l); // one shot: a second request must be refused, not wait in the backlog while this one drains
                 let _ = c.write_all(&reply);
+                // closing with the request body still unread resets the connection on Windows, losing the reply
+                let _ = c.shutdown(std::net::Shutdown::Write);
+                while matches!(c.read(&mut buf), Ok(1..)) {}
             }
         });
         url

@@ -123,9 +123,12 @@ impl App {
                 self.lookup(o);
             }
         }
+        // A group message being made into a channel (`converting`: false while the request runs, true once done) may be missing from a
+        // list without being gone: its unsent text stays. A list that shows it as a channel ends that.
+        self.converting.retain(|id, _| !c.iter().any(|n| &n.id == id && n.kind == "P"));
         // Gone = in the last list the server gave, not in this one (a channel I just joined or opened is not yet in an older list).
-        let gone: Vec<String> = self.server_chans.iter().filter(|o| !c.iter().any(|n| &n.id == *o)).cloned().collect();
-        let local: Vec<Channel> = self.channels.iter().filter(|o| !self.server_chans.contains(&o.id) && !c.iter().any(|n| n.id == o.id)).cloned().collect();
+        let gone: Vec<String> = self.server_chans.iter().filter(|o| !self.converting.contains_key(*o) && !c.iter().any(|n| &n.id == *o)).cloned().collect();
+        let local: Vec<Channel> = self.channels.iter().filter(|o| (!self.server_chans.contains(&o.id) || self.converting.get(&o.id) == Some(&false)) && !c.iter().any(|n| n.id == o.id)).cloned().collect();
         self.server_chans = c.iter().map(|n| n.id.clone()).collect();
         self.channels = c;
         self.channels.extend(local); // joined or opened here, not in this (older) answer yet

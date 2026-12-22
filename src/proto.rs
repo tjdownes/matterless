@@ -156,6 +156,8 @@ pub(crate) enum Cmd {
     /// Change a channel's header and/or purpose (the patch body).
     Patch { id: String, win: u64, body: serde_json::Value },
     Privacy { id: String, win: u64, private: bool },
+    ConvertGroup { id: String, win: u64, team: String, name: String, display: String },
+    MemberRole { channel: String, win: u64, user: Me, admin: bool },
     ArchivedChannels { team: String, seq: u64 },
     Restore { team: String, id: String, win: u64 },
     AddMember { channel: String, win: u64, user: Me },
@@ -215,6 +217,8 @@ pub(crate) enum Evt {
     CustomEmoji(Result<Vec<custom_emoji::Emoji>, String>),
     /// A post changed text (our own edit, or anyone's, live).
     PostEdited(Post),
+    /// A post the server showed to me alone (it is not stored).
+    Ephemeral(Post),
     /// (post id, thread root id or "" when not known)
     PostDeleted(String, String),
     EditFailed { id: String, message: String, error: String },
@@ -339,8 +343,10 @@ pub(crate) enum Evt {
     Restored { team: String, id: String, win: u64, result: Result<Channel, String> },
     /// The channel list is out of date; the user and team it names, if any (ignored when it names another user or team).
     ChannelsStale(Option<String>, Option<String>),
-    /// An add (`true`) or remove of a channel member ended: `error` is the server's reason when it was refused.
-    MemberDone { channel: String, win: u64, user: Me, add: bool, error: Option<String> },
+    /// An add, remove or admin change of a channel member ended: `error` is the server's reason when it was refused.
+    MemberDone { channel: String, win: u64, user: Me, act: crate::details::MemberAct, error: Option<String> },
+    /// A group message was (or could not be) turned into a channel of `team`.
+    GroupConverted { id: String, win: u64, team: String, result: Result<Channel, String> },
     Dm(Channel),
     /// A profile card's answer (user id, the user or the server's reason).
     Profile { id: String, result: Result<Me, String> },
