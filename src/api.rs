@@ -3,7 +3,7 @@
 
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
-use std::sync::{Arc, atomic::{AtomicBool, AtomicU8, Ordering}};
+use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
 use std::net::TcpStream;
 use std::{collections::HashMap, error::Error, io, time::Duration};
 use tungstenite::{Message, stream::MaybeTlsStream};
@@ -1342,16 +1342,12 @@ fn next_fails(prev: u32, announced: bool, uptime: Duration) -> u32 {
     if announced && uptime >= STABLE { 1 } else { prev.saturating_add(1) }
 }
 
-/// Values of the activity report handed to `ws_loop` (0: nothing to report).
-pub const ACTIVE: u8 = 1;
-pub const IDLE: u8 = 2;
-
-/// How long a read waits, which is also the longest an activity report waits to be sent.
+/// How long a read waits, which is also how often my idle time is looked at (see `away`).
 const WS_TICK: Duration = Duration::from_secs(2);
 
 /// The `user_update_active_status` action. `manual` is false, so a status I chose myself is never changed by it.
-fn activity_message(seq: u64, state: u8) -> String {
-    json!({"seq": seq, "action": "user_update_active_status", "data": {"user_is_active": state == ACTIVE, "manual": false}}).to_string()
+fn activity_message(seq: u64, active: bool) -> String {
+    json!({"seq": seq, "action": "user_update_active_status", "data": {"user_is_active": active, "manual": false}}).to_string()
 }
 
 /// A `FAIL` reply that ends the connection: any 401, or a failed authentication (request 1). A refused later request does not.
@@ -1360,7 +1356,7 @@ fn ws_fatal(v: &Value) -> bool {
 }
 
 /// Runs until `stop` is set or the server rejects the token. Reconnects every 3s.
-pub fn ws_loop(c: Client, stop: Arc<AtomicBool>, activity: &AtomicU8, mut on: impl FnMut(WsEvent)) {
+pub fn ws_loop(c: Client, stop: Arc<AtomicBool>, mut on: impl FnMut(WsEvent)) {
     let url = format!("{}/api/v4/websocket", c.base.replacen("http", "ws", 1));
     let mut attempts = 0u32;
     let mut link = Link { previous_uptime: STABLE, announced: false, owed_refetch: false };
@@ -1371,7 +1367,7 @@ pub fn ws_loop(c: Client, stop: Arc<AtomicBool>, activity: &AtomicU8, mut on: im
         attempts += 1;
         let started = std::time::Instant::now();
         link.announced = false;
-        let r = ws_once(&c, &url, &stop, activity, later, &mut link, &mut on);
+        let r = ws_once(&c, &url, &stop, later, &mut link, &mut on);
         if link.announced {
             link.previous_uptime = started.elapsed();
         }
@@ -1527,13 +1523,13 @@ fn ws_connect(url: &str) -> R<tungstenite::WebSocket<MaybeTlsStream<TcpStream>>>
     Ok(ws)
 }
 
-fn ws_once(c: &Client, url: &str, stop: &AtomicBool, activity: &AtomicU8, later: bool, link: &mut Link, on: &mut impl FnMut(WsEvent)) -> R<()> {
+fn ws_once(c: &Client, url: &str, stop: &AtomicBool, later: bool, link: &mut Link, on: &mut impl FnMut(WsEvent)) -> R<()> {
     let mut ws = ws_connect(url)?;
     if stop.load(Ordering::Relaxed) {
         return Ok(()); // signed out while connecting
     }
     ws.send(Message::text(json!({"seq": 1, "action": "authentication_challenge", "data": {"token": c.token}}).to_string()))?;
-    // the handshake had the long timeout; from here reads are short so a waiting activity report goes out soon
+    // the handshake had the long timeout; from here reads are short so my activity is looked at often
     match ws.get_ref() {
         MaybeTlsStream::Plain(s) => s.set_read_timeout(Some(WS_TICK))?,
         MaybeTlsStream::Rustls(s) => s.sock.set_read_timeout(Some(WS_TICK))?,
@@ -1541,14 +1537,12 @@ fn ws_once(c: &Client, url: &str, stop: &AtomicBool, activity: &AtomicU8, later:
     }
     // A dead connection (sleep, Wi-Fi change) never errors on its own: ping after 30s of silence, after ~90s give up and reconnect.
     let (mut heard, mut pinged, mut announced, mut seq) = (std::time::Instant::now(), std::time::Instant::now(), false, 1);
+    let mut activity = crate::away::Activity::default();
     let up_since = std::time::Instant::now();
     while !stop.load(Ordering::Relaxed) {
-        if announced {
-            let state = activity.swap(0, Ordering::Relaxed);
-            if state != 0 {
-                seq += 1;
-                ws.send(Message::text(activity_message(seq, state)))?;
-            }
+        if announced && let Some(active) = activity.report(std::time::Instant::now(), crate::away::idle()) {
+            seq += 1;
+            ws.send(Message::text(activity_message(seq, active)))?;
         }
         let frame = ws.read();
         if stop.load(Ordering::Relaxed) {
@@ -1633,9 +1627,9 @@ mod tests {
 
     #[test]
     fn the_activity_report_is_never_manual() {
-        let v: serde_json::Value = serde_json::from_str(&super::activity_message(2, super::IDLE)).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&super::activity_message(2, false)).unwrap();
         assert_eq!(v, serde_json::json!({"seq": 2, "action": "user_update_active_status", "data": {"user_is_active": false, "manual": false}}));
-        assert!(super::activity_message(3, super::ACTIVE).contains(r#""user_is_active":true"#));
+        assert!(super::activity_message(3, true).contains(r#""user_is_active":true"#));
     }
 
     #[test]

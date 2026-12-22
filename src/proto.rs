@@ -124,8 +124,6 @@ pub(crate) enum Cmd {
     DmSearch { team: String, term: String, seq: u64 },
     /// Open or create a direct (1 person) or group (2 to 7) message from that window (request number = the window's).
     DmOpen { ids: Vec<String>, seq: u64 },
-    /// I am at the app (true) or have been idle for a while (false).
-    Active(bool),
     /// A person's full profile for the card.
     Profile(String),
     /// Upload this file as my profile picture (my id, file).

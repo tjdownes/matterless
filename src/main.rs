@@ -501,8 +501,6 @@ struct App {
     /// Collapsed reply threads: the list window, unread count, follow states.
     threads: ThreadsState,
     profile: ProfileState,
-    /// What the server was last told about my being here (mtl-76fk).
-    activity: away::Activity,
     fav: FavState,
     rows: rowmenu::RowState,
     sp: serverprefs::PrefsState,
@@ -912,7 +910,6 @@ impl App {
             fl: FileState::default(),
             threads: ThreadsState::default(),
             profile: ProfileState::default(),
-            activity: Default::default(),
             fav: FavState::default(),
             rows: Default::default(),
             sp: Default::default(),
@@ -1095,7 +1092,6 @@ impl App {
         self.fl.reset();
         self.threads.reset();
         self.profile = ProfileState::default();
-        self.activity = Default::default();
         self.fav = FavState::default();
         self.rows = Default::default();
         self.sp = self.sp.next_session(); // an answer from before is told apart by its number
@@ -2699,7 +2695,7 @@ impl App {
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         notify::set_repaint(ui.ctx());
-        self.activity_tick(ui.ctx(), true);
+        away::note_input(ui.ctx());
         self.main_ui(ui);
         self.demo_tick(ui.ctx());
         if let Some(w) = self.custom.take_repaint() {
@@ -2740,7 +2736,6 @@ impl eframe::App for App {
             self.drain();
             self.update_badge(ctx);
             self.sweep_burns(ctx);
-            self.activity_tick(ctx, false);
         }
     }
 

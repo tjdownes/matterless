@@ -12,7 +12,7 @@ use std::{
     error::Error,
     sync::{
         Arc,
-        atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         Mutex, OnceLock, PoisonError,
         mpsc::{Receiver, Sender, SyncSender, sync_channel},
     },
@@ -220,8 +220,6 @@ const TOKEN_REJECTED: &str = "Token rejected";
 struct Session {
     client: Client,
     stop: Arc<AtomicBool>,
-    /// The activity report waiting for the live connection (`api::ACTIVE`, `api::IDLE`, or 0 for none).
-    activity: Arc<AtomicU8>,
     /// Signed in with a personal access token: it belongs to the user's account, so never log it out on the server.
     pat: bool,
     /// Pictures are fetched and decoded on their own threads (avatars on one, attached pictures on the other) so they never delay sends or
@@ -310,11 +308,10 @@ fn start_inner(c: Client, pat: bool, attempt: u64, sess: &mut Option<Session>, o
     embeds::set_no_proxy(c.no_image_proxy());
     out.send(Evt::Caps(c.caps()));
     let stop = Arc::new(AtomicBool::new(false));
-    let activity = Arc::new(AtomicU8::new(0));
-    let (c2, o2, s2, a2) = (c.clone(), out.clone(), stop.clone(), activity.clone());
+    let (c2, o2, s2) = (c.clone(), out.clone(), stop.clone());
     thread::spawn(move || {
         let gate = s2.clone();
-        ws_loop(c2, s2, &a2, move |e| {
+        ws_loop(c2, s2, move |e| {
             if gate.load(Ordering::Relaxed) {
                 return; // this session was stopped: its late events must not touch the next one
             }
@@ -354,13 +351,13 @@ fn start_inner(c: Client, pat: bool, attempt: u64, sess: &mut Option<Session>, o
     let media_video = media_loop(&c, out, &stop, move |c, out, key| load_poster(c, out, &video_cache, key));
     let media_emoji = media_loop(&c, out, &stop, load_emoji);
     let play_video = spawn_play_thread(c.clone(), out.clone(), stop.clone(), cache);
-    *sess = Some(Session { client: c, stop, activity, pat, media, media_pictures, media_direct, media_video, media_emoji, play_video });
+    *sess = Some(Session { client: c, stop, pat, media, media_pictures, media_direct, media_video, media_emoji, play_video });
     Ok(())
 }
 
 /// Which commands run where. Inline on the one worker thread (so they happen in the order the user gave them, and a later page load
 /// never overtakes the read mark or the send before it): `Send`, `EditPost`, `React`, `DeletePost`, `Posts`, `Older`, `Thread`, `Read`,
-/// `SetUnread` (after `Read`), `SetUnreadLast`, `ConvShow`, `Channels`, `Users`, `Resolve`, `Dm`, `SetStatus`, `Join`, `Create`, `Leave`, `Archive`, `Active` (only stored for the live connection's thread). Everything else is independent of
+/// `SetUnread` (after `Read`), `SetUnreadLast`, `ConvShow`, `Channels`, `Users`, `Resolve`, `Dm`, `SetStatus`, `Join`, `Create`, `Leave`, `Archive`. Everything else is independent of
 /// those and goes through `bg` (one-line arms), with its own result event, so a slow server never holds up a send; `Upload` has its own
 /// thread, as does `SaveFile` (a big file would hold one of the pool's few threads; at most 3 uploads run at once, see `attach::Slot`).
 fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn Error>> {
@@ -407,8 +404,6 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
             out.send(Evt::SendFailed { channel, root, msg, files, error: "not signed in".into(), send_id });
             return Ok(());
         }
-        // nothing to report without a session (and no error for it)
-        Cmd::Active(_) if sess.is_none() => return Ok(()),
         _ => {}
     }
     let session = sess.as_ref().ok_or("not logged in")?;
@@ -419,7 +414,6 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
     let out = &gated;
     let stop = session.stop.clone();
     match cmd {
-        Cmd::Active(active) => session.activity.store(if active { ACTIVE } else { IDLE }, Ordering::Relaxed),
         Cmd::Media(key) => {
             let queue = match key {
                 Key::Avatar(_) | Key::TeamIcon(..) => &session.media,
