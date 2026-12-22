@@ -2497,6 +2497,7 @@ impl App {
                 self.unread_state.jump |= mine; // sending jumps to the bottom, even from further up (others' posts only stick when already there)
                 if self.posts.len() > self.post_cap {
                     self.posts.remove(0);
+                    self.more_history = true; // the channel's beginning is no longer loaded
                 }
             }
         } else if !mine && v.unread {
@@ -3512,12 +3513,24 @@ mod tests {
                     let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(width, 800.0))), ..Default::default() };
                     ctx.run_ui(input, |ui| app.main_ui(ui)).textures_delta.clear();
                     app.demo_tick(&ctx); // the scene's set-up (the thread is opened here)
+                    // a long header must not push the buttons off the bar, and a known member count widens the count button
+                    for c in &mut app.channels {
+                        c.header = "a very long header ".repeat(50);
+                    }
+                    let id = app.current.clone().unwrap();
+                    app.burn.members.insert(id, 123_456);
                 }
                 assert_eq!(app.thread.is_some(), scene == "thread", "{scene}: the thread panel");
                 let seen = icons::SEEN.with(|s| s.borrow().clone());
                 let get = |n: &str| seen.iter().find(|(l, _)| l == n).map(|(_, r)| *r);
                 let head = ["Notifications", "Mute", "Favorite", "Pinned messages", "Files", "Details", "More actions"];
                 let btns: Vec<(String, egui::Rect)> = seen.iter().filter(|(l, _)| head.contains(&l.as_str())).cloned().collect();
+                if let (Some(m), Some((_, first))) = (get("Members"), btns.first()) {
+                    let title = get("title").expect("the title was drawn");
+                    assert!(m.left() >= title.right() + 4.0 && m.right() < first.left(), "{scene} {width}: the member button overlaps: {m:?}");
+                    assert!(get("purpose").is_none_or(|p| p.left() >= m.right() && p.right() <= first.left()), "{scene} {width}: the header text overlaps");
+                }
+                assert!(scene != "main" || width < 900.0 || get("Members").is_some(), "{scene} {width}: no member button");
                 assert!(btns.windows(2).all(|w| w[0].1.left() < w[1].1.left()), "{scene} {width}: header buttons are not created left to right (Tab order): {btns:?}");
                 let title = get("title").expect("the title was drawn");
                 assert!(get("More actions").is_some(), "{scene} {width}: a public channel can be left, so the menu is always there");

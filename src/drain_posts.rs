@@ -178,6 +178,7 @@ impl App {
         // keep live posts that arrived while the list was loading, drop ones deleted while we were disconnected
         let held = reconcile(std::mem::take(&mut self.posts), &p);
         self.posts = merge_posts(p, held, self.post_cap, self.me.as_ref().map_or("", |m| m.id.as_str()));
+        self.more_history |= self.posts.len() >= self.post_cap; // the merge may have trimmed the oldest
         self.unread_posts_in();
         let me = self.my_id().to_string();
         let mine: Vec<String> = self.posts.iter().filter(|p| p.user_id == me && priority::is_burn(p)).map(|p| p.channel_id.clone()).take(1).collect();
