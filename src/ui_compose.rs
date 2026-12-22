@@ -228,6 +228,7 @@ impl App {
                     return; // asked first: the text stays in the box
                 }
                 let msg = std::mem::take(&mut self.draft);
+                self.forget_undo(0);
                 let files = std::mem::take(&mut self.attachments);
                 self.status.clear();
                 self.preview[0] = false;

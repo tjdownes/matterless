@@ -1135,7 +1135,7 @@ impl App {
         (self.comp_remote, self.comp_sent, self.comp_due) = (None, None, None);
         self.announce = Default::default();
         self.caps = Default::default();
-        (self.send.opts, self.send.in_flight, self.send.unsent) = Default::default(); // (`next_id` goes on counting)
+        (self.send.opts, self.send.kept, self.send.in_flight, self.send.unsent) = Default::default(); // (`next_id` goes on counting)
         self.burn = Default::default();
         (self.unburned, self.burn_files) = Default::default();
         self.typing_sent = (String::new(), -100.0);
@@ -1711,6 +1711,7 @@ impl App {
         self.thread_heights.clear(); // heights of the last thread are of no use (and must not pile up)
         let draft = self.thread_drafts.remove(&root).unwrap_or_default();
         self.preview[1] = false;
+        self.forget_undo(1);
         let attachments = self.thread_attach.remove(&root).unwrap_or_default();
         self.thread = Some(Thread { root: root.clone(), channel, posts: seed, draft, attachments, error: String::new(), cap: THREAD_CAP, cut: false, newest_missing: false });
         self.cmd(Cmd::Thread(root.clone(), THREAD_CAP));
@@ -1862,6 +1863,13 @@ impl App {
         }
     }
 
+    /// A box's undo history goes with its text (`b`: 0 the channel box, 1 the reply box): Cmd+Z must not bring it into another draft.
+    pub(crate) fn forget_undo(&self, b: usize) {
+        if let Some(id) = self.box_ids[b] {
+            self.ctx.data_mut(|d| d.remove::<egui::text_edit::TextEditState>(id));
+        }
+    }
+
     fn open_channel(&mut self, id: String) {
         self.reopen_conversation(&id);
         self.remember(None, Some(id.clone()));
@@ -1892,6 +1900,7 @@ impl App {
         self.attachments = self.attach_stash.remove(&id).unwrap_or_default();
         self.preview = [false; 2];
         self.draft = self.drafts.remove(&id).unwrap_or_default();
+        self.forget_undo(0);
         self.send.switch_box(&id); // its priority and burn-on-read come back with the text
         self.current = Some(id.clone());
         self.load_rights_for(&id);
