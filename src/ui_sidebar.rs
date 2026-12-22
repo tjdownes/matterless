@@ -93,7 +93,7 @@ impl App {
                         } else {
                             let folded = self.settings.fold_mask & bit != 0;
                             let mentions: i64 = list.iter().filter_map(|(_, c)| self.unread.get(&c.id)).map(|u| u.1).sum();
-                            let (r, t, plus, more) = categories::cat_header_plus(ui, title, folded, mentions, (title == "Direct messages").then_some(categories::DM_PLUS), !self.menus_blocked());
+                            let (r, t, plus, more) = categories::cat_header_plus(ui, title, folded, mentions, (title == "Direct messages").then_some(categories::DM_PLUS), !self.menus_blocked(), false);
                             acts.open_dm |= plus;
                             open_t = t;
                             if (self.demo_opens("catmenu") && title == "Direct messages") || (self.demo_opens("catmenu2") && title == "Channels") {

@@ -315,6 +315,46 @@ pub fn shift_category(cats: &mut [Category], i: usize, delta: i32) -> bool {
     true
 }
 
+/// Drop `channel` into category `to` so it lands at slot `at` of the rows drawn there (`shown`: per category, the channel ids as drawn). It
+/// leaves every other category, and `to` turns to manual order with the drawn order frozen (ids not drawn stay after). Direct messages keep
+/// no order on the server, so a drop there is only a move. Returns the indices of the categories that changed (empty: nothing to save).
+pub fn drop_channel(cats: &mut [Category], shown: &[Vec<String>], channel: &str, to: usize, at: usize) -> Vec<usize> {
+    let (Some(cat), Some(rows)) = (cats.get(to), shown.get(to)) else { return vec![] };
+    let from = rows.iter().position(|x| x == channel);
+    if cat.kind == Kind::Direct {
+        let id = cat.id.clone();
+        return if from.is_some() { vec![] } else { move_to(cats, channel, &id) };
+    }
+    let mut order: Vec<String> = rows.iter().filter(|x| *x != channel).cloned().collect();
+    let at = if from.is_some_and(|p| p < at) { at - 1 } else { at };
+    order.insert(at.min(order.len()), channel.to_string());
+    if (from.is_some() && order == *rows) || (from.is_none() && cat.ids.iter().any(|x| x == channel)) {
+        return vec![]; // dropped where it was (or back into the category that lists it while it is filtered out of the drawn rows)
+    }
+    let mut changed = vec![to];
+    for (i, c) in cats.iter_mut().enumerate() {
+        let before = c.ids.len();
+        c.ids.retain(|x| x != channel);
+        if i != to && c.ids.len() != before {
+            changed.push(i);
+        }
+    }
+    let rest: Vec<String> = cats[to].ids.iter().filter(|x| !rows.contains(x)).cloned().collect();
+    cats[to].ids = order.into_iter().chain(rest).collect();
+    cats[to].sort = Sort::Manual;
+    changed
+}
+
+/// Move category `i` to sit before the one at `slot` (`cats.len()` = last). False when that leaves it where it is.
+pub fn drop_category(cats: &mut [Category], i: usize, slot: usize) -> bool {
+    let t = if slot > i { slot - 1 } else { slot };
+    if i >= cats.len() || t >= cats.len() || t == i {
+        return false;
+    }
+    if t < i { cats[t..=i].rotate_right(1) } else { cats[i..=t].rotate_left(1) }
+    true
+}
+
 fn category_json(c: &Category, me: &str, team: &str, gone: &HashSet<String>) -> Value {
     let ids: Vec<&String> = c.ids.iter().filter(|i| !gone.contains(*i)).collect();
     json!({"id": c.id, "user_id": me, "team_id": team, "type": c.kind.wire(), "display_name": c.raw_name, "sorting": c.sort.wire(), "muted": c.muted, "collapsed": c.collapsed, "channel_ids": ids})
@@ -564,7 +604,25 @@ pub struct SideActs {
     pub plus: Option<crate::channels::Plus>,
 }
 
+/// What a sidebar drag carries (egui keeps it until the pointer is released or Escape is pressed).
+#[derive(Clone)]
+pub enum Dragged {
+    Chan { id: String, kind: String, label: String },
+    Cat { id: String, name: String },
+}
+
+/// Where a drag would drop: a slot among a category's drawn rows, or before a category (`cats.len()` = last).
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Target {
+    Rows { cat: usize, at: usize },
+    Before(usize),
+}
+
 pub enum CatAct {
+    /// A channel dropped into category `to` at slot `at` of its drawn rows.
+    DropChan { channel: String, to: String, at: usize },
+    /// A category dropped before `before` (None = last).
+    DropCat { id: String, before: Option<String> },
     Collapse(String),
     Sort(String, Sort),
     New,
@@ -778,6 +836,23 @@ impl App {
                 }
             }
             CatAct::MoveChan { channel, to } => self.cats_move(&channel, &to),
+            CatAct::DropChan { channel, to, at } => {
+                let (Some(kind), Some(t)) = (self.channels.iter().find(|c| c.id == channel).map(|c| c.kind.clone()), self.cat_index(&to)) else { return };
+                if safe_id(&channel).is_err() || !can_move_to(self.cats.list[t].kind, &kind) {
+                    return;
+                }
+                let shown: Vec<Vec<String>> = self.cat_rows().iter().map(|r| r.iter().map(|(_, c)| c.id.clone()).collect()).collect();
+                let changed = drop_channel(&mut self.cats.list, &shown, &channel, t, at);
+                self.cats_save(changed);
+            }
+            CatAct::DropCat { id, before } => {
+                let slot = before.map_or(Some(self.cats.list.len()), |b| self.cat_index(&b));
+                if let (Some(i), Some(slot)) = (self.cat_index(&id), slot)
+                    && drop_category(&mut self.cats.list, i, slot)
+                {
+                    self.cats_send(Pending::Order);
+                }
+            }
             CatAct::Shift { cat, channel, delta } => {
                 let Some(i) = self.cat_index(&cat) else { return };
                 let shown: Vec<String> = self.cat_rows().get(i).map(|r| r.iter().map(|(_, c)| c.id.clone()).collect()).unwrap_or_default();
@@ -903,14 +978,35 @@ impl App {
             ui.label(RichText::new("  No unread channels").size(12.0).color(pal().muted));
         }
         let names: Vec<(&str, &str, Kind)> = self.cats.list.iter().map(|c| (c.id.as_str(), c.name.as_str(), c.kind)).collect();
+        // a drag in progress (one plugin lookup per frame when there is none)
+        let drag = egui::DragAndDrop::payload::<Dragged>(ui.ctx());
+        let ptr = drag.as_ref().and_then(|_| ui.ctx().pointer_hover_pos()).filter(|p| ui.clip_rect().contains(*p)); // (rows scrolled out of view are not targets)
+        let mut hit: Option<(Target, f32)> = None; // where a drop would land, and the y of its insertion line (NaN: the end of the category being drawn)
+        if let Some(p) = ptr {
+            edge_scroll(ui, p);
+        }
         for (i, (cat, list)) in self.cats.list.iter().zip(&rows).enumerate() {
             if self.unread_only && list.is_empty() {
                 continue;
             }
             let title = if cat.muted { format!("{} (muted)", cat.name) } else { cat.name.clone() };
-            let (r, open_t, plus, more) = cat_header_plus(ui, &title, cat.collapsed, 0, (cat.kind == Kind::Direct).then_some(DM_PLUS), !self.menus_blocked());
+            let (r, open_t, plus, more) = cat_header_plus(ui, &title, cat.collapsed, 0, (cat.kind == Kind::Direct).then_some(DM_PLUS), !self.menus_blocked(), !self.menus_blocked());
             acts.open_dm |= plus;
             let run_id = r.id;
+            if !self.menus_blocked() {
+                r.dnd_set_drag_payload(Dragged::Cat { id: cat.id.clone(), name: cat.name.clone() });
+            }
+            if let (Some(p), Some(d)) = (ptr, &drag)
+                && r.rect.contains(p)
+            {
+                let upper = p.y < r.rect.center().y;
+                hit = match &**d {
+                    Dragged::Chan { kind, .. } if can_move_to(cat.kind, kind) => Some((Target::Rows { cat: i, at: 0 }, r.rect.bottom())),
+                    Dragged::Cat { .. } => Some((Target::Before(i + !upper as usize), if upper { r.rect.top() } else { f32::NAN })),
+                    Dragged::Chan { .. } => None,
+                };
+            }
+            let head_bottom = r.rect.bottom();
             if r.clicked() {
                 acts.cat = Some(CatAct::Collapse(cat.id.clone()));
             }
@@ -965,11 +1061,68 @@ impl App {
                 r.context_menu(&mut menu);
             }
             let current = self.current.as_deref();
-            fold_list(ui, run_id, open_t, list, |(_, c)| self.unread.contains_key(&c.id) || current == Some(&c.id), |(_, c)| &c.id, |ui, (label, c)| self.chan_row(ui, label, c, Some((cat.id.as_str(), names.as_slice())), acts));
+            fold_list(ui, run_id, open_t, list, |(_, c)| self.unread.contains_key(&c.id) || current == Some(&c.id), |(_, c)| &c.id, |ui, (label, c)| {
+                let top = ui.cursor().top();
+                self.chan_row(ui, label, c, Some((cat.id.as_str(), names.as_slice())), acts);
+                if let (Some(p), Some(d)) = (ptr, &drag)
+                    && p.y >= top
+                    && p.y < ui.cursor().top()
+                    && ui.max_rect().x_range().contains(p.x)
+                {
+                    let (upper, k) = (p.y < top + crate::sidebar::ROW_H / 2.0, list.iter().position(|(_, x)| x.id == c.id).unwrap_or(0));
+                    hit = match &**d {
+                        // the server keeps no order in Direct messages: the line stays under the title
+                        Dragged::Chan { kind, .. } if can_move_to(cat.kind, kind) && cat.kind == Kind::Direct => Some((Target::Rows { cat: i, at: 0 }, head_bottom)),
+                        Dragged::Chan { kind, .. } if can_move_to(cat.kind, kind) => Some((Target::Rows { cat: i, at: k + !upper as usize }, if upper { top } else { ui.cursor().top() - ui.spacing().item_spacing.y })),
+                        Dragged::Cat { .. } => Some((Target::Before(i + 1), f32::NAN)),
+                        Dragged::Chan { .. } => None,
+                    };
+                }
+            });
             if cat.kind == Kind::Channels && !cat.collapsed && !self.unread_only {
                 self.add_channels_row(ui, acts);
             }
+            if let Some((_, y)) = hit.as_mut()
+                && y.is_nan()
+            {
+                *y = ui.cursor().top();
+            }
         }
+        if let (Some(d), Some(p)) = (&drag, ptr) {
+            self.paint_drag(ui, d, p, hit, acts);
+        }
+    }
+}
+
+/// Scroll the list a little while a drag is held near its top or bottom edge.
+fn edge_scroll(ui: &egui::Ui, p: egui::Pos2) {
+    let clip = ui.clip_rect();
+    let d = if p.y < clip.top() + 24.0 { 8.0 } else if p.y > clip.bottom() - 24.0 { -8.0 } else { return };
+    ui.scroll_with_delta(vec2(0.0, d));
+    ui.ctx().request_repaint();
+}
+
+impl App {
+    /// While a drag is held: the insertion line at the drop target and the dragged name by the pointer; on release over a target, ask for the drop.
+    fn paint_drag(&self, ui: &egui::Ui, d: &Dragged, p: egui::Pos2, hit: Option<(Target, f32)>, acts: &mut SideActs) {
+        if let Some((t, y)) = hit {
+            if ui.input(|i| i.pointer.any_released()) {
+                let list = &self.cats.list;
+                acts.cat = match (t, d) {
+                    (Target::Rows { cat, at }, Dragged::Chan { id, .. }) => list.get(cat).map(|c| CatAct::DropChan { channel: id.clone(), to: c.id.clone(), at }),
+                    (Target::Before(s), Dragged::Cat { id, .. }) => Some(CatAct::DropCat { id: id.clone(), before: list.get(s).map(|c| c.id.clone()) }),
+                    _ => None,
+                };
+            } else if y.is_finite() {
+                ui.painter().hline(ui.max_rect().x_range(), y, Stroke::new(2.0, pal().accent));
+            }
+        }
+        let name = match d {
+            Dragged::Chan { label, .. } => label,
+            Dragged::Cat { name, .. } => name,
+        };
+        let layer = egui::LayerId::new(egui::Order::Tooltip, egui::Id::NULL.with("sidebar_drag"));
+        ui.ctx().layer_painter(layer).text(p + vec2(14.0, 10.0), Align2::LEFT_TOP, name, FontId::proportional(13.0), pal().text);
     }
 }
 
@@ -996,9 +1149,9 @@ pub fn fold_list<T>(ui: &mut egui::Ui, base: egui::Id, open_t: f32, rows: &[T], 
 pub const DM_PLUS: &str = "Create a direct message (Cmd+Shift+K)";
 
 /// A category title row, and how open the category is (0 folded, 1 open, between while it moves) for the rows below it, with an optional "+" button at the right (shown while the title is hovered); true when it was clicked. `plus` is its tooltip.
-pub fn cat_header_plus(ui: &mut egui::Ui, title: &str, collapsed: bool, mentions: i64, plus: Option<&str>, menu: bool) -> (egui::Response, f32, bool, Option<egui::Response>) {
+pub fn cat_header_plus(ui: &mut egui::Ui, title: &str, collapsed: bool, mentions: i64, plus: Option<&str>, menu: bool, drag: bool) -> (egui::Response, f32, bool, Option<egui::Response>) {
     ui.add_space(8.0);
-    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), if drag { Sense::click_and_drag() } else { Sense::click() });
     let c = rect.left_center() + vec2(18.0, 0.0);
     // the triangle turns between pointing right (folded) and down (open)
     let t = crate::motion::fade(ui.ctx(), resp.id.with("fold"), !collapsed, crate::motion::BASE);
@@ -1016,7 +1169,8 @@ pub fn cat_header_plus(ui: &mut egui::Ui, title: &str, collapsed: bool, mentions
     } else {
         format!("{title}, {}", if collapsed { "collapsed" } else { "expanded" })
     };
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label.clone()));
+    let drag_note = if drag { ", draggable: drag to reorder, or use the menu" } else { "" };
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{label}{drag_note}")));
     // both buttons show while the pointer is anywhere on the row (a button over the title takes the hover from `resp`, so `resp.hovered()`
     // alone would hide the "+" the moment the pointer reaches the "…"), or one has the focus, or the menu is open
     let hot = crate::sidebar::row_hot(ui, &resp) || ui.memory(|m| m.has_focus(resp.id.with("plus"))); // (the "+" keeps the "…" alive so Tab reaches it)
@@ -1076,7 +1230,7 @@ impl App {
             presence: person.and_then(|u| self.presence.get(u).copied()).unwrap_or(Presence::Offline),
         });
         let blocked = self.menus_blocked();
-        let (r, hot) = crate::sidebar::sidebar_row_hot(ui, label, g, self.current.as_deref() == Some(&c.id), n > 0, m, RowFlags { muted: self.fav.muted.contains(&c.id), draft: self.current.as_deref() != Some(c.id.as_str()) && self.drafts.get(&c.id).is_some_and(|d| !d.trim().is_empty()), art, more: !blocked });
+        let (r, hot) = crate::sidebar::sidebar_row_hot(ui, label, g, self.current.as_deref() == Some(&c.id), n > 0, m, RowFlags { muted: self.fav.muted.contains(&c.id), draft: self.current.as_deref() != Some(c.id.as_str()) && self.drafts.get(&c.id).is_some_and(|d| !d.trim().is_empty()), art, more: !blocked, drag: cat.is_some() && !blocked });
         if let Some(u) = person
             && ui.is_rect_visible(r.rect)
         {
@@ -1087,6 +1241,9 @@ impl App {
         }
         if r.clicked() {
             acts.pick = Some(c.id.clone());
+        }
+        if cat.is_some() && !blocked {
+            r.dnd_set_drag_payload(Dragged::Chan { id: c.id.clone(), kind: c.kind.clone(), label: label.to_string() });
         }
         if (self.demo_opens("rowmenu") && c.id == "c-design") || (self.demo_opens("dmmenu") && c.id == "d-ann") {
             egui::Popup::open_id(ui.ctx(), crate::sidebar::menu_id(r.id)); // (a screenshot scene)
@@ -1534,5 +1691,137 @@ mod tests {
         assert_eq!(name_error("chs", &cats, Some("chs"), &[]), None); // my own name is fine when renaming
         assert_eq!(name_error("Work", &cats, None, &[]), None);
         assert_eq!(name_error("work", &cats, None, &["Work".to_string()]), Some("A category with this name exists.")); // one still being created
+    }
+
+    #[test]
+    fn dropping_a_channel_puts_it_at_the_slot_in_manual_order() {
+        let mut cats = standard();
+        cats[1].ids = vec!["a".into(), "b".into(), "c".into(), "hid".into()];
+        cats[0].ids = vec!["z".into()];
+        let shown: Vec<Vec<String>> = vec![vec!["z".into()], ["a", "b", "c"].map(String::from).into(), vec![]];
+        let mut c = cats.clone();
+        assert_eq!(drop_channel(&mut c, &shown, "z", 1, 1), [1, 0]); // between a and b, from Favorites
+        assert_eq!((c[1].ids.clone(), c[1].sort, c[0].ids.clone()), (["a", "z", "b", "c", "hid"].map(String::from).into(), Sort::Manual, vec![]));
+        let mut c = cats.clone();
+        assert_eq!(drop_channel(&mut c, &shown, "a", 1, 3), [1]); // to the end: slot after c, earlier rows shift up
+        assert_eq!(c[1].ids, ["b", "c", "a", "hid"]); // the hidden id stays after the drawn ones
+        let mut c = cats.clone();
+        drop_channel(&mut c, &shown, "c", 1, 0); // first
+        assert_eq!(c[1].ids, ["c", "a", "b", "hid"]);
+    }
+
+    #[test]
+    fn dropping_a_channel_where_it_is_changes_nothing() {
+        let mut cats = standard();
+        cats[1].ids = vec!["a".into(), "b".into()];
+        let shown: Vec<Vec<String>> = vec![vec![], ["a", "b"].map(String::from).into(), vec![]];
+        for at in [0, 1] {
+            assert!(drop_channel(&mut cats, &shown, "a", 1, at).is_empty()); // before itself, and after itself
+        }
+        assert!(drop_channel(&mut cats, &shown, "b", 1, 2).is_empty());
+        assert_eq!(cats[1].sort, Sort::Alpha, "a no-op must not turn the sort to manual");
+        assert!(drop_channel(&mut cats, &shown, "a", 9, 0).is_empty()); // no such category
+    }
+
+    #[test]
+    fn dropping_into_an_empty_category_and_into_direct_messages() {
+        let mut cats = standard();
+        cats.push(cat("mine", Kind::Custom, Sort::Alpha, &[]));
+        cats[1].ids = vec!["a".into()];
+        cats[2].ids = vec!["d1".into()];
+        let shown: Vec<Vec<String>> = vec![vec![], vec!["a".into()], vec!["d1".into()], vec![]];
+        assert_eq!(drop_channel(&mut cats, &shown, "a", 3, 0), [3, 1]);
+        assert_eq!((cats[3].ids.clone(), cats[1].ids.is_empty()), (vec!["a".to_string()], true));
+        cats[0].ids = vec!["d2".into()];
+        let shown: Vec<Vec<String>> = vec![vec!["d2".into()], vec![], vec!["d1".into()], vec![]];
+        assert!(drop_channel(&mut cats, &shown, "d1", 2, 0).is_empty()); // already there: the server keeps no order
+        assert_eq!(drop_channel(&mut cats, &shown, "d2", 2, 0), [0, 2]); // out of Favorites: a plain move
+        assert_eq!(cats[2].sort, Sort::Recent);
+    }
+
+    #[test]
+    fn dropping_a_category_moves_it_before_the_slot() {
+        let ids = |c: &[Category]| c.iter().map(|c| c.id.clone()).collect::<Vec<_>>().join(",");
+        let mut cats = standard();
+        assert!(drop_category(&mut cats, 2, 0));
+        assert_eq!(ids(&cats), "dms,fav,chs");
+        assert!(drop_category(&mut cats, 0, 3)); // to the end
+        assert_eq!(ids(&cats), "fav,chs,dms");
+        assert!(!drop_category(&mut cats, 1, 1) && !drop_category(&mut cats, 1, 2)); // onto itself: before or after it
+        assert!(!drop_category(&mut cats, 5, 0) && !drop_category(&mut cats, 0, 9));
+        assert_eq!(ids(&cats), "fav,chs,dms");
+    }
+
+    #[test]
+    fn a_dropped_order_goes_out_whole() {
+        let mut cats = standard();
+        let full: Vec<String> = ["fav", "unknown", "chs", "dms"].map(String::from).into();
+        drop_category(&mut cats, 2, 0);
+        assert_eq!(order_ids(&cats, &full), ["dms", "unknown", "fav", "chs"]); // every id, the unknown one in its slot
+    }
+
+    #[test]
+    fn a_drop_saves_what_the_menu_saves_and_leaves_filtered_rows_in_place() {
+        let mut app = crate::App::new(egui::Context::default(), Default::default(), Some(crate::demo::Run::for_scene("main")));
+        let chan = |id: &str, kind: &str| -> crate::api::Channel { serde_json::from_value(json!({"id": id, "display_name": id, "name": id, "type": kind})).unwrap() };
+        app.channels = vec![chan("c1", "O"), chan("c2", "O"), chan("c3", "O"), chan("d1", "D")];
+        app.cats.list = vec![cat("fav", Kind::Favorites, Sort::Alpha, &[]), cat("mine", Kind::Custom, Sort::Alpha, &["c1", "c2", "c3"]), cat("chs", Kind::Channels, Sort::Alpha, &[])];
+        app.current = None;
+        app.unread_only = true;
+        app.unread.insert("c1".into(), (1, 0));
+        app.unread.insert("c3".into(), (1, 0)); // c2 is filtered out of the drawn rows
+        app.cats_apply(CatAct::DropChan { channel: "c3".into(), to: "mine".into(), at: 0 });
+        assert_eq!(app.cats.list[1].ids, ["c3", "c1", "c2"]);
+        assert_eq!(app.cats.list[1].sort, Sort::Manual);
+        assert!(app.cats.queue.contains(&Pending::Update("mine".into())) || app.cats.inflight, "saved through the same write the menu uses");
+        app.cats_apply(CatAct::DropChan { channel: "d1".into(), to: "chs".into(), at: 0 }); // a direct message may not go to Channels
+        assert!(!app.cats.list[2].ids.contains(&"d1".to_string()));
+        app.cats_apply(CatAct::DropCat { id: "mine".into(), before: Some("fav".into()) });
+        assert_eq!(app.cats.list[0].id, "mine");
+        app.cats_apply(CatAct::DropCat { id: "nope".into(), before: None });
+        assert_eq!(app.cats.list.len(), 3);
+    }
+
+    /// One frame at 1280x800 with these pointer events (the sidebar's header rects are read from `icons::SEEN`).
+    fn frame(app: &mut crate::App, ctx: &egui::Context, events: Vec<egui::Event>) -> Vec<(String, egui::Rect)> {
+        crate::icons::SEEN.with(|s| s.borrow_mut().clear());
+        static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+        let time = Some(START.get_or_init(std::time::Instant::now).elapsed().as_secs_f64());
+        let input = egui::RawInput { time, events, screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(1280.0, 800.0))), ..Default::default() };
+        ctx.run_ui(input, |ui| app.main_ui(ui)).textures_delta.clear();
+        crate::icons::SEEN.with(|s| s.borrow().clone())
+    }
+
+    #[test]
+    fn dragging_a_category_header_onto_another_reorders_and_escape_cancels() {
+        let ctx = egui::Context::default();
+        let mut app = crate::App::new(ctx.clone(), Default::default(), Some(crate::demo::Run::for_scene("main")));
+        for _ in 0..3 {
+            frame(&mut app, &ctx, vec![]);
+            app.demo_tick(&ctx);
+        }
+        app.settings.server_categories = true;
+        app.cats.list = vec![cat("fav", Kind::Favorites, Sort::Alpha, &[]), cat("mine", Kind::Custom, Sort::Alpha, &[]), cat("chs", Kind::Channels, Sort::Alpha, &[])]; // (Channels, long with the demo's channels, goes last: off screen)
+        let seen = frame(&mut app, &ctx, vec![]);
+        let rect = |seen: &[(String, egui::Rect)], n: &str| seen.iter().find(|(l, _)| l == n).map(|(_, r)| *r).unwrap_or_else(|| panic!("{n} not drawn"));
+        let (from, to) = (rect(&seen, "header mine").center(), rect(&seen, "header fav"));
+        let ptr = |p: egui::Pos2| egui::Event::PointerMoved(p);
+        let button = |p: egui::Pos2, pressed: bool| egui::Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+        let above = to.center_top() + vec2(0.0, 3.0);
+        frame(&mut app, &ctx, vec![ptr(from), button(from, true)]);
+        frame(&mut app, &ctx, vec![ptr(from + vec2(0.0, -12.0))]);
+        frame(&mut app, &ctx, vec![ptr(above)]);
+        assert!(egui::DragAndDrop::has_payload_of_type::<Dragged>(&ctx), "the drag started");
+        frame(&mut app, &ctx, vec![egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }]);
+        assert!(!egui::DragAndDrop::has_any_payload(&ctx), "Escape cancels");
+        frame(&mut app, &ctx, vec![button(above, false)]);
+        assert_eq!(app.cats.list[0].id, "fav", "nothing was dropped");
+        // again, and let go over the upper half of the first header
+        frame(&mut app, &ctx, vec![ptr(from), button(from, true)]);
+        frame(&mut app, &ctx, vec![ptr(from + vec2(0.0, -12.0))]);
+        frame(&mut app, &ctx, vec![ptr(above)]);
+        frame(&mut app, &ctx, vec![button(above, false)]);
+        assert_eq!(app.cats.list.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(), ["mine", "fav", "chs"]);
+        assert!(app.cats.queue.contains(&Pending::Order) || app.cats.inflight, "the same order write as Move category up");
     }
 }
