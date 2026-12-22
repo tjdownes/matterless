@@ -101,6 +101,9 @@ impl App {
             self.cmd(Cmd::Thread(root, cap));
             ui.ctx().request_repaint();
         }
+        if let Some((channel, root)) = fa.thread_typing.take() {
+            self.say_typing(channel, root);
+        }
         if let Some((channel, root, msg, files)) = fa.reply.take() {
             self.status.clear();
             if files.is_empty() && self.try_command(&channel, &root, &msg) {

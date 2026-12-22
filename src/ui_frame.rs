@@ -49,6 +49,8 @@ pub(crate) struct FrameActs {
     pub th_word: Option<Word>,
     pub th_id: Option<egui::Id>,
     pub th_focus: bool,
+    /// I typed in the reply box: (channel, thread root).
+    pub thread_typing: Option<(String, String)>,
     pub thread_pick: Option<(String, String)>,
     pub retry: Vec<u64>,
     /// The emoji button of a box was pressed (true: the thread box).

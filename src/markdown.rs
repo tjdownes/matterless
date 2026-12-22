@@ -51,7 +51,7 @@ pub fn is_plain(text: &str) -> bool {
 }
 
 /// Byte ranges of code blocks and inline code in `text`, in order.
-fn code_ranges(text: &str) -> Vec<Range<usize>> {
+pub(crate) fn code_ranges(text: &str) -> Vec<Range<usize>> {
     Parser::new_ext(text, opts())
         .into_offset_iter()
         .filter_map(|(ev, r)| matches!(ev, Event::Start(Tag::CodeBlock(_)) | Event::Code(_)).then_some(r))

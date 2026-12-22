@@ -33,6 +33,9 @@ impl App {
         fa.th_accept = self.comp_click.take_if(|c| c.0).map(|c| c.1);
         let follow_now = self.thread.as_ref().and_then(|t| self.threads.follow_label(&t.root));
         let chan_label = self.thread.as_ref().and_then(|th| self.channels.iter().find(|c| c.id == th.channel)).map(|c| format!("# {}", self.label(c))).unwrap_or_default();
+        let typing = self.typing_text(self.thread.as_ref().map(|t| t.root.as_str()));
+        // worked out here: inside the panel the thread is borrowed
+        let mass_on = self.thread.as_ref().is_some_and(|t| self.mass_applies(&t.channel, ""));
         if let Some(th) = self.thread.as_mut() {
             egui::Panel::right("thread").exact_size(380.0).resizable(false).frame(egui::Frame::new().fill(pal().panel)).show(ui, |ui| {
                 ui.multiply_opacity(motion::enter_with(ui.ctx(), egui::Id::NULL.with("m_thread"), motion::key(&th.root), motion::BASE, true));
@@ -57,6 +60,7 @@ impl App {
                     if !th.error.is_empty() {
                         ui.colored_label(pal().error, &th.error);
                     }
+                    crate::ui_compose::typing_row(ui, &typing);
                     let boxed = egui::Frame::new().fill(pal().ground).stroke(Stroke::new(1.0, pal().border)).corner_radius(10).inner_margin(Margin::same(12)).show(ui, |ui| {
                         let id = ui.make_persistent_id("thread_composer");
                         fa.th_id = Some(id);
@@ -81,6 +85,9 @@ impl App {
                         let (bar, gate) = (shown.bar, shown.gate);
                         if let Some(out) = shown.edit {
                             fa.th_focus = out.response.has_focus();
+                            if out.response.changed() && !th.draft.trim().is_empty() {
+                                fa.thread_typing = Some((th.channel.clone(), th.root.clone()));
+                            }
                             let selecting = out.cursor_range.is_some_and(|c| c.primary.index != c.secondary.index);
                             if !any_modal && !selecting && fa.th_focus {
                                 fa.th_word = out.cursor_range.map(|c| usize::from(c.primary.index)).and_then(|c| complete::token_at(&th.draft, c).map(|t| (t, c)));
@@ -96,13 +103,14 @@ impl App {
                         if bar.emoji {
                             fa.emoji_into = Some(true);
                         }
-                        if (bar.send || enter) && (!th.draft.trim().is_empty() || !th.attachments.is_empty()) {
+                        let confirmed = massmention::take_confirmed(&mut self.mass, &th.channel, &th.root);
+                        if (bar.send || enter || confirmed.is_some()) && (!th.draft.trim().is_empty() || !th.attachments.is_empty()) {
                             let files = !th.attachments.is_empty();
                             if files && gate != attach::Gate::Ready {
                                 fa.thread_note = Some(if gate == attach::Gate::Uploading { attach::STILL } else { attach::FAILED_FILE });
                             } else if files && self.cmdst.is_command(&th.draft) {
                                 fa.thread_note = Some("A command cannot carry files. Remove the attachments first.");
-                            } else {
+                            } else if !massmention::hold(&mut self.mass, mass_on && !self.cmdst.is_command(&th.draft), confirmed.as_deref(), &th.channel, &th.root, &th.draft) {
                                 self.preview[1] = false;
                                 fa.reply = Some((th.channel.clone(), th.root.clone(), std::mem::take(&mut th.draft), std::mem::take(&mut th.attachments)));
                             }

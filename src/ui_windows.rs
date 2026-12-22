@@ -25,6 +25,7 @@ impl App {
         }
         self.chan_confirm_ui(ui);
         self.team_confirm_ui(ui);
+        self.mass_ui(ui);
         self.show_picker(ui);
     }
 

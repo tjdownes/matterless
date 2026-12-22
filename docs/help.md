@@ -173,6 +173,8 @@ Supported, as in Mattermost: headings (`#`), **bold**, *italic*, ~~strikethrough
 
 `@name` of a person the app knows, and `@channel`, `@all` and `@here`, are drawn as links in a message; a mention of you is bold. Click a name to open the person's card. `~channel-name` of a channel you are in is a link that opens that channel (Mattermost writes channels with `~`; a `#` makes a hashtag there, so matterless inserts `~` too) (a channel you have not joined is left as plain text: browse channels to join it). Nothing inside code is changed.
 
+**Before notifying a whole channel.** If your server has the setting on, sending `@all`, `@channel` or `@here` (from the message box or a reply box) in a channel with more than 5 members asks first and says how many people it can notify. **Send** sends it; **Cancel** or Esc leaves the text in the box. Mentions inside code, slash commands, direct messages and edits of a sent message do not ask. You are asked even if your role may not notify the whole channel.
+
 Names and messages from other people can hide characters that change how text reads (a right-to-left override that makes `report-fdp.exe` look like `report-exe.pdf`, or invisible characters that make two different names look the same). matterless removes them before showing names, channel names and messages. The text of a message is shown with the marks that scripts need kept (Hebrew and Arabic direction marks, the Thai and Khmer zero-width space, Persian and Hindi joiners) and only the dangerous characters removed; the message itself is not changed, so editing or copying it gives the text as stored. In names every invisible character is removed, and a joiner stays only inside an emoji (families, flags). Private-use characters are not filtered.
 
 If a link shows an address but goes to another site (`[google.com](https://evil.example)`), matterless asks first: it shows what the link says and the site it really opens, and opens it only if you choose **Open anyway**. The same question can appear for a harmless link whose text happens to look like an address (a file name such as `notes.md`). Ordinary links open as before; only web links (`http`, `https`) ever open.
@@ -369,7 +371,7 @@ Each direct message in the sidebar has a dot in front of the person (on the corn
 
 ## Typing indicators
 
-Above the message box you see who is typing in the open channel ("alice is typing…"); it fades after a few seconds or when their message arrives. While you type, others see the same about you (the app tells the server at most every 4 seconds, and never for an empty box). Typing in a thread's reply box is not shown or sent yet.
+Above the message box you see who is typing in the open channel, and above the reply box of an open thread who is typing in that thread ("alice is typing…"); it fades after a few seconds or when their message arrives. While you type, others see the same about you (the app tells the server at most every 4 seconds, and never for an empty box). The reply box does the same for its thread; typing there does not show under the channel.
 
 ## Pinned and saved messages
 

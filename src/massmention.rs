@@ -1,0 +1,237 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 TJ Downes
+
+//! "Confirm before @all / @channel / @here in a big channel" (server setting `EnableConfirmNotificationsToChannel`, as the web app).
+//! The text stays in its box while asking; a confirmation only lets the box's own send path (and all its checks) run once more.
+//! shortcut: the `use_channel_mentions` permission is not read, so someone without it is asked too; read roles if that bothers anyone.
+
+use super::*;
+
+/// The web app asks when a channel has more members than this.
+const NOTIFY_ALL_MEMBERS: i64 = 5;
+
+/// A message held back until it is confirmed.
+pub struct Mass {
+    channel: String,
+    /// Thread root for a reply, "" for the channel box.
+    root: String,
+    msg: String,
+    word: &'static str,
+    /// Members of the channel (0: the server did not say); `None` until asked and answered.
+    members: Option<i64>,
+    asked: bool,
+    ok: bool,
+}
+
+impl Mass {
+    /// Is the question on screen (so the window is modal)?
+    pub fn open(&self) -> bool {
+        !self.ok
+    }
+}
+
+/// The first channel-wide mention in `text`, outside code (the web app's `(?:\B|\b_+)@(channel|all|here)(?!(\.|-|_)*[^\W_])`).
+pub fn find(text: &str) -> Option<&'static str> {
+    if !text.contains('@') {
+        return None;
+    }
+    let code = markdown::code_ranges(text);
+    text.match_indices('@').find_map(|(i, _)| {
+        if code.iter().any(|r| r.contains(&i)) || text[..i].trim_end_matches('_').ends_with(|c: char| c.is_ascii_alphanumeric()) {
+            return None;
+        }
+        let rest = &text[i + 1..];
+        ["channel", "all", "here"].into_iter().find(|w| {
+            rest.get(..w.len()).is_some_and(|s| s.eq_ignore_ascii_case(w)) && !rest[w.len()..].trim_start_matches(['.', '-', '_']).starts_with(|c: char| c.is_ascii_alphanumeric())
+        })
+    })
+}
+
+/// The confirmed text for this box, once (`None`: nothing was confirmed for it).
+pub fn take_confirmed(slot: &mut Option<Mass>, channel: &str, root: &str) -> Option<String> {
+    slot.take_if(|m| m.ok && m.channel == channel && m.root == root).map(|m| m.msg)
+}
+
+/// Must `msg` wait for a confirmation? If so it is remembered in `slot` (the caller keeps the text in its box).
+pub fn hold(slot: &mut Option<Mass>, on: bool, confirmed: Option<&str>, channel: &str, root: &str, msg: &str) -> bool {
+    if !on || confirmed == Some(msg) {
+        return false;
+    }
+    let Some(word) = find(msg) else { return false };
+    *slot = Some(Mass { channel: channel.into(), root: root.into(), msg: msg.into(), word, members: None, asked: false, ok: false });
+    true
+}
+
+impl App {
+    /// A channel's member count arrived: a small channel needs no question.
+    pub(crate) fn mass_members(&mut self, channel: &str, members: i64) {
+        if let Some(m) = self.mass.as_mut().filter(|m| m.channel == channel && m.members.is_none()) {
+            m.members = Some(members);
+            m.ok |= (1..=NOTIFY_ALL_MEMBERS).contains(&members);
+            self.ctx.request_repaint();
+        }
+    }
+
+    pub(crate) fn mass_ui(&mut self, ui: &mut egui::Ui) {
+        let Some(mut m) = self.mass.take() else { return };
+        // the box it came from is gone (another channel, the thread closed): forget it, the text is kept as a draft
+        let there = if m.root.is_empty() { self.current.as_ref() == Some(&m.channel) } else { self.thread.as_ref().is_some_and(|t| t.root == m.root) };
+        if !there {
+            return;
+        }
+        if m.ok {
+            self.mass = Some(m); // the box sends it on the next frame
+            return;
+        }
+        if !std::mem::replace(&mut m.asked, true) {
+            self.cmd(Cmd::MemberCount(m.channel.clone()));
+        }
+        let (mut go, mut cancel) = (false, false);
+        let title = format!("Notify everyone with @{}?", m.word);
+        let out = dialog::Dialog::new("confirm_mass", &title).keep_on_backdrop().actions().show(ui, |ui, dlg| {
+            dlg.body(ui, |ui, _| {
+                let who = match m.members {
+                    None => "Checking how many people are in this channel…".to_string(),
+                    Some(n) if n > 1 => format!("This message can notify up to {} people in this channel.", n - 1),
+                    Some(_) => "This message can notify everyone in this channel.".to_string(),
+                };
+                ui.label(kit::muted(&who));
+            });
+            dlg.footer(ui, |ui| {
+                go = kit::primary(ui, "Send", true);
+                cancel = kit::secondary(ui, "Cancel", true);
+            });
+        });
+        let cancel = cancel || out.close;
+        if (go || cancel)
+            && let Some(id) = self.box_ids[usize::from(!m.root.is_empty())]
+        {
+            ui.memory_mut(|mem| mem.request_focus(id));
+        }
+        if !cancel {
+            m.ok = go;
+            self.mass = Some(m);
+            ui.ctx().request_repaint();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn channel_wide_mentions_are_found_as_the_web_app_finds_them() {
+        for (text, want) in [("@all", "all"), ("hi @Channel.", "channel"), ("(@here)", "here"), ("_@all_", "all"), ("é@all", "all"), ("`x` @all-", "all"), ("> @here", "here"), ("@alll @all", "all")] {
+            assert_eq!(find(text), Some(want), "{text}");
+        }
+        for text in ["", "all", "a@all", "a_@all", "@alls", "@all.x", "@all_2", "@hereby", "@é", "`@all`", "```\n@channel\n```", "x\n\n    @here"] {
+            assert_eq!(find(text), None, "{text}");
+        }
+    }
+
+    #[test]
+    fn a_confirmation_counts_once_and_only_for_its_box_and_text() {
+        let mut slot = None;
+        assert!(!hold(&mut slot, false, None, "c", "", "@all"));
+        assert!(!hold(&mut slot, true, None, "c", "", "hello") && slot.is_none());
+        assert!(hold(&mut slot, true, None, "c", "", "@all"));
+        assert_eq!(take_confirmed(&mut slot, "c", ""), None, "not confirmed yet");
+        slot.as_mut().unwrap().ok = true;
+        assert_eq!(take_confirmed(&mut slot, "c", "root"), None);
+        let ok = take_confirmed(&mut slot, "c", "");
+        assert!(slot.is_none() && !hold(&mut slot, true, ok.as_deref(), "c", "", "@all"));
+        assert!(hold(&mut slot, true, ok.as_deref(), "c", "", "@all changed"), "another text asks again");
+    }
+}
+
+#[cfg(test)]
+mod app_tests {
+    use super::*;
+
+    /// A demo window with a thread open in the open channel, and a way to run frames with some input.
+    fn app() -> (egui::Context, App) {
+        let ctx = egui::Context::default();
+        let mut app = App::new(ctx.clone(), Default::default(), Some(demo::Run::for_scene("main")));
+        frame(&ctx, &mut app, vec![]);
+        app.caps.confirm_mentions = true;
+        (ctx, app)
+    }
+
+    fn frame(ctx: &egui::Context, app: &mut App, events: Vec<egui::Event>) {
+        let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 800.0))), events, ..Default::default() };
+        ctx.run_ui(input, |ui| app.main_ui(ui)).textures_delta.clear();
+    }
+
+    fn enter() -> Vec<egui::Event> {
+        vec![egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE }]
+    }
+
+    /// Press Enter in the channel box (0) or the reply box (1).
+    fn press(ctx: &egui::Context, app: &mut App, b: usize) {
+        let id = app.box_ids[b].unwrap();
+        ctx.memory_mut(|m| m.request_focus(id));
+        frame(ctx, app, vec![]);
+        frame(ctx, app, enter());
+    }
+
+    fn draft(app: &mut App, b: usize) -> &mut String {
+        if b == 0 { &mut app.draft } else { &mut app.thread.as_mut().unwrap().draft }
+    }
+
+    #[test]
+    fn channel_wide_mentions_ask_in_a_big_channel_and_send_once_confirmed() {
+        for b in [0, 1] {
+            let (ctx, mut app) = app();
+            let ch = app.current.clone().unwrap();
+            if b == 1 {
+                let root = app.posts[0].id.clone();
+                app.open_thread(root);
+                frame(&ctx, &mut app, vec![]);
+            }
+            *draft(&mut app, b) = "@all hello".into();
+            press(&ctx, &mut app, b);
+            assert!(app.mass.is_some() && app.any_modal(), "box {b}: asks");
+            assert_eq!(draft(&mut app, b), "@all hello", "box {b}: the text stays");
+            app.on_burn_info(ch.clone(), 6, None);
+            frame(&ctx, &mut app, vec![]);
+            assert!(app.mass.as_ref().is_some_and(massmention::Mass::open), "box {b}: more than five waits for me");
+            app.mass = None; // Cancel
+            frame(&ctx, &mut app, vec![]);
+            assert_eq!(draft(&mut app, b), "@all hello");
+            press(&ctx, &mut app, b);
+            app.on_burn_info(ch.clone(), 5, None); // small: goes without a question
+            frame(&ctx, &mut app, vec![]);
+            assert!(app.mass.is_none() && draft(&mut app, b).is_empty(), "box {b}: sent");
+            app.caps.confirm_mentions = false;
+            *draft(&mut app, b) = "@all again".into();
+            press(&ctx, &mut app, b);
+            assert!(app.mass.is_none() && draft(&mut app, b).is_empty(), "box {b}: setting off");
+        }
+    }
+
+    #[test]
+    fn a_question_is_dropped_when_its_box_goes_away() {
+        let (ctx, mut app) = app();
+        app.draft = "@here now".into();
+        press(&ctx, &mut app, 0);
+        assert!(app.mass.is_some());
+        app.current = Some("elsewhere".into());
+        frame(&ctx, &mut app, vec![]);
+        assert!(app.mass.is_none() && app.draft == "@here now");
+    }
+
+    #[test]
+    fn typing_in_a_thread_and_in_its_channel_are_kept_apart() {
+        let (ctx, mut app) = app();
+        let ch = app.current.clone().unwrap();
+        app.on_typing(ch.clone(), "u-ann".into(), std::time::Instant::now());
+        app.on_typing("root1".into(), "u-bob".into(), std::time::Instant::now());
+        frame(&ctx, &mut app, vec![]);
+        assert!(app.typing_text(Some(&ch)).ends_with("is typing…") && app.typing_text(Some("root1")).ends_with("is typing…"));
+        let reply: Post = serde_json::from_value(serde_json::json!({"id": "p9", "channel_id": ch, "root_id": "root1", "user_id": "u-bob", "message": "hi", "create_at": 1})).unwrap();
+        app.on_posted(reply, None);
+        assert!(app.typing_text(Some("root1")).is_empty(), "the reply ends it");
+        assert!(!app.typing_text(Some(&ch)).is_empty(), "the channel line stays");
+    }
+}
