@@ -7,6 +7,7 @@
 mod confirm;
 mod pages;
 mod perms;
+mod teams;
 mod users;
 
 use crate::api::Client;
@@ -17,6 +18,7 @@ pub use perms::Access;
 use serde_json::json;
 
 pub use confirm::{Answer, Confirm};
+pub use teams::{Ans as TeamsAns, Req as TeamsReq, fetch as fetch_teams};
 pub use users::{Ans as UsersAns, Req as UsersReq, fetch as fetch_users};
 
 const MENU_W: f32 = 210.0;
@@ -56,6 +58,8 @@ pub struct AdminState {
     confirm: Option<Confirm>,
     /// The Users page: one page of rows at most, dropped when the console closes.
     users: users::UsersState,
+    /// The Teams page: the same, dropped when the console closes.
+    teams: teams::TeamsState,
 }
 
 impl AdminState {
@@ -99,12 +103,19 @@ impl App {
         }
         if self.admin.open.is_none() {
             self.admin.users.reset();
+            self.admin.teams.reset();
         }
     }
 
     pub fn on_admin_users(&mut self, epoch: u64, seq: u64, r: Result<UsersAns, String>) {
         if epoch == self.admin.epoch {
             self.admin.users.apply(seq, r);
+        }
+    }
+
+    pub fn on_admin_teams(&mut self, epoch: u64, seq: u64, r: Result<TeamsAns, String>) {
+        if epoch == self.admin.epoch {
+            self.admin.teams.apply(seq, r);
         }
     }
 
@@ -128,6 +139,13 @@ impl App {
         self.open_admin();
         self.admin.open = Some("users");
         self.admin.users.demo();
+    }
+
+    /// Screenshot scene `adminteams`: the Teams page with fixture rows.
+    pub fn demo_admin_teams(&mut self) {
+        self.open_admin();
+        self.admin.open = Some("teams");
+        self.admin.teams.demo();
     }
 
     pub fn open_admin(&mut self) {
@@ -161,14 +179,16 @@ impl App {
             return;
         };
         let (mut at, mut fold) = (page.id, self.settings.admin_fold);
-        let (twelve, mut ask) = (self.settings.is_12h(&self.lang), None);
-        let users = &mut self.admin.users;
+        let (twelve, mut ask, mut ask_teams) = (self.settings.is_12h(&self.lang), None, None);
+        let (users, teams) = (&mut self.admin.users, &mut self.admin.teams);
         let (close, _) = settings::shell(ui, "admin", "Admin console", |ui, area| {
             settings::side_pane(ui, area, MENU_W, |ui| menu(ui, &visible, &mut at, &mut fold));
             let can_write = access.can_write(pages::find(at).unwrap_or(page));
             settings::page_pane(ui, area, MENU_W, ("admin_page", at), |ui| {
                 if at == "users" {
                     ask = users::view(ui, users, twelve);
+                } else if at == "teams" {
+                    ask_teams = teams::view(ui, teams, twelve);
                 } else {
                     page_view(ui, pages::find(at).unwrap_or(page), can_write);
                 }
@@ -178,9 +198,13 @@ impl App {
         if let Some((seq, req)) = ask {
             self.cmd(Cmd::AdminUsers { epoch: self.admin.epoch, seq, req });
         }
+        if let Some((seq, req)) = ask_teams {
+            self.cmd(Cmd::AdminTeams { epoch: self.admin.epoch, seq, req });
+        }
         if close {
             self.admin.confirm = None;
             self.admin.users.reset();
+            self.admin.teams.reset();
         }
         if fold != self.settings.admin_fold {
             self.settings.admin_fold = fold;
