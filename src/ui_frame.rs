@@ -95,8 +95,9 @@ impl App {
         if self.applied_theme != Some(self.settings.theme) {
             self.applied_theme = Some(self.settings.theme);
             ui.ctx().set_theme(self.settings.theme.preference()); // "system" is left to egui, which follows the OS while running
+            set_visuals(ui.ctx(), self.settings.theme);
         }
-        settings::set_light(ui.ctx().theme() == egui::Theme::Light);
+        settings::set_scheme(self.settings.theme, ui.ctx().theme() == egui::Theme::Light);
         settings::set_still(self.settings.still_images);
         motion::set_reduced(self.settings.reduce_motion);
         motion::apply_style(ui.ctx());

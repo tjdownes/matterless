@@ -83,7 +83,7 @@ pub fn contrast(a: Color32, b: Color32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::settings::{Palette, DARK, LIGHT};
+    use crate::settings::{Palette, Theme, DARK, LIGHT};
 
     #[test]
     fn contrast_math_matches_the_wcag_examples() {
@@ -134,11 +134,37 @@ mod tests {
     #[test]
     fn palettes_meet_wcag_aa() {
         let mut failed = vec![];
-        for (name, p) in [("dark", &DARK), ("light", &LIGHT)] {
+        for (name, p) in [("dark", &DARK), ("light", &LIGHT), ("preset light", Theme::Denim.scheme(true).main), ("indigo", Theme::Indigo.scheme(false).main)] {
             for (what, fg, bg, min) in pairs(p) {
                 let r = contrast(fg, bg);
                 if r < min {
                     failed.push(format!("{name}: {what} is {r:.2}:1, needs {min}:1"));
+                }
+            }
+        }
+        assert!(failed.is_empty(), "contrast below WCAG AA:\n{}", failed.join("\n"));
+    }
+
+    /// The sidebar and team rail of the presets: only what is drawn there (no text boxes, so no selection highlight).
+    #[test]
+    fn preset_sidebars_meet_wcag_aa() {
+        let mut failed = vec![];
+        for theme in [Theme::Denim, Theme::Sapphire, Theme::Quartz, Theme::Indigo] {
+            let p = theme.scheme(false).side;
+            let mut v = vec![("on_accent", p.on_accent, p.accent, 4.5), ("on_badge", p.on_badge, p.badge_bg, 4.5)];
+            for bg in [p.panel, p.rail, p.raised] {
+                v.extend([("text", p.text, bg, 4.5), ("muted", p.muted, bg, 4.5), ("faint", p.faint, bg, 4.5), ("accent", p.accent, bg, 3.0)]);
+            }
+            v.push(("error", p.error, p.panel, 4.5));
+            for bg in [p.panel, p.raised] {
+                // presence dots, also on the hovered or selected row
+                v.extend([("online", p.online, bg, 3.0), ("away", p.away, bg, 3.0), ("busy", p.busy, bg, 3.0)]);
+            }
+            v.extend([("badge on panel", p.badge_bg, p.panel, 3.0), ("badge on rail", p.badge_bg, p.rail, 3.0)]);
+            for (what, fg, bg, min) in v {
+                let r = contrast(fg, bg);
+                if r < min {
+                    failed.push(format!("{theme:?}: {what} on {bg:?} is {r:.2}:1, needs {min}:1"));
                 }
             }
         }

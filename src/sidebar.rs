@@ -121,7 +121,12 @@ pub(crate) fn sidebar_row_hot(ui: &mut egui::Ui, label: &str, glyph: Glyph, acti
             Glyph::Person(Presence::Offline) => drop(p.circle_stroke(c, 4.0, Stroke::new(1.5, pal().faint))),
         },
     }
-    let col = if active || (unread && (!muted || badge > 0)) { pal().text } else if muted { pal().faint } else { pal().muted };
+    let loud = unread && (!muted || badge > 0);
+    if loud {
+        // a bar, so unread does not rest on colour alone (on some themes the two text colours are nearly the same)
+        p.rect_filled(egui::Rect::from_center_size(rect.left_center() + vec2(1.5, 0.0), vec2(3.0, 16.0)), CornerRadius::same(2), pal().text);
+    }
+    let col = if active || loud { pal().text } else if muted { pal().faint } else { pal().muted };
     p.text(rect.left_center() + vec2(34.0, 0.0), Align2::LEFT_CENTER, label, FontId::proportional(14.0), col);
     let shift = if more { 24.0 * crate::motion::hover(ui.ctx(), "row_shift", resp.id, hot) } else { 0.0 }; // (bounded: only the hot row and the last three own state)
     let mut right = rect.right() - 10.0 - shift;
@@ -131,6 +136,10 @@ pub(crate) fn sidebar_row_hot(ui: &mut egui::Ui, label: &str, glyph: Glyph, acti
         p.rect_filled(pill, CornerRadius::same(9), pal().accent);
         p.galley(pill.center() - g.size() / 2.0, g, pal().on_accent);
         right = pill.left() - 6.0;
+    }
+    if muted {
+        icons::paint(&p, egui::Rect::from_center_size(egui::pos2(right - 7.0, rect.center().y), vec2(14.0, 14.0)), icons::Icon::BellOff, pal().faint);
+        right -= 20.0;
     }
     if draft {
         p.text(egui::pos2(right, rect.center().y), Align2::RIGHT_CENTER, "Draft", FontId::proportional(11.0), pal().faint); // an unsent message waits here
@@ -237,6 +246,24 @@ mod tests {
         assert_eq!(sidebar_initial("😀 bob"), 'B');
         assert_eq!(sidebar_initial("😀"), '😀');
         assert_eq!(sidebar_initial(""), '?');
+    }
+
+    #[test]
+    fn unread_and_muted_rows_differ_in_shape_not_only_colour() {
+        // (bars, shapes) painted by one row
+        let row = |unread, muted, badge| {
+            let mut out = egui::Context::default().run_ui(egui::RawInput::default(), |ui| {
+                sidebar_row(ui, "town", Glyph::Hash, false, unread, badge, RowFlags { muted, ..Default::default() });
+            });
+            out.textures_delta.clear();
+            let bars = out.shapes.iter().filter(|s| matches!(&s.shape, egui::Shape::Rect(r) if r.rect.size() == vec2(3.0, 16.0))).count();
+            (bars, out.shapes.len())
+        };
+        let (read, unread, muted) = (row(false, false, 0), row(true, false, 0), row(false, true, 0));
+        assert_eq!((read.0, unread.0, muted.0), (0, 1, 0));
+        assert_eq!(row(true, true, 0).0, 0); // muted and only unread: stays quiet
+        assert_eq!(row(true, true, 2).0, 1); // mentions in a muted channel still count
+        assert!(muted.1 > read.1, "a muted row has its bell-off mark");
     }
 
     #[test]

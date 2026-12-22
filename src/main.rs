@@ -167,11 +167,16 @@ fn font_definitions() -> egui::FontDefinitions {
 
 fn theme(ctx: &egui::Context) {
     ctx.set_fonts(font_definitions());
-    // both looks are installed once; which one is used follows `ctx.theme()` (see `main_ui`)
     ctx.options_mut(|o| o.zoom_with_keyboard = false); // Settings > Text size is the zoom
-    ctx.set_visuals_of(egui::Theme::Dark, settings::visuals(false));
-    ctx.set_visuals_of(egui::Theme::Light, settings::visuals(true));
+    set_visuals(ctx, settings::Theme::default());
     ctx.all_styles_mut(|s| s.url_in_tooltip = true); // hovering a link shows where it really goes
+}
+
+/// Installs both of egui's looks for a theme; which one is used follows `ctx.theme()` (see `main_ui`).
+fn set_visuals(ctx: &egui::Context, theme: settings::Theme) {
+    for (slot, light) in [(egui::Theme::Dark, false), (egui::Theme::Light, true)] {
+        ctx.set_visuals_of(slot, settings::visuals_of(theme.scheme(light).main, light));
+    }
 }
 
 /// How the drain loop's gate sees an event.

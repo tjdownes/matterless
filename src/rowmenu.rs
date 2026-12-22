@@ -339,14 +339,14 @@ impl App {
                 Item::AddMembers => ("Add members…", Some(RowAct::AddMembers(id.clone()))),
                 Item::Profile => ("View profile", dm_other(&c.name, self.my_id()).map(|u| RowAct::Profile(u.to_string()))),
                 Item::Close => {
-                    if ui.button(RichText::new("Close conversation").color(pal().error)).clicked() {
+                    if ui.button(RichText::new("Close conversation").color(ui.visuals().error_fg_color)).clicked() {
                         acts.row = Some(RowAct::Close(id.clone()));
                         ui.close();
                     }
                     continue;
                 }
                 Item::Leave => {
-                    if ui.button(RichText::new("Leave channel…").color(pal().error)).clicked() {
+                    if ui.button(RichText::new("Leave channel…").color(ui.visuals().error_fg_color)).clicked() {
                         acts.row = Some(RowAct::Leave { id: id.clone(), name: clean_name(label), private: c.kind == "P" });
                         ui.close();
                     }

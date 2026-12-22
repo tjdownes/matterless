@@ -13,6 +13,7 @@ use crate::{
     media::Rgba,
     proto::{Evt, Key},
 };
+use crate::settings::Theme;
 use eframe::egui;
 use serde_json::{Value, json};
 use std::path::PathBuf;
@@ -37,7 +38,7 @@ pub struct Shot {
     pub path: PathBuf,
     pub scene: &'static str,
     pub size: (f32, f32),
-    pub light: bool,
+    pub theme: crate::settings::Theme,
     pub hover: Option<(f32, f32)>,
     pub scale: f32,
 }
@@ -62,10 +63,13 @@ impl Shot {
                 (n(w)?, n(h)?)
             }
         };
-        let light = match get("MATTERLESS_THEME").as_deref() {
-            None | Some("dark") => false,
-            Some("light") => true,
-            Some(t) => return Err(format!("MATTERLESS_THEME is dark or light, not {t:?}")),
+        let theme = match get("MATTERLESS_THEME").as_deref() {
+            None => Theme::Dark,
+            Some(t) => [("dark", Theme::Dark), ("light", Theme::Light), ("denim", Theme::Denim), ("sapphire", Theme::Sapphire), ("quartz", Theme::Quartz), ("indigo", Theme::Indigo)]
+                .iter()
+                .find(|(n, _)| *n == t)
+                .map(|(_, v)| *v)
+                .ok_or_else(|| format!("MATTERLESS_THEME is dark, light, denim, sapphire, quartz or indigo, not {t:?}"))?,
         };
         let hover = match get("MATTERLESS_SCREENSHOT_HOVER") {
             None => None,
@@ -79,7 +83,7 @@ impl Shot {
             None => 1.0,
             Some(s) => s.trim().parse::<f32>().ok().filter(|v| (1.0..=3.0).contains(v)).ok_or("MATTERLESS_SCREENSHOT_SCALE: 1 to 3")?,
         };
-        Ok(Some(Shot { path, scene, size, light, hover, scale }))
+        Ok(Some(Shot { path, scene, size, theme, hover, scale }))
     }
 }
 
@@ -194,8 +198,8 @@ impl crate::App {
     pub(crate) fn demo_start(&mut self, tx: std::sync::mpsc::SyncSender<Evt>) {
         let Some(run) = self.demo.as_mut() else { return };
         let scene = run.scene();
-        if run.shot.as_ref().is_some_and(|s| s.light) {
-            self.settings.theme = crate::settings::Theme::Light;
+        if let Some(s) = &run.shot {
+            self.settings.theme = s.theme;
         }
         match scene {
             "login" => {}
@@ -619,10 +623,10 @@ mod tests {
         assert_eq!(Shot::parse(env(&[])), Ok(None));
         let p = [("MATTERLESS_SCREENSHOT", "/tmp/a.png")];
         let s = Shot::parse(env(&p)).unwrap().unwrap();
-        assert_eq!((s.scene, s.size, s.light, s.hover, s.scale), ("main", (1280.0, 800.0), false, None, 1.0));
+        assert_eq!((s.scene, s.size, s.theme, s.hover, s.scale), ("main", (1280.0, 800.0), Theme::Dark, None, 1.0));
         let all = [("MATTERLESS_SCREENSHOT", "/tmp/a.png"), ("MATTERLESS_SCREENSHOT_SCENE", "settings"), ("MATTERLESS_SCREENSHOT_SIZE", "900x600"), ("MATTERLESS_THEME", "light"), ("MATTERLESS_SCREENSHOT_HOVER", "30,70"), ("MATTERLESS_SCREENSHOT_SCALE", "2")];
         let s = Shot::parse(env(&all)).unwrap().unwrap();
-        assert_eq!((s.scene, s.size, s.light, s.hover, s.scale), ("settings", (900.0, 600.0), true, Some((30.0, 70.0)), 2.0));
+        assert_eq!((s.scene, s.size, s.theme, s.hover, s.scale), ("settings", (900.0, 600.0), Theme::Light, Some((30.0, 70.0)), 2.0));
         for bad in [("MATTERLESS_SCREENSHOT", "rel.png"), ("MATTERLESS_SCREENSHOT", "/tmp/a.jpg"), ("MATTERLESS_SCREENSHOT", "/tmp/png")] {
             assert!(Shot::parse(env(&[bad])).is_err(), "{bad:?}");
         }
