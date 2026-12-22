@@ -20,6 +20,7 @@ Status: wired = already honoured, now = implemented here, grey = shown greyed wi
 | Linked pictures (collapse_previews) | now, account (hidden instead of collapsed) |
 | Group unreads (show_unread_section) | now, account |
 | Send on Ctrl+Enter (send_on_ctrl_enter, 3 values) | now, account |
+| Join and leave messages (advanced_settings/join_leave) | now, account |
 | Desktop notify level, first name, @channel, mention words, replies | now, account notify_props (read already by `notify::Prefs`) |
 | Push, email | now, account; used by other devices only, labelled |
 | Teammate name display, time zone (bead mtl-vsd), collapsed threads, channel display, language, DM limit, sync drafts, unread scroll position, unread count on tab | grey |

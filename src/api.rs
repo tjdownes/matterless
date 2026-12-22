@@ -318,8 +318,9 @@ fn post_props<'de, D: serde::Deserializer<'de>>(d: D) -> Result<crate::priority:
 }
 
 impl Post {
+    /// A notice drawn as one line. An automatic reply is not one: it is a person's message.
     pub fn is_system(&self) -> bool {
-        self.kind.starts_with("system_")
+        self.kind.starts_with("system_") && self.kind != "system_auto_responder"
     }
 
     /// A join, leave, add or remove notice: the types the "join and leave messages" preference hides.

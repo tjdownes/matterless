@@ -43,7 +43,7 @@ pub(crate) fn apply_reply(posts: &mut [Post], counted: &mut HashSet<String>, rep
 /// notices are dropped, except the ones about me, as the web app does.
 pub(crate) fn channel_posts<'a>(posts: &'a [Post], hide_joins: Option<&str>) -> Vec<&'a Post> {
     let roots: HashSet<&str> = posts.iter().filter(|p| p.root_id.is_empty()).map(|p| p.id.as_str()).collect();
-    let notice = |p: &Post| !p.message.trim().is_empty() && hide_joins.is_none_or(|me| !p.is_join_leave() || p.props.about.iter().any(|u| u == me));
+    let notice = |p: &Post| !crate::text::blank(&p.message, crate::post_view::NOTICE_CHARS * 2) && hide_joins.is_none_or(|me| !p.is_join_leave() || p.props.about.iter().any(|u| u == me));
     posts.iter().filter(|p| if p.is_system() { notice(p) } else { p.root_id.is_empty() || !roots.contains(p.root_id.as_str()) }).collect()
 }
 
@@ -242,8 +242,34 @@ mod tests {
 
     #[test]
     fn a_notice_is_one_capped_line_without_hidden_characters() {
-        let text = crate::post_view::notice_text(&format!("a\nb\u{202e}c\u{7} {}", "x".repeat(20_000)));
+        let mut p = post("n", "", 1);
+        p.message = format!("a\nb\u{202e}c\u{7} {}", "x".repeat(20_000));
+        let text = crate::post_view::notice_text(&p);
         assert!(text.starts_with("a bc ") && text.chars().count() <= crate::post_view::NOTICE_CHARS + 1 && !text.chars().any(|c| c.is_control() || c == '\u{202e}'), "{text:?}");
+    }
+
+    #[test]
+    fn a_long_header_change_still_shows_the_new_header() {
+        let change = |old: &str, new: &str| -> String {
+            let p: Post = serde_json::from_value(serde_json::json!({"id": "h", "user_id": "u", "channel_id": "c", "message": "server text", "type": "system_header_change", "props": {"username": "ann", "old_header": old, "new_header": new}})).unwrap();
+            crate::post_view::notice_text(&p)
+        };
+        let text = change(&"o".repeat(5000), "fresh\n\u{202e}news");
+        assert!(text.starts_with("@ann updated the channel header from: ooo") && text.ends_with("to: fresh news") && text.len() < 200, "{text}");
+        assert_eq!(change("", "n"), "@ann updated the channel header to: n");
+        assert_eq!(change("o", ""), "@ann removed the channel header (was: o)");
+        assert_eq!(change("", ""), "server text");
+    }
+
+    #[test]
+    fn an_auto_reply_is_a_message_and_an_invisible_notice_is_not_listed() {
+        let mut reply = post("r", "root", 1);
+        reply.kind = "system_auto_responder".into();
+        let mut ghost = post("g", "", 2);
+        (ghost.kind, ghost.message) = ("system_generic".into(), "\u{200b}\u{2060} \u{feff}".into());
+        assert!(!reply.is_system());
+        let posts = [post("root", "", 0), reply, ghost];
+        assert_eq!(channel_posts(&posts, None).iter().map(|p| p.id.as_str()).collect::<Vec<_>>(), ["root"], "the auto reply lives in its thread, like any reply");
     }
 
     #[test]

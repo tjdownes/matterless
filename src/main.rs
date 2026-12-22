@@ -2382,6 +2382,16 @@ impl App {
         }
     }
 
+    /// Something new arrived in the open channel: mark it read, or, if I marked it unread, count it.
+    fn read_open_channel(&mut self, channel: &str) {
+        if self.unread_state.hold {
+            let e = self.unread.entry(channel.to_string()).or_default();
+            e.0 = e.0.saturating_add(1);
+        } else {
+            self.cmd(Cmd::Read(channel.to_string()));
+        }
+    }
+
     /// A new post arrived live (or as the echo of our own send). `channel_type` is only known for live posts.
     fn on_posted(&mut self, p: Post, channel_type: Option<String>) {
         if p.user_id == self.my_id() && priority::is_burn(&p) {
@@ -2405,7 +2415,10 @@ impl App {
             return;
         };
         if p.is_system() {
-            // a notice, not a message: shown in the open channel, but never unread, announced or notified
+            // a notice, not a message: shown in the open channel, never announced or notified
+            if !p.is_join_leave() && self.current.as_deref() == Some(&p.channel_id) {
+                self.read_open_channel(&p.channel_id); // the server counts these as unread (join and leave notices it does not)
+            }
             if self.current.as_deref() == Some(&p.channel_id) && !self.posts.iter().any(|x| x.id == p.id) {
                 let at = self.posts.partition_point(|x| x.create_at <= p.create_at);
                 self.posts.insert(at, p);
@@ -2438,12 +2451,7 @@ impl App {
         }
         if self.current.as_deref() == Some(&p.channel_id) {
             if !mine {
-                if self.unread_state.hold {
-                    let e = self.unread.entry(p.channel_id.clone()).or_default(); // marked unread by me: it stays unread, and grows
-                    e.0 = e.0.saturating_add(1);
-                } else {
-                    self.cmd(Cmd::Read(p.channel_id.clone()));
-                }
+                self.read_open_channel(&p.channel_id);
             }
             let hidden_in_thread = !p.root_id.is_empty() && self.posts.iter().any(|x| x.id == p.root_id);
             if !hidden_in_thread && !self.posts.iter().any(|x| x.id == p.id) {
@@ -3294,10 +3302,17 @@ mod tests {
         let (held, unread) = (app.posts.len(), app.unread.clone());
         assert_eq!(app.current.as_deref(), Some(demo::MAIN));
         let notice: Post = serde_json::from_value(serde_json::json!({"id": "sys1", "user_id": "u9", "channel_id": demo::MAIN, "message": "ann left the channel.", "type": "system_leave_channel", "create_at": i64::MAX})).unwrap();
+        let (tx, sent) = std::sync::mpsc::channel();
+        app.tx = tx;
+        let reads = || sent.try_iter().filter(|c| matches!(c, Cmd::Read(ch) if ch == demo::MAIN)).count();
         app.on_posted(notice.clone(), None);
-        app.on_posted(notice, None);
+        app.on_posted(notice.clone(), None);
         assert_eq!((app.posts.len(), app.posts.last().map(|p| p.id.as_str())), (held + 1, Some("sys1")), "shown once");
-        assert_eq!(app.unread, unread);
+        assert_eq!((app.unread.clone(), reads()), (unread, 0), "the server does not count a leave notice");
+        let mut header = notice;
+        (header.id, header.kind) = ("sys2".into(), "system_header_change".into());
+        app.on_posted(header, None);
+        assert_eq!(reads(), 1, "a header change counts on the server, so the open channel is marked read");
     }
 
     /// Every text of a demo frame `secs` into the run, with the pointer where given.

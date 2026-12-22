@@ -287,6 +287,14 @@ pub fn day_label(day: chrono::NaiveDate, today: chrono::NaiveDate) -> String {
     }
 }
 
+/// How long until the date changes in `now`'s time zone (a day with a clock change is not 24 hours long). An hour when the next midnight
+/// does not exist there (some zones jump over it), after which it is asked again.
+pub fn until_midnight<T: chrono::TimeZone>(now: &chrono::DateTime<T>) -> std::time::Duration {
+    let next = now.date_naive().succ_opt().and_then(|d| d.and_hms_opt(0, 0, 0)).and_then(|t| t.and_local_timezone(now.timezone()).earliest());
+    let left = next.and_then(|n| n.signed_duration_since(now.clone()).to_std().ok());
+    left.map_or(std::time::Duration::from_secs(3600), |d| d + std::time::Duration::from_secs(1))
+}
+
 /// "Saturday, December 19, 2026 3:05 PM", for the hover text of a time.
 pub fn full_date<T: chrono::TimeZone>(t: &chrono::DateTime<T>, twelve: bool) -> String
 where
@@ -792,6 +800,14 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn the_wait_for_midnight_follows_the_clock_change() {
+        use chrono::TimeZone;
+        // the day Paris puts its clocks back is 25 hours long
+        let now = chrono_tz::Europe::Paris.with_ymd_and_hms(2026, 10, 25, 0, 30, 0).unwrap();
+        assert_eq!(until_midnight(&now).as_secs(), 24 * 3600 + 1800 + 1);
+    }
 
     #[test]
     fn day_labels_and_full_dates() {

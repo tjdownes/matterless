@@ -218,13 +218,18 @@ pub struct PostProps {
     pub expire_at: i64,
     pub read_ms: i64,
     pub about: Vec<String>,
+    /// The old and new value of a header or purpose change.
+    pub old: String,
+    pub new: String,
 }
 
 impl PostProps {
     pub fn from_json(props: &Value) -> PostProps {
         let username = |s: &&str| !s.is_empty() && s.len() <= 64 && s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'));
         let about = ["username", "addedUsername", "removedUsername"].iter().filter_map(|k| props[*k].as_str()).filter(username).map(String::from).collect();
-        PostProps { expire_at: clamp_ms(props["expire_at"].as_i64().unwrap_or(0)), read_ms: props["read_duration"].as_i64().unwrap_or(0).clamp(0, MAX_READ_MS), about }
+        let text = |a: &str, b: &str| props[a].as_str().or_else(|| props[b].as_str()).unwrap_or("").chars().take(600).collect();
+        let (old, new) = (text("old_header", "old_purpose"), text("new_header", "new_purpose"));
+        PostProps { old, new, expire_at: clamp_ms(props["expire_at"].as_i64().unwrap_or(0)), read_ms: props["read_duration"].as_i64().unwrap_or(0).clamp(0, MAX_READ_MS), about }
     }
 }
 

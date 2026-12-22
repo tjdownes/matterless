@@ -395,16 +395,28 @@ fn file_menu(ui: &mut egui::Ui, f: &FileInfo, action: &mut PostAction) {
 pub(crate) const NOTICE_CHARS: usize = 300;
 
 /// A system notice as one line of plain text: the server's words are trusted no more than anyone's (cleaned, capped, no links or markdown).
-pub(crate) fn notice_text(message: &str) -> String {
-    let flat: String = message.chars().take(NOTICE_CHARS * 2).map(|c| if c.is_whitespace() { ' ' } else { c }).collect();
-    clean_to(&flat, NOTICE_CHARS)
+/// A header or purpose change is put together from its parts, each cut on its own, so a long old value cannot push the new one out.
+pub(crate) fn notice_text(p: &Post) -> String {
+    let flat = |s: &str, max| clean_to(&s.chars().take(max * 2).map(|c| if c.is_whitespace() { ' ' } else { c }).collect::<String>(), max);
+    let what = match p.kind.as_str() {
+        "system_header_change" => "header",
+        "system_purpose_change" => "purpose",
+        _ => return flat(&p.message, NOTICE_CHARS),
+    };
+    let (old, new) = (flat(&p.props.old, 80), flat(&p.props.new, 150));
+    match (p.props.about.first(), old.trim().is_empty(), new.trim().is_empty()) {
+        (Some(who), false, false) => format!("@{who} updated the channel {what} from: {old} to: {new}"),
+        (Some(who), true, false) => format!("@{who} updated the channel {what} to: {new}"),
+        (Some(who), false, true) => format!("@{who} removed the channel {what} (was: {old})"),
+        _ => flat(&p.message, NOTICE_CHARS),
+    }
 }
 
 /// A system notice (joined, left, header changed...): a muted line with its time, no avatar, no actions.
 pub(crate) fn draw_notice(ui: &mut egui::Ui, p: &Post, v: &PostView) {
     let row = ui.horizontal_top(|ui| {
         time_label(ui, when(p.create_at), v.twelve, 10.0, Some(48.0));
-        ui.add(egui::Label::new(RichText::new(notice_text(&p.message)).color(pal().muted)).wrap());
+        ui.add(egui::Label::new(RichText::new(notice_text(p)).color(pal().muted)).wrap());
     });
     if v.reveal.is_some_and(|(a, b)| p.id == a || p.id == b) {
         ui.painter().rect_filled(row.response.rect.expand2(vec2(8.0, 3.0)), CornerRadius::same(6), pal().accent.gamma_multiply(0.16));

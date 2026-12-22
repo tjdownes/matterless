@@ -138,7 +138,7 @@ impl App {
             let now = chrono::Local::now();
             // "Today" and "Yesterday" change at midnight, also in a window nobody touches
             if !shown.is_empty() {
-                ui.ctx().request_repaint_after(std::time::Duration::from_secs(u64::from(86_401u32.saturating_sub(chrono::Timelike::num_seconds_from_midnight(&now)))));
+                ui.ctx().request_repaint_after(settings::until_midnight(&now));
             }
             let line_at = line.and_then(|l| unread::line_index(&shown, &me_line, l.boundary, l.mine));
             let line_id = line_at.map(|n| shown[n].id.clone());
