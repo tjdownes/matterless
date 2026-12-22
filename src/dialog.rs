@@ -189,6 +189,11 @@ impl<'a> Dialog<'a> {
     }
 }
 
+/// Forget a pending "Discard changes?" of the dialog `id`, for one that was closed by code instead of by an answer.
+pub fn forget_discard(ctx: &egui::Context, id: &str) {
+    ctx.data_mut(|d| d.remove::<bool>(egui::Id::NULL.with(("discard-ask", id))));
+}
+
 /// True on the first frame of an opening of the dialog `id` (a frame passed without it being drawn, or it was never drawn).
 fn opening(ctx: &egui::Context, id: &str) -> bool {
     let pass = ctx.cumulative_pass_nr();
