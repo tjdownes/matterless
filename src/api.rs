@@ -176,6 +176,20 @@ pub struct Me {
     /// When the account was deactivated (milliseconds), 0 while it is active.
     #[serde(default)]
     pub delete_at: i64,
+    /// Their time zone (automatic, else manual); only a name the zone database knows is kept.
+    #[serde(default, deserialize_with = "zone")]
+    pub timezone: Option<chrono_tz::Tz>,
+    /// A system administrator (from `roles`).
+    #[serde(default, rename = "roles", deserialize_with = "admin")]
+    pub admin: bool,
+}
+
+fn zone<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<chrono_tz::Tz>, D::Error> {
+    Ok(crate::profile::zone_of(&Value::deserialize(d)?))
+}
+
+fn admin<'de, D: serde::Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
+    Ok(Value::deserialize(d)?.as_str().is_some_and(|r| r.split_whitespace().any(|x| x == "system_admin")))
 }
 
 /// Longest profile text kept from the server (characters); the windows cut further.
@@ -1154,6 +1168,11 @@ impl Client {
     }
 
     /// One user's full profile (what the server's privacy settings allow me to see).
+    /// When they were last active (milliseconds; 0 when the server does not say).
+    pub fn last_activity(&self, id: &str) -> R<i64> {
+        Ok(self.call("GET", &format!("/users/{}/status", safe_id(id)?), None)?["last_activity_at"].as_i64().unwrap_or(0))
+    }
+
     pub fn user(&self, id: &str) -> R<Me> {
         Ok(serde_json::from_value(self.call("GET", &format!("/users/{}", safe_id(id)?), None)?)?)
     }

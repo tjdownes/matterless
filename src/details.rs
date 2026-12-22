@@ -346,8 +346,10 @@ impl App {
         let verb = if add { "add" } else { "remove" };
         let who = clean_name(&user.username);
         let Some(d) = self.details.as_mut().filter(|d| d.id == channel && d.win == win) else {
-            if let Some(e) = error {
-                self.status = clean_to(&format!("Could not {verb} {who}: {e}"), 240);
+            match error {
+                Some(e) => self.status = clean_to(&format!("Could not {verb} {who}: {e}"), 240),
+                None if add => self.status = format!("Added {who}."),
+                None => {}
             }
             return;
         };

@@ -27,6 +27,34 @@ struct Details {
     nickname: String,
     position: String,
     email: String,
+    zone: Option<chrono_tz::Tz>,
+    admin: bool,
+}
+
+/// The time zone in a user's `timezone` object (automatic, else manual). The name comes from the server, so it is capped and must be one the
+/// zone database knows: anything else is no zone.
+pub fn zone_of(v: &Value) -> Option<chrono_tz::Tz> {
+    let auto = matches!(v["useAutomaticTimezone"].as_str(), Some("true")) || v["useAutomaticTimezone"] == true;
+    let (first, second) = if auto { ("automaticTimezone", "manualTimezone") } else { ("manualTimezone", "automaticTimezone") };
+    [first, second].iter().filter_map(|k| v[k].as_str()).filter(|n| n.len() <= 64).find_map(|n| n.parse().ok())
+}
+
+/// Their clock, "3:04 PM CET" or "15:04 CET".
+fn local_time(zone: chrono_tz::Tz, now: chrono::DateTime<chrono::Utc>, h12: bool) -> String {
+    now.with_timezone(&zone).format(if h12 { "%-I:%M %p %Z" } else { "%H:%M %Z" }).to_string()
+}
+
+/// "3 hours ago" for someone who is not active now (the server gives 0 when it does not know).
+fn last_online(p: Option<Presence>, seen_ms: i64, now_s: i64) -> Option<String> {
+    (matches!(p, Some(Presence::Offline | Presence::Away)) && seen_ms > 0).then(|| crate::update::age(seen_ms / 1000, now_s))
+}
+
+/// The channels a person can be added to, as (id, label): open and private ones that are not archived, by name, at most `max`.
+fn addable(channels: &[Channel], max: usize) -> Vec<(String, String)> {
+    let mut v: Vec<_> = channels.iter().filter(|c| matches!(c.kind.as_str(), "O" | "P") && c.delete_at == 0 && safe_id(&c.id).is_ok()).map(|c| (c.id.clone(), clean_name(if c.display_name.is_empty() { &c.name } else { &c.display_name }).to_string())).collect();
+    v.sort_by_cached_key(|(_, l)| l.to_lowercase());
+    v.truncate(max);
+    v
 }
 
 fn details(u: &Me) -> Details {
@@ -34,7 +62,7 @@ fn details(u: &Me) -> Details {
     let full = field(&format!("{} {}", field(&u.first_name, NAME_MAX), field(&u.last_name, NAME_MAX)), 2 * NAME_MAX + 1);
     let nick = field(&u.nickname, NAME_MAX);
     let title = [full, nick.clone(), username.clone()].into_iter().find(|s| !s.is_empty()).unwrap_or_default();
-    Details { nickname: if nick == title { String::new() } else { nick }, title, username, position: field(&u.position, POSITION_MAX), email: field(&u.email, 128) }
+    Details { nickname: if nick == title { String::new() } else { nick }, title, username, position: field(&u.position, POSITION_MAX), email: field(&u.email, 128), zone: u.timezone, admin: u.admin }
 }
 
 /// A username that is safe to put after "@" in a message or on the clipboard (what the server allows: letters, digits, `.`, `-`, `_`).
@@ -78,6 +106,10 @@ struct Card {
     /// "Message" was clicked and the direct channel is being opened.
     opening: bool,
     error: String,
+    /// When they were last active (ms), 0 until known.
+    seen: i64,
+    /// The channel list for "Add to channel" is open.
+    picking: bool,
 }
 
 /// My own profile window: the text boxes, and whether a save is on its way.
@@ -110,9 +142,10 @@ impl App {
         if id == self.my_id() {
             return self.open_my_profile();
         }
-        self.profile.card = Some(Card { id: id.clone(), shown: None, opening: false, error: String::new() });
+        self.profile.card = Some(Card { id: id.clone(), shown: None, opening: false, error: String::new(), seen: 0, picking: false });
         self.want_avatars.borrow_mut().push(id.clone());
         self.cmd(Cmd::Profile(id.clone()));
+        self.cmd(Cmd::ProfileSeen(id.clone()));
         self.cmd(Cmd::Statuses(vec![id])); // fresh presence (the poll only covers my direct-message partners)
     }
 
@@ -140,6 +173,12 @@ impl App {
                 Ok(_) => Err("The server answered for someone else.".to_string()),
                 Err(e) => Err(clean_to(&e, 200)),
             });
+        }
+    }
+
+    pub fn on_profile_seen(&mut self, id: String, at: i64) {
+        if let Some(c) = self.profile.card.as_mut().filter(|c| c.id == id) {
+            c.seen = at;
         }
     }
 
@@ -205,7 +244,9 @@ impl App {
         let known = self.names.get(&card.id).map(|n| clean_name(n));
         let presence = self.presence.get(&card.id).copied();
         let custom = self.custom_of(&card.id).map(custom_status::line).filter(|l| !l.is_empty());
-        let (mut message, mut mention, mut copy) = (false, false, false);
+        let (mut message, mut mention, mut copy, mut pick_toggle, mut add_to) = (false, false, false, false, None);
+        let channels = if card.picking { addable(&self.channels, 50) } else { vec![] };
+        let h12 = self.settings.is_12h(&self.lang);
         let d = card.shown.as_ref().and_then(|r| r.as_ref().ok());
         let name = d.map(|d| d.username.clone()).or(known).unwrap_or_default();
         let title = d.map_or_else(|| format!("@{name}"), |d| d.title.clone());
@@ -234,7 +275,25 @@ impl App {
                         Self::row(ui, "Nickname", &d.nickname);
                         Self::row(ui, "Position", &d.position);
                         Self::row(ui, "Email", &d.email);
+                        Self::row(ui, "Role", if d.admin { "System admin" } else { "" });
+                        if let Some(z) = d.zone {
+                            Self::row(ui, "Local time", &local_time(z, chrono::Utc::now(), h12));
+                            ui.ctx().request_repaint_after(std::time::Duration::from_secs(30)); // the minute moves on while the card is open
+                        }
                     }
+                }
+                Self::row(ui, "Last online", &last_online(presence, card.seen, chrono::Utc::now().timestamp()).unwrap_or_default());
+                if card.picking {
+                    egui::ScrollArea::vertical().max_height(150.0).show(ui, |ui| {
+                        for (cid, label) in &channels {
+                            if ui.button(label).clicked() {
+                                add_to = Some(cid.clone());
+                            }
+                        }
+                        if channels.is_empty() {
+                            ui.label(crate::kit::muted("No channels."));
+                        }
+                    });
                 }
                 if !card.error.is_empty() {
                     crate::kit::banner(ui, crate::kit::Tone::Error, &format!("Could not open the conversation: {}", card.error));
@@ -244,6 +303,7 @@ impl App {
                 message = crate::kit::primary(ui, "Message", !card.opening);
                 mention = crate::kit::secondary(ui, "Mention", can_mention);
                 copy = crate::kit::secondary(ui, "Copy @username", can_mention);
+                pick_toggle = crate::kit::secondary_tip(ui, "Add to channel", true, "Add them to one of your channels (the server decides if you may)");
             });
         });
         let username = card.shown.as_ref().and_then(|r| r.as_ref().ok()).map(|d| d.username.clone()).filter(|u| mentionable(u));
@@ -257,6 +317,14 @@ impl App {
                 self.draft = with_mention(&self.draft, u);
                 keep = false;
             }
+        }
+        if pick_toggle {
+            card.picking = !card.picking;
+        }
+        if let Some(ch) = add_to {
+            let user = Me { id: id.clone(), username: username.clone().unwrap_or_default(), ..Default::default() };
+            self.cmd(Cmd::AddMember { channel: ch, win: u64::MAX, user }); // no details window has that number: the answer goes to the status line
+            keep = false;
         }
         if message && !card.opening {
             card.opening = true;
@@ -318,7 +386,7 @@ mod tests {
     use super::*;
 
     fn user(first: &str, last: &str, nick: &str, pos: &str, email: &str) -> Me {
-        Me { id: "u".into(), username: "jdoe".into(), first_name: first.into(), last_name: last.into(), nickname: nick.into(), position: pos.into(), email: email.into(), notify_props: None, custom_status: None, delete_at: 0 }
+        Me { id: "u".into(), username: "jdoe".into(), first_name: first.into(), last_name: last.into(), nickname: nick.into(), position: pos.into(), email: email.into(), notify_props: None, custom_status: None, delete_at: 0, timezone: None, admin: false }
     }
 
     #[test]
@@ -335,7 +403,7 @@ mod tests {
     fn missing_fields_are_empty_and_the_nickname_is_not_repeated() {
         let d = details(&user("", "", "JD", "", ""));
         assert_eq!((d.nickname.as_str(), d.position.as_str(), d.email.as_str()), ("", "", ""));
-        assert_eq!(details(&user("Jane", "Doe", "JD", "Boss", "j@x.org")), Details { title: "Jane Doe".into(), username: "jdoe".into(), nickname: "JD".into(), position: "Boss".into(), email: "j@x.org".into() });
+        assert_eq!(details(&user("Jane", "Doe", "JD", "Boss", "j@x.org")), Details { title: "Jane Doe".into(), username: "jdoe".into(), nickname: "JD".into(), position: "Boss".into(), email: "j@x.org".into(), zone: None, admin: false });
     }
 
     #[test]
@@ -375,5 +443,57 @@ mod tests {
         assert_eq!(patch_body(&me, "Ja\u{0}ne", "Doe", "JD", "Boss"), None);
         let long = patch_body(&me, &"x".repeat(300), "Doe", "JD", "Boss").unwrap();
         assert_eq!(long["first_name"].as_str().unwrap().chars().count(), NAME_MAX);
+    }
+
+    #[test]
+    fn the_zone_is_checked_and_automatic_wins_when_on() {
+        use serde_json::json;
+        let paris = Some(chrono_tz::Europe::Paris);
+        assert_eq!(zone_of(&json!({"useAutomaticTimezone": "true", "automaticTimezone": "Europe/Paris", "manualTimezone": "Asia/Tokyo"})), paris);
+        assert_eq!(zone_of(&json!({"useAutomaticTimezone": "false", "automaticTimezone": "Asia/Tokyo", "manualTimezone": "Europe/Paris"})), paris);
+        assert_eq!(zone_of(&json!({"useAutomaticTimezone": "true", "automaticTimezone": "", "manualTimezone": "Europe/Paris"})), paris);
+        for bad in ["Not/AZone", "../../etc/passwd", "", &"A".repeat(500)] {
+            assert_eq!(zone_of(&json!({"useAutomaticTimezone": "true", "automaticTimezone": bad, "manualTimezone": ""})), None, "{bad:?}");
+        }
+        assert_eq!(zone_of(&json!("x")), None);
+        assert_eq!(zone_of(&json!(null)), None);
+    }
+
+    #[test]
+    fn the_local_time_follows_the_zone_and_the_clock_style() {
+        let now = chrono::DateTime::from_timestamp(1_800_000_000 + 13 * 3600, 0).unwrap(); // 2027-01-15 21:00 UTC
+        assert_eq!(local_time(chrono_tz::Asia::Tokyo, now, false), "06:00 JST");
+        assert_eq!(local_time(chrono_tz::Asia::Tokyo, now, true), "6:00 AM JST");
+    }
+
+    #[test]
+    fn last_online_only_for_people_who_are_not_active() {
+        assert_eq!(last_online(Some(Presence::Offline), 1_000_000 * 1000, 1_000_000 + 7200).as_deref(), Some("2 hours ago"));
+        assert!(last_online(Some(Presence::Away), 1000, 5000).is_some());
+        assert_eq!(last_online(Some(Presence::Online), 1000, 5000), None);
+        assert_eq!(last_online(Some(Presence::Offline), 0, 5000), None);
+        assert_eq!(last_online(None, 1000, 5000), None);
+    }
+
+    #[test]
+    fn only_live_channels_can_be_added_to() {
+        let ch = |id: &str, kind: &str, name: &str, gone: i64| Channel { id: id.repeat(26), kind: kind.into(), display_name: name.into(), name: name.into(), purpose: String::new(), header: String::new(), total_msg_count: 0, last_post_at: 0, delete_at: gone };
+        let v = addable(&[ch("a", "O", "Zed", 0), ch("b", "P", "alpha", 0), ch("c", "D", "dm", 0), ch("d", "O", "old", 5), ch("e", "G", "grp", 0)], 10);
+        assert_eq!(v.iter().map(|(_, l)| l.as_str()).collect::<Vec<_>>(), ["alpha", "Zed"]);
+        assert_eq!(addable(&[ch("a", "O", "x", 0), ch("b", "O", "y", 0)], 1).len(), 1);
+    }
+
+    #[test]
+    fn a_card_takes_only_answers_for_its_own_person() {
+        let mut app = App::new(egui::Context::default(), Default::default(), Some(crate::demo::Run::for_scene("main")));
+        let (a, b) = ("a".repeat(26), "b".repeat(26));
+        app.open_profile(a.clone());
+        app.on_profile_seen(b.clone(), 99);
+        app.on_profile_seen(a.clone(), 42);
+        assert_eq!(app.profile.card.as_ref().map(|c| c.seen), Some(42));
+        app.open_profile(b.clone()); // a new card starts clean: nothing of the last person is left
+        assert_eq!(app.profile.card.as_ref().map(|c| (c.id.as_str(), c.seen, c.picking)), Some((b.as_str(), 0, false)));
+        app.on_profile_seen(a, 7);
+        assert_eq!(app.profile.card.as_ref().map(|c| c.seen), Some(0));
     }
 }

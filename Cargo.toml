@@ -40,6 +40,7 @@ ureq = { version = "3.6.0", features = ["json", "platform-verifier"] }
 url = "2.5.9"
 update-core = { path = "update-core" } # the signed update manifest rules, shared with update-tool (spec 072)
 rfd = "0.18"
+chrono-tz = { version = "0.10.4", default-features = false }
 
 [dev-dependencies]
 # only the color-emoji test uses it directly (eframe brings it in for the app itself)

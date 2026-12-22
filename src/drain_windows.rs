@@ -48,6 +48,7 @@ impl App {
             Evt::TeamEvent(e) => self.on_team_event(e),
             Evt::ChanDone { team, act, id, result } => self.on_chan_done(team, act, id, result),
             Evt::Profile { id, result } => self.on_profile(id, result),
+            Evt::ProfileSeen { id, at } => self.on_profile_seen(id, at),
             Evt::ProfileDmFailed { id, error } => self.on_profile_dm_failed(id, error),
             Evt::MyProfile(r) => self.on_my_profile(r),
             Evt::Details { id, seq, result } => self.on_details(id, seq, result),

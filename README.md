@@ -98,7 +98,7 @@ Everything below is in 0.5.0. Day-to-day use is described in the [user guide](do
 - Save and Open received files with an allow-list of types and a content check.
 
 **You**
-- Presence dots, custom status, timed Do Not Disturb, profile cards, editing your own profile, desktop notifications that open their channel (macOS).
+- Presence dots, custom status, timed Do Not Disturb, profile cards (local time, last online, Add to channel; also from a DM row and the quick switcher), editing your own profile, desktop notifications that open their channel (macOS).
 - Dark and light themes, text size, Reduce motion, keyboard access and screen-reader names, contrast checked against WCAG AA.
 
 **Experimental or not finished**
