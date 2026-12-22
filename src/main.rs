@@ -2188,7 +2188,9 @@ impl App {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
             }
         }
-        if let Some(url) = self.ext_pending.take(self.logged_in && self.current.is_some(), std::time::Instant::now()) {
+        // while a join is being asked about, a link from outside waits: the question must not change under the pointer
+        let asking = matches!(self.jump, Some(permalink::Jump::Confirm(_)));
+        if let Some(url) = self.ext_pending.take(self.logged_in && self.current.is_some() && !asking, std::time::Instant::now()) {
             match permalink::parse(&self.server, &url) {
                 Some(l) => self.open_link(l),
                 None => self.status = permalink::foreign_note(&self.server, &url),
