@@ -354,7 +354,7 @@ fn name_link(text: &str, i: usize, marker: char, k: &Known) -> Option<(usize, St
     if marker == '@' {
         let mut name = &rest[..rest.find(|c| !user_char(c)).unwrap_or(rest.len())];
         loop {
-            let lower = name.to_ascii_lowercase();
+            let lower = if name.len() <= 64 { name.to_ascii_lowercase() } else { String::new() }; // 64: the longest username; lowercasing every trim was quadratic
             if matches!(lower.as_str(), "channel" | "all" | "here") || k.users.contains(&lower) {
                 let strong = lower == k.me;
                 let shown = escaped(&format!("@{name}"));
