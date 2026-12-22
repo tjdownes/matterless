@@ -212,10 +212,15 @@ mod tests {
         assert_eq!(rx.recv().unwrap().as_deref(), Some("mattermost://h/t/channels/a"));
         assert!(matches!(start_in(&d, None, |_| panic!()).unwrap(), Start::Delivered));
         assert_eq!(rx.recv().unwrap(), None);
-        let text = fs::read_to_string(d.join("instance")).unwrap();
         // a stale port file from a crash is replaced by the next first instance
+        // the lock can outlive the guard for a moment: a child process another test starts holds a copy until it has exec'd
+        let held = g._lock.try_clone().unwrap();
         drop(g);
-        fs::write(d.join("instance"), text).unwrap();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(200));
+            drop(held);
+        });
+        fs::write(d.join("instance"), "1 stale\n").unwrap(); // nobody answers there, as after a crash
         let (tx2, rx2) = channel();
         let _g2 = primary(&d, tx2);
         assert!(matches!(start_in(&d, Some("mattermost://h/x"), |_| panic!()).unwrap(), Start::Delivered));

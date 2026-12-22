@@ -75,6 +75,8 @@ pub const FAILED_FILE: &str = "A file did not upload. Retry it or remove it firs
 pub enum Dest {
     Channel(String),
     Thread(String, String),
+    /// My profile picture (the picker takes one picture).
+    Avatar,
 }
 
 /// Uploads running at once (the others wait), the bytes that may wait in all boxes together, and how long an upload may stay unanswered.
@@ -281,7 +283,14 @@ pub fn pick(ctx: &egui::Context, tx: &Sender<Done>, dest: Dest, epoch: u64) {
     let (ctx, tx) = (ctx.clone(), tx.clone());
     std::thread::spawn(move || {
         // an answer is always sent, even if the dialog panics: the window counts open pickers
-        let files = std::panic::catch_unwind(|| rfd::FileDialog::new().set_title("Attach files").pick_files()).ok().flatten().unwrap_or_default();
+        let picture = dest == Dest::Avatar;
+        let files = std::panic::catch_unwind(move || {
+            let d = rfd::FileDialog::new();
+            if picture { d.set_title("Choose a picture").add_filter("Pictures (PNG, JPEG)", &["png", "jpg", "jpeg"]).pick_file().map(|p| vec![p]) } else { d.set_title("Attach files").pick_files() }
+        })
+        .ok()
+        .flatten()
+        .unwrap_or_default();
         let _ = tx.send(Done { dest, epoch, result: Ok(files), ours: false, picker: true });
         ctx.request_repaint();
     });

@@ -51,6 +51,7 @@ impl App {
             Evt::ProfileSeen { id, at } => self.on_profile_seen(id, at),
             Evt::ProfileDmFailed { id, error } => self.on_profile_dm_failed(id, error),
             Evt::MyProfile(r) => self.on_my_profile(r),
+            Evt::PictureSet(r) => self.on_picture_set(r),
             Evt::Details { id, seq, result } => self.on_details(id, seq, result),
             Evt::Patched { id, win, result } => self.on_patched(id, win, result),
             Evt::Converted { id, win, result } => self.on_converted(id, win, result),
