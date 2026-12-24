@@ -19,6 +19,7 @@ impl App {
             }
             match e {
                 Evt::Session { server, token } => self.on_session(server, token),
+                Evt::SsoOptions(r) => self.on_sso_options(r),
                 Evt::Attempt(_) => {} // recorded by `gate.admit`
                 Evt::Stored(r) => self.on_stored(r),
                 Evt::Update { manual, result } => self.on_update(manual, result),

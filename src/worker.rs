@@ -406,6 +406,15 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
             }
             return start(Client::from_token(&url, token)?, false, true, attempt, sess, out);
         }
+        Cmd::SsoOptions { url, attempt } => {
+            out.send(Evt::Attempt(attempt));
+            out.send(Evt::SsoOptions(Client::public_config(&url).map(|(base, v)| (base, crate::sso::providers(&v))).map_err(|e| e.to_string())));
+            return Ok(());
+        }
+        Cmd::LoginSso { url, code, attempt } => {
+            out.send(Evt::Attempt(attempt));
+            return start(Client::login_desktop(&url, &code)?, true, false, attempt, sess, out);
+        }
         Cmd::Resume { url, token, pat, attempt } => {
             out.send(Evt::Attempt(attempt));
             if let Err(e) = Client::from_token(&url, &token).and_then(|c| start(c, false, pat, attempt, sess, out)) {
@@ -1172,7 +1181,7 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
                 Err(_) => out.send(Evt::NamesFailed(ids)),
             }
         }
-        Cmd::Login { .. } | Cmd::LoginToken { .. } | Cmd::Resume { .. } | Cmd::Logout | Cmd::Abandon => unreachable!(),
+        Cmd::Login { .. } | Cmd::LoginToken { .. } | Cmd::SsoOptions { .. } | Cmd::LoginSso { .. } | Cmd::Resume { .. } | Cmd::Logout | Cmd::Abandon => unreachable!(),
     }
     Ok(())
 }

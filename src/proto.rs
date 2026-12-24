@@ -22,6 +22,10 @@ pub(crate) enum Cmd {
     /// `attempt`: the attempt's number (`App::gate`); a cancelled or replaced attempt is dropped by the UI and stops early in the worker.
     Login { url: String, user: String, pass: String, mfa: String, attempt: u64 },
     LoginToken { url: String, token: String, attempt: u64 },
+    /// Which browser sign-in services does the server offer (`sso`)?
+    SsoOptions { url: String, attempt: u64 },
+    /// Finish a browser sign-in with its one-time code.
+    LoginSso { url: String, code: String, attempt: u64 },
     Resume { url: String, token: String, pat: bool, attempt: u64 },
     /// Stop the session just started by a restore the user gave up on, without revoking its token on the server.
     Abandon,
@@ -231,6 +235,8 @@ pub(crate) enum Evt {
     /// The download and checks of an update ended; the flag says which request (a cancelled one's answer is dropped).
     UpdateStaged(std::sync::Arc<std::sync::atomic::AtomicBool>, Result<Box<crate::update_install::Staged>, String>),
     Session { server: String, token: String },
+    /// The server's address as used, and its browser sign-in services.
+    SsoOptions(Result<(String, Vec<crate::sso::Provider>), String>),
     /// What the keychain (or the development session file) holds for the saved server: read off the UI thread at start-up.
     Stored(Result<Option<(String, bool)>, String>),
     /// A saved token was rejected (`expired`) or could not be tried (offline etc.).

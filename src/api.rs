@@ -640,15 +640,20 @@ impl Client {
     }
 
     pub fn login(url: &str, user: &str, pass: &str, mfa: &str) -> R<Self> {
+        Self::sign_in(url, "/users/login", json!({"login_id": user, "password": pass, "token": mfa.trim()}))
+    }
+
+    /// POST the credentials and take the session token from the `Token` header.
+    fn sign_in(url: &str, path: &str, body: Value) -> R<Self> {
         let base = normalize(url)?;
         let agent = agent(&base);
         let mut resp = agent
-            .post(format!("{base}/api/v4/users/login"))
+            .post(format!("{base}/api/v4{path}"))
             .config()
             .http_status_as_error(false)
             .timeout_global(Some(Duration::from_secs(SIGN_IN_SECS)))
             .build()
-            .send_json(json!({"login_id": user, "password": pass, "token": mfa.trim()}))?;
+            .send_json(body)?;
         if !resp.status().is_success() {
             // Mattermost explains failures in a JSON body: {"id": "...", "message": "..."}
             let v: Value = resp.body_mut().read_json().unwrap_or_default();
@@ -656,6 +661,18 @@ impl Client {
         }
         let token = resp.headers().get("Token").ok_or("no token in login response")?.to_str()?.to_string();
         Ok(Self { base, token, agent, kept: Default::default(), crt: Default::default(), conn: Default::default() })
+    }
+
+    /// What a signed-out client may read of the server's settings (the sign-in services it offers).
+    pub fn public_config(url: &str) -> R<(String, Value)> {
+        let base = normalize(url)?;
+        let v = agent(&base).get(format!("{base}/api/v4/config/client?format=old")).config().timeout_global(Some(Duration::from_secs(SIGN_IN_SECS))).build().call()?.body_mut().read_json()?;
+        Ok((base, v))
+    }
+
+    /// Trade the one-time code of a browser sign-in (`sso`) for a session. The server consumes the code.
+    pub fn login_desktop(url: &str, code: &str) -> R<Self> {
+        Self::sign_in(url, "/users/login/desktop_token", json!({"token": code}))
     }
 
     /// An authorised GET with its own time limit; 429 and other refusals are errors (see `checked`).
@@ -2584,6 +2601,14 @@ mod tests {
         assert!(!m(r#"{"channel_id":"c","msg_count":1,"mention_count":0,"notify_props":null}"#));
         assert!(!m(r#"{"channel_id":"c","msg_count":1,"mention_count":0}"#));
         assert!(!m(r#"{"channel_id":"c","msg_count":1,"mention_count":0,"notify_props":{"mark_unread":5}}"#));
+    }
+
+    #[test]
+    fn a_browser_sign_in_takes_the_token_from_the_header() {
+        let reply = b"HTTP/1.1 200 OK\r\nToken: sess\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}".to_vec();
+        assert_eq!(super::Client::login_desktop(&serve(reply), "code").unwrap().token(), "sess");
+        let refused = b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}".to_vec();
+        assert!(super::Client::login_desktop(&serve(refused), "code").is_err());
     }
 
     /// A one-shot local server: reads the request, writes `reply`, closes.

@@ -10,29 +10,36 @@ cd -P "$(dirname "$0")/.."
 export PKG_CONFIG_PATH="${PKG_CONFIG_PATH:-/opt/homebrew/opt/ffmpeg/lib/pkgconfig}"
 META=$(mktemp)
 trap 'rm -f "$META"' EXIT
-# Only the macOS target can be resolved offline (other platforms' crates are not downloaded); the rest is read from Cargo.lock.
+# The crates of the macOS and Linux binaries are read from their sources, so those of both targets must be in the registry: if cargo says
+# a crate is missing, run `cargo fetch --locked` once. Windows-only crates are read from Cargo.lock.
+LINUX=$(mktemp)
+trap 'rm -f "$META" "$LINUX"' EXIT
 cargo metadata --format-version 1 --locked --offline --filter-platform aarch64-apple-darwin > "$META"
-exec python3 -I - "$META" <<'PY'
+cargo metadata --format-version 1 --locked --offline --filter-platform x86_64-unknown-linux-gnu > "$LINUX"
+python3 -I - "$META" "$LINUX" <<'PY'
 import hashlib, json, os, re, sys, glob, collections
 
-meta = json.load(open(sys.argv[1]))
-pk = {p["id"]: p for p in meta["packages"]}
-node = {n["id"]: n for n in meta["resolve"]["nodes"]}
-members = set(meta["workspace_members"])
+metas = [json.load(open(a)) for a in sys.argv[1:]]
+pk = {p["id"]: p for m in metas for p in m["packages"]}
+members = set(metas[0]["workspace_members"])
 
-# Crates that end up in the binaries: reachable through normal (not build/dev) dependencies on macOS.
-seen, stack = set(), list(members)
-while stack:
-    i = stack.pop()
-    if i in seen:
-        continue
-    seen.add(i)
-    stack += [d["pkg"] for d in node[i]["deps"] if any(k["kind"] is None for k in d["dep_kinds"])]
+# Crates that end up in the binaries: reachable through normal (not build/dev) dependencies on macOS or on Linux.
+seen = set()
+for m in metas:
+    node = {n["id"]: n for n in m["resolve"]["nodes"]}
+    here, stack = set(), list(members)
+    while stack:
+        i = stack.pop()
+        if i in here:
+            continue
+        here.add(i)
+        stack += [d["pkg"] for d in node[i]["deps"] if any(k["kind"] is None for k in d["dep_kinds"])]
+    seen |= here
 binary = sorted((pk[i] for i in seen if i not in members), key=lambda p: (p["name"], p["version"]))
-other = sorted((p for p in meta["packages"] if p["id"] not in seen and p["id"] not in members), key=lambda p: (p["name"], p["version"]))
-metakeys = {(p["name"], p["version"]) for p in meta["packages"]}
+other = sorted((p for p in pk.values() if p["id"] not in seen and p["id"] not in members), key=lambda p: (p["name"], p["version"]))
+metakeys = {(p["name"], p["version"]) for p in pk.values()}
 
-# Cargo.lock crates with a source (= not ours) that cargo could not resolve for macOS: other platforms only.
+# Cargo.lock crates with a source (= not ours) that cargo could not resolve for macOS or Linux: other platforms only.
 lock = open("Cargo.lock").read().split("[[package]]")[1:]
 lockcrates = set()
 for blk in lock:
@@ -42,7 +49,7 @@ elsewhere = sorted(lockcrates - metakeys)
 
 # ---- licence judgement -------------------------------------------------------------------------------------------------
 OK = {  # atom -> why it is fine under GPL-3.0-or-later
-    "MIT": "permissive", "Apache-2.0": "compatible with GPL-3.0 (not with GPL-2.0-only)", "ISC": "permissive", "BSD-2-Clause": "permissive",
+    "MIT": "permissive", "Apache-2.0": "compatible with GPL-3.0 (not with GPL-2.0-only)", "Apache-2.0 WITH LLVM-exception": "Apache-2.0 with an added permission", "ISC": "permissive", "BSD-2-Clause": "permissive",
     "BSD-3-Clause": "permissive", "0BSD": "permissive", "Zlib": "permissive", "Unicode-3.0": "permissive (data and code)",
     "Unlicense": "public-domain dedication", "MIT-0": "permissive", "CC0-1.0": "public-domain dedication", "BSL-1.0": "permissive",
     "WTFPL": "FSF lists it as GPL-compatible",
@@ -77,6 +84,9 @@ def parse(s):
             return e
         if x in (None, "AND", "OR", "WITH", ")"):
             raise SystemExit("cannot parse licence expression: " + s)
+        if t[pos:pos + 2] == ["WITH", "LLVM-exception"]:
+            pos += 2
+            x += " WITH LLVM-exception"
         return ("atom", x)
     def andx():
         nonlocal pos
@@ -94,7 +104,7 @@ def parse(s):
         return xs[0] if len(xs) == 1 else ("or", xs)
     e = orx()
     if pos != len(t):
-        raise SystemExit("cannot parse licence expression (WITH exceptions are not handled): " + s)
+        raise SystemExit("cannot parse licence expression (only WITH LLVM-exception is handled): " + s)
     return e
 
 def judge(e):
@@ -230,8 +240,8 @@ for t, names in asset_texts.values():
     w(f + "text\n" + t + "\n" + f + "\n")
 w("The logo files are GPL-3.0-or-later like the program (see `assets/logo/README.md`).\n")
 
-w("## Rust crates in the macOS binaries (%d)\n" % len(binary))
-w("Everything reachable through normal dependencies of `matterless` and `video-helper` on macOS (Apple silicon). Build-only and test-only crates are listed in the next section.\n")
+w("## Rust crates in the macOS and Linux binaries (%d)\n" % len(binary))
+w("Everything reachable through normal dependencies of the programs on macOS (Apple silicon: `matterless`, `video-helper`) or Linux (x86_64: `matterless`, `matterless-signin`). WebKitGTK and GTK themselves are the system's libraries and are not bundled. Build-only and test-only crates are listed in the next section.\n")
 w("| Crate | Version | Licence (as declared) |\n|---|---|---|")
 for p in binary:
     w("| %s | %s | %s |" % (p["name"], p["version"], p["license"]))
@@ -255,7 +265,7 @@ if nofile or missing:
 if missing:
     print("WARNING: no licence text for: " + ", ".join(p["name"] for p in missing), file=sys.stderr)
 
-w("## Crates that are not in the macOS binaries\n")
+w("## Crates that are not in the macOS or Linux binaries\n")
 w("Build-time and test-only crates (they are not distributed), and crates that only other operating systems use. Listed so that every crate in `Cargo.lock` is named here.\n")
 w("| Crate | Version | Licence (as declared) |\n|---|---|---|")
 for p in other:
@@ -271,7 +281,7 @@ w = a.append
 w("# Licence audit\n")
 w("<!-- Generated by tools/third-party-notices.sh. Do not edit by hand. -->\n")
 w("Question: may the combined work (matterless plus everything in `THIRD-PARTY-NOTICES.md`) be distributed under GPL-3.0-or-later? "
-  "Scope: Rust crates in the macOS binaries (%d), build/test-only crates (%d), crates only other platforms use (%d, not inspected), bundled assets. "
+  "Scope: Rust crates in the macOS and Linux binaries (%d), build/test-only crates (%d), crates only other platforms use (%d, not inspected), bundled assets. "
   "This is an engineering review, not legal advice.\n" % (len(binary), len(other), len(elsewhere)))
 by = collections.defaultdict(list)
 for p in binary:
@@ -289,7 +299,7 @@ def row(expr, ps):
     if notes:
         why += "; " + "; ".join(sorted(set(notes)))
     return "| `%s` | %s | %s | %s |" % (expr, names(ps), verdict, why.replace("|", "/"))
-w("## Rust crates in the macOS binaries\n")
+w("## Rust crates in the macOS and Linux binaries\n")
 w("| Licence expression | Crates | Compatible | Why / option relied on |\n|---|---|---|---|")
 for e in sorted(by):
     w(row(e, by[e]))
@@ -323,7 +333,7 @@ w("- **`ffmpeg-next` / `ffmpeg-sys-next`** are WTFPL wrappers (fine). FFmpeg its
   "Checked by `tools/sign-macos.sh` (the dmg must carry the files). **Still open (bead mtl-ff4v.12, later):** a decoder-only LGPL FFmpeg linked statically into the helper would remove the GPL weight, the H.264/HEVC encoders and libvmaf that the helper never uses (patents, 38 MB) and the rebuild caveat. This is an engineering review, not legal advice; the owner decides whether it is adequate.\n")
 w("- **`aws-lc-sys` / `ring`**: their licence files mention OpenSSL/SSLeay, but the OpenSSL-derived parts are Apache-2.0 (no advertising clause).\n")
 w("- **`webpki-roots`** (CDLA-Permissive-2.0, Mozilla CA list) is compiled in through tungstenite's feature but not used for verification; the notice is kept anyway.\n")
-w("- **Not inspected:** %d crates in `Cargo.lock` that only other operating systems (Linux/Windows/Android) build; cargo cannot read their manifests offline. They are not in the macOS binaries. "
+w("- **Not inspected:** %d crates in `Cargo.lock` that only other operating systems (Windows/Android) build; cargo cannot read their manifests offline. They are not in the macOS or Linux binaries. "
   "Before shipping for another platform, run this script on a machine with network access and that target.\n" % len(elsewhere))
 w("- %d crates publish no licence file; `THIRD-PARTY-NOTICES.md` prints the standard text of the licence relied on and the authors named in the crate metadata. Where a crate declares `MIT OR Apache-2.0` this is the text of MIT.\n" % len(nofile))
 if missing:
