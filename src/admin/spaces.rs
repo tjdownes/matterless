@@ -313,6 +313,18 @@ pub struct State {
 }
 
 impl State {
+    /// Something typed for the open team or channel `t` that is not sent.
+    pub fn drafts(&self, t: Option<Target>) -> bool {
+        t.is_some_and(|t| t.id == self.for_id && (!self.add.trim().is_empty() || self.domains.trim() != cl(&json!(t.stamp.get(DOMAINS)), DOMAINS_MAX)))
+    }
+
+    #[cfg(test)]
+    pub fn lengthen_names(&mut self) {
+        if let Some(Ok(a)) = &mut self.members {
+            a.rows.iter_mut().for_each(|m| m.name = "A very long display name ".repeat(3));
+        }
+    }
+
     /// The console closed: drop everything but `busy` and the request count.
     pub fn reset(&mut self) {
         *self = State { busy: self.busy, seq: self.seq + 1, ..Default::default() };
@@ -437,10 +449,11 @@ pub fn section(ui: &mut egui::Ui, st: &mut State, can_write: bool, me: &str, t: 
     }
     ui.add_space(12.0);
     ui.label(RichText::new("Members").strong());
+    ui.spacing_mut().interact_size.y = crate::kit::CONTROL_H; // rows as tall as their buttons, so that the names line up with them
     if can_write && !t.archived() {
         ui.horizontal_wrapped(|ui| {
             let l = ui.label("Username").id;
-            ui.add(egui::TextEdit::singleline(&mut st.add).hint_text("username").char_limit(USERNAME_MAX + 1).desired_width(180.0)).labelled_by(l);
+            ui.add(egui::TextEdit::singleline(&mut st.add).hint_text("username").char_limit(USERNAME_MAX + 1).desired_width(180.0).margin(egui::Margin::symmetric(4, 8))).labelled_by(l);
             let who = username(&st.add);
             if crate::kit::secondary(ui, "Add member…", on && who.is_some()) {
                 act = who.map(Act::Add);
@@ -476,7 +489,7 @@ pub fn section(ui: &mut egui::Ui, st: &mut State, can_write: bool, me: &str, t: 
                 });
             }
             if st.page > 0 || a.more {
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     if ui.add_enabled(st.page > 0, egui::Button::new("‹ Previous members")).clicked() {
                         to = Some(st.page - 1);
                     }

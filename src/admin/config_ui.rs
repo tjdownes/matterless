@@ -7,7 +7,7 @@
 use super::actions::Secret;
 use super::config::{Ans, Change, Field, Input, Loaded, PAGES, Req, changes, diff_line, needs_restart, refused};
 use super::confirm::{Answer, Confirm};
-use super::list::friendly;
+use super::list::{FORM_W, friendly, sticky};
 use crate::kit;
 use crate::post_view::clean_to;
 use crate::settings::pal;
@@ -64,6 +64,32 @@ impl State {
             self.edits.retain(|path, _| !PAGES.iter().flat_map(|p| p.1).any(|f| f.path == *path && matches!(f.input, Input::Secret)));
             (self.page, self.notice, self.confirm) = (page, None, None);
         }
+    }
+
+    /// Edits that closing the console would lose: not a secret typed and erased again, not what is on its way to the server.
+    fn pending(&self) -> impl Iterator<Item = &&'static str> {
+        let secret = |path: &str| PAGES.iter().flat_map(|p| p.1).any(|f| f.path == path && matches!(f.input, Input::Secret));
+        self.edits.iter().filter(move |(path, v)| !(v.0.is_empty() && secret(path)) && !(self.saving && self.sent.0.contains(path))).map(|e| e.0)
+    }
+
+    pub fn unsaved(&self) -> bool {
+        self.pending().next().is_some()
+    }
+
+    /// The pages holding unsaved edits, for the menu.
+    pub fn edited_pages(&self) -> Vec<&'static str> {
+        PAGES.iter().filter(|p| self.pending().any(|path| p.1.iter().any(|f| f.path == *path))).map(|p| p.0).collect()
+    }
+
+    /// Page `page` holds a typed secret, which leaving the page drops.
+    pub fn secret_on(&self, page: &str) -> bool {
+        PAGES.iter().filter(|p| p.0 == page).flat_map(|p| p.1).any(|f| matches!(f.input, Input::Secret) && self.pending().any(|path| *path == f.path))
+    }
+
+    /// Tests: as if `value` had been typed into the setting at `path`.
+    #[cfg(test)]
+    pub fn type_draft(&mut self, path: &'static str, value: &str) {
+        self.edits.insert(path, Secret(value.into()));
     }
 
     pub fn confirm_open(&self) -> bool {
@@ -249,6 +275,7 @@ pub fn view(ui: &mut egui::Ui, st: &mut State, page: &'static str, title: &str, 
             });
         }
     } else {
+        ui.set_max_width(ui.available_width().min(FORM_W));
         let fields = PAGES.iter().find(|p| p.0 == page)?.1;
         if page == "bots" {
             muted(ui, "Only the server's bot settings: the bot accounts themselves are not managed here yet.");
@@ -274,9 +301,13 @@ pub fn view(ui: &mut egui::Ui, st: &mut State, page: &'static str, title: &str, 
         }
         let ready = problem.is_none() && !*saving && !*loading && due.as_ref().is_ok_and(|c| !c.is_empty());
         let (mut save, mut discard) = (false, false);
-        ui.horizontal(|ui| {
+        let count = fields.iter().filter(|f| edits.contains_key(f.path)).count();
+        sticky(ui, |ui| {
             save = kit::primary(ui, "Save changes...", ready);
-            discard = kit::secondary(ui, "Discard", fields.iter().any(|f| edits.contains_key(f.path)));
+            discard = kit::secondary(ui, "Discard", count > 0);
+            if count > 0 {
+                ui.label(kit::caption(&format!("{count} unsaved on this page")));
+            }
         });
         if discard {
             fields.iter().for_each(|f| drop(edits.remove(f.path)));

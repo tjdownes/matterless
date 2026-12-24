@@ -155,7 +155,15 @@ impl App {
     pub(crate) fn on_open_channel(&mut self, user: String, channel: String, root: String) {
         // A click on a notification of an earlier sign-in (another account) must do nothing.
         if click_applies(&user, self.my_id()) && self.channels.iter().any(|c| c.id == channel) {
-            if self.current.as_deref() != Some(&channel) {
+            let same = self.current.as_deref() == Some(&channel);
+            if self.chat_hidden() {
+                // the Admin console leaves (or asks first); with a window over it, the usual refusal
+                if self.over_admin() {
+                    self.status = "A notification was clicked: close this window first to open that channel.".into();
+                } else if self.leave_admin(same) && !same {
+                    self.open_channel(channel.clone());
+                }
+            } else if !same {
                 // a window with edits in it (details, delete, forward, bookmark, forms, pickers, files, notification settings, settings) is not thrown away by a click elsewhere
                 if self.chan_modal() || self.files_modal() || self.notif_modal() || self.settings_modal() || self.security_modal() || self.admin_modal() || self.confirm_post.is_some() || self.picker.is_some() || self.pickers > 0 || self.post_dlg.is_some() || self.bm.modal() || self.emoji_mgr.is_some() {
                     self.status = "A notification was clicked: close this window first to open that channel.".into();
@@ -164,7 +172,7 @@ impl App {
                 }
             }
             // collapsed reply threads: the reply is only in its thread
-            if self.caps.crt && !root.is_empty() && self.current.as_deref() == Some(&channel) && self.thread.as_ref().is_none_or(|t| t.root != root) {
+            if self.caps.crt && !root.is_empty() && !self.chat_hidden() && self.current.as_deref() == Some(&channel) && self.thread.as_ref().is_none_or(|t| t.root != root) {
                 self.open_thread(root);
                 self.thread_jump = true;
             }

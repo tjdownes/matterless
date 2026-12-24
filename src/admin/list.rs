@@ -12,8 +12,47 @@ use serde_json::{Value, json};
 /// Rows per page (the server allows 200 per page; a smaller page keeps the table light).
 pub const PER_PAGE: usize = 50;
 const TERM_MAX: usize = 100;
-const ROW_H: f32 = 26.0;
-const TABLE_H: f32 = 340.0;
+const ROW_H: f32 = 36.0;
+/// Widest a detail view or a form gets.
+pub const FORM_W: f32 = 640.0;
+/// The bar with the pager or the Save button.
+const BAR_H: f32 = 40.0;
+
+/// A table column: its narrowest width, its share of the spare width, and when it is left out (0: never; else the highest goes first).
+pub(super) struct Col {
+    pub head: &'static str,
+    min: f32,
+    flex: f32,
+    drop: u8,
+}
+
+pub(super) const fn col(head: &'static str, min: f32, flex: f32, drop: u8) -> Col {
+    Col { head, min, flex, drop }
+}
+
+/// The widths of `cols` in `w` points; 0 for a column that is left out.
+fn widths(cols: &[Col], w: f32) -> Vec<f32> {
+    let mut kept = vec![true; cols.len()];
+    let need = |kept: &[bool]| cols.iter().zip(kept).filter(|x| *x.1).map(|x| x.0.min).sum::<f32>();
+    while need(&kept) > w
+        && let Some(i) = (0..cols.len()).filter(|&i| kept[i] && cols[i].drop > 0).max_by_key(|&i| cols[i].drop)
+    {
+        kept[i] = false;
+    }
+    let (min, flex) = (need(&kept), cols.iter().zip(&kept).filter(|x| *x.1).map(|x| x.0.flex).sum::<f32>());
+    let spare = (w - min).max(0.0);
+    cols.iter().zip(&kept).map(|(c, &k)| if !k { 0.0 } else if min > w { c.min * w / min } else { c.min + spare * c.flex / flex.max(1.0) }).collect()
+}
+
+/// A bar that stays at the bottom of the page's view while what is above it scrolls under it.
+pub(super) fn sticky(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
+    let (at, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), BAR_H), egui::Sense::hover());
+    let y = at.top().min(ui.clip_rect().bottom() - BAR_H);
+    let r = egui::Rect::from_min_size(egui::pos2(at.left(), y), at.size());
+    ui.painter().rect_filled(r, 0.0, pal().ground);
+    ui.interact(r, ui.scope_id().with("sticky"), egui::Sense::CLICK); // what is scrolled under it is not clicked through it
+    ui.scope_builder(egui::UiBuilder::new().max_rect(r).layout(egui::Layout::left_to_right(egui::Align::Center)), add);
+}
 
 /// A list query: its search term and page number.
 pub(super) trait Paged: Clone + Default {
@@ -160,10 +199,10 @@ pub(super) fn list<Q: Paged, R: Item, D>(
     rows: impl FnOnce(&mut egui::Ui, &[R]) -> Option<usize>,
 ) -> Option<(u64, Ask<Q>)> {
     let mut ask = !st.started;
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         if !t.hint.is_empty() {
             // an empty hint: the server has no search for this list
-            let r = ui.add(egui::TextEdit::singleline(&mut st.term_edit).hint_text(t.hint).char_limit(TERM_MAX).desired_width(220.0));
+            let r = ui.add(egui::TextEdit::singleline(&mut st.term_edit).hint_text(t.hint).char_limit(TERM_MAX).desired_width(220.0_f32.min(ui.available_width())));
             if (r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))) || ui.button("Search").clicked() {
                 let (term, page) = st.q.parts();
                 (*term, *page, ask) = (st.term_edit.trim().to_string(), 0, true);
@@ -199,7 +238,7 @@ pub(super) fn list<Q: Paged, R: Item, D>(
         out = Some(st.ask_detail(st.rows[i].clone()));
     }
     if page > 0 || st.more {
-        ui.horizontal(|ui| {
+        sticky(ui, |ui| {
             let mut to = None;
             if ui.add_enabled(page > 0 && !st.loading, egui::Button::new("‹ Previous")).clicked() {
                 to = Some(page - 1);
@@ -228,9 +267,25 @@ pub(super) fn combo<T: Copy + PartialEq>(ui: &mut egui::Ui, salt: &str, cur: &mu
     changed
 }
 
+/// Set by the console: leaving the open item would lose something typed.
+pub(super) fn draft_id() -> egui::Id {
+    egui::Id::unique("admin_draft")
+}
+
+/// Set by `back` when it held back for that reason.
+pub(super) fn asked_id() -> egui::Id {
+    egui::Id::unique("admin_back_asked")
+}
+
 /// The "back" button of a detail view; true (and the row is closed) when it was clicked.
+/// While something typed would be lost, the click is only noted (`back_asked`): the console asks first.
 pub(super) fn back<Q, R, D>(ui: &mut egui::Ui, st: &mut Pager<Q, R, D>, what: &str) -> bool {
-    let clicked = ui.button(format!("‹ Back to {what}")).clicked();
+    ui.set_max_width(ui.available_width().min(FORM_W));
+    let mut clicked = ui.button(format!("‹ Back to {what}")).clicked();
+    if clicked && ui.data(|d| d.get_temp::<bool>(draft_id())).unwrap_or(false) {
+        ui.data_mut(|d| d.insert_temp(asked_id(), true));
+        clicked = false;
+    }
     if clicked {
         (st.open, st.detail) = (None, None);
     } else {
@@ -355,36 +410,200 @@ pub(super) struct Line {
     pub label: String,
 }
 
-/// A virtualised table (only the visible rows are built) of clickable rows; returns the index of the row clicked. `cols` are shares of the width.
-pub(super) fn table<T>(ui: &mut egui::Ui, salt: &str, heads: &[&str], cols: &[f32], rows: &[T], line: impl Fn(&T) -> Line) -> Option<usize> {
+fn hashed(s: &str) -> u64 {
+    std::hash::BuildHasher::hash_one(&std::hash::BuildHasherDefault::<std::hash::DefaultHasher>::default(), s)
+}
+
+/// What a table keeps between frames: the row to move the focus to, the row last opened (to return to it) and when it was last drawn.
+#[derive(Clone, Default)]
+struct TableMem {
+    want: Option<usize>,
+    opened: Option<(usize, u64)>, // a hash of its label: names are not kept
+    /// The row with the focus: it is drawn even out of view, or egui would drop the focus.
+    focus: Option<usize>,
+    frame: u64,
+    open_h: f32,
+}
+
+/// A row shown in full under itself, and how to draw it.
+pub(super) type Open<'a> = Option<(usize, &'a dyn Fn(&mut egui::Ui))>;
+
+/// A table of clickable rows in the page's own scroll area (only the rows in view are built), its header staying at the top of the view;
+/// returns the index of the row clicked. Up, Down, Home and End move between rows. `open` is a row shown in full, and how to draw it.
+pub(super) fn table<T>(ui: &mut egui::Ui, salt: &str, cols: &[Col], rows: &[T], line: impl Fn(&T) -> Line, open: Open) -> Option<usize> {
+    let id = ui.scope_id().with(salt);
     let w = ui.available_width();
-    let widths: Vec<f32> = cols.iter().map(|c| c * w).collect();
+    let widths = widths(cols, w);
     let cell = |ui: &mut egui::Ui, x: f32, i: usize, rect: egui::Rect, text: egui::WidgetText| {
-        let r = egui::Rect::from_min_size(egui::pos2(rect.min.x + x, rect.min.y), egui::vec2(widths[i] - 6.0, rect.height()));
+        let r = egui::Rect::from_min_size(egui::pos2(rect.min.x + x, rect.min.y), egui::vec2((widths[i] - 8.0).max(0.0), rect.height()));
         ui.scope_builder(egui::UiBuilder::new().max_rect(r).layout(egui::Layout::left_to_right(egui::Align::Center)), |ui| ui.add(egui::Label::new(text).truncate()));
     };
     let xs: Vec<f32> = widths.iter().scan(0.0, |a, w| { let x = *a; *a += w; Some(x) }).collect();
-    let (head, _) = ui.allocate_exact_size(egui::vec2(w, ROW_H), egui::Sense::hover());
-    for (i, t) in heads.iter().enumerate() {
-        cell(ui, xs[i], i, head, RichText::new(*t).strong().into());
+    let mut mem: TableMem = ui.data(|d| d.get_temp(id)).unwrap_or_default();
+    let frame = ui.ctx().cumulative_frame_nr();
+    // back from an opened row: the focus returns to it
+    if frame > mem.frame + 1
+        && ui.memory(|m| m.focused()).is_none()
+        && let Some((n, label)) = mem.opened.take()
+        && rows.get(n).is_some_and(|r| hashed(&line(r).label) == label)
+    {
+        mem.want = Some(n);
     }
+    mem.frame = frame;
+    mem.want = mem.want.filter(|n| *n < rows.len()); // the list may have shrunk
+    let clip = ui.clip_rect();
     let mut picked = None;
-    egui::ScrollArea::vertical().id_salt(salt).max_height(TABLE_H).auto_shrink([false, true]).show_rows(ui, ROW_H, rows.len(), |ui, range| {
-        for (n, row) in rows.iter().enumerate().skip(range.start).take(range.len()) {
-            let l = line(row);
-            let (rect, r) = ui.allocate_exact_size(egui::vec2(w, ROW_H), egui::Sense::click());
-            let r = r.on_hover_text(&l.hover);
-            r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, l.label.clone()));
-            if r.hovered() {
-                ui.painter().rect_filled(rect, 3.0, pal().raised);
+    ui.scope(|ui| {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        let (head, _) = ui.allocate_exact_size(egui::vec2(w, ROW_H), egui::Sense::hover());
+        let body = ui.cursor().top();
+        if let Some(n) = mem.want {
+            let below = open.is_some_and(|(at, _)| at < n);
+            let y = body + n as f32 * ROW_H + if below { mem.open_h } else { 0.0 };
+            // with room for the header above and a bar below
+            ui.scroll_to_rect(egui::Rect::from_min_max(egui::pos2(head.left(), y - ROW_H), egui::pos2(head.right(), y + ROW_H + BAR_H)), None);
+            ui.ctx().request_repaint();
+        }
+        let mut block = |ui: &mut egui::Ui, from: usize, to: usize, mem: &mut TableMem| {
+            let top = ui.cursor().top();
+            let count = to - from;
+            let first = (((clip.top() - top) / ROW_H).floor().max(0.0) as usize).min(count);
+            let last = (((clip.bottom() - top) / ROW_H).ceil().max(0.0) as usize).clamp(first, count);
+            let mut drawn: Vec<usize> = (from + first..from + last).chain([mem.want, mem.focus].into_iter().flatten().filter(|n| (from..to).contains(n))).collect();
+            drawn.sort_unstable();
+            drawn.dedup();
+            let mut next = from;
+            for n in drawn {
+                ui.add_space((n - next) as f32 * ROW_H);
+                next = n + 1;
+                let l = line(&rows[n]);
+                let (rect, _) = ui.allocate_exact_size(egui::vec2(w, ROW_H), egui::Sense::hover());
+                let r = ui.interact(rect, id.with(("row", n)), egui::Sense::click()); // its own id: the focus stays on it while scrolling
+                // what a narrow window leaves out of the row is still told
+                let missing: String = cols.iter().enumerate().filter(|(i, _)| widths[*i] == 0.0).filter_map(|(i, c)| l.cells.get(i).map(|v| format!("\n{}: {v}", c.head))).collect();
+                let label = format!("{}{}", l.label, missing.replace('\n', ", "));
+                r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label.clone()));
+                if mem.want == Some(n) {
+                    r.request_focus();
+                    mem.want = None;
+                    // one more frame, so that the arrow keys are the row's before the next press (egui moves the focus itself until then)
+                    ui.ctx().request_repaint();
+                }
+                if r.has_focus() {
+                    mem.focus = Some(n);
+                    ui.memory_mut(|m| m.set_focus_lock_filter(r.id, egui::EventFilter { vertical_arrows: true, ..Default::default() }));
+                    let key = |k| ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, k));
+                    let to = if key(egui::Key::ArrowDown) {
+                        Some((n + 1).min(rows.len() - 1))
+                    } else if key(egui::Key::ArrowUp) {
+                        Some(n.saturating_sub(1))
+                    } else if key(egui::Key::Home) {
+                        Some(0)
+                    } else {
+                        key(egui::Key::End).then_some(rows.len() - 1)
+                    };
+                    if to.is_some() {
+                        mem.want = to;
+                        ui.ctx().request_repaint();
+                    }
+                }
+                if r.hovered() || r.has_focus() {
+                    ui.painter().rect_filled(rect, 3.0, pal().raised);
+                }
+                if r.has_focus() {
+                    ui.painter().rect_stroke(rect.shrink(1.0), 3.0, egui::Stroke::new(2.0, pal().accent), egui::StrokeKind::Inside);
+                }
+                for (i, c) in l.cells.into_iter().enumerate() {
+                    if widths[i] > 0.0 {
+                        cell(ui, xs[i], i, rect, if l.dim { RichText::new(c).color(pal().muted).into() } else { c.into() });
+                    }
+                }
+                if r.on_hover_text(format!("{}{missing}", l.hover)).clicked() {
+                    picked = Some(n);
+                    mem.opened = Some((n, hashed(&l.label)));
+                }
             }
-            for (i, c) in l.cells.into_iter().enumerate() {
-                cell(ui, xs[i], i, rect, if l.dim { RichText::new(c).color(pal().muted).into() } else { c.into() });
+            ui.add_space((to - next) as f32 * ROW_H);
+        };
+        match open.filter(|o| o.0 < rows.len()) {
+            Some((at, draw)) => {
+                block(ui, 0, at + 1, &mut mem);
+                mem.open_h = ui.scope(draw).response.rect.height();
+                block(ui, at + 1, rows.len(), &mut mem);
             }
-            if r.clicked() {
-                picked = Some(n);
+            None => block(ui, 0, rows.len(), &mut mem),
+        }
+        // the header last, over the rows scrolled under it
+        let y = clip.top().clamp(head.top(), (ui.cursor().top() - ROW_H).max(head.top()));
+        let at = egui::Rect::from_min_size(egui::pos2(head.left(), y), head.size());
+        if y > head.top() {
+            ui.painter().rect_filled(at, 0.0, pal().ground);
+            ui.interact(at, id.with("head"), egui::Sense::CLICK); // not a Tab stop
+        }
+        for (i, c) in cols.iter().enumerate() {
+            if widths[i] > 0.0 {
+                cell(ui, xs[i], i, at, RichText::new(c.head).strong().into());
             }
         }
     });
+    ui.data_mut(|d| d.insert_temp(id, mem));
     picked
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn columns_are_left_out_by_priority_and_fill_the_width() {
+        let cols = [col("a", 100.0, 1.0, 0), col("b", 100.0, 1.0, 2), col("c", 100.0, 0.0, 1)];
+        assert_eq!(widths(&cols, 400.0), [150.0, 150.0, 100.0]);
+        assert_eq!(widths(&cols, 250.0), [150.0, 0.0, 100.0]);
+        assert_eq!(widths(&cols, 150.0), [150.0, 0.0, 0.0]);
+        assert_eq!(widths(&cols, 50.0), [50.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn the_keyboard_moves_between_rows_past_the_ones_in_view() {
+        let ctx = egui::Context::default();
+        let rows: Vec<usize> = (0..100).collect();
+        let cols = [col("n", 50.0, 1.0, 0)];
+        let table_id = std::cell::Cell::new(egui::Id::NULL);
+        let frame = |key: Option<egui::Key>| {
+            let events = key.map(|key| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE }).into_iter().collect();
+            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 300.0))), events, focused: true, ..Default::default() };
+            let mut focused = None;
+            let mut out = ctx.run_ui(input, |ui| {
+                egui::ScrollArea::vertical().animated(false).show(ui, |ui| {
+                    let id = ui.scope_id().with("t");
+                    table_id.set(id);
+                    table(ui, "t", &cols, &rows, |n| Line { cells: vec![n.to_string()], dim: false, hover: n.to_string(), label: n.to_string() }, None);
+                    focused = ui.memory(|m| m.focused()).and_then(|f| (0..100).find(|n| f == id.with(("row", *n))));
+                });
+            });
+            out.textures_delta.clear();
+            focused
+        };
+        frame(None);
+        // focus the first row, then walk down past the bottom of the view and jump to the end
+        ctx.data_mut(|d| d.get_temp_mut_or_default::<TableMem>(table_id.get()).want = Some(0));
+        let settle = || {
+            let mut at = None;
+            for _ in 0..3 {
+                at = frame(None);
+            }
+            at
+        };
+        assert_eq!(settle(), Some(0));
+        for _ in 0..20 {
+            frame(Some(egui::Key::ArrowDown));
+            frame(None);
+            frame(None);
+        }
+        assert_eq!(settle(), Some(20));
+        frame(Some(egui::Key::End));
+        assert_eq!(settle(), Some(99));
+        frame(Some(egui::Key::Home));
+        assert_eq!(settle(), Some(0));
+    }
 }

@@ -274,30 +274,57 @@ fn head(ui: &mut egui::Ui, title: &str) {
 }
 
 /// The lines of one request, asked for when the page is first drawn and again on "Refresh".
-fn report(ui: &mut egui::Ui, id: &str, slot: &mut Slot<Lines>, count: &mut u64, req: impl FnOnce() -> Req) -> Option<(u64, Req)> {
+fn report(ui: &mut egui::Ui, id: &str, slot: &mut Slot<Lines>, count: &mut u64, req: impl FnOnce() -> Req, tiled: bool) -> Option<(u64, Req)> {
     let again = slot.seq == 0 || (slot.data.is_some() && ui.button("Refresh").clicked());
     let out = again.then(|| slot.ask(count, req()));
     if let Some(lines) = list::loaded(ui, &slot.data) {
-        list::grid(ui, id, lines.iter().map(|(k, v)| (*k, v.clone())));
+        if tiled {
+            tiles(ui, lines);
+        } else {
+            list::grid(ui, id, lines.iter().map(|(k, v)| (*k, v.clone())));
+        }
     }
     out
 }
 
+const TILE_W: f32 = 160.0;
+
+/// Figures as tiles that wrap to the page's width.
+fn tiles(ui: &mut egui::Ui, lines: &Lines) {
+    // (a frame does not wrap by itself: the rows are cut here) a tile is its text's width plus margins and border
+    let per_row = ((ui.available_width() + 8.0) / (TILE_W + 26.0 + 8.0)).floor().max(1.0) as usize;
+    for row in lines.chunks(per_row) {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            for (name, value) in row {
+                egui::Frame::new().fill(pal().panel).stroke(egui::Stroke::new(1.0, pal().border)).corner_radius(8).inner_margin(12.0).show(ui, |ui| {
+                    ui.vertical(|ui| {
+                        ui.set_width(TILE_W);
+                        ui.add(egui::Label::new(RichText::new(*name).size(12.0).color(pal().muted)).truncate());
+                        ui.add(egui::Label::new(RichText::new(value).size(20.0).strong().color(pal().text)).truncate());
+                    });
+                });
+            }
+        });
+        ui.add_space(4.0);
+    }
+}
+
 pub fn edition(ui: &mut egui::Ui, st: &mut StatsState) -> Option<(u64, Req)> {
     head(ui, "Edition and License");
-    report(ui, "admin_edition", &mut st.edition, &mut st.count, || Req::Edition)
+    report(ui, "admin_edition", &mut st.edition, &mut st.count, || Req::Edition, false)
 }
 
 pub fn site(ui: &mut egui::Ui, st: &mut StatsState) -> Option<(u64, Req)> {
     head(ui, "Site Statistics");
-    let mut out = report(ui, "admin_site_stats", &mut st.site, &mut st.count, || Req::Site);
+    let mut out = report(ui, "admin_site_stats", &mut st.site, &mut st.count, || Req::Site, true);
     ui.add_space(10.0);
     if st.advanced.seq == 0 {
         if ui.button("Load advanced statistics").clicked() {
             out = Some(st.advanced.ask(&mut st.count, Req::Advanced));
         }
     } else {
-        let more = report(ui, "admin_advanced_stats", &mut st.advanced, &mut st.count, || Req::Advanced);
+        let more = report(ui, "admin_advanced_stats", &mut st.advanced, &mut st.count, || Req::Advanced, true);
         out = out.or(more);
     }
     out
@@ -333,7 +360,7 @@ pub fn team(ui: &mut egui::Ui, st: &mut StatsState) -> Option<(u64, Req)> {
         st.pick = pick;
         st.team = Slot::default(); // the old team's figures are not shown under the new name
     }
-    report(ui, "admin_team_stats", &mut st.team, &mut st.count, || Req::Team(st.pick.clone()))
+    report(ui, "admin_team_stats", &mut st.team, &mut st.count, || Req::Team(st.pick.clone()), true)
 }
 
 #[cfg(test)]

@@ -8,13 +8,12 @@
 //! shortcut: no archived filter (the server's list has none: archived teams come with the rest and are marked).
 const FORBIDDEN: &str = "The server shows only the teams you may list, and you may list none. Ask a system administrator for permission to list teams.";
 use super::spaces;
-use super::list::{self, Ask, Item, Line, PER_PAGE, Paged, Pager, cl, dash, day, friendly, ms, page_of, reason, table, title, when, yes_no};
+use super::list::{self, Ask, Item, Line, PER_PAGE, Paged, Pager, cl, dash, day, friendly, ms, page_of, reason, table, title, when, yes_no, col, Col};
 use crate::api::{Client, safe_id};
 use eframe::egui;
 use serde_json::{Value, json};
 
-/// Column widths as shares of the table: name, web name, access, status, description.
-const COLS: [f32; 5] = [0.24, 0.18, 0.12, 0.12, 0.34];
+const COLS: [Col; 5] = [col("Team", 180.0, 2.0, 0), col("Web name", 140.0, 1.2, 4), col("Access", 100.0, 0.5, 2), col("Status", 90.0, 0.5, 1), col("Description", 220.0, 3.0, 3)];
 
 #[derive(Clone, PartialEq, Eq, Default, Debug)]
 pub struct Query {
@@ -203,7 +202,7 @@ fn teams_table(ui: &mut egui::Ui, rows: &[Row]) -> Option<usize> {
             label: format!("{}, {}, {}. Opens the team", title(&r.display_name, &r.name), r.access, status.to_lowercase()),
         }
     };
-    table(ui, "admin_teams_rows", &["Team", "Web name", "Access", "Status", "Description"], &COLS, rows, line)
+    table(ui, "admin_teams_rows", &COLS, rows, line, None)
 }
 
 fn detail_view(ui: &mut egui::Ui, st: &mut TeamsState, twelve: bool, below: impl FnOnce(&mut egui::Ui, &Detail)) {

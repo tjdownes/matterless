@@ -237,10 +237,8 @@ impl crate::App {
                 self.open_saved();
                 send(Evt::SavedList { team: team_id().into(), page: 0, result: Ok(saved_posts()) });
             }
-            ("admin", Some(0)) => send(Evt::AdminAccess { epoch: 0, result: Ok(crate::admin::Access::from_roles(&["system_admin".to_string()], &json!([]))) }),
-            ("admin", Some(1)) => self.open_admin(),
-            ("adminusers", Some(0)) => send(Evt::AdminAccess { epoch: 0, result: Ok(crate::admin::Access::from_roles(&["system_admin".to_string()], &json!([]))) }),
-            ("adminusers", Some(1)) => self.demo_admin("users"),
+            ("admin" | "adminusers", Some(0)) => send(Evt::AdminAccess { epoch: 0, result: Ok(crate::admin::Access::from_roles(&["system_admin".to_string()], &json!([]))) }),
+            ("admin" | "adminusers", Some(1)) => self.demo_admin("users"),
             ("adminuser", Some(0)) => send(Evt::AdminAccess { epoch: 0, result: Ok(crate::admin::Access::from_roles(&["system_admin".to_string()], &json!([]))) }),
             ("adminuser", Some(1)) => self.demo_admin("user"),
             ("adminteams", Some(0)) => send(Evt::AdminAccess { epoch: 0, result: Ok(crate::admin::Access::from_roles(&["system_admin".to_string()], &json!([]))) }),

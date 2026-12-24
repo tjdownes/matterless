@@ -10,13 +10,12 @@
 //! member count is read only in the detail (one request per row is not cheap).
 const FORBIDDEN: &str = "You do not have permission to see channels. Ask a system administrator for the Channels read permission.";
 use super::spaces;
-use super::list::{self, Ask, Item, Line, PER_PAGE, Paged, Pager, cl, combo, dash, day, friendly, ms, page_of, reason, table, title, when};
+use super::list::{self, Ask, Item, Line, PER_PAGE, Paged, Pager, cl, combo, dash, day, friendly, ms, page_of, reason, table, title, when, col, Col};
 use crate::api::{Client, safe_id};
 use eframe::egui;
 use serde_json::{Value, json};
 
-/// Column widths as shares of the table: channel, name, team, type, status, purpose.
-const COLS: [f32; 6] = [0.20, 0.15, 0.15, 0.09, 0.10, 0.31];
+const COLS: [Col; 6] = [col("Channel", 180.0, 2.0, 0), col("Web name", 140.0, 1.2, 5), col("Team", 130.0, 1.2, 3), col("Type", 80.0, 0.4, 2), col("Status", 90.0, 0.4, 1), col("Purpose", 220.0, 3.0, 4)];
 
 #[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
 pub enum Kind {
@@ -205,7 +204,7 @@ fn channels_table(ui: &mut egui::Ui, rows: &[Row]) -> Option<usize> {
         hover: format!("{} (~{}), {}", title(&r.display_name, &r.name), r.name, dash(&r.team)),
         label: format!("{}, {}, {}, {}. Opens the channel", title(&r.display_name, &r.name), dash(&r.team), r.kind.to_lowercase(), status(r).to_lowercase()),
     };
-    table(ui, "admin_channels_rows", &["Channel", "Web name", "Team", "Type", "Status", "Purpose"], &COLS, rows, line)
+    table(ui, "admin_channels_rows", &COLS, rows, line, None)
 }
 
 fn detail_view(ui: &mut egui::Ui, st: &mut ChannelsState, twelve: bool, below: impl FnOnce(&mut egui::Ui, &Row)) {

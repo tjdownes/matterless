@@ -37,7 +37,7 @@ pub fn section(ui: &mut egui::Ui, st: &mut Actions, kinds: &[Kind], d: &Detail, 
         }
         let free: Vec<(usize, &str)> = d.all_teams.iter().enumerate().filter(|(_, a)| !teams.iter().any(|t| t.id == a.0) && !st.refused(&d.row.id, &a.0)).map(|(i, a)| (i, a.1.as_str())).collect();
         if has(Kind::AddTeam) && !free.is_empty() {
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.label("Add to");
                 let mut at = free.iter().find(|f| d.all_teams[f.0].0 == st.add_team).unwrap_or(&free[0]).0;
                 if list::combo(ui, "admin_user_team", &mut at, &free) {

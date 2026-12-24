@@ -193,7 +193,7 @@ impl App {
 
     /// Mark the channel read, unless I marked it unread and have not left it.
     pub fn auto_read(&mut self, channel: &str) {
-        if self.unread_state.hold && self.current.as_deref() == Some(channel) {
+        if self.chat_hidden() || self.unread_state.hold && self.current.as_deref() == Some(channel) {
             return;
         }
         self.cmd(Cmd::Read(channel.to_string()));

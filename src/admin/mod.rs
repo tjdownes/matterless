@@ -2,7 +2,7 @@
 // Copyright (C) 2026 TJ Downes
 
 //! The Admin console (spec 060): administer the server from the app, as the web System Console does.
-//! This is the shell: a fixed-size window like Settings, with a left menu of collapsible categories and one page on the right.
+//! The screen (spec 075) is in `screen.rs`: a menu of collapsible categories where the channel list is, and one page in the rest.
 //! The pages are filled in by their own beads; each placeholder says what will be there. The only changes made to the server are the
 //! confirmed ones to a user (`actions.rs`), to a team or channel (`spaces.rs`), to webhooks and slash commands (`hooks.rs`),
 //! to bots, new users and sessions (`accounts.rs`), to the server's configuration (`config.rs`), and the user report export
@@ -23,6 +23,7 @@ mod pages;
 mod perms;
 mod reports;
 mod schemes;
+mod screen;
 mod spaces;
 mod stats;
 mod teams;
@@ -32,6 +33,7 @@ pub use accounts::{Ans as AccountsAns, Req as AccountsReq, fetch as fetch_accoun
 
 use crate::api::Client;
 use crate::settings::{self, pal};
+pub use screen::Leave;
 use crate::{App, Cmd};
 use eframe::egui::{self, RichText};
 pub use perms::{Access, role_names};
@@ -48,8 +50,6 @@ pub use schemes::{Ans as SchemesAns, Req as SchemesReq, fetch as fetch_schemes};
 pub use stats::{Ans as StatsAns, Req as StatsReq, fetch as fetch_stats};
 pub use teams::{Ans as TeamsAns, Req as TeamsReq, fetch as fetch_teams};
 pub use users::{Ans as UsersAns, Detail as UserDetail, Req as UsersReq, fetch as fetch_users};
-
-const MENU_W: f32 = 210.0;
 
 /// A change waiting for its confirmation.
 enum Change {
@@ -121,6 +121,12 @@ pub struct AdminState {
     schemes: schemes::State,
     /// The settings pages, Feature Flags and All Settings.
     config: config_ui::State,
+    /// The "Discard changes?" question, when something typed would be lost.
+    ask_leave: Option<Leave>,
+    /// The console was just opened: its menu takes the keyboard.
+    focus_menu: bool,
+    /// A text box had the focus when the screen was last drawn (Esc only leaves it).
+    typing: bool,
 }
 
 impl AdminState {
@@ -177,9 +183,9 @@ impl App {
         if let Ok(a) = r {
             self.admin.access = Some(a); // on an error keep what is known: the entry stays hidden until an answer arrives
         }
-        if !self.admin.access.as_ref().is_some_and(Access::any) {
-            self.admin.open = None; // permission taken away while it was open
-            self.admin.confirm = None;
+        if !self.admin.access.as_ref().is_some_and(Access::any) && self.admin.open.is_some() {
+            self.status = "The Admin console closed: your account may no longer use it.".into();
+            self.close_admin(false); // permission taken away while it was open
         }
         if self.admin.open.is_none() {
             self.admin.reset_pages();
@@ -356,7 +362,7 @@ impl App {
 
     /// The console (or its confirmation) is open: it counts as a modal for the keyboard shortcuts and the composer.
     pub fn admin_modal(&self) -> bool {
-        self.admin.open.is_some() || self.admin.confirm.is_some() || self.admin.hooks.confirm_open() || self.admin.accounts.confirm_open() || self.admin.reports.confirm_open() || self.admin.config.confirm_open()
+        self.admin.open.is_some() || self.admin.ask_leave.is_some() || self.admin.confirm.is_some() || self.admin.hooks.confirm_open() || self.admin.accounts.confirm_open() || self.admin.reports.confirm_open() || self.admin.config.confirm_open()
     }
 
     /// Screenshot scenes `adminusers`, `adminedition` and so on: that page with fixture rows.
@@ -401,6 +407,8 @@ impl App {
         }
         let first = self.admin.access.as_ref().and_then(|a| a.visible().first().map(|p| p.id));
         self.admin.open = first;
+        self.admin.focus_menu = true;
+        self.admin.typing = false;
         if let Some(p) = first.and_then(pages::find) {
             self.settings.admin_fold &= !category_bit(p); // the category of the open page is unfolded
         }
@@ -408,9 +416,9 @@ impl App {
         self.load_admin_access();
     }
 
+    /// The console's questions, drawn over its screen.
     pub fn show_admin(&mut self, ui: &mut egui::Ui) {
-        self.show_admin_window(ui);
-        // after the window, so that it is drawn on top of it
+        self.ask_to_leave(ui);
         if let Some((mut c, w)) = self.admin.confirm.take() {
             match c.show(ui) {
                 Answer::Pending => self.admin.confirm = Some((c, w)),
@@ -482,194 +490,6 @@ impl App {
         }
         self.cmd(Cmd::AdminSpaceWrite { epoch: self.admin.epoch, write: Box::new(w) });
     }
-
-    fn show_admin_window(&mut self, ui: &mut egui::Ui) {
-        let (Some(open), Some(access)) = (self.admin.open, self.admin.access.clone()) else { return };
-        let visible = access.visible();
-        let Some(page) = visible.iter().copied().find(|p| p.id == open).or(visible.first().copied()) else {
-            self.admin.open = None;
-            return;
-        };
-        let (mut at, mut fold) = (page.id, self.settings.admin_fold);
-        let (twelve, epoch, mut ask) = (self.settings.is_12h(&self.lang), self.admin.epoch, None);
-        let (users, teams, channels) = (&mut self.admin.users, &mut self.admin.teams, &mut self.admin.channels);
-        let stats = &mut self.admin.stats;
-        let (hooks, mut hooks_ask) = (&mut self.admin.hooks, None);
-        let (user_actions, mut question) = (&mut self.admin.user_actions, None);
-        let (space_state, mut space_out) = (&mut self.admin.spaces, None);
-        let (accounts, mut accounts_ask) = (&mut self.admin.accounts, None);
-        let (reports, mut reports_ask) = (&mut self.admin.reports, None);
-        let (schemes, mut schemes_ask) = (&mut self.admin.schemes, None);
-        let (config, mut config_ask) = (&mut self.admin.config, None);
-        let (me, server) = (self.me.as_ref().map_or("", |m| m.id.as_str()), self.server.as_str());
-        let (close, _) = settings::shell(ui, "admin", "Admin console", |ui, area| {
-            settings::side_pane(ui, area, MENU_W, |ui| menu(ui, &visible, &mut at, &mut fold));
-            let can_write = access.can_write(pages::find(at).unwrap_or(page));
-            settings::page_pane(ui, area, MENU_W, ("admin_page", at), |ui| {
-                if at == "users" && accounts.adding_user() {
-                    accounts_ui::add_user(ui, accounts, server);
-                } else if at == "users" {
-                    if access.is_admin() {
-                        reports.export_bar(ui, server);
-                    }
-                    let below = |ui: &mut egui::Ui, d: &UserDetail| question = actions::section(ui, user_actions, &access, me, server, d).map(|(c, w)| (c, Change::User(w)));
-                    ask = users::view(ui, users, twelve, below).map(|(seq, mut req)| {
-                        if let UsersReq::Detail(_, want) = &mut req {
-                            *want = actions::want(&access, me);
-                        }
-                        Cmd::AdminUsers { epoch, seq, req }
-                    });
-                    if users.open.is_none() {
-                        accounts_ui::users_tools(ui, accounts, server, access.is_admin());
-                    }
-                } else if at == "bots" {
-                    accounts_ask = accounts_ui::bots(ui, accounts, server, can_write);
-                } else if at == "teams" {
-                    let below = |ui: &mut egui::Ui, d: &teams::Detail| {
-                        space_out = spaces::section(ui, space_state, can_write, me, &team_target(d));
-                    };
-                    ask = teams::view(ui, teams, twelve, below).map(|(seq, req)| Cmd::AdminTeams { epoch, seq, req });
-                } else if at == "channels" {
-                    let below = |ui: &mut egui::Ui, r: &channels::Row| {
-                        space_out = spaces::section(ui, space_state, can_write, me, &channel_target(r));
-                    };
-                    ask = channels::view(ui, channels, twelve, below).map(|(seq, req)| Cmd::AdminChannels { epoch, seq, req });
-                } else if at == "logs" {
-                    reports_ask = reports::view(ui, reports, access.is_admin());
-                } else if at == "permissions" {
-                    let channels_too = pages::find("channels").is_some_and(|p| access.can_read(p));
-                    schemes_ask = schemes::view(ui, schemes, channels_too);
-                } else if let "edition" | "site_stats" | "team_stats" = at {
-                    let view = match at {
-                        "edition" => stats::edition,
-                        "site_stats" => stats::site,
-                        _ => stats::team,
-                    };
-                    ask = view(ui, stats).map(|(seq, req)| Cmd::AdminStats { epoch, seq, req });
-                } else if let Some(kind) = hooks::Kind::from_page(at) {
-                    hooks_ask = hooks_ui::view(ui, hooks, kind, server, can_write);
-                } else if config_ui::draws(at) {
-                    let p = pages::find(at).unwrap_or(page);
-                    config_ask = config_ui::view(ui, config, p.id, p.title, server, can_write);
-                } else {
-                    page_view(ui, pages::find(at).unwrap_or(page), can_write);
-                }
-            });
-        });
-        if self.admin.users.shown().is_none() {
-            self.admin.user_actions.forget();
-        }
-        let detail_open = match at {
-            "teams" => self.admin.teams.open.is_some(),
-            "channels" => self.admin.channels.open.is_some(),
-            _ => false,
-        };
-        if !detail_open {
-            self.admin.spaces.forget();
-        }
-        match space_out {
-            Some(spaces::Out::Members(seq, req)) if self.demo.is_none() => self.cmd(Cmd::AdminMembers { epoch, seq, req }),
-            Some(out) => {
-                // the target of the page that drew the section
-                let shown = if at == "teams" { self.admin.teams.shown().map(team_target) } else { self.admin.channels.shown().map(channel_target) };
-                match (shown, out) {
-                    (Some(t), spaces::Out::Members(..)) => self.admin.spaces.demo(&t),
-                    (Some(t), spaces::Out::Ask(act)) => {
-                        let (c, w) = spaces::ask(&self.server, &t, act);
-                        question = Some((c, Change::Space(w)));
-                    }
-                    (None, _) => {}
-                }
-            }
-            None => {}
-        }
-        if question.is_some() {
-            self.admin.confirm = question;
-        }
-        self.admin.open = if close { None } else { pages::find(at).map(|p| p.id) };
-        self.admin.hooks.shown_page(at);
-        self.admin.accounts.shown_page(at);
-        if let Some(p) = pages::find(at) {
-            self.admin.config.shown_page(p.id);
-        }
-        if let Some((seq, req)) = config_ask {
-            self.send_admin_config(seq, req);
-        }
-        if let Some(cmd) = ask {
-            if self.demo.is_some()
-                && let Cmd::AdminStats { seq, req, .. } = &cmd
-            {
-                self.admin.stats.apply(*seq, Ok(stats::demo_answer(req))); // demo mode sends nothing: answered here
-            }
-            self.cmd(cmd);
-        }
-        if let Some((seq, req)) = hooks_ask {
-            self.send_admin_hooks(seq, req);
-        }
-        if let Some((seq, req)) = accounts_ask {
-            self.send_admin_accounts(seq, req);
-        }
-        if let Some((seq, req)) = reports_ask {
-            self.send_admin_reports(seq, req);
-        }
-        if let Some((seq, req)) = schemes_ask {
-            self.send_admin_schemes(seq, req);
-        }
-        if close {
-            self.admin.confirm = None;
-            self.admin.reset_pages();
-        }
-        if fold != self.settings.admin_fold {
-            self.settings.admin_fold = fold;
-            self.save_settings();
-        }
-    }
-}
-
-/// The menu: each category is a header that folds (state in `fold`, one bit per category), its pages below. Up and Down move between the
-/// entries; a page is opened by moving to it, a header is folded or unfolded with Enter or Space.
-fn menu(ui: &mut egui::Ui, visible: &[&'static pages::Page], at: &mut &'static str, fold: &mut u16) {
-    // the menu scrolls inside its column, so that a long list never makes the window taller
-    egui::ScrollArea::vertical().id_salt("admin_menu").auto_shrink([false, false]).show(ui, |ui| menu_items(ui, visible, at, fold));
-}
-
-fn menu_items(ui: &mut egui::Ui, visible: &[&'static pages::Page], at: &mut &'static str, fold: &mut u16) {
-    let mut entries: Vec<(egui::Response, Option<&'static str>)> = vec![];
-    for (ci, cat) in pages::CATEGORIES.iter().enumerate() {
-        let shown: Vec<&pages::Page> = cat.pages.iter().filter(|p| visible.iter().any(|v| v.id == p.id)).collect();
-        if shown.is_empty() {
-            continue;
-        }
-        let bit = 1u16 << ci;
-        let folded = *fold & bit != 0;
-        let holds_open = folded && shown.iter().any(|p| p.id == *at); // a folded category still shows where you are
-        let colour = if holds_open { pal().accent } else { pal().text };
-        let head = ui.add(egui::Button::new(RichText::new(format!("{} {}", if folded { "▸" } else { "▾" }, cat.name)).strong().color(colour)).frame(false));
-        head.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{}, {}{}", cat.name, if folded { "collapsed" } else { "expanded" }, if holds_open { ", contains the open page" } else { "" })));
-        if head.clicked() {
-            *fold ^= bit;
-        }
-        entries.push((head, None));
-        for p in shown.into_iter().filter(|_| !folded) {
-            let sel = ui.selectable_label(*at == p.id, format!("    {}", p.title));
-            sel.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, *at == p.id, format!("{}, {}", p.title, cat.name)));
-            if sel.clicked() {
-                *at = p.id;
-            }
-            entries.push((sel, Some(p.id)));
-        }
-    }
-    if let Some(i) = entries.iter().position(|(r, _)| r.has_focus()) {
-        let step = ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown) as i32 - i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp) as i32);
-        let to = step_index(i, step, entries.len());
-        if to != i {
-            entries[to].0.request_focus();
-            entries[to].0.scroll_to_me(None);
-            if let Some(id) = entries[to].1 {
-                *at = id;
-            }
-        }
-    }
 }
 
 fn page_view(ui: &mut egui::Ui, page: &pages::Page, can_write: bool) {
@@ -687,59 +507,6 @@ fn page_view(ui: &mut egui::Ui, page: &pages::Page, can_write: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn the_window_is_the_same_size_on_every_page() {
-        let all = Access::from_roles(&["system_admin".to_string()], &serde_json::Value::Null);
-        let visible = all.visible();
-        for screen in [egui::vec2(1400.0, 900.0), egui::vec2(500.0, 400.0)] {
-            for zoom in [0.9, 1.0, 1.3] {
-                let ctx = egui::Context::default();
-                ctx.set_zoom_factor(zoom);
-                let mut sizes = vec![];
-                for p in &visible {
-                    let (mut at, mut fold) = (p.id, 0u16);
-                    let mut got = egui::Vec2::ZERO;
-                    let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, screen / zoom)), ..Default::default() }; // points: the native screen divided by the zoom
-                    for _ in 0..3 {
-                        let mut out = ctx.run_ui(input.clone(), |ui| {
-                            got = settings::shell(ui, "admin", "Admin console", |ui, area| {
-                                settings::side_pane(ui, area, MENU_W, |ui| menu(ui, &visible, &mut at, &mut fold));
-                                settings::page_pane(ui, area, MENU_W, at, |ui| page_view(ui, p, false));
-                            })
-                            .1;
-                        });
-                        out.textures_delta.clear();
-                    }
-                    sizes.push(got);
-                }
-                assert!(sizes.iter().all(|s| *s == sizes[0]), "same size on every page at zoom {zoom} on {screen:?}: {sizes:?}");
-                let want = settings::window_size(screen) / zoom; // constant on the screen: egui scales it by the zoom
-                assert!((sizes[0].x - want.x).abs() < 12.0 && (sizes[0].y - want.y).abs() < 14.0, "{:?} vs {want:?}", sizes[0]);
-            }
-        }
-    }
-
-    #[test]
-    fn folding_a_category_does_not_resize_the_window() {
-        let all = Access::from_roles(&["system_admin".to_string()], &serde_json::Value::Null);
-        let visible = all.visible();
-        let ctx = egui::Context::default();
-        let mut sizes = vec![];
-        for fold in [0u16, 0b1_1111_1111, 0b0_0101_0101] {
-            let (mut at, mut fold) = ("users", fold);
-            let mut got = egui::Vec2::ZERO;
-            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 900.0))), ..Default::default() };
-            for _ in 0..2 {
-                let mut out = ctx.run_ui(input.clone(), |ui| {
-                    got = settings::shell(ui, "admin", "Admin console", |ui, area| settings::side_pane(ui, area, MENU_W, |ui| menu(ui, &visible, &mut at, &mut fold))).1;
-                });
-                out.textures_delta.clear();
-            }
-            sizes.push(got);
-        }
-        assert!(sizes.iter().all(|s| *s == sizes[0]), "{sizes:?}");
-    }
 
     #[test]
     fn menu_steps_stay_inside_the_list() {

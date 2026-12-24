@@ -140,6 +140,10 @@ impl App {
 
     /// The window-wide keys (settings, search, jump, channel and team stepping), taken only while no modal window has the keyboard.
     pub(crate) fn shortcuts(&mut self, ui: &mut egui::Ui) {
+        // the quick switcher leaves the Admin console (which may ask first)
+        if self.chat_hidden() && !self.over_admin() && ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Key { key: egui::Key::K, pressed: true, modifiers: m, .. } if m.command && !m.alt && !m.shift))) {
+            self.leave_admin(true);
+        }
         let other_modal = self.windows_over_lists() || self.pins_modal() || self.yt.is_some();
         if (self.settings_modal() || (!other_modal && self.switcher.is_none() && self.search.is_none())) && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Comma)) {
             self.settings_open = if self.settings_open.is_some() { None } else { Some(settings::Tab::default()) };
@@ -271,7 +275,7 @@ impl App {
                     });
                 });
         }
-        if self.current.as_deref() == Some(self.announce.0.as_str()) {
+        if !self.chat_hidden() && self.current.as_deref() == Some(self.announce.0.as_str()) {
             a11y::announce(ui, &self.announce.1); // (only for the channel that is open: a stale line is never read after a switch)
         }
     }
