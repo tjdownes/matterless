@@ -570,6 +570,9 @@ struct App {
     team_unread: HashMap<String, (i64, i64)>,
     team_unread_asked: f64,
     team_unread_soon: bool,
+    /// The team order the server is known to have (None: not read, so a move must not overwrite it), and how many saves are in flight.
+    team_order: Option<String>,
+    order_pending: u32,
     open_team_after: Option<(String, f64)>,
     /// Files dropped on the window, waiting to be sent with the next message in this channel: path, name, size.
     attachments: Vec<Att>,
@@ -991,6 +994,8 @@ impl App {
             team_unread: HashMap::new(),
             team_unread_asked: -1000.0,
             team_unread_soon: false,
+            team_order: None,
+            order_pending: 0,
             open_team_after: None,
             attachments: Vec::new(),
             attach_stash: HashMap::new(),
@@ -2914,7 +2919,9 @@ impl App {
     fn refocus_box(&mut self, ctx: &egui::Context) {
         let focused = ctx.memory(|m| m.focused());
         let at = self.box_ids.iter().position(|b| b.is_some() && *b == focused);
-        if self.any_modal() {
+        if self.inline.is_some() {
+            self.refocus = 0; // a video playing in place keeps the keys
+        } else if self.any_modal() {
             self.refocus = REFOCUS_FRAMES;
         } else if let Some(at) = at {
             (self.last_box, self.refocus) = (at, 0);

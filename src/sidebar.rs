@@ -131,9 +131,18 @@ pub(crate) fn sidebar_row_hot(ui: &mut egui::Ui, label: &str, glyph: Glyph, acti
         p.rect_filled(egui::Rect::from_center_size(rect.left_center() + vec2(1.5, 0.0), vec2(3.0, 16.0)), CornerRadius::same(2), pal().text);
     }
     let col = if active || loud { pal().text } else if muted { pal().faint } else { pal().muted };
-    let name = p.text(rect.left_center() + vec2(34.0, 0.0), Align2::LEFT_CENTER, label, FontId::proportional(14.0), col);
-    if !status.is_empty() {
-        p.text(name.right_center() + vec2(6.0, 0.0), Align2::LEFT_CENTER, status, FontId::proportional(13.0), col);
+    let at = rect.left_center() + vec2(34.0, 0.0);
+    if status.is_empty() {
+        p.text(at, Align2::LEFT_CENTER, label, FontId::proportional(14.0), col);
+    } else {
+        // the name is cut short so the emoji after it, and what stands at the row's right, stay in view
+        let room = rect.width() - 34.0 - 30.0 - if badge > 0 { 34.0 } else { 0.0 } - if muted { 20.0 } else { 0.0 } - if draft { 36.0 } else { 0.0 } - if more { 24.0 } else { 0.0 };
+        let mut job = egui::text::LayoutJob::simple_singleline(label.to_string(), FontId::proportional(14.0), col);
+        job.wrap = egui::text::TextWrapping::truncate_at_width(room.max(0.0));
+        let g = p.layout_job(job);
+        let w = g.size().x;
+        p.galley(at - vec2(0.0, g.size().y / 2.0), g, col);
+        p.text(at + vec2(w + 6.0, 0.0), Align2::LEFT_CENTER, status, FontId::proportional(13.0), col);
     }
     let shift = if more { 24.0 * crate::motion::hover(ui.ctx(), "row_shift", resp.id, hot) } else { 0.0 }; // (bounded: only the hot row and the last three own state)
     let mut right = rect.right() - 10.0 - shift;

@@ -293,6 +293,44 @@ mod tests {
     }
 
     #[test]
+    fn a_team_move_needs_the_saved_order_and_a_failed_save_goes_back() {
+        let ctx = egui::Context::default();
+        let mut app = App::new(ctx.clone(), Default::default(), Some(demo::Run::for_scene("main")));
+        for _ in 0..8 {
+            frame(&mut app, &ctx, vec![]);
+        }
+        let (tx, sent) = std::sync::mpsc::channel();
+        app.tx = tx;
+        let ids = |app: &App| app.teams.iter().map(|t| t.id.clone()).collect::<Vec<_>>();
+        let before = ids(&app);
+        let last = before.last().unwrap().clone();
+        assert!(before.len() > 1);
+        let open = app.team_id().map(String::from);
+
+        app.team_order = None; // the read failed
+        app.move_team(&last, 0);
+        assert_eq!(ids(&app), before);
+        assert!(!sent.try_iter().any(|c| matches!(c, Cmd::TeamsOrder { .. })));
+
+        app.team_order = Some(before.join(","));
+        app.busy = true; // something else is in flight
+        app.move_team(&last, 0);
+        assert_eq!(ids(&app)[0], last);
+        let order = sent.try_iter().find_map(|c| match c {
+            Cmd::TeamsOrder { order, .. } => Some(order),
+            _ => None,
+        });
+        app.on_team_order_saved(order.unwrap(), Some("offline".into()));
+        assert_eq!(ids(&app), before);
+        assert_eq!(app.team_id().map(String::from), open);
+        assert!(app.status.contains("offline") && app.busy);
+
+        // another device moved it
+        app.on_prefs_live(vec![serde_json::json!({"category": "teams_order", "name": "", "value": last})], false);
+        assert_eq!(ids(&app)[0], last);
+    }
+
+    #[test]
     fn a_held_esc_does_nothing_and_mark_all_is_capped() {
         let ctx = egui::Context::default();
         let mut app = App::new(ctx.clone(), Default::default(), Some(demo::Run::for_scene("main")));

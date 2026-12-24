@@ -281,7 +281,7 @@ Every attachment has **Save** and **Save as…** buttons (the latter asks where,
 
 **Open** saves the file to a private temporary folder and opens it with the program your system uses for it, but only for pictures, PDF, plain text, audio, video and the modern Office formats (`.docx`, `.xlsx`, `.pptx`). Older Office and OpenDocument files, RTF, CSV, Pages and Numbers only have **Save**. Programs, scripts, app bundles, disk images, installers, shortcuts, web pages, SVG and documents with macros (for example `.app`, `.command`, `.sh`, `.exe`, `.dmg`, `.pkg`, `.jar`, `.scpt`, `.docm`, `.html`) are never opened by matterless: they only have **Save**, with a warning. The decision looks at the file's name, not at the type the sender claims; for Office files and PDF the start of the content must also fit the name (an old binary Word file called `x.docx` is refused, you can still Save it). The temporary folder is deleted when you sign out and when you quit (leftovers of a crash older than an hour are removed at the next start). On macOS, saved files (and the temporary copy that Open makes) carry the download (quarantine) flag, set with `/usr/bin/xattr`, so Gatekeeper checks a saved program or disk image when you open it later; the flag is set on the temporary file before it gets its final name. If setting it fails, **Open** is refused (the status line says so; **Save** still works, and says the file could not be marked), so still only save such files from people you trust.
 
-The **Files** button in a channel's top bar lists the files shared in that channel, newest first, with a picture for images, size, who shared it and when, and **Save** and **Open** for each; **Load more** shows older ones (up to 500). It uses the server's file search; a server that does not support it shows its reason, with a **Retry** button. There is no save-as dialog: files always go to Downloads.
+The **Files** button in a channel's top bar lists the files shared in that channel, newest first, with a picture for images, size, who shared it and when, and **Save**, **Save as…** and **Open** for each; **Load more** shows older ones (up to 500). It uses the server's file search; a server that does not support it shows its reason, with a **Retry** button. There is no save-as dialog: files always go to Downloads.
 
 ## Web proxy
 
@@ -401,7 +401,6 @@ The sidebar shows your Mattermost categories (Favorites, Channels, Direct messag
 - **Mute category** / **Unmute category** (right-click the title): the title shows "(muted)" and the server mutes or unmutes the channels in it; their rows follow. Muting or unmuting a single channel on another device shows here at once too.
 - If a change is refused, the changes queued after it are dropped and the list is read again from the server (which shows what really happened). If you turn the option off while changes are still waiting, they are dropped (a note is shown).
 - Changes are sent one at a time, in order. If an event from the server says the list is out of date, an edit is refused with a note until it is refreshed; try again in a moment. Joining, leaving or archiving a channel refreshes the categories.
-- Drag and drop is not available; use the menu items above.
 - A change is shown at once and undone with the reason if the server refuses it.
 
 ## Teams

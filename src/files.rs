@@ -173,9 +173,24 @@ pub fn save_to(dest: &Path, fill: impl FnOnce(&mut std::fs::File) -> io::Result<
     let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
     let tmp = dir.join(format!(".matterless-{}-{nanos}.part", std::process::id()));
     let mut f = create_new(&tmp)?;
+    // a file being replaced keeps its permissions (never gaining "execute"); owner-writable until the download mark is on
+    #[cfg(unix)]
+    let mode = {
+        use std::os::unix::fs::PermissionsExt;
+        let old = std::fs::symlink_metadata(dest).ok().filter(std::fs::Metadata::is_file).map(|m| m.permissions().mode() & 0o666);
+        if let Some(m) = old {
+            f.set_permissions(std::fs::Permissions::from_mode(m | 0o200))?;
+        }
+        old
+    };
     let done = fill(&mut f).and_then(|()| f.flush());
     drop(f);
     let flagged = done.is_ok() && quarantine(&tmp);
+    #[cfg(unix)]
+    let done = done.and_then(|()| {
+        use std::os::unix::fs::PermissionsExt;
+        mode.map_or(Ok(()), |m| std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(m)))
+    });
     match done.and_then(|()| std::fs::rename(&tmp, dest)) {
         Ok(()) => Ok((dest.to_path_buf(), flagged)),
         Err(e) => {
@@ -628,7 +643,12 @@ impl App {
         }
         let shown = clean_to(&name, NAME_CHARS);
         match result {
-            Err(e) if e.is_empty() => self.fl.note = None, // the save dialog was closed
+            // the save dialog was closed: take back our own line only
+            Err(e) if e.is_empty() => {
+                if self.fl.note.as_ref().is_some_and(|n| n.text == format!("Saving {shown}…")) {
+                    self.fl.note = None;
+                }
+            }
             Err(e) => self.note(format!("Could not {} {shown}: {}", if open { "open" } else { "save" }, clean_to(&e, 200)), None),
             Ok((p, _)) if open => match open_with_system(&p) {
                 Ok(()) => self.note(format!("Opened {shown}"), None),
@@ -1061,6 +1081,13 @@ mod tests {
         assert_eq!(std::fs::read(&chosen).unwrap(), b"old");
         assert_eq!(save_to(&chosen, |f| f.write_all(b"new")).unwrap().0, chosen);
         assert_eq!(std::fs::read(&chosen).unwrap(), b"new");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&chosen, std::fs::Permissions::from_mode(0o600)).unwrap();
+            save_to(&chosen, |f| f.write_all(b"newer")).unwrap();
+            assert_eq!(std::fs::metadata(&chosen).unwrap().permissions().mode() & 0o777, 0o600);
+        }
         assert!(std::fs::read_dir(&d).unwrap().all(|e| !e.unwrap().file_name().to_string_lossy().ends_with(".part")));
         std::fs::remove_dir_all(&d).unwrap();
     }

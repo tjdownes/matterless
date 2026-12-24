@@ -479,6 +479,11 @@ impl App {
     pub fn on_prefs_live(&mut self, list: Vec<serde_json::Value>, deleted: bool) {
         let mut lost = 0;
         for p in &list {
+            if p["category"] == "teams_order" {
+                // deleted: back to alphabetical
+                self.team_order_changed(if deleted { String::new() } else { teams::order_value(&serde_json::json!([p])) });
+                continue;
+            }
             if let Some((name, closed)) = serverprefs::conversation_pref(p) {
                 lost += self.rows.adopt_one(name, closed && !deleted);
             }

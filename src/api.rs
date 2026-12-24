@@ -1603,7 +1603,7 @@ fn prefs_event(v: &Value) -> Option<WsEvent> {
     let text = v["data"][if one { "preference" } else { "preferences" }].as_str()?;
     let parsed: Value = serde_json::from_str(text).ok()?;
     let items = if one { vec![parsed] } else { parsed.as_array()?.iter().take(PREFS_LIVE_MAX).cloned().collect() };
-    let keep: Vec<Value> = items.into_iter().filter(|p| matches!(p["category"].as_str(), Some("direct_channel_show" | "group_channel_show" | "sidebar_settings" | "emoji"))).collect();
+    let keep: Vec<Value> = items.into_iter().filter(|p| matches!(p["category"].as_str(), Some("direct_channel_show" | "group_channel_show" | "sidebar_settings" | "emoji" | "teams_order"))).collect();
     (!keep.is_empty()).then(|| WsEvent::Prefs(keep, v["event"] == "preferences_deleted"))
 }
 

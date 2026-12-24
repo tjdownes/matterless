@@ -169,7 +169,9 @@ pub(crate) enum Cmd {
     Leave { team: String, id: String },
     Archive { team: String, id: String },
     /// Load the details window of a channel (channel id, request number).
-    Details { id: String, seq: u64, pages: usize },
+    Details { id: String, seq: u64, pages: usize, known: Vec<Me> },
+    /// Presence of channel members just listed: apart from `Statuses`, so it never takes the place of the presence poll.
+    MemberStatuses(Vec<String>),
     /// Change a channel's header and/or purpose (the patch body).
     Patch { id: String, win: u64, body: serde_json::Value },
     Privacy { id: String, win: u64, private: bool },
@@ -305,6 +307,9 @@ pub(crate) enum Evt {
     Teams(Vec<Team>),
     TeamUnread(HashMap<String, (i64, i64)>),
     TeamsNow(Vec<Team>, Option<String>),
+    /// The saved team order as the server has it; None: it could not be read.
+    TeamsOrderRead(Option<String>),
+    TeamsOrderSaved { order: String, error: Option<String> },
     TeamsFailed(String),
     TeamBrowse(Result<Vec<teams::JoinRow>, String>),
     TeamDone { act: TeamAct, team: String, result: Result<(), String> },

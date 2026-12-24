@@ -150,6 +150,7 @@ impl App {
         self.ws_fails = 0; // a new session starts connected; a stale count from before must not stick
         self.busy = false;
         self.logged_in = true;
+        self.order_pending = 0;
         self.status.clear();
         self.teams = t;
         self.boot.teams(!self.teams.is_empty());

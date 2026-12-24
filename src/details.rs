@@ -67,6 +67,8 @@ pub struct Person {
     pub name: String,
     pub admin: bool,
     pub guest: bool,
+    /// A deactivated account (the server's member count leaves those out).
+    pub deleted: bool,
 }
 
 /// A change of one member.
@@ -80,7 +82,7 @@ pub enum MemberAct {
 
 fn person(id: String, username: &str) -> Person {
     let name = clean_name(username);
-    Person { id, name: if name.trim().is_empty() { "(no name)".into() } else { name }, admin: false, guest: false }
+    Person { id, name: if name.trim().is_empty() { "(no name)".into() } else { name }, admin: false, guest: false, deleted: false }
 }
 
 /// The people of a channel as listed: sorted by name, the loaded pages of them, and how many there are in all.
@@ -98,7 +100,7 @@ impl Roster {
     pub fn new(ids: &[String], users: Vec<Me>, count: i64, cap: usize) -> Self {
         let want: HashSet<&str> = ids.iter().map(String::as_str).collect();
         let mut seen = HashSet::new();
-        let mut rows: Vec<Person> = users.into_iter().filter(|u| want.contains(u.id.as_str()) && safe_id(&u.id).is_ok() && seen.insert(u.id.clone())).map(|u| person(u.id.clone(), &u.username)).collect();
+        let mut rows: Vec<Person> = users.into_iter().filter(|u| want.contains(u.id.as_str()) && safe_id(&u.id).is_ok() && seen.insert(u.id.clone())).map(|u| Person { deleted: u.delete_at > 0, ..person(u.id.clone(), &u.username) }).collect();
         rows.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()).then_with(|| a.id.cmp(&b.id)));
         rows.truncate(cap);
         Self { rows, count: count.max(want.len() as i64), more: false }
@@ -143,6 +145,11 @@ pub struct Loaded {
     teams: Option<Result<Vec<(String, String)>, String>>,
 }
 
+/// "Load more" after a full last page, unless everyone the server counts is listed (a channel of exactly one page).
+fn may_have_more(full: bool, count: i64, active: usize) -> bool {
+    full && (count == 0 || (active as i64) < count)
+}
+
 /// The answer of `common_teams`: usable ids only, at most 50.
 fn team_choices(v: &serde_json::Value) -> Vec<(String, String)> {
     let teams = v.as_array().into_iter().flatten().filter_map(|t| {
@@ -154,7 +161,8 @@ fn team_choices(v: &serde_json::Value) -> Vec<(String, String)> {
 }
 
 /// Channel, members and their names. Runs on its own thread.
-pub fn load(c: &Client, id: &str, pages: usize) -> Result<Loaded, String> {
+/// `known`: people already listed, whose names are not asked for again.
+pub fn load(c: &Client, id: &str, pages: usize, known: Vec<Me>) -> Result<Loaded, String> {
     let run = || -> Result<Loaded, Box<dyn std::error::Error>> {
         let channel = c.channel(id)?;
         let pages = pages.clamp(1, PAGES_MAX);
@@ -171,12 +179,14 @@ pub fn load(c: &Client, id: &str, pages: usize) -> Result<Loaded, String> {
         }
         members.retain(|m| safe_id(&m.0).is_ok());
         let ids: Vec<String> = members.iter().map(|m| m.0.clone()).collect();
-        let mut users = vec![];
-        for chunk in ids.chunks(100) {
+        let mut users = known;
+        let have: HashSet<&str> = users.iter().map(|u| u.id.as_str()).collect();
+        let new: Vec<String> = ids.iter().filter(|i| !have.contains(i.as_str())).cloned().collect();
+        for chunk in new.chunks(100) {
             users.extend(c.users_by_ids(chunk)?);
         }
         let mut roster = Roster::new(&ids, users, count, pages * MEMBERS_PAGE);
-        roster.more = more;
+        roster.more = may_have_more(more, count, roster.rows.iter().filter(|p| !p.deleted).count());
         roster.set_roles(&members);
         let teams = (channel.kind == "G").then(|| c.common_teams(id).map(|v| team_choices(&v)).map_err(|e| e.to_string()));
         Ok(Loaded { channel, roster, teams })
@@ -310,7 +320,11 @@ impl App {
         if let Some(d) = self.details.as_mut() {
             d.seq = seq;
             let (id, pages) = (d.id.clone(), d.pages);
-            self.cmd(Cmd::Details { id, seq, pages });
+            let known = match &d.roster {
+                Some(Ok(r)) => r.rows.iter().map(|p| Me { id: p.id.clone(), username: p.name.clone(), delete_at: i64::from(p.deleted), ..Default::default() }).collect(),
+                _ => vec![],
+            };
+            self.cmd(Cmd::Details { id, seq, pages, known });
         }
     }
 
@@ -345,11 +359,14 @@ impl App {
                     // only teams I can switch to
                     d.group.teams = Some(teams.map(|t| t.into_iter().filter(|(id, _)| self.teams.iter().any(|m| &m.id == id)).collect()));
                 }
-                let (ids, count): (Vec<String>, i64) = (l.roster.rows.iter().map(|r| r.id.clone()).collect(), l.roster.count);
+                // presence of the people not listed before (the others' was asked then)
+                let had: HashSet<&str> = d.roster.iter().flatten().flat_map(|r| &r.rows).map(|p| p.id.as_str()).collect();
+                let ids: Vec<String> = l.roster.rows.iter().filter(|p| !had.contains(p.id.as_str())).map(|p| p.id.clone()).collect();
+                let count = l.roster.count;
                 d.roster = Some(Ok(l.roster));
                 self.on_burn_info(id, count, None); // the header's member count follows
                 if !ids.is_empty() {
-                    self.cmd(Cmd::Statuses(ids));
+                    self.cmd(Cmd::MemberStatuses(ids));
                 }
             }
         }
@@ -387,7 +404,8 @@ impl App {
                         d.edit_note = Ok("Saved.".into());
                     }
                     d.pending_names = false;
-                    d.seq = 0; // a load that started before the save must not bring the old text back
+                    // a load that started before the save must not bring the old text back: ask again (its number replaces the old one)
+                    self.load_details();
                 }
             }
         }
@@ -421,7 +439,7 @@ impl App {
                 match self.details.as_mut().filter(|_| shown) {
                     Some(d) => {
                         (d.saving, d.manage_note) = (false, Ok(note.into()));
-                        d.seq = 0;
+                        self.load_details(); // as after a save
                     }
                     None => self.notice(note),
                 }
@@ -949,5 +967,38 @@ mod tests {
     #[test]
     fn kinds_have_names() {
         assert_eq!([kind_text("O"), kind_text("P"), kind_text("D"), kind_text("G"), kind_text("?")], ["Public channel", "Private channel", "Direct message", "Group message", "Channel"]);
+    }
+
+    #[test]
+    fn load_more_is_not_offered_when_everyone_is_listed() {
+        assert!(!may_have_more(false, 0, 10));
+        assert!(may_have_more(true, 0, 200), "no count: ask and see");
+        assert!(may_have_more(true, 201, 200));
+        assert!(!may_have_more(true, 200, 200));
+        assert!(may_have_more(true, 200, 190), "deactivated members fill the page but are not counted");
+    }
+
+    #[test]
+    fn a_save_asks_for_the_details_again() {
+        let mut app = App::new(egui::Context::default(), Default::default(), Some(crate::demo::Run::for_scene("main")));
+        let ctx = app.ctx.clone();
+        for _ in 0..8 {
+            ctx.run_ui(Default::default(), |ui| app.main_ui(ui)).textures_delta.clear();
+        }
+        app.open_details();
+        let (tx, sent) = std::sync::mpsc::channel();
+        app.tx = tx;
+        let (id, win, first) = app.details.as_ref().map(|d| (d.id.clone(), d.win, d.seq)).unwrap();
+        let ch = app.channels.iter().find(|c| c.id == id).cloned().unwrap();
+        for converted in [false, true] {
+            if converted {
+                app.on_converted(id.clone(), win, Ok(ch.clone()));
+            } else {
+                app.on_patched(id.clone(), win, Ok(ch.clone()));
+            }
+            let now = app.details.as_ref().unwrap().seq;
+            assert!(now > first, "not a number no answer carries");
+            assert!(sent.try_iter().any(|c| matches!(c, Cmd::Details { seq, .. } if seq == now)));
+        }
     }
 }

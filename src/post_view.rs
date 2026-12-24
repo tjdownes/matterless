@@ -671,7 +671,9 @@ pub(crate) fn draw_post(ui: &mut egui::Ui, p: &Post, grouped: bool, v: &PostView
                     if let Some(s) = status {
                         let glyph = crate::custom_status::glyph(&s.emoji);
                         if !glyph.is_empty() {
-                            ui.label(RichText::new(glyph).size(13.0)).on_hover_text(crate::custom_status::line(s));
+                            ui.label(RichText::new(glyph).size(13.0)).on_hover_ui(|ui| {
+                                ui.label(crate::custom_status::line(s));
+                            });
                         }
                     }
                     time_label(ui, t, v.twelve, 12.0, None);

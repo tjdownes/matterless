@@ -46,6 +46,8 @@ impl App {
             Evt::ChanCounts { win, counts } => self.on_chan_counts(win, counts),
             Evt::TeamUnread(m) => self.team_unread = m,
             Evt::TeamsNow(t, note) => self.on_teams_now(t, note),
+            Evt::TeamsOrderRead(order) => self.team_order = order,
+            Evt::TeamsOrderSaved { order, error } => self.on_team_order_saved(order, error),
             Evt::TeamsFailed(e) => self.on_teams_failed(e),
             Evt::TeamBrowse(r) => self.on_team_browse(r),
             Evt::TeamDone { act, team, result } => self.on_team_done(act, team, result),
