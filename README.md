@@ -118,6 +118,7 @@ Everything below is in 0.5.0. Day-to-day use is described in the [user guide](do
 | Cmd+Shift+K | Start a direct or group message |
 | Cmd+Shift+L | Browse and create channels |
 | Cmd+Shift+S | Saved messages |
+| Cmd+Shift+T | Threads you follow |
 | Cmd+Shift+U | Filter the sidebar by unread (toggle) |
 | Alt+Up / Alt+Down | Previous / next channel |
 | Cmd+1 to Cmd+9, Cmd+Alt+Up / Down | Switch team; previous / next team |

@@ -307,7 +307,7 @@ fn start(c: Client, revoke_on_failure: bool, pat: bool, attempt: u64, sess: &mut
     r
 }
 
-fn start_inner(mut c: Client, pat: bool, attempt: u64, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn Error>> {
+fn start_inner(c: Client, pat: bool, attempt: u64, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn Error>> {
     stop_session(sess, true); // a second login must not leave the first session's socket running
     let me = c.me().map_err(|e| -> Box<dyn Error> {
         if pat && is_unauthorized(e.as_ref()) {
@@ -329,7 +329,7 @@ fn start_inner(mut c: Client, pat: bool, attempt: u64, sess: &mut Option<Session
     out.send(Evt::TeamsOrderRead(order));
     embeds::set_no_proxy(c.no_image_proxy());
     let caps = c.caps();
-    c.crt = caps.crt; // before the client is cloned and before any channel request
+    c.crt.store(caps.crt, Ordering::Relaxed); // before any channel request
     out.send(Evt::Caps(caps));
     let stop = Arc::new(AtomicBool::new(false));
     let (c2, o2, s2) = (c.clone(), out.clone(), stop.clone());
@@ -505,6 +505,7 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
             Ok(()) => out.send(Evt::PostDeleted(id, String::new())),
             Err(e) => out.send(Evt::Err(format!("Could not delete the message: {e}"))),
         },
+        Cmd::SetCrt(on) => c.crt.store(on, Ordering::Relaxed), // inline: before the `Channels` sent after it
         Cmd::Channels(t) => {
             out.send(Evt::Channels(t.clone(), c.channels(&t)?));
             out.send(Evt::Members(t.clone(), c.members(&t)?));
@@ -944,7 +945,7 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
         Cmd::TeamUnread => {
             bg(c, out, Fail::Silent, move |c, out| {
                 if let Ok(v) = c.team_unread() {
-                    out.send(Evt::TeamUnread(teams::parse_unread(&v, c.crt)));
+                    out.send(Evt::TeamUnread(teams::parse_unread(&v, c.crt())));
                 }
             });
         }

@@ -54,7 +54,7 @@ Companion to `spec.md`; same format as `specs/069-left-panel-parity/parity-matri
 | Quick reactions in the hover bar (three most used) | have | | | | spec 026; `src/recent.rs` |
 | Reply in a thread (right panel), live replies | have | `GET /posts/{p}/thread`, `POST /posts` (root_id) | | | spec 002; help.md "Threads" |
 | Collapsed reply threads: Threads list, follow, unfollow, unread | have | `GET /users/{u}/teams/{t}/threads`, `PUT .../threads/{id}/following` | | | spec 035; `src/threads.rs` (details in section 4) |
-| Collapsed reply threads: replies hidden from the channel list | have | `GET /channels/{c}/posts?collapsedThreads=true` | | | spec 035; help.md "Threads"; `mtl-de2` |
+| Collapsed reply threads: replies hidden from the channel list | have | `GET /channels/{c}/posts?collapsedThreads=true` | | | spec 035; help.md "Threads"; `mtl-de2`; follows my preference live (`mtl-cofo`) |
 | Pin and unpin | have | `POST /posts/{p}/pin`, `/unpin` | manage_public/private_channel_properties | | spec 025; `src/api.rs` |
 | Save (flag) and unsave | have | `PUT /users/{u}/preferences` (flagged_post) | | | spec 025, 066 |
 | Mark as unread | have | `POST /users/{u}/posts/{p}/set_unread` | | | spec 028; help.md "Unread messages" |
@@ -209,7 +209,7 @@ Web list from the product docs, not tested. matterless's list is in `docs/help.m
 | Recent mentions (Ctrl+Shift+M), upload (Ctrl+U), account settings (Ctrl+Shift+A) | have | | | | help.md |
 | Reply to last message (Shift+Up), thread panel toggle (Ctrl+.), emoji picker (Ctrl+Shift+E) | have | | | | help.md |
 | Focus the message box, history back and forward, react to last message, previous and next team, channel info | have | client side | | | help.md "Keyboard shortcuts"; `src/navkeys.rs`; focus is Cmd/Ctrl+L, not the web's Ctrl+Shift+L (Browse channels here) |
-| Up / Down in the Threads list, Enter opens | have | | | | help.md "Keyboard shortcuts"; `src/threads.rs` |
+| Up / Down in the Threads list, Enter opens; Cmd/Ctrl+Shift+T opens it | have | | | | help.md "Keyboard shortcuts"; `src/threads.rs` |
 | Customise shortcuts | out | | | | not in the web app |
 
 ## 10. Accessibility

@@ -190,6 +190,8 @@ pub struct ThreadsState {
     /// The thread I marked unread: nothing marks it read again until I open it anew.
     hold: Option<String>,
     missed: Option<Snapshot>,
+    /// The thread last opened and how many replies were unread then (opening reads them).
+    fresh: Option<(String, i64)>,
 }
 
 impl ThreadsState {
@@ -218,6 +220,12 @@ impl ThreadsState {
     /// The Follow / Unfollow button of the open thread: `Some(following)` when it is known and the feature is there.
     pub fn follow_label(&self, root: &str) -> Option<bool> {
         if self.disabled { None } else { self.follow.get(root).copied() }
+    }
+
+    /// The replies that were new when this thread was opened.
+    /// shortcut: known only for threads on the loaded list; an older one shows no count.
+    pub fn new_on_open(&self, root: &str) -> Option<i64> {
+        self.fresh.as_ref().filter(|(r, _)| r == root).map(|f| f.1)
     }
 
     fn mark_row_read(&mut self, id: &str) -> bool {
@@ -273,6 +281,19 @@ impl App {
             self.ctx.request_repaint_after(std::time::Duration::from_millis(1000));
         } else {
             self.fetch_threads(String::new());
+        }
+    }
+
+    /// I switched "collapsed reply threads" (here or elsewhere) where the server leaves it to me: the open team is read again, with the
+    /// other kind of counts and posts.
+    pub(crate) fn crt_changed(&mut self, on: bool) {
+        if self.caps.crt == on {
+            return;
+        }
+        self.caps.crt = on;
+        self.cmd(Cmd::SetCrt(on));
+        if !self.teams.is_empty() {
+            self.select_team(self.team);
         }
     }
 
@@ -354,6 +375,7 @@ impl App {
             return;
         }
         self.threads.hold = None;
+        self.threads.fresh = self.threads.rows.iter().find(|r| r.id == root && r.unread > 0).map(|r| (r.id.clone(), r.unread));
         // with collapsed threads the channel view no longer reads threads, and one may not be in the loaded rows
         if self.threads.mark_row_read(root) || self.caps.crt {
             if let Some((_, other, at)) = self.threads.due_read.take().filter(|d| d.1 != root) {
@@ -827,6 +849,9 @@ mod tests {
         app.notif.prefs = notify::Prefs::of(&serde_json::from_value(json!({"id": "me", "username": "me", "notify_props": {"comments": "any"}})).unwrap());
         let reply: Post = serde_json::from_value(json!({"id": "r", "user_id": "other", "channel_id": app.current, "root_id": "old", "message": "hi"})).unwrap();
         assert!(!app.verdict(&reply, false).mention);
+        app.threads.rows = vec![Row { unread: 4, ..row("unr", 1) }];
+        app.thread_opened("unr");
+        assert_eq!((app.threads.new_on_open("unr"), app.threads.new_on_open("old")), (Some(4), None));
         app.threads.joined("old");
         assert!(app.verdict(&reply, false).mention);
 
@@ -896,6 +921,25 @@ mod tests {
         assert_eq!(then.before(&row("a", 30)), Some((2, 1)));
         assert_eq!(then.before(&row("new", 20)), Some((0, 0)));
         assert_eq!(then.before(&row("older", 5)), None, "a thread from below the first page is not news");
+    }
+
+    #[test]
+    fn a_changed_preference_rereads_the_team_only_where_the_server_allows_a_choice() {
+        let mut app = App::new(egui::Context::default(), Default::default(), Some(demo::Run::for_scene("main")));
+        app.teams = demo::teams();
+        let (tx, rx) = std::sync::mpsc::channel();
+        app.tx = tx;
+        let pref = |v: &str| vec![json!({"category": "display_settings", "name": "collapsed_reply_threads", "value": v})];
+        app.on_prefs_live(pref("on"), false);
+        assert!(!app.caps.crt, "fixed by the server");
+        app.caps.crt_default = Some(false);
+        app.on_prefs_live(pref("on"), false);
+        let sent: Vec<Cmd> = rx.try_iter().collect();
+        assert!(app.caps.crt && matches!(sent.first(), Some(Cmd::SetCrt(true))) && sent.iter().any(|c| matches!(c, Cmd::Channels(_))));
+        app.on_prefs_live(pref("on"), false);
+        assert_eq!(rx.try_iter().count(), 0, "unchanged");
+        app.on_prefs_live(pref("on"), true);
+        assert!(!app.caps.crt, "removed: the server's default");
     }
 
     #[test]

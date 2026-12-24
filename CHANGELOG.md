@@ -4,6 +4,7 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+- **Threads (bead mtl-cofo)**: **Cmd+Shift+T** opens the Threads window, the thread panel says how many replies were new, and switching collapsed reply threads on or off elsewhere takes effect without signing in again. Thread mentions already count in the dock and title badge. Not run against a real server.
 - **Missed replies (bead mtl-zwnb)**: with collapsed reply threads, a second "While you were offline" notification sums up new replies in threads you follow (this team).
 - **Threads badge (bead mtl-04nj)**: a thread in a channel that is not in your list (an archived one) can be marked read from the Threads window, and a read mark waiting its turn is no longer lost when you switch team.
 - **Fixed: Enter did nothing in some windows (bead mtl-q96x)**: it now creates a channel (from either name box) and searches in Manage members, and saves a reminder or scheduled time; in Create a team it now creates the team.

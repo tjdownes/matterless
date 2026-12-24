@@ -354,7 +354,7 @@ impl Top {
         match self {
             Top::Unread => format!("Filter by unread ({m}+Shift+U)"),
             Top::Jump => format!("Jump to… ({m} K)"),
-            Top::Threads => self.name(unread),
+            Top::Threads => format!("{} ({m}+Shift+T)", self.name(unread)),
             Top::Browse => format!("Browse channels ({m}+Shift+L)"),
             Top::Saved => format!("Saved messages ({m}+Shift+S)"),
         }
@@ -575,7 +575,7 @@ mod tests {
         assert_eq!(badge_text(99).as_deref(), Some("99"));
         assert_eq!(badge_text(100).as_deref(), Some("99+"));
         assert_eq!(Top::Threads.name(3), "Threads, 3 unread");
-        assert_eq!(Top::Threads.tip(0, "Cmd"), "Threads");
+        assert_eq!(Top::Threads.tip(0, "Cmd"), "Threads (Cmd+Shift+T)");
         assert_eq!(Top::Jump.tip(0, "Ctrl"), "Jump to… (Ctrl K)");
         assert_eq!(Top::Browse.tip(0, "Cmd"), "Browse channels (Cmd+Shift+L)");
         assert_eq!(Top::Saved.tip(0, "Ctrl"), "Saved messages (Ctrl+Shift+S)");
