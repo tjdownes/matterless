@@ -455,10 +455,15 @@ pub fn normalize(input: &str) -> R<String> {
 }
 
 /// 30 s per request, and never follow redirects: the API does not redirect, and a redirect could move credentials to another URL.
-fn agent() -> ureq::Agent {
+fn agent(base: &str) -> ureq::Agent {
     // Trust what the operating system trusts (including a company CA installed on this computer), not a built-in list.
     let tls = ureq::tls::TlsConfig::builder().root_certs(ureq::tls::RootCerts::PlatformVerifier).build();
-    ureq::Agent::new_with_config(ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(30))).max_redirects(0).tls_config(tls).build())
+    ureq::Agent::new_with_config(ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(30))).max_redirects(0).proxy(proxy_for(base, ureq::Proxy::try_from_env())).tls_config(tls).build())
+}
+
+/// No proxy for plain http (localhost only, see `normalize`): ureq would hand it the password and token unencrypted.
+fn proxy_for(base: &str, env: Option<ureq::Proxy>) -> Option<ureq::Proxy> {
+    env.filter(|_| !base.starts_with("http:"))
 }
 
 /// Resolves names like the system does but keeps only public addresses, and the connection is made to exactly the addresses returned
@@ -588,7 +593,8 @@ impl Client {
 
     /// Reuse a saved session token. Nothing is checked here: the first request (`me`) fails with 401 if it has expired.
     pub fn from_token(url: &str, token: &str) -> R<Self> {
-        Ok(Self { base: normalize(url)?, token: token.to_string(), agent: agent(), kept: Default::default() })
+        let base = normalize(url)?;
+        Ok(Self { agent: agent(&base), base, token: token.to_string(), kept: Default::default() })
     }
 
     pub fn logout(&self) -> R<()> {
@@ -598,7 +604,7 @@ impl Client {
 
     pub fn login(url: &str, user: &str, pass: &str, mfa: &str) -> R<Self> {
         let base = normalize(url)?;
-        let agent = agent();
+        let agent = agent(&base);
         let mut resp = agent
             .post(format!("{base}/api/v4/users/login"))
             .config()
@@ -1533,6 +1539,12 @@ pub fn ws_loop(c: Client, stop: Arc<AtomicBool>, mut on: impl FnMut(WsEvent)) {
                 if !stop.load(Ordering::Relaxed) {
                     on(WsEvent::Retry(fails));
                 }
+                // a proxy that is wrong or refuses is something only the user can fix: say so (no credentials in these)
+                if let Err(e) = &r
+                    && e.to_string().starts_with("web proxy:")
+                {
+                    eprintln!("matterless: live connection: {}", crate::clean_to(&e.to_string(), ERR_MAX));
+                }
                 let asked = r.err().and_then(|e| e.downcast_ref::<RateLimited>().map(|l| l.0));
                 let wait = backoff(fails, getrandom::u32().unwrap_or(0)).max(asked.unwrap_or_default());
                 pause(wait, || stop.load(Ordering::Relaxed));
@@ -1940,8 +1952,20 @@ mod tests {
     }
 
     #[test]
+    fn a_plain_http_server_is_never_reached_through_a_proxy() {
+        let env = || ureq::Proxy::new("http://proxy.example.com:3128").ok();
+        for local in ["localhost:8065", "127.0.0.1:8065", "[::1]:8065"] {
+            let base = super::normalize(&format!("HTTP://{local}")).unwrap();
+            assert!(super::proxy_for(&base, env()).is_none(), "{base}");
+        }
+        assert!(super::proxy_for("https://chat.example.com", env()).is_some());
+        // and the agents that sign in are built that way (whatever the environment says)
+        assert!(super::Client::from_token("http://localhost:8065", "t").unwrap().agent.config().proxy().is_none());
+    }
+
+    #[test]
     fn both_connections_can_build_their_certificate_verifier() {
-        let _ = super::agent();
+        let _ = super::agent("https://chat.example.com");
         assert!(super::ws_tls().is_ok());
     }
 
@@ -1968,10 +1992,10 @@ mod tests {
         for bad in ["self-signed.badssl.com", "expired.badssl.com", "wrong.host.badssl.com", "untrusted-root.badssl.com"] {
             let e = handshake(bad).expect_err(bad);
             assert!(e.contains("invalid peer certificate"), "{bad}: expected a certificate error, got: {e}");
-            let e = super::agent().get(format!("https://{bad}")).call().expect_err(bad).to_string();
+            let e = super::agent("https://github.com").get(format!("https://{bad}")).call().expect_err(bad).to_string();
             assert!(e.contains("invalid peer certificate"), "{bad} over ureq: expected a certificate error, got: {e}");
         }
-        assert!(super::agent().get("https://github.com").call().is_ok());
+        assert!(super::agent("https://github.com").get("https://github.com").call().is_ok());
     }
 
     #[test]

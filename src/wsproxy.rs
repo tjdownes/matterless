@@ -18,6 +18,8 @@ impl<T: Read + Write> Duplex for T {}
 
 /// The most a proxy may answer before its blank line.
 const REPLY_MAX: usize = 8 << 10;
+// shortcut: the 30 s is per read, so a TLS handshake trickled byte by byte (proxy or server) has no overall deadline; it only holds up
+// the WebSocket thread. Add a deadline around the socket if that ever matters.
 const TIMEOUT: Duration = Duration::from_secs(30);
 
 /// The proxy to use for `url`, as ureq would choose for a request to it. Never for plain `ws://` (localhost only): the token would
@@ -50,8 +52,12 @@ pub fn open(host: &str, port: u16, proxy: Option<&Proxy>, tls: impl FnOnce() -> 
         let s = tcp(host, port)?;
         return Ok((Box::new(s.try_clone()?), s));
     };
-    // (errors never carry the proxy's address or credentials)
-    let s = tcp(p.host(), p.port()).map_err(|e| format!("web proxy: {e}"))?;
+    // Every failure here starts "web proxy:" (`ws_loop` prints those). None carries the credentials; a TLS error can name the proxy's host.
+    through(host, port, p, tls).map_err(|e| format!("web proxy: {e}").into())
+}
+
+fn through(host: &str, port: u16, p: &Proxy, tls: impl FnOnce() -> crate::api::R<Arc<rustls::ClientConfig>>) -> crate::api::R<(Box<dyn Duplex>, TcpStream)> {
+    let s = tcp(p.host(), p.port())?;
     let handle = s.try_clone()?;
     let mut stream: Box<dyn Duplex> = if p.protocol() == ProxyProtocol::Https {
         let name = rustls::pki_types::ServerName::try_from(p.host().trim_matches(['[', ']']).to_string())?;
@@ -59,7 +65,7 @@ pub fn open(host: &str, port: u16, proxy: Option<&Proxy>, tls: impl FnOnce() -> 
     } else {
         Box::new(s)
     };
-    connect(&mut stream, &format!("{host}:{port}"), p).map_err(|e| format!("web proxy: {e}"))?;
+    connect(&mut stream, &format!("{host}:{port}"), p)?;
     Ok((stream, handle))
 }
 

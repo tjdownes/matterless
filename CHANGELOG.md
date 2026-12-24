@@ -4,7 +4,7 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
-- **Live updates work behind a web proxy (bead mtl-227)**: the live connection now uses the same proxy as other requests (`ALL_PROXY`, `HTTPS_PROXY`, `HTTP_PROXY`, `NO_PROXY`), with an HTTP `CONNECT` tunnel; the server's certificate is checked as before and the proxy never sees the sign-in token. Tested against a local fake proxy, not a real one.
+- **Live updates work behind a web proxy (bead mtl-227)**: the live connection now uses the same proxy as other requests (`ALL_PROXY`, `HTTPS_PROXY`, `HTTP_PROXY`, `NO_PROXY`), with an HTTP `CONNECT` tunnel; the server's certificate is checked as before and the proxy never sees the sign-in token. An `http://localhost` server is now always reached directly: before, requests (password and token included) went through the proxy unencrypted (bead mtl-psb7). Tested against a local fake proxy, not a real one.
 - **X link previews.** Links to posts on X now get a card with the author and text. The app asks X directly (X sees your address); on by default, with a switch in Settings > Advanced.
 
 - **Links to another team or an unjoined public channel (bead mtl-0pd)**: a message or channel link into another of your teams switches team and then opens it; into a public channel you have not joined it asks **Join # channel?** first and never joins by itself. This also applies to search results and saved messages from other teams. Unit and demo-window tests; not run against a real server.
