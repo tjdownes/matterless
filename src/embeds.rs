@@ -35,6 +35,18 @@ pub(crate) fn plain(t: &str, max: usize) -> String {
     if t.chars().any(char::is_alphanumeric) { t } else { String::new() } // only marks, spaces or invisible filler: nothing to show
 }
 
+/// Most characters of a host shown.
+const HOST_MAX: usize = 60;
+
+/// The host of `url` for the user to judge ("" when there is none). A long one loses its start, never its end: the end says whose it is.
+fn host_of(url: &str) -> String {
+    let host = url::Url::parse(url).ok().and_then(|u| u.host_str().map(clean_name)).unwrap_or_default();
+    match host.chars().rev().nth(HOST_MAX) {
+        Some(_) => format!("…{}", host.chars().skip(host.chars().count() - HOST_MAX).collect::<String>()),
+        None => host,
+    }
+}
+
 /// A web address worth keeping, in its normalised form (the parser also drops tabs and newlines hidden inside it).
 pub(crate) fn web(u: &str) -> Option<String> {
     if u.len() > MAX_URL || !markdown::safe_url(u) {
@@ -183,7 +195,7 @@ pub fn draw(ui: &mut egui::Ui, p: &Post, v: &PostView) {
                 frame().show(ui, |ui| {
                     ui.set_max_width(width - 20.0);
                     // the site name is the third party's own claim: the real host (from the address) is always shown with it
-                    let host = url.as_deref().and_then(|u| url::Url::parse(u).ok()).and_then(|u| u.host_str().map(|h| clean_to(h, 60))).unwrap_or_default();
+                    let host = url.as_deref().map(host_of).unwrap_or_default();
                     let head = match (site.is_empty(), host.is_empty()) {
                         (false, false) => format!("{site} ({host})"),
                         (false, true) => site.clone(),
@@ -470,7 +482,7 @@ pub fn failure_ui(ui: &mut egui::Ui, v: &PostView, url: &str, plan: &Plan) {
             ui.ctx().request_repaint();
         }
         if let Plan::ProxyFailed { can_direct: true } = plan {
-            let host = url::Url::parse(url).ok().and_then(|u| u.host_str().map(|h| clean_to(h, 60))).unwrap_or_default();
+            let host = host_of(url);
             if ui.button(format!("Load directly from {host} (that site will see your address)")).clicked() && !v.modal_open {
                 v.previews.borrow_mut().insert(direct_key(url)); // (no cap: only a failed picture shows this button)
             }
@@ -531,7 +543,7 @@ pub fn picture(ui: &mut egui::Ui, v: &PostView, url: &str, w: i64, h: i64, click
 
 /// The button that asks for a picture, and who will see the request. `size`: a preview's, held in place; None: one line.
 fn ask(ui: &mut egui::Ui, v: &PostView, url: &str, direct: bool, size: Option<(f32, f32)>) {
-    let host = url::Url::parse(url).ok().and_then(|u| u.host_str().map(|h| clean_to(h, 60))).unwrap_or_default();
+    let host = host_of(url);
     let label = if size.is_some() { "Load preview image" } else { "Load image" };
     let button = egui::Button::new(RichText::new(label).color(pal().body)).fill(pal().panel).stroke(Stroke::new(1.0, pal().border)).corner_radius(8);
     let from = if direct {
@@ -636,6 +648,15 @@ fn placeholder(ui: &mut egui::Ui, w: f32, h: f32, text: &str) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_long_host_keeps_its_end() {
+        use super::{HOST_MAX, host_of};
+        assert_eq!(host_of("https://cdn.example.com/a.png"), "cdn.example.com");
+        let shown = host_of(&format!("https://your-bank.com.{}.evil.example/p", "a".repeat(60)));
+        assert!(shown.starts_with('…') && shown.ends_with(".evil.example") && shown.chars().count() == HOST_MAX + 1, "{shown}");
+        assert_eq!(host_of("not a url"), "");
+    }
+
     #[test]
     fn a_full_link_guard_forgets_the_prepared_messages_with_it() {
         let mut guard: super::HashMap<String, String> = (0..4001).map(|i| (i.to_string(), String::new())).collect();

@@ -3085,6 +3085,7 @@ impl eframe::App for App {
             self.update_badge(ctx);
             self.sweep_burns(ctx);
         }
+        self.quit_hold.store(self.quit_would_drop(), Ordering::Relaxed); // (`ui` does not run while hidden)
     }
 
     fn on_exit(&mut self) {

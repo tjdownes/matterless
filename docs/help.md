@@ -532,7 +532,7 @@ What counts as a mention follows your Mattermost settings (read when you sign in
 
 ## Admin console
 
-If your account on the server has any System Console permission (a system administrator, or a manager or read-only admin role), the menu you get by clicking your name at the bottom of the sidebar has **Admin console…**, but only after you turn on **Show the admin console preview (pages are not built yet)** in Settings (Advanced; off by default, because most pages are placeholders). Nobody else sees it. To decide this the app reads your roles from the server when you sign in; it makes no other admin request for people without access.
+If your account on the server has any System Console permission (a system administrator, or a manager or read-only admin role), the menu you get by clicking your name at the bottom of the sidebar has **Admin console…**, but only after you turn on **Show the admin console preview** in Settings (Advanced; off by default: it is a preview, and a few pages are still placeholders). Nobody else sees it. To decide this the app reads your roles from the server when you sign in; it makes no other admin request for people without access.
 
 The console is a screen of the main window: your team icons stay on the left, its menu takes the place of the channel list, and the page has the rest. The menu lists the categories; click a category's arrow and name to fold it. Only the pages your permissions allow are listed, and a page you may read but not change says "Read-only". The server makes the final decision either way. In a narrow window (under 800 points, for example with large text) the menu becomes a page picker in the header.
 

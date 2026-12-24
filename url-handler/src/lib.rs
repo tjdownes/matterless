@@ -36,7 +36,7 @@ mod imp {
     const QUIT_REASON: u32 = u32::from_be_bytes(*b"why?");
 
     /// `applicationShouldTerminate:`, returning NSTerminateCancel (0) or NSTerminateNow (1).
-    extern "C-unwind" fn should_terminate(_this: &AnyObject, _cmd: Sel, _app: &AnyObject) -> usize {
+    extern "C-unwind" fn should_terminate(_this: &AnyObject, _cmd: Sel, app: &AnyObject) -> usize {
         // SAFETY: plain getters; with no current event the first returns nil, and messaging nil through `Option` stops here.
         let system = unsafe {
             let mgr: Retained<AnyObject> = msg_send![objc2::class!(NSAppleEventManager), sharedAppleEventManager];
@@ -44,7 +44,13 @@ mod imp {
             let why: Option<Retained<AnyObject>> = event.and_then(|e| msg_send![&*e, attributeDescriptorForKeyword: QUIT_REASON]);
             why.is_some()
         };
-        usize::from(system || !HOLD.get().is_some_and(|hold| hold()))
+        let held = !system && HOLD.get().is_some_and(|hold| hold());
+        if held {
+            // hidden with Cmd+H (the Dock can still quit it): the question must be seen
+            // SAFETY: `unhide:` takes an optional sender; `app` is the NSApplication AppKit passed.
+            let _: () = unsafe { msg_send![app, unhide: None::<&AnyObject>] };
+        }
+        usize::from(!held)
     }
 
     pub fn hold_quit(hold: Box<dyn Fn() -> bool + Send + Sync>) {

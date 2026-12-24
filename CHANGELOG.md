@@ -4,6 +4,8 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+- **Fixed: switching Burn on read on now also removes a synced draft that was not shown here** because it was too long or over the draft limit (bead mtl-rid0).
+- **Fixed: a long host name in a picture's "From ..." line lost its end** (bead mtl-9kcc); it now loses its start, so you can see whose it is. The Admin console setting no longer says its pages are not built (bead mtl-s4md).
 - **Fixed: quitting dropped what you had typed in the Admin console (bead mtl-fhq9)**: the window's close button and **Cmd+Q** (or the Dock's Quit) now ask first, like other ways of leaving the console. A logout or shutdown is not held up.
 - **Fixed: a waiting `mattermost://` link could expire without a word (bead mtl-13v2)**: after 5 minutes it is still dropped, and the status line now says so.
 - **Admin console is a full screen (spec 075, bead mtl-2jx9)**: it replaces the channel list and messages instead of opening a small fixed window, so tables, forms and buttons no longer run off the edge. **Esc** goes back a level and then leaves; leaving asks before typed changes are dropped; tables work from the keyboard. While it is open the channel behind it counts as unread and notifies you.
