@@ -1014,11 +1014,12 @@ impl Client {
 
     /// My scheduled messages of a team and of direct and group messages.
     pub fn scheduled(&self, team: &str) -> R<Value> {
-        self.call("GET", &format!("/posts/scheduled/team/{}?includeDirectChannels=true", safe_id(team)?), None)
+        listing(self.call("GET", &format!("/posts/scheduled/team/{}?includeDirectChannels=true", safe_id(team)?), None)?)
     }
 
-    pub fn schedule(&self, body: Value) -> R<()> {
-        self.call("POST", "/posts/schedule", Some(body)).map(drop)
+    /// Returns what the server says it stored.
+    pub fn schedule(&self, body: Value) -> R<Value> {
+        self.call("POST", "/posts/schedule", Some(body))
     }
 
     pub fn reschedule(&self, id: &str, body: Value) -> R<()> {
@@ -1029,9 +1030,9 @@ impl Client {
         self.call("DELETE", &format!("/posts/schedule/{}", safe_id(id)?), None).map(drop)
     }
 
-    /// `POST /posts` with a ready body.
-    pub fn post_raw(&self, body: Value) -> R<()> {
-        self.call("POST", "/posts", Some(body)).map(drop)
+    /// `POST /posts` with a ready body; returns the post as the server made it.
+    pub fn post_raw(&self, body: Value) -> R<Value> {
+        self.call("POST", "/posts", Some(body))
     }
 
     /// Ask the server to remind `me` of a post at `at` (unix seconds).
@@ -1837,8 +1838,20 @@ fn parse_completable_channels(v: &Value) -> Vec<Channel> {
     v.as_array().map(|a| a.iter().filter_map(|c| serde_json::from_value::<Channel>(c.clone()).ok()).filter(|c| matches!(c.kind.as_str(), "O" | "P") && c.delete_at == 0).take(20).collect()).unwrap_or_default()
 }
 
+/// The scheduled list is an object; anything else is a cut-off or foreign answer (`call` makes it `Null`), not "nothing scheduled".
+fn listing(v: Value) -> R<Value> {
+    if v.is_object() { Ok(v) } else { Err("unexpected answer".into()) }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn an_unreadable_scheduled_list_is_an_error() {
+        use super::{listing, Value};
+        assert!(listing(Value::Null).is_err() && listing(serde_json::json!([])).is_err());
+        assert!(listing(serde_json::json!({})).is_ok());
+    }
+
     #[test]
     fn the_picture_is_sent_as_the_image_field() {
         assert_eq!(super::multipart_image("E", b"abc"), b"--E\r\nContent-Disposition: form-data; name=\"image\"; filename=\"picture\"\r\nContent-Type: application/octet-stream\r\n\r\nabc\r\n--E--\r\n");

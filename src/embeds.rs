@@ -151,13 +151,15 @@ const MAX_ALLOWED: usize = 256;
 
 pub fn draw(ui: &mut egui::Ui, p: &Post, v: &PostView) {
     // YouTube videos get their own card (spec 039); the server's plain preview of the same link is not drawn twice
-    let videos = if crate::settings::hide_link_previews() { Vec::new() } else { youtube::find(&p.message, &p.metadata.embeds) };
+    // a burn-on-read post loads no picture from elsewhere (the sender picks the address)
+    let burn = crate::priority::is_burn(p);
+    let videos = if burn || crate::settings::hide_link_previews() { Vec::new() } else { youtube::find(&p.message, &p.metadata.embeds) };
     youtube::draw(ui, &p.id, &videos, &p.metadata.embeds, v);
     crate::social::draw(ui, p, v);
     for e in &p.metadata.embeds {
         match e {
             Embed::Card { .. } if crate::settings::hide_link_previews() => continue,
-            Embed::Image { .. } if crate::settings::hide_inline_images() => continue,
+            Embed::Image { .. } if burn || crate::settings::hide_inline_images() => continue,
             _ => {}
         }
         if let Embed::Card { url: Some(u), .. } = e
@@ -190,7 +192,7 @@ pub fn draw(ui: &mut egui::Ui, p: &Post, v: &PostView) {
                     if !text.is_empty() {
                         ui.label(RichText::new(text).size(12.5).color(pal().muted));
                     }
-                    if let Some((u, w, h)) = image {
+                    if let Some((u, w, h)) = image.as_ref().filter(|_| !burn) {
                         picture(ui, v, u, *w, *h);
                     }
                 });

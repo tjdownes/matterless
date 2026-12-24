@@ -55,6 +55,7 @@ impl App {
                 Evt::BurnAllRead(id, at) => self.on_burn_all_read(&id, at),
                 Evt::ActDone(id, what) => { self.burn.act_busy.remove(&(id, what)); }
                 Evt::Revealed(p, server_now) => self.on_revealed(p, server_now),
+                Evt::Notice(text) if text == crate::forward::REMINDER_SET => self.notice(text),
                 Evt::Notice(text) => self.status = text,
                 Evt::AckChanged(add, a) => self.on_ack_changed(add, a),
                 Evt::ReactionDone(r) => { self.reactions_in_flight.finish(&r); }

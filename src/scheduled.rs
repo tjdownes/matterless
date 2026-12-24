@@ -87,6 +87,15 @@ fn refused(error: &str) -> bool {
     error.get(..4).is_some_and(|s| s.starts_with('4') && s.ends_with(' ') && s[1..3].bytes().all(|b| b.is_ascii_digit())) && !error.starts_with("408") && !error.starts_with("499")
 }
 
+/// What the server answered that lost what `asked` (a request body) wanted: burn-on-read or priority. `got` is a post or a stored
+/// scheduled message, which keeps its priority at the top level. An unreadable answer counts as lost.
+fn lost(asked: &Value, got: &Value) -> Option<String> {
+    let prio = |v: &Value| priority::Prio::from_json(v).unwrap_or_default();
+    let opts = priority::SendOpts { burn: asked["type"] == "burn_on_read", prio: prio(&asked["metadata"]["priority"]), ..Default::default() };
+    let kept = if got["priority"].is_object() { &got["priority"] } else { &got["metadata"]["priority"] };
+    priority::unapplied_to(&opts, got["type"] == "burn_on_read", prio(kept))
+}
+
 /// The server's `{team: [...], "directChannels": [...]}`, soonest first.
 fn parse(v: &Value) -> Vec<Item> {
     let mut list: Vec<Item> = v.as_object().into_iter().flat_map(|o| o.values()).filter_map(Value::as_array).flatten().filter_map(Item::parse).collect();
@@ -147,7 +156,7 @@ impl Op {
     pub fn failed(&self, why: &str) -> Ans {
         match self {
             Op::List { team } => Ans::List { team: team.clone(), result: Err(why.into()) },
-            Op::Create { channel, root, msg, uids, at_ms, .. } => Ans::Created { channel: channel.clone(), root: root.clone(), msg: msg.clone(), uids: uids.clone(), at_ms: *at_ms, error: Some(why.into()) },
+            Op::Create { channel, root, msg, uids, at_ms, .. } => Ans::Created { channel: channel.clone(), root: root.clone(), msg: msg.clone(), uids: uids.clone(), at_ms: *at_ms, error: Some(why.into()), lost: false },
             Op::Update { .. } => Ans::Updated(Err(why.to_string().into())),
             Op::Delete { .. } => Ans::Done(Err(format!("Could not delete the scheduled message: {why}"))),
             Op::SendNow { .. } => Ans::Done(Err(format!("Could not finish sending: {why}. Check the channel: the message may have been sent."))),
@@ -155,13 +164,19 @@ impl Op {
     }
 }
 
+/// (channel, post): a post that should have burned and can be deleted.
+type TakeBack = (String, String);
+
 pub enum Ans {
     List { team: String, result: Result<Vec<Item>, String> },
-    Created { channel: String, root: String, msg: String, uids: Vec<u64>, at_ms: i64, error: Option<String> },
+    /// `lost`: the server has it, but without its burn-on-read or priority.
+    Created { channel: String, root: String, msg: String, uids: Vec<u64>, at_ms: i64, error: Option<String>, lost: bool },
     /// A save ended.
     Updated(Result<(), Refusal>),
     /// A delete or send-now ended: the line to show.
     Done(Result<&'static str, String>),
+    /// Sent now, but without its burn-on-read or priority: the warning, and the (channel, post) that should have burned.
+    Unapplied { warn: String, take_back: Option<TakeBack> },
 }
 
 /// Fixtures for the `scheduled` demo scene.
@@ -188,12 +203,19 @@ pub fn run(c: &Client, op: Op) -> Ans {
             Ans::List { team, result }
         }
         Op::Create { channel, root, msg, file_ids, uids, opts, at_ms } => {
-            let error = c.schedule(new_body(&channel, &root, &msg, &file_ids, &opts, at_ms)).err().map(text);
-            Ans::Created { channel, root, msg, uids, at_ms, error }
+            let body = new_body(&channel, &root, &msg, &file_ids, &opts, at_ms);
+            let (error, lost) = match c.schedule(body.clone()) {
+                Ok(got) => (None, lost(&body, &got).is_some()),
+                Err(e) => (Some(text(e)), false),
+            };
+            Ans::Created { channel, root, msg, uids, at_ms, error, lost }
         }
         Op::Update { team, item, text, at_ms } => Ans::Updated(update(c, &team, &item, &text, at_ms)),
         Op::Delete { id } => Ans::Done(c.unschedule(&id).map(|()| "Scheduled message deleted.").map_err(|e| format!("Could not delete the scheduled message: {e}"))),
-        Op::SendNow { me, team, item } => Ans::Done(send_now(c, &me, &team, &item).map(|()| "Scheduled message sent.")),
+        Op::SendNow { me, team, item } => match send_now(c, &me, &team, &item) {
+            Ok(Some((warn, take_back))) => Ans::Unapplied { warn, take_back },
+            done => Ans::Done(done.map(|_| "Scheduled message sent.")),
+        },
     }
 }
 
@@ -221,10 +243,18 @@ fn update(c: &Client, team: &str, item: &Item, text: &str, at_ms: i64) -> Result
 /// Post, then remove the scheduled copy (the web app's order: a failed post loses nothing). The list is read again first, so a message
 /// the server has sent meanwhile, or one changed on another device, is not posted.
 /// shortcut: the server has no atomic "send now"; its job firing between these requests posts the message twice.
-fn send_now(c: &Client, me: &str, team: &str, item: &Item) -> Result<(), String> {
+fn send_now(c: &Client, me: &str, team: &str, item: &Item) -> Result<Option<(String, Option<TakeBack>)>, String> {
     let fresh = current(c, team, item).map_err(|r| format!("Not sent. {}", r.why))?;
-    c.post_raw(now_body(&fresh, &format!("{me}:{}", fresh.id))).map_err(|e| post_failed(&e.to_string()))?;
-    c.unschedule(&fresh.id).map_err(|e| format!("The message was sent, but its scheduled copy could not be removed and would be sent again: delete it ({e})."))
+    let body = now_body(&fresh, &format!("{me}:{}", fresh.id));
+    let posted = c.post_raw(body.clone()).map_err(|e| post_failed(&e.to_string()))?;
+    let warn = lost(&body, &posted);
+    c.unschedule(&fresh.id).map_err(|e| {
+        let also = warn.as_ref().map(|w| format!(" {w}.")).unwrap_or_default();
+        format!("The message was sent, but its scheduled copy could not be removed and would be sent again: delete it ({e}).{also}")
+    })?;
+    let burn = body["type"] == "burn_on_read" && posted["type"] != "burn_on_read";
+    let take_back = posted["id"].as_str().filter(|id| burn && safe_id(id).is_ok()).map(|id| (fresh.channel.clone(), id.to_string()));
+    Ok(warn.map(|w| (w, take_back)))
 }
 
 /// The line for a post that failed: without a refusal the answer may just have been lost.
@@ -321,13 +351,19 @@ impl App {
                 Err(e) => self.status = format!("Could not load your scheduled messages: {e}"),
             },
             Ans::List { .. } => {}
-            Ans::Created { channel, root, msg, uids, at_ms, error } => {
+            Ans::Created { channel, root, msg, uids, at_ms, error, lost } => {
                 (self.sched.busy, self.sched.stale) = (None, true); // after an error too: the request may have arrived
                 match error {
-                    Some(e) => self.status = format!("Could not schedule the message: {e}"),
+                    Some(e) if refused(&e) => self.status = format!("Could not schedule the message: {e}"),
+                    Some(e) => self.status = format!("The message may have been scheduled ({e}). Look in Scheduled before you send or schedule it again."),
                     None => {
                         self.clear_scheduled_box(&channel, &root, &msg, &uids);
-                        self.status = format!("Message scheduled for {}.", self.sched_time(at_ms));
+                        let when = self.sched_time(at_ms);
+                        if lost {
+                            self.status = format!("Scheduled for {when}, but the server did not keep burn-on-read or priority: it would be sent as a normal message. Delete it in Scheduled if that matters.");
+                        } else {
+                            self.notice(format!("Message scheduled for {when}."));
+                        }
                     }
                 }
             }
@@ -335,7 +371,7 @@ impl App {
                 (self.sched.busy, self.sched.stale) = (None, true);
                 let edit = self.sched.edit.take();
                 let Err(Refusal { why, newer }) = result else {
-                    self.status = "Scheduled message updated.".into();
+                    self.notice("Scheduled message updated.");
                     return;
                 };
                 self.status = format!("Could not change the scheduled message: {why}");
@@ -357,7 +393,14 @@ impl App {
             }
             Ans::Done(result) => {
                 (self.sched.busy, self.sched.stale) = (None, true);
-                self.status = result.map_or_else(|e| e, str::to_string);
+                match result {
+                    Ok(done) => self.notice(done),
+                    Err(e) => self.status = e,
+                }
+            }
+            Ans::Unapplied { warn, take_back } => {
+                (self.sched.busy, self.sched.stale) = (None, true);
+                (self.status, self.unburned) = (warn, take_back);
             }
         }
     }
@@ -683,8 +726,11 @@ mod tests {
         assert!(matches!(app.post_dlg, Some(PostDlg::Scheduled(Dlg::New { .. }))));
         app.create_scheduled("c-engineering", "", 9_000);
         assert!(app.sched.holds("c-engineering", "") && app.draft == "later");
-        let done = |msg: &str, error: Option<&str>| Ans::Created { channel: "c-engineering".into(), root: String::new(), msg: msg.into(), uids: vec![], at_ms: 9_000, error: error.map(str::to_string) };
+        let done = |msg: &str, error: Option<&str>| Ans::Created { channel: "c-engineering".into(), root: String::new(), msg: msg.into(), uids: vec![], at_ms: 9_000, error: error.map(str::to_string), lost: false };
+        app.on_scheduled(done("later", Some("403 Forbidden: no")));
+        assert!(app.status.starts_with("Could not schedule"));
         app.on_scheduled(done("later", Some("timeout")));
+        assert!(app.status.contains("may have been scheduled"));
         assert!(app.draft == "later" && app.sched.busy.is_none() && app.sched.stale);
         app.draft = "typed since".into();
         app.on_scheduled(done("later", None));
@@ -741,6 +787,27 @@ mod tests {
         assert_eq!(edit_time("2027-11-07 01:30", first, &now), Some(first));
         assert_ne!(edit_time("2027-11-07 01:31", first, &now), Some(first));
         assert_eq!(edit_time(&stamp(1_000, &now), 1_000, &now), None, "an overdue one needs a new time");
+    }
+
+    #[test]
+    fn a_reply_without_burn_or_priority_is_reported() {
+        let burn = json!({"type": "burn_on_read"});
+        let urgent = json!({"metadata": {"priority": {"priority": "urgent", "requested_ack": false}}});
+        assert!(lost(&burn, &json!({"id": "p", "type": ""})).unwrap().contains("burn-on-read"));
+        assert!(lost(&burn, &Value::Null).is_some(), "an unreadable reply proves nothing");
+        assert!(lost(&burn, &json!({"type": "burn_on_read"})).is_none());
+        assert!(lost(&urgent, &json!({"type": ""})).unwrap().contains("urgent"));
+        assert!(lost(&urgent, &json!({"priority": urgent["metadata"]["priority"]})).is_none(), "a scheduled message");
+        assert!(lost(&urgent, &urgent).is_none(), "a post");
+        assert!(lost(&json!({}), &Value::Null).is_none(), "nothing was asked for");
+    }
+
+    #[test]
+    fn a_send_now_that_did_not_burn_offers_to_take_it_back() {
+        let mut app = app();
+        app.sched.busy = Some(Default::default());
+        app.on_scheduled(Ans::Unapplied { warn: "not burned".into(), take_back: Some(("c-engineering".into(), "p1".into())) });
+        assert!(app.sched.busy.is_none() && app.status == "not burned" && app.unburned.is_some());
     }
 
     #[test]

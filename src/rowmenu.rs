@@ -401,7 +401,7 @@ impl App {
             RowAct::Unread(id) => self.mark_channel_unread(id),
             RowAct::CopyLink(url) => {
                 ctx.copy_text(url);
-                self.status = "Link copied".into();
+                self.notice("Link copied");
             }
             RowAct::AddMembers(id) => {
                 if self.current.as_deref() != Some(id.as_str()) {
@@ -518,7 +518,7 @@ impl App {
         for id in &ids {
             self.unread.remove(id);
         }
-        self.status = read_status(ids.len(), total);
+        self.notice(read_status(ids.len(), total));
         self.rows.queue.extend(ids);
     }
 

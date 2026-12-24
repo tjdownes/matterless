@@ -346,13 +346,17 @@ pub fn is_burn(p: &Post) -> bool {
 /// What the server answered differently from what a send asked for (burn-on-read, priority level): a warning for the status line, or
 /// `None` when it matches. A server that ignores the burn type would otherwise leave a "burning" secret in the channel for good.
 pub fn unapplied(o: &SendOpts, p: &Post) -> Option<String> {
-    if o.burn && !is_burn(p) {
+    unapplied_to(o, is_burn(p), p.metadata.priority.unwrap_or_default())
+}
+
+/// `unapplied` for an answer that is not a `Post` (a stored scheduled message).
+pub fn unapplied_to(o: &SendOpts, burns: bool, got: Prio) -> Option<String> {
+    if o.burn && !burns {
         return Some("The server did not apply burn-on-read: this message was sent as a normal message".into());
     }
     if !o.prio.is_set() {
         return None;
     }
-    let got = p.metadata.priority.unwrap_or_default();
     let want = Prio { persistent: o.prio.persistent && o.prio.level == Level::Urgent, ..o.prio }; // what `add_to` sends
     if want.level != got.level {
         Some(format!("The server did not apply the {} priority: this message was sent as a normal message", want.level.label().to_lowercase()))
@@ -430,6 +434,7 @@ pub fn seal_if_burn(p: &mut Post, me: &str, burns: &std::collections::HashMap<St
         p.metadata.priority = None;
         p.metadata.acks.clear();
         p.metadata.expire_at = 0;
+        p.props.cards.clear();
     }
 }
 
@@ -789,10 +794,10 @@ mod tests {
     #[test]
     fn sealing_keeps_only_posts_open_here() {
         let mut burns = std::collections::HashMap::new();
-        let mk = |u: &str| -> Post { serde_json::from_value(json!({"id": "p", "user_id": u, "channel_id": "c", "message": "secret", "type": "burn_on_read", "metadata": {"files": [{"id": "f"}], "expire_at": 9, "priority": {"priority": "urgent", "requested_ack": true}, "acknowledgements": [{"user_id": "abcdefghijklmnopqrstuvwxyz"}]}})).unwrap() };
+        let mk = |u: &str| -> Post { serde_json::from_value(json!({"id": "p", "user_id": u, "channel_id": "c", "message": "secret", "type": "burn_on_read", "props": {"attachments": [{"text": "secret"}]}, "metadata": {"files": [{"id": "f"}], "expire_at": 9, "priority": {"priority": "urgent", "requested_ack": true}, "acknowledgements": [{"user_id": "abcdefghijklmnopqrstuvwxyz"}]}})).unwrap() };
         let mut p = mk("you");
         seal_if_burn(&mut p, "me", &burns);
-        assert!(p.message.is_empty() && p.metadata.files.is_empty() && p.metadata.expire_at == 0 && p.metadata.priority.is_none() && p.metadata.acks.is_empty() && p.metadata.embeds.is_empty());
+        assert!(p.message.is_empty() && p.metadata.files.is_empty() && p.metadata.expire_at == 0 && p.metadata.priority.is_none() && p.metadata.acks.is_empty() && p.metadata.embeds.is_empty() && p.props.cards.is_empty());
         let mut mine = mk("me");
         seal_if_burn(&mut mine, "me", &burns);
         assert_eq!(mine.message, "secret", "the author's own copy stays");

@@ -251,7 +251,7 @@ impl App {
                 // only the window that is saving closes: one opened again after an Esc keeps its text
                 if self.profile.mine.as_ref().is_some_and(|d| d.saving) {
                     self.profile.mine = None;
-                    self.status = "Profile saved.".to_string();
+                    self.notice("Profile saved.");
                 }
             }
             Ok(_) => {
@@ -283,7 +283,7 @@ impl App {
             Ok(()) => {
                 // the old picture stays on screen until the new one is here
                 self.cmd(Cmd::Media(Key::Avatar(self.my_id().to_string())));
-                self.status = "Picture changed.".to_string();
+                self.notice("Picture changed.");
             }
             Err(e) => {
                 let e = clean_to(&e, 200);

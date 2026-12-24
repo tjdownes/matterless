@@ -380,7 +380,7 @@ impl App {
                 self.lookup(&id);
             }
             if let Some(s) = out.status {
-                self.status = s.into();
+                self.notice(s);
             }
             let mut keep_open = !closed;
             let act = out.act.take();

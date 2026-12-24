@@ -13,11 +13,11 @@ pub const MAX_POST: usize = 16383;
 const ROWS: usize = 8;
 /// The "thread root" under which the @all confirmation holds a forward comment (no post id looks like this).
 pub const MASS_ROOT: &str = "forward";
-const REMINDER_SET: &str = "Reminder set.";
+pub(crate) const REMINDER_SET: &str = "Reminder set.";
 
-/// The line above the message box is red for errors; progress ("…") and a confirmation are not errors.
-pub fn status_color(status: &str) -> egui::Color32 {
-    if status.ends_with('…') || status == REMINDER_SET || status.starts_with("Message scheduled") || status.starts_with("Scheduled message ") { pal().muted } else { pal().error }
+/// The line above the message box is red for errors; progress ("…") and the last confirmation (`App::notice`) are not errors.
+pub fn status_color(status: &str, ok: &str) -> egui::Color32 {
+    if status.ends_with('…') || status == ok { pal().muted } else { pal().error }
 }
 
 pub fn reminder_status(result: Result<(), String>) -> String {
@@ -291,8 +291,10 @@ mod tests {
 
     #[test]
     fn a_reminder_that_was_set_is_not_shown_as_an_error() {
-        assert_eq!(status_color(&reminder_status(Ok(()))), pal().muted);
-        assert_eq!(status_color(&reminder_status(Err("500".into()))), pal().error);
+        assert_eq!(status_color(&reminder_status(Ok(())), REMINDER_SET), pal().muted);
+        assert_eq!(status_color(&reminder_status(Err("500".into())), REMINDER_SET), pal().error);
+        assert_eq!(status_color("Profile saved.", "Profile saved."), pal().muted);
+        assert_eq!(status_color("Could not save.", "Profile saved."), pal().error);
     }
 
     #[test]
