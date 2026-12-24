@@ -349,7 +349,7 @@ fn start_inner(c: Client, pat: bool, attempt: u64, sess: &mut Option<Session>, o
                 WsEvent::Unread(c, at) => o2.send(Evt::UnreadAt(c, at)),
                 WsEvent::Prefs(list, deleted) => o2.send(Evt::PrefsLive(list, deleted)),
                 WsEvent::Typing(c, u) => o2.send(Evt::Typing(c, u, std::time::Instant::now())),
-                WsEvent::Dialog => o2.send(Evt::Dialog),
+                WsEvent::Dialog(r) => o2.send(Evt::Dialog(r)),
                 WsEvent::Threads => o2.send(Evt::ThreadsStale),
                 WsEvent::Scheduled => o2.send(Evt::SchedStale),
                 WsEvent::Team(t) => o2.send(Evt::TeamEvent(t)),
@@ -1014,6 +1014,16 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
                 Ok(v) => out.send(Evt::CommandDone(team, channel, commands::trigger_of(&command).unwrap_or_default(), commands::outcome(&v))),
                 Err(e) => out.send(Evt::SendFailed { channel, root, msg: command, error: e.to_string(), send_id: 0 }),
             });
+        }
+        // as slow as the integration behind them: in the pool
+        Cmd::PostAction(click) => {
+            bg(c, out, fail!(click; |e| Evt::ActionDone(click, Err(e))), move |c, out| {
+                let result = c.post_action(&click).map_err(|e| e.to_string());
+                out.send(Evt::ActionDone(click, result));
+            });
+        }
+        Cmd::DialogSubmit { seq, body } => {
+            bg(c, out, fail!(; |e| Evt::DialogAnswer(seq, Err(e))), move |c, out| out.send(Evt::DialogAnswer(seq, c.submit_dialog(body).map_err(|e| e.to_string()))));
         }
         Cmd::Posts(ch) => out.send(Evt::Posts(ch.clone(), c.posts(&ch)?)),
         Cmd::Send { channel, root, msg, files, opts, pending_id, send_id } => match c.send(&channel, &root, &msg, &attach::ids(&files), &opts, &pending_id) {

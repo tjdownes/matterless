@@ -73,6 +73,7 @@ pub struct Outcome {
     pub notice: Option<String>,
     /// Where the server wants me to go, as it said it (checked by `goto`).
     pub goto: Option<String>,
+    pub trigger: String,
 }
 
 /// The answer text as plain, cleaned lines: control characters and invisible marks are gone, lines and their number are capped.
@@ -94,10 +95,11 @@ fn answer_text(text: &str) -> Option<String> {
 }
 
 /// Read the server's answer. An `in_channel` answer is posted by the server itself (it arrives like any message), so only the other kinds
-/// (ephemeral, or none given) are shown. `trigger_id` and dialogs are not looked at: a dialog arrives as its own live event.
+/// (ephemeral, or none given) are shown. `trigger_id` tells which dialog event is this command's (`interact.rs`).
 pub fn outcome(v: &Value) -> Outcome {
     let shown = v["response_type"].as_str() != Some("in_channel");
-    Outcome { notice: if shown { v["text"].as_str().and_then(answer_text) } else { None }, goto: v["goto_location"].as_str().filter(|g| !g.is_empty() && g.len() <= 2048).map(String::from) }
+    let trigger = v["trigger_id"].as_str().filter(|t| t.len() <= 512).unwrap_or("").to_string();
+    Outcome { trigger, notice: if shown { v["text"].as_str().and_then(answer_text) } else { None }, goto: v["goto_location"].as_str().filter(|g| !g.is_empty() && g.len() <= 2048).map(String::from) }
 }
 
 /// What to do with a `goto_location`.
@@ -262,6 +264,7 @@ impl App {
             self.status.clear();
         }
         let here = self.team_id() == Some(team.as_str());
+        self.interact.asked(out.trigger, channel.clone());
         if let Some(n) = out.notice {
             self.cmdst.answered(channel.clone(), n);
         }
@@ -275,20 +278,26 @@ impl App {
         if CHANNEL_TRIGGERS.contains(&trigger.as_str()) {
             self.cmd(Cmd::Channels(team));
         }
-        match out.goto.map(|g| goto(&self.server, &g)) {
-            Some(Goto::Here(l)) => {
+        if let Some(g) = out.goto {
+            self.follow_goto(&g, CHANNEL_TRIGGERS.contains(&trigger.as_str()));
+        }
+    }
+
+    /// Open the page a command or card button asked for. `listing`: the channel list is already being reloaded.
+    pub fn follow_goto(&mut self, loc: &str, listing: bool) {
+        match goto(&self.server, loc) {
+            Goto::Here(l) => {
                 if matches!(&l, permalink::Link::Channel { team, name } if self.teams.get(self.team).is_some_and(|t| &t.name == team) && !self.channels.iter().any(|c| &c.name == name)) {
                     self.cmdst.goto_after = Some(l); // not in the list yet: open it when the reloaded list is here
-                    if !CHANNEL_TRIGGERS.contains(&trigger.as_str()) && let Some(t) = self.team_id().map(String::from) {
+                    if !listing && let Some(t) = self.team_id().map(String::from) {
                         self.cmd(Cmd::Channels(t));
                     }
                 } else {
                     self.open_link(l);
                 }
             }
-            Some(Goto::Web(u)) => self.cmdst.open = Some(u),
-            Some(Goto::No) => self.status = "The command asked to open an address that is not allowed. It was not opened.".into(),
-            None => {}
+            Goto::Web(u) => self.cmdst.open = Some(u),
+            Goto::No => self.status = "An integration asked to open an address that is not allowed. It was not opened.".into(),
         }
     }
 
@@ -320,6 +329,7 @@ impl App {
         let prev = ui.opacity();
         ui.set_opacity(prev * fade);
         let view = crate::view_of!(self, false, false, None);
+        let mut click = None;
         egui::Frame::new().fill(pal().panel).stroke(Stroke::new(1.0, pal().border)).corner_radius(8).inner_margin(Margin::symmetric(12, 8)).show(ui, |ui| {
             egui::ScrollArea::vertical().id_salt("notes").max_height(240.0).auto_shrink([false, true]).show(ui, |ui| {
                 for (i, n) in self.cmdst.notes.iter().enumerate().rev().filter(|(_, n)| here(n)) { // newest first
@@ -335,12 +345,15 @@ impl App {
                         if !n.text.is_empty() {
                             markdown_body(ui, &format!("note:{i}"), &n.text, &view);
                         }
-                        cards::draw(ui, &n.cards, &view);
+                        click = click.take().or(cards::draw(ui, &n.cards, &view, &n.id, &n.channel));
                     });
                 }
             });
         });
         ui.set_opacity(prev);
+        if let Some(c) = click {
+            self.card_click(c);
+        }
         if let Some(i) = close {
             self.cmdst.notes.remove(i);
         }
@@ -381,7 +394,7 @@ mod tests {
         (app.logged_in, app.stay, app.server) = (true, true, "https://x.test".into());
         app.current = Some("c-engineering".into());
         let post = |id: &str, title: &str| -> api::Post {
-            serde_json::from_value(json!({"id": id, "user_id": "u", "channel_id": "c-engineering", "message": "", "create_at": 1, "props": {"attachments": [{"title": title, "title_link": "https://a.com", "text": "body", "color": "good", "fields": [{"title": "f", "value": 1}], "image_url": "https://a.com/i.png", "actions": [{}]}]}})).unwrap()
+            serde_json::from_value(json!({"id": id, "user_id": "u", "channel_id": "c-engineering", "message": "", "create_at": 1, "props": {"attachments": [{"title": title, "title_link": "https://a.com", "text": "body", "color": "good", "fields": [{"title": "f", "value": 1}], "image_url": "https://a.com/i.png", "actions": [{"id": "a1", "name": "Approve"}, {}]}]}})).unwrap()
         };
         let mut seen = String::new();
         for i in 0..4 {
@@ -394,7 +407,7 @@ mod tests {
             out.textures_delta.clear();
             seen = out.shapes.iter().filter_map(|s| if let egui::Shape::Text(t) = &s.shape { Some(t.galley.text().to_string()) } else { None }).collect::<Vec<_>>().join("|");
         }
-        for want in ["Build failed", "Connect your account", "Only visible to you", "Buttons and menus are not available"] {
+        for want in ["Build failed", "Connect your account", "Only visible to you", "Approve", "Some buttons or menus are not available"] {
             assert!(seen.contains(want), "{want}: {seen}");
         }
     }
@@ -503,7 +516,7 @@ mod tests {
     #[test]
     fn answers_are_shown_unless_the_server_posts_them() {
         let o = outcome(&json!({"response_type": "ephemeral", "text": "You are now away"}));
-        assert_eq!(o, Outcome { notice: Some("You are now away".into()), goto: None });
+        assert_eq!(o, Outcome { notice: Some("You are now away".into()), goto: None, trigger: String::new() });
         assert_eq!(outcome(&json!({"text": "no type given"})).notice.as_deref(), Some("no type given"));
         assert_eq!(outcome(&json!({"response_type": "in_channel", "text": "*waves*"})), Outcome::default()); // the server posts it
         assert_eq!(outcome(&json!({"response_type": "ephemeral", "text": "  \n "})).notice, None);

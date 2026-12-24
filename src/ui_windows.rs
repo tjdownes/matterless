@@ -78,5 +78,6 @@ impl App {
         self.threads_ui(ui);
         self.profile_ui(ui);
         self.security_ui(ui);
+        self.interact_ui(ui);
     }
 }

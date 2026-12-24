@@ -1,15 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 TJ Downes
 
-//! Bot and integration cards (`props.attachments`), read-only. Anyone who can post can send them, so every part is parsed leniently,
+//! Bot and integration cards (`props.attachments`), with their buttons and menus (sent by `interact.rs`). Anyone who can post can send them, so every part is parsed leniently,
 //! cleaned, capped and drawn as plain text; links must be safe web addresses; a picture follows the link-picture rules (`embeds`).
-//! Buttons and menus are not offered.
+//! A click is handed back to the caller; nothing is sent from here.
 
 use crate::api::Post;
 use crate::commands::notice_text;
 use crate::post_view::{PostView, clean_to};
 use crate::settings::pal;
 use crate::embeds;
+use crate::interact::{self, Click, Source};
 use eframe::egui::{self, Color32, RichText};
 use serde_json::Value;
 
@@ -18,6 +19,51 @@ const MAX_FIELDS: usize = 20;
 const TEXT_MAX: usize = 4000;
 const VALUE_MAX: usize = 2000;
 const LINE_MAX: usize = 200;
+const MAX_ACTIONS: usize = 20;
+/// The server's encrypted action cookie goes back unchanged, so a longer one drops the action.
+const COOKIE_MAX: usize = 64 * 1024;
+
+/// A button (`menu` None) or a menu.
+#[derive(Clone, Debug, PartialEq)]
+struct Act {
+    id: String,
+    name: String,
+    tooltip: String,
+    color: Option<[u8; 3]>,
+    disabled: bool,
+    cookie: String,
+    menu: Option<(Source, Vec<String>)>,
+}
+
+fn act(a: &Value) -> Option<Act> {
+    let id = a["id"].as_str().filter(|id| interact::valid_action_id(id))?.to_string();
+    let cookie = a["cookie"].as_str().unwrap_or("");
+    let menu = match a["type"].as_str().unwrap_or("") {
+        "" | "button" => None,
+        "select" => {
+            let source = match a["data_source"].as_str().unwrap_or("") {
+                "" => Source::Options(interact::options(&a["options"])),
+                "users" => Source::Users,
+                "channels" => Source::Channels,
+                _ => return None,
+            };
+            let chosen = a["default_option"].as_str().filter(|d| d.len() <= interact::OPTION_VALUE_MAX && !d.is_empty()).map(String::from).into_iter().collect();
+            Some((source, chosen))
+        }
+        _ => return None,
+    };
+    let style = a["style"].as_str().unwrap_or("");
+    let name = line(&a["name"]);
+    (cookie.len() <= COOKIE_MAX && (menu.is_some() || !name.is_empty())).then(|| Act {
+        id,
+        name: clean_to(&name, 60),
+        tooltip: line(&a["tooltip"]),
+        color: color(if style == "success" { "good" } else { style }),
+        disabled: a["disabled"].as_bool() == Some(true),
+        cookie: cookie.to_string(),
+        menu,
+    })
+}
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Card {
@@ -32,8 +78,9 @@ pub struct Card {
     image: Option<String>,
     footer: String,
     fallback: String,
-    /// It had buttons or menus, which are not drawn.
-    actions: bool,
+    actions: Vec<Act>,
+    /// It had buttons or menus of a kind that is not drawn.
+    unsupported: bool,
 }
 
 fn line(v: &Value) -> String {
@@ -105,13 +152,17 @@ pub fn parse(v: &Value) -> Vec<Card> {
                 image: web(&a["image_url"]).or_else(|| web(&a["thumb_url"])),
                 footer: line(&a["footer"]),
                 fallback: line(&a["fallback"]),
-                actions: a["actions"].as_array().is_some_and(|x| !x.is_empty()),
+                ..Default::default()
             };
+            let actions = a["actions"].as_array().map_or(&[][..], Vec::as_slice);
+            c.actions = actions.iter().take(MAX_ACTIONS).filter_map(act).collect();
+            c.unsupported = c.actions.len() < actions.len();
+            let used = !c.actions.is_empty() || c.unsupported;
             let bare = |c: &Card| [&c.pretext, &c.author, &c.title, &c.text, &c.footer].iter().all(|s| s.is_empty()) && c.fields.is_empty() && c.image.is_none();
             if bare(&c) {
                 c.text = block(&a["fallback"], TEXT_MAX);
             }
-            (!bare(&c) || c.actions).then_some(c)
+            (!bare(&c) || used).then_some(c)
         })
         .take(MAX_CARDS)
         .collect()
@@ -119,22 +170,61 @@ pub fn parse(v: &Value) -> Vec<Card> {
 
 /// A rough height in points, leaning low (see `rowcache::raw`).
 pub fn height_guess(cards: &[Card]) -> f32 {
-    cards.iter().map(|c| 24.0 + 17.0 * (c.text.lines().count() + c.fields.len() * 2 + usize::from(!c.title.is_empty())) as f32).sum()
+    cards.iter().map(|c| 24.0 + 17.0 * (c.text.lines().count() + c.fields.len() * 2 + usize::from(!c.title.is_empty())) as f32 + if c.actions.is_empty() { 0.0 } else { 26.0 }).sum()
 }
 
-pub fn draw_post_cards(ui: &mut egui::Ui, p: &Post, v: &PostView) {
+pub fn draw_post_cards(ui: &mut egui::Ui, p: &Post, v: &PostView) -> Option<Click> {
+    let burn = crate::priority::is_burn(p);
     // the sender picks the address: a burn-on-read post must not tell it who opened the message, or when
-    draw_all(ui, &p.props.cards, v, !crate::priority::is_burn(p));
+    let target = (!burn && !v.lean).then_some((p.id.as_str(), p.channel_id.as_str()));
+    draw_all(ui, &p.props.cards, v, !burn, target)
 }
 
-pub fn draw(ui: &mut egui::Ui, cards: &[Card], v: &PostView) {
-    draw_all(ui, cards, v, true);
+/// Cards of a note: `post` is "" until the server has said its id, and buttons need it.
+pub fn draw(ui: &mut egui::Ui, cards: &[Card], v: &PostView, post: &str, channel: &str) -> Option<Click> {
+    draw_all(ui, cards, v, true, (!post.is_empty()).then_some((post, channel)))
 }
 
-fn draw_all(ui: &mut egui::Ui, cards: &[Card], v: &PostView, pictures: bool) {
+/// `target`: (post, channel) when the buttons may be used.
+fn draw_all(ui: &mut egui::Ui, cards: &[Card], v: &PostView, pictures: bool, target: Option<(&str, &str)>) -> Option<Click> {
+    let mut click = None;
     for (i, c) in cards.iter().enumerate() {
-        ui.push_id(("card", i), |ui| card(ui, c, v, pictures));
+        ui.push_id(("card", i), |ui| card(ui, c, v, pictures, target, &mut click));
     }
+    click
+}
+
+fn actions(ui: &mut egui::Ui, acts: &[Act], v: &PostView, target: Option<(&str, &str)>, click: &mut Option<Click>) {
+    ui.horizontal_wrapped(|ui| {
+        for (i, a) in acts.iter().enumerate() {
+            let busy = target.is_some_and(|(p, _)| v.busy.contains(&(p.to_string(), a.id.clone())));
+            let enabled = target.is_some() && !a.disabled && !busy && !v.modal_open;
+            ui.add_enabled_ui(enabled, |ui| {
+                let picked = match &a.menu {
+                    Some((source, chosen)) => {
+                        let salt = ui.make_persistent_id(("action", i));
+                        let hint = if a.name.is_empty() { "Choose" } else { &a.name };
+                        interact::menu(ui, salt, hint, chosen, false, source, (v.names, v.channels)).map(Some)
+                    }
+                    None => {
+                        let mut text = RichText::new(&a.name);
+                        if let Some([r, g, b]) = a.color {
+                            text = text.color(Color32::from_rgb(r, g, b)).strong();
+                        }
+                        let r = ui.button(text);
+                        let r = if a.tooltip.is_empty() { r } else { r.on_hover_text(&a.tooltip) };
+                        r.clicked().then_some(None)
+                    }
+                };
+                if let (Some(selected), Some((post, channel))) = (picked, target) {
+                    *click = Some(Click { post: post.into(), channel: channel.into(), action: a.id.clone(), cookie: a.cookie.clone(), selected });
+                }
+            });
+            if busy {
+                ui.spinner();
+            }
+        }
+    });
 }
 
 fn plain(ui: &mut egui::Ui, text: &str, size: f32, color: Color32) {
@@ -143,7 +233,7 @@ fn plain(ui: &mut egui::Ui, text: &str, size: f32, color: Color32) {
     }
 }
 
-fn card(ui: &mut egui::Ui, c: &Card, v: &PostView, pictures: bool) {
+fn card(ui: &mut egui::Ui, c: &Card, v: &PostView, pictures: bool, target: Option<(&str, &str)>, click: &mut Option<Click>) {
     let width = ui.available_width().clamp(48.0, 520.0);
     plain(ui, &c.pretext, 13.5, pal().body);
     let [r, g, b] = c.color.unwrap_or([0x80, 0x80, 0x80]);
@@ -168,9 +258,12 @@ fn card(ui: &mut egui::Ui, c: &Card, v: &PostView, pictures: bool) {
         if let Some(u) = c.image.as_deref().filter(|_| pictures && !crate::settings::hide_inline_images()) {
             embeds::picture(ui, v, u, 0, 0); // its size is not in the card
         }
+        if !c.actions.is_empty() {
+            actions(ui, &c.actions, v, target, click);
+        }
         plain(ui, &c.footer, 11.0, pal().faint);
-        if c.actions {
-            plain(ui, "Buttons and menus are not available in this app.", 11.0, pal().faint);
+        if c.unsupported {
+            plain(ui, "Some buttons or menus are not available in this app.", 11.0, pal().faint);
         }
     });
     let bar = shown.response.rect;
@@ -213,7 +306,7 @@ mod tests {
         let c = parse(&json!([{"title": "a\u{202e}b\nc", "title_link": "javascript:alert(1)", "author_name": "me", "author_link": "https://u:p@x.com/", "text": long, "fields": fields, "color": "#zzzzzz", "image_url": "file:///etc/passwd", "thumb_url": "https://img.example/a.png", "actions": [{}]}]));
         let c = &c[0];
         assert_eq!((c.title.as_str(), c.title_link.as_deref(), c.author_link.as_deref(), c.color), ("ab c", None, None, None));
-        assert!(c.text.chars().count() <= TEXT_MAX && c.fields.len() == MAX_FIELDS && c.actions);
+        assert!(c.text.chars().count() <= TEXT_MAX && c.fields.len() == MAX_FIELDS && c.actions.is_empty() && c.unsupported);
         assert_eq!(c.image.as_deref(), Some("https://img.example/a.png"));
         assert_eq!(parse(&json!((0..100).map(|_| json!({"text": "t"})).collect::<Vec<_>>())).len(), MAX_CARDS);
         for junk in [json!(null), json!("x"), json!({}), json!([1, null, "a", {}, {"fields": 5}, {"text": 7}])] {
@@ -221,6 +314,21 @@ mod tests {
         }
         assert_eq!(parse(&json!([{"fallback": "f"}]))[0].text, "f");
         assert_eq!(parse(&json!([{"color": "#0A0b0C", "text": "t"}]))[0].color, Some([10, 11, 12]));
+    }
+
+    #[test]
+    fn actions_keep_what_is_sent_back_whole_and_drop_what_cannot_be_sent() {
+        let c = parse(&json!([{"actions": [
+            {"id": "a1", "name": "Yes", "style": "success", "cookie": "ck", "integration": {"url": "x"}},
+            {"id": "m1", "type": "select", "options": [{"text": "T", "value": "v"}], "default_option": "v"},
+            {"id": "u1", "type": "select", "data_source": "users"},
+            {"id": "../bad", "name": "n"}, {"name": "no id"}, {"id": "big", "name": "n", "cookie": "x".repeat(COOKIE_MAX + 1)}, {"id": "odd", "type": "slider"},
+        ]}]));
+        let c = &c[0];
+        assert_eq!((c.actions.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(), c.unsupported), (vec!["a1", "m1", "u1"], true));
+        assert_eq!((c.actions[0].cookie.as_str(), c.actions[0].color.is_some(), c.actions[1].menu.as_ref().unwrap().1.len()), ("ck", true, 1));
+        let many: Vec<Value> = (0..100).map(|i| json!({"id": format!("a{i}"), "name": "n"})).collect();
+        assert_eq!(parse(&json!([{"actions": many}]))[0].actions.len(), MAX_ACTIONS);
     }
 
     #[test]

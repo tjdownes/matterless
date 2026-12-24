@@ -25,7 +25,7 @@ Companion to `spec.md`; same format as `specs/069-left-panel-parity/parity-matri
 | User group mentions `@group` | out | | | | enterprise (user groups) |
 | Confirm before @all/@channel/@here in a big channel | have | `GET /channels/{c}/stats` | member | | help.md "Before notifying a whole channel"; `mtl-8x9x` |
 | Slash commands: list, autocomplete, run, ephemeral answer | have | `GET /teams/{t}/commands`, `POST /commands/execute` | | | spec 033; `src/commands.rs` |
-| Slash commands that open a dialog (integrations) | missing | `POST /actions/dialogs/submit`, `WS open_dialog` | | P3 | `mtl-511m` |
+| Slash commands that open a dialog (integrations) | have (no date, file, grid or dynamic fields) | `POST /actions/dialogs/submit`, `WS open_dialog` | | P3 | `mtl-511m`; `src/interact.rs` |
 | Scheduled posts (schedule, list, edit, delete, send now) | have | `POST /posts/schedule`, `GET /posts/scheduled/team/{t}`, `PUT/DELETE /posts/schedule/{id}` | create_post | P2 | `mtl-9zd` |
 | Drafts kept locally (channel and thread), restored after restart | have | | | | spec 049; help.md "Drafts"; `src/drafts.rs` |
 | Drafts synced with the server (other devices) | missing | `POST /drafts`, `GET /users/{u}/teams/{t}/drafts`, `DELETE /users/{u}/channels/{c}/drafts` | | P3 | `mtl-otu`, `mtl-gwq` |
@@ -90,8 +90,8 @@ Companion to `spec.md`; same format as `specs/069-left-panel-parity/parity-matri
 | Link previews (OpenGraph cards) | have | `metadata.embeds`, `GET /image` | | | spec 036; `src/embeds.rs` |
 | YouTube card and in-place player | have | | | | spec 039, 042 (macOS) |
 | Permalink quote preview | have | `metadata.embeds` (permalink) | | | spec 036 |
-| Bot message attachments (coloured cards) | have | `props.attachments` | | | read-only; `src/cards.rs` |
-| Buttons and menus on bot cards | missing | `POST /posts/{p}/actions/{a}` | | P3 | `mtl-38ky` |
+| Bot message attachments (coloured cards) | have | `props.attachments` | | | `src/cards.rs` |
+| Buttons and menus on bot cards | have | `POST /posts/{p}/actions/{a}` | | P3 | `mtl-38ky`; `src/interact.rs` |
 | BOT tag, overridden username and icon | have | `props.from_webhook`, `from_bot`, `override_username`, `override_icon_url` | | | help.md; emoji icons not drawn; `src/botpost.rs` |
 | Hostile text cleaning, link-target warning | have | | | | spec 049; `src/linkguard.rs` |
 | Message bar on hover (react, save, reply, more) | have | | | | spec 026 |

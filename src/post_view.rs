@@ -93,6 +93,9 @@ pub(crate) struct PostView<'a> {
     pub(crate) burn: &'a priority::BurnState,
     /// Whether webhooks may replace their posts' name and picture.
     pub(crate) caps: &'a priority::Caps,
+    /// Card buttons on their way, and my channels (for channel menus on cards).
+    pub(crate) busy: &'a HashSet<(String, String)>,
+    pub(crate) channels: &'a [crate::api::Channel],
 }
 
 /// Draw a message body, folded behind "Show more" when it is long (see `markdown::should_fold`). Whether a post is expanded is kept
@@ -276,6 +279,8 @@ pub(crate) struct PostAction {
     /// Open / burn now this burn-on-read message.
     pub(crate) reveal: Option<String>,
     pub(crate) burn: Option<String>,
+    /// A button or menu choice on a card.
+    pub(crate) card: Option<crate::interact::Click>,
 }
 
 /// File names come from other people: show them as plain text without control characters.
@@ -585,7 +590,7 @@ pub(crate) fn draw_post(ui: &mut egui::Ui, p: &Post, grouped: bool, v: &PostView
                 });
             }
             draw_files(ui, p, v, &mut action);
-            cards::draw_post_cards(ui, p, v);
+            action.card = cards::draw_post_cards(ui, p, v);
             embeds::draw(ui, p, v);
             draw_reactions(ui, p, v, ask, &mut action);
             draw_acks(ui, p, v, ask, &mut action);
@@ -1000,7 +1005,7 @@ mod tests {
             let (known, guard): (markdown::Known, std::cell::RefCell<HashMap<String, String>>) = Default::default();
             let (video_len, flags, recent, custom) = (Default::default(), Default::default(), Vec::new(), custom_emoji::State::default());
             let caps = crate::priority::Caps { override_name: true, override_icon: true, ..Default::default() };
-            let view = PostView { twelve: true, always_time: false, names: &names, me: "me", md: &md, prepared: &prepared, known: &known, known_gen: 0, guard: &guard, avatars: &avatars, want_avatars: &want_avatars, files: &files, want_files: &want_files, now: 0.0, video_len: &video_len, video_ok: false, seen_files: &seen, previews: &previews, editing: &editing, flags: &flags, recent: &recent, modal_open: false, rights: &Default::default(), permalink: None, reveal: None, custom: &custom, inline_ok: false, inline: None, lean: false, burn: &Default::default(), caps: &caps };
+            let view = PostView { twelve: true, always_time: false, names: &names, me: "me", md: &md, prepared: &prepared, known: &known, known_gen: 0, guard: &guard, avatars: &avatars, want_avatars: &want_avatars, files: &files, want_files: &want_files, now: 0.0, video_len: &video_len, video_ok: false, seen_files: &seen, previews: &previews, editing: &editing, flags: &flags, recent: &recent, modal_open: false, rights: &Default::default(), permalink: None, reveal: None, custom: &custom, inline_ok: false, inline: None, lean: false, burn: &Default::default(), caps: &caps, busy: &Default::default(), channels: &[] };
             let ctx = egui::Context::default();
             theme(&ctx);
             let tall = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(900.0, 4000.0))), ..Default::default() };
@@ -1032,7 +1037,7 @@ mod tests {
         let flags: HashSet<String> = Default::default();
         let recent = vec!["+1".to_string(), "grinning".to_string(), "white_check_mark".to_string()];
         let custom = custom_emoji::State::default();
-        let view = PostView { twelve: true, always_time, names: &names, me: "me", md: &md, prepared: &prepared, known: &known, known_gen: 0, guard: &guard, avatars: &avatars, want_avatars: &want_avatars, files: &files, want_files: &want_files, now: 0.0, video_len: &video_len, video_ok: false, seen_files: &seen, previews: &previews, editing: &editing, flags: &flags, recent: &recent, modal_open: false, rights: &Default::default(), permalink: None, reveal: None, custom: &custom, inline_ok: false, inline: None, lean: false, burn: &Default::default(), caps: &Default::default() };
+        let view = PostView { twelve: true, always_time, names: &names, me: "me", md: &md, prepared: &prepared, known: &known, known_gen: 0, guard: &guard, avatars: &avatars, want_avatars: &want_avatars, files: &files, want_files: &want_files, now: 0.0, video_len: &video_len, video_ok: false, seen_files: &seen, previews: &previews, editing: &editing, flags: &flags, recent: &recent, modal_open: false, rights: &Default::default(), permalink: None, reveal: None, custom: &custom, inline_ok: false, inline: None, lean: false, burn: &Default::default(), caps: &Default::default(), busy: &Default::default(), channels: &[] };
 
         let ctx = egui::Context::default();
         theme(&ctx);

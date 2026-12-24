@@ -718,6 +718,26 @@ impl Client {
         self.call("POST", "/commands/execute", Some(body))
     }
 
+    /// Press a card's button or choose in its menu. The answer carries the `trigger_id` a form would use.
+    pub fn post_action(&self, c: &crate::interact::Click) -> R<Value> {
+        if !crate::interact::valid_action_id(&c.action) {
+            return Err("unexpected action id".into());
+        }
+        let mut body = json!({});
+        if !c.cookie.is_empty() {
+            body["cookie"] = json!(c.cookie);
+        }
+        if let Some(s) = &c.selected {
+            body["selected_option"] = json!(s);
+        }
+        self.call("POST", &format!("/posts/{}/actions/{}", safe_id(&c.post)?, c.action), Some(body))
+    }
+
+    /// Send an integration's form (or that it was cancelled). The server answers an object; anything else did not get there.
+    pub fn submit_dialog(&self, body: Value) -> R<Value> {
+        listing(self.call("POST", "/actions/dialogs/submit", Some(body))?)
+    }
+
     /// Tell the server I am typing in a channel, or (`root` not empty) in a thread of it (best effort; the caller ignores failure).
     pub fn typing(&self, channel: &str, root: &str) -> R<()> {
         let _: Value = self.post("/users/me/typing", json!({"channel_id": channel, "parent_id": root}))?;
@@ -1464,8 +1484,8 @@ pub enum WsEvent {
     Unread(String, UnreadAt),
     /// My preferences changed (here or on another device): the ones the app knows, at most `PREFS_LIVE_MAX`; `true` when they were deleted.
     Prefs(Vec<Value>, bool),
-    /// The server wants to show a dialog (a slash command or an app asked for one); dialogs are not supported.
-    Dialog,
+    /// An integration asks for a form (`interact.rs`).
+    Dialog(Box<crate::interact::Request>),
     /// My sidebar categories changed (here or elsewhere) in this team: refetch them.
     Categories(String),
     /// One of my scheduled messages was created, changed, sent or deleted.
@@ -1662,7 +1682,7 @@ fn post_change_event(v: &Value) -> Option<WsEvent> {
         return (safe_id(user).is_ok() && safe_id(channel).is_ok() && (root.is_empty() || safe_id(root).is_ok())).then(|| WsEvent::Typing(typing_scope(channel, root), user.to_string()));
     }
     if v["event"] == "open_dialog" {
-        return Some(WsEvent::Dialog);
+        return crate::interact::parse_event(v["data"]["dialog"].as_str()?).map(|r| WsEvent::Dialog(Box::new(r)));
     }
     if matches!(v["event"].as_str(), Some("preferences_changed" | "preference_changed" | "preferences_deleted")) {
         return prefs_event(v);
@@ -2204,7 +2224,7 @@ mod tests {
             Some(super::WsEvent::Unread(c, at)) => assert_eq!((c.as_str(), at.last_viewed_at, at.msg_count, at.mention_count), ("c1", 99, 4, 1)),
             _ => panic!("no unread event"),
         }
-        assert!(matches!(super::post_change_event(&serde_json::from_str(r#"{"event":"open_dialog","data":{"dialog":"{}"}}"#).unwrap()), Some(super::WsEvent::Dialog)));
+        assert!(matches!(super::post_change_event(&serde_json::from_str(r#"{"event":"open_dialog","data":{"dialog":"{\"trigger_id\":\"t\",\"url\":\"u\"}"}}"#).unwrap()), Some(super::WsEvent::Dialog(_))));
         assert!(super::post_change_event(&serde_json::from_str(r#"{"event":"post_unread","data":{},"broadcast":{"channel_id":"../x"}}"#).unwrap()).is_none());
         match super::post_change_event(&serde_json::from_str(r#"{"event":"typing","data":{"user_id":"u1","parent_id":"root1"},"broadcast":{"channel_id":"c1"}}"#).unwrap()) {
             Some(super::WsEvent::Typing(c, u)) => assert_eq!((c.as_str(), u.as_str()), ("c1/root1", "u1")),

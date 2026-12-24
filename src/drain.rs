@@ -77,7 +77,9 @@ impl App {
                 Evt::Channels(team, c) if self.team_id() == Some(team.as_str()) => self.on_channels(c),
                 Evt::CommandList(team, list) => self.on_command_list(team, list),
                 Evt::CommandDone(team, channel, trigger, out) => self.on_command_done(team, channel, trigger, out),
-                Evt::Dialog if self.logged_in => self.status = "The server asked for a dialog, which this app does not support yet.".into(),
+                Evt::Dialog(r) if self.logged_in => self.interact.arrived(*r),
+                Evt::ActionDone(click, result) if self.logged_in => self.on_action_done(*click, result),
+                Evt::DialogAnswer(seq, result) => self.on_dialog_answer(seq, result),
                 Evt::Posts(ch, p) if self.current.as_deref() == Some(&ch) => self.on_posts(p),
                 // Only the answer to the request we are waiting for: a late page from before a channel switch would leave a hole.
                 Evt::Older(ch, before, p) if self.loading_older.as_deref() == Some(before.as_str()) && self.current.as_deref() == Some(&ch) => self.on_older(p),

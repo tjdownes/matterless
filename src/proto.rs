@@ -185,6 +185,10 @@ pub(crate) enum Cmd {
     ThreadsReadAll(String),
     /// Run a slash command typed in a channel or a thread (`root` is "" in a channel).
     Command { team: String, channel: String, root: String, command: String },
+    /// A card button or menu choice (`interact.rs`).
+    PostAction(Box<crate::interact::Click>),
+    /// Send (or cancel) an integration's form; `seq` comes back with the answer.
+    DialogSubmit { seq: u64, body: serde_json::Value },
     /// Read the server's custom emoji list (once per session; again when the picker finds it failed).
     CustomEmoji,
     /// Download a file (into `dir`, else Downloads) under a safe name; `open` says the caller opens it afterwards.
@@ -390,8 +394,10 @@ pub(crate) enum Evt {
     ThreadsStale,
     /// A command ran: (team, channel, its trigger, what the server answered).
     CommandDone(String, String, String, commands::Outcome),
-    /// The server wants to show a dialog.
-    Dialog,
+    /// An integration asks for a form.
+    Dialog(Box<crate::interact::Request>),
+    ActionDone(Box<crate::interact::Click>, Result<serde_json::Value, String>),
+    DialogAnswer(u64, Result<serde_json::Value, String>),
     Posts(String, Vec<Post>),
     Posted(Post, u64),
     /// A post from the live connection, with its channel type.
