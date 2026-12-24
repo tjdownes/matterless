@@ -9,8 +9,10 @@ use std::time::Duration;
 
 /// How long the people box must be still before the server is asked.
 const DEBOUNCE: f64 = 0.35;
-/// Members listed (and asked for) at most; the rest are only counted.
-pub const MEMBERS_MAX: usize = 200;
+/// Members asked for at once (the server's largest page). "Load more" asks for another page.
+pub const MEMBERS_PAGE: usize = 200;
+/// shortcut: 5000 listed at most and every reload asks for all loaded pages again; page incrementally if anyone needs more.
+const PAGES_MAX: usize = 25;
 pub const HEADER_MAX: usize = 1024;
 pub const PURPOSE_MAX: usize = 250;
 
@@ -81,11 +83,13 @@ fn person(id: String, username: &str) -> Person {
     Person { id, name: if name.trim().is_empty() { "(no name)".into() } else { name }, admin: false, guest: false }
 }
 
-/// The people of a channel as listed: sorted by name, at most `MEMBERS_MAX` shown, and how many there are in all.
+/// The people of a channel as listed: sorted by name, the loaded pages of them, and how many there are in all.
 #[derive(Default, Debug, PartialEq)]
 pub struct Roster {
     pub rows: Vec<Person>,
     pub count: i64,
+    /// The last page asked for was full: there may be more to load.
+    pub more: bool,
 }
 
 impl Roster {
@@ -97,7 +101,7 @@ impl Roster {
         let mut rows: Vec<Person> = users.into_iter().filter(|u| want.contains(u.id.as_str()) && safe_id(&u.id).is_ok() && seen.insert(u.id.clone())).map(|u| person(u.id.clone(), &u.username)).collect();
         rows.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()).then_with(|| a.id.cmp(&b.id)));
         rows.truncate(cap);
-        Self { rows, count: count.max(want.len() as i64) }
+        Self { rows, count: count.max(want.len() as i64), more: false }
     }
 
     /// Mark the admins and guests (`members`: user id, admin, guest).
@@ -150,17 +154,29 @@ fn team_choices(v: &serde_json::Value) -> Vec<(String, String)> {
 }
 
 /// Channel, members and their names. Runs on its own thread.
-pub fn load(c: &Client, id: &str) -> Result<Loaded, String> {
+pub fn load(c: &Client, id: &str, pages: usize) -> Result<Loaded, String> {
     let run = || -> Result<Loaded, Box<dyn std::error::Error>> {
         let channel = c.channel(id)?;
-        let (mut members, count) = c.channel_members(id, MEMBERS_MAX)?;
+        let pages = pages.clamp(1, PAGES_MAX);
+        let (mut members, mut count, mut more) = (vec![], 0, false);
+        for page in 0..pages {
+            let (rows, n) = c.channel_members(id, page, MEMBERS_PAGE)?;
+            count = count.max(n);
+            more = rows.len() >= MEMBERS_PAGE && page + 1 < PAGES_MAX;
+            let last = rows.len() < MEMBERS_PAGE;
+            members.extend(rows);
+            if last {
+                break;
+            }
+        }
         members.retain(|m| safe_id(&m.0).is_ok());
         let ids: Vec<String> = members.iter().map(|m| m.0.clone()).collect();
         let mut users = vec![];
         for chunk in ids.chunks(100) {
             users.extend(c.users_by_ids(chunk)?);
         }
-        let mut roster = Roster::new(&ids, users, count, MEMBERS_MAX);
+        let mut roster = Roster::new(&ids, users, count, pages * MEMBERS_PAGE);
+        roster.more = more;
         roster.set_roles(&members);
         let teams = (channel.kind == "G").then(|| c.common_teams(id).map(|v| team_choices(&v)).map_err(|e| e.to_string()));
         Ok(Loaded { channel, roster, teams })
@@ -203,6 +219,9 @@ pub struct Details {
     /// Answers of older loads (this window or an earlier one) carry another number and are dropped.
     seq: u64,
     roster: Option<Result<Roster, String>>,
+    /// Pages of members wanted, and whether one is being loaded after "Load more".
+    pages: usize,
+    loading_more: bool,
     /// Header and purpose as the server last said (cleaned), and the edit boxes (filled once, then the user's).
     orig_header: String,
     orig_purpose: String,
@@ -245,6 +264,8 @@ impl App {
             win: self.details_seq + 1, // above every earlier load number: unique per window
             seq: 0,
             roster: None,
+            pages: 1,
+            loading_more: false,
             orig_header: h.clone(),
             orig_purpose: p.clone(),
             header: h,
@@ -279,7 +300,7 @@ impl App {
         let Some(d) = self.details.as_mut() else { return };
         let ids: Vec<String> = users.iter().map(|u| u.id.clone()).collect();
         self.history.rights.insert(d.id.clone(), (self.now, crate::history::Rights { known: true, rename_public: true, to_private: true, member_roles: true, ..Default::default() }));
-        d.roster = Some(Ok(Roster::new(&ids, users, 0, MEMBERS_MAX)));
+        d.roster = Some(Ok(Roster::new(&ids, users, 0, MEMBERS_PAGE)));
         (d.header, d.purpose, d.edit_ready) = ("Sprint 42 board: https://example.com/board".into(), "Where engineering talks".into(), true);
     }
 
@@ -288,13 +309,14 @@ impl App {
         let seq = self.details_seq;
         if let Some(d) = self.details.as_mut() {
             d.seq = seq;
-            let id = d.id.clone();
-            self.cmd(Cmd::Details { id, seq });
+            let (id, pages) = (d.id.clone(), d.pages);
+            self.cmd(Cmd::Details { id, seq, pages });
         }
     }
 
     pub fn on_details(&mut self, id: String, seq: u64, result: Result<Loaded, String>) {
         let Some(d) = self.details.as_mut().filter(|d| d.id == id && d.seq == seq) else { return };
+        d.loading_more = false;
         match result {
             Err(e) => {
                 if !matches!(d.roster, Some(Ok(_))) {
@@ -519,7 +541,7 @@ impl App {
         if q != d.add_asked && q.chars().count() >= 2 {
             ui.ctx().request_repaint_after(Duration::from_millis(400));
         }
-        let (mut save, mut retry, mut cancel_remove) = (false, false, false);
+        let (mut save, mut retry, mut cancel_remove, mut load_more) = (false, false, false, false);
         let mut ask_member: Option<(Person, MemberAct)> = None;
         let mut view_profile: Option<String> = None;
         let mut do_member: Option<(Person, MemberAct)> = None;
@@ -561,8 +583,8 @@ impl App {
                         retry = crate::kit::secondary(ui, "Try again", true);
                     }
                     Some(Ok(r)) => {
-                        egui::ScrollArea::vertical().id_salt("details-members").max_height(220.0).auto_shrink([false, true]).show(ui, |ui| {
-                            for p in &r.rows {
+                        egui::ScrollArea::vertical().id_salt("details-members").max_height(220.0).auto_shrink([false, true]).show_rows(ui, 36.0, r.rows.len(), |ui, shown| {
+                            for p in &r.rows[shown] {
                                 crate::kit::list_row(ui, &p.name, 36.0, false, |ui, row| {
                                     row.actions(ui, |ui| {
                                         if p.id == me {
@@ -575,8 +597,8 @@ impl App {
                                                 ask_member = Some((p.clone(), MemberAct::Admin(!p.admin)));
                                             }
                                         }
-                                        if p.admin {
-                                            ui.label(RichText::new("Admin").size(12.0).color(pal().faint));
+                                        if p.admin || p.guest {
+                                            ui.label(RichText::new(if p.admin { "Admin" } else { "Guest" }).size(12.0).color(pal().faint));
                                         }
                                     });
                                     row.text(ui, |ui| {
@@ -600,6 +622,9 @@ impl App {
                         });
                         if r.hidden() > 0 {
                             ui.label(RichText::new(format!("Showing {} of {} members.", r.rows.len(), r.count)).size(12.0).color(pal().faint));
+                        }
+                        if r.more {
+                            load_more = crate::kit::secondary(ui, if d.loading_more { "Loading…" } else { "Load more members" }, !d.loading_more);
                         }
                     }
                 }
@@ -753,8 +778,13 @@ impl App {
                 }
             }
         }
-        if retry {
-            d.roster = None;
+        if load_more {
+            (d.loading_more, d.pages) = (true, d.pages + 1);
+        }
+        if retry || load_more {
+            if retry {
+                d.roster = None;
+            }
             self.details = Some(d);
             self.load_details();
             return;

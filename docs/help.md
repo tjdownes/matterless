@@ -371,7 +371,7 @@ Press **Ctrl+Shift+L** (**Cmd+Shift+L** on a Mac) or click the compass at the to
 
 **Where a channel begins:** once the oldest message is loaded, an introduction sits above it: the channel's name, its header and purpose with their formatting and, in a public or private channel, an **Add people** button (it opens the window below; the box for adding is at the bottom).
 
-Click **Details** in the channel's top bar. The window shows the channel's name, its type (public, private, direct or group message), the member count and the members, sorted by name, with a dot for presence when it is known (up to 200 are listed; beyond that it says "Showing 200 of N").
+Click **Details** in the channel's top bar. The window shows the channel's name, its type (public, private, direct or group message), the member count and the members, sorted by name, with a dot for presence when it is known (200 are listed at first; **Load more members** adds the next 200, up to 5000, and it says "Showing 200 of N" while some are not listed; guests are marked **Guest**).
 
 In public and private channels the Details window also has **Name and type**: edit the display name (2 to 64 characters) and the web name (2 to 64 of lowercase letters, digits, `-` and `_`, starting and ending with a letter or digit), then **Rename...**; a confirmation says what changes (changing the web name breaks old links). **Make private...** / **Make public...** also asks first (not offered for town square). Like the web app, each is offered when your roles in this channel allow it (they are read from the server when you open the channel; if they cannot be read, they are offered and the server decides). If the server refuses, its reason is shown and nothing changes.
 

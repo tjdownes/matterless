@@ -965,9 +965,9 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
             out.send(Evt::ChanDone { team, act: ChanAct::Archive, id, result });
         }
         // channel details: user-triggered, in the pool with their own failure events
-        Cmd::Details { id, seq } => {
+        Cmd::Details { id, seq, pages } => {
             bg(c, out, fail!(id; |e| Evt::Details { id, seq, result: Err(e) }), move |c, out| {
-                let result = details::load(c, &id);
+                let result = details::load(c, &id, pages);
                 out.send(Evt::Details { id, seq, result });
             });
         }

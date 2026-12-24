@@ -169,7 +169,7 @@ pub(crate) enum Cmd {
     Leave { team: String, id: String },
     Archive { team: String, id: String },
     /// Load the details window of a channel (channel id, request number).
-    Details { id: String, seq: u64 },
+    Details { id: String, seq: u64, pages: usize },
     /// Change a channel's header and/or purpose (the patch body).
     Patch { id: String, win: u64, body: serde_json::Value },
     Privacy { id: String, win: u64, private: bool },

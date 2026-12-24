@@ -1367,12 +1367,13 @@ impl Client {
         Ok(serde_json::from_value(self.call("GET", &format!("/channels/{}", safe_id(id)?), None)?)?)
     }
 
-    /// A channel's members (the first `per_page`: user id, channel admin, guest) and how many it has in all (0 when the server does not say).
-    pub fn channel_members(&self, id: &str, per_page: usize) -> R<(Vec<ChannelRole>, i64)> {
+    /// One page of a channel's members (user id, channel admin, guest), and on the first page how many it has in all (else 0, or when the server does not say).
+    pub fn channel_members(&self, id: &str, page: usize, per_page: usize) -> R<(Vec<ChannelRole>, i64)> {
         let id = safe_id(id)?;
-        let v = self.call("GET", &format!("/channels/{}/members?page=0&per_page={per_page}", safe_id(id)?), None)?;
+        let v = self.call("GET", &format!("/channels/{id}/members?page={page}&per_page={per_page}"), None)?;
         let ids = v.as_array().into_iter().flatten().filter_map(|m| m["user_id"].as_str().map(|u| (u.to_string(), m["scheme_admin"] == true, m["scheme_guest"] == true))).collect();
-        let count = self.call("GET", &format!("/channels/{}/stats", safe_id(id)?), None).ok().and_then(|s| s["member_count"].as_i64()).unwrap_or(0);
+        let stats = (page == 0).then(|| self.call("GET", &format!("/channels/{id}/stats"), None).ok()).flatten();
+        let count = stats.and_then(|s| s["member_count"].as_i64()).unwrap_or(0);
         Ok((ids, count))
     }
 

@@ -105,7 +105,7 @@ Companion to `spec.md`; same format as `specs/069-left-panel-parity/parity-matri
 | Header bar: name, header or purpose, buttons | have | `GET /channels/{c}`, `GET /channels/{c}/stats` | member | | Markdown popup, member count button; spec 038; help.md "Channel details" |
 | Channel intro at the top ("Beginning of...") | have | client side | | | header, purpose, Add people; help.md "Channel details" |
 | Details window: type, members, add and remove | have | `GET /channels/{c}/members`, `POST/DELETE /channels/{c}/members` | manage_*_members | | spec 032; help.md "Channel details" |
-| Members list beyond 200, roles shown | partial | `GET /channels/{c}/members?page` | | P3 | cap 200, only admins marked; `mtl-vwq` |
+| Members list beyond 200, roles shown | have | `GET /channels/{c}/members?page` | | P3 | 200 per page (up to 5000), admins and guests marked; `mtl-vwq` |
 | Edit header and purpose | have | `PUT /channels/{c}/patch` | manage_*_channel_properties | | spec 032 |
 | Rename, change public/private, archive, restore | have | `PUT /channels/{c}/patch`, `PUT .../privacy`, `DELETE /channels/{c}`, `POST .../restore` | | | spec 061, 023 |
 | Convert a group message to a channel | have | `GET /channels/{c}/common_teams`, `POST /channels/{c}/convert_to_channel` | create_private_channel, not guest | | spec 061; not run against a real server |
