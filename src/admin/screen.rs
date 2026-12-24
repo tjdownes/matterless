@@ -21,6 +21,8 @@ pub enum Leave {
     Page(&'static str),
     /// From a form or an open item back to its list.
     Back,
+    /// Quit the app (the window's close button, Cmd+Q).
+    Quit,
 }
 
 impl App {
@@ -75,6 +77,24 @@ impl App {
         }
     }
 
+    /// Would quitting now drop something typed?
+    pub fn quit_would_drop(&self) -> bool {
+        self.admin.open.is_some() && self.admin_drafts()
+    }
+
+    /// The app was asked to quit. False: something typed would be lost, so it stays and asks.
+    pub fn may_quit(&mut self) -> bool {
+        if !self.quit_would_drop() {
+            return true;
+        }
+        if self.admin.ask_leave.is_none() && self.over_admin() {
+            self.status = "Close the open window first, then quit.".into();
+        } else {
+            self.admin.ask_leave = Some(Leave::Quit);
+        }
+        false
+    }
+
     /// Ask to close the console. `shows_channel`: the open channel is what appears, so it becomes read. False: it stays open (a question
     /// is up, or one was just asked).
     pub fn leave_admin(&mut self, shows_channel: bool) -> bool {
@@ -124,7 +144,7 @@ impl App {
     fn admin_go(&mut self, to: Leave) {
         let Some(at) = self.admin.open else { return };
         match to {
-            Leave::Close => drop(self.leave_admin(true)),
+            Leave::Close | Leave::Quit => drop(self.leave_admin(true)),
             Leave::Page(page) if page == at => {}
             Leave::Page(_) if self.drafts_behind_page(at) => self.admin.ask_leave = Some(to),
             Leave::Back if self.drafts_behind_back(at) => self.admin.ask_leave = Some(to),
@@ -197,6 +217,10 @@ impl App {
                 }
                 Leave::Back => {
                     self.admin_step_back();
+                }
+                Leave::Quit => {
+                    self.close_admin(false);
+                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
                 }
             }
         } else if keep || out.close {
@@ -576,6 +600,45 @@ mod tests {
         app.admin.config.type_draft("EmailSettings.SMTPPort", "");
         app.admin_go(Leave::Page("users"));
         assert!(app.admin.open == Some("users") && app.admin.ask_leave.is_none());
+    }
+
+    #[test]
+    fn quitting_asks_before_it_drops_what_was_typed() {
+        let ctx = egui::Context::default();
+        let mut app = app(&ctx, "smtp");
+        assert!(app.may_quit(), "nothing typed");
+        app.admin.config.type_draft("EmailSettings.SMTPPort", "1");
+        // the window's close button: cancelled, and the question is up
+        let mut close = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, (1280.0, 800.0).into())), ..Default::default() };
+        close.viewports.get_mut(&egui::ViewportId::ROOT).unwrap().events.push(egui::ViewportEvent::Close);
+        let mut out = ctx.run_ui(close, |ui| {
+            app.close_guard(ui.ctx());
+            app.main_ui(ui);
+        });
+        out.textures_delta.clear();
+        assert!(out.viewport_output[&egui::ViewportId::ROOT].commands.contains(&egui::ViewportCommand::CancelClose));
+        assert_eq!(app.admin.ask_leave, Some(Leave::Quit));
+        assert!(!app.may_quit() && app.admin.config.unsaved(), "asking again changes nothing");
+        // another question over the console comes first
+        app.admin.ask_leave = None;
+        let stamp = vec![String::new(); 8];
+        let (question, write) = spaces::ask("s", &spaces::Target { space: Space::Team, id: "t1", stamp: &stamp, team: "" }, spaces::Act::Archive);
+        app.admin.confirm = Some((question, Change::Space(write)));
+        assert!(!app.may_quit() && app.admin.ask_leave.is_none() && app.status.contains("quit"), "{}", app.status);
+        // "Discard" closes the window after all
+        app.admin.confirm = None;
+        assert!(!app.may_quit());
+        let size = (1280.0, 800.0);
+        frame(&mut app, &ctx, size, vec![]);
+        let texts = frame(&mut app, &ctx, size, vec![]);
+        let at = texts.iter().rfind(|t| t.0 == "Discard").expect("the question").1 + egui::vec2(4.0, 4.0);
+        let click = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+        frame(&mut app, &ctx, size, vec![egui::Event::PointerMoved(at), click(true)]);
+        let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size.into())), events: vec![click(false)], ..Default::default() };
+        let mut out = ctx.run_ui(input, |ui| app.main_ui(ui));
+        out.textures_delta.clear();
+        assert!(out.viewport_output[&egui::ViewportId::ROOT].commands.contains(&egui::ViewportCommand::Close));
+        assert!(app.may_quit() && !app.chat_hidden());
     }
 
     #[test]

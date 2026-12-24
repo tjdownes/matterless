@@ -28,4 +28,4 @@ Messages with `**bold**`, `*italic*`, `` `code` ``, code blocks, lists, quotes, 
 
 ## Out of scope
 
-Attachments and inline images (new bead), syntax highlighting, `@mention`/`~channel` styling, tables beyond CommonMark, autolinking bare URLs.
+Attachments and inline images (new bead), tables beyond CommonMark, autolinking bare URLs. (Syntax highlighting and `@mention`/`~channel` styling were out of scope here and were added later.)

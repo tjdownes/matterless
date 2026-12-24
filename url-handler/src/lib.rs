@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 TJ Downes
 
-//! Receives the macOS "open this URL" Apple event (`kAEGetURL`) that winit does not expose, and hands each URL string to a callback.
+//! Receives the macOS "open this URL" Apple event (`kAEGetURL`) that winit does not expose, and hands each URL string to a callback;
+//! and lets the app veto a quit (`hold_quit`), which winit does not expose either.
 //! This is one of two crates of the project with `unsafe` (the other is `taskbar-badge`); off macOS `install` does nothing.
 
 /// Register `on_url` for every URL the system hands to this process. Call once, on the main thread, before the event loop starts (a
@@ -12,10 +13,16 @@ pub fn install(on_url: impl Fn(String) + Send + Sync + 'static) {
     imp::install(Box::new(on_url));
 }
 
+/// Ask `hold` before the app is quit from its menu, Cmd+Q or the Dock (winit cannot veto those): true cancels the quit. A logout,
+/// restart or shutdown is never asked about. Call once, after the event loop's app delegate exists. No-op off macOS.
+pub fn hold_quit(hold: impl Fn() -> bool + Send + Sync + 'static) {
+    imp::hold_quit(Box::new(hold));
+}
+
 #[cfg(target_os = "macos")]
 mod imp {
     use objc2::rc::Retained;
-    use objc2::runtime::{AnyObject, NSObject};
+    use objc2::runtime::{AnyObject, Imp, NSObject, Sel};
     use objc2::{MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
     use std::sync::OnceLock;
 
@@ -23,6 +30,43 @@ mod imp {
     unsafe extern "C" {}
 
     static CALLBACK: OnceLock<Box<dyn Fn(String) + Send + Sync>> = OnceLock::new();
+    static HOLD: OnceLock<Box<dyn Fn() -> bool + Send + Sync>> = OnceLock::new();
+
+    /// 'why?': the quit reason, present on the quit event of a logout, restart or shutdown.
+    const QUIT_REASON: u32 = u32::from_be_bytes(*b"why?");
+
+    /// `applicationShouldTerminate:`, returning NSTerminateCancel (0) or NSTerminateNow (1).
+    extern "C-unwind" fn should_terminate(_this: &AnyObject, _cmd: Sel, app: &AnyObject) -> usize {
+        // SAFETY: plain getters; with no current event the first returns nil, and messaging nil through `Option` stops here.
+        let system = unsafe {
+            let mgr: Retained<AnyObject> = msg_send![objc2::class!(NSAppleEventManager), sharedAppleEventManager];
+            let event: Option<Retained<AnyObject>> = msg_send![&*mgr, currentAppleEvent];
+            let why: Option<Retained<AnyObject>> = event.and_then(|e| msg_send![&*e, attributeDescriptorForKeyword: QUIT_REASON]);
+            why.is_some()
+        };
+        let held = !system && HOLD.get().is_some_and(|hold| hold());
+        if held {
+            // hidden with Cmd+H (the Dock can still quit it): the question must be seen
+            // SAFETY: `unhide:` takes an optional sender; `app` is the NSApplication AppKit passed.
+            let _: () = unsafe { msg_send![app, unhide: None::<&AnyObject>] };
+        }
+        usize::from(!held)
+    }
+
+    pub fn hold_quit(hold: Box<dyn Fn() -> bool + Send + Sync>) {
+        if MainThreadMarker::new().is_none() || HOLD.set(hold).is_err() {
+            return;
+        }
+        let Some(app) = shared_application() else { return };
+        // SAFETY: the delegate is an object for as long as the event loop runs; the added method has the signature AppKit calls
+        // (NSUInteger, self, _cmd, NSApplication), which "Q@:@" describes. A class that already has the method keeps its own.
+        unsafe {
+            let delegate: Option<Retained<AnyObject>> = msg_send![&*app, delegate];
+            let Some(delegate) = delegate else { return };
+            let imp: Imp = std::mem::transmute(should_terminate as extern "C-unwind" fn(&AnyObject, Sel, &AnyObject) -> usize);
+            objc2::ffi::class_addMethod(std::ptr::from_ref(delegate.class()).cast_mut(), sel!(applicationShouldTerminate:), imp, c"Q@:@".as_ptr());
+        }
+    }
 
     // 'GURL' (the event class and id of "get URL") and '----' (the direct-object parameter that holds the URL), as four-character codes.
     const GURL: u32 = u32::from_be_bytes(*b"GURL");
@@ -77,4 +121,5 @@ mod imp {
 #[cfg(not(target_os = "macos"))]
 mod imp {
     pub fn install(_cb: Box<dyn Fn(String) + Send + Sync>) {}
+    pub fn hold_quit(_hold: Box<dyn Fn() -> bool + Send + Sync>) {}
 }

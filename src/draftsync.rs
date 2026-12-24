@@ -107,8 +107,9 @@ pub struct SyncState {
     /// The channels that had burn-on-read on: when one loses it, the list is read again before anything is written there.
     burning: HashSet<String>,
     pub prefs_retry_at: Option<f64>,
-    /// Keys holding a burn-on-read draft written elsewhere: nothing is written over it.
-    foreign: HashSet<String>,
+    /// Keys nothing is written over. `true`: theirs is a plain draft held back here, which turning burn-on-read on still deletes;
+    /// `false`: it is burn-on-read, written elsewhere.
+    foreign: HashMap<String, bool>,
     /// The ones of `foreign` held because theirs and mine are too long for one box: merged once mine leaves room.
     long: HashMap<String, ServerDraft>,
     /// Keys written or changed by an event while the list was being read: the list's word on them is old.
@@ -193,7 +194,7 @@ impl App {
         let held = || self.drafts.values().chain(self.thread_drafts.values()).chain(self.thread.as_ref().map(|t| &t.draft)).chain([&self.draft]).map(String::len).sum::<usize>();
         let over = new.len() > mine.len() && held() + new.len() - mine.len() > MAX_TOTAL;
         if over {
-            self.dsync.foreign.insert(key.to_string());
+            self.dsync.foreign.insert(key.to_string(), true);
             self.status = "Too much draft text: some drafts from your other devices are not shown here.".into();
         }
         over
@@ -248,7 +249,7 @@ impl App {
         };
         if theirs.burn {
             self.dsync.base.remove(&key);
-            self.dsync.foreign.insert(key);
+            self.dsync.foreign.insert(key, false);
             return;
         }
         self.dsync.foreign.remove(&key);
@@ -268,7 +269,7 @@ impl App {
                 let both = merge(&mine, &c.text, base.as_ref().map(|b| b.text));
                 if both != mine && both.len() > MAX_BYTES {
                     // mine stays here, theirs stays there: nothing is written over it
-                    self.dsync.foreign.insert(key.clone());
+                    self.dsync.foreign.insert(key.clone(), true);
                     self.dsync.long.insert(key, theirs);
                     self.status = "A draft was also changed on another device. Both are too long for one box: this one is not synced.".into();
                     return;
@@ -343,6 +344,11 @@ impl App {
             }
             None => {
                 self.dsync.refused.remove(&key);
+                if sent.is_none() && self.burns(&key) {
+                    // the held-back copy is gone too: nothing to merge when burn-on-read goes off
+                    self.dsync.foreign.remove(&key);
+                    self.dsync.long.remove(&key);
+                }
                 match sent {
                     Some(s) => drop(self.dsync.base.insert(key, Base::from(&s))),
                     None => drop(self.dsync.base.remove(&key)),
@@ -421,9 +427,11 @@ impl App {
             let burn = self.burns(&key);
             let text = if burn { "" } else { self.box_text(&key) };
             let prio = if text.is_empty() { Prio::default() } else { self.box_prio(&key) };
-            let same = base.map_or(text.is_empty(), |b| b.text == hash(text) && b.prio == prio);
+            // held back here, but on the server: burn-on-read takes it away like any other
+            let kept_back = burn && self.dsync.foreign.get(&key) == Some(&true);
+            let same = !kept_back && base.map_or(text.is_empty(), |b| b.text == hash(text) && b.prio == prio);
             // turning burn-on-read on takes the server's copy away even before the list is read
-            let held = !(team_read || burn) || self.dsync.busy.contains(&key) || self.dsync.foreign.contains(&key);
+            let held = !(team_read || burn) || self.dsync.busy.contains(&key) || (self.dsync.foreign.contains_key(&key) && !kept_back);
             let refused = self.dsync.refused.get(&key).is_some_and(|(r, at)| r.as_deref().unwrap_or("") == text && now < *at);
             // the pause counts from the last change: only a new text starts it again, and is copied
             let files = base.map_or(&[][..], |b| b.files.as_slice());
@@ -598,13 +606,13 @@ mod tests {
         app.draft = "m".repeat(MAX_BYTES);
         app.on_draft_live(false, theirs("other"));
         assert_eq!(app.draft.len(), MAX_BYTES);
-        assert!(app.dsync.foreign.contains(&theirs("other").key()));
+        assert!(app.dsync.foreign.contains_key(&theirs("other").key()));
         // shortened: theirs is merged in after all
         app.draft = "short".into();
         app.dsync.dirty = true;
         app.draft_sync_tick();
         assert_eq!(app.draft, "short\nother");
-        assert!(!app.dsync.foreign.contains(&theirs("other").key()));
+        assert!(!app.dsync.foreign.contains_key(&theirs("other").key()));
     }
 
     #[test]
@@ -882,11 +890,37 @@ mod tests {
         let (mut app, rx) = app();
         app.drafts.insert("other".into(), "x".repeat(MAX_TOTAL));
         app.on_draft_live(false, theirs("from my phone"));
-        assert!(app.draft.is_empty() && app.dsync.foreign.contains(&theirs("x").key()));
+        assert!(app.draft.is_empty() && app.dsync.foreign.contains_key(&theirs("x").key()));
         app.draft = "mine".into();
         step(&mut app, 0.0);
         step(&mut app, 3.0);
         assert!(writes(&rx).iter().all(|(k, _)| *k != theirs("x").key()), "never written over");
+    }
+
+    #[test]
+    fn burn_on_read_deletes_a_draft_that_was_held_back() {
+        // held back as too long, and over the total cap (never in step with the server: there is no base)
+        for over_total in [false, true] {
+            let (mut app, rx) = app();
+            if over_total {
+                app.drafts.insert("other".into(), "x".repeat(MAX_TOTAL));
+            } else {
+                app.draft = "m".repeat(MAX_BYTES);
+            }
+            app.on_draft_live(false, theirs("from my phone"));
+            app.send.opts.burn = true;
+            step(&mut app, 0.0);
+            assert_eq!(writes(&rx).into_iter().filter(|(k, _)| *k == theirs("x").key()).collect::<Vec<_>>(), [(format!("c:{C}"), None)], "over total {over_total}");
+            saved(&mut app, None);
+            step(&mut app, 0.0);
+            assert!(app.dsync.foreign.is_empty() && app.dsync.long.is_empty() && writes(&rx).iter().all(|(k, _)| *k != theirs("x").key()));
+        }
+        // one written as burn-on-read elsewhere is left alone
+        let (mut app, rx) = app();
+        app.on_draft_live(false, ServerDraft { burn: true, ..theirs("their secret") });
+        app.send.opts.burn = true;
+        step(&mut app, 0.0);
+        assert!(writes(&rx).is_empty());
     }
 
     #[test]
