@@ -7,7 +7,7 @@
 //! object is dropped with its page. Server data is hostile: everything shown is cleaned and capped, ids are checked.
 //! Endpoints, methods and checks were read in the server source (`channels/api4/webhook.go`, `command.go`, `channels/app/webhook.go`).
 use super::list::{PER_PAGE, cl, friendly, ms, page_of};
-use crate::api::{Client, safe_id};
+use crate::api::{Client, may_have_happened, safe_id};
 use serde_json::{Map, Value, json};
 
 /// Most teams offered and most custom commands listed (the server does not page commands).
@@ -329,16 +329,11 @@ fn fresh(c: &Client, kind: Kind, id: &str, stamp: i64) -> Result<Value, String> 
     if v["id"].as_str() != Some(id) || ms(&v["update_at"]) != stamp { Err(STALE.into()) } else { Ok(v) }
 }
 
-/// No answer from the server (or a gateway that gave up waiting for it): the request may have been carried out all the same.
-pub(super) fn no_answer(e: &(dyn std::error::Error + 'static)) -> bool {
-    e.is::<ureq::Error>() || ["502", "504"].iter().any(|s| e.to_string().starts_with(s))
-}
-
 /// Each change is sent at most once.
 fn write(c: &Client, w: Write) -> Result<Ans, String> {
     let e = |x: Box<dyn std::error::Error>| x.to_string();
     // `Err(Ok(..))`: sent, outcome unknown. `Err(Err(..))`: the server refused.
-    let send = |method: &str, path: &str, body: Option<Value>| c.raw(method, path, body).map_err(|x| if no_answer(x.as_ref()) { Ok(Ans::Unsure(x.to_string())) } else { Err(x.to_string()) });
+    let send = |method: &str, path: &str, body: Option<Value>| c.raw(method, path, body).map_err(|x| if may_have_happened(x.as_ref()) { Ok(Ans::Unsure(x.to_string())) } else { Err(x.to_string()) });
     macro_rules! sent {
         ($r:expr) => {
             match $r {
@@ -478,16 +473,6 @@ mod tests {
         v[4] = "go".into();
         assert!(complete(Kind::Outgoing, &v));
         assert_eq!(typed(Input::Lines, "trigger_words", "\n "), json!([]));
-    }
-
-    #[test]
-    fn only_a_missing_answer_leaves_the_outcome_unknown() {
-        let lost: Box<dyn std::error::Error> = Box::new(ureq::Error::ConnectionFailed);
-        assert!(no_answer(lost.as_ref()));
-        for (said, unknown) in [("504 Gateway Timeout: x", true), ("502 Bad Gateway: x", true), ("400 Bad Request: x", false), ("403 Forbidden: x", false), ("500 Internal Server Error: x", false)] {
-            let e: Box<dyn std::error::Error> = said.into();
-            assert_eq!(no_answer(e.as_ref()), unknown, "{said}");
-        }
     }
 
     #[test]

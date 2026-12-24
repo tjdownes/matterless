@@ -156,8 +156,7 @@ fn outcome(act: &Act, r: Result<Value, Box<dyn std::error::Error>>) -> Result<Do
         Ok(v) => done(act, v).or_else(|e| Ok(Done::Lost(e))),
         Err(x) => {
             let e = x.to_string();
-            let unsure = x.is::<ureq::Error>() || ["500", "502", "503", "504"].iter().any(|c| e.starts_with(c));
-            if unsure { Ok(Done::Lost(e)) } else { Err(e) }
+            if crate::api::may_have_happened(x.as_ref()) { Ok(Done::Lost(e)) } else { Err(e) }
         }
     }
 }
@@ -318,15 +317,6 @@ impl SecurityState {
     }
 }
 
-fn secret_field(ui: &mut egui::Ui, label: &str, s: &mut Secret, max: usize) -> egui::Response {
-    let r = crate::kit::Field::new(label, &mut s.0).password().max(max).show(ui);
-    // egui's undo history would keep what was typed: it is emptied in every frame
-    if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), r.id) {
-        state.clear_undoer();
-    }
-    r
-}
-
 fn date(ms: i64, h12: bool) -> String {
     chrono::Local.timestamp_millis_opt(ms).single().filter(|_| ms > 0).map_or_else(|| "unknown".to_string(), |t| crate::settings::full_date(&t, h12))
 }
@@ -376,9 +366,9 @@ fn page(ui: &mut egui::Ui, w: &mut Window, server: &str, on: bool, h12: bool) ->
     match w.tab {
         Tab::Password if !a.auth.is_empty() => managed(ui, "The password"),
         Tab::Password => {
-            secret_field(ui, "Current password", &mut w.old, PASSWORD_MAX);
-            secret_field(ui, "New password", &mut w.new, PASSWORD_MAX);
-            let last = secret_field(ui, "New password again", &mut w.again, PASSWORD_MAX);
+            crate::kit::Field::new("Current password", &mut w.old.0).password().max(PASSWORD_MAX).show(ui);
+            crate::kit::Field::new("New password", &mut w.new.0).password().max(PASSWORD_MAX).show(ui);
+            let last = crate::kit::Field::new("New password again", &mut w.again.0).password().max(PASSWORD_MAX).show(ui);
             let differ = !w.again.0.is_empty() && w.new.0 != w.again.0;
             if differ {
                 ui.colored_label(pal().danger, "The two new passwords differ.");
@@ -395,7 +385,7 @@ fn page(ui: &mut egui::Ui, w: &mut Window, server: &str, on: bool, h12: bool) ->
         Tab::Email => {
             ui.label(format!("Your email address is {}.", a.email));
             crate::kit::Field::new("New email address", &mut w.email).max(128).show(ui);
-            let last = secret_field(ui, "Current password", &mut w.email_password, PASSWORD_MAX);
+            let last = crate::kit::Field::new("Current password", &mut w.email_password.0).password().max(PASSWORD_MAX).show(ui);
             let email = w.email.trim();
             let ready = on && email.contains('@') && !email.eq_ignore_ascii_case(&a.email) && !w.email_password.0.is_empty();
             let enter = last.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
@@ -433,7 +423,7 @@ fn page(ui: &mut egui::Ui, w: &mut Window, server: &str, on: bool, h12: bool) ->
                 ui.add(egui::Label::new(RichText::new(&secret.0).monospace()).selectable(true).wrap());
                 ui.add_space(8.0);
                 ui.label("2. Type the code the app shows.");
-                let field = secret_field(ui, "Code", &mut w.code, 16);
+                let field = crate::kit::Field::new("Code", &mut w.code.0).password().max(16).show(ui);
                 let ready = on && !w.code.0.trim().is_empty();
                 let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                 if (crate::kit::primary(ui, "Turn on", ready) || enter) && ready {
@@ -831,7 +821,7 @@ mod tests {
                 ctx.memory_mut(|m| m.request_focus(id));
             }
             let input = egui::RawInput { events, time: Some(time), ..Default::default() };
-            let mut out = ctx.run_ui(input, |ui| id = Some(secret_field(ui, "Password", typed, PASSWORD_MAX).id));
+            let mut out = ctx.run_ui(input, |ui| id = Some(crate::kit::Field::new("Password", &mut typed.0).password().max(PASSWORD_MAX).show(ui).id));
             out.textures_delta.clear();
             id
         };
