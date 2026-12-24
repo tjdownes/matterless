@@ -6,16 +6,17 @@
 //! touched: the banner offers the download instead.
 //!
 //! `prepare` (on the pool) downloads, checks the signed size and sha256, puts the new program in a private folder next to the old one
-//! and checks it there (macOS: code signature of the same team and bundle id; both: it starts and reports the offered version). Nothing
+//! and checks it there (macOS: Developer ID signature of the same team and bundle id; both: it starts and reports the offered version). Nothing
 //! of the running install changes until "Restart to update": `finish`, after the window has closed, checks again, swaps the two by
-//! rename and starts the new one; if the swap or the start fails, the old one is put back and started. The old version is kept as
-//! `.<name>.previous` until the next update.
+//! rename and starts the new one; if the swap or the start fails (or the installed copy is no longer the one seen at staging), the old
+//! one is left or put back and started, and says so. The old version is kept as `.<name>.previous` until the next update.
 // shortcut: a new version that starts and then crashes is not rolled back by itself (the .previous copy is there to restore by hand);
 // add a started-up marker if that happens. Windows and .deb could run their installer later; untested there, so they only download.
 
 use crate::update_download::{self, Verified, private_dir};
 use std::ffi::OsStr;
 use std::fs;
+use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -27,6 +28,10 @@ const WORK: &str = ".matterless-update-";
 const SELF_CHECK_WAIT: Duration = Duration::from_secs(60);
 pub const SELF_CHECK: &str = "--self-check";
 const CANCELLED: &str = "cancelled";
+/// Passed to the old version when it is started again because the install failed.
+pub const FAILED_FLAG: &str = "--update-failed";
+/// The one line it then shows.
+pub const FAILED_LINE: &str = "the app was left as it was";
 
 /// The install that can replace itself.
 #[derive(Clone, Debug, PartialEq)]
@@ -67,21 +72,49 @@ pub fn probe() {
     TARGET.get_or_init(detect);
 }
 
+/// Where this copy's program is installed, without checking that it can be replaced (no subprocess).
+fn installed_at(exe: &Path) -> Option<PathBuf> {
+    if cfg!(target_os = "macos") {
+        bundle_of(exe)
+    } else if cfg!(target_os = "linux") {
+        appimage_of(exe, std::env::var_os("APPIMAGE").as_deref(), std::env::var_os("APPDIR").as_deref())
+    } else {
+        None
+    }
+}
+
+fn exe() -> Option<PathBuf> {
+    std::env::current_exe().ok()?.canonicalize().ok()
+}
+
+/// This process runs from an AppImage (and did not merely inherit another one's `APPIMAGE`).
+pub fn is_appimage() -> bool {
+    cfg!(target_os = "linux") && exe().and_then(|e| installed_at(&e)).is_some()
+}
+
+/// At startup, off the UI thread: remove what earlier updates left behind.
+pub fn sweep_leftovers() {
+    std::thread::spawn(|| {
+        sweep(&std::env::temp_dir(), "matterless-update-");
+        if let Some(dir) = exe().and_then(|e| installed_at(&e)).as_deref().and_then(Path::parent) {
+            sweep(dir, WORK);
+        }
+    });
+}
+
 /// The install to update with a file of `kind`; `None` before `probe` or when this copy cannot replace itself.
 pub fn target(kind: &str) -> Option<&'static Target> {
     TARGET.get()?.as_ref().filter(|t| t.asset_kind() == kind)
 }
 
 fn detect() -> Option<Target> {
-    let exe = std::env::current_exe().ok()?.canonicalize().ok()?;
+    let at = installed_at(&exe()?)?;
     let t = if cfg!(target_os = "macos") {
-        let app = bundle_of(&exe)?;
-        let (id, team) = signer(&app)?;
-        Target::Mac { app, team, id }
-    } else if cfg!(target_os = "linux") {
-        Target::AppImage { file: appimage_of(&exe, std::env::var_os("APPIMAGE").as_deref(), std::env::var_os("APPDIR").as_deref())? }
+        let (id, team) = signer(&at)?;
+        check_signature(&at, &team, &id).ok()?; // a development-signed copy would refuse every release
+        Target::Mac { app: at, team, id }
     } else {
-        return None;
+        Target::AppImage { file: at }
     };
     // the folder it is in must take a new file: not a disk image, not another user's /Applications
     let probe = private_dir(t.path().parent()?, WORK).ok()?;
@@ -122,7 +155,8 @@ fn parse_signer(text: &str) -> Option<(String, String)> {
 }
 
 fn requirement(team: &str, id: &str) -> String {
-    format!("=anchor apple generic and identifier \"{id}\" and certificate leaf[subject.OU] = \"{team}\"")
+    // the two fields mark a Developer ID intermediate and a Developer ID Application leaf
+    format!("=anchor apple generic and identifier \"{id}\" and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = \"{team}\"")
 }
 
 /// Run a system tool; a failure is one line that says which.
@@ -143,6 +177,15 @@ fn self_check(program: &Path, version: &str, wait: Duration) -> Result<(), Strin
     let no = || "the new version did not start".to_string();
     let mut child = Command::new(program).arg(SELF_CHECK).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().map_err(|_| no())?;
     let end = Instant::now() + wait;
+    // read on another thread: a program the new one started can hold the pipe open after it has exited
+    let (tx, rx) = std::sync::mpsc::channel();
+    if let Some(out) = child.stdout.take() {
+        std::thread::spawn(move || {
+            let mut line = String::new();
+            let _ = BufReader::new(out.take(64)).read_line(&mut line);
+            let _ = tx.send(line);
+        });
+    }
     loop {
         match child.try_wait() {
             Ok(Some(status)) if status.success() => break,
@@ -154,11 +197,7 @@ fn self_check(program: &Path, version: &str, wait: Duration) -> Result<(), Strin
             }
         }
     }
-    // the answer is one short line, far below the pipe's buffer, so reading after the exit cannot block
-    let mut said = String::new();
-    if let Some(out) = child.stdout.take() {
-        let _ = std::io::Read::read_to_string(&mut std::io::Read::take(out, 64), &mut said);
-    }
+    let said = rx.recv_timeout(end.saturating_duration_since(Instant::now())).map_err(|_| no())?;
     (said.trim() == version).then_some(()).ok_or_else(|| "the downloaded program is not the offered version".into())
 }
 
@@ -171,11 +210,35 @@ pub struct Staged {
     /// The private folder next to the target, and the new app or file inside it.
     work: PathBuf,
     new: PathBuf,
+    /// The installed program as it was when this was staged.
+    seen: Option<Identity>,
+}
+
+type Identity = (u64, u64, Option<std::time::SystemTime>);
+
+/// Which file is at `path`: inode (Unix), size and modification time.
+fn identity(path: &Path) -> Option<Identity> {
+    let m = fs::metadata(path).ok()?;
+    #[cfg(unix)]
+    let inode = std::os::unix::fs::MetadataExt::ino(&m);
+    #[cfg(not(unix))]
+    let inode = 0;
+    Some((inode, m.len(), m.modified().ok()))
+}
+
+impl Staged {
+    fn installed_identity(&self) -> Option<Identity> {
+        identity(&self.target.program(self.target.path()))
+    }
 }
 
 impl Drop for Staged {
     fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.work);
+        // it can be large, and the drop can happen on the UI thread; if the process ends first, the next start sweeps it
+        let work = std::mem::take(&mut self.work);
+        std::thread::spawn(move || {
+            let _ = fs::remove_dir_all(work);
+        });
     }
 }
 
@@ -184,10 +247,6 @@ pub fn prepare(offer: &Offer, cancel: &AtomicBool) -> Result<Staged, String> {
     let target = target(&offer.asset.kind).ok_or("this copy of matterless cannot update itself")?.clone();
     if !update_core::is_newer(env!("CARGO_PKG_VERSION"), &offer.version)? {
         return Err("that version is not newer than this one".into());
-    }
-    sweep(&std::env::temp_dir(), "matterless-update-");
-    if let Some(dir) = target.path().parent() {
-        sweep(dir, WORK);
     }
     let file = update_download::download(offer, cancel)?;
     let staged = stage(target, offer, &file, check_signature);
@@ -207,7 +266,8 @@ fn stage(target: Target, offer: &Offer, file: &Verified, signature: impl Fn(&Pat
     let parent = target.path().parent().ok_or("this copy of matterless cannot update itself")?;
     let work = private_dir(parent, WORK).map_err(disk)?;
     let new = work.join(target.path().file_name().ok_or("this copy of matterless cannot update itself")?);
-    let staged = Staged { target, version: offer.version.clone(), asset: offer.asset.clone(), work, new }; // dropped on any error
+    let mut staged = Staged { target, version: offer.version.clone(), asset: offer.asset.clone(), work, new, seen: None }; // dropped on any error
+    staged.seen = staged.installed_identity();
     match &staged.target {
         Target::Mac { team, id, .. } => {
             copy_from_dmg(file.path(), &staged.work.join("mnt"), &staged.new)?;
@@ -255,52 +315,69 @@ fn previous(target: &Path) -> PathBuf {
     target.with_file_name(format!(".{name}.previous"))
 }
 
-/// Replace `target` with `new`, keeping the old one at `previous(target)`. A failure leaves `target` as it was.
+/// Replace `target` with `new`, keeping the old one at `previous(target)`. A failure leaves `target` as it was. A file is replaced
+/// by one rename, so it is never missing; a bundle is a folder and is moved aside first.
 fn swap(target: &Path, new: &Path) -> std::io::Result<()> {
+    let folder = fs::symlink_metadata(target)?.is_dir(); // fails before anything is removed
     let old = previous(target);
     match fs::symlink_metadata(&old) {
         Ok(m) if m.is_dir() => fs::remove_dir_all(&old)?,
         Ok(_) => fs::remove_file(&old)?,
         Err(_) => {}
     }
-    fs::rename(target, &old)?;
-    fs::rename(new, target).inspect_err(|_| {
-        let _ = fs::rename(&old, target);
-    })
+    if folder {
+        fs::rename(target, &old)?;
+        return fs::rename(new, target).inspect_err(|_| {
+            let _ = fs::rename(&old, target);
+        });
+    }
+    fs::hard_link(target, &old).or_else(|_| fs::copy(target, &old).map(drop))?; // some file systems have no links
+    fs::rename(new, target)
 }
 
-/// Put the previous version back; the new one goes where it was staged.
+/// Put the previous version back (a new bundle goes back to where it was staged).
 fn roll_back(target: &Path, staged_at: &Path) -> std::io::Result<()> {
-    fs::rename(target, staged_at)?;
+    if fs::symlink_metadata(target)?.is_dir() {
+        fs::rename(target, staged_at)?;
+    }
     fs::rename(previous(target), target)
 }
 
-/// Check again, swap, start; on any failure the old version is what is left, and what is started.
-fn apply(s: &Staged, check: impl FnOnce(&Staged) -> Result<(), String>, start: impl Fn(&Target) -> Result<(), String>) -> Result<(), String> {
-    let done = check(s).and_then(|()| swap(s.target.path(), &s.new).map_err(|e| format!("cannot replace the app: {e}"))).and_then(|()| {
-        start(&s.target).inspect_err(|_| {
+/// Check again, swap, start; on any failure the old version is what is left, and what is started (told that it failed).
+fn apply(s: &Staged, check: impl FnOnce(&Staged) -> Result<(), String>, start: impl Fn(&Target, bool) -> Result<(), String>) -> Result<(), String> {
+    let unchanged = || if s.seen.is_some() && s.installed_identity() == s.seen { Ok(()) } else { Err("the installed app changed since the update was downloaded".to_string()) };
+    let done = check(s).and_then(|()| unchanged()).and_then(|()| swap(s.target.path(), &s.new).map_err(|e| format!("cannot replace the app: {e}"))).and_then(|()| {
+        start(&s.target, false).inspect_err(|_| {
             if let Err(e) = roll_back(s.target.path(), &s.new) {
                 eprintln!("matterless: could not put the old version back ({e}); it is at {}", previous(s.target.path()).display());
             }
         })
     });
     if done.is_err() {
-        let _ = start(&s.target);
+        let _ = start(&s.target, true);
     }
     done
 }
 
 fn check_again(s: &Staged) -> Result<(), String> {
     match &s.target {
-        Target::Mac { team, id, .. } => check_signature(&s.new, team, id),
-        Target::AppImage { .. } => update_download::recheck(&s.new, &s.asset),
+        Target::Mac { team, id, .. } => check_signature(&s.new, team, id)?,
+        Target::AppImage { .. } => update_download::recheck(&s.new, &s.asset)?,
     }
+    self_check(&s.target.program(&s.new), &s.version, SELF_CHECK_WAIT)
 }
 
-fn start(t: &Target) -> Result<(), String> {
+fn start(t: &Target, failed: bool) -> Result<(), String> {
+    let flag: &[&str] = if failed { &[FAILED_FLAG] } else { &[] };
     match t {
-        Target::Mac { app, .. } => run("/usr/bin/open", &["-n".as_ref(), app.as_os_str()]),
-        Target::AppImage { file } => Command::new(file).spawn().map(drop).map_err(|e| format!("cannot start: {e}")),
+        Target::Mac { app, .. } => {
+            let mut args: Vec<&OsStr> = vec!["-n".as_ref(), app.as_os_str()];
+            if failed {
+                args.extend(["--args".as_ref(), OsStr::new(FAILED_FLAG)]);
+            }
+            run("/usr/bin/open", &args)
+        }
+        Target::AppImage { file } => Command::new(file).args(flag).spawn().map(drop).map_err(|e| format!("cannot start: {e}")),
     }
 }
 
@@ -314,10 +391,11 @@ pub fn schedule(s: Staged) {
 /// The last thing `main` does, after the window and the single-instance lock are gone.
 pub fn finish() {
     let pending = PENDING.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
-    if let Some(s) = pending
-        && let Err(e) = apply(&s, check_again, start)
-    {
-        eprintln!("matterless: the update was not installed: {e}");
+    if let Some(s) = pending {
+        if let Err(e) = apply(&s, check_again, start) {
+            eprintln!("matterless: the update was not installed: {e}");
+        }
+        let _ = fs::remove_dir_all(&s.work); // the window is gone: remove it before the process ends
     }
 }
 
@@ -351,11 +429,13 @@ mod tests {
         Offer { version: "99.0.0".into(), notes: String::new(), asset: Asset { os: "x".into(), arch: "x".into(), kind: kind.into(), url, sha256, size: bytes.len() as u64 } }
     }
 
+    const NEW: &str = "#!/bin/sh\necho 99.0.0\n";
+
     fn appimage(d: &Path) -> Staged {
         let file = d.join("m.AppImage");
         fs::write(&file, "old").unwrap();
-        let o = offer("appimage", b"new");
-        let v = Verified::for_test(&d.join("dl"), b"new");
+        let o = offer("appimage", NEW.as_bytes());
+        let v = Verified::for_test(&d.join("dl"), NEW.as_bytes());
         stage(Target::AppImage { file }, &o, &v, |_, _, _| panic!("no signature on Linux")).unwrap()
     }
 
@@ -365,19 +445,41 @@ mod tests {
         let s = appimage(&d.0);
         let target = d.0.join("m.AppImage");
         let old = d.0.join(".m.AppImage.previous");
-        assert_eq!((text(&target), text(&s.new)), ("old".into(), "new".into()), "staging changes nothing");
-        // the new one does not start: the old one is back, and is started
+        assert_eq!((text(&target), text(&s.new)), ("old".into(), NEW.into()), "staging changes nothing");
+        // the new one does not start: the old one is back, and is started and told so
         let started = std::cell::RefCell::new(Vec::new());
-        let r = apply(&s, |_| Ok(()), |_| {
-            started.borrow_mut().push(text(&target));
-            if text(&target) == "new" { Err("no".into()) } else { Ok(()) }
+        let r = apply(&s, |_| Ok(()), |_, failed| {
+            started.borrow_mut().push((text(&target), failed));
+            if failed { Ok(()) } else { Err("no".into()) }
         });
         assert!(r.is_err() && text(&target) == "old" && !old.exists());
-        assert_eq!(*started.borrow(), ["new", "old"]);
+        assert_eq!(*started.borrow(), [(NEW.to_string(), false), ("old".to_string(), true)]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_good_install_replaces_the_file_and_keeps_the_old_one() {
+        let d = Scratch::new("good");
+        let s = appimage(&d.0);
+        let target = d.0.join("m.AppImage");
         // a check that fails right before the swap: nothing moves
-        assert!(apply(&s, |_| Err("changed".into()), |_| Ok(())).is_err() && text(&target) == "old" && text(&s.new) == "new");
-        apply(&s, check_again, |_| Ok(())).unwrap();
-        assert_eq!((text(&target), text(&old)), ("new".into(), "old".into()));
+        assert!(apply(&s, |_| Err("changed".into()), |_, _| Ok(())).is_err() && text(&target) == "old");
+        apply(&s, check_again, |_, _| Ok(())).unwrap();
+        assert_eq!((text(&target), text(&d.0.join(".m.AppImage.previous"))), (NEW.into(), "old".into()));
+    }
+
+    #[test]
+    fn an_app_installed_by_someone_else_meanwhile_is_not_replaced() {
+        let d = Scratch::new("changed");
+        let s = appimage(&d.0);
+        let target = d.0.join("m.AppImage");
+        fs::write(&target, "newer, by hand").unwrap();
+        assert!(apply(&s, |_| Ok(()), |_, _| Ok(())).is_err() && text(&target) == "newer, by hand");
+        // and with nothing installed at all, an earlier .previous is left alone
+        let old = d.0.join(".m.AppImage.previous");
+        fs::write(&old, "keep").unwrap();
+        fs::remove_file(&target).unwrap();
+        assert!(swap(&target, &s.new).is_err() && text(&old) == "keep");
     }
 
     #[test]
@@ -385,10 +487,16 @@ mod tests {
         let d = Scratch::new("tamper");
         let s = appimage(&d.0);
         fs::write(&s.new, "evl").unwrap();
-        assert!(apply(&s, check_again, |_| Ok(())).is_err() && text(&d.0.join("m.AppImage")) == "old");
+        assert!(apply(&s, check_again, |_, _| Ok(())).is_err() && text(&d.0.join("m.AppImage")) == "old");
         let work = s.work.clone();
         drop(s);
-        assert!(!work.exists());
+        for _ in 0..200 {
+            std::thread::sleep(Duration::from_millis(10));
+            if !work.exists() {
+                return;
+            }
+        }
+        panic!("the staged folder is still there");
     }
 
     #[test]
@@ -401,7 +509,7 @@ mod tests {
             assert!(stage(Target::AppImage { file: file.clone() }, &offer("appimage", b"new"), &v, |_, _, _| Ok(())).is_err());
             fs::remove_dir_all(d.0.join(format!("dl{}", bytes.len()))).unwrap();
         }
-        assert_eq!(fs::read_dir(&d.0).unwrap().count(), 1, "no folder left behind");
+        assert_eq!(fs::read_dir(&d.0).unwrap().count(), 1, "no folder left behind"); // a refusal here never makes one
     }
 
     #[test]
@@ -479,6 +587,11 @@ mod tests {
         assert!(self_check(&script("old", "echo 1.0.0"), "1.2.3", wait).is_err());
         assert!(self_check(&script("fail", "echo 1.2.3; exit 1"), "1.2.3", wait).is_err());
         assert!(self_check(&script("hang", "exec sleep 30"), "1.2.3", Duration::from_millis(200)).is_err());
+        // something it started keeps the pipe open: still bounded
+        let began = Instant::now();
+        assert_eq!(self_check(&script("child", "echo 1.2.3; sleep 30 &"), "1.2.3", wait), Ok(()));
+        assert!(self_check(&script("mute", "sleep 30 &"), "1.2.3", Duration::from_millis(300)).is_err());
+        assert!(began.elapsed() < wait);
         assert!(self_check(&d.0.join("missing"), "1.2.3", wait).is_err());
     }
 
@@ -494,16 +607,23 @@ mod tests {
         run("/usr/bin/hdiutil", &["create".as_ref(), "-srcfolder".as_ref(), d.0.join("src").as_os_str(), "-format".as_ref(), "UDZO".as_ref(), dmg.as_os_str()]).unwrap();
         let bytes = fs::read(&dmg).unwrap();
         let app = d.0.join("Apps/matterless.app");
-        fs::create_dir_all(&app).unwrap();
+        fs::create_dir_all(app.join("Contents/MacOS")).unwrap();
+        fs::write(app.join("Contents/MacOS/matterless"), "old").unwrap();
         let t = Target::Mac { app: app.clone(), team: "ABCDE12345".into(), id: "x".into() };
         let v = Verified::for_test(&d.0.join("dl"), &bytes);
         let o = offer("dmg", &bytes);
         // the real check refuses an unsigned app, and nothing is left next to the old one
         assert!(stage(t.clone(), &o, &v, check_signature).is_err());
+        for _ in 0..200 {
+            if fs::read_dir(d.0.join("Apps")).unwrap().count() == 1 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
         assert_eq!(fs::read_dir(d.0.join("Apps")).unwrap().count(), 1);
         let s = stage(t, &o, &v, |_, _, _| Ok(())).unwrap();
         assert_eq!(text(&s.target.program(&s.new)), "new");
-        apply(&s, |_| Ok(()), |_| Ok(())).unwrap();
+        apply(&s, |_| Ok(()), |_, _| Ok(())).unwrap();
         assert_eq!(text(&app.join("Contents/MacOS/matterless")), "new");
         assert!(d.0.join("Apps/.matterless.app.previous").is_dir());
     }

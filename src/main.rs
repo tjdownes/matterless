@@ -1042,7 +1042,7 @@ impl App {
             announce_flip: false,
             last_tick: std::time::Instant::now(),
             events: out2,
-            update: update::State { active: update::enabled(), last_check: cfg.last_check, skipped: cfg.skipped_version, next_at: Some(std::time::Instant::now() + std::time::Duration::from_secs(update::delay(cfg.last_check, update::now()))), ..Default::default() },
+            update: update::State { active: update::enabled(), last_check: cfg.last_check, skipped: cfg.skipped_version, next_at: Some(std::time::Instant::now() + std::time::Duration::from_secs(update::delay(cfg.last_check, update::now()))), install: if std::env::args_os().any(|a| a == update_install::FAILED_FLAG) { update::Install::Failed(update_install::FAILED_LINE.into()) } else { update::Install::Idle }, ..Default::default() },
             alerts: cfg.notifications,
             settings: cfg.settings,
             settings_open: None,
@@ -2919,6 +2919,9 @@ fn main() -> eframe::Result {
     } else {
         eframe::NativeOptions { viewport, persist_window: true, ..Default::default() }
     };
+    if demo.is_none() {
+        update_install::sweep_leftovers();
+    }
     // Before the event loop exists: a launch by link delivers its Apple event right after start-up, long before the first frame. The URLs
     // wait in a one-link slot; the window's context (for waking an idle app) is known later.
     let ext_inbox = extlink::Inbox::default();

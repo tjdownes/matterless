@@ -74,16 +74,20 @@ impl App {
                 }
                 u.line = found.as_ref().map_or("You have the newest version.".into(), |o| format!("matterless {} is available.", o.version));
                 u.dismissed = u.dismissed && found.as_ref().map(|o| &o.version) == u.found.as_ref().map(|o| &o.version); // a newer find shows again
-                u.found = found;
-                // a newer find replaces what was staged or had failed for an older one
-                let newer = u.found.as_ref().map(|o| &o.version);
-                if match &u.install {
-                    Install::Ready(s) => newer.is_some_and(|v| *v != s.version),
-                    Install::Failed(_) => true,
+                // what was downloading or staged for a release that is gone or has been replaced is dropped; so is an older failure
+                let stale = match &u.install {
+                    Install::Ready(s) => found.as_ref().is_none_or(|o| o.version != s.version),
+                    Install::Busy(job) if found.is_none() => {
+                        job.store(true, Ordering::Relaxed);
+                        true
+                    }
+                    Install::Failed(_) => u.found.is_some() && u.found.as_ref().map(|o| &o.version) != found.as_ref().map(|o| &o.version),
                     _ => false,
-                } {
+                };
+                if stale {
                     u.install = Install::Idle;
                 }
+                u.found = found;
                 self.save_update_prefs();
             }
             Err(e) => {
@@ -148,7 +152,7 @@ impl App {
             Act::Whats => ctx.open_url(egui::OpenUrl::new_tab(update::release_page(&o.version))),
             Act::Download => {
                 // a Linux copy that is not the AppImage (.deb, built from source) picks its own file from the release page
-                let other = cfg!(target_os = "linux") && o.asset.kind == "appimage" && std::env::var_os("APPIMAGE").is_none();
+                let other = cfg!(target_os = "linux") && o.asset.kind == "appimage" && !update_install::is_appimage();
                 ctx.open_url(egui::OpenUrl::new_tab(if other { update::release_page(&o.version) } else { update::download_page(&o) }));
             }
             Act::Install if self.demo.is_none() => {
@@ -326,6 +330,15 @@ mod tests {
         assert!(matches!(&a.update.install, Install::Failed(why) if why == "no"));
         a.on_update(false, Ok(Some(offer("0.9.1"))));
         assert!(matches!(a.update.install, Install::Idle));
+        // a withdrawn release stops its download
+        let job = Arc::new(AtomicBool::new(false));
+        a.update.install = Install::Busy(job.clone());
+        a.on_update(false, Ok(None));
+        assert!(job.load(Ordering::Relaxed) && matches!(a.update.install, Install::Idle));
+        // a failure reported at startup outlives the first check
+        a.update.install = Install::Failed(update_install::FAILED_LINE.into());
+        a.on_update(false, Ok(Some(offer("0.9.1"))));
+        assert!(matches!(a.update.install, Install::Failed(_)));
     }
 
     #[test]
