@@ -1,0 +1,19 @@
+[package]
+name = "signin-helper"
+version = "0.5.0"
+edition = "2024"
+description = "The Linux single sign-on window of matterless (a separate process, not linked into the app)"
+license = "GPL-3.0-or-later"
+publish = false
+
+[[bin]]
+name = "matterless-signin"
+path = "src/main.rs"
+
+[dependencies]
+url = "2.5.9"
+
+# Linux only: elsewhere the app uses the system browser and this builds to a stub, so no other platform needs GTK or WebKitGTK
+[target.'cfg(target_os = "linux")'.dependencies]
+gtk = "0.19"
+wry = { version = "0.58.2", default-features = false, features = ["os-webview"] }

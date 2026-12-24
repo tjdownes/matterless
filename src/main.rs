@@ -21,6 +21,7 @@ mod custom_status;
 mod complete;
 mod embeds;
 mod social;
+mod signin_window;
 mod sso;
 mod custom_emoji;
 mod demo;
@@ -2268,12 +2269,33 @@ impl App {
         }
     }
 
+    /// What our sign-in window (Linux) has to say.
+    fn poll_sso_window(&mut self, ctx: &egui::Context) {
+        let Some(sso::Step::Waiting(a)) = &mut self.sso else { return };
+        let Some(answer) = a.window.as_mut().and_then(signin_window::Window::poll) else { return };
+        match answer {
+            signin_window::Answer::Link(link) => {
+                self.focus_for_link(ctx, std::time::Instant::now());
+                self.on_sso_answer(&link);
+                if matches!(self.sso, Some(sso::Step::Waiting(_))) {
+                    self.sso = None; // the window is gone: nothing else can arrive
+                    self.status = "The sign-in answer does not belong to this server and attempt. Check that the server address is the one the server itself uses.".into();
+                }
+            }
+            signin_window::Answer::Closed => (self.sso, self.status) = (None, "The sign-in window was closed.".into()),
+            signin_window::Answer::Failed => (self.sso, self.status) = (None, sso::UNAVAILABLE.into()),
+        }
+    }
+
     /// Links opened from outside the app: remember the latest, and open it once signed in with the channel list loaded (same path as a
     /// click on such a link in a message: only this server's links open, any other host gets a status note).
     fn open_external_links(&mut self, ctx: &egui::Context) {
         let debug = std::env::var_os("MATTERLESS_DEBUG").is_some();
         if let Some(raw) = extlink::take_inbox(&self.ext_inbox) {
             if sso::is_answer(&raw) {
+                if sso::IN_APP {
+                    return; // the answer comes from our own window: a link from outside is never one of ours
+                }
                 // any page can send such a link: it raises the window only when the browser is expected back
                 if matches!(self.sso, Some(sso::Step::Waiting(_))) {
                     self.focus_for_link(ctx, std::time::Instant::now());
@@ -2899,7 +2921,7 @@ impl App {
         match &self.sso {
             // a password or token sign-in is on its way: this would silently cancel it
             None if self.busy => {}
-            None => ask = ui.link("Sign in with your browser (single sign-on)").clicked(),
+            None => ask = ui.link(if sso::IN_APP { "Single sign-on" } else { "Sign in with your browser (single sign-on)" }).clicked(),
             // the address was edited after asking: what is listed belongs to the old one
             Some(sso::Step::Asking(u) | sso::Step::Choose(u, _)) if api::normalize(&self.url).ok().as_deref() != Some(u) => cancel = true,
             Some(sso::Step::Asking(_)) => {
@@ -2915,14 +2937,17 @@ impl App {
                 cancel = ui.link("Cancel").clicked();
             }
             Some(sso::Step::Waiting(_)) => {
-                ui.label(RichText::new("Sign in in your browser. When it asks, let it open matterless.").color(pal().muted));
+                let how = if sso::IN_APP { "Sign in in the window that opened." } else { "Sign in in your browser. When it asks, let it open matterless." };
+                ui.label(RichText::new(how).color(pal().muted));
                 cancel = ui.link("Cancel").clicked();
             }
         }
         if cancel {
             self.next_gen();
         }
-        if ask {
+        if ask && sso::IN_APP && signin_window::helper().is_none() {
+            self.status = sso::UNAVAILABLE.into();
+        } else if ask {
             match api::normalize(&self.url) {
                 Ok(url) => {
                     let attempt = self.next_gen();
@@ -2935,9 +2960,21 @@ impl App {
         }
         if let Some((server, p)) = chosen {
             match sso::Attempt::new(&server, std::time::Instant::now()) {
-                Ok(a) => {
-                    ui.ctx().open_url(egui::OpenUrl::new_tab(a.page(&p)));
+                Ok(mut a) => {
                     self.status.clear();
+                    if !sso::IN_APP {
+                        ui.ctx().open_url(egui::OpenUrl::new_tab(a.page(&p)));
+                    } else {
+                        // never the system browser instead: its answer would pass through a command line
+                        let ctx = ui.ctx().clone();
+                        let opened = signin_window::helper().and_then(|h| signin_window::open(std::process::Command::new(h), &a.page(&p), move || ctx.request_repaint()).ok());
+                        let Some(w) = opened else {
+                            self.status = sso::UNAVAILABLE.into();
+                            self.sso = None;
+                            return;
+                        };
+                        a.window = Some(w);
+                    }
                     self.sso = Some(sso::Step::Waiting(a));
                 }
                 Err(e) => self.status = e,
@@ -2980,6 +3017,7 @@ impl eframe::App for App {
             self.status = clean_to(&self.status, STATUS_MAX);
         }
         self.open_external_links(ctx);
+        self.poll_sso_window(ctx);
         self.update_tick(ctx);
         let dt = self.last_tick.elapsed().as_secs_f64();
         self.last_tick = std::time::Instant::now();

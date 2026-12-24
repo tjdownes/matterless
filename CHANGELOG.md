@@ -4,7 +4,7 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
-- **Single sign-on through the browser (bead mtl-sgy)**: **Sign in with your browser** on the login form signs in with GitLab, Google, Office 365, OpenID or SAML, whichever the server offers, the way the official desktop app does (`desktop_token`, then `POST /users/login/desktop_token`). Needs the packaged app (it handles `mattermost://`). Not tried against a real server.
+- **Single sign-on through the browser (bead mtl-sgy)**: **Sign in with your browser** on the login form signs in with GitLab, Google, Office 365, OpenID or SAML, whichever the server offers, the way the official desktop app does (`desktop_token`, then `POST /users/login/desktop_token`). On macOS and Windows it needs the packaged app (it handles `mattermost://`). On Linux it uses a sign-in window of its own (`matterless-signin`, WebKitGTK 4.1; a new `.deb` dependency, not bundled in the AppImage), so the code never reaches a command line; Google refuses such windows. Not tried against a real server; the Linux window is only built and tried in CI.
 - **Save as… (bead mtl-5tq)**: choose where an attachment is saved with the system's save dialog, from the message, the larger view or the Files window.
 - **Fixed: muting a sidebar category did not dim its channels** until the next reload. Channel mute changes made by the server or another device now show at once.
 - **Focus returns after a window closes (bead mtl-x2n)**: the keyboard goes back to the message or reply box you were in.

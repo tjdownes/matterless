@@ -85,12 +85,19 @@ Passwords, codes and new tokens are never written to disk, and are cleared when 
 
 ### Single sign-on
 
-If your account signs in with GitLab, Google, Office 365, OpenID or SAML, enter the server and click **Sign in with your browser (single sign-on)**. The app asks the server which of these it offers; pick one, and your browser opens its sign-in page. When you are done, the server's page asks to open the app that handles `mattermost://` links: allow **matterless**. The app is then signed in as usual (**Stay signed in** applies, and **Sign out** ends the session on the server). You have 5 minutes, and **Cancel** gives up.
+If your account signs in with GitLab, Google, Office 365, OpenID or SAML, enter the server and click **Sign in with your browser (single sign-on)** (on Linux: **Single sign-on**). The app asks the server which of these it offers; pick one. On macOS and Windows your browser opens its sign-in page, and when you are done the server's page asks to open the app that handles `mattermost://` links: allow **matterless**. On Linux a sign-in window of matterless opens instead (below). The app is then signed in as usual (**Stay signed in** applies, and **Sign out** ends the session on the server). You have 5 minutes, and **Cancel** gives up.
 
-- It needs the packaged app, which registers `mattermost://` links (the macOS bundle, the Windows installer, the Linux packages; not `cargo run`). If the official Mattermost Desktop is installed, it may take the link instead; then nothing happens here (see [Links to messages](#links-to-messages)), or use a token.
-- A sign-in link counts only while you are waiting, for that server, and with the random value of your attempt; anything else is ignored. The server hands the one-time code to whatever program opens `mattermost://` links, so install only programs you trust. This is how the official app works too.
-- **Do not use this on a shared Linux computer.** The link reaches the app on its command line, which another user of the same computer can read: they can use the code first and get a session as you, with your messages and rights. (On Windows, other programs of yours can read it the same way.)
-- Someone who learns your attempt's random value while you are waiting (it is in the address your browser opens: history, extensions, server logs, on Linux the browser's command line) and gets a link opened on your computer can sign the app in to **their** account, so that what you write goes to them. After signing in, check that the name shown is yours.
+**On Linux** you sign in inside a matterless window, so that the sign-in code never passes through a command line that other users of the computer can read.
+
+- The window's title shows the site you are on: check it before typing a password. It keeps no cookies or history, so you sign in from scratch each time, and it opens no pop-ups and downloads nothing. What needs your own browser (saved passwords, extensions, some security keys and passkeys) is not there.
+- **Google refuses to sign in inside embedded windows**, so **Google** (and a GitLab, OpenID or SAML sign-in that goes on to Google) does not work on Linux: use a personal access token.
+- It needs WebKitGTK 4.1. The `.deb` installs it; the AppImage does not contain it, so install your distribution's package (`libwebkit2gtk-4.1-0` on Debian and Ubuntu). Without it the app says single sign-on is unavailable; it never uses your browser instead.
+
+**On macOS and Windows:**
+
+- It needs the packaged app, which registers `mattermost://` links (the macOS bundle, the Windows installer; not `cargo run`). If the official Mattermost Desktop is installed, it may take the link instead; then nothing happens here (see [Links to messages](#links-to-messages)), or use a token.
+- A sign-in link counts only while you are waiting, for that server, and with the random value of your attempt; anything else is ignored. The server hands the one-time code to whatever program opens `mattermost://` links, so install only programs you trust. This is how the official app works too. On Windows the link reaches the app on its command line, which other programs of yours can read.
+- Someone who learns your attempt's random value while you are waiting (it is in the address your browser opens: history, extensions, server logs) and gets a link opened on your computer can sign the app in to **their** account, so that what you write goes to them. After signing in, check that the name shown is yours.
 - The browser shows the address of your server's `/login/desktop` page with that one-time code in it; it expires after 3 minutes and works once.
 
 ### Single sign-on without the browser: personal access tokens

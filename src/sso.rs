@@ -1,24 +1,31 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 TJ Downes
 
-//! Single sign-on through the system browser (spec 005, bead mtl-sgy), the way the official desktop app does it. The browser is sent to
-//! the server's sign-in page with a random `desktop_token`; after the identity provider the server sends the browser to
-//! `/login/desktop?client_token=<ours>&server_token=<one-time code>`, whose page opens the same address as a `mattermost://` link, which
-//! reaches this app like any other (`extlink`, `instance`). The code is traded for a session at `/api/v4/users/login/desktop_token`
-//! (`Client::login_desktop`, the server consumes it and it lasts 3 minutes).
+//! Single sign-on (spec 005, bead mtl-sgy), the way the official desktop app does it. The sign-in page is opened with a random
+//! `desktop_token`; after the identity provider the server sends it to `/login/desktop?client_token=<ours>&server_token=<one-time code>`.
+//! The code is traded for a session at `/api/v4/users/login/desktop_token` (`Client::login_desktop`, the server consumes it and it lasts
+//! 3 minutes). Where that page is opened differs:
+//! - macOS and Windows: the system browser. The server's page opens the same address as a `mattermost://` link, which reaches this app
+//!   like any other (`extlink`, `instance`).
+//! - Linux (`IN_APP`): our own window (`signin-helper`, `signin_window`), which hands the answer back over a pipe, so the code is never on
+//!   a command line that other users can read. Sign-in links from outside are ignored there, and there is no fallback to the browser.
 //!
-//! The link may come from any program or web page, so it counts only while an attempt is waiting, for the same server, carrying that
-//! attempt's `client_token`, once. The limits come from the server's design and are not closed here:
+//! An answer counts only while an attempt is waiting, for the same server, carrying that attempt's `client_token`, once. The limits of
+//! the browser way come from the server's design and are not closed here:
 //! - The code is not bound to the token. Whoever gets the link can sign in as the user: another program registered for `mattermost://`
-//!   (the official app has the same exposure), and on a shared Linux computer another local user, who can read it from the command
-//!   line that passes it to the app and use the code first.
-//! - `client_token` is in the address the browser opens (history, extensions, server logs, on Linux the browser's command line). Whoever
-//!   learns it while the attempt waits and gets a link opened on this computer can sign the app in to *their* account (login CSRF).
+//!   (the official app has the same exposure), on Windows also a program that reads the command line that passes the link to the app.
+//! - `client_token` is in the address the browser opens (history, extensions, server logs). Whoever learns it while the attempt waits and
+//!   gets a link opened on this computer can sign the app in to *their* account (login CSRF).
 
 use std::time::{Duration, Instant, SystemTime};
 
 use serde_json::Value;
 use url::Url;
+
+/// Sign in inside a window of our own instead of the system browser.
+pub const IN_APP: bool = cfg!(target_os = "linux");
+
+pub const UNAVAILABLE: &str = "Single sign-on is unavailable: its sign-in window could not run (it needs the matterless-signin program and WebKitGTK 4.1). Use a personal access token.";
 
 /// How long the browser has to come back.
 pub const TIMEOUT: Duration = Duration::from_secs(300);
@@ -52,6 +59,8 @@ pub fn providers(config: &Value) -> Vec<Provider> {
 /// One sign-in waiting for the browser.
 pub struct Attempt {
     pub server: String,
+    /// Our sign-in window, where one is used; it closes with the attempt.
+    pub window: Option<crate::signin_window::Window>,
     state: String,
     until: Instant,
     /// The same limit by the wall clock: `Instant` stands still while some systems sleep.
@@ -63,7 +72,7 @@ impl Attempt {
     pub fn new(server: &str, now: Instant) -> Result<Self, String> {
         let mut b = [0u8; 32];
         getrandom::fill(&mut b).map_err(|e| format!("no random numbers from the system: {e}"))?;
-        Ok(Self { server: server.to_string(), state: b.iter().map(|x| format!("{x:02x}")).collect(), until: now + TIMEOUT, until_wall: SystemTime::now() + TIMEOUT })
+        Ok(Self { server: server.to_string(), window: None, state: b.iter().map(|x| format!("{x:02x}")).collect(), until: now + TIMEOUT, until_wall: SystemTime::now() + TIMEOUT })
     }
 
     /// The page to open in the browser.
