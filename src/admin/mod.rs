@@ -17,6 +17,7 @@ mod perms;
 mod stats;
 mod teams;
 mod users;
+pub use actions::Secret;
 
 use crate::api::Client;
 use crate::settings::{self, pal};

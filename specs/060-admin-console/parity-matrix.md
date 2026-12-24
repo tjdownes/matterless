@@ -30,11 +30,11 @@ Companion to `spec.md`. Rule from the owner: **parity except plugins and enterpr
 | Set own status (online/away/DND/offline) | partial | `PUT /users/{u}/status` | | DND with expiry is done (051); picker for online/away/offline is mtl-bvu |
 | Custom status (emoji, text, expiry) | have | `PUT /users/me/status/custom`, `DELETE` | | 051 |
 | Profile popover, own profile (name, picture, position) | partial | `GET /users/{id}`, `PUT /users/{id}/patch`, `POST /users/{id}/image` | | 034; mtl-d0x open |
-| Profile > Security: change password | missing | `PUT /users/{id}/password` | | new bead mtl-9t9 |
-| Profile > Security: MFA setup/remove | missing | `POST /users/{id}/mfa/generate`, `POST /users/{id}/mfa` | | new bead mtl-9t9 |
-| Profile > Security: sessions list/revoke | missing | `GET /users/{id}/sessions`, `POST /users/{id}/sessions/revoke` | | new bead mtl-9t9 |
-| Profile > Security: personal access tokens (create/list/revoke/disable) | missing | `POST /users/{id}/tokens`, `GET /users/{id}/tokens`, `POST /users/tokens/revoke|disable|enable` | create_user_access_token | new bead mtl-9t9; tokens shown once, never stored |
-| Change email | missing | `PUT /users/{id}/patch` | | new bead mtl-9t9 (needs password) |
+| Profile > Security: change password | have | `PUT /users/me/password` |  | mtl-9t9 |
+| Profile > Security: MFA setup/remove | have | `POST /users/me/mfa/generate`, `PUT /users/me/mfa` |  | mtl-9t9 |
+| Profile > Security: sessions list/revoke | have | `GET /users/me/sessions`, `POST /users/me/sessions/revoke` |  | mtl-9t9 |
+| Profile > Security: personal access tokens (create/list/revoke/disable) | have | `GET`/`POST /users/me/tokens`, `POST /users/tokens/revoke\|disable\|enable` | create_user_access_token | mtl-9t9 |
+| Change email | have | `PUT /users/me/patch` (with password) | | mtl-9t9 |
 | Notification settings (global + per channel) | have | `PUT /users/{id}/patch` (notify_props), `PUT /channels/{c}/members/{u}/notify_props` | | 044 |
 | Display settings (theme, clock, timezone, density) | have | `PUT /users/me/preferences` | | mtl-8fg; mtl-3ad open |
 | Sidebar categories, favorites, mute, reorder | partial | `/users/{u}/teams/{t}/channels/categories` | | 050; drag-and-drop mtl-8b1 |

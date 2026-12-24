@@ -819,6 +819,10 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
         Cmd::Profile(id) => {
             bg(c, out, fail!(id; |e| Evt::Profile { result: Err(e), id }), move |c, out| out.send(Evt::Profile { result: c.user(&id).map_err(|e| e.to_string()), id }));
         }
+        Cmd::Security(seq, req) => {
+            let kind = std::mem::discriminant(&req);
+            bg(c, out, fail!(; |e| Evt::Security(seq, crate::security::Req::failed(kind, e))), move |c, out| out.send(Evt::Security(seq, crate::security::perform(c, req))));
+        }
         Cmd::ProfileSeen(id) => {
             bg(c, out, Fail::Silent, move |c, out| {
                 if let Ok(at) = c.last_activity(&id) {
