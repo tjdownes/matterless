@@ -75,8 +75,10 @@ How to use matterless 0.5.0. Settings marked **(account)** live on your Mattermo
 
 - **Password**: your current password and the new one twice. **Email**: the new address and your current password; if the server verifies addresses, the old one stays until you follow the link it sends. Accounts that sign in through another service (SAML, Google, GitLab, LDAP) are told to change these there.
 - **Multi-factor**: **Set up** shows a QR code and key for an authenticator app, then asks for its code; **Remove** asks first. Offered for password and LDAP accounts when the server has it switched on.
-- **Sessions**: where your account is signed in (the server does not say which one is this app), with **Sign out** for each. Signing out the one this app uses signs you out here.
-- **Access tokens**: create (with an expiry in days, which some servers require), disable, enable and delete. A new token is shown **once**: copy it before you leave; closing the window asks first. Copying puts it on the clipboard, where other programs can read it.
+- **Sessions**: where your account is signed in (the server does not say which one is this app), with **Sign out** for each (not for access-token sessions: disable or delete the token instead). Signing out the one this app uses signs you out here.
+- **Access tokens**: create (with an expiry in days, which some servers require; released Mattermost servers up to 11.7 ignore the expiry and make a token that never expires, and the window warns you and offers to delete it), disable, enable and delete. A new token is shown **once**: copy it before you leave; closing the window asks first. Copying puts it on the clipboard, where other programs can read it.
+
+If the server's answer is lost, the window says the change may have been made. Long lists show 100 rows.
 
 Passwords, codes and new tokens are never written to disk, and are cleared when you leave the page.
 

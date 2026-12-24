@@ -16,10 +16,13 @@ use serde_json::{Value, json};
 const PASSWORD_MAX: usize = 72;
 const DESCRIPTION_MAX: usize = 255;
 const ROWS: usize = 100;
+/// Longest MFA secret or token taken from the server (it sends 32 and 26 characters).
+const SECRET_MAX: usize = 128;
 /// Largest QR picture (base64 bytes, then pixels per side) the server is believed about.
 const QR_MAX: usize = 64 << 10;
 const QR_EDGE: u32 = 1024;
 const DAY_MS: i64 = 86_400_000;
+const OWN_TOKEN: &str = "If this app signed in with it, you are signed out here.";
 
 #[derive(Clone, Copy, PartialEq, Default, Debug)]
 enum Tab {
@@ -53,6 +56,8 @@ pub struct Sess {
     label: String,
     created: i64,
     active: i64,
+    /// An access token's session: signing it out does not stop the token.
+    token: bool,
 }
 
 #[derive(Debug, PartialEq)]
@@ -82,9 +87,11 @@ pub enum Done {
     Note(&'static str),
     /// The secret to type into the authenticator, and its QR picture.
     Mfa(Secret, Option<egui::ColorImage>),
-    /// A new access token: shown once.
-    Token(Secret),
+    /// A new access token: shown once. `endless` is its id when an expiry was asked for and the server did not set one.
+    Token { token: Secret, endless: Option<String> },
     Email(Box<Me>, String),
+    /// No usable answer: the change may or may not have been made (the reason).
+    Lost(String),
 }
 
 pub enum Req {
@@ -123,7 +130,7 @@ pub fn perform(c: &Client, req: Req) -> Reply {
         Req::Tokens => Reply::Tokens(c.get_value(&format!("/users/me/tokens?page=0&per_page={ROWS}")).map(|v| tokens(&v)).map_err(e)),
         Req::Do(act) => {
             let (method, path, body) = request(&act);
-            Reply::Done(c.raw(method, path, Some(body)).map_err(e).and_then(|v| done(&act, v)))
+            Reply::Done(outcome(&act, c.raw(method, path, Some(body))))
         }
     }
 }
@@ -143,10 +150,22 @@ fn request(act: &Act) -> (&'static str, &'static str, Value) {
     }
 }
 
+/// A refusal in the server's words is final. A transport error, a gateway error or an unreadable success may mean it was done.
+fn outcome(act: &Act, r: Result<Value, Box<dyn std::error::Error>>) -> Result<Done, String> {
+    match r {
+        Ok(v) => done(act, v).or_else(|e| Ok(Done::Lost(e))),
+        Err(x) => {
+            let e = x.to_string();
+            let unsure = x.is::<ureq::Error>() || ["500", "502", "503", "504"].iter().any(|c| e.starts_with(c));
+            if unsure { Ok(Done::Lost(e)) } else { Err(e) }
+        }
+    }
+}
+
 fn done(act: &Act, mut v: Value) -> Result<Done, String> {
     // the string is moved out of the answer, not copied
     let take = |v: &mut Value| match v.take() {
-        Value::String(s) if !s.is_empty() => Ok(Secret(s)),
+        Value::String(s) if !s.is_empty() && s.len() <= SECRET_MAX => Ok(Secret(s)),
         _ => Err("The server's answer had no secret in it.".to_string()),
     };
     Ok(match act {
@@ -159,7 +178,11 @@ fn done(act: &Act, mut v: Value) -> Result<Done, String> {
         Act::MfaActivate(_) => Done::Note("Multi-factor authentication is on."),
         Act::MfaRemove => Done::Note("Multi-factor authentication is off."),
         Act::Revoke(_) => Done::Note("That session was signed out."),
-        Act::TokenCreate { .. } => Done::Token(take(&mut v["token"])?),
+        Act::TokenCreate { expires_at, .. } => {
+            // released servers (10.11 to 11.7) ignore `expires_at` and make a token that lives for ever
+            let endless = (*expires_at > 0 && v["expires_at"].as_i64().unwrap_or(0) <= 0).then(|| v["id"].as_str().and_then(|i| safe_id(i).ok()).unwrap_or("").to_string());
+            Done::Token { token: take(&mut v["token"])?, endless }
+        }
         Act::TokenRevoke(_) => Done::Note("Token deleted."),
         Act::TokenDisable(_) => Done::Note("Token disabled."),
         Act::TokenEnable(_) => Done::Note("Token enabled."),
@@ -211,10 +234,11 @@ fn sessions(v: &Value) -> Vec<Sess> {
             if x["device_id"].as_str().is_some_and(|d| !d.is_empty()) {
                 label.push_str(" (mobile app)");
             }
-            if p("type") == "UserAccessToken" {
+            let token = p("type") == "UserAccessToken";
+            if token {
                 label = "Access token".to_string();
             }
-            Sess { id, label, created: x["create_at"].as_i64().unwrap_or(0), active: x["last_activity_at"].as_i64().unwrap_or(0) }
+            Sess { id, label, token, created: x["create_at"].as_i64().unwrap_or(0), active: x["last_activity_at"].as_i64().unwrap_or(0) }
         })
         .collect();
     list.sort_by_key(|s| std::cmp::Reverse(s.active));
@@ -255,14 +279,26 @@ struct Window {
     days: String,
     /// A token just made: shown until dismissed, then gone.
     token: Option<Secret>,
+    /// That token was asked to expire and will not: its id ("" if the server gave none).
+    endless: Option<String>,
     confirm: Option<(Confirm, Act)>,
     notice: Option<Result<String, String>>,
 }
 
 impl Window {
+    /// What to read again after a change on this page.
+    fn reload(&self) -> Req {
+        match self.tab {
+            Tab::Sessions => Req::Sessions,
+            Tab::Tokens => Req::Tokens,
+            _ => Req::Account,
+        }
+    }
+
     /// Leaving a page drops everything typed or shown on it.
     fn go(&mut self, tab: Tab) {
-        *self = Window { tab, account: self.account.take(), ..Default::default() };
+        // a failed account load is not kept, so that it is asked again
+        *self = Window { tab, account: self.account.take().filter(Result::is_ok), ..Default::default() };
     }
 }
 
@@ -317,10 +353,15 @@ fn page(ui: &mut egui::Ui, w: &mut Window, server: &str, on: bool, h12: bool) ->
                 ui.add_space(6.0);
                 ui.label(RichText::new(&s.label).strong().color(pal().text));
                 ui.label(crate::kit::caption(&format!("Last active {} · signed in {}", date(s.active, h12), date(s.created, h12))));
-                if crate::kit::secondary(ui, "Sign out…", on) {
-                    let c = Confirm::new(server, "Sign out", &format!("the session \"{}\"", s.label), "That device must sign in again.").button("Sign out").risk("If it is the one this app uses, you are signed out here.");
+                if s.token {
+                    ui.label(crate::kit::caption("Signing this out would not stop the token. Disable or delete it under Access tokens."));
+                } else if crate::kit::secondary(ui, "Sign out…", on) {
+                    let c = Confirm::new(server, "Sign out", &format!("the session \"{}\"", s.label), &format!("Last active {}. That device must sign in again.", date(s.active, h12))).button("Sign out").risk("If it is the one this app uses, you are signed out here.");
                     w.confirm = Some((c, Act::Revoke(s.id.clone())));
                 }
+            }
+            if w.sessions.iter().flatten().flatten().count() >= ROWS {
+                ui.label(crate::kit::muted(&format!("Only the {ROWS} most recently active are shown.")));
             }
             return None;
         }
@@ -367,11 +408,11 @@ fn page(ui: &mut egui::Ui, w: &mut Window, server: &str, on: bool, h12: bool) ->
         Tab::Mfa if a.mfa_on => {
             ui.label("Multi-factor authentication is on: signing in asks for a code from your authenticator app.");
             if a.mfa_enforced {
-                ui.label(crate::kit::muted("This server requires it, so you would have to set it up again."));
+                ui.label(crate::kit::muted("This server requires it: if you remove it, you must set it up again to go on using the server."));
             }
             ui.add_space(8.0);
             if crate::kit::secondary(ui, "Remove…", on) {
-                let c = Confirm::new(server, "Remove multi-factor from", "your account", "Multi-factor authentication is switched off.").button("Remove").risk("Your password alone will sign in.");
+                let c = Confirm::new(server, "Remove multi-factor from", "your account", "Multi-factor authentication is switched off.").button("Remove").risk(if a.mfa_enforced { "This server requires it: you must set it up again before you can go on using the server." } else { "Your password alone will sign in." });
                 w.confirm = Some((c, Act::MfaRemove));
             }
         }
@@ -404,6 +445,13 @@ fn page(ui: &mut egui::Ui, w: &mut Window, server: &str, on: bool, h12: bool) ->
             if let Some(t) = &w.token {
                 ui.label(RichText::new("Your new token. Copy it now: it will not be shown again.").strong().color(pal().warn_text));
                 ui.add(egui::Label::new(RichText::new(&t.0).monospace()).selectable(true).wrap());
+                if let Some(id) = &w.endless {
+                    ui.colored_label(pal().danger, "This server ignored the expiry: this token NEVER expires.");
+                    if !id.is_empty() && crate::kit::secondary(ui, "Delete it…", on) {
+                        let c = Confirm::new(server, "Delete", "the new token", "It stops working. This cannot be undone.");
+                        w.confirm = Some((c, Act::TokenRevoke(id.clone())));
+                    }
+                }
                 let mut saved = false;
                 ui.horizontal(|ui| {
                     if crate::kit::primary(ui, "Copy", true) {
@@ -412,21 +460,21 @@ fn page(ui: &mut egui::Ui, w: &mut Window, server: &str, on: bool, h12: bool) ->
                     saved = crate::kit::secondary(ui, "I have saved it", true);
                 });
                 if saved {
-                    w.token = None;
+                    (w.token, w.endless) = (None, None);
                 }
                 return None;
             }
             ui.label(crate::kit::muted("A token signs a script or app in as you. Treat it like your password."));
             if a.tokens_allowed {
                 crate::kit::Field::new("What is it for", &mut w.description).max(DESCRIPTION_MAX).show(ui);
-                let help = if a.max_days > 0 { format!("At most {} days.", a.max_days) } else { "0 or empty: it never expires.".to_string() };
+                let help = if a.max_days > 0 { format!("At most {} days.", a.max_days) } else { "0 or empty: it never expires. Older servers ignore this and make tokens that never expire.".to_string() };
                 crate::kit::Field::new("Expires after (days)", &mut w.days).help(&help).max(5).show(ui);
                 let description = w.description.trim();
                 let when = expiry(&w.days, a.max_days, chrono::Utc::now().timestamp_millis());
                 if let Err(e) = &when {
                     ui.colored_label(pal().danger, e);
                 }
-                if crate::kit::primary(ui, "Create token", on && !description.is_empty() && description.len() <= DESCRIPTION_MAX && when.is_ok())
+                if crate::kit::primary(ui, "Create token", on && matches!(w.tokens, Some(Ok(_))) && !description.is_empty() && description.len() <= DESCRIPTION_MAX && when.is_ok())
                     && let Ok(expires_at) = when
                 {
                     act = Some(Act::TokenCreate { description: description.to_string(), expires_at });
@@ -442,6 +490,9 @@ fn page(ui: &mut egui::Ui, w: &mut Window, server: &str, on: bool, h12: bool) ->
             if list.clone().next().is_none() {
                 ui.label(crate::kit::muted("You have no tokens."));
             }
+            if list.clone().count() >= ROWS {
+                ui.label(crate::kit::muted(&format!("Only the first {ROWS} are shown.")));
+            }
             for t in list {
                 ui.add_space(6.0);
                 ui.label(RichText::new(&t.description).strong().color(pal().text));
@@ -450,14 +501,15 @@ fn page(ui: &mut egui::Ui, w: &mut Window, server: &str, on: bool, h12: bool) ->
                 ui.horizontal(|ui| {
                     let object = format!("the token \"{}\"", t.description);
                     if t.active && crate::kit::secondary(ui, "Disable…", on) {
-                        let c = Confirm::new(server, "Disable", &object, "Whatever uses it stops working until it is enabled again.");
+                        let c = Confirm::new(server, "Disable", &object, "Whatever uses it stops working until it is enabled again.").risk(OWN_TOKEN);
                         w.confirm = Some((c, Act::TokenDisable(t.id.clone())));
                     }
                     if !t.active && crate::kit::secondary(ui, "Enable", on) {
-                        act = Some(Act::TokenEnable(t.id.clone()));
+                        let c = Confirm::new(server, "Enable", &object, "Whatever holds it can sign in as you again.");
+                        w.confirm = Some((c, Act::TokenEnable(t.id.clone())));
                     }
                     if crate::kit::secondary(ui, "Delete…", on) {
-                        let c = Confirm::new(server, "Delete", &object, "Whatever uses it stops working. This cannot be undone.");
+                        let c = Confirm::new(server, "Delete", &object, "Whatever uses it stops working. This cannot be undone.").risk(OWN_TOKEN);
                         w.confirm = Some((c, Act::TokenRevoke(t.id.clone())));
                     }
                 });
@@ -475,6 +527,7 @@ impl App {
 
     pub fn open_security(&mut self) {
         self.security.seq += 1;
+        crate::dialog::forget_discard(&self.ctx, "security"); // a question left open when the last session ended
         self.security.win = Some(Window::default());
         self.security_send(Req::Account);
         if self.demo.is_some() {
@@ -496,26 +549,37 @@ impl App {
         let Some(w) = self.security.win.as_mut() else { return };
         let mut reload = None;
         match reply {
-            Reply::Account(r) => w.account = Some(r),
+            Reply::Account(r) => {
+                if r.as_ref().is_ok_and(|a| a.mfa_on) {
+                    (w.mfa, w.code) = (None, Secret::default());
+                }
+                w.account = Some(r);
+            }
             Reply::Sessions(r) => w.sessions = Some(r),
             Reply::Tokens(r) => w.tokens = Some(r),
             Reply::Done(Err(e)) => w.notice = Some(Err(clean_to(&e, 200))),
             Reply::Done(Ok(Done::Note(n))) => {
                 w.notice = Some(Ok(n.to_string()));
-                (w.mfa, w.code) = (None, Secret::default());
-                reload = Some(match w.tab {
-                    Tab::Sessions => Req::Sessions,
-                    Tab::Tokens => Req::Tokens,
-                    _ => Req::Account,
-                });
+                (w.mfa, w.code, w.token, w.endless) = (None, Secret::default(), None, None);
+                reload = Some(w.reload());
+            }
+            Reply::Done(Ok(Done::Lost(e))) => {
+                let check = match w.tab {
+                    Tab::Password => "The password may have been changed: if the old one is refused, use the new one.",
+                    Tab::Tokens => "The change may have been made: check the list. A new token you were not shown should be deleted.",
+                    _ => "The change may have been made: check before trying again.",
+                };
+                w.notice = Some(Err(clean_to(&format!("No clear answer from the server. {check} ({e})"), 300)));
+                reload = Some(w.reload());
+                (w.sessions, w.tokens) = (None, None);
             }
             Reply::Done(Ok(Done::Mfa(secret, qr))) => {
                 let qr = qr.map(|i| self.ctx.load_texture("security-qr", i, egui::TextureOptions::NEAREST));
                 w.mfa = Some((secret, qr));
             }
             // the page it belongs to is the one that asked: nothing else can be open while the answer is on its way
-            Reply::Done(Ok(Done::Token(t))) => {
-                w.token = Some(t);
+            Reply::Done(Ok(Done::Token { token, endless })) => {
+                (w.token, w.endless) = (Some(token), endless);
                 w.description.clear();
                 reload = Some(Req::Tokens);
             }
@@ -578,6 +642,9 @@ impl App {
         }
         if let Some(t) = go {
             w.go(t);
+            if w.account.is_none() {
+                self.security_send(Req::Account);
+            }
             match t {
                 Tab::Sessions => self.security_send(Req::Sessions),
                 Tab::Tokens => self.security_send(Req::Tokens),
@@ -633,7 +700,8 @@ mod tests {
     #[test]
     fn a_secret_comes_out_of_its_answer_or_it_is_an_error() {
         let create = Act::TokenCreate { description: "d".into(), expires_at: 0 };
-        assert!(matches!(done(&create, json!({"token": "abc"})), Ok(Done::Token(t)) if t.0 == "abc"));
+        assert!(matches!(done(&create, json!({"token": "abc"})), Ok(Done::Token { token, endless: None }) if token.0 == "abc"));
+        assert!(done(&create, json!({"token": "a".repeat(SECRET_MAX + 1)})).is_err());
         assert!(done(&create, json!({})).is_err());
         assert!(done(&create, json!({"token": ""})).is_err());
         assert!(matches!(done(&Act::MfaSetup, json!({"secret": "S", "qr_code": "not base64!"})), Ok(Done::Mfa(s, None)) if s.0 == "S"));
@@ -686,9 +754,9 @@ mod tests {
         app.security.win = None;
         app.open_security();
         app.security.busy = true;
-        app.on_security(old, Reply::Done(Ok(Done::Token(secret("late")))));
+        app.on_security(old, Reply::Done(Ok(Done::Token { token: secret("late"), endless: None })));
         assert!(app.security.busy && app.security.win.as_ref().is_some_and(|w| w.token.is_none()));
-        app.on_security(app.security.seq, Reply::Done(Ok(Done::Token(secret("new")))));
+        app.on_security(app.security.seq, Reply::Done(Ok(Done::Token { token: secret("new"), endless: None })));
         assert!(!app.security.busy);
         let w = app.security.win.as_mut().unwrap();
         assert!(w.token.is_some());
@@ -699,6 +767,47 @@ mod tests {
         assert_eq!(app.security.win.as_ref().and_then(|w| w.notice.clone()), Some(Err("401 Unauthorized: bad code".to_string())));
         app.security = app.security.next_session();
         assert!(!app.security_modal() && app.security.seq > old);
+    }
+
+    #[test]
+    fn an_ignored_expiry_is_told_apart() {
+        let id = "t".repeat(26);
+        let ask = |expires_at| Act::TokenCreate { description: "d".into(), expires_at };
+        let endless = |expires_at, answer| match done(&ask(expires_at), answer) {
+            Ok(Done::Token { endless, .. }) => endless,
+            _ => panic!("no token"),
+        };
+        assert_eq!(endless(9, json!({"id": id, "token": "x"})), Some(id.clone()));
+        assert_eq!(endless(9, json!({"id": id, "token": "x", "expires_at": 0})), Some(id.clone()));
+        assert_eq!(endless(9, json!({"id": id, "token": "x", "expires_at": 9})), None);
+        assert_eq!(endless(0, json!({"id": id, "token": "x"})), None, "none asked");
+    }
+
+    #[test]
+    fn a_token_session_is_marked() {
+        let s = sessions(&json!([{"id": "a".repeat(26), "props": {"type": "UserAccessToken"}}, {"id": "b".repeat(26)}]));
+        assert_eq!(s.iter().map(|s| s.token).collect::<Vec<_>>(), [true, false]);
+    }
+
+    #[test]
+    fn a_lost_reply_is_not_called_a_failure_and_the_page_is_read_again() {
+        let act = Act::MfaRemove;
+        let err = |e: Box<dyn std::error::Error>| outcome(&act, Err(e));
+        assert!(matches!(err(Box::new(ureq::Error::ConnectionFailed)), Ok(Done::Lost(_))));
+        assert!(matches!(err("504 Gateway Timeout: x".into()), Ok(Done::Lost(_))));
+        assert!(err("401 Unauthorized: wrong code".into()).is_err());
+        assert!(err("501 Not Implemented: off".into()).is_err());
+        assert!(matches!(outcome(&Act::TokenCreate { description: "d".into(), expires_at: 0 }, Ok(Value::Null)), Ok(Done::Lost(_))));
+
+        let mut app = App::new(egui::Context::default(), Default::default(), Some(crate::demo::Run::for_scene("main")));
+        app.open_security();
+        let w = app.security.win.as_mut().unwrap();
+        (w.tab, w.tokens) = (Tab::Tokens, Some(Ok(Vec::new())));
+        app.security.busy = true;
+        app.on_security(app.security.seq, Reply::Done(Ok(Done::Lost("timeout".into()))));
+        let w = app.security.win.as_ref().unwrap();
+        assert!(!app.security.busy && w.tokens.is_none(), "the old list is not trusted");
+        assert!(matches!(&w.notice, Some(Err(m)) if m.contains("may have been made")));
     }
 
     #[test]
