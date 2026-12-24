@@ -2943,6 +2943,7 @@ name = "matterless"
 version = "0.5.0"
 dependencies = [
  "arboard",
+ "base64",
  "chrono",
  "chrono-tz",
  "cpal",
@@ -2969,6 +2970,7 @@ dependencies = [
  "rustls-platform-verifier",
  "serde",
  "serde_json",
+ "sha2",
  "taskbar-badge",
  "tungstenite",
  "update-core",

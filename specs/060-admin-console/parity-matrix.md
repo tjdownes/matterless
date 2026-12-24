@@ -42,7 +42,7 @@ Companion to `spec.md`. Rule from the owner: **parity except plugins and enterpr
 | Saved (flagged) messages | have | `GET /users/{u}/posts/flagged` | | 025 |
 | Recent mentions | missing | `POST /teams/{t}/posts/search` with `@me` terms | | new bead mtl-i46 |
 | Drafts (persisted, synced) | partial | `/users/{u}/drafts`, `PUT /teams/{t}/drafts` | | 049; Drafts list view and server sync are open (mtl-eie) |
-| Scheduled messages | missing | `POST /posts/schedule`, `GET /posts/scheduled/team/{t}`, `PUT/DELETE /posts/schedule/{id}` | | Server setting "Scheduled Posts" present. New bead mtl-9zd |
+| Scheduled messages | have | `POST /posts/schedule`, `GET /posts/scheduled/team/{t}`, `PUT/DELETE /posts/schedule/{id}` | | `mtl-9zd`; setting up weekly repeats is not offered |
 | Post reminders ("Remind") | missing | `POST /users/{u}/posts/{p}/reminder` | | new bead mtl-1xm |
 | Forward a message | missing | `POST /posts` with permalink | | new bead mtl-1xm |
 | Message priority + persistent notifications + acknowledgement | missing | `POST /posts` metadata.priority, `POST /users/{u}/posts/{p}/ack` | | server setting seen under Posts. New bead mtl-h3d |
@@ -246,5 +246,5 @@ Plugins: Calls, Boards, Playbooks, Copilot (AI), GitHub, Matterpoll, Antivirus, 
 | 1 | Admin shell (left menu, collapsible, permission gating, no window resize), About/Edition, Workspace Optimization, System and Team Statistics, read-only config viewer (all sections, includes Feature Flags), Users (list, search, filters, detail, deactivate, roles, reset password, remove MFA, verify email, sessions), Teams (list, detail, archive/restore, privacy, members), Channels (list, detail, privacy, archive/restore, members), Permission schemes viewer | A1-A9 |
 | 2 | Config edit engine (patch, diff, confirm, env locks, server validation), Site Config sections, Environment sections with test actions, Authentication (non-enterprise), permission scheme editor and channel moderation edit, create user | B1-B6 |
 | 3 | Integrations (incoming/outgoing webhooks, slash commands, OAuth apps, bots, tokens), custom emoji management, plugin management, server logs, user report export | C1-C7 |
-| Non-admin | Gaps in section 1 (team management, channel management, security settings, scheduled messages, reminders, bookmarks, mentions, priority, forward) | N1-N10 |
+| Non-admin | Gaps in section 1 (team management, channel management, security settings, reminders, bookmarks, mentions, priority, forward) | N1-N10 |
 | Later | Enterprise list in section 4 | none (decide per request) |

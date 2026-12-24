@@ -14,6 +14,8 @@ use crate::{
 use std::{collections::HashMap, sync::Arc};
 
 pub(crate) enum Cmd {
+    /// Scheduled messages (`scheduled.rs`).
+    Sched(crate::scheduled::Op),
     /// Remind me of a post at `at` (unix seconds).
     Remind { me: String, post: String, at: i64 },
     /// `attempt`: the attempt's number (`App::gate`); a cancelled or replaced attempt is dropped by the UI and stops early in the worker.
@@ -147,6 +149,8 @@ pub(crate) enum Cmd {
     PatchMe(serde_json::Value),
     /// One page of the browser's list; `seq` is the window's request number (a newer one cancels a queued older one).
     BrowseChannels { team: String, term: String, page: u32, seq: u64 },
+    /// Member counts of the browser's rows, one request (`win`: the window that asked).
+    ChanCounts { win: u64, ids: Vec<String> },
     Join { team: String, id: String },
     CreateChannel { team: String, name: String, display: String, purpose: String, private: bool },
     Leave { team: String, id: String },
@@ -226,6 +230,9 @@ pub(crate) enum Evt {
     ReactionChanged(bool, Reaction),
     /// Someone's acknowledgement changed (live, or my own request answered).
     AckChanged(bool, crate::priority::Ack),
+    Sched(crate::scheduled::Ans),
+    /// A live event says my scheduled messages changed.
+    SchedStale,
     /// What the server offers for priority and burn-on-read.
     Caps(crate::priority::Caps),
     /// A burn-on-read post was opened: the post and the server's clock (ms) from the answer.
@@ -333,6 +340,8 @@ pub(crate) enum Evt {
     SearchResults { team: String, terms: String, all: bool, page: u32, result: Result<(Vec<Post>, bool), String> },
     /// Public channels of `team` matching `term` ("" = the list), for the browse window.
     Browse { team: String, term: String, page: u32, seq: u64, result: Result<Vec<Channel>, String> },
+    /// Member counts by channel id for the browser window `win` (empty when the request failed).
+    ChanCounts { win: u64, counts: Vec<(String, i64)> },
     /// A join/create/leave/archive/group request finished: the channel (join, create, group) or nothing (leave, archive).
     ChanDone { team: String, act: ChanAct, id: String, result: Result<Option<Channel>, String> },
     /// The details window's channel and members (or the server's reason), for the request with this number.

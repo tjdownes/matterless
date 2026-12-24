@@ -8,7 +8,7 @@ use std::net::TcpStream;
 use std::{collections::HashMap, error::Error, io, time::Duration};
 use tungstenite::{Message, stream::MaybeTlsStream};
 
-type R<T> = Result<T, Box<dyn Error>>;
+pub(crate) type R<T> = Result<T, Box<dyn Error>>;
 
 /// Ids from the server are 26 letters/digits; refuse anything else before putting it in a URL path or query.
 pub fn safe_id(id: &str) -> R<&str> {
@@ -455,10 +455,15 @@ pub fn normalize(input: &str) -> R<String> {
 }
 
 /// 30 s per request, and never follow redirects: the API does not redirect, and a redirect could move credentials to another URL.
-fn agent() -> ureq::Agent {
+fn agent(base: &str) -> ureq::Agent {
     // Trust what the operating system trusts (including a company CA installed on this computer), not a built-in list.
     let tls = ureq::tls::TlsConfig::builder().root_certs(ureq::tls::RootCerts::PlatformVerifier).build();
-    ureq::Agent::new_with_config(ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(30))).max_redirects(0).tls_config(tls).build())
+    ureq::Agent::new_with_config(ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(30))).max_redirects(0).proxy(proxy_for(base, ureq::Proxy::try_from_env())).tls_config(tls).build())
+}
+
+/// No proxy for plain http (localhost only, see `normalize`): ureq would hand it the password and token unencrypted.
+fn proxy_for(base: &str, env: Option<ureq::Proxy>) -> Option<ureq::Proxy> {
+    env.filter(|_| !base.starts_with("http:"))
 }
 
 /// Resolves names like the system does but keeps only public addresses, and the connection is made to exactly the addresses returned
@@ -588,7 +593,8 @@ impl Client {
 
     /// Reuse a saved session token. Nothing is checked here: the first request (`me`) fails with 401 if it has expired.
     pub fn from_token(url: &str, token: &str) -> R<Self> {
-        Ok(Self { base: normalize(url)?, token: token.to_string(), agent: agent(), kept: Default::default() })
+        let base = normalize(url)?;
+        Ok(Self { agent: agent(&base), base, token: token.to_string(), kept: Default::default() })
     }
 
     pub fn logout(&self) -> R<()> {
@@ -598,7 +604,7 @@ impl Client {
 
     pub fn login(url: &str, user: &str, pass: &str, mfa: &str) -> R<Self> {
         let base = normalize(url)?;
-        let agent = agent();
+        let agent = agent(&base);
         let mut resp = agent
             .post(format!("{base}/api/v4/users/login"))
             .config()
@@ -1006,6 +1012,28 @@ impl Client {
         self.call(if add { "POST" } else { "DELETE" }, &path, add.then(|| json!({}))).map(drop)
     }
 
+    /// My scheduled messages of a team and of direct and group messages.
+    pub fn scheduled(&self, team: &str) -> R<Value> {
+        self.call("GET", &format!("/posts/scheduled/team/{}?includeDirectChannels=true", safe_id(team)?), None)
+    }
+
+    pub fn schedule(&self, body: Value) -> R<()> {
+        self.call("POST", "/posts/schedule", Some(body)).map(drop)
+    }
+
+    pub fn reschedule(&self, id: &str, body: Value) -> R<()> {
+        self.call("PUT", &format!("/posts/schedule/{}", safe_id(id)?), Some(body)).map(drop)
+    }
+
+    pub fn unschedule(&self, id: &str) -> R<()> {
+        self.call("DELETE", &format!("/posts/schedule/{}", safe_id(id)?), None).map(drop)
+    }
+
+    /// `POST /posts` with a ready body.
+    pub fn post_raw(&self, body: Value) -> R<()> {
+        self.call("POST", "/posts", Some(body)).map(drop)
+    }
+
     /// Ask the server to remind `me` of a post at `at` (unix seconds).
     pub fn remind(&self, me: &str, post: &str, at: i64) -> R<()> {
         let path = format!("/users/{}/posts/{}/reminder", safe_id(me)?, safe_id(post)?);
@@ -1256,6 +1284,13 @@ impl Client {
         Ok(serde_json::from_value(v)?)
     }
 
+    /// Member counts of many channels in one request (`POST /channels/stats/member_count`).
+    pub fn channel_counts(&self, ids: &[String]) -> R<Vec<(String, i64)>> {
+        let ids = ids.iter().map(|i| safe_id(i)).collect::<R<Vec<_>>>()?;
+        let v = self.call("POST", "/channels/stats/member_count", Some(json!(ids)))?;
+        Ok(v.as_object().into_iter().flatten().filter_map(|(k, n)| Some((k.clone(), n.as_i64()?.clamp(0, 1_000_000)))).collect())
+    }
+
     pub fn join_channel(&self, channel: &str) -> R<Channel> {
         let channel = safe_id(channel)?;
         let me = self.me()?;
@@ -1429,6 +1464,8 @@ pub enum WsEvent {
     Dialog,
     /// My sidebar categories changed (here or elsewhere) in this team: refetch them.
     Categories(String),
+    /// One of my scheduled messages was created, changed, sent or deleted.
+    Scheduled,
     /// A followed thread changed (new reply, read, follow or unfollow, here or on another device): the thread list is out of date.
     Threads,
     /// A channel was renamed, edited, converted or restored (`channel_updated`, `channel_converted`, `channel_restored`): refetch the list.
@@ -1449,7 +1486,7 @@ pub enum WsEvent {
 }
 
 #[derive(Debug)]
-struct AuthFailed;
+pub(crate) struct AuthFailed;
 
 impl std::fmt::Display for AuthFailed {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -1534,6 +1571,12 @@ pub fn ws_loop(c: Client, stop: Arc<AtomicBool>, mut on: impl FnMut(WsEvent)) {
                 fails = next_fails(fails, link.announced, started.elapsed());
                 if !stop.load(Ordering::Relaxed) {
                     on(WsEvent::Retry(fails));
+                }
+                // a proxy that is wrong or refuses is something only the user can fix: say so (no credentials in these)
+                if let Err(e) = &r
+                    && e.to_string().starts_with("web proxy:")
+                {
+                    eprintln!("matterless: live connection: {}", crate::clean_to(&e.to_string(), ERR_MAX));
                 }
                 let asked = r.err().and_then(|e| e.downcast_ref::<RateLimited>().map(|l| l.0));
                 let wait = backoff(fails, getrandom::u32().unwrap_or(0)).max(asked.unwrap_or_default());
@@ -1629,6 +1672,9 @@ fn post_change_event(v: &Value) -> Option<WsEvent> {
         let team = v["broadcast"]["team_id"].as_str().unwrap_or("");
         return (team.is_empty() || safe_id(team).is_ok()).then(|| WsEvent::Categories(team.to_string())); // no team id: it concerns every team I am in
     }
+    if matches!(v["event"].as_str(), Some("scheduled_post_created" | "scheduled_post_updated" | "scheduled_post_deleted")) {
+        return Some(WsEvent::Scheduled);
+    }
     if matches!(v["event"].as_str(), Some("thread_updated" | "thread_follow_changed" | "thread_read_changed")) {
         return Some(WsEvent::Threads);
     }
@@ -1652,27 +1698,14 @@ fn ws_config() -> tungstenite::protocol::WebSocketConfig {
     tungstenite::protocol::WebSocketConfig::default().max_message_size(Some(4 << 20)).max_frame_size(Some(1 << 20))
 }
 
-/// Connect with timeouts at every stage (TCP connect to each resolved address, TLS and HTTP upgrade, then reads).
-/// shortcut: DNS lookup itself is not bounded (std has no timeout for it); a stuck lookup only delays this background thread.
-fn ws_connect(url: &str) -> R<tungstenite::WebSocket<MaybeTlsStream<TcpStream>>> {
+/// Connect with timeouts at every stage (TCP connect to each resolved address, TLS and HTTP upgrade, then reads), through `proxy`
+/// when there is one (`wsproxy`). Also returns a handle on the socket, to change the read timeout.
+pub(crate) fn ws_connect(url: &str, proxy: Option<&ureq::Proxy>) -> R<(Ws, TcpStream)> {
     let u = url::Url::parse(url)?;
-    let host = u.host_str().ok_or("no host")?.trim_matches(['[', ']']).to_string();
+    let host = u.host_str().ok_or("no host")?;
     let port = u.port_or_known_default().ok_or("no port")?;
-    let mut last: Option<io::Error> = None;
-    let mut stream = None;
-    for addr in std::net::ToSocketAddrs::to_socket_addrs(&(host.as_str(), port))? {
-        match TcpStream::connect_timeout(&addr, Duration::from_secs(10)) {
-            Ok(s) => {
-                stream = Some(s);
-                break;
-            }
-            Err(e) => last = Some(e),
-        }
-    }
-    let stream = stream.ok_or_else(|| last.map_or_else(|| "could not resolve the server".to_string(), |e| e.to_string()))?;
     // 30s read timeout: also covers the handshake, and lets the read loop notice silence and the stop flag.
-    stream.set_read_timeout(Some(Duration::from_secs(30)))?;
-    stream.set_write_timeout(Some(Duration::from_secs(30)))?;
+    let (stream, socket) = crate::wsproxy::open(host, port, proxy, ws_tls)?;
     // Only wss:// needs a TLS verifier; building it for plain ws:// (localhost) could fail on a machine with no system certificates for no reason.
     let connector = if url.starts_with("wss:") { Some(tungstenite::Connector::Rustls(ws_tls()?)) } else { None };
     let (ws, _) = tungstenite::client_tls_with_config(url, stream, Some(ws_config()), connector).map_err(|e| -> Box<dyn Error> {
@@ -1689,21 +1722,19 @@ fn ws_connect(url: &str) -> R<tungstenite::WebSocket<MaybeTlsStream<TcpStream>>>
         }
         format!("websocket handshake failed: {e}").into()
     })?;
-    Ok(ws)
+    Ok((ws, socket))
 }
 
+pub(crate) type Ws = tungstenite::WebSocket<MaybeTlsStream<Box<dyn crate::wsproxy::Duplex>>>;
+
 fn ws_once(c: &Client, url: &str, stop: &AtomicBool, later: bool, link: &mut Link, on: &mut impl FnMut(WsEvent)) -> R<()> {
-    let mut ws = ws_connect(url)?;
+    let (mut ws, socket) = ws_connect(url, crate::wsproxy::for_url(url, c.agent.config().proxy()))?;
     if stop.load(Ordering::Relaxed) {
         return Ok(()); // signed out while connecting
     }
     ws.send(Message::text(json!({"seq": 1, "action": "authentication_challenge", "data": {"token": c.token}}).to_string()))?;
     // the handshake had the long timeout; from here reads are short so my activity is looked at often
-    match ws.get_ref() {
-        MaybeTlsStream::Plain(s) => s.set_read_timeout(Some(WS_TICK))?,
-        MaybeTlsStream::Rustls(s) => s.sock.set_read_timeout(Some(WS_TICK))?,
-        _ => {}
-    }
+    socket.set_read_timeout(Some(WS_TICK))?;
     // A dead connection (sleep, Wi-Fi change) never errors on its own: ping after 30s of silence, after ~90s give up and reconnect.
     let (mut heard, mut pinged, mut announced, mut seq) = (std::time::Instant::now(), std::time::Instant::now(), false, 1);
     let mut activity = crate::away::Activity::default();
@@ -1976,8 +2007,20 @@ mod tests {
     }
 
     #[test]
+    fn a_plain_http_server_is_never_reached_through_a_proxy() {
+        let env = || ureq::Proxy::new("http://proxy.example.com:3128").ok();
+        for local in ["localhost:8065", "127.0.0.1:8065", "[::1]:8065"] {
+            let base = super::normalize(&format!("HTTP://{local}")).unwrap();
+            assert!(super::proxy_for(&base, env()).is_none(), "{base}");
+        }
+        assert!(super::proxy_for("https://chat.example.com", env()).is_some());
+        // and the agents that sign in are built that way (whatever the environment says)
+        assert!(super::Client::from_token("http://localhost:8065", "t").unwrap().agent.config().proxy().is_none());
+    }
+
+    #[test]
     fn both_connections_can_build_their_certificate_verifier() {
-        let _ = super::agent();
+        let _ = super::agent("https://chat.example.com");
         assert!(super::ws_tls().is_ok());
     }
 
@@ -2004,10 +2047,10 @@ mod tests {
         for bad in ["self-signed.badssl.com", "expired.badssl.com", "wrong.host.badssl.com", "untrusted-root.badssl.com"] {
             let e = handshake(bad).expect_err(bad);
             assert!(e.contains("invalid peer certificate"), "{bad}: expected a certificate error, got: {e}");
-            let e = super::agent().get(format!("https://{bad}")).call().expect_err(bad).to_string();
+            let e = super::agent("https://github.com").get(format!("https://{bad}")).call().expect_err(bad).to_string();
             assert!(e.contains("invalid peer certificate"), "{bad} over ureq: expected a certificate error, got: {e}");
         }
-        assert!(super::agent().get("https://github.com").call().is_ok());
+        assert!(super::agent("https://github.com").get("https://github.com").call().is_ok());
     }
 
     #[test]
@@ -2156,6 +2199,9 @@ mod tests {
         }
         for e in ["thread_updated", "thread_follow_changed", "thread_read_changed"] {
             assert!(matches!(super::post_change_event(&ev(e, r#"{}"#)), Some(super::WsEvent::Threads)), "{e}");
+        }
+        for e in ["scheduled_post_created", "scheduled_post_updated", "scheduled_post_deleted"] {
+            assert!(matches!(super::post_change_event(&ev(e, "{}")), Some(super::WsEvent::Scheduled)), "{e}");
         }
         for e in ["sidebar_category_created", "sidebar_category_updated", "sidebar_category_deleted", "sidebar_category_order_updated"] {
             let live: serde_json::Value = serde_json::from_str(&format!(r#"{{"event":"{e}","data":{{}},"broadcast":{{"team_id":"t1"}}}}"#)).unwrap();
