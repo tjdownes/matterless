@@ -158,7 +158,8 @@ pub fn draw(ui: &mut egui::Ui, p: &Post, v: &PostView) {
     crate::social::draw(ui, p, v);
     // images written in the message: nothing is fetched before a click, whatever the settings say about link pictures
     if !burn && !crate::settings::hide_inline_images() {
-        for u in v.prepared.borrow().get(&p.id).map_or(&[][..], |c| &c.images) {
+        // (the text is compared: a plain or emoji-only edit leaves the old entry behind)
+        for u in v.prepared.borrow().get(&p.id).filter(|c| c.text == p.message).map_or(&[][..], |c| &c.images) {
             // (one the server also made a preview of is drawn below)
             if !p.metadata.embeds.iter().any(|e| matches!(e, Embed::Image { url, .. } if url == u)) {
                 picture(ui, v, u, 0, 0, true);

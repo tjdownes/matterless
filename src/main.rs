@@ -3731,6 +3731,11 @@ mod tests {
         app.preview_ok.borrow_mut().insert(url.into()); // what the button does
         frames(&mut app);
         assert!(asked(&app), "the click did not load it (is the post on screen?)");
+        // edited to plain text: the old picture is not offered (or fetched) any more
+        app.files.clear();
+        app.posts.last_mut().expect("demo posts").message = "no picture now".into();
+        frames(&mut app);
+        assert!(!asked(&app), "a picture of the text before the edit");
     }
 
     /// The real sidebar with the pointer parked at `at` (None: off the window) for a few frames; what `icons::SEEN` held in the last one.
