@@ -882,6 +882,12 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
                 out.send(Evt::Browse { team, term, page, seq, result });
             });
         }
+        Cmd::ChanCounts { win, ids } => {
+            // best effort: without an answer (an older server, no permission) the rows just show no count
+            bg(c, out, fail!(; |_e| Evt::ChanCounts { win, counts: Vec::new() }), move |c, out| {
+                out.send(Evt::ChanCounts { win, counts: c.channel_counts(&ids).unwrap_or_default() });
+            });
+        }
         Cmd::Join { team, id } => {
             let result = c.join_channel(&id).map(Some).map_err(|e| e.to_string());
             out.send(Evt::ChanDone { team, act: ChanAct::Join, id, result });

@@ -132,12 +132,71 @@ pub fn plus_items(header: bool, categories: bool) -> Vec<Plus> {
     v
 }
 
-/// One public channel in the browser, with server text already cleaned.
+/// One channel in the browser, with server text already cleaned.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ChanRow {
     pub id: String,
     pub title: String,
+    /// The title in lower case: what the rows are merged and filtered by.
+    key: String,
+    /// Cleaned web name.
+    pub name: String,
     pub purpose: String,
+    pub private: bool,
+    pub archived: bool,
+}
+
+fn chan_row(c: Channel) -> ChanRow {
+    let title = clean_to(if c.display_name.trim().is_empty() { &c.name } else { &c.display_name }, 64);
+    ChanRow { key: title.to_lowercase(), title, name: clean_to(&c.name, 64), purpose: clean_to(&c.purpose.split_whitespace().collect::<Vec<_>>().join(" "), 120), private: c.kind == "P", archived: c.delete_at > 0, id: c.id }
+}
+
+/// The "Channel type" filter of the browser.
+#[derive(Default, Clone, Copy, PartialEq, Debug)]
+pub enum TypeFilter {
+    #[default]
+    All,
+    Public,
+    Private,
+    Archived,
+}
+
+/// What the browser lists, in order. `public` keeps the server's order; my private channels and the archived ones (both filtered here, by
+/// `term`) are merged in by title. While there are more public pages (`more`) nothing is merged in past the last public row, so rows do not
+/// jump down as pages arrive.
+#[allow(clippy::too_many_arguments)]
+fn view<'a>(kind: TypeFilter, show_archived: bool, hide_joined: bool, term: &str, public: &'a [ChanRow], mine: &'a [ChanRow], arch: &'a [ChanRow], joined: &HashSet<&str>, more: bool) -> Vec<&'a ChanRow> {
+    let term = term.to_lowercase();
+    let hit = |r: &ChanRow| term.is_empty() || r.key.contains(&term) || r.name.to_lowercase().contains(&term) || r.purpose.to_lowercase().contains(&term);
+    let of_kind = |r: &ChanRow| match kind {
+        TypeFilter::Public => !r.private,
+        TypeFilter::Private => r.private,
+        TypeFilter::All | TypeFilter::Archived => true,
+    };
+    let public = if matches!(kind, TypeFilter::All | TypeFilter::Public) { public } else { &[] };
+    let mine = if matches!(kind, TypeFilter::All | TypeFilter::Private) { mine } else { &[] };
+    let arch = if kind == TypeFilter::Archived || show_archived { arch } else { &[] };
+    let last = public.last().filter(|_| more).map(|r| r.key.as_str());
+    let mut extra: Vec<&ChanRow> = mine.iter().chain(arch).filter(|r| of_kind(r) && hit(r) && last.is_none_or(|l| r.key.as_str() <= l)).collect();
+    extra.sort_by(|a, b| a.key.cmp(&b.key));
+    let mut extra = extra.into_iter().peekable();
+    let mut out = Vec::with_capacity(public.len() + extra.len());
+    for p in public {
+        while let Some(e) = extra.next_if(|e| e.key < p.key) {
+            out.push(e);
+        }
+        out.push(p);
+    }
+    out.extend(extra);
+    out.retain(|r| !(hide_joined && joined.contains(r.id.as_str())));
+    out
+}
+
+/// The line under a channel's name.
+fn row_note(joined: bool, members: Option<i64>, r: &ChanRow) -> String {
+    let count = members.map(|n| if n == 1 { "1 member".to_string() } else { format!("{n} members") });
+    let parts = [r.archived.then(|| "Archived".to_string()), joined.then(|| "Joined".to_string()), count, (!r.purpose.is_empty()).then(|| r.purpose.clone())];
+    parts.into_iter().flatten().collect::<Vec<_>>().join(" · ")
 }
 
 /// Add what the server answered to `rows`: public channels only, ids that are safe in a URL, each channel once, text cleaned, at most `BROWSE_MAX` rows in all.
@@ -147,7 +206,7 @@ fn add_browse_rows(rows: &mut Vec<ChanRow>, list: Vec<Channel>) {
     let new = list
         .into_iter()
         .filter(|c| c.kind == "O" && safe_id(&c.id).is_ok() && seen.insert(c.id.clone()))
-        .map(|c| ChanRow { title: clean_to(if c.display_name.trim().is_empty() { &c.name } else { &c.display_name }, 64), purpose: clean_to(&c.purpose.split_whitespace().collect::<Vec<_>>().join(" "), 120), id: c.id })
+        .map(chan_row)
         .take(room);
     rows.extend(new);
 }
@@ -208,26 +267,17 @@ pub fn rename_body(old_display: &str, old_name: &str, display: &str, name: &str)
     Ok((!m.is_empty()).then_some(serde_json::Value::Object(m)))
 }
 
-/// One archived channel in the browser, with server text already cleaned.
-#[derive(Clone, Debug, PartialEq)]
-pub struct ArchRow {
-    pub id: String,
-    pub title: String,
-    /// Cleaned web name.
-    pub name: String,
-    pub private: bool,
-}
-
+/// shortcut: the server's first 200 archived channels only (`Client::archived_channels`); page them like the public list if a team has more.
 /// The server's archived channels as rows: public and private ones, safe ids, each once, sorted by name, at most `BROWSE_MAX`.
-fn archived_rows(list: Vec<Channel>) -> Vec<ArchRow> {
+fn archived_rows(list: Vec<Channel>) -> Vec<ChanRow> {
     let mut seen = HashSet::new();
-    let mut rows: Vec<ArchRow> = list
+    let mut rows: Vec<ChanRow> = list
         .into_iter()
         .filter(|c| (c.kind == "O" || c.kind == "P") && safe_id(&c.id).is_ok() && seen.insert(c.id.clone()))
-        .map(|c| ArchRow { title: clean_to(if c.display_name.trim().is_empty() { &c.name } else { &c.display_name }, 64), name: clean_to(&c.name, 64), private: c.kind == "P", id: c.id })
+        .map(|c| ChanRow { archived: true, ..chan_row(c) })
         .take(BROWSE_MAX)
         .collect();
-    rows.sort_by_key(|r| r.title.to_lowercase());
+    rows.sort_by(|a, b| a.key.cmp(&b.key));
     rows
 }
 
@@ -273,10 +323,9 @@ enum Mode {
     #[default]
     Browse,
     Create,
-    Archived,
 }
 
-/// The "Browse channels" window: three tabs sharing one state.
+/// The "Browse channels" window: the list and the "Create New Channel" form sharing one state.
 #[derive(Default)]
 pub struct ChanDlg {
     mode: Mode,
@@ -306,13 +355,31 @@ pub struct ChanDlg {
     private: bool,
     /// The category the new channel goes to, `None` for its home (Channels) one.
     cat: Option<String>,
-    /// Archived channels of this team (asked once per visit to the tab) and the one waiting for "Restore" to be confirmed.
-    arch: Option<Result<Vec<ArchRow>, String>>,
+    /// The list's filters.
+    kind: TypeFilter,
+    show_archived: bool,
+    hide_joined: bool,
+    /// My private channels as rows, and the (team, `chan_rev`) they were made from.
+    mine: Vec<ChanRow>,
+    mine_of: Option<(String, u64)>,
+    /// Member counts by channel id, and the ids already asked for (a failed request is not repeated while the window is open).
+    counts: HashMap<String, i64>,
+    counted: HashSet<String>,
+    /// Archived channels of this team (asked when the filters first want them) and the one waiting for "Restore" to be confirmed.
+    arch: Option<Result<Vec<ChanRow>, String>>,
     arch_asked: String,
     /// Number of the archived-list request in flight (an older answer is dropped) and of this window (a restore answer for another is dropped).
     arch_seq: u64,
-    win: u64,
+    pub(crate) win: u64,
     confirm_restore: Option<String>,
+}
+
+impl ChanDlg {
+    /// The ids of `rows` whose member count was not asked for yet, in requests of at most a page; they count as asked from now on.
+    fn uncounted(&mut self, rows: &[ChanRow]) -> Vec<Vec<String>> {
+        let new: Vec<String> = rows.iter().filter(|r| safe_id(&r.id).is_ok() && self.counted.insert(r.id.clone())).map(|r| r.id.clone()).collect();
+        new.chunks(BROWSE_PAGE).map(<[String]>::to_vec).collect()
+    }
 }
 
 /// The leave / archive confirmation.
@@ -399,9 +466,9 @@ impl App {
     pub(crate) fn demo_chans(&mut self, scene: &str) {
         self.open_chans();
         if let Some(d) = self.chans.as_mut() {
-            d.mode = if scene == "archived" { Mode::Archived } else { Mode::Create };
+            (d.mode, d.kind) = if scene == "archived" { (Mode::Browse, TypeFilter::Archived) } else { (Mode::Create, TypeFilter::All) };
             d.arch_asked = crate::demo::team_id().into();
-            d.arch = Some(Ok(vec![ArchRow { id: "c-old".into(), title: "launch-2025".into(), name: "launch-2025".into(), private: false }]));
+            d.arch = Some(Ok(vec![ChanRow { id: "c-old".into(), title: "launch-2025".into(), key: "launch-2025".into(), name: "launch-2025".into(), purpose: String::new(), private: false, archived: true }]));
             d.name = "Design review".into();
             match scene {
                 "taken" => (d.name, d.error, d.url_edit) = ("Design".into(), TAKEN.into(), true),
@@ -431,8 +498,24 @@ impl App {
                     rows.sort_by_key(|r| r.title.to_lowercase()); // the search answers once, in no order
                 }
                 d.more &= rows.len() < BROWSE_MAX;
+                let win = d.win;
+                let ask = d.uncounted(&rows);
                 (d.page, d.list) = (page + 1, Some(Ok(rows)));
+                self.ask_counts(win, ask);
             }
+        }
+    }
+
+    fn ask_counts(&self, win: u64, chunks: Vec<Vec<String>>) {
+        for ids in chunks {
+            self.cmd(Cmd::ChanCounts { win, ids });
+        }
+    }
+
+    /// Member counts for rows of the window that asked (dropped if it is gone).
+    pub fn on_chan_counts(&mut self, win: u64, counts: Vec<(String, i64)>) {
+        if let Some(d) = self.chans.as_mut().filter(|d| d.win == win) {
+            d.counts.extend(counts);
         }
     }
 
@@ -489,7 +572,10 @@ impl App {
     /// The answer to an archived-channels request (dropped unless the window is still asking for that team).
     pub fn on_archived(&mut self, team: String, seq: u64, result: Result<Vec<Channel>, String>) {
         if let Some(d) = self.chans.as_mut().filter(|d| d.arch_asked == team && d.arch_seq == seq) {
-            d.arch = Some(result.map(archived_rows).map_err(|e| clean_to(&e, 200)));
+            let rows = result.map(archived_rows).map_err(|e| clean_to(&e, 200));
+            let (win, ask) = (d.win, rows.as_ref().map_or_else(|_| Vec::new(), |r| d.uncounted(r)));
+            d.arch = Some(rows);
+            self.ask_counts(win, ask);
         }
     }
 
@@ -605,26 +691,30 @@ impl App {
         let Some(team) = self.team_id().map(str::to_string) else { return };
         let now = self.now;
         let settled = now - d.changed_at >= DEBOUNCE;
-        match d.mode {
-            Mode::Browse => {
-                let terms = d.query.trim().to_string();
-                if d.asked != (team.clone(), terms.clone()) && (terms.is_empty() || settled) {
-                    d.asked = (team.clone(), terms.clone());
-                    (d.list, d.seq, d.page, d.more, d.loading, d.more_err) = (None, next_seq(), 0, false, true, String::new());
-                    self.cmd(Cmd::BrowseChannels { team: team.clone(), term: terms, page: 0, seq: d.seq });
-                }
+        if d.mode == Mode::Browse {
+            let terms = d.query.trim().to_string();
+            if d.asked != (team.clone(), terms.clone()) && (terms.is_empty() || settled) {
+                d.asked = (team.clone(), terms.clone());
+                (d.list, d.seq, d.page, d.more, d.loading, d.more_err) = (None, next_seq(), 0, false, true, String::new());
+                self.cmd(Cmd::BrowseChannels { team: team.clone(), term: terms, page: 0, seq: d.seq });
             }
-            Mode::Archived => {
-                if d.arch_asked != team {
-                    d.arch_asked = team.clone();
-                    d.arch_seq = next_seq();
-                    self.cmd(Cmd::ArchivedChannels { team: team.clone(), seq: d.arch_seq });
-                }
+            if (d.kind == TypeFilter::Archived || d.show_archived) && d.arch_asked != team {
+                d.arch_asked = team.clone();
+                d.arch_seq = next_seq();
+                self.cmd(Cmd::ArchivedChannels { team: team.clone(), seq: d.arch_seq });
             }
-            Mode::Create => {}
-        }
-        if d.query.trim() != d.asked.1 && d.mode == Mode::Browse {
-            ui.ctx().request_repaint_after(Duration::from_millis(400)); // wake up when the debounce has passed
+            if d.mine_of.as_ref() != Some(&(team.clone(), self.chan_rev)) {
+                d.mine_of = Some((team.clone(), self.chan_rev));
+                d.mine = self.channels.iter().filter(|c| c.kind == "P" && safe_id(&c.id).is_ok()).cloned().map(chan_row).collect();
+                d.mine.sort_by(|a, b| a.key.cmp(&b.key));
+                let mine = std::mem::take(&mut d.mine);
+                let ask = d.uncounted(&mine);
+                d.mine = mine;
+                self.ask_counts(d.win, ask);
+            }
+            if d.query.trim() != d.asked.1 {
+                ui.ctx().request_repaint_after(Duration::from_millis(400)); // wake up when the debounce has passed
+            }
         }
         let joined: HashSet<&str> = self.channels.iter().map(|c| c.id.as_str()).collect();
         let mut act: Option<ChanAct> = None;
@@ -632,6 +722,9 @@ impl App {
         let mut to_dm = false;
         let mut want_more = false;
         let (mut ask_restore, mut cancel_restore) = (None::<String>, false);
+        // what a row of a joined channel was clicked for
+        let mut go: Option<crate::rowmenu::RowAct> = None;
+        let mut open: Option<String> = None;
         let taken: Vec<&str> = self.channels.iter().filter(|c| c.kind == "O" || c.kind == "P").map(|c| c.name.as_str()).collect();
         let (can_pub, can_priv) = (self.may_create_channel(false), self.may_create_channel(true));
         let can_restore = self.may_restore_channel();
@@ -641,64 +734,109 @@ impl App {
         let server = self.server.clone();
         let mut ready = false;
         let dirty = d.mode == Mode::Create && !(d.name.trim().is_empty() && d.purpose.trim().is_empty());
-        let resp = crate::dialog::Dialog::new("chans", "Channels").keep_on_backdrop().dirty(dirty).size(crate::dialog::Size::Medium).height(580.0).actions().show(ui, |ui, dlg| {
+        let title = if d.mode == Mode::Create { "Create a new channel" } else { "Browse channels" };
+        let resp = crate::dialog::Dialog::new("chans", title).keep_on_backdrop().dirty(dirty).size(crate::dialog::Size::Medium).height(580.0).actions().show(ui, |ui, dlg| {
             let first = dlg.first_frame;
             dlg.body(ui, |ui, _| {
-                let before = d.mode;
-                crate::kit::tabs(ui, &mut d.mode, &[(Mode::Browse, "Browse"), (Mode::Create, "Create"), (Mode::Archived, "Archived")]);
-                if d.mode != before {
-                    (d.focus, d.error) = (true, String::new());
-                    if matches!(d.list, Some(Err(_))) {
-                        d.asked = Default::default(); // a failed list is asked again when the tab is shown again
-                    }
-                    (d.arch_asked, d.arch) = (String::new(), None); // the archived list is asked again each time its tab is shown
-                    d.confirm_restore = None;
-                }
                 let focus = std::mem::take(&mut d.focus);
-                // what is drawn after the list (an error banner, the paging line) is reserved first, so it never runs into the footer
-                let total = d.list.as_ref().and_then(|l| l.as_ref().ok()).map_or(0, Vec::len);
-                let paging = d.mode == Mode::Browse && matches!(d.list, Some(Ok(_))) && (d.more || d.loading || !d.more_err.is_empty() || total >= BROWSE_MAX);
-                let after = if !d.error.is_empty() && d.mode != Mode::Create { crate::kit::BANNER_H } else { 0.0 } + if paging { crate::kit::BANNER_H } else { 0.0 };
-                let list_h = crate::kit::list_height(ui, after);
                 match d.mode {
                     Mode::Browse => {
-                        let r = crate::kit::search_field(ui, ui.make_persistent_id("chans-q"), &mut d.query, "Filter public channels you have not joined", 100);
+                        let r = crate::kit::search_field(ui, ui.make_persistent_id("chans-q"), &mut d.query, "Search channels", 100);
                         if r.changed() {
                             d.changed_at = now;
                         }
                         if focus {
                             r.request_focus();
                         }
-                        match &d.list {
-                            None => drop(ui.label(crate::kit::muted("Loading…"))),
-                            Some(Err(e)) => crate::kit::banner(ui, crate::kit::Tone::Error, &format!("Could not list channels: {e}")),
-                            Some(Ok(rows)) => {
-                                // shortcut: the visible rows are filtered against the joined set again every frame (5000 rows at most, only while this window is open); keep the result when it shows
-                                let rows: Vec<&ChanRow> = rows.iter().filter(|r| !joined.contains(r.id.as_str())).collect();
-                                if rows.is_empty() && !(d.more || d.loading) {
-                                    crate::kit::empty_state(ui, Icon::Compass, "No channels to join");
+                        let before = (d.kind, d.show_archived, d.hide_joined);
+                        crate::kit::tabs(ui, &mut d.kind, &[(TypeFilter::All, "All"), (TypeFilter::Public, "Public"), (TypeFilter::Private, "Private"), (TypeFilter::Archived, "Archived")]);
+                        let empty = Vec::new();
+                        let public = d.list.as_ref().and_then(|l| l.as_ref().ok()).unwrap_or(&empty);
+                        let arch = d.arch.as_ref().and_then(|l| l.as_ref().ok()).unwrap_or(&empty);
+                        let pages = matches!(d.kind, TypeFilter::All | TypeFilter::Public);
+                        // shortcut: the rows are merged and filtered again every frame (5000 public rows at most, only while this window is open); keep the result when it shows
+                        let rows = view(d.kind, d.show_archived, d.hide_joined, &d.asked.1, public, &d.mine, arch, &joined, d.more);
+                        // the list that the chosen type waits for
+                        let wait = match d.kind {
+                            TypeFilter::Archived => Some(("archived channels", &d.arch)),
+                            TypeFilter::Private => None,
+                            _ => Some(("channels", &d.list)),
+                        };
+                        ui.horizontal(|ui| {
+                            let n = rows.len();
+                            let plus = if pages && d.more { "+" } else { "" };
+                            ui.label(crate::kit::caption(&if wait.is_some_and(|w| !matches!(w.1, Some(Ok(_)))) { String::new() } else if n == 1 && plus.is_empty() { "1 result".to_string() } else { format!("{n}{plus} results") }));
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                ui.checkbox(&mut d.hide_joined, "Hide joined");
+                                if d.kind != TypeFilter::Archived {
+                                    let mut hide = !d.show_archived;
+                                    if ui.checkbox(&mut hide, "Hide archived").changed() {
+                                        d.show_archived = !hide;
+                                    }
+                                }
+                            });
+                        });
+                        if (d.kind, d.show_archived, d.hide_joined) != before {
+                            d.confirm_restore = None;
+                            d.error.clear();
+                            if matches!(d.arch, Some(Err(_))) {
+                                d.arch_asked.clear(); // a failed archived list is asked again
+                            }
+                        }
+                        // what is drawn after the list is reserved first, so it never runs into the footer
+                        let total = public.len();
+                        let paging = pages && matches!(d.list, Some(Ok(_))) && (d.more || d.loading || !d.more_err.is_empty() || total >= BROWSE_MAX);
+                        let arch_err = d.arch.as_ref().and_then(|l| l.as_ref().err()).filter(|_| d.show_archived && d.kind != TypeFilter::Archived);
+                        let after = if d.error.is_empty() { 0.0 } else { crate::kit::BANNER_H } + if paging { crate::kit::BANNER_H } else { 0.0 } + if arch_err.is_some() { crate::kit::BANNER_H } else { 0.0 };
+                        let list_h = crate::kit::list_height(ui, after);
+                        match wait {
+                            Some((_, None)) => drop(ui.label(crate::kit::muted("Loading…"))),
+                            Some((what, Some(Err(e)))) => crate::kit::banner(ui, crate::kit::Tone::Error, &format!("Could not list {what}: {e}")),
+                            _ => {
+                                if rows.is_empty() && !(pages && (d.more || d.loading)) {
+                                    crate::kit::empty_state(ui, Icon::Compass, "No channels found");
                                 }
                                 // only the rows on screen are drawn; the next page is asked for when the end is near (or nothing is left to show)
-                                let ready = d.more && !d.loading && d.more_err.is_empty();
+                                let ready = pages && d.more && !d.loading && d.more_err.is_empty();
                                 crate::kit::scroll_top(egui::ScrollArea::vertical().max_height(list_h).auto_shrink([false, true]), first).show_rows(ui, 44.0, rows.len(), |ui, range| {
                                     want_more |= ready && near_end(range.end, rows.len());
                                     for r in &rows[range] {
-                                        crate::kit::list_row(ui, &r.title, 44.0, false, |ui, row| {
+                                        let in_it = !r.archived && joined.contains(r.id.as_str());
+                                        let asking = r.archived && d.confirm_restore.as_deref() == Some(r.id.as_str());
+                                        let note = if asking { format!("Restore it? It becomes active again for its members (web name {}).", r.name) } else { row_note(in_it, d.counts.get(&r.id).copied(), r) };
+                                        let clicked = crate::kit::list_row(ui, &r.title, 44.0, false, |ui, row| {
                                             row.actions(ui, |ui| {
-                                                if crate::kit::secondary(ui, "Join", !d.busy) {
+                                                if asking {
+                                                    if crate::kit::primary(ui, "Restore", !d.busy) {
+                                                        (act, join_id) = (Some(ChanAct::Restore), r.id.clone());
+                                                    }
+                                                    cancel_restore |= crate::kit::secondary(ui, "Cancel", true);
+                                                } else if r.archived {
+                                                    if can_restore && crate::kit::secondary(ui, "Restore…", !d.busy) {
+                                                        ask_restore = Some(r.id.clone());
+                                                    }
+                                                } else if in_it {
+                                                    if crate::kit::secondary(ui, "Add members…", true) {
+                                                        go = Some(crate::rowmenu::RowAct::AddMembers(r.id.clone()));
+                                                    }
+                                                } else if crate::kit::secondary(ui, "Join", !d.busy) {
                                                     (act, join_id) = (Some(ChanAct::Join), r.id.clone());
                                                 }
                                             });
                                             row.text(ui, |ui| {
                                                 ui.vertical(|ui| {
                                                     ui.spacing_mut().item_spacing.y = 0.0;
-                                                    ui.add(egui::Label::new(RichText::new(format!("# {}", r.title)).strong().color(pal().text)).truncate());
-                                                    if !r.purpose.is_empty() {
-                                                        ui.add(egui::Label::new(crate::kit::caption(&r.purpose)).truncate());
+                                                    ui.add(egui::Label::new(RichText::new(format!("{} {}", if r.private { "🔒" } else { "#" }, r.title)).strong().color(pal().text)).truncate());
+                                                    if !note.is_empty() {
+                                                        ui.add(egui::Label::new(crate::kit::caption(&note)).truncate());
                                                     }
                                                 });
                                             });
-                                        });
+                                        })
+                                        .clicked();
+                                        if clicked && in_it {
+                                            open = Some(r.id.clone());
+                                        }
                                     }
                                 });
                                 if paging {
@@ -713,41 +851,17 @@ impl App {
                                         ui.label(crate::kit::caption(&format!("Only the first {BROWSE_MAX} channels are listed: type more of the name to narrow them.")));
                                     }
                                 }
+                                if let Some(e) = arch_err {
+                                    crate::kit::banner(ui, crate::kit::Tone::Error, &format!("Could not list archived channels: {e}"));
+                                }
                             }
                         }
-                    }
-                    Mode::Archived => {
-                        ui.label(crate::kit::caption("Archived channels you are allowed to see. Restoring one needs permission; if the server refuses, its reason is shown."));
-                        match &d.arch {
-                            None => drop(ui.label(crate::kit::muted("Loading…"))),
-                            Some(Err(e)) => crate::kit::banner(ui, crate::kit::Tone::Error, &format!("Could not list archived channels: {e}")),
-                            Some(Ok(rows)) if rows.is_empty() => crate::kit::empty_state(ui, Icon::Archive, "No archived channels"),
-                            Some(Ok(rows)) => {
-                                crate::kit::scroll_top(egui::ScrollArea::vertical().max_height(list_h).auto_shrink([false, true]), first).show(ui, |ui| {
-                                    for r in rows {
-                                        let asking = d.confirm_restore.as_deref() == Some(r.id.as_str());
-                                        crate::kit::list_row(ui, &r.title, 44.0, false, |ui, row| {
-                                            row.actions(ui, |ui| {
-                                                if asking {
-                                                    if crate::kit::primary(ui, "Restore", !d.busy) {
-                                                        (act, join_id) = (Some(ChanAct::Restore), r.id.clone());
-                                                    }
-                                                    cancel_restore |= crate::kit::secondary(ui, "Cancel", true);
-                                                } else if can_restore && crate::kit::secondary(ui, "Restore…", !d.busy) {
-                                                    ask_restore = Some(r.id.clone());
-                                                }
-                                            });
-                                            row.text(ui, |ui| drop(ui.add(egui::Label::new(RichText::new(format!("{} {}", if r.private { "🔒" } else { "#" }, r.title)).strong().color(pal().text)).truncate())));
-                                        });
-                                        if asking {
-                                            ui.label(crate::kit::caption(&format!("Restore the {} channel # {} (web name {})? It becomes active again for its members.", if r.private { "private" } else { "public" }, r.title, r.name)));
-                                        }
-                                    }
-                                });
-                            }
+                        if !d.error.is_empty() {
+                            crate::kit::banner(ui, crate::kit::Tone::Error, &d.error);
                         }
                     }
                     Mode::Create => {
+                        let list_h = crate::kit::list_height(ui, 0.0);
                         egui::ScrollArea::vertical().max_height(list_h).auto_shrink([false, true]).show(ui, |ui| {
                             let kind = effective_private(d.private, can_pub, can_priv);
                             let before = (d.name.clone(), d.url.clone(), d.private);
@@ -821,13 +935,25 @@ impl App {
                         });
                     }
                 }
-                if !d.error.is_empty() && d.mode != Mode::Create {
-                    crate::kit::banner(ui, crate::kit::Tone::Error, &d.error);
-                }
             });
             dlg.footer(ui, |ui| {
-                if d.mode == Mode::Create && crate::kit::primary(ui, "Create channel", ready) {
-                    act = Some(ChanAct::Create);
+                let before = d.mode;
+                if d.mode == Mode::Create {
+                    if crate::kit::primary(ui, "Create channel", ready) {
+                        act = Some(ChanAct::Create);
+                    }
+                    if crate::kit::secondary(ui, "Back to browse", true) {
+                        d.mode = Mode::Browse;
+                    }
+                } else if (can_pub || can_priv) && crate::kit::primary(ui, "Create New Channel", true) {
+                    d.mode = Mode::Create;
+                }
+                if d.mode != before {
+                    (d.focus, d.error, d.confirm_restore) = (true, String::new(), None);
+                    if matches!(d.list, Some(Err(_))) {
+                        d.asked = Default::default(); // a failed list is asked again when it is shown again
+                    }
+                    d.arch_asked.clear(); // and the archived one is read again
                 }
                 // the old "New group message" tab: people are picked in the Direct Messages window now
                 to_dm = crate::kit::secondary(ui, "Direct messages…", true);
@@ -846,7 +972,6 @@ impl App {
         match act {
             Some(ChanAct::Join) => self.cmd(Cmd::Join { team, id: join_id }),
             Some(ChanAct::Restore) => self.cmd(Cmd::Restore { team, id: join_id, win: d.win }),
-            
             Some(ChanAct::Create) if ready => self.cmd(Cmd::CreateChannel { team, name: d.url.trim().to_string(), display: d.name.trim().to_string(), purpose: d.purpose.trim().to_string(), private: d.private }),
             _ => act = None,
         }
@@ -855,6 +980,10 @@ impl App {
         }
         if to_dm {
             self.open_dm();
+        } else if let Some(a) = go {
+            self.row_apply(ui.ctx(), a); // closes this window: the channel opens with its details, where people are added
+        } else if let Some(id) = open {
+            self.open_channel(id);
         } else if !resp.close {
             self.chans = Some(d);
         }
@@ -1024,6 +1153,44 @@ mod tests {
     }
 
     #[test]
+    fn the_filters_decide_what_is_listed() {
+        let rows = |v: &[(&str, &str)]| v.iter().map(|(n, k)| chan_row(chan(n, n, k))).collect::<Vec<_>>();
+        let public = rows(&[("b", "O"), ("d", "O")]);
+        let mine = rows(&[("a", "P"), ("c", "P"), ("z", "P")]);
+        let arch = archived_rows(vec![chan("e", "e", "O"), chan("aa", "aa", "P")]);
+        let joined: HashSet<&str> = ["a", "c", "d", "z"].into();
+        let ids = |kind, show, hide, term: &str, more| view(kind, show, hide, term, &public, &mine, &arch, &joined, more).iter().map(|r| r.id.clone()).collect::<Vec<_>>().join(" ");
+        use TypeFilter::*;
+        assert_eq!(ids(All, false, false, "", false), "a b c d z");
+        assert_eq!(ids(All, false, false, "", true), "a b c d", "nothing past the last public row while pages remain");
+        assert_eq!(ids(All, true, false, "", false), "a aa b c d e z");
+        assert_eq!(ids(All, false, true, "", false), "b");
+        assert_eq!(ids(Public, true, false, "", false), "b d e");
+        assert_eq!(ids(Private, false, false, "", true), "a c z");
+        assert_eq!(ids(Private, true, false, "", false), "a aa c z");
+        assert_eq!(ids(Archived, false, false, "", false), "aa e");
+        assert_eq!(ids(Private, false, false, "Z", false), "z", "my own rows are filtered here; the public ones by the server");
+    }
+
+    #[test]
+    fn a_row_says_archived_joined_and_how_many() {
+        let mut r = chan_row(chan("a", "a", "O"));
+        assert_eq!(row_note(false, None, &r), "");
+        assert_eq!(row_note(true, Some(1), &r), "Joined · 1 member");
+        r.purpose = "why".into();
+        r.archived = true;
+        assert_eq!(row_note(false, Some(12), &r), "Archived · 12 members · why");
+    }
+
+    #[test]
+    fn member_counts_are_asked_once_in_page_sized_requests() {
+        let mut d = ChanDlg::default();
+        let rows: Vec<ChanRow> = page_of(0, BROWSE_PAGE + 1).into_iter().map(chan_row).collect();
+        assert_eq!(d.uncounted(&rows).iter().map(Vec::len).collect::<Vec<_>>(), [BROWSE_PAGE, 1]);
+        assert!(d.uncounted(&rows).is_empty());
+    }
+
+    #[test]
     fn browse_rows_keep_public_safe_unique_channels_clean_and_capped() {
         let mut evil = chan("e1", "x", "O");
         evil.display_name = "Zeta\u{202E}\nchan".into();
@@ -1173,6 +1340,7 @@ mod tests {
         app.chans.as_mut().unwrap().error = TAKEN.into();
         let taken = close(run(&mut app, &ctx, 1280.0, 12));
         app.chans.as_mut().unwrap().mode = Mode::Browse;
+        app.chans.as_mut().unwrap().show_archived = true;
         let browse = close(run(&mut app, &ctx, 1280.0, 12));
         assert!(empty == with_error && empty == taken && empty == browse, "the window moved: {empty:?} {with_error:?} {taken:?} {browse:?}");
     }

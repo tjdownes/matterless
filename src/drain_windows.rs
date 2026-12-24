@@ -42,6 +42,7 @@ impl App {
                 }
             }
             Evt::Browse { team, term, page, seq, result } => self.on_browse(team, term, page, seq, result),
+            Evt::ChanCounts { win, counts } => self.on_chan_counts(win, counts),
             Evt::TeamUnread(m) => self.team_unread = m,
             Evt::TeamsNow(t, note) => self.on_teams_now(t, note),
             Evt::TeamsFailed(e) => self.on_teams_failed(e),
