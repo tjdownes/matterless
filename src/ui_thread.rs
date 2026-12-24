@@ -79,13 +79,13 @@ impl App {
                             }
                         }
                         fa.thread_focus = ui.memory(|m| m.has_focus(id));
-                        if !any_modal && fa.thread_focus {
+                        let locked = self.sched.holds(&th.channel, &th.root);
+                        if !any_modal && !locked && fa.thread_focus {
                             self.recall.keys(ui, id, &typing_scope(&th.channel, &th.root), &mut th.draft);
                         }
                         let enter = !any_modal && fa.thread_focus && ui.input_mut(|i| settings::send_pressed(i, settings::send_mode(), &th.draft));
                         let keep_keys = self.comp.as_ref().is_some_and(|c| c.thread);
                         let env = composer::Env { known: &self.known, md: &self.md, guard: &self.guard };
-                        let locked = self.sched.holds(&th.channel, &th.root);
                         let mut core = composer::Core { id, draft: &mut th.draft, atts: &mut th.attachments, hint: "Reply…", preview: self.preview[1], format_on: self.settings.format_bar, keep_keys, modal: any_modal || self.pickers > 0, focused: fa.thread_focus, compact: true, locked, env, schedule: self.caps.scheduled, send: None };
                         let shown = composer::show(ui, &mut core);
                         fa.retry.extend(shown.retry);

@@ -288,8 +288,9 @@ pub const BUSY: &str = "Still saving a scheduled message…";
 impl App {
     /// Ask for the list when the team changes or something made it stale.
     pub(crate) fn sched_sync(&mut self) {
-        // a refused save comes back as soon as no other window is open
-        if self.post_dlg.is_none() && self.sched.busy.is_none() && let Some(d) = self.sched.edit.take() {
+        // a refused save comes back as soon as no other window is open, in the team it was made in
+        let here = matches!(&self.sched.edit, Some(Dlg::Edit { team, .. }) if self.team_id() == Some(team.as_str()));
+        if here && self.post_dlg.is_none() && self.sched.busy.is_none() && let Some(d) = self.sched.edit.take() {
             dialog::forget_discard(&self.ctx, "sched_edit");
             self.post_dlg = Some(PostDlg::Scheduled(d));
         }
@@ -338,7 +339,7 @@ impl App {
                     return;
                 };
                 self.status = format!("Could not change the scheduled message: {why}");
-                if let Some(Dlg::Edit { team, mut item, text, mut when, .. }) = edit {
+                if let Some(Dlg::Edit { team, mut item, mut text, mut when, .. }) = edit {
                     let mut error = why;
                     if let Some(newer) = newer {
                         let now = chrono::Local::now();
@@ -346,6 +347,9 @@ impl App {
                             when = stamp(newer.at, &now); // an untouched time follows the other device
                         }
                         error = format!("{error} It now reads: \"{}\". Save again to replace it with yours.", notify::preview(newer.shown(), 120));
+                        if text == item.message {
+                            text = newer.message.clone(); // untouched text must not put the old one back
+                        }
                         item = newer;
                     }
                     self.sched.edit = Some(Dlg::Edit { team, item, text, when, error: Some(error) });
@@ -768,7 +772,16 @@ mod tests {
         let theirs = Item::parse(&item("a", json!({"message": "theirs", "update_at": 2}))).unwrap();
         assert!(unchanged(&old, Some(old.clone())).is_ok() && unchanged(&old, None).is_err());
         let refusal = unchanged(&old, Some(theirs)).unwrap_err();
-        app.sched.edit = Some(Dlg::Edit { team: "t".into(), item: Box::new(old), text: "mine".into(), when: "2030-01-01 10:00".into(), error: None });
+        let here = app.team_id().unwrap().to_string();
+        app.sched.edit = Some(Dlg::Edit { team: "elsewhere".into(), item: Box::new(old.clone()), text: "hi".into(), when: "2030-01-01 10:00".into(), error: None });
+        app.sched.busy = Some(Default::default());
+        let newer = || Refusal { why: "changed".into(), newer: Some(Box::new(Item::parse(&item("a", json!({"message": "theirs", "update_at": 2}))).unwrap())) };
+        app.on_scheduled(Ans::Updated(Err(newer())));
+        app.sched_sync();
+        assert!(app.post_dlg.is_none(), "not in another team");
+        let Some(Dlg::Edit { text, .. }) = app.sched.edit.take() else { panic!("kept") };
+        assert_eq!(text, "theirs", "untouched text follows the newer copy, or Save again would put the old one back");
+        app.sched.edit = Some(Dlg::Edit { team: here, item: Box::new(old), text: "mine".into(), when: "2030-01-01 10:00".into(), error: None });
         app.sched.busy = Some(Default::default());
         app.on_scheduled(Ans::Updated(Err(refusal)));
         app.sched_sync();
