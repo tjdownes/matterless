@@ -15,6 +15,7 @@ use crate::api::{Client, safe_id};
 use crate::settings::pal;
 use eframe::egui::{self, RichText};
 use serde_json::{Value, json};
+use std::collections::HashSet;
 
 /// The fields of a user that can be edited: (the server's name, the label, the server's longest).
 const FIELDS: [(&str, &str, usize); 6] = [("username", "Username", 64), ("first_name", "First name", 64), ("last_name", "Last name", 64), ("nickname", "Nickname", 64), ("position", "Position", 128), ("email", "Email", 128)];
@@ -24,6 +25,7 @@ const EMAIL: usize = 5;
 const PASSWORD_MAX: usize = 72;
 /// The administrator roles a change of role replaces (every other role is kept): (role, label). `""` is a plain member.
 const ROLES: [(&str, &str); 5] = [("", "Member"), ("system_admin", "System admin"), ("system_manager", "System manager"), ("system_user_manager", "User manager"), ("system_read_only_admin", "Read-only admin")];
+const PASSWORD_ID: &str = "admin_user_password";
 const STALE: &str = "This user changed on the server after you opened them. Nothing was changed: check the details and try again.";
 const OWN: &str = "You cannot do this to your own account here. Use your profile, or ask another administrator.";
 
@@ -226,8 +228,8 @@ pub struct Actions {
     edit: Option<(Vec<String>, [String; 6])>,
     /// A change is on its way: no second one until it has been answered.
     pub busy: bool,
-    /// The server said no permission: nothing more is offered until the next sign-in.
-    refused: bool,
+    /// Users the server refused a change to (no permission): nothing more is offered for them until the next sign-in.
+    refused: HashSet<String>,
     /// (user id, how the last change ended).
     notice: Option<(String, Result<String, String>)>,
 }
@@ -235,7 +237,7 @@ pub struct Actions {
 impl Actions {
     /// The console closed: drop what was typed. `busy` and `refused` stay.
     pub fn reset(&mut self) {
-        *self = Actions { busy: self.busy, refused: self.refused, ..Default::default() };
+        *self = Actions { busy: self.busy, refused: std::mem::take(&mut self.refused), ..Default::default() };
     }
 
     /// No user is open: drop what was typed. The last answer stays.
@@ -254,8 +256,9 @@ impl Actions {
         if r.is_ok() {
             self.edit = None;
         }
-        let refused = r.as_ref().is_err_and(|e| e.starts_with("403"));
-        self.refused |= refused;
+        if r.as_ref().is_err_and(|e| e.starts_with("403")) {
+            self.refused.insert(id.clone());
+        }
         let r = r.map_err(|e| list::friendly(&e, &format!("You do not have permission to do that. ({})", cl(&json!(e), 200))));
         self.notice = Some((id, r));
     }
@@ -305,11 +308,10 @@ fn ask(server: &str, d: &Detail, act: Act) -> (Confirm, Write) {
 
 /// The buttons under a user's details. Returns the confirmation to open when one was clicked.
 pub fn section(ui: &mut egui::Ui, st: &mut Actions, access: &Access, me: &str, server: &str, d: &Detail) -> Option<(Confirm, Write)> {
-    let field = egui::Id::unique("admin_user_password");
+    let field = egui::Id::unique(PASSWORD_ID);
     if st.for_id != d.row.id {
         st.for_id.clone_from(&d.row.id);
         (st.password, st.role, st.edit) = (Secret::default(), None, None);
-        ui.data_mut(|m| m.remove::<egui::text_edit::TextEditState>(field)); // its undo history holds what was typed
     }
     ui.add_space(12.0);
     if let Some((_, r)) = st.notice.as_ref().filter(|n| n.0 == d.row.id) {
@@ -322,7 +324,7 @@ pub fn section(ui: &mut egui::Ui, st: &mut Actions, access: &Access, me: &str, s
     if st.busy {
         ui.label(RichText::new("Working…").color(pal().muted));
     }
-    let kinds = if st.refused { Vec::new() } else { allowed(access, me, d) };
+    let kinds = if st.refused.contains(&d.row.id) { Vec::new() } else { allowed(access, me, d) };
     if kinds.is_empty() {
         let why = if d.row.id == me { OWN } else { "No changes can be made to this user with your permissions, or to this kind of account." };
         ui.label(RichText::new(why).color(pal().muted));
@@ -365,11 +367,13 @@ pub fn section(ui: &mut egui::Ui, st: &mut Actions, access: &Access, me: &str, s
         ui.add_space(6.0);
         ui.horizontal(|ui| {
             let label = ui.label("Temporary password").id;
-            ui.add(egui::TextEdit::singleline(&mut st.password.0).id(field).password(true).char_limit(PASSWORD_MAX).desired_width(200.0)).labelled_by(label);
+            let out = egui::TextEdit::singleline(&mut st.password.0).id(field).password(true).char_limit(PASSWORD_MAX).desired_width(200.0).show(ui);
+            // egui's undo history would keep what was typed after Back, close or sign-out: it is emptied in every frame instead
+            out.state.clone().clear_undoer();
+            out.response.response.labelled_by(label);
             let fits = !st.password.0.is_empty() && st.password.0.len() <= PASSWORD_MAX;
             if crate::kit::secondary(ui, "Set password…", on && fits) {
                 act = Some(Act::SetPassword(std::mem::take(&mut st.password)));
-                ui.data_mut(|m| m.remove::<egui::text_edit::TextEditState>(field));
             }
         });
     }
@@ -408,7 +412,7 @@ pub fn section(ui: &mut egui::Ui, st: &mut Actions, access: &Access, me: &str, s
 
 /// May this confirmed change still be sent? Asked again at the click: permissions may have been re-read while the dialog was open.
 pub fn still_allowed(st: &Actions, access: &Access, me: &str, d: &Detail, w: &Write) -> bool {
-    !st.busy && !st.refused && d.row.id == w.id && d.stamp == w.stamp && allowed(access, me, d).contains(&w.act.kind())
+    !st.busy && !st.refused.contains(&w.id) && d.row.id == w.id && d.stamp == w.stamp && allowed(access, me, d).contains(&w.act.kind())
 }
 
 #[cfg(test)]
@@ -537,17 +541,46 @@ mod tests {
         st.reset();
         assert!(st.busy, "closing the console does not allow a second write");
         st.wrote("u1".into(), Err("403 Forbidden: nope".into()));
-        assert!(!st.busy && st.refused);
+        assert!(!st.busy && st.refused.contains("u1"));
         st.for_id = "u1".into();
         st.password.0.push_str("abc");
         st.forget();
         assert!(st.password.0.is_empty() && st.notice.is_some(), "leaving the user drops the password, not the answer");
         st.password.0.push_str("abc");
         st.reset();
-        assert!(st.refused && st.password.0.is_empty() && st.notice.is_none());
+        assert!(st.refused.contains("u1") && st.password.0.is_empty() && st.notice.is_none());
         let d = det(json!({}));
         let (_, w) = ask("s", &d, Act::SetActive(false));
         assert!(!still_allowed(&st, &admin_access(), "me", &d, &w));
+        // only that user: the next one is still offered
+        let other = det(json!({"id": "u2"}));
+        let (_, w) = ask("s", &other, Act::SetActive(false));
+        assert!(still_allowed(&st, &admin_access(), "me", &other, &w));
+    }
+
+    #[test]
+    fn egui_keeps_no_history_of_a_typed_password() {
+        let ctx = egui::Context::default();
+        let mut st = Actions::default();
+        let d = det(json!({}));
+        let id = egui::Id::unique(PASSWORD_ID);
+        let mut time = 0.0;
+        let mut frame = |st: &mut Actions, events: Vec<egui::Event>| {
+            time += 2.0; // long enough for egui to make an undo point
+            ctx.memory_mut(|m| m.request_focus(id));
+            let input = egui::RawInput { events, time: Some(time), ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| drop(section(ui, st, &admin_access(), "me", "s", &d)));
+            out.textures_delta.clear();
+        };
+        frame(&mut st, vec![]);
+        for t in ["sec", "ret"] {
+            frame(&mut st, vec![egui::Event::Text(t.into())]);
+            frame(&mut st, vec![]);
+        }
+        assert_eq!(st.password.0, "secret", "the field was typed into");
+        let state = egui::text_edit::TextEditState::load(&ctx, id).unwrap();
+        let other = (state.cursor.char_range().unwrap_or_default(), String::new());
+        assert!(!state.undoer().has_undo(&other), "nothing to undo back to");
     }
 
     #[test]
