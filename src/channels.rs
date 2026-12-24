@@ -451,13 +451,14 @@ impl App {
     /// The lines of the "+" menu; chosen ones are left in `acts`.
     pub fn plus_menu(&self, ui: &mut egui::Ui, header: bool, acts: &mut crate::categories::SideActs) {
         ui.set_min_width(240.0);
+        crate::kit::menu(ui);
         for (i, it) in plus_items(header, self.cats.active()).into_iter().enumerate() {
             if header && i == 3 {
-                ui.separator();
+                crate::kit::menu_separator(ui);
             }
             let mut b = egui::Button::new(it.label());
             if let Some(k) = it.shortcut() {
-                b = b.shortcut_text(RichText::new(k).color(ui.visuals().weak_text_color()));
+                b = b.shortcut_text(crate::kit::caption(&k));
             }
             let r = ui.add(b);
             if r.clicked() {

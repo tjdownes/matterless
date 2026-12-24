@@ -526,13 +526,7 @@ impl Player {
         if self.meta && self.tex.is_none() && !matches!(self.state, State::Failed(_)) {
             say("Loading video…", pal().faint);
         }
-        // the close button, top right of the picture
-        let close = egui::Rect::from_center_size(rect.right_top() + vec2(-20.0, 20.0), vec2(28.0, 28.0));
-        let r = ui.interact(close, ui.make_persistent_id("player-close"), Sense::click()).on_hover_text("Close (Esc)");
-        ui.painter().circle_filled(close.center(), 13.0, Color32::from_black_alpha(if r.hovered() { 210 } else { 140 }));
-        icon_close(ui.painter(), close.center(), Color32::WHITE);
-        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Close"));
-        if r.clicked() {
+        if crate::kit::media_close(ui, rect.right_top() + vec2(-20.0, 20.0)).clicked() {
             self.close_clicked = true;
         }
         ui.add_space(8.0);
@@ -734,12 +728,6 @@ fn icon_exit_fullscreen(p: &egui::Painter, c: egui::Pos2, ink: Color32) {
     corner(p, c + vec2(2.0, -1.0), 1.0, -1.0, ink);
     corner(p, c + vec2(-2.0, 1.0), -1.0, 1.0, ink);
     corner(p, c + vec2(2.0, 1.0), 1.0, 1.0, ink);
-}
-
-fn icon_close(p: &egui::Painter, c: egui::Pos2, ink: Color32) {
-    let s = Stroke::new(1.8, ink);
-    p.line_segment([c + vec2(-5.0, -5.0), c + vec2(5.0, 5.0)], s);
-    p.line_segment([c + vec2(-5.0, 5.0), c + vec2(5.0, -5.0)], s);
 }
 
 #[cfg(test)]

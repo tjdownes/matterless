@@ -219,7 +219,7 @@ Web list from the product docs, not tested. matterless's list is in `docs/help.m
 | Names for buttons, rows, avatars (screen reader tree) | have | | | | spec 055; `src/a11y.rs` |
 | New message and "Connection lost" announced | have | | | | spec 055; help.md "Accessibility" |
 | Verified with VoiceOver and other readers | partial | | | P2 | written for AccessKit, not tried with a reader; `mtl-0w0` |
-| Keyboard-only use: Tab order, Esc closes, menus | have | | | | spec 055, i6wm dialog kit `mtl-i6wm.4` for checks |
+| Keyboard-only use: Tab order, Esc closes, menus | have | | | | spec 055, i6wm dialog kit (menus and viewer close buttons: `mtl-i6wm.1`, `.2`), `mtl-i6wm.4` for checks |
 | Focus returns to the box after a window closes | missing | | | P3 | `mtl-x2n` |
 | Contrast AA in both themes (tested) | have | | | | spec 055; help.md |
 | Text size (four steps) | have | | | | spec 055 |
@@ -258,7 +258,7 @@ Web list from the product docs, not tested. matterless's list is in `docs/help.m
 
 | Feature | Status | Endpoint(s) | Perm | Phase | Evidence / Bead |
 |---|---|---|---|---|---|
-| Picture viewer (larger view, Save) | have | | | | spec 010, 054 |
+| Picture viewer (larger view, Save) | have | | | | spec 010, 054; close button `mtl-i6wm.2` |
 | Next and previous picture in a post | have | `GET /files/{f}/preview` | | | help.md "Attachments and pictures"; `src/preview.rs` |
 | PDF, text, code and audio preview inside the app | partial | `GET /files/{f}` | | P3 | text and code built (`src/preview.rs`); PDF and audio `mtl-d0td` |
 | Copy public link | have | `GET /files/{f}/link` | | | help.md "Saving and opening files"; server setting `EnablePublicLink` |

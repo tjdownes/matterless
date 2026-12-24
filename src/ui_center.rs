@@ -201,16 +201,18 @@ impl App {
                         let id = ui.make_persistent_id("chead_more");
                         let r = icons::toggle(ui, Icon::More, "More actions", "More actions", egui::Popup::is_id_open(ui.ctx(), id.with("p")), egui::Role::Button);
                         egui::Popup::menu(&r).id(id.with("p")).show(|ui| {
+                            crate::kit::menu(ui);
                             for item in hidden {
                                 if ui.button(item.menu).on_hover_text(item.tip).clicked() {
                                     picked = Some(item.code);
                                 }
                             }
                             if !hidden.is_empty() && !extra.is_empty() {
-                                ui.separator();
+                                crate::kit::menu_separator(ui);
                             }
                             for (label, code) in &extra {
-                                if ui.button(*label).clicked() {
+                                // the two extras leave or archive the channel
+                                if crate::kit::menu_danger(ui, label) {
                                     picked = Some(*code);
                                 }
                             }
