@@ -94,9 +94,13 @@ fn edition_lines(license: &Value, server: Result<&Value, String>, ping: Result<&
         _ => "Unlicensed".into(),
     };
     let mut l: Lines = vec![("Edition", edition)];
+    let version = |s: &Value| text(&s["Version"]).unwrap_or_else(|| NA.into());
     match &server {
-        Ok(s) => l.extend([("Server version", "Version"), ("Build number", "BuildNumber"), ("Build date", "BuildDate"), ("Build hash", "BuildHash")].into_iter().filter_map(|(label, k)| Some((label, text(&s[k])?)))),
+        Ok(s) => l.push(("Server version", version(s))),
         Err(why) => l.push(("Server version", format!("{NA} ({why})"))),
+    }
+    if let Ok(s) = &server {
+        l.extend([("Build number", "BuildNumber"), ("Build date", "BuildDate"), ("Build hash", "BuildHash")].into_iter().filter_map(|(label, k)| Some((label, text(&s[k])?))));
     }
     l.push(("Server health", match ping {
         Ok(p) => text(&p["status"]).unwrap_or_else(|| NA.into()),
@@ -114,27 +118,37 @@ fn edition_lines(license: &Value, server: Result<&Value, String>, ping: Result<&
     l
 }
 
+/// A 2xx answer that is not JSON (cut off, a proxy's page) arrives as null: an error, not "unlicensed".
+fn licensed_answer(v: Value) -> Result<Value, String> {
+    if v["IsLicensed"].is_string() { Ok(v) } else { Err("unexpected answer".into()) }
+}
+
+/// The team picker's list; an answer without a list is an error, not "no teams".
+fn team_choices(v: &Value) -> Result<Ans, String> {
+    if !v.is_array() && !v["teams"].is_array() {
+        return Err("unexpected answer".into());
+    }
+    let (rows, more) = page_of(v, "teams", 0, TEAMS_MAX, teams::row);
+    let teams = rows.into_iter().map(|r| {
+        let name = title(&r.display_name, &r.name).to_string();
+        (r.id, if r.archived { format!("{name} (archived)") } else { name })
+    });
+    Ok(Ans::Teams(teams.collect(), more))
+}
+
 /// Runs on a worker thread.
 pub fn fetch(c: &Client, req: Req) -> Result<Ans, String> {
     let get = |path: &str| c.get_value(path).map_err(|e| friendly(&e.to_string(), FORBIDDEN));
     let best = |path: &str| c.get_value(path).map_err(|e| reason(&e.to_string()));
     Ok(Ans::Lines(match req {
         Req::Edition => {
-            let license = get("/license/client?format=old")?;
+            let license = licensed_answer(get("/license/client?format=old")?)?;
             let (server, ping) = (best("/config/client?format=old"), best("/system/ping"));
             edition_lines(&license, server.as_ref().map_err(Clone::clone), ping.as_ref().map_err(Clone::clone))
         }
         Req::Site => site_lines(&get("/analytics/old?name=standard")?),
         Req::Advanced => advanced_lines(&get("/analytics/old?name=extra_counts")?),
-        Req::Teams => {
-            let v = get(&format!("/teams?page=0&per_page={TEAMS_MAX}&include_total_count=true"))?;
-            let (rows, more) = page_of(&v, "teams", 0, TEAMS_MAX, teams::row);
-            let teams = rows.into_iter().map(|r| {
-                let name = title(&r.display_name, &r.name).to_string();
-                (r.id, if r.archived { format!("{name} (archived)") } else { name })
-            });
-            return Ok(Ans::Teams(teams.collect(), more));
-        }
+        Req::Teams => return team_choices(&get(&format!("/teams?page=0&per_page={TEAMS_MAX}&include_total_count=true"))?),
         Req::Team(id) => {
             let id = safe_id(&id).map_err(|e| e.to_string())?;
             let rows = get(&format!("/analytics/old?name=standard&team_id={id}"))?;
@@ -202,19 +216,35 @@ impl StatsState {
         }
     }
 
-    /// Fixture values for the screenshot harness (demo mode sends no requests).
+    /// Fixture values for the screenshot harness.
     pub fn demo(&mut self) {
-        let n = |v: &[(&str, u64)]| Value::Array(v.iter().map(|(k, v)| serde_json::json!({"name": k, "value": v})).collect());
-        let done = |lines: Lines| Slot { seq: u64::MAX, data: Some(Ok(lines)) };
-        let license = serde_json::json!({"IsLicensed": "true", "SkuName": "Mattermost Entry", "Company": "Demo Company", "Users": "250"});
-        let server = serde_json::json!({"Version": "11.0.0", "BuildNumber": "11.0.0", "BuildEnterpriseReady": "true"});
-        self.edition = done(edition_lines(&license, Ok(&server), Ok(&serde_json::json!({"status": "OK"}))));
-        let rows = n(&[("unique_user_count", 42), ("inactive_user_count", 3), ("team_count", 4), ("channel_open_count", 31), ("channel_private_count", 12), ("post_count", 18_204), ("daily_active_users", 27), ("monthly_active_users", 40), ("total_websocket_connections", 51), ("total_master_db_connections", 9), ("total_read_db_connections", 0)]);
-        self.site = done(site_lines(&rows));
-        self.teams = Slot { seq: u64::MAX, data: Some(Ok((vec![("t0".into(), "Engineering".into()), ("t1".into(), "Design".into())], false))) };
+        let done = |req| match demo_answer(&req) {
+            Ans::Lines(l) => Slot { seq: u64::MAX, data: Some(Ok(l)) },
+            Ans::Teams(..) => Slot::default(),
+        };
+        (self.edition, self.site, self.team) = (done(Req::Edition), done(Req::Site), done(Req::Team("t0".into())));
+        if let Ans::Teams(t, more) = demo_answer(&Req::Teams) {
+            self.teams = Slot { seq: u64::MAX, data: Some(Ok((t, more))) };
+        }
         self.pick = "t0".into();
-        self.team = done(team_lines(&rows, Ok(&serde_json::json!({"total_member_count": 19, "active_member_count": 17}))));
     }
+}
+
+/// What demo mode (which sends no requests) answers to a request.
+pub fn demo_answer(req: &Req) -> Ans {
+    let n = |v: &[(&str, u64)]| Value::Array(v.iter().map(|(k, v)| serde_json::json!({"name": k, "value": v})).collect());
+    let rows = n(&[("unique_user_count", 42), ("inactive_user_count", 3), ("team_count", 4), ("channel_open_count", 31), ("channel_private_count", 12), ("post_count", 18_204), ("daily_active_users", 27), ("monthly_active_users", 40), ("total_websocket_connections", 51), ("total_master_db_connections", 9), ("total_read_db_connections", 0)]);
+    Ans::Lines(match req {
+        Req::Edition => {
+            let license = serde_json::json!({"IsLicensed": "true", "SkuName": "Mattermost Entry", "Company": "Demo Company", "Users": "250"});
+            let server = serde_json::json!({"Version": "11.0.0", "BuildNumber": "11.0.0", "BuildEnterpriseReady": "true"});
+            edition_lines(&license, Ok(&server), Ok(&serde_json::json!({"status": "OK"})))
+        }
+        Req::Site => site_lines(&rows),
+        Req::Advanced => advanced_lines(&n(&[("session_count", 63), ("command_count", 5), ("incoming_webhook_count", 3), ("outgoing_webhook_count", 1), ("total_file_count", 812), ("total_file_size", 734_003_200)])),
+        Req::Teams => return Ans::Teams(vec![("t0".into(), "Engineering".into()), ("t1".into(), "Design".into())], false),
+        Req::Team(_) => team_lines(&rows, Ok(&serde_json::json!({"total_member_count": 19, "active_member_count": 17}))),
+    })
 }
 
 fn head(ui: &mut egui::Ui, title: &str) {
@@ -324,6 +354,13 @@ mod tests {
         let l = edition_lines(&json!({"IsLicensed": "true", "SkuShortName": "entry", "Email": "a@b.c", "Id": "secretid", "ExpiresAt": "junk"}), Err("x".into()), Err("x".into()));
         assert_eq!((get(&l, "Edition"), get(&l, "Expires")), (Some("entry"), None));
         assert!(!format!("{l:?}").contains("a@b.c") && !format!("{l:?}").contains("secretid"));
+    }
+
+    #[test]
+    fn a_null_answer_is_an_error_and_a_missing_version_is_said() {
+        assert!(licensed_answer(Value::Null).is_err() && licensed_answer(json!({"IsLicensed": "false"})).is_ok());
+        assert!(team_choices(&Value::Null).is_err() && team_choices(&json!({"teams": []})).is_ok());
+        assert_eq!(get(&edition_lines(&json!({"IsLicensed": "false"}), Ok(&Value::Null), Err("x".into())), "Server version"), Some(NA));
     }
 
     #[test]

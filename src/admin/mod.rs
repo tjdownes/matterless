@@ -236,6 +236,11 @@ impl App {
         });
         self.admin.open = if close { None } else { pages::find(at).map(|p| p.id) };
         if let Some(cmd) = ask {
+            if self.demo.is_some()
+                && let Cmd::AdminStats { seq, req, .. } = &cmd
+            {
+                self.admin.stats.apply(*seq, Ok(stats::demo_answer(req))); // demo mode sends nothing: answered here
+            }
             self.cmd(cmd);
         }
         if close {

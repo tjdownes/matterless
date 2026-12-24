@@ -1,7 +1,7 @@
 # Feature Specification: Admin console (administer the server from matterless)
 
 **Feature Branch**: `docs/admin-plan` (planning only), then `feat/admin-*` per bead
-**Epic bead**: `mtl-b37` (children `mtl-b37.1` to `mtl-b37.22`); non-admin gaps are separate beads (listed at the end)
+**Epic bead**: `mtl-b37` (children `mtl-b37.1` to `mtl-b37.24`); non-admin gaps are separate beads (listed at the end)
 **Status**: Plan. The console shell (mtl-b37.1: window, left menu, permission gating, confirm dialog) is built; the read-only Edition, Statistics, Users, Teams and Channels pages are built; nothing changes the server. Companion: `parity-matrix.md` (every feature found, with endpoints).
 
 ## Background
@@ -136,6 +136,8 @@ Order is enforced with `bd dep`. Each bead is sized for one subagent session.
 | 3 | mtl-b37.20 (C5) | Custom emoji management | A1 |
 | 3 | mtl-b37.21 (C6) | Plugin management (enable/disable/remove) | A1 |
 | 3 | mtl-b37.22 (C7) | Server Logs, user report export | A1 |
+| 3 | mtl-b37.23 | Workspace Optimization checks | A9 |
+| 3 | mtl-b37.24 | Statistics charts, team recent and new user lists | A2 |
 | non-admin | mtl-9zd | Scheduled messages | none |
 | non-admin | mtl-7c6 | Channel management gaps: rename, convert, GM convert, unarchive, channel roles | none |
 | non-admin | mtl-wbm | Team settings, Invite people, Manage members | none |

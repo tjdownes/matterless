@@ -99,8 +99,9 @@ pub(crate) enum Cmd {
     History { seq: u64, post: String },
     /// A read of the Admin console's Users page (sign-in number, request number, what to read).
     AdminUsers { epoch: u64, seq: u64, req: admin::UsersReq },
-    /// A read of the Admin console's Teams page (the same numbers).
+    /// A read of the Admin console's Edition or Statistics pages (the same numbers).
     AdminStats { epoch: u64, seq: u64, req: admin::StatsReq },
+    /// A read of the Admin console's Teams page (the same numbers).
     AdminTeams { epoch: u64, seq: u64, req: admin::TeamsReq },
     /// A read of the Admin console's Channels page (the same numbers).
     AdminChannels { epoch: u64, seq: u64, req: admin::ChannelsReq },
