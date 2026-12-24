@@ -114,6 +114,8 @@ pub(crate) enum Cmd {
     AdminSpaceWrite { epoch: u64, write: Box<admin::SpaceWrite> },
     /// A read or a confirmed change of the Admin console's webhook and slash command pages.
     AdminHooks { epoch: u64, seq: u64, req: admin::HooksReq },
+    /// A read or a confirmed change of bot accounts, or of a new user or everyone's sessions.
+    AdminAccounts { epoch: u64, seq: u64, req: admin::AccountsReq },
     /// Favorite or unfavorite a channel (my id, channel id, on).
     Favorite { me: String, id: String, on: bool },
     /// Mute or unmute a channel (channel id, on).
@@ -300,6 +302,7 @@ pub(crate) enum Evt {
     AdminMembers { epoch: u64, seq: u64, result: Result<admin::MembersAns, String> },
     AdminSpaceWrote { epoch: u64, space: admin::Space, id: String, result: Result<String, String>, fresh: Option<admin::SpaceFresh> },
     AdminHooks { epoch: u64, seq: u64, result: Result<admin::HooksAns, String> },
+    AdminAccounts { epoch: u64, seq: u64, result: Result<admin::AccountsAns, String> },
     Teams(Vec<Team>),
     TeamUnread(HashMap<String, (i64, i64)>),
     TeamsNow(Vec<Team>, Option<String>),

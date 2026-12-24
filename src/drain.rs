@@ -75,6 +75,7 @@ impl App {
                 Evt::AdminMembers { epoch, seq, result } => self.on_admin_members(epoch, seq, result),
                 Evt::AdminSpaceWrote { epoch, space, id, result, fresh } => self.on_admin_space_wrote(epoch, space, id, result, fresh),
                 Evt::AdminHooks { epoch, seq, result } => self.on_admin_hooks(epoch, seq, result),
+                Evt::AdminAccounts { epoch, seq, result } => self.on_admin_accounts(epoch, seq, result),
                 Evt::Teams(t) => self.on_teams(t),
                 Evt::Channels(team, c) if self.team_id() == Some(team.as_str()) => self.on_channels(c),
                 Evt::CommandList(team, list) => self.on_command_list(team, list),
