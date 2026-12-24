@@ -1411,7 +1411,8 @@ mod tests {
             let ctx = egui::Context::default();
             let mut app = App::new(ctx.clone(), Default::default(), Some(crate::demo::Run::for_scene("main")));
             let send = |app: &mut App, ctx: &egui::Context, events| {
-                let input = egui::RawInput { events, screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(1280.0, 800.0))), ..Default::default() };
+                let time = Some(ctx.input(|i| i.time)); // `run` has a real clock: egui panics if it goes back
+                let input = egui::RawInput { events, time, screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(1280.0, 800.0))), ..Default::default() };
                 ctx.run_ui(input, |ui| app.main_ui(ui)).textures_delta.clear();
             };
             run(&mut app, &ctx, 1280.0, 3);
