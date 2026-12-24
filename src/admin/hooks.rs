@@ -19,7 +19,7 @@ const LONG: usize = 1024;
 pub const FORBIDDEN: &str = "The server refused: your account may not manage this kind of integration in this team.";
 const STALE: &str = "It changed on the server after you opened it. Nothing was changed: open it again and retry.";
 
-#[derive(Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum Kind {
     #[default]
     Incoming,
@@ -142,19 +142,22 @@ pub fn row(kind: Kind, v: &Value) -> Option<Row> {
 /// The one open object. `raw` holds its token.
 pub struct Detail {
     pub kind: Kind,
-    pub team: String,
     pub row: Row,
     /// `update_at` as shown: a write is refused when the server's differs.
     pub stamp: i64,
-    /// The channel's web name, empty when it has none or it cannot be read.
-    pub channel: String,
+    /// It has a channel whose name could not be read (not the same as having none).
+    pub channel_unread: bool,
+    /// The fields as the form holds them: cleaned text, flags as "true"/"false" (computed once, not per frame).
+    pub values: Vec<String>,
     raw: Value,
 }
 
 impl Detail {
     pub fn new(kind: Kind, raw: Value, channel: String) -> Option<Detail> {
         let row = row(kind, &raw)?;
-        Some(Detail { kind, team: cl(&raw["team_id"], 40), row, stamp: ms(&raw["update_at"]), channel, raw })
+        let channel_unread = channel.is_empty() && raw["channel_id"].as_str().is_some_and(|c| !c.is_empty());
+        let values = values(kind, &raw, &channel);
+        Some(Detail { kind, row, stamp: ms(&raw["update_at"]), channel_unread, values, raw })
     }
 
     /// The webhook URL (incoming) or the token. Empty when the server sent none.
@@ -164,27 +167,25 @@ impl Detail {
             _ => self.raw["token"].as_str().filter(|t| safe_id(t).is_ok()).unwrap_or("").to_string(),
         }
     }
+}
 
-    /// The fields as the form holds them: cleaned text, flags as "true"/"false".
-    pub fn values(&self) -> Vec<String> {
-        self.kind
-            .fields()
-            .iter()
-            .map(|f| {
-                let v = &self.raw[f.key];
-                match f.input {
-                    Input::Channel => self.channel.clone(),
-                    Input::Lines => lines_of(v, f.max),
-                    Input::Flag => (v.as_bool() == Some(true)).to_string(),
-                    Input::Choice(c) => {
-                        let now = v.as_i64().map_or_else(|| cl(v, 128), |n| n.to_string());
-                        if now.is_empty() { c[0].0.to_string() } else { now }
-                    }
-                    Input::Line => cl(v, f.max),
+fn values(kind: Kind, raw: &Value, channel: &str) -> Vec<String> {
+    kind.fields()
+        .iter()
+        .map(|f| {
+            let v = &raw[f.key];
+            match f.input {
+                Input::Channel => channel.to_string(),
+                Input::Lines => lines_of(v, f.max),
+                Input::Flag => (v.as_bool() == Some(true)).to_string(),
+                Input::Choice(c) => {
+                    let now = v.as_i64().map_or_else(|| cl(v, 128), |n| n.to_string());
+                    if now.is_empty() { c[0].0.to_string() } else { now }
                 }
-            })
-            .collect()
-    }
+                Input::Line => cl(v, f.max),
+            }
+        })
+        .collect()
 }
 
 fn lines_of(v: &Value, max: usize) -> String {
@@ -264,9 +265,10 @@ pub enum Ans {
     Teams(Vec<(String, String)>),
     List { rows: Vec<Row>, more: bool },
     Detail(Box<Detail>),
-    /// A change the server accepted: what was done, to which id (empty for a create), and the object as read back (none after a delete, or if
-    /// the read failed).
-    Wrote { done: &'static str, id: String, detail: Option<Box<Detail>> },
+    /// A change the server accepted: what was done and the object as read back (none after a delete, or if the read failed).
+    Wrote { done: &'static str, detail: Option<Box<Detail>> },
+    /// The change was sent but no usable answer came back: it may or may not have been made.
+    Unsure(String),
 }
 
 fn list_path(q: &Query) -> Result<String, String> {
@@ -327,18 +329,32 @@ fn fresh(c: &Client, kind: Kind, id: &str, stamp: i64) -> Result<Value, String> 
     if v["id"].as_str() != Some(id) || ms(&v["update_at"]) != stamp { Err(STALE.into()) } else { Ok(v) }
 }
 
+/// No answer from the server (or a gateway that gave up waiting for it): the request may have been carried out all the same.
+fn no_answer(e: &(dyn std::error::Error + 'static)) -> bool {
+    e.is::<ureq::Error>() || ["502", "504"].iter().any(|s| e.to_string().starts_with(s))
+}
+
 /// Each change is sent at most once.
 fn write(c: &Client, w: Write) -> Result<Ans, String> {
     let e = |x: Box<dyn std::error::Error>| x.to_string();
-    let send = |method: &str, path: &str, body: Option<Value>| c.raw(method, path, body).map_err(e);
+    // `Err(Ok(..))`: sent, outcome unknown. `Err(Err(..))`: the server refused.
+    let send = |method: &str, path: &str, body: Option<Value>| c.raw(method, path, body).map_err(|x| if no_answer(x.as_ref()) { Ok(Ans::Unsure(x.to_string())) } else { Err(x.to_string()) });
+    macro_rules! sent {
+        ($r:expr) => {
+            match $r {
+                Ok(v) => v,
+                Err(end) => return end,
+            }
+        };
+    }
     let (kind, id, done) = match w {
         Write::Create { kind, team, values } => {
             let team = safe_id(&team).map_err(e)?.to_string();
             let mut body = json!({"team_id": team});
             overlay(kind, &mut body, &values, channel_id(c, &team, &values)?);
-            let made = send("POST", kind.path(), Some(body))?;
+            let made = sent!(send("POST", kind.path(), Some(body)));
             let detail = made["id"].as_str().and_then(|i| read(c, kind, i).ok());
-            return Ok(Ans::Wrote { done: "Created.", id: String::new(), detail });
+            return Ok(Ans::Wrote { done: "Created.", detail });
         }
         Write::Update { kind, id, stamp, values } => {
             safe_id(&id).map_err(e)?;
@@ -346,15 +362,15 @@ fn write(c: &Client, w: Write) -> Result<Ans, String> {
             let mut body = fresh(c, kind, &id, stamp)?;
             let channel = channel_id(c, body["team_id"].as_str().unwrap_or(""), &values)?;
             overlay(kind, &mut body, &values, channel);
-            send("PUT", &format!("{}/{id}", kind.path()), Some(body))?;
+            sent!(send("PUT", &format!("{}/{id}", kind.path()), Some(body)));
             (kind, id, "Saved.")
         }
         Write::Regenerate { kind, id, stamp } => {
             safe_id(&id).map_err(e)?;
             fresh(c, kind, &id, stamp)?;
             match kind {
-                Kind::Outgoing => send("POST", &format!("/hooks/outgoing/{id}/regen_token"), None)?,
-                Kind::Command => send("PUT", &format!("/commands/{id}/regen_token"), None)?,
+                Kind::Outgoing => sent!(send("POST", &format!("/hooks/outgoing/{id}/regen_token"), None)),
+                Kind::Command => sent!(send("PUT", &format!("/commands/{id}/regen_token"), None)),
                 Kind::Incoming => return Err("An incoming webhook has no token to regenerate.".into()),
             };
             (kind, id, "Token regenerated. The old one no longer works.")
@@ -362,12 +378,12 @@ fn write(c: &Client, w: Write) -> Result<Ans, String> {
         Write::Delete { kind, id, stamp } => {
             safe_id(&id).map_err(e)?;
             fresh(c, kind, &id, stamp)?;
-            send("DELETE", &format!("{}/{id}", kind.path()), None)?;
-            return Ok(Ans::Wrote { done: "Deleted.", id, detail: None });
+            sent!(send("DELETE", &format!("{}/{id}", kind.path()), None));
+            return Ok(Ans::Wrote { done: "Deleted.", detail: None });
         }
     };
     let detail = read(c, kind, &id).ok();
-    Ok(Ans::Wrote { done, id, detail })
+    Ok(Ans::Wrote { done, detail })
 }
 
 /// Runs on a worker thread.
@@ -454,7 +470,7 @@ mod tests {
         for kind in [Kind::Incoming, Kind::Outgoing, Kind::Command] {
             assert!(!complete(kind, &blank(kind)));
             let d = Detail::new(kind, json!({"id": "a"}), String::new()).unwrap();
-            assert_eq!(d.values(), blank(kind), "an empty object reads as an empty form");
+            assert_eq!(d.values, blank(kind), "an empty object reads as an empty form");
         }
         let mut v = blank(Kind::Outgoing);
         v[6] = "https://x".into();
@@ -462,6 +478,23 @@ mod tests {
         v[4] = "go".into();
         assert!(complete(Kind::Outgoing, &v));
         assert_eq!(typed(Input::Lines, "trigger_words", "\n "), json!([]));
+    }
+
+    #[test]
+    fn only_a_missing_answer_leaves_the_outcome_unknown() {
+        let lost: Box<dyn std::error::Error> = Box::new(ureq::Error::ConnectionFailed);
+        assert!(no_answer(lost.as_ref()));
+        for (said, unknown) in [("504 Gateway Timeout: x", true), ("502 Bad Gateway: x", true), ("400 Bad Request: x", false), ("403 Forbidden: x", false), ("500 Internal Server Error: x", false)] {
+            let e: Box<dyn std::error::Error> = said.into();
+            assert_eq!(no_answer(e.as_ref()), unknown, "{said}");
+        }
+    }
+
+    #[test]
+    fn an_unreadable_channel_is_not_the_same_as_none() {
+        let d = |v: Value| Detail::new(Kind::Incoming, v, String::new()).unwrap();
+        assert!(d(json!({"id": "a", "channel_id": "c1"})).channel_unread);
+        assert!(!d(json!({"id": "a", "channel_id": ""})).channel_unread);
     }
 
     #[test]

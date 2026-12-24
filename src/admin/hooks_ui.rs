@@ -8,6 +8,7 @@ use super::hooks::{Ans, Detail, FORBIDDEN, Input, Kind, Query, Req, Row, Write, 
 use super::list::{self, Ask, Item, Line, Pager, dash, friendly, table};
 use crate::settings::pal;
 use eframe::egui::{self, RichText};
+use std::collections::HashSet;
 
 const MASK: &str = "••••••••••••";
 /// Write requests are numbered apart from the pager's reads.
@@ -35,7 +36,7 @@ struct Form {
 
 impl Form {
     fn new(d: Option<&Detail>, kind: Kind) -> Form {
-        let was = d.map_or_else(|| blank(kind), Detail::values);
+        let was = d.map_or_else(|| blank(kind), |d| d.values.clone());
         Form { edit: d.map(|d| (d.row.id.clone(), d.stamp)), values: was.clone(), was }
     }
 
@@ -44,6 +45,30 @@ impl Form {
         let changed = |i: usize| self.edit.is_none() || self.values[i].trim() != self.was[i].trim();
         kind.fields().iter().enumerate().filter(|(i, _)| changed(*i)).map(|(i, f)| (f.key, self.values[i].clone())).collect()
     }
+
+    /// May be sent: a new object needs its required fields; an edit only must not empty one it changes (a field that could not be read, such as
+    /// a private channel's name, stays as it is when left empty).
+    fn ready(&self, kind: Kind) -> bool {
+        match self.edit {
+            None => complete(kind, &self.values),
+            Some(_) => {
+                let changes = self.changes(kind);
+                !changes.is_empty() && changes.iter().all(|(k, v)| !v.trim().is_empty() || !kind.fields().iter().any(|f| f.key == *k && f.required))
+            }
+        }
+    }
+}
+
+/// The change on its way.
+#[derive(Clone)]
+struct Sent {
+    seq: u64,
+    kind: Kind,
+    team: String,
+    /// Empty for a create.
+    id: String,
+    /// "incoming webhook Name", for the notice: another entry may be open when the answer comes.
+    what: String,
 }
 
 #[derive(Default)]
@@ -55,12 +80,13 @@ pub struct State {
     team: String,
     pager: Pager<Query, Row, Detail>,
     form: Option<Form>,
-    confirm: Option<(Confirm, Write)>,
+    /// The open question, the change it would send, and the entry's name.
+    confirm: Option<(Confirm, Write, String)>,
     /// The change on its way: no second one until it is answered.
-    writing: Option<u64>,
+    writing: Option<Sent>,
     writes: u64,
-    /// The server refused a change (no permission): read-only until the next sign-in.
-    refused: bool,
+    /// Where the server refused a change (no permission): that team's page of that kind is read-only until the next sign-in.
+    refused: HashSet<(Kind, String)>,
     notice: Option<Result<String, String>>,
     /// The open secret is shown in clear.
     reveal: bool,
@@ -71,7 +97,14 @@ impl State {
     pub fn reset(&mut self) {
         let mut pager = std::mem::take(&mut self.pager);
         pager.reset();
-        *self = State { pager, writing: self.writing, writes: self.writes, refused: self.refused, ..Default::default() };
+        *self = State { pager, writing: self.writing.take(), writes: self.writes, refused: std::mem::take(&mut self.refused), ..Default::default() };
+    }
+
+    /// The console shows page `id`: leaving these pages drops what they held, so that nothing (a revealed secret least of all) is there on return.
+    pub fn shown_page(&mut self, id: &str) {
+        if Kind::from_page(id).is_none() && self.teams_asked {
+            self.reset();
+        }
     }
 
     fn leave_item(&mut self) {
@@ -88,30 +121,45 @@ impl State {
 
     /// An answer from the worker. True when the server refused a change, so that my permissions are read again.
     pub fn apply(&mut self, seq: u64, r: Result<Ans, String>) -> bool {
-        if self.writing == Some(seq) {
-            self.writing = None;
-            return self.wrote(r);
+        if let Some(sent) = self.writing.take_if(|s| s.seq == seq) {
+            return self.wrote(sent, r);
         }
         match r {
             Ok(Ans::Teams(t)) => self.teams = Some(Ok(t)),
             Ok(Ans::List { rows, more }) => self.pager.listed(seq, rows, more, false),
             Ok(Ans::Detail(d)) => self.pager.found(seq, &d.row.id.clone(), Ok(*d)),
-            Ok(Ans::Wrote { .. }) => {}
+            Ok(Ans::Wrote { .. } | Ans::Unsure(_)) => {}
             Err(e) if seq == 0 => self.teams = Some(Err(e)),
             Err(e) => self.pager.failed(seq, e),
         }
         false
     }
 
-    fn wrote(&mut self, r: Result<Ans, String>) -> bool {
+    /// The answer to `sent`. It only touches the entry it belongs to: another may be open by now.
+    fn wrote(&mut self, sent: Sent, r: Result<Ans, String>) -> bool {
+        let here = sent.kind == self.kind && sent.team == self.team;
+        let what = sent.what;
+        // a create belongs to the list; anything else to the entry with its id
+        let its_own = here && self.pager.open.as_ref().map_or(sent.id.is_empty(), |o| o.id == sent.id);
         match r {
-            Ok(Ans::Wrote { done, id, detail }) => {
-                (self.form, self.reveal) = (None, false);
-                self.notice = Some(Ok(done.to_string()));
-                match detail.filter(|d| d.kind == self.kind && d.team == self.team) {
-                    Some(d) => (self.pager.open, self.pager.detail) = (Some(d.row.clone()), Some(Ok(*d))),
-                    None if self.pager.open.as_ref().is_some_and(|o| o.id == id) => (self.pager.open, self.pager.detail) = (None, None),
-                    None => {}
+            Ok(Ans::Wrote { done, detail }) => {
+                self.notice = Some(Ok(format!("{done} ({what})")));
+                if its_own {
+                    (self.form, self.reveal) = (None, false);
+                    match detail {
+                        Some(d) => (self.pager.open, self.pager.detail) = (Some(d.row.clone()), Some(Ok(*d))),
+                        None => (self.pager.open, self.pager.detail) = (None, None),
+                    }
+                }
+                self.pager.restart_list();
+                false
+            }
+            Ok(Ans::Unsure(e)) => {
+                self.notice = Some(Err(format!("No answer from the server ({e}): the change to {what} may have been made. Check the list before trying again.")));
+                if its_own {
+                    // the form and the open entry may be out of date: back to the list, read again
+                    (self.form, self.reveal) = (None, false);
+                    (self.pager.open, self.pager.detail) = (None, None);
                 }
                 self.pager.restart_list();
                 false
@@ -119,8 +167,10 @@ impl State {
             Ok(_) => false,
             Err(e) => {
                 let refused = e.starts_with("403");
-                self.refused |= refused;
-                self.notice = Some(Err(friendly(&e, FORBIDDEN)));
+                if refused {
+                    self.refused.insert((sent.kind, sent.team));
+                }
+                self.notice = Some(Err(format!("{what}: {}", friendly(&e, FORBIDDEN))));
                 refused
             }
         }
@@ -128,19 +178,29 @@ impl State {
 
     /// The confirmation, over the console window. Returns the request once confirmed; `may` is asked again at the click.
     pub fn show_confirm(&mut self, ui: &mut egui::Ui, may: bool) -> Option<(u64, Req)> {
-        let (mut c, w) = self.confirm.take()?;
+        let (mut c, w, name) = self.confirm.take()?;
         match c.show(ui) {
-            Answer::Pending => self.confirm = Some((c, w)),
+            Answer::Pending => self.confirm = Some((c, w, name)),
             Answer::Cancelled => {}
-            Answer::Confirmed if !may || self.refused || self.writing.is_some() => self.notice = Some(Err("Nothing was changed: your permissions changed, or another change is still on its way.".into())),
-            Answer::Confirmed => {
-                self.writes += 1;
-                let seq = WRITES + self.writes;
-                (self.writing, self.notice) = (Some(seq), None);
-                return Some((seq, Req::Write(Box::new(w))));
-            }
+            Answer::Confirmed if !may || self.read_only() || self.writing.is_some() => self.notice = Some(Err("Nothing was changed: your permissions changed, or another change is still on its way.".into())),
+            Answer::Confirmed => return Some(self.send(w, &name)),
         }
         None
+    }
+
+    fn send(&mut self, w: Write, name: &str) -> (u64, Req) {
+        self.writes += 1;
+        let seq = WRITES + self.writes;
+        let id = match &w {
+            Write::Create { .. } => String::new(),
+            Write::Update { id, .. } | Write::Regenerate { id, .. } | Write::Delete { id, .. } => id.clone(),
+        };
+        (self.writing, self.notice) = (Some(Sent { seq, kind: self.kind, team: self.team.clone(), id, what: format!("{} {name}", self.kind.noun()) }), None);
+        (seq, Req::Write(Box::new(w)))
+    }
+
+    fn read_only(&self) -> bool {
+        self.refused.contains(&(self.kind, self.team.clone()))
     }
 
     pub fn confirm_open(&self) -> bool {
@@ -171,8 +231,13 @@ impl State {
     fn ask(&mut self, server: &str, verb: &str, name: &str, effect: &str, lines: Vec<String>, w: Write) {
         let object = format!("{} {name} in team {}", self.kind.noun(), self.team_name());
         let c = Confirm::new(server, verb, &object, effect).details(lines);
-        let c = if matches!(w, Write::Delete { .. }) { c.typed(name) } else { c };
-        self.confirm = Some((c, w));
+        let c = match w {
+            Write::Create { .. } => c.button("Create"),
+            Write::Update { .. } => c.button("Save changes"),
+            Write::Regenerate { .. } => c.button("Regenerate token"),
+            Write::Delete { .. } => c.button("Delete").typed(name),
+        };
+        self.confirm = Some((c, w, name.to_string()));
     }
 }
 
@@ -184,10 +249,6 @@ pub fn view(ui: &mut egui::Ui, st: &mut State, kind: Kind, server: &str, can_wri
         Kind::Outgoing => "Outgoing Webhooks",
         Kind::Command => "Slash Commands",
     });
-    let can_write = can_write && !st.refused;
-    if !can_write {
-        ui.label(RichText::new("Read-only: you may view this page but not change it.").color(pal().muted));
-    }
     ui.add_space(6.0);
     if !st.teams_asked {
         st.teams_asked = true;
@@ -222,6 +283,10 @@ pub fn view(ui: &mut egui::Ui, st: &mut State, kind: Kind, server: &str, can_wri
     if picked {
         let team = teams[at].0.clone();
         st.switch(kind, team);
+    }
+    let can_write = can_write && !st.read_only();
+    if !can_write {
+        ui.label(RichText::new("Read-only: you may view this but not change it.").color(pal().muted));
     }
     match &st.notice {
         Some(Ok(m)) => drop(ui.colored_label(pal().accent, m)),
@@ -277,9 +342,9 @@ fn detail_view(ui: &mut egui::Ui, st: &mut State, server: &str, can_write: bool)
     let (kind, idle) = (st.kind, st.writing.is_none());
     ui.label(RichText::new(&d.row.name).heading());
     ui.add_space(6.0);
-    let values = d.values();
-    let lines = kind.fields().iter().zip(&values).map(|(f, v)| {
+    let lines = kind.fields().iter().zip(&d.values).map(|(f, v)| {
         let shown = match f.input {
+            Input::Channel if d.channel_unread => "(could not be read)".to_string(),
             Input::Flag => list::yes_no(Some(v == "true")).to_string(),
             Input::Choice(c) => c.iter().find(|x| x.0 == v).map_or(v.as_str(), |x| x.1).to_string(),
             _ => dash(v).to_string(),
@@ -350,8 +415,11 @@ fn form_view(ui: &mut egui::Ui, st: &mut State, server: &str, can_write: bool) {
         }
         ui.add_space(4.0);
     }
+    if form.edit.is_some() && st.pager.detail.as_ref().is_some_and(|d| d.as_ref().is_ok_and(|d| d.channel_unread)) {
+        ui.label(RichText::new("The current channel could not be read: leave the channel empty to keep it.").color(pal().muted));
+    }
     let changes = form.changes(kind);
-    let ok = idle && can_write && !changes.is_empty() && complete(kind, &form.values);
+    let ok = idle && can_write && form.ready(kind);
     let (mut save, mut cancel) = (false, false);
     ui.horizontal(|ui| {
         save = crate::kit::secondary(ui, if form.edit.is_some() { "Save changes…" } else { "Create…" }, ok);
@@ -441,26 +509,105 @@ mod tests {
 
     #[test]
     fn a_refused_write_makes_the_page_read_only_and_writes_are_one_at_a_time() {
-        let mut st = State { writing: Some(WRITES + 1), ..Default::default() };
+        let mut st = State { kind: Kind::Command, team: "t1".into(), ..Default::default() };
+        let seq = sent(&mut st, "c1");
         st.reset();
-        assert_eq!(st.writing, Some(WRITES + 1), "closing the console allows no second write");
-        assert!(st.apply(WRITES + 1, Err("403 Forbidden: no".into())));
-        assert!(st.writing.is_none() && st.refused && st.notice == Some(Err(FORBIDDEN.into())));
+        assert!(st.writing.is_some(), "closing the console allows no second write");
+        assert!(st.apply(seq, Err("403 Forbidden: no".into())));
+        assert!(st.writing.is_none() && matches!(&st.notice, Some(Err(m)) if m.starts_with("slash command N") && m.contains(FORBIDDEN)));
         st.reset();
-        assert!(st.refused);
+        for (kind, team, locked) in [(Kind::Command, "t1", true), (Kind::Command, "t2", false), (Kind::Incoming, "t1", false)] {
+            (st.kind, st.team) = (kind, team.into());
+            assert_eq!(st.read_only(), locked, "only where the server refused");
+        }
+    }
+
+    /// A delete of `id` on its way (an empty id: a create).
+    fn sent(st: &mut State, id: &str) -> u64 {
+        let (kind, team) = (st.kind, st.team.clone());
+        let w = if id.is_empty() { Write::Create { kind, team, values: vec![] } } else { Write::Delete { kind, id: id.into(), stamp: 7 } };
+        st.send(w, "N").0
+    }
+
+    fn wrote(done: &'static str, id: &str) -> Result<Ans, String> {
+        Ok(Ans::Wrote { done, detail: Some(Box::new(detail(Kind::Outgoing, id))) })
+    }
+
+    fn outgoing() -> State {
+        State { kind: Kind::Outgoing, team: "teamdemo".into(), teams_asked: true, ..Default::default() }
     }
 
     #[test]
-    fn a_write_answer_opens_the_result_only_in_its_own_list() {
-        let mut st = State { kind: Kind::Outgoing, team: "teamdemo".into(), writing: Some(WRITES + 1), ..Default::default() };
-        st.apply(WRITES + 1, Ok(Ans::Wrote { done: "Created.", id: String::new(), detail: Some(Box::new(detail(Kind::Outgoing, "o1"))) }));
-        assert!(st.pager.open.is_some() && !st.reveal);
-        st.writing = Some(WRITES + 2);
-        st.apply(WRITES + 2, Ok(Ans::Wrote { done: "Deleted.", id: "o1".into(), detail: None }));
+    fn a_late_answer_touches_only_its_own_entry() {
+        let mut st = outgoing();
+        let seq = sent(&mut st, "");
+        st.apply(seq, wrote("Created.", "o1"));
+        assert!(st.pager.open.as_ref().is_some_and(|o| o.id == "o1"), "the new one opens from the list");
+        let seq = sent(&mut st, "o1");
+        st.apply(seq, Ok(Ans::Wrote { done: "Deleted.", detail: None }));
         assert!(st.pager.open.is_none() && st.pager.detail.is_none());
+        // another entry is opened while a change is on its way
+        for written in ["", "o1"] {
+            let seq = sent(&mut st, written);
+            let other = detail(Kind::Outgoing, "o2");
+            (st.pager.open, st.pager.detail, st.reveal) = (Some(other.row.clone()), Some(Ok(other)), true);
+            st.apply(seq, wrote("Saved.", "o1"));
+            assert!(st.pager.open.as_ref().is_some_and(|o| o.id == "o2") && st.reveal);
+            assert_eq!(st.notice, Some(Ok("Saved. (outgoing webhook N)".into())));
+            (st.pager.open, st.pager.detail) = (None, None);
+        }
+        let seq = sent(&mut st, "o1");
         st.switch(Kind::Command, "teamdemo".into());
-        st.writing = Some(WRITES + 3);
-        st.apply(WRITES + 3, Ok(Ans::Wrote { done: "Saved.", id: "o1".into(), detail: Some(Box::new(detail(Kind::Outgoing, "o1"))) }));
+        st.apply(seq, wrote("Saved.", "o1"));
         assert!(st.pager.open.is_none(), "an answer for another page does not open there");
+    }
+
+    #[test]
+    fn a_lost_answer_says_it_may_have_happened_and_goes_back_to_a_fresh_list() {
+        for written in ["", "o1"] {
+            let mut st = outgoing();
+            let seq = sent(&mut st, written);
+            if written.is_empty() {
+                st.form = Some(Form::new(None, Kind::Outgoing));
+            } else {
+                let d = detail(Kind::Outgoing, written);
+                (st.pager.open, st.pager.detail) = (Some(d.row.clone()), Some(Ok(d)));
+            }
+            st.pager.fill(vec![]);
+            st.apply(seq, Ok(Ans::Unsure("timeout".into())));
+            assert!(matches!(&st.notice, Some(Err(m)) if m.contains("may have been made")));
+            assert!(st.form.is_none() && st.pager.open.is_none() && st.writing.is_none());
+            let ctx = egui::Context::default();
+            st.teams = Some(Ok(vec![("teamdemo".into(), "T".into())]));
+            assert!(matches!(frame(&ctx, &mut st, Kind::Outgoing).0, Some(Req::List(_))), "the list is read again");
+        }
+    }
+
+    #[test]
+    fn leaving_the_pages_drops_the_secret_the_form_and_the_notice() {
+        let mut st = State::default();
+        st.demo(Kind::Command, true);
+        (st.reveal, st.notice) = (true, Some(Ok("x".into())));
+        st.form = Some(Form::new(None, Kind::Command));
+        st.shown_page("outgoing_hooks");
+        assert!(st.pager.detail.is_some(), "another of these pages: `view` handles that");
+        st.shown_page("users");
+        assert!(!st.reveal && st.pager.detail.is_none() && st.pager.open.is_none() && st.form.is_none() && st.notice.is_none() && !st.teams_asked);
+    }
+
+    #[test]
+    fn an_edit_is_not_blocked_by_a_channel_name_that_could_not_be_read() {
+        for kind in [Kind::Incoming, Kind::Outgoing] {
+            let d = Detail::new(kind, json!({"id": "h1", "channel_id": "c1", "callback_urls": ["https://x"]}), String::new()).unwrap();
+            let mut f = Form::new(Some(&d), kind);
+            assert!(!f.ready(kind), "nothing changed yet");
+            f.values[0] = "New title".into();
+            assert!(f.ready(kind));
+        }
+        let d = Detail::new(Kind::Incoming, json!({"id": "h1"}), "town".into()).unwrap();
+        let mut f = Form::new(Some(&d), Kind::Incoming);
+        f.values[2].clear();
+        assert!(!f.ready(Kind::Incoming), "a required field is not emptied");
+        assert!(!Form::new(None, Kind::Incoming).ready(Kind::Incoming));
     }
 }

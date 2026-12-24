@@ -319,6 +319,7 @@ impl App {
             self.admin.confirm = question;
         }
         self.admin.open = if close { None } else { pages::find(at).map(|p| p.id) };
+        self.admin.hooks.shown_page(at);
         if let Some(cmd) = ask {
             if self.demo.is_some()
                 && let Cmd::AdminStats { seq, req, .. } = &cmd
