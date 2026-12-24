@@ -2950,6 +2950,8 @@ dependencies = [
  "dirs",
  "eframe",
  "egui_commonmark",
+ "egui_commonmark_backend",
+ "egui_extras",
  "egui_system_font_provider",
  "emojis",
  "epaint",

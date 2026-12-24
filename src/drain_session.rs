@@ -114,7 +114,7 @@ impl App {
             Some(th) if !root.is_empty() && th.root == root => Some(&mut th.draft),
             _ if !root.is_empty() => None, // the thread was closed meanwhile
             _ if self.current.as_deref() == Some(&channel) => Some(&mut self.draft),
-            _ => Some(self.drafts.entry(channel).or_default()),
+            _ => Some(self.drafts.get_or_default(channel)),
         };
         match draft {
             Some(d) => {
@@ -132,6 +132,7 @@ impl App {
             let counts = self.channels.iter().map(|c| (c.id.clone(), (c.total_msg_count, self.unread.get(&c.id).map_or(0, |u| u.1)))).collect();
             self.missed = Some((self.now, counts));
         }
+        self.threads_snapshot();
         self.threads_stale();
         self.sched.stale = true;
         self.bookmarks_resync();

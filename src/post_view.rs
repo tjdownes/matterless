@@ -108,6 +108,8 @@ pub(crate) struct Prepared {
     pub(crate) out: String,
     /// Where the server's own emoji go (`markdown::emoji_spots`).
     pub(crate) spots: Vec<(std::ops::Range<usize>, String)>,
+    /// Images written in the message, offered as click-to-load pictures under it (`markdown::image_urls`).
+    pub(crate) images: Vec<String>,
 }
 
 /// Draw a message body, folded behind "Show more" when it is long (see `markdown::should_fold`). Whether a post is expanded is kept
@@ -153,7 +155,8 @@ pub(crate) fn markdown_body(ui: &mut egui::Ui, key: &str, text: &str, v: &PostVi
         let prepared = if plain { text::clean(text).into_owned() } else { markdown::prepare(text, v.known) };
         guard.extend(markdown::disguised_links(&prepared));
         let spots = if plain { Vec::new() } else { markdown::emoji_spots(&prepared, |n| v.custom.id(n).is_some()) };
-        cache.insert(key.to_string(), Prepared { text: text.to_string(), known_gen: v.known_gen, out: prepared, spots });
+        let images = if plain { Vec::new() } else { markdown::image_urls(text) };
+        cache.insert(key.to_string(), Prepared { text: text.to_string(), known_gen: v.known_gen, out: prepared, spots, images });
     }
     drop(guard);
     let p = &cache[key];

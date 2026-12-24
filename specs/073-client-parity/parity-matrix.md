@@ -28,7 +28,7 @@ Companion to `spec.md`; same format as `specs/069-left-panel-parity/parity-matri
 | Slash commands that open a dialog (integrations) | have (no date, file, grid or dynamic fields) | `POST /actions/dialogs/submit`, `WS open_dialog` | | P3 | `mtl-511m`; `src/interact.rs` |
 | Scheduled posts (schedule, list, edit, delete, send now) | have | `POST /posts/schedule`, `GET /posts/scheduled/team/{t}`, `PUT/DELETE /posts/schedule/{id}` | create_post | P2 | `mtl-9zd` |
 | Drafts kept locally (channel and thread), restored after restart | have | | | | spec 049; help.md "Drafts"; `src/drafts.rs` |
-| Drafts synced with the server (other devices) | partial | `POST /drafts`, `GET /users/{u}/teams/{t}/drafts`, `DELETE /users/{u}/channels/{c}/drafts[/{root}]`, `WS draft_*` | `AllowSyncedDrafts` | P3 | spec 074; text and priority, no attachments; `src/draftsync.rs` |
+| Drafts synced with the server (other devices) | partial | `POST /drafts`, `GET /users/{u}/teams/{t}/drafts`, `DELETE /users/{u}/channels/{c}/drafts[/{root}]`, `WS draft_*` | `AllowSyncedDrafts` | P3 | spec 074; text and priority, no attachments, at most 4 MiB of draft text held; `src/draftsync.rs` |
 | File upload: picker, drop, upload at once, progress, retry, limits | have | `POST /files` | upload_file | | spec 016, 058; help.md "Sending files" |
 | Paste a picture from the clipboard | have | `POST /files` | upload_file | | spec 064; `src/attach.rs` |
 | Paste files copied in Finder (macOS) | partial | | | P2 | works per spec 064; open bug `mtl-70m` |
@@ -54,7 +54,7 @@ Companion to `spec.md`; same format as `specs/069-left-panel-parity/parity-matri
 | Quick reactions in the hover bar (three most used) | have | | | | spec 026; `src/recent.rs` |
 | Reply in a thread (right panel), live replies | have | `GET /posts/{p}/thread`, `POST /posts` (root_id) | | | spec 002; help.md "Threads" |
 | Collapsed reply threads: Threads list, follow, unfollow, unread | have | `GET /users/{u}/teams/{t}/threads`, `PUT .../threads/{id}/following` | | | spec 035; `src/threads.rs` (details in section 4) |
-| Collapsed reply threads: replies hidden from the channel list | have | `GET /channels/{c}/posts?collapsedThreads=true` | | | spec 035; help.md "Threads"; `mtl-de2` |
+| Collapsed reply threads: replies hidden from the channel list | have | `GET /channels/{c}/posts?collapsedThreads=true` | | | spec 035; help.md "Threads"; `mtl-de2`; follows my preference live (`mtl-cofo`) |
 | Pin and unpin | have | `POST /posts/{p}/pin`, `/unpin` | manage_public/private_channel_properties | | spec 025; `src/api.rs` |
 | Save (flag) and unsave | have | `PUT /users/{u}/preferences` (flagged_post) | | | spec 025, 066 |
 | Mark as unread | have | `POST /users/{u}/posts/{p}/set_unread` | | | spec 028; help.md "Unread messages" |
@@ -74,7 +74,7 @@ Companion to `spec.md`; same format as `specs/069-left-panel-parity/parity-matri
 | Load earlier messages | have | `GET /channels/{c}/posts?before=` | read_channel | | spec 004; help.md "Earlier messages" |
 | Markdown: headings, emphasis, lists, quotes, links, rules | have | | | | spec 007, 048; `src/markdown.rs` |
 | Markdown tables and task lists | have | | | | spec 048; help.md "Message formatting" |
-| Code blocks with copy; syntax colours | partial | | | P3 | copy and fold done; colours for Rust, Python, TOML only; `mtl-5o6` |
+| Code blocks with copy; syntax colours | have | | | | copy, fold, language label, colours for common languages (`src/highlight.rs`) |
 | LaTeX (code block `latex`, inline) | missing | client side (server flag `EnableLatex`, `EnableInlineLatex`) | | P3 | `mtl-nciv` |
 | Show more / Show less on long messages | have | | | | help.md "Message formatting" |
 | Large emoji-only messages | have | | | | spec 063; `src/jumbo.rs` |
@@ -83,7 +83,7 @@ Companion to `spec.md`; same format as `specs/069-left-panel-parity/parity-matri
 | `@mention` and `~channel` links, mention highlight | have | | | | spec 049; help.md "Odd links" |
 | Hashtags as links that search | have | `POST /teams/{t}/posts/search` | | | help.md |
 | Images attached to a post, click to enlarge | have | `GET /files/{f}`, `/files/{f}/preview` | | | spec 010; help.md "Attachments" |
-| Pictures linked in message text (Markdown images) | partial | `GET /image?url=` | | P3 | shown as links, link-preview pictures click-to-load; `mtl-dix` |
+| Pictures linked in message text (Markdown images) | have | `GET /image?url=` | | | link plus a click-to-load picture, never fetched by itself (`markdown::image_urls`) |
 | Animated GIF | have | | | | help.md "Animated pictures" |
 | Video poster and playback | have | | | | spec 014; macOS only (other systems `mtl-ff4v.1`) |
 | File attachments: Save, Open | have | `GET /files/{f}` | | | spec 054 |
@@ -209,7 +209,7 @@ Web list from the product docs, not tested. matterless's list is in `docs/help.m
 | Recent mentions (Ctrl+Shift+M), upload (Ctrl+U), account settings (Ctrl+Shift+A) | have | | | | help.md |
 | Reply to last message (Shift+Up), thread panel toggle (Ctrl+.), emoji picker (Ctrl+Shift+E) | have | | | | help.md |
 | Focus the message box, history back and forward, react to last message, previous and next team, channel info | have | client side | | | help.md "Keyboard shortcuts"; `src/navkeys.rs`; focus is Cmd/Ctrl+L, not the web's Ctrl+Shift+L (Browse channels here) |
-| Up / Down in the Threads list, Enter opens | have | | | | help.md "Keyboard shortcuts"; `src/threads.rs` |
+| Up / Down in the Threads list, Enter opens; Cmd/Ctrl+Shift+T opens it | have | | | | help.md "Keyboard shortcuts"; `src/threads.rs` |
 | Customise shortcuts | out | | | | not in the web app |
 
 ## 10. Accessibility
@@ -284,7 +284,7 @@ Counts are rows with a status other than `out`. Score = (have + half of partial)
 | Area | have | partial | missing | out | In scope | Score |
 |---|---|---|---|---|---|---|
 | 1. Message composer | 27 | 2 | 1 | 1 | 30 | 93% |
-| 2. Message list | 40 | 3 | 1 | 3 | 44 | 94% |
+| 2. Message list | 42 | 1 | 1 | 3 | 44 | 97% |
 | 3. Channel view | 16 | 0 | 0 | 2 | 16 | 100% |
 | 4. Threads view, mentions, saved, pinned, recent | 10 | 0 | 0 | 0 | 10 | 100% |
 | 5. Presence and custom status | 6 | 2 | 0 | 2 | 8 | 88% |
@@ -298,7 +298,7 @@ Counts are rows with a status other than `out`. Score = (have + half of partial)
 | 13. Deep links | 3 | 0 | 1 | 0 | 4 | 75% |
 | 14. File preview | 5 | 1 | 0 | 0 | 6 | 92% |
 | 15. Performance and offline behaviour | 5 | 2 | 0 | 0 | 7 | 86% |
-| **Total** | 147 | 19 | 12 | 12 | 178 | **88%** |
+| **Total** | 149 | 17 | 12 | 12 | 178 | **88%** |
 
 **Overall: 88%** (147 have + half of 19 partial, over 178 in-scope items).
 

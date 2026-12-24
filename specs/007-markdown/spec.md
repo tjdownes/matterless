@@ -24,7 +24,7 @@ Messages with `**bold**`, `*italic*`, `` `code` ``, code blocks, lists, quotes, 
 - **FR-001**: Formatting uses CommonMark via `egui_commonmark` built without its image loaders (`load-images` off, no network fetch feature), so no image can be loaded or read from disk by a message. Before rendering, every image in the text is rewritten as a link using the same parser the viewer uses (not string matching).
 - **FR-004**: Messages over 8 000 characters (not bytes) are shown as plain text.
 - **FR-002**: A single central filter drops any "open URL" request that is not a safe web link.
-- **FR-003**: Bold text is drawn in a brighter colour (the bundled Inter is a single-weight font in egui).
+- **FR-003**: Bold text is drawn heavier (the weight axis of the bundled variable Inter) and brighter.
 
 ## Out of scope
 

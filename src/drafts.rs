@@ -8,17 +8,65 @@
 
 use super::*;
 
-/// A hash of everything the saved drafts are made from (entry order does not matter), so a frame where nothing was typed costs no allocation.
-fn fingerprint(owner: &str, current: &str, draft: &str, thread: (&str, &str), keep: bool, drafts: &HashMap<String, String>, thread_drafts: &HashMap<String, String>) -> u64 {
+/// The texts of the boxes that are not open, by channel or thread root id. A change is counted and its id noted, so that a frame looks
+/// only at what changed instead of hashing every text. (No `DerefMut`: every change goes through a method here.)
+#[derive(Default)]
+pub(crate) struct DraftMap {
+    map: HashMap<String, String>,
+    changed: HashSet<String>,
+    rev: u64,
+}
+
+impl std::ops::Deref for DraftMap {
+    type Target = HashMap<String, String>;
+    fn deref(&self) -> &Self::Target {
+        &self.map
+    }
+}
+
+impl DraftMap {
+    fn note(&mut self, id: &str) {
+        self.rev += 1;
+        if !self.changed.contains(id) {
+            self.changed.insert(id.to_string());
+        }
+    }
+
+    pub(crate) fn insert(&mut self, id: String, text: String) {
+        self.note(&id);
+        self.map.insert(id, text);
+    }
+
+    pub(crate) fn remove(&mut self, id: &str) -> Option<String> {
+        let text = self.map.remove(id);
+        if text.is_some() {
+            self.note(id);
+        }
+        text
+    }
+
+    pub(crate) fn get_or_default(&mut self, id: String) -> &mut String {
+        self.note(&id);
+        self.map.entry(id).or_default()
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.rev += 1;
+        self.changed.extend(self.map.drain().map(|(id, _)| id));
+    }
+
+    pub(crate) fn take_changed(&mut self) -> HashSet<String> {
+        std::mem::take(&mut self.changed)
+    }
+}
+
+/// A hash of everything the saved drafts are made from, so a frame where nothing was typed costs no allocation. The boxes that are not
+/// open count by their change number (`DraftMap`).
+fn fingerprint(owner: &str, current: &str, draft: &str, thread: (&str, &str), keep: bool, revs: (u64, u64)) -> u64 {
     use std::hash::{Hash, Hasher};
-    let h = |parts: &[&str]| {
-        let mut d = std::collections::hash_map::DefaultHasher::new();
-        parts.hash(&mut d);
-        d.finish()
-    };
-    let mut sum = h(&[owner, current, draft, thread.0, thread.1]).wrapping_add(u64::from(keep));
-    sum = drafts.iter().fold(sum, |a, (k, v)| a.wrapping_add(h(&["c", k, v])));
-    thread_drafts.iter().fold(sum, |a, (k, v)| a.wrapping_add(h(&["t", k, v])))
+    let mut d = std::collections::hash_map::DefaultHasher::new();
+    (owner, current, draft, thread, keep, revs).hash(&mut d);
+    d.finish()
 }
 
 /// The channel id of a saved channel draft (`c:<id>`); thread drafts (`t:<root>`) have no channel here, so the list leaves them out.
@@ -139,7 +187,7 @@ impl App {
     pub fn sync_drafts(&mut self) {
         let Some(owner) = self.drafts_owner() else { return };
         // nothing allocated while nothing changed: a fingerprint of everything the saved copy is made from (entry order does not matter)
-        let fp = fingerprint(&owner, self.current.as_deref().unwrap_or(""), &self.draft, self.thread.as_ref().map_or(("", ""), |t| (t.root.as_str(), t.draft.as_str())), self.keeps_drafts(), &self.drafts, &self.thread_drafts);
+        let fp = fingerprint(&owner, self.current.as_deref().unwrap_or(""), &self.draft, self.thread.as_ref().map_or(("", ""), |t| (t.root.as_str(), t.draft.as_str())), self.keeps_drafts(), (self.drafts.rev, self.thread_drafts.rev));
         let failed = || self.send.unsent.iter().filter(|u| u.error.is_some() && !u.opts.burn && !u.msg.is_empty()); // burn-on-read text never reaches the disk
         let fp = failed().fold(fp, |a, u| {
             use std::hash::{Hash, Hasher};
@@ -246,7 +294,9 @@ impl App {
                 self.dsync.threads.insert(id.to_string(), d.channel.clone());
             }
             let map = if d.key.starts_with("c:") { &mut self.drafts } else if d.key.starts_with("t:") { &mut self.thread_drafts } else { continue };
-            map.entry(id.to_string()).or_insert_with(|| d.text.clone());
+            if !map.contains_key(id) {
+                map.insert(id.to_string(), d.text.clone());
+            }
         }
         self.sync_drafts(); // another owner's drafts are dropped here
     }
@@ -393,15 +443,18 @@ mod tests {
     }
 
     #[test]
-    fn the_fingerprint_changes_with_any_text_and_not_with_order() {
-        let m = |l: &[(&str, &str)]| l.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect::<HashMap<_, _>>();
-        let none = HashMap::new();
-        let base = fingerprint("o", "c1", "hi", ("", ""), true, &m(&[("c2", "x"), ("c3", "y")]), &none);
-        assert_eq!(base, fingerprint("o", "c1", "hi", ("", ""), true, &m(&[("c3", "y"), ("c2", "x")]), &none));
-        assert_ne!(base, fingerprint("o", "c1", "hi!", ("", ""), true, &m(&[("c2", "x"), ("c3", "y")]), &none));
-        assert_ne!(base, fingerprint("o", "c1", "hi", ("", ""), true, &m(&[("c2", "x"), ("c3", "z")]), &none));
-        assert_ne!(base, fingerprint("o", "c1", "hi", ("", ""), false, &m(&[("c2", "x"), ("c3", "y")]), &none));
-        assert_ne!(base, fingerprint("o", "c1", "hi", ("r", "t"), true, &m(&[("c2", "x"), ("c3", "y")]), &none));
-        assert_ne!(base, fingerprint("o", "c1", "hi", ("", ""), true, &m(&[("c2", "x"), ("c3", "y")]), &m(&[("r", "t")])));
+    fn the_fingerprint_changes_with_any_text_and_a_map_change_is_noted() {
+        let base = fingerprint("o", "c1", "hi", ("", ""), true, (1, 0));
+        assert_eq!(base, fingerprint("o", "c1", "hi", ("", ""), true, (1, 0)));
+        for o in [("o", "hi!", ("", ""), true, (1, 0)), ("o", "hi", ("r", "t"), true, (1, 0)), ("o", "hi", ("", ""), false, (1, 0)), ("o", "hi", ("", ""), true, (2, 0)), ("o", "hi", ("", ""), true, (1, 1))] {
+            assert_ne!(base, fingerprint(o.0, "c1", o.1, o.2, o.3, o.4));
+        }
+        let mut m = DraftMap::default();
+        m.insert("a".into(), "x".into());
+        m.get_or_default("b".into()).push('y');
+        assert_eq!((m.rev, m.take_changed().len()), (2, 2));
+        assert!(m.remove("zz").is_none() && m.rev == 2, "nothing there, nothing changed");
+        m.clear();
+        assert!(m.is_empty() && m.rev == 3 && m.take_changed().len() == 2);
     }
 }

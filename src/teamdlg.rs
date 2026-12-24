@@ -425,19 +425,22 @@ fn create_ui(ui: &egui::Ui, d: &mut Create) -> Out1 {
             if r.changed() && !*touched {
                 *slug = slugify(name);
             }
+            let mut enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
             let problem = if slug.is_empty() { "" } else { slug_error(slug).unwrap_or("") };
             let r = Field::new("URL name", slug).max(NAME_MAX).error(problem).help("2 to 64 lowercase letters, digits or hyphens. It is part of the team's web address.").show(ui);
             if r.changed() {
                 slug.make_ascii_lowercase();
                 *touched = !slug.is_empty();
             }
+            enter |= kit::entered_keep(ui, &r);
+            go |= enter && ready;
             kit::switch_row(ui, "Public team", "Anyone with an account on this server can find and join it. Off: only people you invite can join.", open);
             if !err_msg.is_empty() {
                 kit::banner(ui, Tone::Error, &err_msg);
             }
         });
         dlg.footer(ui, |ui| {
-            go = kit::primary(ui, "Create team", ready);
+            go |= kit::primary(ui, "Create team", ready);
             cancel = kit::secondary(ui, "Cancel", true);
         });
     });
