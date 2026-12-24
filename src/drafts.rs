@@ -274,7 +274,7 @@ mod tests {
     #[test]
     fn burn_stays_with_its_draft_across_a_switch_and_is_never_saved() {
         let mut app = App::new(egui::Context::default(), Default::default(), Some(demo::Run::for_scene("main")));
-        (app.me, app.channels) = (Some(demo::me()), demo::channels());
+        (app.me, *app.channels) = (Some(demo::me()), demo::channels());
         (app.logged_in, app.stay, app.server) = (true, true, "https://x.test".into());
         app.open_channel("c-engineering".into());
         app.draft = "secret".into();
@@ -301,7 +301,7 @@ mod tests {
     #[test]
     fn the_x_of_a_failed_message_leaves_a_hidden_burn_draft() {
         let mut app = App::new(egui::Context::default(), Default::default(), Some(demo::Run::for_scene("main")));
-        (app.me, app.channels) = (Some(demo::me()), demo::channels());
+        (app.me, *app.channels) = (Some(demo::me()), demo::channels());
         (app.logged_in, app.stay, app.server) = (true, true, "https://x.test".into());
         app.open_channel("c-engineering".into());
         app.post_message("c-engineering".into(), String::new(), "failed".into(), vec![], Default::default());

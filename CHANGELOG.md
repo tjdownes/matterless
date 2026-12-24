@@ -4,6 +4,7 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+- **Faster sidebar with many channels (bead mtl-n1ts)**: the channel lists are sorted only when something in them changes, not on every frame, and rows out of view cost less. With 3500 channels the headless benchmark went from 0.67-0.80 ms a frame to 0.28-0.30 ms (server categories: 0.72 to 0.28).
 - **X link previews.** Links to posts on X now get a card with the author and text. The app asks X directly (X sees your address); on by default, with a switch in Settings > Advanced.
 
 - **Links to another team or an unjoined public channel (bead mtl-0pd)**: a message or channel link into another of your teams switches team and then opens it; into a public channel you have not joined it asks **Join # channel?** first and never joins by itself. This also applies to search results and saved messages from other teams. Unit and demo-window tests; not run against a real server.

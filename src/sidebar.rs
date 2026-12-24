@@ -9,6 +9,8 @@ use crate::favorites::{self, Section};
 use crate::settings::pal;
 use crate::{App, icons};
 use eframe::egui::{self, Align2, Color32, CornerRadius, FontId, RichText, Sense, Stroke, vec2};
+use std::rc::Rc;
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 /// Height of the sidebar footer: your picture and name, then the alerts switch and sign out.
 pub(crate) const SIDEBAR_FOOT: f32 = 86.0;
@@ -202,13 +204,99 @@ pub(crate) fn section(ui: &mut egui::Ui, title: &str) {
 }
 
 /// Sidebar rows: label and channel.
-pub(crate) type Rows<'a> = Vec<(String, &'a Channel)>;
+pub(crate) type Rows<'a> = Vec<(Rc<str>, &'a Channel)>;
+
+/// A value that takes a new stamp whenever it is borrowed to be changed, so anything built from it knows it is out of date without any
+/// call site having to say so. Stamps are unique in the process: a value replaced by a default one (stamp 0, empty) is noticed too.
+#[derive(Default)]
+pub(crate) struct Tracked<T> {
+    value: T,
+    stamp: u64,
+}
+
+impl<T> Tracked<T> {
+    pub(crate) fn stamp(&self) -> u64 {
+        self.stamp
+    }
+}
+
+impl<T: Default> From<T> for Tracked<T> {
+    fn from(value: T) -> Self {
+        let mut t = Self::default();
+        *t = value;
+        t
+    }
+}
+
+impl<T> std::ops::Deref for Tracked<T> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        &self.value
+    }
+}
+
+impl<T> std::ops::DerefMut for Tracked<T> {
+    fn deref_mut(&mut self) -> &mut T {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        self.stamp = NEXT.fetch_add(1, Relaxed);
+        &mut self.value
+    }
+}
+
+/// Everything the sorted rows are built from (`Tracked` stamps for the collections, the values themselves for the small things).
+#[derive(PartialEq)]
+struct RowsKey {
+    stamps: [u64; 6],
+    current: Option<String>,
+    me: String,
+    flags: [bool; 4],
+    dm_shown: usize,
+}
+
+/// The last lists built, as (label, index into `channels`): sorting and labelling every channel every frame cost too much.
+#[derive(Default)]
+pub(crate) struct RowCache {
+    key: Option<RowsKey>,
+    lists: Vec<Vec<(Rc<str>, usize)>>,
+    #[cfg(test)]
+    pub(crate) built: usize,
+}
 
 impl App {
     /// The sidebar's four lists in display order: favorites, unread channels, other channels, direct and group messages (each sorted by name).
     pub(crate) fn sidebar_lists(&self) -> [Rows<'_>; 4] {
+        let mut out = self.cached_rows(|| self.build_lists().into()).into_iter();
+        std::array::from_fn(|_| out.next().unwrap_or_default())
+    }
+
+    /// `build`'s lists (the app's own four, or one per server category: which one is part of the key through `cats.list`), built again only
+    /// when something they depend on changed.
+    pub(crate) fn cached_rows<'a>(&'a self, build: impl FnOnce() -> Vec<Rows<'a>>) -> Vec<Rows<'a>> {
+        let st = &self.settings;
+        let key = RowsKey {
+            stamps: [self.channels.stamp(), self.names.stamp(), self.unread.stamp(), self.fav.favs.stamp(), self.rows.closed.stamp(), self.cats.list.stamp()],
+            current: self.current.clone(),
+            me: self.my_id().to_string(),
+            flags: [self.unread_only, st.ungroup_unreads, st.sort_channels_recent, st.sort_dms_recent],
+            dm_shown: st.dm_shown(),
+        };
+        let mut cache = self.row_cache.borrow_mut();
+        if cache.key.as_ref() != Some(&key) {
+            let start = self.channels.as_ptr();
+            let at = |c: &Channel| (std::ptr::from_ref(c).addr() - start.addr()) / size_of::<Channel>();
+            cache.lists = build().into_iter().map(|l| l.into_iter().map(|(label, c)| (label, at(c))).collect()).collect();
+            cache.key = Some(key);
+            #[cfg(test)]
+            {
+                cache.built += 1;
+            }
+        }
+        cache.lists.iter().map(|l| l.iter().map(|(label, i)| (label.clone(), &self.channels[*i])).collect()).collect()
+    }
+
+    fn build_lists(&self) -> [Rows<'_>; 4] {
         let mut lists: [Rows<'_>; 4] = Default::default();
-        for c in &self.channels {
+        for c in self.channels.iter() {
             if self.row_hidden(c) {
                 continue;
             }
@@ -218,7 +306,7 @@ impl App {
                 Section::Channels => 2,
                 Section::Direct => 3,
             };
-            lists[at].push((self.label(c), c));
+            lists[at].push((self.label(c).into(), c));
         }
         for list in &mut lists {
             list.sort_by_cached_key(|(l, _)| l.to_lowercase());
@@ -239,6 +327,48 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rows_are_rebuilt_only_when_what_they_show_changes() {
+        let mut app = App::new(egui::Context::default(), Default::default(), None);
+        (app.me, *app.channels) = (Some(crate::demo::me()), crate::demo::channels());
+        let ids = |a: &App| a.sidebar_lists().iter().map(|l| l.iter().map(|(label, c)| format!("{label}/{}", c.id)).collect::<Vec<_>>()).collect::<Vec<_>>();
+        let first = app.channels.iter().find(|c| c.kind == "O").unwrap().id.clone();
+        ids(&app);
+        ids(&app);
+        assert_eq!(app.row_cache.borrow().built, 1, "nothing changed");
+        let changes: [&dyn Fn(&mut App); 10] = [
+            &|a| {
+                a.unread.insert(a.channels[0].id.clone(), (1, 0));
+            },
+            &|a| {
+                a.fav.favs.insert(a.channels[1].id.clone());
+            },
+            &|a| {
+                a.names.insert("someone".into(), "new name".into());
+            },
+            &|a| {
+                a.rows.closed.insert(a.channels[2].id.clone());
+            },
+            &|a| a.channels[0].display_name = "Zzz renamed".into(),
+            &|a| a.current = Some(a.channels[0].id.clone()),
+            &|a| a.unread_only = true,
+            &|a| a.settings.sort_channels_recent = true,
+            &|a| a.settings.ungroup_unreads = true,
+            &|a| a.unread = Default::default(),
+        ];
+        for (n, change) in changes.iter().enumerate() {
+            change(&mut app);
+            let cached = ids(&app);
+            assert_eq!(app.row_cache.borrow().built, n + 2, "change {n}");
+            app.row_cache = Default::default();
+            assert_eq!(ids(&app), cached, "change {n}: the cached rows are the fresh ones");
+            app.row_cache.borrow_mut().built = n + 2;
+        }
+        app.unread_only = false;
+        app.channels.retain(|c| c.id != first);
+        assert!(ids(&app).concat().iter().all(|row| !row.ends_with(&format!("/{first}"))));
+    }
 
     #[test]
     fn sidebar_initial_prefers_letters() {

@@ -1198,7 +1198,7 @@ mod tests {
         let mut app = App::new(egui::Context::default(), Default::default(), Some(crate::demo::Run::for_scene("main")));
         let all = vec![chan("A", "alpha", "O"), chan("B", "town-square", "O")];
         app.server_chans = all.iter().map(|c| c.id.clone()).collect();
-        app.channels = all.clone();
+        *app.channels = all.clone();
         app.current = Some("A".into());
         (app, all)
     }
