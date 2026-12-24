@@ -1475,6 +1475,8 @@ pub enum WsEvent {
     Threads,
     /// A channel was renamed, edited, converted or restored (`channel_updated`, `channel_converted`, `channel_restored`): refetch the list.
     ChannelChanged,
+    /// My settings for a channel changed (`channel_member_updated`; muted here, by a muted category or on another device): (channel id, user id, muted).
+    MemberMuted(String, String, bool),
     /// I was added to or removed from a channel, or one was deleted (`user_added`, `user_removed`, `channel_deleted`): refetch the list. Carries the user and the team the event names (`None` when it names none).
     ChannelMember(Option<String>, Option<String>),
     /// A team event (`added_to_team`, `leave_team`, `update_team`, `delete_team`, `restore_team`).
@@ -1615,6 +1617,11 @@ pub fn typing_scope(channel: &str, root: &str) -> String {
 fn post_change_event(v: &Value) -> Option<WsEvent> {
     if matches!(v["event"].as_str(), Some("channel_updated" | "channel_converted" | "channel_restored")) {
         return Some(WsEvent::ChannelChanged);
+    }
+    if v["event"] == "channel_member_updated" {
+        let m: Value = serde_json::from_str(v["data"]["channelMember"].as_str()?).ok()?;
+        let (channel, user) = (m["channel_id"].as_str()?, m["user_id"].as_str()?);
+        return (safe_id(channel).is_ok() && safe_id(user).is_ok() && m["notify_props"].is_object()).then(|| WsEvent::MemberMuted(channel.to_string(), user.to_string(), m["notify_props"]["mark_unread"] == "mention"));
     }
     if matches!(v["event"].as_str(), Some("user_added" | "user_removed")) {
         let key = |k: &str| v["data"][k].as_str().map(String::from);
@@ -2308,6 +2315,16 @@ mod tests {
         let body = format!(r#"{{"order":{},"posts":{{{}}}}}"#, serde_json::to_string(&ids).unwrap(), ids.iter().map(|i| p(i)).collect::<Vec<_>>().join(","));
         assert_eq!(super::newest_first(serde_json::from_str(&body).unwrap()).len(), 50);
         assert!(super::newest_first(serde_json::from_str(r#"{"order":[],"posts":{}}"#).unwrap()).is_empty());
+    }
+
+    #[test]
+    fn a_member_update_says_whether_the_channel_is_muted() {
+        let ev = |m: &str| super::post_change_event(&serde_json::json!({"event": "channel_member_updated", "data": {"channelMember": m}}));
+        assert!(matches!(ev(r#"{"channel_id":"c1","user_id":"u1","notify_props":{"mark_unread":"mention"}}"#), Some(super::WsEvent::MemberMuted(c, u, true)) if c == "c1" && u == "u1"));
+        assert!(matches!(ev(r#"{"channel_id":"c1","user_id":"u1","notify_props":{"mark_unread":"all"}}"#), Some(super::WsEvent::MemberMuted(_, _, false))));
+        assert!(ev(r#"{"channel_id":"c1","user_id":"u1"}"#).is_none(), "no settings says nothing");
+        assert!(ev(r#"{"channel_id":"../x","user_id":"u1","notify_props":{}}"#).is_none());
+        assert!(ev("not json").is_none());
     }
 
     #[test]

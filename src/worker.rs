@@ -346,6 +346,7 @@ fn start_inner(c: Client, pat: bool, attempt: u64, sess: &mut Option<Session>, o
                 WsEvent::BurnAllRead(id, at) => o2.send(Evt::BurnAllRead(id, at)),
                 WsEvent::Status(u, s, e) => o2.send(Evt::Statuses(vec![(u, s, e)])),
                 WsEvent::UserProps(u, c) => o2.send(Evt::UserProps(u, c)),
+                WsEvent::MemberMuted(c, u, on) => o2.send(Evt::MemberMuted(c, u, on)),
                 WsEvent::Unread(c, at) => o2.send(Evt::UnreadAt(c, at)),
                 WsEvent::Prefs(list, deleted) => o2.send(Evt::PrefsLive(list, deleted)),
                 WsEvent::Typing(c, u) => o2.send(Evt::Typing(c, u, std::time::Instant::now())),

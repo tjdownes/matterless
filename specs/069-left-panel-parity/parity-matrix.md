@@ -53,7 +53,7 @@ Web defaults: **Favorites**, **Channels**, **Direct messages** (plus custom). Th
 | Unread count shown on a folded header | have | | | | 050 |
 | Hover "..." button on every header | built in feat/left-panel-rows (was: missing (right-click only, and only in experimental categories mode)) | | | P1 | `.5` |
 | Mark category as read | built in feat/left-panel-rows (was: missing) | `POST /channels/members/{me}/view` per unread channel | member | P1 | `.5` |
-| Mute / Unmute category | missing (title shows "(muted)" only) | `PUT .../categories/{c}` (`muted`) | | P1 | `.5` (absorbs mtl-r41) |
+| Mute / Unmute category | built (title menu; the server mutes the channels, followed live) | `PUT .../categories/{c}` (`muted`) | | P1 | `.5` (absorbs mtl-r41) |
 | Sort: Alphabetically, Recent activity, Manually (check on the active one) | built in feat/left-panel-rows (was: partial (right-click, experimental mode)) | `PUT .../categories/{c}` (`sorting`) | | P1 | `.5` |
 | Sort for Direct messages: Alphabetically, Recent activity (no Manually) | built in feat/left-panel-rows (was: partial) | same | | P1 | `.5` |
 | Direct messages "Show": 10, 15, 20, 40 (how many recent DMs) | built in feat/left-panel-rows (was: missing) | `PUT /users/me/preferences` (`sidebar_settings`/`limit_visible_dms_gms`) | | P2 | `.5` |

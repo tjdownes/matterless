@@ -4,6 +4,7 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+- **Fixed: muting a sidebar category did not dim its channels** until the next reload. Channel mute changes made by the server or another device now show at once.
 - **Focus returns after a window closes (bead mtl-x2n)**: the keyboard goes back to the message or reply box you were in.
 - **Custom status in the sidebar and messages (bead mtl-w2e)**: the status emoji shows after a person's name in message headers and on direct message rows; hover for the text. Custom emoji pictures are not drawn yet.
 - **Channel members beyond 200 (bead mtl-vwq)**: **Load more members** in the Details window lists the next 200 (up to 5000); guests are now marked.

@@ -345,6 +345,8 @@ pub(crate) enum Evt {
     PrefsLive(Vec<serde_json::Value>, bool),
     FavoriteResult { id: String, on: bool, error: Option<String> },
     MuteResult { id: String, on: bool, error: Option<String> },
+    /// The server says whether a channel is muted for a user (live).
+    MemberMuted(String, String, bool),
     NotifyResult { id: String, prev: notify::ChannelProps, error: Option<String> },
     NotifyLoaded { id: String, result: Result<notify::ChannelProps, String> },
     Favs(Result<Vec<String>, String>),

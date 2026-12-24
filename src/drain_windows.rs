@@ -29,6 +29,7 @@ impl App {
             Evt::ThreadsStale => self.threads_stale(),
             Evt::ConvShow { name, show, seq, error } => self.on_conv_show(name, show, seq, error),
             Evt::PrefsLive(list, deleted) => self.on_prefs_live(list, deleted),
+            Evt::MemberMuted(id, user, on) => self.on_member_muted(&id, &user, on),
             Evt::FavoriteResult { id, on, error } => self.on_favorite_result(id, on, error),
             Evt::MuteResult { id, on, error } => self.on_mute_result(id, on, error),
             Evt::NotifyResult { id, prev, error } => self.on_notify_result(id, prev, error),
