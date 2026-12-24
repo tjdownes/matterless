@@ -1217,6 +1217,12 @@ impl Client {
         Ok(std::io::copy(&mut r.body_mut().with_config().limit(max).reader(), w)?)
     }
 
+    /// `get_value` for an answer that may be larger than ureq's 10 MB default; one over `max` bytes is an error that says so.
+    pub fn get_large(&self, path: &str, max: u64) -> R<Value> {
+        let r = self.agent.get(format!("{}/api/v4{path}", self.base)).config().http_status_as_error(false).build().header("Authorization", format!("Bearer {}", self.token)).call()?;
+        Self::explain(r)?.body_mut().with_config().limit(max).read_json().map_err(|e| format!("could not read the answer (the most read is {} MB): {e}", max >> 20).into())
+    }
+
     /// Stream an admin download (`/logs/download`, `/system/support_packet`) into `w`, at most `max` bytes, with the server's reason on refusal.
     pub fn download_admin(&self, path: &str, max: u64, w: &mut impl std::io::Write) -> R<u64> {
         // the server builds a support packet before it answers: give it time

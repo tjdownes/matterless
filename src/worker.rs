@@ -560,7 +560,7 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
             bg(c, out, fail!(; |e| Evt::AdminStats { epoch, seq, result: Err(e) }), move |c, out| out.send(Evt::AdminStats { epoch, seq, result: admin::fetch_stats(c, req) }));
         }
         Cmd::AdminReports { epoch, seq, req } => {
-            bg(c, out, fail!(; |e| Evt::AdminReports { epoch, seq, result: Err(e) }), move |c, out| out.send(Evt::AdminReports { epoch, seq, result: admin::fetch_reports(c, req) }));
+            bg(c, out, fail!(; |e| Evt::AdminReports { epoch, seq, result: Err(e) }), move |c, out| out.send(Evt::AdminReports { epoch, seq, result: admin::fetch_reports(c, req, &|| out.closed()) }));
         }
         Cmd::AdminSchemes { epoch, seq, req } => {
             bg(c, out, fail!(; |e| Evt::AdminSchemes { epoch, seq, result: Err(e) }), move |c, out| out.send(Evt::AdminSchemes { epoch, seq, result: admin::fetch_schemes(c, req) }));

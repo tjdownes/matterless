@@ -18,6 +18,10 @@ use serde_json::Value;
 const FORBIDDEN: &str = "The server does not let you see this. Ask a system administrator for permission.";
 const PER_PAGE: usize = 200;
 const MSG_MAX: usize = 2000;
+/// The most lines kept from one answer (a cluster sends a page for every node).
+const LINES_MAX: usize = 5000;
+/// The largest log page read (ureq's own default of 10 MB is too small for long lines on several nodes).
+const PAGE_MAX: u64 = 64 << 20;
 /// The most a download may be; a longer one is an error and nothing is kept.
 const DOWNLOAD_MAX: u64 = 1 << 30;
 
@@ -112,14 +116,70 @@ fn line(raw: &str) -> LogLine {
     }
 }
 
-/// `GET /logs` answers a list of strings, oldest first.
-fn lines(v: &Value) -> Result<Ans, String> {
-    let all = v.as_array().ok_or("unexpected answer")?;
-    let shown = all.iter().rev().take(PER_PAGE).filter_map(Value::as_str).filter(|s| !s.trim().is_empty()).map(line).collect();
-    Ok(Ans::Logs(shown, all.len() >= PER_PAGE))
+/// The line the server draws around a node's name in a clustered answer.
+fn is_rule(s: &str) -> bool {
+    s.len() >= 20 && s.bytes().all(|b| b == b'-')
 }
 
-fn save(c: &Client, file: File) -> Result<Ans, String> {
+/// `GET /logs` answers a list of strings, oldest first. A cluster sends every node's page in that one list, each after a five-line header
+/// (rule, rule, name, rule, rule): they are shown node by node, newest first within each, every message naming its node.
+fn lines(v: &Value) -> Result<Ans, String> {
+    let all: Vec<&str> = v.as_array().ok_or("unexpected answer")?.iter().filter_map(Value::as_str).collect();
+    let mut nodes: Vec<(String, Vec<&str>)> = vec![(String::new(), Vec::new())];
+    let mut i = 0;
+    while i < all.len() {
+        if let [a, b, name, c, d, ..] = all[i..]
+            && [a, b, c, d].into_iter().all(is_rule)
+        {
+            nodes.push((cl(&Value::from(name), 64), Vec::new()));
+            i += 5;
+            continue;
+        }
+        if let Some((_, l)) = nodes.last_mut() {
+            l.push(all[i]);
+        }
+        i += 1;
+    }
+    let mut shown = Vec::new();
+    let mut more = false;
+    for (node, mut raw) in nodes {
+        raw.retain(|s| !s.trim().is_empty()); // the blank lines between nodes are not log lines
+        more |= raw.len() >= PER_PAGE;
+        for r in raw.into_iter().rev() {
+            if shown.len() == LINES_MAX {
+                shown.push(LogLine { message: "More lines were not shown: download the log file.".into(), ..Default::default() });
+                return Ok(Ans::Logs(shown, more));
+            }
+            let mut l = line(r);
+            if !node.is_empty() {
+                l.message = format!("[{node}] {}", l.message);
+            }
+            shown.push(l);
+        }
+    }
+    Ok(Ans::Logs(shown, more))
+}
+
+/// Passes the download through until the session ends.
+struct UntilStopped<'a, W> {
+    to: W,
+    stopped: &'a dyn Fn() -> bool,
+}
+
+impl<W: std::io::Write> std::io::Write for UntilStopped<'_, W> {
+    fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+        if (self.stopped)() {
+            return Err(std::io::Error::other("cancelled: you signed out"));
+        }
+        self.to.write(b)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.to.flush()
+    }
+}
+
+fn save(c: &Client, file: File, stopped: &dyn Fn() -> bool) -> Result<Ans, String> {
     let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
     let (path, name) = match file {
         File::Log => ("/logs/download", format!("mattermost-logs-{stamp}.log")),
@@ -133,18 +193,19 @@ fn save(c: &Client, file: File) -> Result<Ans, String> {
             use std::os::unix::fs::PermissionsExt;
             f.set_permissions(std::fs::Permissions::from_mode(0o600))?;
         }
-        c.download_admin(path, DOWNLOAD_MAX, f).map(|_| ()).map_err(|e| std::io::Error::other(e.to_string()))
+        c.download_admin(path, DOWNLOAD_MAX, &mut UntilStopped { to: f, stopped }).map(|_| ()).map_err(|e| std::io::Error::other(e.to_string()))
     })
     .map_err(|e| e.to_string())?; // the server's own words: "no permission" and "no licence" are both 403
     Ok(Ans::Saved(saved.display().to_string()))
 }
 
 /// Runs on a worker thread.
-pub fn fetch(c: &Client, req: Req) -> Result<Ans, String> {
+/// `stopped` says the session ended: a download then keeps nothing.
+pub fn fetch(c: &Client, req: Req, stopped: &dyn Fn() -> bool) -> Result<Ans, String> {
     let err = |e: Box<dyn std::error::Error>| friendly(&e.to_string(), FORBIDDEN);
     match req {
-        Req::Logs(page) => lines(&c.get_value(&format!("/logs?page={page}&logs_per_page={PER_PAGE}")).map_err(err)?),
-        Req::Download(file) => save(c, file),
+        Req::Logs(page) => lines(&c.get_large(&format!("/logs?page={page}&logs_per_page={PER_PAGE}"), PAGE_MAX).map_err(err)?),
+        Req::Download(file) => save(c, file, stopped),
         // a refusal here (no licence, not an administrator) is shown in the server's words
         Req::Export(range) => c.post_value(&format!("/reports/users/export?date_range={}", range.value()), serde_json::json!({})).map(|_| Ans::Exporting).map_err(|e| e.to_string()),
     }
@@ -258,7 +319,7 @@ impl State {
 /// The page. Returns the request to send, if one is due.
 pub fn view(ui: &mut egui::Ui, st: &mut State, is_admin: bool) -> Option<(u64, Req)> {
     ui.heading("Server Logs");
-    ui.label(RichText::new("Read-only. Newest lines first. Logs can hold private data: take care where you keep them.").color(pal().muted));
+    ui.label(RichText::new("Read-only. Newest lines first (on a cluster, node by node). Logs can hold private data: take care where you keep them.").color(pal().muted));
     ui.add_space(6.0);
     let mut out = (st.logs.seq == 0).then(|| st.ask_logs());
     let busy = st.file.seq != 0 && st.file.data.is_none();
@@ -289,7 +350,9 @@ pub fn view(ui: &mut egui::Ui, st: &mut State, is_admin: bool) -> Option<(u64, R
     }
     ui.add_space(6.0);
     combo(ui, "admin_log_level", &mut st.level, &Level::ITEMS);
-    let (rows, more) = list::loaded(ui, &st.logs.data).map(|(l, more)| (l.iter().filter(|l| st.level.shows(&l.level)).collect::<Vec<_>>(), *more))?;
+    // no `?` here: a request already due (`out`) must still be sent while the lines load
+    let Some((all, more)) = list::loaded(ui, &st.logs.data) else { return out };
+    let (rows, more) = (all.iter().filter(|l| st.level.shows(&l.level)).collect::<Vec<_>>(), *more);
     ui.label(RichText::new(if rows.is_empty() { "No lines on this page match." } else { "Click a line to read it whole." }).color(pal().muted));
     let row = |l: &&LogLine| Line { cells: vec![l.time.get(5..19).unwrap_or(&l.time).to_string(), l.level.clone(), l.message.clone(), l.caller.clone()], dim: false, hover: l.message.clone(), label: format!("{} {} {}", l.time, l.level, l.message) };
     if let Some(i) = table(ui, "admin_log_rows", &["Time", "Level", "Message", "Caller"], &[0.26, 0.11, 0.47, 0.16], &rows, row) {
@@ -345,13 +408,49 @@ mod tests {
         assert!(lines(&Value::Null).is_err());
         let many: Vec<String> = (0..PER_PAGE + 5).map(|i| i.to_string()).collect();
         let Ok(Ans::Logs(l, true)) = lines(&json!(many)) else { panic!() };
-        assert_eq!((l.len(), l[0].message.as_str()), (PER_PAGE, "204"));
+        assert_eq!((l.len(), l[0].message.as_str()), (PER_PAGE + 5, "204"));
     }
 
     #[test]
     fn the_other_fields_of_a_line_are_kept() {
         let l = line(r#"{"level":"error","msg":"failed","error":"refused\u202e","status":500,"timestamp":"t"}"#);
         assert_eq!(l.message, "failed error=refused status=500");
+    }
+
+    #[test]
+    fn every_node_of_a_cluster_is_shown_newest_first() {
+        let rule = "-".repeat(107);
+        let head = |n: &str| [rule.clone(), rule.clone(), n.to_string(), rule.clone(), rule.clone()];
+        let mut v: Vec<String> = head("a").into();
+        v.extend((0..PER_PAGE).map(|i| format!("a{i}")));
+        v.extend(["".into(), "".into()]);
+        v.extend(head("b"));
+        v.extend(["b0".into(), "b1".into()]);
+        let Ok(Ans::Logs(l, more)) = lines(&json!(v)) else { panic!() };
+        assert_eq!((l.len(), more), (PER_PAGE + 2, true));
+        assert_eq!((l[0].message.as_str(), l[PER_PAGE].message.as_str(), l[PER_PAGE + 1].message.as_str()), ("[a] a199", "[b] b1", "[b] b0"));
+    }
+
+    #[test]
+    fn the_first_frame_sends_the_request_while_nothing_is_loaded() {
+        let ctx = egui::Context::default();
+        let mut s = State::default();
+        let mut asked = None;
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| asked = view(ui, &mut s, true));
+        out.textures_delta.clear();
+        assert!(matches!(asked, Some((_, Req::Logs(0)))));
+    }
+
+    #[test]
+    fn a_download_stops_when_the_session_ends() {
+        use std::io::Write;
+        let stop = std::cell::Cell::new(false);
+        let stopped = || stop.get();
+        let mut w = UntilStopped { to: Vec::new(), stopped: &stopped };
+        assert!(w.write_all(b"one").is_ok());
+        stop.set(true);
+        assert!(w.write_all(b"two").is_err());
+        assert_eq!(w.to, b"one");
     }
 
     #[test]

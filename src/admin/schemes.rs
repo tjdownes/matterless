@@ -220,6 +220,11 @@ pub fn view(ui: &mut egui::Ui, st: &mut State, channels_too: bool) -> Option<(u6
         }
         _ => {}
     }
+    if (matches!(st.schemes.data, Some(Err(_))) || matches!(st.roles.data, Some(Err(_)))) && ui.button("Try again").clicked() {
+        st.roles = Slot::default(); // asked again on the next frame
+        ui.ctx().request_repaint();
+        return Some(st.schemes.ask(&mut st.count, Req::Schemes));
+    }
     if pick != st.pick {
         st.pick = pick;
         st.roles = Slot::default();
