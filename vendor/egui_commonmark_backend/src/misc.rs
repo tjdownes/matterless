@@ -254,7 +254,7 @@ impl Style {
 }
 
 /// matterless: the app's last word on how a link's text looks, by where it goes (mentions that notify the reader are highlighted).
-pub static LINK_STYLE: std::sync::OnceLock<fn(&str, RichText) -> RichText> = std::sync::OnceLock::new();
+pub static LINK_STYLE: std::sync::OnceLock<fn(&str, &str, RichText) -> RichText> = std::sync::OnceLock::new();
 
 #[derive(Default)]
 pub struct Link {
@@ -337,9 +337,10 @@ impl Link {
         let (has_active_match, search_ranges_snapshot): (bool, Vec<Range<usize>>) = (false, vec![]);
 
         let mut layout_job = LayoutJob::default();
+        let shown: String = text.iter().map(RichText::text).collect(); // matterless: all of it (`_` splits it into pieces)
         for t in text {
             let t = match LINK_STYLE.get() {
-                Some(style) => style(&destination, t),
+                Some(style) => style(&destination, &shown, t),
                 None => t,
             };
             t.append_to(

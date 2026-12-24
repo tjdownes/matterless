@@ -3692,7 +3692,7 @@ mod tests {
             let mut out = ctx.run_ui(Default::default(), |ui| {
                 let width = |ui: &egui::Ui, w: f32| egui::WidgetText::from(RichText::new("Heavier words").variation("wght", w)).into_galley(ui, None, f32::INFINITY, egui::TextStyle::Body).size().x;
                 widths = (width(ui, 400.0), width(ui, 700.0));
-                egui_commonmark::CommonMarkViewer::new().show(ui, &mut md, "plain **bold** [@tj](ml-me:tj) [@bob](ml-user:bob)");
+                egui_commonmark::CommonMarkViewer::new().show(ui, &mut md, "plain **bold** [@tj](ml-me:tj) [@bob](ml-user:bob) [@Ann\\_lee](ml-me:ann_lee) [words](ml-me:tj) [@eve](ml-me:x)");
             });
             for s in &out.shapes {
                 if let egui::Shape::Text(t) = &s.shape {
@@ -3706,6 +3706,8 @@ mod tests {
         let of = |t: &str| painted.iter().find(|p| p.0.trim() == t).unwrap_or_else(|| panic!("{t} not painted: {painted:?}"));
         assert!(of("bold").1 == 1 && of("plain").1 == 0);
         assert!(of("@tj").2 == settings::pal().warn_bg && of("@bob").2 == egui::Color32::TRANSPARENT);
+        assert!(of("@Ann_lee").2 == settings::pal().warn_bg, "a name the parser splits is still one mention");
+        assert!(of("words").2 == egui::Color32::TRANSPARENT && of("@eve").2 == egui::Color32::TRANSPARENT, "a hand-written link is not a mention");
     }
 
     /// An image in a message's text is offered, and nothing is asked for until the click.

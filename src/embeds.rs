@@ -377,6 +377,11 @@ pub fn plan_no_proxy(url: &str, direct: Option<Pic>, direct_click: bool, auto_di
     }
 }
 
+/// A server without an image proxy, and an address this computer will not load by itself: there is nothing a click could do.
+fn unloadable(url: &str, no_proxy: bool) -> bool {
+    no_proxy && direct_ok(url).is_none()
+}
+
 fn pic_of(s: Option<&PicState>) -> Option<Pic> {
     s.map(|s| match s {
         PicState::Loading => Pic::Loading,
@@ -478,6 +483,17 @@ pub fn failure_ui(ui: &mut egui::Ui, v: &PostView, url: &str, plan: &Plan) {
 pub fn picture(ui: &mut egui::Ui, v: &PostView, url: &str, w: i64, h: i64, click_only: bool) {
     let (w, h) = media::fit_size(w, h, ui.available_width().clamp(48.0, 360.0), 240.0);
     let plan = plan_for(v, url, false, click_only);
+    // an image written in a message takes one line until it is asked for (there may be several)
+    if click_only {
+        if unloadable(url, NO_PROXY.load(std::sync::atomic::Ordering::Relaxed)) {
+            ui.label(RichText::new("This image cannot be loaded: your server has no image proxy, and only https addresses with a host name and the usual port are loaded directly.").size(11.0).color(pal().faint));
+            return;
+        }
+        if matches!(plan, Plan::Ask | Plan::AskDirect) {
+            ask(ui, v, url, plan == Plan::AskDirect, None);
+            return;
+        }
+    }
     // a failure needs room for its message and buttons, on screen or off
     let h = if matches!(plan, Plan::ProxyFailed { .. } | Plan::DirectFailed) { h.max(100.0) } else { h };
     let slot = egui::Rect::from_min_size(ui.cursor().min, vec2(w, h));
@@ -501,29 +517,7 @@ pub fn picture(ui: &mut egui::Ui, v: &PostView, url: &str, w: i64, h: i64, click
             v.want_files.borrow_mut().push((k.clone(), Want::Picture));
             placeholder(ui, w, h, "Loading preview…");
         }
-        Plan::Ask => {
-            let host = url::Url::parse(url).ok().and_then(|u| u.host_str().map(|h| clean_to(h, 60))).unwrap_or_default();
-            let r = ui.add_sized([w, h], egui::Button::new(RichText::new(if click_only { "Load image" } else { "Load preview image" }).color(pal().body)).fill(pal().panel).stroke(Stroke::new(1.0, pal().border)).corner_radius(8));
-            // (said only here: this is the path that goes through your server)
-            ui.label(RichText::new(format!("From {host}, fetched by your server so that site does not see you.")).size(11.0).color(pal().faint));
-            if r.clicked() && !v.modal_open {
-                let mut set = v.previews.borrow_mut();
-                if set.len() < MAX_ALLOWED {
-                    set.insert(url.to_string());
-                }
-            }
-        }
-        Plan::AskDirect => {
-            let host = url::Url::parse(url).ok().and_then(|u| u.host_str().map(|h| clean_to(h, 60))).unwrap_or_default();
-            let r = ui.add_sized([w, h], egui::Button::new(RichText::new(if click_only { "Load image" } else { "Load preview image" }).color(pal().body)).fill(pal().panel).stroke(Stroke::new(1.0, pal().border)).corner_radius(8));
-            ui.label(RichText::new(format!("Your server has no image proxy: loaded straight from {host}, which will see your address.")).size(11.0).color(pal().faint));
-            if r.clicked() && !v.modal_open {
-                let mut set = v.previews.borrow_mut();
-                if set.len() < MAX_ALLOWED {
-                    set.insert(direct_key(url));
-                }
-            }
-        }
+        Plan::Ask | Plan::AskDirect => ask(ui, v, url, plan == Plan::AskDirect, Some((w, h))),
         Plan::ProxyFailed { .. } | Plan::DirectFailed => {
             // the picture's place stays (same size), so the card keeps its shape and its buttons
             egui::Frame::new().fill(pal().panel).corner_radius(8).inner_margin(Margin::same(8)).show(ui, |ui| {
@@ -531,6 +525,37 @@ pub fn picture(ui: &mut egui::Ui, v: &PostView, url: &str, w: i64, h: i64, click
                 ui.set_max_width((w - 16.0).max(1.0));
                 failure_ui(ui, v, url, &plan);
             });
+        }
+    }
+}
+
+/// The button that asks for a picture, and who will see the request. `size`: a preview's, held in place; None: one line.
+fn ask(ui: &mut egui::Ui, v: &PostView, url: &str, direct: bool, size: Option<(f32, f32)>) {
+    let host = url::Url::parse(url).ok().and_then(|u| u.host_str().map(|h| clean_to(h, 60))).unwrap_or_default();
+    let label = if size.is_some() { "Load preview image" } else { "Load image" };
+    let button = egui::Button::new(RichText::new(label).color(pal().body)).fill(pal().panel).stroke(Stroke::new(1.0, pal().border)).corner_radius(8);
+    let from = if direct {
+        format!("Your server has no image proxy: loaded straight from {host}, which will see your address.")
+    } else {
+        format!("From {host}, fetched by your server so that site does not see you.")
+    };
+    let note = RichText::new(from).size(11.0).color(pal().faint);
+    let clicked = match size {
+        Some((w, h)) => {
+            let r = ui.add_sized([w, h], button);
+            ui.label(note);
+            r.clicked()
+        }
+        None => ui.horizontal_wrapped(|ui| {
+            let r = ui.add(button);
+            ui.label(note);
+            r.clicked()
+        }).inner,
+    };
+    if clicked && !v.modal_open {
+        let mut set = v.previews.borrow_mut();
+        if set.len() < MAX_ALLOWED {
+            set.insert(if direct { direct_key(url) } else { url.to_string() });
         }
     }
 }
@@ -621,6 +646,14 @@ mod tests {
 
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn without_a_proxy_some_addresses_cannot_be_loaded_at_all() {
+        for u in ["http://x.example.com/a.png", "https://93.184.216.34/a.png", "https://x.example.com:8443/a.png"] {
+            assert!(unloadable(u, true) && !unloadable(u, false), "{u}");
+        }
+        assert!(!unloadable("https://x.example.com/a.png", true));
+    }
 
     #[test]
     fn a_webhook_picture_never_goes_around_the_server_proxy() {

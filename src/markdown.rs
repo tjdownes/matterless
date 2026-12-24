@@ -30,9 +30,11 @@ pub const MENTION_SCHEME: &str = "ml-user:";
 /// The same for a mention that notifies me (my name, `@channel`, `@all`, `@here`): it is highlighted (`mention_style`).
 pub const MENTION_ME_SCHEME: &str = "ml-me:";
 
-/// How the viewer draws a link's text (`egui_commonmark_backend::misc::LINK_STYLE`).
-pub fn mention_style(destination: &str, text: eframe::egui::RichText) -> eframe::egui::RichText {
-    if destination.starts_with(MENTION_ME_SCHEME) { text.background_color(crate::settings::pal().warn_bg) } else { text }
+/// How the viewer draws a link's text (`egui_commonmark_backend::misc::LINK_STYLE`): `piece` of the link that reads `shown`. Anyone can
+/// write an `ml-me:` link by hand, so only one that reads as the mention it is gets the highlight.
+pub fn mention_style(destination: &str, shown: &str, piece: eframe::egui::RichText) -> eframe::egui::RichText {
+    let mention = destination.strip_prefix(MENTION_ME_SCHEME).is_some_and(|name| shown.strip_prefix('@').is_some_and(|s| s.eq_ignore_ascii_case(name)));
+    if mention { piece.background_color(crate::settings::pal().warn_bg) } else { piece }
 }
 
 /// Link target of a `#hashtag`: a click searches for it (see `take_tags`).
