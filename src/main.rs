@@ -3348,7 +3348,7 @@ mod tests {
         app.viewer = Some(file.clone());
         app.player = Some(player::Player::new(&file));
         app.files.insert("f-1".into(), PicState::Missing);
-        app.prepared.borrow_mut().insert("a".into(), post_view::Prepared { text: String::new(), known_gen: 0, out: String::new(), spots: Vec::new() });
+        app.prepared.borrow_mut().insert("a".into(), post_view::Prepared { text: String::new(), known_gen: 0, out: String::new(), spots: Vec::new(), images: Vec::new() });
         app.drop_post("a".into(), String::new());
         assert!(app.posts.is_empty() && app.viewer.is_none() && app.player.is_none());
         assert!(!app.files.contains_key("f-1") && app.prepared.borrow().is_empty());
@@ -3676,6 +3676,31 @@ mod tests {
             let (l, r) = (rects[0].left() - side, side + 260.0 - rects[icons::TOPS.len() - 1].right());
             assert!((l - r).abs() <= 1.0, "the icon group is not centred in the sidebar: left margin {l}, right margin {r}");
         }
+    }
+
+    /// An image in a message's text is offered, and nothing is asked for until the click.
+    #[test]
+    fn a_message_image_is_loaded_only_on_a_click() {
+        let ctx = egui::Context::default();
+        let mut app = App::new(ctx.clone(), Default::default(), Some(demo::Run::for_scene("main")));
+        let frames = |app: &mut App| {
+            for _ in 0..6 {
+                let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(1280.0, 800.0))), ..Default::default() };
+                ctx.run_ui(input, |ui| app.main_ui(ui)).textures_delta.clear();
+            }
+        };
+        frames(&mut app);
+        let url = "https://img.example.com/cat.png";
+        let last = app.posts.last_mut().expect("demo posts");
+        last.message = format!("look ![cat]({url})");
+        let id = last.id.clone();
+        frames(&mut app);
+        assert_eq!(app.prepared.borrow()[&id].images, [url]);
+        let asked = |app: &App| app.files.keys().any(|k| k.ends_with(url));
+        assert!(!asked(&app), "fetched without a click");
+        app.preview_ok.borrow_mut().insert(url.into()); // what the button does
+        frames(&mut app);
+        assert!(asked(&app), "the click did not load it (is the post on screen?)");
     }
 
     /// The real sidebar with the pointer parked at `at` (None: off the window) for a few frames; what `icons::SEEN` held in the last one.

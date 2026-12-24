@@ -156,6 +156,15 @@ pub fn draw(ui: &mut egui::Ui, p: &Post, v: &PostView) {
     let videos = if burn || crate::settings::hide_link_previews() { Vec::new() } else { youtube::find(&p.message, &p.metadata.embeds) };
     youtube::draw(ui, &p.id, &videos, &p.metadata.embeds, v);
     crate::social::draw(ui, p, v);
+    // images written in the message: nothing is fetched before a click, whatever the settings say about link pictures
+    if !burn && !crate::settings::hide_inline_images() {
+        for u in v.prepared.borrow().get(&p.id).map_or(&[][..], |c| &c.images) {
+            // (one the server also made a preview of is drawn below)
+            if !p.metadata.embeds.iter().any(|e| matches!(e, Embed::Image { url, .. } if url == u)) {
+                picture(ui, v, u, 0, 0, true);
+            }
+        }
+    }
     for e in &p.metadata.embeds {
         match e {
             Embed::Card { .. } if crate::settings::hide_link_previews() => continue,
@@ -193,13 +202,13 @@ pub fn draw(ui: &mut egui::Ui, p: &Post, v: &PostView) {
                         ui.label(RichText::new(text).size(12.5).color(pal().muted));
                     }
                     if let Some((u, w, h)) = image.as_ref().filter(|_| !burn) {
-                        picture(ui, v, u, *w, *h);
+                        picture(ui, v, u, *w, *h, false);
                     }
                 });
             }
             Embed::Image { url, width: w, height: h } => {
                 ui.label(RichText::new(clean_to(url, 90)).size(11.5).color(pal().faint));
-                picture(ui, v, url, *w, *h);
+                picture(ui, v, url, *w, *h, false);
             }
             Embed::Quote { user, channel, text, bot } => {
                 frame().show(ui, |ui| {
@@ -375,11 +384,12 @@ fn pic_of(s: Option<&PicState>) -> Option<Pic> {
     })
 }
 
-fn plan_for(v: &PostView, url: &str, auto: bool) -> Plan {
+/// `click_only`: never start a direct load by itself, even when the server has no image proxy and the setting allows it for link pictures.
+fn plan_for(v: &PostView, url: &str, auto: bool, click_only: bool) -> Plan {
     let clicks = v.previews.borrow();
     if NO_PROXY.load(std::sync::atomic::Ordering::Relaxed) {
         // nothing to ask the proxy: go directly (a failed direct load stays failed until "Try again")
-        return plan_no_proxy(url, pic_of(v.files.get(&direct_key(url))), clicks.contains(&direct_key(url)), DIRECT_AUTO.load(std::sync::atomic::Ordering::Relaxed), auto);
+        return plan_no_proxy(url, pic_of(v.files.get(&direct_key(url))), clicks.contains(&direct_key(url)), !click_only && DIRECT_AUTO.load(std::sync::atomic::Ordering::Relaxed), auto);
     }
     plan(url, pic_of(v.files.get(&key(url))), pic_of(v.files.get(&direct_key(url))), clicks.contains(url), clicks.contains(&direct_key(url)), auto)
 }
@@ -463,10 +473,10 @@ pub fn failure_ui(ui: &mut egui::Ui, v: &PostView, url: &str, plan: &Plan) {
 }
 
 /// A preview picture: a button until clicked, then fetched through the server's proxy. If that fails the picture's place stays, with
-/// the reason and a way to retry (and, for a few well-known thumbnail hosts, to load it directly).
-pub fn picture(ui: &mut egui::Ui, v: &PostView, url: &str, w: i64, h: i64) {
+/// the reason and a way to retry (and, for a few well-known thumbnail hosts, to load it directly). `click_only`: see `plan_for`.
+pub fn picture(ui: &mut egui::Ui, v: &PostView, url: &str, w: i64, h: i64, click_only: bool) {
     let (w, h) = media::fit_size(w, h, ui.available_width().clamp(48.0, 360.0), 240.0);
-    let plan = plan_for(v, url, false);
+    let plan = plan_for(v, url, false, click_only);
     // a failure needs room for its message and buttons, on screen or off
     let h = if matches!(plan, Plan::ProxyFailed { .. } | Plan::DirectFailed) { h.max(100.0) } else { h };
     let slot = egui::Rect::from_min_size(ui.cursor().min, vec2(w, h));
@@ -492,7 +502,7 @@ pub fn picture(ui: &mut egui::Ui, v: &PostView, url: &str, w: i64, h: i64) {
         }
         Plan::Ask => {
             let host = url::Url::parse(url).ok().and_then(|u| u.host_str().map(|h| clean_to(h, 60))).unwrap_or_default();
-            let r = ui.add_sized([w, h], egui::Button::new(RichText::new("Load preview image").color(pal().body)).fill(pal().panel).stroke(Stroke::new(1.0, pal().border)).corner_radius(8));
+            let r = ui.add_sized([w, h], egui::Button::new(RichText::new(if click_only { "Load image" } else { "Load preview image" }).color(pal().body)).fill(pal().panel).stroke(Stroke::new(1.0, pal().border)).corner_radius(8));
             // (said only here: this is the path that goes through your server)
             ui.label(RichText::new(format!("From {host}, fetched by your server so that site does not see you.")).size(11.0).color(pal().faint));
             if r.clicked() && !v.modal_open {
@@ -504,7 +514,7 @@ pub fn picture(ui: &mut egui::Ui, v: &PostView, url: &str, w: i64, h: i64) {
         }
         Plan::AskDirect => {
             let host = url::Url::parse(url).ok().and_then(|u| u.host_str().map(|h| clean_to(h, 60))).unwrap_or_default();
-            let r = ui.add_sized([w, h], egui::Button::new(RichText::new("Load preview image").color(pal().body)).fill(pal().panel).stroke(Stroke::new(1.0, pal().border)).corner_radius(8));
+            let r = ui.add_sized([w, h], egui::Button::new(RichText::new(if click_only { "Load image" } else { "Load preview image" }).color(pal().body)).fill(pal().panel).stroke(Stroke::new(1.0, pal().border)).corner_radius(8));
             ui.label(RichText::new(format!("Your server has no image proxy: loaded straight from {host}, which will see your address.")).size(11.0).color(pal().faint));
             if r.clicked() && !v.modal_open {
                 let mut set = v.previews.borrow_mut();
@@ -573,7 +583,7 @@ pub fn icon(ui: &mut egui::Ui, v: &PostView, url: &str, rect: egui::Rect) -> boo
 /// image host (see `plan`). The card works without it. A 4:3 thumbnail has bars above and below the
 /// 16:9 picture: they are cropped. Returns what happened, so the card can show a failure line.
 pub fn thumbnail(ui: &mut egui::Ui, v: &PostView, url: &str, rect: egui::Rect) -> Plan {
-    let plan = plan_for(v, url, true);
+    let plan = plan_for(v, url, true, false);
     match &plan {
         Plan::Show(k) => {
             v.seen_files.borrow_mut().push(k.clone());

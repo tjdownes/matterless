@@ -256,7 +256,7 @@ fn card(ui: &mut egui::Ui, c: &Card, v: &PostView, pictures: bool, target: Optio
             plain(ui, value, 12.5, pal().body);
         }
         if let Some(u) = c.image.as_deref().filter(|_| pictures && !crate::settings::hide_inline_images()) {
-            embeds::picture(ui, v, u, 0, 0); // its size is not in the card
+            embeds::picture(ui, v, u, 0, 0, false); // its size is not in the card
         }
         if !c.actions.is_empty() {
             actions(ui, &c.actions, v, target, click);

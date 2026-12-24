@@ -140,6 +140,32 @@ fn images_to_links(text: &str) -> String {
     current.replace("![", "! [")
 }
 
+/// Most pictures offered under one message.
+const MAX_IMAGES: usize = 5;
+
+/// The web addresses of the images written in a message, for the click-to-load pictures under it (the text itself only gets links, see
+/// `images_to_links`). A server with an image proxy rewrites them to its own `/api/v4/image?url=…`: the original address is taken out.
+pub fn image_urls(text: &str) -> Vec<String> {
+    let mut found: Vec<String> = vec![];
+    let text = crate::text::clean(text);
+    if !text.contains('!') || text.chars().count() > MAX_RICH || too_complex(&text) {
+        return found;
+    }
+    for ev in Parser::new_ext(&text, opts()) {
+        let Event::Start(Tag::Image { dest_url, .. }) = ev else { continue };
+        let original = url::Url::parse(&dest_url).ok().filter(|u| u.path().ends_with("/api/v4/image")).and_then(|u| u.query_pairs().find(|(k, _)| k == "url").map(|(_, v)| v.into_owned()));
+        if let Some(u) = crate::embeds::web(original.as_deref().unwrap_or(&dest_url))
+            && !found.contains(&u)
+        {
+            found.push(u);
+            if found.len() == MAX_IMAGES {
+                break;
+            }
+        }
+    }
+    found
+}
+
 /// Replace `:name:` with the emoji outside code. Unknown names are left as typed.
 fn emoji_outside_code(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
@@ -758,6 +784,19 @@ mod tests {
         let out = prep("[ref]:pizza:![cat](https://x.example/cat.png)+");
         assert!(!has_image(&out), "{out:?}");
         assert!(out.contains('🍕')); // the emoji still happened, and the image is a link
+    }
+
+    #[test]
+    fn image_addresses_are_found_for_click_to_load() {
+        assert_eq!(image_urls("![a](https://x.example/a.png) [![b](https://y.example/b.png)](https://y.example)"), ["https://x.example/a.png", "https://y.example/b.png"]);
+        assert_eq!(image_urls("![r][i]\n\n[i]: https://x.example/r.png"), ["https://x.example/r.png"]);
+        // as a server with an image proxy rewrites it
+        assert_eq!(image_urls("![a](https://chat.example.com/sub/api/v4/image?url=https%3A%2F%2Fx.example%2Fa.png%3Fs%3D1)"), ["https://x.example/a.png?s=1"]);
+        for t in ["`![a](https://x.example/a.png)`", "```\n![a](https://x.example/a.png)\n```", "[a](https://x.example/a.png)", "![a](file:///etc/passwd)", "![a](data:image/png;base64,AA==)", "![a](/api/v4/files/x)", "![a](https://u@x.example/a.png)", "![a](https://c.example/api/v4/image?url=file%3A%2F%2F%2Fx)"] {
+            assert!(image_urls(t).is_empty(), "{t:?}");
+        }
+        let many: String = (0..20).map(|i| format!("![a](https://x.example/{i}.png) ![a](https://x.example/{i}.png)")).collect();
+        assert_eq!(image_urls(&many).len(), MAX_IMAGES);
     }
 
     #[test]
