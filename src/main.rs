@@ -99,6 +99,7 @@ mod ui_rail;
 mod ui_sidebar;
 mod ui_thread;
 mod ui_windows;
+mod wsproxy;
 use ui_frame::FrameActs;
 #[cfg(test)]
 mod perfbench;
