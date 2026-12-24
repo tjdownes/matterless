@@ -283,23 +283,23 @@ Counts are rows with a status other than `out`. Score = (have + half of partial)
 
 | Area | have | partial | missing | out | In scope | Score |
 |---|---|---|---|---|---|---|
-| 1. Message composer | 21 | 1 | 8 | 1 | 30 | 72% |
-| 2. Message list | 29 | 5 | 9 | 3 | 43 | 73% |
-| 3. Channel view | 9 | 2 | 4 | 2 | 15 | 67% |
+| 1. Message composer | 26 | 1 | 3 | 1 | 30 | 88% |
+| 2. Message list | 38 | 4 | 2 | 3 | 44 | 91% |
+| 3. Channel view | 15 | 0 | 1 | 2 | 16 | 94% |
 | 4. Threads view, mentions, saved, pinned, recent | 9 | 0 | 1 | 0 | 10 | 90% |
-| 5. Presence and custom status | 5 | 2 | 1 | 2 | 8 | 75% |
+| 5. Presence and custom status | 6 | 2 | 0 | 2 | 8 | 88% |
 | 6. Notifications | 5 | 3 | 2 | 1 | 10 | 65% |
 | 7. Profile and account | 5 | 2 | 6 | 0 | 13 | 46% |
 | 8. Calls | 0 | 0 | 0 | 2 | 0 | n/a |
-| 9. Keyboard shortcuts | 11 | 0 | 1 | 1 | 12 | 92% |
-| 10. Accessibility | 6 | 2 | 2 | 0 | 10 | 70% |
+| 9. Keyboard shortcuts | 12 | 0 | 0 | 1 | 12 | 100% |
+| 10. Accessibility | 7 | 2 | 1 | 0 | 10 | 80% |
 | 11. Themes | 2 | 1 | 0 | 0 | 3 | 83% |
-| 12. Teams and servers | 3 | 0 | 2 | 0 | 5 | 60% |
-| 13. Deep links | 2 | 1 | 1 | 0 | 4 | 62% |
-| 14. File preview | 4 | 1 | 1 | 0 | 6 | 75% |
-| 15. Performance and offline behaviour | 3 | 2 | 2 | 0 | 7 | 57% |
-| **Total** | 114 | 22 | 40 | 12 | 176 | **71%** |
+| 12. Teams and servers | 4 | 0 | 1 | 0 | 5 | 80% |
+| 13. Deep links | 3 | 0 | 1 | 0 | 4 | 75% |
+| 14. File preview | 5 | 1 | 0 | 0 | 6 | 92% |
+| 15. Performance and offline behaviour | 5 | 2 | 0 | 0 | 7 | 86% |
+| **Total** | 142 | 18 | 18 | 12 | 178 | **85%** |
 
-**Overall: 71%** (114 have + half of 22 partial, over 176 in-scope items).
+**Overall: 85%** (142 have + half of 18 partial, over 178 in-scope items).
 
 **How reliable is this number?** Roughly plus or minus 10 points. The items are my own list of the web app's features from the product docs and memory, not a walk of a live web client, so a feature I forgot is not counted (the real score is probably lower), and rows are uneven in size (one row for the whole formatting bar, one each for MFA and sessions). `have` means the code and help text say so and a unit test or spec exists in most cases; none of it was run against a server or looked at on screen in this pass, and Windows and Linux were not run by hand. Items marked `out` are not counted. Several old beads are open although built, so bead status was not used as evidence. Redo the count after a walk of the web client, as was done for specs 060 and 069.
