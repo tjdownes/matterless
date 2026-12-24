@@ -24,6 +24,9 @@ impl App {
             if let Some((id, name, open)) = a.file {
                 self.file_action(&id, &name, open);
             }
+            if let Some((id, name)) = a.save_as {
+                self.save_as(&id, &name);
+            }
             if let Some(id) = a.link {
                 self.copy_public_link(&id);
             }
@@ -279,6 +282,9 @@ impl App {
         }
         if let Some(i) = fa.ask_role.take() {
             self.team_role_ask(i);
+        }
+        if let Some((id, slot)) = fa.move_team.take() {
+            self.move_team(&id, slot);
         }
         if let Some((i, a)) = fa.team_menu_act.take() {
             self.team_act(i, a);

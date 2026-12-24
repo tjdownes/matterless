@@ -31,6 +31,21 @@ pub fn order(mut teams: Vec<Team>, pref: &str) -> Vec<Team> {
     teams
 }
 
+/// Move team `id` in front of the team now at `slot` (the list length: to the end). False when nothing moves.
+pub fn place(teams: &mut Vec<Team>, id: &str, slot: usize) -> bool {
+    let Some(from) = teams.iter().position(|t| t.id == id) else { return false };
+    let to = slot.min(teams.len()) - usize::from(from < slot);
+    if to == from {
+        return false;
+    }
+    let t = teams.remove(from);
+    teams.insert(to, t);
+    true
+}
+
+/// What a drag on the team rail carries.
+pub struct DraggedTeam(pub String);
+
 /// The `teams_order` preference (category `teams_order`, name "") out of the server's answer for that category: comma-separated ids.
 /// Read only: the app never writes it.
 pub fn order_value(prefs: &Value) -> String {
@@ -466,6 +481,49 @@ impl App {
         self.team_unread_soon = true;
     }
 
+    /// Move a team on the rail, show it at once and save the order for my other devices. The open team stays open.
+    pub fn move_team(&mut self, id: &str, slot: usize) {
+        let me = self.my_id().to_string();
+        let open = self.team_id().map(String::from);
+        if me.is_empty() {
+            return;
+        }
+        if self.team_order.is_none() {
+            self.status = "Your saved team order could not be read, so it is not changed. Reading it again; then try once more.".into();
+            self.cmd(Cmd::TeamsRefresh);
+            return;
+        }
+        if !place(&mut self.teams, id, slot) {
+            return;
+        }
+        self.team = self.teams.iter().position(|t| Some(&t.id) == open.as_ref()).unwrap_or(0);
+        let order = self.teams.iter().map(|t| t.id.as_str()).collect::<Vec<_>>().join(",");
+        self.order_pending += 1;
+        self.cmd(Cmd::TeamsOrder { me, order });
+    }
+
+    /// A save of the order ended. Once none is left in flight the rail shows what the server has (after a failure: the old order).
+    pub fn on_team_order_saved(&mut self, order: String, error: Option<String>) {
+        self.order_pending = self.order_pending.saturating_sub(1);
+        match error {
+            Some(e) => self.status = clean_to(&format!("Could not save the team order: {e}"), 240),
+            None => self.team_order = Some(order),
+        }
+        self.show_team_order();
+    }
+
+    /// The `teams_order` preference changed (another device, or the echo of my own save).
+    pub fn team_order_changed(&mut self, order: String) {
+        self.team_order = Some(order);
+        self.show_team_order();
+    }
+
+    fn show_team_order(&mut self) {
+        let Some(saved) = self.team_order.as_deref().filter(|_| self.order_pending == 0) else { return };
+        let list = order(self.teams.clone(), saved);
+        self.set_teams(list);
+    }
+
     /// Reading my teams again failed (after a join or leave, a resync or an event).
     pub fn on_teams_failed(&mut self, e: String) {
         self.open_team_after = None;
@@ -671,6 +729,19 @@ mod tests {
         assert_eq!(ids(&order(t.clone(), "")), ["a", "b", "c", "d"]);
         assert_eq!(ids(&order(t.clone(), "d,c")), ["d", "c", "a", "b"]);
         assert_eq!(ids(&order(t.clone(), "zzz, c ,,d,c,a")), ["c", "d", "a", "b"], "unknown ids, blanks and repeats are harmless");
+    }
+
+    #[test]
+    fn a_dropped_team_lands_in_front_of_the_slot() {
+        let t = order(vec![team("a", "A"), team("b", "B"), team("c", "C")], "");
+        for (id, slot, want) in [("a", 3, "bca"), ("a", 2, "bac"), ("c", 0, "cab"), ("b", 99, "acb")] {
+            let mut l = t.clone();
+            assert!(place(&mut l, id, slot));
+            assert_eq!(ids(&l).concat(), want, "{id} to {slot}");
+        }
+        let mut l = t.clone();
+        assert!(!place(&mut l, "a", 0) && !place(&mut l, "a", 1) && !place(&mut l, "zz", 0));
+        assert_eq!(ids(&l).concat(), "abc");
     }
 
     #[test]

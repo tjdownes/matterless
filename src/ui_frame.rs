@@ -12,6 +12,8 @@ pub(crate) struct FrameActs {
     pub pick_team: Option<usize>,
     pub team_menu_act: Option<(usize, teams::MenuAct)>,
     pub ask_role: Option<usize>,
+    /// A team dropped or moved on the rail: (team id, slot).
+    pub move_team: Option<(String, usize)>,
     pub sign_out: bool,
     pub unsent: Option<crate::outbox::Act>,
     pub toggle_alerts: bool,
@@ -275,6 +277,59 @@ mod tests {
         frame(app, ctx, vec![egui::Event::ModifiersChanged(modifiers), egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers }]);
         frame(app, ctx, vec![egui::Event::ModifiersChanged(Default::default()), egui::Event::Key { key, physical_key: None, pressed: false, repeat: false, modifiers: Default::default() }]);
         frame(app, ctx, vec![]);
+    }
+
+    #[test]
+    fn closing_a_window_returns_the_keyboard_to_the_message_box() {
+        use egui::{Key, Modifiers as M};
+        let ctx = egui::Context::default();
+        let mut app = App::new(ctx.clone(), Default::default(), Some(demo::Run::for_scene("main")));
+        for _ in 0..8 {
+            frame(&mut app, &ctx, vec![]);
+        }
+        press(&mut app, &ctx, Key::A, M::COMMAND | M::SHIFT);
+        assert!(app.settings_open.is_some());
+        press(&mut app, &ctx, Key::Escape, M::NONE);
+        assert!(app.settings_open.is_none());
+        assert_eq!(ctx.memory(|m| m.focused()), app.box_ids[0]);
+    }
+
+    #[test]
+    fn a_team_move_needs_the_saved_order_and_a_failed_save_goes_back() {
+        let ctx = egui::Context::default();
+        let mut app = App::new(ctx.clone(), Default::default(), Some(demo::Run::for_scene("main")));
+        for _ in 0..8 {
+            frame(&mut app, &ctx, vec![]);
+        }
+        let (tx, sent) = std::sync::mpsc::channel();
+        app.tx = tx;
+        let ids = |app: &App| app.teams.iter().map(|t| t.id.clone()).collect::<Vec<_>>();
+        let before = ids(&app);
+        let last = before.last().unwrap().clone();
+        assert!(before.len() > 1);
+        let open = app.team_id().map(String::from);
+
+        app.team_order = None; // the read failed
+        app.move_team(&last, 0);
+        assert_eq!(ids(&app), before);
+        assert!(!sent.try_iter().any(|c| matches!(c, Cmd::TeamsOrder { .. })));
+
+        app.team_order = Some(before.join(","));
+        app.busy = true; // something else is in flight
+        app.move_team(&last, 0);
+        assert_eq!(ids(&app)[0], last);
+        let order = sent.try_iter().find_map(|c| match c {
+            Cmd::TeamsOrder { order, .. } => Some(order),
+            _ => None,
+        });
+        app.on_team_order_saved(order.unwrap(), Some("offline".into()));
+        assert_eq!(ids(&app), before);
+        assert_eq!(app.team_id().map(String::from), open);
+        assert!(app.status.contains("offline") && app.busy);
+
+        // another device moved it
+        app.on_prefs_live(vec![serde_json::json!({"category": "teams_order", "name": "", "value": last})], false);
+        assert_eq!(ids(&app)[0], last);
     }
 
     #[test]

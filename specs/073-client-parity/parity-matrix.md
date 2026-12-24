@@ -105,7 +105,7 @@ Companion to `spec.md`; same format as `specs/069-left-panel-parity/parity-matri
 | Header bar: name, header or purpose, buttons | have | `GET /channels/{c}`, `GET /channels/{c}/stats` | member | | Markdown popup, member count button; spec 038; help.md "Channel details" |
 | Channel intro at the top ("Beginning of...") | have | client side | | | header, purpose, Add people; help.md "Channel details" |
 | Details window: type, members, add and remove | have | `GET /channels/{c}/members`, `POST/DELETE /channels/{c}/members` | manage_*_members | | spec 032; help.md "Channel details" |
-| Members list beyond 200, roles shown | partial | `GET /channels/{c}/members?page` | | P3 | cap 200, only admins marked; `mtl-vwq` |
+| Members list beyond 200, roles shown | have | `GET /channels/{c}/members?page` | | P3 | 200 per page (up to 5000), admins and guests marked; `mtl-vwq` |
 | Edit header and purpose | have | `PUT /channels/{c}/patch` | manage_*_channel_properties | | spec 032 |
 | Rename, change public/private, archive, restore | have | `PUT /channels/{c}/patch`, `PUT .../privacy`, `DELETE /channels/{c}`, `POST .../restore` | | | spec 061, 023 |
 | Convert a group message to a channel | have | `GET /channels/{c}/common_teams`, `POST /channels/{c}/convert_to_channel` | create_private_channel, not guest | | spec 061; not run against a real server |
@@ -115,7 +115,7 @@ Companion to `spec.md`; same format as `specs/069-left-panel-parity/parity-matri
 | Favorite a channel | have | `POST .../categories` (favorites) | | | spec 029, 050 |
 | Pinned messages window | have | `GET /channels/{c}/pinned` | | | spec 025 |
 | Files list of the channel | have | `POST /teams/{t}/files/search` | | | spec 054; `mtl-tmu` (unverified on a real server) |
-| Channel bookmarks bar | done (licensed servers; emoji cannot be chosen, a file cannot be swapped) | `GET/POST/PATCH/DELETE /channels/{c}/bookmarks`, `POST .../{id}/sort_order`, `POST /files?bookmark=true` | {add,edit,delete,order}_bookmark_{public,private}_channel; DM/GM: not a guest | P3 | `mtl-1y6` |
+| Channel bookmarks bar | have: licensed servers; emoji cannot be chosen, a file cannot be swapped | `GET/POST/PATCH/DELETE /channels/{c}/bookmarks`, `POST .../{id}/sort_order`, `POST /files?bookmark=true` | {add,edit,delete,order}_bookmark_{public,private}_channel; DM/GM: not a guest | P3 | `mtl-1y6` |
 | Join and leave messages (show or hide) | have | preference `advanced_settings/join_leave` | | | Settings, Display; `src/serverprefs.rs` |
 | Channel banner | out | | | | enterprise |
 | Browse, create, join, leave channel | have | | | | see `specs/069-left-panel-parity` |
@@ -145,7 +145,7 @@ Companion to `spec.md`; same format as `specs/069-left-panel-parity/parity-matri
 | Do not disturb with duration, end time shown | have | `PUT /users/{u}/status` (dnd_end_time) | | | spec 021; help.md "Presence dots" |
 | Custom status: emoji, text, clear after | have | `PUT /users/{u}/status/custom`, `DELETE` | | | spec 051; `src/custom_status.rs` |
 | Custom status of others on their card | have | `GET /users/{u}` props | | | spec 051, 034 |
-| Custom status in sidebar rows and message headers | missing | | | P3 | `mtl-w2e` |
+| Custom status in sidebar rows and message headers | have | `POST /users/ids` props, `user_updated` | | | standard emoji only; `mtl-w2e` |
 | Custom status with a custom emoji or a date and time | partial | | | P3 | `mtl-w2e` |
 | Automatic Away after inactivity | partial (system idle on macOS; Windows and Linux see input in the app window only) | `WS user_update_active_status` | | P3 | help.md "Presence dots"; `src/away.rs`; `mtl-2ehs` |
 | Do-not-disturb schedule | out | | | | not in the web app (durations only); not tested |
@@ -220,7 +220,7 @@ Web list from the product docs, not tested. matterless's list is in `docs/help.m
 | New message and "Connection lost" announced | have | | | | spec 055; help.md "Accessibility" |
 | Verified with VoiceOver and other readers | partial | | | P2 | written for AccessKit, not tried with a reader; `mtl-0w0` |
 | Keyboard-only use: Tab order, Esc closes, menus | have | | | | spec 055, i6wm dialog kit (menus and viewer close buttons: `mtl-i6wm.1`, `.2`), `mtl-i6wm.4` for checks |
-| Focus returns to the box after a window closes | missing | | | P3 | `mtl-x2n` |
+| Focus returns to the box after a window closes | have | | | P3 | `mtl-x2n` |
 | Contrast AA in both themes (tested) | have | | | | spec 055; help.md |
 | Text size (four steps) | have | | | | spec 055 |
 | Reduce motion (setting) | have | | | | spec 070 |
@@ -242,7 +242,7 @@ Web list from the product docs, not tested. matterless's list is in `docs/help.m
 | Several teams: rail, badges, switch, Cmd+1 to 9, last channel per team | have | `GET /users/me/teams`, `/teams/unread` | | | spec 053; `specs/069-left-panel-parity` |
 | Create, join, leave, invite, settings, members | have | | | | spec 053; `specs/069-left-panel-parity` |
 | Live team events | have | `WS added_to_team`, `leave_team`, `update_team` | | | spec 053 |
-| Drag to reorder teams | missing | `PUT /users/{u}/preferences` (teams_order) | | P3 | `mtl-vvrt`, `mtl-7dd` |
+| Drag to reorder teams | have | `PUT /users/{u}/preferences` (teams_order) | | P3 | `mtl-vvrt`, `mtl-7dd` |
 | Several servers at once | missing | | | P3 | `mtl-v69` |
 
 ## 13. Deep links
@@ -262,7 +262,7 @@ Web list from the product docs, not tested. matterless's list is in `docs/help.m
 | Next and previous picture in a post | have | `GET /files/{f}/preview` | | | help.md "Attachments and pictures"; `src/preview.rs` |
 | PDF, text, code and audio preview inside the app | partial | `GET /files/{f}` | | P3 | text and code built (`src/preview.rs`); PDF and audio `mtl-d0td` |
 | Copy public link | have | `GET /files/{f}/link` | | | help.md "Saving and opening files"; server setting `EnablePublicLink` |
-| Native save-as dialog | missing | | | P3 | `mtl-5tq` |
+| Native save-as dialog | have | | | P3 | `mtl-5tq` |
 | Files of a channel, search | have | `POST /teams/{t}/files/search` | | | spec 054 |
 
 ## 15. Performance and offline behaviour
@@ -283,23 +283,23 @@ Counts are rows with a status other than `out`. Score = (have + half of partial)
 
 | Area | have | partial | missing | out | In scope | Score |
 |---|---|---|---|---|---|---|
-| 1. Message composer | 21 | 1 | 8 | 1 | 30 | 72% |
-| 2. Message list | 30 | 4 | 9 | 3 | 43 | 74% |
-| 3. Channel view | 9 | 2 | 4 | 2 | 15 | 67% |
+| 1. Message composer | 27 | 2 | 1 | 1 | 30 | 93% |
+| 2. Message list | 40 | 3 | 1 | 3 | 44 | 94% |
+| 3. Channel view | 16 | 0 | 0 | 2 | 16 | 100% |
 | 4. Threads view, mentions, saved, pinned, recent | 10 | 0 | 0 | 0 | 10 | 100% |
-| 5. Presence and custom status | 5 | 2 | 1 | 2 | 8 | 75% |
-| 6. Notifications | 5 | 3 | 2 | 1 | 10 | 65% |
+| 5. Presence and custom status | 6 | 2 | 0 | 2 | 8 | 88% |
+| 6. Notifications | 5 | 4 | 1 | 1 | 10 | 70% |
 | 7. Profile and account | 5 | 2 | 6 | 0 | 13 | 46% |
 | 8. Calls | 0 | 0 | 0 | 2 | 0 | n/a |
-| 9. Keyboard shortcuts | 11 | 0 | 1 | 1 | 12 | 92% |
-| 10. Accessibility | 6 | 2 | 2 | 0 | 10 | 70% |
+| 9. Keyboard shortcuts | 12 | 0 | 0 | 1 | 12 | 100% |
+| 10. Accessibility | 7 | 2 | 1 | 0 | 10 | 80% |
 | 11. Themes | 2 | 1 | 0 | 0 | 3 | 83% |
-| 12. Teams and servers | 3 | 0 | 2 | 0 | 5 | 60% |
-| 13. Deep links | 2 | 1 | 1 | 0 | 4 | 62% |
-| 14. File preview | 4 | 1 | 1 | 0 | 6 | 75% |
-| 15. Performance and offline behaviour | 3 | 2 | 2 | 0 | 7 | 57% |
-| **Total** | 116 | 21 | 39 | 12 | 176 | **72%** |
+| 12. Teams and servers | 4 | 0 | 1 | 0 | 5 | 80% |
+| 13. Deep links | 3 | 0 | 1 | 0 | 4 | 75% |
+| 14. File preview | 5 | 1 | 0 | 0 | 6 | 92% |
+| 15. Performance and offline behaviour | 5 | 2 | 0 | 0 | 7 | 86% |
+| **Total** | 147 | 19 | 12 | 12 | 178 | **88%** |
 
-**Overall: 72%** (116 have + half of 21 partial, over 176 in-scope items).
+**Overall: 88%** (147 have + half of 19 partial, over 178 in-scope items).
 
 **How reliable is this number?** Roughly plus or minus 10 points. The items are my own list of the web app's features from the product docs and memory, not a walk of a live web client, so a feature I forgot is not counted (the real score is probably lower), and rows are uneven in size (one row for the whole formatting bar, one each for MFA and sessions). `have` means the code and help text say so and a unit test or spec exists in most cases; none of it was run against a server or looked at on screen in this pass, and Windows and Linux were not run by hand. Items marked `out` are not counted. Several old beads are open although built, so bead status was not used as evidence. Redo the count after a walk of the web client, as was done for specs 060 and 069.

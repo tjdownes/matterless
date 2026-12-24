@@ -623,6 +623,7 @@ pub fn events(scene: &str) -> Vec<Evt> {
     vec![
         Evt::Me(me()),
         Evt::Teams(teams()),
+        Evt::TeamsOrderRead(Some(String::new())),
         Evt::Caps(crate::priority::Caps::parse(&json!({"PostPriority": "true", "PostAcknowledgements": "true", "AllowPersistentNotifications": "true", "PersistentNotificationIntervalMinutes": "5", "EnableBurnOnRead": "true", "FeatureFlagBurnOnRead": "true", "BurnOnReadDurationSeconds": "600", "EnableConfirmNotificationsToChannel": "true"}))),
         Evt::Names(names()),
         Evt::Channels(team_id().into(), channels()),

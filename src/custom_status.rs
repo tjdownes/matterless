@@ -264,6 +264,11 @@ impl State {
         self.others.insert(id.to_string(), c);
     }
 
+    /// Someone's status, as far as we know (expired ones do not show).
+    pub fn of(&self, id: &str) -> Option<&CustomStatus> {
+        self.others.get(id)?.as_ref().filter(|c| c.active(now_unix()))
+    }
+
     fn remember(&mut self, emoji: &str, text: &str) {
         self.recent.retain(|r| (r.0.as_str(), r.1.as_str()) != (emoji, text));
         self.recent.insert(0, (emoji.to_string(), text.to_string()));
@@ -289,6 +294,11 @@ fn now_unix() -> i64 {
     Utc::now().timestamp()
 }
 
+/// `App::my_custom` for a caller that may only borrow `me`.
+pub fn shown_of(me: Option<&Me>) -> Option<&CustomStatus> {
+    me?.custom_status.as_ref().filter(|c| c.active(now_unix()))
+}
+
 impl App {
     pub fn cstat_modal(&self) -> bool {
         self.cstat.dialog.is_some()
@@ -296,12 +306,12 @@ impl App {
 
     /// My status as shown now (expired ones do not show).
     pub fn my_custom(&self) -> Option<&CustomStatus> {
-        self.me.as_ref()?.custom_status.as_ref().filter(|c| c.active(now_unix()))
+        shown_of(self.me.as_ref())
     }
 
     /// Someone else's, as far as we know (expired ones do not show).
     pub fn custom_of(&self, id: &str) -> Option<&CustomStatus> {
-        self.cstat.others.get(id)?.as_ref().filter(|c| c.active(now_unix()))
+        self.cstat.of(id)
     }
 
     pub fn dnd_now(&self) -> bool {

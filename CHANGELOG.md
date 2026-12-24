@@ -4,6 +4,12 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+- **Save as… (bead mtl-5tq)**: choose where an attachment is saved with the system's save dialog, from the message, the larger view or the Files window.
+- **Fixed: muting a sidebar category did not dim its channels** until the next reload. Channel mute changes made by the server or another device now show at once.
+- **Focus returns after a window closes (bead mtl-x2n)**: the keyboard goes back to the message or reply box you were in.
+- **Custom status in the sidebar and messages (bead mtl-w2e)**: the status emoji shows after a person's name in message headers and on direct message rows; hover for the text. Custom emoji pictures are not drawn yet.
+- **Channel members beyond 200 (bead mtl-vwq)**: **Load more members** in the Details window lists the next 200 (up to 5000); guests are now marked.
+- **Reorder teams (bead mtl-vvrt)**: drag a team on the rail, or right-click it for **Move up** / **Move down**. The order is saved to the server (`teams_order`), so other devices see it. A change made on another device shows at once; if your saved order cannot be read it is not overwritten.
 - **Drafts follow you to your other devices (bead mtl-otu)**: where the server allows synced drafts, unsent channel and thread text (with its priority) is shared with your account. A draft changed on one side only travels to the other; changed on both, the box keeps your text with the other below it. What the server holds is remembered (as a hash) so a quit or a failed delete does not double a draft or bring a sent one back. Burn-on-read text is never sent. Settings > Display > **Sync drafts with the server** turns it off. Endpoints checked against the server source; unit tests; not run against a real server.
 - **Notification for what you missed (bead mtl-7ie)**: after a reconnect, one "While you were offline" notification sums up new direct messages and mentions (or all messages, if that is your level), instead of none.
 - **Channel bookmarks (bead mtl-1y6)**: a bar under the channel header lists the channel's bookmarks and opens them; add a link or a file, edit, delete and move them, as your roles allow, with live updates. Needs a licensed server (hidden otherwise). Endpoints and permissions checked against the server source; unit and demo-window tests; not run against a real server.

@@ -391,6 +391,9 @@ impl App {
                 if let Some((id, name, open)) = a.file {
                     self.file_action(&id, &name, open);
                 }
+                if let Some((id, name)) = a.save_as {
+                    self.save_as(&id, &name);
+                }
                 if let Some(id) = a.link {
                     self.copy_public_link(&id);
                 }

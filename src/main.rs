@@ -584,6 +584,9 @@ struct App {
     team_unread: HashMap<String, (i64, i64)>,
     team_unread_asked: f64,
     team_unread_soon: bool,
+    /// The team order the server is known to have (None: not read, so a move must not overwrite it), and how many saves are in flight.
+    team_order: Option<String>,
+    order_pending: u32,
     open_team_after: Option<(String, f64)>,
     /// Files dropped on the window, waiting to be sent with the next message in this channel: path, name, size.
     attachments: Vec<Att>,
@@ -651,6 +654,9 @@ struct App {
     /// formatting bar edit them from outside).
     preview: [bool; 2],
     box_ids: [Option<egui::Id>; 2],
+    /// The box that had the keyboard last (0 message, 1 reply), and how many frames are left to hand it back after a window: see `refocus_box`.
+    last_box: usize,
+    refocus: u8,
     reactions_in_flight: ReactionTracker,
     /// What the server offers for priority and burn-on-read.
     caps: priority::Caps,
@@ -840,7 +846,7 @@ enum Hit {
 /// place (the main list only).
 macro_rules! post_view {
     ($app:ident, $modal_open:expr, $inline_ok:expr, $inline:expr) => {
-        PostView { twelve: $app.settings.is_12h(&$app.lang), always_time: $app.settings.always_timestamps, names: &$app.names, me: $app.me.as_ref().map_or("", |m| m.id.as_str()), md: &$app.md, prepared: &$app.prepared, known: &$app.known, known_gen: $app.known_gen, guard: &$app.guard, avatars: &$app.avatars, want_avatars: &$app.want_avatars, files: &$app.files, want_files: &$app.want_files, now: $app.now, video_len: &$app.video_len, video_ok: $app.video_ok, seen_files: &$app.seen_files, previews: &$app.preview_ok, custom: &$app.custom, editing: &$app.editing, flags: &$app.pins.flags, recent: &$app.recent_top, modal_open: $modal_open, rights: &$app.history.rights, permalink: permalink::parts(&$app.server, $app.teams.get($app.team)), reveal: $app.jump.as_ref().and_then(|j| j.mark($app.now)), inline_ok: $inline_ok, inline: $inline, lean: false, burn: &$app.burn, caps: &$app.caps, busy: &$app.interact.busy, channels: &$app.channels }
+        PostView { twelve: $app.settings.is_12h(&$app.lang), always_time: $app.settings.always_timestamps, names: &$app.names, me: $app.me.as_ref().map_or("", |m| m.id.as_str()), md: &$app.md, prepared: &$app.prepared, known: &$app.known, known_gen: $app.known_gen, guard: &$app.guard, avatars: &$app.avatars, want_avatars: &$app.want_avatars, files: &$app.files, want_files: &$app.want_files, now: $app.now, video_len: &$app.video_len, video_ok: $app.video_ok, seen_files: &$app.seen_files, previews: &$app.preview_ok, custom: &$app.custom, status: &$app.cstat, my_status: custom_status::shown_of($app.me.as_ref()), editing: &$app.editing, flags: &$app.pins.flags, recent: &$app.recent_top, modal_open: $modal_open, rights: &$app.history.rights, permalink: permalink::parts(&$app.server, $app.teams.get($app.team)), reveal: $app.jump.as_ref().and_then(|j| j.mark($app.now)), inline_ok: $inline_ok, inline: $inline, lean: false, burn: &$app.burn, caps: &$app.caps, busy: &$app.interact.busy, channels: &$app.channels }
     };
 }
 pub(crate) use post_view as view_of; // for `pins.rs`, declared before the macro (the module `post_view` has the same name)
@@ -1010,6 +1016,8 @@ impl App {
             team_unread: HashMap::new(),
             team_unread_asked: -1000.0,
             team_unread_soon: false,
+            team_order: None,
+            order_pending: 0,
             open_team_after: None,
             attachments: Vec::new(),
             attach_stash: HashMap::new(),
@@ -1051,6 +1059,8 @@ impl App {
             interact: Default::default(),
             preview: [false; 2],
             box_ids: [None; 2],
+            last_box: 0,
+            refocus: 0,
             reactions_in_flight: ReactionTracker::default(),
             caps: Default::default(),
             send: Default::default(),
@@ -2968,8 +2978,33 @@ impl App {
         }
         self.windows_late(ui);
         self.escape_keys(ui, esc_taken);
+        self.refocus_box(ui.ctx());
+    }
+
+    /// The keyboard goes back to the box it came from when the last window closes (egui leaves it nowhere). Asked for a few frames: the
+    /// closed window's layer still counts as modal for egui on the first ones.
+    fn refocus_box(&mut self, ctx: &egui::Context) {
+        let focused = ctx.memory(|m| m.focused());
+        let at = self.box_ids.iter().position(|b| b.is_some() && *b == focused);
+        if self.inline.is_some() {
+            self.refocus = 0; // a video playing in place keeps the keys
+        } else if self.any_modal() {
+            self.refocus = REFOCUS_FRAMES;
+        } else if let Some(at) = at {
+            (self.last_box, self.refocus) = (at, 0);
+        } else if self.refocus > 0 {
+            self.refocus -= 1;
+            let b = if self.thread.is_some() { self.last_box } else { 0 };
+            if let Some(id) = self.box_ids[b].filter(|_| self.editing.borrow().is_none()) {
+                ctx.memory_mut(|m| m.request_focus(id));
+                ctx.request_repaint();
+            }
+        }
     }
 }
+
+/// Frames `refocus_box` keeps trying after a window closed.
+const REFOCUS_FRAMES: u8 = 3;
 
 fn main() -> eframe::Result {
     // Asked by the updater of the version it is about to replace: say which version this is and do nothing else.
@@ -3331,6 +3366,9 @@ mod tests {
             app.fl.note = None;
             app.file_action("f-1", "a.png", open);
             assert!(app.fl.note.is_some());
+            app.fl.note = None;
+            app.save_as("f-1", "a.png");
+            assert!(app.fl.note.is_some(), "no save dialog either");
         }
         assert_eq!(files::OPEN_COPY_MAX_AGE, std::time::Duration::from_secs(3600));
     }

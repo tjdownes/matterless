@@ -232,7 +232,7 @@ MATTERLESS_DEMO=1 cargo run --features demo   # offline demo with fixture data; 
 | `src/categories.rs` | Sidebar categories from the server: parsing (bounded, hostile-safe), layout and sort modes, moves, the request bodies, the refetch state, the category header and the name dialog |
 | `src/favorites.rs` | Favorite and muted channels: sidebar sections, mute rules, requests |
 | `src/rowmenu.rs` | Sidebar row menus (hover "..."), section title menus, close conversation, mark category as read |
-| `src/files.rs` | Received files (spec 054): hostile-name sanitising, saving to Downloads (never overwrites), opening with the system only for an allow-list of types, the channel Files window |
+| `src/files.rs` | Received files (spec 054): hostile-name sanitising, saving to Downloads (never overwrites) or where the save dialog says, opening with the system only for an allow-list of types, the channel Files window |
 | `src/forward.rs` | Forwarding a message (what may go where) and reminders about one |
 | `src/permalink.rs` | Message links: building, recognising links to this server, jumping to a message |
 | `src/a11y.rs` | WCAG contrast math and its palette test, the shortcut list, screen-reader live-region helpers |
@@ -256,7 +256,7 @@ MATTERLESS_DEMO=1 cargo run --features demo   # offline demo with fixture data; 
 | `src/custom_status.rs` | Custom status (emoji, text, clear-after) and timed Do Not Disturb: parsing `props.customStatus`, expiry, end times, request bodies, the status dialog |
 | `src/custom_emoji.rs`, `src/emoji_admin.rs` | The server's custom emoji: list, on-demand pictures with a bounded cache, name search, pictures in message text; the window that adds and deletes them |
 | `src/teamdlg.rs` | The team menu's windows: Create a team, Invite people, Team settings, Manage members (pure rules with tests, one request type, geometry tests) |
-| `src/teams.rs` | Teams like the desktop client: order (`teams_order`, read only), per-team unread and mention badges, open teams to join, leave, live team events (pure logic with tests) and the Join and Leave windows |
+| `src/teams.rs` | Teams like the desktop client: order (`teams_order`, drag to reorder), per-team unread and mention badges, open teams to join, leave, live team events (pure logic with tests) and the Join and Leave windows |
 | `src/searchq.rs` | Message search, the pure parts: Mattermost search syntax read locally, request body, match highlighting (unicode-safe), recent-searches list |
 | `src/recent.rs` | Recently used emoji (the quick bar), shared with the web app's preference |
 | `src/emoji.rs`, `assets/emoji-names.tsv` | Emoji names the way Mattermost writes them (list from iamcal/emoji-data, MIT) plus GitHub and Unicode spellings |

@@ -17,7 +17,7 @@ impl App {
                     egui::ScrollArea::vertical().auto_shrink([false, false]).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show(ui, |ui| {
                         ui.add_space(6.0); // room for the first badge, which sticks out above its square
                         for (i, t) in self.teams.iter().enumerate() {
-                            let (rect, resp) = ui.allocate_exact_size(vec2(40.0, 40.0), Sense::click());
+                            let (rect, resp) = ui.allocate_exact_size(vec2(40.0, 40.0), Sense::click_and_drag());
                             let active = i == self.team;
                             let badge = if active { teams::Badge::None } else { teams::badge(self.team_unread.get(&t.id)) };
                             let icon = match self.team_icons.get(&t.id) {
@@ -52,7 +52,21 @@ impl App {
                                 }
                             }
                             let label = teams::tip(&t.display_name, badge);
-                            resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label.clone()));
+                            resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{label}, drag to reorder, or use the menu")));
+                            // drag to reorder: a line shows where it lands; Escape cancels (egui drops the payload)
+                            if !self.any_modal() {
+                                resp.dnd_set_drag_payload(teams::DraggedTeam(t.id.clone()));
+                                if let Some(d) = egui::DragAndDrop::payload::<teams::DraggedTeam>(ui.ctx())
+                                    && let Some(at) = ui.ctx().pointer_interact_pos().filter(|at| rect.expand(2.0).contains(*at))
+                                {
+                                    let after = at.y >= rect.center().y;
+                                    let y = if after { rect.bottom() + 2.0 } else { rect.top() - 2.0 };
+                                    ui.painter().hline(rect.x_range(), y, Stroke::new(2.0, pal().accent));
+                                    if ui.input(|i| i.pointer.any_released()) {
+                                        fa.move_team = Some((d.0.clone(), i + usize::from(after)));
+                                    }
+                                }
+                            }
                             let resp = resp.on_hover_text(label);
                             if resp.clicked() {
                                 fa.pick_team = Some(i);
@@ -62,6 +76,12 @@ impl App {
                             }
                             let admin = self.team_admin.get(&t.id) == Some(&true);
                             resp.context_menu(|ui| {
+                                for (text, slot, on) in [("Move up", i.wrapping_sub(1), i > 0), ("Move down", i + 2, i + 1 < self.teams.len())] {
+                                    if ui.add_enabled(on, egui::Button::new(text)).clicked() {
+                                        fa.move_team = Some((t.id.clone(), slot));
+                                        ui.close();
+                                    }
+                                }
                                 if let Some(a) = teams::team_menu(ui, admin, false) {
                                     fa.team_menu_act = Some((i, a));
                                 }

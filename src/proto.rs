@@ -85,6 +85,8 @@ pub(crate) enum Cmd {
     /// Unread counts of every team; my teams read again; the open teams I could join; join or leave a team (spec 053).
     TeamUnread,
     TeamsRefresh,
+    /// Save my team order (my id, comma-separated team ids).
+    TeamsOrder { me: String, order: String },
     BrowseTeams,
     JoinTeam { team: String, user: String },
     /// Join the team an invite link or code is for.
@@ -178,7 +180,9 @@ pub(crate) enum Cmd {
     Leave { team: String, id: String },
     Archive { team: String, id: String },
     /// Load the details window of a channel (channel id, request number).
-    Details { id: String, seq: u64 },
+    Details { id: String, seq: u64, pages: usize, known: Vec<Me> },
+    /// Presence of channel members just listed: apart from `Statuses`, so it never takes the place of the presence poll.
+    MemberStatuses(Vec<String>),
     /// Change a channel's header and/or purpose (the patch body).
     Patch { id: String, win: u64, body: serde_json::Value },
     Privacy { id: String, win: u64, private: bool },
@@ -211,7 +215,7 @@ pub(crate) enum Cmd {
     EmojiAdd { me: String, name: String, path: std::path::PathBuf },
     EmojiDelete(String),
     /// Download a file (into `dir`, else Downloads) under a safe name; `open` says the caller opens it afterwards.
-    SaveFile { id: String, name: String, dir: Option<std::path::PathBuf>, open: bool, life: u64 },
+    SaveFile { id: String, name: String, dir: Option<std::path::PathBuf>, open: bool, ask: bool, life: u64 },
     /// One page of the files of a channel.
     ChannelFiles { team: String, channel: String, name: String, page: u32, seq: u64 },
     /// The text of a file for the preview, and its public link (`life`, `seq`: see `files::State`).
@@ -333,6 +337,9 @@ pub(crate) enum Evt {
     Teams(Vec<Team>),
     TeamUnread(HashMap<String, (i64, i64)>),
     TeamsNow(Vec<Team>, Option<String>),
+    /// The saved team order as the server has it; None: it could not be read.
+    TeamsOrderRead(Option<String>),
+    TeamsOrderSaved { order: String, error: Option<String> },
     TeamsFailed(String),
     TeamBrowse(Result<Vec<teams::JoinRow>, String>),
     TeamDone { act: TeamAct, team: String, result: Result<(), String> },
@@ -373,6 +380,8 @@ pub(crate) enum Evt {
     PrefsLive(Vec<serde_json::Value>, bool),
     FavoriteResult { id: String, on: bool, error: Option<String> },
     MuteResult { id: String, on: bool, error: Option<String> },
+    /// The server says whether a channel is muted for a user (live).
+    MemberMuted(String, String, bool),
     NotifyResult { id: String, prev: notify::ChannelProps, error: Option<String> },
     NotifyLoaded { id: String, result: Result<notify::ChannelProps, String> },
     Favs(Result<Vec<String>, String>),
@@ -437,6 +446,8 @@ pub(crate) enum Evt {
     /// A post from the live connection, with its channel type.
     PostedLive(Post, String),
     Names(Vec<(String, String)>),
+    /// The custom statuses that came with a name lookup (only people who have one).
+    CustomStatuses(Vec<(String, crate::custom_status::CustomStatus)>),
     Err(String),
 }
 

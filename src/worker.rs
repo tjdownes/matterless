@@ -324,7 +324,9 @@ fn start_inner(mut c: Client, pat: bool, attempt: u64, sess: &mut Option<Session
     if stale(attempt) {
         return Err(CANCELLED.into());
     }
-    out.send(Evt::Teams(teams::order(t, &c.teams_order().unwrap_or_default())));
+    let order = c.teams_order().ok();
+    out.send(Evt::Teams(teams::order(t, order.as_deref().unwrap_or_default())));
+    out.send(Evt::TeamsOrderRead(order));
     embeds::set_no_proxy(c.no_image_proxy());
     let caps = c.caps();
     c.crt = caps.crt; // before the client is cloned and before any channel request
@@ -348,6 +350,7 @@ fn start_inner(mut c: Client, pat: bool, attempt: u64, sess: &mut Option<Session
                 WsEvent::BurnAllRead(id, at) => o2.send(Evt::BurnAllRead(id, at)),
                 WsEvent::Status(u, s, e) => o2.send(Evt::Statuses(vec![(u, s, e)])),
                 WsEvent::UserProps(u, c) => o2.send(Evt::UserProps(u, c)),
+                WsEvent::MemberMuted(c, u, on) => o2.send(Evt::MemberMuted(c, u, on)),
                 WsEvent::Unread(c, at) => o2.send(Evt::UnreadAt(c, at)),
                 WsEvent::Prefs(list, deleted) => o2.send(Evt::PrefsLive(list, deleted)),
                 WsEvent::Typing(c, u) => o2.send(Evt::Typing(c, u, std::time::Instant::now())),
@@ -623,6 +626,9 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
         Cmd::ClearCustom => {
             bg(c, out, fail!(; |e| Evt::CustomDone { result: Err(e), set: None }), move |c, out| out.send(Evt::CustomDone { result: c.set_custom(None).map(|_| c.me().ok()).map_err(|e| e.to_string()), set: None }));
         }
+        Cmd::MemberStatuses(ids) => {
+            bg(c, out, Fail::Silent, move |c, out| out.send(Evt::Statuses(c.statuses(&ids))));
+        }
         Cmd::Statuses(ids) => {
             // best effort, in the pool: a failure must neither show an error nor cancel a real action, nor wait behind an upload
             let many = ids.len() > 1;
@@ -710,10 +716,10 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
         }
         // a download can be big: its own thread (like `Upload`, so it never holds one of the pool's few threads); the user interface allows
         // 4 at once. The answer is always sent, even when the thread panics.
-        Cmd::SaveFile { id, name, dir, open, life } => {
+        Cmd::SaveFile { id, name, dir, open, ask, life } => {
             let (c, out) = (c.clone(), out.clone());
             thread::spawn(move || {
-                let work = || files::download(&c, &id, &name, dir.as_deref(), open);
+                let work = || if ask { files::download_as(&c, &id, &name) } else { files::download(&c, &id, &name, dir.as_deref(), open) };
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).unwrap_or_else(|_| Err("the download stopped unexpectedly".into()));
                 out.send(Evt::Saved { id, life, name, open, result });
             });
@@ -942,12 +948,23 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
                 }
             });
         }
+        // on the ordered thread: the last move wins. Never `?`: a failure here says nothing about a send or a page load in flight
+        Cmd::TeamsOrder { me, order } => {
+            let error = c.put_preferences(&me, "teams_order", &[("", &order)]).err().map(|e| e.to_string());
+            out.send(Evt::TeamsOrderSaved { order, error });
+        }
         Cmd::TeamsRefresh => {
             bg(c, out, fail!(; |e| Evt::TeamsFailed(e)), move |c, out| match c.teams() {
                 Ok(t) => {
                     let (order, note) = match c.teams_order() {
-                        Ok(o) => (o, None),
-                        Err(e) => (String::new(), Some(format!("Could not read your team order ({e}): teams are sorted by name."))),
+                        Ok(o) => {
+                            out.send(Evt::TeamsOrderRead(Some(o.clone())));
+                            (o, None)
+                        }
+                        Err(e) => {
+                            out.send(Evt::TeamsOrderRead(None));
+                            (String::new(), Some(format!("Could not read your team order ({e}): teams are sorted by name.")))
+                        }
                     };
                     out.send(Evt::TeamsNow(teams::order(t, &order), note));
                 }
@@ -1020,9 +1037,9 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
             out.send(Evt::ChanDone { team, act: ChanAct::Archive, id, result });
         }
         // channel details: user-triggered, in the pool with their own failure events
-        Cmd::Details { id, seq } => {
+        Cmd::Details { id, seq, pages, known } => {
             bg(c, out, fail!(id; |e| Evt::Details { id, seq, result: Err(e) }), move |c, out| {
-                let result = details::load(c, &id);
+                let result = details::load(c, &id, pages, known);
                 out.send(Evt::Details { id, seq, result });
             });
         }
@@ -1146,6 +1163,8 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
                         (id, n)
                     });
                     out.send(Evt::Names(names.collect()));
+                    // shortcut: read once, with the name; live `user_updated` events keep it right, one missed while offline stays until restart
+                    out.send(Evt::CustomStatuses(found.into_iter().filter_map(|u| Some((u.id, u.custom_status?))).collect()));
                 }
                 // A 4xx (e.g. one malformed id) fails the same way forever: give up on these ids. Anything else may be a blip: retry later.
                 Err(e) if is_client_error(e.as_ref()) => out.send(Evt::Names(ids.into_iter().map(|id| (id, "(unknown)".to_string())).collect())),
