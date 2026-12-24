@@ -109,6 +109,8 @@ pub(crate) enum Cmd {
     AdminTeams { epoch: u64, seq: u64, req: admin::TeamsReq },
     /// A read of the Admin console's Channels page (the same numbers).
     AdminChannels { epoch: u64, seq: u64, req: admin::ChannelsReq },
+    /// A read or a confirmed change of the Admin console's webhook and slash command pages.
+    AdminHooks { epoch: u64, seq: u64, req: admin::HooksReq },
     /// Favorite or unfavorite a channel (my id, channel id, on).
     Favorite { me: String, id: String, on: bool },
     /// Mute or unmute a channel (channel id, on).
@@ -290,6 +292,7 @@ pub(crate) enum Evt {
     AdminUserWrote { epoch: u64, id: String, result: Result<String, String>, detail: Option<Box<admin::UserDetail>> },
     AdminTeams { epoch: u64, seq: u64, result: Result<admin::TeamsAns, String> },
     AdminChannels { epoch: u64, seq: u64, result: Result<admin::ChannelsAns, String> },
+    AdminHooks { epoch: u64, seq: u64, result: Result<admin::HooksAns, String> },
     Teams(Vec<Team>),
     TeamUnread(HashMap<String, (i64, i64)>),
     TeamsNow(Vec<Team>, Option<String>),

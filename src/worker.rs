@@ -537,6 +537,9 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
                 out.send(Evt::AdminUserWrote { epoch, id, result, detail });
             });
         }
+        Cmd::AdminHooks { epoch, seq, req } => {
+            bg(c, out, fail!(; |e| Evt::AdminHooks { epoch, seq, result: Err(e) }), move |c, out| out.send(Evt::AdminHooks { epoch, seq, result: admin::fetch_hooks(c, req) }));
+        }
         Cmd::AdminStats { epoch, seq, req } => {
             bg(c, out, fail!(; |e| Evt::AdminStats { epoch, seq, result: Err(e) }), move |c, out| out.send(Evt::AdminStats { epoch, seq, result: admin::fetch_stats(c, req) }));
         }

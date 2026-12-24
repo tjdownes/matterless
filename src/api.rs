@@ -535,7 +535,10 @@ fn retry_after(h: &ureq::http::HeaderMap) -> Duration {
     let date = |k: &str| text(k).and_then(crate::priority::parse_http_date);
     let secs = text("retry-after")
         .and_then(|v| v.parse::<u64>().ok())
-        .or_else(|| Some((date("retry-after")?.saturating_sub(date("date")?).max(0) / 1000) as u64))
+        .or_else(|| {
+            let (until, now) = (date("retry-after")?, date("date")?);
+            Some((until.saturating_sub(now).max(0) / 1000) as u64)
+        })
         .or_else(|| text("x-ratelimit-reset").and_then(|v| v.parse().ok()));
     Duration::from_secs(secs.unwrap_or(5).clamp(1, RETRY_AFTER_MAX))
 }
