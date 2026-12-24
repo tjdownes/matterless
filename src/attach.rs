@@ -159,7 +159,8 @@ pub fn spawn_thumbnail(name: &str, path: &Path, done: impl FnOnce(media::Rgba) +
     }
     std::thread::spawn(move || {
         // one at a time: a decode can take `THUMB.max_alloc`; the waiting threads hold only their open file
-        // shortcut: a queue of threads, use one decoding thread with a channel if many files at once ever matter
+        // shortcut: a queue of threads, and the file is read under the lock (reading first would hold up to `THUMB.max_bytes` per waiting
+        // thread), so one slow cloud file delays the other thumbnails; use one decoding thread with a channel if that ever matters
         static DECODING: std::sync::Mutex<()> = std::sync::Mutex::new(());
         let _one = DECODING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let work = move || {
@@ -194,6 +195,11 @@ pub fn open_file(p: &Path) -> Result<(File, u64), String> {
         return Err(format!("{} is not a file or is bigger than {}", upload_name(p), media::human_size(MAX_UPLOAD as i64)));
     }
     Ok((f, meta.len()))
+}
+
+/// Size and modification time of an open file: taken before and after an upload to see whether it was changed meanwhile.
+pub fn stamp(f: &File) -> Option<(u64, std::time::SystemTime)> {
+    f.metadata().and_then(|m| Ok((m.len(), m.modified()?))).ok()
 }
 
 /// Where pasted images are kept until they are sent: a private folder in the user's cache (owner only).
@@ -238,7 +244,7 @@ pub fn encode_png(pixels: &[egui::Color32], w: usize, h: usize, out: impl Write)
     if pixels.len() as u64 != count {
         return Err("The clipboard picture could not be read.".into());
     }
-    let mut out = Capped { out, left: MAX_UPLOAD, over: false };
+    let mut out = Capped { out, left: MAX_UPLOAD, over: false, failed: None };
     let encoded = (|| {
         let mut enc = png::Encoder::new(&mut out, w as u32, h as u32);
         enc.set_color(png::ColorType::Rgba);
@@ -259,14 +265,18 @@ pub fn encode_png(pixels: &[egui::Color32], w: usize, h: usize, out: impl Write)
     if out.over {
         return Err(format!("The picture is bigger than {} once encoded.", media::human_size(MAX_UPLOAD as i64)));
     }
-    encoded.and_then(|()| out.flush().map_err(Into::into)).map_err(|e: png::EncodingError| format!("Could not save the picture: {e}"))
+    // the encoder writes its last chunk while being dropped and ignores an error there, so `failed` is asked too
+    let flushed = encoded.and_then(|()| out.flush().map_err(Into::into));
+    let failed = out.failed.map_or(flushed, |e| Err(e.into()));
+    failed.map_err(|e: png::EncodingError| format!("Could not save the picture: {e}"))
 }
 
-/// Passes at most `left` bytes on; `over` says that more were offered.
+/// Passes at most `left` bytes on; `over` says that more were offered, `failed` keeps an error of the writer underneath.
 struct Capped<W> {
     out: W,
     left: u64,
     over: bool,
+    failed: Option<std::io::Error>,
 }
 
 impl<W: Write> Write for Capped<W> {
@@ -275,7 +285,11 @@ impl<W: Write> Write for Capped<W> {
             self.over = true;
             return Err(std::io::Error::other("too big"));
         }
-        let n = self.out.write(b)?;
+        let n = self.out.write(b).inspect_err(|e| {
+            if e.kind() != std::io::ErrorKind::Interrupted {
+                self.failed = Some(std::io::Error::new(e.kind(), e.to_string()));
+            }
+        })?;
         self.left -= n as u64;
         Ok(n)
     }
@@ -466,7 +480,12 @@ mod tests {
         let d = scratch("read");
         let f = d.join("a.bin");
         std::fs::write(&f, b"abc").unwrap();
-        assert_eq!(open_file(&f).unwrap().1, 3);
+        let (open, len) = open_file(&f).unwrap();
+        assert_eq!(len, 3);
+        let before = stamp(&open);
+        assert!(before.is_some() && stamp(&open) == before);
+        std::fs::write(&f, b"abcd").unwrap();
+        assert_ne!(stamp(&open), before, "grown while open");
         assert!(open_file(&d).is_err(), "a folder is not a file");
         assert!(open_file(&d.join("missing")).unwrap_err().contains("cannot read"));
         #[cfg(unix)]
@@ -521,7 +540,23 @@ mod tests {
         // refused on size alone, before the pixels matter (no allocation of that many here)
         assert!(encode_png(&[], 6000, 6000, none()).unwrap_err().contains("too big"));
         assert!(encode_png(&[], usize::MAX, usize::MAX, none()).is_err());
-        let mut c = Capped { out: Vec::new(), left: 3, over: false };
+        // any single write that fails is noticed, also the one of the last picture data (made while the encoder is dropped)
+        struct Once(usize, usize);
+        impl Write for Once {
+            fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+                self.1 += 1;
+                if self.1 == self.0 { Err(std::io::Error::other("disk full")) } else { Ok(b.len()) }
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let mut count = Once(0, 0);
+        encode_png(&px, w, h, &mut count).unwrap();
+        for bad in 1..=count.1 {
+            assert!(encode_png(&px, w, h, Once(bad, 0)).is_err(), "write {bad} of {} failed unnoticed", count.1);
+        }
+        let mut c = Capped { out: Vec::new(), left: 3, over: false, failed: None };
         assert!(c.write_all(b"ab").is_ok() && !c.over);
         assert!(c.write_all(b"cd").is_err() && c.over);
     }

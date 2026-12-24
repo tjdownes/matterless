@@ -4,7 +4,7 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
-- **Uploads and pastes use much less memory (bead mtl-dmdy)**: a file is sent straight from disk instead of being read whole first, a pasted picture is written to its file row by row, and thumbnails are decoded one at a time. A file that gets shorter while it uploads now fails with a note. Unit and local-server tests; memory not measured again, not run against a real server.
+- **Uploads and pastes use much less memory (bead mtl-dmdy)**: a file is sent straight from disk instead of being read whole first, a pasted picture is written to its file row by row, and thumbnails are decoded one at a time. A file that changes while it uploads now fails with a note. Unit and local-server tests; memory not measured again, not run against a real server.
 - **X link previews.** Links to posts on X now get a card with the author and text. The app asks X directly (X sees your address); on by default, with a switch in Settings > Advanced.
 
 - **Links to another team or an unjoined public channel (bead mtl-0pd)**: a message or channel link into another of your teams switches team and then opens it; into a public channel you have not joined it asks **Join # channel?** first and never joins by itself. This also applies to search results and saved messages from other teams. Unit and demo-window tests; not run against a real server.

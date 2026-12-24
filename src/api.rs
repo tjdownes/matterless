@@ -1771,8 +1771,7 @@ fn ws_once(c: &Client, url: &str, stop: &AtomicBool, later: bool, link: &mut Lin
 }
 
 /// Exactly `left` bytes of a file that may change while it is sent: growth is cut off, and an early end is an error (not a short body
-/// the server waits on).
-/// shortcut: an edit in place that keeps the length sends a mix of old and new; copy the file first if that ever matters.
+/// the server waits on). Other changes are caught by the caller (`attach::stamp`).
 struct Exactly<R> {
     from: R,
     left: u64,
