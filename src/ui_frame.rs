@@ -121,6 +121,15 @@ impl App {
         if (ui.ctx().zoom_factor() - self.settings.text_size.zoom()).abs() > 1e-3 {
             ui.ctx().set_zoom_factor(self.settings.text_size.zoom());
         }
+        if let Some(sso::Step::Waiting(a)) = &self.sso {
+            let now = std::time::Instant::now();
+            if a.expired(now, std::time::SystemTime::now()) {
+                self.sso = None;
+                self.status = "The browser sign-in timed out. Start it again.".into();
+            } else {
+                ui.ctx().request_repaint_after(std::time::Duration::from_secs(1));
+            }
+        }
         if let Some(why) = self.boot.tick(self.now) {
             self.give_up_restore(match why {
                 boot::GaveUp::Keychain => "Waiting for the keychain timed out. Log in below, or unlock the keychain and restart matterless.".to_string(),
