@@ -147,6 +147,7 @@ use std::{
     collections::{HashMap, HashSet},
     sync::{
         Arc,
+        atomic::{AtomicBool, Ordering},
         mpsc::{Receiver, Sender, channel},
     },
     thread,
@@ -403,6 +404,8 @@ struct App {
     /// `mattermost://` links from outside the app (macOS Apple event), and the latest one that waits for a signed-in app.
     ext_inbox: extlink::Inbox,
     ext_pending: extlink::Pending,
+    /// Something typed would be lost by quitting: read by the macOS quit hook, outside any frame.
+    quit_hold: Arc<AtomicBool>,
     ext_focus: Option<std::time::Instant>,
     me: Option<Me>,
     teams: Vec<Team>,
@@ -919,6 +922,7 @@ impl App {
             boot: boot::Boot::new(cfg.stay_signed_in && !cfg.server.is_empty() && store::storage() != store::Storage::Off),
             ext_inbox,
             ext_pending: Default::default(),
+            quit_hold: Default::default(),
             ext_focus: None,
             me: None,
             teams: vec![],
@@ -2305,6 +2309,15 @@ impl App {
         }
     }
 
+    /// The window was asked to close: stay if the Admin console has something typed to ask about.
+    fn close_guard(&mut self, ctx: &egui::Context) {
+        if ctx.input(|i| i.viewport().close_requested()) && !self.may_quit() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        }
+    }
+
     /// Links opened from outside the app: remember the latest, and open it once signed in with the channel list loaded (same path as a
     /// click on such a link in a message: only this server's links open, any other host gets a status note).
     fn open_external_links(&mut self, ctx: &egui::Context) {
@@ -2337,6 +2350,9 @@ impl App {
         let asking = matches!(self.jump, Some(permalink::Jump::Confirm(_)));
         // nor under a question of the Admin console's (or another window over it), where it could only be dropped
         let held = self.chat_hidden() && self.over_admin();
+        if self.ext_pending.expired(std::time::Instant::now()) {
+            self.status = "A mattermost:// link waited too long to be opened and was dropped. Click it again.".into();
+        }
         if let Some(url) = self.ext_pending.take(self.logged_in && self.current.is_some() && !asking && !held, std::time::Instant::now()) {
             match permalink::parse(&self.server, &url) {
                 // the Admin console is left for it. shortcut: if that would drop something typed it asks and the link must be clicked again
@@ -3026,6 +3042,7 @@ impl eframe::App for App {
         notify::set_repaint(ui.ctx());
         away::note_input(ui.ctx());
         self.main_ui(ui);
+        self.quit_hold.store(self.quit_would_drop(), Ordering::Relaxed);
         self.demo_tick(ui.ctx());
         if let Some(w) = self.custom.take_repaint() {
             ui.ctx().request_repaint_after(w); // an animated custom emoji is on screen: draw its next frame
@@ -3054,6 +3071,7 @@ impl eframe::App for App {
         if self.status.len() > STATUS_MAX || text::dirty(&self.status) || self.status.contains(['\n', '\r', '\t']) {
             self.status = clean_to(&self.status, STATUS_MAX);
         }
+        self.close_guard(ctx);
         self.open_external_links(ctx);
         self.poll_sso_window(ctx);
         self.update_tick(ctx);
@@ -3268,7 +3286,21 @@ fn main() -> eframe::Result {
         opts,
         Box::new(move |cc| {
             let _ = wake.set(cc.egui_ctx.clone());
-            Ok(Box::new(App::new(cc.egui_ctx.clone(), ext_inbox, demo)))
+            let app = App::new(cc.egui_ctx.clone(), ext_inbox, demo);
+            // macOS: Cmd+Q and the Dock's Quit bypass the window's close request, so they are turned into one while something would be lost
+            #[cfg(target_os = "macos")]
+            {
+                let (hold, ctx) = (app.quit_hold.clone(), cc.egui_ctx.clone());
+                url_handler::hold_quit(move || {
+                    let held = hold.load(Ordering::Relaxed);
+                    if held {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                        ctx.request_repaint();
+                    }
+                    held
+                });
+            }
+            Ok(Box::new(app))
         }),
     );
     if let Some(dir) = demo_dir {

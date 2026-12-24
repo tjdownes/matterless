@@ -212,7 +212,7 @@ MATTERLESS_DEMO=1 cargo run --features demo   # offline demo with fixture data; 
 | `src/channels.rs`, `src/commands.rs`, `src/complete.rs` | Browse/create/join channels and the sidebar "+" menus; slash commands and "only visible to you" messages; `@` `~` `:` `/` completion; bot cards in `src/cards.rs`, their buttons and menus and integrations' forms in `src/interact.rs` |
 | `src/bookmarks.rs` | Channel bookmarks: the bar, its dialog and requests |
 | `src/picker.rs`, `src/pins.rs`, `src/profile.rs`, `src/threads.rs`, `src/unread.rs` | Emoji picker, pinned and saved windows (`src/savedlist.rs`: their search, filter and paging rules), profile card, threads view, unread line and counts |
-| `url-handler/` | macOS open-URL Apple event receiver for `mattermost://` links (one of two crates with unsafe code) |
+| `url-handler/` | macOS open-URL Apple event receiver for `mattermost://` links, and the hook that lets the app hold a quit (one of two crates with unsafe code) |
 | `taskbar-badge/` | Windows taskbar overlay badge (`ITaskbarList3`), icon drawn in code (the other crate with unsafe code) |
 | `src/extlink.rs` | accept rules and the pending slot for such links |
 | `src/desktop.rs` | Badge text, window title and the setter for the app icon (Dock, Windows taskbar, Linux launcher), the rule for the connection banner |
