@@ -1254,6 +1254,13 @@ impl Client {
         Ok(serde_json::from_value(v)?)
     }
 
+    /// Member counts of many channels in one request (`POST /channels/stats/member_count`).
+    pub fn channel_counts(&self, ids: &[String]) -> R<Vec<(String, i64)>> {
+        let ids = ids.iter().map(|i| safe_id(i)).collect::<R<Vec<_>>>()?;
+        let v = self.call("POST", "/channels/stats/member_count", Some(json!(ids)))?;
+        Ok(v.as_object().into_iter().flatten().filter_map(|(k, n)| Some((k.clone(), n.as_i64()?.clamp(0, 1_000_000)))).collect())
+    }
+
     pub fn join_channel(&self, channel: &str) -> R<Channel> {
         let channel = safe_id(channel)?;
         let me = self.me()?;
