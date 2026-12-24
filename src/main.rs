@@ -81,6 +81,7 @@ mod video_proto;
 mod widgets;
 mod webplayer;
 mod update;
+mod update_download;
 mod update_key;
 mod update_ui;
 mod worker;
