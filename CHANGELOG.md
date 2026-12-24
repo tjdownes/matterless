@@ -4,6 +4,7 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+- **Code blocks show their language and colour more of them (bead mtl-5o6)**: comments, strings and keywords are now coloured for Go, Java, C#, Kotlin, Swift, Scala, Dart, Groovy, PHP, Ruby, Lua, PowerShell, Dockerfile, HCL/Terraform, CSS, HTML/XML and diffs, on top of what was there. No highlighting library; about 0.1 MB.
 - **Save as… (bead mtl-5tq)**: choose where an attachment is saved with the system's save dialog, from the message, the larger view or the Files window.
 - **Fixed: muting a sidebar category did not dim its channels** until the next reload. Channel mute changes made by the server or another device now show at once.
 - **Focus returns after a window closes (bead mtl-x2n)**: the keyboard goes back to the message or reply box you were in.

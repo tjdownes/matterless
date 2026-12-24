@@ -197,7 +197,7 @@ Messages are shown formatted: `**bold**`, `*italic*`, `` `code` ``, code blocks,
 
 ## Message formatting
 
-Supported, as in Mattermost: headings (`#`), **bold**, *italic*, ~~strikethrough~~, `inline code`, fenced code blocks (the first word after the opening fence is the language; Rust, Python and TOML get colored keywords, other languages are plain), quotes (`>`), bulleted, numbered and task lists (`- [ ]`, `- [x]`; the boxes are display only), tables (`| a | b |` with a `---` row), horizontal rules (`---`) and web addresses (linked). Every code block has a copy button in its corner.
+Supported, as in Mattermost: headings (`#`), **bold**, *italic*, ~~strikethrough~~, `inline code`, fenced code blocks (the first word after the opening fence is the language; it is written above the block, and comments, strings and keywords are colored for C, C++, C#, CSS, Dart, diff, Dockerfile, Go, Groovy, HCL/Terraform, HTML/XML, Java, JavaScript, TypeScript, JSON, Kotlin, Lua, PHP, PowerShell, Python, Ruby, Rust, Scala, shell, SQL, Swift, TOML and YAML; other languages are plain), quotes (`>`), bulleted, numbered and task lists (`- [ ]`, `- [x]`; the boxes are display only), tables (`| a | b |` with a `---` row), horizontal rules (`---`) and web addresses (linked). Every code block has a copy button in its corner.
 
 - **Show more / Show less**: a message longer than 700 characters or 15 lines is folded; click Show more to read it all. It stays open until you quit.
 - Quotes or lists nested more than 12 deep, tables with more than 300 cells or 20 columns, and messages over 8000 characters are shown as plain text (so one message cannot slow the window down).

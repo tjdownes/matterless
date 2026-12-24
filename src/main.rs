@@ -36,6 +36,7 @@ mod interact;
 mod categories;
 mod rowmenu;
 mod favorites;
+mod highlight;
 mod history;
 mod files;
 mod forward;
@@ -183,6 +184,7 @@ fn font_definitions() -> egui::FontDefinitions {
 fn theme(ctx: &egui::Context) {
     ctx.set_fonts(font_definitions());
     ctx.add_texture_loader(std::sync::Arc::new(custom_emoji::Loader)); // server emoji in message text
+    let _ = egui_commonmark_backend::misc::HIGHLIGHT.set(highlight::job); // (only the first call counts)
     ctx.options_mut(|o| o.zoom_with_keyboard = false); // Settings > Text size is the zoom
     set_visuals(ctx, settings::Theme::default());
     ctx.all_styles_mut(|s| s.url_in_tooltip = true); // hovering a link shows where it really goes
