@@ -480,6 +480,7 @@ What counts as a mention follows your Mattermost settings (read when you sign in
 
 ## Accessibility
 
+- **Focus**: when the last window closes, the keyboard goes back to the message box (or the reply box, if you were typing there).
 - **Screen readers**: buttons, sidebar rows (with unread, muted and presence), avatars, message actions and list rows have names. A new message in the open channel is read out, and so is "Connection lost". This relies on the operating system's accessibility support (VoiceOver on a Mac) and has not been tried with every reader.
 - **Contrast**: all themes meet WCAG AA (4.5:1) for text, checked by a test.
 - **Keyboard only**: every window closes with Esc; see the shortcuts above. Settings has a **Keyboard shortcuts** tab.

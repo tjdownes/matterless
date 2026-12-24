@@ -632,6 +632,9 @@ struct App {
     /// formatting bar edit them from outside).
     preview: [bool; 2],
     box_ids: [Option<egui::Id>; 2],
+    /// The box that had the keyboard last (0 message, 1 reply), and how many frames are left to hand it back after a window: see `refocus_box`.
+    last_box: usize,
+    refocus: u8,
     reactions_in_flight: ReactionTracker,
     /// What the server offers for priority and burn-on-read.
     caps: priority::Caps,
@@ -1026,6 +1029,8 @@ impl App {
             cmdst: Default::default(),
             preview: [false; 2],
             box_ids: [None; 2],
+            last_box: 0,
+            refocus: 0,
             reactions_in_flight: ReactionTracker::default(),
             caps: Default::default(),
             send: Default::default(),
@@ -2901,8 +2906,31 @@ impl App {
         }
         self.windows_late(ui);
         self.escape_keys(ui, esc_taken);
+        self.refocus_box(ui.ctx());
+    }
+
+    /// The keyboard goes back to the box it came from when the last window closes (egui leaves it nowhere). Asked for a few frames: the
+    /// closed window's layer still counts as modal for egui on the first ones.
+    fn refocus_box(&mut self, ctx: &egui::Context) {
+        let focused = ctx.memory(|m| m.focused());
+        let at = self.box_ids.iter().position(|b| b.is_some() && *b == focused);
+        if self.any_modal() {
+            self.refocus = REFOCUS_FRAMES;
+        } else if let Some(at) = at {
+            (self.last_box, self.refocus) = (at, 0);
+        } else if self.refocus > 0 {
+            self.refocus -= 1;
+            let b = if self.thread.is_some() { self.last_box } else { 0 };
+            if let Some(id) = self.box_ids[b].filter(|_| self.editing.borrow().is_none()) {
+                ctx.memory_mut(|m| m.request_focus(id));
+                ctx.request_repaint();
+            }
+        }
     }
 }
+
+/// Frames `refocus_box` keeps trying after a window closed.
+const REFOCUS_FRAMES: u8 = 3;
 
 fn main() -> eframe::Result {
     // Asked by the updater of the version it is about to replace: say which version this is and do nothing else.

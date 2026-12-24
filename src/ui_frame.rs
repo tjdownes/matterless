@@ -278,6 +278,21 @@ mod tests {
     }
 
     #[test]
+    fn closing_a_window_returns_the_keyboard_to_the_message_box() {
+        use egui::{Key, Modifiers as M};
+        let ctx = egui::Context::default();
+        let mut app = App::new(ctx.clone(), Default::default(), Some(demo::Run::for_scene("main")));
+        for _ in 0..8 {
+            frame(&mut app, &ctx, vec![]);
+        }
+        press(&mut app, &ctx, Key::A, M::COMMAND | M::SHIFT);
+        assert!(app.settings_open.is_some());
+        press(&mut app, &ctx, Key::Escape, M::NONE);
+        assert!(app.settings_open.is_none());
+        assert_eq!(ctx.memory(|m| m.focused()), app.box_ids[0]);
+    }
+
+    #[test]
     fn a_held_esc_does_nothing_and_mark_all_is_capped() {
         let ctx = egui::Context::default();
         let mut app = App::new(ctx.clone(), Default::default(), Some(demo::Run::for_scene("main")));
