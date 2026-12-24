@@ -3288,6 +3288,12 @@ mod tests {
         app.drain();
         assert!(app.status.contains("did not apply burn-on-read"));
         assert_eq!(app.unburned.as_ref().map(|(c, i)| (c.as_str(), i.as_str())), Some(("c-engineering", "n1")));
+        // a later warning that is not about burning keeps the offer
+        let urgent = priority::SendOpts { channel: "c-engineering".into(), prio: priority::Prio { level: priority::Level::Urgent, ..Default::default() }, ..Default::default() };
+        app.send.in_flight.insert(9, urgent);
+        app.events.send(Evt::Posted(serde_json::from_value(serde_json::json!({"id": "n3", "user_id": "u-tj", "channel_id": "c-engineering", "message": "x"})).unwrap(), 9));
+        app.drain();
+        assert!(app.status.contains("urgent") && app.unburned.as_ref().is_some_and(|(_, i)| i == "n1"));
         // an honoured send says nothing
         app.status.clear();
         app.unburned = None;

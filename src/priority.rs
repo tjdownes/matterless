@@ -354,7 +354,8 @@ pub fn unapplied_to(o: &SendOpts, burns: bool, got: Prio) -> Option<String> {
     if o.burn && !burns {
         return Some("The server did not apply burn-on-read: this message was sent as a normal message".into());
     }
-    if !o.prio.is_set() {
+    // a burn-on-read post is answered without its priority
+    if !o.prio.is_set() || (burns && got == Prio::default()) {
         return None;
     }
     let want = Prio { persistent: o.prio.persistent && o.prio.level == Level::Urgent, ..o.prio }; // what `add_to` sends
@@ -714,6 +715,9 @@ mod tests {
         assert!(unapplied(&ack, &acked).unwrap().contains("persistent"));
         let full = post(json!({"id": "p", "user_id": "u", "channel_id": "c", "message": "x", "metadata": {"priority": {"priority": "urgent", "requested_ack": true, "persistent_notifications": true}}}));
         assert!(unapplied(&ack, &full).is_none());
+        let both = SendOpts { burn: true, ..urgent.clone() };
+        assert!(unapplied_to(&both, true, Prio::default()).is_none(), "a burn reply has no priority");
+        assert!(unapplied_to(&both, true, Prio { level: Level::Important, ..Default::default() }).is_some());
     }
 
     #[test]

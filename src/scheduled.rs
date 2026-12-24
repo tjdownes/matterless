@@ -247,14 +247,17 @@ fn send_now(c: &Client, me: &str, team: &str, item: &Item) -> Result<Option<(Str
     let fresh = current(c, team, item).map_err(|r| format!("Not sent. {}", r.why))?;
     let body = now_body(&fresh, &format!("{me}:{}", fresh.id));
     let posted = c.post_raw(body.clone()).map_err(|e| post_failed(&e.to_string()))?;
-    let warn = lost(&body, &posted);
-    c.unschedule(&fresh.id).map_err(|e| {
-        let also = warn.as_ref().map(|w| format!(" {w}.")).unwrap_or_default();
-        format!("The message was sent, but its scheduled copy could not be removed and would be sent again: delete it ({e}).{also}")
-    })?;
+    let removed = c.unschedule(&fresh.id).map_err(|e| e.to_string());
+    sent(&fresh.channel, &body, &posted, removed)
+}
+
+/// What a "send now" that posted has to say: a warning when burn-on-read or priority was dropped, and whether the copy is gone.
+fn sent(channel: &str, body: &Value, posted: &Value, removed: Result<(), String>) -> Result<Option<(String, Option<TakeBack>)>, String> {
+    let stuck = removed.err().map(|e| format!("The message was sent, but its scheduled copy could not be removed and would be sent again: delete it ({e})."));
+    let Some(warn) = lost(body, posted) else { return stuck.map_or(Ok(None), Err) };
     let burn = body["type"] == "burn_on_read" && posted["type"] != "burn_on_read";
-    let take_back = posted["id"].as_str().filter(|id| burn && safe_id(id).is_ok()).map(|id| (fresh.channel.clone(), id.to_string()));
-    Ok(warn.map(|w| (w, take_back)))
+    let take_back = posted["id"].as_str().filter(|id| burn && safe_id(id).is_ok()).map(|id| (channel.to_string(), id.to_string()));
+    Ok(Some((stuck.map_or_else(|| warn.clone(), |s| format!("{s} {warn}.")), take_back)))
 }
 
 /// The line for a post that failed: without a refusal the answer may just have been lost.
@@ -400,7 +403,10 @@ impl App {
             }
             Ans::Unapplied { warn, take_back } => {
                 (self.sched.busy, self.sched.stale) = (None, true);
-                (self.status, self.unburned) = (warn, take_back);
+                self.status = warn;
+                if take_back.is_some() {
+                    self.unburned = take_back; // a priority warning must not clear an earlier offer
+                }
             }
         }
     }
@@ -808,6 +814,19 @@ mod tests {
         app.sched.busy = Some(Default::default());
         app.on_scheduled(Ans::Unapplied { warn: "not burned".into(), take_back: Some(("c-engineering".into(), "p1".into())) });
         assert!(app.sched.busy.is_none() && app.status == "not burned" && app.unburned.is_some());
+        app.on_scheduled(Ans::Unapplied { warn: "no priority".into(), take_back: None });
+        assert!(app.status == "no priority" && app.unburned.is_some());
+    }
+
+    #[test]
+    fn a_stuck_scheduled_copy_keeps_the_take_back() {
+        let body = json!({"type": "burn_on_read"});
+        let plain = json!({"id": "p1", "type": ""});
+        let (warn, take_back) = sent("c", &body, &plain, Err("500".into())).unwrap().unwrap();
+        assert!(warn.contains("delete it (500)") && warn.contains("did not apply burn-on-read"));
+        assert_eq!(take_back, Some(("c".into(), "p1".into())));
+        assert!(sent("c", &json!({}), &plain, Err("500".into())).is_err());
+        assert_eq!(sent("c", &json!({}), &plain, Ok(())), Ok(None));
     }
 
     #[test]
