@@ -26,7 +26,7 @@ Companion to `spec.md`; same format as `specs/069-left-panel-parity/parity-matri
 | Confirm before @all/@channel/@here in a big channel | have | `GET /channels/{c}/stats` | member | | help.md "Before notifying a whole channel"; `mtl-8x9x` |
 | Slash commands: list, autocomplete, run, ephemeral answer | have | `GET /teams/{t}/commands`, `POST /commands/execute` | | | spec 033; `src/commands.rs` |
 | Slash commands that open a dialog (integrations) | missing | `POST /actions/dialogs/submit`, `WS open_dialog` | | P3 | `mtl-511m` |
-| Scheduled posts (schedule, list, edit, delete, send now) | missing | `POST /posts/schedule`, `GET /posts/scheduled/team/{t}`, `PUT/DELETE /posts/schedule/{id}` | create_post | P2 | `mtl-9zd` |
+| Scheduled posts (schedule, list, edit, delete, send now) | have | `POST /posts/schedule`, `GET /posts/scheduled/team/{t}`, `PUT/DELETE /posts/schedule/{id}` | create_post | P2 | `mtl-9zd` |
 | Drafts kept locally (channel and thread), restored after restart | have | | | | spec 049; help.md "Drafts"; `src/drafts.rs` |
 | Drafts synced with the server (other devices) | missing | `POST /drafts`, `GET /users/{u}/teams/{t}/drafts`, `DELETE /users/{u}/channels/{c}/drafts` | | P3 | `mtl-otu`, `mtl-gwq` |
 | File upload: picker, drop, upload at once, progress, retry, limits | have | `POST /files` | upload_file | | spec 016, 058; help.md "Sending files" |
@@ -209,6 +209,7 @@ Web list from the product docs, not tested. matterless's list is in `docs/help.m
 | Recent mentions (Ctrl+Shift+M), upload (Ctrl+U), account settings (Ctrl+Shift+A) | have | | | | help.md |
 | Reply to last message (Shift+Up), thread panel toggle (Ctrl+.), emoji picker (Ctrl+Shift+E) | have | | | | help.md |
 | Focus the message box, history back and forward, react to last message, previous and next team, channel info | missing | | | P3 | Ctrl+Shift+L is Browse channels here |
+| Up / Down in the Threads list, Enter opens | have | | | | help.md "Keyboard shortcuts"; `src/threads.rs` |
 | Customise shortcuts | out | | | | not in the web app |
 
 ## 10. Accessibility
@@ -272,7 +273,7 @@ Web list from the product docs, not tested. matterless's list is in `docs/help.m
 | Paged history, bounded memory (posts, pictures, rows) | have | | | | spec 004; help.md "Earlier messages" |
 | Reconnect with a "Connection lost" banner and resync | have | | | | spec 001; help.md "The connection banner" |
 | Reconnect back-off with jitter, 429 Retry-After | have | | | | spec 001; help.md "The connection banner" (`mtl-7m9`) |
-| Live connection through a web proxy | missing | | | P2 | `mtl-227`, `mtl-xf7` |
+| Live connection through a web proxy | have: environment proxy only, no SOCKS or system settings | `WS /websocket` over HTTP `CONNECT` | | | help.md "Web proxy"; `src/wsproxy.rs` (`mtl-227`) |
 | Sidebar cost with thousands of channels | partial | | | P2 | measured 2.5 to 3.6 ms at 3500 rows; `mtl-n1ts` |
 | Optimistic send, Retry or Delete on a failed post; message cache for reading offline | partial | `POST /posts` (pending_post_id) | | P3 | pending row, Retry, Delete (help.md "Writing"); no message cache |
 
@@ -290,15 +291,15 @@ Counts are rows with a status other than `out`. Score = (have + half of partial)
 | 6. Notifications | 5 | 3 | 2 | 1 | 10 | 65% |
 | 7. Profile and account | 5 | 2 | 6 | 0 | 13 | 46% |
 | 8. Calls | 0 | 0 | 0 | 2 | 0 | n/a |
-| 9. Keyboard shortcuts | 9 | 0 | 2 | 1 | 11 | 82% |
+| 9. Keyboard shortcuts | 10 | 0 | 2 | 1 | 12 | 83% |
 | 10. Accessibility | 6 | 2 | 2 | 0 | 10 | 70% |
 | 11. Themes | 2 | 1 | 0 | 0 | 3 | 83% |
 | 12. Teams and servers | 3 | 0 | 2 | 0 | 5 | 60% |
 | 13. Deep links | 2 | 1 | 1 | 0 | 4 | 62% |
 | 14. File preview | 4 | 1 | 1 | 0 | 6 | 75% |
 | 15. Performance and offline behaviour | 3 | 2 | 2 | 0 | 7 | 57% |
-| **Total** | 112 | 22 | 41 | 12 | 175 | **70%** |
+| **Total** | 113 | 22 | 41 | 12 | 176 | **70%** |
 
-**Overall: 70%** (112 have + half of 22 partial, over 175 in-scope items).
+**Overall: 70%** (113 have + half of 22 partial, over 176 in-scope items).
 
 **How reliable is this number?** Roughly plus or minus 10 points. The items are my own list of the web app's features from the product docs and memory, not a walk of a live web client, so a feature I forgot is not counted (the real score is probably lower), and rows are uneven in size (one row for the whole formatting bar, one each for MFA and sessions). `have` means the code and help text say so and a unit test or spec exists in most cases; none of it was run against a server or looked at on screen in this pass, and Windows and Linux were not run by hand. Items marked `out` are not counted. Several old beads are open although built, so bead status was not used as evidence. Redo the count after a walk of the web client, as was done for specs 060 and 069.

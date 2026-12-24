@@ -79,13 +79,14 @@ impl App {
                             }
                         }
                         fa.thread_focus = ui.memory(|m| m.has_focus(id));
-                        if !any_modal && fa.thread_focus {
+                        let locked = self.sched.holds(&th.channel, &th.root);
+                        if !any_modal && !locked && fa.thread_focus {
                             self.recall.keys(ui, id, &typing_scope(&th.channel, &th.root), &mut th.draft);
                         }
                         let enter = !any_modal && fa.thread_focus && ui.input_mut(|i| settings::send_pressed(i, settings::send_mode(), &th.draft));
                         let keep_keys = self.comp.as_ref().is_some_and(|c| c.thread);
                         let env = composer::Env { known: &self.known, md: &self.md, guard: &self.guard };
-                        let mut core = composer::Core { id, draft: &mut th.draft, atts: &mut th.attachments, hint: "Reply…", preview: self.preview[1], format_on: self.settings.format_bar, keep_keys, modal: any_modal || self.pickers > 0, focused: fa.thread_focus, compact: true, env, send: None };
+                        let mut core = composer::Core { id, draft: &mut th.draft, atts: &mut th.attachments, hint: "Reply…", preview: self.preview[1], format_on: self.settings.format_bar, keep_keys, modal: any_modal || self.pickers > 0, focused: fa.thread_focus, compact: true, locked, env, schedule: self.caps.scheduled, send: None };
                         let shown = composer::show(ui, &mut core);
                         fa.retry.extend(shown.retry);
                         let (bar, gate) = (shown.bar, shown.gate);
@@ -95,7 +96,7 @@ impl App {
                                 fa.thread_typing = Some((th.channel.clone(), th.root.clone()));
                             }
                             let selecting = out.cursor_range.is_some_and(|c| c.primary.index != c.secondary.index);
-                            if !any_modal && !selecting && fa.th_focus && !self.recall.holds(&typing_scope(&th.channel, &th.root), &th.draft) {
+                            if !any_modal && !selecting && !locked && fa.th_focus && !self.recall.holds(&typing_scope(&th.channel, &th.root), &th.draft) {
                                 fa.th_word = out.cursor_range.map(|c| usize::from(c.primary.index)).and_then(|c| complete::token_at(&th.draft, c).map(|t| (t, c)));
                             }
                         }
@@ -105,6 +106,9 @@ impl App {
                         }
                         if bar.attach {
                             fa.thread_pick = Some((th.root.clone(), th.channel.clone()));
+                        }
+                        if bar.schedule {
+                            fa.schedule = Some((th.channel.clone(), th.root.clone()));
                         }
                         if bar.emoji {
                             fa.emoji_into = Some(true);
@@ -116,7 +120,9 @@ impl App {
                         }
                         if (bar.send || enter || confirmed.is_some()) && (!th.draft.trim().is_empty() || !th.attachments.is_empty()) {
                             let files = !th.attachments.is_empty();
-                            if files && gate != attach::Gate::Ready {
+                            if self.sched.holds(&th.channel, &th.root) {
+                                fa.thread_note = Some(crate::scheduled::BUSY);
+                            } else if files && gate != attach::Gate::Ready {
                                 fa.thread_note = Some(if gate == attach::Gate::Uploading { attach::STILL } else { attach::FAILED_FILE });
                             } else if files && self.cmdst.is_command(&th.draft) {
                                 fa.thread_note = Some("A command cannot carry files. Remove the attachments first.");

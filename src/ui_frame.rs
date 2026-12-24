@@ -24,6 +24,9 @@ pub(crate) struct FrameActs {
     pub open_threads: bool,
     pub open_mentions: bool,
     pub toggle_drafts: bool,
+    /// The clock button of a box: (channel, thread root or "").
+    pub schedule: Option<(String, String)>,
+    pub sched: Option<crate::scheduled::Side>,
     pub delete_draft: Option<String>,
     pub ask_leave: Option<bool>,
     pub pick_channel: Option<String>,

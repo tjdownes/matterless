@@ -82,15 +82,15 @@ Everything below is in 0.5.0. Day-to-day use is described in the [user guide](do
 **Messaging**
 - Live messages over WebSocket with a "Connection lost" banner, unread badges, a New messages line, mark as unread, Dock badge (macOS), taskbar badge (Windows) and launcher count (Linux), and the same count in the window title.
 - Formatted messages: tables, task lists, code blocks with copy and highlighting for Rust, Python and TOML, Show more, large emoji-only messages, colour emoji.
-- Reactions (with who reacted), custom emoji, emoji skin tones, recall of sent messages (Ctrl/Cmd+Up), edit and delete messages (your own; others' with the server permission), edit history of your own messages, threads, loading earlier messages, drafts that survive a restart (listed under Drafts in the sidebar), Recent mentions, `#hashtags` that search on click, and a BOT tag on bot and webhook posts (with the webhook's own name and picture when the server allows it).
+- Reactions (with who reacted), custom emoji, emoji skin tones, recall of sent messages (Ctrl/Cmd+Up), edit and delete messages (your own; others' with the server permission), edit history of your own messages, threads, loading earlier messages, drafts that survive a restart (listed under Drafts in the sidebar), scheduled messages (where the server is licensed for them: schedule, list, edit, reschedule, send now, delete), Recent mentions, `#hashtags` that search on click, and a BOT tag on bot and webhook posts (with the webhook's own name and picture when the server allows it).
 - Message box with a Markdown formatting bar and preview, `@` `~` `:` `/` autocomplete, slash commands, bot cards (read-only) and private "only visible to you" messages, files that upload as soon as you attach them (drop, paperclip, paste).
 - Message priority with acknowledgements and burn-on-read messages (when your server offers them).
 
 **Navigation**
-- Quick switcher (Cmd+K), message search with Mattermost operators, links to messages that jump to the message (switching team, or asking before joining a public channel), forwarding a message (only a public channel's can leave it) and reminders about one, `mattermost://` links (macOS bundle), pinned and saved messages, a Threads list.
+- Quick switcher (Cmd+K), message search with Mattermost operators, links to messages that jump to the message (switching team, or asking before joining a public channel), forwarding a message (only a public channel's can leave it) and reminders about one, `mattermost://` links (macOS bundle), pinned and saved messages, a Threads list (Up / Down and Enter).
 - Favorites, mute, per-channel notification preferences, sidebar row and section menus, the server's sidebar categories (experimental, off by default; drag and drop to move channels and categories).
 - Teams: rail with unread counts, create, join (open teams, or by invite link or code), leave, invite, team settings, members.
-- Channels: browse (paged, as you scroll), create, join, leave, archive, restore, rename, make public or private, turn a group message into a channel, make channel admins, details with members, a Files list. Direct and group messages (2 to 7 people).
+- Channels: browse (paged, as you scroll; all, public, private or archived; hide joined or archived; member counts; add members), create, join, leave, archive, restore, rename, make public or private, turn a group message into a channel, make channel admins, details with members, a Files list. Direct and group messages (2 to 7 people).
 
 **Media and files**
 - Pictures, WebP, animated GIFs and emoji, link preview cards (X links are looked up from your computer), YouTube cards that play in place (macOS).
@@ -102,8 +102,8 @@ Everything below is in 0.5.0. Day-to-day use is described in the [user guide](do
 - Dark, light and Mattermost's Denim, Sapphire, Quartz and Indigo themes, text size, Reduce motion, keyboard access and screen-reader names, contrast checked against WCAG AA.
 
 **Experimental or not finished**
-- Sidebar categories and the Admin console preview (read-only Users, Teams and Channels pages, the rest placeholders; changes nothing) are off by default.
-- Not supported yet: multiple servers, a tray icon, start at login, mobile-push settings, a time-zone setting, live updates behind a web proxy. The list is in [docs/help.md](docs/help.md#not-supported-yet).
+- Sidebar categories and the Admin console preview (read-only Edition, Statistics, Users, Teams and Channels pages, the rest placeholders; changes nothing) are off by default.
+- Not supported yet: multiple servers, a tray icon, start at login, mobile-push settings, a time-zone setting, SOCKS proxies. The list is in [docs/help.md](docs/help.md#not-supported-yet).
 
 ## Quick start
 
@@ -214,7 +214,7 @@ MATTERLESS_DEMO=1 cargo run --features demo   # offline demo with fixture data; 
 | `src/notifprefs.rs` | Notification preferences: per-channel settings state, the "Notification preferences" dialog, saving to the server, applying the rules to live posts |
 | `src/video.rs`, `src/video_proto.rs`, `video-helper/` | Video: the app side (sandboxed helper process, watchdogs, reply validation), the wire format, and the FFmpeg helper crate (poster frames and playback decoding) |
 | `src/player.rs`, `src/audio.rs` | The in-window video player (clock, picture choice, seek bar) and the sound output (cpal, a ring buffer, volume) |
-| `src/admin/` (`mod.rs`, `confirm.rs`, `pages.rs`, `perms.rs`, `list.rs`, `users.rs`, `teams.rs`, `channels.rs`) | Admin console preview shell (hidden unless Settings > Advanced turns it on) (spec 060): the left-menu window, permission gating from the server's roles, and the shared confirmation dialog; the Users page (read-only list, search, filters, detail) is `users.rs`, the Teams page (read-only, server-paged list, search, detail) `teams.rs` and the Channels page (the same, with type and archived filters) `channels.rs`; what the three list pages share (state and stale-answer rules, search box, table, pager, detail sheet) is `list.rs`; the other pages come with their own beads |
+| `src/admin/` (`mod.rs`, `confirm.rs`, `pages.rs`, `perms.rs`, `list.rs`, `users.rs`, `teams.rs`, `channels.rs`, `stats.rs`) | Admin console preview shell (hidden unless Settings > Advanced turns it on) (spec 060): the left-menu window, permission gating from the server's roles, and the shared confirmation dialog; the Users page (read-only list, search, filters, detail) is `users.rs`, the Teams page (read-only, server-paged list, search, detail) `teams.rs` and the Channels page (the same, with type and archived filters) `channels.rs`; the Edition and License and Statistics pages are `stats.rs`; what the three list pages share (state and stale-answer rules, search box, table, pager, detail sheet) is `list.rs`; the other pages come with their own beads |
 | `src/boot.rs` | Start-up state machine (spec 068): splash while a saved sign-in is restored, never the login form |
 | `src/attach.rs` | Attaching files: the shared checks, the early upload state of each file, thumbnails, the native file picker on its own thread, a pasted picture made into a PNG |
 | `src/composer.rs`, `src/icons.rs`, `src/format.rs` | The message box (spec 062): file cards, text area or Markdown preview, the icon toolbar; painter-drawn icons; the pure Markdown-source edits of the formatting bar |
@@ -236,6 +236,7 @@ MATTERLESS_DEMO=1 cargo run --features demo   # offline demo with fixture data; 
 | `src/text.rs` | Hostile text: removes reordering and hidden characters from names and messages, keeping emoji joiners |
 | `src/history.rs` | Earlier versions of my edited messages, and my rights over other people's messages in a channel |
 | `src/drafts.rs` | Drafts kept per channel and thread between switches and restarts (app side; the rules are in `store.rs`), and the sidebar's Drafts and Recent mentions entries |
+| `src/scheduled.rs` | Scheduled messages: the server calls, the sidebar list and the schedule, edit and confirm windows |
 | `src/botpost.rs` | Bot and webhook posts: the `props` behind the BOT tag and the overridden name and picture |
 | `src/massmention.rs` | The question before `@all`, `@channel` or `@here` in a channel with more than 5 members (and how a mention is recognised) |
 | `src/linkguard.rs` | `@mention`, `~channel` and `#hashtag` clicks, and the question before opening a link that shows another address than where it goes |
@@ -270,7 +271,7 @@ The design mock-ups live in a design canvas; the main window follows them.
 ## Roadmap
 
 - **Installers and a signed self-updater** for macOS, Windows and Linux (epic `mtl-ff4v`, [spec 072](specs/072-installers-and-updater/spec.md); the Windows and Linux CI is in place).
-- **Admin console** pages (today Users, Teams and Channels, read-only; the rest are placeholders).
+- **Admin console** pages (today Edition and License, Site and Team Statistics, Users, Teams and Channels, read-only; the rest are placeholders).
 - **More server testing.** Most of 0.4.0 and 0.5.0, including message priority, team creation and invitations, member and team settings and sidebar categories, has been used by the maintainer against one self-hosted Entry-edition server. Still to confirm: burn-on-read (testing now), and other servers, versions and editions.
 - The open work is tracked in beads (`bd list`) and the longer list of gaps is in [docs/help.md](docs/help.md#not-supported-yet).
 

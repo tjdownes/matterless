@@ -28,8 +28,8 @@ pub const MAIN: &str = "c-engineering";
 pub const ROOT: &str = "p-thread";
 const CHART: &str = "f-chart";
 
-pub const SCENES: [&str; 57] = [
-    "update", "aboutupdate", "rowmenu", "dmmenu", "catmenu", "catmenu2", "main", "rich", "rich2", "rich3", "settings", "saved", "admin", "adminusers", "adminteams", "adminchannels", "thread", "switcher", "picker", "splash", "login", "dm", "dm2", "priority", "priority2", "confirmburn", "about", "confirm", "archive", "leavechan", "create", "browse", "archived", "details", "card", "myprofile", "status", "notif", "search", "files", "threads", "pinned", "jointeam", "leaveteam", "link", "catnew", "confirmread", "plusmenu", "addmenu", "createtaken", "createcat", "teammenu", "createteam", "inviteteam", "teamsettings", "teamaccess", "teammembers",
+pub const SCENES: [&str; 61] = [
+    "update", "aboutupdate", "rowmenu", "dmmenu", "catmenu", "catmenu2", "main", "rich", "rich2", "rich3", "settings", "saved", "admin", "adminusers", "adminteams", "adminchannels", "adminedition", "adminstats", "adminteamstats", "thread", "switcher", "picker", "splash", "login", "dm", "dm2", "priority", "priority2", "confirmburn", "about", "confirm", "archive", "leavechan", "create", "browse", "archived", "details", "card", "myprofile", "status", "notif", "search", "files", "threads", "pinned", "jointeam", "leaveteam", "link", "catnew", "confirmread", "plusmenu", "addmenu", "createtaken", "createcat", "teammenu", "createteam", "inviteteam", "teamsettings", "teamaccess", "teammembers", "scheduled",
 ];
 
 /// What `MATTERLESS_SCREENSHOT*` asked for.
@@ -245,6 +245,12 @@ impl crate::App {
             ("adminteams", Some(1)) => self.demo_admin("teams"),
             ("adminchannels", Some(0)) => send(Evt::AdminAccess { epoch: 0, result: Ok(crate::admin::Access::from_roles(&["system_admin".to_string()], &json!([]))) }),
             ("adminchannels", Some(1)) => self.demo_admin("channels"),
+            ("adminedition", Some(0)) => send(Evt::AdminAccess { epoch: 0, result: Ok(crate::admin::Access::from_roles(&["system_admin".to_string()], &json!([]))) }),
+            ("adminedition", Some(1)) => self.demo_admin("edition"),
+            ("adminstats", Some(0)) => send(Evt::AdminAccess { epoch: 0, result: Ok(crate::admin::Access::from_roles(&["system_admin".to_string()], &json!([]))) }),
+            ("adminstats", Some(1)) => self.demo_admin("site_stats"),
+            ("adminteamstats", Some(0)) => send(Evt::AdminAccess { epoch: 0, result: Ok(crate::admin::Access::from_roles(&["system_admin".to_string()], &json!([]))) }),
+            ("adminteamstats", Some(1)) => self.demo_admin("team_stats"),
             ("thread", Some(0)) => self.open_thread(ROOT.into()),
             ("thread", Some(1)) => send(Evt::ThreadPosts(ROOT.into(), crate::api::THREAD_CAP, crate::api::ThreadFetch { posts: thread_posts(), ..Default::default() })),
             ("switcher", Some(0)) => self.switcher = Some(crate::Switcher::default()),
@@ -271,6 +277,14 @@ impl crate::App {
                 ctx.data_mut(|d| d.insert_temp(egui::Id::NULL.with("demo_open_priority"), true));
             }
             ("update", Some(0)) => (self.update.active, self.update.found) = (true, Some(demo_offer())),
+            ("scheduled", Some(0)) => {
+                self.caps.scheduled = true;
+                self.sched_side(crate::scheduled::Side::Toggle);
+                self.sched_sync();
+                self.draft = "Release notes go out tomorrow morning.".into();
+                send(Evt::Sched(crate::scheduled::demo_list(team_id())));
+            }
+            ("scheduled", Some(1)) => self.open_schedule(MAIN.into(), String::new()),
             ("picker", Some(0)) => self.picker = Some((crate::PickFor::Box { thread: false }, String::new(), true)),
             (s, st) if st.is_some_and(|i| i < 2) => self.demo_dialog(s, st.unwrap_or(0) == 1, &send),
             _ => {}
@@ -315,7 +329,13 @@ impl crate::App {
             }
             ("archived", false) => self.demo_chans("archived"),
             ("browse", false) => self.open_chans(),
-            ("browse", true) => self.on_browse(team, String::new(), 0, self.chans.as_ref().map_or(0, |d| d.seq), Ok(channels().into_iter().filter(|c| c.kind == "O").take(6).map(|mut c| { c.id = format!("x-{}", c.id); c.purpose = format!("Everything about {}", c.display_name); c }).collect())),
+            ("browse", true) => {
+                let list: Vec<_> = channels().into_iter().filter(|c| c.kind == "O").take(6).enumerate().map(|(i, mut c)| { if i > 1 { c.id = format!("x-{}", c.id); } c.purpose = format!("Everything about {}", c.display_name); c }).collect();
+                let (seq, win) = self.chans.as_ref().map_or((0, 0), |d| (d.seq, d.win));
+                let counts = list.iter().enumerate().map(|(i, c)| (c.id.clone(), 3 + 7 * i as i64)).collect();
+                self.on_browse(team, String::new(), 0, seq, Ok(list));
+                self.on_chan_counts(win, counts);
+            }
             ("details", false) => self.open_details(),
             ("details", true) => self.demo_details(vec![ann, person("bob", "Bob", "Baker"), person("cy", "Cy", "Cole"), person("dee", "Dee", "Dalton")]),
             ("card", false) => self.open_profile(uid("ann")),

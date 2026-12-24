@@ -47,6 +47,8 @@ impl App {
                 Evt::CustomDone { result, set } => self.on_custom_result(result, set),
                 Evt::Statuses(list) => self.on_statuses(list),
                 Evt::Typing(channel, user, arrived) => self.on_typing(channel, user, arrived),
+                Evt::Sched(ans) if self.logged_in => self.on_scheduled(ans),
+                Evt::SchedStale => self.sched.stale = true,
                 Evt::Caps(c) => (self.burn.secs, self.caps) = (c.burn_secs, c),
                 Evt::BurnInfo { channel, members, server_now } => self.on_burn_info(channel, members, server_now),
                 Evt::BurnRead(id, who) => self.on_burn_read(&id, &who),
@@ -64,6 +66,7 @@ impl App {
                 Evt::Rights { user, channel, result } => self.on_rights(user, channel, result),
                 Evt::History { seq, result } => self.on_history(seq, result),
                 Evt::AdminUsers { epoch, seq, result } => self.on_admin_users(epoch, seq, result),
+                Evt::AdminStats { epoch, seq, result } => self.on_admin_stats(epoch, seq, result),
                 Evt::AdminTeams { epoch, seq, result } => self.on_admin_teams(epoch, seq, result),
                 Evt::AdminChannels { epoch, seq, result } => self.on_admin_channels(epoch, seq, result),
                 Evt::Teams(t) => self.on_teams(t),
@@ -95,6 +98,7 @@ impl App {
             }
         }
         self.sync_drafts();
+        self.sched_sync();
         self.flush_remembered(false);
         self.flush_prefs(false);
         if self.recent_dirty && self.recent_loaded && self.now - self.recent_saved_at > 2.0 {
