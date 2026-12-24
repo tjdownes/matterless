@@ -4,6 +4,7 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+- **Updater: downloaded files are checked (bead mtl-6w3h)**: the code that will fetch an update keeps the file only if its size and SHA-256 match the signed manifest, in a new owner-only temporary folder. Nothing calls it yet: "Download" still opens your browser and the app installs nothing. Unit-tested; not run against GitHub.
 - **X link previews.** Links to posts on X now get a card with the author and text. The app asks X directly (X sees your address); on by default, with a switch in Settings > Advanced.
 
 - **Links to another team or an unjoined public channel (bead mtl-0pd)**: a message or channel link into another of your teams switches team and then opens it; into a public channel you have not joined it asks **Join # channel?** first and never joins by itself. This also applies to search results and saved messages from other teams. Unit and demo-window tests; not run against a real server.
