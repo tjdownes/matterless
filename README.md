@@ -83,7 +83,7 @@ Everything below is in 0.5.0. Day-to-day use is described in the [user guide](do
 - Live messages over WebSocket with a "Connection lost" banner, unread badges, a New messages line, mark as unread, Dock badge (macOS), taskbar badge (Windows) and launcher count (Linux), and the same count in the window title.
 - Formatted messages: tables, task lists, code blocks with copy and highlighting for Rust, Python and TOML, Show more, large emoji-only messages, colour emoji.
 - Reactions (with who reacted), custom emoji (shown as pictures in messages too; add and delete them from the emoji picker where your account may), emoji skin tones, recall of sent messages (Ctrl/Cmd+Up), edit and delete messages (your own; others' with the server permission), edit history of your own messages, threads, loading earlier messages, drafts that survive a restart (listed under Drafts in the sidebar), scheduled messages (where the server is licensed for them: schedule, list, edit, reschedule, send now, delete), Recent mentions, `#hashtags` that search on click, and a BOT tag on bot and webhook posts (with the webhook's own name and picture when the server allows it).
-- Message box with a Markdown formatting bar and preview, `@` `~` `:` `/` autocomplete, slash commands, bot cards (read-only) and private "only visible to you" messages, files that upload as soon as you attach them (drop, paperclip, paste).
+- Message box with a Markdown formatting bar and preview, `@` `~` `:` `/` autocomplete, slash commands, bot cards with their buttons and menus, forms opened by integrations, and private "only visible to you" messages, files that upload as soon as you attach them (drop, paperclip, paste).
 - Message priority with acknowledgements and burn-on-read messages (when your server offers them; a burn-on-read message loads no card or link pictures from other sites).
 
 **Navigation**
@@ -206,7 +206,7 @@ MATTERLESS_DEMO=1 cargo run --features demo   # offline demo with fixture data; 
 | `src/proto.rs` | The messages between threads: `Cmd` (UI to worker), `Evt` (worker and WebSocket to UI), `Key` (a picture to fetch) |
 | `src/api.rs` | Mattermost REST and WebSocket client, data types |
 | `src/markdown.rs` | Message formatting: markdown, emoji, safe links |
-| `src/channels.rs`, `src/commands.rs`, `src/complete.rs` | Browse/create/join channels and the sidebar "+" menus; slash commands and "only visible to you" messages; `@` `~` `:` `/` completion; bot cards in `src/cards.rs` |
+| `src/channels.rs`, `src/commands.rs`, `src/complete.rs` | Browse/create/join channels and the sidebar "+" menus; slash commands and "only visible to you" messages; `@` `~` `:` `/` completion; bot cards in `src/cards.rs`, their buttons and menus and integrations' forms in `src/interact.rs` |
 | `src/picker.rs`, `src/pins.rs`, `src/profile.rs`, `src/threads.rs`, `src/unread.rs` | Emoji picker, pinned and saved windows (`src/savedlist.rs`: their search, filter and paging rules), profile card, threads view, unread line and counts |
 | `url-handler/` | macOS open-URL Apple event receiver for `mattermost://` links (one of two crates with unsafe code) |
 | `taskbar-badge/` | Windows taskbar overlay badge (`ITaskbarList3`), icon drawn in code (the other crate with unsafe code) |

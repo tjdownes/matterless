@@ -31,6 +31,7 @@ mod emoji_admin;
 mod extlink;
 #[cfg_attr(target_os = "macos", allow(dead_code))] // macOS has LaunchServices; the module is built there so its tests run
 mod instance;
+mod interact;
 mod categories;
 mod rowmenu;
 mod favorites;
@@ -634,6 +635,7 @@ struct App {
     emoji_busy: bool,
     /// Slash commands of this team and the answer of the last one (spec 033).
     cmdst: commands::State,
+    interact: interact::State,
     /// Preview instead of editor in the channel box and the thread box, and the ids of their text boxes (the emoji picker and the
     /// formatting bar edit them from outside).
     preview: [bool; 2],
@@ -827,7 +829,7 @@ enum Hit {
 /// place (the main list only).
 macro_rules! post_view {
     ($app:ident, $modal_open:expr, $inline_ok:expr, $inline:expr) => {
-        PostView { twelve: $app.settings.is_12h(&$app.lang), always_time: $app.settings.always_timestamps, names: &$app.names, me: $app.me.as_ref().map_or("", |m| m.id.as_str()), md: &$app.md, prepared: &$app.prepared, known: &$app.known, known_gen: $app.known_gen, guard: &$app.guard, avatars: &$app.avatars, want_avatars: &$app.want_avatars, files: &$app.files, want_files: &$app.want_files, now: $app.now, video_len: &$app.video_len, video_ok: $app.video_ok, seen_files: &$app.seen_files, previews: &$app.preview_ok, custom: &$app.custom, editing: &$app.editing, flags: &$app.pins.flags, recent: &$app.recent_top, modal_open: $modal_open, rights: &$app.history.rights, permalink: permalink::parts(&$app.server, $app.teams.get($app.team)), reveal: $app.jump.as_ref().and_then(|j| j.mark($app.now)), inline_ok: $inline_ok, inline: $inline, lean: false, burn: &$app.burn, caps: &$app.caps }
+        PostView { twelve: $app.settings.is_12h(&$app.lang), always_time: $app.settings.always_timestamps, names: &$app.names, me: $app.me.as_ref().map_or("", |m| m.id.as_str()), md: &$app.md, prepared: &$app.prepared, known: &$app.known, known_gen: $app.known_gen, guard: &$app.guard, avatars: &$app.avatars, want_avatars: &$app.want_avatars, files: &$app.files, want_files: &$app.want_files, now: $app.now, video_len: &$app.video_len, video_ok: $app.video_ok, seen_files: &$app.seen_files, previews: &$app.preview_ok, custom: &$app.custom, editing: &$app.editing, flags: &$app.pins.flags, recent: &$app.recent_top, modal_open: $modal_open, rights: &$app.history.rights, permalink: permalink::parts(&$app.server, $app.teams.get($app.team)), reveal: $app.jump.as_ref().and_then(|j| j.mark($app.now)), inline_ok: $inline_ok, inline: $inline, lean: false, burn: &$app.burn, caps: &$app.caps, busy: &$app.interact.busy, channels: &$app.channels }
     };
 }
 pub(crate) use post_view as view_of; // for `pins.rs`, declared before the macro (the module `post_view` has the same name)
@@ -1032,6 +1034,7 @@ impl App {
             emoji_mgr: None,
             emoji_busy: false,
             cmdst: Default::default(),
+            interact: Default::default(),
             preview: [false; 2],
             box_ids: [None; 2],
             reactions_in_flight: ReactionTracker::default(),
@@ -1206,6 +1209,7 @@ impl App {
         self.attach_gen += 1; // a picker or paste that is still running belongs to the old sign-in
         self.typing.clear();
         self.cmdst = Default::default();
+        self.interact.reset(&self.ctx);
         self.presence.clear();
         self.presence_asked = -1000.0;
         self.recent.clear();
@@ -3054,7 +3058,7 @@ mod tests {
         assert_eq!(ev_kind(&Evt::Update { manual: false, result: Ok(None) }), boot::Ev::Always);
         assert_eq!(ev_kind(&Evt::Err(String::new())), boot::Ev::Attempted);
         assert_eq!(ev_kind(&Evt::ResumeFailed { url: String::new(), error: String::new(), expired: false, pat: false, unreachable: false }), boot::Ev::Attempted);
-        assert_eq!(ev_kind(&Evt::Dialog), boot::Ev::Other);
+        assert_eq!(ev_kind(&Evt::DialogAnswer(1, Err(String::new()))), boot::Ev::Other);
     }
 
     #[test]

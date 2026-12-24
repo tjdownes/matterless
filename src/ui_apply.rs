@@ -9,6 +9,9 @@ impl App {
     /// What the rows of the lists asked for: open a thread or a picture, edit, delete, react, pin, save, and so on.
     pub(crate) fn apply_post_actions(&mut self, fa: &mut FrameActs) {
         for a in std::mem::take(&mut fa.actions) {
+            if let Some(c) = a.card {
+                self.card_click(c);
+            }
             if a.thread.is_some() {
                 fa.open_thread = a.thread;
             }
