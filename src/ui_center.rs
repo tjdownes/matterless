@@ -476,7 +476,7 @@ mod tests {
         let at = seen.iter().find(|(l, _)| l == "purpose").map(|(_, r)| r.center()).expect("the header text is drawn");
         let click = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
         frames(&mut app, &ctx, vec![egui::Event::PointerMoved(at), click(true), click(false)]);
-        let prepared = app.prepared.borrow().get(&format!("Header:{id}")).map(|p| p.2.clone()).expect("the popup drew the header");
+        let prepared = app.prepared.borrow().get(&format!("Header:{id}")).map(|p| p.out.clone()).expect("the popup drew the header");
         assert!(!prepared.contains("!["), "{prepared}");
         assert!(app.guard.borrow().contains_key("https://evil.example/"));
         // the oldest message is loaded: the intro draws the texts with the popup closed

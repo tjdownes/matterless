@@ -1142,6 +1142,28 @@ impl Client {
         Ok(all)
     }
 
+    /// Add a custom emoji (`POST /emoji`, multipart: the file `image` and the field `emoji` as JSON). `ext` is the picture's kind: the
+    /// server reads it from the file name. The caller has checked name, type and size.
+    pub fn create_emoji(&self, me: &str, name: &str, ext: &str, bytes: &[u8]) -> R<Value> {
+        const EDGE: &str = "matterless-emoji-9b2e6c4f1a7d4e05";
+        let emoji = json!({"name": name, "creator_id": safe_id(me)?}).to_string();
+        let r = self
+            .agent
+            .post(format!("{}/api/v4/emoji", self.base))
+            .config()
+            .timeout_global(Some(Duration::from_secs(120)))
+            .http_status_as_error(false)
+            .build()
+            .header("Authorization", format!("Bearer {}", self.token))
+            .header("Content-Type", &format!("multipart/form-data; boundary={EDGE}"))
+            .send(&multipart_emoji(EDGE, &emoji, ext, bytes)[..])?;
+        Ok(Self::explain(r)?.body_mut().read_json()?)
+    }
+
+    pub fn delete_emoji(&self, id: &str) -> R<()> {
+        self.call("DELETE", &format!("/emoji/{}", safe_id(id)?), None).map(drop)
+    }
+
     /// The picture of a custom emoji (at most `media::EMOJI.max_bytes`); the caller decodes it with strict limits.
     pub fn emoji_image(&self, id: &str) -> R<Vec<u8>> {
         let mut r = self.fetch(format!("{}/api/v4/emoji/{}/image", self.base, safe_id(id)?), 30)?;
@@ -1830,6 +1852,12 @@ fn multipart_image(edge: &str, bytes: &[u8]) -> Vec<u8> {
     [head.as_bytes(), bytes, format!("\r\n--{edge}--\r\n").as_bytes()].concat()
 }
 
+/// The body of `POST /emoji`.
+fn multipart_emoji(edge: &str, emoji: &str, ext: &str, bytes: &[u8]) -> Vec<u8> {
+    let head = format!("--{edge}\r\nContent-Disposition: form-data; name=\"emoji\"\r\n\r\n{emoji}\r\n--{edge}\r\nContent-Disposition: form-data; name=\"image\"; filename=\"emoji.{ext}\"\r\nContent-Type: application/octet-stream\r\n\r\n");
+    [head.as_bytes(), bytes, format!("\r\n--{edge}--\r\n").as_bytes()].concat()
+}
+
 /// The people of one list of the server's `@` answer: at most 20, entries that do not parse and deactivated accounts are left out.
 fn parse_people(v: &Value, key: &str) -> Vec<Me> {
     v.get(key).and_then(Value::as_array).map(|a| a.iter().filter_map(|u| serde_json::from_value::<Me>(u.clone()).ok()).filter(|u| u.delete_at == 0).take(20).collect()).unwrap_or_default()
@@ -2381,6 +2409,11 @@ mod tests {
             }
         });
         url
+    }
+
+    #[test]
+    fn the_emoji_form_has_the_json_field_and_the_picture() {
+        assert_eq!(super::multipart_emoji("E", "{\"name\":\"a\"}", "gif", b"abc"), b"--E\r\nContent-Disposition: form-data; name=\"emoji\"\r\n\r\n{\"name\":\"a\"}\r\n--E\r\nContent-Disposition: form-data; name=\"image\"; filename=\"emoji.gif\"\r\nContent-Type: application/octet-stream\r\n\r\nabc\r\n--E--\r\n");
     }
 
     #[test]

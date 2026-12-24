@@ -855,6 +855,19 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
         Cmd::PatchMe(body) => {
             bg(c, out, fail!(; |e| Evt::MyProfile(Err(e))), move |c, out| out.send(Evt::MyProfile(c.patch_me(body).map_err(|e| e.to_string()))));
         }
+        Cmd::EmojiAdd { me, name, path } => {
+            bg(c, out, fail!(; |e| Evt::EmojiAdded(Err(e))), move |c, out| {
+                let done = crate::emoji_admin::read_image(&path).and_then(|(bytes, ext)| c.create_emoji(&me, &name, ext, &bytes).map_err(|e| e.to_string()));
+                out.send(Evt::EmojiAdded(done));
+            });
+        }
+        Cmd::EmojiDelete(id) => {
+            let failed = id.clone();
+            bg(c, out, fail!(; |e| Evt::EmojiDeleted(failed.clone(), Err(e))), move |c, out| {
+                let done = c.delete_emoji(&id).map_err(|e| e.to_string());
+                out.send(Evt::EmojiDeleted(id, done));
+            });
+        }
         Cmd::SetPicture(me, path) => {
             bg(c, out, fail!(; |e| Evt::PictureSet(Err(e))), move |c, out| {
                 let done = crate::profile::read_picture(&path).and_then(|bytes| c.set_picture(&me, &bytes).map_err(|e| e.to_string()));

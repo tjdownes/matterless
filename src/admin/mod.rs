@@ -90,6 +90,11 @@ impl AdminState {
         AdminState { epoch: self.epoch + 1, ..Default::default() }
     }
 
+    /// My permissions, once read (the custom emoji window uses them too).
+    pub fn emoji_access(&self) -> Option<&Access> {
+        self.access.as_ref()
+    }
+
     fn reset_pages(&mut self) {
         self.users.reset();
         self.user_actions.reset();

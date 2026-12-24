@@ -3,7 +3,8 @@
 
 //! The server's custom emoji (spec 037): the list (names and ids), the pictures of the ones that are on screen, and name search for the
 //! picker and the `:` autocomplete. Standard emoji stay in `emoji.rs`; `emoji::lookup` never returns a custom one.
-//! Custom emoji are pictures, so they are drawn only where a picture fits (reaction chips, the picker); in message text `:name:` stays text.
+//! Custom emoji are pictures: reaction chips and the picker draw them themselves; message text shows them through the Markdown viewer,
+//! which gets `ml-emoji://` image links that `Loader` resolves to the textures already held here (nothing is fetched by the viewer).
 
 use crate::api::{safe_id, valid_emoji_name};
 use eframe::egui;
@@ -24,6 +25,8 @@ const HARD_ANIMATED: usize = 96;
 pub struct Emoji {
     pub id: String,
     pub name: String,
+    /// Who added it (empty when the server sent none that looks like an id).
+    pub creator_id: String,
 }
 
 /// One page of `GET /emoji`: `[{id, name, ...}]`. Entries with a bad id or name are dropped (both end up in a URL path), repeated names too.
@@ -32,9 +35,54 @@ pub fn parse(v: &serde_json::Value) -> Vec<Emoji> {
     v.as_array()
         .into_iter()
         .flatten()
-        .filter_map(|e| Some(Emoji { id: e["id"].as_str().filter(|i| safe_id(i).is_ok())?.to_string(), name: e["name"].as_str().filter(|n| valid_emoji_name(n))?.to_string() }))
+        .filter_map(parse_one)
         .filter(|e| seen.insert(e.name.clone()))
         .collect()
+}
+
+/// One emoji object of the server.
+pub fn parse_one(e: &serde_json::Value) -> Option<Emoji> {
+    let id = e["id"].as_str().filter(|i| safe_id(i).is_ok())?.to_string();
+    let name = e["name"].as_str().filter(|n| valid_emoji_name(n))?.to_string();
+    Some(Emoji { id, name, creator_id: e["creator_id"].as_str().filter(|i| safe_id(i).is_ok()).unwrap_or("").to_string() })
+}
+
+const SCHEME: &str = "ml-emoji://";
+/// The size of a picture in message text (points): a little over the line.
+const INLINE: f32 = 20.0;
+
+/// The image address that shows `t` in message text.
+pub fn uri(t: &egui::TextureHandle) -> String {
+    let [w, h] = t.resolution();
+    let (w, h) = crate::media::fit_size(w as i64, h as i64, INLINE * 1.5, INLINE);
+    let egui::TextureId::Managed(id) = t.id() else { return String::new() };
+    format!("{SCHEME}{id}/{w}/{h}")
+}
+
+/// Resolves `uri`'s addresses: no state and nothing fetched, the address names a texture this state already holds. Only the app writes
+/// these addresses (every image in a message is turned into a link by `markdown::prepare`).
+pub struct Loader;
+
+impl egui::load::TextureLoader for Loader {
+    fn id(&self) -> &str {
+        concat!(module_path!(), "::Loader")
+    }
+
+    fn load(&self, _: &egui::Context, uri: &str, _: egui::TextureOptions, _: egui::load::SizeHint) -> egui::load::TextureLoadResult {
+        let mut parts = uri.strip_prefix(SCHEME).ok_or(egui::load::LoadError::NotSupported)?.split('/');
+        let mut n = || parts.next().and_then(|p| p.parse::<f32>().ok().map(|v| (p, v)));
+        let (id, w, h) = (n(), n(), n());
+        match (id.and_then(|(p, _)| p.parse::<u64>().ok()), w, h) {
+            (Some(id), Some((_, w)), Some((_, h))) => Ok(egui::load::TexturePoll::Ready { texture: egui::load::SizedTexture::new(egui::TextureId::Managed(id), egui::vec2(w, h)) }),
+            _ => Err(egui::load::LoadError::Loading("bad emoji address".into())),
+        }
+    }
+
+    fn forget(&self, _: &str) {}
+    fn forget_all(&self) {}
+    fn byte_size(&self) -> usize {
+        0
+    }
 }
 
 enum Pic {
@@ -89,6 +137,26 @@ impl State {
             self.id_of = l.iter().map(|e| (e.name.clone(), e.id.clone())).collect();
         }
         self.list = Some(r);
+    }
+
+    /// One just added (from the server's answer), kept in name order.
+    pub fn add(&mut self, e: Emoji) {
+        if let Some(Ok(l)) = &mut self.list {
+            l.retain(|x| x.name != e.name && x.id != e.id);
+            let at = l.partition_point(|x| x.name < e.name);
+            self.id_of.insert(e.name.clone(), e.id.clone());
+            l.insert(at, e);
+        }
+    }
+
+    /// One just deleted: forgotten, with its picture.
+    pub fn remove(&mut self, id: &str) {
+        if let Some(Ok(l)) = &mut self.list {
+            l.retain(|x| x.id != id);
+            self.id_of.retain(|_, v| v != id);
+            self.pics.remove(id);
+            self.drawn.remove(id);
+        }
     }
 
     pub fn error(&self) -> Option<&str> {
@@ -199,7 +267,7 @@ impl State {
         self.pics.insert(id, Pic::Animated(frames, delays));
     }
 
-    fn all(&self) -> &[Emoji] {
+    pub fn all(&self) -> &[Emoji] {
         match &self.list {
             Some(Ok(l)) => l,
             _ => &[],
@@ -238,7 +306,7 @@ mod tests {
 
     fn list(names: &[&str]) -> State {
         let mut s = State::default();
-        s.set_list(Ok(names.iter().enumerate().map(|(i, n)| Emoji { id: format!("id{i}"), name: n.to_string() }).collect()));
+        s.set_list(Ok(names.iter().enumerate().map(|(i, n)| Emoji { id: format!("id{i}"), name: n.to_string(), creator_id: String::new() }).collect()));
         s
     }
 
@@ -293,6 +361,55 @@ mod tests {
         assert!(!s.retry());
         s.set_list(Ok(vec![]));
         assert!(!s.retry() && s.error().is_none());
+    }
+
+    #[test]
+    fn adds_in_order_and_removes_with_the_name() {
+        let mut s = list(&["a", "c"]);
+        s.add(Emoji { id: "new".into(), name: "b".into(), creator_id: "u1".into() });
+        assert_eq!(s.all().iter().map(|e| e.name.as_str()).collect::<Vec<_>>(), ["a", "b", "c"]);
+        assert_eq!(s.id("b"), Some("new"));
+        s.remove("new");
+        assert!(s.id("b").is_none() && s.all().len() == 2);
+        let mut unloaded = State::default();
+        unloaded.add(Emoji { id: "x".into(), name: "x".into(), creator_id: String::new() });
+        assert!(unloaded.id("x").is_none() && unloaded.needs_load());
+    }
+
+    #[test]
+    fn the_viewer_loader_answers_only_its_own_addresses() {
+        use egui::load::{LoadError, TextureLoader, TexturePoll};
+        let ctx = egui::Context::default();
+        let load = |u: &str| Loader.load(&ctx, u, Default::default(), Default::default());
+        assert!(matches!(load("ml-emoji://7/20/20"), Ok(TexturePoll::Ready { texture }) if texture.id == egui::TextureId::Managed(7) && texture.size == egui::vec2(20.0, 20.0)));
+        assert!(matches!(load("https://x.example/a.png"), Err(LoadError::NotSupported)));
+        assert!(matches!(load("ml-emoji://x/1/1"), Err(LoadError::Loading(_))));
+    }
+
+    #[test]
+    fn a_picture_is_drawn_inside_message_text() {
+        let ctx = egui::Context::default();
+        ctx.add_texture_loader(std::sync::Arc::new(Loader));
+        let tex = ctx.load_texture("party", egui::ColorImage::filled([8, 8], egui::Color32::RED), Default::default());
+        let text = crate::markdown::pictured("hi :party: there", &[(3..10, "party".into())], |_| Some(uri(&tex)));
+        let mut md = egui_commonmark::CommonMarkCache::default();
+        let mut drawn = false;
+        for _ in 0..2 {
+            let mut out = ctx.run_ui(Default::default(), |ui| {
+                egui_commonmark::CommonMarkViewer::new().show(ui, &mut md, &text);
+            });
+            out.textures_delta.clear();
+            fn has(s: &egui::Shape, id: egui::TextureId) -> bool {
+                match s {
+                    egui::Shape::Vec(v) => v.iter().any(|s| has(s, id)),
+                    egui::Shape::Mesh(m) => m.texture_id == id,
+                    egui::Shape::Rect(r) => r.brush.as_ref().is_some_and(|b| b.fill_texture_id == id),
+                    _ => false,
+                }
+            }
+            drawn = out.shapes.iter().any(|c| has(&c.shape, tex.id()));
+        }
+        assert!(drawn);
     }
 
     #[test]

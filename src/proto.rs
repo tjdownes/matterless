@@ -187,6 +187,9 @@ pub(crate) enum Cmd {
     Command { team: String, channel: String, root: String, command: String },
     /// Read the server's custom emoji list (once per session; again when the picker finds it failed).
     CustomEmoji,
+    /// Upload a custom emoji (`emoji_admin.rs`).
+    EmojiAdd { me: String, name: String, path: std::path::PathBuf },
+    EmojiDelete(String),
     /// Download a file (into `dir`, else Downloads) under a safe name; `open` says the caller opens it afterwards.
     SaveFile { id: String, name: String, dir: Option<std::path::PathBuf>, open: bool, life: u64 },
     /// One page of the files of a channel.
@@ -379,6 +382,9 @@ pub(crate) enum Evt {
     /// My own profile save ended (the updated user or the server's reason).
     MyProfile(Result<Me, String>),
     PictureSet(Result<(), String>),
+    /// The new emoji as the server answered it, or why not.
+    EmojiAdded(Result<serde_json::Value, String>),
+    EmojiDeleted(String, Result<(), String>),
     CommandList(String, Vec<commands::Command>),
     /// A page of followed threads for the request with this number (or the server's reason).
     ThreadsList { team: String, seq: u64, before: String, result: Result<threads::Page, String> },

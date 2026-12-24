@@ -34,7 +34,10 @@ impl App {
                 Evt::Animation(id, anim) => self.on_animation(id, anim),
                 Evt::Picture(key, picture) => self.on_picture(key, picture),
                 Evt::VideoBytes(id, bytes) => self.on_video_bytes(id, bytes),
-                Evt::CustomEmoji(r) if self.logged_in => self.custom.set_list(r),
+                Evt::CustomEmoji(r) if self.logged_in => {
+                    self.custom.set_list(r);
+                    self.prepared.borrow_mut().clear(); // which `:name:`s are pictures has changed
+                }
                 Evt::CustomEmoji(_) => {}
                 Evt::VideoLength(id, ms) => { self.video_len.insert(id, ms); }
                 Evt::PostEdited(p) => self.on_edited(p),

@@ -27,6 +27,7 @@ mod desktop;
 mod launcher;
 mod dm;
 mod emoji;
+mod emoji_admin;
 mod extlink;
 #[cfg_attr(target_os = "macos", allow(dead_code))] // macOS has LaunchServices; the module is built there so its tests run
 mod instance;
@@ -178,6 +179,7 @@ fn font_definitions() -> egui::FontDefinitions {
 
 fn theme(ctx: &egui::Context) {
     ctx.set_fonts(font_definitions());
+    ctx.add_texture_loader(std::sync::Arc::new(custom_emoji::Loader)); // server emoji in message text
     ctx.options_mut(|o| o.zoom_with_keyboard = false); // Settings > Text size is the zoom
     set_visuals(ctx, settings::Theme::default());
     ctx.all_styles_mut(|s| s.url_in_tooltip = true); // hovering a link shows where it really goes
@@ -458,7 +460,7 @@ struct App {
     badge: String,
     badge_focused: bool,
     md: std::cell::RefCell<egui_commonmark::CommonMarkCache>,
-    prepared: std::cell::RefCell<HashMap<String, (String, u64, String)>>,
+    prepared: std::cell::RefCell<HashMap<String, post_view::Prepared>>,
     /// The names that messages are styled with, what they were built from, and a number that changes when they do (see `refresh_known`).
     known: markdown::Known,
     known_key: (u64, u64, usize, usize, usize),
@@ -626,6 +628,8 @@ struct App {
     comp_rect: Option<egui::Rect>,
     /// The server's custom emoji and their pictures (spec 037).
     custom: custom_emoji::State,
+    /// The "Custom emoji" window, while open.
+    emoji_mgr: Option<emoji_admin::Manage>,
     /// Slash commands of this team and the answer of the last one (spec 033).
     cmdst: commands::State,
     /// Preview instead of editor in the channel box and the thread box, and the ids of their text boxes (the emoji picker and the
@@ -1023,6 +1027,7 @@ impl App {
             comp_click: None,
             comp_rect: None,
             custom: Default::default(),
+            emoji_mgr: None,
             cmdst: Default::default(),
             preview: [false; 2],
             box_ids: [None; 2],
@@ -1205,6 +1210,7 @@ impl App {
         self.recent_loaded = false;
         self.recent_dirty = false;
         self.custom = Default::default(); // drops the textures
+        self.emoji_mgr = None;
         for id in self.box_ids.into_iter().flatten() {
             self.ctx.data_mut(|d| d.remove::<(u64, String)>(id.with("prepared"))); // the cached preview of a draft
             self.ctx.data_mut(|d| d.remove::<egui::text_edit::TextEditState>(id)); // undo history must not outlive the sign-in
@@ -1440,7 +1446,7 @@ impl App {
 
     /// Any window or picker over the message list (not the YouTube player window itself).
     fn other_windows(&self) -> bool {
-        self.pickers > 0 || self.link_ask.is_some() || self.switcher.is_some() || self.viewer.is_some() || self.confirm_post.is_some() || self.post_dlg.is_some() || self.history.open.is_some() || self.picker.is_some() || self.search.is_some() || self.chan_modal() || self.team_modal() || self.player.is_some() || self.pins_modal() || self.files_modal() || self.threads_modal() || self.profile_modal() || self.notif_modal() || self.settings_modal() || self.security_modal() || self.admin_modal()
+        self.pickers > 0 || self.link_ask.is_some() || self.switcher.is_some() || self.viewer.is_some() || self.confirm_post.is_some() || self.post_dlg.is_some() || self.history.open.is_some() || self.picker.is_some() || self.emoji_mgr.is_some() || self.search.is_some() || self.chan_modal() || self.team_modal() || self.player.is_some() || self.pins_modal() || self.files_modal() || self.threads_modal() || self.profile_modal() || self.notif_modal() || self.settings_modal() || self.security_modal() || self.admin_modal()
     }
 
     /// Clicks on YouTube cards: play in place in the list, open the player window ("Larger", or a card outside the main list), stop.
@@ -2577,12 +2583,18 @@ impl App {
                 }
                 continue;
             }
+            if d.dest == Dest::Emoji {
+                if d.epoch == self.attach_gen && let Some(m) = &mut self.emoji_mgr {
+                    m.file = paths.into_iter().next().or_else(|| m.file.take()); // cancelled: the earlier choice stays
+                }
+                continue;
+            }
             // Where it belongs now: the composer it was started for, whichever is open at this moment. An answer of an older sign-in is dropped.
             let open_thread = matches!(&d.dest, Dest::Thread(r, _) if self.thread.as_ref().is_some_and(|t| t.root == *r));
             let mut room = attach::MAX_PENDING_ALL.saturating_sub(self.all_atts().map(|a| a.size).sum());
             let (list, channel) = match &d.dest {
                 _ if d.epoch != self.attach_gen => (None, String::new()),
-                Dest::Avatar => (None, String::new()), // handled above
+                Dest::Avatar | Dest::Emoji => (None, String::new()), // handled above
                 Dest::Channel(c) if self.current.as_ref() == Some(c) => (Some(&mut self.attachments), c.clone()),
                 Dest::Channel(c) => (Some(self.attach_stash.entry(c.clone()).or_default()), c.clone()),
                 Dest::Thread(_, ch) if open_thread => (self.thread.as_mut().map(|t| &mut t.attachments), ch.clone()),
@@ -3242,7 +3254,7 @@ mod tests {
         app.viewer = Some(file.clone());
         app.player = Some(player::Player::new(&file));
         app.files.insert("f-1".into(), PicState::Missing);
-        app.prepared.borrow_mut().insert("a".into(), (String::new(), 0, String::new()));
+        app.prepared.borrow_mut().insert("a".into(), post_view::Prepared { text: String::new(), known_gen: 0, out: String::new(), spots: Vec::new() });
         app.drop_post("a".into(), String::new());
         assert!(app.posts.is_empty() && app.viewer.is_none() && app.player.is_none());
         assert!(!app.files.contains_key("f-1") && app.prepared.borrow().is_empty());
