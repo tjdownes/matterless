@@ -148,17 +148,85 @@ fn emoji_outside_code(text: &str) -> String {
         if r.start < pos {
             continue;
         }
-        out.push_str(&emoji_in(&text[pos..r.start], out.chars().next_back()));
+        out.push_str(&emoji_in(&text[pos..r.start], out.chars().next_back(), standard));
         out.push_str(&text[r.clone()]);
         pos = r.end;
     }
-    out.push_str(&emoji_in(&text[pos..], out.chars().next_back()));
+    out.push_str(&emoji_in(&text[pos..], out.chars().next_back(), standard));
     out
+}
+
+/// `:name:`s of the server's own emoji (those `exists` says are) in a `prepare`d message that may be drawn as pictures: not in code,
+/// links, HTML or reference definitions. At most `MAX_PICTURES`; none at all when putting pictures there would change anything but
+/// pictures (see `pictured`).
+pub fn emoji_spots(prepared: &str, exists: impl Fn(&str) -> bool) -> Vec<(Range<usize>, String)> {
+    // shortcut: at most this many pictures in one message (the rest stay `:name:`), so one message cannot ask for thousands
+    const MAX_PICTURES: usize = 64;
+    let mut spots = vec![];
+    if !prepared.contains(':') {
+        return spots;
+    }
+    let skip = protected(prepared);
+    let mut pos = 0;
+    for r in skip.iter().cloned().chain(std::iter::once(prepared.len()..prepared.len())) {
+        if r.start > pos {
+            let prev = prepared[..pos].chars().next_back();
+            emoji_in(&prepared[pos..r.start], prev, |at, name| {
+                let at = pos + at.start..pos + at.end;
+                if !exists(name) || prepared[..at.start].ends_with('\\') {
+                    return None;
+                }
+                if spots.len() < MAX_PICTURES {
+                    spots.push((at, name.to_string()));
+                }
+                Some("\u{fffc}".into())
+            });
+        }
+        pos = pos.max(r.end);
+    }
+    if spots.is_empty() {
+        return spots;
+    }
+    let all = pictured(prepared, &spots, |_| Some("ml-emoji://0".into()));
+    let (links, images) = targets(&all);
+    if links != targets(prepared).0 || images.len() != spots.len() || images.iter().any(|i| i != "ml-emoji://0") {
+        spots.clear();
+    }
+    spots
+}
+
+/// `prepared` with a picture in place of each spot for which `uri` has one (`![:name:](uri)`).
+pub fn pictured(prepared: &str, spots: &[(Range<usize>, String)], mut uri: impl FnMut(&str) -> Option<String>) -> String {
+    let mut out = String::with_capacity(prepared.len() + spots.len() * 48);
+    let mut pos = 0;
+    for (r, name) in spots {
+        if let Some(u) = uri(name) {
+            out.push_str(&prepared[pos..r.start]);
+            // the name is escaped: `_` in it must stay what was typed (it is the hover text)
+            out.push_str(&format!("![{}]({u})", escaped(&format!(":{name}:"))));
+            pos = r.end;
+        }
+    }
+    out.push_str(&prepared[pos..]);
+    out
+}
+
+/// Destinations of the links and of the images of `text`, in order.
+fn targets(text: &str) -> (Vec<String>, Vec<String>) {
+    let (mut links, mut images) = (vec![], vec![]);
+    for ev in Parser::new_ext(text, opts()) {
+        match ev {
+            Event::Start(Tag::Link { dest_url, .. }) => links.push(dest_url.into_string()),
+            Event::Start(Tag::Image { dest_url, .. }) => images.push(dest_url.into_string()),
+            _ => {}
+        }
+    }
+    (links, images)
 }
 
 /// `prev` is the character just before `s` in the message. An opening colon right after a letter, digit or one of `/.(<:@#=?&%_-+`
 /// is part of something else (a URL, `10:30:45`, `a:b:`), so it is not an emoji.
-fn emoji_in(s: &str, prev: Option<char>) -> String {
+fn emoji_in(s: &str, prev: Option<char>, mut found: impl FnMut(Range<usize>, &str) -> Option<String>) -> String {
     let blocks = |c: char| c.is_alphanumeric() || "/.(<:@#=?&%_-+".contains(c);
     let mut out = String::with_capacity(s.len());
     let mut rest = s;
@@ -172,10 +240,13 @@ fn emoji_in(s: &str, prev: Option<char>) -> String {
             .then_some(name_end)
             .flatten()
             .filter(|&end| end > 0 && end <= 64 && after[..end].bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'+' | b'-')))
-            .and_then(|end| crate::emoji::lookup(&after[..end]).map(|e| (e.glyph.as_str(), end)));
+            .and_then(|end| {
+                let at = s.len() - rest.len() + start;
+                found(at..at + end + 2, &after[..end]).map(|e| (e, end))
+            });
         match emoji {
             Some((e, end)) => {
-                out.push_str(e);
+                out.push_str(&e);
                 before = e.chars().next_back();
                 rest = &after[end + 1..];
             }
@@ -188,6 +259,11 @@ fn emoji_in(s: &str, prev: Option<char>) -> String {
     }
     out.push_str(rest);
     out
+}
+
+/// The built-in emoji of a name, for `emoji_in`.
+fn standard(_: Range<usize>, name: &str) -> Option<String> {
+    crate::emoji::lookup(name).map(|e| e.glyph.clone())
 }
 
 /// Deepest nesting of quotes and lists drawn as such; each level is a nested egui frame, so a hostile `>>>>>>…` must not recurse deeply.
@@ -277,21 +353,7 @@ fn styled_names(text: &str, k: &Known) -> String {
     if !text.contains('#') && (!text.contains(['@', '~']) || (k.users.is_empty() && k.channels.is_empty())) {
         return text.to_string();
     }
-    let mut skip: Vec<Range<usize>> = Parser::new_ext(text, opts())
-        .into_offset_iter()
-        .filter_map(|(ev, r)| {
-            matches!(ev, Event::Start(Tag::CodeBlock(_) | Tag::Link { .. } | Tag::Image { .. } | Tag::HtmlBlock) | Event::Code(_) | Event::Html(_) | Event::InlineHtml(_) | Event::FootnoteReference(_)).then_some(r)
-        })
-        .collect();
-    let mut at = 0;
-    for line in text.split_inclusive('\n') {
-        let t = line.trim_start();
-        if t.starts_with('[') && t.contains("]:") {
-            skip.push(at..at + line.len()); // `[ref]: https://x.example/@name` is a definition, which the parser reports as nothing
-        }
-        at += line.len();
-    }
-    skip.sort_by_key(|r| r.start);
+    let skip = protected(text);
     let mut out = String::with_capacity(text.len() + 32);
     let mut pos = 0; // everything before it is in `out`
     let mut s = skip.iter().peekable();
@@ -326,6 +388,26 @@ fn styled_names(text: &str, k: &Known) -> String {
     }
     out.push_str(&text[pos..]);
     out
+}
+
+/// The ranges of `text` nothing may be rewritten in (code, links, images, HTML, reference definitions), sorted by start.
+fn protected(text: &str) -> Vec<Range<usize>> {
+    let mut skip: Vec<Range<usize>> = Parser::new_ext(text, opts())
+        .into_offset_iter()
+        .filter_map(|(ev, r)| {
+            matches!(ev, Event::Start(Tag::CodeBlock(_) | Tag::Link { .. } | Tag::Image { .. } | Tag::HtmlBlock) | Event::Code(_) | Event::Html(_) | Event::InlineHtml(_) | Event::FootnoteReference(_)).then_some(r)
+        })
+        .collect();
+    let mut at = 0;
+    for line in text.split_inclusive('\n') {
+        let t = line.trim_start();
+        if t.starts_with('[') && t.contains("]:") {
+            skip.push(at..at + line.len()); // `[ref]: https://x.example/@name` is a definition, which the parser reports as nothing
+        }
+        at += line.len();
+    }
+    skip.sort_by_key(|r| r.start);
+    skip
 }
 
 /// The whitespace-free chunk around `i`: where it ends, and from which byte on it is inside a bare address (just after the first `://`
@@ -585,6 +667,53 @@ mod tests {
         assert_eq!(prep("[x](https://a.example/:tada:) and <https://b.example/:tada:>"), "[x](https://a.example/:tada:) and <https://b.example/:tada:>");
         assert_eq!(prep("(:tada:)"), "(:tada:)"); // right after "(" is treated as a link target, so left as typed
         assert_eq!(prep("(see :tada:)"), "(see 🎉)");
+    }
+
+    #[test]
+    fn server_emoji_become_pictures_only_in_plain_text() {
+        let shown = |t: &str| {
+            let p = prep(t);
+            let spots = emoji_spots(&p, |n| n == "party_parrot" || n == "zz");
+            pictured(&p, &spots, |n| Some(format!("ml-emoji://{n}")))
+        };
+        assert_eq!(shown("hi :party_parrot:!"), "hi ![:party\\_parrot:](ml-emoji://party_parrot)!");
+        assert_eq!(shown(":zz::zz:").matches("ml-emoji").count(), 2);
+        assert_eq!(shown("**:zz:** and *:zz:*").matches("ml-emoji").count(), 2);
+        for t in ["`:zz:`", "```\n:zz:\n```", "[:zz:](https://x.example)", "<https://x.example/:zz:>", "x:zz: 10:zz:", "\\:zz:", ":nope:", "[r]: https://x.example/ \":zz:\""] {
+            assert_eq!(shown(t), prep(t), "{t:?}");
+        }
+        // only the ones that are ready are replaced
+        let p = prep(":zz: :party_parrot:");
+        let spots = emoji_spots(&p, |_| true);
+        assert_eq!(pictured(&p, &spots, |n| (n == "zz").then(|| "ml-emoji://1".into())), "![:zz:](ml-emoji://1) :party_parrot:");
+        assert_eq!(emoji_spots(&":zz: ".repeat(500), |_| true).len(), 64);
+    }
+
+    #[test]
+    fn pictures_never_add_links_or_foreign_images() {
+        let pieces = [":zz:", "!", "[", "]", "(https://x.example/a.png)", "[r]", ":", " ", "\n", "`", "*", "_", "\\", "<", ">", "\"", "[r]: u", "![a](https://x.example/a.png)", "|", "- "];
+        let mut seed = 11u64;
+        let mut next = || {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (seed >> 33) as usize
+        };
+        let mut replaced = 0;
+        for _ in 0..20000 {
+            let t: String = (0..(next() % 10 + 1)).map(|_| pieces[next() % pieces.len()]).collect();
+            let p = prep(&t);
+            let spots = emoji_spots(&p, |n| n == "zz");
+            // any subset may be ready
+            let mut i = 0;
+            let out = pictured(&p, &spots, |_| {
+                i += 1;
+                (next() % 3 != 0).then(|| format!("ml-emoji://{i}"))
+            });
+            let (links, images) = targets(&out);
+            replaced += images.len();
+            assert!(images.iter().all(|u| u.starts_with("ml-emoji://")), "{t:?} -> {out:?}");
+            assert_eq!(links, targets(&p).0, "{t:?} -> {out:?}");
+        }
+        assert!(replaced > 1000, "{replaced}");
     }
 
     #[test]

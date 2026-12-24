@@ -48,7 +48,7 @@ pub(crate) struct PostView<'a> {
     pub(crate) me: &'a str,
     pub(crate) md: &'a std::cell::RefCell<egui_commonmark::CommonMarkCache>,
     /// `markdown::prepare` output per post, so a message is parsed and rewritten once, not every frame.
-    pub(crate) prepared: &'a std::cell::RefCell<HashMap<String, (String, u64, String)>>,
+    pub(crate) prepared: &'a std::cell::RefCell<HashMap<String, Prepared>>,
     /// Names that `prepared` may rewrite as mentions and channel links, and a number that changes with them (a cached entry from an older one is redone).
     pub(crate) known: &'a markdown::Known,
     pub(crate) known_gen: u64,
@@ -95,6 +95,15 @@ pub(crate) struct PostView<'a> {
     pub(crate) caps: &'a priority::Caps,
 }
 
+/// A message as `markdown::prepare` left it, and what it was made from: valid while the text and the known names are unchanged.
+pub(crate) struct Prepared {
+    pub(crate) text: String,
+    pub(crate) known_gen: u64,
+    pub(crate) out: String,
+    /// Where the server's own emoji go (`markdown::emoji_spots`).
+    pub(crate) spots: Vec<(std::ops::Range<usize>, String)>,
+}
+
 /// Draw a message body, folded behind "Show more" when it is long (see `markdown::should_fold`). Whether a post is expanded is kept
 /// in egui's memory for this session only. The button appears only if something is actually hidden.
 fn folded(ui: &mut egui::Ui, post_id: &str, text: &str, body: impl FnOnce(&mut egui::Ui)) {
@@ -133,17 +142,30 @@ pub(crate) fn markdown_body(ui: &mut egui::Ui, key: &str, text: &str, v: &PostVi
         cache.clear();
     }
     // valid while the text and the known names are unchanged (an edit with the same length must still re-render)
-    if cache.get(key).is_none_or(|(t, gen_, _)| *t != text || *gen_ != v.known_gen) {
+    if cache.get(key).is_none_or(|p| p.text != text || p.known_gen != v.known_gen) {
         // a plain text that holds hostile characters is cleaned once here (and drawn as plain text below), not every frame
         let prepared = if plain { text::clean(text).into_owned() } else { markdown::prepare(text, v.known) };
         guard.extend(markdown::disguised_links(&prepared));
-        cache.insert(key.to_string(), (text.to_string(), v.known_gen, prepared));
+        let spots = if plain { Vec::new() } else { markdown::emoji_spots(&prepared, |n| v.custom.id(n).is_some()) };
+        cache.insert(key.to_string(), Prepared { text: text.to_string(), known_gen: v.known_gen, out: prepared, spots });
     }
     drop(guard);
+    let p = &cache[key];
     if plain {
-        ui.add(egui::Label::new(RichText::new(&cache[key].2).color(pal().body)).wrap());
+        ui.add(egui::Label::new(RichText::new(&p.out).color(pal().body)).wrap());
+    } else if p.spots.is_empty() {
+        egui_commonmark::CommonMarkViewer::new().show(ui, &mut v.md.borrow_mut(), &p.out);
     } else {
-        egui_commonmark::CommonMarkViewer::new().show(ui, &mut v.md.borrow_mut(), &cache[key].2);
+        // a server emoji is its picture once loaded (asked for here), until then `:name:`
+        let (top, width) = (ui.cursor().min, ui.available_width());
+        let shown = markdown::pictured(&p.out, &p.spots, |n| v.custom.texture_at(n, v.now, false).map(custom_emoji::uri));
+        egui_commonmark::CommonMarkViewer::new().show(ui, &mut v.md.borrow_mut(), &shown);
+        // only now is the height known: a message with any part in view animates
+        if ui.is_rect_visible(egui::Rect::from_min_max(top, egui::pos2(top.x + width, ui.min_rect().bottom()))) {
+            for (_, n) in &p.spots {
+                v.custom.texture_at(n, v.now, true);
+            }
+        }
     }
 }
 

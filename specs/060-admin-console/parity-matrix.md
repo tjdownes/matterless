@@ -23,7 +23,7 @@ Companion to `spec.md`. Rule from the owner: **parity except plugins and enterpr
 | Markdown, emoji, code blocks | have | | | 007, 048; mtl-5o6 (syntax highlight) |
 | Attachments, images, video preview | have | `/files/{id}`, `/files/{id}/preview` | read | 010, mtl-w4k (video, in progress) |
 | Send files (attach, drop, paste) | have | `POST /files` | upload_file | 016, 058 |
-| Custom emoji display + picker | partial | `GET /emoji`, `/emoji/names`, `/emoji/{id}/image` | none | mtl-dua (in progress), mtl-0mw |
+| Custom emoji display (chips, picker, message text) | have | `GET /emoji`, `/emoji/{id}/image` | none | 037 |
 | Autocomplete @user ~channel :emoji: /command | have | `/users/autocomplete`, `/channels/search`, `/commands` | read | 057 |
 | Slash commands (built-in + server) | have | `POST /commands/execute` | use_slash_commands | 033 |
 | Typing indicators, presence dots | have | WebSocket `typing`, `POST /users/status/ids` | | mtl-a6w, mtl-ywo |
@@ -68,7 +68,7 @@ Companion to `spec.md`. Rule from the owner: **parity except plugins and enterpr
 | Integrations: slash commands (create, edit, regenerate token, delete) | have (mtl-b37.17) | `GET /commands?team_id=&custom_only=true`, `POST /commands`, `GET/PUT/DELETE /commands/{id}`, `PUT /commands/{id}/regen_token` | manage_own_slash_commands (+ manage_others_) | Tokens masked |
 | Integrations: OAuth 2.0 apps | missing | `/oauth/apps` | manage_oauth | Phase 3 |
 | Integrations: Bot accounts (create, edit, disable, token) | partial: admin console list, create, edit, disable, enable, new token (mtl-b37.19); no token list or revoke, no owner change; non-admin Integrations page missing | `/bots`, `POST /bots/{id}/disable`, `POST /users/{bot}/tokens` | create_bot, manage_bots / manage_others_bots | Phase 3 |
-| Custom emoji: upload, delete (non-admin) | missing | `POST /emoji` multipart, `DELETE /emoji/{id}` | create_emoji, delete_emoji (+ _others) | Phase 3 |
+| Custom emoji: upload, delete, list | have | `POST /emoji` multipart, `DELETE /emoji/{id}` | create_emojis, delete_emojis (+ delete_others_emojis) | 037, mtl-b37.20 |
 | Keyboard shortcuts | partial | | | window exists in Settings; shortcuts for switching channels etc. mtl-l7d |
 | Do Not Disturb with expiry | have | `PUT /users/{u}/status`, `PUT /users/me/status/dnd` | | 051 |
 | Desktop notifications, badge, tray, autostart | have | | | 003, mtl-htv, mtl-grx, mtl-aer |

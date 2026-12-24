@@ -464,6 +464,8 @@ impl Image {
 
         let response = ui.add(
             egui::Image::from_uri(&uri)
+                // the name a screen reader says (matterless change)
+                .alt_text(alt_text.iter().map(egui::RichText::text).collect::<String>())
                 .fit_to_original_size(1.0)
                 .max_width(options.max_width(ui)),
         );

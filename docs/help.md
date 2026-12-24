@@ -18,6 +18,7 @@ How to use matterless 0.5.0. Settings marked **(account)** live on your Mattermo
   - [Message formatting](#message-formatting)
   - [Odd links and hostile text](#odd-links-and-hostile-text)
   - [Emoji names](#emoji-names)
+  - [Custom emoji](#custom-emoji)
   - [Earlier messages](#earlier-messages)
   - [Threads](#threads)
   - [Threads you follow](#threads-you-follow)
@@ -217,7 +218,18 @@ If a link shows an address but goes to another site (`[google.com](https://evil.
 
 ## Emoji names
 
-Emoji can be written as `:name:` using either the short GitHub-style name (`:rofl:`) or the full Unicode name that Mattermost uses (`:rolling_on_the_floor_laughing:`). Custom emoji of your server show as pictures in reaction chips and the picker, and as `:name:` text in messages. Choosing an emoji from a list sends Mattermost's own name for it. At the bottom of the emoji picker you choose a **skin tone**: the emoji in the categories and search results that come in tones are then shown, inserted and sent in it (`:+1_medium_skin_tone:`). The choice is your account's (the same preference the web app uses), so it follows you between devices. Recently used emoji keep the tone you used them with. Emoji of two or more people that the server only names with two tones (couples, handshake) and mixed tones are not offered. Emoji newer than the ones Mattermost knows (Emoji 13.1 and later, such as melting face or pink heart) are not offered in the picker or `:` suggestions, because the server would refuse them; they still show when someone types them. `:` autocomplete offers plain emoji only; the quick reactions show a toned one if that is what you used. A message made only of emoji (up to 27, nothing else, no attached file) is shown large, and server emoji in such a message show as pictures.
+Emoji can be written as `:name:` using either the short GitHub-style name (`:rofl:`) or the full Unicode name that Mattermost uses (`:rolling_on_the_floor_laughing:`). Custom emoji of your server show as pictures in reaction chips, the picker and message text (see [Custom emoji](#custom-emoji)). Choosing an emoji from a list sends Mattermost's own name for it. At the bottom of the emoji picker you choose a **skin tone**: the emoji in the categories and search results that come in tones are then shown, inserted and sent in it (`:+1_medium_skin_tone:`). The choice is your account's (the same preference the web app uses), so it follows you between devices. Recently used emoji keep the tone you used them with. Emoji of two or more people that the server only names with two tones (couples, handshake) and mixed tones are not offered. Emoji newer than the ones Mattermost knows (Emoji 13.1 and later, such as melting face or pink heart) are not offered in the picker or `:` suggestions, because the server would refuse them; they still show when someone types them. `:` autocomplete offers plain emoji only; the quick reactions show a toned one if that is what you used. A message made only of emoji (up to 27, nothing else, no attached file) is shown large, and server emoji in such a message show as pictures.
+
+## Custom emoji
+
+In message text, channel headers and purposes, `:name:` of a server emoji is shown as a small picture once it has loaded (hover it for the name; animated ones play). It stays as text inside code, links and the message preview, when its picture cannot be loaded, and after the first 64 in one message. Selecting and copying message text leaves the pictures out; **Copy text** in the message menu keeps the names.
+
+**Custom emoji…** at the bottom of the emoji picker opens the list of the server's emoji: search them, see who added each, and, where your account may (the server decides):
+
+- **Add an emoji**: type a name (letters, digits, `-`, `_`, `+`; it is saved in lower case and may not be a standard emoji's name), **Choose a picture…** (PNG, GIF or JPEG, up to 511 KB and 1028 x 1028 pixels; links are refused), then **Add emoji**. The server shrinks big pictures, limits GIF frames, and says why when it refuses.
+- **Delete** an emoji: your own with the delete permission, other people's with the permission to delete others'. It asks first; deleting cannot be undone.
+
+Emoji other people add while the app is running appear after you restart it.
 
 ## Earlier messages
 
@@ -348,7 +360,7 @@ Hover over one of your own messages, click **More actions** (the three dots) and
 
 ## Reactions
 
-Reactions show under a message as small chips (the emoji and how many people used it); a chip with a teal outline includes yours. Click a chip to add or remove your reaction. Hover over a message and click the smiley (**Add a reaction**) in the bar to open the picker: every emoji in scrollable categories (use the icons on top to jump to one), the ones you use most first and your server's custom emoji at the end; typing searches all of them by name and **Enter** picks the first hit (**Esc** closes it). Others' reactions appear live. Hover over a chip to see who reacted (up to 10 names, then "and N more"). Emoji that only your server knows (custom emoji; PNG, JPEG, GIF and WebP; animated ones play, up to 40 frames, in the picker and on reaction chips) show as their picture on the chip and are listed in the **Custom** section at the end of the picker (they load as you scroll to them; typing searches them too); the `:` suggestions offer them as well. A custom emoji whose picture cannot be loaded shows as `:name:` (hover it in the picker to see why); in message text custom emoji are always `:name:`, and the quick bar offers standard emoji only. If a click fails (for example the server refuses), your chip is put back and the reason is shown, and the message is refreshed from the server. After a long disconnect, reactions on messages far above the newest ones are refreshed when you reopen the channel.
+Reactions show under a message as small chips (the emoji and how many people used it); a chip with a teal outline includes yours. Click a chip to add or remove your reaction. Hover over a message and click the smiley (**Add a reaction**) in the bar to open the picker: every emoji in scrollable categories (use the icons on top to jump to one), the ones you use most first and your server's custom emoji at the end; typing searches all of them by name and **Enter** picks the first hit (**Esc** closes it). Others' reactions appear live. Hover over a chip to see who reacted (up to 10 names, then "and N more"). Emoji that only your server knows (custom emoji; PNG, JPEG, GIF and WebP; animated ones play, up to 40 frames, in the picker and on reaction chips) show as their picture on the chip and are listed in the **Custom** section at the end of the picker (they load as you scroll to them; typing searches them too); the `:` suggestions offer them as well. A custom emoji whose picture cannot be loaded shows as `:name:` (hover it in the picker to see why). The quick bar offers standard emoji only. If a click fails (for example the server refuses), your chip is put back and the reason is shown, and the message is refreshed from the server. After a long disconnect, reactions on messages far above the newest ones are refreshed when you reopen the channel.
 
 ## The message bar
 
@@ -553,7 +565,7 @@ Settings > Advanced > **Check for updates** switches the daily check off (it is 
 
 ## Not supported yet
 
-A native save-as dialog for received files (they go to Downloads), fetching a picture from a link in message text yourself (only the previews the server made for such links show, see Link previews), custom emoji inside message text, a notification for messages that arrived while you were offline (they do raise the unread badge), SOCKS proxies and the system proxy settings (see Web proxy above for what does work), clicking a notification to open the channel on Windows and Linux, a tray icon or start at login, a time-zone setting, a custom status in lists and message headers, a date-and-time "clear after", multiple servers, channel roles, converting group messages to channels, and video on systems other than macOS. The plan is tracked in beads (`bd list`).
+A native save-as dialog for received files (they go to Downloads), fetching a picture from a link in message text yourself (only the previews the server made for such links show, see Link previews), a notification for messages that arrived while you were offline (they do raise the unread badge), SOCKS proxies and the system proxy settings (see Web proxy above for what does work), clicking a notification to open the channel on Windows and Linux, a tray icon or start at login, a time-zone setting, a custom status in lists and message headers, a date-and-time "clear after", multiple servers, channel roles, converting group messages to channels, and video on systems other than macOS. The plan is tracked in beads (`bd list`).
 
 ## Troubleshooting
 

@@ -57,6 +57,8 @@ impl App {
             Evt::MyProfile(r) => self.on_my_profile(r),
             Evt::Security(seq, reply) => self.on_security(seq, reply),
             Evt::PictureSet(r) => self.on_picture_set(r),
+            Evt::EmojiAdded(r) => self.on_emoji_added(r),
+            Evt::EmojiDeleted(id, r) => self.on_emoji_deleted(id, r),
             Evt::Details { id, seq, result } => self.on_details(id, seq, result),
             Evt::Patched { id, win, result } => self.on_patched(id, win, result),
             Evt::Converted { id, win, result } => self.on_converted(id, win, result),

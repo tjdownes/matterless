@@ -29,6 +29,7 @@ impl App {
         self.team_confirm_ui(ui);
         self.mass_ui(ui);
         self.show_picker(ui);
+        self.show_emoji_manage(ui);
     }
 
     /// The Settings window, and what a change in it sets going (preferences, categories).
