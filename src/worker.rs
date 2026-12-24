@@ -553,6 +553,9 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
                 out.send(Evt::AdminUserWrote { epoch, id, result, detail });
             });
         }
+        Cmd::AdminHooks { epoch, seq, req } => {
+            bg(c, out, fail!(; |e| Evt::AdminHooks { epoch, seq, result: Err(e) }), move |c, out| out.send(Evt::AdminHooks { epoch, seq, result: admin::fetch_hooks(c, req) }));
+        }
         Cmd::AdminStats { epoch, seq, req } => {
             bg(c, out, fail!(; |e| Evt::AdminStats { epoch, seq, result: Err(e) }), move |c, out| out.send(Evt::AdminStats { epoch, seq, result: admin::fetch_stats(c, req) }));
         }
@@ -831,6 +834,10 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
         // the three profile requests are in the pool and report failure by their own events: they never touch the busy flags
         Cmd::Profile(id) => {
             bg(c, out, fail!(id; |e| Evt::Profile { result: Err(e), id }), move |c, out| out.send(Evt::Profile { result: c.user(&id).map_err(|e| e.to_string()), id }));
+        }
+        Cmd::Security(seq, req) => {
+            let kind = std::mem::discriminant(&req);
+            bg(c, out, fail!(; |e| Evt::Security(seq, crate::security::Req::failed(kind, e))), move |c, out| out.send(Evt::Security(seq, crate::security::perform(c, req))));
         }
         Cmd::ProfileSeen(id) => {
             bg(c, out, Fail::Silent, move |c, out| {

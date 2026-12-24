@@ -88,7 +88,10 @@ pub static CATEGORIES: [Category; 9] = [
     Category {
         name: "Integrations",
         pages: &[
-            p("integrations", "Integration Management", "integrations_integration_management", "Webhooks, slash commands and OAuth apps.", "mtl-b37.16, mtl-b37.17, mtl-b37.18"),
+            p("integrations", "Integration Management", "integrations_integration_management", "Integration settings and OAuth apps.", "mtl-b37.18"),
+            p("incoming_hooks", "Incoming Webhooks", "integrations_integration_management", "A team's incoming webhooks.", "mtl-b37.16"),
+            p("outgoing_hooks", "Outgoing Webhooks", "integrations_integration_management", "A team's outgoing webhooks.", "mtl-b37.16"),
+            p("commands", "Slash Commands", "integrations_integration_management", "A team's custom slash commands.", "mtl-b37.17"),
             p("bots", "Bot Accounts", "integrations_bot_accounts", "Bot accounts and their tokens.", "mtl-b37.19"),
             p("gif", "GIF", "integrations_gif", "GIF picker settings.", "mtl-b37.19"),
             p("cors", "CORS", "integrations_cors", "Cross-origin settings.", "mtl-b37.19"),

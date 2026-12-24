@@ -31,7 +31,7 @@ const OWN: &str = "You cannot do this to your own account here. Use your profile
 
 /// A typed password, overwritten when dropped. The space is taken up front so that typing does not leave copies behind.
 /// shortcut: egui and the request body still make copies that are not overwritten; upgrade if `zeroize` and a masked widget of our own are wanted.
-pub struct Secret(String);
+pub struct Secret(pub String);
 
 impl Default for Secret {
     fn default() -> Self {

@@ -109,6 +109,8 @@ pub(crate) enum Cmd {
     AdminTeams { epoch: u64, seq: u64, req: admin::TeamsReq },
     /// A read of the Admin console's Channels page (the same numbers).
     AdminChannels { epoch: u64, seq: u64, req: admin::ChannelsReq },
+    /// A read or a confirmed change of the Admin console's webhook and slash command pages.
+    AdminHooks { epoch: u64, seq: u64, req: admin::HooksReq },
     /// Favorite or unfavorite a channel (my id, channel id, on).
     Favorite { me: String, id: String, on: bool },
     /// Mute or unmute a channel (channel id, on).
@@ -143,6 +145,8 @@ pub(crate) enum Cmd {
     DmOpen { ids: Vec<String>, seq: u64 },
     /// A person's full profile for the card.
     Profile(String),
+    /// The Security window asks or changes something (its opening number, what).
+    Security(u64, crate::security::Req),
     /// Upload this file as my profile picture (my id, file).
     SetPicture(String, std::path::PathBuf),
     /// When this person was last active (for the profile card).
@@ -290,6 +294,7 @@ pub(crate) enum Evt {
     AdminUserWrote { epoch: u64, id: String, result: Result<String, String>, detail: Option<Box<admin::UserDetail>> },
     AdminTeams { epoch: u64, seq: u64, result: Result<admin::TeamsAns, String> },
     AdminChannels { epoch: u64, seq: u64, result: Result<admin::ChannelsAns, String> },
+    AdminHooks { epoch: u64, seq: u64, result: Result<admin::HooksAns, String> },
     Teams(Vec<Team>),
     TeamUnread(HashMap<String, (i64, i64)>),
     TeamsNow(Vec<Team>, Option<String>),
@@ -370,6 +375,7 @@ pub(crate) enum Evt {
     Profile { id: String, result: Result<Me, String> },
     ProfileDmFailed { id: String, error: String },
     ProfileSeen { id: String, at: i64 },
+    Security(u64, crate::security::Reply),
     /// My own profile save ended (the updated user or the server's reason).
     MyProfile(Result<Me, String>),
     PictureSet(Result<(), String>),

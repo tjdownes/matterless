@@ -4,16 +4,20 @@
 //! The Admin console (spec 060): administer the server from the app, as the web System Console does.
 //! This is the shell: a fixed-size window like Settings, with a left menu of collapsible categories and one page on the right.
 //! The pages are filled in by their own beads; each placeholder says what will be there. The only changes made to the server are the
-//! confirmed ones to a user (`actions.rs`).
+//! confirmed ones to a user (`actions.rs`) and to
+//! webhooks and slash commands (`hooks.rs`).
 mod actions;
 mod channels;
 mod confirm;
+mod hooks;
+mod hooks_ui;
 mod list;
 mod pages;
 mod perms;
 mod stats;
 mod teams;
 mod users;
+pub use actions::Secret;
 
 use crate::api::Client;
 use crate::settings::{self, pal};
@@ -25,6 +29,7 @@ use serde_json::json;
 pub use actions::{Write, write as write_user};
 pub use channels::{Ans as ChannelsAns, Req as ChannelsReq, fetch as fetch_channels};
 pub use confirm::{Answer, Confirm};
+pub use hooks::{Ans as HooksAns, Req as HooksReq, fetch as fetch_hooks};
 pub use stats::{Ans as StatsAns, Req as StatsReq, fetch as fetch_stats};
 pub use teams::{Ans as TeamsAns, Req as TeamsReq, fetch as fetch_teams};
 pub use users::{Ans as UsersAns, Detail as UserDetail, Req as UsersReq, fetch as fetch_users};
@@ -73,6 +78,8 @@ pub struct AdminState {
     teams: teams::TeamsState,
     /// The Channels page: the same.
     channels: channels::ChannelsState,
+    /// Incoming and outgoing webhooks and slash commands.
+    hooks: hooks_ui::State,
     /// Edition and License, Site and Team Statistics.
     stats: stats::StatsState,
 }
@@ -89,6 +96,7 @@ impl AdminState {
         self.teams.reset();
         self.channels.reset();
         self.stats.reset();
+        self.hooks.reset();
     }
 }
 
@@ -159,6 +167,22 @@ impl App {
         }
     }
 
+    pub fn on_admin_hooks(&mut self, epoch: u64, seq: u64, r: Result<HooksAns, String>) {
+        if epoch == self.admin.epoch && self.admin.hooks.apply(seq, r) {
+            self.load_admin_access(); // my permissions may have changed
+        }
+    }
+
+    /// Demo mode sends nothing: the request is answered here.
+    fn send_admin_hooks(&mut self, seq: u64, req: HooksReq) {
+        if self.demo.is_some() {
+            let answer = hooks::demo_answer(&req);
+            self.admin.hooks.apply(seq, answer);
+        } else {
+            self.cmd(Cmd::AdminHooks { epoch: self.admin.epoch, seq, req });
+        }
+    }
+
     pub fn on_admin_stats(&mut self, epoch: u64, seq: u64, r: Result<StatsAns, String>) {
         if epoch == self.admin.epoch {
             self.admin.stats.apply(seq, r);
@@ -182,7 +206,7 @@ impl App {
 
     /// The console (or its confirmation) is open: it counts as a modal for the keyboard shortcuts and the composer.
     pub fn admin_modal(&self) -> bool {
-        self.admin.open.is_some() || self.admin.confirm.is_some()
+        self.admin.open.is_some() || self.admin.confirm.is_some() || self.admin.hooks.confirm_open()
     }
 
     /// Screenshot scenes `adminusers`, `adminedition` and so on: that page with fixture rows.
@@ -197,6 +221,9 @@ impl App {
             }
             "teams" => self.admin.teams.demo(),
             "channels" => self.admin.channels.demo(),
+            "incoming_hooks" => self.admin.hooks.demo(hooks::Kind::Incoming, false),
+            "outgoing_hooks" => self.admin.hooks.demo(hooks::Kind::Outgoing, true),
+            "commands" => self.admin.hooks.demo(hooks::Kind::Command, true),
             _ => self.admin.stats.demo(),
         }
     }
@@ -223,6 +250,10 @@ impl App {
                 Answer::Confirmed => self.send_admin_write(w),
                 Answer::Cancelled => {}
             }
+        }
+        let may = self.admin.open.and_then(pages::find).zip(self.admin.access.as_ref()).is_some_and(|(p, a)| a.can_write(p));
+        if let Some((seq, req)) = self.admin.hooks.show_confirm(ui, may) {
+            self.send_admin_hooks(seq, req);
         }
     }
 
@@ -254,6 +285,7 @@ impl App {
         let (twelve, epoch, mut ask) = (self.settings.is_12h(&self.lang), self.admin.epoch, None);
         let (users, teams, channels) = (&mut self.admin.users, &mut self.admin.teams, &mut self.admin.channels);
         let stats = &mut self.admin.stats;
+        let (hooks, mut hooks_ask) = (&mut self.admin.hooks, None);
         let (user_actions, mut question) = (&mut self.admin.user_actions, None);
         let (me, server) = (self.me.as_ref().map_or("", |m| m.id.as_str()), self.server.as_str());
         let (close, _) = settings::shell(ui, "admin", "Admin console", |ui, area| {
@@ -274,6 +306,8 @@ impl App {
                         _ => stats::team,
                     };
                     ask = view(ui, stats).map(|(seq, req)| Cmd::AdminStats { epoch, seq, req });
+                } else if let Some(kind) = hooks::Kind::from_page(at) {
+                    hooks_ask = hooks_ui::view(ui, hooks, kind, server, can_write);
                 } else {
                     page_view(ui, pages::find(at).unwrap_or(page), can_write);
                 }
@@ -286,6 +320,7 @@ impl App {
             self.admin.confirm = question;
         }
         self.admin.open = if close { None } else { pages::find(at).map(|p| p.id) };
+        self.admin.hooks.shown_page(at);
         if let Some(cmd) = ask {
             if self.demo.is_some()
                 && let Cmd::AdminStats { seq, req, .. } = &cmd
@@ -293,6 +328,9 @@ impl App {
                 self.admin.stats.apply(*seq, Ok(stats::demo_answer(req))); // demo mode sends nothing: answered here
             }
             self.cmd(cmd);
+        }
+        if let Some((seq, req)) = hooks_ask {
+            self.send_admin_hooks(seq, req);
         }
         if close {
             self.admin.confirm = None;
