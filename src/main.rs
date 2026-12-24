@@ -84,6 +84,7 @@ mod widgets;
 mod webplayer;
 mod update;
 mod update_download;
+mod update_install;
 mod update_key;
 mod update_ui;
 mod worker;
@@ -194,7 +195,7 @@ fn ev_kind(e: &Evt) -> boot::Ev {
     match e {
         Evt::Attempt(n) => boot::Ev::Attempt(*n),
         Evt::Stored(_) => boot::Ev::Stored,
-        Evt::Update { .. } => boot::Ev::Always,
+        Evt::Update { .. } | Evt::UpdateStaged(..) => boot::Ev::Always,
         Evt::Me(_) | Evt::Teams(_) | Evt::ResumeFailed { .. } | Evt::Err(_) => boot::Ev::Attempted,
         _ => boot::Ev::Other,
     }
@@ -1044,7 +1045,7 @@ impl App {
             announce_flip: false,
             last_tick: std::time::Instant::now(),
             events: out2,
-            update: update::State { active: update::enabled(), last_check: cfg.last_check, skipped: cfg.skipped_version, next_at: Some(std::time::Instant::now() + std::time::Duration::from_secs(update::delay(cfg.last_check, update::now()))), ..Default::default() },
+            update: update::State { active: update::enabled(), last_check: cfg.last_check, skipped: cfg.skipped_version, next_at: Some(std::time::Instant::now() + std::time::Duration::from_secs(update::delay(cfg.last_check, update::now()))), install: if std::env::args_os().any(|a| a == update_install::FAILED_FLAG) { update::Install::Failed(update_install::FAILED_LINE.into()) } else { update::Install::Idle }, ..Default::default() },
             alerts: cfg.notifications,
             settings: cfg.settings,
             settings_open: None,
@@ -2904,6 +2905,11 @@ impl App {
 }
 
 fn main() -> eframe::Result {
+    // Asked by the updater of the version it is about to replace: say which version this is and do nothing else.
+    if std::env::args_os().nth(1).is_some_and(|a| a == update_install::SELF_CHECK) {
+        println!("{}", env!("CARGO_PKG_VERSION"));
+        return Ok(());
+    }
     let demo = demo::Run::from_env();
     let size = demo.as_ref().and_then(|d| d.shot.as_ref()).map_or([1280.0, 800.0], |s| [s.size.0, s.size.1]);
     let mut viewport = egui::ViewportBuilder::default().with_inner_size(size).with_min_inner_size([900.0f32.min(size[0]), 500.0f32.min(size[1])]);
@@ -2965,6 +2971,10 @@ fn main() -> eframe::Result {
             }
         });
     }
+    // only the instance that goes on to run (a second launch has returned above)
+    if demo.is_none() {
+        update_install::startup();
+    }
     let run = eframe::run_native(
         "matterless",
         opts,
@@ -2976,6 +2986,10 @@ fn main() -> eframe::Result {
     if let Some(dir) = demo_dir {
         let _ = std::fs::remove_dir_all(dir); // eframe's own state file of a demo run is not kept
     }
+    // "Restart to update": the new instance must find the single-instance lock free
+    #[cfg(not(target_os = "macos"))]
+    drop(_instance);
+    update_install::finish();
     run
 }
 

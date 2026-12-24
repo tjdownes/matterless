@@ -154,10 +154,26 @@ fn pool() -> &'static Pool {
 pub(crate) fn check_for_updates(out: &Out, manual: bool) {
     static RUNNING: AtomicBool = AtomicBool::new(false);
     let o = out.clone();
-    let run = once(&RUNNING, Box::new(move || o.send(Evt::Update { manual, result: crate::update::check() })));
+    let run = once(&RUNNING, Box::new(move || {
+        let result = crate::update::check();
+        if matches!(result, Ok(Some(_))) {
+            crate::update_install::probe(); // the banner asks whether this copy can install it
+        }
+        o.send(Evt::Update { manual, result })
+    }));
     if let Some(run) = run {
         submit(pool(), out, fail!(; |e| Evt::Update { manual, result: Err(e) }), run);
     }
+}
+
+/// Download and check an update on the pool; the answer carries `job`, which also cancels it.
+pub(crate) fn install_update(out: &Out, offer: update_core::Offer, job: Arc<AtomicBool>) {
+    let (o, flag) = (out.clone(), job.clone());
+    let run = move || {
+        let result = crate::update_install::prepare(&offer, &flag).map(Box::new);
+        o.send(Evt::UpdateStaged(flag, result));
+    };
+    submit(pool(), out, fail!(job; |e| Evt::UpdateStaged(job, Err(e))), Box::new(run));
 }
 
 /// `task`, unless one of the same kind (`kind`) is still queued or running; the kind is free again when the task ends, panics, is

@@ -51,7 +51,7 @@ pub struct Manifest {
     pub version: String,
     /// `YYYY-MM-DDTHH:MM:SSZ`.
     pub published_at: String,
-    /// Informational: the oldest version this manifest is meant for. Today every client only opens the download in the browser.
+    /// Informational: the oldest version this manifest is meant for. No client acts on it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub min_version: Option<String>,
     /// Markdown, at most `NOTES_MAX` characters. Shown as plain text.

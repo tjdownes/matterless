@@ -104,3 +104,7 @@ Homebrew's FFmpeg and the libraries it needs are bundled in the app. They are GP
 3. The source offer URLs still work: open the release page, the upstream links and the `Formula/...` paths in `SOURCE-OFFER.md`, and check the `.tar` is attached and complete (12 formulae, x264 as a git archive).
 4. Keep the source tar for every published dmg (the offer, GPL-3.0 section 6(d)/6(b), promises it for as long as the dmg is distributed and at least three years): never delete it from a published release, and if a release is removed or recreated, re-attach the tar (download it first from the workflow run's `macos-dmg` artifact, kept 14 days, or keep your own copy of it with the release's `SHA256SUMS`). `SHA256SUMS` covers the dmg, `SOURCE-OFFER.md` and the tar; the publish job verifies all three. The tar also holds each Homebrew formula in `formulae/` (libvpx's carries a patch). This is engineering wording, not legal advice.
 5. The licence decision is still the owner's: this is an engineering review, not legal advice. Bead mtl-ff4v.12 (a decoder-only LGPL FFmpeg built from source) stays open as the later way to drop the GPL weight, the encoders and the size.
+
+## What the in-app installer relies on
+
+Every release must keep these, or installed copies refuse it (they stay as they were): the `--self-check` argument (prints the version and exits), the app at the root of the dmg named `matterless.app`, the same bundle identifier and Developer ID team, and `matterless` as the program inside it.
