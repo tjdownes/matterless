@@ -898,7 +898,7 @@ impl App {
                             let server_err = if d.error.starts_with(TAKEN) { "" } else { d.error.as_str() }; // the server's other refusals (no permission) belong to the name
                             let r = crate::kit::Field::new("Channel name", &mut d.name).max(64).error(if name_err.is_empty() { server_err } else { &name_err }).show(ui);
                             crate::kit::focus_open(ui, &r, first || focus);
-                            let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                            let mut enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                             if !d.url_edited {
                                 d.url = slug(d.name.trim()).unwrap_or_default();
                                 d.url_edit |= d.name.trim().chars().count() >= 2 && d.url.is_empty(); // nothing usable in the name: the web name is typed
@@ -908,6 +908,7 @@ impl App {
                             let preview = url_preview(&server, &team_name, &d.url);
                             if d.url_edit {
                                 let r = crate::kit::Field::new("Web name", &mut d.url).max(64).help(&preview).error(&url_err).show(ui);
+                                enter |= r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                                 if r.changed() {
                                     d.url.make_ascii_lowercase();
                                     d.url_edited = !d.url.is_empty(); // emptied: it follows the name again
@@ -1402,6 +1403,37 @@ mod tests {
         app.chans.as_mut().unwrap().show_archived = true;
         let browse = close(run(&mut app, &ctx, 1280.0, 12));
         assert!(empty == with_error && empty == taken && empty == browse, "the window moved: {empty:?} {with_error:?} {taken:?} {browse:?}");
+    }
+
+    #[test]
+    fn enter_in_either_name_box_creates_the_channel() {
+        for web_name in [false, true] {
+            let ctx = egui::Context::default();
+            let mut app = App::new(ctx.clone(), Default::default(), Some(crate::demo::Run::for_scene("main")));
+            let send = |app: &mut App, ctx: &egui::Context, events| {
+                let input = egui::RawInput { events, screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(1280.0, 800.0))), ..Default::default() };
+                ctx.run_ui(input, |ui| app.main_ui(ui)).textures_delta.clear();
+            };
+            run(&mut app, &ctx, 1280.0, 3);
+            app.open_chans_create();
+            app.chans.as_mut().unwrap().url_edit = web_name;
+            run(&mut app, &ctx, 1280.0, 3);
+            app.chans.as_mut().unwrap().name = "Design review".into();
+            let seen = run(&mut app, &ctx, 1280.0, 3);
+            if web_name {
+                let at = seen.iter().find(|(l, _)| l == "field Web name").unwrap().1.center();
+                let click = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+                for e in [egui::Event::PointerMoved(at), click(true), click(false)] {
+                    send(&mut app, &ctx, vec![e]);
+                }
+                run(&mut app, &ctx, 1280.0, 2);
+            }
+            let (tx, rx) = std::sync::mpsc::channel();
+            app.tx = tx;
+            let key = |pressed| egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed, repeat: false, modifiers: Default::default() };
+            send(&mut app, &ctx, vec![key(true), key(false)]);
+            assert!(rx.try_iter().any(|c| matches!(c, Cmd::CreateChannel { .. })), "web name box: {web_name}");
+        }
     }
 
     #[test]

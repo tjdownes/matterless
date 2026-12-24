@@ -421,8 +421,8 @@ pub fn focus_open(ui: &egui::Ui, r: &Response, first: bool) {
             }
         });
         r.request_focus();
-    } else if ui.memory(|m| m.focused().is_none()) {
-        r.request_focus();
+    } else if ui.memory(|m| m.focused().is_none()) && !r.lost_focus() {
+        r.request_focus(); // not in the frame it was left: that would hide the Enter from `lost_focus()`
     }
 }
 
