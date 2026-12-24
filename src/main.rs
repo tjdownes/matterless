@@ -2311,7 +2311,9 @@ impl App {
 
     /// Raise a desktop notification for `p` if the rules say so (see `notify::decide`), at most once per channel every 3 s.
     fn maybe_notify(&mut self, p: &Post, channel: Option<&Channel>, is_dm: bool, v: notify::Verdict) {
-        let open = self.current.as_deref() == Some(&p.channel_id);
+        // collapsed reply threads: a reply is only on screen if its thread is
+        let hidden = self.caps.crt && !p.root_id.is_empty() && self.thread.as_ref().is_none_or(|t| t.root != p.root_id);
+        let open = !hidden && self.current.as_deref() == Some(&p.channel_id);
         if !notify::should_show(v, self.alerts, open, self.window_focused, self.dnd_now()) || self.now - self.last_notified.get(&p.channel_id).copied().unwrap_or(-100.0) < 3.0 {
             return;
         }

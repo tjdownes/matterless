@@ -812,6 +812,13 @@ mod tests {
         app.close_thread();
         app.on_open_channel(me, channel, "old".into());
         assert_eq!(app.thread.as_ref().map(|t| t.root.as_str()), Some("old"));
+
+        // a click does not switch channels while a file picker (or another window with input) is up
+        let here = app.current.clone().unwrap();
+        let other = app.channels.iter().find(|c| c.id != here).unwrap().id.clone();
+        app.pickers = 1;
+        app.on_open_channel(app.my_id().to_string(), other, String::new());
+        assert_eq!(app.current, Some(here));
     }
 
     #[test]

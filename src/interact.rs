@@ -485,7 +485,12 @@ impl App {
             Ok(v) => {
                 self.interact.asked(v["trigger_id"].as_str().unwrap_or("").to_string(), c.channel, c.team);
                 if let Some(g) = v["goto_location"].as_str().filter(|g| !g.is_empty() && g.len() <= URL_MAX) {
-                    self.follow_goto(g, false);
+                    // a late answer must not switch channels under a window with typed input
+                    if self.any_modal() || self.interact.open.is_some() {
+                        self.status = "The action wants to open another page: close this window and click it again.".into();
+                    } else {
+                        self.follow_goto(g, false);
+                    }
                 }
             }
             Err(e) => self.status = format!("The action failed: {}", clean_to(&e, api::ERR_MAX)),
