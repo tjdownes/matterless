@@ -208,7 +208,7 @@ Web list from the product docs, not tested. matterless's list is in `docs/help.m
 | Mark all read (Shift+Esc) | have | the channel view endpoint, `PUT /users/me/teams/{t}/threads/read` | | | asks first; help.md |
 | Recent mentions (Ctrl+Shift+M), upload (Ctrl+U), account settings (Ctrl+Shift+A) | have | | | | help.md |
 | Reply to last message (Shift+Up), thread panel toggle (Ctrl+.), emoji picker (Ctrl+Shift+E) | have | | | | help.md |
-| Focus the message box, history back and forward, react to last message, previous and next team, channel info | missing | | | P3 | Ctrl+Shift+L is Browse channels here |
+| Focus the message box, history back and forward, react to last message, previous and next team, channel info | have | client side | | | help.md "Keyboard shortcuts"; `src/navkeys.rs`; focus is Cmd/Ctrl+L, not the web's Ctrl+Shift+L (Browse channels here) |
 | Up / Down in the Threads list, Enter opens | have | | | | help.md "Keyboard shortcuts"; `src/threads.rs` |
 | Customise shortcuts | out | | | | not in the web app |
 
@@ -219,7 +219,7 @@ Web list from the product docs, not tested. matterless's list is in `docs/help.m
 | Names for buttons, rows, avatars (screen reader tree) | have | | | | spec 055; `src/a11y.rs` |
 | New message and "Connection lost" announced | have | | | | spec 055; help.md "Accessibility" |
 | Verified with VoiceOver and other readers | partial | | | P2 | written for AccessKit, not tried with a reader; `mtl-0w0` |
-| Keyboard-only use: Tab order, Esc closes, menus | have | | | | spec 055, i6wm dialog kit `mtl-i6wm.4` for checks |
+| Keyboard-only use: Tab order, Esc closes, menus | have | | | | spec 055, i6wm dialog kit (menus and viewer close buttons: `mtl-i6wm.1`, `.2`), `mtl-i6wm.4` for checks |
 | Focus returns to the box after a window closes | missing | | | P3 | `mtl-x2n` |
 | Contrast AA in both themes (tested) | have | | | | spec 055; help.md |
 | Text size (four steps) | have | | | | spec 055 |
@@ -258,7 +258,7 @@ Web list from the product docs, not tested. matterless's list is in `docs/help.m
 
 | Feature | Status | Endpoint(s) | Perm | Phase | Evidence / Bead |
 |---|---|---|---|---|---|
-| Picture viewer (larger view, Save) | have | | | | spec 010, 054 |
+| Picture viewer (larger view, Save) | have | | | | spec 010, 054; close button `mtl-i6wm.2` |
 | Next and previous picture in a post | have | `GET /files/{f}/preview` | | | help.md "Attachments and pictures"; `src/preview.rs` |
 | PDF, text, code and audio preview inside the app | partial | `GET /files/{f}` | | P3 | text and code built (`src/preview.rs`); PDF and audio `mtl-d0td` |
 | Copy public link | have | `GET /files/{f}/link` | | | help.md "Saving and opening files"; server setting `EnablePublicLink` |
@@ -291,15 +291,15 @@ Counts are rows with a status other than `out`. Score = (have + half of partial)
 | 6. Notifications | 5 | 3 | 2 | 1 | 10 | 65% |
 | 7. Profile and account | 5 | 2 | 6 | 0 | 13 | 46% |
 | 8. Calls | 0 | 0 | 0 | 2 | 0 | n/a |
-| 9. Keyboard shortcuts | 10 | 0 | 2 | 1 | 12 | 83% |
+| 9. Keyboard shortcuts | 11 | 0 | 1 | 1 | 12 | 92% |
 | 10. Accessibility | 6 | 2 | 2 | 0 | 10 | 70% |
 | 11. Themes | 2 | 1 | 0 | 0 | 3 | 83% |
 | 12. Teams and servers | 3 | 0 | 2 | 0 | 5 | 60% |
 | 13. Deep links | 2 | 1 | 1 | 0 | 4 | 62% |
 | 14. File preview | 4 | 1 | 1 | 0 | 6 | 75% |
 | 15. Performance and offline behaviour | 3 | 2 | 2 | 0 | 7 | 57% |
-| **Total** | 113 | 22 | 41 | 12 | 176 | **70%** |
+| **Total** | 114 | 22 | 40 | 12 | 176 | **71%** |
 
-**Overall: 70%** (113 have + half of 22 partial, over 176 in-scope items).
+**Overall: 71%** (114 have + half of 22 partial, over 176 in-scope items).
 
 **How reliable is this number?** Roughly plus or minus 10 points. The items are my own list of the web app's features from the product docs and memory, not a walk of a live web client, so a feature I forgot is not counted (the real score is probably lower), and rows are uneven in size (one row for the whole formatting bar, one each for MFA and sessions). `have` means the code and help text say so and a unit test or spec exists in most cases; none of it was run against a server or looked at on screen in this pass, and Windows and Linux were not run by hand. Items marked `out` are not counted. Several old beads are open although built, so bead status was not used as evidence. Redo the count after a walk of the web client, as was done for specs 060 and 069.

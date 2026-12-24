@@ -3,7 +3,9 @@
 
 //! The Admin console (spec 060): administer the server from the app, as the web System Console does.
 //! This is the shell: a fixed-size window like Settings, with a left menu of collapsible categories and one page on the right.
-//! The pages are filled in by their own beads; each placeholder says what will be there. Nothing here changes anything on the server.
+//! The pages are filled in by their own beads; each placeholder says what will be there. The only changes made to the server are the
+//! confirmed ones to a user (`actions.rs`).
+mod actions;
 mod channels;
 mod confirm;
 mod list;
@@ -20,11 +22,12 @@ use eframe::egui::{self, RichText};
 pub use perms::{Access, role_names};
 use serde_json::json;
 
+pub use actions::{Write, write as write_user};
 pub use channels::{Ans as ChannelsAns, Req as ChannelsReq, fetch as fetch_channels};
 pub use confirm::{Answer, Confirm};
 pub use stats::{Ans as StatsAns, Req as StatsReq, fetch as fetch_stats};
 pub use teams::{Ans as TeamsAns, Req as TeamsReq, fetch as fetch_teams};
-pub use users::{Ans as UsersAns, Req as UsersReq, fetch as fetch_users};
+pub use users::{Ans as UsersAns, Detail as UserDetail, Req as UsersReq, fetch as fetch_users};
 
 const MENU_W: f32 = 210.0;
 
@@ -60,7 +63,10 @@ pub struct AdminState {
     asking: bool,
     /// The open page (an id from `pages`); `None` means the console is closed.
     open: Option<&'static str>,
-    confirm: Option<Confirm>,
+    /// The open confirmation and the change it would send.
+    confirm: Option<(Confirm, Write)>,
+    /// Changes to the open user.
+    user_actions: actions::Actions,
     /// The Users page: one page of rows at most, dropped when the console closes.
     users: users::UsersState,
     /// The Teams page: the same, dropped when the console closes.
@@ -79,6 +85,7 @@ impl AdminState {
 
     fn reset_pages(&mut self) {
         self.users.reset();
+        self.user_actions.reset();
         self.teams.reset();
         self.channels.reset();
         self.stats.reset();
@@ -128,6 +135,18 @@ impl App {
         }
     }
 
+    /// A change to a user was answered.
+    pub fn on_admin_user_wrote(&mut self, epoch: u64, id: String, r: Result<String, String>, d: Option<Box<UserDetail>>) {
+        if epoch != self.admin.epoch {
+            return;
+        }
+        self.admin.users.refreshed(&id, d, &r);
+        if r.as_ref().is_err_and(|e| e.starts_with("403")) {
+            self.load_admin_access(); // my permissions may have changed
+        }
+        self.admin.user_actions.wrote(id, r);
+    }
+
     pub fn on_admin_teams(&mut self, epoch: u64, seq: u64, r: Result<TeamsAns, String>) {
         if epoch == self.admin.epoch {
             self.admin.teams.apply(seq, r);
@@ -169,9 +188,13 @@ impl App {
     /// Screenshot scenes `adminusers`, `adminedition` and so on: that page with fixture rows.
     pub fn demo_admin(&mut self, page: &'static str) {
         self.open_admin();
-        self.admin.open = Some(page);
+        self.admin.open = Some(if page == "user" { "users" } else { page });
         match page {
             "users" => self.admin.users.demo(),
+            "user" => {
+                self.admin.users.demo();
+                self.admin.users.demo_open();
+            }
             "teams" => self.admin.teams.demo(),
             "channels" => self.admin.channels.demo(),
             _ => self.admin.stats.demo(),
@@ -194,11 +217,30 @@ impl App {
     pub fn show_admin(&mut self, ui: &mut egui::Ui) {
         self.show_admin_window(ui);
         // after the window, so that it is drawn on top of it
-        if let Some(mut c) = self.admin.confirm.take()
-            && c.show(ui) == Answer::Pending
-        {
-            self.admin.confirm = Some(c); // no write exists yet: whoever builds one reads the answer here
+        if let Some((mut c, w)) = self.admin.confirm.take() {
+            match c.show(ui) {
+                Answer::Pending => self.admin.confirm = Some((c, w)),
+                Answer::Confirmed => self.send_admin_write(w),
+                Answer::Cancelled => {}
+            }
         }
+    }
+
+    /// The confirmation button was pressed: the only place a change leaves from.
+    fn send_admin_write(&mut self, w: Write) {
+        let a = &self.admin;
+        let may = a.access.as_ref().zip(a.users.shown()).is_some_and(|(access, d)| actions::still_allowed(&a.user_actions, access, self.my_id(), d, &w));
+        if !may {
+            let why = "Nothing was changed: your permissions or this user changed while the question was open.";
+            self.admin.user_actions.wrote(w.id, Err(why.into()));
+            return;
+        }
+        self.admin.user_actions.busy = true;
+        if self.demo.is_some() {
+            self.admin.user_actions.wrote(w.id, Err("Demo mode: nothing was sent.".into()));
+            return;
+        }
+        self.cmd(Cmd::AdminUserWrite { epoch: self.admin.epoch, write: Box::new(w) });
     }
 
     fn show_admin_window(&mut self, ui: &mut egui::Ui) {
@@ -212,12 +254,15 @@ impl App {
         let (twelve, epoch, mut ask) = (self.settings.is_12h(&self.lang), self.admin.epoch, None);
         let (users, teams, channels) = (&mut self.admin.users, &mut self.admin.teams, &mut self.admin.channels);
         let stats = &mut self.admin.stats;
+        let (user_actions, mut question) = (&mut self.admin.user_actions, None);
+        let (me, server) = (self.me.as_ref().map_or("", |m| m.id.as_str()), self.server.as_str());
         let (close, _) = settings::shell(ui, "admin", "Admin console", |ui, area| {
             settings::side_pane(ui, area, MENU_W, |ui| menu(ui, &visible, &mut at, &mut fold));
             let can_write = access.can_write(pages::find(at).unwrap_or(page));
             settings::page_pane(ui, area, MENU_W, ("admin_page", at), |ui| {
                 if at == "users" {
-                    ask = users::view(ui, users, twelve).map(|(seq, req)| Cmd::AdminUsers { epoch, seq, req });
+                    let below = |ui: &mut egui::Ui, d: &UserDetail| question = actions::section(ui, user_actions, &access, me, server, d);
+                    ask = users::view(ui, users, twelve, below).map(|(seq, req)| Cmd::AdminUsers { epoch, seq, req });
                 } else if at == "teams" {
                     ask = teams::view(ui, teams, twelve).map(|(seq, req)| Cmd::AdminTeams { epoch, seq, req });
                 } else if at == "channels" {
@@ -234,6 +279,12 @@ impl App {
                 }
             });
         });
+        if self.admin.users.shown().is_none() {
+            self.admin.user_actions.forget();
+        }
+        if question.is_some() {
+            self.admin.confirm = question;
+        }
         self.admin.open = if close { None } else { pages::find(at).map(|p| p.id) };
         if let Some(cmd) = ask {
             if self.demo.is_some()

@@ -203,11 +203,10 @@ impl Open {
                 ui.set_width(width);
                 // the header sits above the picture, never over it: the web view is a native layer above everything egui draws
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new(clean_to(&self.title, 90)).strong().color(pal().text));
+                    // the close button first, from the right, so a long title is cut instead of pushing it out
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.add(egui::Button::new(RichText::new("Close").color(pal().body)).fill(pal().raised)).on_hover_text("Close (Esc)").clicked() {
-                            close = true;
-                        }
+                        close |= crate::icons::action(ui, crate::icons::Icon::Close, "Close", "Close (Esc)").clicked();
+                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| ui.add(egui::Label::new(RichText::new(clean_to(&self.title, 90)).strong().color(pal().text)).truncate()));
                     });
                 });
                 ui.add_space(6.0);

@@ -107,6 +107,11 @@ impl<Q: Paged, R: Item, D> Pager<Q, R, D> {
         }
     }
 
+    /// The rows are out of date: ask again when the list is next drawn.
+    pub(super) fn restart_list(&mut self) {
+        self.started = false;
+    }
+
     /// Fixture rows for the screenshot harness.
     pub(super) fn fill(&mut self, rows: Vec<R>) {
         self.rows = rows;

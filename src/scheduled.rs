@@ -651,13 +651,14 @@ impl App {
                 // the menu is placed first, from the right, so a long text can never push it out of the row
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.menu_button("…", |ui| {
+                        crate::kit::menu(ui);
                         if ui.add_enabled(open, egui::Button::new("Edit or reschedule…")).clicked() {
                             fa.sched = Some(Side::Edit(it.id.clone()));
                         }
                         if !it.weekly() && ui.add_enabled(open, egui::Button::new("Send now…")).clicked() {
                             fa.sched = Some(Side::Send(it.id.clone()));
                         }
-                        if ui.button("Delete…").clicked() {
+                        if crate::kit::menu_danger(ui, "Delete…") {
                             fa.sched = Some(Side::Delete(it.id.clone()));
                         }
                     })

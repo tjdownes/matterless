@@ -181,36 +181,33 @@ impl App {
             }
             if self.me.is_some() {
               egui::Popup::menu(&r).show(|ui| {
+                crate::kit::menu(ui);
                 for (text, value) in [("Online", "online"), ("Away", "away"), ("Offline", "offline")] {
-                    if ui.button(text).clicked() {
+                    if crate::kit::menu_item(ui, text) {
                         new_status = Some(value);
                     }
                 }
                 ui.menu_button(if dnd_end.is_empty() { "Do not disturb".to_string() } else { format!("Do not disturb until {dnd_end}") }, |ui| {
+                    crate::kit::menu(ui);
                     for d in custom_status::DndFor::ALL {
-                        if ui.button(d.label()).clicked() {
+                        if crate::kit::menu_item(ui, d.label()) {
                             new_dnd = Some(d);
-                            ui.close();
                         }
                     }
                 });
-                ui.separator();
-                if ui.button(if !has_custom { "Set a custom status…".to_string() } else { format!("{my_custom}  (change)") }).clicked() {
+                crate::kit::menu_separator(ui);
+                if crate::kit::menu_item(ui, if !has_custom { "Set a custom status…".to_string() } else { format!("{my_custom}  (change)") }) {
                     open_custom = true;
-                    ui.close();
                 }
-                if has_custom && ui.button("Clear custom status").clicked() {
+                if has_custom && crate::kit::menu_item(ui, "Clear custom status") {
                     clear_custom = true;
-                    ui.close();
                 }
-                ui.separator();
-                if ui.button("Your profile…").clicked() {
+                crate::kit::menu_separator(ui);
+                if crate::kit::menu_item(ui, "Your profile…") {
                     open_profile = true;
-                    ui.close();
                 }
-                if self.admin_entry() && ui.button("Admin console…").clicked() {
+                if self.admin_entry() && crate::kit::menu_item(ui, "Admin console…") {
                     open_admin = true;
-                    ui.close();
                 }
               });
             }

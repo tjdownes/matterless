@@ -432,13 +432,12 @@ fn file_buttons(ui: &mut egui::Ui, f: &FileInfo, action: &mut PostAction) {
 
 /// The right-click menu of a picture or video.
 fn file_menu(ui: &mut egui::Ui, f: &FileInfo, action: &mut PostAction) {
-    if ui.button("Save").clicked() {
+    crate::kit::menu(ui);
+    if crate::kit::menu_item(ui, "Save") {
         action.file = Some((f.id.clone(), f.name.clone(), false));
-        ui.close();
     }
-    if files::can_open(&f.name) && ui.button("Open").clicked() {
+    if files::can_open(&f.name) && crate::kit::menu_item(ui, "Open") {
         action.file = Some((f.id.clone(), f.name.clone(), true));
-        ui.close();
     }
 }
 
@@ -821,6 +820,7 @@ fn quick_bar(ui: &mut egui::Ui, p: &Post, rect: egui::Rect, v: &PostView, q: Qui
         let burn_hidden = burn && (!q.mine || v.lean); // only the author copies a burn-on-read text
         egui::Popup::menu(&r).show(|ui| {
             ui.set_min_width(150.0);
+            crate::kit::menu(ui);
             let may = v.rights.get(&p.channel_id).map_or_else(Default::default, |(_, r)| *r);
             if !v.lean && !burn && (q.mine || may.edit) && ui.button("Edit").clicked() {
                 action.edit_start = Some((p.id.clone(), p.message.clone()));
@@ -836,6 +836,7 @@ fn quick_bar(ui: &mut egui::Ui, p: &Post, rect: egui::Rect, v: &PostView, q: Qui
             }
             if !v.lean && !p.kind.starts_with("system_") {
                 ui.menu_button("Remind me", |ui| {
+                    crate::kit::menu(ui);
                     for d in &crate::custom_status::DndFor::ALL[1..] {
                         if ui.button(d.label()).clicked() {
                             action.remind = Some((p.id.clone(), d.end(&chrono::Local::now())));
@@ -854,7 +855,7 @@ fn quick_bar(ui: &mut egui::Ui, p: &Post, rect: egui::Rect, v: &PostView, q: Qui
             {
                 ui.ctx().copy_text(url);
             }
-            if !v.lean && (q.mine || (may.delete && !burn)) && ui.add(egui::Button::new(RichText::new("Delete").color(pal().danger))).clicked() {
+            if !v.lean && (q.mine || (may.delete && !burn)) && crate::kit::menu_danger(ui, "Delete") {
                 action.delete = Some(p.id.clone());
             }
         });

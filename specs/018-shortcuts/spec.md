@@ -24,6 +24,10 @@ With the message box empty and focused, **Up** opens my most recent message in t
 - **FR-002**: `step_target` is pure and tested (wrap, unread-only, missing current).
 - **FR-003**: Edit start is shared with the Edit button (`begin_edit`), keeping its protections for unsaved text.
 
+## Added later (bead mtl-84c0)
+
+Previous / next team (Cmd+Alt+Up / Down), history back / forward (Cmd+[ / ], Alt+Left / Right off the Mac), focus the message box (Cmd+L: the web's Ctrl+Shift+L is Browse channels here), react to the newest message (Cmd+Shift+\\), channel details (Cmd+Shift+I, Ctrl+Alt+I off the Mac; opens only, Esc closes, where the web app toggles). Keys taken from the Mattermost web app (`keyboard_shortcuts.ts`, `team_sidebar.tsx`, `sidebar_right.tsx`, `use_key_handler.tsx`) and the desktop History menu (`history.ts`). History is memory only, 50 entries, cleared on sign-out.
+
 ## Out of scope
 
 Rebinding.
