@@ -1,0 +1,182 @@
+<!DOCTYPE html>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<!-- Copyright (C) 2026 TJ Downes -->
+<!-- Design mockups for specs/075-admin-screen. All names and data are invented. Open in any browser; no network. -->
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Admin console: layout mockups</title>
+<style>
+body{margin:0;padding:16px;background:#888c94;font:14px/1.35 -apple-system,"Segoe UI",Inter,sans-serif;color:#111}
+#bar{display:flex;flex-wrap:wrap;gap:10px;align-items:end;background:#fff;padding:10px 12px;border-radius:8px}
+#bar label{display:flex;flex-direction:column;font-size:11px;gap:2px}
+#bar select{font:inherit;font-size:13px;padding:3px}
+#why{margin:10px 0;background:#fff;padding:8px 12px;border-radius:8px}
+#stage{position:relative;overflow:hidden}
+#win{transform-origin:0 0;position:relative;overflow:hidden;display:flex;background:var(--ground);color:var(--text);outline:1px solid #000}
+/* palette: src/settings.rs DARK and LIGHT */
+.dark{--ground:#14161a;--panel:#1b1e24;--rail:#0f1115;--raised:#2a2f39;--border:#2d323c;--text:#e6e8ec;--body:#d5d9e0;--muted:#9aa1ad;--faint:#939aa7;--accent:#3fd0b4;--onacc:#06241e;--error:#ff8f8f;--badge:#c0392b;--warnbg:#3a2f12;--warnbd:#5c4a1c;--warn:#ffd58a}
+.light{--ground:#f6f7f9;--panel:#fff;--rail:#e6e9ee;--raised:#e3e6ec;--border:#d5d9e0;--text:#1b1e24;--body:#2b3038;--muted:#555d6a;--faint:#5b626f;--accent:#087260;--onacc:#fff;--error:#b3261e;--badge:#c0392b;--warnbg:#fff4d6;--warnbd:#e8cf8a;--warn:#6b4e00}
+#win *{box-sizing:border-box}
+.rail{width:64px;background:var(--rail);display:flex;flex-direction:column;align-items:center;gap:12px;padding-top:14px;flex:none}
+.rail i{width:40px;height:40px;border-radius:12px;background:var(--raised);display:grid;place-items:center;font-style:normal;font-weight:700}
+.side{width:220px;background:var(--panel);border-right:1px solid var(--border);padding:8px;overflow:auto;flex:none}
+.side b{display:block;padding:8px 8px 2px;font-size:13px}
+.side a{display:block;padding:4px 8px 4px 20px;border-radius:6px;color:var(--body);white-space:nowrap;cursor:pointer}
+.side a.on{background:color-mix(in srgb,var(--accent) 18%,transparent);color:var(--text)}
+.side a.back{padding-left:8px;color:var(--accent)}
+.chat{flex:1;padding:20px 24px;color:var(--muted);min-width:0}
+.main{flex:1;display:flex;flex-direction:column;min-width:0;background:var(--ground)}
+.head{display:flex;gap:10px;align-items:center;flex-wrap:wrap;padding:10px 16px;border-bottom:1px solid var(--border);flex:none}
+.head h1{font-size:18px;margin:0}
+.grow{flex:1}
+.cap{font-size:12px;color:var(--muted)}
+.tools{display:flex;flex-wrap:wrap;gap:8px;padding:10px 16px 4px;flex:none;align-items:center}
+.field{height:32px;border:1px solid var(--border);border-radius:6px;padding:6px 10px;background:var(--panel);color:var(--faint);white-space:nowrap;overflow:hidden}
+.btn{height:32px;border-radius:6px;padding:6px 12px;background:var(--raised);color:var(--text);white-space:nowrap}
+.btn.pri{background:var(--accent);color:var(--onacc);font-weight:600}
+.btn.dan{background:var(--badge);color:#fff}
+.btn.off{opacity:.4}
+.body{flex:1;overflow:auto;padding:4px 16px 12px;min-height:0}
+.foot{flex:none;display:flex;gap:8px;align-items:center;padding:8px 16px;border-top:1px solid var(--border);flex-wrap:wrap}
+.tr{display:flex;height:36px;align-items:center;border-radius:4px}
+.tr.th{font-weight:600;position:sticky;top:0;background:var(--ground)}
+.tr.hi{background:var(--raised)}
+.tr.focus{box-shadow:inset 0 0 0 2px var(--accent)}
+.tr.dim{color:var(--muted)}
+.tr span{padding-right:8px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.open{margin:2px 0 8px;padding:10px 12px;background:var(--panel);border:1px solid var(--border);border-radius:6px;font:12px ui-monospace,Menlo,monospace;overflow-wrap:anywhere}
+.kv{display:grid;grid-template-columns:max-content 1fr;gap:6px 16px;margin:8px 0 16px}
+.kv dt{color:var(--muted)}.kv dd{margin:0;overflow-wrap:anywhere}
+.row{display:flex;flex-wrap:wrap;gap:8px;margin:6px 0 16px}
+.col{max-width:640px}
+.form label{display:block;font-size:12px;color:var(--muted);margin:12px 0 4px}
+.form .field{color:var(--text);width:100%}
+.tiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(160px,1fr));gap:8px}
+.tile{background:var(--panel);border:1px solid var(--border);border-radius:8px;padding:12px}
+.tile strong{display:block;font-size:24px}
+.banner{border:1px solid var(--warnbd);background:var(--warnbg);color:var(--warn);border-radius:6px;padding:8px 10px;margin:4px 0 8px}
+.err{color:var(--error)}
+.veil{position:absolute;inset:0;background:rgba(0,0,0,.6);display:grid;place-items:center}
+.light .veil{background:rgba(0,0,0,.27)}
+.dlg{background:var(--panel);border:1px solid var(--border);border-radius:12px;display:flex;flex-direction:column;max-width:calc(100% - 40px);max-height:calc(100% - 40px)}
+.dlg>header{display:flex;justify-content:space-between;padding:12px 12px 12px 16px;border-bottom:1px solid var(--border);font-size:18px;font-weight:600}
+.dlg .in{padding:16px;overflow:auto}
+.dlg>footer{display:flex;justify-content:flex-end;gap:8px;padding:12px;border-top:1px solid var(--border)}
+.old{display:flex;min-height:0;flex:1}
+.old .side{width:210px;background:none}
+.old .page{flex:1;min-width:0;overflow:auto;padding:8px 12px}
+.nowrap{display:flex;gap:8px;width:max-content}
+.sys{position:absolute;border:1px solid var(--border);border-radius:10px;overflow:hidden;box-shadow:0 12px 40px rgba(0,0,0,.6);display:flex;flex-direction:column;background:var(--ground)}
+.sys>header{background:var(--raised);padding:6px 12px;font-size:12px;text-align:center}
+</style>
+
+<div id="bar">
+  <label>Layout<select id="layout"><option value="screen">A. Main-area screen (recommended)</option><option value="modal">B. Wider modal (1000×760)</option><option value="window">C. Separate OS window</option><option value="today">Today (720×560)</option></select></label>
+  <label>Page<select id="page"><option value="users">Users</option><option value="user">User details</option><option value="channels">Channels</option><option value="logs">Server Logs</option><option value="stats">Site Statistics</option><option value="form">Settings form</option><option value="confirm">Destructive confirmation</option><option value="leave">Leaving with unsaved changes</option></select></label>
+  <label>State<select id="state"><option value="ok">Normal</option><option value="load">Loading</option><option value="empty">Empty</option><option value="err">Error</option><option value="ro">Read-only</option></select></label>
+  <label>Window<select id="size"><option value="900,500,1">900×500 (minimum)</option><option value="900,500,1.3">900×500, text size 1.3</option><option value="1280,800,1" selected>1280×800</option><option value="1920,1080,1">1920×1080</option></select></label>
+  <label>Theme<select id="theme"><option value="dark">Dark</option><option value="light">Light</option></select></label>
+</div>
+<div id="why"></div>
+<div id="stage"><div id="win"></div></div>
+
+<script>
+const WHY={
+screen:'<b>A.</b> The rail stays; the admin menu takes the place of the channel list; the rest is the page. Uses the whole window, one scroll area, chat is not drawn behind it. Below 800 points wide the menu becomes a picker in the header.',
+modal:'<b>B.</b> Smallest change. Gains width only on big windows: at the 900×500 minimum it is 860×460, 140 points wider than today. Chat is still drawn behind it, and the menu still costs 210 points.',
+window:'<b>C.</b> Lets you keep chatting beside it, but needs a second viewport: an immediate one repaints both windows together, a deferred one needs the admin state behind a lock. Theme, text size, focus and confirmations all need a second path.',
+today:'<b>Today.</b> The filter row does not wrap, so it widens the page and the table follows it past the edge. The table scrolls inside a page that also scrolls.'};
+const MENU=[['About',['Edition and License','All Settings']],['Reporting',['Site Statistics','Team Statistics','Server Logs']],['User Management',['Users','Teams','Channels','Permissions']],['Environment',['SMTP','Logging','Sessions']],['Site Configuration',['Customization','Posts','Emoji']]];
+const TITLE={users:'Users',user:'Users',confirm:'Users',channels:'Channels',logs:'Server Logs',stats:'Site Statistics',form:'SMTP',leave:'SMTP'};
+const F=['Avery','Noor','Kestrel','Bodhi','Marisol','Teodor','Priya','Ansel','Imani','Rune','Saoirse','Matteo'],L=['Quill','Patel','Vance','Okafor','Reyes','Lindqvist','Raman','Harrow','Bello','Aaker','Devlin','Rossi'];
+const USERS=F.concat(F).map((f,i)=>{const l=L[(i*5)%12],u=(f+'.'+l).toLowerCase();return{c:[`${f} ${l} (@${u})`,u+'@example.com',i%9==1?'System admin':i%7==3?'Guest':'Member',i%4?'2026-12-'+(20-i%18):'-',i==4||i==11?'Deactivated':'Active'],dim:i==4||i==11}});
+const CH=['Release planning','Customer onboarding and support','Design reviews','Infrastructure alerts','Off-Topic','Town Square','Hiring','Quarterly goals','Security drills','Field reports','Lunch','Mobile testing'].map((n,i)=>({c:[n,n.toLowerCase().replace(/ /g,'-'),i%3?'Harbor Labs':'Northwind Cooperative',i%4?'Public':'Private',i==6?'Archived':'Active',i%2?'Everything about '+n.toLowerCase()+' goes here, please keep threads tidy':'-'],dim:i==6}));
+const LOG=Array.from({length:30},(_,i)=>({c:['12-20 09:'+String(59-i).padStart(2,'0')+':1'+i%10,i%5?'info':'error',i%5?'Job finished successfully: cleanup of expired sessions':'Unable to deliver notification email: connection to smtp.example.com:587 timed out after 30s','app/jobs/worker.go:'+(100+i*7)]}));
+/* columns: [name, minimum width, flex, priority]; the highest priority number is dropped first. 0 never drops. */
+const COLS={users:[['User',180,2,0],['Email',180,2.2,2],['Role',110,1,3],['Last activity',100,.6,4],['Status',90,.6,1]],
+channels:[['Channel',150,2,0],['Web name',130,1.2,5],['Team',130,1.2,3],['Type',70,.4,2],['Status',80,.4,1],['Purpose',200,3,4]],
+logs:[['Time',120,0,1],['Level',54,0,2],['Message',220,4,0],['Caller',160,1,3]]};
+const $=i=>document.getElementById(i);
+const btn=(t,c='')=>`<span class="btn ${c}">${t}</span>`, field=(t,w)=>`<span class="field" style="width:${w}px">${t}</span>`;
+
+function table(kind,rows,w,old){
+  let cols=COLS[kind].map((c,i)=>({n:c[0],min:c[1],flex:c[2],p:c[3],i}));
+  if(!old)while(cols.reduce((s,c)=>s+c.min,0)>w&&cols.some(c=>c.p))cols.splice(cols.indexOf(cols.reduce((a,b)=>b.p>a.p?b:a)),1);
+  const spare=Math.max(0,w-cols.reduce((s,c)=>s+c.min,0)),fl=cols.reduce((s,c)=>s+c.flex,0);
+  const share=cols.reduce((s,c)=>s+c.min,0);
+  const width=c=>old?w*c.min/share:c.min+spare*c.flex/fl;
+  const tr=(cells,cl)=>`<div class="tr ${cl}">${cols.map(c=>`<span style="width:${width(c)}px">${cells[c.i]}</span>`).join('')}</div>`;
+  return tr(COLS[kind].map(c=>c[0]),'th')+rows.map((r,n)=>tr(r.c,(r.dim?'dim ':'')+(n==1?'hi ':'')+(n==2?'focus':''))+(kind=='logs'&&n==0?`<div class="open">${r.c[0]} ${r.c[1]} ${r.c[3]}<br>${r.c[2]}<br>{"request_id":"9f2c41","retry":3}<br><br>${btn('Copy line')}</div>`:'')).join('');
+}
+
+function parts(page,st,w,old){
+  page={confirm:'user',leave:'form'}[page]||page; // the dialogs open over these pages
+  const ro=st=='ro'?'<div class="banner">Read-only: you may view this page but not change it.</div>':'';
+  const list=page=='users'||page=='channels'||page=='logs';
+  let tools='',body='',foot='';
+  if(list){
+    tools=page=='logs'?btn('Reload')+btn('All levels ▾')+btn('Download log file')+btn('Download support packet')
+      :field(page=='users'?'Search name, username or email':'Search name or purpose',old?220:Math.min(280,w))+btn('Search')+btn(page=='users'?'Any role ▾':'Any type ▾')+btn('Any status ▾')+(page=='users'&&st!='ro'?btn('Add user…')+btn('Export report…'):'');
+    const rows=page=='users'?USERS:page=='channels'?CH:LOG;
+    body=st=='load'?'<p class="cap">Loading…</p>':st=='err'?'<p class="err">Could not reach the server.</p>'+btn('Try again'):st=='empty'?`<p class="cap">No ${page=='logs'?'log lines':page} match.</p>`:table(page,rows,w,old);
+    if(st=='ok'||st=='ro')foot=`<span class="cap">Showing 1 to ${rows.length}</span><span class="grow"></span>`+btn('‹ Previous','off')+'<span>Page 1</span>'+btn('Next ›');
+  }else if(page=='user'){
+    body=`<div class="col"><h2 style="margin:8px 0">Noor Patel</h2><dl class="kv">${[['Username','@noor.patel'],['Email','noor.patel@example.com'],['Role','System admin'],['Position','Operations lead'],['Sign-in','Email and password'],['MFA','Yes'],['Created','2026-03-02 09:14'],['Last activity','2026-12-19 16:40']].map(k=>`<dt>${k[0]}</dt><dd>${k[1]}</dd>`).join('')}</dl>`+(st=='ro'?'':`<b>Account</b><div class="row">${btn('Edit…')}${btn('Send password reset')}${btn('Reset MFA')}${btn('Revoke all sessions')}</div><b class="err">Danger</b><div class="row">${btn('Deactivate…','dan')}</div>`)+'<b>Teams</b><div class="row"><span>Harbor Labs</span>'+(st=='ro'?'':btn('Make team admin')+btn('Remove…'))+'</div></div>';
+  }else if(page=='stats'){
+    body='<p class="cap">Read once when opened. '+'</p>'+(st=='load'?'<p class="cap">Loading…</p>':st=='err'?'<p class="err">You do not have permission to see statistics.</p>':'<div class="tiles">'+[['Active users',214],['Teams',3],['Public channels',58],['Private channels',41],['Posts','182,430'],['Sessions',377],['Commands',12],['Incoming webhooks',6],['Outgoing webhooks',2],['Files','4,108']].map(t=>`<div class="tile"><span class="cap">${t[0]}</span><strong>${t[1]}</strong></div>`).join('')+'</div>');
+  }else{
+    const off=st=='ro';
+    body='<div class="col form">'+[['SMTP server','smtp.example.com'],['SMTP port','587'],['Username','mailer@example.com'],['Password','Set. Leave empty to keep it.'],['Connection security','STARTTLS ▾'],['Server timeout (seconds)','30'],['Notification from address','chat@example.com'],['Support address','help@example.com']].map((f,i)=>`<label>${f[0]}${i==0&&!off?' • changed':''}</label><div class="field" ${off?'style="opacity:.4"':''}>${f[1]}</div>`).join('')+'</div>';
+    if(!off)foot='<span class="cap">2 unsaved changes on this page</span><span class="grow"></span>'+btn('Discard')+btn('Save changes…','pri');
+  }
+  return{tools,body:ro+body,foot};
+}
+
+function menu(t,edited){return MENU.map(c=>`<b>▾ ${c[0]}</b>`+c[1].map(p=>`<a data-p="${p}" class="${p==t?'on':''}">${p}${p=='SMTP'&&edited?' •':''}</a>`).join('')).join('')}
+
+function screen(page,st,W){
+  const narrow=W<800,view={confirm:'user',leave:'form'}[page]||page,w=W-64-(narrow?0:220)-32,t=TITLE[page],p=parts(page,st,w,false),edited=view=='form';
+  return `<div class="rail"><i style="color:var(--accent)">HL</i><i>NC</i><i>+</i></div>`+(narrow?'':`<div class="side"><a class="back" data-p="chat">‹ Back to chat</a><h3 style="margin:8px">Admin console</h3>${menu(t,edited)}</div>`)+
+  `<div class="main"><div class="head">${narrow?btn('‹ Chat')+btn(t+' ▾'):''}${narrow?'':(view=='user'?btn('‹ Users')+'<h1>Noor Patel</h1>':`<h1>${t}</h1>`)}${narrow&&view=='user'?btn('‹ Users'):''}<span class="grow"></span><span class="cap">chat.example.com</span>${btn('✕')}</div>${p.tools?`<div class="tools">${p.tools}</div>`:''}<div class="body">${p.body}</div>${p.foot?`<div class="foot">${p.foot}</div>`:''}</div>`;
+}
+
+function dialog(title,w,h,inner,footer){return `<div class="veil"><div class="dlg" style="width:${w}px;${h?'height:'+h+'px':''}"><header><span>${title}</span><span>✕</span></header>${inner}${footer?`<footer>${footer}</footer>`:''}</div></div>`}
+
+function consoleBody(page,st,w,old){
+  const t=TITLE[page],p=parts(page,st,w,old);
+  return `<div class="old"><div class="side">${menu(t)}</div><div class="page"><h2 style="margin:0 0 6px">${t}</h2>${old?`<div class="nowrap">${p.tools}</div>`:`<div class="row">${p.tools}</div>`}${p.body}<div class="row">${p.foot}</div></div></div>`;
+}
+
+function render(){
+  const [sw,sh,z]=$('size').value.split(',').map(Number),W=Math.round(sw/z),H=Math.round(sh/z);
+  const L=$('layout').value,page=$('page').value,st=$('state').value,win=$('win');
+  const chat='<div class="rail"><i style="color:var(--accent)">HL</i><i>NC</i></div><div class="side"><b>Channels</b><a># release-planning</a><a># design-reviews</a><a># town-square</a></div><div class="chat">Messages</div>';
+  let html;
+  if(L=='screen')html=screen(page,st,W);
+  else if(L=='window'){
+    const ww=Math.min(1000,W-40),hh=Math.min(700,H-40);
+    html=chat+`<div class="sys" style="left:${W-ww-12}px;top:28px;width:${ww}px;height:${hh}px"><header>Admin console: chat.example.com</header><div style="flex:1;display:flex;min-height:0">${screen(page,st,ww).replace(/<div class="rail">.*?<\/div>/,'').replace('‹ Back to chat','')}</div></div>`;
+  }else{
+    const [mw,mh]=L=='today'?[720,560]:[1000,760],dw=Math.min(mw,W-40),dh=Math.min(mh,H-40);
+    html=chat+dialog('Admin console',dw,dh,consoleBody(page,st,dw-210-30,L=='today'));
+  }
+  if(page=='confirm')html+=dialog('Deactivate user noor.patel?',420,0,'<div class="in">Server: chat.example.com<br>Object: user noor.patel<br>Effect: Deactivating signs them out and they cannot log in.<br><br><span class="cap">Type noor.patel to confirm</span><div class="field" style="width:100%">noor.p</div></div>',btn('Cancel')+btn('Deactivate','dan off'));
+  if(page=='leave')html+=dialog('Discard changes?',420,0,'<div class="in">SMTP has 2 unsaved changes. Leaving the Admin console loses them.</div>',btn('Keep editing')+btn('Discard','dan'));
+  win.innerHTML=html;
+  win.className=$('theme').value;
+  const fit=Math.min(1,($('stage').clientWidth-2)/sw);
+  win.style.cssText=`width:${W}px;height:${H}px;transform:scale(${z*fit});margin:1px`;
+  $('stage').style.height=(sh*fit+4)+'px';
+  $('why').innerHTML=WHY[L];
+}
+$('bar').onchange=render;
+$('win').onclick=e=>{const p=e.target.dataset.p;const id=Object.keys(TITLE).find(k=>TITLE[k]==p);if(id){$('page').value=id;render()}};
+onresize=render;
+/* #screen,users,ok,900x500x1.3,dark opens that view */
+const h=location.hash.slice(1).split(',');
+if(h.length==5){[$('layout').value,$('page').value,$('state').value,$('size').value,$('theme').value]=[h[0],h[1],h[2],h[3].replace(/x/g,','),h[4]]}
+onhashchange=()=>location.reload();
+render();
+</script>
+</html>
