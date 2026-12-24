@@ -246,5 +246,5 @@ Plugins: Calls, Boards, Playbooks, Copilot (AI), GitHub, Matterpoll, Antivirus, 
 | 1 | Admin shell (left menu, collapsible, permission gating, no window resize), About/Edition, Workspace Optimization, System and Team Statistics, read-only config viewer (all sections, includes Feature Flags), Users (list, search, filters, detail, deactivate, roles, reset password, remove MFA, verify email, sessions), Teams (list, detail, archive/restore, privacy, members), Channels (list, detail, privacy, archive/restore, members), Permission schemes viewer | A1-A9 |
 | 2 | Config edit engine (patch, diff, confirm, env locks, server validation), Site Config sections, Environment sections with test actions, Authentication (non-enterprise), permission scheme editor and channel moderation edit, create user | B1-B6 |
 | 3 | Integrations (incoming/outgoing webhooks, slash commands, OAuth apps, bots, tokens), custom emoji management, plugin management, server logs, user report export | C1-C7 |
-| Non-admin | Gaps in section 1 (team management, channel management, security settings, scheduled messages, reminders, bookmarks, mentions, priority, forward) | N1-N10 |
+| Non-admin | Gaps in section 1 (team management, channel management, security settings, reminders, bookmarks, mentions, priority, forward) | N1-N10 |
 | Later | Enterprise list in section 4 | none (decide per request) |

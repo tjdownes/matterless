@@ -164,6 +164,8 @@ pub struct Core<'a> {
     pub focused: bool,
     /// The narrow thread panel: one-line cards.
     pub compact: bool,
+    /// The text is being scheduled: it can be read, not changed.
+    pub locked: bool,
     pub env: Env<'a>,
     /// The server offers scheduled messages.
     pub schedule: bool,
@@ -215,7 +217,7 @@ pub fn show(ui: &mut egui::Ui, c: &mut Core) -> Out {
         Some(CardAct::Retry(uid)) => retry = Some(uid),
         None => {}
     }
-    if c.focused && !c.modal && c.format_on && !c.preview && let Some(k) = shortcut(ui) {
+    if c.focused && !c.modal && !c.locked && c.format_on && !c.preview && let Some(k) = shortcut(ui) {
         apply_format(ui.ctx(), c.id, c.draft, k);
     }
     let edit = text_area(ui, c);
@@ -231,7 +233,7 @@ pub fn show(ui: &mut egui::Ui, c: &mut Core) -> Out {
             ui.spacing_mut().item_spacing.x = 2.0;
             for (k, on) in format::active_kinds(c.draft, sel) {
                 let tip = if k.keys().is_empty() { k.label().to_string() } else { format!("{} ({})", k.label(), k.keys()) };
-                if icons::button(ui, k.into(), k.label(), &tip, !c.preview && on, !c.preview).clicked() {
+                if icons::button(ui, k.into(), k.label(), &tip, !c.preview && on, !c.preview && !c.locked).clicked() {
                     apply_format(ui.ctx(), c.id, c.draft, k);
                 }
             }
@@ -250,11 +252,11 @@ pub fn show(ui: &mut egui::Ui, c: &mut Core) -> Out {
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             bar.send = icons::send_button(ui, has && gate == attach::Gate::Ready, tip(gate, has)).clicked();
             if c.schedule {
-                bar.schedule = icons::button(ui, Icon::Clock, "Schedule message", "Schedule this message for later", false, !c.modal && has && gate == attach::Gate::Ready).clicked();
+                bar.schedule = icons::button(ui, Icon::Clock, "Schedule message", "Schedule this message for later", false, !c.modal && !c.locked && has && gate == attach::Gate::Ready).clicked();
             }
             ui.add_space(4.0);
             bar.attach = icons::button(ui, Icon::Paperclip, "Attach files", "Attach files (or drop them on the window, or paste a picture)", false, !c.modal).clicked();
-            bar.emoji = icons::button(ui, Icon::Smile, "Emoji", "Add an emoji", false, !c.modal).clicked();
+            bar.emoji = icons::button(ui, Icon::Smile, "Emoji", "Add an emoji", false, !c.modal && !c.locked).clicked();
         });
     });
     Out { edit, bar, gate, retry }
@@ -271,7 +273,10 @@ fn text_area(ui: &mut egui::Ui, c: &mut Core) -> Option<egui::text_edit::TextEdi
             preview(ui, c);
             None
         } else {
-            let mut edit = egui::TextEdit::multiline(&mut *c.draft).id(c.id).frame(egui::Frame::NONE).margin(Margin::ZERO).desired_width(f32::INFINITY).desired_rows(1).hint_text(c.hint);
+            // a `&str` buffer is egui's read-only text: typing, paste and undo change nothing
+            let mut read_only = c.draft.as_str();
+            let buffer: &mut dyn egui::TextBuffer = if c.locked { &mut read_only } else { &mut *c.draft };
+            let mut edit = egui::TextEdit::multiline(buffer).id(c.id).frame(egui::Frame::NONE).margin(Margin::ZERO).desired_width(f32::INFINITY).desired_rows(1).hint_text(c.hint);
             if c.keep_keys {
                 // While the suggestion list is open egui must not treat Tab and Esc as "move focus" / "leave the box" before we see them.
                 edit = edit.event_filter(egui::EventFilter { tab: true, horizontal_arrows: true, vertical_arrows: true, escape: true });

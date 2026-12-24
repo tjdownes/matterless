@@ -123,7 +123,8 @@ impl App {
                             }
                         }
                     }
-                    if !any_modal && focused && let Some(ch) = &self.current {
+                    let locked = self.current.as_deref().is_some_and(|ch| self.sched.holds(ch, ""));
+                    if !any_modal && !locked && focused && let Some(ch) = &self.current {
                         self.recall.keys(ui, id, &typing_scope(ch, ""), &mut self.draft);
                     }
                     let enter = !any_modal && focused && ui.input_mut(|i| settings::send_pressed(i, self.settings.send_mode, &self.draft));
@@ -132,7 +133,7 @@ impl App {
                     if let Some(ch) = &self.current {
                         self.send.switch_box(ch);
                     }
-                    let mut core = composer::Core { id, draft: &mut self.draft, atts: &mut self.attachments, hint: &hint, preview: self.preview[0], format_on: self.settings.format_bar, keep_keys, modal: any_modal || self.pickers > 0, focused, compact: false, env, schedule: self.caps.scheduled, send: (self.caps.priority_or_burn() || self.send.opts.is_set()).then_some((&self.caps, &mut self.send.opts)) };
+                    let mut core = composer::Core { id, draft: &mut self.draft, atts: &mut self.attachments, hint: &hint, preview: self.preview[0], format_on: self.settings.format_bar, keep_keys, modal: any_modal || self.pickers > 0, focused, compact: false, locked, env, schedule: self.caps.scheduled, send: (self.caps.priority_or_burn() || self.send.opts.is_set()).then_some((&self.caps, &mut self.send.opts)) };
                     let shown = composer::show(ui, &mut core);
                     fa.retry.extend(shown.retry);
                     let bar = shown.bar;
@@ -148,7 +149,7 @@ impl App {
                         let cursor: Option<usize> = out.cursor_range.map(|c| c.primary.index.into());
                         let selecting = out.cursor_range.is_some_and(|c| c.primary.index != c.secondary.index);
                         let recalled = self.current.as_ref().is_some_and(|ch| self.recall.holds(&typing_scope(ch, ""), &self.draft));
-                        let token = if !any_modal && !selecting && !recalled && r.has_focus() { cursor.and_then(|c| complete::token_at(&self.draft, c).map(|t| (t, c))) } else { None };
+                        let token = if !any_modal && !locked && !selecting && !recalled && r.has_focus() { cursor.and_then(|c| complete::token_at(&self.draft, c).map(|t| (t, c))) } else { None };
                         if r.has_focus() || self.comp.as_ref().is_some_and(|c| !c.thread) {
                             self.comp_refresh(ui.ctx(), token, false);
                         }

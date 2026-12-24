@@ -243,13 +243,15 @@ pub(crate) fn worker(rx: Receiver<Cmd>, out: Out) {
     for cmd in rx {
         // what a panicking send needs to give its text back
         let send = if let Cmd::Send { channel, root, msg, send_id, .. } = &cmd { Some((channel.clone(), root.clone(), msg.clone(), *send_id)) } else { None };
+        // and a panicking scheduled-message request its answer: only that releases the box
+        let sched = if let Cmd::Sched(op) = &cmd { Some(op.failed(PANICKED)) } else { None };
         // a panic in any inline arm must not end the one ordered worker: report it (the user interface clears its busy flags on `Evt::Err`)
         match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| handle(cmd, &mut sess, &out))) {
             Ok(Ok(())) => {}
             Ok(Err(e)) => out.send(Evt::Err(e.to_string())),
             Err(_) => match send {
                 Some((channel, root, msg, send_id)) => out.send(Evt::SendFailed { channel, root, msg, error: PANICKED.to_string(), send_id }),
-                None => out.send(Evt::Err(PANICKED.to_string())),
+                None => out.send(sched.map_or_else(|| Evt::Err(PANICKED.to_string()), Evt::Sched)),
             },
         }
     }
@@ -406,6 +408,10 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
         // a send asked for without a session still gets its answer, or its text and settings would never come back
         Cmd::Send { channel, root, msg, send_id, .. } if sess.is_none() => {
             out.send(Evt::SendFailed { channel, root, msg, error: "not signed in".into(), send_id });
+            return Ok(());
+        }
+        Cmd::Sched(op) if sess.is_none() => {
+            out.send(Evt::Sched(op.failed("not signed in")));
             return Ok(());
         }
         _ => {}

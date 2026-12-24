@@ -7,6 +7,7 @@
 use super::*;
 use crate::api::{safe_id, Client};
 use crate::forward::{reminder_time, when_field, PostDlg, MAX_POST};
+use chrono::TimeZone;
 use serde_json::{json, Value};
 
 /// shortcut: at most this many are listed (the soonest first); page the list if someone schedules more.
@@ -64,11 +65,32 @@ impl Item {
     }
 }
 
+/// A time (ms) as the picker's field shows it, in `now`'s zone.
+fn stamp<Tz: TimeZone>(ms: i64, now: &chrono::DateTime<Tz>) -> String
+where Tz::Offset: std::fmt::Display {
+    now.timezone().timestamp_millis_opt(ms).single().map(|d| d.format("%Y-%m-%d %H:%M").to_string()).unwrap_or_default()
+}
+
+/// The time (ms) an edit asks for. An untouched field keeps the original to the millisecond: the field has neither seconds nor which
+/// of a repeated (daylight saving) hour was meant.
+fn edit_time<Tz: TimeZone>(field: &str, original: i64, now: &chrono::DateTime<Tz>) -> Option<i64>
+where Tz::Offset: std::fmt::Display {
+    if original > now.timestamp_millis() && field == stamp(original, now) {
+        Some(original)
+    } else {
+        reminder_time(field, now).map(|s| s * 1000)
+    }
+}
+
+/// A 4xx answer (as `Client::explain` words it): the server refused, so nothing was posted. 408 and 499 say nothing of the kind.
+fn refused(error: &str) -> bool {
+    error.get(..4).is_some_and(|s| s.starts_with('4') && s.ends_with(' ') && s[1..3].bytes().all(|b| b.is_ascii_digit())) && !error.starts_with("408") && !error.starts_with("499")
+}
+
 /// The server's `{team: [...], "directChannels": [...]}`, soonest first.
 fn parse(v: &Value) -> Vec<Item> {
     let mut list: Vec<Item> = v.as_object().into_iter().flat_map(|o| o.values()).filter_map(Value::as_array).flatten().filter_map(Item::parse).collect();
     list.sort_by(|a, b| (a.at, &a.id).cmp(&(b.at, &b.id)));
-    list.truncate(MAX_LIST);
     list
 }
 
@@ -103,15 +125,42 @@ pub enum Op {
     List { team: String },
     /// `uids`: the box's file cards, so that exactly these leave the box when the server has the message.
     Create { channel: String, root: String, msg: String, file_ids: Vec<String>, uids: Vec<u64>, opts: priority::SendOpts, at_ms: i64 },
-    Update { id: String, body: Value },
+    Update { team: String, item: Box<Item>, text: String, at_ms: i64 },
     Delete { id: String },
     SendNow { me: String, team: String, item: Box<Item> },
+}
+
+/// Why nothing was changed, and the server's newer copy when that is the reason.
+pub struct Refusal {
+    why: String,
+    newer: Option<Box<Item>>,
+}
+
+impl From<String> for Refusal {
+    fn from(why: String) -> Self {
+        Refusal { why, newer: None }
+    }
+}
+
+impl Op {
+    /// The answer when the request could not be made or did not finish. Every `Op` must be answered: the answer releases the box.
+    pub fn failed(&self, why: &str) -> Ans {
+        match self {
+            Op::List { team } => Ans::List { team: team.clone(), result: Err(why.into()) },
+            Op::Create { channel, root, msg, uids, at_ms, .. } => Ans::Created { channel: channel.clone(), root: root.clone(), msg: msg.clone(), uids: uids.clone(), at_ms: *at_ms, error: Some(why.into()) },
+            Op::Update { .. } => Ans::Updated(Err(why.to_string().into())),
+            Op::Delete { .. } => Ans::Done(Err(format!("Could not delete the scheduled message: {why}"))),
+            Op::SendNow { .. } => Ans::Done(Err(format!("Could not finish sending: {why}. Check the channel: the message may have been sent."))),
+        }
+    }
 }
 
 pub enum Ans {
     List { team: String, result: Result<Vec<Item>, String> },
     Created { channel: String, root: String, msg: String, uids: Vec<u64>, at_ms: i64, error: Option<String> },
-    /// An edit, delete or send-now ended: the line to show.
+    /// A save ended.
+    Updated(Result<(), Refusal>),
+    /// A delete or send-now ended: the line to show.
     Done(Result<&'static str, String>),
 }
 
@@ -130,30 +179,61 @@ pub fn run(c: &Client, op: Op) -> Ans {
     let text = |e: Box<dyn std::error::Error>| e.to_string();
     match op {
         Op::List { team } => {
-            let result = c.scheduled(&team).map(|v| parse(&v)).map_err(text);
+            let result = c.scheduled(&team).map(|v| {
+                let mut list = parse(&v);
+                list.truncate(MAX_LIST);
+                list
+            });
+            let result = result.map_err(text);
             Ans::List { team, result }
         }
         Op::Create { channel, root, msg, file_ids, uids, opts, at_ms } => {
             let error = c.schedule(new_body(&channel, &root, &msg, &file_ids, &opts, at_ms)).err().map(text);
             Ans::Created { channel, root, msg, uids, at_ms, error }
         }
-        Op::Update { id, body } => Ans::Done(c.reschedule(&id, body).map(|()| "Scheduled message updated.").map_err(|e| format!("Could not change the scheduled message: {e}"))),
+        Op::Update { team, item, text, at_ms } => Ans::Updated(update(c, &team, &item, &text, at_ms)),
         Op::Delete { id } => Ans::Done(c.unschedule(&id).map(|()| "Scheduled message deleted.").map_err(|e| format!("Could not delete the scheduled message: {e}"))),
         Op::SendNow { me, team, item } => Ans::Done(send_now(c, &me, &team, &item).map(|()| "Scheduled message sent.")),
     }
+}
+
+/// The server's copy of `item` as it is now, refused when it is gone or was changed since it was read: nothing is overwritten or posted
+/// that the user has not seen.
+fn current(c: &Client, team: &str, item: &Item) -> Result<Item, Refusal> {
+    let list = c.scheduled(team).map_err(|e| e.to_string())?;
+    unchanged(item, parse(&list).into_iter().find(|i| i.id == item.id))
+}
+
+fn unchanged(item: &Item, fresh: Option<Item>) -> Result<Item, Refusal> {
+    let fresh = fresh.ok_or_else(|| "That message is no longer scheduled: it was already sent or deleted.".to_string())?;
+    if fresh.message != item.message || fresh.raw["update_at"] != item.raw["update_at"] {
+        return Err(Refusal { why: "That message was changed on another device. Look at it again.".into(), newer: Some(Box::new(fresh)) });
+    }
+    Ok(fresh)
+}
+
+fn update(c: &Client, team: &str, item: &Item, text: &str, at_ms: i64) -> Result<(), Refusal> {
+    let mut body = current(c, team, item)?.raw;
+    (body["message"], body["scheduled_at"]) = (json!(text), json!(at_ms));
+    Ok(c.reschedule(&item.id, body).map_err(|e| e.to_string())?)
 }
 
 /// Post, then remove the scheduled copy (the web app's order: a failed post loses nothing). The list is read again first, so a message
 /// the server has sent meanwhile, or one changed on another device, is not posted.
 /// shortcut: the server has no atomic "send now"; its job firing between these requests posts the message twice.
 fn send_now(c: &Client, me: &str, team: &str, item: &Item) -> Result<(), String> {
-    let fail = |e: Box<dyn std::error::Error>| format!("Could not send the scheduled message: {e}");
-    let fresh = parse(&c.scheduled(team).map_err(fail)?).into_iter().find(|i| i.id == item.id).ok_or("That message is no longer scheduled: it was already sent or deleted.")?;
-    if fresh.message != item.message || fresh.raw["update_at"] != item.raw["update_at"] {
-        return Err("That message was changed on another device. Look at it again before sending.".into());
-    }
-    c.post_raw(now_body(&fresh, &format!("{me}:{}", fresh.id))).map_err(fail)?;
+    let fresh = current(c, team, item).map_err(|r| format!("Not sent. {}", r.why))?;
+    c.post_raw(now_body(&fresh, &format!("{me}:{}", fresh.id))).map_err(|e| post_failed(&e.to_string()))?;
     c.unschedule(&fresh.id).map_err(|e| format!("The message was sent, but its scheduled copy could not be removed and would be sent again: delete it ({e})."))
+}
+
+/// The line for a post that failed: without a refusal the answer may just have been lost.
+fn post_failed(e: &str) -> String {
+    if refused(e) {
+        format!("Could not send the scheduled message: {e}")
+    } else {
+        format!("The message may have been sent ({e}). Check the channel; if it is there, delete the scheduled copy.")
+    }
 }
 
 #[derive(Default)]
@@ -167,6 +247,8 @@ pub struct State {
     open: bool,
     /// A change is on its way: the box it came from ("", "" for one made in the list).
     pub busy: Option<(String, String)>,
+    /// The edit window on its way to the server; after a refusal it opens again, with what was typed.
+    edit: Option<Dlg>,
 }
 
 impl State {
@@ -186,7 +268,8 @@ pub enum Side {
 
 pub enum Dlg {
     New { channel: String, root: String, when: String },
-    Edit { item: Box<Item>, text: String, when: String },
+    /// `team`: whose list it is from; a refused save can come back after a team switch.
+    Edit { team: String, item: Box<Item>, text: String, when: String, error: Option<String> },
     Confirm { item: Box<Item>, send: bool },
 }
 
@@ -205,6 +288,11 @@ pub const BUSY: &str = "Still saving a scheduled message…";
 impl App {
     /// Ask for the list when the team changes or something made it stale.
     pub(crate) fn sched_sync(&mut self) {
+        // a refused save comes back as soon as no other window is open
+        if self.post_dlg.is_none() && self.sched.busy.is_none() && let Some(d) = self.sched.edit.take() {
+            dialog::forget_discard(&self.ctx, "sched_edit");
+            self.post_dlg = Some(PostDlg::Scheduled(d));
+        }
         if !self.caps.scheduled {
             self.sched.list.clear();
             self.sched.team.clear();
@@ -240,6 +328,27 @@ impl App {
                         self.clear_scheduled_box(&channel, &root, &msg, &uids);
                         self.status = format!("Message scheduled for {}.", self.sched_time(at_ms));
                     }
+                }
+            }
+            Ans::Updated(result) => {
+                (self.sched.busy, self.sched.stale) = (None, true);
+                let edit = self.sched.edit.take();
+                let Err(Refusal { why, newer }) = result else {
+                    self.status = "Scheduled message updated.".into();
+                    return;
+                };
+                self.status = format!("Could not change the scheduled message: {why}");
+                if let Some(Dlg::Edit { team, mut item, text, mut when, .. }) = edit {
+                    let mut error = why;
+                    if let Some(newer) = newer {
+                        let now = chrono::Local::now();
+                        if when == stamp(item.at, &now) {
+                            when = stamp(newer.at, &now); // an untouched time follows the other device
+                        }
+                        error = format!("{error} It now reads: \"{}\". Save again to replace it with yours.", notify::preview(newer.shown(), 120));
+                        item = newer;
+                    }
+                    self.sched.edit = Some(Dlg::Edit { team, item, text, when, error: Some(error) });
                 }
             }
             Ans::Done(result) => {
@@ -329,6 +438,7 @@ impl App {
         let opts = if root.is_empty() { self.send.opts.clone() } else { Default::default() };
         self.sched.busy = Some((channel.into(), root.into()));
         self.status = "Scheduling…".into();
+        self.comp = None; // the box is read-only now: no suggestion may be put into it
         self.cmd(Cmd::Sched(Op::Create { channel: channel.into(), root: root.into(), msg, file_ids, uids, opts, at_ms }));
     }
 
@@ -349,8 +459,8 @@ impl App {
         dialog::forget_discard(&self.ctx, "sched_edit");
         self.post_dlg = Some(PostDlg::Scheduled(match act {
             Side::Edit(_) => {
-                let when = when(item.at).map(|d| d.format("%Y-%m-%d %H:%M").to_string()).unwrap_or_default();
-                Dlg::Edit { text: item.message.clone(), item, when }
+                let when = stamp(item.at, &chrono::Local::now());
+                Dlg::Edit { team: self.sched.team.clone(), text: item.message.clone(), item, when, error: None }
             }
             Side::Send(_) => Dlg::Confirm { item, send: true },
             _ => Dlg::Confirm { item, send: false },
@@ -359,8 +469,11 @@ impl App {
 
     /// Draw one of the windows; `false`: it is done.
     pub(crate) fn sched_dlg(&mut self, ui: &mut egui::Ui, d: &mut Dlg) -> bool {
-        let at = match d {
-            Dlg::New { when, .. } | Dlg::Edit { when, .. } => reminder_time(when, &chrono::Local::now()),
+        let now = chrono::Local::now();
+        // milliseconds
+        let at = match &*d {
+            Dlg::New { when, .. } => reminder_time(when, &now).map(|s| s * 1000),
+            Dlg::Edit { item, when, .. } => edit_time(when, item.at, &now),
             Dlg::Confirm { .. } => None,
         };
         let channel = match &*d {
@@ -390,16 +503,19 @@ impl App {
                     cancel = kit::secondary(ui, "Cancel", true);
                 });
             }),
-            Dlg::Edit { item, text, when } => {
+            Dlg::Edit { item, text, when, error, .. } => {
                 let ok = at.is_some() && (!text.trim().is_empty() || item.raw["file_ids"].as_array().is_some_and(|f| !f.is_empty()));
                 dialog::Dialog::new("sched_edit", "Edit scheduled message").actions().dirty(*text != item.message).show(ui, |ui, dlg| {
                     let first = dlg.first_frame;
                     dlg.body(ui, |ui, area| {
                         ui.label(kit::caption(&format!("To: {name}")));
+                        if let Some(e) = error {
+                            kit::banner(ui, kit::Tone::Error, e);
+                        }
                         if let Some(w) = warn {
                             kit::banner(ui, kit::Tone::Info, w);
                         }
-                        egui::ScrollArea::vertical().id_salt("sched_text").max_height((area.y - 90.0).max(60.0)).show(ui, |ui| {
+                        egui::ScrollArea::vertical().id_salt("sched_text").max_height((area.y - if error.is_some() { 170.0 } else { 90.0 }).max(60.0)).show(ui, |ui| {
                             ui.add(egui::TextEdit::multiline(text).desired_rows(4).desired_width(f32::INFINITY).char_limit(MAX_POST));
                         });
                         // Enter in the one-line time field saves
@@ -434,15 +550,14 @@ impl App {
         match d {
             Dlg::New { channel, root, .. } => {
                 if let Some(at) = at {
-                    self.create_scheduled(channel, root, at * 1000);
+                    self.create_scheduled(channel, root, at);
                 }
             }
-            Dlg::Edit { item, text, .. } => {
-                if let Some(at) = at {
-                    let mut body = item.raw.clone();
-                    (body["message"], body["scheduled_at"]) = (json!(text), json!(at * 1000));
+            Dlg::Edit { team, item, text, when, .. } => {
+                if let Some(at_ms) = at {
                     self.sched.busy = Some(Default::default());
-                    self.cmd(Cmd::Sched(Op::Update { id: item.id.clone(), body }));
+                    self.sched.edit = Some(Dlg::Edit { team: team.clone(), item: item.clone(), text: text.clone(), when: when.clone(), error: None });
+                    self.cmd(Cmd::Sched(Op::Update { team: team.clone(), item: item.clone(), text: text.clone(), at_ms }));
                 }
             }
             Dlg::Confirm { item, send } => {
@@ -611,5 +726,58 @@ mod tests {
             .clear();
             assert!(app.post_dlg.take().is_some());
         }
+    }
+
+    #[test]
+    fn an_untouched_time_is_kept_exactly() {
+        let zone = chrono_tz::America::New_York;
+        let now = zone.with_ymd_and_hms(2027, 11, 1, 0, 0, 0).unwrap();
+        // 01:30 on 7 November 2027 happens twice: the first one, with seconds, must stay as it is
+        let first = zone.with_ymd_and_hms(2027, 11, 7, 1, 30, 42).earliest().unwrap().timestamp_millis() + 5;
+        assert_eq!(edit_time("2027-11-07 01:30", first, &now), Some(first));
+        assert_ne!(edit_time("2027-11-07 01:31", first, &now), Some(first));
+        assert_eq!(edit_time(&stamp(1_000, &now), 1_000, &now), None, "an overdue one needs a new time");
+    }
+
+    #[test]
+    fn only_a_refusal_says_nothing_was_posted() {
+        for e in ["400 Bad Request: no", "403 Forbidden: no", "429 Too Many Requests: busy"] {
+            assert!(post_failed(e).starts_with("Could not send"), "{e}");
+        }
+        for e in ["408 Request Timeout: x", "502 Bad Gateway: x", "timeout: global", "io: connection reset", ""] {
+            assert!(post_failed(e).contains("may have been sent"), "{e}");
+        }
+    }
+
+    #[test]
+    fn only_its_own_answer_releases_a_box() {
+        let mut app = app();
+        app.draft = "later".into();
+        app.create_scheduled("c-engineering", "", 9_000);
+        app.on_err("something else failed".into());
+        assert!(app.sched.holds("c-engineering", ""), "or it could be sent now and again later");
+        let op = Op::Create { channel: "c-engineering".into(), root: String::new(), msg: "later".into(), file_ids: vec![], uids: vec![], opts: Default::default(), at_ms: 9_000 };
+        app.on_scheduled(op.failed("not signed in"));
+        assert!(app.sched.busy.is_none() && app.draft == "later");
+    }
+
+    #[test]
+    fn a_refused_save_opens_again_with_what_was_typed() {
+        let mut app = app();
+        let old = Item::parse(&item("a", json!({}))).unwrap();
+        let theirs = Item::parse(&item("a", json!({"message": "theirs", "update_at": 2}))).unwrap();
+        assert!(unchanged(&old, Some(old.clone())).is_ok() && unchanged(&old, None).is_err());
+        let refusal = unchanged(&old, Some(theirs)).unwrap_err();
+        app.sched.edit = Some(Dlg::Edit { team: "t".into(), item: Box::new(old), text: "mine".into(), when: "2030-01-01 10:00".into(), error: None });
+        app.sched.busy = Some(Default::default());
+        app.on_scheduled(Ans::Updated(Err(refusal)));
+        app.sched_sync();
+        let Some(PostDlg::Scheduled(Dlg::Edit { team, item, text, when, error: Some(error) })) = app.post_dlg.take() else { panic!("the window is back") };
+        assert_eq!((item.message.as_str(), text.as_str(), when.as_str()), ("theirs", "mine", "2030-01-01 10:00"));
+        assert!(error.contains("theirs"), "{error}");
+        app.sched.edit = Some(Dlg::Edit { team, item, text, when, error: None });
+        app.on_scheduled(Ans::Updated(Ok(())));
+        app.sched_sync();
+        assert!(app.post_dlg.is_none() && app.sched.edit.is_none());
     }
 }

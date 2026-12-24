@@ -171,7 +171,6 @@ impl App {
     pub(crate) fn on_err(&mut self, e: String) {
         self.busy = false;
         self.loading_older = None; // the request may have failed before reaching the server
-        self.sched.busy = None;
         self.status = e; // (cleaned and cut with every other status text at the start of `logic`)
     }
 }
