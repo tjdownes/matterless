@@ -27,7 +27,7 @@ impl App {
                 Evt::SendFailed { channel, root, msg, error, send_id } => self.on_send_failed(channel, root, msg, error, send_id),
                 Evt::Resync => self.on_resync(),
                 Evt::Retry(n) => self.ws_fails = n,
-                Evt::OpenChannel { user, channel } => self.on_open_channel(user, channel),
+                Evt::OpenChannel { user, channel, root } => self.on_open_channel(user, channel, root),
                 Evt::SessionEnded => self.on_session_ended(),
                 Evt::EmojiAnim(id, a) if self.logged_in => self.on_emoji_anim(id, a),
                 Evt::EmojiAnim(..) => {}

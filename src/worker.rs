@@ -307,7 +307,7 @@ fn start(c: Client, revoke_on_failure: bool, pat: bool, attempt: u64, sess: &mut
     r
 }
 
-fn start_inner(c: Client, pat: bool, attempt: u64, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn Error>> {
+fn start_inner(mut c: Client, pat: bool, attempt: u64, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn Error>> {
     stop_session(sess, true); // a second login must not leave the first session's socket running
     let me = c.me().map_err(|e| -> Box<dyn Error> {
         if pat && is_unauthorized(e.as_ref()) {
@@ -326,7 +326,9 @@ fn start_inner(c: Client, pat: bool, attempt: u64, sess: &mut Option<Session>, o
     }
     out.send(Evt::Teams(teams::order(t, &c.teams_order().unwrap_or_default())));
     embeds::set_no_proxy(c.no_image_proxy());
-    out.send(Evt::Caps(c.caps()));
+    let caps = c.caps();
+    c.crt = caps.crt; // before the client is cloned and before any channel request
+    out.send(Evt::Caps(caps));
     let stop = Arc::new(AtomicBool::new(false));
     let (c2, o2, s2) = (c.clone(), out.clone(), stop.clone());
     thread::spawn(move || {
@@ -512,6 +514,15 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
             let id = format!("last:{channel}");
             let result = c.posts(&channel).map_err(|e| e.to_string()).and_then(|p| p.last().map(|p| p.id.clone()).ok_or_else(|| "the channel has no messages".to_string())).and_then(|post| c.set_unread(&me, &post).map_err(|e| e.to_string()));
             out.send(Evt::UnreadResult { id, channel, result });
+        }
+        // inline like `SetUnread`, so a read mark sent before a "mark as unread" cannot land after it
+        Cmd::ThreadRead { team, id, at } => {
+            let error = c.thread_read(&team, &id, at).err().map(|e| e.to_string());
+            out.send(Evt::ThreadDone { team, act: threads::Act::Read, id, error });
+        }
+        Cmd::ThreadUnread { team, id, post } => {
+            let error = c.thread_unread(&team, &id, &post).err().map(|e| e.to_string());
+            out.send(Evt::ThreadDone { team, act: threads::Act::Unread, id, error });
         }
         // inline too: closing and opening a conversation again must reach the server in that order
         Cmd::ConvShow { me, cat, name, show, seq } => {
@@ -723,9 +734,9 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
             bg(c, out, fail!(; |e| Evt::CustomEmoji(Err(e))), move |c, out| out.send(Evt::CustomEmoji(c.custom_emojis().map_err(|e| e.to_string()))));
         }
         // collapsed reply threads: like pins, in the pool with their own result events
-        Cmd::ThreadsList { team, seq, before } => {
+        Cmd::ThreadsList { team, seq, before, unread } => {
             bg(c, out, fail!(team, before; |e| Evt::ThreadsList { team, seq, before, result: Err(e) }), move |c, out| {
-                let result = c.threads_page(&team, &before).map(|v| threads::parse(&v)).map_err(|e| e.to_string());
+                let result = c.threads_page(&team, &before, unread).map(|v| threads::parse(&v)).map_err(|e| e.to_string());
                 out.send(Evt::ThreadsList { team, seq, before, result });
             });
         }
@@ -743,12 +754,6 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
             bg(c, out, fail!(team, id; |e| Evt::ThreadDone { team, act: threads::Act::Follow(on), id, error: Some(e) }), move |c, out| {
                 let error = c.thread_follow(&team, &id, on).err().map(|e| e.to_string());
                 out.send(Evt::ThreadDone { team, act: threads::Act::Follow(on), id, error });
-            });
-        }
-        Cmd::ThreadRead { team, id, at } => {
-            bg(c, out, fail!(team, id; |e| Evt::ThreadDone { team, act: threads::Act::Read, id, error: Some(e) }), move |c, out| {
-                let error = c.thread_read(&team, &id, at).err().map(|e| e.to_string());
-                out.send(Evt::ThreadDone { team, act: threads::Act::Read, id, error });
             });
         }
         Cmd::ThreadsReadAll(team) => {
@@ -902,7 +907,7 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
         Cmd::TeamUnread => {
             bg(c, out, Fail::Silent, move |c, out| {
                 if let Ok(v) = c.team_unread() {
-                    out.send(Evt::TeamUnread(teams::parse_unread(&v)));
+                    out.send(Evt::TeamUnread(teams::parse_unread(&v, c.crt)));
                 }
             });
         }

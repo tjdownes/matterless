@@ -46,14 +46,18 @@ pub fn order_value(prefs: &Value) -> String {
 }
 
 /// (unread messages, mentions) per team from `GET /users/me/teams/unread`; only teams with something unread, ids that are safe, at most
-/// `MAX_TEAMS`, counts never negative.
-pub fn parse_unread(v: &Value) -> HashMap<String, (i64, i64)> {
+/// `MAX_TEAMS`, counts never negative. With collapsed reply threads (`crt`) the unread threads and their mentions are counted in.
+pub fn parse_unread(v: &Value, crt: bool) -> HashMap<String, (i64, i64)> {
     let mut out = HashMap::new();
     for e in v.as_array().into_iter().flatten().take(MAX_TEAMS * 2) {
         let Some(id) = e["team_id"].as_str().filter(|id| safe_id(id).is_ok()) else { continue };
         // with collapsed threads the server counts replies apart: the `_root` numbers are the channel messages alone
         let count = |root: &str, all: &str| e[root].as_i64().or_else(|| e[all].as_i64()).unwrap_or(0).max(0);
-        let (m, n) = (count("msg_count_root", "msg_count"), count("mention_count_root", "mention_count"));
+        let (mut m, mut n) = (count("msg_count_root", "msg_count"), count("mention_count_root", "mention_count"));
+        if crt {
+            let threads = |k: &str| e[k].as_i64().unwrap_or(0).max(0);
+            (m, n) = (m.saturating_add(threads("thread_count")), n.saturating_add(threads("thread_mention_count")));
+        }
         if (m > 0 || n > 0) && out.len() < MAX_TEAMS {
             out.insert(id.to_string(), (m, n));
         }
@@ -700,18 +704,21 @@ mod tests {
             {"msg_count": 1},
             "junk"
         ]);
-        let m = parse_unread(&v);
+        let m = parse_unread(&v, false);
         assert_eq!(m.len(), 2);
         assert_eq!(m["t1"], (4, 0));
         assert_eq!(m["t2"], (0, 2));
-        assert!(parse_unread(&json!({"a": 1})).is_empty());
+        assert!(parse_unread(&json!({"a": 1}), false).is_empty());
         let many: Vec<Value> = (0..1000).map(|n| json!({"team_id": format!("t{n}"), "msg_count": 1, "mention_count": 0})).collect();
-        assert_eq!(parse_unread(&Value::Array(many)).len(), MAX_TEAMS);
+        assert_eq!(parse_unread(&Value::Array(many), false).len(), MAX_TEAMS);
     }
 
     #[test]
     fn collapsed_thread_counts_use_the_root_numbers_when_present() {
-        let m = parse_unread(&json!([{"team_id": "t1", "msg_count": 9, "mention_count": 4, "msg_count_root": 2, "mention_count_root": 0}, {"team_id": "t2", "msg_count": 9, "mention_count": 0, "msg_count_root": 0, "mention_count_root": 0}]));
+        let threads = json!([{"team_id": "t9", "msg_count_root": 0, "mention_count_root": 0, "thread_count": 2, "thread_mention_count": 1}]);
+        assert_eq!(parse_unread(&threads, true).get("t9"), Some(&(2, 1)));
+        assert!(parse_unread(&threads, false).is_empty(), "without collapsed threads the channel counts already hold replies");
+        let m = parse_unread(&json!([{"team_id": "t1", "msg_count": 9, "mention_count": 4, "msg_count_root": 2, "mention_count_root": 0}, {"team_id": "t2", "msg_count": 9, "mention_count": 0, "msg_count_root": 0, "mention_count_root": 0}]), false);
         assert_eq!(m["t1"], (2, 0));
         assert!(!m.contains_key("t2"));
     }

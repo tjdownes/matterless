@@ -54,7 +54,7 @@ Companion to `spec.md`; same format as `specs/069-left-panel-parity/parity-matri
 | Quick reactions in the hover bar (three most used) | have | | | | spec 026; `src/recent.rs` |
 | Reply in a thread (right panel), live replies | have | `GET /posts/{p}/thread`, `POST /posts` (root_id) | | | spec 002; help.md "Threads" |
 | Collapsed reply threads: Threads list, follow, unfollow, unread | have | `GET /users/{u}/teams/{t}/threads`, `PUT .../threads/{id}/following` | | | spec 035; `src/threads.rs` (details in section 4) |
-| Collapsed reply threads: replies hidden from the channel list | partial | | | P3 | channel shows replies marked "Reply in a thread"; `mtl-de2` |
+| Collapsed reply threads: replies hidden from the channel list | have | `GET /channels/{c}/posts?collapsedThreads=true` | | | spec 035; help.md "Threads"; `mtl-de2` |
 | Pin and unpin | have | `POST /posts/{p}/pin`, `/unpin` | manage_public/private_channel_properties | | spec 025; `src/api.rs` |
 | Save (flag) and unsave | have | `PUT /users/{u}/preferences` (flagged_post) | | | spec 025, 066 |
 | Mark as unread | have | `POST /users/{u}/posts/{p}/set_unread` | | | spec 028; help.md "Unread messages" |
@@ -128,7 +128,7 @@ Companion to `spec.md`; same format as `specs/069-left-panel-parity/parity-matri
 | Threads list for the team, newest reply first | have | `GET /users/{u}/teams/{t}/threads` | | | spec 035; `src/threads.rs` |
 | Unread count pill on Threads | have | `GET /users/{u}/teams/{t}/threads?unread=true` | | | spec 035, 069 |
 | Follow, unfollow, mark all read | have | `PUT/DELETE .../threads/{id}/following`, `PUT .../threads/read` | | | spec 035 |
-| Unreads / All tabs, jump to a thread's latest reply | missing | `GET .../threads?unread=true` | | P3 | `mtl-gwq` |
+| Unreads / All tabs, jump to a thread's latest reply | have | `GET .../threads?unread=true` | | | spec 035; `src/threads.rs` |
 | Thread panel: reply, close, load earlier replies | have | `GET /posts/{p}/thread` | | | spec 002 |
 | Recent mentions | have | `POST /teams/{t}/posts/search` | | | spec 049, 069 (`mtl-yab0.15`) |
 | Saved messages window, filters, unsave, undo | have | `GET /users/{u}/posts/flagged` | | | spec 066, 025 |
@@ -284,9 +284,9 @@ Counts are rows with a status other than `out`. Score = (have + half of partial)
 | Area | have | partial | missing | out | In scope | Score |
 |---|---|---|---|---|---|---|
 | 1. Message composer | 21 | 1 | 8 | 1 | 30 | 72% |
-| 2. Message list | 29 | 5 | 9 | 3 | 43 | 73% |
+| 2. Message list | 30 | 4 | 9 | 3 | 43 | 74% |
 | 3. Channel view | 9 | 2 | 4 | 2 | 15 | 67% |
-| 4. Threads view, mentions, saved, pinned, recent | 9 | 0 | 1 | 0 | 10 | 90% |
+| 4. Threads view, mentions, saved, pinned, recent | 10 | 0 | 0 | 0 | 10 | 100% |
 | 5. Presence and custom status | 5 | 2 | 1 | 2 | 8 | 75% |
 | 6. Notifications | 5 | 3 | 2 | 1 | 10 | 65% |
 | 7. Profile and account | 5 | 2 | 6 | 0 | 13 | 46% |
@@ -298,8 +298,8 @@ Counts are rows with a status other than `out`. Score = (have + half of partial)
 | 13. Deep links | 2 | 1 | 1 | 0 | 4 | 62% |
 | 14. File preview | 4 | 1 | 1 | 0 | 6 | 75% |
 | 15. Performance and offline behaviour | 3 | 2 | 2 | 0 | 7 | 57% |
-| **Total** | 114 | 22 | 40 | 12 | 176 | **71%** |
+| **Total** | 116 | 21 | 39 | 12 | 176 | **72%** |
 
-**Overall: 71%** (114 have + half of 22 partial, over 176 in-scope items).
+**Overall: 72%** (116 have + half of 21 partial, over 176 in-scope items).
 
 **How reliable is this number?** Roughly plus or minus 10 points. The items are my own list of the web app's features from the product docs and memory, not a walk of a live web client, so a feature I forgot is not counted (the real score is probably lower), and rows are uneven in size (one row for the whole formatting bar, one each for MFA and sessions). `have` means the code and help text say so and a unit test or spec exists in most cases; none of it was run against a server or looked at on screen in this pass, and Windows and Linux were not run by hand. Items marked `out` are not counted. Several old beads are open although built, so bead status was not used as evidence. Redo the count after a walk of the web client, as was done for specs 060 and 069.

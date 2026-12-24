@@ -46,7 +46,7 @@ fn thread_of(posts: &[Post], root: &str, me: &str) -> Thread {
         Thread::None
     } else if posts.iter().any(|x| x.id == root && x.user_id == me) {
         Thread::Mine
-    } else if posts.iter().any(|x| x.root_id == root && x.user_id == me) {
+    } else if posts.iter().any(|x| (x.root_id == root && x.user_id == me) || (x.id == root && x.participants.iter().any(|u| u == me))) {
         Thread::Joined
     } else {
         Thread::None
@@ -70,7 +70,12 @@ impl App {
     /// What a live post does for me, by my channel and global settings.
     pub fn verdict(&self, p: &Post, direct: bool) -> Verdict {
         let me = self.my_id();
-        let thread = thread_of(&self.posts, &p.root_id, me);
+        let mut thread = thread_of(&self.posts, &p.root_id, me);
+        // collapsed reply threads: the channel list holds no replies, so a thread I follow counts as one I took part in
+        // shortcut: follow states are known for the newest listed and the opened threads; a post's `followers` would cover the rest
+        if thread == Thread::None && self.caps.crt && self.threads.follow_label(&p.root_id) == Some(true) {
+            thread = Thread::Joined;
+        }
         let (incoming, props) = (Incoming { message: &p.message, mine: p.user_id == me, direct, thread }, self.props_of(&p.channel_id));
         notify::apply_mode(notify::decide(&incoming, &props, &self.notif.prefs), self.settings.notify, &incoming, &props)
     }
