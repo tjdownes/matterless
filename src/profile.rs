@@ -587,6 +587,43 @@ mod tests {
         assert_eq!(app.profile.card.as_ref().map(|c| c.seen), Some(0));
     }
 
+    fn frames(app: &mut App, ctx: &egui::Context, events: Vec<egui::Event>) -> Vec<(String, egui::Rect)> {
+        let mut events = Some(events);
+        for _ in 0..4 {
+            crate::icons::SEEN.with(|s| s.borrow_mut().clear());
+            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 800.0))), events: events.take().unwrap_or_default(), ..Default::default() };
+            ctx.run_ui(input, |ui| app.main_ui(ui)).textures_delta.clear();
+        }
+        crate::icons::SEEN.with(|s| s.borrow().clone())
+    }
+
+    /// In a direct message the picture and the name in the header open the other person's card; in a channel the name does nothing.
+    #[test]
+    fn the_dm_header_picture_and_name_open_the_profile_card() {
+        let ctx = egui::Context::default();
+        let mut app = App::new(ctx.clone(), Default::default(), Some(demo::Run::for_scene("main")));
+        frames(&mut app, &ctx, vec![]);
+        app.demo_tick(&ctx);
+        let click = |app: &mut App, what: &str| {
+            let seen = frames(app, &ctx, vec![]);
+            let at = seen.iter().find(|(l, _)| l == what)?.1.center();
+            let press = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+            frames(app, &ctx, vec![egui::Event::PointerMoved(at), press(true), press(false)]);
+            Some(())
+        };
+        click(&mut app, "title").unwrap();
+        assert!(app.profile.card.is_none(), "a channel title is not a button");
+        assert!(click(&mut app, "title-avatar").is_none(), "a channel has no picture");
+        let me = app.my_id().to_string();
+        let (dm, other) = app.channels.iter().filter(|c| c.kind == "D").find_map(|c| dm_other(&c.name, &me).filter(|o| *o != me).map(|o| (c.id.clone(), o.to_string()))).expect("a demo direct message");
+        app.current = Some(dm);
+        for what in ["title", "title-avatar"] {
+            click(&mut app, what).expect("drawn");
+            assert_eq!(app.profile.card.as_ref().map(|c| c.id.as_str()), Some(other.as_str()), "{what}");
+            app.profile.close();
+        }
+    }
+
     #[test]
     fn only_a_small_png_or_jpeg_file_is_read_for_upload() {
         let d = std::env::temp_dir().join(format!("matterless-picture-{}", std::process::id()));
