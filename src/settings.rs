@@ -121,6 +121,9 @@ pub struct Settings {
     /// Join and leave messages are hidden (`advanced_settings.join_leave`); the ones about me still show.
     #[serde(deserialize_with = "lenient")]
     pub hide_join_leave: bool,
+    /// Drafts are not shared with the server (`advanced_settings.sync_drafts` = false).
+    #[serde(deserialize_with = "lenient")]
+    pub local_drafts_only: bool,
     /// Unread channels get their own sidebar section (off: they stay in their normal section).
     #[serde(deserialize_with = "lenient")]
     pub ungroup_unreads: bool,
@@ -852,7 +855,12 @@ fn advanced_tab(ui: &mut egui::Ui, s: &mut Settings, o: &mut Outcome) {
         o.changed = true;
     }
     ui.add_space(8.0);
-    na(ui, "Sync drafts with the server", "drafts stay on this computer.");
+    let mut sync = !s.local_drafts_only;
+    if ui.checkbox(&mut sync, "Sync drafts with the server (account)").on_hover_text("Unsent text follows you to your other devices, when the server allows it. Burn-on-read text is never sent. Off: drafts stay on this computer.").changed() {
+        s.local_drafts_only = !sync;
+        o.changed = true;
+    }
+    ui.add_space(8.0);
     na(ui, "Scroll position when viewing an unread channel", "a channel opens at its newest message.");
     na(ui, "Unread count on the tab", "the window title and the Dock show the unread count already.");
     heading(ui, "This app");

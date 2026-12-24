@@ -48,6 +48,9 @@ pub struct Draft {
     /// When it was last changed (seconds since 1970); a draft untouched for `MAX_DRAFT_AGE_DAYS` days is not restored.
     #[serde(default)]
     pub at: i64,
+    /// The channel of a thread draft (empty for a channel draft): a reply typed offline can be sent without opening its thread.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub channel: String,
 }
 
 // by hand: a stray `{:?}` (a log line, a failed assert) must never print what someone wrote
@@ -69,6 +72,19 @@ pub fn unix_now() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
 }
 
+/// What the server was last known to hold for one draft (see `draftsync`): a hash of the text, never the text.
+#[derive(Serialize, Deserialize, PartialEq, Clone, Debug, Default)]
+pub struct Synced {
+    pub key: String,
+    /// The channel of a thread draft (empty for a channel draft).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub channel: String,
+    pub hash: u64,
+    /// The box was emptied (sent, cleared, burn-on-read) and the server has not confirmed the deletion.
+    #[serde(default)]
+    pub deleted: bool,
+}
+
 /// The unsent messages of one user on one server, oldest first. At most `MAX_DRAFTS`, each at most `MAX_DRAFT_CHARS` characters (cut), none blank.
 /// They are only loaded for the same `owner` (server and user id) that wrote them. They live in the settings file, which is private to
 /// this user (folder 0700, file 0600, see `write_private`); never in the keychain.
@@ -76,6 +92,8 @@ pub fn unix_now() -> i64 {
 pub struct Drafts {
     pub owner: String,
     pub items: Vec<Draft>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub server: Vec<Synced>,
     /// Drafts that were pushed out by the limit and are still in a box: not saved again until their text changes (else the limit would churn).
     #[serde(skip)]
     pushed_out: std::collections::HashMap<String, String>,
@@ -99,6 +117,7 @@ impl Drafts {
             changed = !self.items.is_empty() || !self.owner.is_empty();
             self.owner = owner.to_string();
             self.items.clear();
+            self.server.clear();
             self.pushed_out.clear();
         }
         let now: std::collections::HashMap<&str, &str> = live.iter().filter(|(_, t)| !t.trim().is_empty()).map(|(k, t)| (k.as_str(), cut(t))).collect();
@@ -117,7 +136,7 @@ impl Drafts {
                     if let Some(i) = found {
                         self.items.remove(i);
                     }
-                    self.items.push(Draft { key: k.clone(), text: text.to_string(), at: unix_now() });
+                    self.items.push(Draft { key: k.clone(), text: text.to_string(), at: unix_now(), channel: String::new() });
                     changed = true;
                 }
             }
@@ -128,6 +147,12 @@ impl Drafts {
             changed = true;
         }
         changed
+    }
+
+    /// Only the deletions still to be confirmed: what may be kept when drafts themselves may not.
+    pub fn without_text(&self) -> Drafts {
+        let server: Vec<Synced> = self.server.iter().filter(|s| s.deleted).cloned().collect();
+        if server.is_empty() { Drafts::default() } else { Drafts { owner: self.owner.clone(), server, ..Default::default() } }
     }
 
     /// The saved drafts, when they are `owner`'s.
@@ -474,7 +499,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("matterless-test-{}", std::process::id()));
         let file = dir.join("nested").join("config.json");
         assert_eq!(Config::load_from(&file), Config::default()); // missing file
-        let c = Config { server: "https://chat.example.com".into(), username: "tj".into(), stay_signed_in: false, notifications: false, token_login: true, last_team: "t1".into(), last_channels: [("t1".to_string(), "c1".to_string())].into(), recent_searches: vec!["from:ann hi".into()], recent_owner: "s|u".into(), settings: crate::settings::Settings { theme: crate::settings::Theme::Light, sound: true, ..Default::default() }, drafts: Drafts { owner: "https://chat.example.com\nu1".into(), items: vec![Draft { key: "c:c1".into(), text: "half a thought\nsecond line".into(), at: 1_700_000_000 }], ..Default::default() }, last_check: 1_800_000_000, skipped_version: "0.5.0".into() };
+        let c = Config { server: "https://chat.example.com".into(), username: "tj".into(), stay_signed_in: false, notifications: false, token_login: true, last_team: "t1".into(), last_channels: [("t1".to_string(), "c1".to_string())].into(), recent_searches: vec!["from:ann hi".into()], recent_owner: "s|u".into(), settings: crate::settings::Settings { theme: crate::settings::Theme::Light, sound: true, ..Default::default() }, drafts: Drafts { owner: "https://chat.example.com\nu1".into(), items: vec![Draft { key: "c:c1".into(), text: "half a thought\nsecond line".into(), at: 1_700_000_000, channel: String::new() }], ..Default::default() }, last_check: 1_800_000_000, skipped_version: "0.5.0".into() };
         c.save_to(&file).unwrap();
         assert_eq!(Config::load_from(&file), c);
         // a config written before notifications existed still loads, with alerts on

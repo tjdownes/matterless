@@ -90,6 +90,12 @@ impl App {
     }
 
     pub(crate) fn on_resync(&mut self) {
+        self.drafts_stale();
+        // without a channel list there is nothing to compare with: what waited before the start is not "missed"
+        if self.missed.is_none() && !self.channels.is_empty() {
+            let counts = self.channels.iter().map(|c| (c.id.clone(), (c.total_msg_count, self.unread.get(&c.id).map_or(0, |u| u.1)))).collect();
+            self.missed = Some((self.now, counts));
+        }
         self.threads_stale();
         self.sched.stale = true;
         self.bookmarks_resync();
@@ -101,7 +107,7 @@ impl App {
             self.cmd(Cmd::Channels(t));
         }
         if let Some(ch) = self.current.clone() {
-            self.auto_read(&ch);
+            self.auto_read(&ch); // after `Channels`, so the member list still counts what arrived meanwhile
             self.cmd(Cmd::Posts(ch));
         }
         if let Some(th) = &self.thread {

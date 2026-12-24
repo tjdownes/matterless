@@ -240,6 +240,7 @@ impl App {
         self.fav.apply_members(&ms);
         self.notif_apply_members(&ms);
         self.load_favs(); // a retry after a failed first ask
+        self.notify_missed(&ms);
         let held = self.unread_state.hold.then(|| self.current.clone()).flatten();
         for m in ms.into_iter().filter(|m| self.current.as_deref() != Some(&m.channel_id) || held.as_deref() == Some(&m.channel_id)) {
             let chan = self.channels.iter().find(|c| c.id == m.channel_id);
