@@ -207,7 +207,7 @@ fn send(c: &Client, w: &Write) -> Result<String, String> {
     let fresh = c.get_value(&format!("/users/{id}")).map_err(e)?;
     check(&me, w, &fresh)?;
     let (method, path, body) = request(id, &w.stamp, &w.act);
-    c.raw(method, &path, Some(body)).map_err(e)?;
+    c.raw(method, &path, Some(body)).map_err(|x| list::uncertain(x.to_string()))?;
     Ok(done(&w.act).to_string())
 }
 

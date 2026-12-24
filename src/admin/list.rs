@@ -296,6 +296,11 @@ pub(super) fn friendly(e: &str, forbidden: &str) -> String {
     }
 }
 
+/// The error of a write request: without a refusal (a lost connection, a 502 to 504) the server may have made the change anyway.
+pub(super) fn uncertain(e: String) -> String {
+    if crate::scheduled::refused(&e) || e.starts_with("501") { e } else { format!("The change may have been made ({e}). Check what is shown now before trying again.") }
+}
+
 /// A team's or channel's title: its display name, or the web name when it has none.
 pub(super) fn title<'a>(display_name: &'a str, name: &'a str) -> &'a str {
     if display_name.is_empty() { name } else { display_name }

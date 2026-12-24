@@ -39,12 +39,12 @@ enum Change {
     Space(spaces::Write),
 }
 
-fn team_target(d: &teams::Detail) -> spaces::Target {
-    spaces::Target { space: Space::Team, id: d.row.id.clone(), stamp: d.stamp.clone(), team: String::new() }
+fn team_target(d: &teams::Detail) -> spaces::Target<'_> {
+    spaces::Target { space: Space::Team, id: &d.row.id, stamp: &d.stamp, team: "" }
 }
 
-fn channel_target(r: &channels::Row) -> spaces::Target {
-    spaces::Target { space: Space::Channel, id: r.id.clone(), stamp: r.stamp.clone(), team: r.team.clone() }
+fn channel_target(r: &channels::Row) -> spaces::Target<'_> {
+    spaces::Target { space: Space::Channel, id: &r.id, stamp: &r.stamp, team: &r.team }
 }
 
 /// Reads who I am and what my roles allow (two small requests). Runs on a worker thread.
@@ -178,8 +178,8 @@ impl App {
             return;
         }
         match (space, fresh) {
-            (Space::Team, Some(SpaceFresh::Team(d))) => self.admin.teams.refreshed(&id, Some(d)),
-            (Space::Team, _) => self.admin.teams.refreshed(&id, None),
+            (Space::Team, Some(SpaceFresh::Team(d))) => self.admin.teams.refreshed(&id, Some(d), &r),
+            (Space::Team, _) => self.admin.teams.refreshed(&id, None, &r),
             (Space::Channel, Some(SpaceFresh::Channel(row, n))) => self.admin.channels.refreshed(&id, Some((row, n))),
             (Space::Channel, _) => self.admin.channels.refreshed(&id, None),
         }
@@ -344,14 +344,12 @@ impl App {
                     ask = users::view(ui, users, twelve, below).map(|(seq, req)| Cmd::AdminUsers { epoch, seq, req });
                 } else if at == "teams" {
                     let below = |ui: &mut egui::Ui, d: &teams::Detail| {
-                        let t = team_target(d);
-                        space_out = spaces::section(ui, space_state, can_write, me, &t).map(|o| (t, o));
+                        space_out = spaces::section(ui, space_state, can_write, me, &team_target(d));
                     };
                     ask = teams::view(ui, teams, twelve, below).map(|(seq, req)| Cmd::AdminTeams { epoch, seq, req });
                 } else if at == "channels" {
                     let below = |ui: &mut egui::Ui, r: &channels::Row| {
-                        let t = channel_target(r);
-                        space_out = spaces::section(ui, space_state, can_write, me, &t).map(|o| (t, o));
+                        space_out = spaces::section(ui, space_state, can_write, me, &channel_target(r));
                     };
                     ask = channels::view(ui, channels, twelve, below).map(|(seq, req)| Cmd::AdminChannels { epoch, seq, req });
                 } else if let "edition" | "site_stats" | "team_stats" = at {
@@ -378,11 +376,18 @@ impl App {
             self.admin.spaces.forget();
         }
         match space_out {
-            Some((_, spaces::Out::Members(seq, req))) if self.demo.is_none() => self.cmd(Cmd::AdminMembers { epoch, seq, req }),
-            Some((t, spaces::Out::Members(..))) => self.admin.spaces.demo(&t),
-            Some((t, spaces::Out::Ask(act))) => {
-                let (c, w) = spaces::ask(&self.server, &t, act);
-                question = Some((c, Change::Space(w)));
+            Some(spaces::Out::Members(seq, req)) if self.demo.is_none() => self.cmd(Cmd::AdminMembers { epoch, seq, req }),
+            Some(out) => {
+                // the target of the page that drew the section
+                let shown = if at == "teams" { self.admin.teams.shown().map(team_target) } else { self.admin.channels.shown().map(channel_target) };
+                match (shown, out) {
+                    (Some(t), spaces::Out::Members(..)) => self.admin.spaces.demo(&t),
+                    (Some(t), spaces::Out::Ask(act)) => {
+                        let (c, w) = spaces::ask(&self.server, &t, act);
+                        question = Some((c, Change::Space(w)));
+                    }
+                    (None, _) => {}
+                }
             }
             None => {}
         }

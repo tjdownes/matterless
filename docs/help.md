@@ -503,7 +503,7 @@ Nothing is offered on your own account (use your profile), on bots, on system ad
 **Changing a team or channel.** Under the details are **Actions** (only with the Teams or Channels write permission) and **Members**, 50 to a page. Every change first asks, naming the server, the team or channel and, where it applies, the person; it is sent once, and only if the team or channel has not changed since you opened it. Afterwards it is read again.
 
 - **Archive…** (you type its web name to confirm) and **Restore…**. Archiving keeps everything; the console never deletes permanently.
-- Team: **Make open…** or **Make invite-only…**, and **Save domains…** for the allowed email domains.
+- Team: **Make open…** or **Make invite-only…** (making a team invite-only stops its existing invite links working), and **Save domains…** for the allowed email domains.
 - Channel: **Make public…** (you type its web name: the private history becomes readable) or **Make private…**.
 - Members: **Add member…** by exact username (no search), **Remove…**, **Make admin…** and **Remove admin…** (not for guests).
 

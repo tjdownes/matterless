@@ -16,6 +16,8 @@ use eframe::egui::{self, RichText};
 use serde_json::{Value, json};
 
 const USERNAME_MAX: usize = 64;
+/// Longest server string kept in a stamp (the server's own limits are shorter).
+const STAMP_MAX: usize = 1024;
 const DOMAINS_MAX: usize = 500;
 /// The channel every team has: the server will not archive it, make it private or let people leave it.
 const DEFAULT_CHANNEL: &str = "town-square";
@@ -53,20 +55,20 @@ const DELETED: usize = 5;
 
 /// What a team or channel on the server looked like, raw: title, web name, type, open invite, allowed domains, whether archived.
 pub fn stamp(v: &Value) -> Vec<String> {
-    let s = |k: &str| v[k].as_str().unwrap_or("").to_string();
+    let s = |k: &str| v[k].as_str().unwrap_or("").chars().take(STAMP_MAX).collect::<String>();
     vec![s("display_name"), s("name"), s("type"), (v["allow_open_invite"].as_bool() == Some(true)).to_string(), s("allowed_domains"), (list::ms(&v["delete_at"]) > 0).to_string()]
 }
 
 /// The team or channel on screen.
-pub struct Target {
+pub struct Target<'a> {
     pub space: Space,
-    pub id: String,
-    pub stamp: Vec<String>,
+    pub id: &'a str,
+    pub stamp: &'a [String],
     /// The channel's team, to name it; empty for a team.
-    pub team: String,
+    pub team: &'a str,
 }
 
-impl Target {
+impl Target<'_> {
     fn archived(&self) -> bool {
         self.stamp[DELETED] == "true"
     }
@@ -78,6 +80,11 @@ impl Target {
             (Space::Channel, t @ ("O" | "P")) => Some(t == "O"),
             _ => None,
         }
+    }
+
+    /// A direct or group message: not managed here.
+    fn is_direct(&self) -> bool {
+        self.space == Space::Channel && matches!(self.stamp[TYPE].as_str(), "D" | "G")
     }
 
     fn is_default(&self) -> bool {
@@ -133,6 +140,9 @@ fn allowed(t: &Target, me: &str, act: &Act) -> bool {
     if t.archived() {
         return *act == Act::Restore;
     }
+    if t.is_direct() && matches!(act, Act::Archive | Act::Add(_) | Act::Remove(_) | Act::Role(..)) {
+        return false;
+    }
     match act {
         Act::Restore => false,
         Act::Archive => !t.is_default(),
@@ -144,10 +154,10 @@ fn allowed(t: &Target, me: &str, act: &Act) -> bool {
     }
 }
 
-/// A typed username in the server's form, if it could be one (it goes into a path: it starts with a letter).
+/// A typed username in the server's form, if it could be one (it goes into a path: it cannot start with a dot, so never `.` or `..`).
 fn username(typed: &str) -> Option<String> {
     let u = typed.trim().trim_start_matches('@').to_ascii_lowercase();
-    let ok = u.len() <= USERNAME_MAX && u.starts_with(|c: char| c.is_ascii_lowercase()) && u.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"._-".contains(&b));
+    let ok = u.len() <= USERNAME_MAX && u.starts_with(|c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_') && u.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"._-".contains(&b));
     ok.then_some(u)
 }
 
@@ -212,7 +222,7 @@ fn send(c: &Client, w: &Write) -> Result<String, String> {
         safe_id(&user).map_err(e)?;
     }
     let (method, path, body) = request(w.space, id, &w.act, &user)?;
-    c.raw(method, &path, body).map_err(e)?;
+    c.raw(method, &path, body).map_err(|x| list::uncertain(x.to_string()))?;
     Ok(done(&w.act).to_string())
 }
 
@@ -335,7 +345,7 @@ impl State {
     pub fn demo(&mut self, t: &Target) {
         let rows = [("tj", "TJ Downes", true), ("ivy", "Ivy Chen", false), ("bob", "Bob Marsh", false)];
         let rows = rows.iter().enumerate().map(|(i, (u, n, a))| Member { id: format!("u{i}"), username: u.to_string(), name: n.to_string(), admin: *a, guest: false }).collect();
-        (self.for_id, self.domains, self.members) = (t.id.clone(), t.stamp[DOMAINS].clone(), Some(Ok(Ans { rows, more: false })));
+        (self.for_id, self.domains, self.members) = (t.id.to_string(), t.stamp[DOMAINS].clone(), Some(Ok(Ans { rows, more: false })));
     }
 }
 
@@ -349,24 +359,24 @@ pub fn ask(server: &str, t: &Target, act: Act) -> (Confirm, Write) {
         Act::Archive => new("Archive", &object, &format!("Members can no longer use this {what} until it is restored. Nothing is deleted.")).typed(web),
         Act::Restore => new("Restore", &object, &format!("The {what} can be used again.")),
         Act::Privacy(true) if t.space == Space::Team => new("Open", &object, "Anyone with an account on this server can find and join this team.").button("Make open"),
-        Act::Privacy(false) if t.space == Space::Team => new("Make invite-only", &object, "People can join only by invitation. Members stay."),
+        Act::Privacy(false) if t.space == Space::Team => new("Make invite-only", &object, "People can join only by invitation, and existing invite links stop working. Members stay."),
         Act::Privacy(true) => new("Make public", &object, "Anyone in the team can find, join and read it.").risk("Everything already written in this private channel becomes readable.").typed(web),
         Act::Privacy(false) => new("Make private", &object, "Only members can see it, and people join only when added. Members stay."),
         Act::Domains(d) => {
-            let line = format!("Allowed domains: {} → {}", list::dash(&t.stamp[DOMAINS]), list::dash(d));
-            new("Change the allowed domains of", &object, "Who may join by email domain changes as listed below.").button("Save domains").details(vec![line])
+            let lines = vec![format!("Now: {}", list::dash(&t.stamp[DOMAINS])), format!("New: {}", list::dash(d))];
+            new("Change the allowed domains of", &object, "Who may join by email domain changes as listed below.").button("Save domains").details(lines)
         }
         Act::Add(u) => new("Add", &format!("@{u} to {object}"), &format!("They become a member of this {what}.")),
         Act::Remove(m) => new("Remove", &of(m), &format!("They lose access to this {what}. Their messages stay.")),
         Act::Role(m, true) => new("Make admin:", &format!("@{} of {object}", m.username), &format!("They can manage this {what} and its members.")).button("Make admin"),
         Act::Role(m, false) => new("Remove admin:", &format!("@{} of {object}", m.username), &format!("They stay a member but can no longer manage this {what}.")).button("Remove admin"),
     };
-    (c, Write { space: t.space, id: t.id.clone(), stamp: t.stamp.clone(), act })
+    (c, Write { space: t.space, id: t.id.to_string(), stamp: t.stamp.to_vec(), act })
 }
 
 /// May this confirmed change still be sent? Asked again at the click.
 pub fn still_allowed(st: &State, can_write: bool, me: &str, shown: Option<&Target>, w: &Write) -> bool {
-    !st.busy && can_write && shown.is_some_and(|t| t.space == w.space && t.id == w.id && t.stamp == w.stamp && allowed(t, me, &w.act))
+    !st.busy && can_write && shown.is_some_and(|t| t.space == w.space && t.id == w.id && t.stamp == w.stamp.as_slice() && allowed(t, me, &w.act))
 }
 
 /// What the section wants done.
@@ -382,7 +392,7 @@ pub fn section(ui: &mut egui::Ui, st: &mut State, can_write: bool, me: &str, t: 
     let mut out = None;
     let fresh = st.for_id != t.id;
     if fresh {
-        st.for_id.clone_from(&t.id);
+        st.for_id = t.id.to_string();
         (st.page, st.add, st.members) = (0, String::new(), None);
         st.domains = cl(&json!(t.stamp[DOMAINS]), DOMAINS_MAX);
     }
@@ -487,7 +497,7 @@ pub fn section(ui: &mut egui::Ui, st: &mut State, can_write: bool, me: &str, t: 
     } else if read {
         st.seq += 1;
         st.members = None;
-        out = Some(Out::Members(st.seq, Req { space: t.space, id: t.id.clone(), page: st.page }));
+        out = Some(Out::Members(st.seq, Req { space: t.space, id: t.id.to_string(), page: st.page }));
     }
     out
 }
@@ -496,12 +506,12 @@ pub fn section(ui: &mut egui::Ui, st: &mut State, can_write: bool, me: &str, t: 
 mod tests {
     use super::*;
 
-    fn target(space: Space, extra: Value) -> Target {
+    fn target(space: Space, extra: Value) -> Target<'static> {
         let mut v = json!({"display_name": "Ops", "name": "ops", "type": "O", "allow_open_invite": true});
         for (k, x) in extra.as_object().unwrap() {
             v[k] = x.clone();
         }
-        Target { space, id: "x1".into(), stamp: stamp(&v), team: String::new() }
+        Target { space, id: "x1", stamp: stamp(&v).leak(), team: "" }
     }
 
     fn member(id: &str, admin: bool) -> Member {
@@ -522,7 +532,12 @@ mod tests {
         assert!(!allowed(&square, "me", &Act::Archive) && !allowed(&square, "me", &Act::Privacy(false)) && !allowed(&square, "me", &Act::Remove(member("u1", false))));
         let private = target(Space::Channel, json!({"type": "P"}));
         assert!(allowed(&private, "me", &Act::Privacy(true)) && !allowed(&private, "me", &Act::Domains("a.io".into())));
-        assert!(allowed(&target(Space::Channel, json!({"type": "D"})), "me", &Act::Archive) && !allowed(&target(Space::Channel, json!({"type": "D"})), "me", &Act::Privacy(true)));
+        for kind in ["D", "G"] {
+            let dm = target(Space::Channel, json!({"type": kind}));
+            for a in [Act::Archive, Act::Privacy(true), Act::Add("bob".into()), Act::Remove(member("u1", false)), Act::Role(member("u1", false), true)] {
+                assert!(!allowed(&dm, "me", &a), "{kind} {a:?}");
+            }
+        }
         assert!(allowed(&team, "me", &Act::Role(member("u1", false), true)) && !allowed(&team, "me", &Act::Role(member("u1", true), true)));
         assert!(!allowed(&team, "me", &Act::Remove(member("me", false))) && !allowed(&team, "me", &Act::Role(member("me", true), false)), "never myself");
         assert!(!allowed(&team, "me", &Act::Role(Member { guest: true, ..member("u1", false) }, true)));
@@ -531,7 +546,8 @@ mod tests {
     #[test]
     fn usernames_cannot_leave_the_path() {
         assert_eq!(username(" @Bob.M_2 ").as_deref(), Some("bob.m_2"));
-        for bad in ["", "..", "../me", "a/b", "a?b", "1abc", "a b"] {
+        assert!(username("1abc").is_some() && username("_bot").is_some());
+        for bad in ["", ".", "..", "../me", "a/b", "a?b", "a b"] {
             assert!(username(bad).is_none(), "{bad}");
         }
         assert!(username(&"a".repeat(65)).is_none());
@@ -570,6 +586,16 @@ mod tests {
     }
 
     #[test]
+    fn a_lost_answer_says_the_change_may_have_been_made() {
+        for e in ["502 Bad Gateway: x", "503 Service Unavailable: x", "504 Gateway Timeout: x", "timeout: global", "io: connection reset"] {
+            assert!(list::uncertain(e.into()).contains("may have been made"), "{e}");
+        }
+        for e in ["403 Forbidden: x", "400 Bad Request: x", "429 Too Many Requests: busy", "501 Not Implemented: x"] {
+            assert_eq!(list::uncertain(e.into()), e);
+        }
+    }
+
+    #[test]
     fn members_are_cleaned_named_and_capped() {
         let m = json!([{"user_id": "u1", "scheme_admin": true}, {"user_id": "../x"}, {"user_id": "u2", "delete_at": 3}, {"user_id": "u3"}]);
         let u = json!([{"id": "u1", "username": "bo\u{202e}b", "first_name": "Bo"}]);
@@ -597,7 +623,7 @@ mod tests {
         };
         let n = run(&mut st).unwrap();
         assert!(run(&mut st).is_none());
-        st.wrote(t.id.clone(), Ok("Archived.".into()));
+        st.wrote(t.id.to_string(), Ok("Archived.".into()));
         let again = run(&mut st).expect("a change reads the list again");
         st.members(n, Err("old".into()));
         assert!(st.members.is_none());

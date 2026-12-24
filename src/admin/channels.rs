@@ -6,8 +6,8 @@
 //! Server data is hostile: every field is cleaned and capped, ids are checked, one page of rows is kept, and an answer to an old query is ignored.
 //! Private channel names are sensitive: the server sends them only to an account with the Channels read permission, and they are never logged.
 //! shortcut: one endpoint for every list (`POST /channels/search` pages, filters and names the team; `GET /channels` has no type filter and no
-//! team name) and no `GET /channels/{id}` (a search row is the whole channel); the member count is read only in the detail (one request per
-//! row is not cheap).
+//! team name); opening a channel reads no `GET /channels/{id}` (a search row is the whole channel; `spaces.rs` reads it around a change); the
+//! member count is read only in the detail (one request per row is not cheap).
 const FORBIDDEN: &str = "You do not have permission to see channels. Ask a system administrator for the Channels read permission.";
 use super::spaces;
 use super::list::{self, Ask, Item, Line, PER_PAGE, Paged, Pager, cl, combo, dash, day, friendly, ms, page_of, reason, table, title, when};

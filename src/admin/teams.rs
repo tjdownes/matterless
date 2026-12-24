@@ -154,9 +154,10 @@ impl TeamsState {
         self.open.as_ref().and(self.detail.as_ref()).and_then(|d| d.as_ref().ok())
     }
 
-    /// After a change: the team as just read.
-    pub fn refreshed(&mut self, id: &str, d: Option<Box<Detail>>) {
-        self.replace(id, d.map(|d| (d.row.clone(), Ok(*d))), "The team could not be read again: go back and open it.");
+    /// After a change: the team as just read. When it could not be read, how the change ended is said here (nothing else of the page is drawn).
+    pub fn refreshed(&mut self, id: &str, d: Option<Box<Detail>>, outcome: &Result<String, String>) {
+        let lost = format!("{} The team could not be read again: go back and open it.", outcome.as_ref().unwrap_or_else(|e| e));
+        self.replace(id, d.map(|d| (d.row.clone(), Ok(*d))), &lost);
     }
 
     /// Screenshot scene: the first fixture team, open.
@@ -346,6 +347,17 @@ mod tests {
         assert!(s.detail.is_none());
         s.apply(d2, Ok(det("new1")));
         assert!(s.detail.is_some());
+    }
+
+    #[test]
+    fn a_failed_re_read_still_says_how_the_change_ended() {
+        for outcome in [Ok("Archived.".to_string()), Err("403 Forbidden: no".to_string())] {
+            let mut s = TeamsState::default();
+            let (_, _) = s.ask_detail(row(&json!({"id": "a1"})).unwrap());
+            s.refreshed("a1", None, &outcome);
+            let Some(Err(shown)) = &s.detail else { panic!() };
+            assert!(shown.starts_with(outcome.as_ref().unwrap_or_else(|e| e)) && shown.contains("could not be read again"), "{shown}");
+        }
     }
 
     #[test]
