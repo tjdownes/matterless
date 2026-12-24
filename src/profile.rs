@@ -388,7 +388,11 @@ impl App {
                 ui.ctx().copy_text(format!("@{u}"));
             }
             if mention {
-                self.draft = with_mention(&self.draft, u);
+                if self.current.as_deref().is_some_and(|ch| self.sched.holds(ch, "")) {
+                    self.status = crate::scheduled::BUSY.into(); // the box is read-only while it is being scheduled
+                } else {
+                    self.draft = with_mention(&self.draft, u);
+                }
                 keep = false;
             }
         }

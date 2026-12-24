@@ -1012,6 +1012,28 @@ impl Client {
         self.call(if add { "POST" } else { "DELETE" }, &path, add.then(|| json!({}))).map(drop)
     }
 
+    /// My scheduled messages of a team and of direct and group messages.
+    pub fn scheduled(&self, team: &str) -> R<Value> {
+        self.call("GET", &format!("/posts/scheduled/team/{}?includeDirectChannels=true", safe_id(team)?), None)
+    }
+
+    pub fn schedule(&self, body: Value) -> R<()> {
+        self.call("POST", "/posts/schedule", Some(body)).map(drop)
+    }
+
+    pub fn reschedule(&self, id: &str, body: Value) -> R<()> {
+        self.call("PUT", &format!("/posts/schedule/{}", safe_id(id)?), Some(body)).map(drop)
+    }
+
+    pub fn unschedule(&self, id: &str) -> R<()> {
+        self.call("DELETE", &format!("/posts/schedule/{}", safe_id(id)?), None).map(drop)
+    }
+
+    /// `POST /posts` with a ready body.
+    pub fn post_raw(&self, body: Value) -> R<()> {
+        self.call("POST", "/posts", Some(body)).map(drop)
+    }
+
     /// Ask the server to remind `me` of a post at `at` (unix seconds).
     pub fn remind(&self, me: &str, post: &str, at: i64) -> R<()> {
         let path = format!("/users/{}/posts/{}/reminder", safe_id(me)?, safe_id(post)?);
@@ -1260,6 +1282,13 @@ impl Client {
         Ok(serde_json::from_value(v)?)
     }
 
+    /// Member counts of many channels in one request (`POST /channels/stats/member_count`).
+    pub fn channel_counts(&self, ids: &[String]) -> R<Vec<(String, i64)>> {
+        let ids = ids.iter().map(|i| safe_id(i)).collect::<R<Vec<_>>>()?;
+        let v = self.call("POST", "/channels/stats/member_count", Some(json!(ids)))?;
+        Ok(v.as_object().into_iter().flatten().filter_map(|(k, n)| Some((k.clone(), n.as_i64()?.clamp(0, 1_000_000)))).collect())
+    }
+
     pub fn join_channel(&self, channel: &str) -> R<Channel> {
         let channel = safe_id(channel)?;
         let me = self.me()?;
@@ -1433,6 +1462,8 @@ pub enum WsEvent {
     Dialog,
     /// My sidebar categories changed (here or elsewhere) in this team: refetch them.
     Categories(String),
+    /// One of my scheduled messages was created, changed, sent or deleted.
+    Scheduled,
     /// A followed thread changed (new reply, read, follow or unfollow, here or on another device): the thread list is out of date.
     Threads,
     /// A channel was renamed, edited, converted or restored (`channel_updated`, `channel_converted`, `channel_restored`): refetch the list.
@@ -1638,6 +1669,9 @@ fn post_change_event(v: &Value) -> Option<WsEvent> {
     if matches!(v["event"].as_str(), Some("sidebar_category_created" | "sidebar_category_updated" | "sidebar_category_deleted" | "sidebar_category_order_updated")) {
         let team = v["broadcast"]["team_id"].as_str().unwrap_or("");
         return (team.is_empty() || safe_id(team).is_ok()).then(|| WsEvent::Categories(team.to_string())); // no team id: it concerns every team I am in
+    }
+    if matches!(v["event"].as_str(), Some("scheduled_post_created" | "scheduled_post_updated" | "scheduled_post_deleted")) {
+        return Some(WsEvent::Scheduled);
     }
     if matches!(v["event"].as_str(), Some("thread_updated" | "thread_follow_changed" | "thread_read_changed")) {
         return Some(WsEvent::Threads);
@@ -2144,6 +2178,9 @@ mod tests {
         }
         for e in ["thread_updated", "thread_follow_changed", "thread_read_changed"] {
             assert!(matches!(super::post_change_event(&ev(e, r#"{}"#)), Some(super::WsEvent::Threads)), "{e}");
+        }
+        for e in ["scheduled_post_created", "scheduled_post_updated", "scheduled_post_deleted"] {
+            assert!(matches!(super::post_change_event(&ev(e, "{}")), Some(super::WsEvent::Scheduled)), "{e}");
         }
         for e in ["sidebar_category_created", "sidebar_category_updated", "sidebar_category_deleted", "sidebar_category_order_updated"] {
             let live: serde_json::Value = serde_json::from_str(&format!(r#"{{"event":"{e}","data":{{}},"broadcast":{{"team_id":"t1"}}}}"#)).unwrap();

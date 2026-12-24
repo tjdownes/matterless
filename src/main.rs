@@ -65,6 +65,7 @@ mod kit;
 mod composer;
 mod pins;
 mod savedlist;
+mod scheduled;
 mod profile;
 mod unread;
 mod store;
@@ -80,6 +81,7 @@ mod video_proto;
 mod widgets;
 mod webplayer;
 mod update;
+mod update_download;
 mod update_key;
 mod update_ui;
 mod worker;
@@ -493,6 +495,7 @@ struct App {
     confirm_post: Option<(String, Option<String>)>,
     /// The Forward or custom reminder window.
     post_dlg: Option<forward::PostDlg>,
+    sched: scheduled::State,
     history: history::HistoryState,
     /// A post that was sent as burn-on-read but came back as a normal one: the banner above the box offers to delete it.
     unburned: Option<(String, String)>,
@@ -931,6 +934,7 @@ impl App {
             editing: Default::default(),
             confirm_post: None,
             post_dlg: None,
+            sched: Default::default(),
             history: Default::default(),
             unburned: None,
             burn_files: Default::default(),
@@ -1155,6 +1159,7 @@ impl App {
         (self.comp_remote, self.comp_sent, self.comp_due) = (None, None, None);
         self.announce = Default::default();
         self.caps = Default::default();
+        self.sched = Default::default();
         (self.send.opts, self.send.kept, self.send.in_flight, self.send.unsent) = Default::default(); // (`next_id` goes on counting)
         self.burn = Default::default();
         (self.unburned, self.burn_files) = Default::default();

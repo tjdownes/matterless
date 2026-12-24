@@ -34,6 +34,7 @@ rustls = "0.23.49"
 rustls-platform-verifier = "0.7.1"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
+sha2 = "0.11.3" # the downloaded update's checksum (src/update_download.rs); already in the tree through ed25519-dalek (MIT or Apache-2.0)
 # The webpki-roots feature only switches on tungstenite's rustls support; the roots themselves are NOT used: every WebSocket goes through
 # `client_tls_with_config` with the OS verifier (see ws_connect). Do not call `tungstenite::connect` / `client_tls`.
 tungstenite = { version = "0.30.0", features = ["rustls-tls-webpki-roots"] }

@@ -2,7 +2,7 @@
 // Copyright (C) 2026 TJ Downes
 
 //! The update check (spec 072, phase 2a): fetch the signed manifest, verify it, say whether a newer version exists. It CHECKS and
-//! NOTIFIES only: nothing is written to disk, nothing is installed, nothing is run. The rules (signature, parse, version, allow-lists)
+//! NOTIFIES only: nothing is written to disk, nothing is installed, nothing is run (downloading is `update_download`). The rules (signature, parse, version, allow-lists)
 //! are in the `update-core` crate, shared with `update-tool`; this file is the network, the schedule and the key guard.
 //!
 //! The request carries no identity: no cookies (ureq's cookie jar is not compiled in), no token, no server address, no account; the only
@@ -97,13 +97,13 @@ pub fn system() -> (&'static str, &'static str) {
 
 /// What one request ends in.
 #[derive(Debug, PartialEq)]
-enum Step {
-    Body(Vec<u8>),
+pub(crate) enum Step<T> {
+    Body(T),
     Redirect(String),
 }
 
 /// Follow `start` by hand: every address (the first one and each redirect) must pass `redirect_ok`, at most `MAX_HOPS` redirects.
-fn follow(start: &str, mut get: impl FnMut(&str) -> Result<Step, String>) -> Result<Vec<u8>, String> {
+pub(crate) fn follow<T>(start: &str, mut get: impl FnMut(&str) -> Result<Step<T>, String>) -> Result<T, String> {
     let mut url = start.to_string();
     for _ in 0..=MAX_HOPS {
         if !redirect_ok(&url) {
@@ -117,10 +117,10 @@ fn follow(start: &str, mut get: impl FnMut(&str) -> Result<Step, String>) -> Res
     Err("the update server redirected too many times".into())
 }
 
-fn agent() -> ureq::Agent {
+pub(crate) fn agent(timeout: Duration) -> ureq::Agent {
     let tls = ureq::tls::TlsConfig::builder().root_certs(ureq::tls::RootCerts::PlatformVerifier).build();
     let config = ureq::Agent::config_builder()
-        .timeout_global(Some(TIMEOUT))
+        .timeout_global(Some(timeout))
         .max_redirects(0)
         .max_redirects_will_error(false)
         .http_status_as_error(false)
@@ -131,8 +131,9 @@ fn agent() -> ureq::Agent {
     ureq::Agent::new_with_config(config)
 }
 
-fn request(agent: &ureq::Agent, url: &str, max: usize) -> Result<Step, String> {
-    let mut r = agent.get(url).call().map_err(|e| crate::clean_to(&e.to_string(), crate::api::ERR_MAX))?;
+/// One GET without following redirects.
+pub(crate) fn open(agent: &ureq::Agent, url: &str) -> Result<Step<ureq::Body>, String> {
+    let r = agent.get(url).call().map_err(|e| crate::clean_to(&e.to_string(), crate::api::ERR_MAX))?;
     let status = r.status();
     if status.is_redirection() {
         let to = r.headers().get("location").and_then(|v| v.to_str().ok()).ok_or("the update server redirected without saying where")?;
@@ -141,12 +142,13 @@ fn request(agent: &ureq::Agent, url: &str, max: usize) -> Result<Step, String> {
     if !status.is_success() {
         return Err(format!("the update server answered {status}"));
     }
-    r.body_mut().with_config().limit(max as u64).read_to_vec().map(Step::Body).map_err(|_| "the update information is too large or was cut off".into())
+    Ok(Step::Body(r.into_body()))
 }
 
 fn fetch(url: &str, max: usize) -> Result<Vec<u8>, String> {
-    let agent = agent();
-    follow(url, |u| request(&agent, u, max))
+    let agent = agent(TIMEOUT);
+    let mut body = follow(url, |u| open(&agent, u))?;
+    body.with_config().limit(max as u64).read_to_vec().map_err(|_| "the update information is too large or was cut off".into())
 }
 
 /// The whole check, for the pool: manifest, signature, then `update_core::evaluate` (which verifies before it parses). `Ok(None)`: up to date.
@@ -249,7 +251,7 @@ mod tests {
         let (r, seen) = chain(vec![cdn; 10]);
         assert!(r.is_err() && seen.len() == MAX_HOPS + 1);
         // an error from the request is passed on
-        assert_eq!(follow(MANIFEST_URL, |_| Err("down".into())), Err("down".into()));
+        assert_eq!(follow(MANIFEST_URL, |_| Err::<Step<Vec<u8>>, _>("down".into())), Err("down".into()));
     }
 
     #[test]
