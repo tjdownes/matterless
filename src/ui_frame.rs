@@ -20,6 +20,8 @@ pub(crate) struct FrameActs {
     pub open_pinned: bool,
     pub open_files: bool,
     pub open_details: bool,
+    /// The profile card of this person (the header of a direct message).
+    pub open_profile: Option<String>,
     pub open_saved: bool,
     pub open_threads: bool,
     pub open_mentions: bool,
