@@ -90,6 +90,8 @@ impl App {
     }
 
     pub(crate) fn on_resync(&mut self) {
+        self.drafts_stale();
+        self.missed.get_or_insert_with(|| (self.now, self.unread.clone()));
         self.threads_stale();
         self.sched.stale = true;
         self.cmd(Cmd::TeamsRefresh);
@@ -100,7 +102,7 @@ impl App {
             self.cmd(Cmd::Channels(t));
         }
         if let Some(ch) = self.current.clone() {
-            self.auto_read(&ch);
+            self.auto_read(&ch); // after `Channels`, so the member list still counts what arrived meanwhile
             self.cmd(Cmd::Posts(ch));
         }
         if let Some(th) = &self.thread {

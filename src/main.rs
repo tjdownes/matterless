@@ -76,6 +76,7 @@ mod teamdlg;
 mod text;
 mod linkguard;
 mod drafts;
+mod draftsync;
 mod threads;
 mod video;
 #[path = "video_proto.rs"]
@@ -375,6 +376,9 @@ enum PicState {
     Missing,
 }
 
+/// Unread and mention counts by channel id.
+type UnreadCounts = HashMap<String, (i64, i64)>;
+
 struct App {
     tx: Sender<Cmd>,
     rx: Receiver<Evt>,
@@ -470,6 +474,10 @@ struct App {
     link_ok: Option<String>,
     /// Unsent text that is kept between runs (see `drafts`).
     draft_store: store::Drafts,
+    /// What the server holds of my drafts (see `draftsync`).
+    dsync: draftsync::SyncState,
+    /// Unread counts when the connection came back (and when), to tell what arrived while it was down.
+    missed: Option<(f64, UnreadCounts)>,
     avatars: HashMap<String, PicState>,
     /// Team icons by team id: the `last_team_icon_update` each was asked for, and its picture. One entry per team (an old stamp is replaced).
     team_icons: HashMap<String, (i64, PicState)>,
@@ -923,6 +931,8 @@ impl App {
             link_ask: None,
             link_ok: None,
             draft_store: cfg.drafts,
+            dsync: Default::default(),
+            missed: None,
             avatars: HashMap::new(),
             team_icons: HashMap::new(),
             files: HashMap::new(),
@@ -1118,6 +1128,8 @@ impl App {
         self.switcher = None;
         self.drafts.clear();
         self.draft.clear();
+        self.dsync = Default::default(); // emptied boxes are not deletions
+        self.missed = None;
         self.pending.clear();
         for a in self.all_atts() {
             attach::forget(&a.path); // pasted pictures do not outlive the sign-in
@@ -1655,6 +1667,7 @@ impl App {
             }
         }
         self.unknown_channels.clear();
+        self.missed = None;
         self.close_notif_dialog_for(None); // its channel belongs to the team that is being left
         self.unread.clear(); // counted for the old team's channels; the new team's member list rebuilds it (other teams' counts are on the rail)
         self.drop_editor();

@@ -357,6 +357,7 @@ fn start_inner(c: Client, pat: bool, attempt: u64, sess: &mut Option<Session>, o
                 WsEvent::ChannelMember(u, t) => o2.send(Evt::ChannelsStale(u, t)),
                 WsEvent::Categories(t) => o2.send(Evt::CatsStale(t)),
                 WsEvent::Reconnected => o2.send(Evt::Resync),
+                WsEvent::Draft(deleted, d) => o2.send(Evt::DraftLive(deleted, d)),
                 WsEvent::AuthFailed => o2.send(Evt::SessionEnded),
                 WsEvent::Connected => o2.send(Evt::Retry(0)),
                 WsEvent::Retry(n) => o2.send(Evt::Retry(n)),
@@ -774,6 +775,19 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
             bg(c, out, fail!(id; |e| Evt::MuteResult { id, on, error: Some(e) }), move |c, out| {
                 let error = c.set_muted(&id, on).err().map(|e| e.to_string());
                 out.send(Evt::MuteResult { id, on, error });
+            });
+        }
+        Cmd::DraftsFetch(team) => {
+            bg(c, out, fail!(team; |e| Evt::DraftsFetched { team, result: Err(e) }), move |c, out| {
+                let result = c.drafts(&team).map_err(|e| e.to_string());
+                out.send(Evt::DraftsFetched { team, result });
+            });
+        }
+        Cmd::DraftSave { key, channel, root, draft } => {
+            let (k, sent) = (key.clone(), draft.clone());
+            bg(c, out, fail!(k, sent; |e| Evt::DraftSaved { key: k, sent, error: Some(e) }), move |c, out| {
+                let error = c.save_draft(&channel, &root, draft.as_ref()).err().map(|e| e.to_string());
+                out.send(Evt::DraftSaved { key, sent: draft, error });
             });
         }
         Cmd::NotifyProps { id, body, prev } => {

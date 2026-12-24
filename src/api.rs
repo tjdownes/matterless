@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 TJ Downes
 
+use crate::draftsync::{Remote, ServerDraft};
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex, PoisonError, atomic::{AtomicBool, Ordering}};
@@ -432,6 +433,8 @@ pub struct Client {
     agent: ureq::Agent,
     /// Answers of `roles_kept`, by path; lives and dies with the sign-in.
     kept: Arc<Mutex<HashMap<String, Value>>>,
+    /// The id of the live connection, sent with draft writes so that the server does not echo them back to me.
+    conn: Arc<Mutex<String>>,
 }
 
 /// Turn what the user typed into a base URL (`https://host[:port][/path]`), or say why it is unusable.
@@ -597,7 +600,7 @@ impl Client {
     /// Reuse a saved session token. Nothing is checked here: the first request (`me`) fails with 401 if it has expired.
     pub fn from_token(url: &str, token: &str) -> R<Self> {
         let base = normalize(url)?;
-        Ok(Self { agent: agent(&base), base, token: token.to_string(), kept: Default::default() })
+        Ok(Self { agent: agent(&base), base, token: token.to_string(), kept: Default::default(), conn: Default::default() })
     }
 
     pub fn logout(&self) -> R<()> {
@@ -621,7 +624,7 @@ impl Client {
             return Err(crate::clean_to(&format!("{}: {} ({})", resp.status(), v["message"].as_str().unwrap_or("login failed"), v["id"].as_str().unwrap_or("?")), ERR_MAX).into());
         }
         let token = resp.headers().get("Token").ok_or("no token in login response")?.to_str()?.to_string();
-        Ok(Self { base, token, agent, kept: Default::default() })
+        Ok(Self { base, token, agent, kept: Default::default(), conn: Default::default() })
     }
 
     /// An authorised GET with its own time limit; 429 and other refusals are errors (see `checked`).
@@ -1007,6 +1010,34 @@ impl Client {
     /// What the server offers: message priority, acknowledgements, persistent notifications and burn-on-read (all off when unreadable).
     pub fn caps(&self) -> crate::priority::Caps {
         self.get::<Value>("/config/client?format=old").map(|v| crate::priority::Caps::parse(&v)).unwrap_or_default()
+    }
+
+    /// My drafts in a team (and in direct and group messages). Entries that do not check out are left out.
+    pub fn drafts(&self, team: &str) -> R<Vec<ServerDraft>> {
+        let v: Value = self.get(&format!("/users/me/teams/{}/drafts", safe_id(team)?))?; // `null` when there are none
+        Ok(v.as_array().into_iter().flatten().take(crate::draftsync::MAX_LIST).filter_map(ServerDraft::parse).collect())
+    }
+
+    /// Write one draft, or (`None`) delete it.
+    pub fn save_draft(&self, channel: &str, root: &str, draft: Option<&Remote>) -> R<()> {
+        let (channel, conn) = (safe_id(channel)?, self.conn.lock().map(|c| c.clone()).unwrap_or_default());
+        let auth = format!("Bearer {}", self.token);
+        let r = match draft {
+            Some(d) => {
+                let mut body = json!({"channel_id": channel, "root_id": root, "message": d.text, "file_ids": d.files});
+                if d.prio.is_set() {
+                    let mut meta = json!({});
+                    crate::priority::SendOpts { prio: d.prio, ..Default::default() }.add_to(&mut meta);
+                    body["priority"] = meta["metadata"]["priority"].take();
+                }
+                self.agent.post(format!("{}/api/v4/drafts", self.base)).config().http_status_as_error(false).build().header("Authorization", auth).header("Connection-Id", conn).send_json(body)?
+            }
+            None => {
+                let thread = if root.is_empty() { String::new() } else { format!("/{}", safe_id(root)?) };
+                self.agent.delete(format!("{}/api/v4/users/me/channels/{channel}/drafts{thread}", self.base)).config().http_status_as_error(false).build().header("Authorization", auth).header("Connection-Id", conn).call()?
+            }
+        };
+        Self::explain(r).map(drop)
     }
 
     /// Acknowledge (or take back the acknowledgement of) a post.
@@ -1484,6 +1515,8 @@ pub enum WsEvent {
     AuthFailed,
     /// The connection is up and answering.
     Connected,
+    /// A draft was written (`false`) or deleted (`true`) on another device.
+    Draft(bool, Box<ServerDraft>),
     /// The connection failed, dropped or went silent; we will retry. The number of attempts in a row that failed so far (1 for a link
     /// that just dropped, then +1 for each reconnect that did not come up).
     Retry(u32),
@@ -1612,6 +1645,10 @@ pub fn typing_scope(channel: &str, root: &str) -> String {
 }
 
 fn post_change_event(v: &Value) -> Option<WsEvent> {
+    if matches!(v["event"].as_str(), Some("draft_created" | "draft_updated" | "draft_deleted")) {
+        let d = serde_json::from_str::<Value>(v["data"]["draft"].as_str()?).ok()?;
+        return ServerDraft::parse(&d).map(|d| WsEvent::Draft(v["event"] == "draft_deleted", Box::new(d)));
+    }
     if matches!(v["event"].as_str(), Some("channel_updated" | "channel_converted" | "channel_restored")) {
         return Some(WsEvent::ChannelChanged);
     }
@@ -1778,6 +1815,13 @@ fn ws_once(c: &Client, url: &str, stop: &AtomicBool, later: bool, link: &mut Lin
                         Refetch::Later => link.owed_refetch = true,
                         Refetch::No => {}
                     }
+                }
+                if v["event"] == "hello"
+                    && let Some(id) = v["data"]["connection_id"].as_str()
+                    && safe_id(id).is_ok()
+                    && let Ok(mut conn) = c.conn.lock()
+                {
+                    *conn = id.to_string();
                 }
                 if let Some(e) = post_change_event(&v) {
                     on(e);

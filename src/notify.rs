@@ -282,6 +282,24 @@ pub fn apply_mode(v: Verdict, mode: NotifyMode, post: &Incoming, channel: &Chann
     }
 }
 
+/// How many of the messages that arrived in a channel while I was offline are worth telling about, from its unread and mention counts
+/// `now` and `before`: the same levels as for a live message (a direct message counts as a mention on the server).
+pub fn missed(now: (i64, i64), before: (i64, i64), channel: &ChannelProps, prefs: &Prefs, mode: NotifyMode) -> i64 {
+    let level = match channel.desktop {
+        Level::Default if channel.muted() => Level::Nothing,
+        Level::Default if mode == NotifyMode::All => Level::All,
+        Level::Default => prefs.desktop,
+        l => l,
+    };
+    let n = match level {
+        _ if mode == NotifyMode::Nothing => 0,
+        Level::Nothing => 0,
+        Level::All => now.0.saturating_sub(before.0),
+        Level::Mention | Level::Default => now.1.saturating_sub(before.1),
+    };
+    n.max(0)
+}
+
 /// Whether the app may show a notification now: the verdict says yes, alerts are on, I am not looking at that channel, and Do Not Disturb is
 /// off (unread marks and badges follow the verdict and are not affected by it).
 pub fn should_show(v: Verdict, alerts: bool, channel_is_open: bool, window_focused: bool, dnd: bool) -> bool {
@@ -449,6 +467,19 @@ mod tests {
 
     fn prefs(props: &str) -> Prefs {
         Prefs::of(&me(props, "Timothy"))
+    }
+
+    #[test]
+    fn only_what_would_have_notified_counts_after_a_reconnect() {
+        let (chat, muted) = (ChannelProps::default(), ChannelProps { mark_mentions_only: true, ..Default::default() });
+        let p = Prefs::default();
+        let n = |props: &ChannelProps, mode| missed((10, 3), (4, 1), props, &p, mode);
+        assert_eq!(n(&chat, NotifyMode::Mentions), 2); // mentions (and direct messages) only
+        assert_eq!(n(&chat, NotifyMode::All), 6);
+        assert_eq!(n(&chat, NotifyMode::Nothing), 0);
+        assert_eq!(n(&muted, NotifyMode::All), 0);
+        assert_eq!(n(&ChannelProps { desktop: Level::Nothing, ..Default::default() }, NotifyMode::All), 0);
+        assert_eq!(missed((1, 0), (5, 2), &chat, &p, NotifyMode::Mentions), 0, "read elsewhere meanwhile");
     }
 
     #[test]

@@ -26,6 +26,9 @@ impl App {
                 Evt::ResumeFailed { url, error, expired, pat, unreachable } => self.on_resume_failed(url, error, expired, pat, unreachable),
                 Evt::SendFailed { channel, root, msg, error, send_id } => self.on_send_failed(channel, root, msg, error, send_id),
                 Evt::Resync => self.on_resync(),
+                Evt::DraftsFetched { team, result } => self.on_drafts_fetched(team, result),
+                Evt::DraftSaved { key, sent, error } => self.on_draft_saved(key, sent, error),
+                Evt::DraftLive(deleted, d) => self.on_draft_live(deleted, *d),
                 Evt::Retry(n) => self.ws_fails = n,
                 Evt::OpenChannel { user, channel } => self.on_open_channel(user, channel),
                 Evt::SessionEnded => self.on_session_ended(),
@@ -102,6 +105,7 @@ impl App {
             }
         }
         self.sync_drafts();
+        self.draft_sync_tick();
         self.sched_sync();
         self.flush_remembered(false);
         self.flush_prefs(false);

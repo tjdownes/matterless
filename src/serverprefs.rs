@@ -15,13 +15,14 @@ pub const KEYS_CHARS: usize = 200;
 /// Most preferences read from one answer (the list also holds every saved post and favorite).
 const SCAN_MAX: usize = 50_000;
 /// The preferences the app reads and writes: (category, name).
-const SYNCED: [(&str, &str); 9] = [
+const SYNCED: [(&str, &str); 10] = [
     ("display_settings", "military_time"),
     ("display_settings", "message_display"),
     ("display_settings", "link_previews"),
     ("display_settings", "collapse_previews"),
     ("advanced_settings", "send_on_ctrl_enter"),
     ("advanced_settings", "join_leave"),
+    ("advanced_settings", "sync_drafts"),
     ("sidebar_settings", "show_unread_section"),
     ("sidebar_settings", "limit_visible_dms_gms"),
     ("emoji", "emoji_skintone"),
@@ -47,6 +48,7 @@ pub fn render(s: &Settings, name: &str) -> Option<&'static str> {
             SendMode::CtrlEnterInCode => "code_block_ctrl_enter",
         },
         "join_leave" => b(!s.hide_join_leave),
+        "sync_drafts" => b(!s.local_drafts_only),
         "show_unread_section" => b(!s.ungroup_unreads),
         "limit_visible_dms_gms" => match s.dm_shown() {
             10 => "10",
@@ -84,6 +86,7 @@ pub fn apply(s: &mut Settings, cat: &str, name: &str, value: &str) -> bool {
         ("send_on_ctrl_enter", "true", _) => s.send_mode = SendMode::CtrlEnter,
         ("send_on_ctrl_enter", "code_block_ctrl_enter", _) => s.send_mode = SendMode::CtrlEnterInCode,
         ("join_leave", _, Some(f)) => s.hide_join_leave = !f,
+        ("sync_drafts", _, Some(f)) => s.local_drafts_only = !f,
         ("show_unread_section", _, Some(f)) => s.ungroup_unreads = !f,
         ("limit_visible_dms_gms", "10" | "15" | "20" | "40", _) => s.dm_limit = value.parse().unwrap_or(20),
         ("emoji_skintone", _, _) => match SKIN_TONES.iter().position(|t| *t == value) {
@@ -104,6 +107,7 @@ fn restore(s: &mut Settings, prev: &Settings, name: &str) {
         "collapse_previews" => s.hide_inline_images = prev.hide_inline_images,
         "send_on_ctrl_enter" => s.send_mode = prev.send_mode,
         "join_leave" => s.hide_join_leave = prev.hide_join_leave,
+        "sync_drafts" => s.local_drafts_only = prev.local_drafts_only,
         "show_unread_section" => s.ungroup_unreads = prev.ungroup_unreads,
         "limit_visible_dms_gms" => s.dm_limit = prev.dm_limit,
         "emoji_skintone" => s.skin_tone = prev.skin_tone,
@@ -256,6 +260,7 @@ impl App {
     pub fn on_prefs(&mut self, r: Result<Vec<Value>, String>) {
         // a failure is not worth a message: the app keeps what it has, and the next sign-in asks again
         if let Ok(list) = r {
+            (self.dsync.prefs_known, self.dsync.dirty) = (true, true);
             let lost = self.rows.adopt(closed_conversations(&list));
             self.note_lost(lost);
             let skip = inflight(&self.sp);
