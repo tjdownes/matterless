@@ -244,9 +244,17 @@ impl Style {
             text = text.code();
         }
 
+        // matterless: heavier, not only brighter, where the font has a weight axis (strong and headings 1 to 4)
+        if self.strong || self.heading.is_some_and(|level| level < 4) {
+            text = text.variation("wght", 700.0);
+        }
+
         text
     }
 }
+
+/// matterless: the app's last word on how a link's text looks, by where it goes (mentions that notify the reader are highlighted).
+pub static LINK_STYLE: std::sync::OnceLock<fn(&str, RichText) -> RichText> = std::sync::OnceLock::new();
 
 #[derive(Default)]
 pub struct Link {
@@ -330,6 +338,10 @@ impl Link {
 
         let mut layout_job = LayoutJob::default();
         for t in text {
+            let t = match LINK_STYLE.get() {
+                Some(style) => style(&destination, t),
+                None => t,
+            };
             t.append_to(
                 &mut layout_job,
                 ui.style(),

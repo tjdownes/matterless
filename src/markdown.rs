@@ -27,6 +27,14 @@ pub struct Known {
 /// `filter_open_url` would drop it anyway.
 pub const MENTION_SCHEME: &str = "ml-user:";
 
+/// The same for a mention that notifies me (my name, `@channel`, `@all`, `@here`): it is highlighted (`mention_style`).
+pub const MENTION_ME_SCHEME: &str = "ml-me:";
+
+/// How the viewer draws a link's text (`egui_commonmark_backend::misc::LINK_STYLE`).
+pub fn mention_style(destination: &str, text: eframe::egui::RichText) -> eframe::egui::RichText {
+    if destination.starts_with(MENTION_ME_SCHEME) { text.background_color(crate::settings::pal().warn_bg) } else { text }
+}
+
 /// Link target of a `#hashtag`: a click searches for it (see `take_tags`).
 pub const TAG_SCHEME: &str = "ml-tag:";
 
@@ -373,7 +381,7 @@ fn escaped(s: &str) -> String {
 }
 
 /// Rewrite `@user` (a user I know, or `@channel` `@all` `@here`) and `~channel` (one I am in) as links, so they are drawn highlighted.
-/// A mention of me is bold. Only text is touched: code, links, images, HTML and reference definitions are left exactly as they are
+/// A mention of me is bold, and it and `@channel` `@all` `@here` are highlighted. Only text is touched: code, links, images, HTML and reference definitions are left exactly as they are
 /// (found with the parser, as for emoji). A click on a user opens their card and on a channel opens it (see `take_mentions`, `permalink`).
 fn styled_names(text: &str, k: &Known) -> String {
     if !text.contains('#') && (!text.contains(['@', '~']) || (k.users.is_empty() && k.channels.is_empty())) {
@@ -465,9 +473,10 @@ fn name_link(text: &str, i: usize, marker: char, k: &Known) -> Option<(usize, St
             let lower = if name.len() <= 64 { name.to_ascii_lowercase() } else { String::new() }; // 64: the longest username; lowercasing every trim was quadratic
             if matches!(lower.as_str(), "channel" | "all" | "here") || k.users.contains(&lower) {
                 let strong = lower == k.me;
+                let scheme = if strong || matches!(lower.as_str(), "channel" | "all" | "here") { MENTION_ME_SCHEME } else { MENTION_SCHEME };
                 let shown = escaped(&format!("@{name}"));
                 let shown = if strong { format!("**{shown}**") } else { shown };
-                return Some((name.len() + 1, format!("[{shown}]({MENTION_SCHEME}{lower})")));
+                return Some((name.len() + 1, format!("[{shown}]({scheme}{lower})")));
             }
             // "@tj." ends a sentence and "@tj-" is not a name either: try without the trailing punctuation
             match name.strip_suffix(['.', '-', '_']) {
@@ -575,6 +584,7 @@ fn shows_login(shown: &str) -> bool {
 /// Take every request to open an `@user` link out of the frame's output and return the usernames (one click, one name).
 pub fn take_mentions(ctx: &eframe::egui::Context) -> Vec<String> {
     let mut found = take_scheme(ctx, MENTION_SCHEME);
+    found.extend(take_scheme(ctx, MENTION_ME_SCHEME));
     found.truncate(1);
     found
 }
@@ -965,12 +975,12 @@ mod tests {
     fn known_names_become_links_and_mine_is_bold() {
         assert_eq!(styled("hi @bob"), "hi [@bob](ml-user:bob)");
         assert_eq!(styled("hi @BOB!"), "hi [@BOB](ml-user:bob)!");
-        assert_eq!(styled("@tj look"), "[**@tj**](ml-user:tj) look");
-        assert_eq!(styled("ping @here and @channel, @all"), "ping [@here](ml-user:here) and [@channel](ml-user:channel), [@all](ml-user:all)");
+        assert_eq!(styled("@tj look"), "[**@tj**](ml-me:tj) look");
+        assert_eq!(styled("ping @here and @channel, @all"), "ping [@here](ml-me:here) and [@channel](ml-me:channel), [@all](ml-me:all)");
         assert_eq!(styled("(@ann_lee)"), "([@ann\\_lee](ml-user:ann_lee))");
         assert_eq!(styled("thanks @bob."), "thanks [@bob](ml-user:bob).");
         assert_eq!(styled("**@bob**"), "**[@bob](ml-user:bob)**");
-        assert_eq!(styled("@tj.smith and @tj"), "[@tj.smith](ml-user:tj.smith) and [**@tj**](ml-user:tj)");
+        assert_eq!(styled("@tj.smith and @tj"), "[@tj.smith](ml-user:tj.smith) and [**@tj**](ml-me:tj)");
     }
 
     #[test]
@@ -978,7 +988,7 @@ mod tests {
         for t in ["@nobody here", "mail me at bob@bob.example", "https://medium.com/@bob", "a@bob", "@tjohnson", "@tj.", "x~town-square", "@@bob", "5 @ 3"] {
             let out = styled(t);
             if t == "@tj." {
-                assert_eq!(out, "[**@tj**](ml-user:tj).");
+                assert_eq!(out, "[**@tj**](ml-me:tj).");
             } else {
                 assert_eq!(out, t, "{t:?}");
             }
@@ -1152,5 +1162,7 @@ mod tests {
         assert_eq!(ctx.output(|o| o.commands.len()), 2);
         open("ml-user:bob");
         assert_eq!(take_mentions(&ctx), vec!["bob".to_string()]);
+        open("ml-me:tj");
+        assert_eq!(take_mentions(&ctx), vec!["tj".to_string()]);
     }
 }

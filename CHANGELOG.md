@@ -4,6 +4,7 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+- **Real bold, and mentions that stand out (bead mtl-8gj)**: **bold** text and headings in messages are heavier, not only brighter (the bundled Inter font has a weight axis). Mentions that notify you (your name, `@channel`, `@all`, `@here`) are highlighted.
 - **Images written in messages load on a click (bead mtl-dix)**: a **Load image** button under the message for each Markdown image (up to 5), through the server's image proxy (`GET /api/v4/image`). Nothing is fetched before the click, also not on a server without a proxy (there the click loads from the site and says so).
 - **Code blocks show their language and colour more of them (bead mtl-5o6)**: comments, strings and keywords are now coloured for Go, Java, C#, Kotlin, Swift, Scala, Dart, Groovy, PHP, Ruby, Lua, PowerShell, Dockerfile, HCL/Terraform, CSS, HTML/XML and diffs, on top of what was there. No highlighting library; about 0.1 MB.
 - **Save as… (bead mtl-5tq)**: choose where an attachment is saved with the system's save dialog, from the message, the larger view or the Files window.

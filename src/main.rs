@@ -185,6 +185,7 @@ fn theme(ctx: &egui::Context) {
     ctx.set_fonts(font_definitions());
     ctx.add_texture_loader(std::sync::Arc::new(custom_emoji::Loader)); // server emoji in message text
     let _ = egui_commonmark_backend::misc::HIGHLIGHT.set(highlight::job); // (only the first call counts)
+    let _ = egui_commonmark_backend::misc::LINK_STYLE.set(markdown::mention_style);
     ctx.options_mut(|o| o.zoom_with_keyboard = false); // Settings > Text size is the zoom
     set_visuals(ctx, settings::Theme::default());
     ctx.all_styles_mut(|s| s.url_in_tooltip = true); // hovering a link shows where it really goes
@@ -3676,6 +3677,35 @@ mod tests {
             let (l, r) = (rects[0].left() - side, side + 260.0 - rects[icons::TOPS.len() - 1].right());
             assert!((l - r).abs() <= 1.0, "the icon group is not centred in the sidebar: left margin {l}, right margin {r}");
         }
+    }
+
+    /// Bold is a real weight (the font is variable), and a mention of me is highlighted, in what the viewer paints.
+    #[test]
+    fn bold_is_heavier_and_my_mention_is_highlighted() {
+        let ctx = egui::Context::default();
+        theme(&ctx);
+        let mut md = egui_commonmark::CommonMarkCache::default();
+        let mut widths = (0.0, 0.0);
+        let mut painted = vec![];
+        for _ in 0..2 {
+            painted.clear();
+            let mut out = ctx.run_ui(Default::default(), |ui| {
+                let width = |ui: &egui::Ui, w: f32| egui::WidgetText::from(RichText::new("Heavier words").variation("wght", w)).into_galley(ui, None, f32::INFINITY, egui::TextStyle::Body).size().x;
+                widths = (width(ui, 400.0), width(ui, 700.0));
+                egui_commonmark::CommonMarkViewer::new().show(ui, &mut md, "plain **bold** [@tj](ml-me:tj) [@bob](ml-user:bob)");
+            });
+            for s in &out.shapes {
+                if let egui::Shape::Text(t) = &s.shape {
+                    let job = &t.galley.job;
+                    painted.extend(job.sections.iter().map(|x| (job.text[x.byte_range.start.0..x.byte_range.end.0].to_string(), x.format.coords.as_ref().len(), x.format.background)));
+                }
+            }
+            out.textures_delta.clear();
+        }
+        assert!(widths.1 > widths.0, "the weight axis changes nothing: {widths:?}");
+        let of = |t: &str| painted.iter().find(|p| p.0.trim() == t).unwrap_or_else(|| panic!("{t} not painted: {painted:?}"));
+        assert!(of("bold").1 == 1 && of("plain").1 == 0);
+        assert!(of("@tj").2 == settings::pal().warn_bg && of("@bob").2 == egui::Color32::TRANSPARENT);
     }
 
     /// An image in a message's text is offered, and nothing is asked for until the click.
