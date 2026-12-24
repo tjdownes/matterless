@@ -534,6 +534,8 @@ struct App {
     details_seq: u64,
     /// Channel events owe a refetch of the list; at most one per second (`chan_refetch_tick`).
     chan_owed: bool,
+    /// A changed "collapsed reply threads" choice, waiting until no window or editor would be closed by applying it.
+    crt_owed: Option<bool>,
     /// Ids of the last channel list the server gave for this team (what `gone` is measured against).
     server_chans: HashSet<String>,
     /// Group messages turned into channels in this session, see `on_channels`.
@@ -984,6 +986,7 @@ impl App {
             details: None,
             details_seq: 0,
             chan_owed: false,
+            crt_owed: None,
             server_chans: HashSet::new(),
             converting: Default::default(),
             chan_fetched_at: -1000.0,
@@ -2318,6 +2321,7 @@ impl App {
             return;
         }
         self.last_notified.insert(p.channel_id.clone(), self.now);
+        self.threads_told(&p.root_id, v.mention);
         let who = match self.names.get(&p.user_id) {
             Some(n) => n.clone(),
             None => {

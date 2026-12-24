@@ -432,7 +432,7 @@ fn create_ui(ui: &egui::Ui, d: &mut Create) -> Out1 {
                 slug.make_ascii_lowercase();
                 *touched = !slug.is_empty();
             }
-            enter |= r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            enter |= kit::entered_keep(ui, &r);
             go |= enter && ready;
             kit::switch_row(ui, "Public team", "Anyone with an account on this server can find and join it. Off: only people you invite can join.", open);
             if !err_msg.is_empty() {

@@ -111,8 +111,7 @@ impl App {
     }
 
     /// The same for the threads I follow, from the first list after the reconnect (the open team only).
-    /// shortcut: a second notification beside the channel one, and a reply that arrives live before that list is counted in both;
-    /// only the first page of threads is compared.
+    /// shortcut: a second notification beside the channel one; only the first page of threads is compared.
     pub(crate) fn notify_missed_threads(&mut self, then: &crate::threads::Snapshot, rows: &[crate::threads::Row]) {
         if !self.alerts || self.dnd_now() {
             return;

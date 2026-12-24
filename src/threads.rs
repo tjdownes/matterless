@@ -147,6 +147,12 @@ impl Snapshot {
         Snapshot { seq, newest: rows.iter().map(|r| r.last_reply_at).max().unwrap_or(0), rows: rows.iter().map(|r| (r.id.clone(), (r.unread, r.mentions))).collect() }
     }
 
+    /// A live reply I was notified of: it is not news any more.
+    fn told(&mut self, root: &str, mention: bool) {
+        let e = self.rows.entry(root.to_string()).or_default();
+        *e = (e.0 + 1, e.1 + i64::from(mention));
+    }
+
     /// What `r` had then; `None`: it cannot have changed since.
     pub(crate) fn before(&self, r: &Row) -> Option<(i64, i64)> {
         self.rows.get(&r.id).copied().or_else(|| (r.last_reply_at > self.newest).then_some((0, 0)))
@@ -266,6 +272,7 @@ impl App {
 
     /// Once per frame: read the list again after live events, not more than every few seconds.
     pub fn threads_tick(&mut self) {
+        self.crt_apply();
         if let Some((_, root, at)) = self.threads.due_read.clone() {
             if self.threads.last_read.as_ref().is_none_or(|(_, _, sent)| self.now - sent >= READ_EVERY) {
                 self.send_read(root, at);
@@ -284,12 +291,19 @@ impl App {
         }
     }
 
-    /// I switched "collapsed reply threads" (here or elsewhere) where the server leaves it to me: the open team is read again, with the
-    /// other kind of counts and posts.
+    /// I switched "collapsed reply threads" (here or elsewhere) where the server leaves it to me. Applied by `crt_apply`.
     pub(crate) fn crt_changed(&mut self, on: bool) {
-        if self.caps.crt == on {
-            return;
+        self.crt_owed = (self.caps.crt != on).then_some(on);
+        self.crt_apply();
+    }
+
+    /// Read the open team again with the other kind of counts and posts, once no window or message editor with typed text would be
+    /// closed by it.
+    fn crt_apply(&mut self) {
+        if self.any_modal() || self.editing.borrow().is_some() {
+            return; // asked again every frame
         }
+        let Some(on) = self.crt_owed.take() else { return };
         self.caps.crt = on;
         self.cmd(Cmd::SetCrt(on));
         if !self.teams.is_empty() {
@@ -297,10 +311,17 @@ impl App {
         }
     }
 
+    pub(crate) fn threads_told(&mut self, root: &str, mention: bool) {
+        if let Some(m) = self.threads.missed.as_mut().filter(|_| !root.is_empty()) {
+            m.told(root, mention);
+        }
+    }
+
     /// The connection was down: remember the list, to sum up what the next one adds.
     pub(crate) fn threads_snapshot(&mut self) {
         let t = &mut self.threads;
-        if self.caps.crt && t.loaded && !t.disabled && t.missed.is_none() {
+        // (a list that failed to load says nothing about what was unread)
+        if self.caps.crt && t.loaded && (t.error.is_none() || !t.rows.is_empty()) && !t.disabled && t.missed.is_none() {
             t.missed = Some(Snapshot::of(t.seq, &t.rows));
         }
     }
@@ -326,9 +347,10 @@ impl App {
         if self.team_id() != Some(team.as_str()) || self.threads.seq != seq {
             return; // another team, or an older request than the last one
         }
-        if let Ok(page) = &result
-            && before.is_empty()
+        // the first list asked for after the reconnect settles it: if that fails there is no summary, not a late one
+        if before.is_empty()
             && let Some(m) = self.threads.missed.take_if(|m| seq > m.seq)
+            && let Ok(page) = &result
         {
             self.notify_missed_threads(&m, &page.rows);
         }
@@ -921,6 +943,9 @@ mod tests {
         assert_eq!(then.before(&row("a", 30)), Some((2, 1)));
         assert_eq!(then.before(&row("new", 20)), Some((0, 0)));
         assert_eq!(then.before(&row("older", 5)), None, "a thread from below the first page is not news");
+        let mut then = then;
+        then.told("a", true);
+        assert_eq!(then.before(&row("a", 30)), Some((3, 2)), "a reply notified live is not counted again");
     }
 
     #[test]
@@ -938,8 +963,32 @@ mod tests {
         assert!(app.caps.crt && matches!(sent.first(), Some(Cmd::SetCrt(true))) && sent.iter().any(|c| matches!(c, Cmd::Channels(_))));
         app.on_prefs_live(pref("on"), false);
         assert_eq!(rx.try_iter().count(), 0, "unchanged");
+        app.search = Some(PostSearch::default());
         app.on_prefs_live(pref("on"), true);
+        assert!(app.caps.crt && rx.try_iter().count() == 0, "a window with typed text stays");
+        app.search = None;
+        app.threads_tick();
         assert!(!app.caps.crt, "removed: the server's default");
+    }
+
+    #[test]
+    fn the_offline_snapshot_needs_a_good_list_and_one_try() {
+        let mut app = App::new(egui::Context::default(), Default::default(), Some(demo::Run::for_scene("main")));
+        app.teams = demo::teams();
+        app.caps.crt = true;
+        let team = app.team_id().unwrap().to_string();
+        let answer = |app: &mut App, r| app.on_threads_list(team.clone(), app.threads.seq, String::new(), r);
+        app.fetch_threads(String::new());
+        answer(&mut app, Err("500 x".into()));
+        app.threads_snapshot();
+        assert!(app.threads.missed.is_none(), "a failed load is not a list");
+        app.fetch_threads(String::new());
+        answer(&mut app, Ok(Page::default()));
+        app.threads_snapshot();
+        assert!(app.threads.missed.is_some());
+        app.fetch_threads(String::new());
+        answer(&mut app, Err("500 x".into()));
+        assert!(app.threads.missed.is_none(), "no late summary");
     }
 
     #[test]

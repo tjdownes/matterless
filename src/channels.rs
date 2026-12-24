@@ -908,7 +908,7 @@ impl App {
                             let preview = url_preview(&server, &team_name, &d.url);
                             if d.url_edit {
                                 let r = crate::kit::Field::new("Web name", &mut d.url).max(64).help(&preview).error(&url_err).show(ui);
-                                enter |= r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                                enter |= crate::kit::entered_keep(ui, &r);
                                 if r.changed() {
                                     d.url.make_ascii_lowercase();
                                     d.url_edited = !d.url.is_empty(); // emptied: it follows the name again
@@ -1434,6 +1434,15 @@ mod tests {
             let key = |pressed| egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed, repeat: false, modifiers: Default::default() };
             send(&mut app, &ctx, vec![key(true), key(false)]);
             assert!(rx.try_iter().any(|c| matches!(c, Cmd::CreateChannel { .. })), "web name box: {web_name}");
+            if web_name {
+                // Enter that cannot create yet leaves the keyboard where it was
+                app.chans.as_mut().unwrap().busy = false;
+                app.chans.as_mut().unwrap().name.clear();
+                let before = ctx.memory(|m| m.focused());
+                send(&mut app, &ctx, vec![key(true), key(false)]);
+                send(&mut app, &ctx, vec![]);
+                assert!(before.is_some() && ctx.memory(|m| m.focused()) == before);
+            }
         }
     }
 
