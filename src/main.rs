@@ -1683,6 +1683,7 @@ impl App {
     /// Drop everything that belongs to the open team (before another team opens, or when none is left). Unsent text and attachments of the
     /// open channel are kept per channel, like on a channel switch.
     fn drop_team_view(&mut self) {
+        self.drafts_stale(); // back in this team, its list is read again and every draft looked at
         self.comp = None;
         self.preview = [false; 2];
         (self.comp_remote, self.comp_sent, self.comp_due) = (None, None, None);

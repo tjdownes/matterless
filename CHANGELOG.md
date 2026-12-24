@@ -4,7 +4,7 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
-- **Faster with many drafts (performance audit 5; beads mtl-vgrx, mtl-q9u2, mtl-xvkp)**: typing no longer slows down as synced drafts pile up; drafts waiting to be sent go a few at a time instead of all at once (some could be refused and not tried again); the app holds at most 4 MiB of draft text from the server, the rest stays there untouched; and the Threads window only draws the rows in view.
+- **Faster with many drafts (performance audit 5; beads mtl-vgrx, mtl-q9u2, mtl-xvkp)**: typing no longer slows down as synced drafts pile up; drafts waiting to be sent go a few at a time instead of all at once (some could be refused and not tried again); the app holds at most 4 MiB of draft text from the server, the rest stays there untouched; the Threads window opens frames faster with many channels; and Tab now scrolls long lists to the focused row.
 - **Save as… (bead mtl-5tq)**: choose where an attachment is saved with the system's save dialog, from the message, the larger view or the Files window.
 - **Fixed: muting a sidebar category did not dim its channels** until the next reload. Channel mute changes made by the server or another device now show at once.
 - **Focus returns after a window closes (bead mtl-x2n)**: the keyboard goes back to the message or reply box you were in.

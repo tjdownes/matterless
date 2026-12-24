@@ -125,6 +125,11 @@ pub struct SyncState {
     all: bool,
 }
 
+/// Seconds until a waiting draft can be written: one whose pause is over counts only while there is room for it.
+fn next_wake(since: impl Iterator<Item = f64>, now: f64, room: bool) -> Option<f64> {
+    since.map(|s| (s + DEBOUNCE - now).max(0.0)).filter(|left| *left > 0.0 || room).reduce(f64::min)
+}
+
 /// My text and theirs, both changed: the longer one if it holds the other, else both (mine first).
 fn merge(mine: &str, theirs: &str) -> String {
     if mine.contains(theirs) {
@@ -171,8 +176,16 @@ impl App {
         }
     }
 
-    fn draft_bytes(&self) -> usize {
-        self.drafts.values().chain(self.thread_drafts.values()).chain(self.thread.as_ref().map(|t| &t.draft)).chain([&self.draft]).map(String::len).sum()
+    /// Whether putting `new` in the box holding `mine` would take the draft text past `MAX_TOTAL`. Then the server's copy stays there and
+    /// nothing is written over it.
+    fn over_total(&mut self, key: &str, mine: &str, new: &str) -> bool {
+        let held = || self.drafts.values().chain(self.thread_drafts.values()).chain(self.thread.as_ref().map(|t| &t.draft)).chain([&self.draft]).map(String::len).sum::<usize>();
+        let over = new.len() > mine.len() && held() + new.len() - mine.len() > MAX_TOTAL;
+        if over {
+            self.dsync.foreign.insert(key.to_string());
+            self.status = "Too much draft text: some drafts from your other devices are not shown here.".into();
+        }
+        over
     }
 
     pub(crate) fn key_channel(&self, key: &str) -> Option<String> {
@@ -227,11 +240,6 @@ impl App {
             return;
         }
         self.dsync.foreign.remove(&key);
-        if theirs.copy.text.len() > mine.len() && self.draft_bytes() + theirs.copy.text.len() - mine.len() > MAX_TOTAL {
-            self.dsync.foreign.insert(key); // it stays on the server, and nothing is written over it
-            self.status = "Too much draft text: some drafts from your other devices are not shown here.".into();
-            return;
-        }
         if !theirs.root.is_empty() {
             self.dsync.threads.insert(theirs.root.clone(), theirs.channel.clone());
         }
@@ -240,9 +248,15 @@ impl App {
         let server_unchanged = base.as_ref().is_some_and(|b| b.text == hash(&c.text));
         if c.text != mine {
             if unchanged {
+                if self.over_total(&key, &mine, &c.text) {
+                    return;
+                }
                 self.set_box(&key, c.text.clone());
             } else if !server_unchanged {
                 let both = merge(&mine, &c.text);
+                if self.over_total(&key, &mine, &both) {
+                    return;
+                }
                 if both != mine && !mine.is_empty() {
                     self.status = "A draft was also changed on another device: both texts are in the message box.".into();
                 }
@@ -417,9 +431,8 @@ impl App {
         }
         // wake when the next pause ends; with no room left, an answer wakes us
         let room = self.dsync.busy.len() < MAX_WRITES;
-        let next = self.dsync.waiting.values().map(|(_, since)| since + DEBOUNCE - now).filter(|left| *left > 0.0 || room).fold(f64::INFINITY, f64::min);
-        if next.is_finite() {
-            self.ctx.request_repaint_after(std::time::Duration::from_secs_f64(next.max(0.0)));
+        if let Some(wait) = next_wake(self.dsync.waiting.values().map(|(_, since)| *since), now, room) {
+            self.ctx.request_repaint_after(std::time::Duration::from_secs_f64(wait));
         }
     }
 
@@ -833,6 +846,44 @@ mod tests {
         step(&mut app, 0.0);
         step(&mut app, 3.0);
         assert!(writes(&rx).iter().all(|(k, _)| *k != theirs("x").key()), "never written over");
+    }
+
+    #[test]
+    fn the_total_cap_holds_nothing_that_would_not_grow_a_box() {
+        let (mut app, rx) = synced_hello();
+        app.drafts.insert("other".into(), "x".repeat(MAX_TOTAL));
+        app.on_draft_live(false, theirs("hello")); // my own words coming back
+        app.draft = "hello, more".into();
+        app.on_draft_live(false, theirs("hello"));
+        app.draft.clear();
+        step(&mut app, 0.0);
+        assert!(writes(&rx).contains(&(format!("c:{C}"), None)), "sent: the server draft goes");
+    }
+
+    #[test]
+    fn a_draft_left_waiting_is_sent_after_a_team_switch_and_back() {
+        let (mut app, rx) = app();
+        app.draft = "unsent".into();
+        step(&mut app, 0.0);
+        let channels = (*app.channels).clone();
+        app.drop_team_view();
+        app.channels.clear(); // the other team's list
+        step(&mut app, 0.5);
+        *app.channels = channels;
+        step(&mut app, 0.5);
+        assert!(matches!(rx.try_iter().last(), Some(Cmd::DraftsFetch(_))));
+        fetched(&mut app, vec![]);
+        step(&mut app, 0.0);
+        step(&mut app, 3.0);
+        assert_eq!(writes(&rx), [(format!("c:{C}"), Some("unsent".into()))]);
+    }
+
+    #[test]
+    fn a_queued_delete_does_not_stop_the_wake_up() {
+        let at = |s: &[f64], room| next_wake(s.iter().copied(), 10.0, room);
+        assert_eq!(at(&[f64::NEG_INFINITY, 9.0], true), Some(0.0));
+        assert_eq!(at(&[f64::NEG_INFINITY, 9.0], false), Some(DEBOUNCE - 1.0));
+        assert_eq!((at(&[f64::NEG_INFINITY], false), at(&[], true)), (None, None));
     }
 
     #[test]

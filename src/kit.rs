@@ -384,6 +384,9 @@ pub fn list_row(ui: &mut egui::Ui, label: &str, height: f32, selected: bool, add
     let p = pal();
     let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click());
     r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, selected, label));
+    if r.gained_focus() {
+        r.scroll_to_me(None); // Tab into a row out of view brings it into view
+    }
     if ui.is_rect_visible(rect) {
         let fill = if selected { p.accent.gamma_multiply(0.18) } else if ui.rect_contains_pointer(rect) { p.strong.gamma_multiply(0.07) } else { Color32::TRANSPARENT };
         ui.painter().rect_filled(rect, RADIUS, fill);

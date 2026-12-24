@@ -15,8 +15,6 @@ const REFRESH_EVERY: f64 = 3.0;
 const READ_EVERY: f64 = 2.0;
 /// Most follow states remembered.
 const FOLLOW_MAX: usize = 1000;
-/// The height of a row in the Threads window.
-const ROW_H: f32 = 56.0;
 
 /// One followed thread, prepared once when the answer arrives (all text is already cleaned).
 #[derive(Clone, Debug, PartialEq)]
@@ -526,20 +524,19 @@ impl App {
                     crate::kit::empty_state(ui, crate::icons::Icon::Threads, none);
                 } else {
                     crate::kit::scroll_top(egui::ScrollArea::vertical().max_height(crate::kit::list_height(ui, if t.error.is_some() { crate::kit::BANNER_H } else { 0.0 }).min(area.y)).auto_shrink([false, true]), first).show(ui, |ui| {
+                        // one pass over the channel list for all rows, not a search per row. (Every row is drawn: skipping the ones out of
+                        // view broke Tab and hid them from screen readers; `ROWS_MAX` bounds the cost.)
+                        let wanted: HashSet<&str> = t.rows.iter().map(|r| r.channel.as_str()).collect();
+                        let chans: HashMap<&str, _> = self.channels.iter().filter(|c| wanted.contains(c.id.as_str())).map(|c| (c.id.as_str(), c)).collect();
                         for r in &t.rows {
-                            let on = sel.as_ref() == Some(&r.id);
-                            // a row far out of view only takes its space (one row of margin, so Tab can reach the next one)
-                            let slot = egui::Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), ROW_H));
-                            if !on && !ui.is_rect_visible(slot.expand2(vec2(0.0, ROW_H))) {
-                                ui.allocate_exact_size(slot.size(), egui::Sense::hover());
-                                continue;
-                            }
                             let who = self.names.get(&r.author).map_or_else(|| "…".to_string(), |n| clean_name(n));
-                            let chan = self.channels.iter().find(|c| c.id == r.channel).map_or_else(|| "another channel".to_string(), |c| clean_name(&self.label(c)));
+                            let chan = chans.get(r.channel.as_str()).map_or_else(|| "another channel".to_string(), |c| clean_name(&self.label(c)));
                             let time = when(r.last_reply_at).map(|d| crate::settings::format_date_time(&d, self.settings.is_12h(&self.lang), false)).unwrap_or_default();
                             let replies = if r.replies == 1 { "1 reply".to_string() } else { format!("{} replies", r.replies) };
                             let mark = if r.unread > 0 { "● " } else { "" };
-                            let hit = crate::kit::list_row(ui, &clean_to(&r.text, 80), ROW_H, on, |ui, row| {
+                            let on = sel.as_ref() == Some(&r.id);
+                            // a row out of view draws nothing inside: its own id scope keeps the ids of the rows after it from moving as it scrolls
+                            let hit = ui.push_id(&r.id, |ui| crate::kit::list_row(ui, &clean_to(&r.text, 80), 56.0, on, |ui, row| {
                                 row.actions(ui, |ui| {
                                     if crate::kit::secondary_tip(ui, "Unfollow", true, "Stop following this thread") {
                                         unfollow = Some(r.id.clone());
@@ -553,7 +550,7 @@ impl App {
                                         ui.add(egui::Label::new(RichText::new(&r.text).color(pal().text)).truncate());
                                     });
                                 });
-                            });
+                            })).inner;
                             if on && moved {
                                 hit.scroll_to_me(None);
                             }
@@ -695,6 +692,37 @@ mod tests {
         assert_eq!(go(Some("a"), false).as_deref(), Some("a"));
         assert_eq!(go(Some("gone"), true).as_deref(), Some("a"));
         assert_eq!(step_row(&[], None, true), None);
+    }
+
+    #[test]
+    fn tab_reaches_every_row_of_a_long_list() {
+        let ctx = egui::Context::default();
+        let mut app = App::new(ctx.clone(), Default::default(), Some(demo::Run::for_scene("main")));
+        let frame = |app: &mut App, events: Vec<egui::Event>| ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| app.main_ui(ui)).textures_delta.clear();
+        for _ in 0..8 {
+            frame(&mut app, vec![]);
+        }
+        app.open_threads();
+        let chan = app.current.clone().unwrap();
+        let rows: Vec<Row> = (0..40).map(|i| Row { channel: chan.clone(), ..row(&format!("r{i:02}"), 100 - i) }).collect();
+        app.demo_threads(Page { rows, total_unread: 0, total_mentions: 0, listed: 40 });
+        for _ in 0..3 {
+            frame(&mut app, vec![]);
+        }
+        let (mut lines, mut buttons) = (HashSet::new(), HashSet::new());
+        for _ in 0..100 {
+            for pressed in [true, false] {
+                frame(&mut app, vec![egui::Event::Key { key: egui::Key::Tab, physical_key: None, pressed, repeat: false, modifiers: Default::default() }]);
+            }
+            for _ in 0..20 {
+                frame(&mut app, vec![]); // the list scrolls to the focused row
+            }
+            if let Some(r) = ctx.memory(|m| m.focused()).and_then(|f| ctx.read_response(f)) {
+                if r.rect.height() == 56.0 { lines.insert(r.id); } else { buttons.insert(r.id); }
+            }
+        }
+        // exactly one id per row, however far it was scrolled; the buttons include the tabs and the footer
+        assert!(lines.len() == 40 && buttons.len() >= 40, "{} rows, {} buttons", lines.len(), buttons.len());
     }
 
     #[test]
