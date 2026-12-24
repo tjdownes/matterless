@@ -535,8 +535,7 @@ impl App {
                             let replies = if r.replies == 1 { "1 reply".to_string() } else { format!("{} replies", r.replies) };
                             let mark = if r.unread > 0 { "● " } else { "" };
                             let on = sel.as_ref() == Some(&r.id);
-                            // a row out of view draws nothing inside: its own id scope keeps the ids of the rows after it from moving as it scrolls
-                            let hit = ui.push_id(&r.id, |ui| crate::kit::list_row(ui, &clean_to(&r.text, 80), 56.0, on, |ui, row| {
+                            let hit = crate::kit::list_row(ui, &clean_to(&r.text, 80), 56.0, on, |ui, row| {
                                 row.actions(ui, |ui| {
                                     if crate::kit::secondary_tip(ui, "Unfollow", true, "Stop following this thread") {
                                         unfollow = Some(r.id.clone());
@@ -550,7 +549,7 @@ impl App {
                                         ui.add(egui::Label::new(RichText::new(&r.text).color(pal().text)).truncate());
                                     });
                                 });
-                            })).inner;
+                            });
                             if on && moved {
                                 hit.scroll_to_me(None);
                             }
