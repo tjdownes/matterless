@@ -104,6 +104,9 @@ pub const MAX_DRAFT_CHARS: usize = 16_000;
 
 /// `s` cut to `MAX_DRAFT_CHARS` characters (no copy).
 fn cut(s: &str) -> &str {
+    if s.len() <= MAX_DRAFT_CHARS {
+        return s; // no need to count characters
+    }
     s.char_indices().nth(MAX_DRAFT_CHARS).map_or(s, |(i, _)| &s[..i])
 }
 

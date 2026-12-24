@@ -420,7 +420,9 @@ impl App {
             }
             gone(&mut th.attachments);
         } else if !root.is_empty() {
-            self.thread_drafts.retain(|r, t| r != root || t != msg);
+            if self.thread_drafts.get(root).is_some_and(|t| t == msg) {
+                self.thread_drafts.remove(root);
+            }
             self.thread_attach.get_mut(root).map(gone);
         } else if self.current.as_deref() == Some(channel) {
             if self.draft == msg {

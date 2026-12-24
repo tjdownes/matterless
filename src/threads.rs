@@ -15,6 +15,8 @@ const REFRESH_EVERY: f64 = 3.0;
 const READ_EVERY: f64 = 2.0;
 /// Most follow states remembered.
 const FOLLOW_MAX: usize = 1000;
+/// The height of a row in the Threads window.
+const ROW_H: f32 = 56.0;
 
 /// One followed thread, prepared once when the answer arrives (all text is already cleaned).
 #[derive(Clone, Debug, PartialEq)]
@@ -525,13 +527,19 @@ impl App {
                 } else {
                     crate::kit::scroll_top(egui::ScrollArea::vertical().max_height(crate::kit::list_height(ui, if t.error.is_some() { crate::kit::BANNER_H } else { 0.0 }).min(area.y)).auto_shrink([false, true]), first).show(ui, |ui| {
                         for r in &t.rows {
+                            let on = sel.as_ref() == Some(&r.id);
+                            // a row far out of view only takes its space (one row of margin, so Tab can reach the next one)
+                            let slot = egui::Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), ROW_H));
+                            if !on && !ui.is_rect_visible(slot.expand2(vec2(0.0, ROW_H))) {
+                                ui.allocate_exact_size(slot.size(), egui::Sense::hover());
+                                continue;
+                            }
                             let who = self.names.get(&r.author).map_or_else(|| "…".to_string(), |n| clean_name(n));
                             let chan = self.channels.iter().find(|c| c.id == r.channel).map_or_else(|| "another channel".to_string(), |c| clean_name(&self.label(c)));
                             let time = when(r.last_reply_at).map(|d| crate::settings::format_date_time(&d, self.settings.is_12h(&self.lang), false)).unwrap_or_default();
                             let replies = if r.replies == 1 { "1 reply".to_string() } else { format!("{} replies", r.replies) };
                             let mark = if r.unread > 0 { "● " } else { "" };
-                            let on = sel.as_ref() == Some(&r.id);
-                            let hit = crate::kit::list_row(ui, &clean_to(&r.text, 80), 56.0, on, |ui, row| {
+                            let hit = crate::kit::list_row(ui, &clean_to(&r.text, 80), ROW_H, on, |ui, row| {
                                 row.actions(ui, |ui| {
                                     if crate::kit::secondary_tip(ui, "Unfollow", true, "Stop following this thread") {
                                         unfollow = Some(r.id.clone());

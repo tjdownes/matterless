@@ -1010,3 +1010,67 @@ fn perf_state_by_shape() {
         println!("shape {:<26} temp entries after channel 1, 2, 3: {counts:?}", shape);
     }
 }
+
+/// Draft sync (audit 5): the draft work of one frame (`sync_drafts` + `draft_sync_tick`) with many server drafts, the writes queued by
+/// one tick, and the Threads window with a full list.
+#[test]
+#[ignore = "measurement, run by hand (see docs/audits/README.md)"]
+fn perf_drafts() {
+    let ctx = egui::Context::default();
+    let fresh = || {
+        let mut app = app_with(&ctx, 10);
+        for n in 300..3000 {
+            app.channels.push(serde_json::from_value(serde_json::json!({"id": id("c", n), "display_name": format!("Channel {n}"), "name": format!("ch{n}"), "type": "O"})).unwrap());
+        }
+        (app.stay, app.server) = (true, "https://x.test".into());
+        (app.caps.sync_drafts, app.dsync.prefs_known) = (true, true);
+        let (tx, rx) = std::sync::mpsc::channel();
+        app.tx = tx;
+        app.draft_sync_tick();
+        rx.try_iter().count();
+        (app, rx)
+    };
+    let step = |app: &mut App| {
+        app.now += 0.016;
+        let t0 = Instant::now();
+        app.sync_drafts();
+        app.draft_sync_tick();
+        t0.elapsed().as_secs_f64() * 1e3
+    };
+    for (n, len) in [(10, 200), (50, 2_000), (500, 2_000), (500, 4_000), (500, 16_000), (100, 262_000)] {
+        let (mut app, _rx) = fresh();
+        let team = app.team_id().unwrap().to_string();
+        let list = (0..n).map(|k| draftsync::ServerDraft { channel: id("c", k + 2), root: String::new(), copy: draftsync::Remote { text: "x".repeat(len), ..Default::default() }, burn: false }).collect();
+        let t0 = Instant::now();
+        app.on_drafts_fetched(team, Ok(list));
+        step(&mut app);
+        let apply = t0.elapsed().as_secs_f64() * 1e3;
+        let taken = app.drafts.len();
+        let idle = median((0..50).map(|_| step(&mut app)).collect());
+        let key = median((0..50).map(|_| { app.draft.push('a'); step(&mut app) }).collect());
+        let pause = median((0..50).map(|_| step(&mut app)).collect());
+        println!("{n} x {len} (taken {taken}): apply {apply:.2} ms, idle {idle:.3}, keystroke {key:.3}, pause {pause:.3} ms");
+    }
+    for n in [50, 200, 500] {
+        let (mut app, rx) = fresh();
+        for k in 0..n {
+            app.drafts.insert(id("c", k + 2), "offline".into());
+        }
+        app.on_drafts_fetched(app.team_id().unwrap().to_string(), Ok(vec![]));
+        step(&mut app);
+        app.now += 3.0;
+        step(&mut app);
+        println!("{n} unsent drafts: {} writes queued by one tick", rx.try_iter().filter(|c| matches!(c, Cmd::DraftSave { .. })).count());
+    }
+    for (rows, channels) in [(25, 800), (200, 800), (200, 3500)] {
+        let mut app = app_with(&ctx, 10);
+        for n in 800..channels {
+            app.channels.push(serde_json::from_value(serde_json::json!({"id": id("c", n), "display_name": format!("Channel {n}"), "name": format!("ch{n}"), "type": "O"})).unwrap());
+        }
+        let list = (0..rows).map(|i| threads::Row { id: id("p", i), channel: app.channels[app.channels.len() - 1 - i % 100].id.clone(), author: id("u", i), text: LONG.into(), replies: 3, last_reply_at: 1_700_000_000_000, unread: (i % 3) as i64, mentions: 0 }).collect();
+        app.threads.open = true;
+        app.demo_threads(threads::Page { rows: list, ..Default::default() });
+        let mut t = 1.0;
+        println!("threads window, {rows} rows, {channels} channels: {:.2} ms/frame", steady(&ctx, &mut app, &mut t, 100));
+    }
+}

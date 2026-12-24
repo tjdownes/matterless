@@ -64,6 +64,11 @@ const RETRY: f64 = 60.0;
 const RETRY_DELETE: f64 = 30.0;
 /// Most server copies noted on disk.
 const MAX_NOTES: usize = 200;
+/// Writes out at once (the open boxes and burn-on-read deletes go whatever this says); the rest wait for an answer.
+const MAX_WRITES: usize = 4;
+/// Most draft text held for the boxes (bytes): a server draft that would grow it past this is left on the server.
+/// shortcut: a fixed total, drafts past it are not shown here; page them in if anyone has that much unsent.
+const MAX_TOTAL: usize = 4 << 20;
 
 impl ServerDraft {
     pub fn key(&self) -> String {
@@ -114,6 +119,10 @@ pub struct SyncState {
     pub prefs_known: bool,
     /// Something changed: look at the drafts again.
     pub dirty: bool,
+    /// Which drafts to look at: these keys, the open boxes (now and at the last look), or `all` of them.
+    check: HashSet<String>,
+    open: Vec<String>,
+    all: bool,
 }
 
 /// My text and theirs, both changed: the longer one if it holds the other, else both (mine first).
@@ -162,6 +171,10 @@ impl App {
         }
     }
 
+    fn draft_bytes(&self) -> usize {
+        self.drafts.values().chain(self.thread_drafts.values()).chain(self.thread.as_ref().map(|t| &t.draft)).chain([&self.draft]).map(String::len).sum()
+    }
+
     pub(crate) fn key_channel(&self, key: &str) -> Option<String> {
         if let Some(c) = key.strip_prefix("c:") {
             return Some(c.to_string());
@@ -195,6 +208,7 @@ impl App {
             return; // nothing from elsewhere goes into a burn-on-read box, and nothing in it is compared
         }
         self.dsync.dirty = true;
+        self.dsync.check.insert(key.clone());
         self.drafts_fp = None; // the saved copy notes what the server holds
         let base = self.dsync.base.get(&key).cloned();
         let mine = self.box_text(&key).to_string();
@@ -213,6 +227,11 @@ impl App {
             return;
         }
         self.dsync.foreign.remove(&key);
+        if theirs.copy.text.len() > mine.len() && self.draft_bytes() + theirs.copy.text.len() - mine.len() > MAX_TOTAL {
+            self.dsync.foreign.insert(key); // it stays on the server, and nothing is written over it
+            self.status = "Too much draft text: some drafts from your other devices are not shown here.".into();
+            return;
+        }
         if !theirs.root.is_empty() {
             self.dsync.threads.insert(theirs.root.clone(), theirs.channel.clone());
         }
@@ -271,7 +290,7 @@ impl App {
             self.take_remote(key, None);
         }
         self.dsync.team = Some(team);
-        self.dsync.dirty = true;
+        (self.dsync.dirty, self.dsync.all) = (true, true);
     }
 
     pub(crate) fn on_draft_saved(&mut self, key: String, sent: Option<Remote>, error: Option<String>) {
@@ -279,6 +298,7 @@ impl App {
             return; // not ours (a session that ended)
         }
         self.dsync.dirty = true;
+        self.dsync.check.insert(key.clone());
         self.drafts_fp = None;
         match error {
             Some(_) => {
@@ -318,6 +338,7 @@ impl App {
             if self.dsync.burning.difference(&burning).next().is_some() {
                 self.drafts_stale(); // another device may have written meanwhile
             }
+            self.dsync.check.extend(self.dsync.burning.symmetric_difference(&burning).map(|c| format!("c:{c}")));
             self.dsync.burning = burning;
         }
         let Some(team) = self.team_id() else { return };
@@ -338,24 +359,39 @@ impl App {
         if let Some(th) = &self.thread {
             self.dsync.threads.insert(th.root.clone(), th.channel.clone());
         }
-        let mut keys: HashSet<String> = self.dsync.base.keys().cloned().collect();
-        keys.extend(self.drafts.keys().chain(self.current.as_ref()).map(|c| format!("c:{c}")));
-        keys.extend(self.thread_drafts.keys().chain(self.thread.as_ref().map(|t| &t.root)).map(|r| format!("t:{r}")));
-        let mut next = None::<f64>;
-        self.dsync.waiting.retain(|k, _| keys.contains(k));
-        self.dsync.refused.retain(|k, _| keys.contains(k));
+        // only what can have changed is looked at: comparing every draft on every frame cost too much
+        let now = self.now;
+        let open: Vec<String> = self.current.iter().map(|c| format!("c:{c}")).chain(self.thread.iter().map(|t| format!("t:{}", t.root))).collect();
+        let mut keys = std::mem::take(&mut self.dsync.check);
+        keys.extend(std::mem::replace(&mut self.dsync.open, open.clone()));
+        keys.extend(open.iter().cloned());
+        keys.extend(self.drafts.take_changed().into_iter().map(|c| format!("c:{c}")));
+        keys.extend(self.thread_drafts.take_changed().into_iter().map(|r| format!("t:{r}")));
+        if std::mem::take(&mut self.dsync.all) {
+            keys.extend(self.dsync.base.keys().cloned());
+            keys.extend(self.drafts.keys().map(|c| format!("c:{c}")));
+            keys.extend(self.thread_drafts.keys().map(|r| format!("t:{r}")));
+        }
+        keys.extend(self.dsync.refused.iter().filter(|(_, (_, at))| now >= *at).map(|(k, _)| k.clone()));
+        let room = MAX_WRITES.saturating_sub(self.dsync.busy.len());
+        keys.extend(self.dsync.waiting.iter().filter(|(_, (_, since))| since + DEBOUNCE - now <= 0.0).take(room).map(|(k, _)| k.clone()));
         for key in keys {
-            let base = self.dsync.base.get(&key).cloned();
+            let base = self.dsync.base.get(&key);
             let burn = self.burns(&key);
-            let text = if burn { String::new() } else { self.box_text(&key).to_string() };
+            let text = if burn { "" } else { self.box_text(&key) };
             let prio = if text.is_empty() { Prio::default() } else { self.box_prio(&key) };
-            let same = base.as_ref().map_or(text.is_empty(), |b| b.text == hash(&text) && b.prio == prio);
+            let same = base.map_or(text.is_empty(), |b| b.text == hash(text) && b.prio == prio);
             // turning burn-on-read on takes the server's copy away even before the list is read
             let held = !(team_read || burn) || self.dsync.busy.contains(&key) || self.dsync.foreign.contains(&key);
+            let refused = self.dsync.refused.get(&key).is_some_and(|(r, at)| r.as_deref().unwrap_or("") == text && now < *at);
+            // the pause counts from the last change: only a new text starts it again, and is copied
+            let files = base.map_or(&[][..], |b| b.files.as_slice());
+            let changed = !(same || held || refused) && !self.dsync.waiting.get(&key).is_some_and(|(w, _)| w.text == text && w.prio == prio && w.files == files);
+            let new = changed.then(|| Remote { text: text.to_string(), prio, files: files.to_vec() });
             if same {
                 self.dsync.refused.remove(&key);
             }
-            if same || held || self.dsync.refused.get(&key).is_some_and(|(r, at)| r.as_deref().unwrap_or("") == text.as_str() && self.now < *at) {
+            if same || held || refused {
                 self.dsync.waiting.remove(&key);
                 continue;
             }
@@ -364,30 +400,26 @@ impl App {
                 self.dsync.refused.remove(&key);
                 continue;
             };
-            let want = Remote { text, prio, files: base.map(|b| b.files).unwrap_or_default() };
-            if !want.text.is_empty() {
-                let since = match self.dsync.waiting.get(&key) {
-                    Some((w, since)) if *w == want => *since,
-                    _ => {
-                        self.dsync.waiting.insert(key.clone(), (want.clone(), self.now));
-                        self.now
-                    }
-                };
-                let left = since + DEBOUNCE - self.now;
-                if left > 0.0 {
-                    next = Some(next.map_or(left, |n| n.min(left)));
-                    continue;
-                }
+            if let Some(want) = new {
+                let since = if want.text.is_empty() { f64::NEG_INFINITY } else { now }; // a delete does not wait for the pause
+                self.dsync.waiting.insert(key.clone(), (want, since));
             }
-            self.dsync.waiting.remove(&key);
+            let full = self.dsync.busy.len() >= MAX_WRITES && !burn && !open.contains(&key);
+            if full || self.dsync.waiting.get(&key).is_none_or(|(_, since)| since + DEBOUNCE - now > 0.0) {
+                continue;
+            }
+            let Some((want, _)) = self.dsync.waiting.remove(&key) else { continue };
             self.dsync.busy.insert(key.clone());
             self.dsync.refused.remove(&key);
             let root = key.strip_prefix("t:").unwrap_or("").to_string();
             let draft = (!want.text.is_empty()).then_some(want);
             self.cmd(Cmd::DraftSave { key, channel, root, draft });
         }
-        if let Some(wait) = next {
-            self.ctx.request_repaint_after(std::time::Duration::from_secs_f64(wait));
+        // wake when the next pause ends; with no room left, an answer wakes us
+        let room = self.dsync.busy.len() < MAX_WRITES;
+        let next = self.dsync.waiting.values().map(|(_, since)| since + DEBOUNCE - now).filter(|left| *left > 0.0 || room).fold(f64::INFINITY, f64::min);
+        if next.is_finite() {
+            self.ctx.request_repaint_after(std::time::Duration::from_secs_f64(next.max(0.0)));
         }
     }
 
@@ -755,6 +787,52 @@ mod tests {
         app.channels.clear();
         app.on_resync();
         assert!(app.missed.is_none(), "the start: the waiting backlog is not announced");
+    }
+
+    #[test]
+    fn many_unsent_drafts_go_a_few_at_a_time_and_all_of_them() {
+        let (mut app, rx) = app();
+        app.draft_sync_tick();
+        let ids: Vec<String> = app.channels.iter().map(|c| c.id.clone()).filter(|c| c != C).collect();
+        assert!(ids.len() > MAX_WRITES);
+        for id in &ids {
+            app.drafts.insert(id.clone(), "offline".into());
+        }
+        step(&mut app, 0.0);
+        step(&mut app, 3.0);
+        let mut sent = writes(&rx);
+        assert_eq!(sent.len(), MAX_WRITES);
+        app.draft = "typing".into();
+        step(&mut app, 0.0);
+        step(&mut app, 3.0);
+        assert_eq!(writes(&rx), [(format!("c:{C}"), Some("typing".into()))], "the open box does not queue behind them");
+        saved(&mut app, Some("typing"));
+        let mut done = 0;
+        while done < sent.len() {
+            let (key, text) = sent[done].clone();
+            app.on_draft_saved(key, text.map(|t| Remote { text: t, ..Default::default() }), None);
+            done += 1;
+            step(&mut app, 0.0);
+            sent.extend(writes(&rx));
+            assert!(sent.len() - done <= MAX_WRITES);
+        }
+        assert_eq!(sent.len(), ids.len(), "each once");
+        // one that is not open and changes later is noticed
+        app.drafts.remove(&ids[0]);
+        step(&mut app, 0.0);
+        assert_eq!(writes(&rx), [(format!("c:{}", ids[0]), None)]);
+    }
+
+    #[test]
+    fn server_drafts_past_the_total_cap_stay_on_the_server() {
+        let (mut app, rx) = app();
+        app.drafts.insert("other".into(), "x".repeat(MAX_TOTAL));
+        app.on_draft_live(false, theirs("from my phone"));
+        assert!(app.draft.is_empty() && app.dsync.foreign.contains(&theirs("x").key()));
+        app.draft = "mine".into();
+        step(&mut app, 0.0);
+        step(&mut app, 3.0);
+        assert!(writes(&rx).iter().all(|(k, _)| *k != theirs("x").key()), "never written over");
     }
 
     #[test]
