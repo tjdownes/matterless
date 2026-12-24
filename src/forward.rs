@@ -9,7 +9,7 @@ use super::*;
 use chrono::TimeZone;
 
 /// The server's longest post, in characters. shortcut: a server with a smaller `MaxPostSize` refuses a long comment with its own error.
-const MAX_POST: usize = 16383;
+pub const MAX_POST: usize = 16383;
 const ROWS: usize = 8;
 /// The "thread root" under which the @all confirmation holds a forward comment (no post id looks like this).
 pub const MASS_ROOT: &str = "forward";
@@ -17,7 +17,7 @@ const REMINDER_SET: &str = "Reminder set.";
 
 /// The line above the message box is red for errors; progress ("…") and a confirmation are not errors.
 pub fn status_color(status: &str) -> egui::Color32 {
-    if status.ends_with('…') || status == REMINDER_SET { pal().muted } else { pal().error }
+    if status.ends_with('…') || status == REMINDER_SET || status.starts_with("Message scheduled") || status.starts_with("Scheduled message ") { pal().muted } else { pal().error }
 }
 
 pub fn reminder_status(result: Result<(), String>) -> String {
@@ -55,16 +55,37 @@ pub fn reminder_time<Tz: TimeZone>(text: &str, now: &chrono::DateTime<Tz>) -> Op
     (at > now.timestamp()).then_some(at)
 }
 
+/// Tomorrow at 9:00, as the picker's field takes it.
+pub fn tomorrow_morning() -> String {
+    let t = custom_status::DndFor::Tomorrow.end(&chrono::Local::now()).and_then(|t| chrono::Local.timestamp_opt(t, 0).single());
+    t.map(|t| t.format("%Y-%m-%d %H:%M").to_string()).unwrap_or_default()
+}
+
+/// The date and time field of a picker; `at` is what `reminder_time` made of it. `true`: Enter was pressed on a good time.
+pub fn when_field(ui: &mut egui::Ui, when: &mut String, first: bool, at: Option<i64>) -> bool {
+    ui.label(kit::muted("Date and time (YYYY-MM-DD HH:MM, your local time)"));
+    let r = ui.add(egui::TextEdit::singleline(when).char_limit(16));
+    kit::focus_open(ui, &r, first);
+    let enter = at.is_some() && r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+    if at.is_none() {
+        ui.label(kit::caption("Enter a time in the future."));
+    }
+    enter
+}
+
 pub enum PostDlg {
     /// `error`: why the last press of Forward was refused.
     Forward { post: String, source: String, query: String, dest: Option<String>, comment: String, error: Option<&'static str> },
     Remind { post: String, when: String },
+    /// The windows of scheduled messages (`scheduled.rs`).
+    Scheduled(crate::scheduled::Dlg),
 }
 
 impl PostDlg {
     pub fn post(&self) -> &str {
         match self {
             PostDlg::Forward { post, .. } | PostDlg::Remind { post, .. } => post,
+            PostDlg::Scheduled(d) => d.root(),
         }
     }
 }
@@ -89,11 +110,7 @@ impl App {
                 let me = self.my_id().to_string();
                 self.cmd(Cmd::Remind { me, post, at });
             }
-            None => {
-                let tomorrow = custom_status::DndFor::Tomorrow.end(&chrono::Local::now()).and_then(|t| chrono::Local.timestamp_opt(t, 0).single());
-                let when = tomorrow.map(|t| t.format("%Y-%m-%d %H:%M").to_string()).unwrap_or_default();
-                self.post_dlg = Some(PostDlg::Remind { post, when });
-            }
+            None => self.post_dlg = Some(PostDlg::Remind { post, when: tomorrow_morning() }),
         }
     }
 
@@ -129,20 +146,21 @@ impl App {
 
     pub(crate) fn show_post_dlg(&mut self, ui: &mut egui::Ui) {
         let Some(mut d) = self.post_dlg.take() else { return };
+        if let PostDlg::Scheduled(w) = &mut d {
+            if self.sched_dlg(ui, w) {
+                self.post_dlg = Some(d);
+            }
+            return;
+        }
         let (mut go, mut cancel) = (false, false);
         let out = match &mut d {
+            PostDlg::Scheduled(_) => return, // drawn above
             PostDlg::Remind { when, .. } => {
                 let at = reminder_time(when, &chrono::Local::now());
                 dialog::Dialog::new("remind_at", "Set a reminder").actions().show(ui, |ui, dlg| {
                     let first = dlg.first_frame;
                     dlg.body(ui, |ui, _| {
-                        ui.label(kit::muted("Date and time (YYYY-MM-DD HH:MM, your local time)"));
-                        let r = ui.add(egui::TextEdit::singleline(when).char_limit(16));
-                        kit::focus_open(ui, &r, first);
-                        go = at.is_some() && r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                        if at.is_none() {
-                            ui.label(kit::caption("Enter a time in the future."));
-                        }
+                        go = when_field(ui, when, first, at);
                     });
                     dlg.footer(ui, |ui| {
                         go |= kit::primary(ui, "Set reminder", at.is_some());

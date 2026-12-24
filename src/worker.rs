@@ -243,13 +243,15 @@ pub(crate) fn worker(rx: Receiver<Cmd>, out: Out) {
     for cmd in rx {
         // what a panicking send needs to give its text back
         let send = if let Cmd::Send { channel, root, msg, send_id, .. } = &cmd { Some((channel.clone(), root.clone(), msg.clone(), *send_id)) } else { None };
+        // and a panicking scheduled-message request its answer: only that releases the box
+        let sched = if let Cmd::Sched(op) = &cmd { Some(op.failed(PANICKED)) } else { None };
         // a panic in any inline arm must not end the one ordered worker: report it (the user interface clears its busy flags on `Evt::Err`)
         match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| handle(cmd, &mut sess, &out))) {
             Ok(Ok(())) => {}
             Ok(Err(e)) => out.send(Evt::Err(e.to_string())),
             Err(_) => match send {
                 Some((channel, root, msg, send_id)) => out.send(Evt::SendFailed { channel, root, msg, error: PANICKED.to_string(), send_id }),
-                None => out.send(Evt::Err(PANICKED.to_string())),
+                None => out.send(sched.map_or_else(|| Evt::Err(PANICKED.to_string()), Evt::Sched)),
             },
         }
     }
@@ -333,6 +335,7 @@ fn start_inner(c: Client, pat: bool, attempt: u64, sess: &mut Option<Session>, o
                 WsEvent::Typing(c, u) => o2.send(Evt::Typing(c, u, std::time::Instant::now())),
                 WsEvent::Dialog => o2.send(Evt::Dialog),
                 WsEvent::Threads => o2.send(Evt::ThreadsStale),
+                WsEvent::Scheduled => o2.send(Evt::SchedStale),
                 WsEvent::Team(t) => o2.send(Evt::TeamEvent(t)),
                 WsEvent::ChannelChanged => o2.send(Evt::ChannelsStale(None, None)),
                 WsEvent::ChannelMember(u, t) => o2.send(Evt::ChannelsStale(u, t)),
@@ -407,6 +410,10 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
             out.send(Evt::SendFailed { channel, root, msg, error: "not signed in".into(), send_id });
             return Ok(());
         }
+        Cmd::Sched(op) if sess.is_none() => {
+            out.send(Evt::Sched(op.failed("not signed in")));
+            return Ok(());
+        }
         _ => {}
     }
     let session = sess.as_ref().ok_or("not logged in")?;
@@ -441,6 +448,7 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
                 Err(e) => out.send(Evt::ReactionFailed { reaction, add, error: e.to_string() }),
             }
         }
+        Cmd::Sched(op) => out.send(Evt::Sched(crate::scheduled::run(c, op))),
         Cmd::Remind { me, post, at } => out.send(Evt::Notice(crate::forward::reminder_status(c.remind(&me, &post, at).map_err(|e| e.to_string())))),
         Cmd::Ack { me, post, add } => {
             match c.ack(&me, &post, add) {
@@ -885,6 +893,12 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
                 out.send(Evt::Browse { team, term, page, seq, result });
             });
         }
+        Cmd::ChanCounts { win, ids } => {
+            // best effort: without an answer (an older server, no permission) the rows just show no count
+            bg(c, out, fail!(; |_e| Evt::ChanCounts { win, counts: Vec::new() }), move |c, out| {
+                out.send(Evt::ChanCounts { win, counts: c.channel_counts(&ids).unwrap_or_default() });
+            });
+        }
         Cmd::Join { team, id } => {
             let result = c.join_channel(&id).map(Some).map_err(|e| e.to_string());
             out.send(Evt::ChanDone { team, act: ChanAct::Join, id, result });
@@ -983,13 +997,19 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
             thread::spawn(move || {
                 let _slot = attach::Slot; // the caller reserved it
                 let work = || {
-                    let bytes = attach::read_file(&path)?;
+                    let (file, len) = attach::open_file(&path)?;
                     if stop.load(Ordering::Relaxed) {
                         return Err("signed out".to_string());
                     }
                     let o2 = out.clone();
-                    attach::spawn_thumbnail(&name, &bytes, move |image| o2.send(Evt::Thumb { uid, image })); // does not hold the upload back
-                    c.upload(&channel, &name, bytes).map_err(|e| e.to_string()) // what the card showed is what is sent
+                    attach::spawn_thumbnail(&name, &path, move |image| o2.send(Evt::Thumb { uid, image })); // does not hold the upload back
+                    let before = attach::stamp(&file);
+                    let id = c.upload(&channel, &name, &file, len).map_err(|e| e.to_string())?;
+                    // it was read as it was sent: a change meanwhile means the server may have a cut or mixed file, which is not to be posted
+                    if attach::stamp(&file) != before {
+                        return Err("the file changed while it was uploading".into());
+                    }
+                    Ok(id)
                 };
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).unwrap_or_else(|_| Err("the upload stopped unexpectedly".into()));
                 out.send(Evt::Uploaded { uid, attempt, result });

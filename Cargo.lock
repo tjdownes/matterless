@@ -2943,6 +2943,7 @@ name = "matterless"
 version = "0.5.0"
 dependencies = [
  "arboard",
+ "base64",
  "chrono",
  "chrono-tz",
  "cpal",
@@ -2961,6 +2962,7 @@ dependencies = [
  "objc2-app-kit 0.3.2",
  "objc2-core-graphics",
  "objc2-foundation 0.3.2",
+ "png",
  "pulldown-cmark",
  "raw-window-handle",
  "rfd",
@@ -2968,6 +2970,7 @@ dependencies = [
  "rustls-platform-verifier",
  "serde",
  "serde_json",
+ "sha2",
  "taskbar-badge",
  "tungstenite",
  "update-core",

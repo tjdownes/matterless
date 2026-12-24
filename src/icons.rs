@@ -47,6 +47,7 @@ pub enum Icon {
     More,
     Gear,
     SignOut,
+    Clock,
 }
 
 impl From<format::Kind> for Icon {
@@ -104,6 +105,10 @@ pub fn paint(p: &Painter, rect: Rect, icon: Icon, color: Color32) {
         }
     };
     match icon {
+        Icon::Clock => {
+            poly(&arc((12.0, 12.0), 8.5, 0.0, 360.0));
+            line(&[(12.0, 7.0), (12.0, 12.0), (15.5, 14.0)]);
+        }
         Icon::Aa => letter("Aa", 15.0, false),
         Icon::Bold => letter("B", 18.0, true),
         Icon::Heading => letter("H", 18.0, true),
