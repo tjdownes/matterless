@@ -143,8 +143,8 @@ pub struct ThreadsState {
     total_mentions: i64,
     /// The last read mark sent: thread, its time (ms), when (app seconds).
     last_read: Option<(String, i64, f64)>,
-    /// A read mark held back by `READ_EVERY`: thread, time (ms).
-    due_read: Option<(String, i64)>,
+    /// A read mark held back by `READ_EVERY`: team, thread, time (ms). The team, because it may go out after a switch.
+    due_read: Option<(String, String, i64)>,
     /// The first answer came (rows may still be empty).
     loaded: bool,
     /// The server does not use collapsed reply threads.
@@ -227,13 +227,16 @@ impl App {
 
     /// A new team (or the first one after sign-in): forget the old state and read the first page for the badge.
     pub fn threads_switch(&mut self) {
+        if let Some((team, id, at)) = self.threads.due_read.take() {
+            self.cmd(Cmd::ThreadRead { team, id, at });
+        }
         self.threads.reset();
         self.fetch_threads(String::new());
     }
 
     /// Once per frame: read the list again after live events, not more than every few seconds.
     pub fn threads_tick(&mut self) {
-        if let Some((root, at)) = self.threads.due_read.clone() {
+        if let Some((_, root, at)) = self.threads.due_read.clone() {
             if self.threads.last_read.as_ref().is_none_or(|(_, _, sent)| self.now - sent >= READ_EVERY) {
                 self.send_read(root, at);
             } else {
@@ -317,7 +320,7 @@ impl App {
         self.threads.hold = None;
         // with collapsed threads the channel view no longer reads threads, and one may not be in the loaded rows
         if self.threads.mark_row_read(root) || self.caps.crt {
-            if let Some((other, at)) = self.threads.due_read.take().filter(|(r, _)| r != root) {
+            if let Some((_, other, at)) = self.threads.due_read.take().filter(|d| d.1 != root) {
                 self.send_read(other, at); // the thread I just left
             }
             self.send_read(root.to_string(), self.read_at(root));
@@ -337,7 +340,7 @@ impl App {
     fn send_read(&mut self, root: String, at: i64) {
         let Some(team) = self.team_id().map(str::to_string) else { return };
         let t = &mut self.threads;
-        t.due_read = t.due_read.take().filter(|(r, _)| *r != root);
+        t.due_read = t.due_read.take().filter(|d| d.1 != root);
         t.last_read = Some((root.clone(), at, self.now));
         self.cmd(Cmd::ThreadRead { team, id: root, at });
     }
@@ -351,7 +354,8 @@ impl App {
         self.threads.mark_row_read(root);
         let at = self.read_at(root);
         if self.threads.last_read.as_ref().is_some_and(|(r, _, sent)| r == root && self.now - sent < READ_EVERY) {
-            self.threads.due_read = Some((root.to_string(), at));
+            let Some(team) = self.team_id().map(str::to_string) else { return };
+            self.threads.due_read = Some((team, root.to_string(), at));
             self.ctx.request_repaint_after(std::time::Duration::from_secs_f64(READ_EVERY));
         } else {
             self.send_read(root.to_string(), at);
@@ -371,7 +375,7 @@ impl App {
         let Some(team) = self.team_id().map(str::to_string) else { return };
         if safe_id(&root).is_ok() && safe_id(&post).is_ok() {
             self.threads.hold = Some(root.clone());
-            self.threads.due_read = self.threads.due_read.take().filter(|(r, _)| *r != root);
+            self.threads.due_read = self.threads.due_read.take().filter(|d| d.1 != root);
             self.cmd(Cmd::ThreadUnread { team, id: root, post });
         }
     }
@@ -485,6 +489,7 @@ impl App {
             return;
         }
         let (mut open, mut unfollow, mut more, mut refresh_now, mut read_all) = (None::<(String, String)>, None::<String>, false, false, false);
+        let mut read_one = None::<String>;
         let mut sel = self.threads.sel.clone();
         let t = &self.threads;
         let mut tab = t.unread_only;
@@ -536,6 +541,11 @@ impl App {
                                     if crate::kit::secondary_tip(ui, "Unfollow", true, "Stop following this thread") {
                                         unfollow = Some(r.id.clone());
                                     }
+                                    // an archived channel's thread cannot be opened, so this is the way to clear its badge
+                                    let gone = r.unread > 0 && !self.channels.iter().any(|c| c.id == r.channel);
+                                    if gone && crate::kit::secondary_tip(ui, "Mark read", true, "Its channel is not in your list, so it cannot be opened") {
+                                        read_one = Some(r.id.clone());
+                                    }
                                 });
                                 row.text(ui, |ui| {
                                     ui.vertical(|ui| {
@@ -554,7 +564,7 @@ impl App {
                                 crate::a11y::announce(ui, &said()); // keyboard focus never moves, so the highlight is read out
                             }
                             hit.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, said()));
-                            if hit.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() && unfollow.is_none() {
+                            if hit.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() && unfollow.is_none() && read_one.is_none() {
                                 open = Some((r.id.clone(), r.channel.clone()));
                             }
                         }
@@ -591,6 +601,11 @@ impl App {
         }
         if read_all {
             self.read_all_threads();
+        }
+        if let Some(id) = read_one.filter(|id| safe_id(id).is_ok()) {
+            self.threads.mark_row_read(&id);
+            let at = self.read_at(&id);
+            self.send_read(id, at);
         }
         if let Some(id) = unfollow {
             self.toggle_follow(id);
@@ -819,6 +834,24 @@ mod tests {
         app.pickers = 1;
         app.on_open_channel(app.my_id().to_string(), other, String::new());
         assert_eq!(app.current, Some(here));
+    }
+
+    #[test]
+    fn a_held_read_mark_goes_out_on_a_team_switch() {
+        let mut app = App::new(egui::Context::default(), Default::default(), Some(demo::Run::for_scene("main")));
+        app.me = Some(demo::me());
+        app.teams = demo::teams();
+        app.team = 0;
+        let old = app.team_id().unwrap().to_string();
+        app.now = 100.0;
+        app.thread_seen("aaa");
+        app.thread_seen("aaa"); // held: one was just sent
+        let (tx, rx) = std::sync::mpsc::channel();
+        app.tx = tx;
+        app.team = 1;
+        app.threads_switch();
+        assert!(rx.try_iter().any(|c| matches!(c, Cmd::ThreadRead { team, id, .. } if team == old && id == "aaa")));
+        assert!(app.threads.due_read.is_none());
     }
 
     #[test]

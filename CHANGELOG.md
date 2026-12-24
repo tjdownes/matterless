@@ -4,6 +4,7 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+- **Threads badge (bead mtl-04nj)**: a thread in a channel that is not in your list (an archived one) can be marked read from the Threads window, and a read mark waiting its turn is no longer lost when you switch team.
 - **Fixed: Enter did nothing in some windows (bead mtl-q96x)**: it now creates a channel (from either name box) and searches in Manage members, and saves a reminder or scheduled time; in Create a team it now creates the team.
 - **Save as… (bead mtl-5tq)**: choose where an attachment is saved with the system's save dialog, from the message, the larger view or the Files window.
 - **Fixed: muting a sidebar category did not dim its channels** until the next reload. Channel mute changes made by the server or another device now show at once.
