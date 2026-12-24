@@ -103,6 +103,13 @@ pub fn parse_following(v: &Value) -> bool {
     v["is_following"].as_bool().unwrap_or(true)
 }
 
+/// Up / Down in the Threads window: the row to highlight next. It stops at the ends; with nothing (or a row that left) highlighted, the first.
+pub fn step_row(rows: &[Row], sel: Option<&str>, down: bool) -> Option<String> {
+    let at = sel.and_then(|s| rows.iter().position(|r| r.id == s));
+    let to = at.map_or(0, |i| if down { (i + 1).min(rows.len() - 1) } else { i.saturating_sub(1) });
+    rows.get(to).map(|r| r.id.clone())
+}
+
 /// What a thread request was for.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Act {
@@ -116,6 +123,8 @@ pub enum Act {
 pub struct ThreadsState {
     pub(crate) open: bool,
     rows: Vec<Row>,
+    /// The row highlighted from the keyboard (by id: a refresh moves rows).
+    sel: Option<String>,
     pub(crate) total_unread: i64,
     /// The first answer came (rows may still be empty).
     loaded: bool,
@@ -212,6 +221,7 @@ impl App {
 
     pub fn open_threads(&mut self) {
         self.threads.open = true;
+        self.threads.sel = None;
         self.fetch_threads(String::new());
     }
 
@@ -362,11 +372,28 @@ impl App {
             return;
         }
         let (mut open, mut unfollow, mut more, mut refresh_now, mut read_all) = (None::<(String, String)>, None::<String>, false, false, false);
+        let mut sel = self.threads.sel.clone();
         let t = &self.threads;
         let title = if t.badge() > 0 { format!("Threads ({} unread)", t.badge()) } else { "Threads".to_string() };
         let resp = crate::dialog::Dialog::new("threads-list", &title).size(crate::dialog::Size::Large).actions().show(ui, |ui, dlg| {
             let first = dlg.first_frame;
             dlg.body(ui, |ui, area| {
+                // Up / Down and Enter, only while nothing has the keyboard (Tab onto a button keeps them) and no window is on top
+                let free = ui.memory(|m| m.focused().is_none() && m.top_modal_layer() == Some(ui.layer_id()));
+                let mut moved = false;
+                if free && !t.disabled {
+                    let none = egui::Modifiers::NONE;
+                    let (down, up, enter) = ui.input_mut(|i| {
+                        let plain = i.modifiers.is_none();
+                        (plain && i.consume_key(none, egui::Key::ArrowDown), plain && i.consume_key(none, egui::Key::ArrowUp), plain && i.consume_key(none, egui::Key::Enter))
+                    });
+                    if down != up {
+                        sel = step_row(&t.rows, sel.as_deref(), down);
+                        moved = true;
+                    } else if enter && let Some(r) = t.rows.iter().find(|r| Some(&r.id) == sel.as_ref()) {
+                        open = Some((r.id.clone(), r.channel.clone()));
+                    }
+                }
                 if t.disabled {
                     crate::kit::empty_state(ui, crate::icons::Icon::Threads, "Your server does not use collapsed reply threads");
                 } else if let (Some(e), true) = (&t.error, t.rows.is_empty()) {
@@ -383,7 +410,8 @@ impl App {
                             let time = when(r.last_reply_at).map(|d| crate::settings::format_date_time(&d, self.settings.is_12h(&self.lang), false)).unwrap_or_default();
                             let replies = if r.replies == 1 { "1 reply".to_string() } else { format!("{} replies", r.replies) };
                             let mark = if r.unread > 0 { "● " } else { "" };
-                            let hit = crate::kit::list_row(ui, &clean_to(&r.text, 80), 56.0, false, |ui, row| {
+                            let on = sel.as_ref() == Some(&r.id);
+                            let hit = crate::kit::list_row(ui, &clean_to(&r.text, 80), 56.0, on, |ui, row| {
                                 row.actions(ui, |ui| {
                                     if crate::kit::secondary_tip(ui, "Unfollow", true, "Stop following this thread") {
                                         unfollow = Some(r.id.clone());
@@ -398,7 +426,10 @@ impl App {
                                     });
                                 });
                             });
-                            hit.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{}{who}, {chan}, {replies}, {time}: {}", if r.unread > 0 { "unread, " } else { "" }, clean_to(&r.text, 160))));
+                            if on && moved {
+                                hit.scroll_to_me(None);
+                            }
+                            hit.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, format!("{}{who}, {chan}, {replies}, {time}: {}", if r.unread > 0 { "unread, " } else { "" }, clean_to(&r.text, 160))));
                             if hit.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() && unfollow.is_none() {
                                 open = Some((r.id.clone(), r.channel.clone()));
                             }
@@ -421,6 +452,7 @@ impl App {
                 }
             });
         });
+        self.threads.sel = sel;
         if resp.close {
             self.threads.open = false;
         }
@@ -515,6 +547,48 @@ mod tests {
         for e in ["500 Internal Server Error: x", "401 Unauthorized: x", "timeout", "", "502 Bad Gateway"] {
             assert!(!unsupported(e), "{e}");
         }
+    }
+
+    #[test]
+    fn arrows_step_through_the_rows_and_stop_at_the_ends() {
+        let rows = [row("a", 3), row("b", 2), row("c", 1)];
+        let go = |sel: Option<&str>, down| step_row(&rows, sel, down);
+        assert_eq!(go(None, true).as_deref(), Some("a"));
+        assert_eq!(go(None, false).as_deref(), Some("a"));
+        assert_eq!(go(Some("a"), true).as_deref(), Some("b"));
+        assert_eq!(go(Some("c"), true).as_deref(), Some("c"));
+        assert_eq!(go(Some("a"), false).as_deref(), Some("a"));
+        assert_eq!(go(Some("gone"), true).as_deref(), Some("a"));
+        assert_eq!(step_row(&[], None, true), None);
+    }
+
+    #[test]
+    fn the_threads_window_takes_up_down_and_enter() {
+        let ctx = egui::Context::default();
+        let mut app = App::new(ctx.clone(), Default::default(), Some(demo::Run::for_scene("main")));
+        let frame = |app: &mut App, events: Vec<egui::Event>| ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| app.main_ui(ui)).textures_delta.clear();
+        let press = |app: &mut App, key| {
+            for pressed in [true, false] {
+                frame(app, vec![egui::Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: Default::default() }]);
+            }
+            frame(app, vec![]);
+        };
+        for _ in 0..8 {
+            frame(&mut app, vec![]);
+        }
+        app.open_threads();
+        let chan = app.current.clone().unwrap();
+        let rows = vec![Row { channel: chan.clone(), ..row("aaa", 2) }, Row { channel: chan, ..row("bbb", 1) }];
+        app.demo_threads(Page { rows, total_unread: 0, listed: 2 });
+        for _ in 0..3 {
+            frame(&mut app, vec![]);
+        }
+        press(&mut app, egui::Key::ArrowDown);
+        press(&mut app, egui::Key::ArrowDown);
+        assert_eq!(app.threads.sel.as_deref(), Some("bbb"));
+        press(&mut app, egui::Key::Enter);
+        assert!(!app.threads.open);
+        assert_eq!(app.thread.as_ref().map(|t| t.root.as_str()), Some("bbb"));
     }
 
     #[test]

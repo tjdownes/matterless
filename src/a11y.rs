@@ -40,6 +40,7 @@ pub const SHORTCUTS: &[(&str, &str)] = &[
     ("Cmd+Shift+E (Mac; elsewhere outside text boxes)", "emoji picker"),
     ("Cmd+.", "close the thread, or reopen the last one"),
     ("Shift+Up (empty message box)", "reply to the newest message in its thread"),
+    ("Up / Down, Enter (Threads window)", "choose a thread, open it"),
     ("Esc", "mark the open channel read"),
     ("Shift+Esc", "mark everything in the team read (asks first)"),
     ("Alt+Up / Alt+Down", "previous / next channel"),
