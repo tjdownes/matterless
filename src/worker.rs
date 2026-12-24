@@ -878,6 +878,15 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
                 }
             });
         }
+        // on the ordered thread: the last move wins
+        Cmd::TeamsOrder { me, order } => {
+            if let Err(e) = c.put_preferences(&me, "teams_order", &[("", &order)]) {
+                // back to what the server has, with the reason
+                let t = c.teams()?;
+                let note = format!("Could not save the team order: {e}");
+                out.send(Evt::TeamsNow(teams::order(t, &c.teams_order().unwrap_or_default()), Some(note)));
+            }
+        }
         Cmd::TeamsRefresh => {
             bg(c, out, fail!(; |e| Evt::TeamsFailed(e)), move |c, out| match c.teams() {
                 Ok(t) => {

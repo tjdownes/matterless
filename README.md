@@ -89,7 +89,7 @@ Everything below is in 0.5.0. Day-to-day use is described in the [user guide](do
 **Navigation**
 - Quick switcher (Cmd+K), message search with Mattermost operators, links to messages that jump to the message (switching team, or asking before joining a public channel), forwarding a message (only a public channel's can leave it) and reminders about one, `mattermost://` links (macOS bundle), pinned and saved messages, a Threads list (Up / Down and Enter).
 - Favorites, mute, per-channel notification preferences, sidebar row and section menus, the server's sidebar categories (experimental, off by default; drag and drop to move channels and categories).
-- Teams: rail with unread counts, create, join (open teams, or by invite link or code), leave, invite, team settings, members.
+- Teams: rail with unread counts, drag to reorder, create, join (open teams, or by invite link or code), leave, invite, team settings, members.
 - Channels: browse (paged, as you scroll; all, public, private or archived; hide joined or archived; member counts; add members), create, join, leave, archive, restore, rename, make public or private, turn a group message into a channel, make channel admins, details with members, a Files list. Direct and group messages (2 to 7 people).
 
 **Media and files**
@@ -254,7 +254,7 @@ MATTERLESS_DEMO=1 cargo run --features demo   # offline demo with fixture data; 
 | `src/custom_status.rs` | Custom status (emoji, text, clear-after) and timed Do Not Disturb: parsing `props.customStatus`, expiry, end times, request bodies, the status dialog |
 | `src/custom_emoji.rs` | The server's custom emoji: list, on-demand pictures with a bounded cache, name search |
 | `src/teamdlg.rs` | The team menu's windows: Create a team, Invite people, Team settings, Manage members (pure rules with tests, one request type, geometry tests) |
-| `src/teams.rs` | Teams like the desktop client: order (`teams_order`, read only), per-team unread and mention badges, open teams to join, leave, live team events (pure logic with tests) and the Join and Leave windows |
+| `src/teams.rs` | Teams like the desktop client: order (`teams_order`, drag to reorder), per-team unread and mention badges, open teams to join, leave, live team events (pure logic with tests) and the Join and Leave windows |
 | `src/searchq.rs` | Message search, the pure parts: Mattermost search syntax read locally, request body, match highlighting (unicode-safe), recent-searches list |
 | `src/recent.rs` | Recently used emoji (the quick bar), shared with the web app's preference |
 | `src/emoji.rs`, `assets/emoji-names.tsv` | Emoji names the way Mattermost writes them (list from iamcal/emoji-data, MIT) plus GitHub and Unicode spellings |

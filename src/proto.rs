@@ -84,6 +84,8 @@ pub(crate) enum Cmd {
     /// Unread counts of every team; my teams read again; the open teams I could join; join or leave a team (spec 053).
     TeamUnread,
     TeamsRefresh,
+    /// Save my team order (my id, comma-separated team ids).
+    TeamsOrder { me: String, order: String },
     BrowseTeams,
     JoinTeam { team: String, user: String },
     /// Join the team an invite link or code is for.

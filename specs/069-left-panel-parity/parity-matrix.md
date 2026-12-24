@@ -24,7 +24,7 @@ Companion to `spec.md`; same format as `specs/060-admin-console/parity-matrix.md
 | Team settings: Access (Public or Private team, allowed email domains, Invite code + Regenerate) | team menu | built in feat/left-panel-teams (open invite, allowed domains, regenerate with confirm) | `PUT /teams/{t}/patch`, `POST /teams/{t}/regenerate_invite_id` | manage_team | P2 | `.12`; invite code is secret-equivalent |
 | Manage members (list, roles, remove) | team menu | built in feat/left-panel-teams (list, search, role toggle, remove) | `GET /teams/{t}/members`, `PUT /teams/{t}/members/{u}/schemeRoles`, `DELETE ...` | manage_team, manage_roles, remove_user_from_team | P3 | mtl-wbm (narrowed) |
 | Leave team (confirm) | team menu | have | `DELETE /teams/{t}/members/{me}` | | | 053 |
-| Drag to reorder teams | rail | missing (order read-only; still open in `.14`) | `PUT /users/{u}/preferences` (teams_order) | | P3 | `.14` |
+| Drag to reorder teams | rail | built (drag or Move up / Down; mtl-vvrt) | `PUT /users/{u}/preferences` (teams_order) | | P3 | `.14` |
 | Cmd+1..9 switch team | keyboard | have | | | | 053 |
 | Plugin icons in the product menu (Boards, Playbooks, Calls) | grid menu top-left | out | | | | |
 

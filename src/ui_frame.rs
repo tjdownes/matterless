@@ -12,6 +12,8 @@ pub(crate) struct FrameActs {
     pub pick_team: Option<usize>,
     pub team_menu_act: Option<(usize, teams::MenuAct)>,
     pub ask_role: Option<usize>,
+    /// A team dropped or moved on the rail: (team id, slot).
+    pub move_team: Option<(String, usize)>,
     pub sign_out: bool,
     pub unsent: Option<crate::outbox::Act>,
     pub toggle_alerts: bool,
