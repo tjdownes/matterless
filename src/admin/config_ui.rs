@@ -1,0 +1,364 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 TJ Downes
+
+//! The settings pages, the Feature Flags page and the All Settings page, all drawn from `config.rs`. Edits are kept per setting until they
+//! are saved, discarded or the console closes; secrets typed and not saved are dropped on leaving the page.
+//! shortcut: egui and the per-frame copies of a typed secret are not overwritten (as for a temporary password, `actions.rs`).
+use super::actions::Secret;
+use super::config::{Ans, Change, Field, Input, Loaded, PAGES, Req, changes, diff_line, needs_restart, refused};
+use super::confirm::{Answer, Confirm};
+use super::list::friendly;
+use crate::kit;
+use crate::post_view::clean_to;
+use crate::settings::pal;
+use eframe::egui::{self, RichText};
+use std::collections::HashMap;
+
+const FORBIDDEN: &str = "The server does not let you do this. Ask a system administrator for permission.";
+const RISK: &str = "Some of these changes can lock people (including you) out or break the server. Check each line.";
+
+#[derive(Default)]
+pub struct State {
+    /// Counts requests: only the answer to the newest one is used.
+    seq: u64,
+    loading: bool,
+    saving: bool,
+    loaded: Option<Loaded>,
+    edits: HashMap<&'static str, Secret>,
+    /// Why the last request failed.
+    error: Option<String>,
+    /// What the last save did.
+    notice: Option<String>,
+    /// The page drawn last.
+    page: &'static str,
+    /// The open question and the changes it would save.
+    confirm: Option<(Confirm, Vec<Change>)>,
+    /// The settings on their way, and whether they need a server restart.
+    sent: (Vec<&'static str>, bool),
+}
+
+/// The pages this module draws.
+pub fn draws(page: &str) -> bool {
+    page == "flags" || page == "all_settings" || PAGES.iter().any(|p| p.0 == page)
+}
+
+impl State {
+    /// The console closed: everything is dropped but the count, and a save on its way, whose answer must still be told.
+    pub fn reset(&mut self) {
+        let seq = if self.saving { self.seq } else { self.seq + 1 };
+        *self = State { seq, saving: self.saving, sent: std::mem::take(&mut self.sent), ..Default::default() };
+    }
+
+    /// `seq` is the save on its way.
+    pub fn awaits_save(&self, seq: u64) -> bool {
+        self.saving && seq == self.seq
+    }
+
+    /// What the last save came to, in one line.
+    pub fn outcome(&self) -> Option<&str> {
+        self.error.as_deref().or(self.notice.as_deref())
+    }
+
+    pub fn shown_page(&mut self, page: &'static str) {
+        if page != self.page {
+            self.edits.retain(|path, _| !PAGES.iter().flat_map(|p| p.1).any(|f| f.path == *path && matches!(f.input, Input::Secret)));
+            (self.page, self.notice, self.confirm) = (page, None, None);
+        }
+    }
+
+    pub fn confirm_open(&self) -> bool {
+        self.confirm.is_some()
+    }
+
+    fn request(&mut self, req: Req) -> (u64, Req) {
+        self.seq += 1;
+        self.error = None;
+        match req {
+            Req::Load => self.loading = true,
+            Req::Save(_) => self.saving = true,
+        }
+        (self.seq, req)
+    }
+
+    /// An answer from the worker. True when the server refused, so that my permissions are read again.
+    pub fn apply(&mut self, seq: u64, r: Result<Ans, String>) -> bool {
+        if seq != self.seq {
+            return false;
+        }
+        let saved = std::mem::take(&mut self.saving);
+        self.loading = false;
+        match r {
+            Ok(Ans::Loaded(l)) => self.loaded = Some(*l),
+            Ok(Ans::Saved(after, ignored)) => {
+                let restart = if self.sent.1 { " Some of these may take effect only after a server restart." } else { "" };
+                self.notice = Some(match &after {
+                    None => "Saved, but the settings could not be read back. Reload to see them.".into(),
+                    Some(_) if !ignored.is_empty() => format!("The server did not change: {}. Your roles may not allow it.{restart}", ignored.join(", ")),
+                    Some(_) => format!("Saved.{restart}"),
+                });
+                self.sent.0.iter().for_each(|path| drop(self.edits.remove(path)));
+                self.loaded = after.map(|l| *l);
+            }
+            Err(e) => {
+                let forbidden = e.starts_with("403");
+                let e = friendly(&e, FORBIDDEN);
+                // after a failed save nobody knows for sure what the server holds: the edits stay, the values are read again on request
+                self.error = Some(if saved { format!("{e} Check with Reload before saving again.") } else { e });
+                return forbidden;
+            }
+        }
+        false
+    }
+
+    /// The question before a save; `may` is whether the page may still be changed. Returns the request when confirmed.
+    pub fn show_confirm(&mut self, ui: &mut egui::Ui, may: bool) -> Option<(u64, Req)> {
+        let (mut c, w) = self.confirm.take()?;
+        match c.show(ui) {
+            Answer::Pending => self.confirm = Some((c, w)),
+            Answer::Cancelled => {}
+            Answer::Confirmed if !may || self.saving || self.loading => self.error = Some("Nothing was saved: your permissions changed, or another request is still on its way.".into()),
+            Answer::Confirmed => {
+                self.sent = (w.iter().map(|c| c.field.path).collect(), needs_restart(&w));
+                return Some(self.request(Req::Save(w)));
+            }
+        }
+        None
+    }
+}
+
+/// The dialog for `changes` on page `title`: every changed setting, the risks, and a word to type when there is one.
+fn question(server: &str, title: &str, changes: &[Change]) -> Confirm {
+    let mut lines: Vec<String> = changes.iter().map(diff_line).collect();
+    let mut risks: Vec<&str> = changes.iter().filter_map(|c| c.field.risk).collect();
+    risks.dedup();
+    lines.extend(risks.iter().map(|r| format!("Warning: {r}")));
+    let effect = "Writes only the settings below to the server's configuration; they apply to everyone.";
+    let c = Confirm::new(server, "Save", &format!("{title} settings"), effect).button("Save changes").details(lines);
+    if risks.is_empty() { c } else { c.risk(RISK).typed("APPLY") }
+}
+
+fn muted(ui: &mut egui::Ui, text: &str) {
+    ui.add(egui::Label::new(RichText::new(text).color(pal().muted)).wrap());
+}
+
+/// One setting. The edit is kept only while it differs from nothing: a value put back to the server's is not a change.
+fn row(ui: &mut egui::Ui, field: &'static Field, loaded: &Loaded, edits: &mut HashMap<&'static str, Secret>, can_write: bool) {
+    let Some(was) = loaded.text(field) else {
+        muted(ui, &format!("{}: not available", field.label));
+        return;
+    };
+    let locked = loaded.locked(field.path);
+    let secret = matches!(field.input, Input::Secret);
+    let enabled = can_write && !locked && !matches!(field.input, Input::Fixed);
+    // a secret's box starts empty: what is there is never shown
+    let mut now = edits.get(field.path).map_or_else(|| if secret { String::new() } else { was.clone() }, |s| s.0.clone());
+    let before = now.clone();
+    let mut help = if locked { "Locked: set by an environment variable." } else { "" }.to_string();
+    if secret {
+        help = format!("{}. {}", if was.is_empty() { "Not set" } else { "Set" }, if help.is_empty() { "Leave empty to keep it." } else { &help });
+    }
+    match field.input {
+        Input::Flag => {
+            let mut on = now == "true";
+            if ui.add_enabled(enabled, egui::Checkbox::new(&mut on, field.label)).changed() {
+                now = on.to_string();
+            }
+        }
+        Input::Choice(options) => {
+            let name = |v: &str| options.iter().find(|o| o.0 == v).map_or(v, |o| o.1).to_string();
+            let label = ui.label(kit::caption(field.label));
+            ui.add_enabled_ui(enabled, |ui| {
+                egui::ComboBox::from_id_salt(field.path).selected_text(name(&now)).width(260.0).show_ui(ui, |ui| {
+                    for (v, l) in options {
+                        ui.selectable_value(&mut now, v.to_string(), *l);
+                    }
+                })
+                .response
+                .labelled_by(label.id)
+            });
+        }
+        Input::Fixed => muted(ui, &format!("{}: {}", field.label, if was.is_empty() { "(empty)" } else if was.starts_with('*') { "set" } else { &was })),
+        _ => {
+            let mut f = kit::Field::new(field.label, &mut now).enabled(enabled).max(4000).help(&help);
+            if secret {
+                f = f.password();
+            }
+            if matches!(field.input, Input::Long | Input::List) {
+                f = f.rows(3);
+            }
+            f.show(ui);
+            help.clear();
+        }
+    }
+    if !help.is_empty() {
+        ui.label(kit::caption(&help));
+    }
+    if now != before {
+        // put back to the server's value: not an edit, so that a later reload cannot turn it into a change nobody made
+        if !secret && now == was {
+            edits.remove(field.path);
+        } else {
+            edits.insert(field.path, Secret(now));
+        }
+    }
+}
+
+/// Draws page `page`; returns the request that is due.
+pub fn view(ui: &mut egui::Ui, st: &mut State, page: &'static str, title: &str, server: &str, can_write: bool) -> Option<(u64, Req)> {
+    st.shown_page(page);
+    ui.heading(title);
+    if let Some(e) = &st.error {
+        ui.add(egui::Label::new(RichText::new(e).color(pal().warn_text)).wrap());
+    }
+    if st.loaded.is_none() && !st.loading && st.error.is_none() && !st.saving {
+        return Some(st.request(Req::Load));
+    }
+    let mut reload = false;
+    ui.horizontal(|ui| {
+        reload = kit::secondary(ui, "Reload", !st.loading && !st.saving);
+        if st.loading || st.saving {
+            ui.spinner();
+            muted(ui, if st.saving { "Saving..." } else { "Reading the settings..." });
+        }
+    });
+    if reload {
+        return Some(st.request(Req::Load));
+    }
+    if let Some(n) = &st.notice {
+        ui.add(egui::Label::new(RichText::new(n).color(pal().body)).wrap());
+    }
+    let State { loaded, edits, saving, loading, confirm, .. } = st;
+    let loaded = loaded.as_ref()?;
+    ui.add_space(6.0);
+    if page == "flags" {
+        muted(ui, "Read-only: feature flags are set on the server.");
+        egui::Grid::new("admin_flags").num_columns(2).striped(true).show(ui, |ui| {
+            for (name, value) in loaded.flags() {
+                ui.label(clean_to(name, 80));
+                ui.label(value);
+                ui.end_row();
+            }
+        });
+    } else if page == "all_settings" {
+        muted(ui, "Read-only. Secrets show only as set; plugin settings are left out.");
+        for (section, rows) in &loaded.rows {
+            ui.collapsing(section, |ui| {
+                for (k, v) in rows {
+                    ui.add(egui::Label::new(format!("{k}: {v}")).wrap());
+                }
+            });
+        }
+    } else {
+        let fields = PAGES.iter().find(|p| p.0 == page)?.1;
+        if page == "bots" {
+            muted(ui, "Only the server's bot settings: the bot accounts themselves are not managed here yet.");
+        }
+        if !can_write {
+            muted(ui, "Read-only: you may view this page but not change it.");
+        }
+        for field in fields {
+            row(ui, field, loaded, edits, can_write);
+            ui.add_space(4.0);
+        }
+        if !can_write {
+            return None;
+        }
+        let due = changes(loaded, fields, edits);
+        ui.add_space(6.0);
+        let problem = match &due {
+            Err(e) => Some(e.clone()),
+            Ok(c) => refused(loaded, c),
+        };
+        if let Some(p) = &problem {
+            ui.add(egui::Label::new(RichText::new(p).color(pal().warn_text)).wrap());
+        }
+        let ready = problem.is_none() && !*saving && !*loading && due.as_ref().is_ok_and(|c| !c.is_empty());
+        let (mut save, mut discard) = (false, false);
+        ui.horizontal(|ui| {
+            save = kit::primary(ui, "Save changes...", ready);
+            discard = kit::secondary(ui, "Discard", fields.iter().any(|f| edits.contains_key(f.path)));
+        });
+        if discard {
+            fields.iter().for_each(|f| drop(edits.remove(f.path)));
+        }
+        if save && let Ok(c) = due {
+            *confirm = Some((question(server, title, &c), c));
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::config::{demo, fetch};
+    use super::*;
+
+    #[test]
+    fn late_answers_are_ignored_and_a_refusal_asks_for_permissions() {
+        let mut st = State::default();
+        let (first, _) = st.request(Req::Load);
+        let (second, _) = st.request(Req::Load);
+        assert!(!st.apply(first, Ok(Ans::Loaded(Box::new(demo())))) && st.loaded.is_none() && st.loading);
+        assert!(st.apply(second, Err("403 Forbidden: no".into())));
+        assert!(st.error.is_some() && !st.loading);
+        st.reset();
+        st.apply(second, Ok(Ans::Loaded(Box::new(demo()))));
+        assert!(st.loaded.is_none(), "answer from before the console closed");
+        let _ = fetch; // the requests themselves need a server
+    }
+
+    #[test]
+    fn closing_during_a_save_keeps_its_answer() {
+        let mut st = State::default();
+        let (seq, _) = st.request(Req::Save(Vec::new()));
+        st.reset();
+        assert!(st.awaits_save(seq));
+        st.apply(seq, Err("500: broke".into()));
+        assert!(st.outcome().is_some_and(|o| o.contains("broke")) && !st.awaits_save(seq));
+    }
+
+    #[test]
+    fn a_save_says_what_the_server_kept_and_secrets_are_dropped_on_leaving() {
+        let mut st = State { page: "smtp", ..Default::default() };
+        st.edits.insert("EmailSettings.SMTPPassword", Secret("x".into()));
+        st.edits.insert("EmailSettings.SMTPPort", Secret("1".into()));
+        st.shown_page("password");
+        assert_eq!(st.edits.keys().collect::<Vec<_>>(), [&"EmailSettings.SMTPPort"]);
+        st.shown_page("smtp");
+        st.sent.0 = vec!["EmailSettings.SMTPPort"];
+        st.shown_page("password"); // the answer may arrive on another page
+        let (seq, _) = st.request(Req::Save(Vec::new()));
+        st.apply(seq, Ok(Ans::Saved(Some(Box::new(demo())), vec!["SMTP port"])));
+        assert!(st.notice.as_deref().is_some_and(|n| n.contains("did not change: SMTP port")) && st.edits.is_empty() && !st.saving);
+    }
+
+    #[test]
+    fn a_risky_change_needs_a_typed_word_and_a_secret_is_not_listed() {
+        let l = demo();
+        let fields = PAGES.iter().find(|p| p.0 == "smtp").unwrap().1;
+        let edits = [("EmailSettings.SMTPPassword", Secret("hunter2".into()))].into_iter().collect();
+        let c = changes(&l, fields, &edits).unwrap();
+        let q = question("chat", "SMTP", &c);
+        assert!(!q.ready() && q.prompt().is_some());
+        assert!(q.details.iter().all(|d| !d.contains("hunter2")), "{:?}", q.details);
+        assert!(q.details.iter().any(|d| d == "EmailSettings.SMTPPassword: changed"));
+        let safe = PAGES.iter().find(|p| p.0 == "emoji").unwrap().1;
+        let l = Loaded::new(serde_json::json!({"ServiceSettings": {"EnableCustomEmoji": false}}), serde_json::Value::Null);
+        let c = changes(&l, safe, &[("ServiceSettings.EnableCustomEmoji", Secret("true".into()))].into_iter().collect()).unwrap();
+        assert!(question("chat", "Emoji", &c).ready());
+    }
+
+    #[test]
+    fn every_page_draws() {
+        let ctx = egui::Context::default();
+        for page in PAGES.iter().map(|p| p.0).chain(["flags", "all_settings"]) {
+            let mut st = State::default();
+            let (seq, _) = st.request(Req::Load);
+            st.apply(seq, Ok(Ans::Loaded(Box::new(demo()))));
+            let mut due = false;
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| due = view(ui, &mut st, page, "T", "chat", true).is_some());
+            out.textures_delta.clear();
+            assert!(!due && st.edits.is_empty(), "{page}: drawing must not edit");
+        }
+    }
+}

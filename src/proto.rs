@@ -16,6 +16,7 @@ use std::{collections::HashMap, sync::Arc};
 pub(crate) enum Cmd {
     /// Scheduled messages (`scheduled.rs`).
     Sched(crate::scheduled::Op),
+    Bookmarks { channel: String, req: crate::bookmarks::Req },
     /// Remind me of a post at `at` (unix seconds).
     Remind { me: String, post: String, at: i64 },
     /// `attempt`: the attempt's number (`App::gate`); a cancelled or replaced attempt is dropped by the UI and stops early in the worker.
@@ -84,6 +85,8 @@ pub(crate) enum Cmd {
     /// Unread counts of every team; my teams read again; the open teams I could join; join or leave a team (spec 053).
     TeamUnread,
     TeamsRefresh,
+    /// Save my team order (my id, comma-separated team ids).
+    TeamsOrder { me: String, order: String },
     BrowseTeams,
     JoinTeam { team: String, user: String },
     /// Join the team an invite link or code is for.
@@ -109,6 +112,7 @@ pub(crate) enum Cmd {
     AdminReports { epoch: u64, seq: u64, req: admin::ReportsReq },
     /// A read of the Permissions page (the same numbers).
     AdminSchemes { epoch: u64, seq: u64, req: admin::SchemesReq },
+    AdminConfig { epoch: u64, seq: u64, req: admin::ConfigReq },
     /// A read of the Admin console's Teams page (the same numbers).
     AdminTeams { epoch: u64, seq: u64, req: admin::TeamsReq },
     /// A read of the Admin console's Channels page (the same numbers).
@@ -124,6 +128,9 @@ pub(crate) enum Cmd {
     Favorite { me: String, id: String, on: bool },
     /// Mute or unmute a channel (channel id, on).
     Mute { id: String, on: bool },
+    /// My drafts of a team, then one draft written or (`None`) deleted.
+    DraftsFetch(String),
+    DraftSave { key: String, channel: String, root: String, draft: Option<crate::draftsync::Remote> },
     /// Save my notification settings for a channel (`prev` is what to show again if the server refuses).
     NotifyProps { id: String, body: serde_json::Value, prev: notify::ChannelProps },
     /// My notification settings for one channel, asked before its dialog shows them.
@@ -173,7 +180,9 @@ pub(crate) enum Cmd {
     Leave { team: String, id: String },
     Archive { team: String, id: String },
     /// Load the details window of a channel (channel id, request number).
-    Details { id: String, seq: u64 },
+    Details { id: String, seq: u64, pages: usize, known: Vec<Me> },
+    /// Presence of channel members just listed: apart from `Statuses`, so it never takes the place of the presence poll.
+    MemberStatuses(Vec<String>),
     /// Change a channel's header and/or purpose (the patch body).
     Patch { id: String, win: u64, body: serde_json::Value },
     Privacy { id: String, win: u64, private: bool },
@@ -186,21 +195,27 @@ pub(crate) enum Cmd {
     /// The slash commands of a team (best effort).
     CommandList(String),
     /// Collapsed reply threads (spec 035), each on its own thread: a page of the threads I follow (request number, `before` thread id or "").
-    ThreadsList { team: String, seq: u64, before: String },
+    ThreadsList { team: String, seq: u64, before: String, unread: bool },
     /// Whether I follow a thread.
     ThreadInfo { team: String, id: String },
     ThreadFollow { team: String, id: String, on: bool },
     ThreadRead { team: String, id: String, at: i64 },
+    /// Mark a reply and the ones after it unread in its thread.
+    ThreadUnread { team: String, id: String, post: String },
     ThreadsReadAll(String),
     /// Run a slash command typed in a channel or a thread (`root` is "" in a channel).
     Command { team: String, channel: String, root: String, command: String },
+    /// A card button or menu choice (`interact.rs`).
+    PostAction(Box<crate::interact::Click>),
+    /// Send (or cancel) an integration's form; `seq` comes back with the answer.
+    DialogSubmit { seq: u64, body: serde_json::Value },
     /// Read the server's custom emoji list (once per session; again when the picker finds it failed).
     CustomEmoji,
     /// Upload a custom emoji (`emoji_admin.rs`).
     EmojiAdd { me: String, name: String, path: std::path::PathBuf },
     EmojiDelete(String),
     /// Download a file (into `dir`, else Downloads) under a safe name; `open` says the caller opens it afterwards.
-    SaveFile { id: String, name: String, dir: Option<std::path::PathBuf>, open: bool, life: u64 },
+    SaveFile { id: String, name: String, dir: Option<std::path::PathBuf>, open: bool, ask: bool, life: u64 },
     /// One page of the files of a channel.
     ChannelFiles { team: String, channel: String, name: String, page: u32, seq: u64 },
     /// The text of a file for the preview, and its public link (`life`, `seq`: see `files::State`).
@@ -255,6 +270,9 @@ pub(crate) enum Evt {
     Sched(crate::scheduled::Ans),
     /// A live event says my scheduled messages changed.
     SchedStale,
+    Bookmarks { channel: String, ans: crate::bookmarks::Ans },
+    /// A live event: this channel's bookmarks changed.
+    BookmarksStale(String),
     /// What the server offers for priority and burn-on-read.
     Caps(crate::priority::Caps),
     /// A burn-on-read post was opened: the post and the server's clock (ms) from the answer.
@@ -288,12 +306,15 @@ pub(crate) enum Evt {
     OlderFailed(String, String, String),
     /// The WebSocket came back after a gap: refetch what may have been missed.
     Resync,
+    DraftsFetched { team: String, result: Result<Vec<crate::draftsync::ServerDraft>, String> },
+    DraftSaved { key: String, sent: Option<crate::draftsync::Remote>, error: Option<String> },
+    DraftLive(bool, Box<crate::draftsync::ServerDraft>),
     /// The live connection was refused by the server: the session is over.
     SessionEnded,
     /// Live connection attempts in a row that failed (0 = it is up).
     Retry(u32),
     /// A desktop notification was clicked: open this channel and bring the window forward.
-    OpenChannel { user: String, channel: String },
+    OpenChannel { user: String, channel: String, root: String },
     /// A batch of name lookups failed (offline, timeout): ask again later.
     NamesFailed(Vec<String>),
     Me(Me),
@@ -304,6 +325,7 @@ pub(crate) enum Evt {
     AdminStats { epoch: u64, seq: u64, result: Result<admin::StatsAns, String> },
     AdminReports { epoch: u64, seq: u64, result: Result<admin::ReportsAns, String> },
     AdminSchemes { epoch: u64, seq: u64, result: Result<admin::SchemesAns, String> },
+    AdminConfig { epoch: u64, seq: u64, result: Result<admin::ConfigAns, String> },
     /// A change to user `id` ended; `detail` is the user read afterwards.
     AdminUserWrote { epoch: u64, id: String, result: Result<String, String>, detail: Option<Box<admin::UserDetail>> },
     AdminTeams { epoch: u64, seq: u64, result: Result<admin::TeamsAns, String> },
@@ -315,6 +337,9 @@ pub(crate) enum Evt {
     Teams(Vec<Team>),
     TeamUnread(HashMap<String, (i64, i64)>),
     TeamsNow(Vec<Team>, Option<String>),
+    /// The saved team order as the server has it; None: it could not be read.
+    TeamsOrderRead(Option<String>),
+    TeamsOrderSaved { order: String, error: Option<String> },
     TeamsFailed(String),
     TeamBrowse(Result<Vec<teams::JoinRow>, String>),
     TeamDone { act: TeamAct, team: String, result: Result<(), String> },
@@ -355,6 +380,8 @@ pub(crate) enum Evt {
     PrefsLive(Vec<serde_json::Value>, bool),
     FavoriteResult { id: String, on: bool, error: Option<String> },
     MuteResult { id: String, on: bool, error: Option<String> },
+    /// The server says whether a channel is muted for a user (live).
+    MemberMuted(String, String, bool),
     NotifyResult { id: String, prev: notify::ChannelProps, error: Option<String> },
     NotifyLoaded { id: String, result: Result<notify::ChannelProps, String> },
     Favs(Result<Vec<String>, String>),
@@ -410,13 +437,17 @@ pub(crate) enum Evt {
     ThreadsStale,
     /// A command ran: (team, channel, its trigger, what the server answered).
     CommandDone(String, String, String, commands::Outcome),
-    /// The server wants to show a dialog.
-    Dialog,
+    /// An integration asks for a form.
+    Dialog(Box<crate::interact::Request>),
+    ActionDone(Box<crate::interact::Click>, Result<serde_json::Value, String>),
+    DialogAnswer(u64, Result<serde_json::Value, String>),
     Posts(String, Vec<Post>),
     Posted(Post, u64),
     /// A post from the live connection, with its channel type.
     PostedLive(Post, String),
     Names(Vec<(String, String)>),
+    /// The custom statuses that came with a name lookup (only people who have one).
+    CustomStatuses(Vec<(String, crate::custom_status::CustomStatus)>),
     Err(String),
 }
 

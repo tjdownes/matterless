@@ -9,6 +9,9 @@ impl App {
     /// What the rows of the lists asked for: open a thread or a picture, edit, delete, react, pin, save, and so on.
     pub(crate) fn apply_post_actions(&mut self, fa: &mut FrameActs) {
         for a in std::mem::take(&mut fa.actions) {
+            if let Some(c) = a.card {
+                self.card_click(c);
+            }
             if a.thread.is_some() {
                 fa.open_thread = a.thread;
             }
@@ -20,6 +23,9 @@ impl App {
             }
             if let Some((id, name, open)) = a.file {
                 self.file_action(&id, &name, open);
+            }
+            if let Some((id, name)) = a.save_as {
+                self.save_as(&id, &name);
             }
             if let Some(id) = a.link {
                 self.copy_public_link(&id);
@@ -276,6 +282,9 @@ impl App {
         }
         if let Some(i) = fa.ask_role.take() {
             self.team_role_ask(i);
+        }
+        if let Some((id, slot)) = fa.move_team.take() {
+            self.move_team(&id, slot);
         }
         if let Some((i, a)) = fa.team_menu_act.take() {
             self.team_act(i, a);

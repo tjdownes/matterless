@@ -28,8 +28,8 @@ pub const MAIN: &str = "c-engineering";
 pub const ROOT: &str = "p-thread";
 const CHART: &str = "f-chart";
 
-pub const SCENES: [&str; 71] = [
-    "update", "aboutupdate", "rowmenu", "dmmenu", "catmenu", "catmenu2", "main", "rich", "rich2", "rich3", "settings", "saved", "admin", "adminusers", "adminuser", "adminteams", "adminchannels", "adminteam", "adminchannel", "adminhooks", "adminoutgoing", "admincommand", "adminbots", "adminedition", "adminstats", "adminteamstats", "adminlogs", "adminpermissions", "thread", "switcher", "picker", "splash", "login", "dm", "dm2", "priority", "priority2", "confirmburn", "about", "confirm", "archive", "leavechan", "create", "browse", "archived", "details", "card", "myprofile", "status", "notif", "search", "files", "threads", "pinned", "jointeam", "leaveteam", "link", "catnew", "confirmread", "plusmenu", "addmenu", "createtaken", "createcat", "teammenu", "createteam", "inviteteam", "teamsettings", "teamaccess", "teammembers", "scheduled", "security",
+pub const SCENES: [&str; 74] = [
+    "update", "aboutupdate", "rowmenu", "dmmenu", "catmenu", "catmenu2", "main", "rich", "rich2", "rich3", "settings", "saved", "admin", "adminusers", "adminuser", "adminteams", "adminchannels", "adminteam", "adminchannel", "adminhooks", "adminoutgoing", "admincommand", "adminbots", "adminconfig", "adminsettings", "adminedition", "adminstats", "adminteamstats", "adminlogs", "adminpermissions", "thread", "switcher", "picker", "splash", "login", "dm", "dm2", "priority", "priority2", "confirmburn", "about", "confirm", "archive", "leavechan", "create", "browse", "archived", "details", "card", "myprofile", "status", "notif", "search", "files", "threads", "pinned", "jointeam", "leaveteam", "link", "catnew", "confirmread", "plusmenu", "addmenu", "createtaken", "createcat", "teammenu", "createteam", "inviteteam", "teamsettings", "teamaccess", "teammembers", "scheduled", "security", "bookmarks",
 ];
 
 /// What `MATTERLESS_SCREENSHOT*` asked for.
@@ -259,6 +259,9 @@ impl crate::App {
             ("admincommand", Some(1)) => self.demo_admin("commands"),
             ("adminbots", Some(0)) => send(Evt::AdminAccess { epoch: 0, result: Ok(crate::admin::Access::from_roles(&["system_admin".to_string()], &json!([]))) }),
             ("adminbots", Some(1)) => self.demo_admin("bots"),
+            ("adminconfig" | "adminsettings", Some(0)) => send(Evt::AdminAccess { epoch: 0, result: Ok(crate::admin::Access::from_roles(&["system_admin".to_string()], &json!([]))) }),
+            ("adminconfig", Some(1)) => self.demo_admin("smtp"),
+            ("adminsettings", Some(1)) => self.demo_admin("all_settings"),
             ("adminedition", Some(0)) => send(Evt::AdminAccess { epoch: 0, result: Ok(crate::admin::Access::from_roles(&["system_admin".to_string()], &json!([]))) }),
             ("adminedition", Some(1)) => self.demo_admin("edition"),
             ("adminstats", Some(0)) => send(Evt::AdminAccess { epoch: 0, result: Ok(crate::admin::Access::from_roles(&["system_admin".to_string()], &json!([]))) }),
@@ -270,6 +273,7 @@ impl crate::App {
             ("adminpermissions", Some(1)) => self.demo_admin("permissions"),
             ("thread", Some(0)) => self.open_thread(ROOT.into()),
             ("thread", Some(1)) => send(Evt::ThreadPosts(ROOT.into(), crate::api::THREAD_CAP, crate::api::ThreadFetch { posts: thread_posts(), ..Default::default() })),
+            ("bookmarks", Some(0)) => self.demo_bookmarks(),
             ("switcher", Some(0)) => self.switcher = Some(crate::Switcher::default()),
             ("dm", Some(0)) => self.demo_dm(true),
             ("dm2", Some(0)) => self.demo_dm(false),
@@ -371,7 +375,7 @@ impl crate::App {
             ("threads", false) => self.open_threads(),
             ("threads", true) => {
                 let row = |id: &str, author: &str, text: &str, replies, unread| crate::threads::Row { id: id.into(), channel: MAIN.into(), author: uid(author), text: text.into(), replies, last_reply_at: BASE / 1000, unread, mentions: 0 };
-                self.demo_threads(crate::threads::Page { rows: vec![row("p-thread", "ann", "Can we get this into the next release?", 6, 2), row("p-t2", "bob", "Rebased on main, CI is running.", 3, 0)], total_unread: 2, listed: 2 });
+                self.demo_threads(crate::threads::Page { rows: vec![row("p-thread", "ann", "Can we get this into the next release?", 6, 2), row("p-t2", "bob", "Rebased on main, CI is running.", 3, 0)], total_unread: 2, total_mentions: 0, listed: 2 });
             }
             ("pinned", false) => self.open_pinned(),
             ("pinned", true) => self.on_pinned_list(MAIN.into(), Ok(saved_posts())),
@@ -619,6 +623,7 @@ pub fn events(scene: &str) -> Vec<Evt> {
     vec![
         Evt::Me(me()),
         Evt::Teams(teams()),
+        Evt::TeamsOrderRead(Some(String::new())),
         Evt::Caps(crate::priority::Caps::parse(&json!({"PostPriority": "true", "PostAcknowledgements": "true", "AllowPersistentNotifications": "true", "PersistentNotificationIntervalMinutes": "5", "EnableBurnOnRead": "true", "FeatureFlagBurnOnRead": "true", "BurnOnReadDurationSeconds": "600", "EnableConfirmNotificationsToChannel": "true"}))),
         Evt::Names(names()),
         Evt::Channels(team_id().into(), channels()),

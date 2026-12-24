@@ -90,8 +90,15 @@ impl App {
     }
 
     pub(crate) fn on_resync(&mut self) {
+        self.drafts_stale();
+        // without a channel list there is nothing to compare with: what waited before the start is not "missed"
+        if self.missed.is_none() && !self.channels.is_empty() {
+            let counts = self.channels.iter().map(|c| (c.id.clone(), (c.total_msg_count, self.unread.get(&c.id).map_or(0, |u| u.1)))).collect();
+            self.missed = Some((self.now, counts));
+        }
         self.threads_stale();
         self.sched.stale = true;
+        self.bookmarks_resync();
         self.cmd(Cmd::TeamsRefresh);
         self.team_unread_asked = -1000.0;
         self.cats_request();
@@ -100,7 +107,7 @@ impl App {
             self.cmd(Cmd::Channels(t));
         }
         if let Some(ch) = self.current.clone() {
-            self.auto_read(&ch);
+            self.auto_read(&ch); // after `Channels`, so the member list still counts what arrived meanwhile
             self.cmd(Cmd::Posts(ch));
         }
         if let Some(th) = &self.thread {
@@ -108,16 +115,21 @@ impl App {
         }
     }
 
-    pub(crate) fn on_open_channel(&mut self, user: String, channel: String) {
+    pub(crate) fn on_open_channel(&mut self, user: String, channel: String, root: String) {
         // A click on a notification of an earlier sign-in (another account) must do nothing.
         if click_applies(&user, self.my_id()) && self.channels.iter().any(|c| c.id == channel) {
             if self.current.as_deref() != Some(&channel) {
-                // a window with edits in it (details, delete, picker, files, notification settings, settings) is not thrown away by a click elsewhere
-                if self.chan_modal() || self.files_modal() || self.notif_modal() || self.settings_modal() || self.security_modal() || self.admin_modal() || self.confirm_post.is_some() || self.picker.is_some() {
+                // a window with edits in it (details, delete, forward, bookmark, forms, pickers, files, notification settings, settings) is not thrown away by a click elsewhere
+                if self.chan_modal() || self.files_modal() || self.notif_modal() || self.settings_modal() || self.security_modal() || self.admin_modal() || self.confirm_post.is_some() || self.picker.is_some() || self.pickers > 0 || self.post_dlg.is_some() || self.bm.modal() || self.emoji_mgr.is_some() || self.interact.open.is_some() {
                     self.status = "A notification was clicked: close this window first to open that channel.".into();
                 } else {
-                    self.open_channel(channel);
+                    self.open_channel(channel.clone());
                 }
+            }
+            // collapsed reply threads: the reply is only in its thread
+            if self.caps.crt && !root.is_empty() && self.current.as_deref() == Some(&channel) && self.thread.as_ref().is_none_or(|t| t.root != root) {
+                self.open_thread(root);
+                self.thread_jump = true;
             }
             self.ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
             self.ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
@@ -150,6 +162,7 @@ impl App {
         self.ws_fails = 0; // a new session starts connected; a stale count from before must not stick
         self.busy = false;
         self.logged_in = true;
+        self.order_pending = 0;
         self.status.clear();
         self.teams = t;
         self.boot.teams(!self.teams.is_empty());

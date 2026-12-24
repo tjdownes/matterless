@@ -12,6 +12,8 @@ pub(crate) struct FrameActs {
     pub pick_team: Option<usize>,
     pub team_menu_act: Option<(usize, teams::MenuAct)>,
     pub ask_role: Option<usize>,
+    /// A team dropped or moved on the rail: (team id, slot).
+    pub move_team: Option<(String, usize)>,
     pub sign_out: bool,
     pub unsent: Option<crate::outbox::Act>,
     pub toggle_alerts: bool,
@@ -20,6 +22,8 @@ pub(crate) struct FrameActs {
     pub open_pinned: bool,
     pub open_files: bool,
     pub open_details: bool,
+    /// "Add … bookmark" from the channel's menu (true: a file).
+    pub add_bookmark: Option<bool>,
     /// The profile card of this person (the header of a direct message).
     pub open_profile: Option<String>,
     pub open_saved: bool,
@@ -127,7 +131,7 @@ impl App {
 
     /// The window-wide keys (settings, search, jump, channel and team stepping), taken only while no modal window has the keyboard.
     pub(crate) fn shortcuts(&mut self, ui: &mut egui::Ui) {
-        let other_modal = self.pickers > 0 || self.link_ask.is_some() || self.picker.is_some() || self.viewer.is_some() || self.confirm_post.is_some() || self.post_dlg.is_some() || self.team_modal() || self.history.open.is_some() || self.chan_modal() || self.player.is_some() || self.yt.is_some() || self.pins_modal() || self.files_modal() || self.threads_modal() || self.profile_modal() || self.notif_modal() || self.settings_modal() || self.security_modal() || self.admin_modal();
+        let other_modal = self.pickers > 0 || self.link_ask.is_some() || self.picker.is_some() || self.viewer.is_some() || self.confirm_post.is_some() || self.post_dlg.is_some() || self.team_modal() || self.history.open.is_some() || self.chan_modal() || self.player.is_some() || self.yt.is_some() || self.pins_modal() || self.bm.modal() || self.files_modal() || self.threads_modal() || self.profile_modal() || self.notif_modal() || self.settings_modal() || self.security_modal() || self.admin_modal();
         if (self.settings_modal() || (!other_modal && self.switcher.is_none() && self.search.is_none())) && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Comma)) {
             self.settings_open = if self.settings_open.is_some() { None } else { Some(settings::Tab::default()) };
         }
@@ -273,6 +277,59 @@ mod tests {
         frame(app, ctx, vec![egui::Event::ModifiersChanged(modifiers), egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers }]);
         frame(app, ctx, vec![egui::Event::ModifiersChanged(Default::default()), egui::Event::Key { key, physical_key: None, pressed: false, repeat: false, modifiers: Default::default() }]);
         frame(app, ctx, vec![]);
+    }
+
+    #[test]
+    fn closing_a_window_returns_the_keyboard_to_the_message_box() {
+        use egui::{Key, Modifiers as M};
+        let ctx = egui::Context::default();
+        let mut app = App::new(ctx.clone(), Default::default(), Some(demo::Run::for_scene("main")));
+        for _ in 0..8 {
+            frame(&mut app, &ctx, vec![]);
+        }
+        press(&mut app, &ctx, Key::A, M::COMMAND | M::SHIFT);
+        assert!(app.settings_open.is_some());
+        press(&mut app, &ctx, Key::Escape, M::NONE);
+        assert!(app.settings_open.is_none());
+        assert_eq!(ctx.memory(|m| m.focused()), app.box_ids[0]);
+    }
+
+    #[test]
+    fn a_team_move_needs_the_saved_order_and_a_failed_save_goes_back() {
+        let ctx = egui::Context::default();
+        let mut app = App::new(ctx.clone(), Default::default(), Some(demo::Run::for_scene("main")));
+        for _ in 0..8 {
+            frame(&mut app, &ctx, vec![]);
+        }
+        let (tx, sent) = std::sync::mpsc::channel();
+        app.tx = tx;
+        let ids = |app: &App| app.teams.iter().map(|t| t.id.clone()).collect::<Vec<_>>();
+        let before = ids(&app);
+        let last = before.last().unwrap().clone();
+        assert!(before.len() > 1);
+        let open = app.team_id().map(String::from);
+
+        app.team_order = None; // the read failed
+        app.move_team(&last, 0);
+        assert_eq!(ids(&app), before);
+        assert!(!sent.try_iter().any(|c| matches!(c, Cmd::TeamsOrder { .. })));
+
+        app.team_order = Some(before.join(","));
+        app.busy = true; // something else is in flight
+        app.move_team(&last, 0);
+        assert_eq!(ids(&app)[0], last);
+        let order = sent.try_iter().find_map(|c| match c {
+            Cmd::TeamsOrder { order, .. } => Some(order),
+            _ => None,
+        });
+        app.on_team_order_saved(order.unwrap(), Some("offline".into()));
+        assert_eq!(ids(&app), before);
+        assert_eq!(app.team_id().map(String::from), open);
+        assert!(app.status.contains("offline") && app.busy);
+
+        // another device moved it
+        app.on_prefs_live(vec![serde_json::json!({"category": "teams_order", "name": "", "value": last})], false);
+        assert_eq!(ids(&app)[0], last);
     }
 
     #[test]

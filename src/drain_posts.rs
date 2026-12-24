@@ -166,6 +166,7 @@ impl App {
     }
 
     pub(crate) fn on_posts(&mut self, p: Vec<Post>) {
+        // shortcut: with collapsed threads a page has no replies, so one that races the fetch is counted twice until the next load
         // The server's reply_count already includes the replies it sent us; don't count them again when they echo live.
         self.counted_replies.extend(p.iter().filter(|x| !x.root_id.is_empty()).map(|x| x.id.clone()));
         if !self.history_known {
@@ -224,6 +225,7 @@ impl App {
             p.retain(|x| !self.deleted.contains(&x.id));
             let held = reconcile(std::mem::take(&mut th.posts), &p);
             th.posts = merge_posts(p, held, usize::MAX, self.me.as_ref().map_or("", |m| m.id.as_str()));
+            self.thread_loaded(&root);
         }
     }
 
@@ -238,6 +240,7 @@ impl App {
         self.fav.apply_members(&ms);
         self.notif_apply_members(&ms);
         self.load_favs(); // a retry after a failed first ask
+        self.notify_missed(&ms);
         let held = self.unread_state.hold.then(|| self.current.clone()).flatten();
         for m in ms.into_iter().filter(|m| self.current.as_deref() != Some(&m.channel_id) || held.as_deref() == Some(&m.channel_id)) {
             let chan = self.channels.iter().find(|c| c.id == m.channel_id);

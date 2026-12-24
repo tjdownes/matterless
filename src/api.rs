@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 TJ Downes
 
+use crate::draftsync::{Remote, ServerDraft};
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex, PoisonError, atomic::{AtomicBool, Ordering}};
@@ -29,12 +30,13 @@ pub const FLAGS_MAX: usize = 5000;
 /// At most this many of my teams are used (the rail, the icon fetches).
 const MAX_TEAMS: usize = 200;
 
-/// The HTTP verb to use for `method`: only these four are sent, anything else is a GET. The body (or none) never changes the verb: a POST or PUT without one sends `{}`.
+/// The HTTP verb to use for `method`: only these five are sent, anything else is a GET. The body (or none) never changes the verb: a POST or PUT without one sends `{}`.
 fn verb(method: &str) -> &'static str {
     match method {
         "POST" => "POST",
         "PUT" => "PUT",
         "DELETE" => "DELETE",
+        "PATCH" => "PATCH",
         _ => "GET",
     }
 }
@@ -57,12 +59,22 @@ fn mute_props(muted: bool) -> Value {
 pub const THREADS_PER_PAGE: usize = 25;
 
 /// The list of threads I follow in a team, newest activity first; `before` (a thread id, or "") asks for the ones older than that thread.
-pub fn threads_url(team: &str, before: &str) -> R<String> {
-    let mut u = format!("/users/me/teams/{}/threads?per_page={THREADS_PER_PAGE}&extended=true&unread=false", safe_id(team)?);
+pub fn threads_url(team: &str, before: &str, unread: bool) -> R<String> {
+    let mut u = format!("/users/me/teams/{}/threads?per_page={THREADS_PER_PAGE}&extended=true&unread={unread}", safe_id(team)?);
     if !before.is_empty() {
         u.push_str(&format!("&before={}", safe_id(before)?));
     }
     Ok(u)
+}
+
+/// Overwrite the channel counts of one object with the `_root` ones (replies not counted), where the server sends them.
+fn rooted(v: &mut Value) {
+    let Some(o) = v.as_object_mut() else { return };
+    for key in ["total_msg_count", "msg_count", "mention_count"] {
+        if let Some(n) = o.get(&format!("{key}_root")).cloned() {
+            o.insert(key.into(), n);
+        }
+    }
 }
 
 /// `/threads/{id}` plus a suffix ("", "/following", "/read/{ms}") for one thread.
@@ -300,6 +312,9 @@ pub struct Post {
     pub root_id: String,
     #[serde(default)]
     pub reply_count: i64,
+    /// Who wrote in the thread (user ids): sent with root posts when collapsed reply threads are on.
+    #[serde(default, deserialize_with = "participants")]
+    pub participants: Vec<String>,
     /// The sender's own id for a send, echoed in the answer and the live event (not stored by the server).
     #[serde(default)]
     pub pending_post_id: String,
@@ -317,6 +332,11 @@ pub struct Post {
     /// What the app reads from `props` (burn-on-read numbers, who a join/leave notice is about); anything odd reads as absent.
     #[serde(default, deserialize_with = "post_props")]
     pub props: crate::priority::PostProps,
+}
+
+fn participants<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
+    let v = Value::deserialize(d)?;
+    Ok(v.as_array().into_iter().flatten().filter_map(|u| u["id"].as_str().map(String::from)).collect())
 }
 
 fn post_props<'de, D: serde::Deserializer<'de>>(d: D) -> Result<crate::priority::PostProps, D::Error> {
@@ -432,6 +452,10 @@ pub struct Client {
     agent: ureq::Agent,
     /// Answers of `roles_kept`, by path; lives and dies with the sign-in.
     kept: Arc<Mutex<HashMap<String, Value>>>,
+    /// Collapsed reply threads are on for me (decided at sign-in): channels, unread counts and read marks are about root posts only.
+    pub crt: bool,
+    /// The id of the live connection, sent with draft writes so that the server does not echo them back to me.
+    conn: Arc<Mutex<String>>,
 }
 
 /// Turn what the user typed into a base URL (`https://host[:port][/path]`), or say why it is unusable.
@@ -602,7 +626,7 @@ impl Client {
     /// Reuse a saved session token. Nothing is checked here: the first request (`me`) fails with 401 if it has expired.
     pub fn from_token(url: &str, token: &str) -> R<Self> {
         let base = normalize(url)?;
-        Ok(Self { agent: agent(&base), base, token: token.to_string(), kept: Default::default() })
+        Ok(Self { agent: agent(&base), base, token: token.to_string(), kept: Default::default(), crt: false, conn: Default::default() })
     }
 
     pub fn logout(&self) -> R<()> {
@@ -626,7 +650,7 @@ impl Client {
             return Err(crate::clean_to(&format!("{}: {} ({})", resp.status(), v["message"].as_str().unwrap_or("login failed"), v["id"].as_str().unwrap_or("?")), ERR_MAX).into());
         }
         let token = resp.headers().get("Token").ok_or("no token in login response")?.to_str()?.to_string();
-        Ok(Self { base, token, agent, kept: Default::default() })
+        Ok(Self { base, token, agent, kept: Default::default(), crt: false, conn: Default::default() })
     }
 
     /// An authorised GET with its own time limit; 429 and other refusals are errors (see `checked`).
@@ -652,7 +676,25 @@ impl Client {
 
     /// Per-channel read state for one team: how many messages I've seen and how many mentioned me.
     pub fn members(&self, team: &str) -> R<Vec<Member>> {
-        self.get(&format!("/users/me/teams/{}/channels/members", safe_id(team)?))
+        self.get_rooted(&format!("/users/me/teams/{}/channels/members", safe_id(team)?))
+    }
+
+    /// A list of channels or memberships; with collapsed reply threads its counts are replaced by the root ones (`rooted`).
+    fn get_rooted<T: DeserializeOwned>(&self, path: &str) -> R<T> {
+        if !self.crt {
+            return self.get(path);
+        }
+        let mut v: Value = self.get(path)?;
+        v.as_array_mut().into_iter().flatten().for_each(rooted);
+        Ok(serde_json::from_value(v)?)
+    }
+
+    /// One channel object from an answer; with collapsed reply threads its counts are the root ones, like the list's.
+    fn channel_of(&self, mut v: Value) -> R<Channel> {
+        if self.crt {
+            rooted(&mut v);
+        }
+        Ok(serde_json::from_value(v)?)
     }
 
     /// Presence of these users: (user id, status text), asked 100 at a time. Ids that are not valid are skipped (one odd id must not cost everyone
@@ -723,6 +765,26 @@ impl Client {
         self.call("POST", "/commands/execute", Some(body))
     }
 
+    /// Press a card's button or choose in its menu. The answer carries the `trigger_id` a form would use.
+    pub fn post_action(&self, c: &crate::interact::Click) -> R<Value> {
+        if !crate::interact::valid_action_id(&c.action) {
+            return Err("unexpected action id".into());
+        }
+        let mut body = json!({});
+        if !c.cookie.is_empty() {
+            body["cookie"] = json!(c.cookie);
+        }
+        if let Some(s) = &c.selected {
+            body["selected_option"] = json!(s);
+        }
+        self.call("POST", &format!("/posts/{}/actions/{}", safe_id(&c.post)?, c.action), Some(body))
+    }
+
+    /// Send an integration's form (or that it was cancelled). The server answers an object; anything else did not get there.
+    pub fn submit_dialog(&self, body: Value) -> R<Value> {
+        listing(self.call("POST", "/actions/dialogs/submit", Some(body))?)
+    }
+
     /// Tell the server I am typing in a channel, or (`root` not empty) in a thread of it (best effort; the caller ignores failure).
     pub fn typing(&self, channel: &str, root: &str) -> R<()> {
         let _: Value = self.post("/users/me/typing", json!({"channel_id": channel, "parent_id": root}))?;
@@ -732,13 +794,16 @@ impl Client {
     /// Mark a channel read. The answer carries the time I had last viewed it BEFORE this call (`last_viewed_at_times`), which is where
     /// the "New messages" line goes (spec 028); None if the server did not say.
     pub fn mark_read(&self, channel: &str) -> R<Option<i64>> {
-        let v: Value = self.post("/channels/members/me/view", json!({"channel_id": channel}))?;
+        let v: Value = self.post("/channels/members/me/view", json!({"channel_id": channel, "collapsed_threads_supported": self.crt}))?;
         Ok(v["last_viewed_at_times"][channel].as_i64())
     }
 
     /// Make this post and all newer ones in its channel unread for me (`POST /users/{me}/posts/{post}/set_unread`).
     pub fn set_unread(&self, me: &str, post: &str) -> R<UnreadAt> {
-        let v = self.call("POST", &format!("/users/{}/posts/{}/set_unread", safe_id(me)?, safe_id(post)?), Some(json!({})))?;
+        let mut v = self.call("POST", &format!("/users/{}/posts/{}/set_unread", safe_id(me)?, safe_id(post)?), Some(json!({"collapsed_threads_supported": self.crt})))?;
+        if self.crt {
+            rooted(&mut v);
+        }
         Ok(serde_json::from_value(v)?)
     }
 
@@ -835,8 +900,8 @@ impl Client {
     }
 
     /// One page of the threads I follow, as the server sent it (`threads.rs` reads it leniently).
-    pub fn threads_page(&self, team: &str, before: &str) -> R<Value> {
-        self.call("GET", &threads_url(team, before)?, None)
+    pub fn threads_page(&self, team: &str, before: &str, unread: bool) -> R<Value> {
+        self.call("GET", &threads_url(team, before, unread)?, None)
     }
 
     /// Whether I follow one thread: the server's raw answer (a 404 means not following).
@@ -853,6 +918,12 @@ impl Client {
     /// Mark one thread read up to `at` (milliseconds).
     pub fn thread_read(&self, team: &str, thread: &str, at: i64) -> R<()> {
         self.call("PUT", &thread_path(team, thread, &format!("/read/{}", at.max(0)))?, Some(json!({})))?;
+        Ok(())
+    }
+
+    /// Mark `post` and the replies after it unread in its thread.
+    pub fn thread_unread(&self, team: &str, thread: &str, post: &str) -> R<()> {
+        self.call("POST", &thread_path(team, thread, &format!("/set_unread/{}", safe_id(post)?))?, Some(json!({})))?;
         Ok(())
     }
 
@@ -878,7 +949,7 @@ impl Client {
 
     /// Opens (creating if needed) my direct channel with `other`.
     pub fn direct(&self, other: &str) -> R<Channel> {
-        self.post("/channels/direct", json!([self.me()?.id, other]))
+        self.channel_of(self.post("/channels/direct", json!([self.me()?.id, other]))?)
     }
 
     /// Does the server say it has no image proxy? Then its own web app loads link pictures straight from the sites, and so do we.
@@ -964,11 +1035,11 @@ impl Client {
     }
 
     pub fn channels(&self, team: &str) -> R<Vec<Channel>> {
-        self.get(&format!("/users/me/teams/{}/channels", safe_id(team)?))
+        self.get_rooted(&format!("/users/me/teams/{}/channels", safe_id(team)?))
     }
 
     pub fn posts(&self, channel: &str) -> R<Vec<Post>> {
-        self.fetch_posts(&format!("/channels/{}/posts?per_page={PAGE}", safe_id(channel)?))
+        self.fetch_posts(&format!("/channels/{}/posts?per_page={PAGE}{}", safe_id(channel)?, self.roots_only()))
     }
 
     /// One post by id (the server refuses with its own reason when I may not read its channel).
@@ -994,7 +1065,12 @@ impl Client {
 
     /// The page of posts just before the post with id `before`.
     pub fn posts_before(&self, channel: &str, before: &str) -> R<Vec<Post>> {
-        self.fetch_posts(&format!("/channels/{}/posts?per_page={PAGE}&before={}", safe_id(channel)?, safe_id(before)?))
+        self.fetch_posts(&format!("/channels/{}/posts?per_page={PAGE}&before={}{}", safe_id(channel)?, safe_id(before)?, self.roots_only()))
+    }
+
+    /// With collapsed reply threads a page of a channel is root posts only (their `reply_count` comes with them).
+    fn roots_only(&self) -> &'static str {
+        if self.crt { "&collapsedThreads=true" } else { "" }
     }
 
     fn fetch_posts(&self, path: &str) -> R<Vec<Post>> {
@@ -1011,7 +1087,42 @@ impl Client {
 
     /// What the server offers: message priority, acknowledgements, persistent notifications and burn-on-read (all off when unreadable).
     pub fn caps(&self) -> crate::priority::Caps {
-        self.get::<Value>("/config/client?format=old").map(|v| crate::priority::Caps::parse(&v)).unwrap_or_default()
+        let Ok(v) = self.get::<Value>("/config/client?format=old") else { return Default::default() };
+        let mut caps = crate::priority::Caps::parse(&v);
+        let server = v["CollapsedThreads"].as_str().unwrap_or("");
+        // my own choice only matters where the server leaves it to me; unset (404) means the server's default
+        // shortcut: read once per sign-in; follow `preferences_changed` if people switch it often elsewhere
+        let mine = server.starts_with("default_").then(|| self.get::<Value>("/users/me/preferences/display_settings/name/collapsed_reply_threads").ok()).flatten();
+        caps.crt = crate::threads::crt_on(server, mine.as_ref().and_then(|p| p["value"].as_str()));
+        caps
+    }
+
+    /// My drafts in a team (and in direct and group messages). Entries that do not check out are left out.
+    pub fn drafts(&self, team: &str) -> R<Vec<ServerDraft>> {
+        let v: Value = self.get(&format!("/users/me/teams/{}/drafts", safe_id(team)?))?; // `null` when there are none
+        Ok(v.as_array().into_iter().flatten().take(crate::draftsync::MAX_LIST).filter_map(ServerDraft::parse).collect())
+    }
+
+    /// Write one draft, or (`None`) delete it.
+    pub fn save_draft(&self, channel: &str, root: &str, draft: Option<&Remote>) -> R<()> {
+        let (channel, conn) = (safe_id(channel)?, self.conn.lock().map(|c| c.clone()).unwrap_or_default());
+        let auth = format!("Bearer {}", self.token);
+        let r = match draft {
+            Some(d) => {
+                let mut body = json!({"channel_id": channel, "root_id": root, "message": d.text, "file_ids": d.files});
+                if d.prio.is_set() {
+                    let mut meta = json!({});
+                    crate::priority::SendOpts { prio: d.prio, ..Default::default() }.add_to(&mut meta);
+                    body["priority"] = meta["metadata"]["priority"].take();
+                }
+                self.agent.post(format!("{}/api/v4/drafts", self.base)).config().http_status_as_error(false).build().header("Authorization", auth).header("Connection-Id", conn).send_json(body)?
+            }
+            None => {
+                let thread = if root.is_empty() { String::new() } else { format!("/{}", safe_id(root)?) };
+                self.agent.delete(format!("{}/api/v4/users/me/channels/{channel}/drafts{thread}", self.base)).config().http_status_as_error(false).build().header("Authorization", auth).header("Connection-Id", conn).call()?
+            }
+        };
+        Self::explain(r).map(drop)
     }
 
     /// Acknowledge (or take back the acknowledgement of) a post.
@@ -1066,7 +1177,19 @@ impl Client {
     /// Upload one file to a channel (the raw-body form of `POST /files`) and return its id. The caller has checked the size. The body is read
     /// from `from` as it is sent, exactly `len` bytes of it.
     pub fn upload(&self, channel: &str, name: &str, from: impl std::io::Read, len: u64) -> R<String> {
-        let url = url::Url::parse_with_params(&format!("{}/api/v4/files", self.base), [("channel_id", safe_id(channel)?), ("filename", name)])?;
+        self.upload_as(false, channel, name, from, len)
+    }
+
+    /// The same for a bookmark's file (the server keeps those apart from message files).
+    pub fn upload_bookmark(&self, channel: &str, name: &str, from: impl std::io::Read, len: u64) -> R<String> {
+        self.upload_as(true, channel, name, from, len)
+    }
+
+    fn upload_as(&self, bookmark: bool, channel: &str, name: &str, from: impl std::io::Read, len: u64) -> R<String> {
+        let mut url = url::Url::parse_with_params(&format!("{}/api/v4/files", self.base), [("channel_id", safe_id(channel)?), ("filename", name)])?;
+        if bookmark {
+            url.query_pairs_mut().append_pair("bookmark", "true");
+        }
         let r = self
             .agent
             .post(url.as_str())
@@ -1315,6 +1438,7 @@ impl Client {
         let r = match verb(method) {
             "POST" => a.post(url).config().http_status_as_error(false).build().header("Authorization", auth).send_json(body.unwrap_or_else(|| json!({})))?,
             "PUT" => a.put(url).config().http_status_as_error(false).build().header("Authorization", auth).send_json(body.unwrap_or_else(|| json!({})))?,
+            "PATCH" => a.patch(url).config().http_status_as_error(false).build().header("Authorization", auth).send_json(body.unwrap_or_else(|| json!({})))?,
             "DELETE" => a.delete(url).config().http_status_as_error(false).build().header("Authorization", auth).call()?,
             _ => a.get(url).config().http_status_as_error(false).build().header("Authorization", auth).call()?,
         };
@@ -1340,12 +1464,12 @@ impl Client {
         let channel = safe_id(channel)?;
         let me = self.me()?;
         self.call("POST", &format!("/channels/{channel}/members"), Some(json!({"user_id": safe_id(&me.id)?})))?;
-        Ok(serde_json::from_value(self.call("GET", &format!("/channels/{}", safe_id(channel)?), None)?)?)
+        self.channel(channel)
     }
 
     pub fn create_channel(&self, team: &str, name: &str, display_name: &str, purpose: &str, private: bool) -> R<Channel> {
         let body = json!({"team_id": safe_id(team)?, "name": name, "display_name": display_name, "purpose": purpose, "type": if private { "P" } else { "O" }});
-        Ok(serde_json::from_value(self.call("POST", "/channels", Some(body))?)?)
+        self.channel_of(self.call("POST", "/channels", Some(body))?)
     }
 
     pub fn leave_channel(&self, channel: &str) -> R<()> {
@@ -1372,7 +1496,7 @@ impl Client {
         if !(3..=8).contains(&ids.len()) {
             return Err("A group message needs 2 to 7 other people.".into());
         }
-        Ok(serde_json::from_value(self.call("POST", "/channels/group", Some(json!(ids)))?)?)
+        self.channel_of(self.call("POST", "/channels/group", Some(json!(ids)))?)
     }
 
     /// All my preferences (the list also holds saved posts and favorites); the caller keeps only what it knows.
@@ -1405,15 +1529,16 @@ impl Client {
 
     /// One channel, as the server has it now.
     pub fn channel(&self, id: &str) -> R<Channel> {
-        Ok(serde_json::from_value(self.call("GET", &format!("/channels/{}", safe_id(id)?), None)?)?)
+        self.channel_of(self.call("GET", &format!("/channels/{}", safe_id(id)?), None)?)
     }
 
-    /// A channel's members (the first `per_page`: user id, channel admin, guest) and how many it has in all (0 when the server does not say).
-    pub fn channel_members(&self, id: &str, per_page: usize) -> R<(Vec<ChannelRole>, i64)> {
+    /// One page of a channel's members (user id, channel admin, guest), and on the first page how many it has in all (else 0, or when the server does not say).
+    pub fn channel_members(&self, id: &str, page: usize, per_page: usize) -> R<(Vec<ChannelRole>, i64)> {
         let id = safe_id(id)?;
-        let v = self.call("GET", &format!("/channels/{}/members?page=0&per_page={per_page}", safe_id(id)?), None)?;
+        let v = self.call("GET", &format!("/channels/{id}/members?page={page}&per_page={per_page}"), None)?;
         let ids = v.as_array().into_iter().flatten().filter_map(|m| m["user_id"].as_str().map(|u| (u.to_string(), m["scheme_admin"] == true, m["scheme_guest"] == true))).collect();
-        let count = self.call("GET", &format!("/channels/{}/stats", safe_id(id)?), None).ok().and_then(|s| s["member_count"].as_i64()).unwrap_or(0);
+        let stats = (page == 0).then(|| self.call("GET", &format!("/channels/{id}/stats"), None).ok()).flatten();
+        let count = stats.and_then(|s| s["member_count"].as_i64()).unwrap_or(0);
         Ok((ids, count))
     }
 
@@ -1428,13 +1553,13 @@ impl Client {
 
     /// Change a channel's header and/or purpose (`body` comes from `details::patch_body`).
     pub fn patch_channel(&self, id: &str, body: Value) -> R<Channel> {
-        Ok(serde_json::from_value(self.call("PUT", &format!("/channels/{}/patch", safe_id(id)?), Some(body))?)?)
+        self.channel_of(self.call("PUT", &format!("/channels/{}/patch", safe_id(id)?), Some(body))?)
     }
 
     /// Make a channel private (`true`) or public (`false`); the server answers with the changed channel.
     pub fn convert_channel(&self, id: &str, private: bool) -> R<Channel> {
         let body = json!({"privacy": if private { "P" } else { "O" }});
-        Ok(serde_json::from_value(self.call("PUT", &format!("/channels/{}/privacy", safe_id(id)?), Some(body))?)?)
+        self.channel_of(self.call("PUT", &format!("/channels/{}/privacy", safe_id(id)?), Some(body))?)
     }
 
     /// Archived channels of a team that the server shows this user (the first 200).
@@ -1443,7 +1568,7 @@ impl Client {
     }
 
     pub fn restore_channel(&self, id: &str) -> R<Channel> {
-        Ok(serde_json::from_value(self.call("POST", &format!("/channels/{}/restore", safe_id(id)?), None)?)?)
+        self.channel_of(self.call("POST", &format!("/channels/{}/restore", safe_id(id)?), None)?)
     }
 
     pub fn add_channel_member(&self, channel: &str, user: &str) -> R<()> {
@@ -1471,7 +1596,7 @@ impl Client {
     pub fn convert_group(&self, id: &str, team: &str, name: &str, display: &str) -> R<Channel> {
         let id = safe_id(id)?;
         let body = json!({"channel_id": id, "team_id": safe_id(team)?, "name": name, "display_name": display});
-        Ok(serde_json::from_value(self.call("POST", &format!("/channels/{id}/convert_to_channel"), Some(body))?)?)
+        self.channel_of(self.call("POST", &format!("/channels/{id}/convert_to_channel"), Some(body))?)
     }
 
     pub fn users_by_ids(&self, ids: &[String]) -> R<Vec<Me>> {
@@ -1505,8 +1630,8 @@ pub enum WsEvent {
     Unread(String, UnreadAt),
     /// My preferences changed (here or on another device): the ones the app knows, at most `PREFS_LIVE_MAX`; `true` when they were deleted.
     Prefs(Vec<Value>, bool),
-    /// The server wants to show a dialog (a slash command or an app asked for one); dialogs are not supported.
-    Dialog,
+    /// An integration asks for a form (`interact.rs`).
+    Dialog(Box<crate::interact::Request>),
     /// My sidebar categories changed (here or elsewhere) in this team: refetch them.
     Categories(String),
     /// One of my scheduled messages was created, changed, sent or deleted.
@@ -1515,6 +1640,10 @@ pub enum WsEvent {
     Threads,
     /// A channel was renamed, edited, converted or restored (`channel_updated`, `channel_converted`, `channel_restored`): refetch the list.
     ChannelChanged,
+    /// The bookmarks of this channel changed.
+    Bookmarks(String),
+    /// My settings for a channel changed (`channel_member_updated`; muted here, by a muted category or on another device): (channel id, user id, muted).
+    MemberMuted(String, String, bool),
     /// I was added to or removed from a channel, or one was deleted (`user_added`, `user_removed`, `channel_deleted`): refetch the list. Carries the user and the team the event names (`None` when it names none).
     ChannelMember(Option<String>, Option<String>),
     /// A team event (`added_to_team`, `leave_team`, `update_team`, `delete_team`, `restore_team`).
@@ -1525,6 +1654,8 @@ pub enum WsEvent {
     AuthFailed,
     /// The connection is up and answering.
     Connected,
+    /// A draft was written (`false`) or deleted (`true`) on another device.
+    Draft(bool, Box<ServerDraft>),
     /// The connection failed, dropped or went silent; we will retry. The number of attempts in a row that failed so far (1 for a link
     /// that just dropped, then +1 for each reconnect that did not come up).
     Retry(u32),
@@ -1641,7 +1772,7 @@ fn prefs_event(v: &Value) -> Option<WsEvent> {
     let text = v["data"][if one { "preference" } else { "preferences" }].as_str()?;
     let parsed: Value = serde_json::from_str(text).ok()?;
     let items = if one { vec![parsed] } else { parsed.as_array()?.iter().take(PREFS_LIVE_MAX).cloned().collect() };
-    let keep: Vec<Value> = items.into_iter().filter(|p| matches!(p["category"].as_str(), Some("direct_channel_show" | "group_channel_show" | "sidebar_settings" | "emoji"))).collect();
+    let keep: Vec<Value> = items.into_iter().filter(|p| matches!(p["category"].as_str(), Some("direct_channel_show" | "group_channel_show" | "sidebar_settings" | "emoji" | "teams_order"))).collect();
     (!keep.is_empty()).then(|| WsEvent::Prefs(keep, v["event"] == "preferences_deleted"))
 }
 
@@ -1653,12 +1784,25 @@ pub fn typing_scope(channel: &str, root: &str) -> String {
 }
 
 fn post_change_event(v: &Value) -> Option<WsEvent> {
+    if matches!(v["event"].as_str(), Some("draft_created" | "draft_updated" | "draft_deleted")) {
+        let d = serde_json::from_str::<Value>(v["data"]["draft"].as_str()?).ok()?;
+        return ServerDraft::parse(&d).map(|d| WsEvent::Draft(v["event"] == "draft_deleted", Box::new(d)));
+    }
     if matches!(v["event"].as_str(), Some("channel_updated" | "channel_converted" | "channel_restored")) {
         return Some(WsEvent::ChannelChanged);
+    }
+    if v["event"] == "channel_member_updated" {
+        let m: Value = serde_json::from_str(v["data"]["channelMember"].as_str()?).ok()?;
+        let (channel, user) = (m["channel_id"].as_str()?, m["user_id"].as_str()?);
+        return (safe_id(channel).is_ok() && safe_id(user).is_ok() && m["notify_props"].is_object()).then(|| WsEvent::MemberMuted(channel.to_string(), user.to_string(), m["notify_props"]["mark_unread"] == "mention"));
     }
     if matches!(v["event"].as_str(), Some("user_added" | "user_removed")) {
         let key = |k: &str| v["data"][k].as_str().map(String::from);
         return Some(WsEvent::ChannelMember(key("user_id"), key("team_id")));
+    }
+    if matches!(v["event"].as_str(), Some("channel_bookmark_created" | "channel_bookmark_updated" | "channel_bookmark_deleted" | "channel_bookmark_sorted")) {
+        let channel = v["broadcast"]["channel_id"].as_str().filter(|c| safe_id(c).is_ok())?;
+        return Some(WsEvent::Bookmarks(channel.to_string()));
     }
     if v["event"] == "channel_deleted" {
         return Some(WsEvent::ChannelChanged);
@@ -1703,7 +1847,7 @@ fn post_change_event(v: &Value) -> Option<WsEvent> {
         return (safe_id(user).is_ok() && safe_id(channel).is_ok() && (root.is_empty() || safe_id(root).is_ok())).then(|| WsEvent::Typing(typing_scope(channel, root), user.to_string()));
     }
     if v["event"] == "open_dialog" {
-        return Some(WsEvent::Dialog);
+        return crate::interact::parse_event(v["data"]["dialog"].as_str()?).map(|r| WsEvent::Dialog(Box::new(r)));
     }
     if matches!(v["event"].as_str(), Some("preferences_changed" | "preference_changed" | "preferences_deleted")) {
         return prefs_event(v);
@@ -1800,7 +1944,7 @@ fn ws_once(c: &Client, url: &str, stop: &AtomicBool, later: bool, link: &mut Lin
         match frame {
             Ok(Message::Text(t)) => {
                 heard = std::time::Instant::now();
-                let Ok(v) = serde_json::from_str::<Value>(&t) else { continue };
+                let Ok(mut v) = serde_json::from_str::<Value>(&t) else { continue };
                 if ws_fatal(&v) {
                     // Only a 401 means the session is over; anything else (server hiccup) is retried.
                     return Err(if v["error"]["status_code"] == 401 { Box::new(AuthFailed) } else { "websocket authentication failed".into() });
@@ -1819,6 +1963,16 @@ fn ws_once(c: &Client, url: &str, stop: &AtomicBool, later: bool, link: &mut Lin
                         Refetch::Later => link.owed_refetch = true,
                         Refetch::No => {}
                     }
+                }
+                if v["event"] == "hello"
+                    && let Some(id) = v["data"]["connection_id"].as_str()
+                    && safe_id(id).is_ok()
+                    && let Ok(mut conn) = c.conn.lock()
+                {
+                    *conn = id.to_string();
+                }
+                if c.crt && v["event"] == "post_unread" {
+                    rooted(&mut v["data"]);
                 }
                 if let Some(e) = post_change_event(&v) {
                     on(e);
@@ -1926,7 +2080,7 @@ mod tests {
 
     #[test]
     fn a_post_or_put_without_a_body_is_still_a_post_or_put() {
-        for (method, want) in [("POST", "POST"), ("PUT", "PUT"), ("DELETE", "DELETE"), ("GET", "GET"), ("PATCH", "GET")] {
+        for (method, want) in [("POST", "POST"), ("PUT", "PUT"), ("DELETE", "DELETE"), ("GET", "GET"), ("PATCH", "PATCH"), ("HEAD", "GET")] {
             assert_eq!(super::verb(method), want);
         }
     }
@@ -2034,9 +2188,10 @@ mod tests {
 
     #[test]
     fn thread_urls_check_their_ids() {
-        assert_eq!(super::threads_url("t1", "").unwrap(), "/users/me/teams/t1/threads?per_page=25&extended=true&unread=false");
-        assert!(super::threads_url("t1", "p9").unwrap().ends_with("&before=p9"));
-        assert!(super::threads_url("../x", "").is_err() && super::threads_url("t1", "a&b").is_err());
+        assert_eq!(super::threads_url("t1", "", false).unwrap(), "/users/me/teams/t1/threads?per_page=25&extended=true&unread=false");
+        assert!(super::threads_url("t1", "", true).unwrap().ends_with("&unread=true"));
+        assert!(super::threads_url("t1", "p9", false).unwrap().ends_with("&before=p9"));
+        assert!(super::threads_url("../x", "", false).is_err() && super::threads_url("t1", "a&b", false).is_err());
         assert_eq!(super::thread_path("t1", "r1", "/following").unwrap(), "/users/me/teams/t1/threads/r1/following");
         assert!(super::thread_path("t1", "r/1", "").is_err());
     }
@@ -2057,6 +2212,17 @@ mod tests {
         // to the removed user: channel_id and remover_id, no user_id; the channel-scoped copy names the user
         assert!(matches!(super::post_change_event(&ev("user_removed", r#"{"channel_id":"c","remover_id":"r"}"#)), Some(super::WsEvent::ChannelMember(None, None))));
         assert!(matches!(super::post_change_event(&ev("user_removed", r#"{"user_id":"u2","remover_id":"r"}"#)), Some(super::WsEvent::ChannelMember(Some(u), None)) if u == "u2"));
+    }
+
+    #[test]
+    fn root_counts_replace_the_plain_ones_where_the_server_sends_them() {
+        let mut v = serde_json::json!({"total_msg_count": 9, "total_msg_count_root": 4, "msg_count": 7, "msg_count_root": 3, "mention_count": 2, "mention_count_root": 0, "last_viewed_at": 5});
+        super::rooted(&mut v);
+        assert_eq!(v, serde_json::json!({"total_msg_count": 4, "total_msg_count_root": 4, "msg_count": 3, "msg_count_root": 3, "mention_count": 0, "mention_count_root": 0, "last_viewed_at": 5}));
+        let mut old = serde_json::json!({"msg_count": 7});
+        super::rooted(&mut old);
+        super::rooted(&mut serde_json::json!("junk"));
+        assert_eq!(old, serde_json::json!({"msg_count": 7}));
     }
 
     #[test]
@@ -2251,7 +2417,7 @@ mod tests {
             Some(super::WsEvent::Unread(c, at)) => assert_eq!((c.as_str(), at.last_viewed_at, at.msg_count, at.mention_count), ("c1", 99, 4, 1)),
             _ => panic!("no unread event"),
         }
-        assert!(matches!(super::post_change_event(&serde_json::from_str(r#"{"event":"open_dialog","data":{"dialog":"{}"}}"#).unwrap()), Some(super::WsEvent::Dialog)));
+        assert!(matches!(super::post_change_event(&serde_json::from_str(r#"{"event":"open_dialog","data":{"dialog":"{\"trigger_id\":\"t\",\"url\":\"u\"}"}}"#).unwrap()), Some(super::WsEvent::Dialog(_))));
         assert!(super::post_change_event(&serde_json::from_str(r#"{"event":"post_unread","data":{},"broadcast":{"channel_id":"../x"}}"#).unwrap()).is_none());
         match super::post_change_event(&serde_json::from_str(r#"{"event":"typing","data":{"user_id":"u1","parent_id":"root1"},"broadcast":{"channel_id":"c1"}}"#).unwrap()) {
             Some(super::WsEvent::Typing(c, u)) => assert_eq!((c.as_str(), u.as_str()), ("c1/root1", "u1")),
@@ -2354,6 +2520,16 @@ mod tests {
         let body = format!(r#"{{"order":{},"posts":{{{}}}}}"#, serde_json::to_string(&ids).unwrap(), ids.iter().map(|i| p(i)).collect::<Vec<_>>().join(","));
         assert_eq!(super::newest_first(serde_json::from_str(&body).unwrap()).len(), 50);
         assert!(super::newest_first(serde_json::from_str(r#"{"order":[],"posts":{}}"#).unwrap()).is_empty());
+    }
+
+    #[test]
+    fn a_member_update_says_whether_the_channel_is_muted() {
+        let ev = |m: &str| super::post_change_event(&serde_json::json!({"event": "channel_member_updated", "data": {"channelMember": m}}));
+        assert!(matches!(ev(r#"{"channel_id":"c1","user_id":"u1","notify_props":{"mark_unread":"mention"}}"#), Some(super::WsEvent::MemberMuted(c, u, true)) if c == "c1" && u == "u1"));
+        assert!(matches!(ev(r#"{"channel_id":"c1","user_id":"u1","notify_props":{"mark_unread":"all"}}"#), Some(super::WsEvent::MemberMuted(_, _, false))));
+        assert!(ev(r#"{"channel_id":"c1","user_id":"u1"}"#).is_none(), "no settings says nothing");
+        assert!(ev(r#"{"channel_id":"../x","user_id":"u1","notify_props":{}}"#).is_none());
+        assert!(ev("not json").is_none());
     }
 
     #[test]

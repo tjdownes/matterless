@@ -8,6 +8,7 @@ mod admin;
 mod attach;
 mod away;
 mod boot;
+mod bookmarks;
 mod botpost;
 mod cards;
 mod api;
@@ -31,6 +32,7 @@ mod emoji_admin;
 mod extlink;
 #[cfg_attr(target_os = "macos", allow(dead_code))] // macOS has LaunchServices; the module is built there so its tests run
 mod instance;
+mod interact;
 mod categories;
 mod rowmenu;
 mod favorites;
@@ -77,6 +79,7 @@ mod teamdlg;
 mod text;
 mod linkguard;
 mod drafts;
+mod draftsync;
 mod threads;
 mod video;
 #[path = "video_proto.rs"]
@@ -377,6 +380,9 @@ enum PicState {
     Missing,
 }
 
+/// By channel id: the message total as last known and the mentions waiting.
+type UnreadCounts = HashMap<String, (i64, i64)>;
+
 struct App {
     tx: Sender<Cmd>,
     rx: Receiver<Evt>,
@@ -472,6 +478,10 @@ struct App {
     link_ok: Option<String>,
     /// Unsent text that is kept between runs (see `drafts`).
     draft_store: store::Drafts,
+    /// What the server holds of my drafts (see `draftsync`).
+    dsync: draftsync::SyncState,
+    /// Unread counts when the connection came back (and when), to tell what arrived while it was down.
+    missed: Option<(f64, UnreadCounts)>,
     avatars: HashMap<String, PicState>,
     /// Team icons by team id: the `last_team_icon_update` each was asked for, and its picture. One entry per team (an old stamp is replaced).
     team_icons: HashMap<String, (i64, PicState)>,
@@ -531,6 +541,8 @@ struct App {
     chan_fetched_at: f64,
     /// Pinned and saved messages: saved ids, the two list windows, requests in flight.
     pins: PinState,
+    /// Channel bookmarks: the lists kept, the dialog.
+    bm: bookmarks::State,
     /// Saving, opening and listing received files (spec 054).
     fl: FileState,
     /// Collapsed reply threads: the list window, unread count, follow states.
@@ -572,6 +584,9 @@ struct App {
     team_unread: HashMap<String, (i64, i64)>,
     team_unread_asked: f64,
     team_unread_soon: bool,
+    /// The team order the server is known to have (None: not read, so a move must not overwrite it), and how many saves are in flight.
+    team_order: Option<String>,
+    order_pending: u32,
     open_team_after: Option<(String, f64)>,
     /// Files dropped on the window, waiting to be sent with the next message in this channel: path, name, size.
     attachments: Vec<Att>,
@@ -634,10 +649,14 @@ struct App {
     emoji_busy: bool,
     /// Slash commands of this team and the answer of the last one (spec 033).
     cmdst: commands::State,
+    interact: interact::State,
     /// Preview instead of editor in the channel box and the thread box, and the ids of their text boxes (the emoji picker and the
     /// formatting bar edit them from outside).
     preview: [bool; 2],
     box_ids: [Option<egui::Id>; 2],
+    /// The box that had the keyboard last (0 message, 1 reply), and how many frames are left to hand it back after a window: see `refocus_box`.
+    last_box: usize,
+    refocus: u8,
     reactions_in_flight: ReactionTracker,
     /// What the server offers for priority and burn-on-read.
     caps: priority::Caps,
@@ -827,7 +846,7 @@ enum Hit {
 /// place (the main list only).
 macro_rules! post_view {
     ($app:ident, $modal_open:expr, $inline_ok:expr, $inline:expr) => {
-        PostView { twelve: $app.settings.is_12h(&$app.lang), always_time: $app.settings.always_timestamps, names: &$app.names, me: $app.me.as_ref().map_or("", |m| m.id.as_str()), md: &$app.md, prepared: &$app.prepared, known: &$app.known, known_gen: $app.known_gen, guard: &$app.guard, avatars: &$app.avatars, want_avatars: &$app.want_avatars, files: &$app.files, want_files: &$app.want_files, now: $app.now, video_len: &$app.video_len, video_ok: $app.video_ok, seen_files: &$app.seen_files, previews: &$app.preview_ok, custom: &$app.custom, editing: &$app.editing, flags: &$app.pins.flags, recent: &$app.recent_top, modal_open: $modal_open, rights: &$app.history.rights, permalink: permalink::parts(&$app.server, $app.teams.get($app.team)), reveal: $app.jump.as_ref().and_then(|j| j.mark($app.now)), inline_ok: $inline_ok, inline: $inline, lean: false, burn: &$app.burn, caps: &$app.caps }
+        PostView { twelve: $app.settings.is_12h(&$app.lang), always_time: $app.settings.always_timestamps, names: &$app.names, me: $app.me.as_ref().map_or("", |m| m.id.as_str()), md: &$app.md, prepared: &$app.prepared, known: &$app.known, known_gen: $app.known_gen, guard: &$app.guard, avatars: &$app.avatars, want_avatars: &$app.want_avatars, files: &$app.files, want_files: &$app.want_files, now: $app.now, video_len: &$app.video_len, video_ok: $app.video_ok, seen_files: &$app.seen_files, previews: &$app.preview_ok, custom: &$app.custom, status: &$app.cstat, my_status: custom_status::shown_of($app.me.as_ref()), editing: &$app.editing, flags: &$app.pins.flags, recent: &$app.recent_top, modal_open: $modal_open, rights: &$app.history.rights, permalink: permalink::parts(&$app.server, $app.teams.get($app.team)), reveal: $app.jump.as_ref().and_then(|j| j.mark($app.now)), inline_ok: $inline_ok, inline: $inline, lean: false, burn: &$app.burn, caps: &$app.caps, busy: &$app.interact.busy, channels: &$app.channels }
     };
 }
 pub(crate) use post_view as view_of; // for `pins.rs`, declared before the macro (the module `post_view` has the same name)
@@ -929,6 +948,8 @@ impl App {
             link_ask: None,
             link_ok: None,
             draft_store: cfg.drafts,
+            dsync: Default::default(),
+            missed: None,
             avatars: HashMap::new(),
             team_icons: HashMap::new(),
             files: HashMap::new(),
@@ -967,6 +988,7 @@ impl App {
             converting: Default::default(),
             chan_fetched_at: -1000.0,
             pins: PinState::default(),
+            bm: Default::default(),
             fl: FileState::default(),
             threads: ThreadsState::default(),
             profile: ProfileState::default(),
@@ -994,6 +1016,8 @@ impl App {
             team_unread: HashMap::new(),
             team_unread_asked: -1000.0,
             team_unread_soon: false,
+            team_order: None,
+            order_pending: 0,
             open_team_after: None,
             attachments: Vec::new(),
             attach_stash: HashMap::new(),
@@ -1032,8 +1056,11 @@ impl App {
             emoji_mgr: None,
             emoji_busy: false,
             cmdst: Default::default(),
+            interact: Default::default(),
             preview: [false; 2],
             box_ids: [None; 2],
+            last_box: 0,
+            refocus: 0,
             reactions_in_flight: ReactionTracker::default(),
             caps: Default::default(),
             send: Default::default(),
@@ -1126,6 +1153,8 @@ impl App {
         self.switcher = None;
         self.drafts.clear();
         self.draft.clear();
+        self.dsync = Default::default(); // emptied boxes are not deletions
+        self.missed = None;
         self.pending.clear();
         for a in self.all_atts() {
             attach::forget(&a.path); // pasted pictures do not outlive the sign-in
@@ -1165,6 +1194,7 @@ impl App {
         self.details = None;
         self.about = false;
         self.pins = PinState::default();
+        self.bm = Default::default();
         self.clean_open_dir();
         self.fl.reset();
         self.threads.reset();
@@ -1206,6 +1236,7 @@ impl App {
         self.attach_gen += 1; // a picker or paste that is still running belongs to the old sign-in
         self.typing.clear();
         self.cmdst = Default::default();
+        self.interact.reset(&self.ctx);
         self.presence.clear();
         self.presence_asked = -1000.0;
         self.recent.clear();
@@ -1250,7 +1281,7 @@ impl App {
 
     fn config(&self, server: &str) -> Config {
         let recents = searchq::persisted(self.keeps_drafts(), &self.recent_searches, &self.recent_owner);
-        Config { server: server.to_string(), username: self.user.clone(), stay_signed_in: self.stay, notifications: self.alerts, settings: self.settings, token_login: self.token_login, last_team: self.last_team.clone(), last_channels: self.last_channels.clone(), drafts: if self.keeps_drafts() { self.draft_store.clone() } else { store::Drafts::default() }, recent_searches: recents.0, recent_owner: recents.1, last_check: self.update.last_check, skipped_version: self.update.skipped.clone() }
+        Config { server: server.to_string(), username: self.user.clone(), stay_signed_in: self.stay, notifications: self.alerts, settings: self.settings, token_login: self.token_login, last_team: self.last_team.clone(), last_channels: self.last_channels.clone(), drafts: if self.keeps_drafts() { self.draft_store.clone() } else if self.stay { self.draft_store.without_text() } else { store::Drafts::default() }, recent_searches: recents.0, recent_owner: recents.1, last_check: self.update.last_check, skipped_version: self.update.skipped.clone() }
     }
 
     /// The remembered searches belong to one server and user: for anyone else they are emptied (needs both to be known).
@@ -1449,7 +1480,7 @@ impl App {
 
     /// Any window or picker over the message list (not the YouTube player window itself).
     fn other_windows(&self) -> bool {
-        self.pickers > 0 || self.link_ask.is_some() || self.switcher.is_some() || self.viewer.is_some() || self.confirm_post.is_some() || self.post_dlg.is_some() || self.history.open.is_some() || self.picker.is_some() || self.emoji_mgr.is_some() || self.search.is_some() || self.chan_modal() || self.team_modal() || self.player.is_some() || self.pins_modal() || self.files_modal() || self.threads_modal() || self.profile_modal() || self.notif_modal() || self.settings_modal() || self.security_modal() || self.admin_modal()
+        self.pickers > 0 || self.link_ask.is_some() || self.switcher.is_some() || self.viewer.is_some() || self.confirm_post.is_some() || self.post_dlg.is_some() || self.history.open.is_some() || self.picker.is_some() || self.emoji_mgr.is_some() || self.search.is_some() || self.chan_modal() || self.team_modal() || self.player.is_some() || self.pins_modal() || self.bm.modal() || self.files_modal() || self.threads_modal() || self.profile_modal() || self.notif_modal() || self.settings_modal() || self.security_modal() || self.admin_modal()
     }
 
     /// Clicks on YouTube cards: play in place in the list, open the player window ("Larger", or a card outside the main list), stop.
@@ -1664,6 +1695,7 @@ impl App {
             }
         }
         self.unknown_channels.clear();
+        self.missed = None;
         self.close_notif_dialog_for(None); // its channel belongs to the team that is being left
         self.unread.clear(); // counted for the old team's channels; the new team's member list rebuilds it (other teams' counts are on the rail)
         self.drop_editor();
@@ -1913,6 +1945,7 @@ impl App {
         self.send.switch_box(&id); // its priority and burn-on-read come back with the text
         self.current = Some(id.clone());
         self.load_rights_for(&id);
+        self.load_bookmarks(&id);
         self.posts.clear();
         self.row_heights.clear();
         self.anchor.reset();
@@ -2258,7 +2291,12 @@ impl App {
     /// when the label changes, and again (icon only) when the window regains focus, in case the first try was lost (no taskbar button yet,
     /// Explorer restarted); a quiet frame costs one pass over the unread map and no string.
     fn update_badge(&mut self, ctx: &egui::Context) {
-        let (mentions, unread) = if self.logged_in { (self.unread.values().map(|u| u.1).sum::<i64>(), self.unread.len()) } else { (0, 0) };
+        let (mut mentions, mut unread) = if self.logged_in { (self.unread.values().map(|u| u.1).sum::<i64>(), self.unread.len()) } else { (0, 0) };
+        if self.logged_in && self.caps.crt {
+            // replies are in no channel's counts: the threads bring their own
+            let (m, any) = self.threads.waiting();
+            (mentions, unread) = (mentions.saturating_add(m), unread + usize::from(any));
+        }
         let label = desktop::badge_label(mentions, unread);
         let regained = self.window_focused && !self.badge_focused;
         self.badge_focused = self.window_focused;
@@ -2273,7 +2311,9 @@ impl App {
 
     /// Raise a desktop notification for `p` if the rules say so (see `notify::decide`), at most once per channel every 3 s.
     fn maybe_notify(&mut self, p: &Post, channel: Option<&Channel>, is_dm: bool, v: notify::Verdict) {
-        let open = self.current.as_deref() == Some(&p.channel_id);
+        // collapsed reply threads: a reply is only on screen if its thread is
+        let hidden = self.caps.crt && !p.root_id.is_empty() && self.thread.as_ref().is_none_or(|t| t.root != p.root_id);
+        let open = !hidden && self.current.as_deref() == Some(&p.channel_id);
         if !notify::should_show(v, self.alerts, open, self.window_focused, self.dnd_now()) || self.now - self.last_notified.get(&p.channel_id).copied().unwrap_or(-100.0) < 3.0 {
             return;
         }
@@ -2289,8 +2329,8 @@ impl App {
             Some(c) if !is_dm => format!("{who} in # {}", self.label(c)),
             _ => who,
         };
-        let (out, channel, user) = (self.events.clone(), p.channel_id.clone(), self.my_id().to_string());
-        notify::show(title, priority::alert_text(p).map_or_else(|| notify::preview(p.preview_text(), 120), String::from), self.settings.sound, move || out.send(Evt::OpenChannel { user, channel }));
+        let (out, channel, user, root) = (self.events.clone(), p.channel_id.clone(), self.my_id().to_string(), p.root_id.clone());
+        notify::show(title, priority::alert_text(p).map_or_else(|| notify::preview(p.preview_text(), 120), String::from), self.settings.sound, move || out.send(Evt::OpenChannel { user, channel, root }));
     }
 
     /// A post was changed (by anyone), or a burn-on-read post was opened.
@@ -2521,6 +2561,8 @@ impl App {
         }
         if let Some(c) = self.channels.iter_mut().find(|c| c.id == p.channel_id) {
             c.last_post_at = c.last_post_at.max(p.create_at); // "recent" sorting follows live posts
+            // so a reconnect counts only what arrived after this (with collapsed reply threads the server's total has no replies)
+            c.total_msg_count += i64::from(channel_type.is_some() && !(self.caps.crt && !p.root_id.is_empty()));
         }
         let mine = p.user_id == self.my_id();
         let is_dm = channel.kind == "D" || channel.kind == "G";
@@ -2529,6 +2571,8 @@ impl App {
         }
         let v = self.verdict(&p, is_dm); // the channel's settings, then mine (spec 043)
         self.maybe_notify(&p, Some(&channel), is_dm, v);
+        // with collapsed reply threads a reply is no channel message: not listed there, not counted, not a reason to mark the channel read
+        let threaded = self.caps.crt && !p.root_id.is_empty();
         if !p.root_id.is_empty() {
             // A reply: show it in its open thread, and bump the chip on its root once.
             if let Some(th) = self.thread.as_mut().filter(|t| t.root == p.root_id)
@@ -2538,13 +2582,23 @@ impl App {
                 th.posts.insert(at, p.clone());
                 self.thread_jump |= mine; // sending jumps to the bottom, even from further up
             }
+            if threaded && !mine && self.thread.as_ref().is_some_and(|t| t.root == p.root_id) {
+                self.thread_seen(&p.root_id);
+            }
             apply_reply(&mut self.posts, &mut self.counted_replies, &p);
+            if threaded && mine {
+                // I am part of this thread now ("notify me of replies to threads I took part in")
+                self.threads.joined(&p.root_id);
+                if let Some(r) = self.posts.iter_mut().find(|r| r.id == p.root_id && !r.participants.contains(&p.user_id)) {
+                    r.participants.push(p.user_id.clone());
+                }
+            }
         }
         if self.current.as_deref() == Some(&p.channel_id) {
-            if !mine {
+            if !mine && !threaded {
                 self.read_open_channel(&p.channel_id);
             }
-            let hidden_in_thread = !p.root_id.is_empty() && self.posts.iter().any(|x| x.id == p.root_id);
+            let hidden_in_thread = threaded || !p.root_id.is_empty() && self.posts.iter().any(|x| x.id == p.root_id);
             if !hidden_in_thread && !self.posts.iter().any(|x| x.id == p.id) {
                 if !mine {
                     let who = self.names.get(&p.user_id).map_or_else(|| "Someone".to_string(), |n| clean_to(n, 40));
@@ -2560,7 +2614,7 @@ impl App {
                     self.more_history = true; // the channel's beginning is no longer loaded
                 }
             }
-        } else if !mine && v.unread {
+        } else if !mine && !threaded && v.unread {
             let e = self.unread.entry(p.channel_id).or_default();
             e.0 = e.0.saturating_add(1);
             e.1 += i64::from(v.mention);
@@ -2592,12 +2646,18 @@ impl App {
                 }
                 continue;
             }
+            if let Dest::Bookmark(channel) = &d.dest {
+                if d.epoch == self.attach_gen && let Some(p) = paths.into_iter().next() {
+                    self.bookmark_file(channel.clone(), p);
+                }
+                continue;
+            }
             // Where it belongs now: the composer it was started for, whichever is open at this moment. An answer of an older sign-in is dropped.
             let open_thread = matches!(&d.dest, Dest::Thread(r, _) if self.thread.as_ref().is_some_and(|t| t.root == *r));
             let mut room = attach::MAX_PENDING_ALL.saturating_sub(self.all_atts().map(|a| a.size).sum());
             let (list, channel) = match &d.dest {
                 _ if d.epoch != self.attach_gen => (None, String::new()),
-                Dest::Avatar | Dest::Emoji => (None, String::new()), // handled above
+                Dest::Avatar | Dest::Emoji | Dest::Bookmark(_) => (None, String::new()), // handled above
                 Dest::Channel(c) if self.current.as_ref() == Some(c) => (Some(&mut self.attachments), c.clone()),
                 Dest::Channel(c) => (Some(self.attach_stash.entry(c.clone()).or_default()), c.clone()),
                 Dest::Thread(_, ch) if open_thread => (self.thread.as_mut().map(|t| &mut t.attachments), ch.clone()),
@@ -2904,6 +2964,10 @@ impl App {
         self.paste_files(ui, fa.any_modal);
         self.thread_panel(ui, &mut fa);
         self.channel_header(ui, &mut fa);
+        if let Some(file) = fa.add_bookmark.take() {
+            self.add_bookmark(ui.ctx(), file);
+        }
+        self.bookmarks_bar(ui);
         let send = self.compose_panel(ui, &mut fa);
         self.after_compose(ui, &mut fa, send);
         self.center_panel(ui, &mut fa);
@@ -2916,8 +2980,33 @@ impl App {
         }
         self.windows_late(ui);
         self.escape_keys(ui, esc_taken);
+        self.refocus_box(ui.ctx());
+    }
+
+    /// The keyboard goes back to the box it came from when the last window closes (egui leaves it nowhere). Asked for a few frames: the
+    /// closed window's layer still counts as modal for egui on the first ones.
+    fn refocus_box(&mut self, ctx: &egui::Context) {
+        let focused = ctx.memory(|m| m.focused());
+        let at = self.box_ids.iter().position(|b| b.is_some() && *b == focused);
+        if self.inline.is_some() {
+            self.refocus = 0; // a video playing in place keeps the keys
+        } else if self.any_modal() {
+            self.refocus = REFOCUS_FRAMES;
+        } else if let Some(at) = at {
+            (self.last_box, self.refocus) = (at, 0);
+        } else if self.refocus > 0 {
+            self.refocus -= 1;
+            let b = if self.thread.is_some() { self.last_box } else { 0 };
+            if let Some(id) = self.box_ids[b].filter(|_| self.editing.borrow().is_none()) {
+                ctx.memory_mut(|m| m.request_focus(id));
+                ctx.request_repaint();
+            }
+        }
     }
 }
+
+/// Frames `refocus_box` keeps trying after a window closed.
+const REFOCUS_FRAMES: u8 = 3;
 
 fn main() -> eframe::Result {
     // Asked by the updater of the version it is about to replace: say which version this is and do nothing else.
@@ -3054,7 +3143,7 @@ mod tests {
         assert_eq!(ev_kind(&Evt::Update { manual: false, result: Ok(None) }), boot::Ev::Always);
         assert_eq!(ev_kind(&Evt::Err(String::new())), boot::Ev::Attempted);
         assert_eq!(ev_kind(&Evt::ResumeFailed { url: String::new(), error: String::new(), expired: false, pat: false, unreachable: false }), boot::Ev::Attempted);
-        assert_eq!(ev_kind(&Evt::Dialog), boot::Ev::Other);
+        assert_eq!(ev_kind(&Evt::DialogAnswer(1, Err(String::new()))), boot::Ev::Other);
     }
 
     #[test]
@@ -3279,6 +3368,9 @@ mod tests {
             app.fl.note = None;
             app.file_action("f-1", "a.png", open);
             assert!(app.fl.note.is_some());
+            app.fl.note = None;
+            app.save_as("f-1", "a.png");
+            assert!(app.fl.note.is_some(), "no save dialog either");
         }
         assert_eq!(files::OPEN_COPY_MAX_AGE, std::time::Duration::from_secs(3600));
     }

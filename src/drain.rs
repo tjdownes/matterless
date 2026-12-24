@@ -26,8 +26,11 @@ impl App {
                 Evt::ResumeFailed { url, error, expired, pat, unreachable } => self.on_resume_failed(url, error, expired, pat, unreachable),
                 Evt::SendFailed { channel, root, msg, error, send_id } => self.on_send_failed(channel, root, msg, error, send_id),
                 Evt::Resync => self.on_resync(),
+                Evt::DraftsFetched { team, result } => self.on_drafts_fetched(team, result),
+                Evt::DraftSaved { key, sent, error } => self.on_draft_saved(key, sent, error),
+                Evt::DraftLive(deleted, d) => self.on_draft_live(deleted, *d),
                 Evt::Retry(n) => self.ws_fails = n,
-                Evt::OpenChannel { user, channel } => self.on_open_channel(user, channel),
+                Evt::OpenChannel { user, channel, root } => self.on_open_channel(user, channel, root),
                 Evt::SessionEnded => self.on_session_ended(),
                 Evt::EmojiAnim(id, a) if self.logged_in => self.on_emoji_anim(id, a),
                 Evt::EmojiAnim(..) => {}
@@ -53,6 +56,8 @@ impl App {
                 Evt::Typing(channel, user, arrived) => self.on_typing(channel, user, arrived),
                 Evt::Sched(ans) if self.logged_in => self.on_scheduled(ans),
                 Evt::SchedStale => self.sched.stale = true,
+                Evt::Bookmarks { channel, ans } => self.on_bookmarks(channel, ans),
+                Evt::BookmarksStale(channel) => self.on_bookmarks_stale(&channel),
                 Evt::Caps(c) => (self.burn.secs, self.caps) = (c.burn_secs, c),
                 Evt::BurnInfo { channel, members, server_now } => self.on_burn_info(channel, members, server_now),
                 Evt::BurnRead(id, who) => self.on_burn_read(&id, &who),
@@ -74,6 +79,7 @@ impl App {
                 Evt::AdminStats { epoch, seq, result } => self.on_admin_stats(epoch, seq, result),
                 Evt::AdminReports { epoch, seq, result } => self.on_admin_reports(epoch, seq, result),
                 Evt::AdminSchemes { epoch, seq, result } => self.on_admin_schemes(epoch, seq, result),
+                Evt::AdminConfig { epoch, seq, result } => self.on_admin_config(epoch, seq, result),
                 Evt::AdminUserWrote { epoch, id, result, detail } => self.on_admin_user_wrote(epoch, id, result, detail),
                 Evt::AdminTeams { epoch, seq, result } => self.on_admin_teams(epoch, seq, result),
                 Evt::AdminChannels { epoch, seq, result } => self.on_admin_channels(epoch, seq, result),
@@ -85,7 +91,9 @@ impl App {
                 Evt::Channels(team, c) if self.team_id() == Some(team.as_str()) => self.on_channels(c),
                 Evt::CommandList(team, list) => self.on_command_list(team, list),
                 Evt::CommandDone(team, channel, trigger, out) => self.on_command_done(team, channel, trigger, out),
-                Evt::Dialog if self.logged_in => self.status = "The server asked for a dialog, which this app does not support yet.".into(),
+                Evt::Dialog(r) if self.logged_in => self.interact.arrived(*r),
+                Evt::ActionDone(click, result) if self.logged_in => self.on_action_done(*click, result),
+                Evt::DialogAnswer(seq, result) => self.on_dialog_answer(seq, result),
                 Evt::Posts(ch, p) if self.current.as_deref() == Some(&ch) => self.on_posts(p),
                 // Only the answer to the request we are waiting for: a late page from before a channel switch would leave a hole.
                 Evt::Older(ch, before, p) if self.loading_older.as_deref() == Some(before.as_str()) && self.current.as_deref() == Some(&ch) => self.on_older(p),
@@ -105,11 +113,13 @@ impl App {
                 Evt::SuggestedPeople(prefix, users) => self.on_suggested_people(prefix, users),
                 Evt::SearchResults { team, terms, all, page, result } => self.on_search_results(team, terms, all, page, result),
                 Evt::Names(ns) => self.names.extend(ns),
+                Evt::CustomStatuses(l) => l.into_iter().for_each(|(id, c)| self.cstat.note(&id, Some(c))),
                 Evt::Err(e) => self.on_err(e),
                 other => self.on_window_event(other),
             }
         }
         self.sync_drafts();
+        self.draft_sync_tick();
         self.sched_sync();
         self.flush_remembered(false);
         self.flush_prefs(false);

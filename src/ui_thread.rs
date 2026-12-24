@@ -165,21 +165,29 @@ impl App {
                         }
                         let keep_all = th.posts.len() < a11y::KEEP_ALL_ROWS && a11y::tree_on(ui.ctx());
                         let margin = if th_heights.begin(ui.available_width(), keep_all) { rowcache::MARGIN_RESIZING } else { rowcache::MARGIN };
+                        let scroll_to = self.jump.as_ref().and_then(|j| j.scroll(self.now));
+                        let mut scrolled = false;
                         for p in visible() {
                             let row_top = ui.cursor().top();
-                            if let Some(h) = th_heights.gap(&p.id, row_top, clip, margin, || rowcache::raw(p, prev, width)) {
+                            let wanted = scroll_to == Some(p.id.as_str()); // a jump needs its row drawn
+                            if !wanted && let Some(h) = th_heights.gap(&p.id, row_top, clip, margin, || rowcache::raw(p, prev, width)) {
                                 ui.allocate_space(vec2(1.0, (h - ui.spacing().item_spacing.y).max(0.0))); // allocate_space adds item spacing itself
                                 prev = Some(p);
                                 continue;
                             }
                             let grouped = rowcache::grouped(prev, p);
-                            fa.actions.push(ui.push_id(&p.id, |ui| draw_post(ui, p, grouped, &view, &mut fa.ask, false)).inner);
+                            let row = ui.push_id(&p.id, |ui| draw_post(ui, p, grouped, &view, &mut fa.ask, false));
+                            fa.actions.push(row.inner);
+                            if wanted {
+                                ui.scroll_to_rect(row.response.rect, Some(egui::Align::Center));
+                                scrolled = true;
+                            }
                             ui.add_space(self.settings.density.gap(grouped, 12.0));
                             th_heights.insert(p.id.clone(), ui.cursor().top() - row_top);
                             prev = Some(p);
                         }
                         crate::outbox::rows(ui, self.send.unsent.iter().filter(|u| u.root == th.root), &mut fa.unsent);
-                        if std::mem::take(&mut self.thread_jump) {
+                        if std::mem::take(&mut self.thread_jump) && !scrolled {
                             ui.scroll_to_cursor(Some(egui::Align::BOTTOM));
                         }
                     });

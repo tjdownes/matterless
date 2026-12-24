@@ -24,7 +24,7 @@ Companion to `spec.md`; same format as `specs/060-admin-console/parity-matrix.md
 | Team settings: Access (Public or Private team, allowed email domains, Invite code + Regenerate) | team menu | built in feat/left-panel-teams (open invite, allowed domains, regenerate with confirm) | `PUT /teams/{t}/patch`, `POST /teams/{t}/regenerate_invite_id` | manage_team | P2 | `.12`; invite code is secret-equivalent |
 | Manage members (list, roles, remove) | team menu | built in feat/left-panel-teams (list, search, role toggle, remove) | `GET /teams/{t}/members`, `PUT /teams/{t}/members/{u}/schemeRoles`, `DELETE ...` | manage_team, manage_roles, remove_user_from_team | P3 | mtl-wbm (narrowed) |
 | Leave team (confirm) | team menu | have | `DELETE /teams/{t}/members/{me}` | | | 053 |
-| Drag to reorder teams | rail | missing (order read-only; still open in `.14`) | `PUT /users/{u}/preferences` (teams_order) | | P3 | `.14` |
+| Drag to reorder teams | rail | built (drag or Move up / Down; mtl-vvrt) | `PUT /users/{u}/preferences` (teams_order) | | P3 | `.14` |
 | Cmd+1..9 switch team | keyboard | have | | | | 053 |
 | Plugin icons in the product menu (Boards, Playbooks, Calls) | grid menu top-left | out | | | | |
 
@@ -53,7 +53,7 @@ Web defaults: **Favorites**, **Channels**, **Direct messages** (plus custom). Th
 | Unread count shown on a folded header | have | | | | 050 |
 | Hover "..." button on every header | built in feat/left-panel-rows (was: missing (right-click only, and only in experimental categories mode)) | | | P1 | `.5` |
 | Mark category as read | built in feat/left-panel-rows (was: missing) | `POST /channels/members/{me}/view` per unread channel | member | P1 | `.5` |
-| Mute / Unmute category | missing (title shows "(muted)" only) | `PUT .../categories/{c}` (`muted`) | | P1 | `.5` (absorbs mtl-r41) |
+| Mute / Unmute category | built (title menu; the server mutes the channels, followed live) | `PUT .../categories/{c}` (`muted`) | | P1 | `.5` (absorbs mtl-r41) |
 | Sort: Alphabetically, Recent activity, Manually (check on the active one) | built in feat/left-panel-rows (was: partial (right-click, experimental mode)) | `PUT .../categories/{c}` (`sorting`) | | P1 | `.5` |
 | Sort for Direct messages: Alphabetically, Recent activity (no Manually) | built in feat/left-panel-rows (was: partial) | same | | P1 | `.5` |
 | Direct messages "Show": 10, 15, 20, 40 (how many recent DMs) | built in feat/left-panel-rows (was: missing) | `PUT /users/me/preferences` (`sidebar_settings`/`limit_visible_dms_gms`) | | P2 | `.5` |
@@ -110,7 +110,7 @@ Menu seen on a DM: **Open in new window**, **Mark as Unread**, **Favorite**, **M
 | Mute Channel | have | | | | 029 |
 | Notification Preferences | have | | | | 044 |
 | Channel Settings (rename, URL, header, purpose, privacy, archive, bookmarks) | partial | `PUT /channels/{c}/patch`, `PUT /channels/{c}/privacy` | manage_*_channel_properties | P2 | mtl-7c6 |
-| Bookmarks Bar submenu | missing | `/channels/{c}/bookmarks` | | P3 | mtl-1y6 |
+| Bookmarks Bar submenu | done (channel header menu and the bar; licensed servers) | `/channels/{c}/bookmarks` | *_bookmark_*_channel | P3 | mtl-1y6 |
 | Members (side panel: Channel admins / Members, Manage, Add) | partial (Details window, up to 200) | `GET /channels/{c}/members` | | P2 | `.3`, mtl-1b1 |
 | Move to... (from the header) | built in feat/left-panel-rows (was: missing) | | | P2 | `.4` |
 | More actions > Enable calls | out (Calls plugin) | | | | |

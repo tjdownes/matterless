@@ -8,7 +8,7 @@ use crate::history;
 use crate::api::*;
 use crate::mediathreads::*;
 use crate::proto::{Cmd, Evt, Key};
-use crate::{admin, attach, priority, categories, channels::ChanAct, commands, complete, details, embeds, files, serverprefs, teams::{self, TeamAct}, threads};
+use crate::{admin, attach, bookmarks, priority, categories, channels::ChanAct, commands, complete, details, embeds, files, serverprefs, teams::{self, TeamAct}, threads};
 use eframe::egui;
 use std::{
     error::Error,
@@ -307,7 +307,7 @@ fn start(c: Client, revoke_on_failure: bool, pat: bool, attempt: u64, sess: &mut
     r
 }
 
-fn start_inner(c: Client, pat: bool, attempt: u64, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn Error>> {
+fn start_inner(mut c: Client, pat: bool, attempt: u64, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn Error>> {
     stop_session(sess, true); // a second login must not leave the first session's socket running
     let me = c.me().map_err(|e| -> Box<dyn Error> {
         if pat && is_unauthorized(e.as_ref()) {
@@ -324,9 +324,13 @@ fn start_inner(c: Client, pat: bool, attempt: u64, sess: &mut Option<Session>, o
     if stale(attempt) {
         return Err(CANCELLED.into());
     }
-    out.send(Evt::Teams(teams::order(t, &c.teams_order().unwrap_or_default())));
+    let order = c.teams_order().ok();
+    out.send(Evt::Teams(teams::order(t, order.as_deref().unwrap_or_default())));
+    out.send(Evt::TeamsOrderRead(order));
     embeds::set_no_proxy(c.no_image_proxy());
-    out.send(Evt::Caps(c.caps()));
+    let caps = c.caps();
+    c.crt = caps.crt; // before the client is cloned and before any channel request
+    out.send(Evt::Caps(caps));
     let stop = Arc::new(AtomicBool::new(false));
     let (c2, o2, s2) = (c.clone(), out.clone(), stop.clone());
     thread::spawn(move || {
@@ -346,17 +350,20 @@ fn start_inner(c: Client, pat: bool, attempt: u64, sess: &mut Option<Session>, o
                 WsEvent::BurnAllRead(id, at) => o2.send(Evt::BurnAllRead(id, at)),
                 WsEvent::Status(u, s, e) => o2.send(Evt::Statuses(vec![(u, s, e)])),
                 WsEvent::UserProps(u, c) => o2.send(Evt::UserProps(u, c)),
+                WsEvent::MemberMuted(c, u, on) => o2.send(Evt::MemberMuted(c, u, on)),
                 WsEvent::Unread(c, at) => o2.send(Evt::UnreadAt(c, at)),
                 WsEvent::Prefs(list, deleted) => o2.send(Evt::PrefsLive(list, deleted)),
                 WsEvent::Typing(c, u) => o2.send(Evt::Typing(c, u, std::time::Instant::now())),
-                WsEvent::Dialog => o2.send(Evt::Dialog),
+                WsEvent::Dialog(r) => o2.send(Evt::Dialog(r)),
                 WsEvent::Threads => o2.send(Evt::ThreadsStale),
                 WsEvent::Scheduled => o2.send(Evt::SchedStale),
+                WsEvent::Bookmarks(c) => o2.send(Evt::BookmarksStale(c)),
                 WsEvent::Team(t) => o2.send(Evt::TeamEvent(t)),
                 WsEvent::ChannelChanged => o2.send(Evt::ChannelsStale(None, None)),
                 WsEvent::ChannelMember(u, t) => o2.send(Evt::ChannelsStale(u, t)),
                 WsEvent::Categories(t) => o2.send(Evt::CatsStale(t)),
                 WsEvent::Reconnected => o2.send(Evt::Resync),
+                WsEvent::Draft(deleted, d) => o2.send(Evt::DraftLive(deleted, d)),
                 WsEvent::AuthFailed => o2.send(Evt::SessionEnded),
                 WsEvent::Connected => o2.send(Evt::Retry(0)),
                 WsEvent::Retry(n) => o2.send(Evt::Retry(n)),
@@ -513,6 +520,15 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
             let result = c.posts(&channel).map_err(|e| e.to_string()).and_then(|p| p.last().map(|p| p.id.clone()).ok_or_else(|| "the channel has no messages".to_string())).and_then(|post| c.set_unread(&me, &post).map_err(|e| e.to_string()));
             out.send(Evt::UnreadResult { id, channel, result });
         }
+        // inline like `SetUnread`, so a read mark sent before a "mark as unread" cannot land after it
+        Cmd::ThreadRead { team, id, at } => {
+            let error = c.thread_read(&team, &id, at).err().map(|e| e.to_string());
+            out.send(Evt::ThreadDone { team, act: threads::Act::Read, id, error });
+        }
+        Cmd::ThreadUnread { team, id, post } => {
+            let error = c.thread_unread(&team, &id, &post).err().map(|e| e.to_string());
+            out.send(Evt::ThreadDone { team, act: threads::Act::Unread, id, error });
+        }
         // inline too: closing and opening a conversation again must reach the server in that order
         Cmd::ConvShow { me, cat, name, show, seq } => {
             let error = c.put_preferences(&me, cat, &[(&name, if show { "true" } else { "false" })]).err().map(|e| e.to_string());
@@ -529,6 +545,22 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
                 if let Err(e) = c.set_dnd(&me, end) {
                     out.send(Evt::StatusFailed(e.to_string()));
                 }
+            });
+        }
+        // a file upload is slow: its own thread, like `Upload`; the rest goes to the pool. Both always answer.
+        Cmd::Bookmarks { channel, req: req @ bookmarks::Req::AddFile { .. } } => {
+            let (c, out) = (c.clone(), out.clone());
+            thread::spawn(move || {
+                let work = || bookmarks::perform(&c, &channel, req);
+                let ans = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).unwrap_or_else(|_| bookmarks::Ans::Wrote(Err("the upload stopped unexpectedly".into())));
+                out.send(Evt::Bookmarks { channel, ans });
+            });
+        }
+        Cmd::Bookmarks { channel, req } => {
+            let list = matches!(req, bookmarks::Req::List);
+            bg(c, out, fail!(channel; |e| Evt::Bookmarks { channel, ans: bookmarks::Ans::failed(list, e) }), move |c, out| {
+                let ans = bookmarks::perform(c, &channel, req);
+                out.send(Evt::Bookmarks { channel, ans });
             });
         }
         Cmd::Rights { user, team, channel } => {
@@ -569,6 +601,9 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
         Cmd::AdminAccounts { epoch, seq, req } => {
             bg(c, out, fail!(; |e| Evt::AdminAccounts { epoch, seq, result: Err(e) }), move |c, out| out.send(Evt::AdminAccounts { epoch, seq, result: admin::fetch_accounts(c, req) }));
         }
+        Cmd::AdminConfig { epoch, seq, req } => {
+            bg(c, out, fail!(; |e| Evt::AdminConfig { epoch, seq, result: Err(e) }), move |c, out| out.send(Evt::AdminConfig { epoch, seq, result: admin::fetch_config(c, req) }));
+        }
         Cmd::AdminStats { epoch, seq, req } => {
             bg(c, out, fail!(; |e| Evt::AdminStats { epoch, seq, result: Err(e) }), move |c, out| out.send(Evt::AdminStats { epoch, seq, result: admin::fetch_stats(c, req) }));
         }
@@ -590,6 +625,9 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
         }
         Cmd::ClearCustom => {
             bg(c, out, fail!(; |e| Evt::CustomDone { result: Err(e), set: None }), move |c, out| out.send(Evt::CustomDone { result: c.set_custom(None).map(|_| c.me().ok()).map_err(|e| e.to_string()), set: None }));
+        }
+        Cmd::MemberStatuses(ids) => {
+            bg(c, out, Fail::Silent, move |c, out| out.send(Evt::Statuses(c.statuses(&ids))));
         }
         Cmd::Statuses(ids) => {
             // best effort, in the pool: a failure must neither show an error nor cancel a real action, nor wait behind an upload
@@ -678,10 +716,10 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
         }
         // a download can be big: its own thread (like `Upload`, so it never holds one of the pool's few threads); the user interface allows
         // 4 at once. The answer is always sent, even when the thread panics.
-        Cmd::SaveFile { id, name, dir, open, life } => {
+        Cmd::SaveFile { id, name, dir, open, ask, life } => {
             let (c, out) = (c.clone(), out.clone());
             thread::spawn(move || {
-                let work = || files::download(&c, &id, &name, dir.as_deref(), open);
+                let work = || if ask { files::download_as(&c, &id, &name) } else { files::download(&c, &id, &name, dir.as_deref(), open) };
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).unwrap_or_else(|_| Err("the download stopped unexpectedly".into()));
                 out.send(Evt::Saved { id, life, name, open, result });
             });
@@ -720,9 +758,9 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
             bg(c, out, fail!(; |e| Evt::CustomEmoji(Err(e))), move |c, out| out.send(Evt::CustomEmoji(c.custom_emojis().map_err(|e| e.to_string()))));
         }
         // collapsed reply threads: like pins, in the pool with their own result events
-        Cmd::ThreadsList { team, seq, before } => {
+        Cmd::ThreadsList { team, seq, before, unread } => {
             bg(c, out, fail!(team, before; |e| Evt::ThreadsList { team, seq, before, result: Err(e) }), move |c, out| {
-                let result = c.threads_page(&team, &before).map(|v| threads::parse(&v)).map_err(|e| e.to_string());
+                let result = c.threads_page(&team, &before, unread).map(|v| threads::parse(&v)).map_err(|e| e.to_string());
                 out.send(Evt::ThreadsList { team, seq, before, result });
             });
         }
@@ -740,12 +778,6 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
             bg(c, out, fail!(team, id; |e| Evt::ThreadDone { team, act: threads::Act::Follow(on), id, error: Some(e) }), move |c, out| {
                 let error = c.thread_follow(&team, &id, on).err().map(|e| e.to_string());
                 out.send(Evt::ThreadDone { team, act: threads::Act::Follow(on), id, error });
-            });
-        }
-        Cmd::ThreadRead { team, id, at } => {
-            bg(c, out, fail!(team, id; |e| Evt::ThreadDone { team, act: threads::Act::Read, id, error: Some(e) }), move |c, out| {
-                let error = c.thread_read(&team, &id, at).err().map(|e| e.to_string());
-                out.send(Evt::ThreadDone { team, act: threads::Act::Read, id, error });
             });
         }
         Cmd::ThreadsReadAll(team) => {
@@ -793,6 +825,19 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
             bg(c, out, fail!(id; |e| Evt::MuteResult { id, on, error: Some(e) }), move |c, out| {
                 let error = c.set_muted(&id, on).err().map(|e| e.to_string());
                 out.send(Evt::MuteResult { id, on, error });
+            });
+        }
+        Cmd::DraftsFetch(team) => {
+            bg(c, out, fail!(team; |e| Evt::DraftsFetched { team, result: Err(e) }), move |c, out| {
+                let result = c.drafts(&team).map_err(|e| e.to_string());
+                out.send(Evt::DraftsFetched { team, result });
+            });
+        }
+        Cmd::DraftSave { key, channel, root, draft } => {
+            let (k, sent) = (key.clone(), draft.clone());
+            bg(c, out, fail!(k, sent; |e| Evt::DraftSaved { key: k, sent, error: Some(e) }), move |c, out| {
+                let error = c.save_draft(&channel, &root, draft.as_ref()).err().map(|e| e.to_string());
+                out.send(Evt::DraftSaved { key, sent: draft, error });
             });
         }
         Cmd::NotifyProps { id, body, prev } => {
@@ -899,16 +944,27 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
         Cmd::TeamUnread => {
             bg(c, out, Fail::Silent, move |c, out| {
                 if let Ok(v) = c.team_unread() {
-                    out.send(Evt::TeamUnread(teams::parse_unread(&v)));
+                    out.send(Evt::TeamUnread(teams::parse_unread(&v, c.crt)));
                 }
             });
+        }
+        // on the ordered thread: the last move wins. Never `?`: a failure here says nothing about a send or a page load in flight
+        Cmd::TeamsOrder { me, order } => {
+            let error = c.put_preferences(&me, "teams_order", &[("", &order)]).err().map(|e| e.to_string());
+            out.send(Evt::TeamsOrderSaved { order, error });
         }
         Cmd::TeamsRefresh => {
             bg(c, out, fail!(; |e| Evt::TeamsFailed(e)), move |c, out| match c.teams() {
                 Ok(t) => {
                     let (order, note) = match c.teams_order() {
-                        Ok(o) => (o, None),
-                        Err(e) => (String::new(), Some(format!("Could not read your team order ({e}): teams are sorted by name."))),
+                        Ok(o) => {
+                            out.send(Evt::TeamsOrderRead(Some(o.clone())));
+                            (o, None)
+                        }
+                        Err(e) => {
+                            out.send(Evt::TeamsOrderRead(None));
+                            (String::new(), Some(format!("Could not read your team order ({e}): teams are sorted by name.")))
+                        }
                     };
                     out.send(Evt::TeamsNow(teams::order(t, &order), note));
                 }
@@ -981,9 +1037,9 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
             out.send(Evt::ChanDone { team, act: ChanAct::Archive, id, result });
         }
         // channel details: user-triggered, in the pool with their own failure events
-        Cmd::Details { id, seq } => {
+        Cmd::Details { id, seq, pages, known } => {
             bg(c, out, fail!(id; |e| Evt::Details { id, seq, result: Err(e) }), move |c, out| {
-                let result = details::load(c, &id);
+                let result = details::load(c, &id, pages, known);
                 out.send(Evt::Details { id, seq, result });
             });
         }
@@ -1050,6 +1106,16 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
                 Err(e) => out.send(Evt::SendFailed { channel, root, msg: command, error: e.to_string(), send_id: 0 }),
             });
         }
+        // as slow as the integration behind them: in the pool
+        Cmd::PostAction(click) => {
+            bg(c, out, fail!(click; |e| Evt::ActionDone(click, Err(e))), move |c, out| {
+                let result = c.post_action(&click).map_err(|e| e.to_string());
+                out.send(Evt::ActionDone(click, result));
+            });
+        }
+        Cmd::DialogSubmit { seq, body } => {
+            bg(c, out, fail!(; |e| Evt::DialogAnswer(seq, Err(e))), move |c, out| out.send(Evt::DialogAnswer(seq, c.submit_dialog(body).map_err(|e| e.to_string()))));
+        }
         Cmd::Posts(ch) => out.send(Evt::Posts(ch.clone(), c.posts(&ch)?)),
         Cmd::Send { channel, root, msg, files, opts, pending_id, send_id } => match c.send(&channel, &root, &msg, &attach::ids(&files), &opts, &pending_id) {
             Ok(p) => out.send(Evt::Posted(p, send_id)),
@@ -1097,6 +1163,8 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
                         (id, n)
                     });
                     out.send(Evt::Names(names.collect()));
+                    // shortcut: read once, with the name; live `user_updated` events keep it right, one missed while offline stays until restart
+                    out.send(Evt::CustomStatuses(found.into_iter().filter_map(|u| Some((u.id, u.custom_status?))).collect()));
                 }
                 // A 4xx (e.g. one malformed id) fails the same way forever: give up on these ids. Anything else may be a blip: retry later.
                 Err(e) if is_client_error(e.as_ref()) => out.send(Evt::Names(ids.into_iter().map(|id| (id, "(unknown)".to_string())).collect())),

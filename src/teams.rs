@@ -31,6 +31,21 @@ pub fn order(mut teams: Vec<Team>, pref: &str) -> Vec<Team> {
     teams
 }
 
+/// Move team `id` in front of the team now at `slot` (the list length: to the end). False when nothing moves.
+pub fn place(teams: &mut Vec<Team>, id: &str, slot: usize) -> bool {
+    let Some(from) = teams.iter().position(|t| t.id == id) else { return false };
+    let to = slot.min(teams.len()) - usize::from(from < slot);
+    if to == from {
+        return false;
+    }
+    let t = teams.remove(from);
+    teams.insert(to, t);
+    true
+}
+
+/// What a drag on the team rail carries.
+pub struct DraggedTeam(pub String);
+
 /// The `teams_order` preference (category `teams_order`, name "") out of the server's answer for that category: comma-separated ids.
 /// Read only: the app never writes it.
 pub fn order_value(prefs: &Value) -> String {
@@ -46,14 +61,18 @@ pub fn order_value(prefs: &Value) -> String {
 }
 
 /// (unread messages, mentions) per team from `GET /users/me/teams/unread`; only teams with something unread, ids that are safe, at most
-/// `MAX_TEAMS`, counts never negative.
-pub fn parse_unread(v: &Value) -> HashMap<String, (i64, i64)> {
+/// `MAX_TEAMS`, counts never negative. With collapsed reply threads (`crt`) the unread threads and their mentions are counted in.
+pub fn parse_unread(v: &Value, crt: bool) -> HashMap<String, (i64, i64)> {
     let mut out = HashMap::new();
     for e in v.as_array().into_iter().flatten().take(MAX_TEAMS * 2) {
         let Some(id) = e["team_id"].as_str().filter(|id| safe_id(id).is_ok()) else { continue };
         // with collapsed threads the server counts replies apart: the `_root` numbers are the channel messages alone
         let count = |root: &str, all: &str| e[root].as_i64().or_else(|| e[all].as_i64()).unwrap_or(0).max(0);
-        let (m, n) = (count("msg_count_root", "msg_count"), count("mention_count_root", "mention_count"));
+        let (mut m, mut n) = (count("msg_count_root", "msg_count"), count("mention_count_root", "mention_count"));
+        if crt {
+            let threads = |k: &str| e[k].as_i64().unwrap_or(0).max(0);
+            (m, n) = (m.saturating_add(threads("thread_count")), n.saturating_add(threads("thread_mention_count")));
+        }
         if (m > 0 || n > 0) && out.len() < MAX_TEAMS {
             out.insert(id.to_string(), (m, n));
         }
@@ -462,6 +481,49 @@ impl App {
         self.team_unread_soon = true;
     }
 
+    /// Move a team on the rail, show it at once and save the order for my other devices. The open team stays open.
+    pub fn move_team(&mut self, id: &str, slot: usize) {
+        let me = self.my_id().to_string();
+        let open = self.team_id().map(String::from);
+        if me.is_empty() {
+            return;
+        }
+        if self.team_order.is_none() {
+            self.status = "Your saved team order could not be read, so it is not changed. Reading it again; then try once more.".into();
+            self.cmd(Cmd::TeamsRefresh);
+            return;
+        }
+        if !place(&mut self.teams, id, slot) {
+            return;
+        }
+        self.team = self.teams.iter().position(|t| Some(&t.id) == open.as_ref()).unwrap_or(0);
+        let order = self.teams.iter().map(|t| t.id.as_str()).collect::<Vec<_>>().join(",");
+        self.order_pending += 1;
+        self.cmd(Cmd::TeamsOrder { me, order });
+    }
+
+    /// A save of the order ended. Once none is left in flight the rail shows what the server has (after a failure: the old order).
+    pub fn on_team_order_saved(&mut self, order: String, error: Option<String>) {
+        self.order_pending = self.order_pending.saturating_sub(1);
+        match error {
+            Some(e) => self.status = clean_to(&format!("Could not save the team order: {e}"), 240),
+            None => self.team_order = Some(order),
+        }
+        self.show_team_order();
+    }
+
+    /// The `teams_order` preference changed (another device, or the echo of my own save).
+    pub fn team_order_changed(&mut self, order: String) {
+        self.team_order = Some(order);
+        self.show_team_order();
+    }
+
+    fn show_team_order(&mut self) {
+        let Some(saved) = self.team_order.as_deref().filter(|_| self.order_pending == 0) else { return };
+        let list = order(self.teams.clone(), saved);
+        self.set_teams(list);
+    }
+
     /// Reading my teams again failed (after a join or leave, a resync or an event).
     pub fn on_teams_failed(&mut self, e: String) {
         self.open_team_after = None;
@@ -670,6 +732,19 @@ mod tests {
     }
 
     #[test]
+    fn a_dropped_team_lands_in_front_of_the_slot() {
+        let t = order(vec![team("a", "A"), team("b", "B"), team("c", "C")], "");
+        for (id, slot, want) in [("a", 3, "bca"), ("a", 2, "bac"), ("c", 0, "cab"), ("b", 99, "acb")] {
+            let mut l = t.clone();
+            assert!(place(&mut l, id, slot));
+            assert_eq!(ids(&l).concat(), want, "{id} to {slot}");
+        }
+        let mut l = t.clone();
+        assert!(!place(&mut l, "a", 0) && !place(&mut l, "a", 1) && !place(&mut l, "zz", 0));
+        assert_eq!(ids(&l).concat(), "abc");
+    }
+
+    #[test]
     fn order_drops_bad_deleted_and_repeated_teams_and_caps_the_count() {
         let mut gone = team("g", "Gone");
         gone.delete_at = 5;
@@ -700,18 +775,21 @@ mod tests {
             {"msg_count": 1},
             "junk"
         ]);
-        let m = parse_unread(&v);
+        let m = parse_unread(&v, false);
         assert_eq!(m.len(), 2);
         assert_eq!(m["t1"], (4, 0));
         assert_eq!(m["t2"], (0, 2));
-        assert!(parse_unread(&json!({"a": 1})).is_empty());
+        assert!(parse_unread(&json!({"a": 1}), false).is_empty());
         let many: Vec<Value> = (0..1000).map(|n| json!({"team_id": format!("t{n}"), "msg_count": 1, "mention_count": 0})).collect();
-        assert_eq!(parse_unread(&Value::Array(many)).len(), MAX_TEAMS);
+        assert_eq!(parse_unread(&Value::Array(many), false).len(), MAX_TEAMS);
     }
 
     #[test]
     fn collapsed_thread_counts_use_the_root_numbers_when_present() {
-        let m = parse_unread(&json!([{"team_id": "t1", "msg_count": 9, "mention_count": 4, "msg_count_root": 2, "mention_count_root": 0}, {"team_id": "t2", "msg_count": 9, "mention_count": 0, "msg_count_root": 0, "mention_count_root": 0}]));
+        let threads = json!([{"team_id": "t9", "msg_count_root": 0, "mention_count_root": 0, "thread_count": 2, "thread_mention_count": 1}]);
+        assert_eq!(parse_unread(&threads, true).get("t9"), Some(&(2, 1)));
+        assert!(parse_unread(&threads, false).is_empty(), "without collapsed threads the channel counts already hold replies");
+        let m = parse_unread(&json!([{"team_id": "t1", "msg_count": 9, "mention_count": 4, "msg_count_root": 2, "mention_count_root": 0}, {"team_id": "t2", "msg_count": 9, "mention_count": 0, "msg_count_root": 0, "mention_count_root": 0}]), false);
         assert_eq!(m["t1"], (2, 0));
         assert!(!m.contains_key("t2"));
     }

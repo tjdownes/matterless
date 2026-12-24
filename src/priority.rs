@@ -112,6 +112,10 @@ pub struct Caps {
     pub public_link: bool,
     /// Scheduled messages: the server only says so when it is licensed and the setting is on.
     pub scheduled: bool,
+    /// Collapsed reply threads are on for me (from the server's config and my preference, see `threads::crt_on`; not set by `parse`).
+    pub crt: bool,
+    /// The server keeps drafts for all of my devices.
+    pub sync_drafts: bool,
 }
 
 impl Caps {
@@ -134,6 +138,8 @@ impl Caps {
             confirm_mentions: on("EnableConfirmNotificationsToChannel"),
             public_link: on("EnablePublicLink"),
             scheduled: on("ScheduledPosts"),
+            crt: false,
+            sync_drafts: on("AllowSyncedDrafts"),
         }
     }
 }

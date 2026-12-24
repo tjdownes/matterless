@@ -76,8 +76,10 @@ impl App {
         self.team_dlg_ui(ui);
         self.details_ui(ui);
         self.files_ui(ui);
+        self.bookmark_dialog(ui);
         self.threads_ui(ui);
         self.profile_ui(ui);
         self.security_ui(ui);
+        self.interact_ui(ui);
     }
 }

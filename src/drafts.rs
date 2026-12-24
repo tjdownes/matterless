@@ -66,7 +66,7 @@ impl App {
         if n == 0 {
             return;
         }
-        if entry(ui, format!("Drafts ({n}) {}", if self.drafts_open { "▾" } else { "▸" })).on_hover_text("Unsent messages, kept on this computer").clicked() {
+        if entry(ui, format!("Drafts ({n}) {}", if self.drafts_open { "▾" } else { "▸" })).on_hover_text("Unsent messages").clicked() {
             fa.toggle_drafts = true;
         }
         if !self.drafts_open {
@@ -153,13 +153,26 @@ impl App {
             ("burn", c).hash(&mut h);
             a.wrapping_add(h.finish())
         });
+        let fp = std::iter::once(&self.send.opts).chain(self.send.kept.values()).fold(fp, |a, o| {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            (&o.channel, o.prio.level.label(), o.prio.ack, o.prio.persistent).hash(&mut h);
+            a.wrapping_add(h.finish())
+        });
         if self.drafts_fp == Some(fp) {
             return;
         }
         self.drafts_fp = Some(fp);
+        self.dsync.dirty = true;
         if !self.keeps_drafts() {
-            if self.draft_store != store::Drafts::default() {
-                self.draft_store = store::Drafts::default(); // nothing unsent stays on the disk
+            let mut keep = store::Drafts::default();
+            keep.owner = owner;
+            if self.stay {
+                keep.server = self.server_copies(true);
+            }
+            let keep = keep.without_text();
+            if self.draft_store != keep {
+                self.draft_store = keep; // nothing unsent stays on the disk
                 self.remember_dirty = true;
             }
             return;
@@ -195,7 +208,20 @@ impl App {
         live.extend(kept.iter().map(|(k, t)| (k.clone(), t.as_str())));
         // saved text of a box that now has burn-on-read on
         let burnt: Vec<store::Draft> = self.draft_store.items.iter().filter(|d| channel_of(&d.key).is_some_and(|c| self.send.burn_channels().any(|b| b == c))).cloned().collect();
-        if self.draft_store.update(&owner, &live) {
+        let changed = self.draft_store.update(&owner, &live);
+        for i in 0..self.draft_store.items.len() {
+            let d = &self.draft_store.items[i];
+            if let Some(c) = d.key.starts_with("t:").then(|| self.key_channel(&d.key)).flatten().filter(|c| *c != d.channel) {
+                self.draft_store.items[i].channel = c;
+                self.remember_dirty = true;
+            }
+        }
+        let copies = self.server_copies(false);
+        if self.draft_store.server != copies {
+            self.draft_store.server = copies;
+            self.remember_dirty = true;
+        }
+        if changed {
             self.remember_dirty = true;
             if burnt.iter().any(|old| !self.draft_store.items.iter().any(|d| d.key == old.key && d.text == old.text)) {
                 self.flush_remembered(true); // it must leave the disk now, not after the throttle
@@ -207,10 +233,17 @@ impl App {
     pub fn restore_drafts(&mut self) {
         let Some(owner) = self.drafts_owner() else { return };
         let keep = self.keeps_drafts();
-        for d in self.draft_store.for_owner(&owner).into_iter().filter(|_| keep) {
+        let saved: Vec<store::Draft> = self.draft_store.for_owner(&owner).into_iter().filter(|_| keep).cloned().collect();
+        if self.draft_store.owner == owner {
+            self.restore_server_copies(&saved);
+        }
+        for d in saved {
             let id = d.key.get(2..).unwrap_or_default();
             if id.is_empty() || safe_id(id).is_err() {
                 continue; // a damaged or edited file never puts odd ids into the app
+            }
+            if d.key.starts_with("t:") && safe_id(&d.channel).is_ok() {
+                self.dsync.threads.insert(id.to_string(), d.channel.clone());
             }
             let map = if d.key.starts_with("c:") { &mut self.drafts } else if d.key.starts_with("t:") { &mut self.thread_drafts } else { continue };
             map.entry(id.to_string()).or_insert_with(|| d.text.clone());
@@ -228,6 +261,7 @@ impl App {
             th.draft.clear();
         }
         self.draft_store = store::Drafts::default();
+        self.dsync = Default::default(); // signing out deletes nothing on the account
         self.remember_dirty = false;
         if self.server.is_empty() { None } else { self.config(&self.server).save().err() } // the caller shows a failure: the drafts are then still on the disk
     }

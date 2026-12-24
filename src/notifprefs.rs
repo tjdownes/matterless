@@ -46,7 +46,7 @@ fn thread_of(posts: &[Post], root: &str, me: &str) -> Thread {
         Thread::None
     } else if posts.iter().any(|x| x.id == root && x.user_id == me) {
         Thread::Mine
-    } else if posts.iter().any(|x| x.root_id == root && x.user_id == me) {
+    } else if posts.iter().any(|x| (x.root_id == root && x.user_id == me) || (x.id == root && x.participants.iter().any(|u| u == me))) {
         Thread::Joined
     } else {
         Thread::None
@@ -70,9 +70,49 @@ impl App {
     /// What a live post does for me, by my channel and global settings.
     pub fn verdict(&self, p: &Post, direct: bool) -> Verdict {
         let me = self.my_id();
-        let thread = thread_of(&self.posts, &p.root_id, me);
+        let mut thread = thread_of(&self.posts, &p.root_id, me);
+        // collapsed reply threads: the channel list holds no replies, so a thread I follow counts as one I took part in
+        // shortcut: follow states are known for the newest listed and the opened threads; a post's `followers` would cover the rest
+        if thread == Thread::None && self.caps.crt && self.threads.follow_label(&p.root_id) == Some(true) {
+            thread = Thread::Joined;
+        }
         let (incoming, props) = (Incoming { message: &p.message, mine: p.user_id == me, direct, thread }, self.props_of(&p.channel_id));
         notify::apply_mode(notify::decide(&incoming, &props, &self.notif.prefs), self.settings.notify, &incoming, &props)
+    }
+
+    /// The first member list after a reconnect: one notification that sums up what arrived meanwhile (never one per message).
+    /// shortcut: the open team only (other teams show their rail badge); ask their member lists too if that is not enough.
+    /// shortcut: with collapsed reply threads the counts are root posts only, so replies missed meanwhile are not summed up (the Threads
+    /// badge shows them); compare the thread counts too if that is not enough.
+    pub(crate) fn notify_missed(&mut self, ms: &[Member]) {
+        let Some((since, before)) = self.missed.take() else { return };
+        if !self.alerts || self.dnd_now() {
+            return;
+        }
+        let mut found: Vec<(i64, String)> = ms
+            .iter()
+            .filter(|m| !(self.window_focused && self.current.as_deref() == Some(&m.channel_id)))
+            .filter(|m| self.last_notified.get(&m.channel_id).is_none_or(|t| *t < since)) // told live already
+            .filter_map(|m| {
+                let total = self.channels.iter().find(|c| c.id == m.channel_id)?.total_msg_count;
+                let (total_before, mentions_before) = before.get(&m.channel_id).copied().unwrap_or_default();
+                let n = notify::missed((total, m.msg_count, m.mention_count), (total_before, mentions_before), &self.props_of(&m.channel_id), &self.notif.prefs, self.settings.notify);
+                (n > 0).then(|| (n, m.channel_id.clone()))
+            })
+            .collect();
+        found.sort_by(|a, b| b.cmp(a));
+        let Some((_, first)) = found.first().cloned() else { return };
+        let total = found.iter().fold(0i64, |a, f| a.saturating_add(f.0));
+        let mut names: Vec<String> = found.iter().take(3).filter_map(|(_, id)| self.channels.iter().find(|c| c.id == *id)).map(|c| clean_name(&self.label(c))).collect();
+        if found.len() > 3 {
+            names.push(format!("{} more", found.len() - 3));
+        }
+        for (_, id) in found {
+            self.last_notified.insert(id, self.now);
+        }
+        let body = format!("{total} new {} in {}", if total == 1 { "message" } else { "messages" }, names.join(", "));
+        let (out, user) = (self.events.clone(), self.my_id().to_string());
+        notify::show("While you were offline".into(), notify::preview(&body, 160), self.settings.sound, move || out.send(Evt::OpenChannel { user, channel: first, root: String::new() }));
     }
 
     pub fn settings_modal(&self) -> bool {
