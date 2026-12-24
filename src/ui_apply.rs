@@ -220,6 +220,9 @@ impl App {
         if fa.open_details {
             self.open_details();
         }
+        if let Some(id) = fa.open_profile.take() {
+            self.open_profile(id);
+        }
         if fa.open_files {
             self.open_files();
         }

@@ -138,7 +138,7 @@ Seen for another user: role badge (System admin), picture with status dot, "Last
 | Feature | Status | Endpoint(s) | Perm | Phase | Bead |
 |---|---|---|---|---|---|
 | Open from author / @mention | have | `GET /users/{id}` | | | 034 |
-| Open from a sidebar DM row, the member list, the switcher | missing | | | P1 | `.3` |
+| Open from a sidebar DM row, the member list, the switcher, the DM header picture or name | built (DM header: mtl-yab0.17) | | | P1 | `.3`, `.17` |
 | Message (creates or opens the DM) | have | `POST /channels/direct` | | | 034 |
 | Add to channel | missing | `POST /channels/{c}/members` | manage members | P2 | `.3` |
 | Local time, custom status, last online, role badge, email (if shown) | partial (nickname, position, email, presence) | `GET /users/{id}`, `/users/{id}/status` | | P2 | `.3` |

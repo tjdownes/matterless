@@ -73,6 +73,8 @@ impl App {
         let cur = self.current.as_ref().and_then(|id| self.channels.iter().find(|c| &c.id == id));
         let title = cur.map(|c| format!("{} {}", if c.kind == "D" { "@" } else { "#" }, self.label(c)));
         let purpose = cur.map(details::top_text).unwrap_or_default();
+        // the other person of a direct message (me, in a note to self): their picture and name open the profile card
+        let person = cur.filter(|c| c.kind == "D").and_then(|c| dm_other(&c.name, self.my_id())).filter(|id| api::safe_id(id).is_ok()).map(String::from);
         // public and private channels can be left or archived (never direct or group messages)
         let leavable = cur.filter(|c| c.kind == "O" || c.kind == "P").map(|c| (c.id.clone(), clean_name(&self.label(c)), c.kind == "P"));
 
@@ -88,11 +90,33 @@ impl App {
                     let shown_title = title.as_deref().unwrap_or("matterless");
                     let title_w = ui.painter().layout_no_wrap(shown_title.to_string(), FontId::proportional(16.0), pal().text).size().x.ceil() + 2.0;
                     let title_w = title_w.min((full - 44.0).max(24.0));
+                    if let (Some(id), Some(c)) = (&person, cur) {
+                        if !self.avatars.contains_key(id) {
+                            self.want_avatars.borrow_mut().push(id.clone());
+                        }
+                        let (rect, pic) = ui.allocate_exact_size(vec2(24.0, 24.0), Sense::CLICK); // (no Tab stop: the name is one)
+                        avatar_at(ui, rect, id, &self.label(c), avatar_texture(&self.avatars, id));
+                        #[cfg(test)]
+                        icons::SEEN.with(|s| s.borrow_mut().push(("title-avatar".into(), rect)));
+                        if pic.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("View profile").clicked() {
+                            fa.open_profile = Some(id.clone());
+                        }
+                        ui.add_space(6.0);
+                    }
+                    let title_w = title_w.min(ui.available_width()); // (the picture took its share of a very narrow bar)
                     ui.allocate_ui_with_layout(vec2(title_w, 24.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                        let r = ui.add(egui::Label::new(RichText::new(shown_title).size(16.0).strong()).truncate().sense(Sense::hover())).on_hover_text(shown_title);
+                        let sense = if person.is_some() { Sense::click() } else { Sense::hover() };
+                        let r = ui.add(egui::Label::new(RichText::new(shown_title).size(16.0).strong()).truncate().sense(sense));
                         #[cfg(test)]
                         icons::SEEN.with(|s| s.borrow_mut().push(("title".into(), r.rect)));
-                        let _ = r;
+                        let Some(id) = &person else {
+                            r.on_hover_text(shown_title);
+                            return;
+                        };
+                        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{shown_title}: view profile")));
+                        if r.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(format!("{shown_title}: view profile")).clicked() {
+                            fa.open_profile = Some(id.clone());
+                        }
                     });
                     ui.add_space(8.0);
                     // direct messages have two people: no button
