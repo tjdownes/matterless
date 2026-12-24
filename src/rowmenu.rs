@@ -8,6 +8,7 @@
 use super::*;
 use crate::categories::{CatAct, CatMenu, SideActs};
 use crate::icons::Icon;
+use crate::kit;
 use crate::settings::DM_LIMITS;
 use std::collections::{HashMap, VecDeque};
 
@@ -282,48 +283,49 @@ impl App {
     pub fn row_menu(&self, ui: &mut egui::Ui, c: &Channel, label: &str, cat: Option<CatMenu>, acts: &mut SideActs) {
         let facts = Facts { kind: &c.kind, name: &c.name, fav: self.fav.favs.contains(&c.id), muted: self.fav.muted.contains(&c.id), unread: self.unread.contains_key(&c.id), move_to: cat.is_some(), link: self.row_link(c).is_some() };
         let id = c.id.clone();
+        kit::menu(ui);
         for it in items(&facts) {
             let (text, act): (&str, Option<RowAct>) = match it {
                 Item::Sep => {
-                    ui.separator();
+                    kit::menu_separator(ui);
                     continue;
                 }
                 Item::Read => ("Mark as read", Some(RowAct::Read(id.clone()))),
                 Item::Unread => ("Mark as unread", Some(RowAct::Unread(id.clone()))),
                 Item::Favorite(on) => {
-                    if ui.button(if on { "Unfavorite" } else { "Favorite" }).clicked() {
+                    if kit::menu_item(ui, if on { "Unfavorite" } else { "Favorite" }) {
                         acts.toggle_fav = Some(id.clone());
-                        ui.close();
                     }
                     continue;
                 }
                 Item::Mute(on) => {
-                    if ui.button(if on { "Unmute" } else { "Mute" }).clicked() {
+                    if kit::menu_item(ui, if on { "Unmute" } else { "Mute" }) {
                         acts.toggle_muted = Some(id.clone());
-                        ui.close();
                     }
                     continue;
                 }
                 Item::Notif => {
-                    if ui.button("Notification preferences…").clicked() {
+                    if kit::menu_item(ui, "Notification preferences…") {
                         acts.open_notif = Some(id.clone());
-                        ui.close();
                     }
                     continue;
                 }
                 Item::MoveTo => {
                     if let Some((here, all)) = cat {
-                        ui.menu_button("Move to…", |ui| {
-                            for (to, name, _) in all.iter().filter(|(to, _, k)| *to != here && crate::categories::can_move_to(*k, &c.kind)) {
-                                if ui.button(*name).clicked() {
-                                    acts.cat = Some(CatAct::MoveChan { channel: id.clone(), to: to.to_string() });
-                                    ui.close();
+                        // a click closes only outside: inside, the lines close it themselves and the scroll bar stays usable
+                        let stays = egui::containers::menu::MenuConfig::new().close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
+                        egui::containers::menu::SubMenuButton::new("Move to…").config(stays).ui(ui, |ui| {
+                            kit::menu(ui);
+                            egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
+                                for (to, name, _) in all.iter().filter(|(to, _, k)| *to != here && crate::categories::can_move_to(*k, &c.kind)) {
+                                    if kit::menu_item(ui, *name) {
+                                        acts.cat = Some(CatAct::MoveChan { channel: id.clone(), to: to.to_string() });
+                                    }
                                 }
-                            }
-                            ui.separator();
-                            if ui.button("New category…").clicked() {
+                            });
+                            kit::menu_separator(ui);
+                            if kit::menu_item(ui, "New category…") {
                                 acts.cat = Some(CatAct::New);
-                                ui.close();
                             }
                         });
                         for (text, delta) in [("Move up", -1), ("Move down", 1)] {
@@ -339,29 +341,27 @@ impl App {
                 Item::AddMembers => ("Add members…", Some(RowAct::AddMembers(id.clone()))),
                 Item::Profile => ("View profile", dm_other(&c.name, self.my_id()).map(|u| RowAct::Profile(u.to_string()))),
                 Item::Close => {
-                    if ui.button(RichText::new("Close conversation").color(ui.visuals().error_fg_color)).clicked() {
+                    if kit::menu_danger(ui, "Close conversation") {
                         acts.row = Some(RowAct::Close(id.clone()));
-                        ui.close();
                     }
                     continue;
                 }
                 Item::Leave => {
-                    if ui.button(RichText::new("Leave channel…").color(ui.visuals().error_fg_color)).clicked() {
+                    if kit::menu_danger(ui, "Leave channel…") {
                         acts.row = Some(RowAct::Leave { id: id.clone(), name: clean_name(label), private: c.kind == "P" });
-                        ui.close();
                     }
                     continue;
                 }
             };
-            if ui.button(text).clicked() {
+            if kit::menu_item(ui, text) {
                 acts.row = act;
-                ui.close();
             }
         }
     }
 
     /// The lines of a section title's menu in the app's own grouping. `rows` are the section's channels; `bit` is its fold bit.
     pub fn section_menu(&self, ui: &mut egui::Ui, title: &str, bit: u8, rows: &crate::sidebar::Rows<'_>, acts: &mut SideActs) {
+        kit::menu(ui);
         let all: Vec<&str> = rows.iter().filter(|(_, c)| self.unread.contains_key(&c.id)).map(|(_, c)| c.id.as_str()).collect();
         let unread = read_batch(all.iter().copied());
         if ui.add_enabled(!unread.is_empty(), egui::Button::new("Mark category as read")).on_disabled_hover_text("Nothing here is unread").clicked() {
@@ -371,7 +371,7 @@ impl App {
         let direct = bit == settings::FOLD_DIRECT;
         if direct || bit == settings::FOLD_CHANNELS {
             let recent = if direct { self.settings.sort_dms_recent } else { self.settings.sort_channels_recent };
-            ui.separator();
+            kit::menu_separator(ui);
             for (text, r) in [("Sort alphabetically", false), ("Sort by recent activity", true)] {
                 if ui.radio(recent == r, text).clicked() {
                     acts.sec = Some(SecAct::Sort(bit, r));
@@ -380,8 +380,9 @@ impl App {
             }
         }
         if direct {
-            ui.separator();
+            kit::menu_separator(ui);
             ui.menu_button("Show…", |ui| {
+                kit::menu(ui);
                 for n in DM_LIMITS {
                     if ui.radio(self.settings.dm_shown() == n as usize, format!("{n} conversations")).clicked() {
                         acts.sec = Some(SecAct::DmLimit(n));
@@ -401,7 +402,7 @@ impl App {
             RowAct::Unread(id) => self.mark_channel_unread(id),
             RowAct::CopyLink(url) => {
                 ctx.copy_text(url);
-                self.status = "Link copied".into();
+                self.notice("Link copied");
             }
             RowAct::AddMembers(id) => {
                 if self.current.as_deref() != Some(id.as_str()) {
@@ -518,7 +519,7 @@ impl App {
         for id in &ids {
             self.unread.remove(id);
         }
-        self.status = read_status(ids.len(), total);
+        self.notice(read_status(ids.len(), total));
         self.rows.queue.extend(ids);
     }
 
@@ -725,6 +726,42 @@ mod tests {
         assert_eq!(s.expire(std::time::Duration::ZERO), 1, "dropped once old enough");
         assert_eq!(s.adopt(HashSet::new()), 0);
         assert!(!s.closed.contains("u1"), "the server's list now rules");
+    }
+
+    #[test]
+    fn a_click_on_the_move_to_scroll_bar_keeps_the_list_open_and_a_line_still_picks() {
+        let ctx = egui::Context::default();
+        let app = App::new(ctx.clone(), Default::default(), Some(crate::demo::Run::for_scene("main")));
+        let c = ch("c1", 0);
+        let all: Vec<(&str, &str, crate::categories::Kind)> = (0..30).map(|_| ("to", "Somewhere", crate::categories::Kind::Custom)).collect();
+        let mut acts = SideActs::default();
+        let frame = |events, acts: &mut SideActs| {
+            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(900.0, 800.0))), events, ..Default::default() };
+            crate::icons::SEEN.with(|s| s.borrow_mut().clear());
+            let mut out = ctx.run_ui(input, |ui| {
+                let r = ui.button("row");
+                egui::Popup::menu(&r).open(true).show(|ui| app.row_menu(ui, &c, "c1", Some(("here", &all)), acts));
+            });
+            out.textures_delta.clear();
+            crate::icons::SEEN.with(|s| s.borrow().iter().filter(|(n, _)| n == "menu item").map(|(_, r)| *r).collect::<Vec<_>>())
+        };
+        let click = |pos| [true, false].map(|pressed| vec![egui::Event::PointerMoved(pos), egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE }]);
+        (0..3).for_each(|_| { frame(vec![], &mut acts); });
+        let main = frame(vec![], &mut acts);
+        // "Move to…" is the line under the fourth ("Notification preferences…")
+        let move_to = main[3].center() + vec2(0.0, kit::CONTROL_H);
+        (0..3).for_each(|_| { frame(vec![egui::Event::PointerMoved(move_to)], &mut acts); });
+        let open = frame(vec![], &mut acts);
+        let first = *open.iter().find(|r| r.left() > main[0].right()).expect("the submenu is open");
+        for events in click(egui::pos2(first.right() - 2.0, first.center().y + 60.0)) {
+            frame(events, &mut acts);
+        }
+        let after = frame(vec![], &mut acts);
+        assert!(after.iter().any(|r| r.left() > main[0].right()), "a click on the scroll bar closed the list");
+        for events in click(first.center()) {
+            frame(events, &mut acts);
+        }
+        assert!(matches!(acts.cat, Some(CatAct::MoveChan { .. })));
     }
 
     #[test]

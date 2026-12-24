@@ -789,7 +789,7 @@ impl App {
             && v["id"].as_str().is_some_and(|i| safe_id(i).is_ok())
         {
             // the window was closed while the request ran: the team exists all the same
-            self.status = format!("Team {} was created.", clean_to(v["display_name"].as_str().unwrap_or(""), NAME_MAX));
+            self.notice(format!("Team {} was created.", clean_to(v["display_name"].as_str().unwrap_or(""), NAME_MAX)));
             self.cmd(Cmd::TeamsRefresh);
             return;
         }
@@ -1022,6 +1022,14 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_team_window_counts_as_another_window() {
+        let mut app = App::new(egui::Context::default(), Default::default(), Some(crate::demo::Run::for_scene("main")));
+        assert!(!app.any_modal());
+        app.open_team_dlg(String::new(), String::new(), Kind::Create(Create::default()), None);
+        assert!(app.any_modal() && app.other_windows(), "or another window could open over it");
+    }
 
     #[test]
     fn slugs_are_lowercase_ascii_with_single_hyphens() {

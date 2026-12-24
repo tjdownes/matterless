@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 TJ Downes
 
-//! The Users page of the Admin console (spec 060, FR-010, FR-011): a read-only list with search, role and status filters and paging, and a
-//! read-only detail view. Nothing here changes anything on the server.
+//! The Users page of the Admin console (spec 060, FR-010, FR-011): a list with search, role and status filters and paging, and a detail view.
+//! This file only reads; the changes to a user are in `actions.rs`.
 //! Server data is hostile: every field is cleaned and capped, ids are checked, one page of rows is kept (the page you leave is dropped), and an
 //! answer to an old query is ignored. Emails and names are shown because the page is for them, and never logged.
 use super::list::{self, Ask, Item, Line, PER_PAGE, Paged, Pager, cl, combo, dash, day, friendly, ms, reason, table, when, yes_no};
-use super::perms;
+use super::{actions, perms};
 use crate::api::{Client, safe_id};
 use crate::post_view::clean_to;
 use eframe::egui;
@@ -60,6 +60,9 @@ pub struct Detail {
     pub password_at: i64,
     /// `Err`: why the server's team list could not be read (short, cleaned).
     pub teams: Result<Vec<String>, String>,
+    pub bot: bool,
+    /// The server's raw values as shown, to notice a change before writing (see `actions::stamp`).
+    pub stamp: Vec<String>,
 }
 
 pub enum Req {
@@ -90,7 +93,7 @@ pub fn row(v: &Value) -> Option<Row> {
     Some(Row { id, username: cl(&v["username"], 64), name, email: cl(&v["email"], 100), role: role_label(&roles), active_at: ms(&v["last_activity_at"]), off: ms(&v["delete_at"]) > 0 })
 }
 
-fn detail(v: &Value, teams: Result<&Value, String>) -> Option<Detail> {
+pub(super) fn detail(v: &Value, teams: Result<&Value, String>) -> Option<Detail> {
     let teams = teams.map(|t| t.as_array().into_iter().flatten().take(TEAMS_MAX).map(|t| cl(&t["display_name"], 60)).filter(|n| !n.is_empty()).collect());
     let sign_in = match v["auth_service"].as_str().unwrap_or("") {
         "" => "Email and password".to_string(),
@@ -108,6 +111,8 @@ fn detail(v: &Value, teams: Result<&Value, String>) -> Option<Detail> {
         deactivated: ms(&v["delete_at"]),
         password_at: ms(&v["last_password_update"]),
         teams,
+        bot: v["is_bot"].as_bool() == Some(true),
+        stamp: actions::stamp(v),
     })
 }
 
@@ -154,13 +159,17 @@ pub fn fetch(c: &Client, req: Req) -> Result<Ans, String> {
             let cut = v.as_array().is_some_and(|a| a.len() >= SEARCH_MAX);
             Ok(Ans::List { rows: rows_of(&v, &q, SEARCH_MAX), more: false, cut })
         }
-        Req::Detail(id) => {
-            let id = safe_id(&id).map_err(|e| e.to_string())?;
-            let v = c.get_value(&format!("/users/{id}")).map_err(err)?;
-            let teams = c.get_value(&format!("/users/{id}/teams")).map_err(|e| reason(&e.to_string())); // best effort
-            detail(&v, teams.as_ref().map_err(Clone::clone)).map(|d| Ans::Detail(Box::new(d))).ok_or_else(|| "the server sent a user without a valid id".to_string())
-        }
+        Req::Detail(id) => read(c, &id).map(|d| Ans::Detail(Box::new(d))),
     }
+}
+
+/// One user with their teams.
+pub fn read(c: &Client, id: &str) -> Result<Detail, String> {
+    let err = |e: Box<dyn std::error::Error>| friendly(&e.to_string(), FORBIDDEN);
+    let id = safe_id(id).map_err(|e| e.to_string())?;
+    let v = c.get_value(&format!("/users/{id}")).map_err(err)?;
+    let teams = c.get_value(&format!("/users/{id}/teams")).map_err(|e| reason(&e.to_string())); // best effort
+    detail(&v, teams.as_ref().map_err(Clone::clone)).ok_or_else(|| "the server sent a user without a valid id".to_string())
 }
 
 const FORBIDDEN: &str = "You do not have permission to see users. Ask a system administrator for the Users read permission.";
@@ -193,6 +202,29 @@ impl UsersState {
         }
     }
 
+    /// The user whose details are on screen.
+    pub fn shown(&self) -> Option<&Detail> {
+        self.detail.as_ref().and_then(|d| d.as_ref().ok())
+    }
+
+    /// After a change: show the user as just read (never what was hoped for), and list afresh on the way back.
+    pub fn refreshed(&mut self, id: &str, d: Option<Box<Detail>>, outcome: &Result<String, String>) {
+        self.restart_list();
+        if let Some(row) = self.open.clone().filter(|o| o.id == id) {
+            let (seq, _) = self.ask_detail(row);
+            let lost = || format!("{} The user could not be read again: go back and open them.", outcome.as_ref().unwrap_or_else(|e| e));
+            self.found(seq, id, d.map(|d| *d).ok_or_else(lost));
+        }
+    }
+
+    /// Screenshot scene: the second fixture user, open.
+    pub fn demo_open(&mut self) {
+        let Some(row) = self.rows.get(1).cloned() else { return };
+        let v = json!({"id": row.id, "username": row.username, "first_name": "Ivy", "last_name": "Chen", "email": row.email, "position": "Designer", "roles": "system_user", "mfa_active": true, "create_at": 1_750_000_000_000i64});
+        let (seq, _) = self.ask_detail(row.clone());
+        self.found(seq, &row.id, detail(&v, Ok(&json!([{"display_name": "Design"}]))).ok_or_else(String::new));
+    }
+
     /// Fixture rows for the screenshot harness (demo mode sends no requests).
     pub fn demo(&mut self) {
         let people = [("tj", "TJ Downes", "system_user system_admin", 0), ("ivy", "Ivy Chen", "system_user", 0), ("bob", "Bob Marsh", "system_user", 0), ("jo", "Jo Silva", "system_guest", 0), ("kim", "Kim Ode", "system_user", 1_797_000_000_000i64)];
@@ -204,12 +236,14 @@ impl UsersState {
     }
 }
 
-/// The page. Returns the request to send, if one is due.
-pub fn view(ui: &mut egui::Ui, st: &mut UsersState, twelve: bool) -> Option<(u64, Req)> {
+/// The page. `below` draws what follows a user's details (the actions). Returns the request to send, if one is due.
+pub fn view(ui: &mut egui::Ui, st: &mut UsersState, twelve: bool, below: impl FnOnce(&mut egui::Ui, &Detail)) -> Option<(u64, Req)> {
     let texts = list::Texts { title: "Users", what: "users", hint: "Search name, username or email" };
-    list::intro(ui, &texts);
+    ui.heading(texts.title);
+    ui.label(egui::RichText::new("Open a user to see their account. Every change asks first.").color(crate::settings::pal().muted));
+    ui.add_space(6.0);
     if st.open.is_some() {
-        detail_view(ui, st, twelve);
+        detail_view(ui, st, twelve, below);
         return None;
     }
     let filters = |ui: &mut egui::Ui, q: &mut Query| {
@@ -252,7 +286,7 @@ fn users_table(ui: &mut egui::Ui, rows: &[Row]) -> Option<usize> {
     table(ui, "admin_users_rows", &["User", "Email", "Role", "Last activity", "Status"], &COLS, rows, line)
 }
 
-fn detail_view(ui: &mut egui::Ui, st: &mut UsersState, twelve: bool) {
+fn detail_view(ui: &mut egui::Ui, st: &mut UsersState, twelve: bool, below: impl FnOnce(&mut egui::Ui, &Detail)) {
     if list::back(ui, st, "users") {
         return;
     }
@@ -280,6 +314,7 @@ fn detail_view(ui: &mut egui::Ui, st: &mut UsersState, twelve: bool) {
         ("Password changed", when(d.password_at, twelve)),
     ];
     list::sheet(ui, "admin_user_detail", &heading, gone, lines);
+    below(ui, d);
 }
 
 #[cfg(test)]
@@ -403,7 +438,7 @@ mod tests {
         let mut s = UsersState::default();
         let run = |s: &mut UsersState| {
             let mut asked = None;
-            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| asked = view(ui, s, false).map(|(n, _)| n));
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| asked = view(ui, s, false, |_, _| ()).map(|(n, _)| n));
             out.textures_delta.clear();
             asked
         };

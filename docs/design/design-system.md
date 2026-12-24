@@ -84,7 +84,10 @@ Colours come only from `pal()` (`settings::Palette`); no `Color32` literals in d
 - **Empty state**: 24 pt icon, one line message, optional action button, centred in the body.
 - **Banner**: full width, 6 radius, 14 percent tint of its colour as the fill and a 1 pt stroke of the colour: info, warning, error, success.
 - **Menus** (popups, not dialogs): 32 high items, danger items in `error` colour, separators 1 pt with `SP_1` margin, shortcut hints right
-  aligned in caption style. (Applied when the row menus are migrated.)
+  aligned in caption style. Every popup menu and submenu calls `kit::menu` first; lines are `kit::menu_item` / `kit::menu_danger`, groups are split
+  by `kit::menu_separator`.
+- **Media viewers** (picture, video): `kit::media_close`, the close icon on a dark disc in the top right corner. The YouTube player has no overlay
+  (its web view covers everything), so its close button is in the header like a dialog's.
 - Toasts and the status line stay in the bottom bar (`self.status`); chips, badges and tooltips are unchanged.
 
 ## Accessibility

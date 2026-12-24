@@ -159,6 +159,7 @@ impl App {
         let text = self.fl.preview.take();
         let (mut act, mut link, mut show, mut dismiss): (Option<bool>, bool, bool, bool) = (None, false, false, false);
         let mut go: Option<FileInfo> = None;
+        let mut close = false;
         let resp = crate::motion::modal(ui.ctx(), ui.make_persistent_id("picture_viewer"))
             .frame(egui::Frame::new().fill(pal().panel).stroke(Stroke::new(1.0, pal().border)).corner_radius(12).inner_margin(Margin::same(12)))
             .show(ui.ctx(), |ui| {
@@ -181,10 +182,14 @@ impl App {
                         ui.add(egui::Image::new((t.id(), natural)).fit_to_exact_size(natural * scale).corner_radius(8));
                     } else {
                         let missing = matches!(self.files.get(&f.id), Some(PicState::Missing));
-                        ui.label(RichText::new(if missing { "This picture could not be loaded." } else { "Loading picture…" }).color(pal().muted));
+                        ui.add_space(crate::kit::CONTROL_H); // the close button must not cover the status text
+                        let _status = ui.label(RichText::new(if missing { "This picture could not be loaded." } else { "Loading picture…" }).color(pal().muted));
+                        #[cfg(test)]
+                        crate::icons::SEEN.with(|s| s.borrow_mut().push(("viewer status".into(), _status.rect)));
                     }
                 } else {
                     ui.set_width((screen.x * 0.8).min(900.0));
+                    ui.add_space(crate::kit::CONTROL_H); // the close button must not cover the text's scroll bar
                     match text.as_ref().and_then(|t| t.lines.as_ref()) {
                         None => drop(ui.label(RichText::new("Loading…").color(pal().muted))),
                         Some(Err(e)) => drop(ui.label(RichText::new(e).color(pal().muted))),
@@ -225,6 +230,8 @@ impl App {
                     link = self.caps.public_link && ui.button("Copy public link").on_hover_text(LINK_HINT).clicked();
                 });
                 (show, dismiss) = files::note_row(&self.fl.note, ui);
+                let corner = ui.min_rect().right_top() + egui::vec2(-16.0, 16.0);
+                close = crate::kit::media_close(ui, corner).clicked();
             });
         self.fl.preview = text;
         if let Some(open) = act {
@@ -234,7 +241,7 @@ impl App {
             self.copy_public_link(&f.id);
         }
         self.note_clicks(show, dismiss);
-        if resp.should_close() {
+        if close || resp.should_close() {
             self.viewer = None;
             self.fl.preview = None;
         } else if go.is_some() {
@@ -330,6 +337,33 @@ mod tests {
         assert_eq!(app.fl.note.as_ref().map(|n| n.text().to_string()), waiting);
         app.on_public_link(app.fl.life, app.fl.link_seq, Err("refused".into()));
         assert!(app.fl.note.as_ref().is_some_and(|n| n.text().contains("refused")));
+    }
+
+    #[test]
+    fn the_viewers_close_button_closes_it() {
+        for name in [("p", "a.png", "image/png"), ("t", "a.txt", "text/plain")] {
+            let ctx = egui::Context::default();
+            let mut app = App::new(ctx.clone(), Default::default(), Some(demo::Run::for_scene("main")));
+            let frame = |app: &mut App, events| {
+                let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 800.0))), events, ..Default::default() };
+                crate::icons::SEEN.with(|s| s.borrow_mut().clear());
+                ctx.run_ui(input, |ui| app.main_ui(ui)).textures_delta.clear();
+            };
+            frame(&mut app, vec![]);
+            app.viewer = Some(file(name.0, name.1, name.2, name.0 == "p"));
+            (0..3).for_each(|_| frame(&mut app, vec![]));
+            let seen = |what: &str| crate::icons::SEEN.with(|s| s.borrow().iter().find(|(n, _)| n == what).map(|(_, r)| *r));
+            let close = seen("media close").expect("a close button");
+            if let Some(status) = seen("viewer status") {
+                assert!(!status.intersects(close), "{status:?} under {close:?}");
+            }
+            assert_eq!(seen("viewer status").is_some(), name.0 == "p");
+            let at = close.center();
+            let press = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+            frame(&mut app, vec![egui::Event::PointerMoved(at), press(true)]);
+            frame(&mut app, vec![press(false)]);
+            assert!(app.viewer.is_none(), "{}", name.1);
+        }
     }
 
     #[test]

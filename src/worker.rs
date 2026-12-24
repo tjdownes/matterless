@@ -530,6 +530,13 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
         Cmd::AdminUsers { epoch, seq, req } => {
             bg(c, out, fail!(; |e| Evt::AdminUsers { epoch, seq, result: Err(e) }), move |c, out| out.send(Evt::AdminUsers { epoch, seq, result: admin::fetch_users(c, req) }));
         }
+        Cmd::AdminUserWrite { epoch, write } => {
+            let id = write.id.clone();
+            bg(c, out, fail!(id; |e| Evt::AdminUserWrote { epoch, id, result: Err(e), detail: None }), move |c, out| {
+                let (result, detail) = admin::write_user(c, *write);
+                out.send(Evt::AdminUserWrote { epoch, id, result, detail });
+            });
+        }
         Cmd::AdminStats { epoch, seq, req } => {
             bg(c, out, fail!(; |e| Evt::AdminStats { epoch, seq, result: Err(e) }), move |c, out| out.send(Evt::AdminStats { epoch, seq, result: admin::fetch_stats(c, req) }));
         }

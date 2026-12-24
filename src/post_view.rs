@@ -432,13 +432,12 @@ fn file_buttons(ui: &mut egui::Ui, f: &FileInfo, action: &mut PostAction) {
 
 /// The right-click menu of a picture or video.
 fn file_menu(ui: &mut egui::Ui, f: &FileInfo, action: &mut PostAction) {
-    if ui.button("Save").clicked() {
+    crate::kit::menu(ui);
+    if crate::kit::menu_item(ui, "Save") {
         action.file = Some((f.id.clone(), f.name.clone(), false));
-        ui.close();
     }
-    if files::can_open(&f.name) && ui.button("Open").clicked() {
+    if files::can_open(&f.name) && crate::kit::menu_item(ui, "Open") {
         action.file = Some((f.id.clone(), f.name.clone(), true));
-        ui.close();
     }
 }
 
@@ -617,7 +616,8 @@ pub(crate) fn draw_post(ui: &mut egui::Ui, p: &Post, grouped: bool, v: &PostView
         } else {
             let account = as_name.unwrap_or_else(|| v.names.get(&p.user_id).map_or("?", String::as_str));
             let (pic, pic_click) = ui.allocate_exact_size(vec2(36.0, 36.0), Sense::click());
-            match p.props.bot.icon(v.caps) {
+            // no picture of the sender's choosing on a burn-on-read post
+            match p.props.bot.icon(v.caps).map(|u| u.filter(|_| !priority::is_burn(p))) {
                 Some(url) => {
                     if !url.is_some_and(|u| embeds::icon(ui, v, u, pic)) {
                         avatar_at(ui, pic, account, account, None);
@@ -820,6 +820,7 @@ fn quick_bar(ui: &mut egui::Ui, p: &Post, rect: egui::Rect, v: &PostView, q: Qui
         let burn_hidden = burn && (!q.mine || v.lean); // only the author copies a burn-on-read text
         egui::Popup::menu(&r).show(|ui| {
             ui.set_min_width(150.0);
+            crate::kit::menu(ui);
             let may = v.rights.get(&p.channel_id).map_or_else(Default::default, |(_, r)| *r);
             if !v.lean && !burn && (q.mine || may.edit) && ui.button("Edit").clicked() {
                 action.edit_start = Some((p.id.clone(), p.message.clone()));
@@ -835,6 +836,7 @@ fn quick_bar(ui: &mut egui::Ui, p: &Post, rect: egui::Rect, v: &PostView, q: Qui
             }
             if !v.lean && !p.kind.starts_with("system_") {
                 ui.menu_button("Remind me", |ui| {
+                    crate::kit::menu(ui);
                     for d in &crate::custom_status::DndFor::ALL[1..] {
                         if ui.button(d.label()).clicked() {
                             action.remind = Some((p.id.clone(), d.end(&chrono::Local::now())));
@@ -853,7 +855,7 @@ fn quick_bar(ui: &mut egui::Ui, p: &Post, rect: egui::Rect, v: &PostView, q: Qui
             {
                 ui.ctx().copy_text(url);
             }
-            if !v.lean && (q.mine || (may.delete && !burn)) && ui.add(egui::Button::new(RichText::new("Delete").color(pal().danger))).clicked() {
+            if !v.lean && (q.mine || (may.delete && !burn)) && crate::kit::menu_danger(ui, "Delete") {
                 action.delete = Some(p.id.clone());
             }
         });
@@ -979,6 +981,39 @@ mod tests {
     fn hovering_never_moves_a_grouped_message_with_its_time_shown() {
         hover_check(false, true, true);
         hover_check(true, true, true);
+    }
+
+    /// The sender picks these addresses: opening a burn-on-read post must not tell them.
+    #[test]
+    fn a_burn_post_asks_for_no_picture_from_elsewhere() {
+        let asked = |kind: &str| {
+            let post: Post = serde_json::from_value(serde_json::json!({"id": "p1", "user_id": "me", "channel_id": "c1", "message": "x", "type": kind, "create_at": 1,
+                "props": {"from_webhook": "true", "override_icon_url": "https://evil.example/i.png", "attachments": [{"text": "t", "image_url": "https://evil.example/c.png"}]},
+                "metadata": {"embeds": [{"type": "image", "url": "https://evil.example/e.png"}, {"type": "opengraph", "url": "https://evil.example/", "data": {"title": "T", "images": [{"secure_url": "https://evil.example/o.png"}]}}]}}))
+            .unwrap();
+            let names = HashMap::new();
+            let md = Default::default();
+            let (prepared, want_avatars, want_files, seen, editing) = (Default::default(), Default::default(), std::cell::RefCell::new(Vec::new()), Default::default(), Default::default());
+            // as if every "Load preview image" had been pressed (without a proxy they load by themselves)
+            let previews = std::cell::RefCell::new(["c", "e", "o"].map(|n| format!("https://evil.example/{n}.png")).into_iter().collect());
+            let (avatars, files): (HashMap<String, PicState>, HashMap<String, PicState>) = Default::default();
+            let (known, guard): (markdown::Known, std::cell::RefCell<HashMap<String, String>>) = Default::default();
+            let (video_len, flags, recent, custom) = (Default::default(), Default::default(), Vec::new(), custom_emoji::State::default());
+            let caps = crate::priority::Caps { override_name: true, override_icon: true, ..Default::default() };
+            let view = PostView { twelve: true, always_time: false, names: &names, me: "me", md: &md, prepared: &prepared, known: &known, known_gen: 0, guard: &guard, avatars: &avatars, want_avatars: &want_avatars, files: &files, want_files: &want_files, now: 0.0, video_len: &video_len, video_ok: false, seen_files: &seen, previews: &previews, editing: &editing, flags: &flags, recent: &recent, modal_open: false, rights: &Default::default(), permalink: None, reveal: None, custom: &custom, inline_ok: false, inline: None, lean: false, burn: &Default::default(), caps: &caps };
+            let ctx = egui::Context::default();
+            theme(&ctx);
+            let tall = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(900.0, 4000.0))), ..Default::default() };
+            ctx.run_ui(tall, |ui| {
+                draw_post(ui, &post, false, &view, &mut vec![], false);
+            })
+            .textures_delta
+            .clear();
+            want_files.take().len()
+        };
+        let plain = asked("");
+        assert!(plain >= 4, "an ordinary post loads them: {plain}");
+        assert_eq!(asked("burn_on_read"), 0);
     }
 
     fn hover_check(light: bool, grouped: bool, always_time: bool) {

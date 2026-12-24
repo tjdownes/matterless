@@ -398,7 +398,7 @@ impl App {
                         (d.saving, d.manage_note) = (false, Ok(note.into()));
                         d.seq = 0;
                     }
-                    None => self.status = note.into(),
+                    None => self.notice(note),
                 }
                 self.chan_owed = true; // the sidebar's grouping may change; the refetch is coalesced with the server's event
             }
@@ -430,7 +430,7 @@ impl App {
         if shown {
             self.details = None;
         }
-        self.status = format!("The group message is now the private channel {}.", ch_name(&ch));
+        self.notice(format!("The group message is now the private channel {}.", ch_name(&ch)));
         if self.team_id() == Some(team.as_str()) {
             self.chan_owed = true;
             if self.current.as_deref() == Some(id.as_str()) {
@@ -467,7 +467,7 @@ impl App {
             match error {
                 Some(e) if add => self.status = crate::profile::add_note(&who, &chan, Some(&e)),
                 Some(e) => self.status = clean_to(&format!("Could not {verb} {who}: {e}"), 240),
-                None if add => self.status = crate::profile::add_note(&who, &chan, None),
+                None if add => self.notice(crate::profile::add_note(&who, &chan, None)),
                 None => {}
             }
             return;

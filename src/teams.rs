@@ -342,12 +342,19 @@ pub fn team_menu(ui: &mut egui::Ui, admin: bool, full: bool) -> Option<MenuAct> 
     }
     entries.push(("Leave team", MenuAct::Leave, true));
     let mut picked = None;
+    crate::kit::menu(ui);
     for (label, act, show) in entries {
         if label.is_empty() {
-            ui.separator();
-        } else if show && ui.button(label).clicked() {
+            crate::kit::menu_separator(ui);
+            continue;
+        }
+        let pick = match act {
+            _ if !show => false,
+            MenuAct::Leave => crate::kit::menu_danger(ui, label),
+            _ => crate::kit::menu_item(ui, label),
+        };
+        if pick {
             picked = Some(act);
-            ui.close();
         }
     }
     picked
@@ -356,10 +363,10 @@ pub fn team_menu(ui: &mut egui::Ui, admin: bool, full: bool) -> Option<MenuAct> 
 /// The "+" menu at the foot of the rail.
 pub fn plus_menu(ui: &mut egui::Ui) -> Option<MenuAct> {
     let mut picked = None;
+    crate::kit::menu(ui);
     for (label, act) in [("Create a team", MenuAct::Create), ("Join another team", MenuAct::Join)] {
-        if ui.button(label).clicked() {
+        if crate::kit::menu_item(ui, label) {
             picked = Some(act);
-            ui.close();
         }
     }
     picked
