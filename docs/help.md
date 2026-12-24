@@ -128,6 +128,11 @@ matterless remembers the size and position of its window between runs (only that
 
 - **Cmd+K** (Ctrl+K): jump to a channel or person.
 - **Cmd+1 to Cmd+9** (Ctrl+1 to Ctrl+9): switch to the 1st to 9th team on the rail (not while a window is open).
+- **Cmd+Alt+Up / Cmd+Alt+Down** (Ctrl+Alt+Up / Down): previous / next team on the rail, wrapping (not while a window is open). Some Linux desktops use these keys to switch workspaces and keep them.
+- **Cmd+[ / Cmd+]** on a Mac, **Alt+Left / Alt+Right** on Windows and Linux: back / forward through the channels you visited since you signed in (the last 50, across teams; channels you have left are skipped). On Windows and Linux Alt+Left / Right therefore no longer move by words in a text box (Ctrl+Left / Right still do).
+- **Cmd+L** (Ctrl+L): put the cursor in the channel's message box. (The web app uses Ctrl+Shift+L, which is Browse channels here.)
+- **Cmd+Shift+\\** (Ctrl+Shift+\\): the emoji picker for a reaction to the newest message of the channel, or of the thread when its reply box has the cursor. Join notices and burn-on-read messages are passed over.
+- **Cmd+Shift+I** on a Mac, **Ctrl+Alt+I** on Windows and Linux: the channel's **Details** window (**Esc** closes it).
 - **Cmd+Shift+F** (Ctrl+Shift+F): search messages.
 - **Cmd+Shift+S** (Ctrl+Shift+S): your saved messages.
 - **Cmd+Shift+U** (Ctrl+Shift+U): filter the sidebar by unread (the funnel at the top; press again to turn it off). Only unread channels and the open one are listed, sections with nothing left are hidden, and "No unread channels" shows when none is. It is not saved: it is off again after a restart or a sign-out. Alt+Up / Alt+Down still step through the whole list. Unreads first is the existing setting **Group unread channels separately** (Settings > Sidebar); it does not apply while server categories are on.

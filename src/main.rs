@@ -41,6 +41,7 @@ mod massmention;
 mod media;
 mod motion;
 mod mediathreads;
+mod navkeys;
 mod notify;
 mod outbox;
 mod settings;
@@ -547,6 +548,7 @@ struct App {
     thread_jump: bool,
     /// The thread closed last, (channel, root), so Cmd+. can reopen it.
     last_thread: Option<(String, String)>,
+    visits: navkeys::Visits,
     /// Give the reply box the keyboard the next time it is drawn (Shift+Up, Cmd+.).
     focus_reply: bool,
     confirm_chan: Option<ChanConfirm>,
@@ -967,6 +969,7 @@ impl App {
             jump: None,
             thread_jump: false,
             last_thread: None,
+            visits: Default::default(),
             focus_reply: false,
             confirm_chan: None,
             teams_dlg: None,
@@ -1114,6 +1117,7 @@ impl App {
         }
         self.thread = None;
         (self.last_thread, self.focus_reply) = (None, false);
+        self.visits = Default::default();
         self.thread_drafts.clear();
         self.recall = Default::default();
         self.prepared.borrow_mut().clear();
@@ -1849,6 +1853,9 @@ impl App {
     fn open_channel(&mut self, id: String) {
         self.reopen_conversation(&id);
         self.remember(None, Some(id.clone()));
+        if let Some(t) = self.teams.get(self.team) {
+            self.visits.visit(&t.id, &id);
+        }
         self.drop_editor();
         self.close_thread();
         self.confirm_post = None;

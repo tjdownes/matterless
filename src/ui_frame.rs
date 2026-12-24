@@ -150,6 +150,9 @@ impl App {
         let cmd = egui::Modifiers::COMMAND;
         let shifted = cmd | egui::Modifiers::SHIFT;
         let in_reply = self.thread.is_some() && self.box_ids[1].is_some() && ui.memory(|m| m.focused()) == self.box_ids[1];
+        if free {
+            self.nav_keys(ui, in_reply);
+        }
         if (self.settings_modal() || free) && ui.input_mut(|i| i.consume_key(shifted, egui::Key::A)) {
             self.settings_open = if self.settings_open.is_some() { None } else { Some(settings::Tab::default()) };
         }
