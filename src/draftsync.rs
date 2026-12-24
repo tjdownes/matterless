@@ -162,7 +162,7 @@ impl App {
         }
     }
 
-    fn key_channel(&self, key: &str) -> Option<String> {
+    pub(crate) fn key_channel(&self, key: &str) -> Option<String> {
         if let Some(c) = key.strip_prefix("c:") {
             return Some(c.to_string());
         }
@@ -230,7 +230,7 @@ impl App {
                 self.set_box(&key, both);
             }
         }
-        if prio_unchanged {
+        if prio_unchanged && !self.box_text(&key).is_empty() {
             self.set_prio(&key, c.prio);
         }
         self.dsync.base.insert(key, Base::from(&c));
@@ -659,6 +659,35 @@ mod tests {
         app.wipe_drafts();
         app.sync_drafts();
         assert!(app.draft_store.server.is_empty());
+    }
+
+    #[test]
+    fn an_unconfirmed_delete_leaves_no_priority_on_the_empty_box() {
+        let (mut app, _rx) = synced_hello();
+        app.draft.clear();
+        app.sync_drafts();
+        restart(&mut app);
+        let mut urgent = theirs("hello");
+        urgent.copy.prio = Prio { level: priority::Level::Urgent, ..Default::default() };
+        fetched(&mut app, vec![urgent]);
+        assert!(app.draft.is_empty() && !app.box_prio(&format!("c:{C}")).is_set());
+    }
+
+    #[test]
+    fn a_reply_typed_offline_is_sent_after_a_restart_without_opening_its_thread() {
+        let (mut app, rx) = app();
+        app.thread_drafts.insert("root1".into(), "reply".into());
+        app.dsync.threads.insert("root1".into(), C.into());
+        app.sync_drafts();
+        assert_eq!(app.draft_store.items[0].channel, C);
+        app.thread_drafts.clear();
+        restart(&mut app);
+        step(&mut app, 0.0);
+        app.dsync.fetching = false;
+        fetched(&mut app, vec![]);
+        step(&mut app, 0.0);
+        step(&mut app, 3.0);
+        assert_eq!(writes(&rx), [("t:root1".to_string(), Some("reply".into()))]);
     }
 
     #[test]

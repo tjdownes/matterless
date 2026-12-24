@@ -48,6 +48,9 @@ pub struct Draft {
     /// When it was last changed (seconds since 1970); a draft untouched for `MAX_DRAFT_AGE_DAYS` days is not restored.
     #[serde(default)]
     pub at: i64,
+    /// The channel of a thread draft (empty for a channel draft): a reply typed offline can be sent without opening its thread.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub channel: String,
 }
 
 // by hand: a stray `{:?}` (a log line, a failed assert) must never print what someone wrote
@@ -133,7 +136,7 @@ impl Drafts {
                     if let Some(i) = found {
                         self.items.remove(i);
                     }
-                    self.items.push(Draft { key: k.clone(), text: text.to_string(), at: unix_now() });
+                    self.items.push(Draft { key: k.clone(), text: text.to_string(), at: unix_now(), channel: String::new() });
                     changed = true;
                 }
             }
@@ -496,7 +499,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("matterless-test-{}", std::process::id()));
         let file = dir.join("nested").join("config.json");
         assert_eq!(Config::load_from(&file), Config::default()); // missing file
-        let c = Config { server: "https://chat.example.com".into(), username: "tj".into(), stay_signed_in: false, notifications: false, token_login: true, last_team: "t1".into(), last_channels: [("t1".to_string(), "c1".to_string())].into(), recent_searches: vec!["from:ann hi".into()], recent_owner: "s|u".into(), settings: crate::settings::Settings { theme: crate::settings::Theme::Light, sound: true, ..Default::default() }, drafts: Drafts { owner: "https://chat.example.com\nu1".into(), items: vec![Draft { key: "c:c1".into(), text: "half a thought\nsecond line".into(), at: 1_700_000_000 }], ..Default::default() }, last_check: 1_800_000_000, skipped_version: "0.5.0".into() };
+        let c = Config { server: "https://chat.example.com".into(), username: "tj".into(), stay_signed_in: false, notifications: false, token_login: true, last_team: "t1".into(), last_channels: [("t1".to_string(), "c1".to_string())].into(), recent_searches: vec!["from:ann hi".into()], recent_owner: "s|u".into(), settings: crate::settings::Settings { theme: crate::settings::Theme::Light, sound: true, ..Default::default() }, drafts: Drafts { owner: "https://chat.example.com\nu1".into(), items: vec![Draft { key: "c:c1".into(), text: "half a thought\nsecond line".into(), at: 1_700_000_000, channel: String::new() }], ..Default::default() }, last_check: 1_800_000_000, skipped_version: "0.5.0".into() };
         c.save_to(&file).unwrap();
         assert_eq!(Config::load_from(&file), c);
         // a config written before notifications existed still loads, with alerts on

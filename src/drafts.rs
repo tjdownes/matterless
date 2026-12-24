@@ -209,6 +209,13 @@ impl App {
         // saved text of a box that now has burn-on-read on
         let burnt: Vec<store::Draft> = self.draft_store.items.iter().filter(|d| channel_of(&d.key).is_some_and(|c| self.send.burn_channels().any(|b| b == c))).cloned().collect();
         let changed = self.draft_store.update(&owner, &live);
+        for i in 0..self.draft_store.items.len() {
+            let d = &self.draft_store.items[i];
+            if let Some(c) = d.key.starts_with("t:").then(|| self.key_channel(&d.key)).flatten().filter(|c| *c != d.channel) {
+                self.draft_store.items[i].channel = c;
+                self.remember_dirty = true;
+            }
+        }
         let copies = self.server_copies(false);
         if self.draft_store.server != copies {
             self.draft_store.server = copies;
@@ -234,6 +241,9 @@ impl App {
             let id = d.key.get(2..).unwrap_or_default();
             if id.is_empty() || safe_id(id).is_err() {
                 continue; // a damaged or edited file never puts odd ids into the app
+            }
+            if d.key.starts_with("t:") && safe_id(&d.channel).is_ok() {
+                self.dsync.threads.insert(id.to_string(), d.channel.clone());
             }
             let map = if d.key.starts_with("c:") { &mut self.drafts } else if d.key.starts_with("t:") { &mut self.thread_drafts } else { continue };
             map.entry(id.to_string()).or_insert_with(|| d.text.clone());
