@@ -3022,8 +3022,8 @@ impl App {
     fn admin_frame(&mut self, ui: &mut egui::Ui, fa: &mut FrameActs) {
         fa.any_modal = self.any_modal();
         let to = fa.pick_team.or(fa.team_menu_act.as_ref().map(|a| a.0));
-        if let Some(i) = to
-            && !self.leave_admin(i == self.team)
+        if to.is_some()
+            && !self.leave_admin(fa.pick_team.is_none_or(|i| i == self.team))
         {
             (fa.pick_team, fa.team_menu_act) = (None, None);
         }
