@@ -91,7 +91,11 @@ impl App {
 
     pub(crate) fn on_resync(&mut self) {
         self.drafts_stale();
-        self.missed.get_or_insert_with(|| (self.now, self.unread.clone()));
+        // without a channel list there is nothing to compare with: what waited before the start is not "missed"
+        if self.missed.is_none() && !self.channels.is_empty() {
+            let counts = self.channels.iter().map(|c| (c.id.clone(), (c.total_msg_count, self.unread.get(&c.id).map_or(0, |u| u.1)))).collect();
+            self.missed = Some((self.now, counts));
+        }
         self.threads_stale();
         self.sched.stale = true;
         self.cmd(Cmd::TeamsRefresh);

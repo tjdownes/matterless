@@ -88,8 +88,8 @@ impl App {
             .filter(|m| self.last_notified.get(&m.channel_id).is_none_or(|t| *t < since)) // told live already
             .filter_map(|m| {
                 let total = self.channels.iter().find(|c| c.id == m.channel_id)?.total_msg_count;
-                let now = (total.saturating_sub(m.msg_count).max(0), m.mention_count);
-                let n = notify::missed(now, before.get(&m.channel_id).copied().unwrap_or_default(), &self.props_of(&m.channel_id), &self.notif.prefs, self.settings.notify);
+                let (total_before, mentions_before) = before.get(&m.channel_id).copied().unwrap_or_default();
+                let n = notify::missed((total, m.msg_count, m.mention_count), (total_before, mentions_before), &self.props_of(&m.channel_id), &self.notif.prefs, self.settings.notify);
                 (n > 0).then(|| (n, m.channel_id.clone()))
             })
             .collect();

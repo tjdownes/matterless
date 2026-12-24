@@ -165,8 +165,14 @@ impl App {
         self.drafts_fp = Some(fp);
         self.dsync.dirty = true;
         if !self.keeps_drafts() {
-            if self.draft_store != store::Drafts::default() {
-                self.draft_store = store::Drafts::default(); // nothing unsent stays on the disk
+            let mut keep = store::Drafts::default();
+            keep.owner = owner;
+            if self.stay {
+                keep.server = self.server_copies(true);
+            }
+            let keep = keep.without_text();
+            if self.draft_store != keep {
+                self.draft_store = keep; // nothing unsent stays on the disk
                 self.remember_dirty = true;
             }
             return;
@@ -203,7 +209,11 @@ impl App {
         // saved text of a box that now has burn-on-read on
         let burnt: Vec<store::Draft> = self.draft_store.items.iter().filter(|d| channel_of(&d.key).is_some_and(|c| self.send.burn_channels().any(|b| b == c))).cloned().collect();
         let changed = self.draft_store.update(&owner, &live);
-        self.remember_dirty |= self.mark_synced();
+        let copies = self.server_copies(false);
+        if self.draft_store.server != copies {
+            self.draft_store.server = copies;
+            self.remember_dirty = true;
+        }
         if changed {
             self.remember_dirty = true;
             if burnt.iter().any(|old| !self.draft_store.items.iter().any(|d| d.key == old.key && d.text == old.text)) {
@@ -217,16 +227,13 @@ impl App {
         let Some(owner) = self.drafts_owner() else { return };
         let keep = self.keeps_drafts();
         let saved: Vec<store::Draft> = self.draft_store.for_owner(&owner).into_iter().filter(|_| keep).cloned().collect();
+        if self.draft_store.owner == owner {
+            self.restore_server_copies(&saved);
+        }
         for d in saved {
             let id = d.key.get(2..).unwrap_or_default();
             if id.is_empty() || safe_id(id).is_err() {
                 continue; // a damaged or edited file never puts odd ids into the app
-            }
-            if d.synced {
-                self.dsync.base.insert(d.key.clone(), crate::draftsync::Remote { text: d.text.clone(), ..Default::default() });
-            }
-            if d.key.starts_with("t:") && safe_id(&d.channel).is_ok() {
-                self.dsync.threads.insert(id.to_string(), d.channel.clone());
             }
             let map = if d.key.starts_with("c:") { &mut self.drafts } else if d.key.starts_with("t:") { &mut self.thread_drafts } else { continue };
             map.entry(id.to_string()).or_insert_with(|| d.text.clone());
@@ -244,6 +251,7 @@ impl App {
             th.draft.clear();
         }
         self.draft_store = store::Drafts::default();
+        self.dsync = Default::default(); // signing out deletes nothing on the account
         self.remember_dirty = false;
         if self.server.is_empty() { None } else { self.config(&self.server).save().err() } // the caller shows a failure: the drafts are then still on the disk
     }

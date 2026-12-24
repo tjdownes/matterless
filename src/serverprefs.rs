@@ -258,7 +258,11 @@ impl App {
     }
 
     pub fn on_prefs(&mut self, r: Result<Vec<Value>, String>) {
-        // a failure is not worth a message: the app keeps what it has, and the next sign-in asks again
+        // a failure is not worth a message: the app keeps what it has and asks again in a while (draft sync waits for the answer)
+        if r.is_err() {
+            self.dsync.prefs_retry_at = Some(self.now + 60.0);
+            self.ctx.request_repaint_after(std::time::Duration::from_secs(61));
+        }
         if let Ok(list) = r {
             (self.dsync.prefs_known, self.dsync.dirty) = (true, true);
             let lost = self.rows.adopt(closed_conversations(&list));

@@ -5,21 +5,40 @@
 //! what the server holds for each key (`c:<channel>` / `t:<root>`) and brings the two together. A difference on one side only travels to
 //! the other. When both changed, the box keeps my text and the other one is added below it: text is never thrown away.
 //! Burn-on-read text is never sent, and a server copy made before the switch was turned on is deleted.
-//! shortcut: no attachments, and a burn-on-read switch turned on while offline leaves the earlier plain copy on the server if the app quits
-//! before reconnecting; both want a stored queue, when someone needs it.
+//! shortcut: no attachments, they would have to be downloaded and re-uploaded; when someone needs it.
 //! (This module is a child of the crate root, so it can reach `App`'s private fields.)
 
 use super::*;
 use priority::{Prio, SendOpts};
 use serde_json::Value;
 
-/// The server's copy of one draft, as last known.
+/// One draft as written to or read from the server.
 #[derive(Clone, Default, PartialEq)]
 pub struct Remote {
     pub text: String,
     pub prio: Prio,
     /// Files another device attached: not shown here, but sent back so that editing the text does not drop them.
     pub files: Vec<String>,
+}
+
+/// The server's copy of one draft, as last known.
+#[derive(Clone, Default, PartialEq)]
+pub struct Base {
+    /// `hash` of its text (only this survives a restart).
+    pub text: u64,
+    pub prio: Prio,
+    pub files: Vec<String>,
+}
+
+impl From<&Remote> for Base {
+    fn from(r: &Remote) -> Base {
+        Base { text: hash(&r.text), prio: r.prio, files: r.files.clone() }
+    }
+}
+
+/// FNV-1a: it is written to disk, so it must not change between builds (`DefaultHasher` may).
+fn hash(s: &str) -> u64 {
+    s.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3))
 }
 
 /// One draft as the server sends it.
@@ -41,6 +60,10 @@ pub const MAX_LIST: usize = 500;
 const DEBOUNCE: f64 = 2.0;
 /// The wait after a failed list request.
 const RETRY: f64 = 60.0;
+/// A delete that failed is tried again after this long (other writes wait for the next change or reconnect).
+const RETRY_DELETE: f64 = 30.0;
+/// Most server copies noted on disk.
+const MAX_NOTES: usize = 200;
 
 impl ServerDraft {
     pub fn key(&self) -> String {
@@ -65,15 +88,20 @@ impl ServerDraft {
 #[derive(Default)]
 pub struct SyncState {
     /// What the server holds, as far as known.
-    pub base: HashMap<String, Remote>,
+    pub base: HashMap<String, Base>,
     /// The channel of each thread draft, by root id (a root id alone does not say).
     pub threads: HashMap<String, String>,
     /// Changed and waiting for the pause: what to send and since when.
     waiting: HashMap<String, (Remote, f64)>,
     /// A write is out (one per key, so two can never overtake each other).
     busy: HashSet<String>,
-    /// What the server refused: not sent again until it changes or the list is read again.
-    refused: HashMap<String, Option<String>>,
+    /// Writes that failed (the text, `None` for a delete) and when to try again (never, for a text).
+    refused: HashMap<String, (Option<String>, f64)>,
+    /// The connection came back while the list was being read: read it again.
+    again: bool,
+    /// The channels that had burn-on-read on: when one loses it, the list is read again before anything is written there.
+    burning: HashSet<String>,
+    pub prefs_retry_at: Option<f64>,
     /// Keys holding a burn-on-read draft written elsewhere: nothing is written over it.
     foreign: HashSet<String>,
     /// Keys written or changed by an event while the list was being read: the list's word on them is old.
@@ -167,13 +195,13 @@ impl App {
             return; // nothing from elsewhere goes into a burn-on-read box, and nothing in it is compared
         }
         self.dsync.dirty = true;
-        self.drafts_fp = None; // the saved copy notes what is in step with the server
+        self.drafts_fp = None; // the saved copy notes what the server holds
         let base = self.dsync.base.get(&key).cloned();
         let mine = self.box_text(&key).to_string();
-        let unchanged = mine == base.as_ref().map_or("", |b| b.text.as_str());
+        let unchanged = base.as_ref().map_or(mine.is_empty(), |b| b.text == hash(&mine));
         let Some(theirs) = theirs else {
             self.dsync.foreign.remove(&key);
-            if self.dsync.base.remove(&key).is_some() && unchanged {
+            if self.dsync.base.remove(&key).is_some() && unchanged && !mine.is_empty() {
                 self.set_box(&key, String::new()); // sent or deleted elsewhere
                 self.set_prio(&key, Prio::default());
             }
@@ -190,21 +218,22 @@ impl App {
         }
         let c = theirs.copy;
         let prio_unchanged = self.box_prio(&key) == base.as_ref().map_or_else(Prio::default, |b| b.prio);
-        if c.text == mine {
-            if prio_unchanged {
-                self.set_prio(&key, c.prio);
+        let server_unchanged = base.as_ref().is_some_and(|b| b.text == hash(&c.text));
+        if c.text != mine {
+            if unchanged {
+                self.set_box(&key, c.text.clone());
+            } else if !server_unchanged {
+                let both = merge(&mine, &c.text);
+                if both != mine && !mine.is_empty() {
+                    self.status = "A draft was also changed on another device: both texts are in the message box.".into();
+                }
+                self.set_box(&key, both);
             }
-        } else if unchanged {
-            self.set_box(&key, c.text.clone());
-            self.set_prio(&key, c.prio);
-        } else if base.as_ref().is_none_or(|b| b.text != c.text) {
-            let both = merge(&mine, &c.text);
-            if both != mine && !mine.is_empty() {
-                self.status = "A draft was also changed on another device: both texts are in the message box.".into();
-            }
-            self.set_box(&key, both);
         }
-        self.dsync.base.insert(key, c);
+        if prio_unchanged {
+            self.set_prio(&key, c.prio);
+        }
+        self.dsync.base.insert(key, Base::from(&c));
     }
 
     pub(crate) fn on_draft_live(&mut self, deleted: bool, d: ServerDraft) {
@@ -218,6 +247,9 @@ impl App {
 
     pub(crate) fn on_drafts_fetched(&mut self, team: String, result: Result<Vec<ServerDraft>, String>) {
         self.dsync.fetching = false;
+        if std::mem::take(&mut self.dsync.again) {
+            return; // older than the reconnect: the next tick reads again
+        }
         let Ok(list) = result else {
             self.dsync.retry_at = self.now + RETRY; // quiet: the drafts are safe here
             return;
@@ -248,35 +280,59 @@ impl App {
         }
         self.dsync.dirty = true;
         self.drafts_fp = None;
-        match (error, sent) {
-            (Some(_), sent) => drop(self.dsync.refused.insert(key, sent.map(|s| s.text))),
-            (None, Some(s)) => drop(self.dsync.base.insert(key, s)),
-            (None, None) => drop(self.dsync.base.remove(&key)),
+        match error {
+            Some(_) => {
+                let at = if sent.is_none() { self.now + RETRY_DELETE } else { f64::INFINITY };
+                if sent.is_none() {
+                    self.ctx.request_repaint_after(std::time::Duration::from_secs_f64(RETRY_DELETE + 0.5));
+                }
+                self.dsync.refused.insert(key, (sent.map(|s| s.text), at));
+            }
+            None => {
+                self.dsync.refused.remove(&key);
+                match sent {
+                    Some(s) => drop(self.dsync.base.insert(key, Base::from(&s))),
+                    None => drop(self.dsync.base.remove(&key)),
+                }
+            }
         }
     }
 
     /// The connection came back: events may have been missed.
     pub(crate) fn drafts_stale(&mut self) {
-        (self.dsync.team, self.dsync.retry_at) = (None, 0.0);
+        (self.dsync.team, self.dsync.retry_at, self.dsync.again) = (None, 0.0, self.dsync.fetching);
     }
 
     /// Once a frame: read the team's drafts when due, and send what differs. Cheap when nothing changed.
     pub(crate) fn draft_sync_tick(&mut self) {
+        if self.logged_in && !self.dsync.prefs_known && self.dsync.prefs_retry_at.is_some_and(|t| self.now >= t) {
+            self.dsync.prefs_retry_at = None;
+            self.load_prefs();
+        }
         if !self.draft_sync_on() {
             self.dsync.team = None; // switched on again: read first
             return;
         }
+        if self.dsync.dirty {
+            let burning: HashSet<String> = self.send.burn_channels().map(String::from).collect();
+            if self.dsync.burning.difference(&burning).next().is_some() {
+                self.drafts_stale(); // another device may have written meanwhile
+            }
+            self.dsync.burning = burning;
+        }
         let Some(team) = self.team_id() else { return };
         let team_read = self.dsync.team.as_deref() == Some(team);
-        if !team_read && !self.dsync.fetching && self.now >= self.dsync.retry_at && !self.channels.is_empty() {
+        if !team_read && !self.dsync.fetching && self.dsync.busy.is_empty() && self.now >= self.dsync.retry_at && !self.channels.is_empty() {
             let team = team.to_string();
             self.dsync.fetching = true;
-            self.dsync.touched = self.dsync.busy.clone();
+            self.dsync.touched.clear();
             self.dsync.refused.clear();
+            self.dsync.foreign.clear(); // the list says which are still there
             self.cmd(Cmd::DraftsFetch(team));
             return;
         }
-        if !std::mem::take(&mut self.dsync.dirty) && self.dsync.waiting.is_empty() {
+        let due = self.dsync.refused.values().any(|(_, at)| self.now >= *at);
+        if !std::mem::take(&mut self.dsync.dirty) && self.dsync.waiting.is_empty() && !due {
             return;
         }
         if let Some(th) = &self.thread {
@@ -287,23 +343,28 @@ impl App {
         keys.extend(self.thread_drafts.keys().chain(self.thread.as_ref().map(|t| &t.root)).map(|r| format!("t:{r}")));
         let mut next = None::<f64>;
         self.dsync.waiting.retain(|k, _| keys.contains(k));
+        self.dsync.refused.retain(|k, _| keys.contains(k));
         for key in keys {
-            let base = self.dsync.base.get(&key);
+            let base = self.dsync.base.get(&key).cloned();
             let burn = self.burns(&key);
-            let text = if burn { "" } else { self.box_text(&key) };
+            let text = if burn { String::new() } else { self.box_text(&key).to_string() };
             let prio = if text.is_empty() { Prio::default() } else { self.box_prio(&key) };
-            let same = base.map_or(text.is_empty(), |b| b.text == text && b.prio == prio);
+            let same = base.as_ref().map_or(text.is_empty(), |b| b.text == hash(&text) && b.prio == prio);
             // turning burn-on-read on takes the server's copy away even before the list is read
             let held = !(team_read || burn) || self.dsync.busy.contains(&key) || self.dsync.foreign.contains(&key);
-            if same || held || self.dsync.refused.get(&key).is_some_and(|r| r.as_deref().unwrap_or("") == text) {
+            if same {
+                self.dsync.refused.remove(&key);
+            }
+            if same || held || self.dsync.refused.get(&key).is_some_and(|(r, at)| r.as_deref().unwrap_or("") == text.as_str() && self.now < *at) {
                 self.dsync.waiting.remove(&key);
                 continue;
             }
             let Some(channel) = self.key_channel(&key).filter(|c| self.channels.iter().any(|x| x.id == *c)) else {
                 self.dsync.waiting.remove(&key); // another team: written when it is open
+                self.dsync.refused.remove(&key);
                 continue;
             };
-            let want = Remote { text: text.to_string(), prio, files: base.map(|b| b.files.clone()).unwrap_or_default() };
+            let want = Remote { text, prio, files: base.map(|b| b.files).unwrap_or_default() };
             if !want.text.is_empty() {
                 let since = match self.dsync.waiting.get(&key) {
                     Some((w, since)) if *w == want => *since,
@@ -320,6 +381,7 @@ impl App {
             }
             self.dsync.waiting.remove(&key);
             self.dsync.busy.insert(key.clone());
+            self.dsync.refused.remove(&key);
             let root = key.strip_prefix("t:").unwrap_or("").to_string();
             let draft = (!want.text.is_empty()).then_some(want);
             self.cmd(Cmd::DraftSave { key, channel, root, draft });
@@ -329,20 +391,42 @@ impl App {
         }
     }
 
-    /// After the saved drafts were updated: note which of them the server holds as they are (so that after a restart an old copy here is
-    /// not mistaken for a new one). Returns whether a note changed.
-    pub(crate) fn mark_synced(&mut self) -> bool {
-        let mut changed = false;
-        for i in 0..self.draft_store.items.len() {
-            let d = &self.draft_store.items[i];
-            // only what a box holds: the saved text of a message that failed to send must never count as the server's
-            let synced = self.dsync.base.get(&d.key).is_some_and(|b| b.text == d.text) && self.box_text(&d.key) == d.text;
-            let d = &mut self.draft_store.items[i];
-            let channel = d.key.strip_prefix("t:").and_then(|r| self.dsync.threads.get(r)).cloned().unwrap_or_default();
-            changed |= synced != d.synced || channel != d.channel;
-            (d.synced, d.channel) = (synced, channel);
+    /// What to note on disk about the server's copies, so that after a restart an old text here is not mistaken for a new one and a
+    /// deletion that was not confirmed is still made. `deleted_only`: drafts are not being saved.
+    pub(crate) fn server_copies(&self, deleted_only: bool) -> Vec<store::Synced> {
+        let mut notes: Vec<store::Synced> = self
+            .dsync
+            .base
+            .iter()
+            .map(|(key, b)| {
+                let channel = key.strip_prefix("t:").and_then(|r| self.dsync.threads.get(r)).cloned().unwrap_or_default();
+                store::Synced { key: key.clone(), channel, hash: b.text, deleted: self.burns(key) || self.box_text(key).is_empty() }
+            })
+            .filter(|n| n.deleted || !deleted_only)
+            .collect();
+        notes.sort_by(|a, b| (!a.deleted, &a.key).cmp(&(!b.deleted, &b.key)));
+        notes.truncate(MAX_NOTES);
+        notes
+    }
+
+    /// The other half, at sign-in. A copy counts again when its text is restored with it, or when it is a deletion still to be made.
+    /// Text that was cut when saved, or saved for a message that failed to send, is not compared with the server's copy.
+    pub(crate) fn restore_server_copies(&mut self, saved: &[store::Draft]) {
+        for n in self.draft_store.server.iter().take(MAX_NOTES) {
+            let Some(id) = n.key.strip_prefix("c:").or_else(|| n.key.strip_prefix("t:")).filter(|id| safe_id(id).is_ok()) else { continue };
+            let text = saved.iter().find(|d| d.key == n.key);
+            let counts = if n.deleted { text.is_none() } else { text.is_some_and(|d| d.text.chars().count() < store::MAX_DRAFT_CHARS) };
+            if !counts {
+                continue;
+            }
+            if n.key.starts_with("t:") {
+                if safe_id(&n.channel).is_err() {
+                    continue;
+                }
+                self.dsync.threads.insert(id.to_string(), n.channel.clone());
+            }
+            self.dsync.base.insert(n.key.clone(), Base { text: n.hash, ..Default::default() });
         }
-        changed
     }
 }
 
@@ -468,10 +552,10 @@ mod tests {
             let (mut app, rx) = app();
             app.draft = "offline edit".into();
             if synced {
-                app.dsync.base.insert(format!("c:{C}"), Remote { text: "offline edit".into(), ..Default::default() });
+                app.dsync.base.insert(format!("c:{C}"), Base::from(&Remote { text: "offline edit".into(), ..Default::default() }));
             }
             app.sync_drafts();
-            assert_eq!(app.draft_store.items[0].synced, synced);
+            assert_eq!(!app.draft_store.server.is_empty(), synced);
             let stored = app.draft_store.clone();
             (app.dsync, app.draft_store) = (Default::default(), stored);
             app.draft.clear();
@@ -485,15 +569,151 @@ mod tests {
         }
     }
 
+    /// Quit and start again with what is on disk.
+    fn restart(app: &mut App) {
+        let stored = app.config("https://x.test").drafts;
+        let stored: store::Drafts = serde_json::from_str(&serde_json::to_string(&stored).unwrap()).unwrap();
+        (app.dsync, app.draft_store, app.drafts_fp) = (Default::default(), stored, None);
+        (app.draft, app.current, app.send) = (String::new(), None, Default::default());
+        app.drafts.clear();
+        app.restore_drafts();
+        app.open_channel(C.into());
+        app.dsync.prefs_known = true;
+    }
+
+    fn fetched(app: &mut App, list: Vec<ServerDraft>) {
+        let team = app.team_id().unwrap().to_string();
+        app.on_drafts_fetched(team, Ok(list));
+    }
+
+    /// "hello" is typed, sent to the server and confirmed.
+    fn synced_hello() -> (App, std::sync::mpsc::Receiver<Cmd>) {
+        let (mut app, rx) = app();
+        app.draft = "hello".into();
+        step(&mut app, 0.0);
+        step(&mut app, 3.0);
+        saved(&mut app, Some("hello"));
+        step(&mut app, 0.0);
+        writes(&rx);
+        (app, rx)
+    }
+
     #[test]
-    fn the_saved_text_of_a_failed_message_never_counts_as_synced() {
-        let (mut app, _rx) = app();
-        app.dsync.base.insert(format!("c:{C}"), Remote { text: "hi".into(), ..Default::default() });
-        app.post_message(C.into(), String::new(), "hi".into(), vec![], Default::default());
-        app.give_up_pending();
-        app.drafts_fp = None;
+    fn a_failed_delete_is_retried_and_success_forgets_the_failure() {
+        let (mut app, rx) = synced_hello();
+        let fail = |app: &mut App| app.on_draft_saved(format!("c:{C}"), None, Some("offline".into()));
+        app.draft.clear();
+        step(&mut app, 0.0);
+        assert_eq!(writes(&rx).len(), 1);
+        fail(&mut app);
+        step(&mut app, 1.0);
+        assert!(writes(&rx).is_empty());
+        app.now += RETRY_DELETE;
+        app.draft_sync_tick();
+        assert_eq!(writes(&rx), [(format!("c:{C}"), None)], "tried again without anything changing");
+        fail(&mut app);
+        app.draft = "next".into();
+        step(&mut app, 0.0);
+        step(&mut app, 3.0);
+        saved(&mut app, Some("next"));
+        app.draft.clear();
+        step(&mut app, 0.0);
+        assert_eq!(writes(&rx).last(), Some(&(format!("c:{C}"), None)), "the earlier failed delete does not hold this one back");
+    }
+
+    #[test]
+    fn a_quit_right_after_an_edit_does_not_double_the_text() {
+        let (mut app, rx) = synced_hello();
+        app.draft = "help".into();
         app.sync_drafts();
-        assert!(app.draft_store.items[0].text == "hi" && !app.draft_store.items[0].synced);
+        restart(&mut app);
+        fetched(&mut app, vec![theirs("hello")]);
+        assert_eq!(app.draft, "help");
+        step(&mut app, 0.0);
+        step(&mut app, 3.0);
+        assert_eq!(writes(&rx), [(format!("c:{C}"), Some("help".into()))]);
+    }
+
+    #[test]
+    fn a_sent_or_burned_draft_does_not_come_back_after_a_restart() {
+        for (burn, forget) in [(false, false), (true, false), (false, true)] {
+            let (mut app, rx) = synced_hello();
+            app.settings.forget_drafts = forget;
+            if burn {
+                app.send.opts.burn = true;
+            } else {
+                app.draft.clear();
+            }
+            app.sync_drafts();
+            assert!(app.draft_store.server[0].deleted && app.draft_store.items.is_empty(), "no text kept (burn {burn})");
+            restart(&mut app);
+            step(&mut app, 0.0);
+            writes(&rx);
+            app.dsync.fetching = false;
+            fetched(&mut app, vec![theirs("hello")]);
+            step(&mut app, 0.0);
+            assert_eq!((app.draft.as_str(), writes(&rx)), ("", vec![(format!("c:{C}"), None)]), "burn {burn} forget {forget}");
+        }
+        // signing out on purpose deletes nothing on the account
+        let (mut app, _rx) = synced_hello();
+        app.wipe_drafts();
+        app.sync_drafts();
+        assert!(app.draft_store.server.is_empty());
+    }
+
+    #[test]
+    fn switching_burn_off_reads_the_list_before_writing() {
+        let (mut app, rx) = synced_hello();
+        app.send.opts.burn = true;
+        step(&mut app, 0.0);
+        saved(&mut app, None);
+        app.on_draft_live(false, theirs("their words"));
+        app.send.opts.burn = false;
+        step(&mut app, 0.0);
+        step(&mut app, 3.0);
+        assert!(matches!(rx.try_iter().last(), Some(Cmd::DraftsFetch(_))));
+        fetched(&mut app, vec![theirs("their words")]);
+        assert_eq!(app.draft, "hello\ntheir words");
+    }
+
+    #[test]
+    fn a_reconnect_during_a_read_reads_again_and_a_vanished_burn_draft_frees_its_box() {
+        let (mut app, rx) = app();
+        app.on_draft_live(false, ServerDraft { burn: true, ..theirs("x") });
+        app.drafts_stale();
+        step(&mut app, 0.0);
+        app.drafts_stale();
+        fetched(&mut app, vec![theirs("old answer")]);
+        step(&mut app, 0.0);
+        assert!(app.draft.is_empty());
+        assert_eq!(rx.try_iter().filter(|c| matches!(c, Cmd::DraftsFetch(_))).count(), 2);
+        fetched(&mut app, vec![]);
+        app.draft = "mine".into();
+        step(&mut app, 0.0);
+        step(&mut app, 3.0);
+        assert_eq!(writes(&rx), [(format!("c:{C}"), Some("mine".into()))]);
+    }
+
+    #[test]
+    fn preferences_that_failed_to_load_are_asked_again() {
+        let (mut app, rx) = app();
+        app.dsync.prefs_known = false;
+        app.on_prefs(Err("offline".into()));
+        app.draft_sync_tick();
+        assert!(rx.try_recv().is_err());
+        app.now += 61.0;
+        app.draft_sync_tick();
+        assert!(matches!(rx.try_recv(), Ok(Cmd::Prefs)));
+    }
+
+    #[test]
+    fn only_a_reconnect_with_a_channel_list_has_something_to_compare_with() {
+        let (mut app, _rx) = app();
+        app.on_resync();
+        assert!(app.missed.take().is_some());
+        app.channels.clear();
+        app.on_resync();
+        assert!(app.missed.is_none(), "the start: the waiting backlog is not announced");
     }
 
     #[test]

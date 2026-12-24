@@ -376,7 +376,7 @@ enum PicState {
     Missing,
 }
 
-/// Unread and mention counts by channel id.
+/// By channel id: the message total as last known and the mentions waiting.
 type UnreadCounts = HashMap<String, (i64, i64)>;
 
 struct App {
@@ -1253,7 +1253,7 @@ impl App {
 
     fn config(&self, server: &str) -> Config {
         let recents = searchq::persisted(self.keeps_drafts(), &self.recent_searches, &self.recent_owner);
-        Config { server: server.to_string(), username: self.user.clone(), stay_signed_in: self.stay, notifications: self.alerts, settings: self.settings, token_login: self.token_login, last_team: self.last_team.clone(), last_channels: self.last_channels.clone(), drafts: if self.keeps_drafts() { self.draft_store.clone() } else { store::Drafts::default() }, recent_searches: recents.0, recent_owner: recents.1, last_check: self.update.last_check, skipped_version: self.update.skipped.clone() }
+        Config { server: server.to_string(), username: self.user.clone(), stay_signed_in: self.stay, notifications: self.alerts, settings: self.settings, token_login: self.token_login, last_team: self.last_team.clone(), last_channels: self.last_channels.clone(), drafts: if self.keeps_drafts() { self.draft_store.clone() } else if self.stay { self.draft_store.without_text() } else { store::Drafts::default() }, recent_searches: recents.0, recent_owner: recents.1, last_check: self.update.last_check, skipped_version: self.update.skipped.clone() }
     }
 
     /// The remembered searches belong to one server and user: for anyone else they are emptied (needs both to be known).
@@ -2525,6 +2525,7 @@ impl App {
         }
         if let Some(c) = self.channels.iter_mut().find(|c| c.id == p.channel_id) {
             c.last_post_at = c.last_post_at.max(p.create_at); // "recent" sorting follows live posts
+            c.total_msg_count += i64::from(channel_type.is_some()); // so a reconnect counts only what arrived after this
         }
         let mine = p.user_id == self.my_id();
         let is_dm = channel.kind == "D" || channel.kind == "G";

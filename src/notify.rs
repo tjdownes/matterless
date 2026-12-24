@@ -282,20 +282,22 @@ pub fn apply_mode(v: Verdict, mode: NotifyMode, post: &Incoming, channel: &Chann
     }
 }
 
-/// How many of the messages that arrived in a channel while I was offline are worth telling about, from its unread and mention counts
-/// `now` and `before`: the same levels as for a live message (a direct message counts as a mention on the server).
-pub fn missed(now: (i64, i64), before: (i64, i64), channel: &ChannelProps, prefs: &Prefs, mode: NotifyMode) -> i64 {
+/// How many of the messages that arrived in a channel while I was offline are worth telling about, by the same levels as for a live
+/// message (a direct message counts as a mention on the server). `now`: the channel's message total, how many I have seen and the
+/// mentions waiting; `before`: the total and the mentions as known before. Older backlog never counts.
+pub fn missed(now: (i64, i64, i64), before: (i64, i64), channel: &ChannelProps, prefs: &Prefs, mode: NotifyMode) -> i64 {
     let level = match channel.desktop {
         Level::Default if channel.muted() => Level::Nothing,
         Level::Default if mode == NotifyMode::All => Level::All,
         Level::Default => prefs.desktop,
         l => l,
     };
+    let (arrived, unread) = (now.0.saturating_sub(before.0), now.0.saturating_sub(now.1));
     let n = match level {
         _ if mode == NotifyMode::Nothing => 0,
         Level::Nothing => 0,
-        Level::All => now.0.saturating_sub(before.0),
-        Level::Mention | Level::Default => now.1.saturating_sub(before.1),
+        Level::All => arrived.min(unread),
+        Level::Mention | Level::Default => arrived.min(now.2.saturating_sub(before.1)),
     };
     n.max(0)
 }
@@ -473,13 +475,16 @@ mod tests {
     fn only_what_would_have_notified_counts_after_a_reconnect() {
         let (chat, muted) = (ChannelProps::default(), ChannelProps { mark_mentions_only: true, ..Default::default() });
         let p = Prefs::default();
-        let n = |props: &ChannelProps, mode| missed((10, 3), (4, 1), props, &p, mode);
+        // 100 old messages unseen, then 6 more, 2 of them mentions
+        let n = |props: &ChannelProps, mode| missed((206, 100, 3), (200, 1), props, &p, mode);
         assert_eq!(n(&chat, NotifyMode::Mentions), 2); // mentions (and direct messages) only
         assert_eq!(n(&chat, NotifyMode::All), 6);
         assert_eq!(n(&chat, NotifyMode::Nothing), 0);
         assert_eq!(n(&muted, NotifyMode::All), 0);
         assert_eq!(n(&ChannelProps { desktop: Level::Nothing, ..Default::default() }, NotifyMode::All), 0);
-        assert_eq!(missed((1, 0), (5, 2), &chat, &p, NotifyMode::Mentions), 0, "read elsewhere meanwhile");
+        let loud = ChannelProps { desktop: Level::All, mark_mentions_only: true, ..Default::default() };
+        assert_eq!(n(&loud, NotifyMode::Mentions), 6, "a muted chat with its own level: not its backlog");
+        assert_eq!(missed((206, 206, 0), (200, 2), &chat, &p, NotifyMode::All), 0, "read elsewhere meanwhile");
     }
 
     #[test]
