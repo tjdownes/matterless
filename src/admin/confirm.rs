@@ -3,8 +3,6 @@
 
 //! The one confirmation every destructive or outward admin write goes through (spec 060, FR-020): it names the server, the object and the
 //! effect, its button repeats the verb, and Esc or Cancel do nothing. For permanent or mass actions the admin must also type a word.
-//! The writes themselves come with the beads that need them (mtl-b37.5 and later); until then only the tests build one.
-#![allow(dead_code)]
 use crate::settings::pal;
 use eframe::egui::{self, RichText};
 
@@ -31,6 +29,10 @@ pub struct Confirm {
     effect: String,
     /// A risk note shown in the warning color (lock-out risks, FR-036).
     risk: Option<String>,
+    /// The confirm button, when the verb alone reads badly on it.
+    button: Option<&'static str>,
+    /// Further lines, such as each changed value.
+    pub(super) details: Vec<String>,
     /// The word to type before the button works.
     word: Option<String>,
     typed: String,
@@ -43,11 +45,21 @@ fn tidy(s: &str, max: usize) -> String {
 
 impl Confirm {
     pub fn new(server: &str, verb: &str, object: &str, effect: &str) -> Confirm {
-        Confirm { server: tidy(server, 120), verb: tidy(verb, 60), object: tidy(object, 160), effect: tidy(effect, 300), risk: None, word: None, typed: String::new() }
+        Confirm { server: tidy(server, 120), verb: tidy(verb, 60), object: tidy(object, 160), effect: tidy(effect, 300), risk: None, button: None, details: Vec::new(), word: None, typed: String::new() }
     }
 
     pub fn risk(mut self, note: &str) -> Confirm {
         self.risk = Some(tidy(note, 300));
+        self
+    }
+
+    pub fn button(mut self, label: &'static str) -> Confirm {
+        self.button = Some(label);
+        self
+    }
+
+    pub fn details(mut self, lines: Vec<String>) -> Confirm {
+        self.details = lines.iter().take(10).map(|l| tidy(l, 300)).collect();
         self
     }
 
@@ -81,11 +93,14 @@ impl Confirm {
     /// Draw the dialog over everything and say what was decided. Enter does not confirm unless the Confirm button has the keyboard focus; Esc cancels.
     pub fn show(&mut self, host: &egui::Ui) -> Answer {
         let mut answer = Answer::Pending;
-        let (title, verb) = (self.title(), self.verb.clone());
+        let (title, verb) = (self.title(), self.button.map_or_else(|| self.verb.clone(), str::to_string));
         let out = crate::dialog::Dialog::new("admin_confirm", &title).actions().show(host, |ui, dlg| {
             dlg.body(ui, |ui, _| {
                 for l in self.lines() {
                     ui.label(RichText::new(l).color(pal().body));
+                }
+                for l in &self.details {
+                    ui.add(egui::Label::new(RichText::new(l).color(pal().body)).wrap());
                 }
                 if let Some(r) = &self.risk {
                     ui.add_space(4.0);

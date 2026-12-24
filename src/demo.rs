@@ -28,8 +28,8 @@ pub const MAIN: &str = "c-engineering";
 pub const ROOT: &str = "p-thread";
 const CHART: &str = "f-chart";
 
-pub const SCENES: [&str; 61] = [
-    "update", "aboutupdate", "rowmenu", "dmmenu", "catmenu", "catmenu2", "main", "rich", "rich2", "rich3", "settings", "saved", "admin", "adminusers", "adminteams", "adminchannels", "adminedition", "adminstats", "adminteamstats", "thread", "switcher", "picker", "splash", "login", "dm", "dm2", "priority", "priority2", "confirmburn", "about", "confirm", "archive", "leavechan", "create", "browse", "archived", "details", "card", "myprofile", "status", "notif", "search", "files", "threads", "pinned", "jointeam", "leaveteam", "link", "catnew", "confirmread", "plusmenu", "addmenu", "createtaken", "createcat", "teammenu", "createteam", "inviteteam", "teamsettings", "teamaccess", "teammembers", "scheduled",
+pub const SCENES: [&str; 62] = [
+    "update", "aboutupdate", "rowmenu", "dmmenu", "catmenu", "catmenu2", "main", "rich", "rich2", "rich3", "settings", "saved", "admin", "adminusers", "adminuser", "adminteams", "adminchannels", "adminedition", "adminstats", "adminteamstats", "thread", "switcher", "picker", "splash", "login", "dm", "dm2", "priority", "priority2", "confirmburn", "about", "confirm", "archive", "leavechan", "create", "browse", "archived", "details", "card", "myprofile", "status", "notif", "search", "files", "threads", "pinned", "jointeam", "leaveteam", "link", "catnew", "confirmread", "plusmenu", "addmenu", "createtaken", "createcat", "teammenu", "createteam", "inviteteam", "teamsettings", "teamaccess", "teammembers", "scheduled",
 ];
 
 /// What `MATTERLESS_SCREENSHOT*` asked for.
@@ -241,6 +241,8 @@ impl crate::App {
             ("admin", Some(1)) => self.open_admin(),
             ("adminusers", Some(0)) => send(Evt::AdminAccess { epoch: 0, result: Ok(crate::admin::Access::from_roles(&["system_admin".to_string()], &json!([]))) }),
             ("adminusers", Some(1)) => self.demo_admin("users"),
+            ("adminuser", Some(0)) => send(Evt::AdminAccess { epoch: 0, result: Ok(crate::admin::Access::from_roles(&["system_admin".to_string()], &json!([]))) }),
+            ("adminuser", Some(1)) => self.demo_admin("user"),
             ("adminteams", Some(0)) => send(Evt::AdminAccess { epoch: 0, result: Ok(crate::admin::Access::from_roles(&["system_admin".to_string()], &json!([]))) }),
             ("adminteams", Some(1)) => self.demo_admin("teams"),
             ("adminchannels", Some(0)) => send(Evt::AdminAccess { epoch: 0, result: Ok(crate::admin::Access::from_roles(&["system_admin".to_string()], &json!([]))) }),

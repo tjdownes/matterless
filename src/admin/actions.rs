@@ -1,0 +1,600 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 TJ Downes
+
+//! Changing a user from the Admin console (spec 060, User Story 3; bead mtl-b37.5): what may be offered, the confirmation for each change,
+//! and the one request each confirmed change sends. Nothing is sent without that confirmation; nothing is retried.
+//! The server decides what is allowed. The client offers only what the permissions it knows allow, never anything on your own account, and
+//! the worker reads the user again right before writing: if they changed since they were shown, nothing is sent.
+//! Endpoints and permissions were read in the server source (`channels/api4/user.go`, `authorization.go`).
+use super::confirm::Confirm;
+use super::list::{self, cl};
+use super::perms::Access;
+use super::users::{self, Detail};
+use super::pages;
+use crate::api::{Client, safe_id};
+use crate::settings::pal;
+use eframe::egui::{self, RichText};
+use serde_json::{Value, json};
+use std::collections::HashSet;
+
+/// The fields of a user that can be edited: (the server's name, the label, the server's longest).
+const FIELDS: [(&str, &str, usize); 6] = [("username", "Username", 64), ("first_name", "First name", 64), ("last_name", "Last name", 64), ("nickname", "Nickname", 64), ("position", "Position", 128), ("email", "Email", 128)];
+const USERNAME: usize = 0;
+const EMAIL: usize = 5;
+/// The server's longest password, in bytes.
+const PASSWORD_MAX: usize = 72;
+/// The administrator roles a change of role replaces (every other role is kept): (role, label). `""` is a plain member.
+const ROLES: [(&str, &str); 5] = [("", "Member"), ("system_admin", "System admin"), ("system_manager", "System manager"), ("system_user_manager", "User manager"), ("system_read_only_admin", "Read-only admin")];
+const PASSWORD_ID: &str = "admin_user_password";
+const STALE: &str = "This user changed on the server after you opened them. Nothing was changed: check the details and try again.";
+const OWN: &str = "You cannot do this to your own account here. Use your profile, or ask another administrator.";
+
+/// A typed password, overwritten when dropped. The space is taken up front so that typing does not leave copies behind.
+/// shortcut: egui and the request body still make copies that are not overwritten; upgrade if `zeroize` and a masked widget of our own are wanted.
+pub struct Secret(String);
+
+impl Default for Secret {
+    fn default() -> Self {
+        Secret(String::with_capacity(PASSWORD_MAX * 4 + 8))
+    }
+}
+
+impl Drop for Secret {
+    fn drop(&mut self) {
+        let mut b = std::mem::take(&mut self.0).into_bytes();
+        b.fill(0);
+        std::hint::black_box(&b);
+    }
+}
+
+/// One change to one user.
+pub enum Act {
+    SetActive(bool),
+    /// Email them the server's password reset link.
+    ResetEmail,
+    SetPassword(Secret),
+    RemoveMfa,
+    VerifyEmail,
+    RevokeSessions,
+    /// One of `ROLES`.
+    SetRole(&'static str),
+    /// Changed fields only: (the server's name, the new value).
+    Patch(Vec<(&'static str, String)>),
+}
+
+/// A confirmed change on its way to the worker: who, what they looked like when shown, and what to do.
+pub struct Write {
+    pub id: String,
+    stamp: Vec<String>,
+    pub act: Act,
+}
+
+/// What can be offered for a user.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Kind {
+    Activate,
+    Deactivate,
+    ResetEmail,
+    SetPassword,
+    RemoveMfa,
+    VerifyEmail,
+    Revoke,
+    Role,
+    Edit,
+}
+
+impl Act {
+    fn kind(&self) -> Kind {
+        match self {
+            Act::SetActive(true) => Kind::Activate,
+            Act::SetActive(false) => Kind::Deactivate,
+            Act::ResetEmail => Kind::ResetEmail,
+            Act::SetPassword(_) => Kind::SetPassword,
+            Act::RemoveMfa => Kind::RemoveMfa,
+            Act::VerifyEmail => Kind::VerifyEmail,
+            Act::RevokeSessions => Kind::Revoke,
+            Act::SetRole(_) => Kind::Role,
+            Act::Patch(_) => Kind::Edit,
+        }
+    }
+}
+
+/// What the server's user looked like, raw: the editable fields, then roles, sign-in service and whether deactivated.
+pub fn stamp(v: &Value) -> Vec<String> {
+    let s = |k: &str| v[k].as_str().unwrap_or("").to_string();
+    let mut out: Vec<String> = FIELDS.iter().map(|f| s(f.0)).collect();
+    out.extend([s("roles"), s("auth_service"), (list::ms(&v["delete_at"]) > 0).to_string()]);
+    out
+}
+
+fn raw_roles(d: &Detail) -> &str {
+    &d.stamp[FIELDS.len()]
+}
+
+fn auth(d: &Detail) -> &str {
+    &d.stamp[FIELDS.len() + 1]
+}
+
+fn has_role(raw: &str, role: &str) -> bool {
+    raw.split_whitespace().any(|r| r == role)
+}
+
+/// What may be offered for this user. Fails closed: without the Users write permission, without knowing who I am, on my own account, on a
+/// bot, or on a system administrator when I am not one, nothing is.
+pub fn allowed(access: &Access, me: &str, d: &Detail) -> Vec<Kind> {
+    let target_admin = has_role(raw_roles(d), "system_admin");
+    if !pages::find("users").is_some_and(|p| access.can_write(p)) || me.is_empty() || d.row.id == me || d.bot || (target_admin && !access.is_admin()) {
+        return Vec::new();
+    }
+    // the directory owns LDAP accounts: the server refuses to activate, deactivate or set passwords there
+    let ldap = auth(d) == "ldap";
+    if d.row.off {
+        return if ldap { Vec::new() } else { vec![Kind::Activate] };
+    }
+    let has_email = !d.stamp[EMAIL].is_empty();
+    let edit_others = access.may("edit_other_users");
+    let mut out = Vec::new();
+    let mut add = |ok: bool, k: Kind| {
+        if ok {
+            out.push(k);
+        }
+    };
+    add(!ldap, Kind::Deactivate);
+    add(auth(d).is_empty() && has_email, Kind::ResetEmail);
+    add(auth(d).is_empty(), Kind::SetPassword);
+    add(edit_others && d.mfa == Some(true), Kind::RemoveMfa);
+    add(edit_others, Kind::Revoke);
+    add(edit_others, Kind::Edit);
+    add(access.may("manage_roles") && !has_role(raw_roles(d), "system_guest"), Kind::Role);
+    add(access.is_admin() && has_email && d.verified != Some(true), Kind::VerifyEmail); // the server leaves `false` out
+    out
+}
+
+/// The new `roles` string: the administrator roles are replaced by `role`, everything else stays.
+fn new_roles(raw: &str, role: &str) -> String {
+    let mut out = vec!["system_user"];
+    out.extend(raw.split_whitespace().filter(|r| *r != "system_user" && !ROLES.iter().any(|(k, _)| k == r)));
+    if !role.is_empty() {
+        out.push(role);
+    }
+    out.join(" ")
+}
+
+/// The one request of a change. `fresh` is the user as just read.
+fn request(id: &str, fresh: &[String], act: &Act) -> (&'static str, String, Value) {
+    let user = |tail: &str| format!("/users/{id}{tail}");
+    match act {
+        Act::SetActive(on) => ("PUT", user("/active"), json!({"active": on})),
+        Act::ResetEmail => ("POST", "/users/password/reset/send".into(), json!({"email": fresh[EMAIL]})),
+        Act::SetPassword(p) => ("PUT", user("/password"), json!({"new_password": p.0})),
+        Act::RemoveMfa => ("PUT", user("/mfa"), json!({"activate": false})),
+        Act::VerifyEmail => ("POST", user("/email/verify/member"), json!({})),
+        Act::RevokeSessions => ("POST", user("/sessions/revoke/all"), json!({})),
+        Act::SetRole(r) => ("PUT", user("/roles"), json!({"roles": new_roles(&fresh[FIELDS.len()], r)})),
+        Act::Patch(changes) => ("PUT", user("/patch"), Value::Object(changes.iter().map(|(k, v)| (k.to_string(), json!(v))).collect())),
+    }
+}
+
+fn done(act: &Act) -> &'static str {
+    match act {
+        Act::SetActive(true) => "Activated.",
+        Act::SetActive(false) => "Deactivated.",
+        Act::ResetEmail => "The server accepted the password reset request.",
+        Act::SetPassword(_) => "Password set.",
+        Act::RemoveMfa => "Multi-factor authentication removed.",
+        Act::VerifyEmail => "Email verified.",
+        Act::RevokeSessions => "Sessions revoked.",
+        Act::SetRole(_) => "Role changed.",
+        Act::Patch(_) => "Saved.",
+    }
+}
+
+/// The checks made on the worker just before writing: not my own account, and the user is still as shown.
+fn check(me: &str, w: &Write, fresh: &Value) -> Result<(), &'static str> {
+    if me.is_empty() || me == w.id {
+        Err(OWN)
+    } else if fresh["id"].as_str() != Some(w.id.as_str()) || stamp(fresh) != w.stamp {
+        Err(STALE)
+    } else {
+        Ok(())
+    }
+}
+
+fn send(c: &Client, w: &Write) -> Result<String, String> {
+    let e = |x: Box<dyn std::error::Error>| x.to_string();
+    let id = safe_id(&w.id).map_err(e)?;
+    let me = c.me().map_err(e)?.id;
+    let fresh = c.get_value(&format!("/users/{id}")).map_err(e)?;
+    check(&me, w, &fresh)?;
+    let (method, path, body) = request(id, &w.stamp, &w.act);
+    c.raw(method, &path, Some(body)).map_err(e)?;
+    Ok(done(&w.act).to_string())
+}
+
+/// Runs on a worker thread: the change (sent at most once), then the user read again, whatever happened.
+pub fn write(c: &Client, w: Write) -> (Result<String, String>, Option<Box<Detail>>) {
+    let r = send(c, &w);
+    (r, users::read(c, &w.id).ok().map(Box::new))
+}
+
+/// What the person has typed or is waiting for on the open user. Memory only.
+#[derive(Default)]
+pub struct Actions {
+    /// The user the fields below belong to.
+    for_id: String,
+    password: Secret,
+    role: Option<&'static str>,
+    /// The open edit form, and the values it was opened from: if the user changes, the form is dropped.
+    edit: Option<(Vec<String>, [String; 6])>,
+    /// A change is on its way: no second one until it has been answered.
+    pub busy: bool,
+    /// Users the server refused a change to (no permission): nothing more is offered for them until the next sign-in.
+    refused: HashSet<String>,
+    /// (user id, how the last change ended).
+    notice: Option<(String, Result<String, String>)>,
+}
+
+impl Actions {
+    /// The console closed: drop what was typed. `busy` and `refused` stay.
+    pub fn reset(&mut self) {
+        *self = Actions { busy: self.busy, refused: std::mem::take(&mut self.refused), ..Default::default() };
+    }
+
+    /// No user is open: drop what was typed. The last answer stays.
+    pub fn forget(&mut self) {
+        if !self.for_id.is_empty() {
+            let notice = self.notice.take();
+            self.reset();
+            self.notice = notice;
+        }
+    }
+
+    /// A change was answered.
+    pub fn wrote(&mut self, id: String, r: Result<String, String>) {
+        self.busy = false;
+        self.role = None;
+        if r.is_ok() {
+            self.edit = None;
+        }
+        if r.as_ref().is_err_and(|e| e.starts_with("403")) {
+            self.refused.insert(id.clone());
+        }
+        let r = r.map_err(|e| list::friendly(&e, &format!("You do not have permission to do that. ({})", cl(&json!(e), 200))));
+        self.notice = Some((id, r));
+    }
+}
+
+fn prefill(d: &Detail) -> [String; 6] {
+    std::array::from_fn(|i| cl(&json!(d.stamp[i]), FIELDS[i].2))
+}
+
+/// Only the fields the person changed (what was shown is compared, so a cleaned value left alone is never written back).
+fn changes(d: &Detail, typed: &[String; 6]) -> Vec<(&'static str, String)> {
+    let was = prefill(d);
+    (0..FIELDS.len()).filter(|&i| typed[i].trim() != was[i].trim()).map(|i| (FIELDS[i].0, typed[i].trim().to_string())).collect()
+}
+
+fn role_of(d: &Detail) -> &'static str {
+    ROLES.iter().skip(1).find(|(k, _)| has_role(raw_roles(d), k)).map_or("", |(k, _)| k)
+}
+
+/// The confirmation of a change (FR-020) and the change itself.
+fn ask(server: &str, d: &Detail, act: Act) -> (Confirm, Write) {
+    let user = &d.row.username;
+    let object = if d.row.name.is_empty() { format!("user @{user}") } else { format!("user @{user} ({})", d.row.name) };
+    let new = |verb: &str, effect: &str| Confirm::new(server, verb, &object, effect);
+    let c = match &act {
+        Act::SetActive(true) => new("Activate", "They can sign in again."),
+        Act::SetActive(false) => new("Deactivate", "They are signed out everywhere and cannot sign in until activated. Their messages stay."),
+        Act::ResetEmail => new("Send password reset to", &format!("The server emails a password reset link to {}.", d.stamp[EMAIL])).button("Send email"),
+        Act::SetPassword(_) => new("Set the password of", "Their password is replaced by the one you typed. You must give it to them safely.").button("Set password").typed(&d.stamp[USERNAME]),
+        Act::RemoveMfa => new("Remove multi-factor from", "Multi-factor authentication is switched off for them.").button("Remove").risk("Until they set it up again, the password alone signs in."),
+        Act::VerifyEmail => new("Verify the email of", &format!("{} is marked as verified without any proof from them.", d.stamp[EMAIL])).button("Verify email"),
+        Act::RevokeSessions => new("Revoke all sessions of", "They are signed out on every device and must sign in again.").button("Revoke sessions"),
+        Act::SetRole(r) => {
+            let label = |k: &str| ROLES.iter().find(|x| x.0 == k).map_or("Member", |x| x.1);
+            let c = new("Change the role of", &format!("Their administrator role goes from {} to {}. Other administrator roles they hold are removed.", label(role_of(d)), label(r))).button("Change role");
+            if *r == "system_admin" { c.risk("A system administrator can read and change everything on the server.").typed(&d.stamp[USERNAME]) } else { c }
+        }
+        Act::Patch(list) => {
+            let was = prefill(d);
+            let lines = list.iter().filter_map(|(k, v)| FIELDS.iter().position(|f| f.0 == *k).map(|i| format!("{}: {} → {}", FIELDS[i].1, list::dash(&was[i]), list::dash(v)))).collect();
+            let c = new("Save changes to", "Their profile is changed as listed below.").button("Save changes").details(lines);
+            if list.iter().any(|(k, _)| *k == FIELDS[EMAIL].0) { c.risk("A new email address may need to be verified, and it receives their password resets.") } else { c }
+        }
+    };
+    (c, Write { id: d.row.id.clone(), stamp: d.stamp.clone(), act })
+}
+
+/// The buttons under a user's details. Returns the confirmation to open when one was clicked.
+pub fn section(ui: &mut egui::Ui, st: &mut Actions, access: &Access, me: &str, server: &str, d: &Detail) -> Option<(Confirm, Write)> {
+    let field = egui::Id::unique(PASSWORD_ID);
+    if st.for_id != d.row.id {
+        st.for_id.clone_from(&d.row.id);
+        (st.password, st.role, st.edit) = (Secret::default(), None, None);
+    }
+    ui.add_space(12.0);
+    if let Some((_, r)) = st.notice.as_ref().filter(|n| n.0 == d.row.id) {
+        match r {
+            Ok(m) => ui.colored_label(pal().accent, m),
+            Err(m) => ui.colored_label(pal().danger, m),
+        };
+        ui.add_space(6.0);
+    }
+    if st.busy {
+        ui.label(RichText::new("Working…").color(pal().muted));
+    }
+    let kinds = if st.refused.contains(&d.row.id) { Vec::new() } else { allowed(access, me, d) };
+    if kinds.is_empty() {
+        let why = if d.row.id == me { OWN } else { "No changes can be made to this user with your permissions, or to this kind of account." };
+        ui.label(RichText::new(why).color(pal().muted));
+        return None;
+    }
+    let has = |k: Kind| kinds.contains(&k);
+    let on = !st.busy;
+    let mut act = None;
+    let button = |ui: &mut egui::Ui, label: &str| crate::kit::secondary(ui, label, on);
+    ui.label(RichText::new("Actions").strong());
+    ui.horizontal_wrapped(|ui| {
+        for (kind, label, make) in [
+            (Kind::Activate, "Activate…", (|| Act::SetActive(true)) as fn() -> Act),
+            (Kind::Deactivate, "Deactivate…", || Act::SetActive(false)),
+            (Kind::ResetEmail, "Send password reset email…", || Act::ResetEmail),
+            (Kind::Revoke, "Revoke all sessions…", || Act::RevokeSessions),
+            (Kind::RemoveMfa, "Remove multi-factor…", || Act::RemoveMfa),
+            (Kind::VerifyEmail, "Verify email…", || Act::VerifyEmail),
+        ] {
+            if has(kind) && button(ui, label) {
+                act = Some(make());
+            }
+        }
+    });
+    if has(Kind::Role) {
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            ui.label("Role");
+            let now = role_of(d);
+            let mut pick = st.role.unwrap_or(now);
+            if list::combo(ui, "admin_user_role", &mut pick, &ROLES) {
+                st.role = Some(pick);
+            }
+            if crate::kit::secondary(ui, "Change role…", on && pick != now) {
+                act = Some(Act::SetRole(pick));
+            }
+        });
+    }
+    if has(Kind::SetPassword) {
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            let label = ui.label("Temporary password").id;
+            let out = egui::TextEdit::singleline(&mut st.password.0).id(field).password(true).char_limit(PASSWORD_MAX).desired_width(200.0).show(ui);
+            // egui's undo history would keep what was typed after Back, close or sign-out: it is emptied in every frame instead
+            out.state.clone().clear_undoer();
+            out.response.response.labelled_by(label);
+            let fits = !st.password.0.is_empty() && st.password.0.len() <= PASSWORD_MAX;
+            if crate::kit::secondary(ui, "Set password…", on && fits) {
+                act = Some(Act::SetPassword(std::mem::take(&mut st.password)));
+            }
+        });
+    }
+    if has(Kind::Edit) {
+        ui.add_space(6.0);
+        if st.edit.as_ref().is_some_and(|e| e.0 != d.stamp) {
+            st.edit = None;
+        }
+        if let Some((_, typed)) = &mut st.edit {
+            egui::Grid::new("admin_user_edit").num_columns(2).spacing([16.0, 6.0]).show(ui, |ui| {
+                for (i, (_, label, max)) in FIELDS.iter().enumerate() {
+                    let l = ui.label(*label).id;
+                    ui.add(egui::TextEdit::singleline(&mut typed[i]).char_limit(*max).desired_width(260.0)).labelled_by(l);
+                    ui.end_row();
+                }
+            });
+            let list = changes(d, typed);
+            let mut close = false;
+            ui.horizontal(|ui| {
+                if crate::kit::secondary(ui, "Save changes…", on && !list.is_empty()) {
+                    act = Some(Act::Patch(list));
+                }
+                close = button(ui, "Discard");
+            });
+            if close {
+                st.edit = None;
+            }
+        } else if button(ui, "Edit profile fields…") {
+            st.edit = Some((d.stamp.clone(), prefill(d)));
+        }
+    }
+    let act = act?;
+    st.notice = None;
+    Some(ask(server, d, act))
+}
+
+/// May this confirmed change still be sent? Asked again at the click: permissions may have been re-read while the dialog was open.
+pub fn still_allowed(st: &Actions, access: &Access, me: &str, d: &Detail, w: &Write) -> bool {
+    !st.busy && !st.refused.contains(&w.id) && d.row.id == w.id && d.stamp == w.stamp && allowed(access, me, d).contains(&w.act.kind())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn user(extra: Value) -> Value {
+        let mut v = json!({"id": "u1", "username": "bob", "email": "bob@x.io", "roles": "system_user"});
+        for (k, x) in extra.as_object().unwrap() {
+            v[k] = x.clone();
+        }
+        v
+    }
+
+    fn det(extra: Value) -> Detail {
+        users::detail(&user(extra), Err("x".into())).unwrap()
+    }
+
+    fn admin_access() -> Access {
+        Access::from_roles(&["system_admin".to_string()], &Value::Null)
+    }
+
+    fn manager(perms: &[&str]) -> Access {
+        Access::from_roles(&["system_user_manager".to_string()], &json!([{"permissions": perms}]))
+    }
+
+    const WRITE: &str = "sysconsole_write_user_management_users";
+
+    #[test]
+    fn nothing_without_write_permission_on_myself_on_bots_or_on_admins_above_me() {
+        let admin = admin_access();
+        let d = det(json!({}));
+        assert!(!allowed(&admin, "me", &d).is_empty());
+        assert!(allowed(&admin, "u1", &d).is_empty(), "my own account");
+        assert!(allowed(&admin, "", &d).is_empty(), "who I am is unknown");
+        assert!(allowed(&manager(&["sysconsole_read_user_management_users"]), "me", &d).is_empty(), "read only");
+        assert!(allowed(&Access::default(), "me", &d).is_empty());
+        assert!(allowed(&admin, "me", &det(json!({"is_bot": true}))).is_empty());
+        let boss = det(json!({"roles": "system_user system_admin"}));
+        assert!(allowed(&manager(&[WRITE, "edit_other_users", "manage_roles"]), "me", &boss).is_empty());
+        assert!(allowed(&admin, "me", &boss).contains(&Kind::Deactivate));
+    }
+
+    #[test]
+    fn each_action_needs_its_own_permission_and_state() {
+        use Kind::*;
+        let d = det(json!({"mfa_active": true}));
+        assert_eq!(allowed(&manager(&[WRITE]), "me", &d), [Deactivate, ResetEmail, SetPassword]);
+        assert_eq!(allowed(&manager(&[WRITE, "edit_other_users"]), "me", &d), [Deactivate, ResetEmail, SetPassword, RemoveMfa, Revoke, Edit]);
+        assert!(allowed(&manager(&[WRITE, "manage_roles"]), "me", &d).contains(&Role));
+        assert!(!allowed(&manager(&[WRITE]), "me", &d).contains(&VerifyEmail));
+        assert!(allowed(&admin_access(), "me", &d).contains(&VerifyEmail));
+        assert!(!allowed(&admin_access(), "me", &det(json!({"email_verified": true}))).contains(&VerifyEmail));
+        assert_eq!(allowed(&admin_access(), "me", &det(json!({"delete_at": 5}))), [Activate]);
+        let ldap = allowed(&admin_access(), "me", &det(json!({"auth_service": "ldap"})));
+        assert!(!ldap.contains(&Deactivate) && !ldap.contains(&SetPassword) && !ldap.contains(&ResetEmail));
+        assert!(allowed(&admin_access(), "me", &det(json!({"auth_service": "ldap", "delete_at": 1}))).is_empty());
+        assert!(!allowed(&admin_access(), "me", &det(json!({"roles": "system_guest"}))).contains(&Role));
+    }
+
+    #[test]
+    fn a_changed_user_or_my_own_account_is_never_written() {
+        let d = det(json!({}));
+        let (_, w) = ask("s", &d, Act::SetActive(false));
+        assert_eq!(check("me", &w, &user(json!({}))), Ok(()));
+        assert_eq!(check("u1", &w, &user(json!({}))), Err(OWN));
+        assert_eq!(check("", &w, &user(json!({}))), Err(OWN));
+        for changed in [json!({"roles": "system_user system_admin"}), json!({"email": "new@x.io"}), json!({"delete_at": 9}), json!({"username": "rob"}), json!({"position": "CEO"}), json!({"id": "u2"})] {
+            assert_eq!(check("me", &w, &user(changed.clone())), Err(STALE), "{changed}");
+        }
+        // and at the click: another open user, or a permission taken away meanwhile
+        let st = Actions::default();
+        assert!(still_allowed(&st, &admin_access(), "me", &d, &w));
+        assert!(!still_allowed(&st, &Access::default(), "me", &d, &w));
+        assert!(!still_allowed(&st, &admin_access(), "me", &det(json!({"id": "u2"})), &w));
+        assert!(!still_allowed(&Actions { busy: true, ..Default::default() }, &admin_access(), "me", &d, &w), "one at a time");
+    }
+
+    #[test]
+    fn the_requests_match_the_server() {
+        let fresh = stamp(&user(json!({"roles": "system_user system_post_all system_manager"})));
+        let r = |a: Act| {
+            let (m, p, b) = request("u1", &fresh, &a);
+            format!("{m} {p} {b}")
+        };
+        assert_eq!(r(Act::SetActive(false)), r#"PUT /users/u1/active {"active":false}"#);
+        assert_eq!(r(Act::ResetEmail), r#"POST /users/password/reset/send {"email":"bob@x.io"}"#);
+        assert_eq!(r(Act::SetPassword(Secret("hunter22".into()))), r#"PUT /users/u1/password {"new_password":"hunter22"}"#);
+        assert_eq!(r(Act::RemoveMfa), r#"PUT /users/u1/mfa {"activate":false}"#);
+        assert_eq!(r(Act::VerifyEmail), "POST /users/u1/email/verify/member {}");
+        assert_eq!(r(Act::RevokeSessions), "POST /users/u1/sessions/revoke/all {}");
+        assert_eq!(r(Act::SetRole("system_admin")), r#"PUT /users/u1/roles {"roles":"system_user system_post_all system_admin"}"#);
+        assert_eq!(r(Act::SetRole("")), r#"PUT /users/u1/roles {"roles":"system_user system_post_all"}"#);
+        assert_eq!(r(Act::Patch(vec![("position", "Ops".into())])), r#"PUT /users/u1/patch {"position":"Ops"}"#);
+    }
+
+    #[test]
+    fn only_edited_fields_are_sent_even_when_the_shown_value_was_cleaned() {
+        let d = det(json!({"first_name": "Bo\u{202e}b", "position": "x".repeat(128)}));
+        let mut typed = prefill(&d);
+        assert!(changes(&d, &typed).is_empty());
+        assert_eq!(typed[4].len(), 128, "not cut shorter than the server allows");
+        typed[EMAIL] = " b@y.io ".into();
+        assert_eq!(changes(&d, &typed), [("email", "b@y.io".to_string())]);
+    }
+
+    #[test]
+    fn confirmations_name_the_user_and_ask_for_the_name_on_risky_ones() {
+        let d = det(json!({"first_name": "Bob"}));
+        let (c, _) = ask("chat.example.com", &d, Act::SetActive(false));
+        assert_eq!(c.title(), "Deactivate user @bob (Bob)?");
+        assert!(c.prompt().is_none());
+        for act in [Act::SetPassword(Secret("s3cret-pw".into())), Act::SetRole("system_admin")] {
+            let (c, _) = ask("s", &d, act);
+            assert_eq!(c.prompt().as_deref(), Some("Type bob to confirm"));
+            assert!(!c.ready() && !c.lines().concat().contains("s3cret"), "the password is never shown");
+        }
+        let (c, _) = ask("s", &d, Act::Patch(vec![("email", "new@x.io".into())]));
+        assert!(c.title().starts_with("Save changes to user @bob"));
+        assert_eq!(c.details, ["Email: bob@x.io → new@x.io"]);
+    }
+
+    #[test]
+    fn a_refusal_hides_the_actions_and_reset_keeps_it() {
+        let mut st = Actions { busy: true, ..Default::default() };
+        st.reset();
+        assert!(st.busy, "closing the console does not allow a second write");
+        st.wrote("u1".into(), Err("403 Forbidden: nope".into()));
+        assert!(!st.busy && st.refused.contains("u1"));
+        st.for_id = "u1".into();
+        st.password.0.push_str("abc");
+        st.forget();
+        assert!(st.password.0.is_empty() && st.notice.is_some(), "leaving the user drops the password, not the answer");
+        st.password.0.push_str("abc");
+        st.reset();
+        assert!(st.refused.contains("u1") && st.password.0.is_empty() && st.notice.is_none());
+        let d = det(json!({}));
+        let (_, w) = ask("s", &d, Act::SetActive(false));
+        assert!(!still_allowed(&st, &admin_access(), "me", &d, &w));
+        // only that user: the next one is still offered
+        let other = det(json!({"id": "u2"}));
+        let (_, w) = ask("s", &other, Act::SetActive(false));
+        assert!(still_allowed(&st, &admin_access(), "me", &other, &w));
+    }
+
+    #[test]
+    fn egui_keeps_no_history_of_a_typed_password() {
+        let ctx = egui::Context::default();
+        let mut st = Actions::default();
+        let d = det(json!({}));
+        let id = egui::Id::unique(PASSWORD_ID);
+        let mut time = 0.0;
+        let mut frame = |st: &mut Actions, events: Vec<egui::Event>| {
+            time += 2.0; // long enough for egui to make an undo point
+            ctx.memory_mut(|m| m.request_focus(id));
+            let input = egui::RawInput { events, time: Some(time), ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| drop(section(ui, st, &admin_access(), "me", "s", &d)));
+            out.textures_delta.clear();
+        };
+        frame(&mut st, vec![]);
+        for t in ["sec", "ret"] {
+            frame(&mut st, vec![egui::Event::Text(t.into())]);
+            frame(&mut st, vec![]);
+        }
+        assert_eq!(st.password.0, "secret", "the field was typed into");
+        let state = egui::text_edit::TextEditState::load(&ctx, id).unwrap();
+        let other = (state.cursor.char_range().unwrap_or_default(), String::new());
+        assert!(!state.undoer().has_undo(&other), "nothing to undo back to");
+    }
+
+    #[test]
+    fn the_buttons_draw_and_nothing_is_asked_without_a_click() {
+        let ctx = egui::Context::default();
+        let mut st = Actions::default();
+        for d in [det(json!({"mfa_active": true})), det(json!({"delete_at": 3})), det(json!({"id": "me"}))] {
+            st.edit = Some((d.stamp.clone(), prefill(&d)));
+            for _ in 0..3 {
+                let mut asked = false;
+                let mut out = ctx.run_ui(egui::RawInput::default(), |ui| asked = section(ui, &mut st, &admin_access(), "me", "s", &d).is_some());
+                out.textures_delta.clear();
+                assert!(!asked);
+            }
+        }
+    }
+}

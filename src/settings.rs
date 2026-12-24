@@ -843,7 +843,7 @@ fn advanced_tab(ui: &mut egui::Ui, s: &mut Settings, o: &mut Outcome) {
         s.no_social_previews = !social;
         o.changed = true;
     }
-    o.changed |= ui.checkbox(&mut s.show_admin_preview, "Show the admin console preview (pages are not built yet)").on_hover_text("Adds Admin console… to your account menu if your server account may use it. The pages only say what is planned.").changed();
+    o.changed |= ui.checkbox(&mut s.show_admin_preview, "Show the admin console preview (pages are not built yet)").on_hover_text("Adds Admin console… to your account menu if your server account may use it. Some pages are still placeholders; the Users page can change accounts, after asking.").changed();
     let mut keep = !s.forget_drafts;
     if ui.checkbox(&mut keep, "Keep drafts between runs").on_hover_text("Unsent text is saved in your settings file. Off: it is never written, and what was saved is deleted. It is also not kept when \"Stay signed in\" is off.").changed() {
         s.forget_drafts = !keep;
