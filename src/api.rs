@@ -2690,3 +2690,16 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
+
+#[cfg(test)]
+mod may_have_happened_tests {
+    #[test]
+    fn a_failing_server_or_gateway_leaves_the_outcome_unknown() {
+        let lost: Box<dyn std::error::Error> = Box::new(ureq::Error::ConnectionFailed);
+        assert!(super::may_have_happened(lost.as_ref()));
+        for (said, unknown) in [("500 Internal Server Error: x", true), ("502 Bad Gateway: x", true), ("503 Service Unavailable: x", true), ("504 Gateway Timeout: x", true), ("400 Bad Request: x", false), ("403 Forbidden: x", false), ("501 Not Implemented: x", false)] {
+            let e: Box<dyn std::error::Error> = said.into();
+            assert_eq!(super::may_have_happened(e.as_ref()), unknown, "{said}");
+        }
+    }
+}
