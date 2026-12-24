@@ -120,6 +120,7 @@ impl App {
         let mut found: Vec<(i64, &crate::threads::Row)> = rows
             .iter()
             .filter(|r| !(self.window_focused && self.thread.as_ref().is_some_and(|t| t.root == r.id)))
+            .filter(|r| self.channels.iter().any(|c| c.id == r.channel)) // an archived one can be neither named nor opened
             .filter_map(|r| {
                 let (unread, mentions) = then.before(r)?;
                 let n = notify::missed((r.unread, 0, r.mentions), (unread, mentions), &self.props_of(&r.channel), &self.notif.prefs, self.settings.notify);
