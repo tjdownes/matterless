@@ -56,11 +56,18 @@ impl Pending {
         }
     }
 
-    /// The waiting link, if `ready` and not older than `TTL`; it is forgotten once taken (or once expired).
-    pub fn take(&mut self, ready: bool, now: Instant) -> Option<String> {
-        if self.0.as_ref().is_some_and(|(_, t)| now.saturating_duration_since(*t) > TTL) {
+    /// Forget a link older than `TTL`; true if there was one, so the user can be told.
+    pub fn expired(&mut self, now: Instant) -> bool {
+        let old = self.0.as_ref().is_some_and(|(_, t)| now.saturating_duration_since(*t) > TTL);
+        if old {
             self.0 = None;
         }
+        old
+    }
+
+    /// The waiting link, if `ready` and not older than `TTL`; it is forgotten once taken (or once expired).
+    pub fn take(&mut self, ready: bool, now: Instant) -> Option<String> {
+        self.expired(now);
         if ready { self.0.take().map(|(u, _)| u) } else { None }
     }
 
@@ -127,6 +134,9 @@ mod tests {
         p.push("mattermost://h/t/channels/b", t0);
         assert!(p.take(true, t0 + TTL).is_some()); // exactly at the limit still counts
         p.push("mattermost://h/t/channels/c", t0);
-        assert_eq!(p.take(true, t0 + TTL + Duration::from_secs(1)), None);
+        assert!(!p.expired(t0 + TTL));
+        assert!(p.expired(t0 + TTL + Duration::from_secs(1)));
+        assert!(!p.expired(t0 + TTL + Duration::from_secs(1)), "told once");
+        assert_eq!(p.take(true, t0), None);
     }
 }
