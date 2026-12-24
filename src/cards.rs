@@ -123,12 +123,17 @@ pub fn height_guess(cards: &[Card]) -> f32 {
 }
 
 pub fn draw_post_cards(ui: &mut egui::Ui, p: &Post, v: &PostView) {
-    draw(ui, &p.props.cards, v);
+    // the sender picks the address: a burn-on-read post must not tell it who opened the message, or when
+    draw_all(ui, &p.props.cards, v, !crate::priority::is_burn(p));
 }
 
 pub fn draw(ui: &mut egui::Ui, cards: &[Card], v: &PostView) {
+    draw_all(ui, cards, v, true);
+}
+
+fn draw_all(ui: &mut egui::Ui, cards: &[Card], v: &PostView, pictures: bool) {
     for (i, c) in cards.iter().enumerate() {
-        ui.push_id(("card", i), |ui| card(ui, c, v));
+        ui.push_id(("card", i), |ui| card(ui, c, v, pictures));
     }
 }
 
@@ -138,7 +143,7 @@ fn plain(ui: &mut egui::Ui, text: &str, size: f32, color: Color32) {
     }
 }
 
-fn card(ui: &mut egui::Ui, c: &Card, v: &PostView) {
+fn card(ui: &mut egui::Ui, c: &Card, v: &PostView, pictures: bool) {
     let width = ui.available_width().clamp(48.0, 520.0);
     plain(ui, &c.pretext, 13.5, pal().body);
     let [r, g, b] = c.color.unwrap_or([0x80, 0x80, 0x80]);
@@ -160,7 +165,7 @@ fn card(ui: &mut egui::Ui, c: &Card, v: &PostView) {
             }
             plain(ui, value, 12.5, pal().body);
         }
-        if let Some(u) = c.image.as_deref().filter(|_| !crate::settings::hide_inline_images()) {
+        if let Some(u) = c.image.as_deref().filter(|_| pictures && !crate::settings::hide_inline_images()) {
             embeds::picture(ui, v, u, 0, 0); // its size is not in the card
         }
         plain(ui, &c.footer, 11.0, pal().faint);

@@ -59,7 +59,7 @@ impl App {
         let mut edit_last: Option<(String, String)> = None;
         egui::Panel::bottom("compose").frame(egui::Frame::new().fill(pal().ground).inner_margin(Margin { left: 24, right: 24, top: 0, bottom: 20 })).show(ui, |ui| {
             if !self.status.is_empty() {
-                ui.colored_label(crate::forward::status_color(&self.status), &self.status);
+                ui.colored_label(crate::forward::status_color(&self.status, &self.ok_status), &self.status);
             }
             if let Some((_, id)) = self.unburned.clone().filter(|(c, _)| self.current.as_deref() == Some(c.as_str())) {
                 ui.horizontal(|ui| {

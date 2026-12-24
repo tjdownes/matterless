@@ -12,7 +12,10 @@ impl App {
             && let Some(warn) = priority::unapplied(&o, &p)
         {
             self.status = warn;
-            self.unburned = (o.burn && !p.id.is_empty()).then(|| (p.channel_id.clone(), p.id.clone())); // a plain post that was meant to burn: offer to take it back
+            // a plain post that was meant to burn: offer to take it back (another warning must not clear an earlier offer)
+            if o.burn && !priority::is_burn(&p) && !p.id.is_empty() {
+                self.unburned = Some((p.channel_id.clone(), p.id.clone()));
+            }
         }
         self.on_posted(p, None);
     }

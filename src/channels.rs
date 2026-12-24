@@ -571,7 +571,7 @@ impl App {
                     }
                     d.arch_asked.clear(); // an answer still on its way may list the channel: ask again
                 }
-                self.status = format!("Restored # {name}. It is back in the sidebar if you are a member.");
+                self.notice(format!("Restored # {name}. It is back in the sidebar if you are a member."));
                 if self.team_id() == Some(team.as_str()) {
                     self.chan_owed = true;
                 }

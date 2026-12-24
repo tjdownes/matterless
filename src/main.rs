@@ -399,6 +399,8 @@ struct App {
     asked: HashSet<String>,
     draft: String,
     status: String,
+    /// The last status line that reports a success (`notice`), so it is not drawn as an error.
+    ok_status: String,
     switcher: Option<Switcher>,
     /// "Filter by unread" (Cmd+Shift+U): the sidebar lists only unread channels and the open one. This session only, like the web app.
     unread_only: bool,
@@ -941,6 +943,7 @@ impl App {
             sched: Default::default(),
             history: Default::default(),
             unburned: None,
+            ok_status: String::new(),
             burn_files: Default::default(),
             picker: None,
             search: None,
@@ -1247,9 +1250,15 @@ impl App {
         }
     }
 
+    /// Say that something worked.
+    pub(crate) fn notice(&mut self, text: impl Into<String>) {
+        self.ok_status = text.into();
+        self.status.clone_from(&self.ok_status);
+    }
+
     /// Whether a modal window is open: keys and clicks belong to it, not to the message boxes and lists behind it.
     pub(crate) fn any_modal(&self) -> bool {
-        self.pickers > 0 || self.link_ask.is_some() || self.switcher.is_some() || self.viewer.is_some() || self.confirm_post.is_some() || self.post_dlg.is_some() || self.history.open.is_some() || self.picker.is_some() || self.search.is_some() || self.chan_modal() || self.team_modal() || self.player.is_some() || self.yt.is_some() || self.pins_modal() || self.files_modal() || self.threads_modal() || self.profile_modal() || self.notif_modal() || self.settings_modal() || self.admin_modal()
+        self.other_windows() || self.yt.is_some()
     }
 
     fn my_id(&self) -> &str {
@@ -1426,7 +1435,7 @@ impl App {
 
     /// Any window or picker over the message list (not the YouTube player window itself).
     fn other_windows(&self) -> bool {
-        self.pickers > 0 || self.link_ask.is_some() || self.switcher.is_some() || self.viewer.is_some() || self.confirm_post.is_some() || self.post_dlg.is_some() || self.history.open.is_some() || self.picker.is_some() || self.search.is_some() || self.chan_modal() || self.player.is_some() || self.pins_modal() || self.files_modal() || self.threads_modal() || self.profile_modal() || self.notif_modal() || self.settings_modal() || self.admin_modal()
+        self.pickers > 0 || self.link_ask.is_some() || self.switcher.is_some() || self.viewer.is_some() || self.confirm_post.is_some() || self.post_dlg.is_some() || self.history.open.is_some() || self.picker.is_some() || self.search.is_some() || self.chan_modal() || self.team_modal() || self.player.is_some() || self.pins_modal() || self.files_modal() || self.threads_modal() || self.profile_modal() || self.notif_modal() || self.settings_modal() || self.admin_modal()
     }
 
     /// Clicks on YouTube cards: play in place in the list, open the player window ("Larger", or a card outside the main list), stop.
@@ -3286,6 +3295,12 @@ mod tests {
         app.drain();
         assert!(app.status.contains("did not apply burn-on-read"));
         assert_eq!(app.unburned.as_ref().map(|(c, i)| (c.as_str(), i.as_str())), Some(("c-engineering", "n1")));
+        // a later warning that is not about burning keeps the offer
+        let urgent = priority::SendOpts { channel: "c-engineering".into(), prio: priority::Prio { level: priority::Level::Urgent, ..Default::default() }, ..Default::default() };
+        app.send.in_flight.insert(9, urgent);
+        app.events.send(Evt::Posted(serde_json::from_value(serde_json::json!({"id": "n3", "user_id": "u-tj", "channel_id": "c-engineering", "message": "x"})).unwrap(), 9));
+        app.drain();
+        assert!(app.status.contains("urgent") && app.unburned.as_ref().is_some_and(|(_, i)| i == "n1"));
         // an honoured send says nothing
         app.status.clear();
         app.unburned = None;
