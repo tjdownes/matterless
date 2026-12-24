@@ -67,6 +67,7 @@ impl App {
                 Evt::History { seq, result } => self.on_history(seq, result),
                 Evt::AdminUsers { epoch, seq, result } => self.on_admin_users(epoch, seq, result),
                 Evt::AdminStats { epoch, seq, result } => self.on_admin_stats(epoch, seq, result),
+                Evt::AdminUserWrote { epoch, id, result, detail } => self.on_admin_user_wrote(epoch, id, result, detail),
                 Evt::AdminTeams { epoch, seq, result } => self.on_admin_teams(epoch, seq, result),
                 Evt::AdminChannels { epoch, seq, result } => self.on_admin_channels(epoch, seq, result),
                 Evt::Teams(t) => self.on_teams(t),

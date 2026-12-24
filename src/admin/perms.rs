@@ -16,13 +16,14 @@ const PERMS_MAX: usize = 1000;
 pub struct Access {
     /// The system administrator: every page, read and write.
     all: bool,
-    /// Only `sysconsole_*` names, the two channel-creation names and `manage_team` are kept; nothing else is needed here.
+    /// Only `sysconsole_*` names and those in `CREATE` and `OTHER` are kept; nothing else is needed here.
     perms: HashSet<String>,
     /// The roles asked about included my team roles (otherwise a missing channel permission proves nothing).
     team_roles: bool,
 }
 
 const CREATE: [&str; 2] = ["create_public_channel", "create_private_channel"];
+const OTHER: [&str; 3] = ["manage_team", "edit_other_users", "manage_roles"];
 
 fn clean_name(s: &str) -> bool {
     !s.is_empty() && s.len() <= 100 && s.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
@@ -42,12 +43,22 @@ impl Access {
                 if a.perms.len() >= PERMS_MAX {
                     break;
                 }
-                if let Some(p) = p.as_str().filter(|p| (p.starts_with("sysconsole_") || CREATE.contains(p) || *p == "manage_team") && clean_name(p)) {
+                if let Some(p) = p.as_str().filter(|p| (p.starts_with("sysconsole_") || CREATE.contains(p) || OTHER.contains(p)) && clean_name(p)) {
                     a.perms.insert(p.to_string());
                 }
             }
         }
         a
+    }
+
+    /// I am a system administrator.
+    pub fn is_admin(&self) -> bool {
+        self.all
+    }
+
+    /// I hold this permission (one of `OTHER`).
+    pub fn may(&self, permission: &str) -> bool {
+        self.all || self.perms.contains(permission)
     }
 
     /// The answer covered my team roles too.

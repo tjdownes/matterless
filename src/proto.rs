@@ -101,6 +101,8 @@ pub(crate) enum Cmd {
     History { seq: u64, post: String },
     /// A read of the Admin console's Users page (sign-in number, request number, what to read).
     AdminUsers { epoch: u64, seq: u64, req: admin::UsersReq },
+    /// A confirmed change to a user (sign-in number, the change).
+    AdminUserWrite { epoch: u64, write: Box<admin::Write> },
     /// A read of the Admin console's Edition or Statistics pages (the same numbers).
     AdminStats { epoch: u64, seq: u64, req: admin::StatsReq },
     /// A read of the Admin console's Teams page (the same numbers).
@@ -282,6 +284,8 @@ pub(crate) enum Evt {
     History { seq: u64, result: Result<Vec<history::Version>, String> },
     AdminUsers { epoch: u64, seq: u64, result: Result<admin::UsersAns, String> },
     AdminStats { epoch: u64, seq: u64, result: Result<admin::StatsAns, String> },
+    /// A change to user `id` ended; `detail` is the user read afterwards.
+    AdminUserWrote { epoch: u64, id: String, result: Result<String, String>, detail: Option<Box<admin::UserDetail>> },
     AdminTeams { epoch: u64, seq: u64, result: Result<admin::TeamsAns, String> },
     AdminChannels { epoch: u64, seq: u64, result: Result<admin::ChannelsAns, String> },
     Teams(Vec<Team>),
