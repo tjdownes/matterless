@@ -34,7 +34,10 @@ impl App {
                 Evt::Animation(id, anim) => self.on_animation(id, anim),
                 Evt::Picture(key, picture) => self.on_picture(key, picture),
                 Evt::VideoBytes(id, bytes) => self.on_video_bytes(id, bytes),
-                Evt::CustomEmoji(r) if self.logged_in => self.custom.set_list(r),
+                Evt::CustomEmoji(r) if self.logged_in => {
+                    self.custom.set_list(r);
+                    self.prepared.borrow_mut().clear(); // which `:name:`s are pictures has changed
+                }
                 Evt::CustomEmoji(_) => {}
                 Evt::VideoLength(id, ms) => { self.video_len.insert(id, ms); }
                 Evt::PostEdited(p) => self.on_edited(p),
@@ -69,12 +72,15 @@ impl App {
                 Evt::History { seq, result } => self.on_history(seq, result),
                 Evt::AdminUsers { epoch, seq, result } => self.on_admin_users(epoch, seq, result),
                 Evt::AdminStats { epoch, seq, result } => self.on_admin_stats(epoch, seq, result),
+                Evt::AdminReports { epoch, seq, result } => self.on_admin_reports(epoch, seq, result),
+                Evt::AdminSchemes { epoch, seq, result } => self.on_admin_schemes(epoch, seq, result),
                 Evt::AdminUserWrote { epoch, id, result, detail } => self.on_admin_user_wrote(epoch, id, result, detail),
                 Evt::AdminTeams { epoch, seq, result } => self.on_admin_teams(epoch, seq, result),
                 Evt::AdminChannels { epoch, seq, result } => self.on_admin_channels(epoch, seq, result),
                 Evt::AdminMembers { epoch, seq, result } => self.on_admin_members(epoch, seq, result),
                 Evt::AdminSpaceWrote { epoch, space, id, result, fresh } => self.on_admin_space_wrote(epoch, space, id, result, fresh),
                 Evt::AdminHooks { epoch, seq, result } => self.on_admin_hooks(epoch, seq, result),
+                Evt::AdminAccounts { epoch, seq, result } => self.on_admin_accounts(epoch, seq, result),
                 Evt::Teams(t) => self.on_teams(t),
                 Evt::Channels(team, c) if self.team_id() == Some(team.as_str()) => self.on_channels(c),
                 Evt::CommandList(team, list) => self.on_command_list(team, list),

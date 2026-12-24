@@ -50,14 +50,14 @@ pub struct Account {
     max_days: u32,
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Sess {
-    id: String,
-    label: String,
-    created: i64,
-    active: i64,
+    pub(crate) id: String,
+    pub(crate) label: String,
+    pub(crate) created: i64,
+    pub(crate) active: i64,
     /// An access token's session: signing it out does not stop the token.
-    token: bool,
+    pub(crate) token: bool,
 }
 
 #[derive(Debug, PartialEq)]
@@ -220,7 +220,7 @@ fn list_of(v: &Value) -> impl Iterator<Item = (&Value, String)> {
 }
 
 /// Newest activity first. The session token the server sends is blank and is not read.
-fn sessions(v: &Value) -> Vec<Sess> {
+pub(crate) fn sessions(v: &Value) -> Vec<Sess> {
     let mut list: Vec<Sess> = list_of(v)
         .map(|(x, id)| {
             let p = |k: &str| clean_to(x["props"][k].as_str().unwrap_or(""), 60);

@@ -33,6 +33,7 @@ impl App {
         let mut chosen: Option<Pick> = None;
         let tone = self.settings.skin_tone;
         let mut new_tone = None;
+        let mut manage = false;
         if needs_focus && self.custom.retry() {
             self.cmd(Cmd::CustomEmoji); // the list failed earlier: try again now that someone looks at it
         }
@@ -194,6 +195,12 @@ impl App {
                             new_tone = Some(t);
                         }
                     }
+                    if matches!(post, PickFor::Status) {
+                        return; // never a second window over the status dialog
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        manage = ui.add(egui::Button::new(RichText::new("Custom emoji…").size(12.0).color(pal().accent)).frame(false)).clicked();
+                    });
                 });
             });
         });
@@ -202,6 +209,9 @@ impl App {
             self.settings.skin_tone = t;
             self.write_prefs(serverprefs::diff(&old, &self.settings));
             self.save_settings();
+        }
+        if manage {
+            return self.open_emoji_manage(); // the picker closes
         }
         match chosen {
             Some(Pick::Name(name)) => match post {

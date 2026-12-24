@@ -566,8 +566,17 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
         Cmd::AdminHooks { epoch, seq, req } => {
             bg(c, out, fail!(; |e| Evt::AdminHooks { epoch, seq, result: Err(e) }), move |c, out| out.send(Evt::AdminHooks { epoch, seq, result: admin::fetch_hooks(c, req) }));
         }
+        Cmd::AdminAccounts { epoch, seq, req } => {
+            bg(c, out, fail!(; |e| Evt::AdminAccounts { epoch, seq, result: Err(e) }), move |c, out| out.send(Evt::AdminAccounts { epoch, seq, result: admin::fetch_accounts(c, req) }));
+        }
         Cmd::AdminStats { epoch, seq, req } => {
             bg(c, out, fail!(; |e| Evt::AdminStats { epoch, seq, result: Err(e) }), move |c, out| out.send(Evt::AdminStats { epoch, seq, result: admin::fetch_stats(c, req) }));
+        }
+        Cmd::AdminReports { epoch, seq, req } => {
+            bg(c, out, fail!(; |e| Evt::AdminReports { epoch, seq, result: Err(e) }), move |c, out| out.send(Evt::AdminReports { epoch, seq, result: admin::fetch_reports(c, req, &|| out.closed()) }));
+        }
+        Cmd::AdminSchemes { epoch, seq, req } => {
+            bg(c, out, fail!(; |e| Evt::AdminSchemes { epoch, seq, result: Err(e) }), move |c, out| out.send(Evt::AdminSchemes { epoch, seq, result: admin::fetch_schemes(c, req) }));
         }
         Cmd::AdminTeams { epoch, seq, req } => {
             bg(c, out, fail!(; |e| Evt::AdminTeams { epoch, seq, result: Err(e) }), move |c, out| out.send(Evt::AdminTeams { epoch, seq, result: admin::fetch_teams(c, req) }));
@@ -864,6 +873,22 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
         }
         Cmd::PatchMe(body) => {
             bg(c, out, fail!(; |e| Evt::MyProfile(Err(e))), move |c, out| out.send(Evt::MyProfile(c.patch_me(body).map_err(|e| e.to_string()))));
+        }
+        Cmd::EmojiAdd { me, name, path } => {
+            bg(c, out, fail!(; |e| Evt::EmojiAdded(Err((e, false)))), move |c, out| {
+                let done = crate::emoji_admin::read_image(&path).map_err(|e| (e, false)).and_then(|(bytes, ext)| c.create_emoji(&me, &name, ext, &bytes).map_err(|e| (e.to_string(), crate::api::may_have_happened(e.as_ref()))));
+                out.send(Evt::EmojiAdded(done));
+            });
+        }
+        Cmd::EmojiDelete(id) => {
+            let failed = id.clone();
+            bg(c, out, fail!(; |e| Evt::EmojiDeleted(failed.clone(), Err((e, false)))), move |c, out| {
+                let done = match c.delete_emoji(&id) {
+                    Err(e) if e.to_string().starts_with("404") => Ok(()), // someone else deleted it: the row goes
+                    r => r.map_err(|e| (e.to_string(), crate::api::may_have_happened(e.as_ref()))),
+                };
+                out.send(Evt::EmojiDeleted(id, done));
+            });
         }
         Cmd::SetPicture(me, path) => {
             bg(c, out, fail!(; |e| Evt::PictureSet(Err(e))), move |c, out| {

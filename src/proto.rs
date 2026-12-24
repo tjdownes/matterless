@@ -105,6 +105,10 @@ pub(crate) enum Cmd {
     AdminUserWrite { epoch: u64, write: Box<admin::Write> },
     /// A read of the Admin console's Edition or Statistics pages (the same numbers).
     AdminStats { epoch: u64, seq: u64, req: admin::StatsReq },
+    /// The Server Logs page, its downloads and the user report export (the same numbers).
+    AdminReports { epoch: u64, seq: u64, req: admin::ReportsReq },
+    /// A read of the Permissions page (the same numbers).
+    AdminSchemes { epoch: u64, seq: u64, req: admin::SchemesReq },
     /// A read of the Admin console's Teams page (the same numbers).
     AdminTeams { epoch: u64, seq: u64, req: admin::TeamsReq },
     /// A read of the Admin console's Channels page (the same numbers).
@@ -114,6 +118,8 @@ pub(crate) enum Cmd {
     AdminSpaceWrite { epoch: u64, write: Box<admin::SpaceWrite> },
     /// A read or a confirmed change of the Admin console's webhook and slash command pages.
     AdminHooks { epoch: u64, seq: u64, req: admin::HooksReq },
+    /// A read or a confirmed change of bot accounts, or of a new user or everyone's sessions.
+    AdminAccounts { epoch: u64, seq: u64, req: admin::AccountsReq },
     /// Favorite or unfavorite a channel (my id, channel id, on).
     Favorite { me: String, id: String, on: bool },
     /// Mute or unmute a channel (channel id, on).
@@ -190,6 +196,9 @@ pub(crate) enum Cmd {
     Command { team: String, channel: String, root: String, command: String },
     /// Read the server's custom emoji list (once per session; again when the picker finds it failed).
     CustomEmoji,
+    /// Upload a custom emoji (`emoji_admin.rs`).
+    EmojiAdd { me: String, name: String, path: std::path::PathBuf },
+    EmojiDelete(String),
     /// Download a file (into `dir`, else Downloads) under a safe name; `open` says the caller opens it afterwards.
     SaveFile { id: String, name: String, dir: Option<std::path::PathBuf>, open: bool, life: u64 },
     /// One page of the files of a channel.
@@ -293,6 +302,8 @@ pub(crate) enum Evt {
     History { seq: u64, result: Result<Vec<history::Version>, String> },
     AdminUsers { epoch: u64, seq: u64, result: Result<admin::UsersAns, String> },
     AdminStats { epoch: u64, seq: u64, result: Result<admin::StatsAns, String> },
+    AdminReports { epoch: u64, seq: u64, result: Result<admin::ReportsAns, String> },
+    AdminSchemes { epoch: u64, seq: u64, result: Result<admin::SchemesAns, String> },
     /// A change to user `id` ended; `detail` is the user read afterwards.
     AdminUserWrote { epoch: u64, id: String, result: Result<String, String>, detail: Option<Box<admin::UserDetail>> },
     AdminTeams { epoch: u64, seq: u64, result: Result<admin::TeamsAns, String> },
@@ -300,6 +311,7 @@ pub(crate) enum Evt {
     AdminMembers { epoch: u64, seq: u64, result: Result<admin::MembersAns, String> },
     AdminSpaceWrote { epoch: u64, space: admin::Space, id: String, result: Result<String, String>, fresh: Option<admin::SpaceFresh> },
     AdminHooks { epoch: u64, seq: u64, result: Result<admin::HooksAns, String> },
+    AdminAccounts { epoch: u64, seq: u64, result: Result<admin::AccountsAns, String> },
     Teams(Vec<Team>),
     TeamUnread(HashMap<String, (i64, i64)>),
     TeamsNow(Vec<Team>, Option<String>),
@@ -384,6 +396,9 @@ pub(crate) enum Evt {
     /// My own profile save ended (the updated user or the server's reason).
     MyProfile(Result<Me, String>),
     PictureSet(Result<(), String>),
+    /// The new emoji as the server answered it, or why not (and whether it may have been added all the same).
+    EmojiAdded(Result<serde_json::Value, (String, bool)>),
+    EmojiDeleted(String, Result<(), (String, bool)>),
     CommandList(String, Vec<commands::Command>),
     /// A page of followed threads for the request with this number (or the server's reason).
     ThreadsList { team: String, seq: u64, before: String, result: Result<threads::Page, String> },
