@@ -22,6 +22,7 @@ impl App {
                 Evt::Attempt(_) => {} // recorded by `gate.admit`
                 Evt::Stored(r) => self.on_stored(r),
                 Evt::Update { manual, result } => self.on_update(manual, result),
+                Evt::UpdateStaged(job, result) => self.on_update_staged(job, result),
                 Evt::ResumeFailed { url, error, expired, pat, unreachable } => self.on_resume_failed(url, error, expired, pat, unreachable),
                 Evt::SendFailed { channel, root, msg, error, send_id } => self.on_send_failed(channel, root, msg, error, send_id),
                 Evt::Resync => self.on_resync(),
@@ -73,6 +74,7 @@ impl App {
                 Evt::AdminChannels { epoch, seq, result } => self.on_admin_channels(epoch, seq, result),
                 Evt::AdminMembers { epoch, seq, result } => self.on_admin_members(epoch, seq, result),
                 Evt::AdminSpaceWrote { epoch, space, id, result, fresh } => self.on_admin_space_wrote(epoch, space, id, result, fresh),
+                Evt::AdminHooks { epoch, seq, result } => self.on_admin_hooks(epoch, seq, result),
                 Evt::Teams(t) => self.on_teams(t),
                 Evt::Channels(team, c) if self.team_id() == Some(team.as_str()) => self.on_channels(c),
                 Evt::CommandList(team, list) => self.on_command_list(team, list),

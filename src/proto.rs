@@ -112,6 +112,8 @@ pub(crate) enum Cmd {
     AdminMembers { epoch: u64, seq: u64, req: admin::MembersReq },
     /// A confirmed change to a team or channel.
     AdminSpaceWrite { epoch: u64, write: Box<admin::SpaceWrite> },
+    /// A read or a confirmed change of the Admin console's webhook and slash command pages.
+    AdminHooks { epoch: u64, seq: u64, req: admin::HooksReq },
     /// Favorite or unfavorite a channel (my id, channel id, on).
     Favorite { me: String, id: String, on: bool },
     /// Mute or unmute a channel (channel id, on).
@@ -146,6 +148,8 @@ pub(crate) enum Cmd {
     DmOpen { ids: Vec<String>, seq: u64 },
     /// A person's full profile for the card.
     Profile(String),
+    /// The Security window asks or changes something (its opening number, what).
+    Security(u64, crate::security::Req),
     /// Upload this file as my profile picture (my id, file).
     SetPicture(String, std::path::PathBuf),
     /// When this person was last active (for the profile card).
@@ -198,6 +202,8 @@ pub(crate) enum Cmd {
 pub(crate) enum Evt {
     /// The update check ended (spec 072): `manual` when the user asked from About. `Ok(None)`: this version is the newest. Needs no sign-in.
     Update { manual: bool, result: Result<Option<update_core::Offer>, String> },
+    /// The download and checks of an update ended; the flag says which request (a cancelled one's answer is dropped).
+    UpdateStaged(std::sync::Arc<std::sync::atomic::AtomicBool>, Result<Box<crate::update_install::Staged>, String>),
     Session { server: String, token: String },
     /// What the keychain (or the development session file) holds for the saved server: read off the UI thread at start-up.
     Stored(Result<Option<(String, bool)>, String>),
@@ -293,6 +299,7 @@ pub(crate) enum Evt {
     AdminChannels { epoch: u64, seq: u64, result: Result<admin::ChannelsAns, String> },
     AdminMembers { epoch: u64, seq: u64, result: Result<admin::MembersAns, String> },
     AdminSpaceWrote { epoch: u64, space: admin::Space, id: String, result: Result<String, String>, fresh: Option<admin::SpaceFresh> },
+    AdminHooks { epoch: u64, seq: u64, result: Result<admin::HooksAns, String> },
     Teams(Vec<Team>),
     TeamUnread(HashMap<String, (i64, i64)>),
     TeamsNow(Vec<Team>, Option<String>),
@@ -373,6 +380,7 @@ pub(crate) enum Evt {
     Profile { id: String, result: Result<Me, String> },
     ProfileDmFailed { id: String, error: String },
     ProfileSeen { id: String, at: i64 },
+    Security(u64, crate::security::Reply),
     /// My own profile save ended (the updated user or the server's reason).
     MyProfile(Result<Me, String>),
     PictureSet(Result<(), String>),

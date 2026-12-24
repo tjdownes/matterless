@@ -30,11 +30,11 @@ Companion to `spec.md`. Rule from the owner: **parity except plugins and enterpr
 | Set own status (online/away/DND/offline) | partial | `PUT /users/{u}/status` | | DND with expiry is done (051); picker for online/away/offline is mtl-bvu |
 | Custom status (emoji, text, expiry) | have | `PUT /users/me/status/custom`, `DELETE` | | 051 |
 | Profile popover, own profile (name, picture, position) | partial | `GET /users/{id}`, `PUT /users/{id}/patch`, `POST /users/{id}/image` | | 034; mtl-d0x open |
-| Profile > Security: change password | missing | `PUT /users/{id}/password` | | new bead mtl-9t9 |
-| Profile > Security: MFA setup/remove | missing | `POST /users/{id}/mfa/generate`, `POST /users/{id}/mfa` | | new bead mtl-9t9 |
-| Profile > Security: sessions list/revoke | missing | `GET /users/{id}/sessions`, `POST /users/{id}/sessions/revoke` | | new bead mtl-9t9 |
-| Profile > Security: personal access tokens (create/list/revoke/disable) | missing | `POST /users/{id}/tokens`, `GET /users/{id}/tokens`, `POST /users/tokens/revoke|disable|enable` | create_user_access_token | new bead mtl-9t9; tokens shown once, never stored |
-| Change email | missing | `PUT /users/{id}/patch` | | new bead mtl-9t9 (needs password) |
+| Profile > Security: change password | have | `PUT /users/me/password` |  | mtl-9t9 |
+| Profile > Security: MFA setup/remove | have | `POST /users/me/mfa/generate`, `PUT /users/me/mfa` |  | mtl-9t9 |
+| Profile > Security: sessions list/revoke | have | `GET /users/me/sessions`, `POST /users/me/sessions/revoke` |  | mtl-9t9 |
+| Profile > Security: personal access tokens (create/list/revoke/disable) | have | `GET`/`POST /users/me/tokens`, `POST /users/tokens/revoke\|disable\|enable` | create_user_access_token | mtl-9t9 |
+| Change email | have | `PUT /users/me/patch` (with password) | | mtl-9t9 |
 | Notification settings (global + per channel) | have | `PUT /users/{id}/patch` (notify_props), `PUT /channels/{c}/members/{u}/notify_props` | | 044 |
 | Display settings (theme, clock, timezone, density) | have | `PUT /users/me/preferences` | | mtl-8fg; mtl-3ad open |
 | Sidebar categories, favorites, mute, reorder | partial | `/users/{u}/teams/{t}/channels/categories` | | 050; drag-and-drop mtl-8b1 |
@@ -63,9 +63,9 @@ Companion to `spec.md`. Rule from the owner: **parity except plugins and enterpr
 | Team menu: Manage members (roles, remove) | missing | `GET /teams/{t}/members`, `PUT /teams/{t}/members/{u}/schemeRoles`, `DELETE /teams/{t}/members/{u}` | manage_team_roles, remove_user_from_team | new bead mtl-wbm |
 | Team menu: Leave team, create team, join with invite link | partial | `DELETE /teams/{t}/members/{u}`, `POST /teams`, `POST /teams/members/invite` | | 053 have leave and join list; mtl-bil (create, invite link) |
 | Teams rail, badges, order | partial | `/users/me/teams/unread` | | 053; mtl-49k, mtl-emr verify by eye |
-| Integrations: incoming webhooks | missing | `GET/POST /hooks/incoming`, `PUT/DELETE /hooks/incoming/{id}` | manage_incoming_webhooks (+ _others) | Phase 3 |
-| Integrations: outgoing webhooks | missing | `/hooks/outgoing`, `POST /hooks/outgoing/{id}/regenerate_token` | manage_outgoing_webhooks | Phase 3 (form fields seen: Title, Description, Content Type, Channel, Trigger Words, Trigger When, Callback URLs) |
-| Integrations: slash commands (create, edit, regenerate token, delete) | missing | `GET /commands?team_id=&custom_only=true`, `POST/PUT/DELETE /commands`, `PUT /commands/{id}/regenerate` | manage_slash_commands | Phase 3. The web list shows each command's token in clear: we must not |
+| Integrations: incoming webhooks | have (mtl-b37.16) | `GET/POST /hooks/incoming`, `GET/PUT/DELETE /hooks/incoming/{id}` | manage_own_incoming_webhooks (+ manage_others_) | No regenerate: the URL is the hook's id |
+| Integrations: outgoing webhooks | have (mtl-b37.16) | `GET/POST /hooks/outgoing`, `GET/PUT/DELETE /hooks/outgoing/{id}`, `POST /hooks/outgoing/{id}/regen_token` | manage_own_outgoing_webhooks (+ manage_others_) | |
+| Integrations: slash commands (create, edit, regenerate token, delete) | have (mtl-b37.17) | `GET /commands?team_id=&custom_only=true`, `POST /commands`, `GET/PUT/DELETE /commands/{id}`, `PUT /commands/{id}/regen_token` | manage_own_slash_commands (+ manage_others_) | Tokens masked |
 | Integrations: OAuth 2.0 apps | missing | `/oauth/apps` | manage_oauth | Phase 3 |
 | Integrations: Bot accounts (create, edit, disable, token) | missing | `/bots`, `POST /bots/{id}/disable`, `POST /users/{bot}/tokens` | create_bot, manage_bots / manage_others_bots | Phase 3 |
 | Custom emoji: upload, delete (non-admin) | missing | `POST /emoji` multipart, `DELETE /emoji/{id}` | create_emoji, delete_emoji (+ _others) | Phase 3 |

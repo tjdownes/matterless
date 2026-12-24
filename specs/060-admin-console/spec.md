@@ -2,7 +2,7 @@
 
 **Feature Branch**: `docs/admin-plan` (planning only), then `feat/admin-*` per bead
 **Epic bead**: `mtl-b37` (children `mtl-b37.1` to `mtl-b37.24`); non-admin gaps are separate beads (listed at the end)
-**Status**: Plan. The console shell (mtl-b37.1: window, left menu, permission gating, confirm dialog) is built; the Edition, Statistics, Users, Teams and Channels pages are built; the user actions (mtl-b37.5) and the team and channel actions (mtl-b37.6, .7) change the server. Companion: `parity-matrix.md` (every feature found, with endpoints).
+**Status**: Plan. The console shell (mtl-b37.1: window, left menu, permission gating, confirm dialog) is built; the Edition, Statistics, Users, Teams, Channels, webhook and slash command pages are built; the user actions (mtl-b37.5), the team and channel actions (mtl-b37.6, .7) and the webhook and command changes (mtl-b37.16, .17) change the server. Companion: `parity-matrix.md` (every feature found, with endpoints).
 
 ## Background
 
@@ -129,8 +129,8 @@ Order is enforced with `bd dep`. Each bead is sized for one subagent session.
 | 2 | mtl-b37.13 (B4) | Authentication pages (non-enterprise) | B1 |
 | 2 | mtl-b37.14 (B5) | Permission scheme editor, channel moderation edit | A7 |
 | 2 | mtl-b37.15 (B6) | Create user, Experimental Features, Developer allowlist | A4 |
-| 3 | mtl-b37.16 (C1) | Incoming and outgoing webhooks | A1 |
-| 3 | mtl-b37.17 (C2) | Slash commands management | A1 |
+| 3 | mtl-b37.16 (C1) | Incoming and outgoing webhooks (built: per team list, create, edit, delete; outgoing token regenerate; an incoming webhook has no token to regenerate. Secrets are masked in the open item with Show and Copy, and can be shown again, since the server gives them again: looser than FR-025. TO CHECK on a real server: all of it) | A1 |
+| 3 | mtl-b37.17 (C2) | Slash commands management (built, as C1; TO CHECK on a real server: all of it) | A1 |
 | 3 | mtl-b37.18 (C3) | OAuth apps and Integration Management settings | A1, B1 |
 | 3 | mtl-b37.19 (C4) | Bot accounts and bot/GIF/CORS/Embedding settings | A1, B1 |
 | 3 | mtl-b37.20 (C5) | Custom emoji management | A1 |

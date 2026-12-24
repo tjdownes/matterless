@@ -161,10 +161,13 @@ pub(super) fn list<Q: Paged, R: Item, D>(
 ) -> Option<(u64, Ask<Q>)> {
     let mut ask = !st.started;
     ui.horizontal(|ui| {
-        let r = ui.add(egui::TextEdit::singleline(&mut st.term_edit).hint_text(t.hint).char_limit(TERM_MAX).desired_width(220.0));
-        if (r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))) || ui.button("Search").clicked() {
-            let (term, page) = st.q.parts();
-            (*term, *page, ask) = (st.term_edit.trim().to_string(), 0, true);
+        if !t.hint.is_empty() {
+            // an empty hint: the server has no search for this list
+            let r = ui.add(egui::TextEdit::singleline(&mut st.term_edit).hint_text(t.hint).char_limit(TERM_MAX).desired_width(220.0));
+            if (r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))) || ui.button("Search").clicked() {
+                let (term, page) = st.q.parts();
+                (*term, *page, ask) = (st.term_edit.trim().to_string(), 0, true);
+            }
         }
         if filters(ui, &mut st.q) {
             (*st.q.parts().1, ask) = (0, true);

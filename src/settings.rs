@@ -664,6 +664,8 @@ pub struct Account<'a> {
 pub struct Outcome {
     pub changed: bool,
     pub close: bool,
+    /// "Open security settings" was clicked.
+    pub security: bool,
     /// A change to my account's notification settings: (key, value) for `serverprefs::notify_body`.
     pub notify: Option<(&'static str, String)>,
     /// The size of the content, for the test that it never changes.
@@ -867,12 +869,14 @@ fn advanced_tab(ui: &mut egui::Ui, s: &mut Settings, o: &mut Outcome) {
     na(ui, "Hardware acceleration", "the app always draws with the graphics card.");
 }
 
-fn security_tab(ui: &mut egui::Ui) {
-    ui.label("This app never asks for or stores your password.");
-    ui.add_space(6.0);
-    ui.label("To change your password, set up multi-factor authentication, or see where you are signed in, use Mattermost in your web browser (Profile, then Security).");
-    ui.add_space(6.0);
-    note(ui, "Your session key is kept in the system keychain, and the Sign out button removes it.");
+/// Returns true when the Security window is asked for.
+fn security_tab(ui: &mut egui::Ui) -> bool {
+    ui.label("Change your password or email address, set up multi-factor authentication, see where you are signed in, and manage personal access tokens.");
+    ui.add_space(8.0);
+    let open = crate::kit::primary(ui, "Open security settings…", true);
+    ui.add_space(8.0);
+    note(ui, "Passwords and new tokens are never saved by this app. Your session key is kept in the system keychain, and the Sign out button removes it.");
+    open
 }
 
 fn shortcuts_tab(ui: &mut egui::Ui) {
@@ -942,7 +946,7 @@ pub fn show(host: &egui::Ui, s: &mut Settings, tab: &mut Tab, acct: &Account) ->
             Tab::Sidebar => sidebar_tab(ui, s, &mut o),
             Tab::Notifications => notifications_tab(ui, s, acct, &mut o),
             Tab::Advanced => advanced_tab(ui, s, &mut o),
-            Tab::Security => security_tab(ui),
+            Tab::Security => o.security = security_tab(ui),
             Tab::Shortcuts => shortcuts_tab(ui),
         });
     });

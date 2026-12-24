@@ -154,10 +154,26 @@ fn pool() -> &'static Pool {
 pub(crate) fn check_for_updates(out: &Out, manual: bool) {
     static RUNNING: AtomicBool = AtomicBool::new(false);
     let o = out.clone();
-    let run = once(&RUNNING, Box::new(move || o.send(Evt::Update { manual, result: crate::update::check() })));
+    let run = once(&RUNNING, Box::new(move || {
+        let result = crate::update::check();
+        if matches!(result, Ok(Some(_))) {
+            crate::update_install::probe(); // the banner asks whether this copy can install it
+        }
+        o.send(Evt::Update { manual, result })
+    }));
     if let Some(run) = run {
         submit(pool(), out, fail!(; |e| Evt::Update { manual, result: Err(e) }), run);
     }
+}
+
+/// Download and check an update on the pool; the answer carries `job`, which also cancels it.
+pub(crate) fn install_update(out: &Out, offer: update_core::Offer, job: Arc<AtomicBool>) {
+    let (o, flag) = (out.clone(), job.clone());
+    let run = move || {
+        let result = crate::update_install::prepare(&offer, &flag).map(Box::new);
+        o.send(Evt::UpdateStaged(flag, result));
+    };
+    submit(pool(), out, fail!(job; |e| Evt::UpdateStaged(job, Err(e))), Box::new(run));
 }
 
 /// `task`, unless one of the same kind (`kind`) is still queued or running; the kind is free again when the task ends, panics, is
@@ -547,6 +563,9 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
                 out.send(Evt::AdminUserWrote { epoch, id, result, detail });
             });
         }
+        Cmd::AdminHooks { epoch, seq, req } => {
+            bg(c, out, fail!(; |e| Evt::AdminHooks { epoch, seq, result: Err(e) }), move |c, out| out.send(Evt::AdminHooks { epoch, seq, result: admin::fetch_hooks(c, req) }));
+        }
         Cmd::AdminStats { epoch, seq, req } => {
             bg(c, out, fail!(; |e| Evt::AdminStats { epoch, seq, result: Err(e) }), move |c, out| out.send(Evt::AdminStats { epoch, seq, result: admin::fetch_stats(c, req) }));
         }
@@ -825,6 +844,10 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
         // the three profile requests are in the pool and report failure by their own events: they never touch the busy flags
         Cmd::Profile(id) => {
             bg(c, out, fail!(id; |e| Evt::Profile { result: Err(e), id }), move |c, out| out.send(Evt::Profile { result: c.user(&id).map_err(|e| e.to_string()), id }));
+        }
+        Cmd::Security(seq, req) => {
+            let kind = std::mem::discriminant(&req);
+            bg(c, out, fail!(; |e| Evt::Security(seq, crate::security::Req::failed(kind, e))), move |c, out| out.send(Evt::Security(seq, crate::security::perform(c, req))));
         }
         Cmd::ProfileSeen(id) => {
             bg(c, out, Fail::Silent, move |c, out| {

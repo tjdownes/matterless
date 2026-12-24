@@ -28,8 +28,8 @@ pub const MAIN: &str = "c-engineering";
 pub const ROOT: &str = "p-thread";
 const CHART: &str = "f-chart";
 
-pub const SCENES: [&str; 64] = [
-    "update", "aboutupdate", "rowmenu", "dmmenu", "catmenu", "catmenu2", "main", "rich", "rich2", "rich3", "settings", "saved", "admin", "adminusers", "adminuser", "adminteams", "adminchannels", "adminteam", "adminchannel", "adminedition", "adminstats", "adminteamstats", "thread", "switcher", "picker", "splash", "login", "dm", "dm2", "priority", "priority2", "confirmburn", "about", "confirm", "archive", "leavechan", "create", "browse", "archived", "details", "card", "myprofile", "status", "notif", "search", "files", "threads", "pinned", "jointeam", "leaveteam", "link", "catnew", "confirmread", "plusmenu", "addmenu", "createtaken", "createcat", "teammenu", "createteam", "inviteteam", "teamsettings", "teamaccess", "teammembers", "scheduled",
+pub const SCENES: [&str; 68] = [
+    "update", "aboutupdate", "rowmenu", "dmmenu", "catmenu", "catmenu2", "main", "rich", "rich2", "rich3", "settings", "saved", "admin", "adminusers", "adminuser", "adminteams", "adminchannels", "adminteam", "adminchannel", "adminhooks", "adminoutgoing", "admincommand", "adminedition", "adminstats", "adminteamstats", "thread", "switcher", "picker", "splash", "login", "dm", "dm2", "priority", "priority2", "confirmburn", "about", "confirm", "archive", "leavechan", "create", "browse", "archived", "details", "card", "myprofile", "status", "notif", "search", "files", "threads", "pinned", "jointeam", "leaveteam", "link", "catnew", "confirmread", "plusmenu", "addmenu", "createtaken", "createcat", "teammenu", "createteam", "inviteteam", "teamsettings", "teamaccess", "teammembers", "scheduled", "security",
 ];
 
 /// What `MATTERLESS_SCREENSHOT*` asked for.
@@ -251,6 +251,12 @@ impl crate::App {
             ("adminteam", Some(1)) => self.demo_admin("team"),
             ("adminchannel", Some(0)) => send(Evt::AdminAccess { epoch: 0, result: Ok(crate::admin::Access::from_roles(&["system_admin".to_string()], &json!([]))) }),
             ("adminchannel", Some(1)) => self.demo_admin("channel"),
+            ("adminhooks", Some(0)) => send(Evt::AdminAccess { epoch: 0, result: Ok(crate::admin::Access::from_roles(&["system_admin".to_string()], &json!([]))) }),
+            ("adminhooks", Some(1)) => self.demo_admin("incoming_hooks"),
+            ("adminoutgoing", Some(0)) => send(Evt::AdminAccess { epoch: 0, result: Ok(crate::admin::Access::from_roles(&["system_admin".to_string()], &json!([]))) }),
+            ("adminoutgoing", Some(1)) => self.demo_admin("outgoing_hooks"),
+            ("admincommand", Some(0)) => send(Evt::AdminAccess { epoch: 0, result: Ok(crate::admin::Access::from_roles(&["system_admin".to_string()], &json!([]))) }),
+            ("admincommand", Some(1)) => self.demo_admin("commands"),
             ("adminedition", Some(0)) => send(Evt::AdminAccess { epoch: 0, result: Ok(crate::admin::Access::from_roles(&["system_admin".to_string()], &json!([]))) }),
             ("adminedition", Some(1)) => self.demo_admin("edition"),
             ("adminstats", Some(0)) => send(Evt::AdminAccess { epoch: 0, result: Ok(crate::admin::Access::from_roles(&["system_admin".to_string()], &json!([]))) }),
@@ -347,6 +353,7 @@ impl crate::App {
             ("card", false) => self.open_profile(uid("ann")),
             ("card", true) => self.on_profile(uid("ann"), Ok(ann)),
             ("myprofile", false) => self.open_my_profile(),
+            ("security", false) => self.open_security(),
             ("status", false) => self.open_cstat_dialog(),
             ("notif", false) => self.open_notif_dialog(MAIN.into()),
             ("notif", true) => self.on_notify_loaded(MAIN.into(), Ok(Default::default())),

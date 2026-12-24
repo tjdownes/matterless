@@ -83,11 +83,17 @@ pub struct Field<'a> {
     max: usize,
     rows: usize,
     enabled: bool,
+    password: bool,
 }
 
 impl<'a> Field<'a> {
     pub fn new(label: &'a str, text: &'a mut String) -> Self {
-        Self { label, text, hint: "", help: "", error: "", max: usize::MAX, rows: 1, enabled: true }
+        Self { label, text, hint: "", help: "", error: "", max: usize::MAX, rows: 1, enabled: true, password: false }
+    }
+    /// Dots instead of the text (one line only).
+    pub fn password(mut self) -> Self {
+        self.password = true;
+        self
     }
     pub fn hint(mut self, s: &'a str) -> Self {
         self.hint = s;
@@ -132,7 +138,7 @@ impl<'a> Field<'a> {
                 v.widgets.hovered.bg_stroke = Stroke::new(1.0, if bad { p.error } else { p.muted });
                 v.selection.stroke = Stroke::new(1.5, if bad { p.error } else { p.accent });
                 let edit = if self.rows > 1 { egui::TextEdit::multiline(self.text).desired_rows(self.rows) } else { egui::TextEdit::singleline(self.text) };
-                ui.add_enabled(self.enabled, edit.char_limit(self.max).hint_text(self.hint).desired_width(f32::INFINITY).margin(Margin::symmetric(sp::S3 as i8, 7)))
+                ui.add_enabled(self.enabled, edit.password(self.password).char_limit(self.max).hint_text(self.hint).desired_width(f32::INFINITY).margin(Margin::symmetric(sp::S3 as i8, 7)))
             })
             .inner;
         if r.gained_focus() {
