@@ -458,7 +458,7 @@ impl App {
                     crate::kit::focus_open(ui, &r, dlg.first_frame);
                 }
                 let r = crate::kit::Field::new("Name", &mut d.name).max(NAME_MAX).show(ui);
-                go |= r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                go |= crate::kit::entered_keep(ui, &r);
                 crate::kit::focus_open(ui, &r, dlg.first_frame && !has_link);
             });
             dlg.footer(ui, |ui| {

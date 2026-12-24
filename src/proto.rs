@@ -27,6 +27,8 @@ pub(crate) enum Cmd {
     Abandon,
     Logout,
     Channels(String),
+    /// My "collapsed reply threads" choice changed: the client asks for the other counts from now on.
+    SetCrt(bool),
     Posts(String),
     /// `files` are all uploaded already (their ids go with the post).
     Send { channel: String, root: String, msg: String, files: Vec<Att>, opts: crate::priority::SendOpts, pending_id: String, send_id: u64 },

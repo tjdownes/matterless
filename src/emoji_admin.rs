@@ -314,6 +314,10 @@ mod tests {
             a.custom.set_list(Ok(vec![Emoji { id: "e1".into(), name: "party".into(), creator_id: "u1".into() }]));
             a.open_emoji_manage();
             a.on_admin_access(0, Ok(access(perms)));
+            // the window-wide keys are its own while it is open (bead mtl-govl)
+            let key = egui::Event::Key { key: egui::Key::K, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::COMMAND };
+            ctx.run_ui(egui::RawInput { events: vec![key], ..Default::default() }, |ui| a.shortcuts(ui)).textures_delta.clear();
+            assert!(a.switcher.is_none() && a.any_modal());
             let input = || egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(900.0, 800.0))), ..Default::default() };
             let mut labels = Vec::new();
             for _ in 0..3 {

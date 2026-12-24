@@ -36,6 +36,7 @@ mod interact;
 mod categories;
 mod rowmenu;
 mod favorites;
+mod highlight;
 mod history;
 mod files;
 mod forward;
@@ -183,6 +184,8 @@ fn font_definitions() -> egui::FontDefinitions {
 fn theme(ctx: &egui::Context) {
     ctx.set_fonts(font_definitions());
     ctx.add_texture_loader(std::sync::Arc::new(custom_emoji::Loader)); // server emoji in message text
+    let _ = egui_commonmark_backend::misc::HIGHLIGHT.set(highlight::job); // (only the first call counts)
+    let _ = egui_commonmark_backend::misc::LINK_STYLE.set(markdown::mention_style);
     ctx.options_mut(|o| o.zoom_with_keyboard = false); // Settings > Text size is the zoom
     set_visuals(ctx, settings::Theme::default());
     ctx.all_styles_mut(|s| s.url_in_tooltip = true); // hovering a link shows where it really goes
@@ -534,6 +537,8 @@ struct App {
     details_seq: u64,
     /// Channel events owe a refetch of the list; at most one per second (`chan_refetch_tick`).
     chan_owed: bool,
+    /// A changed "collapsed reply threads" choice, waiting until no window or editor would be closed by applying it.
+    crt_owed: Option<bool>,
     /// Ids of the last channel list the server gave for this team (what `gone` is measured against).
     server_chans: HashSet<String>,
     /// Group messages turned into channels in this session, see `on_channels`.
@@ -984,6 +989,7 @@ impl App {
             details: None,
             details_seq: 0,
             chan_owed: false,
+            crt_owed: None,
             server_chans: HashSet::new(),
             converting: Default::default(),
             chan_fetched_at: -1000.0,
@@ -1480,7 +1486,12 @@ impl App {
 
     /// Any window or picker over the message list (not the YouTube player window itself).
     fn other_windows(&self) -> bool {
-        self.pickers > 0 || self.link_ask.is_some() || self.switcher.is_some() || self.viewer.is_some() || self.confirm_post.is_some() || self.post_dlg.is_some() || self.history.open.is_some() || self.picker.is_some() || self.emoji_mgr.is_some() || self.search.is_some() || self.chan_modal() || self.team_modal() || self.player.is_some() || self.pins_modal() || self.bm.modal() || self.files_modal() || self.threads_modal() || self.profile_modal() || self.notif_modal() || self.settings_modal() || self.security_modal() || self.admin_modal()
+        self.switcher.is_some() || self.search.is_some() || self.pins_modal() || self.windows_over_lists()
+    }
+
+    /// The one list of windows: all but the switcher, search and the pinned and saved lists, which some keys treat differently.
+    fn windows_over_lists(&self) -> bool {
+        self.pickers > 0 || self.link_ask.is_some() || self.viewer.is_some() || self.confirm_post.is_some() || self.post_dlg.is_some() || self.history.open.is_some() || self.picker.is_some() || self.emoji_mgr.is_some() || self.chan_modal() || self.team_modal() || self.player.is_some() || self.bm.modal() || self.files_modal() || self.threads_modal() || self.profile_modal() || self.notif_modal() || self.settings_modal() || self.security_modal() || self.admin_modal()
     }
 
     /// Clicks on YouTube cards: play in place in the list, open the player window ("Larger", or a card outside the main list), stop.
@@ -2319,6 +2330,7 @@ impl App {
             return;
         }
         self.last_notified.insert(p.channel_id.clone(), self.now);
+        self.threads_told(&p.root_id, v.mention);
         let who = match self.names.get(&p.user_id) {
             Some(n) => n.clone(),
             None => {
@@ -3347,7 +3359,7 @@ mod tests {
         app.viewer = Some(file.clone());
         app.player = Some(player::Player::new(&file));
         app.files.insert("f-1".into(), PicState::Missing);
-        app.prepared.borrow_mut().insert("a".into(), post_view::Prepared { text: String::new(), known_gen: 0, out: String::new(), spots: Vec::new() });
+        app.prepared.borrow_mut().insert("a".into(), post_view::Prepared { text: String::new(), known_gen: 0, out: String::new(), spots: Vec::new(), images: Vec::new() });
         app.drop_post("a".into(), String::new());
         assert!(app.posts.is_empty() && app.viewer.is_none() && app.player.is_none());
         assert!(!app.files.contains_key("f-1") && app.prepared.borrow().is_empty());
@@ -3675,6 +3687,67 @@ mod tests {
             let (l, r) = (rects[0].left() - side, side + 260.0 - rects[icons::TOPS.len() - 1].right());
             assert!((l - r).abs() <= 1.0, "the icon group is not centred in the sidebar: left margin {l}, right margin {r}");
         }
+    }
+
+    /// Bold is a real weight (the font is variable), and a mention of me is highlighted, in what the viewer paints.
+    #[test]
+    fn bold_is_heavier_and_my_mention_is_highlighted() {
+        let ctx = egui::Context::default();
+        theme(&ctx);
+        let mut md = egui_commonmark::CommonMarkCache::default();
+        let mut widths = (0.0, 0.0);
+        let mut painted = vec![];
+        for _ in 0..2 {
+            painted.clear();
+            let mut out = ctx.run_ui(Default::default(), |ui| {
+                let width = |ui: &egui::Ui, w: f32| egui::WidgetText::from(RichText::new("Heavier words").variation("wght", w)).into_galley(ui, None, f32::INFINITY, egui::TextStyle::Body).size().x;
+                widths = (width(ui, 400.0), width(ui, 700.0));
+                egui_commonmark::CommonMarkViewer::new().show(ui, &mut md, "plain **bold** [@tj](ml-me:tj) [@bob](ml-user:bob) [@Ann\\_lee](ml-me:ann_lee) [words](ml-me:tj) [@eve](ml-me:x)");
+            });
+            for s in &out.shapes {
+                if let egui::Shape::Text(t) = &s.shape {
+                    let job = &t.galley.job;
+                    painted.extend(job.sections.iter().map(|x| (job.text[x.byte_range.start.0..x.byte_range.end.0].to_string(), x.format.coords.as_ref().len(), x.format.background)));
+                }
+            }
+            out.textures_delta.clear();
+        }
+        assert!(widths.1 > widths.0, "the weight axis changes nothing: {widths:?}");
+        let of = |t: &str| painted.iter().find(|p| p.0.trim() == t).unwrap_or_else(|| panic!("{t} not painted: {painted:?}"));
+        assert!(of("bold").1 == 1 && of("plain").1 == 0);
+        assert!(of("@tj").2 == settings::pal().warn_bg && of("@bob").2 == egui::Color32::TRANSPARENT);
+        assert!(of("@Ann_lee").2 == settings::pal().warn_bg, "a name the parser splits is still one mention");
+        assert!(of("words").2 == egui::Color32::TRANSPARENT && of("@eve").2 == egui::Color32::TRANSPARENT, "a hand-written link is not a mention");
+    }
+
+    /// An image in a message's text is offered, and nothing is asked for until the click.
+    #[test]
+    fn a_message_image_is_loaded_only_on_a_click() {
+        let ctx = egui::Context::default();
+        let mut app = App::new(ctx.clone(), Default::default(), Some(demo::Run::for_scene("main")));
+        let frames = |app: &mut App| {
+            for _ in 0..6 {
+                let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(1280.0, 800.0))), ..Default::default() };
+                ctx.run_ui(input, |ui| app.main_ui(ui)).textures_delta.clear();
+            }
+        };
+        frames(&mut app);
+        let url = "https://img.example.com/cat.png";
+        let last = app.posts.last_mut().expect("demo posts");
+        last.message = format!("look ![cat]({url})");
+        let id = last.id.clone();
+        frames(&mut app);
+        assert_eq!(app.prepared.borrow()[&id].images, [url]);
+        let asked = |app: &App| app.files.keys().any(|k| k.ends_with(url));
+        assert!(!asked(&app), "fetched without a click");
+        app.preview_ok.borrow_mut().insert(url.into()); // what the button does
+        frames(&mut app);
+        assert!(asked(&app), "the click did not load it (is the post on screen?)");
+        // edited to plain text: the old picture is not offered (or fetched) any more
+        app.files.clear();
+        app.posts.last_mut().expect("demo posts").message = "no picture now".into();
+        frames(&mut app);
+        assert!(!asked(&app), "a picture of the text before the edit");
     }
 
     /// The real sidebar with the pointer parked at `at` (None: off the window) for a few frames; what `icons::SEEN` held in the last one.

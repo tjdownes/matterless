@@ -82,8 +82,7 @@ impl App {
 
     /// The first member list after a reconnect: one notification that sums up what arrived meanwhile (never one per message).
     /// shortcut: the open team only (other teams show their rail badge); ask their member lists too if that is not enough.
-    /// shortcut: with collapsed reply threads the counts are root posts only, so replies missed meanwhile are not summed up (the Threads
-    /// badge shows them); compare the thread counts too if that is not enough.
+    /// With collapsed reply threads these counts are root posts only: replies are summed up by `notify_missed_threads`.
     pub(crate) fn notify_missed(&mut self, ms: &[Member]) {
         let Some((since, before)) = self.missed.take() else { return };
         if !self.alerts || self.dnd_now() {
@@ -103,16 +102,56 @@ impl App {
         found.sort_by(|a, b| b.cmp(a));
         let Some((_, first)) = found.first().cloned() else { return };
         let total = found.iter().fold(0i64, |a, f| a.saturating_add(f.0));
-        let mut names: Vec<String> = found.iter().take(3).filter_map(|(_, id)| self.channels.iter().find(|c| c.id == *id)).map(|c| clean_name(&self.label(c))).collect();
-        if found.len() > 3 {
-            names.push(format!("{} more", found.len() - 3));
-        }
+        let names = self.channel_names(found.iter().map(|f| f.1.as_str()));
         for (_, id) in found {
             self.last_notified.insert(id, self.now);
         }
-        let body = format!("{total} new {} in {}", if total == 1 { "message" } else { "messages" }, names.join(", "));
+        let body = format!("{total} new {} in {names}", if total == 1 { "message" } else { "messages" });
+        self.show_missed(body, first, String::new());
+    }
+
+    /// The same for the threads I follow, from the first list after the reconnect (the open team only).
+    /// shortcut: a second notification beside the channel one; only the first page of threads is compared.
+    pub(crate) fn notify_missed_threads(&mut self, then: &crate::threads::Snapshot, rows: &[crate::threads::Row]) {
+        if !self.alerts || self.dnd_now() {
+            return;
+        }
+        let mut found: Vec<(i64, &crate::threads::Row)> = rows
+            .iter()
+            .filter(|r| !(self.window_focused && self.thread.as_ref().is_some_and(|t| t.root == r.id)))
+            .filter(|r| self.channels.iter().any(|c| c.id == r.channel)) // an archived one can be neither named nor opened
+            .filter_map(|r| {
+                let (unread, mentions) = then.before(r)?;
+                let n = notify::missed((r.unread, 0, r.mentions), (unread, mentions), &self.props_of(&r.channel), &self.notif.prefs, self.settings.notify);
+                (n > 0).then_some((n, r))
+            })
+            .collect();
+        found.sort_by_key(|f| std::cmp::Reverse(f.0));
+        let Some(&(_, first)) = found.first() else { return };
+        let total = found.iter().fold(0i64, |a, f| a.saturating_add(f.0));
+        let mut channels: Vec<&str> = Vec::new();
+        for (_, r) in &found {
+            if !channels.contains(&r.channel.as_str()) {
+                channels.push(&r.channel);
+            }
+        }
+        let body = format!("{total} new {} to threads you follow in {}", if total == 1 { "reply" } else { "replies" }, self.channel_names(channels.into_iter()));
+        self.show_missed(body, first.channel.clone(), first.id.clone());
+    }
+
+    /// Up to three channel names, then how many more.
+    fn channel_names<'a>(&self, ids: impl Iterator<Item = &'a str>) -> String {
+        let ids: Vec<&str> = ids.collect();
+        let mut names: Vec<String> = ids.iter().take(3).filter_map(|id| self.channels.iter().find(|c| c.id == *id)).map(|c| clean_name(&self.label(c))).collect();
+        if ids.len() > 3 {
+            names.push(format!("{} more", ids.len() - 3));
+        }
+        names.join(", ")
+    }
+
+    fn show_missed(&self, body: String, channel: String, root: String) {
         let (out, user) = (self.events.clone(), self.my_id().to_string());
-        notify::show("While you were offline".into(), notify::preview(&body, 160), self.settings.sound, move || out.send(Evt::OpenChannel { user, channel: first, root: String::new() }));
+        notify::show("While you were offline".into(), notify::preview(&body, 160), self.settings.sound, move || out.send(Evt::OpenChannel { user, channel, root }));
     }
 
     pub fn settings_modal(&self) -> bool {

@@ -365,7 +365,7 @@ impl App {
     pub fn pins_ui(&mut self, ui: &mut egui::Ui) -> (Option<FileInfo>, Option<FileInfo>) {
         let mut media = (None, None);
         // the keys belong to this window only while nothing that is drawn above it is open
-        let top = !(self.pickers > 0 || self.link_ask.is_some() || self.picker.is_some() || self.viewer.is_some() || self.confirm_post.is_some() || self.chan_modal() || self.player.is_some() || self.yt.is_some() || self.files_modal() || self.threads_modal() || self.profile_modal() || self.notif_modal() || self.settings_modal() || self.admin_modal() || self.switcher.is_some() || self.search.is_some());
+        let top = !(self.windows_over_lists() || self.yt.is_some() || self.switcher.is_some() || self.search.is_some());
         let both = self.pins.pinned.is_some() && self.pins.saved.is_some();
         for saved in [false, true] {
             let Some(mut d) = (if saved { self.pins.saved.take() } else { self.pins.pinned.take() }) else { continue };

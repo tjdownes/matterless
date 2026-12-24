@@ -39,6 +39,7 @@ pub const SHORTCUTS: &[(&str, &str)] = &[
     ("Cmd+Shift+L", "browse and create channels"),
     ("Cmd+Shift+K", "start a direct or group message"),
     ("Cmd+Shift+S", "saved messages"),
+    ("Cmd+Shift+T", "threads you follow"),
     ("Cmd+Shift+U", "filter the sidebar by unread (toggle)"),
     ("Cmd+Shift+M", "recent mentions"),
     ("Cmd+U", "attach files"),
@@ -128,6 +129,7 @@ mod tests {
         v.push(("on_accent on accent".into(), p.on_accent, p.accent, 4.5));
         v.push(("on_badge on badge_bg".into(), p.on_badge, p.badge_bg, 4.5));
         v.push(("warn_text on warn_bg".into(), p.warn_text, p.warn_bg, 4.5));
+        v.push(("accent on warn_bg (a mention of me)".into(), p.accent, p.warn_bg, 4.5));
         // egui's selected text-edit/selectable highlight is accent at 35% over the panel, with the normal text on top
         let sel = blend(p.accent, 0.35, p.panel);
         v.push(("text on selection (panel)".into(), p.text, sel, 4.5));
