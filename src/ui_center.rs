@@ -70,6 +70,7 @@ impl App {
         if self.logged_in && let Some(id) = self.current.clone().filter(|id| self.channels.iter().any(|c| &c.id == id && c.kind != "D")) {
             self.want_burn_info(&id); // the member count of the open channel (asked at most every few minutes)
         }
+        let can_mark = self.bookmark_rights() & bookmarks::ADD != 0;
         let cur = self.current.as_ref().and_then(|id| self.channels.iter().find(|c| &c.id == id));
         let title = cur.map(|c| format!("{} {}", if c.kind == "D" { "@" } else { "#" }, self.label(c)));
         let purpose = cur.map(details::top_text).unwrap_or_default();
@@ -162,9 +163,12 @@ impl App {
                         vec![]
                     };
                     let extra: Vec<(&str, u8)> = if leavable.is_some() { vec![("Leave channel", 3), ("Archive channel", 4)] } else { vec![] };
-                    let shown_n = if slots >= prim.len() + usize::from(!extra.is_empty()) { prim.len() } else { prim.len().min(slots.saturating_sub(1)) };
+                    // (the bar has its own "+", but it is only there once a channel has a bookmark)
+                    let marks: &[(&str, u8)] = if can_mark { &[("Add link bookmark…", 8), ("Add file bookmark…", 9)] } else { &[] };
+                    let more = !extra.is_empty() || !marks.is_empty();
+                    let shown_n = if slots >= prim.len() + usize::from(more) { prim.len() } else { prim.len().min(slots.saturating_sub(1)) };
                     let hidden = &prim[..prim.len() - shown_n];
-                    let has_menu = !hidden.is_empty() || !extra.is_empty();
+                    let has_menu = !hidden.is_empty() || more;
                     let n_btn = (shown_n + usize::from(has_menu)) as f32;
                     let group_w = (n_btn * (HEADER_BTN + 2.0) - 2.0).max(0.0);
                     let mut picked = None;
@@ -207,7 +211,12 @@ impl App {
                                     picked = Some(item.code);
                                 }
                             }
-                            if !hidden.is_empty() && !extra.is_empty() {
+                            for (label, code) in marks {
+                                if ui.button(*label).clicked() {
+                                    picked = Some(*code);
+                                }
+                            }
+                            if (!hidden.is_empty() || !marks.is_empty()) && !extra.is_empty() {
                                 crate::kit::menu_separator(ui);
                             }
                             for (label, code) in &extra {
@@ -228,6 +237,7 @@ impl App {
                         Some(5) => fa.open_pinned = true,
                         Some(6) => fa.open_files = true,
                         Some(7) => fa.open_details = true,
+                        Some(n @ (8 | 9)) => fa.add_bookmark = Some(n == 9),
                         _ => {}
                     }
                 });

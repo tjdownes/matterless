@@ -1,0 +1,590 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 TJ Downes
+
+//! Channel bookmarks (`/channels/{id}/bookmarks`): the bar under the channel header, adding, editing, moving and deleting. The server needs a
+//! license for every one of these calls and answers 501 without it; then nothing of this is shown for the rest of the sign-in.
+//! The list is kept per channel and read again after a change, ours or a live one (the events only say that something changed).
+
+use super::*;
+use crate::api::{Client, safe_id};
+use serde_json::{Value, json};
+use std::{collections::HashMap, path::PathBuf};
+
+/// The server's own limits: bookmarks per channel, characters of a name and of an address.
+const MAX: usize = 50;
+const NAME_MAX: usize = 64;
+const LINK_MAX: usize = 1024;
+/// A file takes a while, and a channel without bookmarks shows no bar to say so.
+const UPLOADING: &str = "Uploading the file for the bookmark…";
+
+/// Permission bits (`history::Rights::bm_public` and `bm_private`).
+pub const ADD: u8 = 1;
+pub const EDIT: u8 = 2;
+pub const DELETE: u8 = 4;
+pub const ORDER: u8 = 8;
+
+/// One bookmark, already bounded and cleaned.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Mark {
+    pub id: String,
+    pub name: String,
+    /// The emoji chosen as its icon, if it is one of the standard ones.
+    pub glyph: Option<String>,
+    /// A link bookmark's address, "" when it is not one we would open.
+    pub link: String,
+    /// A file bookmark's file ("" for a link) and that file's name, as the server wrote it.
+    pub file: String,
+    pub file_name: String,
+}
+
+/// The answer of the list request, in the server's order (a move is told as a place in this list, so nothing live is left out).
+fn parse(v: &Value) -> Vec<Mark> {
+    let live = v.as_array().into_iter().flatten().filter(|b| b["delete_at"].as_i64().unwrap_or(0) == 0);
+    live.filter_map(|b| {
+        let text = |k: &str| b[k].as_str().unwrap_or("");
+        let id = safe_id(text("id")).ok()?.to_string();
+        let is_file = text("type") == "file";
+        let file = if is_file { safe_id(text("file_id")).unwrap_or("").to_string() } else { String::new() };
+        let link = text("link_url");
+        let plain = !is_file && link.chars().count() <= LINK_MAX && !link.chars().any(char::is_control) && markdown::safe_url(link);
+        let link = if plain { link.to_string() } else { String::new() };
+        let name: String = text("display_name").chars().take(NAME_MAX).collect();
+        let file_name: String = b["file"]["name"].as_str().unwrap_or("").chars().take(300).collect();
+        Some(Mark { id, name: clean_name(&name).to_string(), glyph: emoji::lookup(text("emoji")).map(|e| e.glyph.clone()), link, file, file_name })
+    })
+    .take(MAX)
+    .collect()
+}
+
+/// An address as typed: "example.com" gets https. `None` unless it ends up a plain web address the server takes.
+pub fn typed_link(s: &str) -> Option<String> {
+    let s = s.trim();
+    let s = if s.contains("://") { s.to_string() } else { format!("https://{s}") };
+    (s.chars().count() <= LINK_MAX && markdown::safe_url(&s)).then_some(s)
+}
+
+pub enum Req {
+    List,
+    AddLink { name: String, link: String },
+    AddFile { name: String, path: PathBuf },
+    /// Only what I changed, so that someone else's change to the other field stays.
+    Edit { id: String, name: Option<String>, link: Option<String> },
+    Delete { id: String },
+    Move { id: String, to: usize },
+}
+
+pub enum Ans {
+    Listed(Result<Vec<Mark>, String>),
+    Wrote(Result<(), String>),
+}
+
+impl Ans {
+    pub fn failed(list: bool, e: String) -> Ans {
+        if list { Ans::Listed(Err(e)) } else { Ans::Wrote(Err(e)) }
+    }
+}
+
+/// Runs on a worker thread (a file upload on its own).
+pub fn perform(c: &Client, channel: &str, req: Req) -> Ans {
+    let list = matches!(req, Req::List);
+    let run = || -> Result<Vec<Mark>, String> {
+        let base = format!("/channels/{}/bookmarks", safe_id(channel).map_err(|e| e.to_string())?);
+        let one = |id: &str| safe_id(id).map(|id| format!("{base}/{id}")).map_err(|e| e.to_string());
+        let send = |method: &str, path: &str, body: Option<Value>| c.raw(method, path, body).map_err(|e| e.to_string());
+        match req {
+            Req::List => return Ok(parse(&send("GET", &base, None)?)),
+            Req::AddLink { name, link } => send("POST", &base, Some(json!({"display_name": name, "link_url": link, "type": "link"})))?,
+            Req::AddFile { name, path } => {
+                let (file, len) = attach::open_file(&path)?;
+                let id = c.upload_bookmark(channel, &upload_name(&path), &file, len).map_err(|e| e.to_string())?;
+                send("POST", &base, Some(json!({"display_name": name, "file_id": id, "type": "file"})))?
+            }
+            Req::Edit { id, name, link } => {
+                let mut body = serde_json::Map::new();
+                if let Some(n) = name {
+                    body.insert("display_name".into(), n.into());
+                }
+                if let Some(l) = link {
+                    body.insert("link_url".into(), l.into());
+                    body.insert("image_url".into(), "".into()); // the old address's picture does not belong to the new one
+                }
+                send("PATCH", &one(&id)?, Some(body.into()))?
+            }
+            Req::Delete { id } => send("DELETE", &one(&id)?, None)?,
+            Req::Move { id, to } => send("POST", &format!("{}/sort_order", one(&id)?), Some(json!(to)))?,
+        };
+        Ok(Vec::new())
+    };
+    let r = run();
+    if list { Ans::Listed(r) } else { Ans::Wrote(r.map(drop)) }
+}
+
+#[derive(Default)]
+struct Entry {
+    marks: Vec<Mark>,
+    /// The server has answered once (so the channel does offer bookmarks).
+    ready: bool,
+    /// Something changed since `marks` was asked for.
+    stale: bool,
+    /// A list request is out: at most one per channel, so an older answer can never follow a newer one.
+    loading: bool,
+    /// A change of mine is on its way: one at a time, so a move is never worked out from a list that is about to change.
+    busy: bool,
+}
+
+/// The open dialog. `channel` is the one it was opened in: it closes when another is shown.
+struct Dlg {
+    channel: String,
+    what: What,
+    name: String,
+    link: String,
+}
+
+enum What {
+    AddLink,
+    AddFile(PathBuf),
+    Edit { id: String, name: String, link: String },
+    Delete { id: String },
+}
+
+#[derive(Default)]
+pub struct State {
+    channels: HashMap<String, Entry>,
+    /// The server has no license for bookmarks: nothing is asked or shown.
+    off: bool,
+    dlg: Option<Dlg>,
+}
+
+impl State {
+    pub fn modal(&self) -> bool {
+        self.dlg.is_some()
+    }
+}
+
+enum Act {
+    Open(usize),
+    Save(usize),
+    Copy(usize),
+    Edit(usize),
+    Move(usize, usize),
+    Delete(usize),
+    Add(bool),
+}
+
+impl App {
+    /// What I may do with the bookmarks of the open channel: permission bits, 0 until the channel's list and my roles are known.
+    pub(crate) fn bookmark_rights(&self) -> u8 {
+        let Some(c) = self.current.as_ref().and_then(|id| self.channels.iter().find(|c| &c.id == id)) else { return 0 };
+        if c.delete_at != 0 || self.bm.off || !self.bm.channels.get(&c.id).is_some_and(|e| e.ready) {
+            return 0;
+        }
+        let Some((_, r)) = self.history.rights.get(&c.id).filter(|(_, r)| r.known) else { return 0 };
+        match c.kind.as_str() {
+            "O" => r.bm_public,
+            "P" => r.bm_private,
+            "D" | "G" if !r.guest => ADD | EDIT | DELETE | ORDER, // any member of a conversation but a guest
+            _ => 0,
+        }
+    }
+
+    /// The channel is being shown: ask for its bookmarks unless what is kept is still good.
+    pub(crate) fn load_bookmarks(&mut self, channel: &str) {
+        if !self.bm.off && self.bm.channels.get(channel).is_none_or(|e| !e.ready || e.stale) {
+            self.ask_bookmarks(channel);
+        }
+    }
+
+    fn ask_bookmarks(&mut self, channel: &str) {
+        let e = self.bm.channels.entry(channel.to_string()).or_default();
+        e.stale = e.loading; // while one is out, remember to ask once more
+        if !e.loading {
+            e.loading = true;
+            self.cmd(Cmd::Bookmarks { channel: channel.to_string(), req: Req::List });
+        }
+    }
+
+    /// A live event: read the open channel's list again now, any other when it is next shown.
+    pub(crate) fn on_bookmarks_stale(&mut self, channel: &str) {
+        if self.current.as_deref() == Some(channel) && !self.bm.off {
+            self.ask_bookmarks(channel);
+        } else if let Some(e) = self.bm.channels.get_mut(channel) {
+            e.stale = true;
+        }
+    }
+
+    /// Events may have been missed.
+    pub(crate) fn bookmarks_resync(&mut self) {
+        for e in self.bm.channels.values_mut() {
+            e.stale = true;
+        }
+        if let Some(c) = self.current.clone() {
+            self.load_bookmarks(&c);
+        }
+    }
+
+    pub(crate) fn on_bookmarks(&mut self, channel: String, ans: Ans) {
+        let unlicensed = |e: &str| e.starts_with("501");
+        let current = self.current.as_deref() == Some(&channel);
+        let Some(entry) = self.bm.channels.get_mut(&channel) else { return };
+        match ans {
+            Ans::Listed(r) => {
+                entry.loading = false;
+                match r {
+                    Ok(marks) => {
+                        (entry.marks, entry.ready) = (marks, true);
+                        if entry.stale && current {
+                            self.ask_bookmarks(&channel);
+                        }
+                    }
+                    Err(e) => {
+                        entry.stale = true; // the next visit asks again
+                        self.bm.off |= unlicensed(&e);
+                    }
+                }
+            }
+            Ans::Wrote(r) => {
+                entry.busy = false;
+                if self.status == UPLOADING {
+                    self.status.clear();
+                }
+                if let Err(e) = r {
+                    self.bm.off |= unlicensed(&e);
+                    self.status = format!("Could not change the bookmarks: {}", clean_to(&e, 200));
+                }
+                self.on_bookmarks_stale(&channel);
+            }
+        }
+    }
+
+    fn write_bookmarks(&mut self, channel: String, req: Req) {
+        if let Some(e) = self.bm.channels.get_mut(&channel).filter(|e| !e.busy) {
+            e.busy = true;
+            if matches!(req, Req::AddFile { .. }) {
+                self.notice(UPLOADING);
+            }
+            self.cmd(Cmd::Bookmarks { channel, req });
+        }
+    }
+
+    /// "Add … bookmark": a link opens the dialog, a file the picker first (`bookmark_file`).
+    pub(crate) fn add_bookmark(&mut self, ctx: &egui::Context, file: bool) {
+        let Some(channel) = self.current.clone() else { return };
+        if file {
+            self.pickers += 1;
+            attach::pick(ctx, &self.attach_tx, Dest::Bookmark(channel), self.attach_gen);
+        } else {
+            self.bm.dlg = Some(Dlg { channel, what: What::AddLink, name: String::new(), link: String::new() });
+        }
+    }
+
+    /// The picker's answer.
+    pub(crate) fn bookmark_file(&mut self, channel: String, path: PathBuf) {
+        if self.current.as_ref() == Some(&channel) {
+            let name = upload_name(&path).chars().take(NAME_MAX).collect();
+            self.bm.dlg = Some(Dlg { channel, what: What::AddFile(path), name, link: String::new() });
+        }
+    }
+
+    fn open_bookmark(&mut self, ctx: &egui::Context, m: &Mark) {
+        if !m.file.is_empty() {
+            self.file_action(&m.file, &m.file_name, files::can_open(&m.file_name));
+        } else if let Some(l) = permalink::parse(&self.server, &m.link) {
+            self.open_link(l);
+        } else if markdown::disguises(&m.name, &m.link) {
+            self.link_ask = Some((m.name.clone(), m.link.clone()));
+        } else if !m.link.is_empty() {
+            ctx.open_url(egui::OpenUrl::new_tab(m.link.clone())); // checked again by `markdown::filter_open_url`
+        }
+    }
+
+    /// The bar under the channel header; nothing when the channel has no bookmarks.
+    pub(crate) fn bookmarks_bar(&mut self, ui: &mut egui::Ui) {
+        let rights = self.bookmark_rights();
+        let Some(channel) = self.current.clone() else { return };
+        let Some(e) = self.bm.channels.get(&channel).filter(|e| !self.bm.off && !e.marks.is_empty()) else { return };
+        let (n, busy) = (e.marks.len(), e.busy);
+        let blocked = self.menus_blocked();
+        let mut act = None;
+        egui::Panel::top("bookmarks").frame(egui::Frame::new().fill(pal().ground).inner_margin(Margin::symmetric(20, 4))).show(ui, |ui| {
+            egui::ScrollArea::horizontal().id_salt("bookmarks").show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    for (i, m) in e.marks.iter().enumerate() {
+                        let icon = m.glyph.as_deref().unwrap_or(if m.file.is_empty() { "🔗" } else { "📄" });
+                        let r = ui.push_id(&m.id, |ui| ui.button(format!("{icon} {}", crate::kit::middle(&m.name, 32)))).inner;
+                        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Bookmark: {}", m.name)));
+                        let target = if m.file.is_empty() { &m.link } else { &m.file_name };
+                        let mut menu = |ui: &mut egui::Ui| {
+                            crate::kit::menu(ui);
+                            let mut item = |ui: &mut egui::Ui, show: bool, on: bool, label: &str, a: Act| {
+                                if show && ui.add_enabled(on, egui::Button::new(label)).clicked() {
+                                    act = Some(a);
+                                }
+                            };
+                            let file = !m.file.is_empty();
+                            item(ui, true, file || !m.link.is_empty(), "Open", Act::Open(i));
+                            item(ui, file, true, "Save to Downloads", Act::Save(i));
+                            item(ui, !file, !m.link.is_empty(), "Copy link", Act::Copy(i));
+                            item(ui, rights & EDIT != 0, !busy, "Edit…", Act::Edit(i));
+                            item(ui, rights & ORDER != 0, !busy && i > 0, "Move left", Act::Move(i, i.saturating_sub(1)));
+                            item(ui, rights & ORDER != 0, !busy && i + 1 < n, "Move right", Act::Move(i, i + 1));
+                            if rights & DELETE != 0 && crate::kit::menu_danger(ui, "Delete…") {
+                                act = Some(Act::Delete(i));
+                            }
+                        };
+                        if !blocked {
+                            rowmenu::key_opens(ui, &r);
+                            r.context_menu(&mut menu);
+                            // the keyboard's copy of the same menu, under the bookmark (a click must not open it)
+                            egui::Popup::menu(&r).id(sidebar::menu_id(r.id)).open_memory(None).show(&mut menu);
+                        }
+                        let r = r.on_hover_ui(|ui| {
+                            ui.label(&m.name);
+                            ui.label(clean_to(target, 200));
+                        });
+                        if r.clicked() {
+                            act = Some(Act::Open(i));
+                        }
+                    }
+                    if rights & ADD != 0 {
+                        ui.menu_button("+", |ui| {
+                            crate::kit::menu(ui);
+                            for (label, file) in [("Add link bookmark…", false), ("Add file bookmark…", true)] {
+                                if ui.add_enabled(!busy && n < MAX, egui::Button::new(label)).clicked() {
+                                    act = Some(Act::Add(file));
+                                }
+                            }
+                        })
+                        .response
+                        .on_hover_text("Add a bookmark");
+                    }
+                });
+            });
+        });
+        let mark = |i: usize| self.bm.channels.get(&channel).and_then(|e| e.marks.get(i)).cloned();
+        match act {
+            None => {}
+            Some(Act::Add(file)) => self.add_bookmark(ui.ctx(), file),
+            Some(Act::Open(i)) => {
+                if let Some(m) = mark(i) {
+                    self.open_bookmark(ui.ctx(), &m);
+                }
+            }
+            Some(Act::Save(i)) => {
+                if let Some(m) = mark(i) {
+                    self.file_action(&m.file, &m.file_name, false);
+                }
+            }
+            Some(Act::Copy(i)) => {
+                if let Some(m) = mark(i) {
+                    ui.ctx().copy_text(m.link);
+                }
+            }
+            Some(Act::Move(i, to)) => {
+                if let Some(m) = mark(i) {
+                    self.write_bookmarks(channel, Req::Move { id: m.id, to });
+                }
+            }
+            Some(Act::Edit(i)) => {
+                if let Some(m) = mark(i) {
+                    let what = What::Edit { id: m.id, name: m.name.clone(), link: m.link.clone() };
+                    self.bm.dlg = Some(Dlg { channel, what, name: m.name, link: m.link });
+                }
+            }
+            Some(Act::Delete(i)) => {
+                if let Some(m) = mark(i) {
+                    self.bm.dlg = Some(Dlg { channel, what: What::Delete { id: m.id }, name: m.name, link: String::new() });
+                }
+            }
+        }
+    }
+
+    /// The `bookmarks` screenshot scene: a few bookmarks in the open channel, and the right to manage them.
+    pub(crate) fn demo_bookmarks(&mut self) {
+        let Some(channel) = self.current.clone() else { return };
+        self.history.rights.insert(channel.clone(), (self.now, history::Rights { known: true, bm_public: ADD | EDIT | DELETE | ORDER, ..Default::default() }));
+        let v = json!([
+            {"id": "b1", "type": "link", "display_name": "Team handbook", "link_url": "https://example.com/handbook", "emoji": "book"},
+            {"id": "b2", "type": "file", "display_name": "Release plan", "file_id": "f1", "file": {"name": "plan.pdf"}},
+            {"id": "b3", "type": "link", "display_name": "Status page", "link_url": "https://status.example.com"},
+        ]);
+        self.bm.channels.entry(channel.clone()).or_default();
+        self.on_bookmarks(channel, Ans::Listed(Ok(parse(&v))));
+    }
+
+    pub(crate) fn bookmark_dialog(&mut self, ui: &mut egui::Ui) {
+        let Some(mut d) = self.bm.dlg.take() else { return };
+        if self.current.as_ref() != Some(&d.channel) {
+            return; // another channel is shown now
+        }
+        let delete = matches!(d.what, What::Delete { .. });
+        let has_link = matches!(&d.what, What::AddLink) || matches!(&d.what, What::Edit { link, .. } if !link.is_empty());
+        let title = match d.what {
+            What::AddLink => "Add link bookmark",
+            What::AddFile(_) => "Add file bookmark",
+            What::Edit { .. } => "Edit bookmark",
+            What::Delete { .. } => "Delete bookmark?",
+        };
+        let link = typed_link(&d.link);
+        // a link without a name is called after its address
+        let name = match d.name.trim() {
+            "" if matches!(d.what, What::AddLink) => link.as_deref().unwrap_or("").chars().take(NAME_MAX).collect(),
+            n => n.to_string(),
+        };
+        let ok = delete || (!name.is_empty() && (!has_link || link.is_some()));
+        let (mut go, mut cancel) = (false, false);
+        let out = dialog::Dialog::new("bookmark", title).keep_on_backdrop().actions().show(ui, |ui, dlg| {
+            dlg.body(ui, |ui, _| {
+                if delete {
+                    ui.label(format!("“{}” will be removed from this channel for everyone.", d.name));
+                    return;
+                }
+                if has_link {
+                    let bad = if !d.link.trim().is_empty() && link.is_none() { "Enter a web address (http or https)." } else { "" };
+                    let r = crate::kit::Field::new("Link", &mut d.link).max(LINK_MAX).hint("https://example.com").error(bad).show(ui);
+                    crate::kit::focus_open(ui, &r, dlg.first_frame);
+                    go |= r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                }
+                let r = crate::kit::Field::new("Name", &mut d.name).max(NAME_MAX).show(ui);
+                crate::kit::focus_open(ui, &r, dlg.first_frame && !has_link);
+                go |= r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            });
+            dlg.footer(ui, |ui| {
+                go |= if delete { crate::kit::danger(ui, "Delete", true) } else { crate::kit::primary(ui, "Save", ok) };
+                cancel = crate::kit::secondary(ui, "Cancel", true);
+            });
+        });
+        if go && ok {
+            let busy = self.bm.channels.get(&d.channel).is_some_and(|e| e.busy);
+            let req = match d.what {
+                What::AddLink => link.map(|link| Req::AddLink { name, link }),
+                What::AddFile(path) => Some(Req::AddFile { name, path }),
+                What::Edit { id, name: was, link: was_link } => {
+                    let name = (name != was).then_some(name);
+                    let link = link.filter(|_| has_link && d.link != was_link);
+                    (name.is_some() || link.is_some()).then_some(Req::Edit { id, name, link })
+                }
+                What::Delete { id } => Some(Req::Delete { id }),
+            };
+            if busy {
+                self.status = "Still saving the last bookmark change. Try again in a moment.".into();
+            } else if let Some(req) = req {
+                self.write_bookmarks(d.channel, req);
+            }
+        } else if !cancel && !out.close {
+            self.bm.dlg = Some(d);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mark(id: &str) -> Value {
+        json!({"id": id, "type": "link", "display_name": id, "link_url": "https://example.com/"})
+    }
+
+    #[test]
+    fn the_list_is_bounded_and_nothing_odd_opens() {
+        let v = json!([
+            {"id": "a", "type": "link", "display_name": "Docs\u{202e}", "link_url": "javascript:alert(1)", "emoji": "smile"},
+            {"id": "b", "type": "file", "display_name": "x".repeat(100), "file_id": "f1", "file": {"name": "plan.pdf"}},
+            {"id": "c", "type": "link", "delete_at": 5},
+            {"id": "../d", "type": "link"}, 7,
+        ]);
+        let m = parse(&v);
+        assert_eq!(m.len(), 2);
+        assert_eq!((m[0].name.as_str(), m[0].link.as_str(), m[0].glyph.is_some()), ("Docs", "", true));
+        assert_eq!((m[1].name.len(), m[1].file.as_str(), m[1].file_name.as_str(), m[1].link.as_str()), (NAME_MAX, "f1", "plan.pdf", ""));
+        assert_eq!(parse(&json!((0..80).map(|i| mark(&format!("m{i}"))).collect::<Vec<_>>())).len(), MAX);
+        assert!(parse(&json!({"message": "no"})).is_empty());
+    }
+
+    #[test]
+    fn a_typed_address_must_be_a_web_address() {
+        assert_eq!(typed_link(" example.com/a ").as_deref(), Some("https://example.com/a"));
+        assert_eq!(typed_link("http://h").as_deref(), Some("http://h"));
+        for bad in ["", "ftp://h/x", "javascript://%0aalert(1)", "https://a@evil.example"] {
+            assert_eq!(typed_link(bad), None, "{bad}");
+        }
+        assert_eq!(typed_link(&format!("https://h/{}", "a".repeat(LINK_MAX))), None);
+    }
+
+    fn app() -> App {
+        let mut app = App::new(egui::Context::default(), Default::default(), Some(demo::Run::for_scene("main")));
+        (app.me, *app.channels) = (Some(demo::me()), demo::channels());
+        app.bm = Default::default();
+        app.current = Some(app.channels[0].id.clone());
+        app
+    }
+
+    #[test]
+    fn one_list_request_at_a_time_and_a_change_meanwhile_asks_again() {
+        let mut app = app();
+        let id = app.current.clone().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        app.tx = tx;
+        let sent = || rx.try_iter().count();
+        app.load_bookmarks(&id);
+        app.on_bookmarks_stale(&id);
+        app.on_bookmarks_stale(&id);
+        assert_eq!(sent(), 1);
+        app.on_bookmarks(id.clone(), Ans::Listed(Ok(parse(&json!([mark("a")])))));
+        assert_eq!(sent(), 1, "the change that came meanwhile is read once");
+        app.on_bookmarks(id.clone(), Ans::Listed(Ok(vec![])));
+        app.load_bookmarks(&id);
+        assert_eq!(sent(), 0, "what is kept is used");
+        app.on_bookmarks_stale("elsewhere");
+        app.bookmarks_resync();
+        assert_eq!(sent(), 1);
+        app.write_bookmarks(id.clone(), Req::Delete { id: "a".into() });
+        app.write_bookmarks(id.clone(), Req::Delete { id: "a".into() });
+        assert_eq!(sent(), 1, "one change at a time");
+    }
+
+    #[test]
+    fn the_bar_and_its_dialog_draw_and_the_dialog_belongs_to_its_channel() {
+        let mut app = app();
+        let id = app.current.clone().unwrap();
+        app.load_bookmarks(&id);
+        app.on_bookmarks(id.clone(), Ans::Listed(Ok(parse(&json!([mark("handbook")])))));
+        let ctx = app.ctx.clone();
+        let draw = |app: &mut App| {
+            ctx.run_ui(Default::default(), |ui| {
+                app.bookmarks_bar(ui);
+                app.bookmark_dialog(ui);
+            })
+            .textures_delta
+            .clear();
+        };
+        app.add_bookmark(&app.ctx.clone(), false);
+        draw(&mut app);
+        assert!(app.bm.modal() && app.any_modal());
+        app.current = Some(app.channels[1].id.clone());
+        draw(&mut app);
+        assert!(!app.bm.modal(), "another channel: the dialog closes");
+    }
+
+    #[test]
+    fn an_unlicensed_server_is_left_alone_and_rights_gate_the_actions() {
+        let mut app = app();
+        let id = app.current.clone().unwrap();
+        app.channels[0].kind = "O".into();
+        app.load_bookmarks(&id);
+        app.on_bookmarks(id.clone(), Ans::Listed(Ok(vec![])));
+        assert_eq!(app.bookmark_rights(), 0, "roles unknown");
+        let r = history::Rights { known: true, bm_public: ADD | ORDER, ..Default::default() };
+        app.history.rights.insert(id.clone(), (0.0, r));
+        assert_eq!(app.bookmark_rights(), ADD | ORDER);
+        app.channels[0].kind = "D".into();
+        assert_eq!(app.bookmark_rights(), ADD | EDIT | DELETE | ORDER);
+        app.history.rights.insert(id.clone(), (0.0, history::Rights { guest: true, ..r }));
+        assert_eq!(app.bookmark_rights(), 0);
+        app.on_bookmarks(id.clone(), Ans::Listed(Err("501 Not Implemented: license".into())));
+        assert!(app.bm.off && app.bookmark_rights() == 0);
+        let (tx, rx) = std::sync::mpsc::channel();
+        app.tx = tx;
+        app.load_bookmarks("other");
+        assert!(rx.try_recv().is_err());
+    }
+}

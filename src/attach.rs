@@ -79,6 +79,8 @@ pub enum Dest {
     Thread(String, String),
     /// My profile picture (the picker takes one picture).
     Avatar,
+    /// A file for a bookmark of this channel (the picker takes one).
+    Bookmark(String),
 }
 
 /// Uploads running at once (the others wait), the bytes that may wait in all boxes together, and how long an upload may stay unanswered.
@@ -345,10 +347,10 @@ pub fn pick(ctx: &egui::Context, tx: &Sender<Done>, dest: Dest, epoch: u64) {
     let (ctx, tx) = (ctx.clone(), tx.clone());
     std::thread::spawn(move || {
         // an answer is always sent, even if the dialog panics: the window counts open pickers
-        let picture = dest == Dest::Avatar;
+        let (picture, one) = (dest == Dest::Avatar, matches!(dest, Dest::Bookmark(_)));
         let files = std::panic::catch_unwind(move || {
             let d = rfd::FileDialog::new();
-            if picture { d.set_title("Choose a picture").add_filter("Pictures (PNG, JPEG)", &["png", "jpg", "jpeg"]).pick_file().map(|p| vec![p]) } else { d.set_title("Attach files").pick_files() }
+            if picture { d.set_title("Choose a picture").add_filter("Pictures (PNG, JPEG)", &["png", "jpg", "jpeg"]).pick_file().map(|p| vec![p]) } else if one { d.set_title("Choose a file to bookmark").pick_file().map(|p| vec![p]) } else { d.set_title("Attach files").pick_files() }
         })
         .ok()
         .flatten()

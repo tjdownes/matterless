@@ -28,8 +28,8 @@ pub const MAIN: &str = "c-engineering";
 pub const ROOT: &str = "p-thread";
 const CHART: &str = "f-chart";
 
-pub const SCENES: [&str; 66] = [
-    "update", "aboutupdate", "rowmenu", "dmmenu", "catmenu", "catmenu2", "main", "rich", "rich2", "rich3", "settings", "saved", "admin", "adminusers", "adminuser", "adminteams", "adminchannels", "adminhooks", "adminoutgoing", "admincommand", "adminedition", "adminstats", "adminteamstats", "thread", "switcher", "picker", "splash", "login", "dm", "dm2", "priority", "priority2", "confirmburn", "about", "confirm", "archive", "leavechan", "create", "browse", "archived", "details", "card", "myprofile", "status", "notif", "search", "files", "threads", "pinned", "jointeam", "leaveteam", "link", "catnew", "confirmread", "plusmenu", "addmenu", "createtaken", "createcat", "teammenu", "createteam", "inviteteam", "teamsettings", "teamaccess", "teammembers", "scheduled", "security",
+pub const SCENES: [&str; 67] = [
+    "update", "aboutupdate", "rowmenu", "dmmenu", "catmenu", "catmenu2", "main", "rich", "rich2", "rich3", "settings", "saved", "admin", "adminusers", "adminuser", "adminteams", "adminchannels", "adminhooks", "adminoutgoing", "admincommand", "adminedition", "adminstats", "adminteamstats", "thread", "switcher", "picker", "splash", "login", "dm", "dm2", "priority", "priority2", "confirmburn", "about", "confirm", "archive", "leavechan", "create", "browse", "archived", "details", "card", "myprofile", "status", "notif", "search", "files", "threads", "pinned", "jointeam", "leaveteam", "link", "catnew", "confirmread", "plusmenu", "addmenu", "createtaken", "createcat", "teammenu", "createteam", "inviteteam", "teamsettings", "teamaccess", "teammembers", "scheduled", "security", "bookmarks",
 ];
 
 /// What `MATTERLESS_SCREENSHOT*` asked for.
@@ -261,6 +261,7 @@ impl crate::App {
             ("adminteamstats", Some(1)) => self.demo_admin("team_stats"),
             ("thread", Some(0)) => self.open_thread(ROOT.into()),
             ("thread", Some(1)) => send(Evt::ThreadPosts(ROOT.into(), crate::api::THREAD_CAP, crate::api::ThreadFetch { posts: thread_posts(), ..Default::default() })),
+            ("bookmarks", Some(0)) => self.demo_bookmarks(),
             ("switcher", Some(0)) => self.switcher = Some(crate::Switcher::default()),
             ("dm", Some(0)) => self.demo_dm(true),
             ("dm2", Some(0)) => self.demo_dm(false),

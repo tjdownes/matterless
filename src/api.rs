@@ -29,12 +29,13 @@ pub const FLAGS_MAX: usize = 5000;
 /// At most this many of my teams are used (the rail, the icon fetches).
 const MAX_TEAMS: usize = 200;
 
-/// The HTTP verb to use for `method`: only these four are sent, anything else is a GET. The body (or none) never changes the verb: a POST or PUT without one sends `{}`.
+/// The HTTP verb to use for `method`: only these five are sent, anything else is a GET. The body (or none) never changes the verb: a POST or PUT without one sends `{}`.
 fn verb(method: &str) -> &'static str {
     match method {
         "POST" => "POST",
         "PUT" => "PUT",
         "DELETE" => "DELETE",
+        "PATCH" => "PATCH",
         _ => "GET",
     }
 }
@@ -1061,7 +1062,19 @@ impl Client {
     /// Upload one file to a channel (the raw-body form of `POST /files`) and return its id. The caller has checked the size. The body is read
     /// from `from` as it is sent, exactly `len` bytes of it.
     pub fn upload(&self, channel: &str, name: &str, from: impl std::io::Read, len: u64) -> R<String> {
-        let url = url::Url::parse_with_params(&format!("{}/api/v4/files", self.base), [("channel_id", safe_id(channel)?), ("filename", name)])?;
+        self.upload_as(false, channel, name, from, len)
+    }
+
+    /// The same for a bookmark's file (the server keeps those apart from message files).
+    pub fn upload_bookmark(&self, channel: &str, name: &str, from: impl std::io::Read, len: u64) -> R<String> {
+        self.upload_as(true, channel, name, from, len)
+    }
+
+    fn upload_as(&self, bookmark: bool, channel: &str, name: &str, from: impl std::io::Read, len: u64) -> R<String> {
+        let mut url = url::Url::parse_with_params(&format!("{}/api/v4/files", self.base), [("channel_id", safe_id(channel)?), ("filename", name)])?;
+        if bookmark {
+            url.query_pairs_mut().append_pair("bookmark", "true");
+        }
         let r = self
             .agent
             .post(url.as_str())
@@ -1274,6 +1287,7 @@ impl Client {
         let r = match verb(method) {
             "POST" => a.post(url).config().http_status_as_error(false).build().header("Authorization", auth).send_json(body.unwrap_or_else(|| json!({})))?,
             "PUT" => a.put(url).config().http_status_as_error(false).build().header("Authorization", auth).send_json(body.unwrap_or_else(|| json!({})))?,
+            "PATCH" => a.patch(url).config().http_status_as_error(false).build().header("Authorization", auth).send_json(body.unwrap_or_else(|| json!({})))?,
             "DELETE" => a.delete(url).config().http_status_as_error(false).build().header("Authorization", auth).call()?,
             _ => a.get(url).config().http_status_as_error(false).build().header("Authorization", auth).call()?,
         };
@@ -1474,6 +1488,8 @@ pub enum WsEvent {
     Threads,
     /// A channel was renamed, edited, converted or restored (`channel_updated`, `channel_converted`, `channel_restored`): refetch the list.
     ChannelChanged,
+    /// The bookmarks of this channel changed.
+    Bookmarks(String),
     /// I was added to or removed from a channel, or one was deleted (`user_added`, `user_removed`, `channel_deleted`): refetch the list. Carries the user and the team the event names (`None` when it names none).
     ChannelMember(Option<String>, Option<String>),
     /// A team event (`added_to_team`, `leave_team`, `update_team`, `delete_team`, `restore_team`).
@@ -1618,6 +1634,10 @@ fn post_change_event(v: &Value) -> Option<WsEvent> {
     if matches!(v["event"].as_str(), Some("user_added" | "user_removed")) {
         let key = |k: &str| v["data"][k].as_str().map(String::from);
         return Some(WsEvent::ChannelMember(key("user_id"), key("team_id")));
+    }
+    if matches!(v["event"].as_str(), Some("channel_bookmark_created" | "channel_bookmark_updated" | "channel_bookmark_deleted" | "channel_bookmark_sorted")) {
+        let channel = v["broadcast"]["channel_id"].as_str().filter(|c| safe_id(c).is_ok())?;
+        return Some(WsEvent::Bookmarks(channel.to_string()));
     }
     if v["event"] == "channel_deleted" {
         return Some(WsEvent::ChannelChanged);
@@ -1879,7 +1899,7 @@ mod tests {
 
     #[test]
     fn a_post_or_put_without_a_body_is_still_a_post_or_put() {
-        for (method, want) in [("POST", "POST"), ("PUT", "PUT"), ("DELETE", "DELETE"), ("GET", "GET"), ("PATCH", "GET")] {
+        for (method, want) in [("POST", "POST"), ("PUT", "PUT"), ("DELETE", "DELETE"), ("GET", "GET"), ("PATCH", "PATCH"), ("HEAD", "GET")] {
             assert_eq!(super::verb(method), want);
         }
     }

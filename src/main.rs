@@ -8,6 +8,7 @@ mod admin;
 mod attach;
 mod away;
 mod boot;
+mod bookmarks;
 mod botpost;
 mod cards;
 mod api;
@@ -529,6 +530,8 @@ struct App {
     chan_fetched_at: f64,
     /// Pinned and saved messages: saved ids, the two list windows, requests in flight.
     pins: PinState,
+    /// Channel bookmarks: the lists kept, the dialog.
+    bm: bookmarks::State,
     /// Saving, opening and listing received files (spec 054).
     fl: FileState,
     /// Collapsed reply threads: the list window, unread count, follow states.
@@ -961,6 +964,7 @@ impl App {
             converting: Default::default(),
             chan_fetched_at: -1000.0,
             pins: PinState::default(),
+            bm: Default::default(),
             fl: FileState::default(),
             threads: ThreadsState::default(),
             profile: ProfileState::default(),
@@ -1157,6 +1161,7 @@ impl App {
         self.details = None;
         self.about = false;
         self.pins = PinState::default();
+        self.bm = Default::default();
         self.clean_open_dir();
         self.fl.reset();
         self.threads.reset();
@@ -1440,7 +1445,7 @@ impl App {
 
     /// Any window or picker over the message list (not the YouTube player window itself).
     fn other_windows(&self) -> bool {
-        self.pickers > 0 || self.link_ask.is_some() || self.switcher.is_some() || self.viewer.is_some() || self.confirm_post.is_some() || self.post_dlg.is_some() || self.history.open.is_some() || self.picker.is_some() || self.search.is_some() || self.chan_modal() || self.team_modal() || self.player.is_some() || self.pins_modal() || self.files_modal() || self.threads_modal() || self.profile_modal() || self.notif_modal() || self.settings_modal() || self.security_modal() || self.admin_modal()
+        self.pickers > 0 || self.link_ask.is_some() || self.switcher.is_some() || self.viewer.is_some() || self.confirm_post.is_some() || self.post_dlg.is_some() || self.history.open.is_some() || self.picker.is_some() || self.search.is_some() || self.chan_modal() || self.team_modal() || self.player.is_some() || self.pins_modal() || self.bm.modal() || self.files_modal() || self.threads_modal() || self.profile_modal() || self.notif_modal() || self.settings_modal() || self.security_modal() || self.admin_modal()
     }
 
     /// Clicks on YouTube cards: play in place in the list, open the player window ("Larger", or a card outside the main list), stop.
@@ -1904,6 +1909,7 @@ impl App {
         self.send.switch_box(&id); // its priority and burn-on-read come back with the text
         self.current = Some(id.clone());
         self.load_rights_for(&id);
+        self.load_bookmarks(&id);
         self.posts.clear();
         self.row_heights.clear();
         self.anchor.reset();
@@ -2577,12 +2583,18 @@ impl App {
                 }
                 continue;
             }
+            if let Dest::Bookmark(channel) = &d.dest {
+                if d.epoch == self.attach_gen && let Some(p) = paths.into_iter().next() {
+                    self.bookmark_file(channel.clone(), p);
+                }
+                continue;
+            }
             // Where it belongs now: the composer it was started for, whichever is open at this moment. An answer of an older sign-in is dropped.
             let open_thread = matches!(&d.dest, Dest::Thread(r, _) if self.thread.as_ref().is_some_and(|t| t.root == *r));
             let mut room = attach::MAX_PENDING_ALL.saturating_sub(self.all_atts().map(|a| a.size).sum());
             let (list, channel) = match &d.dest {
                 _ if d.epoch != self.attach_gen => (None, String::new()),
-                Dest::Avatar => (None, String::new()), // handled above
+                Dest::Avatar | Dest::Bookmark(_) => (None, String::new()), // handled above
                 Dest::Channel(c) if self.current.as_ref() == Some(c) => (Some(&mut self.attachments), c.clone()),
                 Dest::Channel(c) => (Some(self.attach_stash.entry(c.clone()).or_default()), c.clone()),
                 Dest::Thread(_, ch) if open_thread => (self.thread.as_mut().map(|t| &mut t.attachments), ch.clone()),
@@ -2889,6 +2901,10 @@ impl App {
         self.paste_files(ui, fa.any_modal);
         self.thread_panel(ui, &mut fa);
         self.channel_header(ui, &mut fa);
+        if let Some(file) = fa.add_bookmark.take() {
+            self.add_bookmark(ui.ctx(), file);
+        }
+        self.bookmarks_bar(ui);
         let send = self.compose_panel(ui, &mut fa);
         self.after_compose(ui, &mut fa, send);
         self.center_panel(ui, &mut fa);
