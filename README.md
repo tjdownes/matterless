@@ -231,7 +231,7 @@ MATTERLESS_DEMO=1 cargo run --features demo   # offline demo with fixture data; 
 | `src/categories.rs` | Sidebar categories from the server: parsing (bounded, hostile-safe), layout and sort modes, moves, the request bodies, the refetch state, the category header and the name dialog |
 | `src/favorites.rs` | Favorite and muted channels: sidebar sections, mute rules, requests |
 | `src/rowmenu.rs` | Sidebar row menus (hover "..."), section title menus, close conversation, mark category as read |
-| `src/files.rs` | Received files (spec 054): hostile-name sanitising, saving to Downloads (never overwrites), opening with the system only for an allow-list of types, the channel Files window |
+| `src/files.rs` | Received files (spec 054): hostile-name sanitising, saving to Downloads (never overwrites) or where the save dialog says, opening with the system only for an allow-list of types, the channel Files window |
 | `src/forward.rs` | Forwarding a message (what may go where) and reminders about one |
 | `src/permalink.rs` | Message links: building, recognising links to this server, jumping to a message |
 | `src/a11y.rs` | WCAG contrast math and its palette test, the shortcut list, screen-reader live-region helpers |

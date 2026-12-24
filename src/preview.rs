@@ -158,6 +158,7 @@ impl App {
         let near = if picture { self.picture_neighbours(&f.id) } else { None };
         let text = self.fl.preview.take();
         let (mut act, mut link, mut show, mut dismiss): (Option<bool>, bool, bool, bool) = (None, false, false, false);
+        let mut save_as = false;
         let mut go: Option<FileInfo> = None;
         let mut close = false;
         let resp = crate::motion::modal(ui.ctx(), ui.make_persistent_id("picture_viewer"))
@@ -224,6 +225,7 @@ impl App {
                     if ui.button("Save").on_hover_text("Save to your Downloads folder").clicked() {
                         act = Some(false);
                     }
+                    save_as = ui.button("Save as…").on_hover_text("Choose where to save it").clicked();
                     if files::can_open(&f.name) && ui.button("Open").on_hover_text("Open with the program your system uses for it").clicked() {
                         act = Some(true);
                     }
@@ -236,6 +238,9 @@ impl App {
         self.fl.preview = text;
         if let Some(open) = act {
             self.file_action(&f.id, &f.name, open);
+        }
+        if save_as {
+            self.save_as(&f.id, &f.name);
         }
         if link {
             self.copy_public_link(&f.id);

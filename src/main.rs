@@ -3292,6 +3292,9 @@ mod tests {
             app.fl.note = None;
             app.file_action("f-1", "a.png", open);
             assert!(app.fl.note.is_some());
+            app.fl.note = None;
+            app.save_as("f-1", "a.png");
+            assert!(app.fl.note.is_some(), "no save dialog either");
         }
         assert_eq!(files::OPEN_COPY_MAX_AGE, std::time::Duration::from_secs(3600));
     }

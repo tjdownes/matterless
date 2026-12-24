@@ -193,7 +193,7 @@ pub(crate) enum Cmd {
     /// Read the server's custom emoji list (once per session; again when the picker finds it failed).
     CustomEmoji,
     /// Download a file (into `dir`, else Downloads) under a safe name; `open` says the caller opens it afterwards.
-    SaveFile { id: String, name: String, dir: Option<std::path::PathBuf>, open: bool, life: u64 },
+    SaveFile { id: String, name: String, dir: Option<std::path::PathBuf>, open: bool, ask: bool, life: u64 },
     /// One page of the files of a channel.
     ChannelFiles { team: String, channel: String, name: String, page: u32, seq: u64 },
     /// The text of a file for the preview, and its public link (`life`, `seq`: see `files::State`).

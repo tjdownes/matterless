@@ -166,6 +166,25 @@ pub fn save_with(dir: &Path, make_dir: bool, raw_name: &str, need_flag: bool, fi
     Err(io::Error::other("too many files with that name"))
 }
 
+/// Write the file the user picked in the system's save dialog (which has already asked about replacing): a temporary file beside it,
+/// marked as downloaded, then renamed over the name. A failure leaves what was there.
+pub fn save_to(dest: &Path, fill: impl FnOnce(&mut std::fs::File) -> io::Result<()>) -> io::Result<(PathBuf, bool)> {
+    let dir = dest.parent().ok_or_else(|| io::Error::other("there is no folder to save in"))?;
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+    let tmp = dir.join(format!(".matterless-{}-{nanos}.part", std::process::id()));
+    let mut f = create_new(&tmp)?;
+    let done = fill(&mut f).and_then(|()| f.flush());
+    drop(f);
+    let flagged = done.is_ok() && quarantine(&tmp);
+    match done.and_then(|()| std::fs::rename(&tmp, dest)) {
+        Ok(()) => Ok((dest.to_path_buf(), flagged)),
+        Err(e) => {
+            let _ = std::fs::remove_file(&tmp);
+            Err(e)
+        }
+    }
+}
+
 /// The value of the macOS quarantine attribute: `flags;hex unix time;app;` (flag 0081: downloaded, user approval needed).
 #[cfg(any(target_os = "macos", test))]
 pub fn quarantine_value(unix_secs: u64) -> String {
@@ -373,6 +392,15 @@ pub fn download(c: &Client, id: &str, raw_name: &str, dir: Option<&Path>, open: 
     save_with(&dir, make, raw_name, open, |f| c.download_to(id, MAX_SAVE, f).map(|_| ()).map_err(|e| io::Error::other(e.to_string()))).map_err(|e| e.to_string())
 }
 
+/// "Save as…": ask where with the system's dialog (this blocks: call it on its own thread), then download there. A closed dialog is the
+/// error "" (nothing to report).
+pub fn download_as(c: &Client, id: &str, raw_name: &str) -> Result<(PathBuf, bool), String> {
+    safe_id(id).map_err(|e| e.to_string())?;
+    let d = rfd::FileDialog::new().set_title("Save as").set_file_name(safe_name(raw_name));
+    let dest = downloads_dir().map_or(d.clone(), |dir| d.set_directory(dir)).save_file().ok_or_else(String::new)?;
+    save_to(&dest, |f| c.download_to(id, MAX_SAVE, f).map(|_| ()).map_err(|e| io::Error::other(e.to_string()))).map_err(|e| e.to_string())
+}
+
 /// One file of the channel list; every text is already bounded.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Row {
@@ -549,6 +577,15 @@ impl App {
     /// Save a file to Downloads (`open` false) or put it in the private folder and open it with the system (`open` true, only for the
     /// allow-listed types).
     pub fn file_action(&mut self, id: &str, raw_name: &str, open: bool) {
+        self.file_start(id, raw_name, open, false);
+    }
+
+    /// Save a file where the user says.
+    pub fn save_as(&mut self, id: &str, raw_name: &str) {
+        self.file_start(id, raw_name, false, true);
+    }
+
+    fn file_start(&mut self, id: &str, raw_name: &str, open: bool, ask: bool) {
         let name = clean_to(raw_name, NAME_CHARS);
         if safe_id(id).is_err() {
             return;
@@ -582,7 +619,7 @@ impl App {
         };
         self.fl.busy.insert(id.to_string());
         self.note(format!("{} {name}…", if open { "Opening" } else { "Saving" }), None);
-        self.cmd(Cmd::SaveFile { id: id.to_string(), name: raw_name.chars().take(300).collect(), dir, open, life: self.fl.life });
+        self.cmd(Cmd::SaveFile { id: id.to_string(), name: raw_name.chars().take(300).collect(), dir, open, ask, life: self.fl.life });
     }
 
     pub fn on_saved(&mut self, id: String, life: u64, name: String, open: bool, result: Result<(PathBuf, bool), String>) {
@@ -591,6 +628,7 @@ impl App {
         }
         let shown = clean_to(&name, NAME_CHARS);
         match result {
+            Err(e) if e.is_empty() => self.fl.note = None, // the save dialog was closed
             Err(e) => self.note(format!("Could not {} {shown}: {}", if open { "open" } else { "save" }, clean_to(&e, 200)), None),
             Ok((p, _)) if open => match open_with_system(&p) {
                 Ok(()) => self.note(format!("Opened {shown}"), None),
@@ -669,6 +707,7 @@ impl App {
     pub fn files_ui(&mut self, ui: &mut egui::Ui) {
         let Some(dlg) = self.fl.dlg.take() else { return };
         let mut act: Option<(String, String, bool)> = None;
+        let mut save_as: Option<(String, String)> = None;
         let (mut view, mut link): (Option<FileInfo>, Option<String>) = (None, None);
         let public_link = self.caps.public_link;
         let (mut more, mut retry, mut show, mut close_note) = (false, false, false, false);
@@ -706,6 +745,9 @@ impl App {
                                 }
                                 if crate::kit::secondary_tip(ui, "Save", true, "Save to your Downloads folder") {
                                     act = Some((r.id.clone(), r.raw_name.clone(), false));
+                                }
+                                if crate::kit::secondary_tip(ui, "Save as…", true, "Choose where to save it") {
+                                    save_as = Some((r.id.clone(), r.raw_name.clone()));
                                 }
                                 if can_open(&r.raw_name) {
                                     if crate::kit::secondary_tip(ui, "Open", true, "Open with the program your system uses for it") {
@@ -754,6 +796,9 @@ impl App {
         }
         if let Some((id, name, open)) = act {
             self.file_action(&id, &name, open);
+        }
+        if let Some((id, name)) = save_as {
+            self.save_as(&id, &name);
         }
         if let Some(f) = view {
             self.drop_still(&f);
@@ -1009,6 +1054,14 @@ mod tests {
         assert!(!d.exists(), "a missing folder must stay missing");
         std::fs::create_dir_all(&d).unwrap();
         assert!(save_file(&d, false, "x.txt", |f| f.write_all(b"x")).is_ok());
+        // "Save as": the chosen name is replaced only by a whole download
+        let chosen = d.join("chosen.txt");
+        std::fs::write(&chosen, b"old").unwrap();
+        assert!(save_to(&chosen, |_| Err(io::Error::other("cut off"))).is_err());
+        assert_eq!(std::fs::read(&chosen).unwrap(), b"old");
+        assert_eq!(save_to(&chosen, |f| f.write_all(b"new")).unwrap().0, chosen);
+        assert_eq!(std::fs::read(&chosen).unwrap(), b"new");
+        assert!(std::fs::read_dir(&d).unwrap().all(|e| !e.unwrap().file_name().to_string_lossy().ends_with(".part")));
         std::fs::remove_dir_all(&d).unwrap();
     }
 

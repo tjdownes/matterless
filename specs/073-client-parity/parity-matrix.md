@@ -262,7 +262,7 @@ Web list from the product docs, not tested. matterless's list is in `docs/help.m
 | Next and previous picture in a post | have | `GET /files/{f}/preview` | | | help.md "Attachments and pictures"; `src/preview.rs` |
 | PDF, text, code and audio preview inside the app | partial | `GET /files/{f}` | | P3 | text and code built (`src/preview.rs`); PDF and audio `mtl-d0td` |
 | Copy public link | have | `GET /files/{f}/link` | | | help.md "Saving and opening files"; server setting `EnablePublicLink` |
-| Native save-as dialog | missing | | | P3 | `mtl-5tq` |
+| Native save-as dialog | have | | | P3 | `mtl-5tq` |
 | Files of a channel, search | have | `POST /teams/{t}/files/search` | | | spec 054 |
 
 ## 15. Performance and offline behaviour

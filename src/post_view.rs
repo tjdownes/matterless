@@ -248,6 +248,8 @@ pub(crate) struct PostAction {
     pub(crate) video: Option<FileInfo>,
     /// Save (false) or open (true) this attachment: (id, name, open).
     pub(crate) file: Option<(String, String, bool)>,
+    /// Save this attachment where the user says: (id, name).
+    pub(crate) save_as: Option<(String, String)>,
     /// Copy the public link of this file (id).
     pub(crate) link: Option<String>,
     /// Start editing this message: (id, text).
@@ -424,6 +426,9 @@ fn file_buttons(ui: &mut egui::Ui, f: &FileInfo, action: &mut PostAction) {
     if ui.small_button("Save").on_hover_text("Save to your Downloads folder").clicked() {
         action.file = Some((f.id.clone(), f.name.clone(), false));
     }
+    if ui.small_button("Save as…").on_hover_text("Choose where to save it").clicked() {
+        action.save_as = Some((f.id.clone(), f.name.clone()));
+    }
     if files::can_open(&f.name) {
         if ui.small_button("Open").on_hover_text("Open with the program your system uses for it").clicked() {
             action.file = Some((f.id.clone(), f.name.clone(), true));
@@ -438,6 +443,9 @@ fn file_menu(ui: &mut egui::Ui, f: &FileInfo, action: &mut PostAction) {
     crate::kit::menu(ui);
     if crate::kit::menu_item(ui, "Save") {
         action.file = Some((f.id.clone(), f.name.clone(), false));
+    }
+    if crate::kit::menu_item(ui, "Save as…") {
+        action.save_as = Some((f.id.clone(), f.name.clone()));
     }
     if files::can_open(&f.name) && crate::kit::menu_item(ui, "Open") {
         action.file = Some((f.id.clone(), f.name.clone(), true));
