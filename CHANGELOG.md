@@ -4,6 +4,7 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+- **Threads from the keyboard (bead mtl-l7d)**: in the Threads window, Up / Down choose a thread and Enter opens it. Unit and demo-window tests.
 - **Browse channels like the web app (bead mtl-yab0.8)**: the list now has your private channels beside the public ones, a **Channel type** filter (All, Public, Private, Archived), **Hide archived** and **Hide joined**, a result count, **Joined** and member counts on the rows (one `POST /channels/stats/member_count` per page of rows; no count if the server refuses), **Add members…** on joined channels, and **Create New Channel** instead of tabs. Restore moved to the Archived type. At most the first 200 archived channels are listed. Unit-tested; not run against a real server.
 - **Updater: downloaded files are checked (bead mtl-6w3h)**: the code that will fetch an update keeps the file only if its size and SHA-256 match the signed manifest, in a new owner-only temporary folder. Nothing calls it yet: "Download" still opens your browser and the app installs nothing. Unit-tested; not run against GitHub.
 - **X link previews.** Links to posts on X now get a card with the author and text. The app asks X directly (X sees your address); on by default, with a switch in Settings > Advanced.

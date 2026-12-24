@@ -1,7 +1,7 @@
 # Feature Specification: Keyboard shortcuts (first set)
 
 **Feature Branch**: `feat/shortcuts` (bead `mtl-l7d`)
-**Status**: Implemented: channel stepping and "edit my last message". Mark all read, the shortcut list and thread navigation came later (mtl-l7d; `docs/help.md`).
+**Status**: Implemented: channel stepping and "edit my last message". Mark all read, the shortcut list and thread navigation (Up / Down and Enter in the Threads window) came later (mtl-l7d; `docs/help.md`).
 
 ## User Scenarios & Testing
 

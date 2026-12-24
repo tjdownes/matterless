@@ -141,6 +141,7 @@ matterless remembers the size and position of its window between runs (only that
 - **Cmd+U** (Ctrl+U): attach files, to the thread reply if its box has the cursor, otherwise to the channel. Not while you are editing a message. On Windows and Linux Ctrl+U therefore no longer deletes to the start of the line in a message box.
 - **Cmd+Shift+E**: the emoji picker, for the box with the cursor. On Windows and Linux Ctrl+Shift+E is the message box's inline code button, so there it works only while no text box has the focus.
 - **Cmd+.** (Ctrl+.): close the open thread; press again to reopen the thread you closed last, if it belongs to the open channel. A message you were editing there is put away and comes back when you edit it again.
+- **Up / Down** in the **Threads** window: highlight the previous / next thread; **Enter** opens it. Not while a button there has the keyboard (after **Tab**).
 - **Shift+Up** in an empty message box: open the thread of the newest message and put the cursor in its reply box.
 - **Esc** (nothing else open): mark the open channel read and remove the "New messages" line, also after **Mark as unread**. A menu, window, suggestion list or message editor that is open takes Esc first.
 - **Shift+Esc**: mark all of this team's channels, direct messages and threads read. It always asks first. At most 200 channels at a time; run it again for the rest.
