@@ -522,6 +522,9 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
         Cmd::AdminUsers { epoch, seq, req } => {
             bg(c, out, fail!(; |e| Evt::AdminUsers { epoch, seq, result: Err(e) }), move |c, out| out.send(Evt::AdminUsers { epoch, seq, result: admin::fetch_users(c, req) }));
         }
+        Cmd::AdminStats { epoch, seq, req } => {
+            bg(c, out, fail!(; |e| Evt::AdminStats { epoch, seq, result: Err(e) }), move |c, out| out.send(Evt::AdminStats { epoch, seq, result: admin::fetch_stats(c, req) }));
+        }
         Cmd::AdminTeams { epoch, seq, req } => {
             bg(c, out, fail!(; |e| Evt::AdminTeams { epoch, seq, result: Err(e) }), move |c, out| out.send(Evt::AdminTeams { epoch, seq, result: admin::fetch_teams(c, req) }));
         }

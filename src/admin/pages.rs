@@ -31,7 +31,7 @@ pub static CATEGORIES: [Category; 9] = [
         pages: &[
             p("site_stats", "Site Statistics", "reporting_site_statistics", "Counts of users, teams, channels, posts and sessions.", "mtl-b37.2"),
             p("team_stats", "Team Statistics", "reporting_team_statistics", "The same counts for one team.", "mtl-b37.2"),
-            p("workspace", "Workspace Optimization", "reporting_site_statistics", "Checks of the configuration, with suggestions.", "mtl-b37.2"),
+            p("workspace", "Workspace Optimization", "reporting_site_statistics", "Checks of the configuration, with suggestions.", "mtl-b37.23"),
             p("logs", "Server Logs", "reporting_server_logs", "The server log, with a level filter and download.", "mtl-b37.22"),
         ],
     },

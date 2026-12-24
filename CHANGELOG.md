@@ -4,6 +4,7 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+- **Admin console: Edition and License, Site Statistics and Team Statistics, read-only (spec 060, bead mtl-b37.2)**: the server's edition, version and health (`GET /license/client`, `/config/client`, `/system/ping`; the license's customer email and id are not read), server counts (`GET /analytics/old?name=standard`, and `extra_counts` only after **Load advanced statistics**), and per-team counts and members (`GET /analytics/old?name=standard&team_id=`, `/teams/{id}/stats`). Charts (mtl-b37.24) and Workspace Optimization (mtl-b37.23) are not built. New demo scenes `adminedition`, `adminstats`, `adminteamstats`. Checked against the server source; not run against a real server.
 - **X link previews.** Links to posts on X now get a card with the author and text. The app asks X directly (X sees your address); on by default, with a switch in Settings > Advanced.
 
 - **Links to another team or an unjoined public channel (bead mtl-0pd)**: a message or channel link into another of your teams switches team and then opens it; into a public channel you have not joined it asks **Join # channel?** first and never joins by itself. This also applies to search results and saved messages from other teams. Unit and demo-window tests; not run against a real server.

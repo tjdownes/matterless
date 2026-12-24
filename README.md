@@ -102,7 +102,7 @@ Everything below is in 0.5.0. Day-to-day use is described in the [user guide](do
 - Dark, light and Mattermost's Denim, Sapphire, Quartz and Indigo themes, text size, Reduce motion, keyboard access and screen-reader names, contrast checked against WCAG AA.
 
 **Experimental or not finished**
-- Sidebar categories and the Admin console preview (read-only Users, Teams and Channels pages, the rest placeholders; changes nothing) are off by default.
+- Sidebar categories and the Admin console preview (read-only Edition, Statistics, Users, Teams and Channels pages, the rest placeholders; changes nothing) are off by default.
 - Not supported yet: multiple servers, a tray icon, start at login, mobile-push settings, a time-zone setting, live updates behind a web proxy. The list is in [docs/help.md](docs/help.md#not-supported-yet).
 
 ## Quick start
@@ -214,7 +214,7 @@ MATTERLESS_DEMO=1 cargo run --features demo   # offline demo with fixture data; 
 | `src/notifprefs.rs` | Notification preferences: per-channel settings state, the "Notification preferences" dialog, saving to the server, applying the rules to live posts |
 | `src/video.rs`, `src/video_proto.rs`, `video-helper/` | Video: the app side (sandboxed helper process, watchdogs, reply validation), the wire format, and the FFmpeg helper crate (poster frames and playback decoding) |
 | `src/player.rs`, `src/audio.rs` | The in-window video player (clock, picture choice, seek bar) and the sound output (cpal, a ring buffer, volume) |
-| `src/admin/` (`mod.rs`, `confirm.rs`, `pages.rs`, `perms.rs`, `list.rs`, `users.rs`, `teams.rs`, `channels.rs`) | Admin console preview shell (hidden unless Settings > Advanced turns it on) (spec 060): the left-menu window, permission gating from the server's roles, and the shared confirmation dialog; the Users page (read-only list, search, filters, detail) is `users.rs`, the Teams page (read-only, server-paged list, search, detail) `teams.rs` and the Channels page (the same, with type and archived filters) `channels.rs`; what the three list pages share (state and stale-answer rules, search box, table, pager, detail sheet) is `list.rs`; the other pages come with their own beads |
+| `src/admin/` (`mod.rs`, `confirm.rs`, `pages.rs`, `perms.rs`, `list.rs`, `users.rs`, `teams.rs`, `channels.rs`, `stats.rs`) | Admin console preview shell (hidden unless Settings > Advanced turns it on) (spec 060): the left-menu window, permission gating from the server's roles, and the shared confirmation dialog; the Users page (read-only list, search, filters, detail) is `users.rs`, the Teams page (read-only, server-paged list, search, detail) `teams.rs` and the Channels page (the same, with type and archived filters) `channels.rs`; the Edition and License and Statistics pages are `stats.rs`; what the three list pages share (state and stale-answer rules, search box, table, pager, detail sheet) is `list.rs`; the other pages come with their own beads |
 | `src/boot.rs` | Start-up state machine (spec 068): splash while a saved sign-in is restored, never the login form |
 | `src/attach.rs` | Attaching files: the shared checks, the early upload state of each file, thumbnails, the native file picker on its own thread, a pasted picture made into a PNG |
 | `src/composer.rs`, `src/icons.rs`, `src/format.rs` | The message box (spec 062): file cards, text area or Markdown preview, the icon toolbar; painter-drawn icons; the pure Markdown-source edits of the formatting bar |
@@ -270,7 +270,7 @@ The design mock-ups live in a design canvas; the main window follows them.
 ## Roadmap
 
 - **Installers and a signed self-updater** for macOS, Windows and Linux (epic `mtl-ff4v`, [spec 072](specs/072-installers-and-updater/spec.md); the Windows and Linux CI is in place).
-- **Admin console** pages (today Users, Teams and Channels, read-only; the rest are placeholders).
+- **Admin console** pages (today Edition and License, Site and Team Statistics, Users, Teams and Channels, read-only; the rest are placeholders).
 - **More server testing.** Most of 0.4.0 and 0.5.0, including message priority, team creation and invitations, member and team settings and sidebar categories, has been used by the maintainer against one self-hosted Entry-edition server. Still to confirm: burn-on-read (testing now), and other servers, versions and editions.
 - The open work is tracked in beads (`bd list`) and the longer list of gaps is in [docs/help.md](docs/help.md#not-supported-yet).
 

@@ -2,7 +2,7 @@
 
 **Feature Branch**: `docs/admin-plan` (planning only), then `feat/admin-*` per bead
 **Epic bead**: `mtl-b37` (children `mtl-b37.1` to `mtl-b37.22`); non-admin gaps are separate beads (listed at the end)
-**Status**: Plan. The console shell (mtl-b37.1: window, left menu, permission gating, confirm dialog) is built; no page does anything yet. Companion: `parity-matrix.md` (every feature found, with endpoints).
+**Status**: Plan. The console shell (mtl-b37.1: window, left menu, permission gating, confirm dialog) is built; the read-only Edition, Statistics, Users, Teams and Channels pages are built; nothing changes the server. Companion: `parity-matrix.md` (every feature found, with endpoints).
 
 ## Background
 
@@ -115,7 +115,7 @@ Order is enforced with `bd dep`. Each bead is sized for one subagent session.
 | Phase | Bead | Title (short) | Depends on |
 |---|---|---|---|
 | 1 | mtl-b37.1 (A1) | Console shell, left collapsible menu, fixed size, permission gating, confirm helper | none |
-| 1 | mtl-b37.2 (A2) | About/Edition, Workspace Optimization, System and Team Statistics | A1 |
+| 1 | mtl-b37.2 (A2) | About/Edition, System and Team Statistics (built, read-only: `GET /license/client`, `/config/client`, `/system/ping`, `/analytics/old?name=standard\|extra_counts`, `/teams/{id}/stats`; analytics needs `get_analytics`, checked in the server source; TO CHECK on a real server: which admin roles have it and what a sanitised license contains). Charts and user lists: mtl-b37.24. Workspace Optimization: mtl-b37.23 | A1 |
 | 1 | mtl-b37.3 (A9) | Read-only config viewer, Feature Flags, env locks, masked secrets | A1 |
 | 1 | mtl-b37.4 (A3) | Users list and detail (built, read-only: `GET /users` page/per_page 50/role/active/inactive, `POST /users/search` limit 100, `GET /users/{id}` and `/teams`; no team filter yet; TO CHECK on a real server: whether `last_activity_at` is filled in list answers, whether emails are blank for read-only and user-manager admins, and the per_page and search limit caps) | A1 |
 | 1 | mtl-b37.5 (A4) | User actions (deactivate, roles, reset password, MFA, verify email, sessions, patch) | A3 |

@@ -100,6 +100,7 @@ pub(crate) enum Cmd {
     /// A read of the Admin console's Users page (sign-in number, request number, what to read).
     AdminUsers { epoch: u64, seq: u64, req: admin::UsersReq },
     /// A read of the Admin console's Teams page (the same numbers).
+    AdminStats { epoch: u64, seq: u64, req: admin::StatsReq },
     AdminTeams { epoch: u64, seq: u64, req: admin::TeamsReq },
     /// A read of the Admin console's Channels page (the same numbers).
     AdminChannels { epoch: u64, seq: u64, req: admin::ChannelsReq },
@@ -272,6 +273,7 @@ pub(crate) enum Evt {
     Rights { user: String, channel: String, result: Result<history::Rights, String> },
     History { seq: u64, result: Result<Vec<history::Version>, String> },
     AdminUsers { epoch: u64, seq: u64, result: Result<admin::UsersAns, String> },
+    AdminStats { epoch: u64, seq: u64, result: Result<admin::StatsAns, String> },
     AdminTeams { epoch: u64, seq: u64, result: Result<admin::TeamsAns, String> },
     AdminChannels { epoch: u64, seq: u64, result: Result<admin::ChannelsAns, String> },
     Teams(Vec<Team>),
