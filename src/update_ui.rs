@@ -2,15 +2,20 @@
 // Copyright (C) 2026 TJ Downes
 
 //! The update check in the app (spec 072, phase 2a/2b): when to run it, what to do with the answer, the banner and the About lines.
-//! "Download" opens the file's address in the browser; installing it is the next task (spec 072, phase 2c).
+//! Where this copy can replace itself (`update_install`) the button installs; elsewhere "Download" opens the file in the browser.
 
 use super::*;
+use crate::update::Install;
+use std::sync::atomic::{AtomicBool, Ordering};
 use update_core::Offer;
 
 /// What the banner or About asked for.
 enum Act {
     Whats,
     Download,
+    Install,
+    Cancel,
+    Restart,
     Later,
     Skip,
 }
@@ -70,6 +75,15 @@ impl App {
                 u.line = found.as_ref().map_or("You have the newest version.".into(), |o| format!("matterless {} is available.", o.version));
                 u.dismissed = u.dismissed && found.as_ref().map(|o| &o.version) == u.found.as_ref().map(|o| &o.version); // a newer find shows again
                 u.found = found;
+                // a newer find replaces what was staged or had failed for an older one
+                let newer = u.found.as_ref().map(|o| &o.version);
+                if match &u.install {
+                    Install::Ready(s) => newer.is_some_and(|v| *v != s.version),
+                    Install::Failed(_) => true,
+                    _ => false,
+                } {
+                    u.install = Install::Idle;
+                }
                 self.save_update_prefs();
             }
             Err(e) => {
@@ -79,6 +93,18 @@ impl App {
                 }
             }
         }
+    }
+
+    /// "Install update" ended. The answer of a cancelled or replaced request is dropped (and with it what it staged).
+    pub(crate) fn on_update_staged(&mut self, job: Arc<AtomicBool>, result: Result<Box<update_install::Staged>, String>) {
+        if !matches!(&self.update.install, Install::Busy(current) if Arc::ptr_eq(current, &job)) {
+            return;
+        }
+        self.update.dismissed = false;
+        self.update.install = match result {
+            Ok(s) => Install::Ready(s),
+            Err(e) => Install::Failed(clean_to(&e, 160)),
+        };
     }
 
     /// `last_check` and the skipped version go to the config file: through the app's own state when signed in, and as a change of the
@@ -97,38 +123,96 @@ impl App {
     }
 
     fn do_update_act(&mut self, ctx: &egui::Context, act: Act) {
+        match act {
+            Act::Cancel => {
+                if let Install::Busy(job) = std::mem::take(&mut self.update.install) {
+                    job.store(true, Ordering::Relaxed);
+                }
+                return;
+            }
+            Act::Restart => {
+                if let Install::Ready(s) = std::mem::take(&mut self.update.install) {
+                    update_install::schedule(*s);
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+                return;
+            }
+            Act::Later => {
+                self.update.dismissed = true;
+                return;
+            }
+            _ => {}
+        }
         let Some(o) = self.update.found.clone() else { return };
         match act {
             Act::Whats => ctx.open_url(egui::OpenUrl::new_tab(update::release_page(&o.version))),
-            Act::Download => ctx.open_url(egui::OpenUrl::new_tab(update::download_page(&o))),
-            Act::Later => self.update.dismissed = true,
+            Act::Download => {
+                // a Linux copy that is not the AppImage (.deb, built from source) picks its own file from the release page
+                let other = cfg!(target_os = "linux") && o.asset.kind == "appimage" && std::env::var_os("APPIMAGE").is_none();
+                ctx.open_url(egui::OpenUrl::new_tab(if other { update::release_page(&o.version) } else { update::download_page(&o) }));
+            }
+            Act::Install if self.demo.is_none() => {
+                let job = Arc::new(AtomicBool::new(false));
+                self.update.install = Install::Busy(job.clone());
+                worker::install_update(&self.events, o, job);
+            }
             Act::Skip => {
                 self.update.skipped = o.version;
                 self.update.found = None;
+                self.update.install = Install::Idle;
                 self.save_update_prefs();
             }
+            Act::Install | Act::Cancel | Act::Restart | Act::Later => {}
         }
     }
 
-    /// The quiet bar under the title: the newest version, what's new, download, later, skip. No animation, no repaint of its own.
+    /// The quiet bar under the title: the newest version, what's new, install or download, later, skip; then how the install goes. No
+    /// animation, no repaint of its own.
     pub(crate) fn update_banner(&mut self, ui: &mut egui::Ui) {
-        let Some(o) = self.update.found.as_ref().filter(|_| !self.update.dismissed && !self.settings.no_update_check) else { return };
+        let u = &self.update;
+        // a running download stays visible (with its Cancel); the rest can be put away
+        let busy = matches!(u.install, Install::Busy(_));
+        if (u.dismissed || self.settings.no_update_check) && !busy {
+            return;
+        }
+        let found = u.found.as_ref();
+        let (title, button) = match &u.install {
+            Install::Busy(_) => ("Downloading and checking the update…".to_string(), None),
+            Install::Ready(s) => (format!("matterless {} is ready to install", s.version), Some(("Restart to update", Act::Restart))),
+            Install::Failed(why) => (format!("Could not install the update: {why}"), found.map(|_| ("Download", Act::Download))),
+            Install::Idle => {
+                let Some(o) = found else { return };
+                let button = if update_install::target(&o.asset.kind).is_some() { ("Install update", Act::Install) } else { ("Download", Act::Download) };
+                (format!("matterless {} is available", o.version), Some(button))
+            }
+        };
+        let idle = matches!(u.install, Install::Idle);
         let mut act = None;
         let p = pal();
         egui::Panel::top("update").exact_size(44.0).resizable(false).frame(egui::Frame::new().fill(p.panel.lerp_to_gamma(p.accent, 0.14)).stroke(Stroke::new(1.0, p.panel.lerp_to_gamma(p.accent, 0.5))).inner_margin(egui::Margin::symmetric(12, 0))).show(ui, |ui| {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if crate::kit::primary(ui, "Download", true) {
-                    act = Some(Act::Download);
+                if let Some((label, a)) = button
+                    && crate::kit::primary(ui, label, true)
+                {
+                    act = Some(a);
                 }
-                if ui.link(RichText::new("Skip this version").color(p.muted)).clicked() {
-                    act = Some(Act::Skip);
-                }
-                if ui.link(RichText::new("Later").color(p.muted)).clicked() {
-                    act = Some(Act::Later);
+                let mut link = |ui: &mut egui::Ui, label: &str, a: Act| {
+                    if ui.link(RichText::new(label).color(p.muted)).clicked() {
+                        act = Some(a);
+                    }
+                };
+                if busy {
+                    link(ui, "Cancel", Act::Cancel);
+                } else {
+                    if idle {
+                        link(ui, "Skip this version", Act::Skip);
+                    }
+                    link(ui, "Later", Act::Later);
                 }
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                    let r = ui.add(egui::Label::new(RichText::new(format!("matterless {} is available", o.version)).size(13.0).strong().color(p.text)).truncate());
+                    let r = ui.add(egui::Label::new(RichText::new(title).size(13.0).strong().color(p.text)).truncate());
                     a11y::live(&r, ui.ctx(), egui::accesskit::Live::Polite);
+                    let Some(o) = found.filter(|_| idle) else { return };
                     let link = ui.link(RichText::new("What's new").color(p.accent));
                     // the tooltip text is built only while it is shown (the notes can be long)
                     if link.on_hover_ui(|ui| {
@@ -220,6 +304,39 @@ mod tests {
         a.on_update(false, Err("the update server answered 503".into()));
         assert_eq!(a.update.line, "Could not check for updates: the update server answered 503");
         assert_eq!(a.update.last_check, 0, "a failure is not a check");
+    }
+
+    #[test]
+    fn an_install_answer_counts_only_for_the_request_still_running() {
+        let mut a = app();
+        let ctx = egui::Context::default();
+        a.on_update(false, Ok(Some(offer("0.9.0"))));
+        a.do_update_act(&ctx, Act::Install);
+        assert!(matches!(a.update.install, Install::Idle), "the demo installs nothing");
+        let job = Arc::new(AtomicBool::new(false));
+        a.update.install = Install::Busy(job.clone());
+        a.on_update_staged(Arc::default(), Err("stale".into()));
+        assert!(matches!(a.update.install, Install::Busy(_)));
+        a.do_update_act(&ctx, Act::Cancel);
+        assert!(job.load(Ordering::Relaxed));
+        a.on_update_staged(job.clone(), Err("cancelled".into()));
+        assert!(matches!(a.update.install, Install::Idle), "a cancel is not a failure");
+        a.update.install = Install::Busy(job.clone());
+        a.on_update_staged(job, Err("no".into()));
+        assert!(matches!(&a.update.install, Install::Failed(why) if why == "no"));
+        a.on_update(false, Ok(Some(offer("0.9.1"))));
+        assert!(matches!(a.update.install, Install::Idle));
+    }
+
+    #[test]
+    fn the_banner_draws_in_every_state() {
+        let mut a = app();
+        a.on_update(false, Ok(Some(offer("0.9.0"))));
+        let ctx = egui::Context::default();
+        for install in [Install::Idle, Install::Busy(Arc::default()), Install::Failed("x".repeat(160))] {
+            a.update.install = install;
+            ctx.run_ui(Default::default(), |ui| a.update_banner(ui)).textures_delta.clear();
+        }
     }
 
     #[test]

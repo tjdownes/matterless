@@ -2,12 +2,15 @@
 // Copyright (C) 2026 TJ Downes
 
 //! The update check (spec 072, phase 2a): fetch the signed manifest, verify it, say whether a newer version exists. It CHECKS and
-//! NOTIFIES only: nothing is written to disk, nothing is installed, nothing is run (downloading is `update_download`). The rules (signature, parse, version, allow-lists)
+//! NOTIFIES only: nothing is written to disk, nothing is installed, nothing is run (that is `update_download` and `update_install`). The rules (signature, parse, version, allow-lists)
 //! are in the `update-core` crate, shared with `update-tool`; this file is the network, the schedule and the key guard.
 //!
 //! The request carries no identity: no cookies (ureq's cookie jar is not compiled in), no token, no server address, no account; the only
 //! header that is ours is `User-Agent: matterless/<version>`. It does not depend on a sign-in, so it also runs on the login screen.
 
+use crate::update_install::Staged;
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 use update_core::{MANIFEST_MAX, Offer, SIG_MAX, redirect_ok};
 
@@ -43,6 +46,19 @@ pub struct State {
     pub skipped: String,
     /// The one line a manual check ends with (shown in About).
     pub line: String,
+    /// Where "Install update" is.
+    pub install: Install,
+}
+
+#[derive(Default)]
+pub enum Install {
+    #[default]
+    Idle,
+    /// Downloading and checking; setting the flag cancels.
+    Busy(Arc<AtomicBool>),
+    /// Checked and waiting for "Restart to update".
+    Ready(Box<Staged>),
+    Failed(String),
 }
 
 pub fn now() -> i64 {
