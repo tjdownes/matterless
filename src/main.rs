@@ -68,6 +68,7 @@ mod pins;
 mod savedlist;
 mod scheduled;
 mod profile;
+mod security;
 mod unread;
 mod store;
 mod teams;
@@ -532,6 +533,7 @@ struct App {
     /// Collapsed reply threads: the list window, unread count, follow states.
     threads: ThreadsState,
     profile: ProfileState,
+    security: security::SecurityState,
     fav: FavState,
     rows: rowmenu::RowState,
     sp: serverprefs::PrefsState,
@@ -961,6 +963,7 @@ impl App {
             fl: FileState::default(),
             threads: ThreadsState::default(),
             profile: ProfileState::default(),
+            security: Default::default(),
             fav: FavState::default(),
             rows: Default::default(),
             sp: Default::default(),
@@ -1157,6 +1160,7 @@ impl App {
         self.fl.reset();
         self.threads.reset();
         self.profile = ProfileState::default();
+        self.security = self.security.next_session();
         self.fav = FavState::default();
         self.rows = Default::default();
         self.sp = self.sp.next_session(); // an answer from before is told apart by its number
@@ -1435,7 +1439,7 @@ impl App {
 
     /// Any window or picker over the message list (not the YouTube player window itself).
     fn other_windows(&self) -> bool {
-        self.pickers > 0 || self.link_ask.is_some() || self.switcher.is_some() || self.viewer.is_some() || self.confirm_post.is_some() || self.post_dlg.is_some() || self.history.open.is_some() || self.picker.is_some() || self.search.is_some() || self.chan_modal() || self.team_modal() || self.player.is_some() || self.pins_modal() || self.files_modal() || self.threads_modal() || self.profile_modal() || self.notif_modal() || self.settings_modal() || self.admin_modal()
+        self.pickers > 0 || self.link_ask.is_some() || self.switcher.is_some() || self.viewer.is_some() || self.confirm_post.is_some() || self.post_dlg.is_some() || self.history.open.is_some() || self.picker.is_some() || self.search.is_some() || self.chan_modal() || self.team_modal() || self.player.is_some() || self.pins_modal() || self.files_modal() || self.threads_modal() || self.profile_modal() || self.notif_modal() || self.settings_modal() || self.security_modal() || self.admin_modal()
     }
 
     /// Clicks on YouTube cards: play in place in the list, open the player window ("Larger", or a card outside the main list), stop.

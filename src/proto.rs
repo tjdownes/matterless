@@ -143,6 +143,8 @@ pub(crate) enum Cmd {
     DmOpen { ids: Vec<String>, seq: u64 },
     /// A person's full profile for the card.
     Profile(String),
+    /// The Security window asks or changes something (its opening number, what).
+    Security(u64, crate::security::Req),
     /// Upload this file as my profile picture (my id, file).
     SetPicture(String, std::path::PathBuf),
     /// When this person was last active (for the profile card).
@@ -368,6 +370,7 @@ pub(crate) enum Evt {
     Profile { id: String, result: Result<Me, String> },
     ProfileDmFailed { id: String, error: String },
     ProfileSeen { id: String, at: i64 },
+    Security(u64, crate::security::Reply),
     /// My own profile save ended (the updated user or the server's reason).
     MyProfile(Result<Me, String>),
     PictureSet(Result<(), String>),
