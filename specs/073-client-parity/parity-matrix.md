@@ -74,7 +74,7 @@ Companion to `spec.md`; same format as `specs/069-left-panel-parity/parity-matri
 | Load earlier messages | have | `GET /channels/{c}/posts?before=` | read_channel | | spec 004; help.md "Earlier messages" |
 | Markdown: headings, emphasis, lists, quotes, links, rules | have | | | | spec 007, 048; `src/markdown.rs` |
 | Markdown tables and task lists | have | | | | spec 048; help.md "Message formatting" |
-| Code blocks with copy; syntax colours | partial | | | P3 | copy and fold done; colours for Rust, Python, TOML only; `mtl-5o6` |
+| Code blocks with copy; syntax colours | have | | | | copy, fold, language label, colours for common languages (`src/highlight.rs`) |
 | LaTeX (code block `latex`, inline) | missing | client side (server flag `EnableLatex`, `EnableInlineLatex`) | | P3 | `mtl-nciv` |
 | Show more / Show less on long messages | have | | | | help.md "Message formatting" |
 | Large emoji-only messages | have | | | | spec 063; `src/jumbo.rs` |
@@ -83,7 +83,7 @@ Companion to `spec.md`; same format as `specs/069-left-panel-parity/parity-matri
 | `@mention` and `~channel` links, mention highlight | have | | | | spec 049; help.md "Odd links" |
 | Hashtags as links that search | have | `POST /teams/{t}/posts/search` | | | help.md |
 | Images attached to a post, click to enlarge | have | `GET /files/{f}`, `/files/{f}/preview` | | | spec 010; help.md "Attachments" |
-| Pictures linked in message text (Markdown images) | partial | `GET /image?url=` | | P3 | shown as links, link-preview pictures click-to-load; `mtl-dix` |
+| Pictures linked in message text (Markdown images) | have | `GET /image?url=` | | | link plus a click-to-load picture, never fetched by itself (`markdown::image_urls`) |
 | Animated GIF | have | | | | help.md "Animated pictures" |
 | Video poster and playback | have | | | | spec 014; macOS only (other systems `mtl-ff4v.1`) |
 | File attachments: Save, Open | have | `GET /files/{f}` | | | spec 054 |
@@ -284,7 +284,7 @@ Counts are rows with a status other than `out`. Score = (have + half of partial)
 | Area | have | partial | missing | out | In scope | Score |
 |---|---|---|---|---|---|---|
 | 1. Message composer | 27 | 2 | 1 | 1 | 30 | 93% |
-| 2. Message list | 40 | 3 | 1 | 3 | 44 | 94% |
+| 2. Message list | 42 | 1 | 1 | 3 | 44 | 97% |
 | 3. Channel view | 16 | 0 | 0 | 2 | 16 | 100% |
 | 4. Threads view, mentions, saved, pinned, recent | 10 | 0 | 0 | 0 | 10 | 100% |
 | 5. Presence and custom status | 6 | 2 | 0 | 2 | 8 | 88% |
@@ -298,7 +298,7 @@ Counts are rows with a status other than `out`. Score = (have + half of partial)
 | 13. Deep links | 3 | 0 | 1 | 0 | 4 | 75% |
 | 14. File preview | 5 | 1 | 0 | 0 | 6 | 92% |
 | 15. Performance and offline behaviour | 5 | 2 | 0 | 0 | 7 | 86% |
-| **Total** | 147 | 19 | 12 | 12 | 178 | **88%** |
+| **Total** | 149 | 17 | 12 | 12 | 178 | **88%** |
 
 **Overall: 88%** (147 have + half of 19 partial, over 178 in-scope items).
 
