@@ -43,9 +43,20 @@ pub fn draws(page: &str) -> bool {
 }
 
 impl State {
-    /// The console closed: everything is dropped, but not the count.
+    /// The console closed: everything is dropped but the count, and a save on its way, whose answer must still be told.
     pub fn reset(&mut self) {
-        *self = State { seq: self.seq + 1, ..Default::default() };
+        let seq = if self.saving { self.seq } else { self.seq + 1 };
+        *self = State { seq, saving: self.saving, sent: std::mem::take(&mut self.sent), ..Default::default() };
+    }
+
+    /// `seq` is the save on its way.
+    pub fn awaits_save(&self, seq: u64) -> bool {
+        self.saving && seq == self.seq
+    }
+
+    /// What the last save came to, in one line.
+    pub fn outcome(&self) -> Option<&str> {
+        self.error.as_deref().or(self.notice.as_deref())
     }
 
     pub fn shown_page(&mut self, page: &'static str) {
@@ -255,10 +266,10 @@ pub fn view(ui: &mut egui::Ui, st: &mut State, page: &'static str, title: &str, 
         let due = changes(loaded, fields, edits);
         ui.add_space(6.0);
         let problem = match &due {
-            Err(e) => Some(e.as_str()),
+            Err(e) => Some(e.clone()),
             Ok(c) => refused(loaded, c),
         };
-        if let Some(p) = problem {
+        if let Some(p) = &problem {
             ui.add(egui::Label::new(RichText::new(p).color(pal().warn_text)).wrap());
         }
         let ready = problem.is_none() && !*saving && !*loading && due.as_ref().is_ok_and(|c| !c.is_empty());
@@ -294,6 +305,16 @@ mod tests {
         st.apply(second, Ok(Ans::Loaded(Box::new(demo()))));
         assert!(st.loaded.is_none(), "answer from before the console closed");
         let _ = fetch; // the requests themselves need a server
+    }
+
+    #[test]
+    fn closing_during_a_save_keeps_its_answer() {
+        let mut st = State::default();
+        let (seq, _) = st.request(Req::Save(Vec::new()));
+        st.reset();
+        assert!(st.awaits_save(seq));
+        st.apply(seq, Err("500: broke".into()));
+        assert!(st.outcome().is_some_and(|o| o.contains("broke")) && !st.awaits_save(seq));
     }
 
     #[test]

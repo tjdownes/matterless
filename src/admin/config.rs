@@ -27,7 +27,27 @@ const DIFF_MAX: usize = 450;
 /// Settings that are not pointers in the server's structures: a patch without them empties them (`utils.Merge` takes the patch's ""), so
 /// every patch sends back what was just read.
 const KEEP: [&str; 5] = ["RateLimitSettings.VaryByHeader", "ClientRequirements.AndroidLatestVersion", "ClientRequirements.AndroidMinVersion", "ClientRequirements.IosLatestVersion", "ClientRequirements.IosMinVersion"];
-const RESTART: [&str; 7] = ["ServiceSettings.ListenAddress", "ServiceSettings.ConnectionSecurity", "ServiceSettings.TLS", "ServiceSettings.UseLetsEncrypt", "SqlSettings.", "RateLimitSettings.", "MetricsSettings."];
+/// The least each of these may be set to here: the server takes less (it has no check, or only "above zero"), and then nobody can sign in,
+/// load a page or send a file.
+const MINIMUM: [(&str, i64); 14] = [
+    ("ServiceSettings.SessionLengthWebInHours", 1),
+    ("ServiceSettings.SessionLengthMobileInHours", 1),
+    ("ServiceSettings.SessionLengthSSOInHours", 1),
+    ("ServiceSettings.MaximumLoginAttempts", 1),
+    ("ServiceSettings.MaximumPayloadSizeBytes", 100_000),
+    ("ServiceSettings.ReadTimeout", 30),
+    ("ServiceSettings.WriteTimeout", 30),
+    ("SqlSettings.QueryTimeout", 10),
+    ("SqlSettings.AnalyticsQueryTimeout", 10),
+    ("SqlSettings.MaxOpenConns", 1),
+    ("SqlSettings.MaxIdleConns", 1),
+    ("RateLimitSettings.PerSec", 1),
+    ("RateLimitSettings.MaxBurst", 1),
+    ("FileSettings.MaxFileSize", 1),
+];
+/// An idle timeout is off (0) or at least this many minutes (the web console's limit).
+const IDLE_MINIMUM: i64 = 5;
+const RESTART: [&str; 11] = ["ServiceSettings.ReadTimeout", "ServiceSettings.WriteTimeout", "ServiceSettings.Forward80To443", "ServiceSettings.LetsEncryptCertificateCacheFile", "ServiceSettings.ListenAddress", "ServiceSettings.ConnectionSecurity", "ServiceSettings.TLS", "ServiceSettings.UseLetsEncrypt", "SqlSettings.", "RateLimitSettings.", "MetricsSettings."];
 const SSO: [&str; 6] = ["GitLabSettings", "GoogleSettings", "Office365Settings", "OpenIdSettings", "LdapSettings", "SamlSettings"];
 
 pub enum Req {
@@ -63,12 +83,27 @@ fn secret_key(key: &str) -> bool {
     !(k.ends_with("file") || k.ends_with("link")) && ["password", "secret", "salt", "token", "key", "datasource", "connectionstring", "advancedlogging"].iter().any(|w| k.contains(w))
 }
 
-/// `scheme://user:password@host` with the credentials hidden.
+/// Hides `user:password@` in every address of a text (a setting may be a sentence or a list of them). `None`: there was none.
+/// An address's host part ends at white space or where its path starts, so an e-mail address later in the text stays as it is.
 fn hide_login(s: &str) -> Option<String> {
-    let (scheme, rest) = s.split_once("://")?;
-    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
-    let at = rest[..end].rfind('@')?;
-    Some(format!("{scheme}{HIDDEN}{}", &rest[at + 1..]))
+    let (mut out, mut rest, mut hit) = (String::new(), s, false);
+    while let Some((scheme, after)) = rest.split_once("://") {
+        out.push_str(scheme);
+        let end = after.find(|c: char| c.is_whitespace() || matches!(c, '/' | '?' | '#')).unwrap_or(after.len());
+        rest = match after[..end].rfind('@') {
+            Some(at) => {
+                hit = true;
+                out.push_str(HIDDEN);
+                &after[at + 1..]
+            }
+            None => {
+                out.push_str("://");
+                after
+            }
+        };
+    }
+    out.push_str(rest);
+    hit.then_some(out)
 }
 
 /// Masks every secret in an answer and drops the plugins' settings (their keys are the plugin's own, so no name tells a secret apart).
@@ -199,8 +234,25 @@ pub fn changes(loaded: &Loaded, fields: &'static [Field], edits: &HashMap<&'stat
     Ok(out)
 }
 
+/// A number below what keeps the server usable.
+fn too_small(c: &Change) -> Option<String> {
+    let n: i64 = c.to.0.trim().parse().ok()?;
+    if c.field.path == "ServiceSettings.SessionIdleTimeoutInMinutes" {
+        return (n != 0 && n < IDLE_MINIMUM).then(|| format!("{}: use 0 (off) or at least {IDLE_MINIMUM}.", c.field.label));
+    }
+    let (_, min) = MINIMUM.iter().find(|m| m.0 == c.field.path)?;
+    (n < *min).then(|| format!("{}: use at least {min}.", c.field.label))
+}
+
 /// Changes that are refused outright because they would leave people with no way in.
-pub fn refused(loaded: &Loaded, changes: &[Change]) -> Option<&'static str> {
+pub fn refused(loaded: &Loaded, changes: &[Change]) -> Option<String> {
+    if let Some(why) = changes.iter().find_map(too_small) {
+        return Some(why);
+    }
+    way_in(loaded, changes).map(str::to_string)
+}
+
+fn way_in(loaded: &Loaded, changes: &[Change]) -> Option<&'static str> {
     let touched = |p: &str| changes.iter().any(|c| c.field.path == p);
     let (email, name) = ("EmailSettings.EnableSignInWithEmail", "EmailSettings.EnableSignInWithUsername");
     if (touched(email) || touched(name)) && !loaded.get_bool(changes, email) && !loaded.get_bool(changes, name) && !SSO.iter().any(|s| loaded.cfg[*s]["Enable"].as_bool() == Some(true)) {
@@ -263,13 +315,15 @@ fn outdated(now: &Loaded, changes: &[Change]) -> Option<String> {
             return Some(format!("{} changed on the server after you opened this page. Nothing was saved: reload and try again.", c.field.label));
         }
     }
-    refused(now, changes).map(str::to_string)
+    refused(now, changes)
 }
 
 /// The labels of the changes the server did not apply: still the old value (a value the server tidied, such as a trailing slash, counts as
 /// applied). Secrets cannot be compared.
 fn ignored(after: &Loaded, changes: &[Change]) -> Vec<&'static str> {
-    let kept = |c: &&Change| !matches!(c.field.input, Input::Secret) && after.text(c.field).as_ref() == Some(&c.was);
+    let bare = |s: &str| s.trim().trim_end_matches('/').to_string();
+    // asking only for what the server tidies away (a trailing slash) is not a refusal
+    let kept = |c: &&Change| !matches!(c.field.input, Input::Secret) && after.text(c.field).as_ref() == Some(&c.was) && bare(&c.to.0) != bare(&c.was);
     changes.iter().filter(kept).map(|c| c.field.label).collect()
 }
 
@@ -296,7 +350,7 @@ pub fn fetch(c: &Client, req: Req) -> Result<Ans, String> {
             if let Some(why) = outdated(&now, &changes) {
                 return Err(why);
             }
-            c.put_value("/config/patch", patch(&now.cfg, &changes)).map_err(|e| e.to_string())?;
+            c.raw("PUT", "/config/patch", Some(patch(&now.cfg, &changes))).map_err(|e| e.to_string())?;
             Ok(match read(c) {
                 Ok((cfg, env)) => {
                     let after = Loaded::new(cfg, env);
@@ -376,6 +430,33 @@ mod tests {
     }
 
     #[test]
+    fn credentials_are_hidden_in_every_address_and_nothing_else() {
+        assert_eq!(hide_login("See https://example.com or mail admin@example.com"), None);
+        assert_eq!(hide_login("https://a.example, https://b.example?x=a@b"), None);
+        assert_eq!(hide_login("https://u:p@a.example/x, http://t@b.example\nmail me@c.example").as_deref(), Some("https://***@a.example/x, http://***@b.example\nmail me@c.example"));
+        assert_eq!(hide_login("https://a.example,https://u:p@b.example").as_deref(), Some("https://a.example,https://***@b.example"));
+    }
+
+    #[test]
+    fn numbers_that_would_lock_everyone_out_are_refused() {
+        for (path, min) in MINIMUM {
+            assert!(matches!(field(path).input, Input::Int) && min >= 1, "{path}");
+            assert!(field(path).risk.is_some() || path.ends_with("MaxFileSize"), "{path} needs the typed word");
+        }
+        let c = |path, to: &str| vec![Change { field: field(path), was: "720".into(), to: Secret(to.into()) }];
+        let l = Loaded::new(json!({}), Value::Null);
+        for bad in ["0", "-1"] {
+            assert!(refused(&l, &c("ServiceSettings.SessionLengthWebInHours", bad)).is_some(), "{bad}");
+        }
+        assert!(refused(&l, &c("ServiceSettings.SessionLengthWebInHours", "1")).is_none());
+        assert!(refused(&l, &c("ServiceSettings.SessionIdleTimeoutInMinutes", "1")).is_some());
+        assert!(refused(&l, &c("ServiceSettings.SessionIdleTimeoutInMinutes", "0")).is_none());
+        for path in ["EmailSettings.PushNotificationServer", "RateLimitSettings.VaryByRemoteAddr", "RateLimitSettings.VaryByUser", "RateLimitSettings.VaryByHeader", "ServiceSettings.MaximumPayloadSizeBytes", "ServiceSettings.ReadTimeout", "ServiceSettings.WriteTimeout", "SqlSettings.QueryTimeout", "LogSettings.EnableWebhookDebugging"] {
+            assert!(field(path).risk.is_some(), "{path}");
+        }
+    }
+
+    #[test]
     fn only_changed_fields_are_sent_and_the_plain_strings_are_kept() {
         let cfg = json!({
             "EmailSettings": {"SMTPServer": "mail", "SMTPPassword": MASK, "SMTPPort": "25", "SMTPServerTimeout": 10},
@@ -427,6 +508,9 @@ mod tests {
         assert_eq!(ignored(&before, &c), ["Maximum login attempts"]);
         let after = Loaded::new(json!({"ServiceSettings": {"MaximumLoginAttempts": 5}}), Value::Null);
         assert!(ignored(&after, &c).is_empty());
+        let site = Loaded::new(json!({"ServiceSettings": {"SiteURL": "https://a"}}), Value::Null);
+        let slash = changes(&site, page("web_server"), &edits(&[("ServiceSettings.SiteURL", "https://a/")])).unwrap();
+        assert!(ignored(&site, &slash).is_empty(), "the server tidied the slash away");
     }
 
     #[test]

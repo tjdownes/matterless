@@ -44,6 +44,8 @@ const SIGN_IN: &str = "This changes who can sign in. A mistake can lock people, 
 const PASSWORDS: &str = "Password rules apply when a password is next set or reset; very strict rules can block people.";
 const MAIL: &str = "A wrong value stops all email from the server, including password resets and invitations.";
 const STORAGE: &str = "A wrong value makes existing files unavailable.";
+const LIMITS: &str = "This changes who counts against the rate limit; a wrong choice can shut everyone out at once.";
+const TIMEOUT: &str = "Too short a time cuts off ordinary requests; pages then fail to load for everyone.";
 const LOG_LEVELS: &[(&str, &str)] = &[("DEBUG", "Debug"), ("INFO", "Info"), ("WARN", "Warning"), ("ERROR", "Error")];
 const SECURITY: &[(&str, &str)] = &[("", "None"), ("TLS", "TLS"), ("STARTTLS", "STARTTLS"), ("PLAIN", "Plain")];
 
@@ -54,11 +56,11 @@ const WEB_SERVER: &[Field] = &[
     r("ServiceSettings.TLSCertFile", "TLS certificate file (on the server)", Line, UNREACHABLE),
     r("ServiceSettings.TLSKeyFile", "TLS key file (on the server)", Line, UNREACHABLE),
     r("ServiceSettings.UseLetsEncrypt", "Use Let's Encrypt", Flag, UNREACHABLE),
-    f("ServiceSettings.LetsEncryptCertificateCacheFile", "Let's Encrypt certificate cache file", Line),
+    r("ServiceSettings.LetsEncryptCertificateCacheFile", "Let's Encrypt certificate cache file", Line, UNREACHABLE),
     r("ServiceSettings.Forward80To443", "Forward port 80 to 443", Flag, UNREACHABLE),
-    f("ServiceSettings.ReadTimeout", "Read timeout (seconds)", Int),
-    f("ServiceSettings.WriteTimeout", "Write timeout (seconds)", Int),
-    f("ServiceSettings.MaximumPayloadSizeBytes", "Maximum payload size (bytes)", Int),
+    r("ServiceSettings.ReadTimeout", "Read timeout (seconds)", Int, TIMEOUT),
+    r("ServiceSettings.WriteTimeout", "Write timeout (seconds)", Int, TIMEOUT),
+    r("ServiceSettings.MaximumPayloadSizeBytes", "Maximum payload size (bytes)", Int, "A small limit makes the server reject ordinary requests."),
     f("ServiceSettings.WebserverMode", "Webserver mode", Choice(&[("gzip", "gzip"), ("disabled", "Disabled")])),
     r("ServiceSettings.EnableInsecureOutgoingConnections", "Allow insecure outgoing connections", Flag, "The server stops checking certificates on outgoing connections."),
     f("ServiceSettings.ManagedResourcePaths", "Managed resource paths", Line),
@@ -68,10 +70,10 @@ const DATABASE: &[Field] = &[
     f("SqlSettings.DataSource", "Data source (set on the server)", Fixed),
     r("SqlSettings.MaxIdleConns", "Maximum idle connections", Int, "A value that is too low or high can stop the server answering."),
     r("SqlSettings.MaxOpenConns", "Maximum open connections", Int, "A value that is too low or high can stop the server answering."),
-    f("SqlSettings.QueryTimeout", "Query timeout (seconds)", Int),
-    f("SqlSettings.AnalyticsQueryTimeout", "Analytics query timeout (seconds)", Int),
-    f("SqlSettings.ConnMaxLifetimeMilliseconds", "Maximum connection lifetime (ms)", Int),
-    f("SqlSettings.ConnMaxIdleTimeMilliseconds", "Maximum connection idle time (ms)", Int),
+    r("SqlSettings.QueryTimeout", "Query timeout (seconds)", Int, TIMEOUT),
+    r("SqlSettings.AnalyticsQueryTimeout", "Analytics query timeout (seconds)", Int, TIMEOUT),
+    r("SqlSettings.ConnMaxLifetimeMilliseconds", "Maximum connection lifetime (ms)", Int, TIMEOUT),
+    r("SqlSettings.ConnMaxIdleTimeMilliseconds", "Maximum connection idle time (ms)", Int, TIMEOUT),
     f("ServiceSettings.MinimumHashtagLength", "Minimum hashtag length", Int),
     f("SqlSettings.DisableDatabaseSearch", "Disable database search", Flag),
 ];
@@ -105,17 +107,17 @@ const SMTP: &[Field] = &[
 ];
 const PUSH: &[Field] = &[
     f("EmailSettings.SendPushNotifications", "Send push notifications", Flag),
-    f("EmailSettings.PushNotificationServer", "Push notification server URL", Line),
+    r("EmailSettings.PushNotificationServer", "Push notification server URL", Line, "Message notifications, with their contents, are sent to this server."),
     f("TeamSettings.MaxNotificationsPerChannel", "Large channel notification threshold", Int),
 ];
 const RATE_LIMITING: &[Field] = &[
     r("RateLimitSettings.Enable", "Enable rate limiting", Flag, "A limit that is too low shuts people out."),
     r("RateLimitSettings.PerSec", "Maximum queries per second", Int, "A limit that is too low shuts people out."),
     r("RateLimitSettings.MaxBurst", "Maximum burst size", Int, "A limit that is too low shuts people out."),
-    f("RateLimitSettings.MemoryStoreSize", "Memory store size", Int),
-    f("RateLimitSettings.VaryByRemoteAddr", "Vary by remote address", Flag),
-    f("RateLimitSettings.VaryByUser", "Vary by user", Flag),
-    f("RateLimitSettings.VaryByHeader", "Vary by HTTP header", Line),
+    r("RateLimitSettings.MemoryStoreSize", "Memory store size", Int, LIMITS),
+    r("RateLimitSettings.VaryByRemoteAddr", "Vary by remote address", Flag, LIMITS),
+    r("RateLimitSettings.VaryByUser", "Vary by user", Flag, LIMITS),
+    r("RateLimitSettings.VaryByHeader", "Vary by HTTP header", Line, LIMITS),
 ];
 const LOGGING: &[Field] = &[
     f("LogSettings.EnableConsole", "Log to the console", Flag),
@@ -125,7 +127,7 @@ const LOGGING: &[Field] = &[
     f("LogSettings.FileLevel", "File log level", Choice(LOG_LEVELS)),
     f("LogSettings.FileJson", "File log as JSON", Flag),
     f("LogSettings.FileLocation", "Log directory (on the server)", Line),
-    f("LogSettings.EnableWebhookDebugging", "Webhook debugging (logs request bodies)", Flag),
+    r("LogSettings.EnableWebhookDebugging", "Webhook debugging (logs request bodies)", Flag, "Request bodies, with whatever secrets and messages they carry, are written to the log."),
     f("LogSettings.EnableDiagnostics", "Send diagnostics to Mattermost", Flag),
     f("LogSettings.AdvancedLoggingJSON", "Advanced logging (set on the server)", Fixed),
 ];
@@ -154,7 +156,7 @@ const CUSTOMIZATION: &[Field] = &[
     f("SupportSettings.TermsOfServiceLink", "Terms of use link", Line),
     f("SupportSettings.PrivacyPolicyLink", "Privacy policy link", Line),
     f("SupportSettings.AboutLink", "About link", Line),
-    f("SupportSettings.ForgotPasswordLink", "Forgot password link", Line),
+    r("SupportSettings.ForgotPasswordLink", "Forgot password link", Line, "People who forgot their password are sent to this address."),
     f("SupportSettings.ReportAProblemType", "Report a problem", Choice(&[("default", "Default"), ("link", "Link"), ("email", "Email"), ("hidden", "Hidden")])),
     f("SupportSettings.ReportAProblemLink", "Report a problem link", Line),
     f("SupportSettings.ReportAProblemMail", "Report a problem email", Line),
@@ -277,7 +279,7 @@ const INTEGRATIONS: &[Field] = &[
     f("ServiceSettings.EnablePostUsernameOverride", "Integrations may override usernames", Flag),
     f("ServiceSettings.EnablePostIconOverride", "Integrations may override pictures", Flag),
     r("ServiceSettings.EnableUserAccessTokens", "Personal access tokens", Flag, "Turning this off stops apps (and this one, if you signed in with a token) that use one."),
-    f("ServiceSettings.MaximumPersonalAccessTokenLifetimeDays", "Maximum token lifetime (days, 0 is no limit)", Int),
+    r("ServiceSettings.MaximumPersonalAccessTokenLifetimeDays", "Maximum token lifetime (days, 0 is no limit)", Int, "Tokens past the new limit can stop working, including the one this app may use."),
 ];
 const BOTS: &[Field] = &[f("ServiceSettings.EnableBotAccountCreation", "Allow creating bot accounts", Flag), f("ServiceSettings.DisableBotsWhenOwnerIsDeactivated", "Disable bots when the owner is deactivated", Flag)];
 const GIF: &[Field] = &[f("ServiceSettings.EnableGifPicker", "Enable GIF picker", Flag)];
@@ -286,7 +288,7 @@ const CORS: &[Field] = &[
     f("ServiceSettings.CorsExposedHeaders", "Exposed headers", Line),
     r("ServiceSettings.CorsAllowCredentials", "Allow credentials", Flag, "Other websites can then use a signed-in browser's session."),
     f("ServiceSettings.CorsDebug", "CORS debug", Flag),
-    f("ServiceSettings.FrameAncestors", "Frame ancestors", Line),
+    r("ServiceSettings.FrameAncestors", "Frame ancestors", Line, "Other websites can then show this server inside their pages."),
 ];
 const EXPERIMENTAL: &[Field] = &[
     r("ServiceSettings.ExperimentalEnableAuthenticationTransfer", "Allow authentication transfer", Flag, SIGN_IN),
@@ -294,7 +296,7 @@ const EXPERIMENTAL: &[Field] = &[
     f("TeamSettings.ExperimentalEnableAutomaticReplies", "Automatic replies", Flag),
     f("ServiceSettings.ExperimentalEnableDefaultChannelLeaveJoinMessages", "Default channel join and leave messages", Flag),
     f("ExperimentalSettings.UsersStatusAndProfileFetchingPollIntervalMilliseconds", "Status and profile poll interval (ms)", Int),
-    f("TeamSettings.ExperimentalPrimaryTeam", "Primary team", Line),
+    r("TeamSettings.ExperimentalPrimaryTeam", "Primary team", Line, "People may then be kept to this one team."),
     f("ExperimentalSettings.DisableAppBar", "Disable apps bar", Flag),
     f("ExperimentalSettings.DisableRefetchingOnBrowserFocus", "No refetch on browser focus", Flag),
     f("ExperimentalSettings.DisableWakeUpReconnectHandler", "No wake-up reconnect", Flag),

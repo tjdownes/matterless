@@ -907,11 +907,6 @@ impl Client {
         self.call("POST", path, Some(body))
     }
 
-    /// A PUT answered as raw JSON (the Admin console's configuration patch).
-    pub fn put_value(&self, path: &str, body: Value) -> R<Value> {
-        self.call("PUT", path, Some(body))
-    }
-
     /// Any GET, POST, PUT or DELETE answered as raw JSON (the team dialogs, `teamdlg.rs`, build their own checked paths).
     pub fn raw(&self, method: &str, path: &str, body: Option<Value>) -> R<Value> {
         self.call(method, path, body)

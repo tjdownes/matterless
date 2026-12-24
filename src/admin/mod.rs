@@ -181,8 +181,16 @@ impl App {
     }
 
     pub fn on_admin_config(&mut self, epoch: u64, seq: u64, r: Result<ConfigAns, String>) {
-        if epoch == self.admin.epoch && self.admin.config.apply(seq, r) {
+        if epoch != self.admin.epoch {
+            return;
+        }
+        let save = self.admin.config.awaits_save(seq);
+        if self.admin.config.apply(seq, r) {
             self.load_admin_access(); // my permissions may have changed
+        }
+        // nobody is looking at the settings any more: say how the save went in the status line
+        if save && !self.admin.open.is_some_and(config_ui::draws) && let Some(o) = self.admin.config.outcome() {
+            self.status = format!("Server settings: {o}");
         }
     }
 
