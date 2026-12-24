@@ -388,13 +388,18 @@ pub fn list_row(ui: &mut egui::Ui, label: &str, height: f32, selected: bool, add
     let p = pal();
     let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click());
     r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, selected, label));
+    if r.gained_focus() {
+        r.scroll_to_me(None); // Tab into a row out of view brings it into view
+    }
+    // made for every row, in view or not: what is drawn inside must not move the ids of the rows after it (Tab would lose its place)
+    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
     if ui.is_rect_visible(rect) {
         let fill = if selected { p.accent.gamma_multiply(0.18) } else if ui.rect_contains_pointer(rect) { p.strong.gamma_multiply(0.07) } else { Color32::TRANSPARENT };
         ui.painter().rect_filled(rect, RADIUS, fill);
         if r.has_focus() {
             ui.painter().rect_stroke(rect.shrink(1.0), RADIUS, Stroke::new(2.0, p.accent), egui::StrokeKind::Inside);
         }
-        add(ui, &RowParts { rect: rect.shrink2(vec2(sp::S3, 0.0)), reserved: std::cell::Cell::new(0.0) });
+        add(&mut child, &RowParts { rect: rect.shrink2(vec2(sp::S3, 0.0)), reserved: std::cell::Cell::new(0.0) });
     }
     r
 }
@@ -496,6 +501,35 @@ mod tests {
         assert!(m.ends_with("evil.example.com") && m.contains('…'));
         assert_eq!(middle("short", 40), "short");
         assert_eq!(middle("abcdef", 2), "ab");
+    }
+
+    #[test]
+    fn tab_reaches_every_row_and_button_of_a_long_list() {
+        let ctx = egui::Context::default();
+        let (mut rows, mut buttons) = (std::collections::HashSet::new(), std::collections::HashSet::new());
+        let frame = |events: Vec<egui::Event>| {
+            let input = egui::RawInput { events, ..Default::default() };
+            ctx.run_ui(input, |ui| {
+                egui::ScrollArea::vertical().max_height(200.0).show(ui, |ui| {
+                    for _ in 0..40 {
+                        list_row(ui, "row", 44.0, false, |ui, row| row.actions(ui, |ui| { secondary(ui, "Join", true); }));
+                    }
+                });
+            })
+            .textures_delta
+            .clear();
+        };
+        frame(vec![]);
+        for _ in 0..80 {
+            frame(vec![egui::Event::Key { key: egui::Key::Tab, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }]);
+            for _ in 0..20 {
+                frame(vec![]); // the list scrolls to the focused row
+            }
+            if let Some(r) = ctx.memory(|m| m.focused()).and_then(|f| ctx.read_response(f)) {
+                if r.rect.height() == 44.0 { rows.insert(r.id) } else { buttons.insert(r.id) };
+            }
+        }
+        assert_eq!((rows.len(), buttons.len()), (40, 40));
     }
 
     #[test]
