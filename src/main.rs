@@ -21,6 +21,7 @@ mod custom_status;
 mod complete;
 mod embeds;
 mod social;
+mod sso;
 mod custom_emoji;
 mod demo;
 mod desktop;
@@ -201,7 +202,7 @@ fn ev_kind(e: &Evt) -> boot::Ev {
         Evt::Attempt(n) => boot::Ev::Attempt(*n),
         Evt::Stored(_) => boot::Ev::Stored,
         Evt::Update { .. } | Evt::UpdateStaged(..) => boot::Ev::Always,
-        Evt::Me(_) | Evt::Teams(_) | Evt::ResumeFailed { .. } | Evt::Err(_) => boot::Ev::Attempted,
+        Evt::Me(_) | Evt::Teams(_) | Evt::ResumeFailed { .. } | Evt::SsoOptions(_) | Evt::Err(_) => boot::Ev::Attempted,
         _ => boot::Ev::Other,
     }
 }
@@ -421,6 +422,8 @@ struct App {
     busy: bool,
     /// The login screen shows the personal-access-token form; `token_login` is how the current/last session signed in.
     use_token: bool,
+    /// A browser sign-in in progress (`sso`); any other sign-in attempt ends it (`next_gen`).
+    sso: Option<sso::Step>,
     pat: String,
     token_login: bool,
     ctx: egui::Context,
@@ -927,6 +930,7 @@ impl App {
             stay: cfg.stay_signed_in && store::storage() != store::Storage::Off, // never record a "stay signed in" that nothing will honour
             busy: false,
             use_token: cfg.token_login,
+            sso: None,
             pat: String::new(),
             token_login: cfg.token_login,
             ctx,
@@ -2260,6 +2264,13 @@ impl App {
     fn open_external_links(&mut self, ctx: &egui::Context) {
         let debug = std::env::var_os("MATTERLESS_DEBUG").is_some();
         if let Some(raw) = extlink::take_inbox(&self.ext_inbox) {
+            if sso::is_answer(&raw) {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                self.on_sso_answer(&raw);
+                ctx.request_repaint();
+                return;
+            }
             let now = std::time::Instant::now();
             let ok = self.ext_pending.push(&raw, now);
             if debug {
@@ -2745,6 +2756,7 @@ impl App {
     }
 
     fn next_gen(&mut self) -> u64 {
+        self.sso = None;
         let n = self.gate.next();
         worker::set_gen(n);
         n
@@ -2802,7 +2814,7 @@ impl App {
                         });
                         ui.add_space(4.0);
                         let intro = if self.use_token {
-                            "Sign in with a personal access token: create one in Mattermost under Profile > Security > Personal Access Tokens (your administrator must allow them). Use this if your account signs in with Google, GitLab or SAML."
+                            "Sign in with a personal access token: create one in Mattermost under Profile > Security > Personal Access Tokens (your administrator must allow them). If your account signs in with Google, GitLab or SAML, you can also use the browser button below."
                         } else {
                             "Sign in to your Mattermost server. Your password is only sent to the server you enter."
                         };
@@ -2850,6 +2862,7 @@ impl App {
                             self.use_token = !self.use_token;
                             self.status.clear();
                         }
+                        self.sso_ui(ui);
                         ui.add_space(8.0);
                         let col = if self.status.ends_with('…') { pal().muted } else { pal().error };
                         ui.label(RichText::new(&self.status).color(col));
@@ -2862,6 +2875,59 @@ impl App {
             });
         });
         self.about_ui(ui);
+    }
+}
+
+impl App {
+    /// The single sign-on part of the login form.
+    fn sso_ui(&mut self, ui: &mut egui::Ui) {
+        ui.add_space(4.0);
+        let (mut ask, mut chosen, mut cancel) = (false, None, false);
+        match &self.sso {
+            None => ask = ui.link("Sign in with your browser (single sign-on)").clicked(),
+            // the address was edited after asking: what is listed belongs to the old one
+            Some(sso::Step::Asking(u) | sso::Step::Choose(u, _)) if api::normalize(&self.url).ok().as_deref() != Some(u) => cancel = true,
+            Some(sso::Step::Asking(_)) => {
+                ui.label(RichText::new("Asking the server…").color(pal().muted));
+                cancel = ui.link("Cancel").clicked();
+            }
+            Some(sso::Step::Choose(server, list)) => {
+                for p in list {
+                    if ui.button(format!("Continue with {}", p.label)).clicked() {
+                        chosen = Some((server.clone(), p.clone()));
+                    }
+                }
+                cancel = ui.link("Cancel").clicked();
+            }
+            Some(sso::Step::Waiting(_)) => {
+                ui.label(RichText::new("Sign in in your browser. When it asks, let it open matterless.").color(pal().muted));
+                cancel = ui.link("Cancel").clicked();
+            }
+        }
+        if cancel {
+            self.next_gen();
+        }
+        if ask {
+            match api::normalize(&self.url) {
+                Ok(url) => {
+                    let attempt = self.next_gen();
+                    (self.busy, self.status) = (false, String::new());
+                    self.sso = Some(sso::Step::Asking(url.clone()));
+                    self.cmd(Cmd::SsoOptions { url, attempt });
+                }
+                Err(e) => self.status = e.to_string(),
+            }
+        }
+        if let Some((server, p)) = chosen {
+            match sso::Attempt::new(&server, std::time::Instant::now()) {
+                Ok(a) => {
+                    ui.ctx().open_url(egui::OpenUrl::new_tab(a.page(&p)));
+                    self.status.clear();
+                    self.sso = Some(sso::Step::Waiting(a));
+                }
+                Err(e) => self.status = e,
+            }
+        }
     }
 }
 

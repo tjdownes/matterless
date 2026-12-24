@@ -83,9 +83,18 @@ If the server's answer is lost, the window says the change may have been made. L
 
 Passwords, codes and new tokens are never written to disk, and are cleared when you leave the page.
 
-### Single sign-on accounts: personal access tokens
+### Single sign-on
 
-If your account signs in with Google, GitLab or SAML it has no password. Click **Use a personal access token instead**, and enter the server and a token. To make one, open Mattermost in a browser: **Profile > Security > Personal Access Tokens > Create Token** (if you do not see it, your administrator has not turned tokens on). Copy the token when it is shown; Mattermost shows it only once.
+If your account signs in with GitLab, Google, Office 365, OpenID or SAML, enter the server and click **Sign in with your browser (single sign-on)**. The app asks the server which of these it offers; pick one, and your browser opens its sign-in page. When you are done, the server's page asks to open the app that handles `mattermost://` links: allow **matterless**. The app is then signed in as usual (**Stay signed in** applies, and **Sign out** ends the session on the server). You have 5 minutes, and **Cancel** gives up.
+
+- It needs the packaged app, which registers `mattermost://` links (the macOS bundle, the Windows installer, the Linux packages; not `cargo run`). If the official Mattermost Desktop is installed, it may take the link instead; then nothing happens here (see [Links to messages](#links-to-messages)), or use a token.
+- A sign-in link counts only while you are waiting, for that server, and with the random value of your attempt; anything else is ignored. The server hands the one-time code to whatever program opens `mattermost://` links, so install only programs you trust. This is how the official app works too.
+- On Windows and Linux the link is passed to the app on its command line, where another program (on Linux, another user of the same computer) could read it for a moment. Do not use this on a computer you share with people you do not trust.
+- The browser shows the address of your server's `/login/desktop` page with that one-time code in it; it expires after 3 minutes and works once.
+
+### Single sign-on without the browser: personal access tokens
+
+Click **Use a personal access token instead**, and enter the server and a token. To make one, open Mattermost in a browser: **Profile > Security > Personal Access Tokens > Create Token** (if you do not see it, your administrator has not turned tokens on). Copy the token when it is shown; Mattermost shows it only once.
 
 - The token is masked and, with **Stay signed in**, kept in your system keychain (or in the development session file) like a session. It is never written to the settings file.
 - **Sign out** removes the token from this computer only. It does **not** revoke the token on the server, because the token belongs to your account; revoke it in the same Mattermost settings page if you no longer want it to work.
