@@ -2,7 +2,8 @@
 // Copyright (C) 2026 TJ Downes
 
 //! Download an offered update and check it against the signed size and sha256 (spec 072, bead mtl-6w3h). `Verified` can only be made
-//! here, so an install step that takes one cannot be handed unchecked bytes. Nothing here installs or runs anything.
+//! here, so an install step that takes one got a file that matched at download time. It can be changed afterwards by the same user, so
+//! the install step must check it again right before use (noted on mtl-ff4v.8). Nothing here installs or runs anything.
 // shortcut: nothing calls this until the install step (mtl-ff4v.8) is built; remove the allow then.
 #![allow(dead_code)]
 
@@ -14,12 +15,13 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 use update_core::{ASSET_MAX_BYTES, Asset, Offer};
 
-/// For the whole download, redirects included.
+/// For each request (every redirect starts its own).
 // shortcut: a server that stalls holds a pool thread this long, and a link too slow for it fails; add a cancel with the progress UI.
 const TIMEOUT: Duration = Duration::from_secs(30 * 60);
 const NOT_VERIFIED: &str = "the downloaded update does not match its signed size and checksum";
 
 /// A downloaded file whose size and sha256 matched the offer. It is alone in a new owner-only folder; whoever installs it removes both.
+/// Owner-only is enforced on Unix; elsewhere it is as private as the temp folder.
 #[derive(Debug)]
 pub struct Verified {
     path: PathBuf,
@@ -32,7 +34,7 @@ impl Verified {
 }
 
 /// Fetch the offer's file into a new private folder under the temp folder. `offer` must come from `update::check` (signature verified).
-/// Any failure leaves nothing behind.
+/// A failed download removes what it wrote; quitting mid-download does not.
 pub fn download(offer: &Offer) -> Result<Verified, String> {
     let agent = agent(TIMEOUT);
     download_with(offer, &std::env::temp_dir(), |url| {
