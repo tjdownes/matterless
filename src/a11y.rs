@@ -39,6 +39,7 @@ pub const SHORTCUTS: &[(&str, &str)] = &[
     ("Cmd+Shift+L", "browse and create channels"),
     ("Cmd+Shift+K", "start a direct or group message"),
     ("Cmd+Shift+S", "saved messages"),
+    ("Cmd+Shift+T", "threads you follow"),
     ("Cmd+Shift+U", "filter the sidebar by unread (toggle)"),
     ("Cmd+Shift+M", "recent mentions"),
     ("Cmd+U", "attach files"),

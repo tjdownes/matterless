@@ -4,6 +4,10 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+- **Threads (bead mtl-cofo)**: **Cmd+Shift+T** opens the Threads window, the thread panel says how many replies were new, and switching collapsed reply threads on or off elsewhere takes effect without signing in again. Thread mentions already count in the dock and title badge. Not run against a real server.
+- **Missed replies (bead mtl-zwnb)**: with collapsed reply threads, a second "While you were offline" notification sums up new replies in threads you follow (this team).
+- **Threads badge (bead mtl-04nj)**: a thread in a channel that is not in your list (an archived one) can be marked read from the Threads window, and a read mark waiting its turn is no longer lost when you switch team.
+- **Fixed: Enter did nothing in some windows (bead mtl-q96x)**: it now creates a channel (from either name box) and searches in Manage members, and saves a reminder or scheduled time; in Create a team it now creates the team.
 - **Real bold, and mentions that stand out (bead mtl-8gj)**: **bold** text and headings in messages are heavier, not only brighter (the bundled Inter font has a weight axis). Your `@username`, `@channel`, `@all` and `@here` are highlighted.
 - **Images written in messages load on a click (bead mtl-dix)**: a **Load image** button under the message for each Markdown image (up to 5), through the server's image proxy (`GET /api/v4/image`). Nothing is fetched before the click, also not on a server without a proxy (there the click loads from the site and says so).
 - **Code blocks show their language and colour more of them (bead mtl-5o6)**: comments, strings and keywords are now coloured for Go, Java, C#, Kotlin, Swift, Scala, Dart, Groovy, PHP, Ruby, Lua, PowerShell, Dockerfile, HCL/Terraform, CSS, HTML/XML and diffs, on top of what was there. No highlighting library; about 0.1 MB.

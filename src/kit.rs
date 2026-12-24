@@ -425,9 +425,18 @@ pub fn focus_open(ui: &egui::Ui, r: &Response, first: bool) {
             }
         });
         r.request_focus();
-    } else if ui.memory(|m| m.focused().is_none()) {
+    } else if ui.memory(|m| m.focused().is_none()) && !r.lost_focus() {
+        r.request_focus(); // not in the frame it was left: that would hide the Enter from `lost_focus()`
+    }
+}
+
+/// Enter in a box that is not the dialog's first: the focus stays there, or `focus_open` of the first would take it next frame.
+pub fn entered_keep(ui: &egui::Ui, r: &Response) -> bool {
+    let entered = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+    if entered {
         r.request_focus();
     }
+    entered
 }
 
 /// A list's scroll area, back at the top on the first frame of an opening.

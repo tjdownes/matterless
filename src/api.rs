@@ -453,7 +453,8 @@ pub struct Client {
     /// Answers of `roles_kept`, by path; lives and dies with the sign-in.
     kept: Arc<Mutex<HashMap<String, Value>>>,
     /// Collapsed reply threads are on for me (decided at sign-in): channels, unread counts and read marks are about root posts only.
-    pub crt: bool,
+    /// Shared by every clone, so a changed preference reaches the live connection too.
+    pub crt: Arc<AtomicBool>,
     /// The id of the live connection, sent with draft writes so that the server does not echo them back to me.
     conn: Arc<Mutex<String>>,
 }
@@ -623,10 +624,14 @@ impl Client {
         &self.token
     }
 
+    pub fn crt(&self) -> bool {
+        self.crt.load(Ordering::Relaxed)
+    }
+
     /// Reuse a saved session token. Nothing is checked here: the first request (`me`) fails with 401 if it has expired.
     pub fn from_token(url: &str, token: &str) -> R<Self> {
         let base = normalize(url)?;
-        Ok(Self { agent: agent(&base), base, token: token.to_string(), kept: Default::default(), crt: false, conn: Default::default() })
+        Ok(Self { agent: agent(&base), base, token: token.to_string(), kept: Default::default(), crt: Default::default(), conn: Default::default() })
     }
 
     pub fn logout(&self) -> R<()> {
@@ -650,7 +655,7 @@ impl Client {
             return Err(crate::clean_to(&format!("{}: {} ({})", resp.status(), v["message"].as_str().unwrap_or("login failed"), v["id"].as_str().unwrap_or("?")), ERR_MAX).into());
         }
         let token = resp.headers().get("Token").ok_or("no token in login response")?.to_str()?.to_string();
-        Ok(Self { base, token, agent, kept: Default::default(), crt: false, conn: Default::default() })
+        Ok(Self { base, token, agent, kept: Default::default(), crt: Default::default(), conn: Default::default() })
     }
 
     /// An authorised GET with its own time limit; 429 and other refusals are errors (see `checked`).
@@ -681,7 +686,7 @@ impl Client {
 
     /// A list of channels or memberships; with collapsed reply threads its counts are replaced by the root ones (`rooted`).
     fn get_rooted<T: DeserializeOwned>(&self, path: &str) -> R<T> {
-        if !self.crt {
+        if !self.crt() {
             return self.get(path);
         }
         let mut v: Value = self.get(path)?;
@@ -691,7 +696,7 @@ impl Client {
 
     /// One channel object from an answer; with collapsed reply threads its counts are the root ones, like the list's.
     fn channel_of(&self, mut v: Value) -> R<Channel> {
-        if self.crt {
+        if self.crt() {
             rooted(&mut v);
         }
         Ok(serde_json::from_value(v)?)
@@ -794,14 +799,14 @@ impl Client {
     /// Mark a channel read. The answer carries the time I had last viewed it BEFORE this call (`last_viewed_at_times`), which is where
     /// the "New messages" line goes (spec 028); None if the server did not say.
     pub fn mark_read(&self, channel: &str) -> R<Option<i64>> {
-        let v: Value = self.post("/channels/members/me/view", json!({"channel_id": channel, "collapsed_threads_supported": self.crt}))?;
+        let v: Value = self.post("/channels/members/me/view", json!({"channel_id": channel, "collapsed_threads_supported": self.crt()}))?;
         Ok(v["last_viewed_at_times"][channel].as_i64())
     }
 
     /// Make this post and all newer ones in its channel unread for me (`POST /users/{me}/posts/{post}/set_unread`).
     pub fn set_unread(&self, me: &str, post: &str) -> R<UnreadAt> {
-        let mut v = self.call("POST", &format!("/users/{}/posts/{}/set_unread", safe_id(me)?, safe_id(post)?), Some(json!({"collapsed_threads_supported": self.crt})))?;
-        if self.crt {
+        let mut v = self.call("POST", &format!("/users/{}/posts/{}/set_unread", safe_id(me)?, safe_id(post)?), Some(json!({"collapsed_threads_supported": self.crt()})))?;
+        if self.crt() {
             rooted(&mut v);
         }
         Ok(serde_json::from_value(v)?)
@@ -1070,7 +1075,7 @@ impl Client {
 
     /// With collapsed reply threads a page of a channel is root posts only (their `reply_count` comes with them).
     fn roots_only(&self) -> &'static str {
-        if self.crt { "&collapsedThreads=true" } else { "" }
+        if self.crt() { "&collapsedThreads=true" } else { "" }
     }
 
     fn fetch_posts(&self, path: &str) -> R<Vec<Post>> {
@@ -1091,9 +1096,9 @@ impl Client {
         let mut caps = crate::priority::Caps::parse(&v);
         let server = v["CollapsedThreads"].as_str().unwrap_or("");
         // my own choice only matters where the server leaves it to me; unset (404) means the server's default
-        // shortcut: read once per sign-in; follow `preferences_changed` if people switch it often elsewhere
         let mine = server.starts_with("default_").then(|| self.get::<Value>("/users/me/preferences/display_settings/name/collapsed_reply_threads").ok()).flatten();
         caps.crt = crate::threads::crt_on(server, mine.as_ref().and_then(|p| p["value"].as_str()));
+        caps.crt_default = server.starts_with("default_").then(|| server == "default_on");
         caps
     }
 
@@ -1971,7 +1976,7 @@ fn ws_once(c: &Client, url: &str, stop: &AtomicBool, later: bool, link: &mut Lin
                 {
                     *conn = id.to_string();
                 }
-                if c.crt && v["event"] == "post_unread" {
+                if c.crt() && v["event"] == "post_unread" {
                     rooted(&mut v["data"]);
                 }
                 if let Some(e) = post_change_event(&v) {

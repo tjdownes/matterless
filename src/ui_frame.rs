@@ -151,6 +151,9 @@ impl App {
         if !other_modal && self.switcher.is_none() && self.search.is_none() && !self.teams.is_empty() && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::S)) {
             self.open_saved();
         }
+        if !other_modal && self.switcher.is_none() && self.search.is_none() && !self.teams.is_empty() && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::T)) {
+            self.open_threads();
+        }
         // Cmd+Shift+A, Cmd+Shift+M, Cmd+Shift+E, Cmd+U, Cmd+. (the web client's keys)
         let free = !other_modal && self.switcher.is_none() && self.search.is_none();
         let cmd = egui::Modifiers::COMMAND;

@@ -479,6 +479,10 @@ impl App {
     pub fn on_prefs_live(&mut self, list: Vec<serde_json::Value>, deleted: bool) {
         let mut lost = 0;
         for p in &list {
+            if p["category"] == "display_settings" && p["name"] == "collapsed_reply_threads" && let Some(default) = self.caps.crt_default {
+                self.crt_changed(if deleted { default } else { p["value"] == "on" });
+                continue;
+            }
             if p["category"] == "teams_order" {
                 // deleted: back to alphabetical
                 self.team_order_changed(if deleted { String::new() } else { teams::order_value(&serde_json::json!([p])) });

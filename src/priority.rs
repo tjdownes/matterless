@@ -114,6 +114,8 @@ pub struct Caps {
     pub scheduled: bool,
     /// Collapsed reply threads are on for me (from the server's config and my preference, see `threads::crt_on`; not set by `parse`).
     pub crt: bool,
+    /// The server leaves collapsed reply threads to each user: its default (`None`: fixed for everyone).
+    pub crt_default: Option<bool>,
     /// The server keeps drafts for all of my devices.
     pub sync_drafts: bool,
 }
@@ -139,6 +141,7 @@ impl Caps {
             public_link: on("EnablePublicLink"),
             scheduled: on("ScheduledPosts"),
             crt: false,
+            crt_default: None,
             sync_drafts: on("AllowSyncedDrafts"),
         }
     }

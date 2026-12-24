@@ -96,6 +96,7 @@ impl App {
             let counts = self.channels.iter().map(|c| (c.id.clone(), (c.total_msg_count, self.unread.get(&c.id).map_or(0, |u| u.1)))).collect();
             self.missed = Some((self.now, counts));
         }
+        self.threads_snapshot();
         self.threads_stale();
         self.sched.stale = true;
         self.bookmarks_resync();

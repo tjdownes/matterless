@@ -32,6 +32,7 @@ impl App {
         let any_modal = fa.any_modal;
         fa.th_accept = self.comp_click.take_if(|c| c.0).map(|c| c.1);
         let follow_now = self.thread.as_ref().and_then(|t| self.threads.follow_label(&t.root));
+        let new_replies = self.thread.as_ref().and_then(|t| self.threads.new_on_open(&t.root));
         let chan_label = self.thread.as_ref().and_then(|th| self.channels.iter().find(|c| c.id == th.channel)).map(|c| format!("# {}", self.label(c))).unwrap_or_default();
         let typing = self.typing_text(self.thread.as_ref().map(|t| typing_scope(&t.channel, &t.root)).as_deref());
         // worked out here: inside the panel the thread is borrowed
@@ -40,7 +41,8 @@ impl App {
             egui::Panel::right("thread").exact_size(380.0).resizable(false).frame(egui::Frame::new().fill(pal().panel)).show(ui, |ui| {
                 ui.multiply_opacity(motion::enter_with(ui.ctx(), egui::Id::NULL.with("m_thread"), motion::key(&th.root), motion::BASE, true));
                 let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 56.0), Sense::hover());
-                ui.painter().text(rect.left_center() + vec2(18.0, -9.0), Align2::LEFT_CENTER, "Thread", FontId::proportional(15.0), pal().text);
+                let title = new_replies.map_or_else(|| "Thread".to_string(), |n| format!("Thread · {n} new"));
+                ui.painter().text(rect.left_center() + vec2(18.0, -9.0), Align2::LEFT_CENTER, title, FontId::proportional(15.0), pal().text);
                 ui.painter().text(rect.left_center() + vec2(18.0, 9.0), Align2::LEFT_CENTER, &chan_label, FontId::proportional(12.0), pal().faint);
                 ui.painter().hline(rect.x_range(), rect.bottom(), Stroke::new(1.0, pal().border));
                 // created left to right (Follow, then Close) so Tab follows the picture
