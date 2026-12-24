@@ -2919,9 +2919,6 @@ fn main() -> eframe::Result {
     } else {
         eframe::NativeOptions { viewport, persist_window: true, ..Default::default() }
     };
-    if demo.is_none() {
-        update_install::sweep_leftovers();
-    }
     // Before the event loop exists: a launch by link delivers its Apple event right after start-up, long before the first frame. The URLs
     // wait in a one-link slot; the window's context (for waking an idle app) is known later.
     let ext_inbox = extlink::Inbox::default();
@@ -2969,6 +2966,10 @@ fn main() -> eframe::Result {
                 ctx.request_repaint(); // wakes an idle (or hidden) app so `logic` runs
             }
         });
+    }
+    // only the instance that goes on to run (a second launch has returned above)
+    if demo.is_none() {
+        update_install::startup();
     }
     let run = eframe::run_native(
         "matterless",

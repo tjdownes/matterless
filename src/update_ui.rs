@@ -81,7 +81,8 @@ impl App {
                         job.store(true, Ordering::Relaxed);
                         true
                     }
-                    Install::Failed(_) => u.found.is_some() && u.found.as_ref().map(|o| &o.version) != found.as_ref().map(|o| &o.version),
+                    // asking by hand is how a failed install is tried again
+                    Install::Failed(_) => manual || u.found.is_some() && u.found.as_ref().map(|o| &o.version) != found.as_ref().map(|o| &o.version),
                     _ => false,
                 };
                 if stale {
@@ -339,6 +340,10 @@ mod tests {
         a.update.install = Install::Failed(update_install::FAILED_LINE.into());
         a.on_update(false, Ok(Some(offer("0.9.1"))));
         assert!(matches!(a.update.install, Install::Failed(_)));
+        a.on_update(false, Ok(Some(offer("0.9.1"))));
+        assert!(matches!(a.update.install, Install::Failed(_)), "an automatic check keeps the line");
+        a.on_update(true, Ok(Some(offer("0.9.1"))));
+        assert!(matches!(a.update.install, Install::Idle), "a check by hand allows another try");
     }
 
     #[test]

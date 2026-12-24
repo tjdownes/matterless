@@ -25,6 +25,8 @@ use std::time::{Duration, Instant};
 use update_core::{Asset, Offer};
 
 const WORK: &str = ".matterless-update-";
+const MAC_PROGRAM: &str = "Contents/MacOS/matterless";
+const CHANGED: &str = "the installed app changed since it was started: restart it first";
 const SELF_CHECK_WAIT: Duration = Duration::from_secs(60);
 pub const SELF_CHECK: &str = "--self-check";
 const CANCELLED: &str = "cancelled";
@@ -59,7 +61,7 @@ impl Target {
     /// The program inside `root` (a copy shaped like this target).
     fn program(&self, root: &Path) -> PathBuf {
         match self {
-            Target::Mac { .. } => root.join("Contents/MacOS/matterless"),
+            Target::Mac { .. } => root.join(MAC_PROGRAM),
             Target::AppImage { .. } => root.to_path_buf(),
         }
     }
@@ -92,11 +94,20 @@ pub fn is_appimage() -> bool {
     cfg!(target_os = "linux") && exe().and_then(|e| installed_at(&e)).is_some()
 }
 
-/// At startup, off the UI thread: remove what earlier updates left behind.
-pub fn sweep_leftovers() {
-    std::thread::spawn(|| {
+/// The installed program as it was when this process started: anything else there later was put by someone else.
+static AT_START: OnceLock<Identity> = OnceLock::new();
+
+/// Once, at startup of the one running instance: note which program is installed, and (off the UI thread) remove what earlier
+/// updates left behind.
+pub fn startup() {
+    let at = exe().and_then(|e| installed_at(&e));
+    let program = at.as_ref().map(|p| if cfg!(target_os = "macos") { p.join(MAC_PROGRAM) } else { p.clone() });
+    if let Some(i) = program.and_then(|p| identity(&p)) {
+        let _ = AT_START.set(i);
+    }
+    std::thread::spawn(move || {
         sweep(&std::env::temp_dir(), "matterless-update-");
-        if let Some(dir) = exe().and_then(|e| installed_at(&e)).as_deref().and_then(Path::parent) {
+        if let Some(dir) = at.as_deref().and_then(Path::parent) {
             sweep(dir, WORK);
         }
     });
@@ -210,8 +221,8 @@ pub struct Staged {
     /// The private folder next to the target, and the new app or file inside it.
     work: PathBuf,
     new: PathBuf,
-    /// The installed program as it was when this was staged.
-    seen: Option<Identity>,
+    /// The installed program as it was at startup.
+    seen: Identity,
 }
 
 type Identity = (u64, u64, Option<std::time::SystemTime>);
@@ -226,10 +237,9 @@ fn identity(path: &Path) -> Option<Identity> {
     Some((inode, m.len(), m.modified().ok()))
 }
 
-impl Staged {
-    fn installed_identity(&self) -> Option<Identity> {
-        identity(&self.target.program(self.target.path()))
-    }
+/// The program installed at `target` is still the one `seen`.
+fn unchanged(target: &Target, seen: Identity) -> Result<(), String> {
+    if identity(&target.program(target.path())) == Some(seen) { Ok(()) } else { Err(CHANGED.into()) }
 }
 
 impl Drop for Staged {
@@ -248,8 +258,10 @@ pub fn prepare(offer: &Offer, cancel: &AtomicBool) -> Result<Staged, String> {
     if !update_core::is_newer(env!("CARGO_PKG_VERSION"), &offer.version)? {
         return Err("that version is not newer than this one".into());
     }
+    let seen = *AT_START.get().ok_or("this copy of matterless cannot update itself")?;
+    unchanged(&target, seen)?; // before the download, not after it
     let file = update_download::download(offer, cancel)?;
-    let staged = stage(target, offer, &file, check_signature);
+    let staged = stage(target, seen, offer, &file, check_signature);
     file.remove();
     let staged = staged?;
     if cancel.load(Ordering::Relaxed) {
@@ -259,15 +271,15 @@ pub fn prepare(offer: &Offer, cancel: &AtomicBool) -> Result<Staged, String> {
     Ok(staged)
 }
 
-fn stage(target: Target, offer: &Offer, file: &Verified, signature: impl Fn(&Path, &str, &str) -> Result<(), String>) -> Result<Staged, String> {
+fn stage(target: Target, seen: Identity, offer: &Offer, file: &Verified, signature: impl Fn(&Path, &str, &str) -> Result<(), String>) -> Result<Staged, String> {
     // right before use: the download sat in a folder the user's other programs can write
     update_download::recheck(file.path(), &offer.asset)?;
+    unchanged(&target, seen)?;
     let disk = |e: std::io::Error| format!("cannot prepare the update: {e}");
     let parent = target.path().parent().ok_or("this copy of matterless cannot update itself")?;
     let work = private_dir(parent, WORK).map_err(disk)?;
     let new = work.join(target.path().file_name().ok_or("this copy of matterless cannot update itself")?);
-    let mut staged = Staged { target, version: offer.version.clone(), asset: offer.asset.clone(), work, new, seen: None }; // dropped on any error
-    staged.seen = staged.installed_identity();
+    let staged = Staged { target, version: offer.version.clone(), asset: offer.asset.clone(), work, new, seen }; // dropped on any error
     match &staged.target {
         Target::Mac { team, id, .. } => {
             copy_from_dmg(file.path(), &staged.work.join("mnt"), &staged.new)?;
@@ -345,8 +357,7 @@ fn roll_back(target: &Path, staged_at: &Path) -> std::io::Result<()> {
 
 /// Check again, swap, start; on any failure the old version is what is left, and what is started (told that it failed).
 fn apply(s: &Staged, check: impl FnOnce(&Staged) -> Result<(), String>, start: impl Fn(&Target, bool) -> Result<(), String>) -> Result<(), String> {
-    let unchanged = || if s.seen.is_some() && s.installed_identity() == s.seen { Ok(()) } else { Err("the installed app changed since the update was downloaded".to_string()) };
-    let done = check(s).and_then(|()| unchanged()).and_then(|()| swap(s.target.path(), &s.new).map_err(|e| format!("cannot replace the app: {e}"))).and_then(|()| {
+    let done = check(s).and_then(|()| unchanged(&s.target, s.seen)).and_then(|()| swap(s.target.path(), &s.new).map_err(|e| format!("cannot replace the app: {e}"))).and_then(|()| {
         start(&s.target, false).inspect_err(|_| {
             if let Err(e) = roll_back(s.target.path(), &s.new) {
                 eprintln!("matterless: could not put the old version back ({e}); it is at {}", previous(s.target.path()).display());
@@ -436,7 +447,8 @@ mod tests {
         fs::write(&file, "old").unwrap();
         let o = offer("appimage", NEW.as_bytes());
         let v = Verified::for_test(&d.join("dl"), NEW.as_bytes());
-        stage(Target::AppImage { file }, &o, &v, |_, _, _| panic!("no signature on Linux")).unwrap()
+        let seen = identity(&file).unwrap();
+        stage(Target::AppImage { file }, seen, &o, &v, |_, _, _| panic!("no signature on Linux")).unwrap()
     }
 
     #[test]
@@ -506,10 +518,24 @@ mod tests {
         fs::write(&file, "old").unwrap();
         for bytes in [&b"evl"[..], b"newer", b""] {
             let v = Verified::for_test(&d.0.join(format!("dl{}", bytes.len())), bytes);
-            assert!(stage(Target::AppImage { file: file.clone() }, &offer("appimage", b"new"), &v, |_, _, _| Ok(())).is_err());
+            let seen = identity(&file).unwrap();
+            assert!(stage(Target::AppImage { file: file.clone() }, seen, &offer("appimage", b"new"), &v, |_, _, _| Ok(())).is_err());
             fs::remove_dir_all(d.0.join(format!("dl{}", bytes.len()))).unwrap();
         }
         assert_eq!(fs::read_dir(&d.0).unwrap().count(), 1, "no folder left behind"); // a refusal here never makes one
+    }
+
+    #[test]
+    fn a_program_replaced_since_startup_is_not_staged_over() {
+        let d = Scratch::new("early");
+        let file = d.0.join("m.AppImage");
+        fs::write(&file, "old").unwrap();
+        let at_start = identity(&file).unwrap();
+        fs::write(&file, "newer, by hand").unwrap(); // while the download ran
+        let v = Verified::for_test(&d.0.join("dl"), b"new");
+        let r = stage(Target::AppImage { file: file.clone() }, at_start, &offer("appimage", b"new"), &v, |_, _, _| Ok(()));
+        assert_eq!(r.unwrap_err(), CHANGED);
+        assert_eq!(text(&file), "newer, by hand");
     }
 
     #[test]
@@ -612,8 +638,9 @@ mod tests {
         let t = Target::Mac { app: app.clone(), team: "ABCDE12345".into(), id: "x".into() };
         let v = Verified::for_test(&d.0.join("dl"), &bytes);
         let o = offer("dmg", &bytes);
+        let seen = identity(&app.join(MAC_PROGRAM)).unwrap();
         // the real check refuses an unsigned app, and nothing is left next to the old one
-        assert!(stage(t.clone(), &o, &v, check_signature).is_err());
+        assert!(stage(t.clone(), seen, &o, &v, check_signature).is_err());
         for _ in 0..200 {
             if fs::read_dir(d.0.join("Apps")).unwrap().count() == 1 {
                 break;
@@ -621,7 +648,7 @@ mod tests {
             std::thread::sleep(Duration::from_millis(10));
         }
         assert_eq!(fs::read_dir(d.0.join("Apps")).unwrap().count(), 1);
-        let s = stage(t, &o, &v, |_, _, _| Ok(())).unwrap();
+        let s = stage(t, seen, &o, &v, |_, _, _| Ok(())).unwrap();
         assert_eq!(text(&s.target.program(&s.new)), "new");
         apply(&s, |_| Ok(()), |_, _| Ok(())).unwrap();
         assert_eq!(text(&app.join("Contents/MacOS/matterless")), "new");
