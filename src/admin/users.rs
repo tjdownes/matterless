@@ -6,7 +6,8 @@
 //! Server data is hostile: every field is cleaned and capped, ids are checked, one page of rows is kept (the page you leave is dropped), and an
 //! answer to an old query is ignored. Emails and names are shown because the page is for them, and never logged.
 use super::list::{self, Ask, Item, Line, PER_PAGE, Paged, Pager, cl, combo, dash, day, friendly, ms, reason, table, when, yes_no};
-use super::{actions, perms};
+use super::{actions, hooks, perms};
+use crate::security::{self, Sess};
 use crate::api::{Client, safe_id};
 use crate::post_view::clean_to;
 use eframe::egui;
@@ -46,6 +47,15 @@ pub struct Row {
     pub off: bool,
 }
 
+/// A team the user is in.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Team {
+    pub id: String,
+    pub name: String,
+    /// Team administrator; `None` when the memberships could not be read.
+    pub admin: Option<bool>,
+}
+
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Detail {
     pub row: Row,
@@ -59,7 +69,10 @@ pub struct Detail {
     pub deactivated: i64,
     pub password_at: i64,
     /// `Err`: why the server's team list could not be read (short, cleaned).
-    pub teams: Result<Vec<String>, String>,
+    pub teams: Result<Vec<Team>, String>,
+    /// Teams that can be joined to (id, name); empty when they could not be read.
+    pub all_teams: Vec<(String, String)>,
+    pub sessions: Result<Vec<Sess>, String>,
     pub bot: bool,
     /// The server's raw values as shown, to notice a change before writing (see `actions::stamp`).
     pub stamp: Vec<String>,
@@ -94,7 +107,12 @@ pub fn row(v: &Value) -> Option<Row> {
 }
 
 pub(super) fn detail(v: &Value, teams: Result<&Value, String>) -> Option<Detail> {
-    let teams = teams.map(|t| t.as_array().into_iter().flatten().take(TEAMS_MAX).map(|t| cl(&t["display_name"], 60)).filter(|n| !n.is_empty()).collect());
+    let team = |t: &Value| {
+        let id = safe_id(t["id"].as_str()?).ok()?.to_string();
+        let name = cl(&t["display_name"], 60);
+        (!name.is_empty()).then_some(Team { id, name, admin: None })
+    };
+    let teams = teams.map(|t| t.as_array().into_iter().flatten().filter_map(team).take(TEAMS_MAX).collect());
     let sign_in = match v["auth_service"].as_str().unwrap_or("") {
         "" => "Email and password".to_string(),
         other => clean_to(other, 20),
@@ -111,6 +129,8 @@ pub(super) fn detail(v: &Value, teams: Result<&Value, String>) -> Option<Detail>
         deactivated: ms(&v["delete_at"]),
         password_at: ms(&v["last_password_update"]),
         teams,
+        all_teams: Vec::new(),
+        sessions: Ok(Vec::new()),
         bot: v["is_bot"].as_bool() == Some(true),
         stamp: actions::stamp(v),
     })
@@ -169,7 +189,22 @@ pub fn read(c: &Client, id: &str) -> Result<Detail, String> {
     let id = safe_id(id).map_err(|e| e.to_string())?;
     let v = c.get_value(&format!("/users/{id}")).map_err(err)?;
     let teams = c.get_value(&format!("/users/{id}/teams")).map_err(|e| reason(&e.to_string())); // best effort
-    detail(&v, teams.as_ref().map_err(Clone::clone)).ok_or_else(|| "the server sent a user without a valid id".to_string())
+    let mut d = detail(&v, teams.as_ref().map_err(Clone::clone)).ok_or_else(|| "the server sent a user without a valid id".to_string())?;
+    // the rest is best effort: a refusal hides that part only
+    if let Ok(m) = c.get_value(&format!("/users/{id}/teams/members")) {
+        team_roles(&mut d, &m);
+    }
+    d.all_teams = c.get_value("/teams?page=0&per_page=200").map(|v| hooks::teams_of(&v)).unwrap_or_default();
+    d.sessions = c.get_value(&format!("/users/{id}/sessions")).map(|v| security::sessions(&v)).map_err(|e| reason(&e.to_string()));
+    Ok(d)
+}
+
+/// Marks each team with whether the user administers it, from `GET /users/{id}/teams/members`.
+fn team_roles(d: &mut Detail, members: &Value) {
+    for t in d.teams.iter_mut().flatten() {
+        let m = members.as_array().into_iter().flatten().find(|m| m["team_id"] == t.id.as_str());
+        t.admin = m.map(|m| crate::teamdlg::is_admin(m, &Value::Null));
+    }
 }
 
 const FORBIDDEN: &str = "You do not have permission to see users. Ask a system administrator for the Users read permission.";
@@ -221,8 +256,14 @@ impl UsersState {
     pub fn demo_open(&mut self) {
         let Some(row) = self.rows.get(1).cloned() else { return };
         let v = json!({"id": row.id, "username": row.username, "first_name": "Ivy", "last_name": "Chen", "email": row.email, "position": "Designer", "roles": "system_user", "mfa_active": true, "create_at": 1_750_000_000_000i64});
+        let mut d = detail(&v, Ok(&json!([{"id": "design", "display_name": "Design"}])));
+        if let Some(d) = &mut d {
+            team_roles(d, &json!([{"team_id": "design", "roles": "team_user"}]));
+            d.all_teams = vec![("design".into(), "Design".into()), ("eng".into(), "Engineering".into())];
+            d.sessions = Ok(security::sessions(&json!([{"id": "s1", "last_activity_at": 1_797_580_000_000i64, "props": {"browser": "Firefox", "os": "Linux"}}])));
+        }
         let (seq, _) = self.ask_detail(row.clone());
-        self.found(seq, &row.id, detail(&v, Ok(&json!([{"display_name": "Design"}]))).ok_or_else(String::new));
+        self.found(seq, &row.id, d.ok_or_else(String::new));
     }
 
     /// Fixture rows for the screenshot harness (demo mode sends no requests).
@@ -298,7 +339,7 @@ fn detail_view(ui: &mut egui::Ui, st: &mut UsersState, twelve: bool, below: impl
     let teams = match &d.teams {
         Err(why) => format!("Not available ({why})"),
         Ok(t) if t.is_empty() => "None".to_string(),
-        Ok(t) => t.join(", "),
+        Ok(t) => t.iter().map(|t| t.name.as_str()).collect::<Vec<_>>().join(", "),
     };
     let lines = [
         ("Email", dash(&r.email).to_string()),
@@ -367,8 +408,11 @@ mod tests {
         let d = detail(&v, Err("no permission".into())).unwrap();
         assert_eq!((d.teams, d.sign_in.as_str(), d.mfa), (Err("no permission".to_string()), "gitlab", Some(true)));
         assert_eq!(reason("403 Forbidden: x"), "no permission");
-        let t = json!([{"display_name": "Ops"}, {"display_name": ""}]);
-        assert_eq!(detail(&v, Ok(&t)).unwrap().teams, Ok(vec!["Ops".to_string()]));
+        let t = json!([{"id": "o", "display_name": "Ops"}, {"id": "e", "display_name": ""}, {"id": "../x", "display_name": "Bad"}]);
+        let mut d = detail(&v, Ok(&t)).unwrap();
+        assert_eq!(d.teams, Ok(vec![Team { id: "o".into(), name: "Ops".into(), admin: None }]));
+        team_roles(&mut d, &json!([{"team_id": "o", "scheme_admin": true}]));
+        assert_eq!(d.teams.unwrap()[0].admin, Some(true));
     }
 
     #[test]

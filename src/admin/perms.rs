@@ -23,7 +23,7 @@ pub struct Access {
 }
 
 const CREATE: [&str; 2] = ["create_public_channel", "create_private_channel"];
-const OTHER: [&str; 3] = ["manage_team", "edit_other_users", "manage_roles"];
+const OTHER: [&str; 6] = ["manage_team", "edit_other_users", "manage_roles", "add_user_to_team", "remove_user_from_team", "manage_team_roles"];
 
 fn clean_name(s: &str) -> bool {
     !s.is_empty() && s.len() <= 100 && s.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')

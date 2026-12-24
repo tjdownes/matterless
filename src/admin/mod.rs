@@ -4,20 +4,24 @@
 //! The Admin console (spec 060): administer the server from the app, as the web System Console does.
 //! This is the shell: a fixed-size window like Settings, with a left menu of collapsible categories and one page on the right.
 //! The pages are filled in by their own beads; each placeholder says what will be there. The only changes made to the server are the
-//! confirmed ones to a user (`actions.rs`) and to
-//! webhooks and slash commands (`hooks.rs`).
+//! confirmed ones to a user (`actions.rs`), to
+//! webhooks and slash commands (`hooks.rs`), and to bots, new users and sessions (`accounts.rs`).
+mod accounts;
+mod accounts_ui;
 mod actions;
 mod channels;
 mod confirm;
 mod hooks;
 mod hooks_ui;
 mod list;
+mod member;
 mod pages;
 mod perms;
 mod stats;
 mod teams;
 mod users;
 pub use actions::Secret;
+pub use accounts::{Ans as AccountsAns, Req as AccountsReq, fetch as fetch_accounts};
 
 use crate::api::Client;
 use crate::settings::{self, pal};
@@ -80,6 +84,8 @@ pub struct AdminState {
     channels: channels::ChannelsState,
     /// Incoming and outgoing webhooks and slash commands.
     hooks: hooks_ui::State,
+    /// Bot accounts, the new-user form and "revoke everyone".
+    accounts: accounts_ui::State,
     /// Edition and License, Site and Team Statistics.
     stats: stats::StatsState,
 }
@@ -97,6 +103,7 @@ impl AdminState {
         self.channels.reset();
         self.stats.reset();
         self.hooks.reset();
+        self.accounts.reset();
     }
 }
 
@@ -183,6 +190,28 @@ impl App {
         }
     }
 
+    pub fn on_admin_accounts(&mut self, epoch: u64, seq: u64, r: Result<AccountsAns, String>) {
+        if epoch != self.admin.epoch {
+            return;
+        }
+        if let Some(refused) = self.admin.accounts.apply(seq, r) {
+            self.admin.users.restart_list();
+            if refused {
+                self.load_admin_access();
+            }
+        }
+    }
+
+    /// Demo mode sends nothing: the request is answered here.
+    fn send_admin_accounts(&mut self, seq: u64, req: AccountsReq) {
+        if self.demo.is_some() {
+            let answer = accounts::demo_answer(&req);
+            self.admin.accounts.apply(seq, answer);
+        } else {
+            self.cmd(Cmd::AdminAccounts { epoch: self.admin.epoch, seq, req });
+        }
+    }
+
     pub fn on_admin_stats(&mut self, epoch: u64, seq: u64, r: Result<StatsAns, String>) {
         if epoch == self.admin.epoch {
             self.admin.stats.apply(seq, r);
@@ -206,7 +235,7 @@ impl App {
 
     /// The console (or its confirmation) is open: it counts as a modal for the keyboard shortcuts and the composer.
     pub fn admin_modal(&self) -> bool {
-        self.admin.open.is_some() || self.admin.confirm.is_some() || self.admin.hooks.confirm_open()
+        self.admin.open.is_some() || self.admin.confirm.is_some() || self.admin.hooks.confirm_open() || self.admin.accounts.confirm_open()
     }
 
     /// Screenshot scenes `adminusers`, `adminedition` and so on: that page with fixture rows.
@@ -224,6 +253,7 @@ impl App {
             "incoming_hooks" => self.admin.hooks.demo(hooks::Kind::Incoming, false),
             "outgoing_hooks" => self.admin.hooks.demo(hooks::Kind::Outgoing, true),
             "commands" => self.admin.hooks.demo(hooks::Kind::Command, true),
+            "bots" => self.admin.accounts.demo(),
             _ => self.admin.stats.demo(),
         }
     }
@@ -254,6 +284,17 @@ impl App {
         let may = self.admin.open.and_then(pages::find).zip(self.admin.access.as_ref()).is_some_and(|(p, a)| a.can_write(p));
         if let Some((seq, req)) = self.admin.hooks.show_confirm(ui, may) {
             self.send_admin_hooks(seq, req);
+        }
+        if self.admin.accounts.confirm_open() {
+            let access = self.admin.access.clone().unwrap_or_default();
+            let bots = pages::find("bots").is_some_and(|p| access.can_write(p));
+            let allowed = |w: &accounts::Write| match w {
+                accounts::Write::CreateUser { .. } | accounts::Write::RevokeEveryone => access.is_admin(),
+                _ => bots,
+            };
+            if let Some((seq, req)) = self.admin.accounts.show_confirm(ui, allowed) {
+                self.send_admin_accounts(seq, req);
+            }
         }
     }
 
@@ -287,14 +328,22 @@ impl App {
         let stats = &mut self.admin.stats;
         let (hooks, mut hooks_ask) = (&mut self.admin.hooks, None);
         let (user_actions, mut question) = (&mut self.admin.user_actions, None);
+        let (accounts, mut accounts_ask) = (&mut self.admin.accounts, None);
         let (me, server) = (self.me.as_ref().map_or("", |m| m.id.as_str()), self.server.as_str());
         let (close, _) = settings::shell(ui, "admin", "Admin console", |ui, area| {
             settings::side_pane(ui, area, MENU_W, |ui| menu(ui, &visible, &mut at, &mut fold));
             let can_write = access.can_write(pages::find(at).unwrap_or(page));
             settings::page_pane(ui, area, MENU_W, ("admin_page", at), |ui| {
-                if at == "users" {
+                if at == "users" && accounts.adding_user() {
+                    accounts_ui::add_user(ui, accounts, server);
+                } else if at == "users" {
                     let below = |ui: &mut egui::Ui, d: &UserDetail| question = actions::section(ui, user_actions, &access, me, server, d);
                     ask = users::view(ui, users, twelve, below).map(|(seq, req)| Cmd::AdminUsers { epoch, seq, req });
+                    if users.open.is_none() {
+                        accounts_ui::users_tools(ui, accounts, server, access.is_admin());
+                    }
+                } else if at == "bots" {
+                    accounts_ask = accounts_ui::bots(ui, accounts, server, can_write);
                 } else if at == "teams" {
                     ask = teams::view(ui, teams, twelve).map(|(seq, req)| Cmd::AdminTeams { epoch, seq, req });
                 } else if at == "channels" {
@@ -321,6 +370,7 @@ impl App {
         }
         self.admin.open = if close { None } else { pages::find(at).map(|p| p.id) };
         self.admin.hooks.shown_page(at);
+        self.admin.accounts.shown_page(at);
         if let Some(cmd) = ask {
             if self.demo.is_some()
                 && let Cmd::AdminStats { seq, req, .. } = &cmd
@@ -331,6 +381,9 @@ impl App {
         }
         if let Some((seq, req)) = hooks_ask {
             self.send_admin_hooks(seq, req);
+        }
+        if let Some((seq, req)) = accounts_ask {
+            self.send_admin_accounts(seq, req);
         }
         if close {
             self.admin.confirm = None;

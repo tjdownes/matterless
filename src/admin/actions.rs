@@ -9,9 +9,10 @@
 use super::confirm::Confirm;
 use super::list::{self, cl};
 use super::perms::Access;
-use super::users::{self, Detail};
-use super::pages;
+use super::users::{self, Detail, Team};
+use super::{member, pages};
 use crate::api::{Client, safe_id};
+use crate::teamdlg::{self, TeamReq};
 use crate::settings::pal;
 use eframe::egui::{self, RichText};
 use serde_json::{Value, json};
@@ -60,6 +61,12 @@ pub enum Act {
     SetRole(&'static str),
     /// Changed fields only: (the server's name, the new value).
     Patch(Vec<(&'static str, String)>),
+    AddTeam(Team),
+    /// Make them a team administrator (true) or a plain member.
+    TeamAdmin(Team, bool),
+    LeaveTeam(Team),
+    /// One session: (its id, what it is).
+    RevokeSession(String, String),
 }
 
 /// A confirmed change on its way to the worker: who, what they looked like when shown, and what to do.
@@ -81,6 +88,9 @@ pub enum Kind {
     Revoke,
     Role,
     Edit,
+    AddTeam,
+    TeamRole,
+    LeaveTeam,
 }
 
 impl Act {
@@ -92,7 +102,10 @@ impl Act {
             Act::SetPassword(_) => Kind::SetPassword,
             Act::RemoveMfa => Kind::RemoveMfa,
             Act::VerifyEmail => Kind::VerifyEmail,
-            Act::RevokeSessions => Kind::Revoke,
+            Act::RevokeSessions | Act::RevokeSession(..) => Kind::Revoke,
+            Act::AddTeam(_) => Kind::AddTeam,
+            Act::TeamAdmin(..) => Kind::TeamRole,
+            Act::LeaveTeam(_) => Kind::LeaveTeam,
             Act::SetRole(_) => Kind::Role,
             Act::Patch(_) => Kind::Edit,
         }
@@ -119,15 +132,22 @@ fn has_role(raw: &str, role: &str) -> bool {
     raw.split_whitespace().any(|r| r == role)
 }
 
-/// What may be offered for this user. Fails closed: without the Users write permission, without knowing who I am, on my own account, on a
-/// bot, or on a system administrator when I am not one, nothing is.
+/// What may be offered for this user. Fails closed: without the Users write permission, without knowing who I am, on my own account, or on a
+/// system administrator when I am not one, nothing is. A bot gets only its team memberships (its account is managed on the Bot Accounts page).
 pub fn allowed(access: &Access, me: &str, d: &Detail) -> Vec<Kind> {
     let target_admin = has_role(raw_roles(d), "system_admin");
-    if !pages::find("users").is_some_and(|p| access.can_write(p)) || me.is_empty() || d.row.id == me || d.bot || (target_admin && !access.is_admin()) {
+    if !pages::find("users").is_some_and(|p| access.can_write(p)) || me.is_empty() || d.row.id == me || (target_admin && !access.is_admin()) {
         return Vec::new();
     }
     // the directory owns LDAP accounts: the server refuses to activate, deactivate or set passwords there
     let ldap = auth(d) == "ldap";
+    let guest = has_role(raw_roles(d), "system_guest");
+    // my team roles are pooled into `access`, so these can offer more than a team allows; the server decides
+    let teams = [(access.may("add_user_to_team"), Kind::AddTeam), (access.may("manage_team_roles") && !guest, Kind::TeamRole), (access.may("remove_user_from_team"), Kind::LeaveTeam)];
+    let teams = teams.into_iter().filter(|t| t.0).map(|t| t.1);
+    if d.bot {
+        return if d.row.off { Vec::new() } else { teams.collect() };
+    }
     if d.row.off {
         return if ldap { Vec::new() } else { vec![Kind::Activate] };
     }
@@ -145,8 +165,9 @@ pub fn allowed(access: &Access, me: &str, d: &Detail) -> Vec<Kind> {
     add(edit_others && d.mfa == Some(true), Kind::RemoveMfa);
     add(edit_others, Kind::Revoke);
     add(edit_others, Kind::Edit);
-    add(access.may("manage_roles") && !has_role(raw_roles(d), "system_guest"), Kind::Role);
+    add(access.may("manage_roles") && !guest, Kind::Role);
     add(access.is_admin() && has_email && d.verified != Some(true), Kind::VerifyEmail); // the server leaves `false` out
+    out.extend(teams);
     out
 }
 
@@ -161,9 +182,14 @@ fn new_roles(raw: &str, role: &str) -> String {
 }
 
 /// The one request of a change. `fresh` is the user as just read.
-fn request(id: &str, fresh: &[String], act: &Act) -> (&'static str, String, Value) {
+fn request(id: &str, fresh: &[String], act: &Act) -> Result<(&'static str, String, Value), String> {
     let user = |tail: &str| format!("/users/{id}{tail}");
-    match act {
+    let team = |t: &Team, req: TeamReq| teamdlg::http(&t.id, &req).map(|(m, p, b)| (m, p, b.unwrap_or(Value::Null)));
+    Ok(match act {
+        Act::AddTeam(t) => ("POST", format!("/teams/{}/members", safe_id(&t.id).map_err(|e| e.to_string())?), crate::teams::join_body(&t.id, id)?),
+        Act::TeamAdmin(t, admin) => return team(t, TeamReq::SetAdmin { user: id.into(), admin: *admin }),
+        Act::LeaveTeam(t) => return team(t, TeamReq::Remove { user: id.into() }),
+        Act::RevokeSession(s, _) => ("POST", user("/sessions/revoke"), json!({"session_id": s})),
         Act::SetActive(on) => ("PUT", user("/active"), json!({"active": on})),
         Act::ResetEmail => ("POST", "/users/password/reset/send".into(), json!({"email": fresh[EMAIL]})),
         Act::SetPassword(p) => ("PUT", user("/password"), json!({"new_password": p.0})),
@@ -172,7 +198,7 @@ fn request(id: &str, fresh: &[String], act: &Act) -> (&'static str, String, Valu
         Act::RevokeSessions => ("POST", user("/sessions/revoke/all"), json!({})),
         Act::SetRole(r) => ("PUT", user("/roles"), json!({"roles": new_roles(&fresh[FIELDS.len()], r)})),
         Act::Patch(changes) => ("PUT", user("/patch"), Value::Object(changes.iter().map(|(k, v)| (k.to_string(), json!(v))).collect())),
-    }
+    })
 }
 
 fn done(act: &Act) -> &'static str {
@@ -186,6 +212,10 @@ fn done(act: &Act) -> &'static str {
         Act::RevokeSessions => "Sessions revoked.",
         Act::SetRole(_) => "Role changed.",
         Act::Patch(_) => "Saved.",
+        Act::AddTeam(_) => "Added to the team.",
+        Act::TeamAdmin(..) => "Team role changed.",
+        Act::LeaveTeam(_) => "Removed from the team.",
+        Act::RevokeSession(..) => "Session revoked.",
     }
 }
 
@@ -206,8 +236,8 @@ fn send(c: &Client, w: &Write) -> Result<String, String> {
     let me = c.me().map_err(e)?.id;
     let fresh = c.get_value(&format!("/users/{id}")).map_err(e)?;
     check(&me, w, &fresh)?;
-    let (method, path, body) = request(id, &w.stamp, &w.act);
-    c.raw(method, &path, Some(body)).map_err(e)?;
+    let (method, path, body) = request(id, &w.stamp, &w.act)?;
+    c.raw(method, &path, (!body.is_null()).then_some(body)).map_err(e)?;
     Ok(done(&w.act).to_string())
 }
 
@@ -224,6 +254,8 @@ pub struct Actions {
     for_id: String,
     password: Secret,
     role: Option<&'static str>,
+    /// The team chosen under "Add to a team".
+    pub(super) add_team: String,
     /// The open edit form, and the values it was opened from: if the user changes, the form is dropped.
     edit: Option<(Vec<String>, [String; 6])>,
     /// A change is on its way: no second one until it has been answered.
@@ -296,6 +328,11 @@ fn ask(server: &str, d: &Detail, act: Act) -> (Confirm, Write) {
             let c = new("Change the role of", &format!("Their administrator role goes from {} to {}. Other administrator roles they hold are removed.", label(role_of(d)), label(r))).button("Change role");
             if *r == "system_admin" { c.risk("A system administrator can read and change everything on the server.").typed(&d.stamp[USERNAME]) } else { c }
         }
+        Act::AddTeam(t) => new("Add", &format!("They join the team {} and see its open channels.", t.name)).button("Add to team").details(vec![format!("Team: {}", t.name)]),
+        Act::TeamAdmin(t, true) => new("Make a team admin of", &format!("They can manage the team {}, its members and its channels.", t.name)).button("Make team admin").details(vec![format!("Team: {}", t.name)]),
+        Act::TeamAdmin(t, false) => new("Remove the team admin role from", &format!("They stay a member of {} but no longer manage it.", t.name)).button("Make member").details(vec![format!("Team: {}", t.name)]),
+        Act::LeaveTeam(t) => new("Remove", &format!("They leave the team {} and lose access to its channels.", t.name)).button("Remove from team").details(vec![format!("Team: {}", t.name)]),
+        Act::RevokeSession(_, what) => new("Revoke a session of", "That device is signed out and must sign in again.").button("Revoke session").details(vec![format!("Session: {what}")]),
         Act::Patch(list) => {
             let was = prefill(d);
             let lines = list.iter().filter_map(|(k, v)| FIELDS.iter().position(|f| f.0 == *k).map(|i| format!("{}: {} → {}", FIELDS[i].1, list::dash(&was[i]), list::dash(v)))).collect();
@@ -312,6 +349,7 @@ pub fn section(ui: &mut egui::Ui, st: &mut Actions, access: &Access, me: &str, s
     if st.for_id != d.row.id {
         st.for_id.clone_from(&d.row.id);
         (st.password, st.role, st.edit) = (Secret::default(), None, None);
+        st.add_team.clear();
     }
     ui.add_space(12.0);
     if let Some((_, r)) = st.notice.as_ref().filter(|n| n.0 == d.row.id) {
@@ -362,6 +400,9 @@ pub fn section(ui: &mut egui::Ui, st: &mut Actions, access: &Access, me: &str, s
                 act = Some(Act::SetRole(pick));
             }
         });
+    }
+    if let Some(a) = member::section(ui, st, &kinds, d, on) {
+        act = Some(a);
     }
     if has(Kind::SetPassword) {
         ui.add_space(6.0);
@@ -450,7 +491,7 @@ mod tests {
         assert!(allowed(&admin, "", &d).is_empty(), "who I am is unknown");
         assert!(allowed(&manager(&["sysconsole_read_user_management_users"]), "me", &d).is_empty(), "read only");
         assert!(allowed(&Access::default(), "me", &d).is_empty());
-        assert!(allowed(&admin, "me", &det(json!({"is_bot": true}))).is_empty());
+        assert_eq!(allowed(&admin, "me", &det(json!({"is_bot": true}))), [Kind::AddTeam, Kind::TeamRole, Kind::LeaveTeam]);
         let boss = det(json!({"roles": "system_user system_admin"}));
         assert!(allowed(&manager(&[WRITE, "edit_other_users", "manage_roles"]), "me", &boss).is_empty());
         assert!(allowed(&admin, "me", &boss).contains(&Kind::Deactivate));
@@ -462,6 +503,8 @@ mod tests {
         let d = det(json!({"mfa_active": true}));
         assert_eq!(allowed(&manager(&[WRITE]), "me", &d), [Deactivate, ResetEmail, SetPassword]);
         assert_eq!(allowed(&manager(&[WRITE, "edit_other_users"]), "me", &d), [Deactivate, ResetEmail, SetPassword, RemoveMfa, Revoke, Edit]);
+        assert_eq!(allowed(&manager(&[WRITE, "remove_user_from_team"]), "me", &d), [Deactivate, ResetEmail, SetPassword, LeaveTeam]);
+        assert!(!allowed(&admin_access(), "me", &det(json!({"roles": "system_guest"}))).contains(&TeamRole));
         assert!(allowed(&manager(&[WRITE, "manage_roles"]), "me", &d).contains(&Role));
         assert!(!allowed(&manager(&[WRITE]), "me", &d).contains(&VerifyEmail));
         assert!(allowed(&admin_access(), "me", &d).contains(&VerifyEmail));
@@ -495,7 +538,7 @@ mod tests {
     fn the_requests_match_the_server() {
         let fresh = stamp(&user(json!({"roles": "system_user system_post_all system_manager"})));
         let r = |a: Act| {
-            let (m, p, b) = request("u1", &fresh, &a);
+            let (m, p, b) = request("u1", &fresh, &a).unwrap();
             format!("{m} {p} {b}")
         };
         assert_eq!(r(Act::SetActive(false)), r#"PUT /users/u1/active {"active":false}"#);
@@ -507,6 +550,12 @@ mod tests {
         assert_eq!(r(Act::SetRole("system_admin")), r#"PUT /users/u1/roles {"roles":"system_user system_post_all system_admin"}"#);
         assert_eq!(r(Act::SetRole("")), r#"PUT /users/u1/roles {"roles":"system_user system_post_all"}"#);
         assert_eq!(r(Act::Patch(vec![("position", "Ops".into())])), r#"PUT /users/u1/patch {"position":"Ops"}"#);
+        let t = |id: &str| Team { id: id.into(), name: "Ops".into(), admin: None };
+        assert_eq!(r(Act::AddTeam(t("t1"))), r#"POST /teams/t1/members {"team_id":"t1","user_id":"u1"}"#);
+        assert_eq!(r(Act::TeamAdmin(t("t1"), true)), r#"PUT /teams/t1/members/u1/schemeRoles {"scheme_admin":true,"scheme_user":true}"#);
+        assert_eq!(r(Act::LeaveTeam(t("t1"))), "DELETE /teams/t1/members/u1 null");
+        assert_eq!(r(Act::RevokeSession("s1".into(), "x".into())), r#"POST /users/u1/sessions/revoke {"session_id":"s1"}"#);
+        assert!(request("u1", &fresh, &Act::LeaveTeam(t("../x"))).is_err());
     }
 
     #[test]

@@ -290,7 +290,7 @@ fn list_ans(q: &Query, v: &Value) -> Ans {
     Ans::List { rows, more }
 }
 
-fn teams_of(v: &Value) -> Vec<(String, String)> {
+pub(super) fn teams_of(v: &Value) -> Vec<(String, String)> {
     let one = |t: &Value| {
         let id = safe_id(t["id"].as_str()?).ok()?.to_string();
         let name = cl(&t["display_name"], 64);
@@ -330,7 +330,7 @@ fn fresh(c: &Client, kind: Kind, id: &str, stamp: i64) -> Result<Value, String> 
 }
 
 /// No answer from the server (or a gateway that gave up waiting for it): the request may have been carried out all the same.
-fn no_answer(e: &(dyn std::error::Error + 'static)) -> bool {
+pub(super) fn no_answer(e: &(dyn std::error::Error + 'static)) -> bool {
     e.is::<ureq::Error>() || ["502", "504"].iter().any(|s| e.to_string().starts_with(s))
 }
 
