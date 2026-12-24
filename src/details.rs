@@ -316,9 +316,12 @@ impl App {
 
     pub fn on_details(&mut self, id: String, seq: u64, result: Result<Loaded, String>) {
         let Some(d) = self.details.as_mut().filter(|d| d.id == id && d.seq == seq) else { return };
-        d.loading_more = false;
+        let loading_more = std::mem::take(&mut d.loading_more);
         match result {
             Err(e) => {
+                if loading_more {
+                    d.member_error = clean_to(&format!("Could not load more members: {e}"), 240);
+                }
                 if !matches!(d.roster, Some(Ok(_))) {
                     d.roster = Some(Err(clean_to(&e, 200))); // a failed reload keeps the list that is shown
                 }
