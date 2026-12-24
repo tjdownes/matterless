@@ -303,6 +303,52 @@ pub fn tabs<T: PartialEq + Copy>(ui: &mut egui::Ui, value: &mut T, options: &[(T
     changed
 }
 
+/// Call first in every popup menu and submenu (egui gives a submenu none of its parent's spacing): 32 high lines that touch.
+pub fn menu(ui: &mut egui::Ui) {
+    let s = ui.spacing_mut();
+    (s.interact_size.y, s.item_spacing.y, s.button_padding.x) = (CONTROL_H, 0.0, sp::S2);
+}
+
+/// One line of a popup menu; true when it was picked (the menu closes).
+pub fn menu_item(ui: &mut egui::Ui, label: impl Into<egui::WidgetText>) -> bool {
+    let r = ui.button(label.into());
+    if r.gained_focus() {
+        r.scroll_to_me(None); // the arrow keys reach lines a long list has scrolled away
+    }
+    #[cfg(test)]
+    crate::icons::SEEN.with(|s| s.borrow_mut().push(("menu item".into(), r.rect)));
+    let picked = r.clicked();
+    if picked {
+        ui.close();
+    }
+    picked
+}
+
+/// `menu_item` for a line that destroys, leaves or hides something.
+pub fn menu_danger(ui: &mut egui::Ui, label: &str) -> bool {
+    menu_item(ui, RichText::new(label).color(pal().error))
+}
+
+/// The line between groups of a menu: 1 pt with `S1` above and below.
+pub fn menu_separator(ui: &mut egui::Ui) {
+    ui.add(egui::Separator::default().spacing(1.0 + 2.0 * sp::S1));
+}
+
+/// The close button laid over a picture or video: a dark disc, readable on any picture, with the dialogs' close icon.
+pub fn media_close(ui: &mut egui::Ui, center: egui::Pos2) -> Response {
+    let at = egui::Rect::from_center_size(center, vec2(28.0, 28.0));
+    let r = ui.interact(at, ui.make_persistent_id("media-close"), Sense::click());
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Close"));
+    #[cfg(test)]
+    crate::icons::SEEN.with(|s| s.borrow_mut().push(("media close".into(), at)));
+    ui.painter().circle_filled(center, 13.0, Color32::from_black_alpha(if r.hovered() { 210 } else { 140 }));
+    if r.has_focus() {
+        ui.painter().circle_stroke(center, 14.0, Stroke::new(2.0, pal().accent));
+    }
+    icons::paint(ui.painter(), at.shrink(5.0), Icon::Close, Color32::WHITE);
+    r.on_hover_text("Close (Esc)")
+}
+
 /// The two halves of a `list_row`: call `actions` first (they are laid out at the right and their width is reserved), then `text`
 /// (which truncates inside what is left), so a long text never runs under a button.
 pub struct RowParts {
@@ -431,6 +477,44 @@ mod tests {
         assert!(m.ends_with("evil.example.com") && m.contains('…'));
         assert_eq!(middle("short", 40), "short");
         assert_eq!(middle("abcdef", 2), "ab");
+    }
+
+    #[test]
+    fn menu_lines_are_32_high_and_touch_and_a_separator_adds_9() {
+        let ctx = egui::Context::default();
+        icons::SEEN.with(|s| s.borrow_mut().clear());
+        let mut out = ctx.run_ui(Default::default(), |ui| {
+            menu(ui);
+            menu_item(ui, "Mute");
+            menu_item(ui, "Copy link");
+            menu_separator(ui);
+            menu_danger(ui, "Leave");
+        });
+        out.textures_delta.clear();
+        let r: Vec<egui::Rect> = icons::SEEN.with(|s| s.borrow().iter().filter(|(n, _)| n == "menu item").map(|(_, r)| *r).collect());
+        assert!(r.iter().all(|r| r.height() == CONTROL_H), "{r:?}");
+        assert_eq!((r[1].top() - r[0].bottom(), r[2].top() - r[1].bottom()), (0.0, 9.0));
+    }
+
+    #[test]
+    fn a_menu_line_that_takes_the_focus_is_scrolled_into_view() {
+        let ctx = egui::Context::default();
+        let tab = egui::Event::Key { key: egui::Key::Tab, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
+        let mut view = egui::Rect::NOTHING;
+        let mut frame = |events| {
+            icons::SEEN.with(|s| s.borrow_mut().clear());
+            let mut out = ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| {
+                menu(ui);
+                view = egui::ScrollArea::vertical().max_height(100.0).show(ui, |ui| (0..20).for_each(|i| { menu_item(ui, format!("line {i}")); })).inner_rect;
+            });
+            out.textures_delta.clear();
+            view
+        };
+        (0..15).for_each(|_| { frame(vec![tab.clone()]); });
+        (0..60).for_each(|_| { frame(vec![]); }); // the scroll is animated
+        let view = frame(vec![]);
+        let line = icons::SEEN.with(|s| s.borrow().iter().filter(|(n, _)| n == "menu item").nth(14).map(|(_, r)| *r)).unwrap();
+        assert!(view.contains(line.center()), "line 15 {line:?} is outside {view:?}");
     }
 
     #[test]
