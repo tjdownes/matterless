@@ -284,7 +284,7 @@ mod tests {
         frame(&mut app, &ctx, esc()); // no release in between: egui marks it a repeat
         assert!(app.unread.contains_key(&here));
 
-        app.unread = (0..250).map(|n| (format!("{n:026}"), (1, 0))).collect();
+        *app.unread = (0..250).map(|n| (format!("{n:026}"), (1, 0))).collect();
         let team = app.team_id().unwrap().to_string();
         app.read_all(&team);
         assert_eq!(app.unread.len(), 50);

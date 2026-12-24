@@ -324,7 +324,7 @@ impl crate::App {
             ("createtaken", false) => self.demo_chans("taken"),
             ("createcat", false) => {
                 let cat = |id: &str, kind: &str, name: &str| json!({"id": format!("{id:x<26}"), "type": kind, "display_name": name, "channel_ids": []});
-                self.cats.list = crate::categories::parse(&json!([cat("catfav", "favorites", "Favorites"), cat("catchan", "channels", "Channels"), cat("catproj", "custom", "Projects"), cat("catdm", "direct_messages", "Direct Messages")]));
+                *self.cats.list = crate::categories::parse(&json!([cat("catfav", "favorites", "Favorites"), cat("catchan", "channels", "Channels"), cat("catproj", "custom", "Projects"), cat("catdm", "direct_messages", "Direct Messages")]));
                 self.demo_chans("cat");
             }
             ("archived", false) => self.demo_chans("archived"),

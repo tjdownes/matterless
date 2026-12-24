@@ -391,10 +391,10 @@ struct App {
     me: Option<Me>,
     teams: Vec<Team>,
     team: usize,
-    channels: Vec<Channel>,
+    channels: sidebar::Tracked<Vec<Channel>>,
     current: Option<String>,
     posts: Vec<Post>,
-    names: HashMap<String, String>,
+    names: sidebar::Tracked<HashMap<String, String>>,
     asked: HashSet<String>,
     draft: String,
     status: String,
@@ -402,7 +402,7 @@ struct App {
     /// "Filter by unread" (Cmd+Shift+U): the sidebar lists only unread channels and the open one. This session only, like the web app.
     unread_only: bool,
     /// channel id -> (unread messages, mentions)
-    unread: HashMap<String, (i64, i64)>,
+    unread: sidebar::Tracked<HashMap<String, (i64, i64)>>,
     stay: bool,
     /// A login or resume is in flight; the button is disabled so it cannot be sent twice.
     busy: bool,
@@ -535,6 +535,8 @@ struct App {
     cats: CatState,
     /// Bumped wherever `channels` changes (the categories compare the channel set only then).
     chan_rev: u64,
+    /// The sidebar's sorted rows (`sidebar.rs`).
+    row_cache: std::cell::RefCell<sidebar::RowCache>,
     /// Notification settings: mine, per channel, and the dialog (spec 043).
     notif: NotifState,
     /// The "New messages" line and "Mark as unread" of the open channel (spec 028).
@@ -880,16 +882,16 @@ impl App {
             me: None,
             teams: vec![],
             team: 0,
-            channels: vec![],
+            channels: Default::default(),
             current: None,
             posts: vec![],
-            names: HashMap::new(),
+            names: Default::default(),
             asked: HashSet::new(),
             draft: String::new(),
             status: String::new(),
             switcher: None,
             unread_only: false,
-            unread: HashMap::new(),
+            unread: Default::default(),
             stay: cfg.stay_signed_in && store::storage() != store::Storage::Off, // never record a "stay signed in" that nothing will honour
             busy: false,
             use_token: cfg.token_login,
@@ -959,6 +961,7 @@ impl App {
             sp: Default::default(),
             cats: CatState::default(),
             chan_rev: 0,
+            row_cache: Default::default(),
             notif: NotifState::default(),
             unread_state: UnreadState::default(),
             jump: None,
@@ -3150,7 +3153,7 @@ mod tests {
 
     fn burn_app() -> App {
         let mut app = App::new(egui::Context::default(), Default::default(), Some(demo::Run::for_scene("main")));
-        (app.me, app.channels) = (Some(demo::me()), demo::channels());
+        (app.me, *app.channels) = (Some(demo::me()), demo::channels());
         app.logged_in = true;
         app
     }
@@ -3294,7 +3297,7 @@ mod tests {
     fn menus_wait_for_windows_and_closed_conversations_hide_in_both_groupings() {
         let ctx = egui::Context::default();
         let mut app = App::new(ctx.clone(), Default::default(), Some(demo::Run::for_scene("main")));
-        (app.me, app.channels) = (Some(demo::me()), demo::channels());
+        (app.me, *app.channels) = (Some(demo::me()), demo::channels());
         assert!(!app.menus_blocked());
         app.about = true;
         assert!(app.menus_blocked(), "the About window");
@@ -3547,7 +3550,7 @@ mod tests {
             let mut app = App::new(ctx.clone(), Default::default(), Some(demo::Run::for_scene("main")));
             if categories {
                 let cat = |id: &str, kind: &str, name: &str| serde_json::json!({"id": format!("{id:x<26}"), "type": kind, "display_name": name, "channel_ids": []});
-                app.cats.list = crate::categories::parse(&serde_json::json!([cat("catfav", "favorites", "Favorites"), cat("catchan", "channels", "Channels"), cat("catdm", "direct_messages", "Direct Messages")]));
+                *app.cats.list = crate::categories::parse(&serde_json::json!([cat("catfav", "favorites", "Favorites"), cat("catchan", "channels", "Channels"), cat("catdm", "direct_messages", "Direct Messages")]));
             }
             let get = |seen: &[(String, egui::Rect)], k: String| seen.iter().find(|(l, _)| *l == k).map(|(_, r)| *r);
             let idle = side_hover(&mut app, &ctx, None);
@@ -3604,7 +3607,7 @@ mod tests {
                     ctx.run_ui(input, |ui| app.main_ui(ui)).textures_delta.clear();
                     app.demo_tick(&ctx); // the scene's set-up (the thread is opened here)
                     // a long header must not push the buttons off the bar, and a known member count widens the count button
-                    for c in &mut app.channels {
+                    for c in app.channels.iter_mut() {
                         c.header = "a very long header ".repeat(50);
                     }
                     let id = app.current.clone().unwrap();

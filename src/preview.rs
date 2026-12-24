@@ -291,7 +291,7 @@ mod tests {
 
     fn app() -> App {
         let mut app = App::new(egui::Context::default(), Default::default(), Some(demo::Run::for_scene("main")));
-        (app.me, app.channels) = (Some(demo::me()), demo::channels());
+        (app.me, *app.channels) = (Some(demo::me()), demo::channels());
         app.logged_in = true;
         app.caps.public_link = true;
         app

@@ -51,7 +51,7 @@ fn merge_favs(favs: &mut HashSet<String>, touched: &HashSet<String>, ids: impl I
 #[derive(Default)]
 pub struct FavState {
     /// Ids of my favorite channels.
-    pub favs: HashSet<String>,
+    pub favs: crate::sidebar::Tracked<HashSet<String>>,
     /// Channels I (un)favorited myself this session: a late copy of the server's list must not undo them.
     touched: HashSet<String>,
     asked: bool,

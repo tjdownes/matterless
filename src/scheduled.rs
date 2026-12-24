@@ -669,7 +669,7 @@ mod tests {
 
     fn app() -> App {
         let mut app = App::new(egui::Context::default(), Default::default(), Some(demo::Run::for_scene("main")));
-        (app.me, app.channels, app.teams, app.team) = (Some(demo::me()), demo::channels(), demo::teams(), 0);
+        (app.me, app.channels, app.teams, app.team) = (Some(demo::me()), demo::channels().into(), demo::teams(), 0);
         app.caps.scheduled = true;
         app.current = Some("c-engineering".into());
         app

@@ -127,7 +127,7 @@ pub fn read_needs_ask(n: usize) -> bool {
 #[derive(Default)]
 pub struct RowState {
     /// Conversations I closed (see `closed_key`).
-    pub closed: HashSet<String>,
+    pub closed: crate::sidebar::Tracked<HashSet<String>>,
     /// My own changes the server has not confirmed: key -> (closed, write number, when). They win over what the server says meanwhile.
     want: HashMap<String, (bool, u64, std::time::Instant)>,
     /// Channels still to mark read, and when the last burst went.
@@ -170,7 +170,7 @@ impl RowState {
     /// Take the server's list of closed conversations; what I changed and the server has not confirmed yet stays as I set it.
     pub fn adopt(&mut self, server: HashSet<String>) -> usize {
         let lost = self.expire(WANT_FOR);
-        self.closed = server;
+        *self.closed = server;
         self.keep_wanted();
         lost
     }
@@ -638,19 +638,19 @@ mod tests {
     #[test]
     fn sort_by_name_or_by_recent_activity() {
         let cs = [ch("b", 5), ch("a", 1), ch("c", 5), ch("d", 9)];
-        let mut rows: crate::sidebar::Rows = cs.iter().map(|c| (c.id.clone(), c)).collect();
+        let mut rows: crate::sidebar::Rows = cs.iter().map(|c| (c.id.as_str().into(), c)).collect();
         order(&mut rows, false);
-        assert_eq!(rows.iter().map(|r| r.0.as_str()).collect::<String>(), "abcd");
+        assert_eq!(rows.iter().map(|r| &*r.0).collect::<String>(), "abcd");
         order(&mut rows, true);
-        assert_eq!(rows.iter().map(|r| r.0.as_str()).collect::<String>(), "dbca", "newest first, equal times by name");
+        assert_eq!(rows.iter().map(|r| &*r.0).collect::<String>(), "dbca", "newest first, equal times by name");
     }
 
     #[test]
     fn the_limit_keeps_the_most_recent_and_the_unread() {
         let cs: Vec<Channel> = (0..6).map(|i| ch(&format!("c{i}"), i * 10)).collect();
-        let mut rows: crate::sidebar::Rows = cs.iter().map(|c| (c.id.clone(), c)).collect();
+        let mut rows: crate::sidebar::Rows = cs.iter().map(|c| (c.id.as_str().into(), c)).collect();
         limit_recent(&mut rows, 2, |c| c.id == "c0");
-        assert_eq!(rows.iter().map(|r| r.0.as_str()).collect::<Vec<_>>(), ["c0", "c4", "c5"]);
+        assert_eq!(rows.iter().map(|r| &*r.0).collect::<Vec<_>>(), ["c0", "c4", "c5"]);
         limit_recent(&mut rows, 10, |_| false);
         assert_eq!(rows.len(), 3, "under the limit nothing goes");
     }

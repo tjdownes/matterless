@@ -207,7 +207,7 @@ mod tests {
     #[test]
     fn my_own_and_a_late_answer_are_told_apart() {
         let mut app = App::new(egui::Context::default(), Default::default(), Some(crate::demo::Run::for_scene("main")));
-        (app.me, app.channels) = (Some(crate::demo::me()), crate::demo::channels());
+        (app.me, *app.channels) = (Some(crate::demo::me()), crate::demo::channels());
         let (me, id) = (app.my_id().to_string(), app.channels[0].id.clone());
         app.load_rights_for(&id);
         let yes = Rights { edit: true, delete: true, ..Default::default() };

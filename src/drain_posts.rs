@@ -130,7 +130,7 @@ impl App {
         let gone: Vec<String> = self.server_chans.iter().filter(|o| !self.converting.contains_key(*o) && !c.iter().any(|n| &n.id == *o)).cloned().collect();
         let local: Vec<Channel> = self.channels.iter().filter(|o| (!self.server_chans.contains(&o.id) || self.converting.get(&o.id) == Some(&false)) && !c.iter().any(|n| n.id == o.id)).cloned().collect();
         self.server_chans = c.iter().map(|n| n.id.clone()).collect();
-        self.channels = c;
+        *self.channels = c;
         self.channels.extend(local); // joined or opened here, not in this (older) answer yet
         // a channel I was in is gone elsewhere (removed, archived, deleted): never leave me reading it
         let lost = self.current.as_ref().is_some_and(|id| gone.contains(id));

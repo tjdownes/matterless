@@ -377,7 +377,7 @@ mod tests {
         let ctx = egui::Context::default();
         let mut app = App::new(ctx.clone(), Default::default(), Some(demo::Run::for_scene("main")));
         app.me = Some(demo::me());
-        app.channels = demo::channels();
+        *app.channels = demo::channels();
         (app.logged_in, app.stay, app.server) = (true, true, "https://x.test".into());
         app.current = Some("c-engineering".into());
         let post = |id: &str, title: &str| -> api::Post {

@@ -873,7 +873,7 @@ mod tests {
     #[test]
     fn a_group_converted_into_another_team_keeps_its_unsent_text() {
         let mut app = App::new(egui::Context::default(), Default::default(), Some(crate::demo::Run::for_scene("main")));
-        (app.me, app.channels, app.logged_in) = (Some(crate::demo::me()), crate::demo::channels(), true);
+        (app.me, *app.channels, app.logged_in) = (Some(crate::demo::me()), crate::demo::channels(), true);
         let group: Channel = serde_json::from_value(serde_json::json!({"id": "g1", "display_name": "a, b", "name": "x", "type": "G"})).unwrap();
         app.channels.push(group.clone());
         app.drafts.insert("g1".into(), "unsent".into());
@@ -895,7 +895,7 @@ mod tests {
     #[test]
     fn a_list_refresh_during_a_conversion_keeps_the_group_and_its_draft() {
         let mut app = App::new(egui::Context::default(), Default::default(), Some(crate::demo::Run::for_scene("main")));
-        (app.me, app.channels, app.logged_in) = (Some(crate::demo::me()), crate::demo::channels(), true);
+        (app.me, *app.channels, app.logged_in) = (Some(crate::demo::me()), crate::demo::channels(), true);
         let group: Channel = serde_json::from_value(serde_json::json!({"id": "g1", "display_name": "a, b", "name": "x", "type": "G"})).unwrap();
         let rest = app.channels.clone();
         let with: Vec<Channel> = rest.iter().cloned().chain([group.clone()]).collect();

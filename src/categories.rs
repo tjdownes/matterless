@@ -409,7 +409,7 @@ pub enum Pending {
 #[derive(Default)]
 pub struct CatState {
     /// The server's categories; empty = not loaded (or unsupported): the sidebar falls back to its own grouping.
-    pub list: Vec<Category>,
+    pub list: crate::sidebar::Tracked<Vec<Category>>,
     /// The server's full category order, including ids that were not parsed.
     pub order: Vec<String>,
     fetching: bool,
@@ -476,7 +476,7 @@ impl CatState {
         }
         let stale = std::mem::take(&mut self.stale);
         if let (Ok((l, o)), false) = (result, stale) {
-            self.list = l;
+            *self.list = l;
             self.order = o;
         }
         stale
@@ -710,7 +710,7 @@ impl App {
     /// The favorites the server's category holds are the favorites (one source of truth when categories are in use).
     pub fn sync_favs(&mut self) {
         if let Some(f) = self.cats.list.iter().find(|c| c.kind == Kind::Favorites) {
-            self.fav.favs = f.ids.iter().cloned().collect();
+            *self.fav.favs = f.ids.iter().cloned().collect();
         }
     }
 
@@ -771,17 +771,21 @@ impl App {
         out
     }
 
-    fn cat_rows(&self) -> Vec<Vec<(String, &Channel)>> {
+    fn cat_rows(&self) -> Vec<crate::sidebar::Rows<'_>> {
+        self.cached_rows(|| self.build_cat_rows())
+    }
+
+    fn build_cat_rows(&self) -> Vec<crate::sidebar::Rows<'_>> {
         let labels: Vec<String> = self.channels.iter().map(|c| self.label(c)).collect();
         let chans: Vec<Chan> = self.channels.iter().zip(&labels).map(|(c, l)| Chan { id: &c.id, kind: &c.kind, key: l.to_lowercase(), recent: c.last_post_at }).collect();
         let (cur, shown) = (self.current.as_deref(), self.settings.dm_shown());
         let keep = |c: &Channel| cur == Some(c.id.as_str()) || self.unread.contains_key(&c.id);
         layout(&self.cats.list, &chans)
             .into_iter()
-            .zip(&self.cats.list)
+            .zip(self.cats.list.iter())
             .map(|(m, cat)| {
                 // closed conversations and the "Show N" limit apply here too
-                let mut rows: crate::sidebar::Rows = m.into_iter().filter(|&i| !self.row_hidden(&self.channels[i])).map(|i| (labels[i].clone(), &self.channels[i])).collect();
+                let mut rows: crate::sidebar::Rows = m.into_iter().filter(|&i| !self.row_hidden(&self.channels[i])).map(|i| (labels[i].as_str().into(), &self.channels[i])).collect();
                 if cat.kind == Kind::Direct {
                     crate::rowmenu::limit_recent(&mut rows, shown, keep);
                 }
@@ -1215,7 +1219,7 @@ impl App {
         let (top, clip) = (ui.cursor().top(), ui.clip_rect());
         let cull = self.channels.len() >= crate::a11y::KEEP_ALL_ROWS || !crate::a11y::tree_on(ui.ctx()); // a screen reader needs the labelled rows
         if cull && (top + crate::sidebar::ROW_H < clip.top() - crate::sidebar::ROW_H || top > clip.bottom() + crate::sidebar::ROW_H) {
-            ui.allocate_exact_size(vec2(ui.available_width(), crate::sidebar::ROW_H), Sense::hover());
+            ui.allocate_space(vec2(ui.available_width(), crate::sidebar::ROW_H)); // no widget to hit-test
             return;
         }
         let g = match c.kind.as_str() {
@@ -1293,11 +1297,11 @@ mod tests {
         let me = crate::demo::me();
         app.me = Some(me.clone());
         let dm = |i: usize| -> crate::api::Channel { serde_json::from_value(json!({"id": format!("d{i:02}"), "display_name": "", "name": format!("{}__u{i}", me.id), "type": "D", "last_post_at": i + 1})).unwrap() };
-        app.channels = (0..28).map(dm).collect();
+        *app.channels = (0..28).map(dm).collect();
         let ids = |r: std::ops::Range<usize>| -> Vec<String> { r.map(|i| format!("d{i:02}")).collect() };
         let direct = ids(0..25);
         let mine = ids(25..28);
-        app.cats.list = vec![cat("dms", Kind::Direct, Sort::Recent, &direct.iter().map(String::as_str).collect::<Vec<_>>()), cat("mine", Kind::Custom, Sort::Alpha, &mine.iter().map(String::as_str).collect::<Vec<_>>())];
+        *app.cats.list = vec![cat("dms", Kind::Direct, Sort::Recent, &direct.iter().map(String::as_str).collect::<Vec<_>>()), cat("mine", Kind::Custom, Sort::Alpha, &mine.iter().map(String::as_str).collect::<Vec<_>>())];
         app.current = Some("d00".into()); // the oldest: open, so exempt
         app.unread.insert("d01".into(), (1, 0)); // unread, so exempt
         app.close_conversation("d24"); // the newest, closed
@@ -1317,10 +1321,10 @@ mod tests {
         let me = crate::demo::me();
         let dm = |i: usize| -> crate::api::Channel { serde_json::from_value(json!({"id": format!("d{i}"), "display_name": "", "name": format!("{}__u{i}", me.id), "type": "D", "last_post_at": i + 1})).unwrap() };
         app.me = Some(me.clone());
-        app.channels = (0..3).map(dm).collect();
+        *app.channels = (0..3).map(dm).collect();
         let mut folded = cat("mine", Kind::Custom, Sort::Alpha, &["d0", "d1", "d2"]);
         folded.collapsed = true;
-        app.cats.list = vec![folded];
+        *app.cats.list = vec![folded];
         app.current = Some("d0".into());
         app.unread.insert("d1".into(), (1, 0));
         app.unread_only = true;
@@ -1520,7 +1524,7 @@ mod tests {
 
     #[test]
     fn a_write_in_flight_keeps_older_answers_from_undoing_it() {
-        let mut s = CatState { list: vec![cat("a", Kind::Channels, Sort::Alpha, &[])], ..Default::default() };
+        let mut s = CatState { list: vec![cat("a", Kind::Channels, Sort::Alpha, &[])].into(), ..Default::default() };
         assert!(s.request());
         s.enqueue(Pending::Update("a".into())); // I change something while the fetch is out
         assert!(s.next_op("me", "t").is_some());
@@ -1538,7 +1542,7 @@ mod tests {
 
     #[test]
     fn writes_go_out_one_at_a_time_in_the_order_asked_and_are_built_late() {
-        let mut s = CatState { list: standard(), order: vec!["fav".into(), "chs".into(), "dms".into()], ..Default::default() };
+        let mut s = CatState { list: standard().into(), order: vec!["fav".into(), "chs".into(), "dms".into()], ..Default::default() };
         s.enqueue(Pending::Update("chs".into()));
         s.enqueue(Pending::Order);
         s.enqueue(Pending::Order); // not queued twice
@@ -1562,13 +1566,13 @@ mod tests {
 
     #[test]
     fn neighbouring_updates_share_one_body_and_a_deleted_category_is_skipped() {
-        let mut s = CatState { list: standard(), ..Default::default() };
+        let mut s = CatState { list: standard().into(), ..Default::default() };
         for id in ["fav", "chs", "fav", "gone"] {
             s.queue.push_back(Pending::Update(id.into()));
         }
         let Some(CatOp::Update(b)) = s.next_op("me", "t") else { panic!("no update") };
         assert_eq!(b.as_array().unwrap().iter().map(|c| c["id"].as_str().unwrap()).collect::<Vec<_>>(), ["fav", "chs"]);
-        let mut s = CatState { list: standard(), ..Default::default() };
+        let mut s = CatState { list: standard().into(), ..Default::default() };
         s.enqueue(Pending::Update("gone".into()));
         assert!(s.next_op("me", "t").is_none() && !s.busy()); // nothing to send, nothing stuck
     }
@@ -1595,7 +1599,7 @@ mod tests {
 
     #[test]
     fn a_reset_moves_the_life_on_and_forgets_everything() {
-        let mut s = CatState { list: standard(), ..Default::default() };
+        let mut s = CatState { list: standard().into(), ..Default::default() };
         s.enqueue(Pending::Order);
         let before = s.life;
         s.reset();
@@ -1605,7 +1609,7 @@ mod tests {
 
     #[test]
     fn a_failed_write_drops_what_was_queued_behind_it() {
-        let mut s = CatState { list: standard(), ..Default::default() };
+        let mut s = CatState { list: standard().into(), ..Default::default() };
         s.enqueue(Pending::Update("fav".into()));
         s.enqueue(Pending::Order);
         assert!(s.next_op("me", "t").is_some());
@@ -1616,7 +1620,7 @@ mod tests {
 
     #[test]
     fn an_order_is_not_built_around_a_category_that_is_still_being_created() {
-        let mut s = CatState { list: standard(), ..Default::default() };
+        let mut s = CatState { list: standard().into(), ..Default::default() };
         s.enqueue(Pending::Create("Work".into()));
         s.enqueue(Pending::Order); // refused: a Create is ahead
         assert_eq!(s.pending_names(), ["Work"]);
@@ -1631,7 +1635,7 @@ mod tests {
 
     #[test]
     fn an_edit_during_a_plain_fetch_is_allowed_but_not_when_known_stale() {
-        let mut s = CatState { list: standard(), ..Default::default() };
+        let mut s = CatState { list: standard().into(), ..Default::default() };
         assert!(s.request());
         assert!(!s.unsettled()); // only fetching
         assert!(!s.request()); // an event: now the list is known to be behind
@@ -1657,7 +1661,7 @@ mod tests {
 
     #[test]
     fn a_failed_fetch_keeps_what_was_there() {
-        let mut s = CatState { list: vec![cat("a", Kind::Channels, Sort::Alpha, &[])], ..Default::default() };
+        let mut s = CatState { list: vec![cat("a", Kind::Channels, Sort::Alpha, &[])].into(), ..Default::default() };
         assert!(s.request());
         assert!(!s.on_fetched(Err("404".into())));
         assert!(s.active());
@@ -1768,8 +1772,8 @@ mod tests {
     fn a_drop_saves_what_the_menu_saves_and_leaves_filtered_rows_in_place() {
         let mut app = crate::App::new(egui::Context::default(), Default::default(), Some(crate::demo::Run::for_scene("main")));
         let chan = |id: &str, kind: &str| -> crate::api::Channel { serde_json::from_value(json!({"id": id, "display_name": id, "name": id, "type": kind})).unwrap() };
-        app.channels = vec![chan("c1", "O"), chan("c2", "O"), chan("c3", "O"), chan("d1", "D")];
-        app.cats.list = vec![cat("fav", Kind::Favorites, Sort::Alpha, &[]), cat("mine", Kind::Custom, Sort::Alpha, &["c1", "c2", "c3"]), cat("chs", Kind::Channels, Sort::Alpha, &[])];
+        *app.channels = vec![chan("c1", "O"), chan("c2", "O"), chan("c3", "O"), chan("d1", "D")];
+        *app.cats.list = vec![cat("fav", Kind::Favorites, Sort::Alpha, &[]), cat("mine", Kind::Custom, Sort::Alpha, &["c1", "c2", "c3"]), cat("chs", Kind::Channels, Sort::Alpha, &[])];
         app.current = None;
         app.unread_only = true;
         app.unread.insert("c1".into(), (1, 0));
@@ -1805,7 +1809,7 @@ mod tests {
             app.demo_tick(&ctx);
         }
         app.settings.server_categories = true;
-        app.cats.list = vec![cat("fav", Kind::Favorites, Sort::Alpha, &[]), cat("mine", Kind::Custom, Sort::Alpha, &[]), cat("chs", Kind::Channels, Sort::Alpha, &[])]; // (Channels, long with the demo's channels, goes last: off screen)
+        *app.cats.list = vec![cat("fav", Kind::Favorites, Sort::Alpha, &[]), cat("mine", Kind::Custom, Sort::Alpha, &[]), cat("chs", Kind::Channels, Sort::Alpha, &[])]; // (Channels, long with the demo's channels, goes last: off screen)
         let seen = frame(&mut app, &ctx, vec![]);
         let rect = |seen: &[(String, egui::Rect)], n: &str| seen.iter().find(|(l, _)| l == n).map(|(_, r)| *r).unwrap_or_else(|| panic!("{n} not drawn"));
         let (from, to) = (rect(&seen, "header mine").center(), rect(&seen, "header fav"));

@@ -164,6 +164,37 @@ fn perf_sidebar() {
     }
     let mut t = 1.0;
     println!("sidebar only, 3500 channels: steady {:.2} ms/frame", steady(&ctx, &mut app, &mut t, 60));
+    server_categories(&mut app);
+    println!("sidebar only, 3500 channels in server categories: steady {:.2} ms/frame", steady(&ctx, &mut app, &mut t, 60));
+}
+
+/// The server's four basic categories (every channel falls into Channels or Direct messages).
+fn server_categories(app: &mut App) {
+    let cat = |id: &str, kind: &str, name: &str| serde_json::json!({"id": id, "type": kind, "display_name": name, "sorting": "", "channel_ids": []});
+    *app.cats.list = categories::parse(&serde_json::json!([cat("catfav", "favorites", "Favorites"), cat("catchan", "channels", "Channels"), cat("catdm", "direct_messages", "Direct Messages")]));
+}
+
+/// Drawing the sidebar again with nothing changed sorts nothing, with the app's own grouping and with the server's categories.
+#[test]
+fn idle_frames_reuse_the_sidebar_rows() {
+    let ctx = egui::Context::default();
+    let mut app = app_with(&ctx, 0);
+    let mut t = 1.0;
+    for categories in [false, true] {
+        if categories {
+            server_categories(&mut app);
+        }
+        for _ in 0..3 {
+            t += 0.016;
+            frame(&ctx, &mut app, t, 1280.0);
+        }
+        let built = app.row_cache.borrow().built;
+        for _ in 0..5 {
+            t += 0.016;
+            frame(&ctx, &mut app, t, 1280.0);
+        }
+        assert_eq!(app.row_cache.borrow().built, built, "categories: {categories}");
+    }
 }
 
 /// A width change must not lay every loaded row out again: only rows near the view are measured, and the rest keep their old height.
