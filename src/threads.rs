@@ -11,6 +11,8 @@ use serde_json::Value;
 const ROWS_MAX: usize = 200;
 /// A refresh is asked for at most this often (seconds), however many live events arrive.
 const REFRESH_EVERY: f64 = 3.0;
+/// Read marks for the open thread are sent at most this often (seconds).
+const READ_EVERY: f64 = 2.0;
 /// Most follow states remembered.
 const FOLLOW_MAX: usize = 1000;
 
@@ -32,6 +34,7 @@ pub struct Row {
 pub struct Page {
     pub rows: Vec<Row>,
     pub total_unread: i64,
+    pub total_mentions: i64,
     /// How many threads the server listed (before unusable ones were dropped): a full page means there may be more.
     pub listed: usize,
 }
@@ -67,7 +70,7 @@ pub fn parse(v: &Value) -> Page {
             })
         })
         .collect();
-    Page { rows, total_unread: num(&v["total_unread_threads"]), listed: list.len() }
+    Page { rows, total_unread: num(&v["total_unread_threads"]), total_mentions: num(&v["total_unread_mentions"]), listed: list.len() }
 }
 
 fn sort_cap(rows: &mut Vec<Row>) {
@@ -137,6 +140,11 @@ pub struct ThreadsState {
     /// The row highlighted from the keyboard (by id: a refresh moves rows).
     sel: Option<String>,
     pub(crate) total_unread: i64,
+    total_mentions: i64,
+    /// The last read mark sent: thread, its time (ms), when (app seconds).
+    last_read: Option<(String, i64, f64)>,
+    /// A read mark held back by `READ_EVERY`: thread, time (ms).
+    due_read: Option<(String, i64)>,
     /// The first answer came (rows may still be empty).
     loaded: bool,
     /// The server does not use collapsed reply threads.
@@ -173,6 +181,18 @@ impl ThreadsState {
         if self.disabled { 0 } else { self.total_unread }
     }
 
+    /// Unread thread mentions, and whether any thread is unread: replies are in no channel count.
+    pub fn waiting(&self) -> (i64, bool) {
+        if self.disabled { (0, false) } else { (self.total_mentions, self.total_unread > 0) }
+    }
+
+    /// I wrote in this thread, so I follow it.
+    pub fn joined(&mut self, root: &str) {
+        if self.follow.len() < FOLLOW_MAX || self.follow.contains_key(root) {
+            self.follow.insert(root.to_string(), true);
+        }
+    }
+
     /// The Follow / Unfollow button of the open thread: `Some(following)` when it is known and the feature is there.
     pub fn follow_label(&self, root: &str) -> Option<bool> {
         if self.disabled { None } else { self.follow.get(root).copied() }
@@ -180,6 +200,7 @@ impl ThreadsState {
 
     fn mark_row_read(&mut self, id: &str) -> bool {
         let Some(r) = self.rows.iter_mut().find(|r| r.id == id && r.unread > 0) else { return false };
+        self.total_mentions = (self.total_mentions - r.mentions).max(0);
         r.unread = 0;
         r.mentions = 0;
         self.total_unread = (self.total_unread - 1).max(0);
@@ -212,6 +233,13 @@ impl App {
 
     /// Once per frame: read the list again after live events, not more than every few seconds.
     pub fn threads_tick(&mut self) {
+        if let Some((root, at)) = self.threads.due_read.clone() {
+            if self.threads.last_read.as_ref().is_none_or(|(_, _, sent)| self.now - sent >= READ_EVERY) {
+                self.send_read(root, at);
+            } else {
+                self.ctx.request_repaint_after(std::time::Duration::from_secs_f64(READ_EVERY));
+            }
+        }
         let t = &self.threads;
         if !self.logged_in || !t.stale || t.disabled {
             return;
@@ -252,7 +280,7 @@ impl App {
                 t.disabled = false;
                 t.error = None;
                 t.more = page.listed >= api::THREADS_PER_PAGE;
-                t.total_unread = page.total_unread;
+                (t.total_unread, t.total_mentions) = (page.total_unread, page.total_mentions);
                 for r in &page.rows {
                     if !t.following.contains(&r.id) && (t.follow.len() < FOLLOW_MAX || t.follow.contains_key(&r.id)) {
                         t.follow.insert(r.id.clone(), true);
@@ -260,7 +288,10 @@ impl App {
                 }
                 let authors: Vec<String> = page.rows.iter().map(|r| r.author.clone()).filter(|a| !a.is_empty()).collect();
                 if before.is_empty() {
-                    t.rows = refresh(std::mem::take(&mut t.rows), page.rows, t.more);
+                    let mut old = std::mem::take(&mut t.rows);
+                    // the Unreads tab keeps no row read since (one read elsewhere, below the first page, stays until the tab is reopened)
+                    old.retain(|r| !t.unread_only || r.unread > 0);
+                    t.rows = refresh(old, page.rows, t.more);
                 } else {
                     merge_more(&mut t.rows, page.rows);
                 }
@@ -286,7 +317,10 @@ impl App {
         self.threads.hold = None;
         // with collapsed threads the channel view no longer reads threads, and one may not be in the loaded rows
         if self.threads.mark_row_read(root) || self.caps.crt {
-            self.cmd(Cmd::ThreadRead { team: team.clone(), id: root.to_string(), at: chrono::Utc::now().timestamp_millis() });
+            if let Some((other, at)) = self.threads.due_read.take().filter(|(r, _)| r != root) {
+                self.send_read(other, at); // the thread I just left
+            }
+            self.send_read(root.to_string(), self.read_at(root));
         }
         let t = &mut self.threads;
         if !t.follow.contains_key(root) && t.probing.len() < 20 && t.probing.insert(root.to_string()) {
@@ -294,10 +328,41 @@ impl App {
         }
     }
 
-    /// Collapsed threads: a live reply landed in the open thread, so it is read (unless I marked the thread unread).
+    /// The read mark of a thread: now, or its newest reply held if the server's clock is ahead of mine.
+    fn read_at(&self, root: &str) -> i64 {
+        let newest = self.thread.iter().filter(|t| t.root == root).flat_map(|t| t.posts.iter().map(|p| p.create_at)).max();
+        chrono::Utc::now().timestamp_millis().max(newest.unwrap_or(0))
+    }
+
+    fn send_read(&mut self, root: String, at: i64) {
+        let Some(team) = self.team_id().map(str::to_string) else { return };
+        let t = &mut self.threads;
+        t.due_read = t.due_read.take().filter(|(r, _)| *r != root);
+        t.last_read = Some((root.clone(), at, self.now));
+        self.cmd(Cmd::ThreadRead { team, id: root, at });
+    }
+
+    /// Collapsed threads: a reply landed in the open thread, so it is read (unless I marked the thread unread). Not sent more than every
+    /// `READ_EVERY` seconds; a held one goes out from `threads_tick`.
     pub fn thread_seen(&mut self, root: &str) {
-        if self.threads.hold.as_deref() != Some(root) {
-            self.thread_opened(root);
+        if self.threads.hold.as_deref() == Some(root) || self.threads.disabled || safe_id(root).is_err() {
+            return;
+        }
+        self.threads.mark_row_read(root);
+        let at = self.read_at(root);
+        if self.threads.last_read.as_ref().is_some_and(|(r, _, sent)| r == root && self.now - sent < READ_EVERY) {
+            self.threads.due_read = Some((root.to_string(), at));
+            self.ctx.request_repaint_after(std::time::Duration::from_secs_f64(READ_EVERY));
+        } else {
+            self.send_read(root.to_string(), at);
+        }
+    }
+
+    /// The open thread was (re)loaded: replies missed while the connection was down are read with it.
+    pub fn thread_loaded(&mut self, root: &str) {
+        let newest = self.thread.iter().filter(|t| t.root == root).flat_map(|t| t.posts.iter().map(|p| p.create_at)).max();
+        if self.caps.crt && self.threads.last_read.as_ref().is_none_or(|(r, at, _)| r != root || newest.is_some_and(|n| n > *at)) {
+            self.thread_seen(root);
         }
     }
 
@@ -306,6 +371,7 @@ impl App {
         let Some(team) = self.team_id().map(str::to_string) else { return };
         if safe_id(&root).is_ok() && safe_id(&post).is_ok() {
             self.threads.hold = Some(root.clone());
+            self.threads.due_read = self.threads.due_read.take().filter(|(r, _)| *r != root);
             self.cmd(Cmd::ThreadUnread { team, id: root, post });
         }
     }
@@ -347,7 +413,7 @@ impl App {
             return;
         }
         t.read_all = true;
-        t.total_unread = 0;
+        (t.total_unread, t.total_mentions) = (0, 0);
         for r in &mut t.rows {
             r.unread = 0;
             r.mentions = 0;
@@ -378,6 +444,9 @@ impl App {
             // a thread I neither follow nor took part in has no read state to move
             Some(e) if act == Act::Read && e.starts_with("404") => {}
             Some(e) => {
+                if act == Act::Unread && t.hold.as_ref() == Some(&id) {
+                    t.hold = None; // nothing was marked
+                }
                 if let Act::Follow(on) = act {
                     t.follow.insert(id, !on);
                 }
@@ -637,7 +706,7 @@ mod tests {
         app.open_threads();
         let chan = app.current.clone().unwrap();
         let rows = vec![Row { channel: chan.clone(), ..row("aaa", 2) }, Row { channel: chan, ..row("bbb", 1) }];
-        app.demo_threads(Page { rows, total_unread: 0, listed: 2 });
+        app.demo_threads(Page { rows, total_unread: 0, total_mentions: 0, listed: 2 });
         for _ in 0..3 {
             frame(&mut app, vec![]);
         }
@@ -690,6 +759,59 @@ mod tests {
         assert!(app.threads.unread_only && app.threads.rows.is_empty() && !app.threads.loaded && app.threads.seq > seq);
         app.threads.reset();
         assert!(!app.threads.unread_only);
+    }
+
+    #[test]
+    fn collapsed_threads_count_in_the_badge_notify_and_are_read_at_a_measured_pace() {
+        let ctx = egui::Context::default();
+        let mut app = App::new(ctx.clone(), Default::default(), Some(demo::Run::for_scene("main")));
+        for _ in 0..8 {
+            ctx.run_ui(Default::default(), |ui| app.main_ui(ui)).textures_delta.clear();
+        }
+        app.caps.crt = true;
+        app.demo_threads(Page { total_unread: 1, total_mentions: 3, ..Default::default() });
+        assert_eq!(app.threads.waiting(), (3, true));
+
+        // a thread I follow is one I took part in, though no reply of mine is in the channel list
+        app.notif.prefs = notify::Prefs::of(&serde_json::from_value(json!({"id": "me", "username": "me", "notify_props": {"comments": "any"}})).unwrap());
+        let reply: Post = serde_json::from_value(json!({"id": "r", "user_id": "other", "channel_id": app.current, "root_id": "old", "message": "hi"})).unwrap();
+        assert!(!app.verdict(&reply, false).mention);
+        app.threads.joined("old");
+        assert!(app.verdict(&reply, false).mention);
+
+        // the first reply in the open thread is read at once, the next ones wait their turn, and a tick sends the held one
+        app.now = 100.0;
+        app.thread_seen("old");
+        app.thread_seen("old");
+        assert!(app.threads.due_read.is_some());
+        app.now += READ_EVERY;
+        app.threads_tick();
+        assert!(app.threads.due_read.is_none() && app.threads.last_read.as_ref().is_some_and(|r| r.2 == app.now));
+
+        // a reply from a server ahead of my clock moves the mark past it
+        app.open_thread("old".into());
+        let late = chrono::Utc::now().timestamp_millis() + 3_600_000;
+        app.thread.as_mut().unwrap().posts = vec![serde_json::from_value(json!({"id": "x", "user_id": "o", "channel_id": "c", "message": "m", "create_at": late})).unwrap()];
+        assert_eq!(app.read_at("old"), late);
+
+        // a refused "mark unread" lifts the hold
+        app.thread_mark_unread("old".into(), "x".into());
+        assert_eq!(app.threads.hold.as_deref(), Some("old"));
+        let team = app.team_id().unwrap().to_string();
+        app.on_thread_done(team, Act::Unread, "old".into(), Some("500 boom".into()));
+        assert!(app.threads.hold.is_none());
+
+        // the Unreads tab drops what has been read since, older pages included
+        app.threads.unread_only = true;
+        app.threads.rows = vec![row("stale", 1)];
+        app.demo_threads(Page { rows: vec![Row { unread: 1, ..row("new", 9) }], listed: api::THREADS_PER_PAGE, ..Default::default() });
+        assert_eq!(app.threads.rows.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), ["new"]);
+
+        // a clicked notification of a reply opens its thread
+        let (me, channel) = (app.my_id().to_string(), app.current.clone().unwrap());
+        app.close_thread();
+        app.on_open_channel(me, channel, "old".into());
+        assert_eq!(app.thread.as_ref().map(|t| t.root.as_str()), Some("old"));
     }
 
     #[test]

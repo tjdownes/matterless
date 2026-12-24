@@ -2249,7 +2249,12 @@ impl App {
     /// when the label changes, and again (icon only) when the window regains focus, in case the first try was lost (no taskbar button yet,
     /// Explorer restarted); a quiet frame costs one pass over the unread map and no string.
     fn update_badge(&mut self, ctx: &egui::Context) {
-        let (mentions, unread) = if self.logged_in { (self.unread.values().map(|u| u.1).sum::<i64>(), self.unread.len()) } else { (0, 0) };
+        let (mut mentions, mut unread) = if self.logged_in { (self.unread.values().map(|u| u.1).sum::<i64>(), self.unread.len()) } else { (0, 0) };
+        if self.logged_in && self.caps.crt {
+            // replies are in no channel's counts: the threads bring their own
+            let (m, any) = self.threads.waiting();
+            (mentions, unread) = (mentions.saturating_add(m), unread + usize::from(any));
+        }
         let label = desktop::badge_label(mentions, unread);
         let regained = self.window_focused && !self.badge_focused;
         self.badge_focused = self.window_focused;
@@ -2280,8 +2285,8 @@ impl App {
             Some(c) if !is_dm => format!("{who} in # {}", self.label(c)),
             _ => who,
         };
-        let (out, channel, user) = (self.events.clone(), p.channel_id.clone(), self.my_id().to_string());
-        notify::show(title, priority::alert_text(p).map_or_else(|| notify::preview(p.preview_text(), 120), String::from), self.settings.sound, move || out.send(Evt::OpenChannel { user, channel }));
+        let (out, channel, user, root) = (self.events.clone(), p.channel_id.clone(), self.my_id().to_string(), p.root_id.clone());
+        notify::show(title, priority::alert_text(p).map_or_else(|| notify::preview(p.preview_text(), 120), String::from), self.settings.sound, move || out.send(Evt::OpenChannel { user, channel, root }));
     }
 
     /// A post was changed (by anyone), or a burn-on-read post was opened.
@@ -2535,6 +2540,13 @@ impl App {
                 self.thread_seen(&p.root_id);
             }
             apply_reply(&mut self.posts, &mut self.counted_replies, &p);
+            if threaded && mine {
+                // I am part of this thread now ("notify me of replies to threads I took part in")
+                self.threads.joined(&p.root_id);
+                if let Some(r) = self.posts.iter_mut().find(|r| r.id == p.root_id && !r.participants.contains(&p.user_id)) {
+                    r.participants.push(p.user_id.clone());
+                }
+            }
         }
         if self.current.as_deref() == Some(&p.channel_id) {
             if !mine && !threaded {

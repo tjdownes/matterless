@@ -225,6 +225,7 @@ impl App {
             p.retain(|x| !self.deleted.contains(&x.id));
             let held = reconcile(std::mem::take(&mut th.posts), &p);
             th.posts = merge_posts(p, held, usize::MAX, self.me.as_ref().map_or("", |m| m.id.as_str()));
+            self.thread_loaded(&root);
         }
     }
 

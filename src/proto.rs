@@ -283,7 +283,7 @@ pub(crate) enum Evt {
     /// Live connection attempts in a row that failed (0 = it is up).
     Retry(u32),
     /// A desktop notification was clicked: open this channel and bring the window forward.
-    OpenChannel { user: String, channel: String },
+    OpenChannel { user: String, channel: String, root: String },
     /// A batch of name lookups failed (offline, timeout): ask again later.
     NamesFailed(Vec<String>),
     Me(Me),

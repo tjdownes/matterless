@@ -310,6 +310,9 @@ pub struct Post {
     pub root_id: String,
     #[serde(default)]
     pub reply_count: i64,
+    /// Who wrote in the thread (user ids): sent with root posts when collapsed reply threads are on.
+    #[serde(default, deserialize_with = "participants")]
+    pub participants: Vec<String>,
     /// The sender's own id for a send, echoed in the answer and the live event (not stored by the server).
     #[serde(default)]
     pub pending_post_id: String,
@@ -327,6 +330,11 @@ pub struct Post {
     /// What the app reads from `props` (burn-on-read numbers, who a join/leave notice is about); anything odd reads as absent.
     #[serde(default, deserialize_with = "post_props")]
     pub props: crate::priority::PostProps,
+}
+
+fn participants<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
+    let v = Value::deserialize(d)?;
+    Ok(v.as_array().into_iter().flatten().filter_map(|u| u["id"].as_str().map(String::from)).collect())
 }
 
 fn post_props<'de, D: serde::Deserializer<'de>>(d: D) -> Result<crate::priority::PostProps, D::Error> {
@@ -672,6 +680,14 @@ impl Client {
         Ok(serde_json::from_value(v)?)
     }
 
+    /// One channel object from an answer; with collapsed reply threads its counts are the root ones, like the list's.
+    fn channel_of(&self, mut v: Value) -> R<Channel> {
+        if self.crt {
+            rooted(&mut v);
+        }
+        Ok(serde_json::from_value(v)?)
+    }
+
     /// Presence of these users: (user id, status text), asked 100 at a time. Ids that are not valid are skipped (one odd id must not cost everyone
     /// their dot); a request that fails just leaves out its part.
     pub fn statuses(&self, ids: &[String]) -> Vec<(String, String, Option<i64>)> {
@@ -904,7 +920,7 @@ impl Client {
 
     /// Opens (creating if needed) my direct channel with `other`.
     pub fn direct(&self, other: &str) -> R<Channel> {
-        self.post("/channels/direct", json!([self.me()?.id, other]))
+        self.channel_of(self.post("/channels/direct", json!([self.me()?.id, other]))?)
     }
 
     /// Does the server say it has no image proxy? Then its own web app loads link pictures straight from the sites, and so do we.
@@ -1342,12 +1358,12 @@ impl Client {
         let channel = safe_id(channel)?;
         let me = self.me()?;
         self.call("POST", &format!("/channels/{channel}/members"), Some(json!({"user_id": safe_id(&me.id)?})))?;
-        Ok(serde_json::from_value(self.call("GET", &format!("/channels/{}", safe_id(channel)?), None)?)?)
+        self.channel(channel)
     }
 
     pub fn create_channel(&self, team: &str, name: &str, display_name: &str, purpose: &str, private: bool) -> R<Channel> {
         let body = json!({"team_id": safe_id(team)?, "name": name, "display_name": display_name, "purpose": purpose, "type": if private { "P" } else { "O" }});
-        Ok(serde_json::from_value(self.call("POST", "/channels", Some(body))?)?)
+        self.channel_of(self.call("POST", "/channels", Some(body))?)
     }
 
     pub fn leave_channel(&self, channel: &str) -> R<()> {
@@ -1374,7 +1390,7 @@ impl Client {
         if !(3..=8).contains(&ids.len()) {
             return Err("A group message needs 2 to 7 other people.".into());
         }
-        Ok(serde_json::from_value(self.call("POST", "/channels/group", Some(json!(ids)))?)?)
+        self.channel_of(self.call("POST", "/channels/group", Some(json!(ids)))?)
     }
 
     /// All my preferences (the list also holds saved posts and favorites); the caller keeps only what it knows.
@@ -1407,7 +1423,7 @@ impl Client {
 
     /// One channel, as the server has it now.
     pub fn channel(&self, id: &str) -> R<Channel> {
-        Ok(serde_json::from_value(self.call("GET", &format!("/channels/{}", safe_id(id)?), None)?)?)
+        self.channel_of(self.call("GET", &format!("/channels/{}", safe_id(id)?), None)?)
     }
 
     /// A channel's members (the first `per_page`: user id, channel admin, guest) and how many it has in all (0 when the server does not say).
@@ -1430,13 +1446,13 @@ impl Client {
 
     /// Change a channel's header and/or purpose (`body` comes from `details::patch_body`).
     pub fn patch_channel(&self, id: &str, body: Value) -> R<Channel> {
-        Ok(serde_json::from_value(self.call("PUT", &format!("/channels/{}/patch", safe_id(id)?), Some(body))?)?)
+        self.channel_of(self.call("PUT", &format!("/channels/{}/patch", safe_id(id)?), Some(body))?)
     }
 
     /// Make a channel private (`true`) or public (`false`); the server answers with the changed channel.
     pub fn convert_channel(&self, id: &str, private: bool) -> R<Channel> {
         let body = json!({"privacy": if private { "P" } else { "O" }});
-        Ok(serde_json::from_value(self.call("PUT", &format!("/channels/{}/privacy", safe_id(id)?), Some(body))?)?)
+        self.channel_of(self.call("PUT", &format!("/channels/{}/privacy", safe_id(id)?), Some(body))?)
     }
 
     /// Archived channels of a team that the server shows this user (the first 200).
@@ -1445,7 +1461,7 @@ impl Client {
     }
 
     pub fn restore_channel(&self, id: &str) -> R<Channel> {
-        Ok(serde_json::from_value(self.call("POST", &format!("/channels/{}/restore", safe_id(id)?), None)?)?)
+        self.channel_of(self.call("POST", &format!("/channels/{}/restore", safe_id(id)?), None)?)
     }
 
     pub fn add_channel_member(&self, channel: &str, user: &str) -> R<()> {
@@ -1473,7 +1489,7 @@ impl Client {
     pub fn convert_group(&self, id: &str, team: &str, name: &str, display: &str) -> R<Channel> {
         let id = safe_id(id)?;
         let body = json!({"channel_id": id, "team_id": safe_id(team)?, "name": name, "display_name": display});
-        Ok(serde_json::from_value(self.call("POST", &format!("/channels/{id}/convert_to_channel"), Some(body))?)?)
+        self.channel_of(self.call("POST", &format!("/channels/{id}/convert_to_channel"), Some(body))?)
     }
 
     pub fn users_by_ids(&self, ids: &[String]) -> R<Vec<Me>> {

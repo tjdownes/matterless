@@ -264,6 +264,8 @@ pub enum Jump {
     Resolving { post: String, switched: bool, from: Option<String>, started: f64 },
     /// The channel is open; loading earlier pages until the message is held.
     Seeking { channel: String, seeker: Seeker },
+    /// Collapsed reply threads: the thread panel is open, waiting for the linked reply to arrive.
+    InThread { root: String, post: String, started: f64 },
     /// The message is held: scroll to `scroll` (the thread's root when the message is a reply shown under it) and mark both.
     Reveal { post: String, scroll: String, started: f64 },
 }
@@ -510,11 +512,12 @@ impl App {
             self.open_channel(p.channel_id.clone());
         }
         // collapsed reply threads: a reply is never in the channel's pages, so open its thread
-        // shortcut: the panel opens at its newest reply, not at the linked one; scroll to it when links to old replies matter
+        // shortcut: a reply older than the loaded part of a long thread is not paged to; the panel then stays at the newest
         if self.caps.crt && !p.root_id.is_empty() {
-            self.jump = None;
-            self.clear_progress();
-            return self.open_thread(p.root_id);
+            self.open_thread(p.root_id.clone());
+            self.thread_jump = true;
+            self.jump = Some(Jump::InThread { root: p.root_id, post: id, started: self.now });
+            return;
         }
         self.jump = Some(Jump::Seeking { channel: p.channel_id, seeker: Seeker::new(id, p.create_at, self.now) });
     }
@@ -534,6 +537,15 @@ impl App {
                     self.status.clear();
                 }
             }
+            Jump::InThread { root, post, started } => match self.thread.as_ref().filter(|t| t.root == root && self.now - started <= TIMEOUT) {
+                None => self.clear_progress(),
+                Some(t) if t.posts.iter().any(|p| p.id == post) => {
+                    self.clear_progress();
+                    self.thread_heights.remove(&post);
+                    self.jump = Some(Jump::Reveal { scroll: post.clone(), post, started: self.now });
+                }
+                Some(_) => self.jump = Some(Jump::InThread { root, post, started }),
+            },
             Jump::Reveal { started, .. } if self.now - started >= MARK_SECS => {}
             Jump::Seeking { channel, .. } if self.current.as_deref() != Some(channel.as_str()) => {
                 if self.status == LOADING {
@@ -822,6 +834,22 @@ mod tests {
         assert!(app.team_id() == Some("t-ops") && matches!(app.jump, Some(Jump::Switching { .. })));
         app.on_channels(vec![channel("c-ops")]);
         assert!(app.jump.is_none() && app.current.as_deref() == Some("c-ops"));
+    }
+
+    #[test]
+    fn with_collapsed_threads_a_link_to_a_reply_opens_the_thread_and_marks_the_reply() {
+        let mut app = app();
+        app.caps.crt = true;
+        let channel = app.current.clone().unwrap();
+        let reply: Post = serde_json::from_value(serde_json::json!({"id": "reply1", "user_id": "u", "channel_id": channel, "root_id": "root1", "message": "m", "create_at": 5})).unwrap();
+        app.open_link(Link::Post("reply1".into()));
+        app.on_resolved("reply1".into(), Ok(reply.clone()));
+        assert!(app.thread.as_ref().is_some_and(|t| t.root == "root1") && app.thread_jump);
+        app.jump_tick();
+        assert!(matches!(app.jump, Some(Jump::InThread { .. })), "waits for the replies");
+        app.thread.as_mut().unwrap().posts.push(reply);
+        app.jump_tick();
+        assert_eq!(app.jump.as_ref().and_then(|j| j.scroll(app.now)), Some("reply1"));
     }
 
     #[test]

@@ -108,7 +108,7 @@ impl App {
         }
     }
 
-    pub(crate) fn on_open_channel(&mut self, user: String, channel: String) {
+    pub(crate) fn on_open_channel(&mut self, user: String, channel: String, root: String) {
         // A click on a notification of an earlier sign-in (another account) must do nothing.
         if click_applies(&user, self.my_id()) && self.channels.iter().any(|c| c.id == channel) {
             if self.current.as_deref() != Some(&channel) {
@@ -116,8 +116,13 @@ impl App {
                 if self.chan_modal() || self.files_modal() || self.notif_modal() || self.settings_modal() || self.security_modal() || self.admin_modal() || self.confirm_post.is_some() || self.picker.is_some() {
                     self.status = "A notification was clicked: close this window first to open that channel.".into();
                 } else {
-                    self.open_channel(channel);
+                    self.open_channel(channel.clone());
                 }
+            }
+            // collapsed reply threads: the reply is only in its thread
+            if self.caps.crt && !root.is_empty() && self.current.as_deref() == Some(&channel) && self.thread.as_ref().is_none_or(|t| t.root != root) {
+                self.open_thread(root);
+                self.thread_jump = true;
             }
             self.ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
             self.ctx.send_viewport_cmd(egui::ViewportCommand::Focus);

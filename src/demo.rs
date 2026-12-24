@@ -362,7 +362,7 @@ impl crate::App {
             ("threads", false) => self.open_threads(),
             ("threads", true) => {
                 let row = |id: &str, author: &str, text: &str, replies, unread| crate::threads::Row { id: id.into(), channel: MAIN.into(), author: uid(author), text: text.into(), replies, last_reply_at: BASE / 1000, unread, mentions: 0 };
-                self.demo_threads(crate::threads::Page { rows: vec![row("p-thread", "ann", "Can we get this into the next release?", 6, 2), row("p-t2", "bob", "Rebased on main, CI is running.", 3, 0)], total_unread: 2, listed: 2 });
+                self.demo_threads(crate::threads::Page { rows: vec![row("p-thread", "ann", "Can we get this into the next release?", 6, 2), row("p-t2", "bob", "Rebased on main, CI is running.", 3, 0)], total_unread: 2, total_mentions: 0, listed: 2 });
             }
             ("pinned", false) => self.open_pinned(),
             ("pinned", true) => self.on_pinned_list(MAIN.into(), Ok(saved_posts())),
