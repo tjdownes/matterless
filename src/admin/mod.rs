@@ -5,7 +5,7 @@
 //! This is the shell: a fixed-size window like Settings, with a left menu of collapsible categories and one page on the right.
 //! The pages are filled in by their own beads; each placeholder says what will be there. The only changes made to the server are the
 //! confirmed ones to a user (`actions.rs`), to a team or channel (`spaces.rs`), to webhooks and slash commands (`hooks.rs`),
-//! and to bots, new users and sessions (`accounts.rs`).
+//! to bots, new users and sessions (`accounts.rs`), and the user report export (`reports.rs`).
 mod accounts;
 mod accounts_ui;
 mod actions;
@@ -17,6 +17,8 @@ mod list;
 mod member;
 mod pages;
 mod perms;
+mod reports;
+mod schemes;
 mod spaces;
 mod stats;
 mod teams;
@@ -36,6 +38,8 @@ pub use channels::{Ans as ChannelsAns, Req as ChannelsReq, fetch as fetch_channe
 pub use confirm::{Answer, Confirm};
 pub use hooks::{Ans as HooksAns, Req as HooksReq, fetch as fetch_hooks};
 pub use spaces::{Ans as MembersAns, Fresh as SpaceFresh, Req as MembersReq, Space, Write as SpaceWrite, fetch as fetch_members, write as write_space};
+pub use reports::{Ans as ReportsAns, Req as ReportsReq, fetch as fetch_reports};
+pub use schemes::{Ans as SchemesAns, Req as SchemesReq, fetch as fetch_schemes};
 pub use stats::{Ans as StatsAns, Req as StatsReq, fetch as fetch_stats};
 pub use teams::{Ans as TeamsAns, Req as TeamsReq, fetch as fetch_teams};
 pub use users::{Ans as UsersAns, Detail as UserDetail, Req as UsersReq, fetch as fetch_users};
@@ -106,6 +110,10 @@ pub struct AdminState {
     accounts: accounts_ui::State,
     /// Edition and License, Site and Team Statistics.
     stats: stats::StatsState,
+    /// Server Logs, the downloads and the user report export.
+    reports: reports::State,
+    /// The permission schemes viewer.
+    schemes: schemes::State,
 }
 
 impl AdminState {
@@ -128,6 +136,8 @@ impl AdminState {
         self.stats.reset();
         self.hooks.reset();
         self.accounts.reset();
+        self.reports.reset();
+        self.schemes.reset();
     }
 }
 
@@ -265,6 +275,35 @@ impl App {
         }
     }
 
+    pub fn on_admin_reports(&mut self, epoch: u64, seq: u64, r: Result<ReportsAns, String>) {
+        if epoch == self.admin.epoch {
+            self.admin.reports.apply(seq, r);
+        }
+    }
+
+    pub fn on_admin_schemes(&mut self, epoch: u64, seq: u64, r: Result<SchemesAns, String>) {
+        if epoch == self.admin.epoch {
+            self.admin.schemes.apply(seq, r);
+        }
+    }
+
+    /// Demo mode sends nothing: the request is answered here.
+    fn send_admin_reports(&mut self, seq: u64, req: ReportsReq) {
+        if self.demo.is_some() {
+            self.admin.reports.apply(seq, reports::demo_answer(&req));
+        } else {
+            self.cmd(Cmd::AdminReports { epoch: self.admin.epoch, seq, req });
+        }
+    }
+
+    fn send_admin_schemes(&mut self, seq: u64, req: SchemesReq) {
+        if self.demo.is_some() {
+            self.admin.schemes.apply(seq, Ok(schemes::demo_answer(&req)));
+        } else {
+            self.cmd(Cmd::AdminSchemes { epoch: self.admin.epoch, seq, req });
+        }
+    }
+
     /// The Create channel dialog offers public (`private` false) or private channels: only when my roles are known not to allow it is it hidden.
     pub fn may_create_channel(&self, private: bool) -> bool {
         self.admin.access.as_ref().is_none_or(|a| a.can_create_channel(private))
@@ -282,7 +321,7 @@ impl App {
 
     /// The console (or its confirmation) is open: it counts as a modal for the keyboard shortcuts and the composer.
     pub fn admin_modal(&self) -> bool {
-        self.admin.open.is_some() || self.admin.confirm.is_some() || self.admin.hooks.confirm_open() || self.admin.accounts.confirm_open()
+        self.admin.open.is_some() || self.admin.confirm.is_some() || self.admin.hooks.confirm_open() || self.admin.accounts.confirm_open() || self.admin.reports.confirm_open()
     }
 
     /// Screenshot scenes `adminusers`, `adminedition` and so on: that page with fixture rows.
@@ -314,6 +353,8 @@ impl App {
             "outgoing_hooks" => self.admin.hooks.demo(hooks::Kind::Outgoing, true),
             "commands" => self.admin.hooks.demo(hooks::Kind::Command, true),
             "bots" => self.admin.accounts.demo(),
+            "logs" => self.admin.reports.demo(),
+            "permissions" => {} // asked for and answered over its first frames
             _ => self.admin.stats.demo(),
         }
     }
@@ -358,6 +399,10 @@ impl App {
             if let Some((seq, req)) = self.admin.accounts.show_confirm(ui, allowed) {
                 self.send_admin_accounts(seq, req);
             }
+        }
+        let admin_now = self.admin.open.is_some() && self.admin.access.as_ref().is_some_and(Access::is_admin);
+        if let Some((seq, req)) = self.admin.reports.show_confirm(ui, admin_now) {
+            self.send_admin_reports(seq, req);
         }
     }
 
@@ -414,6 +459,8 @@ impl App {
         let (user_actions, mut question) = (&mut self.admin.user_actions, None);
         let (space_state, mut space_out) = (&mut self.admin.spaces, None);
         let (accounts, mut accounts_ask) = (&mut self.admin.accounts, None);
+        let (reports, mut reports_ask) = (&mut self.admin.reports, None);
+        let (schemes, mut schemes_ask) = (&mut self.admin.schemes, None);
         let (me, server) = (self.me.as_ref().map_or("", |m| m.id.as_str()), self.server.as_str());
         let (close, _) = settings::shell(ui, "admin", "Admin console", |ui, area| {
             settings::side_pane(ui, area, MENU_W, |ui| menu(ui, &visible, &mut at, &mut fold));
@@ -422,6 +469,9 @@ impl App {
                 if at == "users" && accounts.adding_user() {
                     accounts_ui::add_user(ui, accounts, server);
                 } else if at == "users" {
+                    if access.is_admin() {
+                        reports.export_bar(ui, server);
+                    }
                     let below = |ui: &mut egui::Ui, d: &UserDetail| question = actions::section(ui, user_actions, &access, me, server, d).map(|(c, w)| (c, Change::User(w)));
                     ask = users::view(ui, users, twelve, below).map(|(seq, mut req)| {
                         if let UsersReq::Detail(_, want) = &mut req {
@@ -444,6 +494,11 @@ impl App {
                         space_out = spaces::section(ui, space_state, can_write, me, &channel_target(r));
                     };
                     ask = channels::view(ui, channels, twelve, below).map(|(seq, req)| Cmd::AdminChannels { epoch, seq, req });
+                } else if at == "logs" {
+                    reports_ask = reports::view(ui, reports, access.is_admin());
+                } else if at == "permissions" {
+                    let channels_too = pages::find("channels").is_some_and(|p| access.can_read(p));
+                    schemes_ask = schemes::view(ui, schemes, channels_too);
                 } else if let "edition" | "site_stats" | "team_stats" = at {
                     let view = match at {
                         "edition" => stats::edition,
@@ -504,6 +559,12 @@ impl App {
         }
         if let Some((seq, req)) = accounts_ask {
             self.send_admin_accounts(seq, req);
+        }
+        if let Some((seq, req)) = reports_ask {
+            self.send_admin_reports(seq, req);
+        }
+        if let Some((seq, req)) = schemes_ask {
+            self.send_admin_schemes(seq, req);
         }
         if close {
             self.admin.confirm = None;

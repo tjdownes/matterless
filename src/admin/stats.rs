@@ -5,7 +5,7 @@
 //! Every answer is a list of label and value lines. Server data is hostile: text is cleaned and capped, numbers that are missing, negative
 //! or not numbers show as "Not available", and only the named fields are read (the license's customer email and id are not).
 //! Nothing here changes anything on the server. The advanced counts are asked for only on request (FR-012).
-//! shortcut: numbers only, no charts (`post_counts_day` and friends) and no recent/new user lists; add them when someone needs them.
+//! shortcut: numbers only, no charts (`post_counts_day` and friends); add them when someone needs them.
 //! shortcut: the team picker holds the first 200 teams; add a search box if a server has more.
 use super::list::{self, cl, friendly, page_of, reason, title};
 use super::teams;
@@ -17,6 +17,8 @@ use serde_json::Value;
 
 const FORBIDDEN: &str = "The server does not let you see this. Ask a system administrator for permission.";
 const TEAMS_MAX: usize = 200;
+/// Names in each of the team's two user lists.
+const USERS_MAX: usize = 5;
 const NA: &str = "Not available";
 
 pub type Lines = Vec<(&'static str, String)>;
@@ -80,6 +82,20 @@ fn team_lines(rows: &Value, stats: Result<&Value, String>) -> Lines {
     };
     l.push(("Members", members));
     l
+}
+
+/// The usernames of one `GET /users` answer, cleaned, on one line.
+fn names(users: Result<Value, String>) -> String {
+    match users {
+        Ok(v) => match v.as_array() {
+            Some(a) => {
+                let n: Vec<String> = a.iter().take(USERS_MAX).map(|u| cl(&u["username"], 64)).filter(|s| !s.is_empty()).collect();
+                if n.is_empty() { "-".into() } else { n.join(", ") }
+            }
+            None => NA.into(),
+        },
+        Err(why) => format!("{NA} ({why})"),
+    }
 }
 
 /// The edition and license as the server tells them. `license` is the flat string map of `/license/client`; `server` the client config
@@ -153,16 +169,20 @@ pub fn fetch(c: &Client, req: Req) -> Result<Ans, String> {
             let id = safe_id(&id).map_err(|e| e.to_string())?;
             let rows = get(&format!("/analytics/old?name=standard&team_id={id}"))?;
             let stats = best(&format!("/teams/{id}/stats"));
-            team_lines(&rows, stats.as_ref().map_err(Clone::clone))
+            let mut lines = team_lines(&rows, stats.as_ref().map_err(Clone::clone));
+            for (label, sort) in [("Recently active", "last_activity_at"), ("Newest users", "create_at")] {
+                lines.push((label, names(best(&format!("/users?in_team={id}&sort={sort}&page=0&per_page={USERS_MAX}")))));
+            }
+            lines
         }
     }))
 }
 
 /// One request's answer: only the answer to the newest request is kept.
-struct Slot<T> {
+pub(super) struct Slot<T> {
     /// The number of the request waited for (0: none was sent).
-    seq: u64,
-    data: Option<Result<T, String>>,
+    pub seq: u64,
+    pub data: Option<Result<T, String>>,
 }
 
 impl<T> Default for Slot<T> {
@@ -172,7 +192,7 @@ impl<T> Default for Slot<T> {
 }
 
 impl<T> Slot<T> {
-    fn ask(&mut self, count: &mut u64, req: Req) -> (u64, Req) {
+    pub fn ask<Q>(&mut self, count: &mut u64, req: Q) -> (u64, Q) {
         *count += 1;
         (self.seq, self.data) = (*count, None);
         (*count, req)
@@ -340,6 +360,15 @@ mod tests {
         assert_eq!(get(&l, "Teams"), None);
         assert_eq!(get(&l, "Members"), Some("Not available (no permission)"));
         assert_eq!(get(&team_lines(&json!([]), Ok(&json!({"total_member_count": 7, "active_member_count": 5}))), "Members"), Some("7 (5 active)"));
+    }
+
+    #[test]
+    fn user_lists_are_cleaned_capped_and_honest() {
+        let many: Vec<Value> = (0..9).map(|i| json!({"username": format!("u{i}\u{202e}"), "email": "a@b.c"})).collect();
+        assert_eq!(names(Ok(json!(many))), "u0, u1, u2, u3, u4");
+        assert_eq!(names(Ok(json!([]))), "-");
+        assert_eq!(names(Ok(Value::Null)), NA);
+        assert_eq!(names(Err("no permission".into())), "Not available (no permission)");
     }
 
     #[test]

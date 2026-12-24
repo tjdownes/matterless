@@ -1244,6 +1244,20 @@ impl Client {
         Ok(std::io::copy(&mut r.body_mut().with_config().limit(max).reader(), w)?)
     }
 
+    /// `get_value` for an answer that may be larger than ureq's 10 MB default; one over `max` bytes is an error that says so.
+    pub fn get_large(&self, path: &str, max: u64) -> R<Value> {
+        let r = self.agent.get(format!("{}/api/v4{path}", self.base)).config().http_status_as_error(false).build().header("Authorization", format!("Bearer {}", self.token)).call()?;
+        Self::explain(r)?.body_mut().with_config().limit(max).read_json().map_err(|e| format!("could not read the answer (the most read is {} MB): {e}", max >> 20).into())
+    }
+
+    /// Stream an admin download (`/logs/download`, `/system/support_packet`) into `w`, at most `max` bytes, with the server's reason on refusal.
+    pub fn download_admin(&self, path: &str, max: u64, w: &mut impl std::io::Write) -> R<u64> {
+        // the server builds a support packet before it answers: give it time
+        let r = self.agent.get(format!("{}/api/v4{path}", self.base)).config().http_status_as_error(false).timeout_global(Some(Duration::from_secs(900))).build().header("Authorization", format!("Bearer {}", self.token)).call()?;
+        let mut r = Self::explain(r)?;
+        Ok(std::io::copy(&mut r.body_mut().with_config().limit(max).reader(), w)?)
+    }
+
     /// One page of the files of a channel (newest first), from the team's file search.
     pub fn channel_files(&self, team: &str, channel: &str, channel_name: &str, page: u32) -> R<crate::files::Page> {
         let v: Value = self.post(&format!("/teams/{}/files/search", safe_id(team)?), crate::files::search_body(safe_id(channel)?, channel_name, page))?;
