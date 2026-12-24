@@ -980,13 +980,13 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
             thread::spawn(move || {
                 let _slot = attach::Slot; // the caller reserved it
                 let work = || {
-                    let bytes = attach::read_file(&path)?;
+                    let (file, len) = attach::open_file(&path)?;
                     if stop.load(Ordering::Relaxed) {
                         return Err("signed out".to_string());
                     }
                     let o2 = out.clone();
-                    attach::spawn_thumbnail(&name, &bytes, move |image| o2.send(Evt::Thumb { uid, image })); // does not hold the upload back
-                    c.upload(&channel, &name, bytes).map_err(|e| e.to_string()) // what the card showed is what is sent
+                    attach::spawn_thumbnail(&name, &path, move |image| o2.send(Evt::Thumb { uid, image })); // does not hold the upload back
+                    c.upload(&channel, &name, file, len).map_err(|e| e.to_string()) // what the card showed is what is sent
                 };
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).unwrap_or_else(|_| Err("the upload stopped unexpectedly".into()));
                 out.send(Evt::Uploaded { uid, attempt, result });
