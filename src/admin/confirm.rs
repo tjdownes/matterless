@@ -59,7 +59,7 @@ impl Confirm {
     }
 
     pub fn details(mut self, lines: Vec<String>) -> Confirm {
-        self.details = lines.iter().take(10).map(|l| tidy(l, 300)).collect();
+        self.details = lines.iter().take(60).map(|l| tidy(l, 1000)).collect();
         self
     }
 

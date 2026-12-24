@@ -5,11 +5,15 @@
 //! This is the shell: a fixed-size window like Settings, with a left menu of collapsible categories and one page on the right.
 //! The pages are filled in by their own beads; each placeholder says what will be there. The only changes made to the server are the
 //! confirmed ones to a user (`actions.rs`), to a team or channel (`spaces.rs`), to webhooks and slash commands (`hooks.rs`),
-//! to bots, new users and sessions (`accounts.rs`), and the user report export (`reports.rs`).
+//! to bots, new users and sessions (`accounts.rs`), to the server's configuration (`config.rs`), and the user report export
+//! (`reports.rs`).
 mod accounts;
 mod accounts_ui;
 mod actions;
 mod channels;
+mod config;
+mod config_fields;
+mod config_ui;
 mod confirm;
 mod hooks;
 mod hooks_ui;
@@ -35,6 +39,7 @@ use serde_json::json;
 
 pub use actions::{Write, write as write_user};
 pub use channels::{Ans as ChannelsAns, Req as ChannelsReq, fetch as fetch_channels};
+pub use config::{Ans as ConfigAns, Req as ConfigReq, fetch as fetch_config};
 pub use confirm::{Answer, Confirm};
 pub use hooks::{Ans as HooksAns, Req as HooksReq, fetch as fetch_hooks};
 pub use spaces::{Ans as MembersAns, Fresh as SpaceFresh, Req as MembersReq, Space, Write as SpaceWrite, fetch as fetch_members, write as write_space};
@@ -114,6 +119,8 @@ pub struct AdminState {
     reports: reports::State,
     /// The permission schemes viewer.
     schemes: schemes::State,
+    /// The settings pages, Feature Flags and All Settings.
+    config: config_ui::State,
 }
 
 impl AdminState {
@@ -138,6 +145,7 @@ impl AdminState {
         self.accounts.reset();
         self.reports.reset();
         self.schemes.reset();
+        self.config.reset();
     }
 }
 
@@ -237,6 +245,33 @@ impl App {
         }
     }
 
+    pub fn on_admin_config(&mut self, epoch: u64, seq: u64, r: Result<ConfigAns, String>) {
+        if epoch != self.admin.epoch {
+            return;
+        }
+        let save = self.admin.config.awaits_save(seq);
+        if self.admin.config.apply(seq, r) {
+            self.load_admin_access(); // my permissions may have changed
+        }
+        // nobody is looking at the settings any more: say how the save went in the status line
+        if save && !self.admin.open.is_some_and(config_ui::draws) && let Some(o) = self.admin.config.outcome() {
+            self.status = format!("Server settings: {o}");
+        }
+    }
+
+    /// Demo mode sends nothing: a read is answered with fixtures, a save is refused.
+    fn send_admin_config(&mut self, seq: u64, req: ConfigReq) {
+        if self.demo.is_some() {
+            let answer = match req {
+                ConfigReq::Load => Ok(ConfigAns::Loaded(Box::new(config::demo()))),
+                ConfigReq::Save(_) => Err("Demo mode: nothing was sent.".into()),
+            };
+            self.admin.config.apply(seq, answer);
+        } else {
+            self.cmd(Cmd::AdminConfig { epoch: self.admin.epoch, seq, req });
+        }
+    }
+
     /// Demo mode sends nothing: the request is answered here.
     fn send_admin_hooks(&mut self, seq: u64, req: HooksReq) {
         if self.demo.is_some() {
@@ -321,7 +356,7 @@ impl App {
 
     /// The console (or its confirmation) is open: it counts as a modal for the keyboard shortcuts and the composer.
     pub fn admin_modal(&self) -> bool {
-        self.admin.open.is_some() || self.admin.confirm.is_some() || self.admin.hooks.confirm_open() || self.admin.accounts.confirm_open() || self.admin.reports.confirm_open()
+        self.admin.open.is_some() || self.admin.confirm.is_some() || self.admin.hooks.confirm_open() || self.admin.accounts.confirm_open() || self.admin.reports.confirm_open() || self.admin.config.confirm_open()
     }
 
     /// Screenshot scenes `adminusers`, `adminedition` and so on: that page with fixture rows.
@@ -355,6 +390,7 @@ impl App {
             "bots" => self.admin.accounts.demo(),
             "logs" => self.admin.reports.demo(),
             "permissions" => {} // asked for and answered over its first frames
+            _ if config_ui::draws(page) => {}
             _ => self.admin.stats.demo(),
         }
     }
@@ -403,6 +439,9 @@ impl App {
         let admin_now = self.admin.open.is_some() && self.admin.access.as_ref().is_some_and(Access::is_admin);
         if let Some((seq, req)) = self.admin.reports.show_confirm(ui, admin_now) {
             self.send_admin_reports(seq, req);
+        }
+        if let Some((seq, req)) = self.admin.config.show_confirm(ui, may) {
+            self.send_admin_config(seq, req);
         }
     }
 
@@ -461,6 +500,7 @@ impl App {
         let (accounts, mut accounts_ask) = (&mut self.admin.accounts, None);
         let (reports, mut reports_ask) = (&mut self.admin.reports, None);
         let (schemes, mut schemes_ask) = (&mut self.admin.schemes, None);
+        let (config, mut config_ask) = (&mut self.admin.config, None);
         let (me, server) = (self.me.as_ref().map_or("", |m| m.id.as_str()), self.server.as_str());
         let (close, _) = settings::shell(ui, "admin", "Admin console", |ui, area| {
             settings::side_pane(ui, area, MENU_W, |ui| menu(ui, &visible, &mut at, &mut fold));
@@ -508,6 +548,9 @@ impl App {
                     ask = view(ui, stats).map(|(seq, req)| Cmd::AdminStats { epoch, seq, req });
                 } else if let Some(kind) = hooks::Kind::from_page(at) {
                     hooks_ask = hooks_ui::view(ui, hooks, kind, server, can_write);
+                } else if config_ui::draws(at) {
+                    let p = pages::find(at).unwrap_or(page);
+                    config_ask = config_ui::view(ui, config, p.id, p.title, server, can_write);
                 } else {
                     page_view(ui, pages::find(at).unwrap_or(page), can_write);
                 }
@@ -546,6 +589,12 @@ impl App {
         self.admin.open = if close { None } else { pages::find(at).map(|p| p.id) };
         self.admin.hooks.shown_page(at);
         self.admin.accounts.shown_page(at);
+        if let Some(p) = pages::find(at) {
+            self.admin.config.shown_page(p.id);
+        }
+        if let Some((seq, req)) = config_ask {
+            self.send_admin_config(seq, req);
+        }
         if let Some(cmd) = ask {
             if self.demo.is_some()
                 && let Cmd::AdminStats { seq, req, .. } = &cmd

@@ -138,47 +138,47 @@ Phase column: P1/P2/P3 = delivery phase (see `spec.md`); L = later; out = out of
 
 | Page | Fields (names only) | Special actions | Status | Perm area | Phase |
 |---|---|---|---|---|---|
-| Web Server | Site URL, Listen Address, Connection Security, TLS Certificate File, TLS Key File, Use Let's Encrypt, Let's Encrypt Certificate Cache File, Forward port 80 to 443, Read Timeout, Write Timeout, Maximum Payload Size, Webserver Mode, Enable Gzip, Enable Insecure Outgoing Connections (via TLS), Managed Resource Paths | **Test Live URL**, **Reload Configuration From Disk**, **Purge All Caches** | missing | environment_web_server | P2 edit; actions P2 |
-| Database | Driver Name, Data Source (secret), Max Idle/Open Connections, Query Timeout, Analytics Query Timeout, Max Connection Lifetime and Idle Time, Minimum Hashtag Length, Disable database search, Active Search Backend | **Recycle Database Connections** | missing | environment_database | P2 view (secret masked); recycle P2 |
-| Elasticsearch / search | (Enterprise: 30 keys in config) | Test connection, Index now, Purge | out | | L |
-| File Storage | File Storage System (local, S3), Local directory, Maximum File Size, Enable document search by content, content extraction timeout, S3 fields (bucket, region, access key, secret key: secrets) | **Test Connection** | missing | environment_file_storage | P2 |
-| Image Proxy | Enable Image Proxy, Image Proxy Type (local / atmos-camo), URL, Options | | missing | environment_image_proxy | P2 |
-| SMTP | SMTP Server, Port, Username, Password (secret), Connection Security, Skip server certificate verification, Enable SMTP auth, Enable email batching etc. | **Test Connection** (sends a test email) | missing | environment_smtp | P2 |
-| Push Notification Server | Enable Push Notifications, Push Notification Server location (US / DE / custom), Server URL, Large Channel Notification Threshold | | missing | environment_push_notification_server | P2 |
-| High Availability | (Enterprise: ClusterSettings, 11 keys) | | out | | L |
-| Rate Limiting | Enable Rate Limiting, Maximum Queries per Second, Maximum Burst Size, Memory Store Size, Vary by Remote Address, Vary by HTTP header | | missing | environment_rate_limiting | P2 |
-| Logging | Output logs to console, Console Log Level, JSON format, Output logs to file, File Log Level, File Log Directory, Enable Webhook Debugging, Enable Diagnostics, Advanced Logging (JSON) | | missing | environment_logging | P2 |
-| Session Lengths | Extend session length with activity, Session idle timeout, Session Length AD/LDAP and Email (hours), Mobile, SSO, Session Cache (minutes) | | missing | environment_session_lengths | P2 |
-| Performance Monitoring | Enable Performance Monitoring, Listen Address | | missing | environment_performance_monitoring | P2 (page could not be scripted in the browser; the setting group is MetricsSettings) |
-| Developer | Enable Testing Commands, Enable Developer Mode, Enable Client Debugging, Allow untrusted internal connections to (list) | | missing | environment_developer | P2 (the untrusted-connections list is a security setting: extra confirm) |
-| Mobile Security | Biometric / jailbreak / screen-capture toggles, Microsoft Intune (Enterprise Advanced: Auth Provider, Tenant ID, Client ID) | | out | environment_mobile_security | L |
-| Environment overrides | Fields set by an environment variable are read-only in the console | n/a | missing | | P2 (`GET /config/environment`, obs) |
+| Web Server | Site URL, Listen Address, Connection Security, TLS Certificate File, TLS Key File, Use Let's Encrypt, Let's Encrypt Certificate Cache File, Forward port 80 to 443, Read Timeout, Write Timeout, Maximum Payload Size, Webserver Mode, Enable Gzip, Enable Insecure Outgoing Connections (via TLS), Managed Resource Paths | **Test Live URL**, **Reload Configuration From Disk**, **Purge All Caches** | built (mtl-b37.9); no test or action buttons (mtl-b37.12); not run against a real server | environment_web_server | P2 edit; actions P2 |
+| Database | Driver Name, Data Source (secret), Max Idle/Open Connections, Query Timeout, Analytics Query Timeout, Max Connection Lifetime and Idle Time, Minimum Hashtag Length, Disable database search, Active Search Backend | **Recycle Database Connections** | built (mtl-b37.9); no test or action buttons (mtl-b37.12); not run against a real server | environment_database | P2 view (secret masked); recycle P2 |
+| Elasticsearch / search | (Enterprise: 30 keys in config) | Test connection, Index now, Purge | out |  | L |
+| File Storage | File Storage System (local, S3), Local directory, Maximum File Size, Enable document search by content, content extraction timeout, S3 fields (bucket, region, access key, secret key: secrets) | **Test Connection** | built (mtl-b37.9); no test or action buttons (mtl-b37.12); not run against a real server | environment_file_storage | P2 |
+| Image Proxy | Enable Image Proxy, Image Proxy Type (local / atmos-camo), URL, Options |  | built (mtl-b37.9); no test or action buttons (mtl-b37.12); not run against a real server | environment_image_proxy | P2 |
+| SMTP | SMTP Server, Port, Username, Password (secret), Connection Security, Skip server certificate verification, Enable SMTP auth, Enable email batching etc. | **Test Connection** (sends a test email) | built (mtl-b37.9); no test or action buttons (mtl-b37.12); not run against a real server | environment_smtp | P2 |
+| Push Notification Server | Enable Push Notifications, Push Notification Server location (US / DE / custom), Server URL, Large Channel Notification Threshold |  | built (mtl-b37.9); no test or action buttons (mtl-b37.12); not run against a real server | environment_push_notification_server | P2 |
+| High Availability | (Enterprise: ClusterSettings, 11 keys) |  | out |  | L |
+| Rate Limiting | Enable Rate Limiting, Maximum Queries per Second, Maximum Burst Size, Memory Store Size, Vary by Remote Address, Vary by HTTP header |  | built (mtl-b37.9); no test or action buttons (mtl-b37.12); not run against a real server | environment_rate_limiting | P2 |
+| Logging | Output logs to console, Console Log Level, JSON format, Output logs to file, File Log Level, File Log Directory, Enable Webhook Debugging, Enable Diagnostics, Advanced Logging (JSON) |  | built (mtl-b37.9); no test or action buttons (mtl-b37.12); not run against a real server | environment_logging | P2 |
+| Session Lengths | Extend session length with activity, Session idle timeout, Session Length AD/LDAP and Email (hours), Mobile, SSO, Session Cache (minutes) |  | built (mtl-b37.9); no test or action buttons (mtl-b37.12); not run against a real server | environment_session_lengths | P2 |
+| Performance Monitoring | Enable Performance Monitoring, Listen Address |  | built (mtl-b37.9); no test or action buttons (mtl-b37.12); not run against a real server | environment_performance_monitoring | P2 (page could not be scripted in the browser; the setting group is MetricsSettings) |
+| Developer | Enable Testing Commands, Enable Developer Mode, Enable Client Debugging, Allow untrusted internal connections to (list) |  | built (mtl-b37.9); no test or action buttons (mtl-b37.12); not run against a real server | environment_developer | P2 (the untrusted-connections list is a security setting: extra confirm) |
+| Mobile Security | Biometric / jailbreak / screen-capture toggles, Microsoft Intune (Enterprise Advanced: Auth Provider, Tenant ID, Client ID) |  | out | environment_mobile_security | L |
+| Environment overrides | Fields set by an environment variable are read-only in the console | n/a | have: locked (mtl-b37.3) |  | P2 (`GET /config/environment`, obs) |
 
 ### Site Configuration
 
 | Page | Fields (names only) | Status | Phase |
 |---|---|---|---|
-| Customization | Site Name, Site Description, Enable Custom Branding, Brand image (upload), Custom Brand Text, Enable Custom Terms/Help links, Allowed Themes, Default Theme, Allow users to set custom themes, Help Link, Terms of Use Link, Privacy Policy Link, About Link, Forgot Password Custom Link, Report a Problem (link + type), Mattermost Apps Download Page Link, Android/iOS App Download Link, Enable app download splash page, Enable Guest/..., Minimum desktop app version | missing | P2 |
-| Localization | Default Server Language, Default Client Language, Available Languages, Enable experimental locales | missing | P2 |
-| Users and Teams | Max Users Per Team, Max Channels Per Team, Enable users to create teams, Enable users to open DMs with (any / same team), Teammate Name Display, Lock Profile Fields for Email Users, Enable users to view archived channels, Allow Custom Status, Enable Custom Status expiry, User Status Away Timeout, User Statistics Update Time, Delete Account Link, Enable Last Active Time | missing | P2 |
-| Notifications (under Environment in the sidebar) | Show @channel/@all confirmation, Enable email notifications, Enable preview mode banner, Enable email batching (+Buffer Size, Interval), Email Notification Contents, Notification Display Name, From Address, Support Email, Reply-To, Footer Mailing Address, Push Notification Contents | missing | P2 |
+| Customization | Site Name, Site Description, Enable Custom Branding, Brand image (upload), Custom Brand Text, Enable Custom Terms/Help links, Allowed Themes, Default Theme, Allow users to set custom themes, Help Link, Terms of Use Link, Privacy Policy Link, About Link, Forgot Password Custom Link, Report a Problem (link + type), Mattermost Apps Download Page Link, Android/iOS App Download Link, Enable app download splash page, Enable Guest/..., Minimum desktop app version | partial: text and link settings; no brand image or themes | P2 |
+| Localization | Default Server Language, Default Client Language, Available Languages, Enable experimental locales | built (mtl-b37.9); not run against a real server | P2 |
+| Users and Teams | Max Users Per Team, Max Channels Per Team, Enable users to create teams, Enable users to open DMs with (any / same team), Teammate Name Display, Lock Profile Fields for Email Users, Enable users to view archived channels, Allow Custom Status, Enable Custom Status expiry, User Status Away Timeout, User Statistics Update Time, Delete Account Link, Enable Last Active Time | built (mtl-b37.9); not run against a real server | P2 |
+| Notifications (under Environment in the sidebar) | Show @channel/@all confirmation, Enable email notifications, Enable preview mode banner, Enable email batching (+Buffer Size, Interval), Email Notification Contents, Notification Display Name, From Address, Support Email, Reply-To, Footer Mailing Address, Push Notification Contents | built (mtl-b37.9); not run against a real server | P2 |
 | Classification Markings | Enterprise Advanced | out | L |
-| System-wide Notifications (announcement banner) | Enable, Banner Text, Banner Color, Banner Text Color, Allow Banner Dismissal | missing | P2 |
-| Emoji | Enable Emoji Picker, Enable Custom Emoji, Restrict custom emoji creation | missing | P2 |
-| Posts | Threads (Automatically Follow Threads, Threaded Discussions: Disabled / Enabled (Default Off) / Enabled (Default On) / Always On), Drafts and Scheduled Posts (server drafts sync, Scheduled Posts), Message Priority and Persistent Notifications (max recipients, frequency, total per post), Burn-on-Read (Enterprise Advanced: duration, max TTL), Allow editing posts / edit time limit, Allow users to delete (per setting), Link previews, Image previews, Inline image preview, Show emoticons, Link Metadata, Message Export timeout | missing | P2 |
+| System-wide Notifications (announcement banner) | Enable, Banner Text, Banner Color, Banner Text Color, Allow Banner Dismissal | built (mtl-b37.9); not run against a real server | P2 |
+| Emoji | Enable Emoji Picker, Enable Custom Emoji, Restrict custom emoji creation | built (mtl-b37.9); not run against a real server | P2 |
+| Posts | Threads (Automatically Follow Threads, Threaded Discussions: Disabled / Enabled (Default Off) / Enabled (Default On) / Always On), Drafts and Scheduled Posts (server drafts sync, Scheduled Posts), Message Priority and Persistent Notifications (max recipients, frequency, total per post), Burn-on-Read (Enterprise Advanced: duration, max TTL), Allow editing posts / edit time limit, Allow users to delete (per setting), Link previews, Image previews, Inline image preview, Show emoticons, Link Metadata, Message Export timeout | built (mtl-b37.9); not run against a real server | P2 |
 | Data Spillage Handling (content flagging) | Content reviewers, notifications (Enterprise Advanced) | out | L |
-| File Sharing and Downloads | Allow File Sharing, Enable File Search, Allow download of all file types on mobile | missing | P2 |
-| Public Links | Enable Public File Links, Public Link Salt (secret) + **Regenerate** (invalidates all links: strong confirm) | missing | P2 |
-| Notices | Enable Admin Notices, Enable End User Notices | missing | P2 |
+| File Sharing and Downloads | Allow File Sharing, Enable File Search, Allow download of all file types on mobile | built (mtl-b37.9); not run against a real server | P2 |
+| Public Links | Enable Public File Links, Public Link Salt (secret) + **Regenerate** (invalidates all links: strong confirm) | partial: enable only; no salt regeneration | P2 |
+| Notices | Enable Admin Notices, Enable End User Notices | built (mtl-b37.9); not run against a real server | P2 |
 
 ### Authentication
 
 | Page | Fields (names only) | Status | Phase |
 |---|---|---|---|
-| Signup | Enable Account Creation, Restrict to email domains, Enable Open Server, Enable Email Invitations, **Invalidate pending email invites** | missing | P2 |
-| Email | Enable account creation with email, Require Email Verification, Enable sign-in with email, Enable sign-in with username | missing | P2 |
-| Password | Minimum Password Length, Requirements (lowercase, uppercase, number, symbol) with live error-message preview, Maximum Login Attempts, Enable Forgot Password Link | missing | P2 (copy the live error-message preview) |
-| MFA | Enable MFA, Enforce MFA | missing | P2 (enforce: warn it locks users out until they enrol) |
+| Signup | Enable Account Creation, Restrict to email domains, Enable Open Server, Enable Email Invitations, **Invalidate pending email invites** | built (mtl-b37.9): warnings; no invite invalidation | P2 |
+| Email | Enable account creation with email, Require Email Verification, Enable sign-in with email, Enable sign-in with username | built (mtl-b37.9): warnings, lock-out guards | P2 |
+| Password | Minimum Password Length, Requirements (lowercase, uppercase, number, symbol) with live error-message preview, Maximum Login Attempts, Enable Forgot Password Link | built (mtl-b37.9): warnings; no error-message preview | P2 (copy the live error-message preview) |
+| MFA | Enable MFA, Enforce MFA | built (mtl-b37.9): warnings, lock-out guards | P2 (enforce: warn it locks users out until they enrol) |
 | Guest Access | Enable Guest Accounts, Hide guest tag, Whitelisted Guest Domains, Enforce MFA, passwordless magic links | out (enterprise) | L |
 | AD/LDAP (wizard: Connection Settings, User Filters, Account sync, Group Synchronization, Sync Performance, Sync History) | 33 keys | out | L |
 | SAML 2.0 | 31 keys, certificates upload | out | L |
@@ -195,11 +195,11 @@ Phase column: P1/P2/P3 = delivery phase (see `spec.md`); L = later; out = out of
 
 | Page | Fields | Status | Endpoint(s) | Phase |
 |---|---|---|---|---|
-| Integration Management | Enable Incoming Webhooks, Enable Outgoing Webhooks, Enable Outgoing OAuth Connections, Enable Custom Slash Commands, Enable OAuth 2.0 Service Provider, Enable OAuth 2.0 Dynamic Client Registration, DCR Redirect URI Allowlist, Integration request timeout, Enable integrations to override usernames and profile picture icons, Enable Personal Access Tokens, Maximum Personal Access Token Lifetime (days), **Revoke non-compliant tokens** (shows "none need revoking") | missing | config + `POST /users/tokens/revoke` (docs) | P3 |
-| Bot Accounts | Enable Bot Account Creation, Disable bot accounts when owner is deactivated | missing | config | P3 |
-| GIF | Enable GIF Picker | missing | config | P3 |
-| CORS | Enable cross-origin requests from, CORS Exposed Headers, Allow Credentials, CORS Debug | missing | config | P3 |
-| Embedding | Frame Ancestors | missing | config | P3 |
+| Integration Management | Enable Incoming Webhooks, Enable Outgoing Webhooks, Enable Outgoing OAuth Connections, Enable Custom Slash Commands, Enable OAuth 2.0 Service Provider, Enable OAuth 2.0 Dynamic Client Registration, DCR Redirect URI Allowlist, Integration request timeout, Enable integrations to override usernames and profile picture icons, Enable Personal Access Tokens, Maximum Personal Access Token Lifetime (days), **Revoke non-compliant tokens** (shows "none need revoking") | partial: settings built; no token revocation or OAuth apps | config + `POST /users/tokens/revoke` (docs) | P3 |
+| Bot Accounts | Enable Bot Account Creation, Disable bot accounts when owner is deactivated | partial: the two settings; no bot accounts | config | P3 |
+| GIF | Enable GIF Picker | built (mtl-b37.9) | config | P3 |
+| CORS | Enable cross-origin requests from, CORS Exposed Headers, Allow Credentials, CORS Debug | built (mtl-b37.9) | config | P3 |
+| Embedding | Frame Ancestors | built: Frame Ancestors, on the CORS page | config | P3 |
 
 ### Compliance
 
@@ -214,8 +214,8 @@ Phase column: P1/P2/P3 = delivery phase (see `spec.md`); L = later; out = out of
 
 | Page | Fields | Status | Phase |
 |---|---|---|---|
-| Features | Allow Authentication Transfer, Link Metadata Timeout, Enable Automatic Replies, Enable Default Channel Leave/Join System Messages, Status and Profile Fetching Poll Interval, Primary Team, Disable Apps Bar, Disable data refetching on browser refocus, Disable Wake Up Reconnect Handler, Delay Channel Autocomplete, YouTube Referrer Policy, Enable Mobile Watermark | missing | P2 (read) / L |
-| Feature Flags | Read-only table Flag / Value (about 45 flags, for example AutoTranslation, BurnOnRead, ContentFlagging, ChannelAttributes, ClassificationMarkings ...) | missing | P1 read-only (cheap: the table shows `FeatureFlags` of `GET /config`) |
+| Features | Allow Authentication Transfer, Link Metadata Timeout, Enable Automatic Replies, Enable Default Channel Leave/Join System Messages, Status and Profile Fetching Poll Interval, Primary Team, Disable Apps Bar, Disable data refetching on browser refocus, Disable Wake Up Reconnect Handler, Delay Channel Autocomplete, YouTube Referrer Policy, Enable Mobile Watermark | partial: settings built, not every one | P2 (read) / L |
+| Feature Flags | Read-only table Flag / Value (about 45 flags, for example AutoTranslation, BurnOnRead, ContentFlagging, ChannelAttributes, ClassificationMarkings ...) | have, read-only (mtl-b37.3) | P1 read-only (cheap: the table shows `FeatureFlags` of `GET /config`) |
 
 ## 3. Cross-cutting behaviours worth copying
 

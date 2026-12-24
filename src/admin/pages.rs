@@ -25,7 +25,13 @@ const fn p(id: &'static str, title: &'static str, area: &'static str, plan: &'st
 }
 
 pub static CATEGORIES: [Category; 9] = [
-    Category { name: "About", pages: &[p("edition", "Edition and License", "about_edition_and_license", "The server's edition and license (view only).", "mtl-b37.2")] },
+    Category {
+        name: "About",
+        pages: &[
+            p("edition", "Edition and License", "about_edition_and_license", "The server's edition and license (view only).", "mtl-b37.2"),
+            p("all_settings", "All Settings", "about_edition_and_license", "Every setting the server sends you (view only).", "mtl-b37.3"),
+        ],
+    },
     Category {
         name: "Reporting",
         pages: &[
