@@ -1015,24 +1015,24 @@ impl App {
                 acts.cat = Some(CatAct::Collapse(cat.id.clone()));
             }
             let mut menu = |ui: &mut egui::Ui| {
+                crate::kit::menu(ui);
                 let all: Vec<&str> = list.iter().filter(|(_, c)| self.unread.contains_key(&c.id)).map(|(_, c)| c.id.as_str()).collect();
                 let unread = crate::rowmenu::read_batch(all.iter().copied());
                 if ui.add_enabled(!unread.is_empty(), egui::Button::new("Mark category as read")).on_disabled_hover_text("Nothing here is unread").clicked() {
                     acts.sec = Some(crate::rowmenu::SecAct::MarkRead(cat.name.clone(), unread, all.len()));
                     ui.close();
                 }
-                if ui.button(if cat.muted { "Unmute category" } else { "Mute category" }).clicked() {
+                if crate::kit::menu_item(ui, if cat.muted { "Unmute category" } else { "Mute category" }) {
                     acts.cat = Some(CatAct::Mute(cat.id.clone()));
-                    ui.close();
                 }
-                ui.separator();
+                crate::kit::menu_separator(ui);
                 for (s, text) in [(Sort::Alpha, "Sort alphabetically"), (Sort::Recent, "Sort by recent activity"), (Sort::Manual, "Sort manually")] {
                     if ui.radio(cat.sort == s, text).clicked() {
                         acts.cat = Some(CatAct::Sort(cat.id.clone(), s));
                         ui.close();
                     }
                 }
-                ui.separator();
+                crate::kit::menu_separator(ui);
                 if ui.add_enabled(i > 0, egui::Button::new("Move category up")).clicked() {
                     acts.cat = Some(CatAct::MoveCat(cat.id.clone(), -1));
                     ui.close();
@@ -1041,19 +1041,16 @@ impl App {
                     acts.cat = Some(CatAct::MoveCat(cat.id.clone(), 1));
                     ui.close();
                 }
-                ui.separator();
-                if ui.button("New category…").clicked() {
+                crate::kit::menu_separator(ui);
+                if crate::kit::menu_item(ui, "New category…") {
                     acts.cat = Some(CatAct::New);
-                    ui.close();
                 }
                 if cat.kind == Kind::Custom {
-                    if ui.button("Rename…").clicked() {
+                    if crate::kit::menu_item(ui, "Rename…") {
                         acts.cat = Some(CatAct::Rename(cat.id.clone()));
-                        ui.close();
                     }
-                    if ui.button("Delete…").clicked() {
+                    if crate::kit::menu_danger(ui, "Delete…") {
                         acts.cat = Some(CatAct::Delete(cat.id.clone()));
-                        ui.close();
                     }
                 }
             };

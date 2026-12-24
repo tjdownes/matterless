@@ -8,6 +8,7 @@
 use super::*;
 use crate::categories::{CatAct, CatMenu, SideActs};
 use crate::icons::Icon;
+use crate::kit;
 use crate::settings::DM_LIMITS;
 use std::collections::{HashMap, VecDeque};
 
@@ -282,48 +283,47 @@ impl App {
     pub fn row_menu(&self, ui: &mut egui::Ui, c: &Channel, label: &str, cat: Option<CatMenu>, acts: &mut SideActs) {
         let facts = Facts { kind: &c.kind, name: &c.name, fav: self.fav.favs.contains(&c.id), muted: self.fav.muted.contains(&c.id), unread: self.unread.contains_key(&c.id), move_to: cat.is_some(), link: self.row_link(c).is_some() };
         let id = c.id.clone();
+        kit::menu(ui);
         for it in items(&facts) {
             let (text, act): (&str, Option<RowAct>) = match it {
                 Item::Sep => {
-                    ui.separator();
+                    kit::menu_separator(ui);
                     continue;
                 }
                 Item::Read => ("Mark as read", Some(RowAct::Read(id.clone()))),
                 Item::Unread => ("Mark as unread", Some(RowAct::Unread(id.clone()))),
                 Item::Favorite(on) => {
-                    if ui.button(if on { "Unfavorite" } else { "Favorite" }).clicked() {
+                    if kit::menu_item(ui, if on { "Unfavorite" } else { "Favorite" }) {
                         acts.toggle_fav = Some(id.clone());
-                        ui.close();
                     }
                     continue;
                 }
                 Item::Mute(on) => {
-                    if ui.button(if on { "Unmute" } else { "Mute" }).clicked() {
+                    if kit::menu_item(ui, if on { "Unmute" } else { "Mute" }) {
                         acts.toggle_muted = Some(id.clone());
-                        ui.close();
                     }
                     continue;
                 }
                 Item::Notif => {
-                    if ui.button("Notification preferences…").clicked() {
+                    if kit::menu_item(ui, "Notification preferences…") {
                         acts.open_notif = Some(id.clone());
-                        ui.close();
                     }
                     continue;
                 }
                 Item::MoveTo => {
                     if let Some((here, all)) = cat {
                         ui.menu_button("Move to…", |ui| {
-                            for (to, name, _) in all.iter().filter(|(to, _, k)| *to != here && crate::categories::can_move_to(*k, &c.kind)) {
-                                if ui.button(*name).clicked() {
-                                    acts.cat = Some(CatAct::MoveChan { channel: id.clone(), to: to.to_string() });
-                                    ui.close();
+                            kit::menu(ui);
+                            egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
+                                for (to, name, _) in all.iter().filter(|(to, _, k)| *to != here && crate::categories::can_move_to(*k, &c.kind)) {
+                                    if kit::menu_item(ui, *name) {
+                                        acts.cat = Some(CatAct::MoveChan { channel: id.clone(), to: to.to_string() });
+                                    }
                                 }
-                            }
-                            ui.separator();
-                            if ui.button("New category…").clicked() {
+                            });
+                            kit::menu_separator(ui);
+                            if kit::menu_item(ui, "New category…") {
                                 acts.cat = Some(CatAct::New);
-                                ui.close();
                             }
                         });
                         for (text, delta) in [("Move up", -1), ("Move down", 1)] {
@@ -339,29 +339,27 @@ impl App {
                 Item::AddMembers => ("Add members…", Some(RowAct::AddMembers(id.clone()))),
                 Item::Profile => ("View profile", dm_other(&c.name, self.my_id()).map(|u| RowAct::Profile(u.to_string()))),
                 Item::Close => {
-                    if ui.button(RichText::new("Close conversation").color(ui.visuals().error_fg_color)).clicked() {
+                    if kit::menu_danger(ui, "Close conversation") {
                         acts.row = Some(RowAct::Close(id.clone()));
-                        ui.close();
                     }
                     continue;
                 }
                 Item::Leave => {
-                    if ui.button(RichText::new("Leave channel…").color(ui.visuals().error_fg_color)).clicked() {
+                    if kit::menu_danger(ui, "Leave channel…") {
                         acts.row = Some(RowAct::Leave { id: id.clone(), name: clean_name(label), private: c.kind == "P" });
-                        ui.close();
                     }
                     continue;
                 }
             };
-            if ui.button(text).clicked() {
+            if kit::menu_item(ui, text) {
                 acts.row = act;
-                ui.close();
             }
         }
     }
 
     /// The lines of a section title's menu in the app's own grouping. `rows` are the section's channels; `bit` is its fold bit.
     pub fn section_menu(&self, ui: &mut egui::Ui, title: &str, bit: u8, rows: &crate::sidebar::Rows<'_>, acts: &mut SideActs) {
+        kit::menu(ui);
         let all: Vec<&str> = rows.iter().filter(|(_, c)| self.unread.contains_key(&c.id)).map(|(_, c)| c.id.as_str()).collect();
         let unread = read_batch(all.iter().copied());
         if ui.add_enabled(!unread.is_empty(), egui::Button::new("Mark category as read")).on_disabled_hover_text("Nothing here is unread").clicked() {
@@ -371,7 +369,7 @@ impl App {
         let direct = bit == settings::FOLD_DIRECT;
         if direct || bit == settings::FOLD_CHANNELS {
             let recent = if direct { self.settings.sort_dms_recent } else { self.settings.sort_channels_recent };
-            ui.separator();
+            kit::menu_separator(ui);
             for (text, r) in [("Sort alphabetically", false), ("Sort by recent activity", true)] {
                 if ui.radio(recent == r, text).clicked() {
                     acts.sec = Some(SecAct::Sort(bit, r));
@@ -380,8 +378,9 @@ impl App {
             }
         }
         if direct {
-            ui.separator();
+            kit::menu_separator(ui);
             ui.menu_button("Show…", |ui| {
+                kit::menu(ui);
                 for n in DM_LIMITS {
                     if ui.radio(self.settings.dm_shown() == n as usize, format!("{n} conversations")).clicked() {
                         acts.sec = Some(SecAct::DmLimit(n));
