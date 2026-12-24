@@ -108,7 +108,7 @@ Everything below is in 0.5.0. Day-to-day use is described in the [user guide](do
 ## Quick start
 
 1. Build and start it (`cargo run --release`, or open the macOS bundle).
-2. Enter your server address (`https://` is added; plain `http://` only for `localhost`), your username and password, and the MFA code if you use one. Accounts that sign in with GitLab, Google, Office 365, OpenID or SAML use **Sign in with your browser (single sign-on)** (needs the packaged app; on Linux a window of the app; [how it works](docs/help.md#single-sign-on)), or a personal access token.
+2. Enter your server address (`https://` is added; plain `http://` only for `localhost`), your username and password, and the MFA code if you use one. Accounts that sign in with GitLab, Google, Office 365, OpenID or SAML use **Sign in with your browser (single sign-on)**, labelled **Single sign-on** on Linux (needs the packaged app; on Linux a window of the app; [how it works](docs/help.md#single-sign-on)), or a personal access token.
 3. Leave **Stay signed in** on to be signed in automatically next time (the token goes to the OS keychain).
 
 | Keys (Ctrl instead of Cmd on Windows and Linux) | Does |
