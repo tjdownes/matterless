@@ -8,7 +8,7 @@ use std::net::TcpStream;
 use std::{collections::HashMap, error::Error, io, time::Duration};
 use tungstenite::{Message, stream::MaybeTlsStream};
 
-type R<T> = Result<T, Box<dyn Error>>;
+pub(crate) type R<T> = Result<T, Box<dyn Error>>;
 
 /// Ids from the server are 26 letters/digits; refuse anything else before putting it in a URL path or query.
 pub fn safe_id(id: &str) -> R<&str> {
@@ -1447,7 +1447,7 @@ pub enum WsEvent {
 }
 
 #[derive(Debug)]
-struct AuthFailed;
+pub(crate) struct AuthFailed;
 
 impl std::fmt::Display for AuthFailed {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -1650,27 +1650,14 @@ fn ws_config() -> tungstenite::protocol::WebSocketConfig {
     tungstenite::protocol::WebSocketConfig::default().max_message_size(Some(4 << 20)).max_frame_size(Some(1 << 20))
 }
 
-/// Connect with timeouts at every stage (TCP connect to each resolved address, TLS and HTTP upgrade, then reads).
-/// shortcut: DNS lookup itself is not bounded (std has no timeout for it); a stuck lookup only delays this background thread.
-fn ws_connect(url: &str) -> R<tungstenite::WebSocket<MaybeTlsStream<TcpStream>>> {
+/// Connect with timeouts at every stage (TCP connect to each resolved address, TLS and HTTP upgrade, then reads), through `proxy`
+/// when there is one (`wsproxy`). Also returns a handle on the socket, to change the read timeout.
+pub(crate) fn ws_connect(url: &str, proxy: Option<&ureq::Proxy>) -> R<(Ws, TcpStream)> {
     let u = url::Url::parse(url)?;
-    let host = u.host_str().ok_or("no host")?.trim_matches(['[', ']']).to_string();
+    let host = u.host_str().ok_or("no host")?;
     let port = u.port_or_known_default().ok_or("no port")?;
-    let mut last: Option<io::Error> = None;
-    let mut stream = None;
-    for addr in std::net::ToSocketAddrs::to_socket_addrs(&(host.as_str(), port))? {
-        match TcpStream::connect_timeout(&addr, Duration::from_secs(10)) {
-            Ok(s) => {
-                stream = Some(s);
-                break;
-            }
-            Err(e) => last = Some(e),
-        }
-    }
-    let stream = stream.ok_or_else(|| last.map_or_else(|| "could not resolve the server".to_string(), |e| e.to_string()))?;
     // 30s read timeout: also covers the handshake, and lets the read loop notice silence and the stop flag.
-    stream.set_read_timeout(Some(Duration::from_secs(30)))?;
-    stream.set_write_timeout(Some(Duration::from_secs(30)))?;
+    let (stream, socket) = crate::wsproxy::open(host, port, proxy, ws_tls)?;
     // Only wss:// needs a TLS verifier; building it for plain ws:// (localhost) could fail on a machine with no system certificates for no reason.
     let connector = if url.starts_with("wss:") { Some(tungstenite::Connector::Rustls(ws_tls()?)) } else { None };
     let (ws, _) = tungstenite::client_tls_with_config(url, stream, Some(ws_config()), connector).map_err(|e| -> Box<dyn Error> {
@@ -1687,21 +1674,19 @@ fn ws_connect(url: &str) -> R<tungstenite::WebSocket<MaybeTlsStream<TcpStream>>>
         }
         format!("websocket handshake failed: {e}").into()
     })?;
-    Ok(ws)
+    Ok((ws, socket))
 }
 
+pub(crate) type Ws = tungstenite::WebSocket<MaybeTlsStream<Box<dyn crate::wsproxy::Duplex>>>;
+
 fn ws_once(c: &Client, url: &str, stop: &AtomicBool, later: bool, link: &mut Link, on: &mut impl FnMut(WsEvent)) -> R<()> {
-    let mut ws = ws_connect(url)?;
+    let (mut ws, socket) = ws_connect(url, crate::wsproxy::for_url(url, c.agent.config().proxy()))?;
     if stop.load(Ordering::Relaxed) {
         return Ok(()); // signed out while connecting
     }
     ws.send(Message::text(json!({"seq": 1, "action": "authentication_challenge", "data": {"token": c.token}}).to_string()))?;
     // the handshake had the long timeout; from here reads are short so my activity is looked at often
-    match ws.get_ref() {
-        MaybeTlsStream::Plain(s) => s.set_read_timeout(Some(WS_TICK))?,
-        MaybeTlsStream::Rustls(s) => s.sock.set_read_timeout(Some(WS_TICK))?,
-        _ => {}
-    }
+    socket.set_read_timeout(Some(WS_TICK))?;
     // A dead connection (sleep, Wi-Fi change) never errors on its own: ping after 30s of silence, after ~90s give up and reconnect.
     let (mut heard, mut pinged, mut announced, mut seq) = (std::time::Instant::now(), std::time::Instant::now(), false, 1);
     let mut activity = crate::away::Activity::default();

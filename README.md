@@ -103,7 +103,7 @@ Everything below is in 0.5.0. Day-to-day use is described in the [user guide](do
 
 **Experimental or not finished**
 - Sidebar categories and the Admin console preview (read-only Users, Teams and Channels pages, the rest placeholders; changes nothing) are off by default.
-- Not supported yet: multiple servers, a tray icon, start at login, mobile-push settings, a time-zone setting, live updates behind a web proxy. The list is in [docs/help.md](docs/help.md#not-supported-yet).
+- Not supported yet: multiple servers, a tray icon, start at login, mobile-push settings, a time-zone setting, SOCKS proxies. The list is in [docs/help.md](docs/help.md#not-supported-yet).
 
 ## Quick start
 

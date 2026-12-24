@@ -272,7 +272,7 @@ Web list from the product docs, not tested. matterless's list is in `docs/help.m
 | Paged history, bounded memory (posts, pictures, rows) | have | | | | spec 004; help.md "Earlier messages" |
 | Reconnect with a "Connection lost" banner and resync | have | | | | spec 001; help.md "The connection banner" |
 | Reconnect back-off with jitter, 429 Retry-After | have | | | | spec 001; help.md "The connection banner" (`mtl-7m9`) |
-| Live connection through a web proxy | missing | | | P2 | `mtl-227`, `mtl-xf7` |
+| Live connection through a web proxy | have: environment proxy only, no SOCKS or system settings | `WS /websocket` over HTTP `CONNECT` | | | help.md "Web proxy"; `src/wsproxy.rs` (`mtl-227`) |
 | Sidebar cost with thousands of channels | partial | | | P2 | measured 2.5 to 3.6 ms at 3500 rows; `mtl-n1ts` |
 | Optimistic send, Retry or Delete on a failed post; message cache for reading offline | partial | `POST /posts` (pending_post_id) | | P3 | pending row, Retry, Delete (help.md "Writing"); no message cache |
 

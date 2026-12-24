@@ -17,6 +17,7 @@ members = ["video-helper", "url-handler", "update-core", "update-tool", "taskbar
 demo = []
 
 [dependencies]
+base64 = "0.23" # the proxy password of the live connection (src/wsproxy.rs); already in the tree through ureq (MIT or Apache-2.0)
 cpal = "0.18.2" # sound output for the video player (Apache-2.0); no optional backends
 chrono = { version = "0.4.46", default-features = false, features = ["clock"] }
 dirs = "7.0.0"
