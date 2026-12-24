@@ -163,7 +163,8 @@ pub enum TypeFilter {
 
 /// What the browser lists, in order. `public` keeps the server's order; my private channels and the archived ones (both filtered here, by
 /// `term`) are merged in by title. While there are more public pages (`more`) nothing is merged in past the last public row, so rows do not
-/// jump down as pages arrive.
+/// jump down as pages arrive. A channel changed while the window is open is listed once: the archived list beats my channels, and both
+/// beat an older public page.
 #[allow(clippy::too_many_arguments)]
 fn view<'a>(kind: TypeFilter, show_archived: bool, hide_joined: bool, term: &str, public: &'a [ChanRow], mine: &'a [ChanRow], arch: &'a [ChanRow], joined: &HashSet<&str>, more: bool) -> Vec<&'a ChanRow> {
     let term = term.to_lowercase();
@@ -174,14 +175,18 @@ fn view<'a>(kind: TypeFilter, show_archived: bool, hide_joined: bool, term: &str
         TypeFilter::All | TypeFilter::Archived => true,
     };
     let public = if matches!(kind, TypeFilter::All | TypeFilter::Public) { public } else { &[] };
+    let all_mine = mine;
     let mine = if matches!(kind, TypeFilter::All | TypeFilter::Private) { mine } else { &[] };
     let arch = if kind == TypeFilter::Archived || show_archived { arch } else { &[] };
     let last = public.last().filter(|_| more).map(|r| r.key.as_str());
-    let mut extra: Vec<&ChanRow> = mine.iter().chain(arch).filter(|r| of_kind(r) && hit(r) && last.is_none_or(|l| r.key.as_str() <= l)).collect();
+    let archived: HashSet<&str> = arch.iter().map(|r| r.id.as_str()).collect();
+    let newer: HashSet<&str> = all_mine.iter().chain(arch).map(|r| r.id.as_str()).collect();
+    let mine = mine.iter().filter(|r| !archived.contains(r.id.as_str()));
+    let mut extra: Vec<&ChanRow> = mine.chain(arch).filter(|r| of_kind(r) && hit(r) && last.is_none_or(|l| r.key.as_str() <= l)).collect();
     extra.sort_by(|a, b| a.key.cmp(&b.key));
     let mut extra = extra.into_iter().peekable();
     let mut out = Vec::with_capacity(public.len() + extra.len());
-    for p in public {
+    for p in public.iter().filter(|p| !newer.contains(p.id.as_str())) {
         while let Some(e) = extra.next_if(|e| e.key < p.key) {
             out.push(e);
         }
@@ -190,6 +195,15 @@ fn view<'a>(kind: TypeFilter, show_archived: bool, hide_joined: bool, term: &str
     out.extend(extra);
     out.retain(|r| !(hide_joined && joined.contains(r.id.as_str())));
     out
+}
+
+/// "N results"; `partial` (something is still to come) adds a `+`, and says nothing while there is nothing to count.
+fn result_count(n: usize, partial: bool) -> String {
+    match (n, partial) {
+        (0, true) => String::new(),
+        (1, false) => "1 result".into(),
+        (n, partial) => format!("{n}{} results", if partial { "+" } else { "" }),
+    }
 }
 
 /// The line under a channel's name.
@@ -375,6 +389,19 @@ pub struct ChanDlg {
 }
 
 impl ChanDlg {
+    /// After the filters changed: a failed list is asked again, and the archived list is read again on switching to Archived.
+    fn filters_changed(&mut self, was: TypeFilter) {
+        (self.confirm_restore, self.error) = (None, String::new());
+        if self.kind != was && matches!(self.list, Some(Err(_))) {
+            self.asked = Default::default();
+        }
+        if matches!(self.arch, Some(Err(_))) {
+            (self.arch, self.arch_asked) = (None, String::new());
+        } else if self.kind != was && self.kind == TypeFilter::Archived {
+            self.arch_asked.clear();
+        }
+    }
+
     /// The ids of `rows` whose member count was not asked for yet, in requests of at most a page; they count as asked from now on.
     fn uncounted(&mut self, rows: &[ChanRow]) -> Vec<Vec<String>> {
         let new: Vec<String> = rows.iter().filter(|r| safe_id(&r.id).is_ok() && self.counted.insert(r.id.clone())).map(|r| r.id.clone()).collect();
@@ -405,7 +432,7 @@ impl App {
         self.chans = Some(ChanDlg { focus: true, win: next_seq(), ..Default::default() });
     }
 
-    /// The window on its Create tab (the sidebar's "+" menu and the Add Channels row).
+    /// The window on its Create New Channel form (the sidebar's "+" menu and the Add Channels row).
     pub fn open_chans_create(&mut self) {
         self.chans = Some(ChanDlg { focus: true, mode: Mode::Create, win: next_seq(), ..Default::default() });
     }
@@ -462,7 +489,7 @@ impl App {
         }
     }
 
-    /// Screenshot scenes: the window on its Create tab (`taken`: web name refused; `cat`: with a category chosen) or its Archived tab.
+    /// Screenshot scenes: the window on its Create New Channel form (`taken`: web name refused; `cat`: with a category chosen) or listing the Archived type.
     pub(crate) fn demo_chans(&mut self, scene: &str) {
         self.open_chans();
         if let Some(d) = self.chans.as_mut() {
@@ -762,10 +789,10 @@ impl App {
                             TypeFilter::Private => None,
                             _ => Some(("channels", &d.list)),
                         };
+                        let waiting = wait.is_some_and(|w| !matches!(w.1, Some(Ok(_))));
+                        let arch_loading = (d.kind == TypeFilter::Archived || d.show_archived) && d.arch.is_none();
                         ui.horizontal(|ui| {
-                            let n = rows.len();
-                            let plus = if pages && d.more { "+" } else { "" };
-                            ui.label(crate::kit::caption(&if wait.is_some_and(|w| !matches!(w.1, Some(Ok(_)))) { String::new() } else if n == 1 && plus.is_empty() { "1 result".to_string() } else { format!("{n}{plus} results") }));
+                            ui.label(crate::kit::caption(&result_count(rows.len(), waiting || arch_loading || (pages && d.more))));
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                 ui.checkbox(&mut d.hide_joined, "Hide joined");
                                 if d.kind != TypeFilter::Archived {
@@ -776,88 +803,86 @@ impl App {
                                 }
                             });
                         });
-                        if (d.kind, d.show_archived, d.hide_joined) != before {
-                            d.confirm_restore = None;
-                            d.error.clear();
-                            if matches!(d.arch, Some(Err(_))) {
-                                d.arch_asked.clear(); // a failed archived list is asked again
-                            }
-                        }
                         // what is drawn after the list is reserved first, so it never runs into the footer
                         let total = public.len();
                         let paging = pages && matches!(d.list, Some(Ok(_))) && (d.more || d.loading || !d.more_err.is_empty() || total >= BROWSE_MAX);
                         let arch_err = d.arch.as_ref().and_then(|l| l.as_ref().err()).filter(|_| d.show_archived && d.kind != TypeFilter::Archived);
                         let after = if d.error.is_empty() { 0.0 } else { crate::kit::BANNER_H } + if paging { crate::kit::BANNER_H } else { 0.0 } + if arch_err.is_some() { crate::kit::BANNER_H } else { 0.0 };
-                        let list_h = crate::kit::list_height(ui, after);
+                        // the list still loading (or refused) is said above; the rows already here are drawn all the same
                         match wait {
                             Some((_, None)) => drop(ui.label(crate::kit::muted("Loading…"))),
                             Some((what, Some(Err(e)))) => crate::kit::banner(ui, crate::kit::Tone::Error, &format!("Could not list {what}: {e}")),
-                            _ => {
-                                if rows.is_empty() && !(pages && (d.more || d.loading)) {
-                                    crate::kit::empty_state(ui, Icon::Compass, "No channels found");
-                                }
-                                // only the rows on screen are drawn; the next page is asked for when the end is near (or nothing is left to show)
-                                let ready = pages && d.more && !d.loading && d.more_err.is_empty();
-                                crate::kit::scroll_top(egui::ScrollArea::vertical().max_height(list_h).auto_shrink([false, true]), first).show_rows(ui, 44.0, rows.len(), |ui, range| {
-                                    want_more |= ready && near_end(range.end, rows.len());
-                                    for r in &rows[range] {
-                                        let in_it = !r.archived && joined.contains(r.id.as_str());
-                                        let asking = r.archived && d.confirm_restore.as_deref() == Some(r.id.as_str());
-                                        let note = if asking { format!("Restore it? It becomes active again for its members (web name {}).", r.name) } else { row_note(in_it, d.counts.get(&r.id).copied(), r) };
-                                        let clicked = crate::kit::list_row(ui, &r.title, 44.0, false, |ui, row| {
-                                            row.actions(ui, |ui| {
-                                                if asking {
-                                                    if crate::kit::primary(ui, "Restore", !d.busy) {
-                                                        (act, join_id) = (Some(ChanAct::Restore), r.id.clone());
-                                                    }
-                                                    cancel_restore |= crate::kit::secondary(ui, "Cancel", true);
-                                                } else if r.archived {
-                                                    if can_restore && crate::kit::secondary(ui, "Restore…", !d.busy) {
-                                                        ask_restore = Some(r.id.clone());
-                                                    }
-                                                } else if in_it {
-                                                    if crate::kit::secondary(ui, "Add members…", true) {
-                                                        go = Some(crate::rowmenu::RowAct::AddMembers(r.id.clone()));
-                                                    }
-                                                } else if crate::kit::secondary(ui, "Join", !d.busy) {
-                                                    (act, join_id) = (Some(ChanAct::Join), r.id.clone());
-                                                }
-                                            });
-                                            row.text(ui, |ui| {
-                                                ui.vertical(|ui| {
-                                                    ui.spacing_mut().item_spacing.y = 0.0;
-                                                    ui.add(egui::Label::new(RichText::new(format!("{} {}", if r.private { "🔒" } else { "#" }, r.title)).strong().color(pal().text)).truncate());
-                                                    if !note.is_empty() {
-                                                        ui.add(egui::Label::new(crate::kit::caption(&note)).truncate());
-                                                    }
-                                                });
-                                            });
-                                        })
-                                        .clicked();
-                                        if clicked && in_it {
-                                            open = Some(r.id.clone());
+                            _ => {}
+                        }
+                        let list_h = crate::kit::list_height(ui, after);
+                        if rows.is_empty() && !waiting && !arch_loading && !(pages && (d.more || d.loading)) {
+                            crate::kit::empty_state(ui, Icon::Compass, "No channels found");
+                        }
+                        // only the rows on screen are drawn; the next page is asked for when the end is near (or nothing is left to show)
+                        let ready = pages && d.more && !d.loading && d.more_err.is_empty();
+                        crate::kit::scroll_top(egui::ScrollArea::vertical().max_height(list_h).auto_shrink([false, true]), first).show_rows(ui, 44.0, rows.len(), |ui, range| {
+                            want_more |= ready && near_end(range.end, rows.len());
+                            for r in &rows[range] {
+                                let in_it = !r.archived && joined.contains(r.id.as_str());
+                                let asking = r.archived && d.confirm_restore.as_deref() == Some(r.id.as_str());
+                                let note = if asking { format!("{}: restore that channel for its members?", r.name) } else { row_note(in_it, d.counts.get(&r.id).copied(), r) };
+                                let clicked = crate::kit::list_row(ui, &r.title, 44.0, false, |ui, row| {
+                                    row.actions(ui, |ui| {
+                                        if asking {
+                                            if crate::kit::primary(ui, "Restore", !d.busy) {
+                                                (act, join_id) = (Some(ChanAct::Restore), r.id.clone());
+                                            }
+                                            cancel_restore |= crate::kit::secondary(ui, "Cancel", true);
+                                        } else if r.archived {
+                                            if can_restore && crate::kit::secondary(ui, "Restore…", !d.busy) {
+                                                ask_restore = Some(r.id.clone());
+                                            }
+                                        } else if in_it {
+                                            if crate::kit::secondary(ui, "Add members…", true) {
+                                                go = Some(crate::rowmenu::RowAct::AddMembers(r.id.clone()));
+                                            }
+                                        } else if crate::kit::secondary(ui, "Join", !d.busy) {
+                                            (act, join_id) = (Some(ChanAct::Join), r.id.clone());
                                         }
-                                    }
-                                });
-                                if paging {
-                                    if d.loading {
-                                        ui.label(crate::kit::caption("Loading more channels…"));
-                                    } else if !d.more_err.is_empty() {
-                                        ui.horizontal(|ui| {
-                                            ui.add(egui::Label::new(crate::kit::caption(&format!("Could not load more: {}", d.more_err))).truncate());
-                                            want_more |= crate::kit::secondary(ui, "Try again", true);
+                                    });
+                                    row.text(ui, |ui| {
+                                        ui.vertical(|ui| {
+                                            ui.spacing_mut().item_spacing.y = 0.0;
+                                            ui.add(egui::Label::new(RichText::new(format!("{} {}", if r.private { "🔒" } else { "#" }, r.title)).strong().color(pal().text)).truncate());
+                                            if !note.is_empty() {
+                                                ui.add(egui::Label::new(crate::kit::caption(&note)).truncate());
+                                            }
                                         });
-                                    } else if total >= BROWSE_MAX {
-                                        ui.label(crate::kit::caption(&format!("Only the first {BROWSE_MAX} channels are listed: type more of the name to narrow them.")));
-                                    }
-                                }
-                                if let Some(e) = arch_err {
-                                    crate::kit::banner(ui, crate::kit::Tone::Error, &format!("Could not list archived channels: {e}"));
+                                    });
+                                })
+                                .clicked();
+                                if clicked && in_it {
+                                    open = Some(r.id.clone());
                                 }
                             }
+                        });
+                        if paging {
+                            if d.loading {
+                                ui.label(crate::kit::caption("Loading more channels…"));
+                            } else if !d.more_err.is_empty() {
+                                ui.horizontal(|ui| {
+                                    ui.add(egui::Label::new(crate::kit::caption(&format!("Could not load more: {}", d.more_err))).truncate());
+                                    want_more |= crate::kit::secondary(ui, "Try again", true);
+                                });
+                            } else if total >= BROWSE_MAX {
+                                ui.label(crate::kit::caption(&format!("Only the first {BROWSE_MAX} channels are listed: type more of the name to narrow them.")));
+                            }
+                        }
+                        if let Some(e) = arch_err {
+                            crate::kit::banner(ui, crate::kit::Tone::Error, &format!("Could not list archived channels: {e}"));
                         }
                         if !d.error.is_empty() {
                             crate::kit::banner(ui, crate::kit::Tone::Error, &d.error);
+                        }
+                        // (last: the rows above borrow what this resets)
+                        if (d.kind, d.show_archived, d.hide_joined) != before {
+                            d.filters_changed(before.0);
+                            ui.ctx().request_repaint(); // the request goes out at the top of the next frame
                         }
                     }
                     Mode::Create => {
@@ -1170,6 +1195,37 @@ mod tests {
         assert_eq!(ids(Private, true, false, "", false), "a aa c z");
         assert_eq!(ids(Archived, false, false, "", false), "aa e");
         assert_eq!(ids(Private, false, false, "Z", false), "z", "my own rows are filtered here; the public ones by the server");
+    }
+
+    #[test]
+    fn a_changed_channel_is_listed_once() {
+        let public = vec![chan_row(chan("a", "a", "O")), chan_row(chan("b", "b", "O"))]; // older than what follows
+        let mine = vec![chan_row(chan("a", "a", "P")), chan_row(chan("c", "c", "P"))];
+        let arch = archived_rows(vec![chan("b", "b", "O"), chan("c", "c", "P")]);
+        let none = HashSet::new();
+        let ids = |kind, show| view(kind, show, false, "", &public, &mine, &arch, &none, false).iter().map(|r| (r.id.as_str(), r.private, r.archived)).collect::<Vec<_>>();
+        assert_eq!(ids(TypeFilter::All, true), [("a", true, false), ("b", false, true), ("c", true, true)]);
+        assert_eq!(ids(TypeFilter::Public, false), [("b", false, false)], "a became private: not public any more");
+    }
+
+    #[test]
+    fn changing_filters_asks_failed_lists_again() {
+        let failed = || Some(Err("x".to_string()));
+        let asked = ("t".to_string(), String::new());
+        let mut d = ChanDlg { list: failed(), arch: failed(), asked: asked.clone(), arch_asked: "t".into(), ..Default::default() };
+        d.filters_changed(TypeFilter::All); // a checkbox: the public list waits for a type change
+        assert!(d.asked == asked && d.arch.is_none() && d.arch_asked.is_empty());
+        d.kind = TypeFilter::Public;
+        d.filters_changed(TypeFilter::All);
+        assert_eq!(d.asked, Default::default());
+        (d.kind, d.arch, d.arch_asked) = (TypeFilter::Archived, Some(Ok(vec![])), "t".into());
+        d.filters_changed(TypeFilter::Public);
+        assert!(d.arch_asked.is_empty() && d.arch.is_some(), "read again, the old rows stay meanwhile");
+    }
+
+    #[test]
+    fn the_count_is_marked_while_more_is_coming() {
+        assert_eq!([result_count(0, true), result_count(0, false), result_count(1, false), result_count(1, true), result_count(5, true)], ["", "0 results", "1 result", "1+ results", "5+ results"]);
     }
 
     #[test]
