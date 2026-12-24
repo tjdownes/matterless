@@ -109,6 +109,9 @@ pub(crate) enum Cmd {
     AdminTeams { epoch: u64, seq: u64, req: admin::TeamsReq },
     /// A read of the Admin console's Channels page (the same numbers).
     AdminChannels { epoch: u64, seq: u64, req: admin::ChannelsReq },
+    AdminMembers { epoch: u64, seq: u64, req: admin::MembersReq },
+    /// A confirmed change to a team or channel.
+    AdminSpaceWrite { epoch: u64, write: Box<admin::SpaceWrite> },
     /// A read or a confirmed change of the Admin console's webhook and slash command pages.
     AdminHooks { epoch: u64, seq: u64, req: admin::HooksReq },
     /// Favorite or unfavorite a channel (my id, channel id, on).
@@ -294,6 +297,8 @@ pub(crate) enum Evt {
     AdminUserWrote { epoch: u64, id: String, result: Result<String, String>, detail: Option<Box<admin::UserDetail>> },
     AdminTeams { epoch: u64, seq: u64, result: Result<admin::TeamsAns, String> },
     AdminChannels { epoch: u64, seq: u64, result: Result<admin::ChannelsAns, String> },
+    AdminMembers { epoch: u64, seq: u64, result: Result<admin::MembersAns, String> },
+    AdminSpaceWrote { epoch: u64, space: admin::Space, id: String, result: Result<String, String>, fresh: Option<admin::SpaceFresh> },
     AdminHooks { epoch: u64, seq: u64, result: Result<admin::HooksAns, String> },
     Teams(Vec<Team>),
     TeamUnread(HashMap<String, (i64, i64)>),

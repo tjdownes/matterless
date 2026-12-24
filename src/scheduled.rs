@@ -83,7 +83,7 @@ where Tz::Offset: std::fmt::Display {
 }
 
 /// A 4xx answer (as `Client::explain` words it): the server refused, so nothing was posted. 408 and 499 say nothing of the kind.
-fn refused(error: &str) -> bool {
+pub(crate) fn refused(error: &str) -> bool {
     error.get(..4).is_some_and(|s| s.starts_with('4') && s.ends_with(' ') && s[1..3].bytes().all(|b| b.is_ascii_digit())) && !error.starts_with("408") && !error.starts_with("499")
 }
 
