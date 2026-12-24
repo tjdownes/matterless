@@ -112,6 +112,22 @@ impl<Q: Paged, R: Item, D> Pager<Q, R, D> {
         self.started = false;
     }
 
+    /// After a change: show row `id` as just read (`lost` when it could not be), and list afresh on the way back.
+    pub(super) fn replace(&mut self, id: &str, fresh: Option<(R, Result<D, String>)>, lost: &str) {
+        self.restart_list();
+        if self.open.as_ref().is_some_and(|o| o.id() == id) {
+            self.seq += 1;
+            self.detail_seq = self.seq; // an older detail answer is out of date
+            self.detail = Some(match fresh {
+                Some((row, d)) => {
+                    self.open = Some(row);
+                    d
+                }
+                None => Err(lost.to_string()),
+            });
+        }
+    }
+
     /// Fixture rows for the screenshot harness.
     pub(super) fn fill(&mut self, rows: Vec<R>) {
         self.rows = rows;
@@ -129,7 +145,7 @@ pub(super) struct Texts {
 
 pub(super) fn intro(ui: &mut egui::Ui, t: &Texts) {
     ui.heading(t.title);
-    ui.label(RichText::new(format!("Read-only: {} are listed and shown here, not changed.", t.what)).color(pal().muted));
+    ui.label(RichText::new(format!("Open one of the {} to see it. Every change asks first.", t.what)).color(pal().muted));
     ui.add_space(6.0);
 }
 

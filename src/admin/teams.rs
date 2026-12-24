@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 TJ Downes
 
-//! The Teams page of the Admin console (spec 060, FR-012): a read-only list with search and paging, and a read-only detail view.
-//! Nothing here changes anything on the server. Server data is hostile: every field is cleaned and capped, ids are checked, one page of rows is
+//! The Teams page of the Admin console (spec 060, FR-012): a list with search and paging, and a detail view.
+//! This file only reads; the members and the confirmed changes are `spaces.rs`. Server data is hostile: every field is cleaned and capped, ids are checked, one page of rows is
 //! kept, and an answer to an old query is ignored. The team's invite id is a secret-ish value: it is never read into the state, so it can
 //! neither be shown nor logged.
-//! shortcut: no archived filter (the server's list has none: archived teams come with the rest and are marked), no member list (Manage members
-//! in the team menu has one); both come with the write beads.
+//! shortcut: no archived filter (the server's list has none: archived teams come with the rest and are marked).
 const FORBIDDEN: &str = "The server shows only the teams you may list, and you may list none. Ask a system administrator for permission to list teams.";
+use super::spaces;
 use super::list::{self, Ask, Item, Line, PER_PAGE, Paged, Pager, cl, dash, day, friendly, ms, page_of, reason, table, title, when, yes_no};
 use crate::api::{Client, safe_id};
 use eframe::egui;
@@ -43,6 +43,8 @@ pub struct Detail {
     pub archived_at: i64,
     /// (all members, active members), or why the count could not be read (short, cleaned).
     pub members: Result<(i64, i64), String>,
+    /// What the server sent, to notice a change before writing.
+    pub stamp: Vec<String>,
 }
 
 pub enum Req {
@@ -69,7 +71,7 @@ pub fn row(v: &Value) -> Option<Row> {
 fn detail(v: &Value, stats: Result<&Value, String>) -> Option<Detail> {
     let members = stats.and_then(|s| Ok((s["total_member_count"].as_i64().ok_or("unexpected answer")?, s["active_member_count"].as_i64().unwrap_or(0))));
     let domains = cl(&v["allowed_domains"], 300);
-    Some(Detail { row: row(v)?, joinable: v["allow_open_invite"].as_bool(), domains, created: ms(&v["create_at"]), archived_at: ms(&v["delete_at"]), members })
+    Some(Detail { row: row(v)?, joinable: v["allow_open_invite"].as_bool(), domains, created: ms(&v["create_at"]), archived_at: ms(&v["delete_at"]), members, stamp: spaces::stamp(v) })
 }
 
 /// The GET path of a list page; `include_total_count` makes the answer `{teams, total_count}`.
@@ -147,6 +149,24 @@ impl TeamsState {
         }
     }
 
+    /// The team whose details are on screen.
+    pub fn shown(&self) -> Option<&Detail> {
+        self.open.as_ref().and(self.detail.as_ref()).and_then(|d| d.as_ref().ok())
+    }
+
+    /// After a change: the team as just read.
+    pub fn refreshed(&mut self, id: &str, d: Option<Box<Detail>>) {
+        self.replace(id, d.map(|d| (d.row.clone(), Ok(*d))), "The team could not be read again: go back and open it.");
+    }
+
+    /// Screenshot scene: the first fixture team, open.
+    pub fn demo_open(&mut self) {
+        let Some(row) = self.rows.first().cloned() else { return };
+        let v = json!({"id": row.id, "display_name": row.display_name, "name": row.name, "type": "O", "allow_open_invite": true, "create_at": 1_750_000_000_000i64});
+        let (seq, _) = self.ask_detail(row.clone());
+        self.found(seq, &row.id, detail(&v, Ok(&json!({"total_member_count": 3, "active_member_count": 3}))).ok_or_else(String::new));
+    }
+
     /// Fixture rows for the screenshot harness (demo mode sends no requests).
     pub fn demo(&mut self) {
         let teams = [("Engineering", "engineering", "O", "Everything we build and ship", 0), ("Design", "design", "O", "Product design and research", 0), ("Leadership", "leadership", "I", "", 0), ("Support", "support", "I", "Customer questions and escalations", 0), ("Old project", "old-project", "I", "Closed in 2025", 1_797_000_000_000i64)];
@@ -154,12 +174,12 @@ impl TeamsState {
     }
 }
 
-/// The page. Returns the request to send, if one is due.
-pub fn view(ui: &mut egui::Ui, st: &mut TeamsState, twelve: bool) -> Option<(u64, Req)> {
+/// The page. `below` draws what follows a team's details (actions and members). Returns the request to send, if one is due.
+pub fn view(ui: &mut egui::Ui, st: &mut TeamsState, twelve: bool, below: impl FnOnce(&mut egui::Ui, &Detail)) -> Option<(u64, Req)> {
     let texts = list::Texts { title: "Teams", what: "teams", hint: "Search team name" };
     list::intro(ui, &texts);
     if st.open.is_some() {
-        detail_view(ui, st, twelve);
+        detail_view(ui, st, twelve, below);
         return None;
     }
     let line = |st: &mut TeamsState| {
@@ -185,7 +205,7 @@ fn teams_table(ui: &mut egui::Ui, rows: &[Row]) -> Option<usize> {
     table(ui, "admin_teams_rows", &["Team", "Web name", "Access", "Status", "Description"], &COLS, rows, line)
 }
 
-fn detail_view(ui: &mut egui::Ui, st: &mut TeamsState, twelve: bool) {
+fn detail_view(ui: &mut egui::Ui, st: &mut TeamsState, twelve: bool, below: impl FnOnce(&mut egui::Ui, &Detail)) {
     if list::back(ui, st, "teams") {
         return;
     }
@@ -207,6 +227,7 @@ fn detail_view(ui: &mut egui::Ui, st: &mut TeamsState, twelve: bool) {
         ("Created", day(d.created)),
     ];
     list::sheet(ui, "admin_team_detail", title(&r.display_name, &r.name), gone, lines);
+    below(ui, d);
 }
 
 #[cfg(test)]
@@ -333,7 +354,7 @@ mod tests {
         let mut s = TeamsState::default();
         let run = |s: &mut TeamsState| {
             let mut asked = None;
-            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| asked = view(ui, s, false).map(|(n, _)| n));
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| asked = view(ui, s, false, |_, _| {}).map(|(n, _)| n));
             out.textures_delta.clear();
             asked
         };

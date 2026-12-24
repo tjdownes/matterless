@@ -530,6 +530,16 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
         Cmd::AdminUsers { epoch, seq, req } => {
             bg(c, out, fail!(; |e| Evt::AdminUsers { epoch, seq, result: Err(e) }), move |c, out| out.send(Evt::AdminUsers { epoch, seq, result: admin::fetch_users(c, req) }));
         }
+        Cmd::AdminMembers { epoch, seq, req } => {
+            bg(c, out, fail!(; |e| Evt::AdminMembers { epoch, seq, result: Err(e) }), move |c, out| out.send(Evt::AdminMembers { epoch, seq, result: admin::fetch_members(c, req) }));
+        }
+        Cmd::AdminSpaceWrite { epoch, write } => {
+            let (space, id) = (write.space, write.id.clone());
+            bg(c, out, fail!(id; |e| Evt::AdminSpaceWrote { epoch, space, id, result: Err(e), fresh: None }), move |c, out| {
+                let (result, fresh) = admin::write_space(c, *write);
+                out.send(Evt::AdminSpaceWrote { epoch, space, id, result, fresh });
+            });
+        }
         Cmd::AdminUserWrite { epoch, write } => {
             let id = write.id.clone();
             bg(c, out, fail!(id; |e| Evt::AdminUserWrote { epoch, id, result: Err(e), detail: None }), move |c, out| {

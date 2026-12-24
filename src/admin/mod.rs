@@ -4,13 +4,14 @@
 //! The Admin console (spec 060): administer the server from the app, as the web System Console does.
 //! This is the shell: a fixed-size window like Settings, with a left menu of collapsible categories and one page on the right.
 //! The pages are filled in by their own beads; each placeholder says what will be there. The only changes made to the server are the
-//! confirmed ones to a user (`actions.rs`).
+//! confirmed ones to a user (`actions.rs`) and to a team or channel (`spaces.rs`).
 mod actions;
 mod channels;
 mod confirm;
 mod list;
 mod pages;
 mod perms;
+mod spaces;
 mod stats;
 mod teams;
 mod users;
@@ -25,11 +26,26 @@ use serde_json::json;
 pub use actions::{Write, write as write_user};
 pub use channels::{Ans as ChannelsAns, Req as ChannelsReq, fetch as fetch_channels};
 pub use confirm::{Answer, Confirm};
+pub use spaces::{Ans as MembersAns, Fresh as SpaceFresh, Req as MembersReq, Space, Write as SpaceWrite, fetch as fetch_members, write as write_space};
 pub use stats::{Ans as StatsAns, Req as StatsReq, fetch as fetch_stats};
 pub use teams::{Ans as TeamsAns, Req as TeamsReq, fetch as fetch_teams};
 pub use users::{Ans as UsersAns, Detail as UserDetail, Req as UsersReq, fetch as fetch_users};
 
 const MENU_W: f32 = 210.0;
+
+/// A change waiting for its confirmation.
+enum Change {
+    User(Write),
+    Space(spaces::Write),
+}
+
+fn team_target(d: &teams::Detail) -> spaces::Target {
+    spaces::Target { space: Space::Team, id: d.row.id.clone(), stamp: d.stamp.clone(), team: String::new() }
+}
+
+fn channel_target(r: &channels::Row) -> spaces::Target {
+    spaces::Target { space: Space::Channel, id: r.id.clone(), stamp: r.stamp.clone(), team: r.team.clone() }
+}
 
 /// Reads who I am and what my roles allow (two small requests). Runs on a worker thread.
 pub fn load_access(c: &Client) -> Result<Access, String> {
@@ -64,9 +80,11 @@ pub struct AdminState {
     /// The open page (an id from `pages`); `None` means the console is closed.
     open: Option<&'static str>,
     /// The open confirmation and the change it would send.
-    confirm: Option<(Confirm, Write)>,
+    confirm: Option<(Confirm, Change)>,
     /// Changes to the open user.
     user_actions: actions::Actions,
+    /// The members of, and changes to, the open team or channel.
+    spaces: spaces::State,
     /// The Users page: one page of rows at most, dropped when the console closes.
     users: users::UsersState,
     /// The Teams page: the same, dropped when the console closes.
@@ -87,6 +105,7 @@ impl AdminState {
         self.users.reset();
         self.user_actions.reset();
         self.teams.reset();
+        self.spaces.reset();
         self.channels.reset();
         self.stats.reset();
     }
@@ -147,6 +166,29 @@ impl App {
         self.admin.user_actions.wrote(id, r);
     }
 
+    pub fn on_admin_members(&mut self, epoch: u64, seq: u64, r: Result<MembersAns, String>) {
+        if epoch == self.admin.epoch {
+            self.admin.spaces.members(seq, r);
+        }
+    }
+
+    /// A change to a team or channel was answered.
+    pub fn on_admin_space_wrote(&mut self, epoch: u64, space: Space, id: String, r: Result<String, String>, fresh: Option<SpaceFresh>) {
+        if epoch != self.admin.epoch {
+            return;
+        }
+        match (space, fresh) {
+            (Space::Team, Some(SpaceFresh::Team(d))) => self.admin.teams.refreshed(&id, Some(d)),
+            (Space::Team, _) => self.admin.teams.refreshed(&id, None),
+            (Space::Channel, Some(SpaceFresh::Channel(row, n))) => self.admin.channels.refreshed(&id, Some((row, n))),
+            (Space::Channel, _) => self.admin.channels.refreshed(&id, None),
+        }
+        if r.as_ref().is_err_and(|e| e.starts_with("403")) {
+            self.load_admin_access(); // my permissions may have changed
+        }
+        self.admin.spaces.wrote(id, r);
+    }
+
     pub fn on_admin_teams(&mut self, epoch: u64, seq: u64, r: Result<TeamsAns, String>) {
         if epoch == self.admin.epoch {
             self.admin.teams.apply(seq, r);
@@ -188,7 +230,12 @@ impl App {
     /// Screenshot scenes `adminusers`, `adminedition` and so on: that page with fixture rows.
     pub fn demo_admin(&mut self, page: &'static str) {
         self.open_admin();
-        self.admin.open = Some(if page == "user" { "users" } else { page });
+        self.admin.open = Some(match page {
+            "user" => "users",
+            "team" => "teams",
+            "channel" => "channels",
+            p => p,
+        });
         match page {
             "users" => self.admin.users.demo(),
             "user" => {
@@ -197,6 +244,14 @@ impl App {
             }
             "teams" => self.admin.teams.demo(),
             "channels" => self.admin.channels.demo(),
+            "team" => {
+                self.admin.teams.demo();
+                self.admin.teams.demo_open();
+            }
+            "channel" => {
+                self.admin.channels.demo();
+                self.admin.channels.demo_open();
+            }
             _ => self.admin.stats.demo(),
         }
     }
@@ -220,7 +275,10 @@ impl App {
         if let Some((mut c, w)) = self.admin.confirm.take() {
             match c.show(ui) {
                 Answer::Pending => self.admin.confirm = Some((c, w)),
-                Answer::Confirmed => self.send_admin_write(w),
+                Answer::Confirmed => match w {
+                    Change::User(w) => self.send_admin_write(w),
+                    Change::Space(w) => self.send_admin_space_write(w),
+                },
                 Answer::Cancelled => {}
             }
         }
@@ -243,6 +301,26 @@ impl App {
         self.cmd(Cmd::AdminUserWrite { epoch: self.admin.epoch, write: Box::new(w) });
     }
 
+    fn send_admin_space_write(&mut self, w: spaces::Write) {
+        let a = &self.admin;
+        let (page, shown) = match w.space {
+            Space::Team => ("teams", a.teams.shown().map(team_target)),
+            Space::Channel => ("channels", a.channels.shown().map(channel_target)),
+        };
+        let can_write = a.access.as_ref().zip(pages::find(page)).is_some_and(|(x, p)| x.can_write(p));
+        if !spaces::still_allowed(&a.spaces, can_write, self.my_id(), shown.as_ref(), &w) {
+            let why = "Nothing was changed: your permissions or this page changed while the question was open.";
+            self.admin.spaces.wrote(w.id, Err(why.into()));
+            return;
+        }
+        self.admin.spaces.busy = true;
+        if self.demo.is_some() {
+            self.admin.spaces.wrote(w.id, Err("Demo mode: nothing was sent.".into()));
+            return;
+        }
+        self.cmd(Cmd::AdminSpaceWrite { epoch: self.admin.epoch, write: Box::new(w) });
+    }
+
     fn show_admin_window(&mut self, ui: &mut egui::Ui) {
         let (Some(open), Some(access)) = (self.admin.open, self.admin.access.clone()) else { return };
         let visible = access.visible();
@@ -255,18 +333,27 @@ impl App {
         let (users, teams, channels) = (&mut self.admin.users, &mut self.admin.teams, &mut self.admin.channels);
         let stats = &mut self.admin.stats;
         let (user_actions, mut question) = (&mut self.admin.user_actions, None);
+        let (space_state, mut space_out) = (&mut self.admin.spaces, None);
         let (me, server) = (self.me.as_ref().map_or("", |m| m.id.as_str()), self.server.as_str());
         let (close, _) = settings::shell(ui, "admin", "Admin console", |ui, area| {
             settings::side_pane(ui, area, MENU_W, |ui| menu(ui, &visible, &mut at, &mut fold));
             let can_write = access.can_write(pages::find(at).unwrap_or(page));
             settings::page_pane(ui, area, MENU_W, ("admin_page", at), |ui| {
                 if at == "users" {
-                    let below = |ui: &mut egui::Ui, d: &UserDetail| question = actions::section(ui, user_actions, &access, me, server, d);
+                    let below = |ui: &mut egui::Ui, d: &UserDetail| question = actions::section(ui, user_actions, &access, me, server, d).map(|(c, w)| (c, Change::User(w)));
                     ask = users::view(ui, users, twelve, below).map(|(seq, req)| Cmd::AdminUsers { epoch, seq, req });
                 } else if at == "teams" {
-                    ask = teams::view(ui, teams, twelve).map(|(seq, req)| Cmd::AdminTeams { epoch, seq, req });
+                    let below = |ui: &mut egui::Ui, d: &teams::Detail| {
+                        let t = team_target(d);
+                        space_out = spaces::section(ui, space_state, can_write, me, &t).map(|o| (t, o));
+                    };
+                    ask = teams::view(ui, teams, twelve, below).map(|(seq, req)| Cmd::AdminTeams { epoch, seq, req });
                 } else if at == "channels" {
-                    ask = channels::view(ui, channels, twelve).map(|(seq, req)| Cmd::AdminChannels { epoch, seq, req });
+                    let below = |ui: &mut egui::Ui, r: &channels::Row| {
+                        let t = channel_target(r);
+                        space_out = spaces::section(ui, space_state, can_write, me, &t).map(|o| (t, o));
+                    };
+                    ask = channels::view(ui, channels, twelve, below).map(|(seq, req)| Cmd::AdminChannels { epoch, seq, req });
                 } else if let "edition" | "site_stats" | "team_stats" = at {
                     let view = match at {
                         "edition" => stats::edition,
@@ -281,6 +368,23 @@ impl App {
         });
         if self.admin.users.shown().is_none() {
             self.admin.user_actions.forget();
+        }
+        let detail_open = match at {
+            "teams" => self.admin.teams.open.is_some(),
+            "channels" => self.admin.channels.open.is_some(),
+            _ => false,
+        };
+        if !detail_open {
+            self.admin.spaces.forget();
+        }
+        match space_out {
+            Some((_, spaces::Out::Members(seq, req))) if self.demo.is_none() => self.cmd(Cmd::AdminMembers { epoch, seq, req }),
+            Some((t, spaces::Out::Members(..))) => self.admin.spaces.demo(&t),
+            Some((t, spaces::Out::Ask(act))) => {
+                let (c, w) = spaces::ask(&self.server, &t, act);
+                question = Some((c, Change::Space(w)));
+            }
+            None => {}
         }
         if question.is_some() {
             self.admin.confirm = question;

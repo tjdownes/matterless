@@ -1,14 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 TJ Downes
 
-//! The Channels page of the Admin console (spec 060, FR-013): a read-only list of the server's channels (public, private, archived) with search,
-//! type and archived filters and paging, and a read-only detail view. Nothing here changes anything on the server.
+//! The Channels page of the Admin console (spec 060, FR-013): a list of the server's channels (public, private, archived) with search,
+//! type and archived filters and paging, and a detail view. This file only reads; the members and the confirmed changes are `spaces.rs`.
 //! Server data is hostile: every field is cleaned and capped, ids are checked, one page of rows is kept, and an answer to an old query is ignored.
 //! Private channel names are sensitive: the server sends them only to an account with the Channels read permission, and they are never logged.
 //! shortcut: one endpoint for every list (`POST /channels/search` pages, filters and names the team; `GET /channels` has no type filter and no
 //! team name) and no `GET /channels/{id}` (a search row is the whole channel); the member count is read only in the detail (one request per
-//! row is not cheap); no member list, which comes with the write bead.
+//! row is not cheap).
 const FORBIDDEN: &str = "You do not have permission to see channels. Ask a system administrator for the Channels read permission.";
+use super::spaces;
 use super::list::{self, Ask, Item, Line, PER_PAGE, Paged, Pager, cl, combo, dash, day, friendly, ms, page_of, reason, table, title, when};
 use crate::api::{Client, safe_id};
 use eframe::egui;
@@ -54,6 +55,8 @@ pub struct Row {
     pub header: String,
     pub created: i64,
     pub archived_at: i64,
+    /// What the server sent, to notice a change before writing.
+    pub stamp: Vec<String>,
 }
 
 pub enum Req {
@@ -77,7 +80,7 @@ pub fn row(v: &Value) -> Option<Row> {
         _ => "-",
     };
     let team = [&v["team_display_name"], &v["team_name"]].iter().map(|t| cl(t, 64)).find(|t| !t.is_empty()).unwrap_or_default();
-    Some(Row { id, display_name: cl(&v["display_name"], 64), name: cl(&v["name"], 64), team, kind, purpose: cl(&v["purpose"], 255), header: cl(&v["header"], 500), created: ms(&v["create_at"]), archived_at: ms(&v["delete_at"]) })
+    Some(Row { id, display_name: cl(&v["display_name"], 64), name: cl(&v["name"], 64), team, kind, purpose: cl(&v["purpose"], 255), header: cl(&v["header"], 500), created: ms(&v["create_at"]), archived_at: ms(&v["delete_at"]), stamp: spaces::stamp(v) })
 }
 
 /// The body of a list page or search: the server pages it when both `page` and `per_page` are sent (and then answers `{channels, total_count}`).
@@ -149,6 +152,24 @@ impl ChannelsState {
         }
     }
 
+    /// The channel whose details are on screen.
+    pub fn shown(&self) -> Option<&Row> {
+        self.open.as_ref()
+    }
+
+    /// After a change: the channel as just read, keeping the team's name (one channel is sent without it).
+    pub fn refreshed(&mut self, id: &str, fresh: Option<(Box<Row>, Result<i64, String>)>) {
+        let team = self.open.as_ref().map(|o| o.team.clone()).unwrap_or_default();
+        self.replace(id, fresh.map(|(row, n)| (Row { team, ..*row }, n)), "not read again: go back and open the channel");
+    }
+
+    /// Screenshot scene: the third fixture channel, open.
+    pub fn demo_open(&mut self) {
+        let Some(row) = self.rows.get(2).cloned() else { return };
+        let (seq, _) = self.ask_detail(row.clone());
+        self.found(seq, &row.id, Ok(3));
+    }
+
     /// Fixture rows for the screenshot harness (demo mode sends no requests).
     pub fn demo(&mut self) {
         let chans = [("Town Square", "town-square", "O", "Engineering", "Company-wide announcements", 0), ("Off-Topic", "off-topic", "O", "Engineering", "Water cooler chat", 0), ("Release planning", "release-planning", "P", "Engineering", "Dates and blockers", 0), ("Design reviews", "design-reviews", "P", "Design", "", 0), ("Hiring", "hiring", "P", "Leadership", "Open roles", 0), ("Old project", "old-project", "O", "Support", "Closed in 2025", 1_797_000_000_000i64)];
@@ -156,12 +177,12 @@ impl ChannelsState {
     }
 }
 
-/// The page. Returns the request to send, if one is due.
-pub fn view(ui: &mut egui::Ui, st: &mut ChannelsState, twelve: bool) -> Option<(u64, Req)> {
+/// The page. `below` draws what follows a channel's details (actions and members). Returns the request to send, if one is due.
+pub fn view(ui: &mut egui::Ui, st: &mut ChannelsState, twelve: bool, below: impl FnOnce(&mut egui::Ui, &Row)) -> Option<(u64, Req)> {
     let texts = list::Texts { title: "Channels", what: "channels", hint: "Search name or purpose" };
     list::intro(ui, &texts);
     if st.open.is_some() {
-        detail_view(ui, st, twelve);
+        detail_view(ui, st, twelve, below);
         return None;
     }
     let filters = |ui: &mut egui::Ui, q: &mut Query| {
@@ -187,7 +208,7 @@ fn channels_table(ui: &mut egui::Ui, rows: &[Row]) -> Option<usize> {
     table(ui, "admin_channels_rows", &["Channel", "Web name", "Team", "Type", "Status", "Purpose"], &COLS, rows, line)
 }
 
-fn detail_view(ui: &mut egui::Ui, st: &mut ChannelsState, twelve: bool) {
+fn detail_view(ui: &mut egui::Ui, st: &mut ChannelsState, twelve: bool, below: impl FnOnce(&mut egui::Ui, &Row)) {
     if list::back(ui, st, "channels") {
         return;
     }
@@ -200,6 +221,7 @@ fn detail_view(ui: &mut egui::Ui, st: &mut ChannelsState, twelve: bool) {
     };
     let lines = [("Name", dash(&r.display_name).to_string()), ("Web name", dash(&r.name).to_string()), ("Team", dash(&r.team).to_string()), ("Type", r.kind.to_string()), ("Purpose", dash(&r.purpose).to_string()), ("Header", dash(&r.header).to_string()), ("Members", count), ("Created", day(r.created))];
     list::sheet(ui, "admin_channel_detail", title(&r.display_name, &r.name), gone, lines);
+    below(ui, r);
 }
 
 #[cfg(test)]
@@ -302,7 +324,7 @@ mod tests {
         let mut s = ChannelsState::default();
         let run = |s: &mut ChannelsState| {
             let mut asked = None;
-            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| asked = view(ui, s, false).map(|(n, _)| n));
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| asked = view(ui, s, false, |_, _| {}).map(|(n, _)| n));
             out.textures_delta.clear();
             asked
         };
