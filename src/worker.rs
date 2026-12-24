@@ -1081,6 +1081,8 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
                         (id, n)
                     });
                     out.send(Evt::Names(names.collect()));
+                    // shortcut: read once, with the name; live `user_updated` events keep it right, one missed while offline stays until restart
+                    out.send(Evt::CustomStatuses(found.into_iter().filter_map(|u| Some((u.id, u.custom_status?))).collect()));
                 }
                 // A 4xx (e.g. one malformed id) fails the same way forever: give up on these ids. Anything else may be a blip: retry later.
                 Err(e) if is_client_error(e.as_ref()) => out.send(Evt::Names(ids.into_iter().map(|id| (id, "(unknown)".to_string())).collect())),

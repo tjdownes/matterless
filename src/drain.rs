@@ -99,6 +99,7 @@ impl App {
                 Evt::SuggestedPeople(prefix, users) => self.on_suggested_people(prefix, users),
                 Evt::SearchResults { team, terms, all, page, result } => self.on_search_results(team, terms, all, page, result),
                 Evt::Names(ns) => self.names.extend(ns),
+                Evt::CustomStatuses(l) => l.into_iter().for_each(|(id, c)| self.cstat.note(&id, Some(c))),
                 Evt::Err(e) => self.on_err(e),
                 other => self.on_window_event(other),
             }

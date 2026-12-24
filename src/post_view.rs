@@ -84,6 +84,9 @@ pub(crate) struct PostView<'a> {
     pub(crate) reveal: Option<(&'a str, &'a str)>,
     /// The server's custom emoji (reaction chips).
     pub(crate) custom: &'a custom_emoji::State,
+    /// Other people's custom statuses, and mine: an emoji beside the name in message headers.
+    pub(crate) status: &'a crate::custom_status::State,
+    pub(crate) my_status: Option<&'a crate::custom_status::CustomStatus>,
     /// YouTube cards may play in place (the main list only), and the card that does, if any (spec 042).
     pub(crate) inline_ok: bool,
     pub(crate) inline: Option<&'a youtube::Slot>,
@@ -655,6 +658,14 @@ pub(crate) fn draw_post(ui: &mut egui::Ui, p: &Post, grouped: bool, v: &PostView
                     if (who.clicked() || pic_click.clicked()) && !v.modal_open {
                         who_clicked = Some(p.user_id.clone());
                     }
+                    // an override name is not that account's voice: no status beside it
+                    let status = if p.user_id == v.me { v.my_status } else { v.status.of(&p.user_id) }.filter(|_| as_name.is_none());
+                    if let Some(s) = status {
+                        let glyph = crate::custom_status::glyph(&s.emoji);
+                        if !glyph.is_empty() {
+                            ui.label(RichText::new(glyph).size(13.0)).on_hover_text(crate::custom_status::line(s));
+                        }
+                    }
                     time_label(ui, t, v.twelve, 12.0, None);
                 });
                 body(ui);
@@ -1000,7 +1011,7 @@ mod tests {
             let (known, guard): (markdown::Known, std::cell::RefCell<HashMap<String, String>>) = Default::default();
             let (video_len, flags, recent, custom) = (Default::default(), Default::default(), Vec::new(), custom_emoji::State::default());
             let caps = crate::priority::Caps { override_name: true, override_icon: true, ..Default::default() };
-            let view = PostView { twelve: true, always_time: false, names: &names, me: "me", md: &md, prepared: &prepared, known: &known, known_gen: 0, guard: &guard, avatars: &avatars, want_avatars: &want_avatars, files: &files, want_files: &want_files, now: 0.0, video_len: &video_len, video_ok: false, seen_files: &seen, previews: &previews, editing: &editing, flags: &flags, recent: &recent, modal_open: false, rights: &Default::default(), permalink: None, reveal: None, custom: &custom, inline_ok: false, inline: None, lean: false, burn: &Default::default(), caps: &caps };
+            let view = PostView { twelve: true, always_time: false, names: &names, me: "me", md: &md, prepared: &prepared, known: &known, known_gen: 0, guard: &guard, avatars: &avatars, want_avatars: &want_avatars, files: &files, want_files: &want_files, now: 0.0, video_len: &video_len, video_ok: false, seen_files: &seen, previews: &previews, editing: &editing, flags: &flags, recent: &recent, modal_open: false, rights: &Default::default(), permalink: None, reveal: None, custom: &custom, status: &Default::default(), my_status: None, inline_ok: false, inline: None, lean: false, burn: &Default::default(), caps: &caps };
             let ctx = egui::Context::default();
             theme(&ctx);
             let tall = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(900.0, 4000.0))), ..Default::default() };
@@ -1032,7 +1043,7 @@ mod tests {
         let flags: HashSet<String> = Default::default();
         let recent = vec!["+1".to_string(), "grinning".to_string(), "white_check_mark".to_string()];
         let custom = custom_emoji::State::default();
-        let view = PostView { twelve: true, always_time, names: &names, me: "me", md: &md, prepared: &prepared, known: &known, known_gen: 0, guard: &guard, avatars: &avatars, want_avatars: &want_avatars, files: &files, want_files: &want_files, now: 0.0, video_len: &video_len, video_ok: false, seen_files: &seen, previews: &previews, editing: &editing, flags: &flags, recent: &recent, modal_open: false, rights: &Default::default(), permalink: None, reveal: None, custom: &custom, inline_ok: false, inline: None, lean: false, burn: &Default::default(), caps: &Default::default() };
+        let view = PostView { twelve: true, always_time, names: &names, me: "me", md: &md, prepared: &prepared, known: &known, known_gen: 0, guard: &guard, avatars: &avatars, want_avatars: &want_avatars, files: &files, want_files: &want_files, now: 0.0, video_len: &video_len, video_ok: false, seen_files: &seen, previews: &previews, editing: &editing, flags: &flags, recent: &recent, modal_open: false, rights: &Default::default(), permalink: None, reveal: None, custom: &custom, status: &Default::default(), my_status: None, inline_ok: false, inline: None, lean: false, burn: &Default::default(), caps: &Default::default() };
 
         let ctx = egui::Context::default();
         theme(&ctx);

@@ -404,6 +404,8 @@ pub(crate) enum Evt {
     /// A post from the live connection, with its channel type.
     PostedLive(Post, String),
     Names(Vec<(String, String)>),
+    /// The custom statuses that came with a name lookup (only people who have one).
+    CustomStatuses(Vec<(String, crate::custom_status::CustomStatus)>),
     Err(String),
 }
 

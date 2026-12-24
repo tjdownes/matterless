@@ -4,6 +4,7 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+- **Custom status in the sidebar and messages (bead mtl-w2e)**: the status emoji shows after a person's name in message headers and on direct message rows; hover for the text. Custom emoji pictures are not drawn yet.
 - **Channel members beyond 200 (bead mtl-vwq)**: **Load more members** in the Details window lists the next 200 (up to 5000); guests are now marked.
 - **Reorder teams (bead mtl-vvrt)**: drag a team on the rail, or right-click it for **Move up** / **Move down**. The order is saved to the server (`teams_order`), so other devices see it.
 - **Admin console: team and channel actions (spec 060, beads mtl-b37.6, mtl-b37.7)**: on a team or channel you can now archive or restore, change its access (open or invite-only, public or private), set a team's allowed email domains, and list, add (by username) and remove members and give or take the admin role. Each change asks first, naming the server and the target (typed confirmation to archive or to make a channel public); nothing is sent if the target changed since you opened it; nothing is deleted permanently. New demo scenes `adminteam` and `adminchannel`. Routes and permissions checked against the server source; unit tests; not run against a real server.
