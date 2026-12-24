@@ -514,6 +514,11 @@ pub fn is_client_error(e: &(dyn Error + 'static)) -> bool {
     matches!(e.downcast_ref::<ureq::Error>(), Some(ureq::Error::StatusCode(s)) if (400..500).contains(s) && !matches!(s, 401 | 403 | 408 | 429))
 }
 
+/// A change that was answered by nothing readable, or by a failing server or gateway: it may have been carried out all the same.
+pub fn may_have_happened(e: &(dyn Error + 'static)) -> bool {
+    e.is::<ureq::Error>() || ["500", "502", "503", "504"].iter().any(|s| e.to_string().starts_with(s))
+}
+
 /// Longest wait a server's `Retry-After` can ask of us.
 const RETRY_AFTER_MAX: u64 = 60;
 

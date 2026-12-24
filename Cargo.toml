@@ -72,7 +72,8 @@ wry = { version = "0.58.2", default-features = false, features = ["os-webview"] 
 
 # egui_commonmark_backend 0.27.0 with two changes: its code-block copy button draws a drawn icon (the stock one uses a glyph no bundled font
 # has), and images carry their alt text (server emoji in messages are images).
-# MIT OR Apache-2.0, licenses kept in the folder. Drop this when upstream draws the button itself.
+# MIT OR Apache-2.0, licenses kept in the folder. Drop this when upstream draws the button itself AND puts the alt text on images
+# (`Image::end` in src/misc.rs); dropping it earlier silently loses the screen-reader name of emoji in messages.
 [patch.crates-io]
 egui_commonmark_backend = { path = "vendor/egui_commonmark_backend" }
 

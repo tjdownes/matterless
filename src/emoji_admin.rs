@@ -21,8 +21,8 @@ pub struct Manage {
     name: String,
     /// The picture chosen for the next upload.
     pub file: Option<PathBuf>,
-    /// An upload or delete is on its way.
-    busy: bool,
+    /// The search hits, kept while the query and the list (its version) are the same.
+    hits: Option<(String, u64, Vec<Emoji>)>,
     /// The last outcome, and whether it was a failure.
     note: Option<(String, bool)>,
     /// The open delete question, and the id it is about.
@@ -96,37 +96,51 @@ impl App {
         }
     }
 
-    pub(crate) fn on_emoji_added(&mut self, r: Result<serde_json::Value, String>) {
-        let r = r.and_then(|v| parse_one(&v).ok_or_else(|| "The server's answer could not be read; reopen the app to see the list.".to_string()));
+    pub(crate) fn on_emoji_added(&mut self, r: Result<serde_json::Value, (String, bool)>) {
+        let r = r.and_then(|v| parse_one(&v).ok_or_else(|| ("the server's answer could not be read".to_string(), true)));
         match r {
             Ok(e) => {
                 let note = format!("Added :{}:", e.name);
+                let name = e.name.clone();
                 self.custom.add(e);
                 self.prepared.borrow_mut().clear();
-                if let Some(m) = &mut self.emoji_mgr {
+                // only the form that was sent is emptied: a window reopened meanwhile may hold the next one
+                if let Some(m) = &mut self.emoji_mgr
+                    && wanted_name(&m.name) == name
+                {
                     (m.name, m.file) = Default::default();
                 }
                 self.emoji_done(note, false);
             }
-            Err(e) => self.emoji_done(format!("Could not add the emoji: {}", clean_to(&e, 200)), true),
+            Err((e, true)) => self.emoji_unsure("added", &e),
+            Err((e, false)) => self.emoji_done(format!("Could not add the emoji: {}", clean_to(&e, 200)), true),
         }
     }
 
-    pub(crate) fn on_emoji_deleted(&mut self, id: String, r: Result<(), String>) {
+    pub(crate) fn on_emoji_deleted(&mut self, id: String, r: Result<(), (String, bool)>) {
         match r {
             Ok(()) => {
                 self.custom.remove(&id);
                 self.prepared.borrow_mut().clear();
                 self.emoji_done("Emoji deleted.".into(), false);
             }
-            Err(e) => self.emoji_done(format!("Could not delete the emoji: {}", clean_to(&e, 200)), true),
+            Err((e, true)) => self.emoji_unsure("deleted", &e),
+            Err((e, false)) => self.emoji_done(format!("Could not delete the emoji: {}", clean_to(&e, 200)), true),
         }
+    }
+
+    /// No clear answer: say so, and read the list again to show what is true.
+    fn emoji_unsure(&mut self, done: &str, why: &str) {
+        self.emoji_done(format!("No clear answer from the server ({}): the emoji may have been {done}. Check the list before trying again.", clean_to(why, 200)), true);
+        self.custom.started();
+        self.cmd(Cmd::CustomEmoji);
     }
 
     /// The outcome goes into the window, or to the status line when it was closed meanwhile.
     fn emoji_done(&mut self, note: String, failed: bool) {
+        self.emoji_busy = false;
         match &mut self.emoji_mgr {
-            Some(m) => (m.busy, m.note) = (false, Some((note, failed))),
+            Some(m) => m.note = Some((note, failed)),
             None if failed => self.status = note,
             None => self.notice(note),
         }
@@ -137,7 +151,7 @@ impl App {
         if self.demo.is_some() {
             m.note = Some(("Demo mode: nothing was sent.".into(), true));
         } else {
-            m.busy = true;
+            self.emoji_busy = true;
             m.note = None;
             self.cmd(cmd);
         }
@@ -152,17 +166,27 @@ impl App {
         let add = may_add(access);
         let wanted = wanted_name(&m.name);
         let error = if wanted.is_empty() { None } else { name_error(&wanted, self.custom.id(&wanted).is_some()) };
-        let found: Vec<&Emoji> = if m.query.trim().trim_matches(':').is_empty() { self.custom.all().iter().collect() } else { self.custom.search(&m.query, usize::MAX) };
+        let busy = self.emoji_busy;
+        let found: &[Emoji] = if m.query.trim().trim_matches(':').is_empty() {
+            self.custom.all()
+        } else {
+            let version = self.custom.version();
+            if m.hits.as_ref().is_none_or(|(q, v, _)| *q != m.query || *v != version) {
+                m.hits = Some((m.query.clone(), version, self.custom.search(&m.query, usize::MAX).into_iter().cloned().collect()));
+            }
+            m.hits.as_ref().map_or(&[], |(_, _, hits)| hits)
+        };
         let (mut choose, mut upload, mut ask_delete, mut unknown) = (false, false, None, Vec::new());
+        let mut query = m.query.clone();
         let resp = crate::dialog::Dialog::new("custom_emoji", "Custom emoji").width(440.0).height((screen.y * 0.7).clamp(280.0, 560.0)).keep_on_backdrop().show(ui, |ui, dlg| {
             dlg.body(ui, |ui, _| {
                 if add {
                     crate::kit::Field::new("Name of a new emoji", &mut m.name).hint("party_parrot").max(66).error(error.unwrap_or("")).help("PNG, GIF or JPEG, up to 511 KB and 1028 x 1028 pixels.").show(ui);
                     ui.add_space(6.0);
                     ui.horizontal(|ui| {
-                        choose = crate::kit::secondary(ui, "Choose a picture…", !m.busy);
+                        choose = crate::kit::secondary(ui, "Choose a picture…", !busy);
                         ui.add_space(8.0);
-                        upload = crate::kit::primary(ui, "Add emoji", !m.busy && m.file.is_some() && !wanted.is_empty() && error.is_none());
+                        upload = crate::kit::primary(ui, "Add emoji", !busy && m.file.is_some() && !wanted.is_empty() && error.is_none());
                         ui.add_space(8.0);
                         if let Some(f) = &m.file {
                             ui.add(egui::Label::new(crate::kit::caption(&clean_name(&upload_name(f)))).truncate());
@@ -176,7 +200,7 @@ impl App {
                     ui.add(egui::Label::new(RichText::new(note).size(12.0).color(if *failed { pal().error } else { pal().muted })).wrap());
                 }
                 ui.add_space(8.0);
-                crate::kit::search_field(ui, ui.make_persistent_id("emoji-manage-q"), &mut m.query, "Search custom emoji", 64);
+                crate::kit::search_field(ui, ui.make_persistent_id("emoji-manage-q"), &mut query, "Search custom emoji", 64);
                 ui.add_space(6.0);
                 if found.is_empty() {
                     let why = match self.custom.error() {
@@ -210,8 +234,8 @@ impl App {
                             };
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                 if may_delete(access, &me, &e.creator_id) {
-                                    let r = ui.add_enabled(!m.busy, egui::Button::new(RichText::new("Delete").size(12.0).color(pal().error)));
-                                    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, !m.busy, format!("Delete :{}:", e.name)));
+                                    let r = ui.add_enabled(!busy, egui::Button::new(RichText::new("Delete").size(12.0).color(pal().error)));
+                                    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, !busy, format!("Delete :{}:", e.name)));
                                     if r.clicked() {
                                         ask_delete = Some((e.id.clone(), e.name.clone()));
                                     }
@@ -225,6 +249,7 @@ impl App {
                 });
             });
         });
+        m.query = query;
         for id in unknown {
             self.lookup(&id);
         }
@@ -305,6 +330,13 @@ mod tests {
             a.on_emoji_added(Ok(json!({"id": "e2", "name": "wave2", "creator_id": "u1"})));
             a.on_emoji_deleted("e1".into(), Ok(()));
             assert!(a.custom.id("wave2") == Some("e2") && a.custom.id("party").is_none());
+            // a lost reply says so, and a late success leaves a newer form alone
+            a.emoji_busy = true;
+            a.emoji_mgr.as_mut().unwrap().name = "next".into();
+            a.on_emoji_added(Ok(json!({"id": "e3", "name": "late", "creator_id": "u1"})));
+            assert!(!a.emoji_busy && a.emoji_mgr.as_ref().unwrap().name == "next");
+            a.on_emoji_deleted("e2".into(), Err(("timeout".into(), true)));
+            assert!(a.emoji_mgr.as_ref().unwrap().note.as_ref().unwrap().0.contains("may have been deleted"));
         }
     }
 

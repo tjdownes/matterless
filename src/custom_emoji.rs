@@ -96,6 +96,8 @@ enum Pic {
 #[derive(Default)]
 pub struct State {
     loading: bool,
+    /// Changes with the list, for whoever keeps something derived from it.
+    version: u64,
     /// None until the first answer; the error is the server's reason, shown only in the picker.
     list: Option<Result<Vec<Emoji>, String>>,
     id_of: HashMap<String, String>,
@@ -132,6 +134,10 @@ impl State {
 
     pub fn set_list(&mut self, r: Result<Vec<Emoji>, String>) {
         self.loading = false;
+        if r.is_err() && matches!(self.list, Some(Ok(_))) {
+            return; // a failed re-read keeps what we have
+        }
+        self.version += 1;
         self.id_of.clear();
         if let Ok(l) = &r {
             self.id_of = l.iter().map(|e| (e.name.clone(), e.id.clone())).collect();
@@ -146,6 +152,7 @@ impl State {
             let at = l.partition_point(|x| x.name < e.name);
             self.id_of.insert(e.name.clone(), e.id.clone());
             l.insert(at, e);
+            self.version += 1;
         }
     }
 
@@ -153,10 +160,15 @@ impl State {
     pub fn remove(&mut self, id: &str) {
         if let Some(Ok(l)) = &mut self.list {
             l.retain(|x| x.id != id);
+            self.version += 1;
             self.id_of.retain(|_, v| v != id);
             self.pics.remove(id);
             self.drawn.remove(id);
         }
+    }
+
+    pub fn version(&self) -> u64 {
+        self.version
     }
 
     pub fn error(&self) -> Option<&str> {
@@ -361,6 +373,8 @@ mod tests {
         assert!(!s.retry());
         s.set_list(Ok(vec![]));
         assert!(!s.retry() && s.error().is_none());
+        s.set_list(Err("timeout".into()));
+        assert!(s.error().is_none(), "a failed re-read keeps the list");
     }
 
     #[test]

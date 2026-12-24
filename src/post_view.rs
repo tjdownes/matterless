@@ -157,9 +157,15 @@ pub(crate) fn markdown_body(ui: &mut egui::Ui, key: &str, text: &str, v: &PostVi
         egui_commonmark::CommonMarkViewer::new().show(ui, &mut v.md.borrow_mut(), &p.out);
     } else {
         // a server emoji is its picture once loaded (asked for here), until then `:name:`
-        let visible = ui.is_rect_visible(egui::Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), 400.0)));
-        let shown = markdown::pictured(&p.out, &p.spots, |n| v.custom.texture_at(n, v.now, visible).map(custom_emoji::uri));
+        let (top, width) = (ui.cursor().min, ui.available_width());
+        let shown = markdown::pictured(&p.out, &p.spots, |n| v.custom.texture_at(n, v.now, false).map(custom_emoji::uri));
         egui_commonmark::CommonMarkViewer::new().show(ui, &mut v.md.borrow_mut(), &shown);
+        // only now is the height known: a message with any part in view animates
+        if ui.is_rect_visible(egui::Rect::from_min_max(top, egui::pos2(top.x + width, ui.min_rect().bottom()))) {
+            for (_, n) in &p.spots {
+                v.custom.texture_at(n, v.now, true);
+            }
+        }
     }
 }
 

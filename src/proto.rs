@@ -382,9 +382,9 @@ pub(crate) enum Evt {
     /// My own profile save ended (the updated user or the server's reason).
     MyProfile(Result<Me, String>),
     PictureSet(Result<(), String>),
-    /// The new emoji as the server answered it, or why not.
-    EmojiAdded(Result<serde_json::Value, String>),
-    EmojiDeleted(String, Result<(), String>),
+    /// The new emoji as the server answered it, or why not (and whether it may have been added all the same).
+    EmojiAdded(Result<serde_json::Value, (String, bool)>),
+    EmojiDeleted(String, Result<(), (String, bool)>),
     CommandList(String, Vec<commands::Command>),
     /// A page of followed threads for the request with this number (or the server's reason).
     ThreadsList { team: String, seq: u64, before: String, result: Result<threads::Page, String> },

@@ -630,6 +630,8 @@ struct App {
     custom: custom_emoji::State,
     /// The "Custom emoji" window, while open.
     emoji_mgr: Option<emoji_admin::Manage>,
+    /// An emoji upload or delete is on its way (kept here: closing the window does not end it).
+    emoji_busy: bool,
     /// Slash commands of this team and the answer of the last one (spec 033).
     cmdst: commands::State,
     /// Preview instead of editor in the channel box and the thread box, and the ids of their text boxes (the emoji picker and the
@@ -1028,6 +1030,7 @@ impl App {
             comp_rect: None,
             custom: Default::default(),
             emoji_mgr: None,
+            emoji_busy: false,
             cmdst: Default::default(),
             preview: [false; 2],
             box_ids: [None; 2],
@@ -1210,7 +1213,7 @@ impl App {
         self.recent_loaded = false;
         self.recent_dirty = false;
         self.custom = Default::default(); // drops the textures
-        self.emoji_mgr = None;
+        (self.emoji_mgr, self.emoji_busy) = (None, false);
         for id in self.box_ids.into_iter().flatten() {
             self.ctx.data_mut(|d| d.remove::<(u64, String)>(id.with("prepared"))); // the cached preview of a draft
             self.ctx.data_mut(|d| d.remove::<egui::text_edit::TextEditState>(id)); // undo history must not outlive the sign-in

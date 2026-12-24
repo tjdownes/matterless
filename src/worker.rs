@@ -856,15 +856,18 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
             bg(c, out, fail!(; |e| Evt::MyProfile(Err(e))), move |c, out| out.send(Evt::MyProfile(c.patch_me(body).map_err(|e| e.to_string()))));
         }
         Cmd::EmojiAdd { me, name, path } => {
-            bg(c, out, fail!(; |e| Evt::EmojiAdded(Err(e))), move |c, out| {
-                let done = crate::emoji_admin::read_image(&path).and_then(|(bytes, ext)| c.create_emoji(&me, &name, ext, &bytes).map_err(|e| e.to_string()));
+            bg(c, out, fail!(; |e| Evt::EmojiAdded(Err((e, false)))), move |c, out| {
+                let done = crate::emoji_admin::read_image(&path).map_err(|e| (e, false)).and_then(|(bytes, ext)| c.create_emoji(&me, &name, ext, &bytes).map_err(|e| (e.to_string(), crate::api::may_have_happened(e.as_ref()))));
                 out.send(Evt::EmojiAdded(done));
             });
         }
         Cmd::EmojiDelete(id) => {
             let failed = id.clone();
-            bg(c, out, fail!(; |e| Evt::EmojiDeleted(failed.clone(), Err(e))), move |c, out| {
-                let done = c.delete_emoji(&id).map_err(|e| e.to_string());
+            bg(c, out, fail!(; |e| Evt::EmojiDeleted(failed.clone(), Err((e, false)))), move |c, out| {
+                let done = match c.delete_emoji(&id) {
+                    Err(e) if e.to_string().starts_with("404") => Ok(()), // someone else deleted it: the row goes
+                    r => r.map_err(|e| (e.to_string(), crate::api::may_have_happened(e.as_ref()))),
+                };
                 out.send(Evt::EmojiDeleted(id, done));
             });
         }
