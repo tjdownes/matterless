@@ -64,6 +64,11 @@ pub enum Ans {
     Unsure(String),
 }
 
+/// A failure in words, keeping the server's reason for a refusal (bot creation switched off, for example).
+pub fn refusal(e: &str) -> String {
+    if e.starts_with("403") { format!("{FORBIDDEN} ({})", cl(&json!(e), 200)) } else { friendly(e, FORBIDDEN) }
+}
+
 fn object(values: &[(&'static str, String)]) -> Value {
     Value::Object(values.iter().map(|(k, v)| (k.to_string(), json!(v.trim()))).collect())
 }
@@ -72,7 +77,7 @@ fn object(values: &[(&'static str, String)]) -> Value {
 fn request(w: &Write) -> Result<(&'static str, String, Option<Value>), String> {
     let id = |i: &str| safe_id(i).map(str::to_string).map_err(|e| e.to_string());
     Ok(match w {
-        Write::CreateUser { email, username, first, last, password } => ("POST", "/users".into(), Some(json!({"email": email.trim(), "username": username.trim(), "first_name": first.trim(), "last_name": last.trim(), "password": password.0}))),
+        Write::CreateUser { email, username, first, last, password } => ("POST", "/users".into(), Some(json!({"email": email.trim(), "username": username.trim(), "first_name": first.trim(), "last_name": last.trim(), "password": password.0, "email_verified": true}))),
         Write::RevokeEveryone => ("POST", "/users/sessions/revoke/all".into(), None),
         Write::CreateBot(values) => ("POST", "/bots".into(), Some(object(values))),
         Write::PatchBot { id: i, values, .. } => ("PUT", format!("/bots/{}", id(i)?), Some(object(values))),
@@ -83,7 +88,7 @@ fn request(w: &Write) -> Result<(&'static str, String, Option<Value>), String> {
 
 fn read(c: &Client, id: &str) -> Result<Box<Bot>, String> {
     let id = safe_id(id).map_err(|e| e.to_string())?;
-    let v = c.get_value(&format!("/bots/{id}?include_deleted=true")).map_err(|e| friendly(&e.to_string(), FORBIDDEN))?;
+    let v = c.get_value(&format!("/bots/{id}?include_deleted=true")).map_err(|e| refusal(&e.to_string()))?;
     bot(&v).map(Box::new).ok_or_else(|| "the server sent a bot without a valid id".to_string())
 }
 
@@ -132,7 +137,7 @@ fn list_ans(v: &Value) -> Ans {
 /// Runs on a worker thread.
 pub fn fetch(c: &Client, req: Req) -> Result<Ans, String> {
     match req {
-        Req::List(q) => Ok(list_ans(&c.get_value(&list_path(&q)).map_err(|e| friendly(&e.to_string(), FORBIDDEN))?)),
+        Req::List(q) => Ok(list_ans(&c.get_value(&list_path(&q)).map_err(|e| refusal(&e.to_string()))?)),
         Req::Detail(id) => read(c, &id).map(Ans::Detail),
         Req::Write(w) => write(c, *w),
     }
@@ -160,7 +165,7 @@ mod tests {
     #[test]
     fn the_requests_match_the_server() {
         let user = Write::CreateUser { email: " a@b.c ".into(), username: "al".into(), first: "A".into(), last: String::new(), password: Secret("pw".into()) };
-        assert_eq!(line(user), r#"POST /users {"email":"a@b.c","first_name":"A","last_name":"","password":"pw","username":"al"}"#);
+        assert_eq!(line(user), r#"POST /users {"email":"a@b.c","email_verified":true,"first_name":"A","last_name":"","password":"pw","username":"al"}"#);
         assert_eq!(line(Write::RevokeEveryone), "POST /users/sessions/revoke/all null");
         assert_eq!(line(Write::CreateBot(vec![("username", "bb".into())])), r#"POST /bots {"username":"bb"}"#);
         assert_eq!(line(Write::PatchBot { id: "b1".into(), stamp: 1, values: vec![("description", "d".into())] }), r#"PUT /bots/b1 {"description":"d"}"#);
@@ -168,6 +173,12 @@ mod tests {
         assert_eq!(line(Write::SetBot { id: "b1".into(), stamp: 1, on: true }), "POST /bots/b1/enable null");
         assert_eq!(line(Write::NewToken { id: "b1".into(), description: "ci".into() }), r#"POST /users/b1/tokens {"description":"ci"}"#);
         assert!(request(&Write::SetBot { id: "../x".into(), stamp: 1, on: true }).is_err());
+    }
+
+    #[test]
+    fn a_refusal_keeps_the_servers_reason() {
+        let m = refusal("403 Forbidden: Bot creation has been disabled.");
+        assert!(m.contains(FORBIDDEN) && m.contains("Bot creation has been disabled"), "{m}");
     }
 
     #[test]

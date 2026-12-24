@@ -299,7 +299,7 @@ impl App {
     }
 
     /// The confirmation button was pressed: the only place a change leaves from.
-    fn send_admin_write(&mut self, w: Write) {
+    fn send_admin_write(&mut self, mut w: Write) {
         let a = &self.admin;
         let may = a.access.as_ref().zip(a.users.shown()).is_some_and(|(access, d)| actions::still_allowed(&a.user_actions, access, self.my_id(), d, &w));
         if !may {
@@ -307,7 +307,8 @@ impl App {
             self.admin.user_actions.wrote(w.id, Err(why.into()));
             return;
         }
-        self.admin.user_actions.busy = true;
+        w.want = actions::want(&self.admin.access.clone().unwrap_or_default(), self.my_id());
+        self.admin.user_actions.sending(&w);
         if self.demo.is_some() {
             self.admin.user_actions.wrote(w.id, Err("Demo mode: nothing was sent.".into()));
             return;
@@ -338,7 +339,12 @@ impl App {
                     accounts_ui::add_user(ui, accounts, server);
                 } else if at == "users" {
                     let below = |ui: &mut egui::Ui, d: &UserDetail| question = actions::section(ui, user_actions, &access, me, server, d);
-                    ask = users::view(ui, users, twelve, below).map(|(seq, req)| Cmd::AdminUsers { epoch, seq, req });
+                    ask = users::view(ui, users, twelve, below).map(|(seq, mut req)| {
+                        if let UsersReq::Detail(_, want) = &mut req {
+                            *want = actions::want(&access, me);
+                        }
+                        Cmd::AdminUsers { epoch, seq, req }
+                    });
                     if users.open.is_none() {
                         accounts_ui::users_tools(ui, accounts, server, access.is_admin());
                     }

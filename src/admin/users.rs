@@ -6,6 +6,7 @@
 //! Server data is hostile: every field is cleaned and capped, ids are checked, one page of rows is kept (the page you leave is dropped), and an
 //! answer to an old query is ignored. Emails and names are shown because the page is for them, and never logged.
 use super::list::{self, Ask, Item, Line, PER_PAGE, Paged, Pager, cl, combo, dash, day, friendly, ms, reason, table, when, yes_no};
+use super::actions::Want;
 use super::{actions, hooks, perms};
 use crate::security::{self, Sess};
 use crate::api::{Client, safe_id};
@@ -80,7 +81,7 @@ pub struct Detail {
 
 pub enum Req {
     List(Query),
-    Detail(String),
+    Detail(String, Want),
 }
 
 pub enum Ans {
@@ -179,24 +180,35 @@ pub fn fetch(c: &Client, req: Req) -> Result<Ans, String> {
             let cut = v.as_array().is_some_and(|a| a.len() >= SEARCH_MAX);
             Ok(Ans::List { rows: rows_of(&v, &q, SEARCH_MAX), more: false, cut })
         }
-        Req::Detail(id) => read(c, &id).map(|d| Ans::Detail(Box::new(d))),
+        Req::Detail(id, want) => read(c, &id, &want).map(|d| Ans::Detail(Box::new(d))),
     }
 }
 
 /// One user with their teams.
-pub fn read(c: &Client, id: &str) -> Result<Detail, String> {
+pub fn read(c: &Client, id: &str, want: &Want) -> Result<Detail, String> {
     let err = |e: Box<dyn std::error::Error>| friendly(&e.to_string(), FORBIDDEN);
     let id = safe_id(id).map_err(|e| e.to_string())?;
     let v = c.get_value(&format!("/users/{id}")).map_err(err)?;
     let teams = c.get_value(&format!("/users/{id}/teams")).map_err(|e| reason(&e.to_string())); // best effort
     let mut d = detail(&v, teams.as_ref().map_err(Clone::clone)).ok_or_else(|| "the server sent a user without a valid id".to_string())?;
-    // the rest is best effort: a refusal hides that part only
-    if let Ok(m) = c.get_value(&format!("/users/{id}/teams/members")) {
+    // the rest is best effort (a refusal hides that part only) and is not asked for unless an action would use it
+    let [roles, teams, sessions] = extras(want, id, d.bot);
+    if roles && let Ok(m) = c.get_value(&format!("/users/{id}/teams/members")) {
         team_roles(&mut d, &m);
     }
-    d.all_teams = c.get_value("/teams?page=0&per_page=200").map(|v| hooks::teams_of(&v)).unwrap_or_default();
-    d.sessions = c.get_value(&format!("/users/{id}/sessions")).map(|v| security::sessions(&v)).map_err(|e| reason(&e.to_string()));
+    if teams {
+        d.all_teams = c.get_value("/teams?page=0&per_page=200").map(|v| hooks::teams_of(&v)).unwrap_or_default();
+    }
+    if sessions {
+        d.sessions = c.get_value(&format!("/users/{id}/sessions")).map(|v| security::sessions(&v)).map_err(|e| reason(&e.to_string()));
+    }
     Ok(d)
+}
+
+/// Which of (team roles, all teams, sessions) to read: nothing about myself, no sessions of a bot (it gets team actions only).
+fn extras(want: &Want, id: &str, bot: bool) -> [bool; 3] {
+    let other = want.me != id;
+    [other && want.team_roles, other && want.all_teams, other && !bot && want.sessions]
 }
 
 /// Marks each team with whether the user administers it, from `GET /users/{id}/teams/members`.
@@ -224,7 +236,7 @@ impl Item for Row {
 pub type UsersState = Pager<Query, Row, Detail>;
 
 fn request((seq, ask): (u64, Ask<Query>)) -> (u64, Req) {
-    (seq, match ask { Ask::List(q) => Req::List(q), Ask::Detail(id) => Req::Detail(id) })
+    (seq, match ask { Ask::List(q) => Req::List(q), Ask::Detail(id) => Req::Detail(id, Want::default()) })
 }
 
 impl UsersState {
@@ -413,6 +425,15 @@ mod tests {
         assert_eq!(d.teams, Ok(vec![Team { id: "o".into(), name: "Ops".into(), admin: None }]));
         team_roles(&mut d, &json!([{"team_id": "o", "scheme_admin": true}]));
         assert_eq!(d.teams.unwrap()[0].admin, Some(true));
+    }
+
+    #[test]
+    fn extras_are_skipped_for_myself_and_bot_sessions() {
+        let w = Want { me: "me".into(), team_roles: true, all_teams: true, sessions: true };
+        assert_eq!(extras(&w, "u1", false), [true; 3]);
+        assert_eq!(extras(&w, "me", false), [false; 3]);
+        assert_eq!(extras(&w, "b1", true), [true, true, false]);
+        assert_eq!(extras(&Want::default(), "u1", false), [false; 3]);
     }
 
     #[test]

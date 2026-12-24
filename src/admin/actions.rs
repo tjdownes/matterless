@@ -7,6 +7,7 @@
 //! the worker reads the user again right before writing: if they changed since they were shown, nothing is sent.
 //! Endpoints and permissions were read in the server source (`channels/api4/user.go`, `authorization.go`).
 use super::confirm::Confirm;
+use super::hooks::no_answer;
 use super::list::{self, cl};
 use super::perms::Access;
 use super::users::{self, Detail, Team};
@@ -69,11 +70,29 @@ pub enum Act {
     RevokeSession(String, String),
 }
 
+/// What is worth reading besides a user's account: only what some action offered on them would use.
+#[derive(Clone, Default)]
+pub struct Want {
+    /// My own id: nothing is offered on myself.
+    pub me: String,
+    pub team_roles: bool,
+    pub all_teams: bool,
+    pub sessions: bool,
+}
+
+pub fn want(access: &Access, me: &str) -> Want {
+    let write = !me.is_empty() && pages::find("users").is_some_and(|p| access.can_write(p));
+    let may = |p: &str| write && access.may(p);
+    Want { me: me.to_string(), team_roles: may("manage_team_roles") || may("remove_user_from_team") || may("add_user_to_team"), all_teams: may("add_user_to_team"), sessions: may("edit_other_users") }
+}
+
 /// A confirmed change on its way to the worker: who, what they looked like when shown, and what to do.
 pub struct Write {
     pub id: String,
     stamp: Vec<String>,
     pub act: Act,
+    /// For reading the user again afterwards.
+    pub want: Want,
 }
 
 /// What can be offered for a user.
@@ -94,6 +113,14 @@ pub enum Kind {
 }
 
 impl Act {
+    /// The team it is about, or "".
+    fn team(&self) -> &str {
+        match self {
+            Act::AddTeam(t) | Act::TeamAdmin(t, _) | Act::LeaveTeam(t) => &t.id,
+            _ => "",
+        }
+    }
+
     fn kind(&self) -> Kind {
         match self {
             Act::SetActive(true) => Kind::Activate,
@@ -230,6 +257,11 @@ fn check(me: &str, w: &Write, fresh: &Value) -> Result<(), &'static str> {
     }
 }
 
+/// What to say when the change itself failed: with no answer, it may have been carried out all the same.
+fn failure(e: &(dyn std::error::Error + 'static)) -> String {
+    if no_answer(e) { format!("No answer from the server ({e}): the change may have been made. Check the details before trying again.") } else { e.to_string() }
+}
+
 fn send(c: &Client, w: &Write) -> Result<String, String> {
     let e = |x: Box<dyn std::error::Error>| x.to_string();
     let id = safe_id(&w.id).map_err(e)?;
@@ -237,14 +269,14 @@ fn send(c: &Client, w: &Write) -> Result<String, String> {
     let fresh = c.get_value(&format!("/users/{id}")).map_err(e)?;
     check(&me, w, &fresh)?;
     let (method, path, body) = request(id, &w.stamp, &w.act)?;
-    c.raw(method, &path, (!body.is_null()).then_some(body)).map_err(e)?;
+    c.raw(method, &path, (!body.is_null()).then_some(body)).map_err(|x| failure(x.as_ref()))?;
     Ok(done(&w.act).to_string())
 }
 
 /// Runs on a worker thread: the change (sent at most once), then the user read again, whatever happened.
 pub fn write(c: &Client, w: Write) -> (Result<String, String>, Option<Box<Detail>>) {
     let r = send(c, &w);
-    (r, users::read(c, &w.id).ok().map(Box::new))
+    (r, users::read(c, &w.id, &w.want).ok().map(Box::new))
 }
 
 /// What the person has typed or is waiting for on the open user. Memory only.
@@ -260,8 +292,11 @@ pub struct Actions {
     edit: Option<(Vec<String>, [String; 6])>,
     /// A change is on its way: no second one until it has been answered.
     pub busy: bool,
-    /// Users the server refused a change to (no permission): nothing more is offered for them until the next sign-in.
-    refused: HashSet<String>,
+    /// What the server refused to change (no permission), as (user, team): an empty team means the user. Nothing more is offered there until
+    /// the next sign-in.
+    refused: HashSet<(String, String)>,
+    /// The team of the change on its way, empty when it is not about a team.
+    sent_team: String,
     /// (user id, how the last change ended).
     notice: Option<(String, Result<String, String>)>,
 }
@@ -269,7 +304,7 @@ pub struct Actions {
 impl Actions {
     /// The console closed: drop what was typed. `busy` and `refused` stay.
     pub fn reset(&mut self) {
-        *self = Actions { busy: self.busy, refused: std::mem::take(&mut self.refused), ..Default::default() };
+        *self = Actions { busy: self.busy, sent_team: std::mem::take(&mut self.sent_team), refused: std::mem::take(&mut self.refused), ..Default::default() };
     }
 
     /// No user is open: drop what was typed. The last answer stays.
@@ -281,6 +316,16 @@ impl Actions {
         }
     }
 
+    /// A change is being sent.
+    pub fn sending(&mut self, w: &Write) {
+        self.busy = true;
+        self.sent_team = w.act.team().to_string();
+    }
+
+    pub fn refused(&self, user: &str, team: &str) -> bool {
+        self.refused.contains(&(user.to_string(), team.to_string()))
+    }
+
     /// A change was answered.
     pub fn wrote(&mut self, id: String, r: Result<String, String>) {
         self.busy = false;
@@ -288,8 +333,9 @@ impl Actions {
         if r.is_ok() {
             self.edit = None;
         }
+        let team = std::mem::take(&mut self.sent_team);
         if r.as_ref().is_err_and(|e| e.starts_with("403")) {
-            self.refused.insert(id.clone());
+            self.refused.insert((id.clone(), team));
         }
         let r = r.map_err(|e| list::friendly(&e, &format!("You do not have permission to do that. ({})", cl(&json!(e), 200))));
         self.notice = Some((id, r));
@@ -340,7 +386,7 @@ fn ask(server: &str, d: &Detail, act: Act) -> (Confirm, Write) {
             if list.iter().any(|(k, _)| *k == FIELDS[EMAIL].0) { c.risk("A new email address may need to be verified, and it receives their password resets.") } else { c }
         }
     };
-    (c, Write { id: d.row.id.clone(), stamp: d.stamp.clone(), act })
+    (c, Write { id: d.row.id.clone(), stamp: d.stamp.clone(), act, want: Want::default() })
 }
 
 /// The buttons under a user's details. Returns the confirmation to open when one was clicked.
@@ -362,7 +408,7 @@ pub fn section(ui: &mut egui::Ui, st: &mut Actions, access: &Access, me: &str, s
     if st.busy {
         ui.label(RichText::new("Working…").color(pal().muted));
     }
-    let kinds = if st.refused.contains(&d.row.id) { Vec::new() } else { allowed(access, me, d) };
+    let kinds = if st.refused(&d.row.id, "") { Vec::new() } else { allowed(access, me, d) };
     if kinds.is_empty() {
         let why = if d.row.id == me { OWN } else { "No changes can be made to this user with your permissions, or to this kind of account." };
         ui.label(RichText::new(why).color(pal().muted));
@@ -453,7 +499,7 @@ pub fn section(ui: &mut egui::Ui, st: &mut Actions, access: &Access, me: &str, s
 
 /// May this confirmed change still be sent? Asked again at the click: permissions may have been re-read while the dialog was open.
 pub fn still_allowed(st: &Actions, access: &Access, me: &str, d: &Detail, w: &Write) -> bool {
-    !st.busy && !st.refused.contains(&w.id) && d.row.id == w.id && d.stamp == w.stamp && allowed(access, me, d).contains(&w.act.kind())
+    !st.busy && !st.refused(&w.id, "") && !st.refused(&w.id, w.act.team()) && d.row.id == w.id && d.stamp == w.stamp && allowed(access, me, d).contains(&w.act.kind())
 }
 
 #[cfg(test)]
@@ -590,14 +636,14 @@ mod tests {
         st.reset();
         assert!(st.busy, "closing the console does not allow a second write");
         st.wrote("u1".into(), Err("403 Forbidden: nope".into()));
-        assert!(!st.busy && st.refused.contains("u1"));
+        assert!(!st.busy && st.refused("u1", ""));
         st.for_id = "u1".into();
         st.password.0.push_str("abc");
         st.forget();
         assert!(st.password.0.is_empty() && st.notice.is_some(), "leaving the user drops the password, not the answer");
         st.password.0.push_str("abc");
         st.reset();
-        assert!(st.refused.contains("u1") && st.password.0.is_empty() && st.notice.is_none());
+        assert!(st.refused("u1", "") && st.password.0.is_empty() && st.notice.is_none());
         let d = det(json!({}));
         let (_, w) = ask("s", &d, Act::SetActive(false));
         assert!(!still_allowed(&st, &admin_access(), "me", &d, &w));
@@ -605,6 +651,36 @@ mod tests {
         let other = det(json!({"id": "u2"}));
         let (_, w) = ask("s", &other, Act::SetActive(false));
         assert!(still_allowed(&st, &admin_access(), "me", &other, &w));
+    }
+
+    #[test]
+    fn a_refused_team_change_blocks_only_that_team() {
+        let d = det(json!({}));
+        let t = |id: &str| Team { id: id.into(), name: "T".into(), admin: None };
+        let leave = |id: &str| ask("s", &d, Act::LeaveTeam(t(id))).1;
+        let mut st = Actions::default();
+        st.sending(&leave("a"));
+        st.reset();
+        st.wrote("u1".into(), Err("403 Forbidden: no".into()));
+        let may = |w: &Write| still_allowed(&st, &admin_access(), "me", &d, w);
+        assert!(!may(&leave("a")));
+        assert!(may(&leave("b")) && may(&ask("s", &d, Act::SetActive(false)).1));
+    }
+
+    #[test]
+    fn a_lost_answer_says_the_change_may_have_happened() {
+        let lost: Box<dyn std::error::Error> = Box::new(ureq::Error::ConnectionFailed);
+        assert!(failure(lost.as_ref()).contains("may have been made"));
+        let said: Box<dyn std::error::Error> = "403 Forbidden: x".into();
+        assert_eq!(failure(said.as_ref()), "403 Forbidden: x");
+    }
+
+    #[test]
+    fn nothing_extra_is_read_without_permission() {
+        let w = want(&manager(&[WRITE, "add_user_to_team"]), "me");
+        assert!(w.team_roles && w.all_teams && !w.sessions);
+        let w = want(&manager(&["edit_other_users", "add_user_to_team"]), "me");
+        assert!(!w.team_roles && !w.all_teams && !w.sessions, "no Users write permission");
     }
 
     #[test]

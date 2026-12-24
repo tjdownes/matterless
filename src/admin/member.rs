@@ -21,6 +21,9 @@ pub fn section(ui: &mut egui::Ui, st: &mut Actions, kinds: &[Kind], d: &Detail, 
             ui.push_id(&t.id, |ui| {
                 ui.horizontal_wrapped(|ui| {
                     ui.label(format!("{}{}", t.name, if t.admin == Some(true) { " (team admin)" } else { "" }));
+                    if st.refused(&d.row.id, &t.id) {
+                        return;
+                    }
                     if let Some(admin) = t.admin.filter(|_| has(Kind::TeamRole))
                         && button(ui, if admin { "Make member…" } else { "Make team admin…" })
                     {
@@ -32,7 +35,7 @@ pub fn section(ui: &mut egui::Ui, st: &mut Actions, kinds: &[Kind], d: &Detail, 
                 });
             });
         }
-        let free: Vec<(usize, &str)> = d.all_teams.iter().enumerate().filter(|(_, a)| !teams.iter().any(|t| t.id == a.0)).map(|(i, a)| (i, a.1.as_str())).collect();
+        let free: Vec<(usize, &str)> = d.all_teams.iter().enumerate().filter(|(_, a)| !teams.iter().any(|t| t.id == a.0) && !st.refused(&d.row.id, &a.0)).map(|(i, a)| (i, a.1.as_str())).collect();
         if has(Kind::AddTeam) && !free.is_empty() {
             ui.horizontal(|ui| {
                 ui.label("Add to");

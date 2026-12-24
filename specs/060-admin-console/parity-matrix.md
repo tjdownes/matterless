@@ -112,7 +112,7 @@ Phase column: P1/P2/P3 = delivery phase (see `spec.md`); L = later; out = out of
 | Remove MFA | | have (mtl-b37.5) | `PUT /users/{id}/mfa` body `{activate:false}` (docs) | | P1 |
 | Verify email | | have (mtl-b37.5) | `POST /users/{id}/email/verify/member` (docs) | | P1 |
 | Revoke sessions (one / all) | "Revoke All Sessions" button on the list | have (mtl-b37.5; single and all users' mtl-b37.25; not run on a real server) | `POST /users/{id}/sessions/revoke/all`, `POST /users/sessions/revoke/all` (docs) | sysconsole_write_user_management_users | P1 |
-| Create user | | missing | `POST /users` (docs) | | P2 |
+| Create user | | have, system administrators (mtl-b37.15; not run on a real server) | `POST /users` (docs) | | P2 |
 | Update user fields (name, email, username, position) | | have (mtl-b37.5) | `PUT /users/{id}/patch` (docs) | | P1 |
 | Permanently delete user | Only if the server allows API user deletion | missing | `DELETE /users/{id}?permanent=true` (docs) | | later (very destructive; type-the-name confirm) |
 | Add user to team, change team role, remove from team | | have, from the user page (mtl-b37.25; not run on a real server) | `POST /teams/{t}/members`, `PUT /teams/{t}/members/{u}/schemeRoles`, `DELETE /teams/{t}/members/{u}` (docs) | sysconsole_write_user_management_teams? / manage_team_roles | P1 |
