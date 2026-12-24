@@ -509,6 +509,13 @@ impl App {
         if self.current.as_deref() != Some(&p.channel_id) {
             self.open_channel(p.channel_id.clone());
         }
+        // collapsed reply threads: a reply is never in the channel's pages, so open its thread
+        // shortcut: the panel opens at its newest reply, not at the linked one; scroll to it when links to old replies matter
+        if self.caps.crt && !p.root_id.is_empty() {
+            self.jump = None;
+            self.clear_progress();
+            return self.open_thread(p.root_id);
+        }
         self.jump = Some(Jump::Seeking { channel: p.channel_id, seeker: Seeker::new(id, p.create_at, self.now) });
     }
 

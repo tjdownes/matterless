@@ -2520,6 +2520,8 @@ impl App {
         }
         let v = self.verdict(&p, is_dm); // the channel's settings, then mine (spec 043)
         self.maybe_notify(&p, Some(&channel), is_dm, v);
+        // with collapsed reply threads a reply is no channel message: not listed there, not counted, not a reason to mark the channel read
+        let threaded = self.caps.crt && !p.root_id.is_empty();
         if !p.root_id.is_empty() {
             // A reply: show it in its open thread, and bump the chip on its root once.
             if let Some(th) = self.thread.as_mut().filter(|t| t.root == p.root_id)
@@ -2529,13 +2531,16 @@ impl App {
                 th.posts.insert(at, p.clone());
                 self.thread_jump |= mine; // sending jumps to the bottom, even from further up
             }
+            if threaded && !mine && self.thread.as_ref().is_some_and(|t| t.root == p.root_id) {
+                self.thread_seen(&p.root_id);
+            }
             apply_reply(&mut self.posts, &mut self.counted_replies, &p);
         }
         if self.current.as_deref() == Some(&p.channel_id) {
-            if !mine {
+            if !mine && !threaded {
                 self.read_open_channel(&p.channel_id);
             }
-            let hidden_in_thread = !p.root_id.is_empty() && self.posts.iter().any(|x| x.id == p.root_id);
+            let hidden_in_thread = threaded || !p.root_id.is_empty() && self.posts.iter().any(|x| x.id == p.root_id);
             if !hidden_in_thread && !self.posts.iter().any(|x| x.id == p.id) {
                 if !mine {
                     let who = self.names.get(&p.user_id).map_or_else(|| "Someone".to_string(), |n| clean_to(n, 40));
@@ -2551,7 +2556,7 @@ impl App {
                     self.more_history = true; // the channel's beginning is no longer loaded
                 }
             }
-        } else if !mine && v.unread {
+        } else if !mine && !threaded && v.unread {
             let e = self.unread.entry(p.channel_id).or_default();
             e.0 = e.0.saturating_add(1);
             e.1 += i64::from(v.mention);

@@ -123,7 +123,10 @@ impl App {
     /// Mark this message and all newer ones unread (the server decides which are newer). Shown when the answer comes.
     pub fn mark_unread(&mut self, id: String) {
         let me = self.my_id().to_string();
-        let Some(channel) = self.posts.iter().chain(self.thread.iter().flat_map(|t| t.posts.iter())).find(|p| p.id == id).map(|p| p.channel_id.clone()) else { return };
+        let Some((channel, root)) = self.posts.iter().chain(self.thread.iter().flat_map(|t| t.posts.iter())).find(|p| p.id == id).map(|p| (p.channel_id.clone(), p.root_id.clone())) else { return };
+        if self.caps.crt && !root.is_empty() {
+            return self.thread_mark_unread(root, id);
+        }
         if me.is_empty() || safe_id(&id).is_err() || safe_id(&channel).is_err() || !self.unread_state.busy.insert(id.clone()) {
             return;
         }

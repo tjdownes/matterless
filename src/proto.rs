@@ -177,11 +177,13 @@ pub(crate) enum Cmd {
     /// The slash commands of a team (best effort).
     CommandList(String),
     /// Collapsed reply threads (spec 035), each on its own thread: a page of the threads I follow (request number, `before` thread id or "").
-    ThreadsList { team: String, seq: u64, before: String },
+    ThreadsList { team: String, seq: u64, before: String, unread: bool },
     /// Whether I follow a thread.
     ThreadInfo { team: String, id: String },
     ThreadFollow { team: String, id: String, on: bool },
     ThreadRead { team: String, id: String, at: i64 },
+    /// Mark a reply and the ones after it unread in its thread.
+    ThreadUnread { team: String, id: String, post: String },
     ThreadsReadAll(String),
     /// Run a slash command typed in a channel or a thread (`root` is "" in a channel).
     Command { team: String, channel: String, root: String, command: String },

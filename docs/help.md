@@ -231,11 +231,13 @@ A message with replies shows **N replies** under it. Click that, or hover over a
 
 Replies are shown in their thread, not in the channel, so the channel stays readable. If a reply belongs to a thread that started above the messages the app has loaded, it still appears in the channel, marked **Reply in a thread**, so you don't miss it.
 
+With **collapsed reply threads** on (the server's setting, or your own choice on the web under Display), the channel lists only the messages that start a thread or stand alone: no reply appears there, replies do not count as unread messages or mentions of the channel, and reading the channel does not read its threads. A thread is read when you open it (and as replies arrive while it is open); **Mark as unread** on a reply marks the thread unread from there, and a link to a reply opens its thread. A change to the setting made on another device takes effect at your next sign-in.
+
 ## Threads you follow
 
-Click **Threads** at the top of the sidebar (it shows how many threads have unread replies) to list the threads you follow in this team, newest reply first: who started it, the channel, the number of replies, the time of the last reply and the start of the first message; a dot marks unread replies. Click a thread to open its channel and the thread panel. **Unfollow** (on a row, or in the thread panel, where it becomes **Follow** again) stops following it. **Mark all read** clears the unread marks; opening a thread with unread replies marks it read. **Refresh** reads the list again, **Load more** shows older threads (up to 200). **Esc** closes the window.
+Click **Threads** at the top of the sidebar (it shows how many threads have unread replies) to list the threads you follow in this team, newest reply first, on two tabs: **All**, and **Unreads** (only threads with unread replies). Each shows who started it, the channel, the number of replies, the time of the last reply and the start of the first message; a dot marks unread replies. Click a thread to open its channel and the thread panel, at its latest reply. **Unfollow** (on a row, or in the thread panel, where it becomes **Follow** again) stops following it. **Mark all read** clears the unread marks; opening a thread with unread replies marks it read. **Refresh** reads the list again, **Load more** shows older threads (up to 200). **Esc** closes the window.
 
-This needs "collapsed reply threads" on the server. If it is off, the window says "Your server does not use collapsed reply threads" and nothing else changes. Replies are still shown in the thread panel and under their first message either way.
+This needs "collapsed reply threads" on the server. If it is off, the window says "Your server does not use collapsed reply threads" and nothing else changes. Replies are still shown in the thread panel either way.
 
 ## Links to messages
 

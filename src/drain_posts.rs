@@ -166,6 +166,7 @@ impl App {
     }
 
     pub(crate) fn on_posts(&mut self, p: Vec<Post>) {
+        // shortcut: with collapsed threads a page has no replies, so one that races the fetch is counted twice until the next load
         // The server's reply_count already includes the replies it sent us; don't count them again when they echo live.
         self.counted_replies.extend(p.iter().filter(|x| !x.root_id.is_empty()).map(|x| x.id.clone()));
         if !self.history_known {

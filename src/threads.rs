@@ -93,6 +93,16 @@ pub fn refresh(old: Vec<Row>, page: Vec<Row>, full: bool) -> Vec<Row> {
     rows
 }
 
+/// Whether collapsed reply threads are on for me, as the server decides it (`IsCRTEnabledForUser`): `server` is `CollapsedThreads` of the
+/// client config, `mine` my `display_settings/collapsed_reply_threads` preference.
+pub fn crt_on(server: &str, mine: Option<&str>) -> bool {
+    match server {
+        "always_on" => true,
+        "default_on" | "default_off" => mine.map_or(server == "default_on", |v| v == "on"),
+        _ => false,
+    }
+}
+
 /// A server with collapsed reply threads off answers the list with one of these (400 / 403 / 404 / 501): a feature that is absent, not an error to show.
 pub fn unsupported(error: &str) -> bool {
     ["400", "403", "404", "501"].iter().any(|c| error.starts_with(c))
@@ -116,6 +126,7 @@ pub enum Act {
     Follow(bool),
     Read,
     ReadAll,
+    Unread,
 }
 
 /// Everything about collapsed reply threads that lives for one team of one session.
@@ -145,6 +156,10 @@ pub struct ThreadsState {
     /// Follow requests in flight (a second click waits for the first answer).
     following: HashSet<String>,
     read_all: bool,
+    /// The window lists only the threads with unread replies (the Unreads tab).
+    unread_only: bool,
+    /// The thread I marked unread: nothing marks it read again until I open it anew.
+    hold: Option<String>,
 }
 
 impl ThreadsState {
@@ -185,8 +200,8 @@ impl App {
         t.busy = true;
         t.stale = false;
         t.last_fetch = self.now;
-        let seq = t.seq;
-        self.cmd(Cmd::ThreadsList { team, seq, before });
+        let (seq, unread) = (t.seq, t.unread_only);
+        self.cmd(Cmd::ThreadsList { team, seq, before, unread });
     }
 
     /// A new team (or the first one after sign-in): forget the old state and read the first page for the badge.
@@ -268,12 +283,30 @@ impl App {
         if self.threads.disabled || safe_id(root).is_err() {
             return;
         }
-        if self.threads.mark_row_read(root) {
+        self.threads.hold = None;
+        // with collapsed threads the channel view no longer reads threads, and one may not be in the loaded rows
+        if self.threads.mark_row_read(root) || self.caps.crt {
             self.cmd(Cmd::ThreadRead { team: team.clone(), id: root.to_string(), at: chrono::Utc::now().timestamp_millis() });
         }
         let t = &mut self.threads;
         if !t.follow.contains_key(root) && t.probing.len() < 20 && t.probing.insert(root.to_string()) {
             self.cmd(Cmd::ThreadInfo { team, id: root.to_string() });
+        }
+    }
+
+    /// Collapsed threads: a live reply landed in the open thread, so it is read (unless I marked the thread unread).
+    pub fn thread_seen(&mut self, root: &str) {
+        if self.threads.hold.as_deref() != Some(root) {
+            self.thread_opened(root);
+        }
+    }
+
+    /// Collapsed threads: "Mark as unread" on a reply is about its thread, not the channel.
+    pub fn thread_mark_unread(&mut self, root: String, post: String) {
+        let Some(team) = self.team_id().map(str::to_string) else { return };
+        if safe_id(&root).is_ok() && safe_id(&post).is_ok() {
+            self.threads.hold = Some(root.clone());
+            self.cmd(Cmd::ThreadUnread { team, id: root, post });
         }
     }
 
@@ -332,15 +365,18 @@ impl App {
                 t.following.remove(&id);
             }
             Act::ReadAll => t.read_all = false,
-            Act::Read => {}
+            Act::Read | Act::Unread => {}
         }
         let what = match act {
             Act::Follow(true) => "follow the thread",
             Act::Follow(false) => "unfollow the thread",
             Act::Read => "mark the thread read",
             Act::ReadAll => "mark the threads read",
+            Act::Unread => "mark the message unread",
         };
         match error {
+            // a thread I neither follow nor took part in has no read state to move
+            Some(e) if act == Act::Read && e.starts_with("404") => {}
             Some(e) => {
                 if let Act::Follow(on) = act {
                     t.follow.insert(id, !on);
@@ -348,7 +384,7 @@ impl App {
                 t.stale = true; // the server's list is the truth
                 self.status = format!("Could not {what}: {}", clean_to(&e, 200));
             }
-            None if matches!(act, Act::Follow(true)) => t.stale = true, // the thread joins the list
+            None if matches!(act, Act::Follow(true) | Act::Unread) => t.stale = true, // the thread joins the list / gets its mark
             None => {}
         }
     }
@@ -364,6 +400,14 @@ impl App {
             self.open_channel(channel);
         }
         self.open_thread(root);
+        self.thread_jump = true; // to the newest reply, wherever the panel was scrolled before
+    }
+
+    fn show_threads_tab(&mut self, unread_only: bool) {
+        let t = &mut self.threads;
+        (t.unread_only, t.sel, t.more, t.loaded, t.error) = (unread_only, None, false, false, None);
+        t.rows.clear();
+        self.fetch_threads(String::new());
     }
 
     /// The Threads window: a click on a row opens the thread, Esc closes.
@@ -374,6 +418,7 @@ impl App {
         let (mut open, mut unfollow, mut more, mut refresh_now, mut read_all) = (None::<(String, String)>, None::<String>, false, false, false);
         let mut sel = self.threads.sel.clone();
         let t = &self.threads;
+        let mut tab = t.unread_only;
         let title = if t.badge() > 0 { format!("Threads ({} unread)", t.badge()) } else { "Threads".to_string() };
         let resp = crate::dialog::Dialog::new("threads-list", &title).size(crate::dialog::Size::Large).actions().show(ui, |ui, dlg| {
             let first = dlg.first_frame;
@@ -396,12 +441,18 @@ impl App {
                 }
                 if t.disabled {
                     crate::kit::empty_state(ui, crate::icons::Icon::Threads, "Your server does not use collapsed reply threads");
-                } else if let (Some(e), true) = (&t.error, t.rows.is_empty()) {
+                    return;
+                }
+                if crate::kit::tabs(ui, &mut tab, &[(false, "All"), (true, "Unreads")]) {
+                    return; // the rows belong to the other tab: nothing to show until the new list is asked for
+                }
+                if let (Some(e), true) = (&t.error, t.rows.is_empty()) {
                     crate::kit::banner(ui, crate::kit::Tone::Error, &format!("Could not load the threads: {e}"));
                 } else if !t.loaded {
                     ui.label(crate::kit::muted("Loading…"));
                 } else if t.rows.is_empty() {
-                    crate::kit::empty_state(ui, crate::icons::Icon::Threads, "You follow no threads. Open a thread and click Follow, or reply in one.");
+                    let none = if t.unread_only { "No unread threads" } else { "You follow no threads. Open a thread and click Follow, or reply in one." };
+                    crate::kit::empty_state(ui, crate::icons::Icon::Threads, none);
                 } else {
                     crate::kit::scroll_top(egui::ScrollArea::vertical().max_height(crate::kit::list_height(ui, if t.error.is_some() { crate::kit::BANNER_H } else { 0.0 }).min(area.y)).auto_shrink([false, true]), first).show(ui, |ui| {
                         for r in &t.rows {
@@ -457,6 +508,9 @@ impl App {
             });
         });
         self.threads.sel = sel;
+        if tab != self.threads.unread_only {
+            self.show_threads_tab(tab);
+        }
         if resp.close {
             self.threads.open = false;
         }
@@ -593,6 +647,49 @@ mod tests {
         press(&mut app, egui::Key::Enter);
         assert!(!app.threads.open);
         assert_eq!(app.thread.as_ref().map(|t| t.root.as_str()), Some("bbb"));
+    }
+
+    #[test]
+    fn collapsed_threads_follow_the_server_setting_and_my_choice() {
+        assert!(crt_on("always_on", Some("off")) && crt_on("default_on", None) && crt_on("default_off", Some("on")));
+        for (server, mine) in [("disabled", Some("on")), ("", Some("on")), ("default_off", None), ("default_on", Some("off")), ("default_on", Some("junk"))] {
+            assert!(!crt_on(server, mine), "{server} {mine:?}");
+        }
+    }
+
+    #[test]
+    fn with_collapsed_threads_a_live_reply_stays_out_of_the_channel_and_its_counts() {
+        let ctx = egui::Context::default();
+        let mut app = App::new(ctx.clone(), Default::default(), Some(demo::Run::for_scene("main")));
+        for _ in 0..8 {
+            ctx.run_ui(Default::default(), |ui| app.main_ui(ui)).textures_delta.clear();
+        }
+        app.caps.crt = true;
+        let open = app.current.clone().unwrap();
+        let other = app.channels.iter().find(|c| c.id != open && c.kind == "O").unwrap().id.clone();
+        let reply = |id: &str, channel: &str| -> Post { serde_json::from_value(json!({"id": id, "user_id": "someone", "channel_id": channel, "root_id": "gone", "message": "hi @channel", "create_at": i64::MAX / 2})).unwrap() };
+        let (held, before) = (app.posts.len(), app.unread.get(&other).copied());
+        app.on_posted(reply("r1", &open), None);
+        app.on_posted(reply("r2", &other), None);
+        assert_eq!((app.posts.len(), app.unread.get(&other).copied()), (held, before));
+        app.caps.crt = false;
+        app.on_posted(reply("r3", &open), None);
+        assert_eq!(app.posts.len(), held + 1, "without them an orphan reply is still shown");
+    }
+
+    #[test]
+    fn the_unreads_tab_starts_over_and_keeps_its_choice_until_the_team_changes() {
+        let ctx = egui::Context::default();
+        let mut app = App::new(ctx.clone(), Default::default(), Some(demo::Run::for_scene("main")));
+        for _ in 0..8 {
+            ctx.run_ui(Default::default(), |ui| app.main_ui(ui)).textures_delta.clear();
+        }
+        app.threads.rows = vec![row("aaa", 2)];
+        let seq = app.threads.seq;
+        app.show_threads_tab(true);
+        assert!(app.threads.unread_only && app.threads.rows.is_empty() && !app.threads.loaded && app.threads.seq > seq);
+        app.threads.reset();
+        assert!(!app.threads.unread_only);
     }
 
     #[test]

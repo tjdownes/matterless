@@ -57,12 +57,22 @@ fn mute_props(muted: bool) -> Value {
 pub const THREADS_PER_PAGE: usize = 25;
 
 /// The list of threads I follow in a team, newest activity first; `before` (a thread id, or "") asks for the ones older than that thread.
-pub fn threads_url(team: &str, before: &str) -> R<String> {
-    let mut u = format!("/users/me/teams/{}/threads?per_page={THREADS_PER_PAGE}&extended=true&unread=false", safe_id(team)?);
+pub fn threads_url(team: &str, before: &str, unread: bool) -> R<String> {
+    let mut u = format!("/users/me/teams/{}/threads?per_page={THREADS_PER_PAGE}&extended=true&unread={unread}", safe_id(team)?);
     if !before.is_empty() {
         u.push_str(&format!("&before={}", safe_id(before)?));
     }
     Ok(u)
+}
+
+/// Overwrite the channel counts of one object with the `_root` ones (replies not counted), where the server sends them.
+fn rooted(v: &mut Value) {
+    let Some(o) = v.as_object_mut() else { return };
+    for key in ["total_msg_count", "msg_count", "mention_count"] {
+        if let Some(n) = o.get(&format!("{key}_root")).cloned() {
+            o.insert(key.into(), n);
+        }
+    }
 }
 
 /// `/threads/{id}` plus a suffix ("", "/following", "/read/{ms}") for one thread.
@@ -432,6 +442,8 @@ pub struct Client {
     agent: ureq::Agent,
     /// Answers of `roles_kept`, by path; lives and dies with the sign-in.
     kept: Arc<Mutex<HashMap<String, Value>>>,
+    /// Collapsed reply threads are on for me (decided at sign-in): channels, unread counts and read marks are about root posts only.
+    pub crt: bool,
 }
 
 /// Turn what the user typed into a base URL (`https://host[:port][/path]`), or say why it is unusable.
@@ -597,7 +609,7 @@ impl Client {
     /// Reuse a saved session token. Nothing is checked here: the first request (`me`) fails with 401 if it has expired.
     pub fn from_token(url: &str, token: &str) -> R<Self> {
         let base = normalize(url)?;
-        Ok(Self { agent: agent(&base), base, token: token.to_string(), kept: Default::default() })
+        Ok(Self { agent: agent(&base), base, token: token.to_string(), kept: Default::default(), crt: false })
     }
 
     pub fn logout(&self) -> R<()> {
@@ -621,7 +633,7 @@ impl Client {
             return Err(crate::clean_to(&format!("{}: {} ({})", resp.status(), v["message"].as_str().unwrap_or("login failed"), v["id"].as_str().unwrap_or("?")), ERR_MAX).into());
         }
         let token = resp.headers().get("Token").ok_or("no token in login response")?.to_str()?.to_string();
-        Ok(Self { base, token, agent, kept: Default::default() })
+        Ok(Self { base, token, agent, kept: Default::default(), crt: false })
     }
 
     /// An authorised GET with its own time limit; 429 and other refusals are errors (see `checked`).
@@ -647,7 +659,17 @@ impl Client {
 
     /// Per-channel read state for one team: how many messages I've seen and how many mentioned me.
     pub fn members(&self, team: &str) -> R<Vec<Member>> {
-        self.get(&format!("/users/me/teams/{}/channels/members", safe_id(team)?))
+        self.get_rooted(&format!("/users/me/teams/{}/channels/members", safe_id(team)?))
+    }
+
+    /// A list of channels or memberships; with collapsed reply threads its counts are replaced by the root ones (`rooted`).
+    fn get_rooted<T: DeserializeOwned>(&self, path: &str) -> R<T> {
+        if !self.crt {
+            return self.get(path);
+        }
+        let mut v: Value = self.get(path)?;
+        v.as_array_mut().into_iter().flatten().for_each(rooted);
+        Ok(serde_json::from_value(v)?)
     }
 
     /// Presence of these users: (user id, status text), asked 100 at a time. Ids that are not valid are skipped (one odd id must not cost everyone
@@ -727,13 +749,16 @@ impl Client {
     /// Mark a channel read. The answer carries the time I had last viewed it BEFORE this call (`last_viewed_at_times`), which is where
     /// the "New messages" line goes (spec 028); None if the server did not say.
     pub fn mark_read(&self, channel: &str) -> R<Option<i64>> {
-        let v: Value = self.post("/channels/members/me/view", json!({"channel_id": channel}))?;
+        let v: Value = self.post("/channels/members/me/view", json!({"channel_id": channel, "collapsed_threads_supported": self.crt}))?;
         Ok(v["last_viewed_at_times"][channel].as_i64())
     }
 
     /// Make this post and all newer ones in its channel unread for me (`POST /users/{me}/posts/{post}/set_unread`).
     pub fn set_unread(&self, me: &str, post: &str) -> R<UnreadAt> {
-        let v = self.call("POST", &format!("/users/{}/posts/{}/set_unread", safe_id(me)?, safe_id(post)?), Some(json!({})))?;
+        let mut v = self.call("POST", &format!("/users/{}/posts/{}/set_unread", safe_id(me)?, safe_id(post)?), Some(json!({"collapsed_threads_supported": self.crt})))?;
+        if self.crt {
+            rooted(&mut v);
+        }
         Ok(serde_json::from_value(v)?)
     }
 
@@ -830,8 +855,8 @@ impl Client {
     }
 
     /// One page of the threads I follow, as the server sent it (`threads.rs` reads it leniently).
-    pub fn threads_page(&self, team: &str, before: &str) -> R<Value> {
-        self.call("GET", &threads_url(team, before)?, None)
+    pub fn threads_page(&self, team: &str, before: &str, unread: bool) -> R<Value> {
+        self.call("GET", &threads_url(team, before, unread)?, None)
     }
 
     /// Whether I follow one thread: the server's raw answer (a 404 means not following).
@@ -848,6 +873,12 @@ impl Client {
     /// Mark one thread read up to `at` (milliseconds).
     pub fn thread_read(&self, team: &str, thread: &str, at: i64) -> R<()> {
         self.call("PUT", &thread_path(team, thread, &format!("/read/{}", at.max(0)))?, Some(json!({})))?;
+        Ok(())
+    }
+
+    /// Mark `post` and the replies after it unread in its thread.
+    pub fn thread_unread(&self, team: &str, thread: &str, post: &str) -> R<()> {
+        self.call("POST", &thread_path(team, thread, &format!("/set_unread/{}", safe_id(post)?))?, Some(json!({})))?;
         Ok(())
     }
 
@@ -959,11 +990,11 @@ impl Client {
     }
 
     pub fn channels(&self, team: &str) -> R<Vec<Channel>> {
-        self.get(&format!("/users/me/teams/{}/channels", safe_id(team)?))
+        self.get_rooted(&format!("/users/me/teams/{}/channels", safe_id(team)?))
     }
 
     pub fn posts(&self, channel: &str) -> R<Vec<Post>> {
-        self.fetch_posts(&format!("/channels/{}/posts?per_page={PAGE}", safe_id(channel)?))
+        self.fetch_posts(&format!("/channels/{}/posts?per_page={PAGE}{}", safe_id(channel)?, self.roots_only()))
     }
 
     /// One post by id (the server refuses with its own reason when I may not read its channel).
@@ -989,7 +1020,12 @@ impl Client {
 
     /// The page of posts just before the post with id `before`.
     pub fn posts_before(&self, channel: &str, before: &str) -> R<Vec<Post>> {
-        self.fetch_posts(&format!("/channels/{}/posts?per_page={PAGE}&before={}", safe_id(channel)?, safe_id(before)?))
+        self.fetch_posts(&format!("/channels/{}/posts?per_page={PAGE}&before={}{}", safe_id(channel)?, safe_id(before)?, self.roots_only()))
+    }
+
+    /// With collapsed reply threads a page of a channel is root posts only (their `reply_count` comes with them).
+    fn roots_only(&self) -> &'static str {
+        if self.crt { "&collapsedThreads=true" } else { "" }
     }
 
     fn fetch_posts(&self, path: &str) -> R<Vec<Post>> {
@@ -1006,7 +1042,14 @@ impl Client {
 
     /// What the server offers: message priority, acknowledgements, persistent notifications and burn-on-read (all off when unreadable).
     pub fn caps(&self) -> crate::priority::Caps {
-        self.get::<Value>("/config/client?format=old").map(|v| crate::priority::Caps::parse(&v)).unwrap_or_default()
+        let Ok(v) = self.get::<Value>("/config/client?format=old") else { return Default::default() };
+        let mut caps = crate::priority::Caps::parse(&v);
+        let server = v["CollapsedThreads"].as_str().unwrap_or("");
+        // my own choice only matters where the server leaves it to me; unset (404) means the server's default
+        // shortcut: read once per sign-in; follow `preferences_changed` if people switch it often elsewhere
+        let mine = server.starts_with("default_").then(|| self.get::<Value>("/users/me/preferences/display_settings/name/collapsed_reply_threads").ok()).flatten();
+        caps.crt = crate::threads::crt_on(server, mine.as_ref().and_then(|p| p["value"].as_str()));
+        caps
     }
 
     /// Acknowledge (or take back the acknowledgement of) a post.
@@ -1759,7 +1802,7 @@ fn ws_once(c: &Client, url: &str, stop: &AtomicBool, later: bool, link: &mut Lin
         match frame {
             Ok(Message::Text(t)) => {
                 heard = std::time::Instant::now();
-                let Ok(v) = serde_json::from_str::<Value>(&t) else { continue };
+                let Ok(mut v) = serde_json::from_str::<Value>(&t) else { continue };
                 if ws_fatal(&v) {
                     // Only a 401 means the session is over; anything else (server hiccup) is retried.
                     return Err(if v["error"]["status_code"] == 401 { Box::new(AuthFailed) } else { "websocket authentication failed".into() });
@@ -1778,6 +1821,9 @@ fn ws_once(c: &Client, url: &str, stop: &AtomicBool, later: bool, link: &mut Lin
                         Refetch::Later => link.owed_refetch = true,
                         Refetch::No => {}
                     }
+                }
+                if c.crt && v["event"] == "post_unread" {
+                    rooted(&mut v["data"]);
                 }
                 if let Some(e) = post_change_event(&v) {
                     on(e);
@@ -1987,9 +2033,10 @@ mod tests {
 
     #[test]
     fn thread_urls_check_their_ids() {
-        assert_eq!(super::threads_url("t1", "").unwrap(), "/users/me/teams/t1/threads?per_page=25&extended=true&unread=false");
-        assert!(super::threads_url("t1", "p9").unwrap().ends_with("&before=p9"));
-        assert!(super::threads_url("../x", "").is_err() && super::threads_url("t1", "a&b").is_err());
+        assert_eq!(super::threads_url("t1", "", false).unwrap(), "/users/me/teams/t1/threads?per_page=25&extended=true&unread=false");
+        assert!(super::threads_url("t1", "", true).unwrap().ends_with("&unread=true"));
+        assert!(super::threads_url("t1", "p9", false).unwrap().ends_with("&before=p9"));
+        assert!(super::threads_url("../x", "", false).is_err() && super::threads_url("t1", "a&b", false).is_err());
         assert_eq!(super::thread_path("t1", "r1", "/following").unwrap(), "/users/me/teams/t1/threads/r1/following");
         assert!(super::thread_path("t1", "r/1", "").is_err());
     }
@@ -2010,6 +2057,17 @@ mod tests {
         // to the removed user: channel_id and remover_id, no user_id; the channel-scoped copy names the user
         assert!(matches!(super::post_change_event(&ev("user_removed", r#"{"channel_id":"c","remover_id":"r"}"#)), Some(super::WsEvent::ChannelMember(None, None))));
         assert!(matches!(super::post_change_event(&ev("user_removed", r#"{"user_id":"u2","remover_id":"r"}"#)), Some(super::WsEvent::ChannelMember(Some(u), None)) if u == "u2"));
+    }
+
+    #[test]
+    fn root_counts_replace_the_plain_ones_where_the_server_sends_them() {
+        let mut v = serde_json::json!({"total_msg_count": 9, "total_msg_count_root": 4, "msg_count": 7, "msg_count_root": 3, "mention_count": 2, "mention_count_root": 0, "last_viewed_at": 5});
+        super::rooted(&mut v);
+        assert_eq!(v, serde_json::json!({"total_msg_count": 4, "total_msg_count_root": 4, "msg_count": 3, "msg_count_root": 3, "mention_count": 0, "mention_count_root": 0, "last_viewed_at": 5}));
+        let mut old = serde_json::json!({"msg_count": 7});
+        super::rooted(&mut old);
+        super::rooted(&mut serde_json::json!("junk"));
+        assert_eq!(old, serde_json::json!({"msg_count": 7}));
     }
 
     #[test]
