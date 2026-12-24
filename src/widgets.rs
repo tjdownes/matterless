@@ -98,6 +98,10 @@ pub(crate) fn field(ui: &mut egui::Ui, label: &str, text: &mut String, password:
             ui.add(egui::TextEdit::singleline(text).id_salt(label).password(password).desired_width(f32::INFINITY).margin(Margin::symmetric(12, 11)))
         })
         .inner;
+    // as in `kit::Field`: egui's undo history would keep what was typed
+    if password && let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), r.id) {
+        state.clear_undoer();
+    }
     ui.add_space(8.0);
     r
 }
@@ -105,6 +109,31 @@ pub(crate) fn field(ui: &mut egui::Ui, label: &str, text: &mut String, password:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn egui_keeps_no_history_of_a_login_password() {
+        let ctx = egui::Context::default();
+        let (mut typed, mut time, mut id) = (String::new(), 0.0, None::<egui::Id>);
+        let mut frame = |typed: &mut String, events: Vec<egui::Event>| {
+            time += 2.0; // long enough for egui to make an undo point
+            if let Some(id) = id {
+                ctx.memory_mut(|m| m.request_focus(id));
+            }
+            let input = egui::RawInput { events, time: Some(time), ..Default::default() };
+            ctx.run_ui(input, |ui| id = Some(field(ui, "Password", typed, true).id)).textures_delta.clear();
+            id
+        };
+        frame(&mut typed, vec![]);
+        let mut last = None;
+        for t in ["sec", "ret"] {
+            frame(&mut typed, vec![egui::Event::Text(t.into())]);
+            last = frame(&mut typed, vec![]);
+        }
+        assert_eq!(typed, "secret", "the field was typed into");
+        let state = egui::TextEdit::load_state(&ctx, last.unwrap()).unwrap();
+        let other = (state.cursor.char_range().unwrap_or_default(), String::new());
+        assert!(!state.undoer().has_undo(&other), "nothing to undo back to");
+    }
 
     #[test]
     fn avatar_colour_is_stable_per_id() {

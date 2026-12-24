@@ -104,6 +104,8 @@ pub struct SyncState {
     pub prefs_retry_at: Option<f64>,
     /// Keys holding a burn-on-read draft written elsewhere: nothing is written over it.
     foreign: HashSet<String>,
+    /// The ones of `foreign` held because theirs and mine are too long for one box: merged once mine leaves room.
+    long: HashMap<String, ServerDraft>,
     /// Keys written or changed by an event while the list was being read: the list's word on them is old.
     touched: HashSet<String>,
     /// The team whose drafts were read; nothing is written before (my old copy could overwrite a newer one).
@@ -118,6 +120,7 @@ pub struct SyncState {
 
 /// My text and theirs, both changed: the longer one if it holds the other. If theirs is the last copy seen (`seen`, its hash) typed
 /// further, it takes that copy's place at the end of mine. Else both (mine first).
+/// shortcut: with both devices typing on (text added here after their copy, or theirs not yet seen), text can still repeat; never lost.
 /// shortcut: an earlier copy of more than 200 lines is not looked for and is repeated; keep its length in `Base` if that shows up.
 fn merge(mine: &str, theirs: &str, seen: Option<u64>) -> String {
     let grown = |(at, _): &(usize, &str)| {
@@ -202,6 +205,7 @@ impl App {
         if self.burns(&key) {
             return; // nothing from elsewhere goes into a burn-on-read box, and nothing in it is compared
         }
+        self.dsync.long.remove(&key); // newer word than the one held back
         self.dsync.dirty = true;
         self.drafts_fp = None; // the saved copy notes what the server holds
         let base = self.dsync.base.get(&key).cloned();
@@ -224,7 +228,7 @@ impl App {
         if !theirs.root.is_empty() {
             self.dsync.threads.insert(theirs.root.clone(), theirs.channel.clone());
         }
-        let c = theirs.copy;
+        let c = &theirs.copy;
         let prio_unchanged = self.box_prio(&key) == base.as_ref().map_or_else(Prio::default, |b| b.prio);
         let server_unchanged = base.as_ref().is_some_and(|b| b.text == hash(&c.text));
         if c.text != mine {
@@ -234,7 +238,8 @@ impl App {
                 let both = merge(&mine, &c.text, base.as_ref().map(|b| b.text));
                 if both != mine && both.len() > MAX_BYTES {
                     // mine stays here, theirs stays there: nothing is written over it
-                    self.dsync.foreign.insert(key);
+                    self.dsync.foreign.insert(key.clone());
+                    self.dsync.long.insert(key, theirs);
                     self.status = "A draft was also changed on another device. Both are too long for one box: this one is not synced.".into();
                     return;
                 }
@@ -247,7 +252,7 @@ impl App {
         if prio_unchanged && !self.box_text(&key).is_empty() {
             self.set_prio(&key, c.prio);
         }
-        self.dsync.base.insert(key, Base::from(&c));
+        self.dsync.base.insert(key, Base::from(c));
     }
 
     pub(crate) fn on_draft_live(&mut self, deleted: bool, d: ServerDraft) {
@@ -342,12 +347,20 @@ impl App {
             self.dsync.touched.clear();
             self.dsync.refused.clear();
             self.dsync.foreign.clear(); // the list says which are still there
+            self.dsync.long.clear();
             self.cmd(Cmd::DraftsFetch(team));
             return;
         }
         let due = self.dsync.refused.values().any(|(_, at)| self.now >= *at);
         if !std::mem::take(&mut self.dsync.dirty) && self.dsync.waiting.is_empty() && !due {
             return;
+        }
+        // sent or shortened since it was held back: there may be room for theirs now
+        let fits: Vec<String> = self.dsync.long.iter().filter(|(k, d)| !self.burns(k) && self.box_text(k).len() + d.copy.text.len() < MAX_BYTES).map(|(k, _)| k.clone()).collect();
+        for key in fits {
+            if let Some(d) = self.dsync.long.remove(&key) {
+                self.take_remote(key, Some(d));
+            }
         }
         if let Some(th) = &self.thread {
             self.dsync.threads.insert(th.root.clone(), th.channel.clone());
@@ -541,6 +554,12 @@ mod tests {
         app.on_draft_live(false, theirs("other"));
         assert_eq!(app.draft.len(), MAX_BYTES);
         assert!(app.dsync.foreign.contains(&theirs("other").key()));
+        // shortened: theirs is merged in after all
+        app.draft = "short".into();
+        app.dsync.dirty = true;
+        app.draft_sync_tick();
+        assert_eq!(app.draft, "short\nother");
+        assert!(!app.dsync.foreign.contains(&theirs("other").key()));
     }
 
     #[test]
