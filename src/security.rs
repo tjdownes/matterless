@@ -549,6 +549,8 @@ impl App {
         let Some(w) = self.security.win.as_mut() else { return };
         let mut reload = None;
         match reply {
+            // a later read that fails keeps the good one: without it the page would hide a new token or key
+            Reply::Account(Err(_)) if matches!(w.account, Some(Ok(_))) => {}
             Reply::Account(r) => {
                 if r.as_ref().is_ok_and(|a| a.mfa_on) {
                     (w.mfa, w.code) = (None, Secret::default());
@@ -808,6 +810,14 @@ mod tests {
         let w = app.security.win.as_ref().unwrap();
         assert!(!app.security.busy && w.tokens.is_none(), "the old list is not trusted");
         assert!(matches!(&w.notice, Some(Err(m)) if m.contains("may have been made")));
+    }
+
+    #[test]
+    fn a_later_failed_account_read_keeps_the_good_one() {
+        let mut app = App::new(egui::Context::default(), Default::default(), Some(crate::demo::Run::for_scene("main")));
+        app.open_security();
+        app.on_security(app.security.seq, Reply::Account(Err("timeout".into())));
+        assert!(app.security.win.as_ref().is_some_and(|w| matches!(w.account, Some(Ok(_)))));
     }
 
     #[test]
