@@ -127,7 +127,7 @@ impl App {
 
     /// The window-wide keys (settings, search, jump, channel and team stepping), taken only while no modal window has the keyboard.
     pub(crate) fn shortcuts(&mut self, ui: &mut egui::Ui) {
-        let other_modal = self.pickers > 0 || self.link_ask.is_some() || self.picker.is_some() || self.viewer.is_some() || self.confirm_post.is_some() || self.history.open.is_some() || self.chan_modal() || self.player.is_some() || self.yt.is_some() || self.pins_modal() || self.files_modal() || self.threads_modal() || self.profile_modal() || self.notif_modal() || self.settings_modal() || self.admin_modal();
+        let other_modal = self.pickers > 0 || self.link_ask.is_some() || self.picker.is_some() || self.viewer.is_some() || self.confirm_post.is_some() || self.post_dlg.is_some() || self.team_modal() || self.history.open.is_some() || self.chan_modal() || self.player.is_some() || self.yt.is_some() || self.pins_modal() || self.files_modal() || self.threads_modal() || self.profile_modal() || self.notif_modal() || self.settings_modal() || self.admin_modal();
         if (self.settings_modal() || (!other_modal && self.switcher.is_none() && self.search.is_none())) && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Comma)) {
             self.settings_open = if self.settings_open.is_some() { None } else { Some(settings::Tab::default()) };
         }
@@ -152,6 +152,9 @@ impl App {
         let cmd = egui::Modifiers::COMMAND;
         let shifted = cmd | egui::Modifiers::SHIFT;
         let in_reply = self.thread.is_some() && self.box_ids[1].is_some() && ui.memory(|m| m.focused()) == self.box_ids[1];
+        if free {
+            self.nav_keys(ui, in_reply);
+        }
         if (self.settings_modal() || free) && ui.input_mut(|i| i.consume_key(shifted, egui::Key::A)) {
             self.settings_open = if self.settings_open.is_some() { None } else { Some(settings::Tab::default()) };
         }

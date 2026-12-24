@@ -120,7 +120,11 @@ Everything below is in 0.5.0. Day-to-day use is described in the [user guide](do
 | Cmd+Shift+S | Saved messages |
 | Cmd+Shift+U | Filter the sidebar by unread (toggle) |
 | Alt+Up / Alt+Down | Previous / next channel |
-| Cmd+1 to Cmd+9 | Switch team |
+| Cmd+1 to Cmd+9, Cmd+Alt+Up / Down | Switch team; previous / next team |
+| Cmd+[ / Cmd+] (Alt+Left / Right on Windows and Linux) | Back / forward through visited channels |
+| Cmd+L | Cursor to the message box |
+| Cmd+Shift+\ | React to the newest message |
+| Cmd+Shift+I (Ctrl+Alt+I on Windows and Linux) | Channel details |
 | Cmd+, (or Cmd+Shift+A) and Cmd+/ | Settings, and the list of shortcuts |
 | Cmd+Shift+M | Recent mentions |
 | Cmd+U | Attach files |
@@ -183,6 +187,7 @@ MATTERLESS_DEMO=1 cargo run --features demo   # offline demo with fixture data; 
 | Path | What it is |
 |---|---|
 | `src/main.rs` | The window: the `App` state, start-up and sign-out, the shared helpers, `main_ui` (a short orchestrator of one frame) and the tests |
+| `src/navkeys.rs` | The keys for moving around (team, history, message box, react, details) and the list of visited channels |
 | `src/ui_frame.rs` | The start of a frame, the window-wide shortcuts, and `FrameActs`: what the panels ask for and pass to each other during a frame |
 | `src/ui_rail.rs`, `src/ui_sidebar.rs`, `src/ui_thread.rs`, `src/ui_center.rs`, `src/ui_compose.rs` | The panels, in layout order: team rail, sidebar (head, lists, footer), thread panel, channel header, channel intro and message list, message box |
 | `src/ui_apply.rs`, `src/ui_windows.rs` | What a frame applies after drawing its panels (row actions, requests, pictures asked for, sidebar and header choices), and the modal windows drawn on top |

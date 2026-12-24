@@ -613,6 +613,7 @@ impl App {
         self.send.kept.remove(id);
         self.attach_stash.remove(id);
         self.send.unsent.retain(|u| u.channel != id);
+        self.visits.forget(id);
         if self.confirm_chan.as_ref().is_some_and(|c| c.id == id) {
             self.confirm_chan = None;
         }
