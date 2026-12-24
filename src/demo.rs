@@ -28,8 +28,8 @@ pub const MAIN: &str = "c-engineering";
 pub const ROOT: &str = "p-thread";
 const CHART: &str = "f-chart";
 
-pub const SCENES: [&str; 73] = [
-    "update", "aboutupdate", "rowmenu", "dmmenu", "catmenu", "catmenu2", "main", "rich", "rich2", "rich3", "settings", "saved", "admin", "adminusers", "adminuser", "adminteams", "adminchannels", "adminteam", "adminchannel", "adminhooks", "adminoutgoing", "admincommand", "adminbots", "adminconfig", "adminsettings", "adminedition", "adminstats", "adminteamstats", "adminlogs", "adminpermissions", "thread", "switcher", "picker", "splash", "login", "dm", "dm2", "priority", "priority2", "confirmburn", "about", "confirm", "archive", "leavechan", "create", "browse", "archived", "details", "card", "myprofile", "status", "notif", "search", "files", "threads", "pinned", "jointeam", "leaveteam", "link", "catnew", "confirmread", "plusmenu", "addmenu", "createtaken", "createcat", "teammenu", "createteam", "inviteteam", "teamsettings", "teamaccess", "teammembers", "scheduled", "security",
+pub const SCENES: [&str; 74] = [
+    "update", "aboutupdate", "rowmenu", "dmmenu", "catmenu", "catmenu2", "main", "rich", "rich2", "rich3", "settings", "saved", "admin", "adminusers", "adminuser", "adminteams", "adminchannels", "adminteam", "adminchannel", "adminhooks", "adminoutgoing", "admincommand", "adminbots", "adminconfig", "adminsettings", "adminedition", "adminstats", "adminteamstats", "adminlogs", "adminpermissions", "thread", "switcher", "picker", "splash", "login", "dm", "dm2", "priority", "priority2", "confirmburn", "about", "confirm", "archive", "leavechan", "create", "browse", "archived", "details", "card", "myprofile", "status", "notif", "search", "files", "threads", "pinned", "jointeam", "leaveteam", "link", "catnew", "confirmread", "plusmenu", "addmenu", "createtaken", "createcat", "teammenu", "createteam", "inviteteam", "teamsettings", "teamaccess", "teammembers", "scheduled", "security", "bookmarks",
 ];
 
 /// What `MATTERLESS_SCREENSHOT*` asked for.
@@ -273,6 +273,7 @@ impl crate::App {
             ("adminpermissions", Some(1)) => self.demo_admin("permissions"),
             ("thread", Some(0)) => self.open_thread(ROOT.into()),
             ("thread", Some(1)) => send(Evt::ThreadPosts(ROOT.into(), crate::api::THREAD_CAP, crate::api::ThreadFetch { posts: thread_posts(), ..Default::default() })),
+            ("bookmarks", Some(0)) => self.demo_bookmarks(),
             ("switcher", Some(0)) => self.switcher = Some(crate::Switcher::default()),
             ("dm", Some(0)) => self.demo_dm(true),
             ("dm2", Some(0)) => self.demo_dm(false),

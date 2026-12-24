@@ -53,6 +53,8 @@ impl App {
                 Evt::Typing(channel, user, arrived) => self.on_typing(channel, user, arrived),
                 Evt::Sched(ans) if self.logged_in => self.on_scheduled(ans),
                 Evt::SchedStale => self.sched.stale = true,
+                Evt::Bookmarks { channel, ans } => self.on_bookmarks(channel, ans),
+                Evt::BookmarksStale(channel) => self.on_bookmarks_stale(&channel),
                 Evt::Caps(c) => (self.burn.secs, self.caps) = (c.burn_secs, c),
                 Evt::BurnInfo { channel, members, server_now } => self.on_burn_info(channel, members, server_now),
                 Evt::BurnRead(id, who) => self.on_burn_read(&id, &who),

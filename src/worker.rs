@@ -8,7 +8,7 @@ use crate::history;
 use crate::api::*;
 use crate::mediathreads::*;
 use crate::proto::{Cmd, Evt, Key};
-use crate::{admin, attach, priority, categories, channels::ChanAct, commands, complete, details, embeds, files, serverprefs, teams::{self, TeamAct}, threads};
+use crate::{admin, attach, bookmarks, priority, categories, channels::ChanAct, commands, complete, details, embeds, files, serverprefs, teams::{self, TeamAct}, threads};
 use eframe::egui;
 use std::{
     error::Error,
@@ -354,6 +354,7 @@ fn start_inner(mut c: Client, pat: bool, attempt: u64, sess: &mut Option<Session
                 WsEvent::Dialog(r) => o2.send(Evt::Dialog(r)),
                 WsEvent::Threads => o2.send(Evt::ThreadsStale),
                 WsEvent::Scheduled => o2.send(Evt::SchedStale),
+                WsEvent::Bookmarks(c) => o2.send(Evt::BookmarksStale(c)),
                 WsEvent::Team(t) => o2.send(Evt::TeamEvent(t)),
                 WsEvent::ChannelChanged => o2.send(Evt::ChannelsStale(None, None)),
                 WsEvent::ChannelMember(u, t) => o2.send(Evt::ChannelsStale(u, t)),
@@ -540,6 +541,22 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
                 if let Err(e) = c.set_dnd(&me, end) {
                     out.send(Evt::StatusFailed(e.to_string()));
                 }
+            });
+        }
+        // a file upload is slow: its own thread, like `Upload`; the rest goes to the pool. Both always answer.
+        Cmd::Bookmarks { channel, req: req @ bookmarks::Req::AddFile { .. } } => {
+            let (c, out) = (c.clone(), out.clone());
+            thread::spawn(move || {
+                let work = || bookmarks::perform(&c, &channel, req);
+                let ans = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).unwrap_or_else(|_| bookmarks::Ans::Wrote(Err("the upload stopped unexpectedly".into())));
+                out.send(Evt::Bookmarks { channel, ans });
+            });
+        }
+        Cmd::Bookmarks { channel, req } => {
+            let list = matches!(req, bookmarks::Req::List);
+            bg(c, out, fail!(channel; |e| Evt::Bookmarks { channel, ans: bookmarks::Ans::failed(list, e) }), move |c, out| {
+                let ans = bookmarks::perform(c, &channel, req);
+                out.send(Evt::Bookmarks { channel, ans });
             });
         }
         Cmd::Rights { user, team, channel } => {

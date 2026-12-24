@@ -81,6 +81,8 @@ pub enum Dest {
     Avatar,
     /// The picture of a new custom emoji (one).
     Emoji,
+    /// A file for a bookmark of this channel (the picker takes one).
+    Bookmark(String),
 }
 
 /// Uploads running at once (the others wait), the bytes that may wait in all boxes together, and how long an upload may stay unanswered.
@@ -347,12 +349,18 @@ pub fn pick(ctx: &egui::Context, tx: &Sender<Done>, dest: Dest, epoch: u64) {
     let (ctx, tx) = (ctx.clone(), tx.clone());
     std::thread::spawn(move || {
         // an answer is always sent, even if the dialog panics: the window counts open pickers
-        let (picture, emoji) = (dest == Dest::Avatar, dest == Dest::Emoji);
+        let (picture, emoji, one) = (dest == Dest::Avatar, dest == Dest::Emoji, matches!(dest, Dest::Bookmark(_)));
         let files = std::panic::catch_unwind(move || {
             let d = rfd::FileDialog::new();
             if emoji {
                 d.set_title("Choose an emoji picture").add_filter("Pictures (PNG, GIF, JPEG)", &["png", "gif", "jpg", "jpeg"]).pick_file().map(|p| vec![p])
-            } else if picture { d.set_title("Choose a picture").add_filter("Pictures (PNG, JPEG)", &["png", "jpg", "jpeg"]).pick_file().map(|p| vec![p]) } else { d.set_title("Attach files").pick_files() }
+            } else if picture {
+                d.set_title("Choose a picture").add_filter("Pictures (PNG, JPEG)", &["png", "jpg", "jpeg"]).pick_file().map(|p| vec![p])
+            } else if one {
+                d.set_title("Choose a file to bookmark").pick_file().map(|p| vec![p])
+            } else {
+                d.set_title("Attach files").pick_files()
+            }
         })
         .ok()
         .flatten()

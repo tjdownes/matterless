@@ -87,7 +87,7 @@ Everything below is in 0.5.0. Day-to-day use is described in the [user guide](do
 - Message priority with acknowledgements and burn-on-read messages (when your server offers them; a burn-on-read message loads no card or link pictures from other sites).
 
 **Navigation**
-- Quick switcher (Cmd+K), message search with Mattermost operators, links to messages that jump to the message (switching team, or asking before joining a public channel), forwarding a message (only a public channel's can leave it) and reminders about one, `mattermost://` links (macOS bundle), pinned and saved messages, a Threads list with All and Unreads tabs (Up / Down and Enter); with collapsed reply threads on, replies stay out of the channel.
+- Quick switcher (Cmd+K), message search with Mattermost operators, links to messages that jump to the message (switching team, or asking before joining a public channel), forwarding a message (only a public channel's can leave it) and reminders about one, `mattermost://` links (macOS bundle), pinned and saved messages, channel bookmarks (licensed servers; newer than 0.5.0, not in a release yet), a Threads list with All and Unreads tabs (Up / Down and Enter); with collapsed reply threads on, replies stay out of the channel.
 - Favorites, mute, per-channel notification preferences, sidebar row and section menus, the server's sidebar categories (experimental, off by default; drag and drop to move channels and categories).
 - Teams: rail with unread counts, create, join (open teams, or by invite link or code), leave, invite, team settings, members.
 - Channels: browse (paged, as you scroll; all, public, private or archived; hide joined or archived; member counts; add members), create, join, leave, archive, restore, rename, make public or private, turn a group message into a channel, make channel admins, details with members, a Files list. Direct and group messages (2 to 7 people).
@@ -207,6 +207,7 @@ MATTERLESS_DEMO=1 cargo run --features demo   # offline demo with fixture data; 
 | `src/api.rs` | Mattermost REST and WebSocket client, data types |
 | `src/markdown.rs` | Message formatting: markdown, emoji, safe links |
 | `src/channels.rs`, `src/commands.rs`, `src/complete.rs` | Browse/create/join channels and the sidebar "+" menus; slash commands and "only visible to you" messages; `@` `~` `:` `/` completion; bot cards in `src/cards.rs`, their buttons and menus and integrations' forms in `src/interact.rs` |
+| `src/bookmarks.rs` | Channel bookmarks: the bar, its dialog and requests |
 | `src/picker.rs`, `src/pins.rs`, `src/profile.rs`, `src/threads.rs`, `src/unread.rs` | Emoji picker, pinned and saved windows (`src/savedlist.rs`: their search, filter and paging rules), profile card, threads view, unread line and counts |
 | `url-handler/` | macOS open-URL Apple event receiver for `mattermost://` links (one of two crates with unsafe code) |
 | `taskbar-badge/` | Windows taskbar overlay badge (`ITaskbarList3`), icon drawn in code (the other crate with unsafe code) |

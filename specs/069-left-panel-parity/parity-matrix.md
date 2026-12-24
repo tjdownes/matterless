@@ -110,7 +110,7 @@ Menu seen on a DM: **Open in new window**, **Mark as Unread**, **Favorite**, **M
 | Mute Channel | have | | | | 029 |
 | Notification Preferences | have | | | | 044 |
 | Channel Settings (rename, URL, header, purpose, privacy, archive, bookmarks) | partial | `PUT /channels/{c}/patch`, `PUT /channels/{c}/privacy` | manage_*_channel_properties | P2 | mtl-7c6 |
-| Bookmarks Bar submenu | missing | `/channels/{c}/bookmarks` | | P3 | mtl-1y6 |
+| Bookmarks Bar submenu | done (channel header menu and the bar; licensed servers) | `/channels/{c}/bookmarks` | *_bookmark_*_channel | P3 | mtl-1y6 |
 | Members (side panel: Channel admins / Members, Manage, Add) | partial (Details window, up to 200) | `GET /channels/{c}/members` | | P2 | `.3`, mtl-1b1 |
 | Move to... (from the header) | built in feat/left-panel-rows (was: missing) | | | P2 | `.4` |
 | More actions > Enable calls | out (Calls plugin) | | | | |

@@ -47,7 +47,7 @@ Companion to `spec.md`. Rule from the owner: **parity except plugins and enterpr
 | Forward a message | missing | `POST /posts` with permalink | | new bead mtl-1xm |
 | Message priority + persistent notifications + acknowledgement | missing | `POST /posts` metadata.priority, `POST /users/{u}/posts/{p}/ack` | | server setting seen under Posts. New bead mtl-h3d |
 | Burn-on-read messages | out | | | enterprise advanced |
-| Channel bookmarks | missing | `/channels/{c}/bookmarks` | | new bead mtl-1y6 |
+| Channel bookmarks | done (mtl-1y6; licensed servers) | `/channels/{c}/bookmarks` | | mtl-1y6 |
 | Browse channels (public) | have | `/teams/{t}/channels` | | mtl-3pp; >1000 channels mtl-3pp.4 |
 | Browse archived channels, unarchive | missing | `GET /teams/{t}/channels/deleted`, `POST /channels/{c}/restore` | manage channel (public/private) | mtl-3pp.2 |
 | Create channel, join, leave, archive | have | `POST /channels`, `/channels/{c}/members`, `DELETE /channels/{c}` | create_public/private_channel, delete_* | 023 |

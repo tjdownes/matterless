@@ -16,6 +16,7 @@ use std::{collections::HashMap, sync::Arc};
 pub(crate) enum Cmd {
     /// Scheduled messages (`scheduled.rs`).
     Sched(crate::scheduled::Op),
+    Bookmarks { channel: String, req: crate::bookmarks::Req },
     /// Remind me of a post at `at` (unix seconds).
     Remind { me: String, post: String, at: i64 },
     /// `attempt`: the attempt's number (`App::gate`); a cancelled or replaced attempt is dropped by the UI and stops early in the worker.
@@ -262,6 +263,9 @@ pub(crate) enum Evt {
     Sched(crate::scheduled::Ans),
     /// A live event says my scheduled messages changed.
     SchedStale,
+    Bookmarks { channel: String, ans: crate::bookmarks::Ans },
+    /// A live event: this channel's bookmarks changed.
+    BookmarksStale(String),
     /// What the server offers for priority and burn-on-read.
     Caps(crate::priority::Caps),
     /// A burn-on-read post was opened: the post and the server's clock (ms) from the answer.

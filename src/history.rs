@@ -26,13 +26,22 @@ pub struct Rights {
     pub to_private: bool,
     pub to_public: bool,
     pub member_roles: bool,
+    /// What I may do with bookmarks in a public and in a private channel (`bookmarks::ADD` and friends).
+    pub bm_public: u8,
+    pub bm_private: u8,
+    /// Guests may not manage the bookmarks of a conversation.
+    pub guest: bool,
 }
 
 /// From the answer of `POST /roles/names`.
 fn rights_of(roles: &Value) -> Rights {
     let has = |want: &str| roles.as_array().into_iter().flatten().any(|r| r["permissions"].as_array().is_some_and(|p| p.iter().any(|x| x.as_str() == Some(want))));
+    let bm = |kind: &str| [("add", bookmarks::ADD), ("edit", bookmarks::EDIT), ("delete", bookmarks::DELETE), ("order", bookmarks::ORDER)].iter().filter(|(a, _)| has(&format!("{a}_bookmark_{kind}_channel"))).map(|(_, bit)| bit).sum();
     Rights {
         known: true,
+        bm_public: bm("public"),
+        bm_private: bm("private"),
+        guest: false,
         edit: has("edit_others_posts"),
         delete: has("delete_others_posts"),
         rename_public: has("manage_public_channel_properties"),
@@ -65,7 +74,8 @@ pub fn load_rights(c: &Client, team: &str, channel: &str) -> Result<Rights, Stri
     if roles.is_empty() {
         return Ok(Rights::default());
     }
-    Ok(rights_of(&c.post_value("/roles/names", json!(roles)).map_err(|e| e.to_string())?))
+    let guest = roles.iter().any(|r| r == "system_guest");
+    Ok(Rights { guest, ..rights_of(&c.post_value("/roles/names", json!(roles)).map_err(|e| e.to_string())?) })
 }
 
 /// One earlier text of a message and when it was written.
