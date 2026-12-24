@@ -429,7 +429,11 @@ impl App {
                             if on && moved {
                                 hit.scroll_to_me(None);
                             }
-                            hit.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, format!("{}{who}, {chan}, {replies}, {time}: {}", if r.unread > 0 { "unread, " } else { "" }, clean_to(&r.text, 160))));
+                            let said = || format!("{}{who}, {chan}, {replies}, {time}: {}", if r.unread > 0 { "unread, " } else { "" }, clean_to(&r.text, 160));
+                            if on {
+                                crate::a11y::announce(ui, &said()); // keyboard focus never moves, so the highlight is read out
+                            }
+                            hit.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, said()));
                             if hit.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() && unfollow.is_none() {
                                 open = Some((r.id.clone(), r.channel.clone()));
                             }
