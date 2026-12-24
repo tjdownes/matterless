@@ -98,7 +98,7 @@ Everything below is in 0.5.0. Day-to-day use is described in the [user guide](do
 - Save and Open received files with an allow-list of types and a content check; preview pictures (next and previous) and text files in the app; copy public links where the server allows them.
 
 **You**
-- Presence dots, custom status, timed Do Not Disturb, profile cards (local time, last online, Add to channel; also from a DM row and the quick switcher), editing your own profile (and picture), automatic Away when idle, desktop notifications that open their channel (macOS).
+- Presence dots, custom status, timed Do Not Disturb, profile cards (local time, last online, Add to channel; also from a DM row, the DM header and the quick switcher), editing your own profile (and picture), automatic Away when idle, desktop notifications that open their channel (macOS).
 - Dark, light and Mattermost's Denim, Sapphire, Quartz and Indigo themes, text size, Reduce motion, keyboard access and screen-reader names, contrast checked against WCAG AA.
 
 **Experimental or not finished**
