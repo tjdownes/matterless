@@ -132,6 +132,27 @@ pub enum Act {
     Unread,
 }
 
+/// The followed threads as they were when the connection dropped, for the "While you were offline" summary.
+pub struct Snapshot {
+    /// The last list request made before; only a later answer is compared.
+    seq: u64,
+    /// The newest reply known (server time): a thread not listed then counts only if it has a newer one.
+    newest: i64,
+    /// Thread: unread replies, unread mentions.
+    rows: HashMap<String, (i64, i64)>,
+}
+
+impl Snapshot {
+    fn of(seq: u64, rows: &[Row]) -> Snapshot {
+        Snapshot { seq, newest: rows.iter().map(|r| r.last_reply_at).max().unwrap_or(0), rows: rows.iter().map(|r| (r.id.clone(), (r.unread, r.mentions))).collect() }
+    }
+
+    /// What `r` had then; `None`: it cannot have changed since.
+    pub(crate) fn before(&self, r: &Row) -> Option<(i64, i64)> {
+        self.rows.get(&r.id).copied().or_else(|| (r.last_reply_at > self.newest).then_some((0, 0)))
+    }
+}
+
 /// Everything about collapsed reply threads that lives for one team of one session.
 #[derive(Default)]
 pub struct ThreadsState {
@@ -168,6 +189,7 @@ pub struct ThreadsState {
     unread_only: bool,
     /// The thread I marked unread: nothing marks it read again until I open it anew.
     hold: Option<String>,
+    missed: Option<Snapshot>,
 }
 
 impl ThreadsState {
@@ -254,6 +276,14 @@ impl App {
         }
     }
 
+    /// The connection was down: remember the list, to sum up what the next one adds.
+    pub(crate) fn threads_snapshot(&mut self) {
+        let t = &mut self.threads;
+        if self.caps.crt && t.loaded && !t.disabled && t.missed.is_none() {
+            t.missed = Some(Snapshot::of(t.seq, &t.rows));
+        }
+    }
+
     /// A live event says some thread changed (new reply, read elsewhere, follow changed): read the list again soon.
     pub fn threads_stale(&mut self) {
         self.threads.stale = true;
@@ -274,6 +304,12 @@ impl App {
     pub fn on_threads_list(&mut self, team: String, seq: u64, before: String, result: Result<Page, String>) {
         if self.team_id() != Some(team.as_str()) || self.threads.seq != seq {
             return; // another team, or an older request than the last one
+        }
+        if let Ok(page) = &result
+            && before.is_empty()
+            && let Some(m) = self.threads.missed.take_if(|m| seq > m.seq)
+        {
+            self.notify_missed_threads(&m, &page.rows);
         }
         let t = &mut self.threads;
         t.busy = false;
@@ -852,6 +888,14 @@ mod tests {
         app.threads_switch();
         assert!(rx.try_iter().any(|c| matches!(c, Cmd::ThreadRead { team, id, .. } if team == old && id == "aaa")));
         assert!(app.threads.due_read.is_none());
+    }
+
+    #[test]
+    fn after_a_reconnect_only_threads_that_can_have_changed_are_compared() {
+        let then = Snapshot::of(1, &[Row { unread: 2, mentions: 1, ..row("a", 10) }]);
+        assert_eq!(then.before(&row("a", 30)), Some((2, 1)));
+        assert_eq!(then.before(&row("new", 20)), Some((0, 0)));
+        assert_eq!(then.before(&row("older", 5)), None, "a thread from below the first page is not news");
     }
 
     #[test]
