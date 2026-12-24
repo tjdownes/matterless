@@ -2,7 +2,7 @@
 
 **Feature Branch**: `docs/admin-plan` (planning only), then `feat/admin-*` per bead
 **Epic bead**: `mtl-b37` (children `mtl-b37.1` to `mtl-b37.24`); non-admin gaps are separate beads (listed at the end)
-**Status**: Plan. The console shell (mtl-b37.1: window, left menu, permission gating, confirm dialog) is built; the Edition, Statistics, Users, Teams, Channels, webhook and slash command pages are built; only the user actions (mtl-b37.5) and the webhook and command changes (mtl-b37.16, .17) change the server. Companion: `parity-matrix.md` (every feature found, with endpoints).
+**Status**: Plan. The console shell (mtl-b37.1: window, left menu, permission gating, confirm dialog) is built; the Edition, Statistics, Server Logs, Permissions, Users, Teams, Channels, webhook and slash command pages are built; only the user actions (mtl-b37.5) and the webhook and command changes (mtl-b37.16, .17) change the server. Companion: `parity-matrix.md` (every feature found, with endpoints).
 
 ## Background
 
