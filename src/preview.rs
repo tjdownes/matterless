@@ -182,7 +182,10 @@ impl App {
                         ui.add(egui::Image::new((t.id(), natural)).fit_to_exact_size(natural * scale).corner_radius(8));
                     } else {
                         let missing = matches!(self.files.get(&f.id), Some(PicState::Missing));
-                        ui.label(RichText::new(if missing { "This picture could not be loaded." } else { "Loading picture…" }).color(pal().muted));
+                        ui.add_space(crate::kit::CONTROL_H); // the close button must not cover the status text
+                        let _status = ui.label(RichText::new(if missing { "This picture could not be loaded." } else { "Loading picture…" }).color(pal().muted));
+                        #[cfg(test)]
+                        crate::icons::SEEN.with(|s| s.borrow_mut().push(("viewer status".into(), _status.rect)));
                     }
                 } else {
                     ui.set_width((screen.x * 0.8).min(900.0));
@@ -349,7 +352,13 @@ mod tests {
             frame(&mut app, vec![]);
             app.viewer = Some(file(name.0, name.1, name.2, name.0 == "p"));
             (0..3).for_each(|_| frame(&mut app, vec![]));
-            let at = crate::icons::SEEN.with(|s| s.borrow().iter().find(|(n, _)| n == "media close").map(|(_, r)| r.center())).expect("a close button");
+            let seen = |what: &str| crate::icons::SEEN.with(|s| s.borrow().iter().find(|(n, _)| n == what).map(|(_, r)| *r));
+            let close = seen("media close").expect("a close button");
+            if let Some(status) = seen("viewer status") {
+                assert!(!status.intersects(close), "{status:?} under {close:?}");
+            }
+            assert_eq!(seen("viewer status").is_some(), name.0 == "p");
+            let at = close.center();
             let press = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
             frame(&mut app, vec![egui::Event::PointerMoved(at), press(true)]);
             frame(&mut app, vec![press(false)]);

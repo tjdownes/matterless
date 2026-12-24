@@ -312,7 +312,9 @@ impl App {
                 }
                 Item::MoveTo => {
                     if let Some((here, all)) = cat {
-                        ui.menu_button("Move to…", |ui| {
+                        // a click closes only outside: inside, the lines close it themselves and the scroll bar stays usable
+                        let stays = egui::containers::menu::MenuConfig::new().close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
+                        egui::containers::menu::SubMenuButton::new("Move to…").config(stays).ui(ui, |ui| {
                             kit::menu(ui);
                             egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
                                 for (to, name, _) in all.iter().filter(|(to, _, k)| *to != here && crate::categories::can_move_to(*k, &c.kind)) {
@@ -724,6 +726,42 @@ mod tests {
         assert_eq!(s.expire(std::time::Duration::ZERO), 1, "dropped once old enough");
         assert_eq!(s.adopt(HashSet::new()), 0);
         assert!(!s.closed.contains("u1"), "the server's list now rules");
+    }
+
+    #[test]
+    fn a_click_on_the_move_to_scroll_bar_keeps_the_list_open_and_a_line_still_picks() {
+        let ctx = egui::Context::default();
+        let app = App::new(ctx.clone(), Default::default(), Some(crate::demo::Run::for_scene("main")));
+        let c = ch("c1", 0);
+        let all: Vec<(&str, &str, crate::categories::Kind)> = (0..30).map(|_| ("to", "Somewhere", crate::categories::Kind::Custom)).collect();
+        let mut acts = SideActs::default();
+        let frame = |events, acts: &mut SideActs| {
+            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(900.0, 800.0))), events, ..Default::default() };
+            crate::icons::SEEN.with(|s| s.borrow_mut().clear());
+            let mut out = ctx.run_ui(input, |ui| {
+                let r = ui.button("row");
+                egui::Popup::menu(&r).open(true).show(|ui| app.row_menu(ui, &c, "c1", Some(("here", &all)), acts));
+            });
+            out.textures_delta.clear();
+            crate::icons::SEEN.with(|s| s.borrow().iter().filter(|(n, _)| n == "menu item").map(|(_, r)| *r).collect::<Vec<_>>())
+        };
+        let click = |pos| [true, false].map(|pressed| vec![egui::Event::PointerMoved(pos), egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE }]);
+        (0..3).for_each(|_| { frame(vec![], &mut acts); });
+        let main = frame(vec![], &mut acts);
+        // "Move to…" is the line under the fourth ("Notification preferences…")
+        let move_to = main[3].center() + vec2(0.0, kit::CONTROL_H);
+        (0..3).for_each(|_| { frame(vec![egui::Event::PointerMoved(move_to)], &mut acts); });
+        let open = frame(vec![], &mut acts);
+        let first = *open.iter().find(|r| r.left() > main[0].right()).expect("the submenu is open");
+        for events in click(egui::pos2(first.right() - 2.0, first.center().y + 60.0)) {
+            frame(events, &mut acts);
+        }
+        let after = frame(vec![], &mut acts);
+        assert!(after.iter().any(|r| r.left() > main[0].right()), "a click on the scroll bar closed the list");
+        for events in click(first.center()) {
+            frame(events, &mut acts);
+        }
+        assert!(matches!(acts.cat, Some(CatAct::MoveChan { .. })));
     }
 
     #[test]

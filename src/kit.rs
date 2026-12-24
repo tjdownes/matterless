@@ -312,6 +312,9 @@ pub fn menu(ui: &mut egui::Ui) {
 /// One line of a popup menu; true when it was picked (the menu closes).
 pub fn menu_item(ui: &mut egui::Ui, label: impl Into<egui::WidgetText>) -> bool {
     let r = ui.button(label.into());
+    if r.gained_focus() {
+        r.scroll_to_me(None); // the arrow keys reach lines a long list has scrolled away
+    }
     #[cfg(test)]
     crate::icons::SEEN.with(|s| s.borrow_mut().push(("menu item".into(), r.rect)));
     let picked = r.clicked();
@@ -491,6 +494,27 @@ mod tests {
         let r: Vec<egui::Rect> = icons::SEEN.with(|s| s.borrow().iter().filter(|(n, _)| n == "menu item").map(|(_, r)| *r).collect());
         assert!(r.iter().all(|r| r.height() == CONTROL_H), "{r:?}");
         assert_eq!((r[1].top() - r[0].bottom(), r[2].top() - r[1].bottom()), (0.0, 9.0));
+    }
+
+    #[test]
+    fn a_menu_line_that_takes_the_focus_is_scrolled_into_view() {
+        let ctx = egui::Context::default();
+        let tab = egui::Event::Key { key: egui::Key::Tab, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
+        let mut view = egui::Rect::NOTHING;
+        let mut frame = |events| {
+            icons::SEEN.with(|s| s.borrow_mut().clear());
+            let mut out = ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| {
+                menu(ui);
+                view = egui::ScrollArea::vertical().max_height(100.0).show(ui, |ui| (0..20).for_each(|i| { menu_item(ui, format!("line {i}")); })).inner_rect;
+            });
+            out.textures_delta.clear();
+            view
+        };
+        (0..15).for_each(|_| { frame(vec![tab.clone()]); });
+        (0..60).for_each(|_| { frame(vec![]); }); // the scroll is animated
+        let view = frame(vec![]);
+        let line = icons::SEEN.with(|s| s.borrow().iter().filter(|(n, _)| n == "menu item").nth(14).map(|(_, r)| *r)).unwrap();
+        assert!(view.contains(line.center()), "line 15 {line:?} is outside {view:?}");
     }
 
     #[test]
