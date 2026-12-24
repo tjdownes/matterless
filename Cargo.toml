@@ -29,6 +29,7 @@ epaint = { version = "0.38", features = ["color_fonts"] }
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 keyring = "4.2.0"
 notify-rust = "4.19.0"
+png = "0.18" # writes a pasted picture row by row (MIT or Apache-2.0); already in the tree through image
 pulldown-cmark = { version = "0.13.6", default-features = false }
 rustls = "0.23.49"
 rustls-platform-verifier = "0.7.1"

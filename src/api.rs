@@ -1054,8 +1054,9 @@ impl Client {
         self.call("DELETE", &format!("/posts/{}/burn", safe_id(post)?), None).map(drop)
     }
 
-    /// Upload one file to a channel (the raw-body form of `POST /files`) and return its id. The caller has checked the size.
-    pub fn upload(&self, channel: &str, name: &str, bytes: Vec<u8>) -> R<String> {
+    /// Upload one file to a channel (the raw-body form of `POST /files`) and return its id. The caller has checked the size. The body is read
+    /// from `from` as it is sent, exactly `len` bytes of it.
+    pub fn upload(&self, channel: &str, name: &str, from: impl std::io::Read, len: u64) -> R<String> {
         let url = url::Url::parse_with_params(&format!("{}/api/v4/files", self.base), [("channel_id", safe_id(channel)?), ("filename", name)])?;
         let r = self
             .agent
@@ -1066,7 +1067,8 @@ impl Client {
             .build()
             .header("Authorization", format!("Bearer {}", self.token))
             .header("Content-Type", "application/octet-stream")
-            .send(&bytes[..])?;
+            .header("Content-Length", len)
+            .send(ureq::SendBody::from_reader(&mut Exactly { from, left: len }))?;
         let v: Value = Self::explain(r)?.body_mut().read_json()?;
         v["file_infos"][0]["id"].as_str().filter(|id| safe_id(id).is_ok()).map(str::to_string).ok_or_else(|| "the server did not accept the file".into())
     }
@@ -1799,6 +1801,25 @@ fn ws_once(c: &Client, url: &str, stop: &AtomicBool, later: bool, link: &mut Lin
     Ok(())
 }
 
+/// Exactly `left` bytes of a file that may change while it is sent: growth is cut off, and an early end is an error (not a short body
+/// the server waits on). Other changes are caught by the caller (`attach::stamp`).
+struct Exactly<R> {
+    from: R,
+    left: u64,
+}
+
+impl<R: std::io::Read> std::io::Read for Exactly<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let max = self.left.min(buf.len() as u64) as usize;
+        let n = self.from.read(&mut buf[..max])?;
+        if n == 0 && max > 0 {
+            return Err(std::io::Error::other("the file changed while it was uploading"));
+        }
+        self.left -= n as u64;
+        Ok(n)
+    }
+}
+
 /// A `multipart/form-data` body with one file field, `image`.
 fn multipart_image(edge: &str, bytes: &[u8]) -> Vec<u8> {
     let head = format!("--{edge}\r\nContent-Disposition: form-data; name=\"image\"; filename=\"picture\"\r\nContent-Type: application/octet-stream\r\n\r\n");
@@ -2344,6 +2365,37 @@ mod tests {
             }
         });
         url
+    }
+
+    #[test]
+    fn upload_streams_exactly_the_stated_length() {
+        use std::io::{Read, Write};
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", l.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            let mut c = l.accept().unwrap().0;
+            let mut got = Vec::new();
+            let mut buf = [0u8; 65536];
+            while got.windows(4).position(|w| w == b"\r\n\r\n").is_none_or(|at| got.len() < at + 4 + 300_000) {
+                let n = c.read(&mut buf).unwrap();
+                assert!(n > 0);
+                got.extend_from_slice(&buf[..n]);
+            }
+            let body = r#"{"file_infos":[{"id":"abc"}]}"#;
+            write!(c, "HTTP/1.1 201 Created\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
+            got
+        });
+        let c = super::Client::from_token(&url, "t").unwrap();
+        // the file grew after its size was taken: only the stated bytes go
+        assert_eq!(c.upload("ch1", "a.bin", &[7u8; 300_010][..], 300_000).unwrap(), "abc");
+        let got = server.join().unwrap();
+        let at = got.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
+        let head = String::from_utf8_lossy(&got[..at]).to_ascii_lowercase();
+        assert!(head.contains("content-length: 300000") && !head.contains("chunked"), "{head}");
+        assert_eq!(got.len() - at - 4, 300_000);
+        // a file that shrank fails instead of leaving the server waiting
+        let c = super::Client::from_token(&serve(Vec::new()), "t").unwrap();
+        assert!(c.upload("ch1", "a.bin", &[7u8; 10][..], 300_000).unwrap_err().to_string().contains("changed"));
     }
 
     #[test]

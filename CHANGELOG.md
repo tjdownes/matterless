@@ -4,6 +4,7 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+- **Uploads and pastes use much less memory (bead mtl-dmdy)**: a file is sent straight from disk instead of being read whole first, a pasted picture is written to its file row by row, and thumbnails are decoded one at a time. A file that changes while it uploads now fails with a note. Unit and local-server tests; memory not measured again, not run against a real server.
 - **Live updates work behind a web proxy (bead mtl-227)**: the live connection now uses the same proxy as other requests (`ALL_PROXY`, `HTTPS_PROXY`, `HTTP_PROXY`, `NO_PROXY`), with an HTTP `CONNECT` tunnel; the server's certificate is checked as before and the proxy never sees the sign-in token. An `http://localhost` server is now always reached directly: before, requests (password and token included) went through the proxy unencrypted (bead mtl-psb7). Tested against a local fake proxy, not a real one.
 - **Scheduled messages (bead mtl-9zd)**: a clock button beside Send schedules the message (channel or thread reply), and **Scheduled (n)** in the sidebar lists them to edit, reschedule, send now or delete. Shown only where the server says it offers them (licensed, setting on). Endpoints and rules checked against the server source; unit and demo-window tests; not run against a real server.
 - **Threads from the keyboard (bead mtl-l7d)**: in the Threads window, Up / Down choose a thread and Enter opens it. Unit and demo-window tests.
