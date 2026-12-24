@@ -30,6 +30,13 @@ impl Visits {
         self.at = self.list.len() - 1;
     }
 
+    /// I am no longer in the channel: take it out of the list, staying at the same place.
+    pub(crate) fn forget(&mut self, channel: &str) {
+        let before = self.list.iter().take(self.at).filter(|(_, c)| c == channel).count();
+        self.list.retain(|(_, c)| c != channel);
+        self.at = (self.at - before).min(self.list.len().saturating_sub(1));
+    }
+
     /// The next place back or forward that `ok` accepts; the ones it refuses are forgotten.
     fn step(&mut self, back: bool, ok: impl Fn(&str, &str) -> bool) -> Option<(String, String)> {
         loop {
@@ -137,6 +144,21 @@ mod tests {
             v.visit("t", &n.to_string());
         }
         assert_eq!((v.list.len(), v.at), (VISITS_MAX, VISITS_MAX - 1));
+
+        // a channel I left is taken out without moving me or cutting what is ahead
+        let mut v = Visits::default();
+        for (t, c) in [("t", "a"), ("u", "gone"), ("t", "b"), ("t", "c")] {
+            v.visit(t, c);
+        }
+        v.step(true, |_, _| true); // at b
+        v.forget("gone");
+        assert_eq!(ch(v.step(false, |_, _| true)).as_deref(), Some("c"));
+        v.forget("c"); // the one I am at, the last
+        assert_eq!(ch(v.step(true, |_, _| true)).as_deref(), Some("a"));
+        v.forget("a");
+        v.forget("b");
+        assert_eq!(ch(v.step(false, |_, _| true)), None);
+        assert_eq!((v.list.len(), v.at), (0, 0));
     }
 
     #[test]
@@ -193,6 +215,29 @@ mod tests {
         press(&mut app, back, bm);
         assert_eq!(app.team_id(), Some(there.as_str()));
         assert_eq!(app.last_channels.get(&there).map(String::as_str), Some("c1"));
+
+        // leaving a channel takes it out of the history
+        app.visits.visit("t", "left");
+        app.forget_channel("left");
+        assert!(app.visits.list.iter().all(|(_, c)| c != "left"));
+
+        // a forward / reminder window or a team window keeps the moving keys: what was typed there stays
+        app.open_channel(other.clone());
+        let (team, here) = (app.team, app.current.clone());
+        let blocked = |app: &mut App| {
+            press(app, back, bm);
+            press(app, Key::ArrowDown, M::COMMAND | M::ALT);
+            press(app, Key::Num2, M::COMMAND);
+            assert_eq!((app.team, &app.current), (team, &here));
+        };
+        app.post_dlg = Some(forward::PostDlg::Remind { post: last.clone(), when: "typed".into() });
+        blocked(&mut app);
+        assert!(app.post_dlg.is_some());
+        app.post_dlg = None;
+        app.open_create_team();
+        assert!(app.team_modal());
+        blocked(&mut app);
+        app.team_dlg = None;
 
         // teams wrap both ways, and Cmd+Alt+arrows are not channel steps or recall
         let n = app.teams.len();
