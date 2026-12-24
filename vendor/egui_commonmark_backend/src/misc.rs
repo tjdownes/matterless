@@ -244,9 +244,17 @@ impl Style {
             text = text.code();
         }
 
+        // matterless: heavier, not only brighter, where the font has a weight axis (strong and headings 1 to 4)
+        if self.strong || self.heading.is_some_and(|level| level < 4) {
+            text = text.variation("wght", 700.0);
+        }
+
         text
     }
 }
+
+/// matterless: the app's last word on how a link's text looks, by where it goes (mentions that notify the reader are highlighted).
+pub static LINK_STYLE: std::sync::OnceLock<fn(&str, &str, RichText) -> RichText> = std::sync::OnceLock::new();
 
 #[derive(Default)]
 pub struct Link {
@@ -329,7 +337,12 @@ impl Link {
         let (has_active_match, search_ranges_snapshot): (bool, Vec<Range<usize>>) = (false, vec![]);
 
         let mut layout_job = LayoutJob::default();
+        let shown: String = text.iter().map(RichText::text).collect(); // matterless: all of it (`_` splits it into pieces)
         for t in text {
+            let t = match LINK_STYLE.get() {
+                Some(style) => style(&destination, &shown, t),
+                None => t,
+            };
             t.append_to(
                 &mut layout_job,
                 ui.style(),
@@ -552,6 +565,14 @@ impl Image {
     }
 }
 
+/// matterless: the app's own colours for languages the built-in highlighter does not know (None: use the built-in one).
+pub static HIGHLIGHT: std::sync::OnceLock<fn(&Ui, &str, &str) -> Option<LayoutJob>> = std::sync::OnceLock::new();
+
+/// matterless: the language name of a fence's info string ("go {linenos}" is "go"). It comes from message text: short and plain only.
+fn language(info: &str) -> Option<&str> {
+    info.split(|c: char| !(c.is_ascii_alphanumeric() || "+#-_.".contains(c))).next().filter(|s| !s.is_empty() && s.len() <= 20)
+}
+
 #[derive(Default)]
 pub struct CodeBlock {
     pub lang: Option<String>,
@@ -618,9 +639,14 @@ impl CodeBlock {
             .scope(|ui| {
                 Self::pre_syntax_highlighting(cache, options, ui);
 
+                let lang = self.lang.as_deref().and_then(language);
+                if let Some(lang) = lang {
+                    ui.label(RichText::new(lang).small().weak()); // matterless: which language it is
+                }
+
                 let mut layout = |ui: &Ui, string: &dyn TextBuffer, wrap_width: f32| {
-                    let mut job = if let Some(lang) = &self.lang {
-                        self.syntax_highlighting(cache, options, lang, ui, string.as_str())
+                    let mut job = if let Some(lang) = lang {
+                        HIGHLIGHT.get().and_then(|f| f(ui, lang, string.as_str())).unwrap_or_else(|| self.syntax_highlighting(cache, options, lang, ui, string.as_str()))
                     } else {
                         plain_highlighting(ui, string.as_str())
                     };

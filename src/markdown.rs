@@ -27,6 +27,16 @@ pub struct Known {
 /// `filter_open_url` would drop it anyway.
 pub const MENTION_SCHEME: &str = "ml-user:";
 
+/// The same for a mention that notifies me (my name, `@channel`, `@all`, `@here`): it is highlighted (`mention_style`).
+pub const MENTION_ME_SCHEME: &str = "ml-me:";
+
+/// How the viewer draws a link's text (`egui_commonmark_backend::misc::LINK_STYLE`): `piece` of the link that reads `shown`. Anyone can
+/// write an `ml-me:` link by hand, so only one that reads as the mention it is gets the highlight.
+pub fn mention_style(destination: &str, shown: &str, piece: eframe::egui::RichText) -> eframe::egui::RichText {
+    let mention = destination.strip_prefix(MENTION_ME_SCHEME).is_some_and(|name| shown.strip_prefix('@').is_some_and(|s| s.eq_ignore_ascii_case(name)));
+    if mention { piece.background_color(crate::settings::pal().warn_bg) } else { piece }
+}
+
 /// Link target of a `#hashtag`: a click searches for it (see `take_tags`).
 pub const TAG_SCHEME: &str = "ml-tag:";
 
@@ -138,6 +148,32 @@ fn images_to_links(text: &str) -> String {
     }
     // Still images after several rounds: refuse to guess, break every possible image opener.
     current.replace("![", "! [")
+}
+
+/// Most pictures offered under one message.
+const MAX_IMAGES: usize = 5;
+
+/// The web addresses of the images written in a message, for the click-to-load pictures under it (the text itself only gets links, see
+/// `images_to_links`). A server with an image proxy rewrites them to its own `/api/v4/image?url=…`: the original address is taken out.
+pub fn image_urls(text: &str) -> Vec<String> {
+    let mut found: Vec<String> = vec![];
+    let text = crate::text::clean(text);
+    if !text.contains('!') || text.chars().count() > MAX_RICH || too_complex(&text) {
+        return found;
+    }
+    for ev in Parser::new_ext(&text, opts()) {
+        let Event::Start(Tag::Image { dest_url, .. }) = ev else { continue };
+        let original = url::Url::parse(&dest_url).ok().filter(|u| u.path().ends_with("/api/v4/image")).and_then(|u| u.query_pairs().find(|(k, _)| k == "url").map(|(_, v)| v.into_owned()));
+        if let Some(u) = crate::embeds::web(original.as_deref().unwrap_or(&dest_url))
+            && !found.contains(&u)
+        {
+            found.push(u);
+            if found.len() == MAX_IMAGES {
+                break;
+            }
+        }
+    }
+    found
 }
 
 /// Replace `:name:` with the emoji outside code. Unknown names are left as typed.
@@ -347,7 +383,7 @@ fn escaped(s: &str) -> String {
 }
 
 /// Rewrite `@user` (a user I know, or `@channel` `@all` `@here`) and `~channel` (one I am in) as links, so they are drawn highlighted.
-/// A mention of me is bold. Only text is touched: code, links, images, HTML and reference definitions are left exactly as they are
+/// A mention of me is bold, and it and `@channel` `@all` `@here` are highlighted. Only text is touched: code, links, images, HTML and reference definitions are left exactly as they are
 /// (found with the parser, as for emoji). A click on a user opens their card and on a channel opens it (see `take_mentions`, `permalink`).
 fn styled_names(text: &str, k: &Known) -> String {
     if !text.contains('#') && (!text.contains(['@', '~']) || (k.users.is_empty() && k.channels.is_empty())) {
@@ -439,9 +475,10 @@ fn name_link(text: &str, i: usize, marker: char, k: &Known) -> Option<(usize, St
             let lower = if name.len() <= 64 { name.to_ascii_lowercase() } else { String::new() }; // 64: the longest username; lowercasing every trim was quadratic
             if matches!(lower.as_str(), "channel" | "all" | "here") || k.users.contains(&lower) {
                 let strong = lower == k.me;
+                let scheme = if strong || matches!(lower.as_str(), "channel" | "all" | "here") { MENTION_ME_SCHEME } else { MENTION_SCHEME };
                 let shown = escaped(&format!("@{name}"));
                 let shown = if strong { format!("**{shown}**") } else { shown };
-                return Some((name.len() + 1, format!("[{shown}]({MENTION_SCHEME}{lower})")));
+                return Some((name.len() + 1, format!("[{shown}]({scheme}{lower})")));
             }
             // "@tj." ends a sentence and "@tj-" is not a name either: try without the trailing punctuation
             match name.strip_suffix(['.', '-', '_']) {
@@ -549,6 +586,7 @@ fn shows_login(shown: &str) -> bool {
 /// Take every request to open an `@user` link out of the frame's output and return the usernames (one click, one name).
 pub fn take_mentions(ctx: &eframe::egui::Context) -> Vec<String> {
     let mut found = take_scheme(ctx, MENTION_SCHEME);
+    found.extend(take_scheme(ctx, MENTION_ME_SCHEME));
     found.truncate(1);
     found
 }
@@ -761,6 +799,19 @@ mod tests {
     }
 
     #[test]
+    fn image_addresses_are_found_for_click_to_load() {
+        assert_eq!(image_urls("![a](https://x.example/a.png) [![b](https://y.example/b.png)](https://y.example)"), ["https://x.example/a.png", "https://y.example/b.png"]);
+        assert_eq!(image_urls("![r][i]\n\n[i]: https://x.example/r.png"), ["https://x.example/r.png"]);
+        // as a server with an image proxy rewrites it
+        assert_eq!(image_urls("![a](https://chat.example.com/sub/api/v4/image?url=https%3A%2F%2Fx.example%2Fa.png%3Fs%3D1)"), ["https://x.example/a.png?s=1"]);
+        for t in ["`![a](https://x.example/a.png)`", "```\n![a](https://x.example/a.png)\n```", "[a](https://x.example/a.png)", "![a](file:///etc/passwd)", "![a](data:image/png;base64,AA==)", "![a](/api/v4/files/x)", "![a](https://u@x.example/a.png)", "![a](https://c.example/api/v4/image?url=file%3A%2F%2F%2Fx)"] {
+            assert!(image_urls(t).is_empty(), "{t:?}");
+        }
+        let many: String = (0..20).map(|i| format!("![a](https://x.example/{i}.png) ![a](https://x.example/{i}.png)")).collect();
+        assert_eq!(image_urls(&many).len(), MAX_IMAGES);
+    }
+
+    #[test]
     fn images_become_visible_links_and_code_is_left_alone() {
         assert_eq!(prep("look ![cat](https://x.example/cat.png) here"), "look [cat](https://x.example/cat.png) here");
         assert_eq!(prep("![](https://x.example/a.png)"), "[image](https://x.example/a.png)");
@@ -926,12 +977,12 @@ mod tests {
     fn known_names_become_links_and_mine_is_bold() {
         assert_eq!(styled("hi @bob"), "hi [@bob](ml-user:bob)");
         assert_eq!(styled("hi @BOB!"), "hi [@BOB](ml-user:bob)!");
-        assert_eq!(styled("@tj look"), "[**@tj**](ml-user:tj) look");
-        assert_eq!(styled("ping @here and @channel, @all"), "ping [@here](ml-user:here) and [@channel](ml-user:channel), [@all](ml-user:all)");
+        assert_eq!(styled("@tj look"), "[**@tj**](ml-me:tj) look");
+        assert_eq!(styled("ping @here and @channel, @all"), "ping [@here](ml-me:here) and [@channel](ml-me:channel), [@all](ml-me:all)");
         assert_eq!(styled("(@ann_lee)"), "([@ann\\_lee](ml-user:ann_lee))");
         assert_eq!(styled("thanks @bob."), "thanks [@bob](ml-user:bob).");
         assert_eq!(styled("**@bob**"), "**[@bob](ml-user:bob)**");
-        assert_eq!(styled("@tj.smith and @tj"), "[@tj.smith](ml-user:tj.smith) and [**@tj**](ml-user:tj)");
+        assert_eq!(styled("@tj.smith and @tj"), "[@tj.smith](ml-user:tj.smith) and [**@tj**](ml-me:tj)");
     }
 
     #[test]
@@ -939,7 +990,7 @@ mod tests {
         for t in ["@nobody here", "mail me at bob@bob.example", "https://medium.com/@bob", "a@bob", "@tjohnson", "@tj.", "x~town-square", "@@bob", "5 @ 3"] {
             let out = styled(t);
             if t == "@tj." {
-                assert_eq!(out, "[**@tj**](ml-user:tj).");
+                assert_eq!(out, "[**@tj**](ml-me:tj).");
             } else {
                 assert_eq!(out, t, "{t:?}");
             }
@@ -1113,5 +1164,7 @@ mod tests {
         assert_eq!(ctx.output(|o| o.commands.len()), 2);
         open("ml-user:bob");
         assert_eq!(take_mentions(&ctx), vec!["bob".to_string()]);
+        open("ml-me:tj");
+        assert_eq!(take_mentions(&ctx), vec!["tj".to_string()]);
     }
 }
