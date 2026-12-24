@@ -144,6 +144,10 @@ impl<'a> Field<'a> {
         if r.gained_focus() {
             r.scroll_to_me(None);
         }
+        // egui's undo history would keep what was typed: a password box empties it in every frame
+        if self.password && let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), r.id) {
+            state.clear_undoer();
+        }
         #[cfg(test)]
         crate::icons::SEEN.with(|s| s.borrow_mut().push((format!("field {}", self.label), r.rect)));
         let r = if let Some(id) = label_id { r.labelled_by(id) } else { r }; // the caption names the box; the box keeps reporting its own text

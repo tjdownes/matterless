@@ -261,10 +261,7 @@ pub fn add_user(ui: &mut egui::Ui, st: &mut State, server: &str) {
     for ((label, max), v) in USER_FIELDS.iter().zip(&mut form.values) {
         crate::kit::Field::new(label, v).max(*max).show(ui);
     }
-    let label = ui.label("Password").id;
-    let out = egui::TextEdit::singleline(&mut form.password.0).password(true).char_limit(72).desired_width(260.0).show(ui);
-    out.state.clone().clear_undoer(); // egui would keep what was typed
-    out.response.response.labelled_by(label);
+    crate::kit::Field::new("Password", &mut form.password.0).password().max(72).show(ui);
     let ok = idle && !form.values[0].trim().is_empty() && !form.values[1].trim().is_empty() && !form.password.0.is_empty() && form.password.0.len() <= 72;
     let (mut create, mut cancel) = (false, false);
     ui.add_space(6.0);

@@ -6,9 +6,8 @@
 //! Endpoints and permissions were read in the server source (`channels/api4/user.go`, `bot.go`). Only a system administrator's
 //! `POST /users` creates an account directly (anyone else goes through public signup), and only `manage_system` may revoke everyone.
 use super::actions::Secret;
-use super::hooks::no_answer;
 use super::list::{PER_PAGE, cl, friendly, ms};
-use crate::api::{Client, safe_id};
+use crate::api::{Client, may_have_happened, safe_id};
 use serde_json::{Value, json};
 
 pub const FORBIDDEN: &str = "The server refused: your account may not do this.";
@@ -110,7 +109,7 @@ fn write(c: &Client, w: Write) -> Result<Ans, String> {
     let (method, path, body) = request(&w)?;
     let answer = match c.raw(method, &path, body) {
         Ok(v) => v,
-        Err(e) if no_answer(e.as_ref()) => return Ok(Ans::Unsure(e.to_string())),
+        Err(e) if may_have_happened(e.as_ref()) => return Ok(Ans::Unsure(e.to_string())),
         Err(e) => return Err(e.to_string()),
     };
     let mut token = None;
