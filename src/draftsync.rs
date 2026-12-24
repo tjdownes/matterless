@@ -116,12 +116,20 @@ pub struct SyncState {
     pub dirty: bool,
 }
 
-/// My text and theirs, both changed: the longer one if it holds the other, else both (mine first).
-fn merge(mine: &str, theirs: &str) -> String {
+/// My text and theirs, both changed: the longer one if it holds the other. If theirs is the last copy seen (`seen`, its hash) typed
+/// further, it takes that copy's place at the end of mine. Else both (mine first).
+/// shortcut: an earlier copy of more than 200 lines is not looked for and is repeated; keep its length in `Base` if that shows up.
+fn merge(mine: &str, theirs: &str, seen: Option<u64>) -> String {
+    let grown = |(at, _): &(usize, &str)| {
+        let old = &mine[at + 1..];
+        theirs.starts_with(old) && seen == Some(hash(old))
+    };
     if mine.contains(theirs) {
         mine.to_string()
     } else if theirs.contains(mine) {
         theirs.to_string()
+    } else if let Some((at, _)) = mine.rmatch_indices('\n').take(200).find(grown) {
+        format!("{}{theirs}", &mine[..=at])
     } else {
         format!("{mine}\n{theirs}")
     }
@@ -223,7 +231,13 @@ impl App {
             if unchanged {
                 self.set_box(&key, c.text.clone());
             } else if !server_unchanged {
-                let both = merge(&mine, &c.text);
+                let both = merge(&mine, &c.text, base.as_ref().map(|b| b.text));
+                if both != mine && both.len() > MAX_BYTES {
+                    // mine stays here, theirs stays there: nothing is written over it
+                    self.dsync.foreign.insert(key);
+                    self.status = "A draft was also changed on another device. Both are too long for one box: this one is not synced.".into();
+                    return;
+                }
                 if both != mine && !mine.is_empty() {
                     self.status = "A draft was also changed on another device: both texts are in the message box.".into();
                 }
@@ -517,8 +531,16 @@ mod tests {
         assert!(app.status.contains("both texts"));
         app.on_draft_live(true, theirs("x"));
         assert_eq!(app.draft, "mine\ntheirs", "a delete elsewhere never takes text that was changed here");
-        assert_eq!(merge("abc", "ab"), "abc");
-        assert_eq!(merge("ab", "abc"), "abc");
+        assert_eq!(merge("abc", "ab", None), "abc");
+        assert_eq!(merge("ab", "abc", None), "abc");
+        // the other device typed on: its copy is replaced, not repeated
+        assert_eq!(merge("a\nb\nc", "b\ncd", Some(hash("b\nc"))), "a\nb\ncd");
+        assert_eq!(merge("a\nb", "bX", None), "a\nb\nbX", "not the copy that was seen");
+        // too long together: mine is kept and nothing is written over theirs
+        app.draft = "m".repeat(MAX_BYTES);
+        app.on_draft_live(false, theirs("other"));
+        assert_eq!(app.draft.len(), MAX_BYTES);
+        assert!(app.dsync.foreign.contains(&theirs("other").key()));
     }
 
     #[test]

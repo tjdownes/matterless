@@ -77,7 +77,7 @@ impl App {
                 // what was downloading or staged for a release that is gone or has been replaced is dropped; so is an older failure
                 let stale = match &u.install {
                     Install::Ready(s) => found.as_ref().is_none_or(|o| o.version != s.version),
-                    Install::Busy(job) if found.is_none() => {
+                    Install::Busy(job) if found.as_ref().is_none_or(|o| Some(&o.version) != u.found.as_ref().map(|f| &f.version)) => {
                         job.store(true, Ordering::Relaxed);
                         true
                     }
@@ -331,6 +331,13 @@ mod tests {
         assert!(matches!(&a.update.install, Install::Failed(why) if why == "no"));
         a.on_update(false, Ok(Some(offer("0.9.1"))));
         assert!(matches!(a.update.install, Install::Idle));
+        // a newer release stops the download of the one before; the same one does not
+        let job = Arc::new(AtomicBool::new(false));
+        a.update.install = Install::Busy(job.clone());
+        a.on_update(false, Ok(Some(offer("0.9.1"))));
+        assert!(!job.load(Ordering::Relaxed));
+        a.on_update(false, Ok(Some(offer("0.9.2"))));
+        assert!(job.load(Ordering::Relaxed) && matches!(a.update.install, Install::Idle));
         // a withdrawn release stops its download
         let job = Arc::new(AtomicBool::new(false));
         a.update.install = Install::Busy(job.clone());
