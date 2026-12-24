@@ -70,7 +70,7 @@ impl App {
         if self.logged_in && let Some(id) = self.current.clone().filter(|id| self.channels.iter().any(|c| &c.id == id && c.kind != "D")) {
             self.want_burn_info(&id); // the member count of the open channel (asked at most every few minutes)
         }
-        let can_mark = self.bookmark_rights() & bookmarks::ADD != 0;
+        let can_mark = self.can_add_bookmark();
         let cur = self.current.as_ref().and_then(|id| self.channels.iter().find(|c| &c.id == id));
         let title = cur.map(|c| format!("{} {}", if c.kind == "D" { "@" } else { "#" }, self.label(c)));
         let purpose = cur.map(details::top_text).unwrap_or_default();

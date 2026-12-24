@@ -38,9 +38,10 @@ pub struct Mark {
 }
 
 /// The answer of the list request, in the server's order (a move is told as a place in this list, so nothing live is left out).
-fn parse(v: &Value) -> Vec<Mark> {
-    let live = v.as_array().into_iter().flatten().filter(|b| b["delete_at"].as_i64().unwrap_or(0) == 0);
-    live.filter_map(|b| {
+/// `None` for an answer that is not a list: that must not pass for "no bookmarks".
+fn parse(v: &Value) -> Option<Vec<Mark>> {
+    let live = v.as_array()?.iter().filter(|b| b["delete_at"].as_i64().unwrap_or(0) == 0);
+    let marks = live.filter_map(|b| {
         let text = |k: &str| b[k].as_str().unwrap_or("");
         let id = safe_id(text("id")).ok()?.to_string();
         let is_file = text("type") == "file";
@@ -53,7 +54,8 @@ fn parse(v: &Value) -> Vec<Mark> {
         Some(Mark { id, name: clean_name(&name).to_string(), glyph: emoji::lookup(text("emoji")).map(|e| e.glyph.clone()), link, file, file_name })
     })
     .take(MAX)
-    .collect()
+    .collect();
+    Some(marks)
 }
 
 /// An address as typed: "example.com" gets https. `None` unless it ends up a plain web address the server takes.
@@ -92,11 +94,15 @@ pub fn perform(c: &Client, channel: &str, req: Req) -> Ans {
         let one = |id: &str| safe_id(id).map(|id| format!("{base}/{id}")).map_err(|e| e.to_string());
         let send = |method: &str, path: &str, body: Option<Value>| c.raw(method, path, body).map_err(|e| e.to_string());
         match req {
-            Req::List => return Ok(parse(&send("GET", &base, None)?)),
+            Req::List => return parse(&send("GET", &base, None)?).ok_or_else(|| "the server's list of bookmarks could not be read".to_string()),
             Req::AddLink { name, link } => send("POST", &base, Some(json!({"display_name": name, "link_url": link, "type": "link"})))?,
             Req::AddFile { name, path } => {
                 let (file, len) = attach::open_file(&path)?;
+                let before = attach::stamp(&file);
                 let id = c.upload_bookmark(channel, &upload_name(&path), &file, len).map_err(|e| e.to_string())?;
+                if attach::stamp(&file) != before {
+                    return Err("the file changed while it was uploading".into());
+                }
                 send("POST", &base, Some(json!({"display_name": name, "file_id": id, "type": "file"})))?
             }
             Req::Edit { id, name, link } => {
@@ -185,6 +191,11 @@ impl App {
             "D" | "G" if !r.guest => ADD | EDIT | DELETE | ORDER, // any member of a conversation but a guest
             _ => 0,
         }
+    }
+
+    /// Adding is allowed and the open channel has room (the server takes 50).
+    pub(crate) fn can_add_bookmark(&self) -> bool {
+        self.bookmark_rights() & ADD != 0 && self.current.as_ref().and_then(|c| self.bm.channels.get(c)).is_some_and(|e| e.marks.len() < MAX)
     }
 
     /// The channel is being shown: ask for its bookmarks unless what is kept is still good.
@@ -302,7 +313,8 @@ impl App {
         let rights = self.bookmark_rights();
         let Some(channel) = self.current.clone() else { return };
         let Some(e) = self.bm.channels.get(&channel).filter(|e| !self.bm.off && !e.marks.is_empty()) else { return };
-        let (n, busy) = (e.marks.len(), e.busy);
+        // a move is told as a place in the list, so it waits until the list is the server's latest
+        let (n, busy, fresh) = (e.marks.len(), e.busy, !e.busy && !e.loading && !e.stale);
         let blocked = self.menus_blocked();
         let mut act = None;
         egui::Panel::top("bookmarks").frame(egui::Frame::new().fill(pal().ground).inner_margin(Margin::symmetric(20, 4))).show(ui, |ui| {
@@ -325,8 +337,8 @@ impl App {
                             item(ui, file, true, "Save to Downloads", Act::Save(i));
                             item(ui, !file, !m.link.is_empty(), "Copy link", Act::Copy(i));
                             item(ui, rights & EDIT != 0, !busy, "Edit…", Act::Edit(i));
-                            item(ui, rights & ORDER != 0, !busy && i > 0, "Move left", Act::Move(i, i.saturating_sub(1)));
-                            item(ui, rights & ORDER != 0, !busy && i + 1 < n, "Move right", Act::Move(i, i + 1));
+                            item(ui, rights & ORDER != 0, fresh && i > 0, "Move left", Act::Move(i, i.saturating_sub(1)));
+                            item(ui, rights & ORDER != 0, fresh && i + 1 < n, "Move right", Act::Move(i, i + 1));
                             if rights & DELETE != 0 && crate::kit::menu_danger(ui, "Delete…") {
                                 act = Some(Act::Delete(i));
                             }
@@ -408,7 +420,7 @@ impl App {
             {"id": "b3", "type": "link", "display_name": "Status page", "link_url": "https://status.example.com"},
         ]);
         self.bm.channels.entry(channel.clone()).or_default();
-        self.on_bookmarks(channel, Ans::Listed(Ok(parse(&v))));
+        self.on_bookmarks(channel, Ans::Listed(Ok(parse(&v).unwrap_or_default())));
     }
 
     pub(crate) fn bookmark_dialog(&mut self, ui: &mut egui::Ui) {
@@ -430,7 +442,8 @@ impl App {
             "" if matches!(d.what, What::AddLink) => link.as_deref().unwrap_or("").chars().take(NAME_MAX).collect(),
             n => n.to_string(),
         };
-        let ok = delete || (!name.is_empty() && (!has_link || link.is_some()));
+        let busy = self.bm.channels.get(&d.channel).is_some_and(|e| e.busy);
+        let ok = !busy && (delete || (!name.is_empty() && (!has_link || link.is_some())));
         let (mut go, mut cancel) = (false, false);
         let out = dialog::Dialog::new("bookmark", title).keep_on_backdrop().actions().show(ui, |ui, dlg| {
             dlg.body(ui, |ui, _| {
@@ -441,20 +454,19 @@ impl App {
                 if has_link {
                     let bad = if !d.link.trim().is_empty() && link.is_none() { "Enter a web address (http or https)." } else { "" };
                     let r = crate::kit::Field::new("Link", &mut d.link).max(LINK_MAX).hint("https://example.com").error(bad).show(ui);
+                    go |= r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)); // before `focus_open`, which takes the focus back
                     crate::kit::focus_open(ui, &r, dlg.first_frame);
-                    go |= r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                 }
                 let r = crate::kit::Field::new("Name", &mut d.name).max(NAME_MAX).show(ui);
-                crate::kit::focus_open(ui, &r, dlg.first_frame && !has_link);
                 go |= r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                crate::kit::focus_open(ui, &r, dlg.first_frame && !has_link);
             });
             dlg.footer(ui, |ui| {
-                go |= if delete { crate::kit::danger(ui, "Delete", true) } else { crate::kit::primary(ui, "Save", ok) };
+                go |= if delete { crate::kit::danger(ui, "Delete", ok) } else { crate::kit::primary(ui, "Save", ok) };
                 cancel = crate::kit::secondary(ui, "Cancel", true);
             });
         });
         if go && ok {
-            let busy = self.bm.channels.get(&d.channel).is_some_and(|e| e.busy);
             let req = match d.what {
                 What::AddLink => link.map(|link| Req::AddLink { name, link }),
                 What::AddFile(path) => Some(Req::AddFile { name, path }),
@@ -465,9 +477,7 @@ impl App {
                 }
                 What::Delete { id } => Some(Req::Delete { id }),
             };
-            if busy {
-                self.status = "Still saving the last bookmark change. Try again in a moment.".into();
-            } else if let Some(req) = req {
+            if let Some(req) = req {
                 self.write_bookmarks(d.channel, req);
             }
         } else if !cancel && !out.close {
@@ -492,12 +502,15 @@ mod tests {
             {"id": "c", "type": "link", "delete_at": 5},
             {"id": "../d", "type": "link"}, 7,
         ]);
-        let m = parse(&v);
+        let m = parse(&v).unwrap();
         assert_eq!(m.len(), 2);
         assert_eq!((m[0].name.as_str(), m[0].link.as_str(), m[0].glyph.is_some()), ("Docs", "", true));
         assert_eq!((m[1].name.len(), m[1].file.as_str(), m[1].file_name.as_str(), m[1].link.as_str()), (NAME_MAX, "f1", "plan.pdf", ""));
-        assert_eq!(parse(&json!((0..80).map(|i| mark(&format!("m{i}"))).collect::<Vec<_>>())).len(), MAX);
-        assert!(parse(&json!({"message": "no"})).is_empty());
+        assert_eq!(parse(&json!((0..80).map(|i| mark(&format!("m{i}"))).collect::<Vec<_>>())).unwrap().len(), MAX);
+        assert_eq!(parse(&json!([])), Some(vec![]));
+        for unreadable in [Value::Null, json!({"message": "no"})] {
+            assert_eq!(parse(&unreadable), None);
+        }
     }
 
     #[test]
@@ -529,7 +542,7 @@ mod tests {
         app.on_bookmarks_stale(&id);
         app.on_bookmarks_stale(&id);
         assert_eq!(sent(), 1);
-        app.on_bookmarks(id.clone(), Ans::Listed(Ok(parse(&json!([mark("a")])))));
+        app.on_bookmarks(id.clone(), Ans::Listed(Ok(parse(&json!([mark("a")])).unwrap())));
         assert_eq!(sent(), 1, "the change that came meanwhile is read once");
         app.on_bookmarks(id.clone(), Ans::Listed(Ok(vec![])));
         app.load_bookmarks(&id);
@@ -547,7 +560,7 @@ mod tests {
         let mut app = app();
         let id = app.current.clone().unwrap();
         app.load_bookmarks(&id);
-        app.on_bookmarks(id.clone(), Ans::Listed(Ok(parse(&json!([mark("handbook")])))));
+        app.on_bookmarks(id.clone(), Ans::Listed(Ok(parse(&json!([mark("handbook")])).unwrap())));
         let ctx = app.ctx.clone();
         let draw = |app: &mut App| {
             ctx.run_ui(Default::default(), |ui| {
@@ -563,6 +576,45 @@ mod tests {
         app.current = Some(app.channels[1].id.clone());
         draw(&mut app);
         assert!(!app.bm.modal(), "another channel: the dialog closes");
+    }
+
+    #[test]
+    fn saving_while_busy_keeps_the_dialog_and_a_full_channel_takes_no_more() {
+        let mut app = app();
+        let id = app.current.clone().unwrap();
+        app.channels[0].kind = "D".into();
+        app.history.rights.insert(id.clone(), (0.0, history::Rights { known: true, ..Default::default() }));
+        app.load_bookmarks(&id);
+        app.on_bookmarks(id.clone(), Ans::Listed(Ok(vec![])));
+        assert!(app.can_add_bookmark());
+        app.write_bookmarks(id.clone(), Req::Delete { id: "a".into() });
+        let ctx = app.ctx.clone();
+        app.add_bookmark(&ctx, false);
+        app.bm.dlg.as_mut().unwrap().link = "example.com".into();
+        let enter = egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() };
+        let mut release = enter.clone();
+        if let egui::Event::Key { pressed, .. } = &mut release {
+            *pressed = false;
+        }
+        let press = |app: &mut App| {
+            for events in [vec![], vec![], vec![], vec![enter.clone()], vec![release.clone()]] {
+                ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| app.bookmark_dialog(ui)).textures_delta.clear();
+            }
+        };
+        press(&mut app);
+        assert_eq!(app.bm.dlg.as_ref().map(|d| d.link.as_str()), Some("example.com"));
+        app.bm.channels.get_mut(&id).unwrap().busy = false;
+        app.bm.dlg = None;
+        for _ in 0..3 {
+            ctx.run_ui(Default::default(), |ui| app.bookmark_dialog(ui)).textures_delta.clear(); // closed: the next one opens afresh, with the focus
+        }
+        app.add_bookmark(&ctx, false);
+        app.bm.dlg.as_mut().unwrap().link = "example.com".into();
+        press(&mut app);
+        assert!(app.bm.dlg.is_none(), "the same Enter saves once nothing is on its way");
+        let full = (0..MAX).map(|i| mark(&format!("m{i}"))).collect::<Vec<_>>();
+        app.on_bookmarks(id.clone(), Ans::Listed(Ok(parse(&json!(full)).unwrap())));
+        assert!(!app.can_add_bookmark());
     }
 
     #[test]
