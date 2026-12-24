@@ -82,7 +82,7 @@ Everything below is in 0.5.0. Day-to-day use is described in the [user guide](do
 **Messaging**
 - Live messages over WebSocket with a "Connection lost" banner, unread badges, a New messages line, mark as unread, Dock badge (macOS), taskbar badge (Windows) and launcher count (Linux), and the same count in the window title.
 - Formatted messages: tables, task lists, code blocks with copy and highlighting for Rust, Python and TOML, Show more, large emoji-only messages, colour emoji.
-- Reactions (with who reacted), custom emoji, emoji skin tones, recall of sent messages (Ctrl/Cmd+Up), edit and delete messages (your own; others' with the server permission), edit history of your own messages, threads, loading earlier messages, drafts that survive a restart (listed under Drafts in the sidebar), Recent mentions, `#hashtags` that search on click, and a BOT tag on bot and webhook posts (with the webhook's own name and picture when the server allows it).
+- Reactions (with who reacted), custom emoji, emoji skin tones, recall of sent messages (Ctrl/Cmd+Up), edit and delete messages (your own; others' with the server permission), edit history of your own messages, threads, loading earlier messages, drafts that survive a restart (listed under Drafts in the sidebar), scheduled messages (where the server is licensed for them: schedule, list, edit, reschedule, send now, delete), Recent mentions, `#hashtags` that search on click, and a BOT tag on bot and webhook posts (with the webhook's own name and picture when the server allows it).
 - Message box with a Markdown formatting bar and preview, `@` `~` `:` `/` autocomplete, slash commands, bot cards (read-only) and private "only visible to you" messages, files that upload as soon as you attach them (drop, paperclip, paste).
 - Message priority with acknowledgements and burn-on-read messages (when your server offers them).
 
@@ -236,6 +236,7 @@ MATTERLESS_DEMO=1 cargo run --features demo   # offline demo with fixture data; 
 | `src/text.rs` | Hostile text: removes reordering and hidden characters from names and messages, keeping emoji joiners |
 | `src/history.rs` | Earlier versions of my edited messages, and my rights over other people's messages in a channel |
 | `src/drafts.rs` | Drafts kept per channel and thread between switches and restarts (app side; the rules are in `store.rs`), and the sidebar's Drafts and Recent mentions entries |
+| `src/scheduled.rs` | Scheduled messages: the server calls, the sidebar list and the schedule, edit and confirm windows |
 | `src/botpost.rs` | Bot and webhook posts: the `props` behind the BOT tag and the overridden name and picture |
 | `src/massmention.rs` | The question before `@all`, `@channel` or `@here` in a channel with more than 5 members (and how a mention is recognised) |
 | `src/linkguard.rs` | `@mention`, `~channel` and `#hashtag` clicks, and the question before opening a link that shows another address than where it goes |

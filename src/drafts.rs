@@ -28,7 +28,7 @@ fn channel_of(key: &str) -> Option<&str> {
 
 /// The first non-blank line of a draft, cleaned and cut to `PREVIEW_CHARS` (only the start of the line is walked).
 const PREVIEW_CHARS: usize = 60;
-fn preview(text: &str) -> String {
+pub(crate) fn preview(text: &str) -> String {
     let line = text.lines().find(|l| !l.trim().is_empty()).unwrap_or_default().trim();
     crate::post_view::clean_to(&line.chars().take(PREVIEW_CHARS * 4).collect::<String>(), PREVIEW_CHARS)
 }
@@ -61,6 +61,7 @@ impl App {
         if entry(ui, "@ Recent mentions".into()).on_hover_text("Messages that mention you").clicked() {
             fa.open_mentions = true;
         }
+        self.scheduled_entries(ui, fa);
         let n = self.draft_store.items.iter().filter(|d| channel_of(&d.key).is_some()).count();
         if n == 0 {
             return;
@@ -104,6 +105,12 @@ impl App {
             self.open_mentions();
         }
         self.drafts_open ^= std::mem::take(&mut fa.toggle_drafts);
+        if let Some((channel, root)) = fa.schedule.take() {
+            self.open_schedule(channel, root);
+        }
+        if let Some(act) = fa.sched.take() {
+            self.sched_side(act);
+        }
         if let Some(id) = fa.delete_draft.take() {
             // a burn-on-read draft is not in the list, so the "x" (on a failed message of that channel) leaves it alone
             if self.send.burn_channels().all(|c| c != id) {
