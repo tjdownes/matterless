@@ -438,7 +438,7 @@ struct App {
     /// How many posts to keep in memory for the open channel; grows when the user loads earlier messages.
     post_cap: usize,
     /// Unsent thread replies by root id, kept when the panel is closed.
-    thread_drafts: HashMap<String, String>,
+    thread_drafts: drafts::DraftMap,
     /// Messages I sent, for Ctrl+Up / Ctrl+Down (memory only).
     recall: recall::Recall,
     /// Ids of replies already counted in a root post's `reply_count`.
@@ -699,7 +699,7 @@ struct App {
     /// Channel ids seen in live posts that are not in our list (other teams); we reload the list once per id, not on every post.
     unknown_channels: HashSet<String>,
     /// Unsent text per channel, so a failed send or a channel switch never moves text to another channel.
-    drafts: HashMap<String, String>,
+    drafts: drafts::DraftMap,
     /// Seconds since start, refreshed each frame (egui clock).
     now: f64,
     /// Do not retry name lookups before this time.
@@ -941,7 +941,7 @@ impl App {
             loading_older: None,
             history_known: false,
             post_cap: MAX_POSTS,
-            thread_drafts: HashMap::new(),
+            thread_drafts: Default::default(),
             recall: Default::default(),
             counted_replies: HashSet::new(),
             md: Default::default(),
@@ -1106,7 +1106,7 @@ impl App {
             badge: String::new(), // the window opens as plain "matterless"
             badge_focused: false,
             unknown_channels: HashSet::new(),
-            drafts: HashMap::new(),
+            drafts: Default::default(),
             now: 0.0,
             lookups_blocked_until: 0.0,
             refresh_channels: false,
@@ -1694,6 +1694,7 @@ impl App {
     /// Drop everything that belongs to the open team (before another team opens, or when none is left). Unsent text and attachments of the
     /// open channel are kept per channel, like on a channel switch.
     fn drop_team_view(&mut self) {
+        self.drafts_stale(); // back in this team, its list is read again and every draft looked at
         self.comp = None;
         self.preview = [false; 2];
         (self.comp_remote, self.comp_sent, self.comp_due) = (None, None, None);
