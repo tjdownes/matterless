@@ -40,7 +40,7 @@ const HOST_MAX: usize = 60;
 
 /// The host of `url` for the user to judge ("" when there is none). A long one loses its start, never its end: the end says whose it is.
 fn host_of(url: &str) -> String {
-    let host = url::Url::parse(url).ok().and_then(|u| u.host_str().map(clean_name)).unwrap_or_default();
+    let host = url::Url::parse(url).ok().and_then(|u| u.host_str().map(|h| clean_to(h, usize::MAX))).unwrap_or_default();
     match host.chars().rev().nth(HOST_MAX) {
         Some(_) => format!("…{}", host.chars().skip(host.chars().count() - HOST_MAX).collect::<String>()),
         None => host,
@@ -652,7 +652,7 @@ mod tests {
     fn a_long_host_keeps_its_end() {
         use super::{HOST_MAX, host_of};
         assert_eq!(host_of("https://cdn.example.com/a.png"), "cdn.example.com");
-        let shown = host_of(&format!("https://your-bank.com.{}.evil.example/p", "a".repeat(60)));
+        let shown = host_of(&format!("https://your-bank.com.{}.evil.example/p", ["a"; 4].map(|a| a.repeat(60)).join(".")));
         assert!(shown.starts_with('…') && shown.ends_with(".evil.example") && shown.chars().count() == HOST_MAX + 1, "{shown}");
         assert_eq!(host_of("not a url"), "");
     }
