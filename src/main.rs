@@ -2259,14 +2259,25 @@ impl App {
         }
     }
 
+    /// Raise the window for a link from outside, at most every 5 s: a flood of links must not keep stealing focus.
+    fn focus_for_link(&mut self, ctx: &egui::Context, now: std::time::Instant) {
+        if self.ext_focus.is_none_or(|t| now.duration_since(t) > std::time::Duration::from_secs(5)) {
+            self.ext_focus = Some(now);
+            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        }
+    }
+
     /// Links opened from outside the app: remember the latest, and open it once signed in with the channel list loaded (same path as a
     /// click on such a link in a message: only this server's links open, any other host gets a status note).
     fn open_external_links(&mut self, ctx: &egui::Context) {
         let debug = std::env::var_os("MATTERLESS_DEBUG").is_some();
         if let Some(raw) = extlink::take_inbox(&self.ext_inbox) {
             if sso::is_answer(&raw) {
-                ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
-                ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                // any page can send such a link: it raises the window only when the browser is expected back
+                if matches!(self.sso, Some(sso::Step::Waiting(_))) {
+                    self.focus_for_link(ctx, std::time::Instant::now());
+                }
                 self.on_sso_answer(&raw);
                 ctx.request_repaint();
                 return;
@@ -2278,10 +2289,8 @@ impl App {
             }
             if !ok {
                 self.status = "That mattermost:// link is too long or not valid.".into();
-            } else if self.ext_focus.is_none_or(|t| now.duration_since(t) > std::time::Duration::from_secs(5)) {
-                self.ext_focus = Some(now); // a flood of links must not keep stealing focus
-                ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
-                ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+            } else {
+                self.focus_for_link(ctx, now);
             }
         }
         // while a join is being asked about, a link from outside waits: the question must not change under the pointer
@@ -2802,74 +2811,78 @@ impl App {
 
     fn login_screen(&mut self, ui: &mut egui::Ui) {
         egui::CentralPanel::default().show(ui, |ui| {
-            ui.vertical_centered(|ui| {
-                ui.add_space((ui.available_height() - 540.0).max(0.0) / 2.0);
-                ui.allocate_ui(vec2(380.0, 540.0), |ui| {
-                    ui.with_layout(egui::Layout::top_down(egui::Align::LEFT), |ui| {
-                        ui.horizontal(|ui| {
-                            if let Some(t) = &self.logo {
-                                ui.add(egui::Image::new((t.id(), vec2(48.0, 48.0))));
-                            }
-                            ui.label(RichText::new("matterless").size(26.0).strong());
-                        });
-                        ui.add_space(4.0);
-                        let intro = if self.use_token {
-                            "Sign in with a personal access token: create one in Mattermost under Profile > Security > Personal Access Tokens (your administrator must allow them). If your account signs in with Google, GitLab or SAML, you can also use the browser button below."
-                        } else {
-                            "Sign in to your Mattermost server. Your password is only sent to the server you enter."
-                        };
-                        ui.label(RichText::new(intro).color(pal().muted));
-                        ui.add_space(18.0);
-                        field(ui, "Server", &mut self.url, false);
-                        let enter_field = if self.use_token {
-                            field(ui, "Personal access token", &mut self.pat, true)
-                        } else {
-                            field(ui, "Username or email", &mut self.user, false);
-                            let pw = field(ui, "Password", &mut self.pass, true);
-                            let mf = field(ui, "MFA code (if enabled)", &mut self.mfa, false);
-                            if pw.lost_focus() { pw } else { mf }
-                        };
-                        match store::storage() {
-                            store::Storage::Keychain => drop(ui.checkbox(&mut self.stay, "Stay signed in on this computer")),
-                            store::Storage::File => drop(ui.checkbox(&mut self.stay, "Stay signed in (development mode: kept in a file)")),
-                            store::Storage::Off => {
-                                let mut unavailable = false; // a disabled box must not look ticked
-                                ui.add_enabled(false, egui::Checkbox::new(&mut unavailable, "Stay signed in (unavailable: keychain off)"));
-                            }
-                        }
-                        ui.add_space(8.0);
-                        let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
-                        let btn = egui::Button::new(RichText::new(if self.busy { "Logging in…" } else { "Log in" }).color(pal().on_accent).strong()).fill(pal().accent).min_size(vec2(ui.available_width(), 44.0));
-                        let pressed_enter = enter && enter_field.lost_focus() && !self.about;
-                        let clicked = ui.with_layout(egui::Layout::top_down_justified(egui::Align::Center), |ui| ui.add(btn).clicked()).inner; // (not disabled while busy: egui would fade the label to a low contrast; clicks are ignored below) (centred: the column's left alignment put the label at the left edge)
-                        if (clicked || pressed_enter) && !self.busy {
-                            self.busy = true;
-                            self.status = "logging in…".into();
-                            self.token_login = self.use_token;
-                            if self.use_token {
-                                let token = std::mem::take(&mut self.pat);
-                                let attempt = self.next_gen();
-                                self.cmd(Cmd::LoginToken { url: self.url.clone(), token, attempt });
+            // the form is taller than the smallest window once the sign-in services are listed
+            let height = ui.available_height();
+            egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+                ui.vertical_centered(|ui| {
+                    ui.add_space((height - 540.0).max(0.0) / 2.0);
+                    ui.allocate_ui(vec2(380.0, 540.0), |ui| {
+                        ui.with_layout(egui::Layout::top_down(egui::Align::LEFT), |ui| {
+                            ui.horizontal(|ui| {
+                                if let Some(t) = &self.logo {
+                                    ui.add(egui::Image::new((t.id(), vec2(48.0, 48.0))));
+                                }
+                                ui.label(RichText::new("matterless").size(26.0).strong());
+                            });
+                            ui.add_space(4.0);
+                            let intro = if self.use_token {
+                                "Sign in with a personal access token: create one in Mattermost under Profile > Security > Personal Access Tokens (your administrator must allow them). If your account signs in with Google, GitLab or SAML, you can also use the browser button below."
                             } else {
-                                let (pass, mfa) = (std::mem::take(&mut self.pass), std::mem::take(&mut self.mfa));
-                                let attempt = self.next_gen();
-                                self.cmd(Cmd::Login { url: self.url.clone(), user: self.user.clone(), pass, mfa, attempt });
+                                "Sign in to your Mattermost server. Your password is only sent to the server you enter."
+                            };
+                            ui.label(RichText::new(intro).color(pal().muted));
+                            ui.add_space(18.0);
+                            field(ui, "Server", &mut self.url, false);
+                            let enter_field = if self.use_token {
+                                field(ui, "Personal access token", &mut self.pat, true)
+                            } else {
+                                field(ui, "Username or email", &mut self.user, false);
+                                let pw = field(ui, "Password", &mut self.pass, true);
+                                let mf = field(ui, "MFA code (if enabled)", &mut self.mfa, false);
+                                if pw.lost_focus() { pw } else { mf }
+                            };
+                            match store::storage() {
+                                store::Storage::Keychain => drop(ui.checkbox(&mut self.stay, "Stay signed in on this computer")),
+                                store::Storage::File => drop(ui.checkbox(&mut self.stay, "Stay signed in (development mode: kept in a file)")),
+                                store::Storage::Off => {
+                                    let mut unavailable = false; // a disabled box must not look ticked
+                                    ui.add_enabled(false, egui::Checkbox::new(&mut unavailable, "Stay signed in (unavailable: keychain off)"));
+                                }
                             }
-                        }
-                        ui.add_space(4.0);
-                        let switch = if self.use_token { "Use username and password instead" } else { "Use a personal access token instead" };
-                        if ui.link(switch).clicked() {
-                            self.use_token = !self.use_token;
-                            self.status.clear();
-                        }
-                        self.sso_ui(ui);
-                        ui.add_space(8.0);
-                        let col = if self.status.ends_with('…') { pal().muted } else { pal().error };
-                        ui.label(RichText::new(&self.status).color(col));
-                        ui.add_space(8.0);
-                        if ui.link("About matterless").clicked() {
-                            self.about = true;
-                        }
+                            ui.add_space(8.0);
+                            let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
+                            let btn = egui::Button::new(RichText::new(if self.busy { "Logging in…" } else { "Log in" }).color(pal().on_accent).strong()).fill(pal().accent).min_size(vec2(ui.available_width(), 44.0));
+                            let pressed_enter = enter && enter_field.lost_focus() && !self.about;
+                            let clicked = ui.with_layout(egui::Layout::top_down_justified(egui::Align::Center), |ui| ui.add(btn).clicked()).inner; // (not disabled while busy: egui would fade the label to a low contrast; clicks are ignored below) (centred: the column's left alignment put the label at the left edge)
+                            if (clicked || pressed_enter) && !self.busy {
+                                self.busy = true;
+                                self.status = "logging in…".into();
+                                self.token_login = self.use_token;
+                                if self.use_token {
+                                    let token = std::mem::take(&mut self.pat);
+                                    let attempt = self.next_gen();
+                                    self.cmd(Cmd::LoginToken { url: self.url.clone(), token, attempt });
+                                } else {
+                                    let (pass, mfa) = (std::mem::take(&mut self.pass), std::mem::take(&mut self.mfa));
+                                    let attempt = self.next_gen();
+                                    self.cmd(Cmd::Login { url: self.url.clone(), user: self.user.clone(), pass, mfa, attempt });
+                                }
+                            }
+                            ui.add_space(4.0);
+                            let switch = if self.use_token { "Use username and password instead" } else { "Use a personal access token instead" };
+                            if ui.link(switch).clicked() {
+                                self.use_token = !self.use_token;
+                                self.status.clear();
+                            }
+                            self.sso_ui(ui);
+                            ui.add_space(8.0);
+                            let col = if self.status.ends_with('…') { pal().muted } else { pal().error };
+                            ui.label(RichText::new(&self.status).color(col));
+                            ui.add_space(8.0);
+                            if ui.link("About matterless").clicked() {
+                                self.about = true;
+                            }
+                        });
                     });
                 });
             });
@@ -2884,6 +2897,8 @@ impl App {
         ui.add_space(4.0);
         let (mut ask, mut chosen, mut cancel) = (false, None, false);
         match &self.sso {
+            // a password or token sign-in is on its way: this would silently cancel it
+            None if self.busy => {}
             None => ask = ui.link("Sign in with your browser (single sign-on)").clicked(),
             // the address was edited after asking: what is listed belongs to the old one
             Some(sso::Step::Asking(u) | sso::Step::Choose(u, _)) if api::normalize(&self.url).ok().as_deref() != Some(u) => cancel = true,

@@ -8,11 +8,14 @@
 //! (`Client::login_desktop`, the server consumes it and it lasts 3 minutes).
 //!
 //! The link may come from any program or web page, so it counts only while an attempt is waiting, for the same server, carrying that
-//! attempt's `client_token`, once. The limit is the server's design: the code is not bound to the token, so another program registered
-//! for `mattermost://` would get the code instead of us and could use it (the official app has the same exposure). On Windows and Linux the link also arrives on the command line, which other processes (on
-//! Linux, other users) can read for the moment it runs.
+//! attempt's `client_token`, once. The limits come from the server's design and are not closed here:
+//! - The code is not bound to the token. Whoever gets the link can sign in as the user: another program registered for `mattermost://`
+//!   (the official app has the same exposure), and on a shared Linux computer another local user, who can read it from the command
+//!   line that passes it to the app and use the code first.
+//! - `client_token` is in the address the browser opens (history, extensions, server logs, on Linux the browser's command line). Whoever
+//!   learns it while the attempt waits and gets a link opened on this computer can sign the app in to *their* account (login CSRF).
 
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use serde_json::Value;
 use url::Url;
@@ -51,6 +54,8 @@ pub struct Attempt {
     pub server: String,
     state: String,
     until: Instant,
+    /// The same limit by the wall clock: `Instant` stands still while some systems sleep.
+    until_wall: SystemTime,
 }
 
 impl Attempt {
@@ -58,7 +63,7 @@ impl Attempt {
     pub fn new(server: &str, now: Instant) -> Result<Self, String> {
         let mut b = [0u8; 32];
         getrandom::fill(&mut b).map_err(|e| format!("no random numbers from the system: {e}"))?;
-        Ok(Self { server: server.to_string(), state: b.iter().map(|x| format!("{x:02x}")).collect(), until: now + TIMEOUT })
+        Ok(Self { server: server.to_string(), state: b.iter().map(|x| format!("{x:02x}")).collect(), until: now + TIMEOUT, until_wall: SystemTime::now() + TIMEOUT })
     }
 
     /// The page to open in the browser.
@@ -66,8 +71,8 @@ impl Attempt {
         format!("{}{}?desktop_token={}", self.server, p.path, self.state)
     }
 
-    pub fn expired(&self, now: Instant) -> bool {
-        now >= self.until
+    pub fn expired(&self, now: Instant, wall: SystemTime) -> bool {
+        now >= self.until || wall >= self.until_wall
     }
 
     /// The one-time code in `link`, when the link answers this attempt: the server's own host, port and path, our token exactly once,
@@ -85,7 +90,7 @@ impl Attempt {
             && u.username().is_empty()
             && u.password().is_none()
             && u.path() == format!("{}/login/desktop", server.path().trim_end_matches('/'));
-        if !same || self.expired(now) || one("client_token")? != self.state {
+        if !same || self.expired(now, SystemTime::now()) || one("client_token")? != self.state {
             return None;
         }
         one("server_token").filter(|c| !c.is_empty() && c.len() <= 128 && c.bytes().all(|b| b.is_ascii_alphanumeric()))
@@ -138,6 +143,9 @@ mod tests {
         assert_eq!(a.accept(&good, t).as_deref(), Some("abc123"));
         assert_eq!(a.accept(&good.replace("mattermost://chat.example.com", "MatterMost://CHAT.example.com:443"), t).as_deref(), Some("abc123"));
         assert_eq!(a.accept(&good, t + TIMEOUT), None);
+        let wall = SystemTime::now();
+        assert!(!a.expired(t, wall));
+        assert!(a.expired(t, wall + TIMEOUT), "asleep: only the wall clock moved");
         for bad in [
             format!("{base}?client_token={}&server_token=abc", "0".repeat(64)),
             format!("{base}?server_token=abc"),

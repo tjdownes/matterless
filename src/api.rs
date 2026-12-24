@@ -2598,7 +2598,6 @@ mod tests {
         assert!(!m(r#"{"channel_id":"c","msg_count":1,"mention_count":0,"notify_props":{"mark_unread":5}}"#));
     }
 
-    /// A one-shot local server: reads the request, writes `reply`, closes.
     #[test]
     fn a_browser_sign_in_takes_the_token_from_the_header() {
         let reply = b"HTTP/1.1 200 OK\r\nToken: sess\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}".to_vec();
@@ -2607,6 +2606,7 @@ mod tests {
         assert!(super::Client::login_desktop(&serve(refused), "code").is_err());
     }
 
+    /// A one-shot local server: reads the request, writes `reply`, closes.
     fn serve(reply: Vec<u8>) -> String {
         use std::io::{Read, Write};
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();

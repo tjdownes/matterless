@@ -232,6 +232,10 @@ mod tests {
     fn a_sign_in_link_counts_only_for_the_waiting_attempt_and_once() {
         let mut app = App::new(egui::Context::default(), Default::default(), Some(demo::Run::for_scene("main")));
         app.logged_in = false;
+        let ctx = egui::Context::default();
+        extlink::offer(&app.ext_inbox, "mattermost://chat.example.com/login/desktop?x".into());
+        app.open_external_links(&ctx);
+        assert!(app.ext_focus.is_none(), "nothing is waiting: the window is not raised");
         let link = |state: &str| format!("mattermost://chat.example.com/login/desktop?client_token={state}&server_token=abc");
         app.on_sso_answer(&link("x"));
         assert!(!app.busy && app.sso.is_none());

@@ -123,7 +123,7 @@ impl App {
         }
         if let Some(sso::Step::Waiting(a)) = &self.sso {
             let now = std::time::Instant::now();
-            if a.expired(now) {
+            if a.expired(now, std::time::SystemTime::now()) {
                 self.sso = None;
                 self.status = "The browser sign-in timed out. Start it again.".into();
             } else {

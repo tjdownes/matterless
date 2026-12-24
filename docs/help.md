@@ -89,7 +89,8 @@ If your account signs in with GitLab, Google, Office 365, OpenID or SAML, enter 
 
 - It needs the packaged app, which registers `mattermost://` links (the macOS bundle, the Windows installer, the Linux packages; not `cargo run`). If the official Mattermost Desktop is installed, it may take the link instead; then nothing happens here (see [Links to messages](#links-to-messages)), or use a token.
 - A sign-in link counts only while you are waiting, for that server, and with the random value of your attempt; anything else is ignored. The server hands the one-time code to whatever program opens `mattermost://` links, so install only programs you trust. This is how the official app works too.
-- On Windows and Linux the link is passed to the app on its command line, where another program (on Linux, another user of the same computer) could read it for a moment. Do not use this on a computer you share with people you do not trust.
+- **Do not use this on a shared Linux computer.** The link reaches the app on its command line, which another user of the same computer can read: they can use the code first and get a session as you, with your messages and rights. (On Windows, other programs of yours can read it the same way.)
+- Someone who learns your attempt's random value while you are waiting (it is in the address your browser opens: history, extensions, server logs, on Linux the browser's command line) and gets a link opened on your computer can sign the app in to **their** account, so that what you write goes to them. After signing in, check that the name shown is yours.
 - The browser shows the address of your server's `/login/desktop` page with that one-time code in it; it expires after 3 minutes and works once.
 
 ### Single sign-on without the browser: personal access tokens
