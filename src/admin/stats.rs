@@ -1,0 +1,405 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 TJ Downes
+
+//! The read-only report pages of the Admin console (spec 060): Edition and License, Site Statistics and Team Statistics.
+//! Every answer is a list of label and value lines. Server data is hostile: text is cleaned and capped, numbers that are missing, negative
+//! or not numbers show as "Not available", and only the named fields are read (the license's customer email and id are not).
+//! Nothing here changes anything on the server. The advanced counts are asked for only on request (FR-012).
+//! shortcut: numbers only, no charts (`post_counts_day` and friends) and no recent/new user lists; add them when someone needs them.
+//! shortcut: the team picker holds the first 200 teams; add a search box if a server has more.
+use super::list::{self, cl, friendly, page_of, reason, title};
+use super::teams;
+use crate::api::{Client, safe_id};
+use crate::media::human_size;
+use crate::settings::pal;
+use eframe::egui::{self, RichText};
+use serde_json::Value;
+
+const FORBIDDEN: &str = "The server does not let you see this. Ask a system administrator for permission.";
+const TEAMS_MAX: usize = 200;
+const NA: &str = "Not available";
+
+pub type Lines = Vec<(&'static str, String)>;
+
+pub enum Req {
+    Edition,
+    Site,
+    Advanced,
+    Teams,
+    Team(String),
+}
+
+pub enum Ans {
+    Lines(Lines),
+    /// (id, title) of the teams to pick from, and whether there are more.
+    Teams(Vec<(String, String)>, bool),
+}
+
+/// A number of an analytics answer (`[{name, value}]`); the server sends -1 for what it did not count.
+fn number(rows: &Value, name: &str) -> Option<u64> {
+    let v = rows.as_array()?.iter().take(50).find(|r| r["name"] == name)?["value"].as_f64()?;
+    (v >= 0.0 && v.is_finite()).then_some(v as u64)
+}
+
+fn counts(rows: &Value, names: &[(&'static str, &str)]) -> Lines {
+    names.iter().map(|&(label, name)| (label, number(rows, name).map_or(NA.into(), |n| n.to_string()))).collect()
+}
+
+fn site_lines(rows: &Value) -> Lines {
+    counts(rows, &[
+        ("Activated users", "unique_user_count"),
+        ("Deactivated users", "inactive_user_count"),
+        ("Teams", "team_count"),
+        ("Public channels", "channel_open_count"),
+        ("Private channels", "channel_private_count"),
+        ("Posts", "post_count"),
+        ("Daily active users", "daily_active_users"),
+        ("Monthly active users", "monthly_active_users"),
+        ("WebSocket connections", "total_websocket_connections"),
+        ("Master database connections", "total_master_db_connections"),
+        ("Replica database connections", "total_read_db_connections"),
+    ])
+}
+
+fn advanced_lines(rows: &Value) -> Lines {
+    let mut l = counts(rows, &[("Sessions", "session_count"), ("Commands", "command_count"), ("Incoming webhooks", "incoming_webhook_count"), ("Outgoing webhooks", "outgoing_webhook_count"), ("Files", "total_file_count")]);
+    let size = number(rows, "total_file_size").map_or(NA.into(), |n| human_size(i64::try_from(n).unwrap_or(i64::MAX)));
+    l.push(("Total file size", size));
+    l
+}
+
+/// A team's own counts: only these four of `standard` are per team (the others stay server-wide), plus the member counts.
+fn team_lines(rows: &Value, stats: Result<&Value, String>) -> Lines {
+    let mut l = counts(rows, &[("Activated users", "unique_user_count"), ("Public channels", "channel_open_count"), ("Private channels", "channel_private_count"), ("Posts", "post_count")]);
+    let members = match stats {
+        Ok(s) => match (s["total_member_count"].as_u64(), s["active_member_count"].as_u64()) {
+            (Some(all), Some(active)) => format!("{all} ({active} active)"),
+            _ => NA.into(),
+        },
+        Err(why) => format!("{NA} ({why})"),
+    };
+    l.push(("Members", members));
+    l
+}
+
+/// The edition and license as the server tells them. `license` is the flat string map of `/license/client`; `server` the client config
+/// (version) and `ping` the health answer, both best effort.
+fn edition_lines(license: &Value, server: Result<&Value, String>, ping: Result<&Value, String>) -> Lines {
+    let text = |v: &Value| Some(cl(v, 100)).filter(|s| !s.is_empty());
+    let licensed = license["IsLicensed"] == "true";
+    let edition = match (licensed, server.as_ref().ok().and_then(|s| s["BuildEnterpriseReady"].as_str())) {
+        (true, _) => text(&license["SkuName"]).or_else(|| text(&license["SkuShortName"])).unwrap_or_else(|| "Licensed".into()),
+        (false, Some("true")) => "Unlicensed (Enterprise build)".into(),
+        (false, Some("false")) => "Team Edition".into(),
+        _ => "Unlicensed".into(),
+    };
+    let mut l: Lines = vec![("Edition", edition)];
+    let version = |s: &Value| text(&s["Version"]).unwrap_or_else(|| NA.into());
+    match &server {
+        Ok(s) => l.push(("Server version", version(s))),
+        Err(why) => l.push(("Server version", format!("{NA} ({why})"))),
+    }
+    if let Ok(s) = &server {
+        l.extend([("Build number", "BuildNumber"), ("Build date", "BuildDate"), ("Build hash", "BuildHash")].into_iter().filter_map(|(label, k)| Some((label, text(&s[k])?))));
+    }
+    l.push(("Server health", match ping {
+        Ok(p) => text(&p["status"]).unwrap_or_else(|| NA.into()),
+        // the server answers 500 when it finds itself unhealthy
+        Err(why) if why.starts_with("500") => "Unhealthy".into(),
+        Err(why) => format!("{NA} ({why})"),
+    }));
+    if licensed {
+        let date = |k: &str| license[k].as_str().and_then(|s| s.parse::<i64>().ok()).filter(|n| *n > 0).map(list::day);
+        l.extend([("Licensed to", text(&license["Name"])), ("Company", text(&license["Company"])), ("Licensed users", text(&license["Users"])), ("Starts", date("StartsAt")), ("Expires", date("ExpiresAt"))].into_iter().filter_map(|(label, v)| Some((label, v?))));
+        if license["IsTrial"] == "true" {
+            l.push(("Trial", "Yes".into()));
+        }
+    }
+    l
+}
+
+/// A 2xx answer that is not JSON (cut off, a proxy's page) arrives as null: an error, not "unlicensed".
+fn licensed_answer(v: Value) -> Result<Value, String> {
+    if v["IsLicensed"].is_string() { Ok(v) } else { Err("unexpected answer".into()) }
+}
+
+/// The team picker's list; an answer without a list is an error, not "no teams".
+fn team_choices(v: &Value) -> Result<Ans, String> {
+    if !v.is_array() && !v["teams"].is_array() {
+        return Err("unexpected answer".into());
+    }
+    let (rows, more) = page_of(v, "teams", 0, TEAMS_MAX, teams::row);
+    let teams = rows.into_iter().map(|r| {
+        let name = title(&r.display_name, &r.name).to_string();
+        (r.id, if r.archived { format!("{name} (archived)") } else { name })
+    });
+    Ok(Ans::Teams(teams.collect(), more))
+}
+
+/// Runs on a worker thread.
+pub fn fetch(c: &Client, req: Req) -> Result<Ans, String> {
+    let get = |path: &str| c.get_value(path).map_err(|e| friendly(&e.to_string(), FORBIDDEN));
+    let best = |path: &str| c.get_value(path).map_err(|e| reason(&e.to_string()));
+    Ok(Ans::Lines(match req {
+        Req::Edition => {
+            let license = licensed_answer(get("/license/client?format=old")?)?;
+            let (server, ping) = (best("/config/client?format=old"), best("/system/ping"));
+            edition_lines(&license, server.as_ref().map_err(Clone::clone), ping.as_ref().map_err(Clone::clone))
+        }
+        Req::Site => site_lines(&get("/analytics/old?name=standard")?),
+        Req::Advanced => advanced_lines(&get("/analytics/old?name=extra_counts")?),
+        Req::Teams => return team_choices(&get(&format!("/teams?page=0&per_page={TEAMS_MAX}&include_total_count=true"))?),
+        Req::Team(id) => {
+            let id = safe_id(&id).map_err(|e| e.to_string())?;
+            let rows = get(&format!("/analytics/old?name=standard&team_id={id}"))?;
+            let stats = best(&format!("/teams/{id}/stats"));
+            team_lines(&rows, stats.as_ref().map_err(Clone::clone))
+        }
+    }))
+}
+
+/// One request's answer: only the answer to the newest request is kept.
+struct Slot<T> {
+    /// The number of the request waited for (0: none was sent).
+    seq: u64,
+    data: Option<Result<T, String>>,
+}
+
+impl<T> Default for Slot<T> {
+    fn default() -> Self {
+        Slot { seq: 0, data: None }
+    }
+}
+
+impl<T> Slot<T> {
+    fn ask(&mut self, count: &mut u64, req: Req) -> (u64, Req) {
+        *count += 1;
+        (self.seq, self.data) = (*count, None);
+        (*count, req)
+    }
+}
+
+#[derive(Default)]
+pub struct StatsState {
+    count: u64,
+    edition: Slot<Lines>,
+    site: Slot<Lines>,
+    advanced: Slot<Lines>,
+    teams: Slot<(Vec<(String, String)>, bool)>,
+    /// The picked team's id.
+    pick: String,
+    team: Slot<Lines>,
+}
+
+impl StatsState {
+    /// Forgets everything but the count, so that an answer still on its way is ignored.
+    pub fn reset(&mut self) {
+        *self = StatsState { count: self.count, ..Default::default() };
+    }
+
+    pub fn apply(&mut self, seq: u64, r: Result<Ans, String>) {
+        if seq == self.teams.seq {
+            self.teams.data = Some(r.and_then(|a| match a {
+                Ans::Teams(t, more) => Ok((t, more)),
+                Ans::Lines(_) => Err("unexpected answer".into()),
+            }));
+            return;
+        }
+        for slot in [&mut self.edition, &mut self.site, &mut self.advanced, &mut self.team] {
+            if seq == slot.seq {
+                slot.data = Some(r.and_then(|a| match a {
+                    Ans::Lines(l) => Ok(l),
+                    Ans::Teams(..) => Err("unexpected answer".into()),
+                }));
+                return;
+            }
+        }
+    }
+
+    /// Fixture values for the screenshot harness.
+    pub fn demo(&mut self) {
+        let done = |req| match demo_answer(&req) {
+            Ans::Lines(l) => Slot { seq: u64::MAX, data: Some(Ok(l)) },
+            Ans::Teams(..) => Slot::default(),
+        };
+        (self.edition, self.site, self.team) = (done(Req::Edition), done(Req::Site), done(Req::Team("t0".into())));
+        if let Ans::Teams(t, more) = demo_answer(&Req::Teams) {
+            self.teams = Slot { seq: u64::MAX, data: Some(Ok((t, more))) };
+        }
+        self.pick = "t0".into();
+    }
+}
+
+/// What demo mode (which sends no requests) answers to a request.
+pub fn demo_answer(req: &Req) -> Ans {
+    let n = |v: &[(&str, u64)]| Value::Array(v.iter().map(|(k, v)| serde_json::json!({"name": k, "value": v})).collect());
+    let rows = n(&[("unique_user_count", 42), ("inactive_user_count", 3), ("team_count", 4), ("channel_open_count", 31), ("channel_private_count", 12), ("post_count", 18_204), ("daily_active_users", 27), ("monthly_active_users", 40), ("total_websocket_connections", 51), ("total_master_db_connections", 9), ("total_read_db_connections", 0)]);
+    Ans::Lines(match req {
+        Req::Edition => {
+            let license = serde_json::json!({"IsLicensed": "true", "SkuName": "Mattermost Entry", "Company": "Demo Company", "Users": "250"});
+            let server = serde_json::json!({"Version": "11.0.0", "BuildNumber": "11.0.0", "BuildEnterpriseReady": "true"});
+            edition_lines(&license, Ok(&server), Ok(&serde_json::json!({"status": "OK"})))
+        }
+        Req::Site => site_lines(&rows),
+        Req::Advanced => advanced_lines(&n(&[("session_count", 63), ("command_count", 5), ("incoming_webhook_count", 3), ("outgoing_webhook_count", 1), ("total_file_count", 812), ("total_file_size", 734_003_200)])),
+        Req::Teams => return Ans::Teams(vec![("t0".into(), "Engineering".into()), ("t1".into(), "Design".into())], false),
+        Req::Team(_) => team_lines(&rows, Ok(&serde_json::json!({"total_member_count": 19, "active_member_count": 17}))),
+    })
+}
+
+fn head(ui: &mut egui::Ui, title: &str) {
+    ui.heading(title);
+    ui.label(RichText::new("Read-only: these are the server's figures.").color(pal().muted));
+    ui.add_space(6.0);
+}
+
+/// The lines of one request, asked for when the page is first drawn and again on "Refresh".
+fn report(ui: &mut egui::Ui, id: &str, slot: &mut Slot<Lines>, count: &mut u64, req: impl FnOnce() -> Req) -> Option<(u64, Req)> {
+    let again = slot.seq == 0 || (slot.data.is_some() && ui.button("Refresh").clicked());
+    let out = again.then(|| slot.ask(count, req()));
+    if let Some(lines) = list::loaded(ui, &slot.data) {
+        list::grid(ui, id, lines.iter().map(|(k, v)| (*k, v.clone())));
+    }
+    out
+}
+
+pub fn edition(ui: &mut egui::Ui, st: &mut StatsState) -> Option<(u64, Req)> {
+    head(ui, "Edition and License");
+    report(ui, "admin_edition", &mut st.edition, &mut st.count, || Req::Edition)
+}
+
+pub fn site(ui: &mut egui::Ui, st: &mut StatsState) -> Option<(u64, Req)> {
+    head(ui, "Site Statistics");
+    let mut out = report(ui, "admin_site_stats", &mut st.site, &mut st.count, || Req::Site);
+    ui.add_space(10.0);
+    if st.advanced.seq == 0 {
+        if ui.button("Load advanced statistics").clicked() {
+            out = Some(st.advanced.ask(&mut st.count, Req::Advanced));
+        }
+    } else {
+        let more = report(ui, "admin_advanced_stats", &mut st.advanced, &mut st.count, || Req::Advanced);
+        out = out.or(more);
+    }
+    out
+}
+
+pub fn team(ui: &mut egui::Ui, st: &mut StatsState) -> Option<(u64, Req)> {
+    head(ui, "Team Statistics");
+    if st.teams.seq == 0 {
+        return Some(st.teams.ask(&mut st.count, Req::Teams));
+    }
+    if let Some(Err(_)) = &st.teams.data
+        && ui.button("Try again").clicked()
+    {
+        return Some(st.teams.ask(&mut st.count, Req::Teams));
+    }
+    let (teams, more) = list::loaded(ui, &st.teams.data)?;
+    let Some(first) = teams.first() else {
+        ui.label("No teams.");
+        return None;
+    };
+    let mut pick = if st.pick.is_empty() { first.0.clone() } else { st.pick.clone() };
+    let shown = teams.iter().find(|t| t.0 == pick).map_or("", |t| &t.1);
+    egui::ComboBox::from_id_salt("admin_stats_team").selected_text(shown).width(260.0).show_ui(ui, |ui| {
+        for (id, name) in teams {
+            ui.selectable_value(&mut pick, id.clone(), name);
+        }
+    });
+    if *more {
+        ui.label(RichText::new(format!("Only the first {TEAMS_MAX} teams are listed.")).color(pal().muted));
+    }
+    ui.add_space(6.0);
+    if pick != st.pick {
+        st.pick = pick;
+        st.team = Slot::default(); // the old team's figures are not shown under the new name
+    }
+    report(ui, "admin_team_stats", &mut st.team, &mut st.count, || Req::Team(st.pick.clone()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn get<'a>(l: &'a Lines, k: &str) -> Option<&'a str> {
+        l.iter().find(|(a, _)| *a == k).map(|(_, v)| v.as_str())
+    }
+
+    #[test]
+    fn missing_negative_and_hostile_numbers_are_not_available() {
+        let rows = json!([{"name": "post_count", "value": 12.0}, {"name": "team_count", "value": -1}, {"name": "unique_user_count", "value": "9"}]);
+        let l = site_lines(&rows);
+        assert_eq!((get(&l, "Posts"), get(&l, "Teams"), get(&l, "Activated users"), get(&l, "Public channels")), (Some("12"), Some(NA), Some(NA), Some(NA)));
+        assert!(site_lines(&json!({"name": "post_count"})).iter().all(|(_, v)| v == NA));
+        assert_eq!(get(&advanced_lines(&json!([{"name": "total_file_size", "value": 2048}])), "Total file size"), Some(human_size(2048).as_str()));
+    }
+
+    #[test]
+    fn team_lines_leave_out_server_wide_figures() {
+        let l = team_lines(&json!([{"name": "team_count", "value": 4}]), Err("no permission".into()));
+        assert_eq!(get(&l, "Teams"), None);
+        assert_eq!(get(&l, "Members"), Some("Not available (no permission)"));
+        assert_eq!(get(&team_lines(&json!([]), Ok(&json!({"total_member_count": 7, "active_member_count": 5}))), "Members"), Some("7 (5 active)"));
+    }
+
+    #[test]
+    fn the_edition_is_honest_and_the_email_is_never_shown() {
+        let server = json!({"Version": "11.0.0\u{202e}", "BuildEnterpriseReady": "true"});
+        let l = edition_lines(&json!({"IsLicensed": "false"}), Ok(&server), Err("500".into()));
+        assert_eq!((get(&l, "Edition"), get(&l, "Server version"), get(&l, "Licensed to")), (Some("Unlicensed (Enterprise build)"), Some("11.0.0"), None));
+        assert_eq!(get(&l, "Server health"), Some("Unhealthy"));
+        assert_eq!(get(&edition_lines(&json!({}), Ok(&json!({"BuildEnterpriseReady": "false"})), Ok(&json!({}))), "Edition"), Some("Team Edition"));
+        assert_eq!(get(&edition_lines(&json!({}), Err("x".into()), Err("x".into())), "Edition"), Some("Unlicensed"));
+        // a sanitised license (no right to read it) has no name, SKU name or dates: the short SKU name is used
+        let l = edition_lines(&json!({"IsLicensed": "true", "SkuShortName": "entry", "Email": "a@b.c", "Id": "secretid", "ExpiresAt": "junk"}), Err("x".into()), Err("x".into()));
+        assert_eq!((get(&l, "Edition"), get(&l, "Expires")), (Some("entry"), None));
+        assert!(!format!("{l:?}").contains("a@b.c") && !format!("{l:?}").contains("secretid"));
+    }
+
+    #[test]
+    fn a_null_answer_is_an_error_and_a_missing_version_is_said() {
+        assert!(licensed_answer(Value::Null).is_err() && licensed_answer(json!({"IsLicensed": "false"})).is_ok());
+        assert!(team_choices(&Value::Null).is_err() && team_choices(&json!({"teams": []})).is_ok());
+        assert_eq!(get(&edition_lines(&json!({"IsLicensed": "false"}), Ok(&Value::Null), Err("x".into())), "Server version"), Some(NA));
+    }
+
+    #[test]
+    fn answers_go_to_their_own_slot_and_old_ones_are_dropped() {
+        let mut s = StatsState::default();
+        let (old, _) = s.site.ask(&mut s.count, Req::Site);
+        s.reset();
+        let (new, _) = s.site.ask(&mut s.count, Req::Site);
+        let (adv, _) = s.advanced.ask(&mut s.count, Req::Advanced);
+        s.apply(old, Err("late".into()));
+        assert!(s.site.data.is_none());
+        s.apply(adv, Ok(Ans::Lines(vec![("a", "1".into())])));
+        assert!(s.site.data.is_none() && s.advanced.data.is_some());
+        s.apply(new, Err("boom".into()));
+        assert_eq!(s.site.data, Some(Err("boom".into())));
+    }
+
+    #[test]
+    fn pages_ask_once_and_a_new_team_is_asked_for() {
+        let ctx = egui::Context::default();
+        let mut s = StatsState::default();
+        let run = |s: &mut StatsState, page: fn(&mut egui::Ui, &mut StatsState) -> Option<(u64, Req)>| {
+            let mut asked = None;
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| asked = page(ui, s));
+            out.textures_delta.clear();
+            asked
+        };
+        for page in [edition, site] {
+            assert!(run(&mut s, page).is_some());
+            assert!(run(&mut s, page).is_none());
+        }
+        let (n, _) = run(&mut s, team).expect("the team list");
+        assert!(run(&mut s, team).is_none());
+        s.apply(n, Ok(Ans::Teams(vec![("a1".into(), "A".into())], true)));
+        assert!(matches!(run(&mut s, team), Some((_, Req::Team(id))) if id == "a1"));
+        assert!(run(&mut s, team).is_none());
+        s.demo();
+        for page in [edition, site, team] {
+            assert!(run(&mut s, page).is_none());
+        }
+    }
+}

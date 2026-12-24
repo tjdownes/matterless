@@ -9,6 +9,7 @@ mod confirm;
 mod list;
 mod pages;
 mod perms;
+mod stats;
 mod teams;
 mod users;
 
@@ -21,6 +22,7 @@ use serde_json::json;
 
 pub use channels::{Ans as ChannelsAns, Req as ChannelsReq, fetch as fetch_channels};
 pub use confirm::{Answer, Confirm};
+pub use stats::{Ans as StatsAns, Req as StatsReq, fetch as fetch_stats};
 pub use teams::{Ans as TeamsAns, Req as TeamsReq, fetch as fetch_teams};
 pub use users::{Ans as UsersAns, Req as UsersReq, fetch as fetch_users};
 
@@ -65,6 +67,8 @@ pub struct AdminState {
     teams: teams::TeamsState,
     /// The Channels page: the same.
     channels: channels::ChannelsState,
+    /// Edition and License, Site and Team Statistics.
+    stats: stats::StatsState,
 }
 
 impl AdminState {
@@ -77,6 +81,7 @@ impl AdminState {
         self.users.reset();
         self.teams.reset();
         self.channels.reset();
+        self.stats.reset();
     }
 }
 
@@ -135,6 +140,12 @@ impl App {
         }
     }
 
+    pub fn on_admin_stats(&mut self, epoch: u64, seq: u64, r: Result<StatsAns, String>) {
+        if epoch == self.admin.epoch {
+            self.admin.stats.apply(seq, r);
+        }
+    }
+
     /// The Create channel dialog offers public (`private` false) or private channels: only when my roles are known not to allow it is it hidden.
     pub fn may_create_channel(&self, private: bool) -> bool {
         self.admin.access.as_ref().is_none_or(|a| a.can_create_channel(private))
@@ -155,14 +166,15 @@ impl App {
         self.admin.open.is_some() || self.admin.confirm.is_some()
     }
 
-    /// Screenshot scenes `adminusers`, `adminteams`, `adminchannels`: that page with fixture rows.
+    /// Screenshot scenes `adminusers`, `adminedition` and so on: that page with fixture rows.
     pub fn demo_admin(&mut self, page: &'static str) {
         self.open_admin();
         self.admin.open = Some(page);
         match page {
             "users" => self.admin.users.demo(),
             "teams" => self.admin.teams.demo(),
-            _ => self.admin.channels.demo(),
+            "channels" => self.admin.channels.demo(),
+            _ => self.admin.stats.demo(),
         }
     }
 
@@ -199,6 +211,7 @@ impl App {
         let (mut at, mut fold) = (page.id, self.settings.admin_fold);
         let (twelve, epoch, mut ask) = (self.settings.is_12h(&self.lang), self.admin.epoch, None);
         let (users, teams, channels) = (&mut self.admin.users, &mut self.admin.teams, &mut self.admin.channels);
+        let stats = &mut self.admin.stats;
         let (close, _) = settings::shell(ui, "admin", "Admin console", |ui, area| {
             settings::side_pane(ui, area, MENU_W, |ui| menu(ui, &visible, &mut at, &mut fold));
             let can_write = access.can_write(pages::find(at).unwrap_or(page));
@@ -209,6 +222,13 @@ impl App {
                     ask = teams::view(ui, teams, twelve).map(|(seq, req)| Cmd::AdminTeams { epoch, seq, req });
                 } else if at == "channels" {
                     ask = channels::view(ui, channels, twelve).map(|(seq, req)| Cmd::AdminChannels { epoch, seq, req });
+                } else if let "edition" | "site_stats" | "team_stats" = at {
+                    let view = match at {
+                        "edition" => stats::edition,
+                        "site_stats" => stats::site,
+                        _ => stats::team,
+                    };
+                    ask = view(ui, stats).map(|(seq, req)| Cmd::AdminStats { epoch, seq, req });
                 } else {
                     page_view(ui, pages::find(at).unwrap_or(page), can_write);
                 }
@@ -216,6 +236,11 @@ impl App {
         });
         self.admin.open = if close { None } else { pages::find(at).map(|p| p.id) };
         if let Some(cmd) = ask {
+            if self.demo.is_some()
+                && let Cmd::AdminStats { seq, req, .. } = &cmd
+            {
+                self.admin.stats.apply(*seq, Ok(stats::demo_answer(req))); // demo mode sends nothing: answered here
+            }
             self.cmd(cmd);
         }
         if close {

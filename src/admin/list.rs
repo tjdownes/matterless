@@ -236,6 +236,11 @@ pub(super) fn sheet<const N: usize>(ui: &mut egui::Ui, id: &str, heading: &str, 
         ui.colored_label(pal().danger, g);
     }
     ui.add_space(6.0);
+    grid(ui, id, lines);
+}
+
+/// Name and value lines.
+pub(super) fn grid<'a>(ui: &mut egui::Ui, id: &str, lines: impl IntoIterator<Item = (&'a str, String)>) {
     egui::Grid::new(id).num_columns(2).spacing([16.0, 6.0]).show(ui, |ui| {
         for (k, v) in lines {
             ui.label(RichText::new(k).color(pal().muted));
