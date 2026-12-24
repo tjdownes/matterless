@@ -1968,9 +1968,15 @@ impl App {
         self.loading_older = None;
         self.history_known = false;
         self.post_cap = MAX_POSTS;
-        self.unread.remove(&id);
+        // not seen behind the Admin console (a link, or the open channel was archived): read on the way out
+        let seen = !self.chat_hidden();
+        if seen {
+            self.unread.remove(&id);
+        }
         self.unread_opened();
-        self.cmd(Cmd::Read(id.clone()));
+        if seen {
+            self.cmd(Cmd::Read(id.clone()));
+        }
         self.cmd(Cmd::Posts(id));
     }
 
@@ -2289,7 +2295,9 @@ impl App {
         let asking = matches!(self.jump, Some(permalink::Jump::Confirm(_)));
         if let Some(url) = self.ext_pending.take(self.logged_in && self.current.is_some() && !asking, std::time::Instant::now()) {
             match permalink::parse(&self.server, &url) {
-                Some(l) => self.open_link(l),
+                // the Admin console is left for it. shortcut: if that would drop something typed it asks and the link must be clicked again
+                Some(l) if self.leave_admin(false) => self.open_link(l),
+                Some(_) => {}
                 None => self.status = permalink::foreign_note(&self.server, &url),
             }
             if debug {
@@ -2325,7 +2333,7 @@ impl App {
     fn maybe_notify(&mut self, p: &Post, channel: Option<&Channel>, is_dm: bool, v: notify::Verdict) {
         // collapsed reply threads: a reply is only on screen if its thread is
         let hidden = self.caps.crt && !p.root_id.is_empty() && self.thread.as_ref().is_none_or(|t| t.root != p.root_id);
-        let open = !hidden && self.current.as_deref() == Some(&p.channel_id);
+        let open = !hidden && !self.chat_hidden() && self.current.as_deref() == Some(&p.channel_id);
         if !notify::should_show(v, self.alerts, open, self.window_focused, self.dnd_now()) || self.now - self.last_notified.get(&p.channel_id).copied().unwrap_or(-100.0) < 3.0 {
             return;
         }
@@ -2560,7 +2568,7 @@ impl App {
         };
         if p.is_system() {
             // a notice, not a message: shown in the open channel, never announced or notified
-            if !p.is_join_leave() && self.current.as_deref() == Some(&p.channel_id) {
+            if !p.is_join_leave() && !self.chat_hidden() && self.current.as_deref() == Some(&p.channel_id) {
                 self.read_open_channel(&p.channel_id); // the server counts these as unread (join and leave notices it does not)
             }
             if self.current.as_deref() == Some(&p.channel_id) && !self.posts.iter().any(|x| x.id == p.id) {
@@ -2609,11 +2617,18 @@ impl App {
         }
         if self.current.as_deref() == Some(&p.channel_id) {
             if !mine && !threaded {
-                self.read_open_channel(&p.channel_id);
+                if !self.chat_hidden() {
+                    self.read_open_channel(&p.channel_id);
+                } else if v.unread {
+                    // the Admin console covers it: counted like any other channel, and read on return
+                    let e = self.unread.entry(p.channel_id.clone()).or_default();
+                    e.0 = e.0.saturating_add(1);
+                    e.1 += i64::from(v.mention);
+                }
             }
             let hidden_in_thread = threaded || !p.root_id.is_empty() && self.posts.iter().any(|x| x.id == p.root_id);
             if !hidden_in_thread && !self.posts.iter().any(|x| x.id == p.id) {
-                if !mine {
+                if !mine && !self.chat_hidden() {
                     let who = self.names.get(&p.user_id).map_or_else(|| "Someone".to_string(), |n| clean_to(n, 40));
                     self.announce_flip = !self.announce_flip;
                     // the zero-width mark makes two identical messages in a row different text, so both are read
@@ -2968,22 +2983,16 @@ impl App {
             return self.login_screen(ui);
         }
         let esc_taken = self.esc_taken(ui.ctx());
+        let admin_escape = self.admin_takes_escape(ui.ctx());
         self.shortcuts(ui);
         self.banners(ui);
         let mut fa = FrameActs::default();
         self.rail(ui, &mut fa);
-        self.sidebar(ui, &mut fa);
-        fa.any_modal = self.any_modal();
-        self.paste_files(ui, fa.any_modal);
-        self.thread_panel(ui, &mut fa);
-        self.channel_header(ui, &mut fa);
-        if let Some(file) = fa.add_bookmark.take() {
-            self.add_bookmark(ui.ctx(), file);
+        if self.chat_hidden() {
+            self.admin_frame(ui, &mut fa);
+        } else {
+            self.chat_frame(ui, &mut fa);
         }
-        self.bookmarks_bar(ui);
-        let send = self.compose_panel(ui, &mut fa);
-        self.after_compose(ui, &mut fa, send);
-        self.center_panel(ui, &mut fa);
         self.apply_post_actions(&mut fa);
         self.apply_requests(ui, &mut fa);
         self.media_requests(ui, &mut fa);
@@ -2993,7 +3002,40 @@ impl App {
         }
         self.windows_late(ui);
         self.escape_keys(ui, esc_taken);
+        if admin_escape && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.admin_escape();
+        }
         self.refocus_box(ui.ctx());
+    }
+
+    /// The Admin console's screen. A team picked (or another act) on the rail leaves it first; kept back while it asks about unsaved input.
+    fn admin_frame(&mut self, ui: &mut egui::Ui, fa: &mut FrameActs) {
+        fa.any_modal = self.any_modal();
+        let to = fa.pick_team.or(fa.team_menu_act.as_ref().map(|a| a.0));
+        if let Some(i) = to
+            && !self.leave_admin(i == self.team)
+        {
+            (fa.pick_team, fa.team_menu_act) = (None, None);
+        }
+        if self.chat_hidden() {
+            self.admin_screen(ui);
+        }
+    }
+
+    /// The channel list, the thread, the header, the message box and the messages.
+    fn chat_frame(&mut self, ui: &mut egui::Ui, fa: &mut FrameActs) {
+        self.sidebar(ui, fa);
+        fa.any_modal = self.any_modal();
+        self.paste_files(ui, fa.any_modal);
+        self.thread_panel(ui, fa);
+        self.channel_header(ui, fa);
+        if let Some(file) = fa.add_bookmark.take() {
+            self.add_bookmark(ui.ctx(), file);
+        }
+        self.bookmarks_bar(ui);
+        let send = self.compose_panel(ui, fa);
+        self.after_compose(ui, fa, send);
+        self.center_panel(ui, fa);
     }
 
     /// The keyboard goes back to the box it came from when the last window closes (egui leaves it nowhere). Asked for a few frames: the

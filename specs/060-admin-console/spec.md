@@ -20,7 +20,7 @@ What the walk showed that shapes the design:
 **Acceptance Scenarios**:
 1. **Given** my roles include any `sysconsole_read_*` permission, **Then** an **Admin console** entry shows (menu or Settings); otherwise it is not shown at all and none of its requests are made.
 2. **When** I open it, **Then** a window with a **left-hand menu** of collapsible categories opens; the page area is on the right. Categories I cannot read are hidden; pages I can read but not change are marked read-only and have no Save or action buttons.
-3. **When** I switch between pages (or collapse a category), **Then** the window keeps its size and position. (The reported bug in Settings, where switching tabs resizes the window, must not exist here; see FR-002.)
+3. **When** I switch between pages (or collapse a category), **Then** the screen keeps its layout. (The reported bug in Settings, where switching tabs resizes the window, must not exist here; see FR-002.)
 4. **Given** the server turns off a feature (plugin disabled, feature flag off, enterprise page), **Then** the entry is hidden or marked "Not available in matterless" rather than broken.
 
 ### User Story 2 - Look: statistics, users, teams, channels, permissions (Priority: P1)
@@ -54,8 +54,8 @@ Scheduled messages, team settings/invite/manage members, channel rename and conv
 ## Requirements
 
 ### Foundation
-- **FR-001**: The console is a separate window (like Settings), opened from the profile menu or `Cmd+Shift+A` (final key decided with the shortcuts bead `mtl-l7d`). It has a left menu of categories, each collapsible (a chevron, state remembered per category in the settings file; collapsed state is not secret).
-- **FR-002**: The window has a **fixed size** (remembered like the main window) and the page area scrolls. Page content must never change the window size. The same layout (left menu, no resize) is wanted for the existing Settings window (Display, Keyboard shortcuts, Notifications); tracked as a separate bead (`mtl-f3y`).
+- **FR-001**: The console is a screen of the main window (spec 075 replaced the dialog), opened from the profile menu or `Cmd+Shift+A` (final key decided with the shortcuts bead `mtl-l7d`). It has a left menu of categories, each collapsible (a chevron, state remembered per category in the settings file; collapsed state is not secret).
+- **FR-002**: The console takes the main window's space beside the team rail (spec 075). Page content must never change the window size or run past the page's edge. The fixed-size rule still applies to Settings (bead `mtl-f3y`).
 - **FR-003**: Visibility comes from the server. At sign-in and when the console opens, read `GET /users/me` (roles) and `POST /roles/names` for those roles; the set of permission names is kept in memory only. A page is shown if the user has its `sysconsole_read_<area>`; its write controls are shown if it has `sysconsole_write_<area>`. The mapping page to area is a table in code with a test per page.
 - **FR-004**: The client's decision is for display only. The server decides; a 403 is shown as "You do not have permission" and the page goes read-only for the session. Also re-read `GET /users/me` and `/roles/names` on any 403 from an admin call (the shell has no admin calls yet, so this is not built); if a refresh fails the last known access stays, which may be stale.
 - **FR-005**: One typed request layer for admin calls (new `src/admin/` module tree, `api.rs` stays small). Each call is a small function with its path built through `safe_id`, query parameters bounded, response size capped, and every field optional (server data is hostile: unknown or wrong-typed fields are skipped, never fail a page).

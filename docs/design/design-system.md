@@ -58,7 +58,7 @@ Colours come only from `pal()` (`settings::Palette`); no `Color32` literals in d
 - **Footer.** Present when the dialog has a decision to make. Order, left to right: hint (caption, optional), secondary (Cancel),
   primary or danger. The primary is always last (rightmost). One primary per dialog. A dialog that applies changes at once (Settings, Saved,
   lists) has no footer.
-- **Sizes.** Small 420 wide (confirms, status, notifications), Medium 560 wide (forms, lists; the web client's are about 525), Large 720 x 560 fixed (Settings, Admin,
+- **Sizes.** Small 420 wide (confirms, status, notifications), Medium 560 wide (forms, lists; the web client's are about 525), Large 720 x 560 fixed (Settings,
   Browse channels), Xl 1000 x 760 fixed (Saved, Pinned). Small and Medium are as high as their content up to the window (minus 40), or fixed
   with `.height(h)` when the content changes (tabs, loading lists). All sizes shrink to a small window (never narrower than 420; a fixed height may shrink to 200 so the footer stays on screen and the body scrolls) and are
   measured in the units of the default text size, so the Text size setting does not resize them.

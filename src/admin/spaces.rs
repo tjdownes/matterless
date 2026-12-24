@@ -313,6 +313,11 @@ pub struct State {
 }
 
 impl State {
+    /// Something typed for the open team or channel `t` that is not sent.
+    pub fn drafts(&self, t: Option<Target>) -> bool {
+        t.is_some_and(|t| t.id == self.for_id && (!self.add.trim().is_empty() || self.domains.trim() != cl(&json!(t.stamp.get(DOMAINS)), DOMAINS_MAX)))
+    }
+
     /// The console closed: drop everything but `busy` and the request count.
     pub fn reset(&mut self) {
         *self = State { busy: self.busy, seq: self.seq + 1, ..Default::default() };
@@ -476,7 +481,7 @@ pub fn section(ui: &mut egui::Ui, st: &mut State, can_write: bool, me: &str, t: 
                 });
             }
             if st.page > 0 || a.more {
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     if ui.add_enabled(st.page > 0, egui::Button::new("‹ Previous members")).clicked() {
                         to = Some(st.page - 1);
                     }

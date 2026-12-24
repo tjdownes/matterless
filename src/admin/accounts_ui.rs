@@ -6,7 +6,7 @@
 use super::accounts::{Ans, Bot, Query, Req, Write, demo_answer, refusal};
 use super::actions::Secret;
 use super::confirm::{Answer, Confirm};
-use super::list::{self, Ask, Item, Line, Pager, dash, table};
+use super::list::{self, Ask, Item, Line, Pager, dash, table, col};
 use crate::settings::pal;
 use eframe::egui::{self, RichText};
 
@@ -105,6 +105,50 @@ impl State {
                 (self.token, self.reveal) = (None, false);
             }
         }
+    }
+
+    /// Something typed in the new-user form.
+    pub fn user_draft(&self) -> bool {
+        self.user.as_ref().is_some_and(|f| !f.password.0.is_empty() || f.values.iter().any(|v| !v.is_empty()))
+    }
+
+    /// Something typed in the bot form.
+    pub fn bot_draft(&self) -> bool {
+        self.form.as_ref().is_some_and(|f| f.values != f.was)
+    }
+
+    /// A new token is on screen: it cannot be shown again.
+    pub fn token_shown(&self) -> bool {
+        self.token.is_some() && self.seen
+    }
+
+    pub fn drafts(&self) -> bool {
+        self.user_draft() || self.bot_draft() || self.token_shown()
+    }
+
+    pub fn close_user_form(&mut self) {
+        self.user = None;
+    }
+
+    /// Back to the list. False: it was showing.
+    pub fn back(&mut self) -> bool {
+        if self.form.take().is_some() {
+            return true;
+        }
+        self.pager.detail = None;
+        self.pager.open.take().is_some()
+    }
+
+    pub fn discard_token(&mut self) {
+        if self.seen {
+            (self.token, self.reveal, self.seen) = (None, false, false);
+        }
+    }
+
+    /// Drop what was typed, and the token that was seen.
+    pub fn discard(&mut self) {
+        (self.user, self.form) = (None, None);
+        self.discard_token();
     }
 
     /// The new-user form is open: it takes the Users page's place.
@@ -233,7 +277,7 @@ impl State {
     }
 }
 
-/// Under the Users list: the two changes that are not about one listed user. Only a system administrator sees them.
+/// Above the Users list: the two changes that are not about one listed user. Only a system administrator sees them.
 pub fn users_tools(ui: &mut egui::Ui, st: &mut State, server: &str, is_admin: bool) {
     ui.add_space(8.0);
     st.status(ui);
@@ -253,6 +297,7 @@ pub fn users_tools(ui: &mut egui::Ui, st: &mut State, server: &str, is_admin: bo
 }
 
 pub fn add_user(ui: &mut egui::Ui, st: &mut State, server: &str) {
+    ui.set_max_width(ui.available_width().min(list::FORM_W));
     ui.heading("Add user");
     ui.label(RichText::new("The account is created with its email marked verified. Give the person the password safely.").color(pal().muted));
     st.status(ui);
@@ -265,7 +310,7 @@ pub fn add_user(ui: &mut egui::Ui, st: &mut State, server: &str) {
     let ok = idle && !form.values[0].trim().is_empty() && !form.values[1].trim().is_empty() && !form.password.0.is_empty() && form.password.0.len() <= 72;
     let (mut create, mut cancel) = (false, false);
     ui.add_space(6.0);
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         create = crate::kit::secondary(ui, "Create user…", ok);
         cancel = crate::kit::secondary(ui, "Cancel", true);
     });
@@ -289,6 +334,9 @@ pub fn bots(ui: &mut egui::Ui, st: &mut State, server: &str, can_write: bool) ->
     }
     st.status(ui);
     token_box(ui, st);
+    if st.form.is_some() || st.pager.open.is_some() {
+        ui.set_max_width(ui.available_width().min(list::FORM_W));
+    }
     if st.form.is_some() {
         bot_form(ui, st, server, can_write);
         None
@@ -317,7 +365,7 @@ fn rows_table(ui: &mut egui::Ui, rows: &[Bot]) -> Option<usize> {
         let status = if b.off { "Disabled" } else { "Enabled" };
         Line { cells: vec![b.username.clone(), dash(&b.name).into(), status.into()], dim: b.off, hover: b.username.clone(), label: format!("{}, {status}. Opens the bot", b.username) }
     };
-    table(ui, "admin_bots_rows", &["Username", "Display name", "Status"], &[0.35, 0.45, 0.2], rows, line)
+    table(ui, "admin_bots_rows", &[col("Username", 180.0, 1.0, 0), col("Display name", 180.0, 1.3, 2), col("Status", 90.0, 0.3, 1)], rows, line, None)
 }
 
 fn token_box(ui: &mut egui::Ui, st: &mut State) {
@@ -357,7 +405,7 @@ fn bot_view(ui: &mut egui::Ui, st: &mut State, server: &str, can_write: bool) {
     let idle = st.writing.is_none();
     let (mut edit, mut toggle, mut make) = (false, false, false);
     ui.add_space(8.0);
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         edit = crate::kit::secondary(ui, "Edit…", idle);
         toggle = crate::kit::secondary(ui, if b.off { "Enable…" } else { "Disable…" }, idle);
     });
@@ -386,7 +434,7 @@ fn bot_form(ui: &mut egui::Ui, st: &mut State, server: &str, can_write: bool) {
     }
     let (mut save, mut cancel) = (false, false);
     ui.add_space(6.0);
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         save = crate::kit::secondary(ui, if form.edit.is_some() { "Save changes…" } else { "Create bot…" }, idle && can_write && form.ready());
         cancel = crate::kit::secondary(ui, "Cancel", true);
     });

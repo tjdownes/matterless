@@ -8,7 +8,7 @@
 //! Professional or higher licence; the server's refusal is shown as it comes.
 //! shortcut: the level filter works on the loaded page only, not the whole log (`POST /logs/query` could, on newer servers).
 use super::confirm::{Answer, Confirm};
-use super::list::{self, Line, cl, combo, friendly, table};
+use super::list::{self, Line, cl, combo, friendly, table, col};
 use super::stats::Slot;
 use crate::api::Client;
 use crate::settings::pal;
@@ -269,6 +269,11 @@ impl State {
         self.apply(seq, demo_answer(&req));
     }
 
+    /// Close the line shown whole. False: none was.
+    pub fn close_line(&mut self) -> bool {
+        self.picked.take().is_some()
+    }
+
     pub fn confirm_open(&self) -> bool {
         self.confirm.is_some()
     }
@@ -355,11 +360,25 @@ pub fn view(ui: &mut egui::Ui, st: &mut State, is_admin: bool) -> Option<(u64, R
     let (rows, more) = (all.iter().filter(|l| st.level.shows(&l.level)).collect::<Vec<_>>(), *more);
     ui.label(RichText::new(if rows.is_empty() { "No lines on this page match." } else { "Click a line to read it whole." }).color(pal().muted));
     let row = |l: &&LogLine| Line { cells: vec![l.time.get(5..19).unwrap_or(&l.time).to_string(), l.level.clone(), l.message.clone(), l.caller.clone()], dim: false, hover: l.message.clone(), label: format!("{} {} {}", l.time, l.level, l.message) };
-    if let Some(i) = table(ui, "admin_log_rows", &["Time", "Level", "Message", "Caller"], &[0.26, 0.11, 0.47, 0.16], &rows, row) {
-        st.picked = Some(rows[i].clone());
+    // the picked line is shown whole right under its row; picking it again closes it
+    let at = st.picked.as_ref().and_then(|p| rows.iter().position(|l| *l == p));
+    let whole = |ui: &mut egui::Ui| {
+        let Some(p) = &st.picked else { return };
+        let text = format!("{} {} {}\n{}", p.time, p.level, p.caller, p.message);
+        egui::Frame::new().fill(pal().panel).inner_margin(8.0).corner_radius(6).show(ui, |ui| {
+            ui.set_width((ui.available_width() - 16.0).max(0.0));
+            ui.add(egui::Label::new(RichText::new(&text).monospace()).wrap());
+            if ui.button("Copy line").clicked() {
+                ui.ctx().copy_text(text);
+            }
+        });
+    };
+    let cols = [col("Time", 120.0, 0.0, 2), col("Level", 56.0, 0.0, 3), col("Message", 220.0, 4.0, 0), col("Caller", 180.0, 1.0, 4)];
+    if let Some(i) = table(ui, "admin_log_rows", &cols, &rows, row, at.map(|at| (at, &whole as &dyn Fn(&mut egui::Ui)))) {
+        st.picked = if at == Some(i) { None } else { Some(rows[i].clone()) };
     }
     let mut to = None;
-    ui.horizontal(|ui| {
+    list::sticky(ui, |ui| {
         if ui.add_enabled(st.page > 0, egui::Button::new("‹ Newer")).clicked() {
             to = Some(st.page - 1);
         }
@@ -368,10 +387,6 @@ pub fn view(ui: &mut egui::Ui, st: &mut State, is_admin: bool) -> Option<(u64, R
             to = Some(st.page + 1);
         }
     });
-    if let Some(p) = &st.picked {
-        ui.add_space(6.0);
-        ui.add(egui::Label::new(RichText::new(format!("{} {} {}\n{}", p.time, p.level, p.caller, p.message)).monospace()).wrap());
-    }
     if let Some(page) = to {
         st.page = page;
         out = Some(st.ask_logs());

@@ -136,6 +136,9 @@ impl App {
                 return;
             }
             Act::Restart => {
+                if !self.leave_admin(true) {
+                    return; // something typed there: it asks first
+                }
                 if let Install::Ready(s) = std::mem::take(&mut self.update.install) {
                     update_install::schedule(*s);
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);

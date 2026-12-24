@@ -1,6 +1,6 @@
 # Feature Specification: Admin console as a main-area screen
 
-**Status**: Design, waiting for the owner's approval. Nothing is built. Mockups: [mockups.html](mockups.html) (open in a browser; invented data).
+**Status**: Built (bead `mtl-2jx9`); the owner chose A, with Esc on a list leaving the console. See "As built". Mockups: [mockups.html](mockups.html) (open in a browser; invented data).
 **Amends**: spec 060 FR-001 (the console is a window like Settings) and FR-002 (fixed window size). All its other requirements stand, in particular FR-020 and FR-036 (confirmations), FR-025 (secrets) and FR-026 (hostile data).
 
 ## Problem
@@ -76,7 +76,7 @@ Tables stay virtualised (`show_rows`); column choice is a handful of additions p
 
 ## Build plan
 
-Each step is its own branch and PR, with tests, docs and hostile review. Beads are filed once the design is approved.
+Built as one branch.
 
 1. **Fix what is broken, in today's dialog**: wrapping toolbar, export button under the title, visible row focus, and ask before unsaved edits are dropped. Test: draw every admin page headless at the smallest size and at zoom 1.3 and assert nothing is wider than its area.
 2. **Separate the page from the shell**: split `show_admin_window` into page drawing and frame. No visible change.
@@ -84,12 +84,21 @@ Each step is its own branch and PR, with tests, docs and hostile review. Beads a
 4. **Tables**: column minimums and priorities (pure function, unit-tested), fill the height, keyboard rows. New demo screenshots.
 5. **Other pages**: forms, logs with the expanded line, detail views, statistics tiles.
 
-## Open questions for the owner
+## As built
 
-1. A, B or C?
-2. Should Esc on a list leave the console (proposed: yes, as closing the dialog does now)?
-3. While the console is open the account menu, Settings and sign-out are one step away ("Back to chat"). Acceptable?
-4. Should Settings move to the same kind of screen later? (Not part of this spec; it fits its dialog today.)
+Differences from the design above:
+
+- The header holds only the close button and the server (plus "‹ Chat" and the page picker when narrow); each page keeps its own title.
+- A page is one scroll area: a table pins its header row in it, and the pager or Save/Discard sit in a bar at the bottom. `list::list` was not split.
+- The Users export and add/revoke buttons are under the page title.
+- A team cannot be changed on the webhook and command pages while a form has unsaved text.
+- Step 1 was not built as a dialog fix first.
+
+Frame benchmark (`perf_dialogs`, release, headless, demo admin with no data loaded): steady frame 0.31 ms as a dialog, 0.09 ms as a screen.
+
+## Open question
+
+Should Settings move to the same kind of screen later? (Not part of this spec; it fits its dialog today.)
 
 ## Out of scope
 

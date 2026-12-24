@@ -428,7 +428,7 @@ impl App {
     /// Collapsed threads: a reply landed in the open thread, so it is read (unless I marked the thread unread). Not sent more than every
     /// `READ_EVERY` seconds; a held one goes out from `threads_tick`.
     pub fn thread_seen(&mut self, root: &str) {
-        if self.threads.hold.as_deref() == Some(root) || self.threads.disabled || safe_id(root).is_err() {
+        if self.chat_hidden() || self.threads.hold.as_deref() == Some(root) || self.threads.disabled || safe_id(root).is_err() {
             return;
         }
         self.threads.mark_row_read(root);

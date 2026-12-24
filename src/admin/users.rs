@@ -5,7 +5,7 @@
 //! This file only reads; the changes to a user are in `actions.rs`.
 //! Server data is hostile: every field is cleaned and capped, ids are checked, one page of rows is kept (the page you leave is dropped), and an
 //! answer to an old query is ignored. Emails and names are shown because the page is for them, and never logged.
-use super::list::{self, Ask, Item, Line, PER_PAGE, Paged, Pager, cl, combo, dash, day, friendly, ms, reason, table, when, yes_no};
+use super::list::{self, Ask, Item, Line, PER_PAGE, Paged, Pager, cl, combo, dash, day, friendly, ms, reason, table, when, yes_no, col, Col};
 use super::actions::Want;
 use super::{actions, hooks, perms};
 use crate::security::{self, Sess};
@@ -290,7 +290,7 @@ impl UsersState {
 }
 
 /// The page. `below` draws what follows a user's details (the actions). Returns the request to send, if one is due.
-pub fn view(ui: &mut egui::Ui, st: &mut UsersState, twelve: bool, below: impl FnOnce(&mut egui::Ui, &Detail)) -> Option<(u64, Req)> {
+pub fn view(ui: &mut egui::Ui, st: &mut UsersState, twelve: bool, tools: impl FnOnce(&mut egui::Ui), below: impl FnOnce(&mut egui::Ui, &Detail)) -> Option<(u64, Req)> {
     let texts = list::Texts { title: "Users", what: "users", hint: "Search name, username or email" };
     ui.heading(texts.title);
     ui.label(egui::RichText::new("Open a user to see their account. Every change asks first.").color(crate::settings::pal().muted));
@@ -299,6 +299,7 @@ pub fn view(ui: &mut egui::Ui, st: &mut UsersState, twelve: bool, below: impl Fn
         detail_view(ui, st, twelve, below);
         return None;
     }
+    tools(ui);
     let filters = |ui: &mut egui::Ui, q: &mut Query| {
         let statuses = [(Status::All, "Any status"), (Status::Active, "Active"), (Status::Deactivated, "Deactivated")];
         combo(ui, "admin_users_role", &mut q.role, &ROLES) | combo(ui, "admin_users_status", &mut q.status, &statuses)
@@ -322,8 +323,7 @@ fn search_note(shown: usize, cut: bool, status: Status) -> String {
     }
 }
 
-/// Column widths as shares of the table: user, email, role, last activity, status.
-const COLS: [f32; 5] = [0.24, 0.29, 0.15, 0.16, 0.16];
+const COLS: [Col; 5] = [col("User", 180.0, 2.0, 0), col("Email", 180.0, 2.2, 2), col("Role", 110.0, 1.0, 3), col("Last activity", 110.0, 0.6, 4), col("Status", 100.0, 0.6, 1)];
 
 fn users_table(ui: &mut egui::Ui, rows: &[Row]) -> Option<usize> {
     let line = |row: &Row| {
@@ -336,7 +336,7 @@ fn users_table(ui: &mut egui::Ui, rows: &[Row]) -> Option<usize> {
             hover: who,
         }
     };
-    table(ui, "admin_users_rows", &["User", "Email", "Role", "Last activity", "Status"], &COLS, rows, line)
+    table(ui, "admin_users_rows", &COLS, rows, line, None)
 }
 
 fn detail_view(ui: &mut egui::Ui, st: &mut UsersState, twelve: bool, below: impl FnOnce(&mut egui::Ui, &Detail)) {
@@ -503,7 +503,7 @@ mod tests {
         let mut s = UsersState::default();
         let run = |s: &mut UsersState| {
             let mut asked = None;
-            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| asked = view(ui, s, false, |_, _| ()).map(|(n, _)| n));
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| asked = view(ui, s, false, |_| (), |_, _| ()).map(|(n, _)| n));
             out.textures_delta.clear();
             asked
         };

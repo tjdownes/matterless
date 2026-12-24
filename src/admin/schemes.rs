@@ -6,7 +6,7 @@
 //! Server data is hostile: names are checked and capped. Nothing here changes anything on the server.
 //! shortcut: the first 60 team schemes and 50 channel search results; `sysconsole_*` permissions are left out (the System Roles page's job).
 use super::channels;
-use super::list::{self, Line, cl, friendly, table, title};
+use super::list::{self, Line, cl, friendly, table, title, col, Col};
 use super::perms::role_names;
 use super::stats::Slot;
 use crate::api::{Client, safe_id};
@@ -248,9 +248,9 @@ pub fn view(ui: &mut egui::Ui, st: &mut State, channels_too: bool) -> Option<(u6
             let label = format!("{}: {}", p.name, if who.is_empty() { "nobody".into() } else { who.join(", ") });
             Line { cells: std::iter::once(p.name.clone()).chain(marks).collect(), dim: false, hover: label.clone(), label }
         };
-        let widths: &[f32] = if columns == 5 { &[0.30, 0.14, 0.14, 0.14, 0.14, 0.14] } else { &[0.36, 0.16, 0.16, 0.16, 0.16] };
         ui.label(RichText::new("Channel, Team and System are those administrators.").color(pal().muted));
-        table(ui, "admin_perm_rows", &HEADS[..=columns], widths, &rows, row);
+        let cols: Vec<Col> = HEADS[..=columns].iter().enumerate().map(|(i, h)| if i == 0 { col(h, 220.0, 1.0, 0) } else { col(h, 70.0, 0.0, 0) }).collect();
+        table(ui, "admin_perm_rows", &cols, &rows, row, None);
     }
     if channels_too {
         let asked = moderation_section(ui, st);
@@ -264,7 +264,7 @@ fn moderation_section(ui: &mut egui::Ui, st: &mut State) -> Option<(u64, Req)> {
     ui.label(RichText::new("Channel moderation").strong());
     ui.label(RichText::new("What members and guests may do in one channel. Needs a licensed server.").color(pal().muted));
     let mut out = None;
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         let r = ui.add(egui::TextEdit::singleline(&mut st.term).hint_text("Find a channel").char_limit(100).desired_width(220.0));
         if (r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))) || ui.button("Find").clicked() {
             (st.channel, st.moderation) = (String::new(), Slot::default());
@@ -296,7 +296,7 @@ fn moderation_section(ui: &mut egui::Ui, st: &mut State) -> Option<(u64, Req)> {
         ui.label(&st.channel);
         if let Some(rows) = list::loaded(ui, &st.moderation.data) {
             let row = |m: &Moderation| Line { cells: vec![m.name.clone(), m.members.clone(), m.guests.clone()], dim: false, hover: m.name.clone(), label: format!("{}: members {}, guests {}", m.name, m.members, m.guests) };
-            table(ui, "admin_mod_rows", &["Permission", "Members", "Guests"], &[0.5, 0.25, 0.25], rows, row);
+            table(ui, "admin_mod_rows", &[col("Permission", 220.0, 2.0, 0), col("Members", 90.0, 1.0, 0), col("Guests", 90.0, 1.0, 0)], rows, row, None);
         }
     }
     out

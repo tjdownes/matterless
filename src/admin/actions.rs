@@ -301,6 +301,17 @@ impl Actions {
         *self = Actions { busy: self.busy, sent_team: std::mem::take(&mut self.sent_team), refused: std::mem::take(&mut self.refused), ..Default::default() };
     }
 
+    /// Something typed for user `d` that is not sent: a password, or changed profile fields.
+    pub fn drafts(&self, d: Option<&Detail>) -> bool {
+        let Some(d) = d.filter(|d| d.row.id == self.for_id) else { return false };
+        !self.password.0.is_empty() || self.edit.as_ref().is_some_and(|(_, typed)| !changes(d, typed).is_empty())
+    }
+
+    #[cfg(test)]
+    pub fn type_password(&mut self, user: &str, typed: &str) {
+        (self.for_id, self.password.0) = (user.to_string(), typed.to_string());
+    }
+
     /// No user is open: drop what was typed. The last answer stays.
     pub fn forget(&mut self) {
         if !self.for_id.is_empty() {
@@ -429,7 +440,7 @@ pub fn section(ui: &mut egui::Ui, st: &mut Actions, access: &Access, me: &str, s
     });
     if has(Kind::Role) {
         ui.add_space(6.0);
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.label("Role");
             let now = role_of(d);
             let mut pick = st.role.unwrap_or(now);
@@ -446,7 +457,7 @@ pub fn section(ui: &mut egui::Ui, st: &mut Actions, access: &Access, me: &str, s
     }
     if has(Kind::SetPassword) {
         ui.add_space(6.0);
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             let label = ui.label("Temporary password").id;
             let out = egui::TextEdit::singleline(&mut st.password.0).id(field).password(true).char_limit(PASSWORD_MAX).desired_width(200.0).show(ui);
             // egui's undo history would keep what was typed after Back, close or sign-out: it is emptied in every frame instead
@@ -473,7 +484,7 @@ pub fn section(ui: &mut egui::Ui, st: &mut Actions, access: &Access, me: &str, s
             });
             let list = changes(d, typed);
             let mut close = false;
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 if crate::kit::secondary(ui, "Save changes…", on && !list.is_empty()) {
                     act = Some(Act::Patch(list));
                 }

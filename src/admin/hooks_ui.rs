@@ -5,7 +5,7 @@
 //! edit form, and the confirmation every change goes through. Data and requests are in `hooks.rs`.
 use super::confirm::{Answer, Confirm};
 use super::hooks::{Ans, Detail, FORBIDDEN, Input, Kind, Query, Req, Row, Write, blank, complete};
-use super::list::{self, Ask, Item, Line, Pager, dash, friendly, table};
+use super::list::{self, Ask, Item, Line, Pager, dash, friendly, table, col};
 use crate::settings::pal;
 use eframe::egui::{self, RichText};
 use std::collections::HashSet;
@@ -105,6 +105,21 @@ impl State {
         if Kind::from_page(id).is_none() && self.teams_asked {
             self.reset();
         }
+    }
+
+    /// Something typed in the form.
+    pub fn drafts(&self) -> bool {
+        self.form.as_ref().is_some_and(|f| f.values != f.was)
+    }
+
+    /// Back to the list. False: it was showing.
+    pub fn back(&mut self) -> bool {
+        let was = self.form.is_some() || self.pager.open.is_some();
+        if self.form.take().is_none() {
+            (self.pager.open, self.pager.detail) = (None, None);
+            self.leave_item();
+        }
+        was
     }
 
     fn leave_item(&mut self) {
@@ -276,10 +291,11 @@ pub fn view(ui: &mut egui::Ui, st: &mut State, kind: Kind, server: &str, can_wri
     let items: Vec<(usize, &str)> = teams.iter().enumerate().map(|(i, t)| (i, t.1.as_str())).collect();
     let mut at = teams.iter().position(|t| t.0 == st.team).unwrap_or(0);
     let mut picked = st.team.is_empty();
-    ui.horizontal(|ui| {
+    // picking another team drops the form, so not while something is typed in it
+    ui.add_enabled_ui(!st.drafts(), |ui| ui.horizontal_wrapped(|ui| {
         ui.label("Team");
         picked |= list::combo(ui, "admin_hooks_team", &mut at, &items);
-    });
+    }));
     if picked {
         let team = teams[at].0.clone();
         st.switch(kind, team);
@@ -295,6 +311,9 @@ pub fn view(ui: &mut egui::Ui, st: &mut State, kind: Kind, server: &str, can_wri
     }
     if st.writing.is_some() {
         ui.label(RichText::new("Working…").color(pal().muted));
+    }
+    if st.form.is_some() || st.pager.open.is_some() {
+        ui.set_max_width(ui.available_width().min(list::FORM_W));
     }
     if st.form.is_some() {
         form_view(ui, st, server, can_write);
@@ -328,7 +347,7 @@ fn rows_table(ui: &mut egui::Ui, rows: &[Row], kind: Kind) -> Option<usize> {
         Kind::Command => ["Command", "Title"],
     };
     let line = |r: &Row| Line { cells: vec![r.name.clone(), dash(&r.second).to_string()], dim: false, hover: r.name.clone(), label: format!("{}. Opens the {}", r.name, kind.noun()) };
-    table(ui, "admin_hooks_rows", &heads, &[0.35, 0.65], rows, line)
+    table(ui, "admin_hooks_rows", &[col(heads[0], 180.0, 1.0, 0), col(heads[1], 180.0, 1.8, 1)], rows, line, None)
 }
 
 fn detail_view(ui: &mut egui::Ui, st: &mut State, server: &str, can_write: bool) {
@@ -374,7 +393,7 @@ fn detail_view(ui: &mut egui::Ui, st: &mut State, server: &str, can_write: bool)
     ui.add_space(8.0);
     let (id, stamp, name) = (d.row.id.clone(), d.stamp, d.row.name.clone());
     let (mut edit, mut regenerate, mut delete) = (false, false, false);
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         edit = crate::kit::secondary(ui, "Edit…", idle);
         regenerate = kind != Kind::Incoming && crate::kit::secondary(ui, "Regenerate token…", idle);
         delete = crate::kit::danger(ui, "Delete…", idle);
@@ -401,7 +420,7 @@ fn form_view(ui: &mut egui::Ui, st: &mut State, server: &str, can_write: bool) {
                 *v = on.to_string();
             }
             Input::Choice(c) => {
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     ui.label(f.label);
                     let mut cur = c.iter().position(|x| x.0 == v).unwrap_or(0);
                     let items: Vec<(usize, &str)> = c.iter().enumerate().map(|(n, x)| (n, x.1)).collect();
@@ -421,7 +440,7 @@ fn form_view(ui: &mut egui::Ui, st: &mut State, server: &str, can_write: bool) {
     let changes = form.changes(kind);
     let ok = idle && can_write && form.ready(kind);
     let (mut save, mut cancel) = (false, false);
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         save = crate::kit::secondary(ui, if form.edit.is_some() { "Save changes…" } else { "Create…" }, ok);
         cancel = crate::kit::secondary(ui, "Cancel", true);
     });

@@ -4,6 +4,7 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+- **Admin console is a full screen (spec 075, bead mtl-2jx9)**: it replaces the channel list and messages instead of opening a small fixed window, so tables, forms and buttons no longer run off the edge. **Esc** goes back a level and then leaves; leaving asks before typed changes are dropped; tables work from the keyboard. While it is open the channel behind it counts as unread and notifies you.
 - **Faster with many drafts (performance audit 5; beads mtl-vgrx, mtl-q9u2, mtl-xvkp)**: typing no longer slows down as synced drafts pile up; drafts waiting to be sent go a few at a time instead of all at once (some could be refused and not tried again); the app holds at most 4 MiB of draft text from the server, the rest stays there untouched; the Threads window opens frames faster with many channels; and Tab now scrolls long lists to the focused row.
 - **Threads (bead mtl-cofo)**: **Cmd+Shift+T** opens the Threads window, the thread panel says how many replies were new, and switching collapsed reply threads on or off elsewhere takes effect without signing in again. Thread mentions already count in the dock and title badge. Not run against a real server.
 - **Missed replies (bead mtl-zwnb)**: with collapsed reply threads, a second "While you were offline" notification sums up new replies in threads you follow (this team).
