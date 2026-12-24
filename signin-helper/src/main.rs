@@ -25,7 +25,8 @@ mod window {
     use signin_helper::{Nav, nav, title};
     use std::{error::Error, io::{Read, Write}};
     use url::Url;
-    use wry::{NewWindowResponse, PermissionResponse, WebViewBuilder, WebViewBuilderExtUnix};
+    use webkit2gtk::WebViewExt;
+    use wry::{NewWindowResponse, PageLoadEvent, PermissionResponse, WebViewBuilder, WebViewBuilderExtUnix, WebViewExtUnix};
 
     pub fn run() -> Result<(), Box<dyn Error>> {
         let mut line = String::new();
@@ -43,7 +44,7 @@ mod window {
         let body = gtk::Box::new(gtk::Orientation::Vertical, 0);
         window.add(&body);
         let (own, shown) = (start.clone(), window.clone());
-        let _view = WebViewBuilder::new()
+        let view = WebViewBuilder::new()
             .with_incognito(true) // an ephemeral WebKit context: no cookies, cache or storage on disk
             .with_url(start.as_str())
             .with_navigation_handler(move |address| match nav(&address, &own) {
@@ -56,11 +57,18 @@ mod window {
                 }
             })
             // committed main-frame pages only: a frame cannot rename the window
-            .with_on_page_load_handler(move |_, address| shown.set_title(&title(&address)))
+            // (not on `Finished`, which also follows a load that failed and never showed that address)
+            .with_on_page_load_handler(move |event, address| {
+                if matches!(event, PageLoadEvent::Started) {
+                    shown.set_title(&title(&address));
+                }
+            })
             .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
             .with_download_started_handler(|_, _| false)
             .with_permission_handler(|_| PermissionResponse::Deny)
             .build_gtk(&body)?;
+        // a full-screen page would hide the title that names the site: `true` means handled, so nothing happens
+        view.webview().connect_enter_fullscreen(|_| true);
         window.connect_delete_event(|_, _| {
             gtk::main_quit();
             gtk::glib::Propagation::Proceed

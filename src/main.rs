@@ -2282,7 +2282,7 @@ impl App {
                     self.status = "The sign-in answer does not belong to this server and attempt. Check that the server address is the one the server itself uses.".into();
                 }
             }
-            signin_window::Answer::Closed => (self.sso, self.status) = (None, "The sign-in window was closed.".into()),
+            signin_window::Answer::Closed => (self.sso, self.status) = (None, "The sign-in window was closed. If you had finished signing in there, check that the server address is the one the server itself uses.".into()),
             signin_window::Answer::Failed => (self.sso, self.status) = (None, sso::UNAVAILABLE.into()),
         }
     }

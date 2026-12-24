@@ -16,4 +16,5 @@ url = "2.5.9"
 # Linux only: elsewhere the app uses the system browser and this builds to a stub, so no other platform needs GTK or WebKitGTK
 [target.'cfg(target_os = "linux")'.dependencies]
 gtk = "0.19"
+webkit2gtk = "3" # wry's own version of it, for the one setting wry has no switch for (full screen)
 wry = { version = "0.58.2", default-features = false, features = ["os-webview"] }

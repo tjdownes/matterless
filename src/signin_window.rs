@@ -44,14 +44,24 @@ pub fn open(mut command: Command, page: &str, wake: impl Fn() + Send + 'static) 
         let _ = writeln!(i, "{page}");
     }
     std::thread::Builder::new().name("sign-in-window".into()).spawn(move || {
-        let mut s = String::new();
-        if let Some(out) = out {
-            let _ = BufReader::new(out.take(MAX_LEN as u64 + 1)).read_line(&mut s);
-        }
-        let _ = tx.send(s);
+        let _ = tx.send(out.map(answer_line).unwrap_or_default());
         wake();
     })?;
     Ok(w)
+}
+
+/// The first line that is a `mattermost://` link, or nothing when the output ends without one. Libraries may print other lines; all of
+/// it is bounded.
+fn answer_line(out: impl Read) -> String {
+    let mut r = BufReader::new(out.take(32 * MAX_LEN as u64));
+    let mut line = Vec::new();
+    while r.read_until(b'\n', &mut line).is_ok_and(|n| n > 0) {
+        if line.starts_with(b"mattermost://") && line.len() <= MAX_LEN + 1 {
+            return String::from_utf8(line).unwrap_or_default();
+        }
+        line.clear();
+    }
+    String::new()
 }
 
 impl Window {
@@ -92,9 +102,17 @@ mod tests {
 
     #[test]
     fn the_page_goes_in_on_stdin_and_the_answer_comes_out() {
-        assert_eq!(run("read page; echo \"got $page\"").1, Answer::Link("got page-address".into()));
+        assert_eq!(run("read page; echo noise; echo \"mattermost://$page\"").1, Answer::Link("mattermost://page-address".into()));
         assert_eq!(run("read page; exit 0").1, Answer::Closed);
         assert_eq!(run("exit 127").1, Answer::Failed);
+    }
+
+    #[test]
+    fn other_lines_are_skipped_and_the_read_is_bounded() {
+        assert_eq!(answer_line(&b"Gtk warning\n\xff\nmattermost://h/x\n"[..]), "mattermost://h/x\n");
+        assert_eq!(answer_line(&b"only noise\n"[..]), "");
+        assert_eq!(answer_line(format!("mattermost://{}\n", "a".repeat(MAX_LEN)).as_bytes()), "");
+        assert_eq!(answer_line(std::io::repeat(b'a')), "");
     }
 
     #[test]

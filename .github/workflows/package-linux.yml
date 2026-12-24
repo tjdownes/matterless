@@ -103,7 +103,7 @@ jobs:
           from http.server import BaseHTTPRequestHandler, HTTPServer
           class H(BaseHTTPRequestHandler):
               def do_GET(self):
-                  if self.path == "/redirect":
+                  if self.path.startswith("/oauth/redirect/"):
                       self.send_response(302)
                       self.send_header("Location", "/login/desktop?client_token=a&server_token=redirected")  # secret-ok
                       self.end_headers()
@@ -119,7 +119,7 @@ jobs:
           for page in redirect script; do
             want=${page/redirect/redirected}; want=${want/#script/scripted}
             # stdin must stay open while the window works: its end closes the window
-            got=$({ echo "http://127.0.0.1:8971/$page"; sleep 20; } | timeout 60 xvfb-run -a target/release/matterless-signin || true)
+            got=$({ echo "http://127.0.0.1:8971/oauth/$page/login?desktop_token=a"; sleep 20; } | timeout 60 xvfb-run -a target/release/matterless-signin || true)
             echo "$got"
             echo "$got" | grep -qx "mattermost://127.0.0.1:8971/login/desktop?client_token=a&server_token=$want" || { kill $server; exit 1; }  # secret-ok
           done
