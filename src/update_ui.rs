@@ -136,7 +136,7 @@ impl App {
                 return;
             }
             Act::Restart => {
-                if !self.leave_admin(true) {
+                if !self.leave_admin(false) { // (the app closes: nothing gets seen)
                     return; // something typed there: it asks first
                 }
                 if let Install::Ready(s) = std::mem::take(&mut self.update.install) {

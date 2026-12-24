@@ -101,6 +101,11 @@ impl App {
         if !shows_channel {
             return;
         }
+        self.read_shown();
+    }
+
+    /// The open channel and thread are on screen again: read, unless marked unread by hand.
+    pub fn read_shown(&mut self) {
         if let Some(channel) = self.current.clone()
             && !self.unread_state.hold
         {
@@ -260,10 +265,14 @@ impl App {
         }
         egui::CentralPanel::default().frame(egui::Frame::new().fill(pal().ground).inner_margin(egui::Margin { left: 16, right: 8, top: 8, bottom: 8 })).show(ui, |ui| {
             // one scroll area for the page: tables keep their header and pager in view inside it
-            egui::ScrollArea::vertical().id_salt(("admin_page", page.id)).auto_shrink([false, false]).show(ui, |ui| {
+            let area = egui::ScrollArea::vertical().id_salt(("admin_page", page.id)).auto_shrink([false, false]).show(ui, |ui| {
                 ui.set_max_width((ui.available_width() - 8.0).max(0.0));
                 self.admin_page(ui, page, &access);
             });
+            #[cfg(test)] // how far the page runs past its right edge
+            ui.data_mut(|d| d.insert_temp(egui::Id::unique("admin_overflow"), area.content_size.x - area.inner_rect.width()));
+            #[cfg(not(test))]
+            let _ = area;
         });
         self.settings_fold(fold);
         self.admin.typing = ui.ctx().text_edit_focused();
@@ -477,15 +486,15 @@ mod tests {
         app
     }
 
-    /// One frame of a `size` window; the texts drawn, each with the right edge of what of it shows.
-    fn frame(app: &mut App, ctx: &egui::Context, size: (f32, f32), events: Vec<egui::Event>) -> Vec<(String, f32)> {
+    /// One frame of a `size` window; the texts drawn.
+    fn frame(app: &mut App, ctx: &egui::Context, size: (f32, f32), events: Vec<egui::Event>) -> Vec<(String, egui::Pos2)> {
         let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size.into())), events, focused: true, ..Default::default() };
         let mut out = ctx.run_ui(input, |ui| app.main_ui(ui));
         out.textures_delta.clear();
         out.shapes
             .iter()
             .filter_map(|s| match &s.shape {
-                egui::Shape::Text(t) => Some((t.galley.text().to_string(), t.visual_bounding_rect().intersect(s.clip_rect).right())),
+                egui::Shape::Text(t) => Some((t.galley.text().to_string(), t.pos)),
                 _ => None,
             })
             .collect()
@@ -514,8 +523,17 @@ mod tests {
                 for _ in 0..6 {
                     texts = frame(&mut app, &ctx, size, vec![]);
                 }
-                let wide: Vec<_> = texts.iter().filter(|t| t.1 > size.0 + 0.5).collect();
-                assert!(wide.is_empty(), "{scene} at {size:?}: {wide:?}");
+                if matches!(scene, "team" | "channel") {
+                    app.admin.spaces.lengthen_names();
+                    for _ in 0..3 {
+                        texts = frame(&mut app, &ctx, size, vec![]);
+                    }
+                    // (painted only where the window is tall enough to show them; laid out either way)
+                    assert!(size.1 < 1000.0 || texts.iter().any(|t| t.0.starts_with("A very long")), "{scene}: no member rows");
+                }
+                // what is wider than the page cannot be reached: it only scrolls up and down
+                let over: f32 = ctx.data(|d| d.get_temp(egui::Id::unique("admin_overflow"))).unwrap();
+                assert!(over <= 0.5, "{scene} at {size:?}: {over} too wide");
                 if scene == "site_stats" && size.0 == 900.0 {
                     // every tile is on screen: they are in rows, not one line running off the edge
                     assert!(texts.iter().any(|t| t.0 == "Teams") && texts.iter().filter(|t| t.0.contains("connections")).count() >= 3, "{texts:?}");
@@ -614,6 +632,48 @@ mod tests {
         app.on_posted(post("new2"), None);
         assert!(app.leave_admin(false));
         assert_eq!((reads(&sent), app.unread.get(demo::MAIN).map(|u| u.0)), (0, Some(1)));
+    }
+
+    #[test]
+    fn the_message_list_is_where_it_was_after_a_visit() {
+        let ctx = egui::Context::default();
+        let mut app = app(&ctx, "users");
+        app.leave_admin(true);
+        let size = (1280.0, 800.0);
+        let at = egui::pos2(800.0, 400.0);
+        let wheel = egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: egui::vec2(0.0, 300.0), phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Unknown, modifiers: Modifiers::NONE };
+        frame(&mut app, &ctx, size, vec![egui::Event::PointerMoved(at), wheel]);
+        let mut before = vec![];
+        for _ in 0..60 {
+            before = frame(&mut app, &ctx, size, vec![]);
+        }
+        app.demo_admin("users");
+        for _ in 0..4 {
+            frame(&mut app, &ctx, size, vec![]);
+        }
+        app.leave_admin(true);
+        let mut after = vec![];
+        for _ in 0..4 {
+            after = frame(&mut app, &ctx, size, vec![]);
+        }
+        assert!(!app.list_at_bottom, "the wheel did not scroll the list");
+        let list = |t: &[(String, egui::Pos2)]| t.iter().filter(|t| t.1.x > 340.0 && t.1.y > 80.0 && t.1.y < 640.0).map(|t| (t.0.clone(), t.1.y.round() as i32)).collect::<Vec<_>>();
+        assert_eq!(list(&before), list(&after));
+    }
+
+    #[test]
+    fn a_link_to_the_channel_behind_the_console_reads_it() {
+        let ctx = egui::Context::default();
+        let mut app = app(&ctx, "users");
+        let (tx, sent) = std::sync::mpsc::channel();
+        app.tx = tx;
+        let name = app.channels.iter().find(|c| c.id == demo::MAIN).unwrap().name.clone();
+        app.server = "https://chat.example.com".into();
+        let url = format!("mattermost://chat.example.com/{}/channels/{name}", app.teams[app.team].name);
+        assert!(app.ext_pending.push(&url, std::time::Instant::now()));
+        app.open_external_links(&ctx);
+        assert!(!app.chat_hidden(), "{}", app.status);
+        assert_eq!(reads(&sent), 1);
     }
 
     #[test]

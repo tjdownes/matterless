@@ -2293,11 +2293,21 @@ impl App {
         }
         // while a join is being asked about, a link from outside waits: the question must not change under the pointer
         let asking = matches!(self.jump, Some(permalink::Jump::Confirm(_)));
-        if let Some(url) = self.ext_pending.take(self.logged_in && self.current.is_some() && !asking, std::time::Instant::now()) {
+        // nor under a question of the Admin console's (or another window over it), where it could only be dropped
+        let held = self.chat_hidden() && self.over_admin();
+        if let Some(url) = self.ext_pending.take(self.logged_in && self.current.is_some() && !asking && !held, std::time::Instant::now()) {
             match permalink::parse(&self.server, &url) {
                 // the Admin console is left for it. shortcut: if that would drop something typed it asks and the link must be clicked again
-                Some(l) if self.leave_admin(false) => self.open_link(l),
-                Some(_) => {}
+                Some(l) => {
+                    let (covered, was) = (self.chat_hidden(), self.current.clone());
+                    if self.leave_admin(false) {
+                        self.open_link(l);
+                        // a link that stays in this channel (or fails) leaves it on screen
+                        if covered && self.current == was {
+                            self.read_shown();
+                        }
+                    }
+                }
                 None => self.status = permalink::foreign_note(&self.server, &url),
             }
             if debug {
