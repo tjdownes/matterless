@@ -264,7 +264,7 @@ impl App {
             self.status.clear();
         }
         let here = self.team_id() == Some(team.as_str());
-        self.interact.asked(out.trigger, channel.clone());
+        self.interact.asked(out.trigger, channel.clone(), team.clone());
         if let Some(n) = out.notice {
             self.cmdst.answered(channel.clone(), n);
         }

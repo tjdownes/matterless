@@ -18,6 +18,13 @@ pub const OPTION_VALUE_MAX: usize = 3000;
 /// shortcut: the server allows 200 fields and more options; raise these if a real integration needs it.
 const FIELDS_MAX: usize = 100;
 pub const OPTIONS_MAX: usize = 200;
+/// Choices of all fields together: radio buttons are all drawn in every frame.
+const OPTIONS_TOTAL: usize = 1000;
+/// A form that comes this long after the click does not take the keyboard: by then the user may be typing something else.
+/// shortcut: time stands in for "is typing"; track key presses if this proves wrong.
+const LATE: std::time::Duration = std::time::Duration::from_secs(3);
+/// Submits still on their way when their form was closed, remembered to report how they went.
+const LEFT_MAX: usize = 8;
 /// A dialog event longer than this is ignored.
 const EVENT_MAX: usize = 512 * 1024;
 /// Most rows a menu shows at once (the filter narrows the rest).
@@ -31,6 +38,8 @@ const WAITING_MAX: usize = 4;
 pub struct Click {
     pub post: String,
     pub channel: String,
+    /// The team on screen at the click (filled by `card_click`): a form's submit needs it.
+    pub team: String,
     pub action: String,
     pub cookie: String,
     /// The menu choice; None for a button.
@@ -113,6 +122,8 @@ pub struct Request {
     pub url: String,
     /// "" when the server (an older one) does not say.
     pub channel: String,
+    /// Mine, from the click or command: the channel's team, or the one on screen for a direct or group message.
+    pub team: String,
     pub form: Form,
 }
 
@@ -197,13 +208,23 @@ pub fn form(d: &Value) -> Form {
     if list.len() > FIELDS_MAX {
         f.blocked = Some("This form has too many fields for this app.");
     }
+    let mut choices = 0;
     for e in list.iter().take(FIELDS_MAX) {
         // display only: nothing to send
         if matches!(e["type"].as_str(), Some("preview" | "action_button")) {
             continue;
         }
         let collapsible = e["type"] == "collapsible"; // its fields may be required
-        match field(e) {
+        let parsed = field(e);
+        choices += match parsed.as_ref().map(|x| &x.kind) {
+            Some(Kind::Radio(o) | Kind::Select { source: Source::Options(o), .. }) => o.len(),
+            _ => 0,
+        };
+        if choices > OPTIONS_TOTAL {
+            f.blocked = Some("This form has too many choices for this app.");
+            break;
+        }
+        match parsed {
             Some(x) if !f.fields.iter().any(|y| y.name == x.name) => {
                 if x.kind == Kind::Unsupported && (!x.optional || collapsible) {
                     f.blocked = Some("This form needs a kind of field this app does not support. Use the web app for it.");
@@ -225,7 +246,7 @@ pub fn parse_event(text: &str) -> Option<Request> {
     let id = |k: &str| v[k].as_str().filter(|s| api::safe_id(s).is_ok()).unwrap_or("").to_string();
     let url = echoed(&v["url"], URL_MAX).filter(|u| !u.is_empty())?;
     let trigger = v["trigger_id"].as_str().filter(|t| !t.is_empty() && t.len() <= 512)?.to_string();
-    Some(Request { trigger, url, channel: id("channel_id"), form: form(&v["dialog"]) })
+    Some(Request { trigger, url, channel: id("channel_id"), team: String::new(), form: form(&v["dialog"]) })
 }
 
 /// The `submission` object, or what is wrong per field name.
@@ -305,17 +326,35 @@ pub struct Open {
     errors: HashMap<String, String>,
     /// The number of the submit on its way.
     sending: Option<u64>,
+    /// It came late: it does not take the keyboard.
+    late: bool,
+    /// The text boxes drawn, whose egui state (undo history) is removed with the form.
+    boxes: HashSet<egui::Id>,
 }
 
 impl Open {
-    fn new(req: Request) -> Self {
+    fn new(req: Request, late: bool) -> Self {
         let start = req.form.fields.iter().map(|f| f.value.clone()).collect();
-        Open { req, start, error: String::new(), errors: HashMap::new(), sending: None }
+        Open { req, start, error: String::new(), errors: HashMap::new(), sending: None, late, boxes: HashSet::new() }
     }
 
     fn body(&self, submission: Map<String, Value>, cancelled: bool) -> Value {
-        json!({"type": "dialog_submission", "url": self.req.url, "callback_id": self.req.form.callback_id, "state": self.req.form.state, "channel_id": self.req.channel, "submission": submission, "cancelled": cancelled})
+        json!({"type": "dialog_submission", "url": self.req.url, "callback_id": self.req.form.callback_id, "state": self.req.form.state, "channel_id": self.req.channel, "team_id": self.req.team, "submission": submission, "cancelled": cancelled})
     }
+
+    /// Nothing of what was typed (passwords too) may stay in egui's memory.
+    fn forget_boxes(&self, ctx: &egui::Context) {
+        ctx.data_mut(|d| self.boxes.iter().for_each(|&id| d.remove::<egui::text_edit::TextEditState>(id)));
+        crate::dialog::forget_discard(ctx, "interactive");
+    }
+}
+
+/// What I clicked or ran here, whose form may still come.
+struct Asked {
+    trigger: String,
+    channel: String,
+    team: String,
+    at: std::time::Instant,
 }
 
 /// Reset on sign-out.
@@ -323,17 +362,19 @@ impl Open {
 pub struct State {
     /// Clicks on their way: (post, action).
     pub busy: HashSet<(String, String)>,
-    /// (trigger id, channel) of what I clicked or ran here: only their dialogs are shown.
-    asked: VecDeque<(String, String)>,
+    /// Only the dialogs of these are shown.
+    asked: VecDeque<Asked>,
     waiting: VecDeque<Request>,
     pub open: Option<Open>,
     seq: u64,
+    /// (submit number, form title) of forms closed while sending.
+    left: VecDeque<(u64, String)>,
 }
 
 impl State {
-    pub fn asked(&mut self, trigger: String, channel: String) {
+    pub fn asked(&mut self, trigger: String, channel: String, team: String) {
         if !trigger.is_empty() && trigger.len() <= 512 {
-            self.asked.push_back((trigger, channel));
+            self.asked.push_back(Asked { trigger, channel, team, at: std::time::Instant::now() });
             if self.asked.len() > ASKED_MAX {
                 self.asked.pop_front();
             }
@@ -354,15 +395,24 @@ impl State {
         if self.open.is_some() {
             return;
         }
-        let found = self.waiting.iter().enumerate().find_map(|(w, r)| Some((w, self.asked.iter().position(|a| a.0 == r.trigger)?)));
+        let found = self.waiting.iter().enumerate().find_map(|(w, r)| Some((w, self.asked.iter().position(|a| a.trigger == r.trigger)?)));
         if let Some((w, a)) = found
-            && let (Some(mut r), Some((_, channel))) = (self.waiting.remove(w), self.asked.remove(a))
+            && let (Some(mut r), Some(mine)) = (self.waiting.remove(w), self.asked.remove(a))
         {
             if r.channel.is_empty() {
-                r.channel = channel;
+                r.channel = mine.channel;
             }
-            self.open = Some(Open::new(r));
+            r.team = mine.team;
+            self.open = Some(Open::new(r, mine.at.elapsed() > LATE));
         }
+    }
+
+    /// Sign-out: everything goes, typed text included.
+    pub fn reset(&mut self, ctx: &egui::Context) {
+        if let Some(d) = &self.open {
+            d.forget_boxes(ctx);
+        }
+        *self = State::default();
     }
 }
 
@@ -422,7 +472,8 @@ pub fn menu(ui: &mut egui::Ui, salt: egui::Id, placeholder: &str, chosen: &[Stri
 
 impl App {
     /// A button or a menu choice on a card was clicked.
-    pub fn card_click(&mut self, c: Click) {
+    pub fn card_click(&mut self, mut c: Click) {
+        c.team = self.team_id().unwrap_or_default().to_string();
         if self.interact.busy.insert((c.post.clone(), c.action.clone())) {
             self.cmd(Cmd::PostAction(Box::new(c)));
         }
@@ -432,7 +483,7 @@ impl App {
         self.interact.busy.remove(&(c.post, c.action));
         match result {
             Ok(v) => {
-                self.interact.asked(v["trigger_id"].as_str().unwrap_or("").to_string(), c.channel);
+                self.interact.asked(v["trigger_id"].as_str().unwrap_or("").to_string(), c.channel, c.team);
                 if let Some(g) = v["goto_location"].as_str().filter(|g| !g.is_empty() && g.len() <= URL_MAX) {
                     self.follow_goto(g, false);
                 }
@@ -442,6 +493,18 @@ impl App {
     }
 
     pub fn on_dialog_answer(&mut self, seq: u64, result: Result<Value, String>) {
+        if let Some(i) = self.interact.left.iter().position(|l| l.0 == seq) {
+            if let Some((_, title)) = self.interact.left.remove(i) {
+                let said = match result.as_ref().map(answer) {
+                    Ok(Answer::Done) => "was sent.".to_string(),
+                    Ok(Answer::Next(_)) => "was sent, and has another step: run it again.".to_string(),
+                    Ok(Answer::Errors(error, errors)) => format!("was not accepted: {}", if error.is_empty() { errors.into_values().collect::<Vec<_>>().join(" ") } else { error }),
+                    Err(e) => format!("may not have been sent: {e}"),
+                };
+                self.status = format!("The form \"{title}\" {}", clean_to(&said, api::ERR_MAX));
+            }
+            return;
+        }
         let Some(d) = self.interact.open.as_mut().filter(|d| d.sending == Some(seq)) else { return };
         d.sending = None;
         d.errors.clear();
@@ -457,15 +520,23 @@ impl App {
             Ok(Answer::Next(form)) => {
                 let mut req = d.req.clone();
                 req.form = *form;
-                *d = Open::new(req);
+                d.forget_boxes(&self.ctx);
+                *d = Open::new(req, false);
             }
             Ok(Answer::Done) => self.close_dialog(),
         }
     }
 
     fn close_dialog(&mut self) {
-        crate::dialog::forget_discard(&self.ctx, "interactive");
-        self.interact.open = None;
+        if let Some(d) = self.interact.open.take() {
+            d.forget_boxes(&self.ctx);
+            if let Some(seq) = d.sending {
+                self.interact.left.push_back((seq, d.req.form.title));
+                if self.interact.left.len() > LEFT_MAX {
+                    self.interact.left.pop_front();
+                }
+            }
+        }
         self.interact.show_next();
     }
 
@@ -482,6 +553,13 @@ impl App {
             .actions()
             .show(ui, |ui, dlg| {
                 let first = dlg.first_frame;
+                if first && d.late {
+                    ui.memory_mut(|m| {
+                        if let Some(old) = m.focused() {
+                            m.surrender_focus(old);
+                        }
+                    });
+                }
                 dlg.body(ui, |ui, _| {
                     let f = &mut d.req.form;
                     if !f.intro.is_empty() {
@@ -490,7 +568,7 @@ impl App {
                     if let Some(why) = f.blocked {
                         crate::kit::banner(ui, crate::kit::Tone::Error, why);
                     }
-                    let mut focus = first;
+                    let mut focus = first && !d.late;
                     for (i, x) in f.fields.iter_mut().enumerate() {
                         ui.add_space(crate::kit::sp::S2);
                         let name = if x.optional { format!("{} (optional)", x.label) } else { x.label.clone() };
@@ -499,7 +577,14 @@ impl App {
                             (Kind::Text { area, password, .. }, Entry::Text(t)) => {
                                 let edit = if *area { egui::TextEdit::multiline(t).desired_rows(4) } else { egui::TextEdit::singleline(t).password(*password) };
                                 let r = ui.add(edit.id_salt(("field", i)).char_limit(x.max).hint_text(&x.hint).desired_width(f32::INFINITY)).labelled_by(label.id);
-                                crate::kit::focus_open(ui, &r, std::mem::take(&mut focus));
+                                if !d.late {
+                                    crate::kit::focus_open(ui, &r, std::mem::take(&mut focus));
+                                }
+                                // egui's undo history would keep what was typed: it is emptied in every frame
+                                if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), r.id) {
+                                    state.clear_undoer();
+                                }
+                                d.boxes.insert(r.id);
                             }
                             (Kind::Bool, Entry::Bool(b)) => {
                                 let text = if x.hint.is_empty() { x.label.as_str() } else { x.hint.as_str() };
@@ -549,6 +634,7 @@ impl App {
                 self.interact.seq += 1;
                 self.cmd(Cmd::DialogSubmit { seq: self.interact.seq, body: d.body(Map::new(), true) });
             }
+            self.interact.open = Some(d);
             self.close_dialog();
             return;
         }
@@ -585,6 +671,9 @@ mod tests {
         assert!(form(&json!({"state": long.repeat(2)})).blocked.is_some());
         assert!(dialog(json!((0..101).map(|i| json!({"name": format!("f{i}"), "type": "bool"})).collect::<Vec<_>>())).blocked.is_some());
         assert!(dialog(json!([{"name": long, "type": "text"}])).blocked.is_some());
+        let many: Vec<Value> = (0..200).map(|i| json!({"text": "o", "value": format!("{i}")})).collect();
+        let huge = dialog(json!((0..100).map(|i| json!({"name": format!("r{i}"), "type": "radio", "options": many})).collect::<Vec<_>>()));
+        assert!(huge.blocked.is_some() && huge.fields.len() == 5);
         assert!(dialog(json!([{"name": "a", "type": "bool"}, {"name": "a", "type": "bool"}])).blocked.is_some());
         let o = options(&json!([{"text": "ok", "value": "v"}, {"text": "big", "value": long}, {"text": "none"}, 5]));
         assert_eq!(o, [("ok".to_string(), "v".to_string())]);
@@ -625,10 +714,13 @@ mod tests {
         let mut s = State::default();
         s.arrived(req("other-device"));
         assert!(s.open.is_none());
-        s.asked("mine".into(), "c1".into());
+        s.asked("mine".into(), "c1".into(), "t1".into());
         assert!(s.open.is_none());
         s.arrived(req("mine"));
-        assert_eq!(s.open.as_ref().unwrap().req.channel, "c1");
+        let d = s.open.as_ref().unwrap();
+        assert_eq!((d.req.channel.as_str(), d.late), ("c1", false));
+        let body = d.body(Map::new(), true);
+        assert_eq!((&body["team_id"], &body["channel_id"]), (&json!("t1"), &json!("c1")));
         s.arrived(req("mine")); // used up
         s.open = None;
         s.show_next();
@@ -654,7 +746,7 @@ mod tests {
         for i in 0..6 {
             if i == 2 {
                 app.interact.arrived(parse_event(&event).unwrap());
-                app.interact.asked("t".into(), demo::MAIN.into());
+                app.interact.asked("t".into(), demo::MAIN.into(), "team".into());
             }
             let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(Default::default(), egui::vec2(1280.0, 900.0))), ..Default::default() };
             let mut out = ctx.run_ui(input, |ui| app.main_ui(ui));
@@ -665,6 +757,87 @@ mod tests {
             assert!(seen.contains(want), "{want}: {seen}");
         }
         assert!(app.chan_modal() && app.interact.open.as_ref().is_some_and(|d| d.sending.is_none()));
+    }
+
+    fn demo_app() -> (egui::Context, App) {
+        let ctx = egui::Context::default();
+        let app = App::new(ctx.clone(), Default::default(), Some(demo::Run::for_scene("main")));
+        (ctx, app)
+    }
+
+    fn frame(ctx: &egui::Context, app: &mut App, events: Vec<egui::Event>) {
+        let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(Default::default(), egui::vec2(1280.0, 900.0))), events, ..Default::default() };
+        ctx.run_ui(input, |ui| app.main_ui(ui)).textures_delta.clear();
+    }
+
+    fn password_event() -> Request {
+        let dialog = json!({"title": "Sign in", "elements": [{"name": "p", "display_name": "Secret", "type": "text", "subtype": "password"}]});
+        parse_event(&json!({"trigger_id": "t", "url": "http://x", "dialog": dialog}).to_string()).unwrap()
+    }
+
+    #[test]
+    fn a_typed_password_leaves_no_undo_history_and_no_state() {
+        let (ctx, mut app) = demo_app();
+        (0..3).for_each(|_| frame(&ctx, &mut app, vec![]));
+        for round in ["closed", "next step", "signed out"] {
+            app.interact.asked("t".into(), "c".into(), "team".into());
+            app.interact.arrived(password_event());
+            (0..3).for_each(|_| frame(&ctx, &mut app, vec![]));
+            for ch in ["h", "u", "n", "t"] {
+                frame(&ctx, &mut app, vec![egui::Event::Text(ch.into())]);
+            }
+            let d = app.interact.open.as_ref().unwrap();
+            assert_eq!(d.req.form.fields[0].value, Entry::Text("hunt".into()), "{round}");
+            let id = *d.boxes.iter().next().unwrap();
+            let state = egui::TextEdit::load_state(&ctx, id).unwrap();
+            let now = (egui::text_selection::CCursorRange::default(), "hunt".to_string());
+            assert!(!state.undoer().has_undo(&now), "{round}: nothing to undo back to");
+            match round {
+                "closed" => app.close_dialog(),
+                "next step" => {
+                    app.interact.open.as_mut().unwrap().sending = Some(7);
+                    app.on_dialog_answer(7, Ok(json!({"type": "form", "form": {"title": "Two"}})));
+                }
+                _ => app.interact.reset(&ctx),
+            }
+            assert!(egui::TextEdit::load_state(&ctx, id).is_none(), "{round}");
+            app.interact.open = None;
+            (0..3).for_each(|_| frame(&ctx, &mut app, vec![]));
+        }
+    }
+
+    #[test]
+    fn a_form_closed_while_sending_still_says_how_it_went() {
+        let (_, mut app) = demo_app();
+        for (result, want) in [(Ok(json!({})), "was sent."), (Ok(json!({"error": "No room"})), "was not accepted: No room"), (Err("timed out".to_string()), "may not have been sent: timed out")] {
+            app.interact.asked("t".into(), "c".into(), "team".into());
+            app.interact.arrived(password_event());
+            app.interact.open.as_mut().unwrap().sending = Some(3);
+            app.close_dialog();
+            app.on_dialog_answer(3, result);
+            assert!(app.status.contains("Sign in") && app.status.ends_with(want), "{}", app.status);
+        }
+    }
+
+    #[test]
+    fn a_late_form_does_not_take_the_keyboard() {
+        let (ctx, mut app) = demo_app();
+        (0..3).for_each(|_| frame(&ctx, &mut app, vec![]));
+        app.interact.asked("t".into(), "c".into(), "team".into());
+        app.interact.asked[0].at -= LATE * 2;
+        app.interact.arrived(password_event());
+        (0..3).for_each(|_| frame(&ctx, &mut app, vec![]));
+        frame(&ctx, &mut app, vec![egui::Event::Text("x".into())]);
+        assert_eq!(app.interact.open.as_ref().unwrap().req.form.fields[0].value, Entry::Text(String::new()));
+    }
+
+    #[test]
+    fn a_button_s_web_address_is_asked_about_not_opened() {
+        let (ctx, mut app) = demo_app();
+        (0..3).for_each(|_| frame(&ctx, &mut app, vec![]));
+        let click = Click { post: "p".into(), channel: "c".into(), team: "t".into(), action: "a".into(), cookie: String::new(), selected: None };
+        app.on_action_done(click, Ok(json!({"goto_location": "https://elsewhere.example/x"})));
+        app.cmdst.open.as_deref().expect("waits for the question");
     }
 
     #[test]

@@ -1201,7 +1201,7 @@ impl App {
         self.attach_gen += 1; // a picker or paste that is still running belongs to the old sign-in
         self.typing.clear();
         self.cmdst = Default::default();
-        self.interact = Default::default();
+        self.interact.reset(&self.ctx);
         self.presence.clear();
         self.presence_asked = -1000.0;
         self.recent.clear();

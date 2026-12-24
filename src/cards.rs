@@ -217,7 +217,7 @@ fn actions(ui: &mut egui::Ui, acts: &[Act], v: &PostView, target: Option<(&str, 
                     }
                 };
                 if let (Some(selected), Some((post, channel))) = (picked, target) {
-                    *click = Some(Click { post: post.into(), channel: channel.into(), action: a.id.clone(), cookie: a.cookie.clone(), selected });
+                    *click = Some(Click { post: post.into(), channel: channel.into(), team: String::new(), action: a.id.clone(), cookie: a.cookie.clone(), selected });
                 }
             });
             if busy {

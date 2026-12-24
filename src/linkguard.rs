@@ -7,8 +7,8 @@
 
 use super::*;
 
-/// The `shown` text of a `link_ask` that came from a slash command (there is no link text to compare): the window words itself differently.
-pub const COMMAND_ASK: &str = "A command asked to open this page";
+/// The `shown` text of a `link_ask` that came from a slash command or a card's button (there is no link text to compare): the window words itself differently.
+pub const COMMAND_ASK: &str = "An integration asked to open this page";
 
 impl App {
     /// Rebuild the names `markdown::prepare` styles when something that feeds them changed (cheap test each frame). Bumping `known_gen`
