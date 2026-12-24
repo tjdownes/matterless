@@ -42,7 +42,7 @@ Companion to `spec.md`. Rule from the owner: **parity except plugins and enterpr
 | Saved (flagged) messages | have | `GET /users/{u}/posts/flagged` | | 025 |
 | Recent mentions | missing | `POST /teams/{t}/posts/search` with `@me` terms | | new bead mtl-i46 |
 | Drafts (persisted, synced) | partial | `/users/{u}/drafts`, `PUT /teams/{t}/drafts` | | 049; Drafts list view and server sync are open (mtl-eie) |
-| Scheduled messages | missing | `POST /posts/schedule`, `GET /posts/scheduled/team/{t}`, `PUT/DELETE /posts/schedule/{id}` | | Server setting "Scheduled Posts" present. New bead mtl-9zd |
+| Scheduled messages | have | `POST /posts/schedule`, `GET /posts/scheduled/team/{t}`, `PUT/DELETE /posts/schedule/{id}` | | `mtl-9zd`; setting up weekly repeats is not offered |
 | Post reminders ("Remind") | missing | `POST /users/{u}/posts/{p}/reminder` | | new bead mtl-1xm |
 | Forward a message | missing | `POST /posts` with permalink | | new bead mtl-1xm |
 | Message priority + persistent notifications + acknowledgement | missing | `POST /posts` metadata.priority, `POST /users/{u}/posts/{p}/ack` | | server setting seen under Posts. New bead mtl-h3d |

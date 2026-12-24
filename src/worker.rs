@@ -333,6 +333,7 @@ fn start_inner(c: Client, pat: bool, attempt: u64, sess: &mut Option<Session>, o
                 WsEvent::Typing(c, u) => o2.send(Evt::Typing(c, u, std::time::Instant::now())),
                 WsEvent::Dialog => o2.send(Evt::Dialog),
                 WsEvent::Threads => o2.send(Evt::ThreadsStale),
+                WsEvent::Scheduled => o2.send(Evt::SchedStale),
                 WsEvent::Team(t) => o2.send(Evt::TeamEvent(t)),
                 WsEvent::ChannelChanged => o2.send(Evt::ChannelsStale(None, None)),
                 WsEvent::ChannelMember(u, t) => o2.send(Evt::ChannelsStale(u, t)),
@@ -441,6 +442,7 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
                 Err(e) => out.send(Evt::ReactionFailed { reaction, add, error: e.to_string() }),
             }
         }
+        Cmd::Sched(op) => out.send(Evt::Sched(crate::scheduled::run(c, op))),
         Cmd::Remind { me, post, at } => out.send(Evt::Notice(crate::forward::reminder_status(c.remind(&me, &post, at).map_err(|e| e.to_string())))),
         Cmd::Ack { me, post, add } => {
             match c.ack(&me, &post, add) {

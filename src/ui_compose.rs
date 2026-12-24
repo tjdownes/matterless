@@ -132,7 +132,7 @@ impl App {
                     if let Some(ch) = &self.current {
                         self.send.switch_box(ch);
                     }
-                    let mut core = composer::Core { id, draft: &mut self.draft, atts: &mut self.attachments, hint: &hint, preview: self.preview[0], format_on: self.settings.format_bar, keep_keys, modal: any_modal || self.pickers > 0, focused, compact: false, env, send: (self.caps.priority_or_burn() || self.send.opts.is_set()).then_some((&self.caps, &mut self.send.opts)) };
+                    let mut core = composer::Core { id, draft: &mut self.draft, atts: &mut self.attachments, hint: &hint, preview: self.preview[0], format_on: self.settings.format_bar, keep_keys, modal: any_modal || self.pickers > 0, focused, compact: false, env, schedule: self.caps.scheduled, send: (self.caps.priority_or_burn() || self.send.opts.is_set()).then_some((&self.caps, &mut self.send.opts)) };
                     let shown = composer::show(ui, &mut core);
                     fa.retry.extend(shown.retry);
                     let bar = shown.bar;
@@ -163,6 +163,9 @@ impl App {
                     }
                     if bar.emoji {
                         fa.emoji_into = Some(false);
+                    }
+                    if bar.schedule && let Some(ch) = self.current.clone() {
+                        fa.schedule = Some((ch, String::new()));
                     }
                     if bar.send || enter {
                         send = true;
@@ -221,7 +224,9 @@ impl App {
             self.mass_focus = Some(0); // the dialog had the focus
             ui.ctx().request_repaint();
         }
-        if send && !self.attachments.is_empty() && gate != attach::Gate::Ready {
+        if send && self.current.as_deref().is_some_and(|ch| self.sched.holds(ch, "")) {
+            self.status = crate::scheduled::BUSY.into(); // or it would be sent now and again later
+        } else if send && !self.attachments.is_empty() && gate != attach::Gate::Ready {
             self.status = if gate == attach::Gate::Uploading { attach::STILL } else { attach::FAILED_FILE }.into();
         } else if send && !self.attachments.is_empty() && self.cmdst.is_command(&self.draft) {
             self.status = "A command cannot carry files. Remove the attachments first.".into();

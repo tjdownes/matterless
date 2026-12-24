@@ -110,6 +110,8 @@ pub struct Caps {
     pub confirm_mentions: bool,
     /// Public file links are switched on.
     pub public_link: bool,
+    /// Scheduled messages: the server only says so when it is licensed and the setting is on.
+    pub scheduled: bool,
 }
 
 impl Caps {
@@ -131,6 +133,7 @@ impl Caps {
             override_icon: on("EnablePostIconOverride"),
             confirm_mentions: on("EnableConfirmNotificationsToChannel"),
             public_link: on("EnablePublicLink"),
+            scheduled: on("ScheduledPosts"),
         }
     }
 }

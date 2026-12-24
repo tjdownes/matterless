@@ -4,6 +4,7 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+- **Scheduled messages (bead mtl-9zd)**: a clock button beside Send schedules the message (channel or thread reply), and **Scheduled (n)** in the sidebar lists them to edit, reschedule, send now or delete. Shown only where the server says it offers them (licensed, setting on). Endpoints and rules checked against the server source; unit and demo-window tests; not run against a real server.
 - **X link previews.** Links to posts on X now get a card with the author and text. The app asks X directly (X sees your address); on by default, with a switch in Settings > Advanced.
 
 - **Links to another team or an unjoined public channel (bead mtl-0pd)**: a message or channel link into another of your teams switches team and then opens it; into a public channel you have not joined it asks **Join # channel?** first and never joins by itself. This also applies to search results and saved messages from other teams. Unit and demo-window tests; not run against a real server.

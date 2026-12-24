@@ -138,6 +138,7 @@ pub struct Bar {
     pub attach: bool,
     pub emoji: bool,
     pub send: bool,
+    pub schedule: bool,
 }
 
 /// What the helpers read from the app for the preview.
@@ -164,6 +165,8 @@ pub struct Core<'a> {
     /// The narrow thread panel: one-line cards.
     pub compact: bool,
     pub env: Env<'a>,
+    /// The server offers scheduled messages.
+    pub schedule: bool,
     /// What the server offers and what this message will carry (priority, burn-on-read): the channel box only (a reply is never either).
     pub send: Option<(&'a crate::priority::Caps, &'a mut crate::priority::SendOpts)>,
 }
@@ -246,6 +249,9 @@ pub fn show(ui: &mut egui::Ui, c: &mut Core) -> Out {
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             bar.send = icons::send_button(ui, has && gate == attach::Gate::Ready, tip(gate, has)).clicked();
+            if c.schedule {
+                bar.schedule = icons::button(ui, Icon::Clock, "Schedule message", "Schedule this message for later", false, !c.modal && has && gate == attach::Gate::Ready).clicked();
+            }
             ui.add_space(4.0);
             bar.attach = icons::button(ui, Icon::Paperclip, "Attach files", "Attach files (or drop them on the window, or paste a picture)", false, !c.modal).clicked();
             bar.emoji = icons::button(ui, Icon::Smile, "Emoji", "Add an emoji", false, !c.modal).clicked();

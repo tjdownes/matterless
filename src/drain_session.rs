@@ -91,6 +91,7 @@ impl App {
 
     pub(crate) fn on_resync(&mut self) {
         self.threads_stale();
+        self.sched.stale = true;
         self.cmd(Cmd::TeamsRefresh);
         self.team_unread_asked = -1000.0;
         self.cats_request();
@@ -170,6 +171,7 @@ impl App {
     pub(crate) fn on_err(&mut self, e: String) {
         self.busy = false;
         self.loading_older = None; // the request may have failed before reaching the server
+        self.sched.busy = None;
         self.status = e; // (cleaned and cut with every other status text at the start of `logic`)
     }
 }

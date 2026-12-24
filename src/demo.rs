@@ -28,8 +28,8 @@ pub const MAIN: &str = "c-engineering";
 pub const ROOT: &str = "p-thread";
 const CHART: &str = "f-chart";
 
-pub const SCENES: [&str; 57] = [
-    "update", "aboutupdate", "rowmenu", "dmmenu", "catmenu", "catmenu2", "main", "rich", "rich2", "rich3", "settings", "saved", "admin", "adminusers", "adminteams", "adminchannels", "thread", "switcher", "picker", "splash", "login", "dm", "dm2", "priority", "priority2", "confirmburn", "about", "confirm", "archive", "leavechan", "create", "browse", "archived", "details", "card", "myprofile", "status", "notif", "search", "files", "threads", "pinned", "jointeam", "leaveteam", "link", "catnew", "confirmread", "plusmenu", "addmenu", "createtaken", "createcat", "teammenu", "createteam", "inviteteam", "teamsettings", "teamaccess", "teammembers",
+pub const SCENES: [&str; 58] = [
+    "update", "aboutupdate", "rowmenu", "dmmenu", "catmenu", "catmenu2", "main", "rich", "rich2", "rich3", "settings", "saved", "admin", "adminusers", "adminteams", "adminchannels", "thread", "switcher", "picker", "splash", "login", "dm", "dm2", "priority", "priority2", "confirmburn", "about", "confirm", "archive", "leavechan", "create", "browse", "archived", "details", "card", "myprofile", "status", "notif", "search", "files", "threads", "pinned", "jointeam", "leaveteam", "link", "catnew", "confirmread", "plusmenu", "addmenu", "createtaken", "createcat", "teammenu", "createteam", "inviteteam", "teamsettings", "teamaccess", "teammembers", "scheduled",
 ];
 
 /// What `MATTERLESS_SCREENSHOT*` asked for.
@@ -271,6 +271,14 @@ impl crate::App {
                 ctx.data_mut(|d| d.insert_temp(egui::Id::NULL.with("demo_open_priority"), true));
             }
             ("update", Some(0)) => (self.update.active, self.update.found) = (true, Some(demo_offer())),
+            ("scheduled", Some(0)) => {
+                self.caps.scheduled = true;
+                self.sched_side(crate::scheduled::Side::Toggle);
+                self.sched_sync();
+                self.draft = "Release notes go out tomorrow morning.".into();
+                send(Evt::Sched(crate::scheduled::demo_list(team_id())));
+            }
+            ("scheduled", Some(1)) => self.open_schedule(MAIN.into(), String::new()),
             ("picker", Some(0)) => self.picker = Some((crate::PickFor::Box { thread: false }, String::new(), true)),
             (s, st) if st.is_some_and(|i| i < 2) => self.demo_dialog(s, st.unwrap_or(0) == 1, &send),
             _ => {}
