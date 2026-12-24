@@ -96,6 +96,7 @@ impl App {
                         }
                         let (rect, pic) = ui.allocate_exact_size(vec2(24.0, 24.0), Sense::CLICK); // (no Tab stop: the name is one)
                         avatar_at(ui, rect, id, &self.label(c), avatar_texture(&self.avatars, id));
+                        self.avatar_drawn.borrow_mut().insert(id.clone(), self.frame); // (on screen: keep it from being evicted)
                         #[cfg(test)]
                         icons::SEEN.with(|s| s.borrow_mut().push(("title-avatar".into(), rect)));
                         if pic.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("View profile").clicked() {
