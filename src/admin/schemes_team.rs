@@ -5,7 +5,8 @@
 //! Endpoints, licence checks and body shapes were read in the server source (`api4/scheme.go`, `api4/team.go`, `model/scheme.go`).
 //! Every change is one request, sent after reading again that the scheme and its teams are still what was shown: the server also accepts
 //! a deleted scheme for a team, which would leave its members without rights.
-//! shortcut: a change made by someone else between that read and the write is not noticed (the server has no conditional write).
+//! shortcut: a change made by someone else between that read and the write is not noticed (the server has no conditional write), nor one
+//! that the read missed because the server answered from a database replica that lags behind.
 use super::confirm::Confirm;
 use super::list::{self, ms, title};
 use super::schemes::Scheme;
@@ -183,7 +184,7 @@ fn form_question(server: &str, s: &Scheme, w: Write) -> Act {
         Confirm::new(server, "Create", &format!("team override scheme {name}"), "It starts with the permissions the System scheme has now. No team uses it until you add one.").button("Create scheme").details(about)
     } else {
         let new = |key| if let Write::Edit { fields, .. } = &w { fields.iter().find(|f| f.0 == key).map(|f| f.1.as_str()) } else { None };
-        let lines = FIELDS.iter().zip(&s.text).filter_map(|(f, old)| Some(format!("{}: {} -> {}", f.1, list::dash(old), list::dash(new(f.0)?)))).collect();
+        let lines = FIELDS.iter().zip(&s.text).filter_map(|(f, old)| Some([format!("{} now: {}", f.1, list::dash(old)), format!("{} after: {}", f.1, list::dash(new(f.0)?))])).flatten().collect();
         Confirm::new(server, "Change", &format!("the text of team override scheme {}", s.title), "Its permissions and its teams stay as they are.").button("Change scheme").details(lines)
     };
     Act::Ask(Box::new(c), w)
@@ -265,6 +266,9 @@ pub fn teams_line(teams: &Result<Vec<Row>, String>) -> String {
 fn teams_list(ui: &mut egui::Ui, st: &mut State, all: &[Scheme], shown: &Scheme, teams: &[Row], server: &str) -> Option<Act> {
     let mut act = None;
     ui.label(if teams.is_empty() { "No team uses this scheme." } else { "Teams using it:" });
+    if teams.len() >= TEAMS_MAX {
+        ui.label(RichText::new(format!("Only the first {TEAMS_MAX} teams are shown.")).color(pal().muted));
+    }
     egui::ScrollArea::vertical().id_salt("admin_scheme_teams").max_height(160.0).show(ui, |ui| {
         for t in teams {
             ui.horizontal_wrapped(|ui| {
@@ -288,7 +292,7 @@ fn teams_list(ui: &mut egui::Ui, st: &mut State, all: &[Scheme], shown: &Scheme,
         && let Some(found) = list::loaded(ui, &st.found.data)
     {
         let others: Vec<&Row> = found.iter().filter(|t| t.scheme != shown.id).collect();
-        ui.label(RichText::new(if others.is_empty() { "No other team matches." } else { "Pick a team to add (first 50 matches):" }).color(pal().muted));
+        ui.label(RichText::new(if found.is_empty() { "No team matches." } else if others.is_empty() { "The first 50 matches at most already use this scheme. Type more of the name to find others." } else { "Pick a team to add (from the first 50 matches):" }).color(pal().muted));
         egui::ScrollArea::vertical().id_salt("admin_scheme_found").max_height(160.0).show(ui, |ui| {
             for t in others {
                 let name = format!("{}{}", name_of(t), if t.scheme.is_empty() { "" } else { " (uses another override scheme)" });
@@ -299,6 +303,43 @@ fn teams_list(ui: &mut egui::Ui, st: &mut State, all: &[Scheme], shown: &Scheme,
         });
     }
     act
+}
+
+/// A server on this computer for tests: answers every request with `reply` of its first line ("GET /api/v4/schemes/s1") and keeps those lines.
+#[cfg(test)]
+pub(super) mod fake {
+    use super::{Client, Value};
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::sync::{Arc, Mutex};
+
+    pub fn client(reply: impl Fn(&str) -> Value + Send + 'static) -> (Client, Arc<Mutex<Vec<String>>>) {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", l.local_addr().unwrap());
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let log = seen.clone();
+        std::thread::spawn(move || {
+            for c in l.incoming().map_while(Result::ok) {
+                let mut r = BufReader::new(c);
+                let (mut first, mut len) = (String::new(), 0);
+                r.read_line(&mut first).unwrap();
+                loop {
+                    let mut h = String::new();
+                    if r.read_line(&mut h).unwrap() <= 2 {
+                        break;
+                    }
+                    if let Some(n) = h.to_ascii_lowercase().strip_prefix("content-length:") {
+                        len = n.trim().parse().unwrap();
+                    }
+                }
+                r.read_exact(&mut vec![0; len]).unwrap(); // unread, it would reset the connection on Windows
+                let line = first.trim().trim_end_matches(" HTTP/1.1").to_string();
+                let body = reply(&line).to_string();
+                log.lock().unwrap().push(line);
+                write!(r.get_mut(), "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
+            }
+        });
+        (Client::from_token(&url, "t").unwrap(), seen)
+    }
 }
 
 #[cfg(test)]
@@ -340,6 +381,41 @@ mod tests {
         for v in [json!({"id": "s1", "update_at": 7, "delete_at": 9}), json!({"id": "s1", "update_at": 8}), json!({"id": "s2", "update_at": 7}), Value::Null] {
             assert!(!same(&v, "s1", 7));
         }
+    }
+
+    #[test]
+    fn nothing_is_written_when_the_scheme_or_its_teams_are_no_longer_as_shown() {
+        let run = |w: Write, deleted: i64, users: Value| {
+            let (c, seen) = fake::client(move |line| match line {
+                "GET /api/v4/schemes/s1" => json!({"id": "s1", "update_at": 7, "delete_at": deleted}),
+                "GET /api/v4/teams/ops" => json!({"id": "ops", "scheme_id": ""}),
+                l if l.starts_with("GET /api/v4/schemes/s1/teams") => users.clone(),
+                _ => json!({"status": "OK"}),
+            });
+            let r = write(&c, w);
+            let sent: Vec<String> = seen.lock().unwrap().iter().filter(|l| !l.starts_with("GET")).cloned().collect();
+            (r, sent)
+        };
+        let stale = |(r, sent): (Result<String, String>, Vec<String>)| r == Err(STALE.into()) && sent.is_empty();
+        let assign = |from: &str| Write::Assign { team: "ops".into(), from: from.into(), to: "s1".into(), stamp: 7 };
+        let edit = || Write::Edit { id: "s1".into(), stamp: 7, fields: vec![("description", "x".into())] };
+        let delete = || Write::Delete { id: "s1".into(), stamp: 7, teams: vec!["ops".into()] };
+        let using = || json!([{"id": "ops"}]);
+        // the server would accept a deleted scheme
+        assert!(stale(run(assign(""), 9, using())) && stale(run(edit(), 9, using())) && stale(run(delete(), 9, using())));
+        assert!(stale(run(assign("s2"), 0, using())), "the team moved");
+        assert!(stale(run(delete(), 0, json!([{"id": "ops"}, {"id": "hr"}]))), "another team would fall back unannounced");
+        assert_eq!(run(assign(""), 0, using()), (Ok("s1".into()), vec!["PUT /api/v4/teams/ops/scheme".into()]));
+        assert_eq!(run(edit(), 0, using()), (Ok("s1".into()), vec!["PUT /api/v4/schemes/s1/patch".into()]));
+        assert_eq!(run(delete(), 0, using()), (Ok(String::new()), vec!["DELETE /api/v4/schemes/s1".into()]));
+    }
+
+    #[test]
+    fn the_question_shows_old_and_new_text_whole() {
+        let (old, new) = ("a".repeat(1024), format!("{}b", "a".repeat(1023)));
+        let s = Scheme { text: ["Strict".into(), old.clone()], ..over() };
+        let (c, _) = asked(form_question("srv", &s, Write::Edit { id: "s1".into(), stamp: 7, fields: vec![("description", new.clone())] }));
+        assert_eq!(c.details, [format!("Description now: {old}"), format!("Description after: {new}")]);
     }
 
     #[test]

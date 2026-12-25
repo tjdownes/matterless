@@ -501,9 +501,14 @@ fn editor(ui: &mut egui::Ui, s: &Scheme, roles: &[Role], column: &mut usize, cha
     ui.label(RichText::new("Administrators also have what members have.").color(pal().muted));
     let (defaults, withheld) = edit::reset(s, roles, c);
     let hint = "Ticks what a new server gives them. Nothing is sent until you review it. Permissions that are not in this list stay as they are.";
-    if ui.add_enabled(!defaults.is_empty(), egui::Button::new(format!("Reset {} to defaults", edit::COLUMNS[c].to_lowercase()))).on_hover_text(hint).on_disabled_hover_text("What the server has is the default.").clicked() {
+    if ui.add_enabled(!defaults.is_empty(), egui::Button::new(format!("Reset {} to defaults", edit::COLUMNS[c].to_lowercase()))).on_hover_text(hint).on_disabled_hover_text("Everything in this list is at its default. Permissions not listed here are not checked.").clicked() {
         changes.retain(|k, _| k.0 != c);
         changes.extend(defaults);
+    }
+    let admin = edit::admin_rights(s, roles, c);
+    if !admin.is_empty() {
+        let more = if admin.len() > 10 { ", …" } else { "" };
+        ui.colored_label(pal().warn_text, format!("Also held, not by default, and not changed here or by a reset: {}{more}.", admin.iter().take(10).map(String::as_str).collect::<Vec<_>>().join(", ")));
     }
     if !withheld.is_empty() {
         let names: Vec<String> = withheld.iter().map(|p| words(p)).collect();
@@ -531,11 +536,17 @@ fn editor(ui: &mut egui::Ui, s: &Scheme, roles: &[Role], column: &mut usize, cha
 /// The confirmation of a role change: every difference, and what taking rights away means.
 fn role_question(server: &str, s: &Scheme, changes: &Changes) -> Confirm {
     let effect = if s.id.is_empty() { "Takes effect at once on the whole server, wherever no override scheme applies." } else { "Takes effect at once in every team that uses this scheme." };
-    let lines = changes.iter().map(|(&(c, perm), &on)| format!("{}: {} {}", edit::COLUMNS[c], words(perm), if on { "No -> Yes" } else { "Yes -> No" })).collect();
+    // what is given first: it must not be lost among a reset's many lines
+    let lines = [true, false].iter().flat_map(|want| changes.iter().filter(move |c| c.1 == want)).map(|(&(c, perm), &on)| format!("{}: {} {}", edit::COLUMNS[c], words(perm), if on { "No -> Yes" } else { "Yes -> No" })).collect();
     let c = Confirm::new(server, "Change", &format!("permissions of the {}", s.title), effect).button("Change permissions").details(lines);
     let grants_roles = changes.iter().any(|(&(column, perm), &on)| on && column == 1 && edit::ROLE_GRANTS.contains(&perm));
-    let takes = changes.values().any(|&on| !on);
-    let mut risk = if takes { "You are taking rights away: people lose them at once. System administrators are not affected and can put them back." } else { "You are giving people more rights." }.to_string();
+    let (gives, takes) = (changes.values().any(|&on| on), changes.values().any(|&on| !on));
+    let lost = "people lose them at once. System administrators are not affected and can put them back.";
+    let mut risk = match (gives, takes) {
+        (true, true) => format!("You are giving people more rights and also taking rights away: {lost}"),
+        (false, true) => format!("You are taking rights away: {lost}"),
+        _ => "You are giving people more rights.".into(),
+    };
     if grants_roles {
         risk.push_str(" Every member will be able to manage other people's roles.");
         c.risk(&risk).typed("GRANT")
@@ -781,6 +792,42 @@ mod tests {
             }
         }
         assert!(!s.drafts(), "drawing the ticks changes nothing");
+    }
+
+    #[test]
+    fn a_mixed_save_says_both_lists_what_is_given_first_and_asks_for_the_stricter_word() {
+        let ask = |list: &[((usize, &'static str), bool)]| role_question("s", &system_scheme(), &list.iter().copied().collect());
+        let c = ask(&[((0, "create_post"), false), ((1, "manage_team"), true)]);
+        assert_eq!(c.details, ["Members: Manage team No -> Yes", "Guests: Create post Yes -> No"]);
+        assert_eq!(c.prompt().as_deref(), Some("Type GRANT to confirm"));
+        assert!(c.risk_text().contains("giving people more rights") && c.risk_text().contains("taking rights away") && c.risk_text().ends_with("other people's roles."));
+        assert_eq!(ask(&[((1, "create_post"), false), ((1, "create_team"), true)]).prompt().as_deref(), Some("Type REMOVE to confirm"));
+        let most: Vec<_> = (0..4).flat_map(|c| edit::EDITABLE.iter().map(move |e| ((c, e.0), true))).take(edit::CHANGES_MAX).collect();
+        assert_eq!(ask(&most).details.len(), edit::CHANGES_MAX, "every change is listed");
+    }
+
+    #[test]
+    fn schemes_cannot_be_changed_while_ticks_are_unsaved() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut s = State::default();
+        let disabled = |s: &mut State| {
+            let mut found = None;
+            for _ in 0..4 {
+                let mut req = None;
+                let mut out = ctx.run_ui(egui::RawInput::default(), |ui| req = view(ui, s, Can { edit: true, ..Default::default() }, "s"));
+                out.textures_delta.clear();
+                let tree = out.platform_output.accesskit_update.unwrap();
+                found = tree.nodes.iter().find(|(_, n)| n.label() == Some("New team override scheme…")).map(|(_, n)| n.is_disabled());
+                if let Some((n, req)) = req {
+                    s.apply(n, demo_answer(&req));
+                }
+            }
+            found.expect("the button is drawn")
+        };
+        assert!(!disabled(&mut s));
+        s.changes.insert((1, "create_post"), false);
+        assert!(disabled(&mut s));
     }
 
     #[test]

@@ -7,7 +7,8 @@
 //! A role patch replaces the whole permission list, so it is always the list the server gave, with only the ticked differences; the roles
 //! are read again right before writing and nothing is sent if they changed. The System Administrator role is never written, so a system
 //! administrator can always undo a change.
-//! shortcut: a change made by someone else between that read and the write is overwritten (the server has no conditional write).
+//! shortcut: a change made by someone else between that read and the write is overwritten (the server has no conditional write); so is one
+//! that the read missed because the server answered from a database replica that lags behind.
 use super::list;
 use super::schemes::{Moderation, Scheme, moderations, words};
 use crate::api::{Client, safe_id};
@@ -16,7 +17,7 @@ use std::collections::{BTreeMap, HashSet};
 
 const PERMS_MAX: usize = 2000;
 /// Most changes in one save: the confirmation lists every one.
-pub const CHANGES_MAX: usize = 60;
+pub const CHANGES_MAX: usize = super::confirm::DETAILS_MAX;
 /// The columns that can be edited (the System Administrator's cannot).
 pub const COLUMNS: [&str; 4] = ["Guests", "Members", "Channel admins", "Team admins"];
 
@@ -98,6 +99,15 @@ pub fn has(s: &Scheme, have: &[Role], column: usize, perm: &str) -> bool {
     have.iter().any(|r| s.roles[column].contains(&r.name) && r.perms.iter().any(|p| p == perm))
 }
 
+/// The administration rights a column's roles hold. No default has any and the editor neither lists nor changes them, so they are named.
+pub fn admin_rights(s: &Scheme, have: &[Role], column: usize) -> Vec<String> {
+    let admin = |p: &&String| p.starts_with("sysconsole_") || ["manage_system", "manage_roles"].contains(&p.as_str());
+    let mut names: Vec<String> = have.iter().filter(|r| s.roles[column].contains(&r.name)).flat_map(|r| r.perms.iter().filter(admin).map(|p| words(&list::cl(&json!(p), 100)))).collect();
+    names.sort();
+    names.dedup();
+    names
+}
+
 /// (column, permission) to "it should have it".
 pub type Changes = BTreeMap<(usize, &'static str), bool>;
 
@@ -146,12 +156,14 @@ fn is_default(column: usize, level: usize, perm: &str) -> bool {
 }
 
 /// The ticks that bring a column to the defaults of the roles the scheme has there, and the defaults that may not be given here (guests).
-/// They go through `plan` and the confirmation like any other tick; a permission that is not in `EDITABLE` is not touched.
+/// They go through `plan` and the confirmation like any other tick; a permission that is not in `EDITABLE` is not touched. One whose
+/// default is in the server-wide role is skipped for an override scheme, which has no such role: members have it (or not) from there.
 pub fn reset(s: &Scheme, have: &[Role], column: usize) -> (Changes, Vec<&'static str>) {
     let (mut changes, mut withheld) = (Changes::new(), Vec::new());
     for &(perm, _) in EDITABLE.iter().filter(|e| !LEGACY.contains(&e.0) && holder(s, column, e.1).is_some()) {
         let on = (0..3).any(|l| !s.roles[column][l].is_empty() && is_default(column, l, perm));
-        if !loaded(s, have, column) || on == has(s, have, column, perm) {
+        let elsewhere = s.roles[column][SYSTEM].is_empty() && is_default(column, SYSTEM, perm);
+        if elsewhere || !loaded(s, have, column) || on == has(s, have, column, perm) {
             continue;
         }
         if on && !may_grant(column, perm) {
@@ -351,6 +363,42 @@ mod tests {
     }
 
     #[test]
+    fn the_defaults_give_guests_this_list_and_members_no_power_over_others() {
+        let of = |c: usize| EDITABLE.iter().map(|e| e.0).filter(|p| (0..3).any(|l| is_default(c, l, p))).collect::<Vec<_>>();
+        let mut guests = of(0);
+        guests.sort();
+        assert_eq!(guests, ["add_reaction", "create_direct_channel", "create_group_channel", "create_post", "edit_post", "remove_reaction", "upload_file", "use_channel_mentions", "view_team"]);
+        let members = of(1);
+        assert!(members.contains(&"create_post"));
+        for p in ROLE_GRANTS.iter().chain(&["invite_guest", "manage_oauth", "edit_others_posts", "delete_others_posts", "remove_user_from_team"]) {
+            assert!(!members.contains(p), "{p}");
+        }
+    }
+
+    #[test]
+    fn administration_rights_outside_the_list_are_named() {
+        let s = system_scheme();
+        let mut have = fresh(&s);
+        assert!(admin_rights(&s, &have, 1).is_empty());
+        have.iter_mut().find(|r| r.name == "system_user").unwrap().perms.extend(["manage_system", "sysconsole_read_about", "read_channel"].map(String::from));
+        assert_eq!(admin_rights(&s, &have, 1), ["Manage system", "Sysconsole read about"]);
+        assert!(admin_rights(&s, &have, 0).is_empty() && reset(&s, &have, 1).0.is_empty());
+    }
+
+    #[test]
+    fn roles_that_changed_meanwhile_are_not_written() {
+        let s = system_scheme();
+        let have = roles(&json!([{"id": "c", "name": "channel_user", "permissions": ["create_post"]}, {"id": "a", "name": "system_user", "permissions": []}, {"id": "b", "name": "team_user", "permissions": []}]));
+        let writes = plan(&s, &have, &Changes::from([((1, "create_post"), false)]));
+        for (now, puts) in [("create_post", 1), ("edit_post", 0)] {
+            let answer = json!([{"id": "c", "name": "channel_user", "permissions": [now]}]);
+            let (c, seen) = super::super::schemes_team::fake::client(move |_| answer.clone());
+            let r = save_roles(&c, &writes);
+            assert_eq!((r.is_ok(), seen.lock().unwrap().iter().filter(|l| l.starts_with("PUT")).count()), (puts == 1, puts));
+        }
+    }
+
+    #[test]
     fn a_reset_ticks_the_differences_and_leaves_the_rest() {
         let s = system_scheme();
         let mut have = fresh(&s);
@@ -393,6 +441,9 @@ mod tests {
         }
         let have = fresh(&s);
         assert!(reset(&s, &have, 1).0.is_empty(), "emoji rights are in the system role: not added here");
+        let mut with = have.clone();
+        with.iter_mut().find(|r| r.name == "team_user").unwrap().perms.extend(["create_emojis", "delete_emojis", "delete_others_emojis"].map(String::from));
+        assert_eq!(reset(&s, &with, 1).0, Changes::from([((1, "delete_others_emojis"), false)]), "nor taken away: only what is no default anywhere goes");
         assert!(holder(&s, 1, SYSTEM).is_none());
     }
 
