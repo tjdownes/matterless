@@ -31,9 +31,10 @@ pub fn for_url<'a>(url: &str, proxy: Option<&'a Proxy>) -> Option<&'a Proxy> {
     proxy.filter(|p| uri.scheme_str() == Some("wss") && matches!(p.protocol(), ProxyProtocol::Http | ProxyProtocol::Https) && !p.is_no_proxy(&uri))
 }
 
-/// How long the address lookup may take, and how many lookups that were given up on may still be running.
+/// How long the address lookup may take, and how many may run at once, those given up on included. Every server has a connection
+/// (`servers_live`) and they all start together, so this leaves room for a dozen servers beside a few stuck lookups.
 const LOOKUP: Duration = Duration::from_secs(10);
-const LOOKUPS_MAX: usize = 4;
+const LOOKUPS_MAX: usize = 16;
 
 /// std has no timeout for a DNS lookup, so it runs on a thread of its own, which is left behind when it takes longer than `wait`.
 fn within<T: Send + 'static>(wait: Duration, lookup: impl FnOnce() -> io::Result<T> + Send + 'static) -> io::Result<T> {

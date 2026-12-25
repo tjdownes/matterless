@@ -9,9 +9,8 @@ use super::*;
 impl App {
     pub(crate) fn on_session(&mut self, server: String, token: String) {
         let mut problems = vec![];
-        let listed: Vec<String> = self.servers.others.iter().map(|p| p.server.clone()).collect();
         problems.extend(self.settle_server(Config::load(), &server));
-        if self.demo.is_none() && !listed.iter().eq(self.servers.others.iter().map(|p| &p.server)) {
+        if self.demo.is_none() {
             self.servers.watch(&self.events);
         }
         problems.extend(self.config(&server).save().err());

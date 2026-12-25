@@ -140,7 +140,9 @@ The server button under the teams on the far left lists your servers, with the c
 - Choose a server to switch to it. It signs in again with its saved session; without **Stay signed in** you sign in each time.
 - **Rename this server…** changes the name in the list (empty: the address is shown).
 - **Remove …** forgets another server: its saved sign-in and unsent drafts are deleted from this computer and the session is ended on the server (a personal access token is not revoked). Switch away from a server to remove it.
-- The button shows a count of mentions, or a dot for unread messages, on the other servers. It is checked once a minute, only for servers you stay signed in to. There are no live notifications from them.
+- The button shows a count of mentions, or a dot for unread messages, on the other servers, kept up to date live. The Dock, taskbar, tray and window title count them too, also while you are signed out of the current server. Only servers you stay signed in to take part.
+- A direct message or mention on another server raises a desktop notification that starts with that server's name. It follows your notification settings, muted channels and Do Not Disturb on that server, and this app's Alerts switch and notification level. **Clicking it** (macOS) switches to that server and opens the message; if the switch is refused (see below), the reason shows at the bottom of the window. Messages that arrived while a server could not be reached only show in the count.
+- Being connected shows you as online on those servers too, and as Away when you are away from the computer, as in the official desktop app.
 
 Each server keeps its own drafts, searches and last channel. Settings (theme, text size, notifications) are the same for all. One account per server address.
 
@@ -658,7 +660,7 @@ Settings > Advanced > **Check for updates** switches the daily check off (it is 
 
 ## Not supported yet
 
-Fetching a picture from a link in message text yourself (only the previews the server made for such links show, see Link previews), SOCKS proxies and the system proxy settings (see Web proxy above for what does work), clicking a notification to open the channel on Windows and Linux, a time-zone setting, a date-and-time "clear after", live notifications from a server you are not on, channel roles, converting group messages to channels, and video on systems other than macOS. The plan is tracked in beads (`bd list`).
+Fetching a picture from a link in message text yourself (only the previews the server made for such links show, see Link previews), SOCKS proxies and the system proxy settings (see Web proxy above for what does work), clicking a notification to open the channel on Windows and Linux, a time-zone setting, a date-and-time "clear after", channel roles, converting group messages to channels, and video on systems other than macOS. The plan is tracked in beads (`bd list`).
 
 ## Troubleshooting
 

@@ -57,6 +57,7 @@ mod settings;
 mod sidebar;
 mod serverprefs;
 mod servers;
+mod servers_live;
 mod notifprefs;
 mod player;
 mod priority;
@@ -212,7 +213,7 @@ fn ev_kind(e: &Evt) -> boot::Ev {
     match e {
         Evt::Attempt(n) => boot::Ev::Attempt(*n),
         Evt::Stored(_) => boot::Ev::Stored,
-        Evt::Update { .. } | Evt::UpdateStaged(..) | Evt::ServerUnread(..) | Evt::LogoutFailed(_) => boot::Ev::Always,
+        Evt::Update { .. } | Evt::UpdateStaged(..) | Evt::ServerUnread(..) | Evt::ServerPost(_) | Evt::LogoutFailed(_) => boot::Ev::Always,
         Evt::Me(_) | Evt::Teams(_) | Evt::ResumeFailed { .. } | Evt::SsoOptions(_) | Evt::Err(_) => boot::Ev::Attempted,
         _ => boot::Ev::Other,
     }
@@ -2412,6 +2413,9 @@ impl App {
             let (m, any) = self.threads.waiting();
             (mentions, unread) = (mentions.saturating_add(m), unread + usize::from(any));
         }
+        // the other servers count too, signed in here or not
+        let (any, m) = self.servers.total();
+        (mentions, unread) = (mentions.saturating_add(m), unread + usize::from(any));
         let label = desktop::badge_label(mentions, unread);
         let regained = self.window_focused && !self.badge_focused;
         self.badge_focused = self.window_focused;
@@ -3104,6 +3108,7 @@ impl eframe::App for App {
         if let Some(act) = self.servers.act.take() {
             self.switch_server(act);
         }
+        self.server_click(ctx);
         // The one place every status text passes before it is drawn: whatever its source (a server's words included), it is a clean, short line.
         if self.status.len() > STATUS_MAX || text::dirty(&self.status) || self.status.contains(['\n', '\r', '\t']) {
             self.status = clean_to(&self.status, STATUS_MAX);

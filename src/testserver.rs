@@ -148,7 +148,7 @@ fn websocket_events() {
     wait(&rx, "connected", |e| matches!(e, WsEvent::Connected));
 
     let post = send(&alice, &channel.id, "", "live");
-    wait(&rx, "posted", |e| matches!(e, WsEvent::Post(p, _) if p.id == post.id));
+    wait(&rx, "posted", |e| matches!(e, WsEvent::Post(p, ..) if p.id == post.id));
     alice.edit_post(&post.id, "live, edited").unwrap();
     wait(&rx, "post_edited", |e| matches!(e, WsEvent::PostEdited(p) if p.id == post.id));
     alice.add_reaction(&alice.me().unwrap().id, &post.id, "+1").unwrap();

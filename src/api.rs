@@ -1040,8 +1040,8 @@ impl Client {
 
     /// `team_unread` with direct and group messages too: they have no team, and the server leaves out only the team named in
     /// `exclude_team` (unnamed: the empty one, theirs).
-    pub fn server_unread(&self) -> R<Value> {
-        self.call("GET", "/users/me/teams/unread?exclude_team=none", None)
+    pub fn server_unread(&self, crt: bool) -> R<Value> {
+        self.call("GET", &format!("/users/me/teams/unread?exclude_team=none&include_collapsed_threads={crt}"), None)
     }
 
     /// The pages of `GET /teams` (the teams I could join), at most `MAX_TEAMS` teams.
@@ -1646,7 +1646,8 @@ impl Client {
 
 pub enum WsEvent {
     /// A new post, with the channel type ("D", "G", "O", "P") the server reports, which is known even for channels we have not loaded.
-    Post(Box<Post>, String),
+    /// Last, the event's own data (names, who is mentioned), used for servers that are not on screen.
+    Post(Box<Post>, String, Value),
     /// A post was edited (by anyone).
     PostEdited(Box<Post>),
     /// A post only I can see (`ephemeral_message`).
@@ -1696,6 +1697,12 @@ pub enum WsEvent {
     AuthFailed,
     /// The connection is up and answering.
     Connected,
+    /// I read channels, here or on another device (`multiple_channels_viewed`).
+    Viewed,
+    /// A connection was made: its socket, so that it can be closed from outside.
+    Socket(TcpStream),
+    /// The connection's thread is awake: at least every `WS_TICK`.
+    Tick,
     /// A draft was written (`false`) or deleted (`true`) on another device.
     Draft(bool, Box<ServerDraft>),
     /// The connection failed, dropped or went silent; we will retry. The number of attempts in a row that failed so far (1 for a link
@@ -1853,6 +1860,9 @@ fn post_change_event(v: &Value) -> Option<WsEvent> {
     if v["event"] == "channel_deleted" {
         return Some(WsEvent::ChannelChanged);
     }
+    if v["event"] == "multiple_channels_viewed" {
+        return Some(WsEvent::Viewed);
+    }
     if v["event"] == "reaction_added" || v["event"] == "reaction_removed" {
         let r: Reaction = serde_json::from_str(v["data"]["reaction"].as_str()?).ok()?;
         return (!r.post_id.is_empty() && valid_emoji_name(&r.emoji_name)).then_some(WsEvent::Reaction(v["event"] == "reaction_added", r));
@@ -1964,6 +1974,7 @@ pub(crate) type Ws = tungstenite::WebSocket<MaybeTlsStream<Box<dyn crate::wsprox
 
 fn ws_once(c: &Client, url: &str, stop: &AtomicBool, later: bool, link: &mut Link, on: &mut impl FnMut(WsEvent)) -> R<()> {
     let (mut ws, socket) = ws_connect(url, crate::wsproxy::for_url(url, c.agent.config().proxy()))?;
+    on(WsEvent::Socket(socket.try_clone()?));
     if stop.load(Ordering::Relaxed) {
         return Ok(()); // signed out while connecting
     }
@@ -1987,6 +1998,7 @@ fn ws_once(c: &Client, url: &str, stop: &AtomicBool, later: bool, link: &mut Lin
             link.owed_refetch = false;
             on(WsEvent::Reconnected);
         }
+        on(WsEvent::Tick);
         match frame {
             Ok(Message::Text(t)) => {
                 heard = std::time::Instant::now();
@@ -2027,7 +2039,7 @@ fn ws_once(c: &Client, url: &str, stop: &AtomicBool, later: bool, link: &mut Lin
                     && let Some(s) = v["data"]["post"].as_str()
                     && let Ok(p) = serde_json::from_str::<Post>(s)
                 {
-                    on(WsEvent::Post(Box::new(p), v["data"]["channel_type"].as_str().unwrap_or("").to_string()));
+                    on(WsEvent::Post(Box::new(p), v["data"]["channel_type"].as_str().unwrap_or("").to_string(), v["data"].take()));
                 }
             }
             Ok(_) => heard = std::time::Instant::now(),

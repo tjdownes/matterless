@@ -341,7 +341,7 @@ fn start_inner(c: Client, pat: bool, attempt: u64, sess: &mut Option<Session>, o
                 return; // this session was stopped: its late events must not touch the next one
             }
             match e {
-                WsEvent::Post(p, kind) => o2.send(Evt::PostedLive(*p, kind)),
+                WsEvent::Post(p, kind, _) => o2.send(Evt::PostedLive(*p, kind)),
                 WsEvent::PostEdited(p) => o2.send(Evt::PostEdited(*p)),
                 WsEvent::Ephemeral(p) => o2.send(Evt::Ephemeral(*p)),
                 WsEvent::PostDeleted(id, root) => o2.send(Evt::PostDeleted(id, root)),
@@ -367,6 +367,7 @@ fn start_inner(c: Client, pat: bool, attempt: u64, sess: &mut Option<Session>, o
                 WsEvent::Reconnected => o2.send(Evt::Resync),
                 WsEvent::Draft(deleted, d) => o2.send(Evt::DraftLive(deleted, d)),
                 WsEvent::AuthFailed => o2.send(Evt::SessionEnded),
+                WsEvent::Viewed | WsEvent::Socket(_) | WsEvent::Tick => {} // for the servers not on screen (`servers_live`)
                 WsEvent::Connected => o2.send(Evt::Retry(0)),
                 WsEvent::Retry(n) => o2.send(Evt::Retry(n)),
             }
