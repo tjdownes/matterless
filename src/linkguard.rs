@@ -14,6 +14,12 @@ impl App {
     /// Rebuild the names `markdown::prepare` styles when something that feeds them changed (cheap test each frame). Bumping `known_gen`
     /// makes the prepared messages that were drawn with the old names redo themselves.
     pub fn refresh_known(&mut self) {
+        // nothing was touched: no hashing. (A touched list may still hold the same names, as after every new message: then only the hash is redone.)
+        let at = (self.names.stamp(), self.channels.stamp(), self.team, self.server.len(), self.my_id().len());
+        if at == self.known_at {
+            return;
+        }
+        self.known_at = at;
         // names are hashed (not just counted) so that a rename shows too; the sum does not depend on the map's order
         let fp = |names: &mut dyn Iterator<Item = &str>| {
             use std::hash::{Hash, Hasher};
@@ -103,5 +109,37 @@ impl App {
             None if out.close => self.link_ask = None,
             None => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_known_names_follow_every_change_and_nothing_else_redoes_the_messages() {
+        let mut app = App::new(egui::Context::default(), Default::default(), None);
+        (app.me, *app.channels, app.teams) = (Some(demo::me()), demo::channels(), demo::teams());
+        app.names.insert("u1".into(), "ann".into());
+        let refreshed = |app: &mut App| {
+            let was = app.known_gen;
+            app.refresh_known();
+            app.known_gen - was
+        };
+        assert_eq!((refreshed(&mut app), refreshed(&mut app)), (1, 0));
+        assert!(app.known.users.contains("ann"));
+        app.names.insert("u1".into(), "ann.new".into());
+        assert_eq!(refreshed(&mut app), 1);
+        assert!(app.known.users.contains("ann.new") && !app.known.users.contains("ann"));
+        app.channels.iter_mut().find(|c| c.kind == "O").unwrap().name = "renamed".into();
+        assert_eq!(refreshed(&mut app), 1);
+        assert!(app.known.channels.contains("renamed"));
+        app.channels[0].last_post_at += 1; // a new message: no name changed
+        assert_eq!(refreshed(&mut app), 0);
+        app.team = 1;
+        assert_eq!(refreshed(&mut app), 1);
+        app.channels.retain(|c| c.name != "renamed");
+        assert_eq!(refreshed(&mut app), 1);
+        assert!(!app.known.channels.contains("renamed"));
     }
 }

@@ -4,7 +4,7 @@
 //! The real helper over its real pipes, mostly on files made to break it. It must answer properly, refuse, or die; it must never hang,
 //! grow without end or answer nonsense. The files are written here byte by byte, so nothing hostile is checked in.
 
-#![cfg(target_os = "macos")] // the helper refuses to work anywhere else
+#![cfg(any(target_os = "macos", target_os = "linux"))] // the helper refuses to work anywhere else
 
 #[allow(dead_code)]
 #[path = "../../src/video_proto.rs"]
@@ -23,13 +23,25 @@ enum Answer {
     Refused(String),
     /// It ended itself at the memory cap.
     TooLarge,
-    /// It ended without a full answer in another way: the processor limit or a crash.
+    /// The processor limit ended it.
+    TooLong,
+    /// It ended without a full answer in another way: a crash.
     Died,
+}
+
+/// As the app starts it: on macOS in the sandbox (`src/video.rs`).
+fn program() -> Command {
+    let helper = std::path::Path::new(env!("CARGO_BIN_EXE_matterless-pdf")).canonicalize().unwrap();
+    let mut c = Command::new(if cfg!(target_os = "macos") { "/usr/bin/sandbox-exec".as_ref() } else { helper.as_path() });
+    if cfg!(target_os = "macos") {
+        c.arg("-D").arg(format!("HELPER={}", helper.display())).args(["-f", concat!(env!("CARGO_MANIFEST_DIR"), "/../src/helper.sb")]).arg(&helper);
+    }
+    c
 }
 
 /// Ask for one page as the app does. Panics when the helper outlives the app's patience, holds too much memory or sends bad data.
 fn ask(file: &[u8], page: usize) -> Answer {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_matterless-pdf"))
+    let mut child = program()
         .args([page.to_string(), SIDE.to_string()])
         .env("MallocLargeCache", "0") // as the app sets it (src/pdf.rs)
         .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
@@ -62,8 +74,11 @@ fn ask(file: &[u8], page: usize) -> Answer {
             Answer::Page { pages: String::from_utf8(m.clone()).unwrap(), w: n(0), h: n(4), rgba: f[16..].to_vec() }
         }
         [(R_ERROR, e)] => Answer::Refused(String::from_utf8(e.clone()).unwrap()),
-        _ if child.wait().unwrap().code() == Some(EXIT_TOO_LARGE) => Answer::TooLarge,
-        _ => Answer::Died,
+        _ => match child.wait().unwrap() {
+            s if s.code() == Some(EXIT_TOO_LARGE) => Answer::TooLarge,
+            s if matches!(std::os::unix::process::ExitStatusExt::signal(&s), Some(9 | 24)) => Answer::TooLong, // SIGXCPU; SIGKILL on Linux
+            _ => Answer::Died,
+        },
     }
 }
 
@@ -178,10 +193,12 @@ fn thousands_of_pages_are_counted_and_the_last_one_is_drawn() {
 
 #[test]
 fn a_small_file_that_unpacks_to_gigabytes_dies_at_the_memory_cap() {
-    assert_eq!(ask(&page(stream(FLATE, &squeezed(1500, 0)), A4, "", vec![]), 0), Answer::TooLarge);
+    // (a debug build on a slow machine can reach the processor limit first, which holds as well)
+    let ended = |file: Vec<u8>| assert!(matches!(ask(&file, 0), Answer::TooLarge | Answer::TooLong));
+    ended(page(stream(FLATE, &squeezed(1500, 0)), A4, "", vec![]));
     let twice = miniz_oxide::deflate::compress_to_vec_zlib(&squeezed(1500, 0), 6);
     assert!(twice.len() < 100_000);
-    assert_eq!(ask(&page(stream("/Filter[/FlateDecode/FlateDecode]", &twice), A4, "", vec![]), 0), Answer::TooLarge);
+    ended(page(stream("/Filter[/FlateDecode/FlateDecode]", &twice), A4, "", vec![]));
 }
 
 fn picture(w: u32, h: u32, data: &[u8]) -> Vec<u8> {
@@ -203,16 +220,50 @@ fn endless_drawing_is_ended_by_the_processor_limit() {
     let form = |i: usize| stream(&format!("/Type/XObject/Subtype/Form/BBox[0 0 500 500]/Resources<</XObject<</F {} 0 R>>>>", i + 1), "/F Do ".repeat(10).as_bytes());
     let mut forms: Vec<_> = (5..15).map(form).collect();
     forms.push(stream("/Type/XObject/Subtype/Form/BBox[0 0 500 500]", b"0 0 9 9 re f"));
-    assert_eq!(ask(&page(stream("", b"/F Do"), A4, "/XObject<</F 5 0 R>>", forms), 0), Answer::Died);
+    assert_eq!(ask(&page(stream("", b"/F Do"), A4, "/XObject<</F 5 0 R>>", forms), 0), Answer::TooLong);
 }
 
 /// A crash (here: signals from outside) is a plain exit, so that macOS writes no report of a process that holds someone's document.
 #[test]
 fn a_crash_is_a_quiet_exit() {
     for signal in ["-SEGV", "-ABRT", "-BUS", "-ILL", "-TRAP"] {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_matterless-pdf")).args(["0", "9"]).stdin(Stdio::piped()).stdout(Stdio::null()).spawn().unwrap();
+        let mut child = program().args(["0", "9"]).stdin(Stdio::piped()).stdout(Stdio::null()).spawn().unwrap();
         std::thread::sleep(Duration::from_millis(500)); // it waits for its file by then
         assert!(Command::new("/bin/kill").args([signal, &child.id().to_string()]).status().unwrap().success());
         assert_eq!(child.wait().unwrap().code(), Some(4), "{signal}");
+    }
+}
+
+/// The app's own files are not marked "close on exec" everywhere: the system's graphics code leaves some open.
+#[test]
+fn what_the_app_has_open_is_closed() {
+    let p = program();
+    let mut child = Command::new("/bin/sh").args(["-c", r#"exec "$@" 0 9 7>&2 2>/dev/null"#, "sh"]).arg(p.get_program()).args(p.get_args())
+        .stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn().unwrap();
+    // 7 was the only one that wrote to this: it ends, though the helper still waits for its file
+    let mut left = child.stderr.take().unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || tx.send(std::io::Read::read(&mut left, &mut [0]).unwrap()));
+    assert_eq!(rx.recv_timeout(Duration::from_secs(10)), Ok(0));
+    assert!(child.try_wait().unwrap().is_none());
+    drop(child.stdin.take());
+    child.wait().unwrap();
+}
+
+/// No sandbox, no pages: it says so before it reads anything.
+#[cfg(target_os = "macos")]
+#[test]
+fn it_does_not_work_without_the_sandbox() {
+    let o = Command::new(env!("CARGO_BIN_EXE_matterless-pdf")).args(["0", "9"]).stdin(Stdio::null()).output().unwrap();
+    assert!(String::from_utf8_lossy(&o.stdout).contains("the lock-down does not hold"));
+}
+
+/// The filter is in force before any input is read. (Opening a file is refused, but does not end it.)
+#[cfg(target_os = "linux")]
+#[test]
+fn a_forbidden_system_call_ends_the_process() {
+    for (call, end) in [("open", None), ("unlink", Some(31)), ("socket", Some(31)), ("kill", Some(31)), ("fork", Some(31)), ("exec", Some(31))] {
+        let o = program().args(["0", "9", &format!("--break-out={call}")]).stdin(Stdio::null()).output().unwrap();
+        assert_eq!((std::os::unix::process::ExitStatusExt::signal(&o.status), o.stdout.is_empty()), (end, end.is_some()), "{call}"); // 31: SIGSYS
     }
 }

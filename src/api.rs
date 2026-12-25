@@ -1365,7 +1365,10 @@ impl Client {
 
     /// Replace my profile picture (`POST /users/{id}/image`, a multipart field called `image`). The caller has checked type and size.
     pub fn set_picture(&self, my_id: &str, bytes: &[u8]) -> R<()> {
+        use std::io::Read;
         const EDGE: &str = "matterless-picture-3f9c1d7a5b8e42f6";
+        // sent in three pieces: no second copy of the picture in memory
+        let (head, tail) = around_image(EDGE);
         let r = self
             .agent
             .post(format!("{}/api/v4/users/{}/image", self.base, safe_id(my_id)?))
@@ -1375,7 +1378,8 @@ impl Client {
             .build()
             .header("Authorization", format!("Bearer {}", self.token))
             .header("Content-Type", &format!("multipart/form-data; boundary={EDGE}"))
-            .send(&multipart_image(EDGE, bytes)[..])?;
+            .header("Content-Length", head.len() + bytes.len() + tail.len())
+            .send(ureq::SendBody::from_reader(&mut head.as_bytes().chain(bytes).chain(tail.as_bytes())))?;
         Self::explain(r)?;
         Ok(())
     }
@@ -2185,10 +2189,9 @@ impl<R: std::io::Read> std::io::Read for Exactly<R> {
     }
 }
 
-/// A `multipart/form-data` body with one file field, `image`.
-fn multipart_image(edge: &str, bytes: &[u8]) -> Vec<u8> {
-    let head = format!("--{edge}\r\nContent-Disposition: form-data; name=\"image\"; filename=\"picture\"\r\nContent-Type: application/octet-stream\r\n\r\n");
-    [head.as_bytes(), bytes, format!("\r\n--{edge}--\r\n").as_bytes()].concat()
+/// What goes before and after the picture in a `multipart/form-data` body with one file field, `image`.
+fn around_image(edge: &str) -> (String, String) {
+    (format!("--{edge}\r\nContent-Disposition: form-data; name=\"image\"; filename=\"picture\"\r\nContent-Type: application/octet-stream\r\n\r\n"), format!("\r\n--{edge}--\r\n"))
 }
 
 /// The body of `POST /emoji`.
@@ -2224,7 +2227,28 @@ pub(crate) mod tests {
 
     #[test]
     fn the_picture_is_sent_as_the_image_field() {
-        assert_eq!(super::multipart_image("E", b"abc"), b"--E\r\nContent-Disposition: form-data; name=\"image\"; filename=\"picture\"\r\nContent-Type: application/octet-stream\r\n\r\nabc\r\n--E--\r\n");
+        use std::io::{Read, Write};
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", l.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            let mut c = l.accept().unwrap().0;
+            let (mut got, mut buf) = (Vec::new(), [0u8; 65536]);
+            while !got.ends_with(b"42f6--\r\n") {
+                let n = c.read(&mut buf).unwrap();
+                assert!(n > 0);
+                got.extend_from_slice(&buf[..n]);
+            }
+            c.write_all(b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 2\r\n\r\n{}").unwrap();
+            got
+        });
+        super::Client::from_token(&url, "t").unwrap().set_picture("me", &[7u8; 100_000]).unwrap();
+        let got = server.join().unwrap();
+        let at = got.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 4;
+        let (head, body) = (String::from_utf8_lossy(&got[..at]).to_ascii_lowercase(), &got[at..]);
+        assert!(head.contains(&format!("content-length: {}\r\n", body.len())) && !head.contains("chunked"), "{head}");
+        let (before, after) = super::around_image("matterless-picture-3f9c1d7a5b8e42f6");
+        assert_eq!(body, [before.as_bytes(), &[7; 100_000], after.as_bytes()].concat());
+        assert_eq!(super::around_image("E"), ("--E\r\nContent-Disposition: form-data; name=\"image\"; filename=\"picture\"\r\nContent-Type: application/octet-stream\r\n\r\n".into(), "\r\n--E--\r\n".into()));
     }
 
     #[test]

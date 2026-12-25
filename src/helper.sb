@@ -1,0 +1,14 @@
+; SPDX-License-Identifier: GPL-3.0-or-later
+; Copyright (C) 2026 TJ Downes
+; The macOS sandbox of the helper programs: nothing is allowed but to run HELPER and what the system's loader needs, read-only.
+; /dev/fd (the program's own open files) is for closing what the app left open. src/video.rs adds FFmpeg's folders for the video helper.
+(version 1)
+(deny default)
+(allow process-exec (literal (param "HELPER")))
+(allow file-read*
+  (subpath "/usr/lib") (subpath "/System/Library") (subpath "/System/Volumes/Preboot/Cryptexes") (subpath "/private/var/db/dyld")
+  (subpath "/dev/fd") (literal "/") (literal "/dev/null"))
+(allow file-read-metadata)
+(allow sysctl-read)
+(allow mach-lookup (global-name "com.apple.system.opendirectoryd.libinfo"))
+(allow signal (target self))

@@ -1150,9 +1150,13 @@ pub(crate) mod tests {
         assert!(matches!(&asked[..], [Cmd::ThreadPage { from: None, .. }]));
         app.on_thread_posts("root1".into(), THREAD_CAP, fetch(&[&newest], true)); // a late answer for the newest replies only
         assert_eq!(app.thread.as_ref().unwrap().posts.len(), THREAD_PAGE + 2);
+        // a message deleted meanwhile, the one the next page was asked after: read from the start again
+        app.on_thread_page("root1", None, Ok(first.clone()));
+        app.drop_post(first[THREAD_PAGE - 1].id.clone(), String::new());
+        assert!(matches!(sent.try_iter().last(), Some(Cmd::ThreadPage { from: None, .. })));
         app.on_thread_page("root1", None, Ok(first.clone()));
         app.on_thread_page("root1", at(&first[THREAD_PAGE - 1]), Ok(vec![newest.clone()]));
-        assert_eq!(app.thread.as_ref().unwrap().posts.len(), THREAD_PAGE + 1, "with what was deleted meanwhile gone");
+        assert_eq!(app.thread.as_ref().unwrap().posts.len(), THREAD_PAGE, "with what was deleted meanwhile gone");
         assert!(app.status.is_empty(), "{}", app.status);
 
         app.open_link(Link::Post("gone".into()));

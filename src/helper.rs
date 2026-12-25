@@ -8,7 +8,7 @@
 use crate::helper_proto::{Id, read, write};
 use std::collections::VecDeque;
 use std::path::PathBuf;
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::process::{Child, ChildStdin, ChildStdout, Command, ExitStatus, Stdio};
 use std::sync::mpsc::channel;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -18,6 +18,9 @@ const START_TIME: Duration = Duration::from_secs(10);
 /// A helper that ended this often within `WINDOW` is not started again until it is over.
 const MAX_ENDS: usize = 5;
 pub const WINDOW: Duration = Duration::from_secs(60);
+/// After this many answers a new process takes over, long before the old one has used up the processor time of a whole life
+/// (`latex-helper/src/limits.rs`).
+const MAX_ANSWERS: usize = 200;
 
 /// A program that is installed next to the app. (The tests run from deeper in target/debug: deps, or build/matterless/<hash>/out since Rust 1.101.)
 pub fn beside_app(name: &str) -> Option<PathBuf> {
@@ -31,6 +34,8 @@ pub enum Answer {
     Reply(Vec<u8>),
     /// The helper ended, or was ended, while it worked on this request: do not ask it again.
     Fatal,
+    /// Its sandbox ended it, for a system call it does not allow: a gap in the list, or an attack. Not held against the request.
+    Forbidden,
     /// The request was not worked on: there is no helper, it ended too often, or `stop` was called.
     Unavailable,
 }
@@ -53,10 +58,23 @@ struct State {
     /// When it ended without being asked to.
     ends: VecDeque<Instant>,
     stopped: bool,
+    /// Of `child`.
+    answers: usize,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Whether the sandbox on Linux ended it (SIGSYS).
+#[cfg(unix)]
+pub fn forbidden(status: ExitStatus) -> bool {
+    std::os::unix::process::ExitStatusExt::signal(&status) == Some(if cfg!(target_os = "macos") { 12 } else { 31 })
+}
+
+#[cfg(not(unix))]
+pub fn forbidden(_: ExitStatus) -> bool {
+    false
 }
 
 /// Ends the process at once; a thread waits for what is left of it.
@@ -78,7 +96,16 @@ impl Helper {
             *pipes = None; // it ended while it had nothing to do: not the fault of this request
             self.ended();
         }
-        let Some(ready) = pipes.take().or_else(|| self.start()) else { return Answer::Unavailable };
+        let mut s = lock(&self.state);
+        if s.answers >= MAX_ANSWERS && let Some(old) = s.child.take() {
+            *pipes = None;
+            end(old);
+        }
+        drop(s);
+        let ready = match pipes.take().map_or_else(|| self.start(), Ok) {
+            Ok(ready) => ready,
+            Err(why) => return why,
+        };
         let mut id = Id::default();
         if getrandom::fill(&mut id).is_err() {
             *pipes = Some(ready);
@@ -88,11 +115,10 @@ impl Helper {
         match answer.and_then(|(still, reply)| Some((still, reply.strip_prefix(&id)?.to_vec()))) {
             Some((still, reply)) => {
                 *pipes = Some(still);
+                lock(&self.state).answers += 1;
                 Answer::Reply(reply)
             }
-            // (also when it sent something else than the answer to this request)
-            None if self.ended() => Answer::Fatal,
-            None => Answer::Unavailable,
+            None => self.ended(), // (also when it sent something else than the answer to this request)
         }
     }
 
@@ -105,37 +131,38 @@ impl Helper {
         }
     }
 
-    fn start(&self) -> Option<Pipes> {
+    fn start(&self) -> Result<Pipes, Answer> {
         let mut s = lock(&self.state);
         s.ends.retain(|t| t.elapsed() < WINDOW);
         if s.stopped || s.ends.len() >= MAX_ENDS {
-            return None;
+            return Err(Answer::Unavailable);
         }
         drop(s); // (starting a process takes a moment, and `stop` must not wait)
-        let mut command = (self.command)()?;
-        let mut child = command.env_clear().stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
+        let mut command = (self.command)().ok_or(Answer::Unavailable)?;
+        let mut child = command.env_clear().stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().map_err(|_| Answer::Unavailable)?;
         let pipes = child.stdin.take().zip(child.stdout.take());
         let mut s = lock(&self.state);
         if s.stopped {
             end(child);
-            return None;
+            return Err(Answer::Unavailable);
         }
-        s.child = Some(child);
+        (s.child, s.answers) = (Some(child), 0);
         drop(s);
-        let ready = self.exchange(pipes?, None, START_TIME).filter(|(_, message)| message.is_empty());
-        if ready.is_none() {
-            self.ended();
+        match pipes.and_then(|p| self.exchange(p, None, START_TIME)) {
+            Some((pipes, message)) if message.is_empty() => Ok(pipes),
+            _ if self.ended() == Answer::Forbidden => Err(Answer::Forbidden),
+            _ => Err(Answer::Unavailable), // (no request was made yet)
         }
-        ready.map(|(pipes, _)| pipes)
     }
 
-    /// The process is of no more use. False: it was `stop`.
-    fn ended(&self) -> bool {
+    /// The process is of no more use: ends it, unless `stop` did, and says what that means for a request it worked on.
+    fn ended(&self) -> Answer {
         let mut s = lock(&self.state);
-        let Some(child) = s.child.take() else { return false };
+        let Some(mut child) = s.child.take() else { return Answer::Unavailable };
         s.ends.push_back(Instant::now());
-        end(child);
-        true
+        drop(s); // (`stop` must not wait)
+        let _ = child.kill(); // (changes nothing about how it ended, if it did)
+        if child.wait().is_ok_and(forbidden) { Answer::Forbidden } else { Answer::Fatal }
     }
 
     /// Sends `request`, if any, and waits for one message. On a thread, which ends when the pipes break: neither writing nor reading has a
@@ -225,6 +252,25 @@ mod tests {
         // the first one is over
         lock(&h.state).ends[0] -= WINDOW;
         assert_eq!((h.ask(vec![1]), h.ask(vec![1])), (Answer::Fatal, Answer::Unavailable));
+    }
+
+    #[test]
+    fn one_that_its_sandbox_ends_is_told_apart() {
+        // while it works, and before it is ready
+        for command in [|| sh(r"printf '\000\000\000\000'; read x; kill -SYS $$"), || sh("kill -SYS $$")] {
+            let h = Helper::new(command, LIMIT, 100);
+            assert_eq!((h.ask(b"\n".to_vec()), h.pid()), (Answer::Forbidden, None));
+        }
+    }
+
+    #[test]
+    fn a_new_process_takes_over_after_many_answers() {
+        let h = echo();
+        let ask = || (h.ask(vec![1]), h.pid().unwrap());
+        let (_, first) = ask();
+        assert!((1..MAX_ANSWERS).all(|_| ask() == (Answer::Reply(vec![1]), first)));
+        assert!(matches!(ask(), (Answer::Reply(_), second) if second != first) && gone(first));
+        assert_eq!(lock(&h.state).ends.len(), 0, "not a failure");
     }
 
     #[test]

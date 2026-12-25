@@ -4,6 +4,7 @@
 //! Pure helpers on lists of posts: merging fetched and live posts, applying live edits, deletes, reactions and replies, reaction tracking.
 
 use crate::api::{Post, Reaction};
+use eframe::egui::{Id, IdSet};
 use std::collections::{HashMap, HashSet};
 
 /// Id of the oldest loaded post (the list is kept sorted oldest first): where the next page of history starts.
@@ -42,9 +43,10 @@ pub(crate) fn apply_reply(posts: &mut [Post], counted: &mut HashSet<String>, rep
 /// are always here (the thread panel skips them). With `hide_joins` (my username: join and leave messages are switched off) the join/leave
 /// notices are dropped, except the ones about me, as the web app does.
 pub(crate) fn channel_posts<'a>(posts: &'a [Post], hide_joins: Option<&str>) -> Vec<&'a Post> {
-    let roots: HashSet<&str> = posts.iter().filter(|p| p.root_id.is_empty()).map(|p| p.id.as_str()).collect();
+    // asked for only by a reply (runs every frame). With collapsed reply threads none is listed here, so nothing is hashed then
+    let roots = std::cell::LazyCell::new(|| posts.iter().filter(|p| p.root_id.is_empty()).map(|p| Id::NULL.with(p.id.as_str())).collect::<IdSet>());
     let notice = |p: &Post| !crate::text::blank(&p.message, crate::post_view::NOTICE_CHARS * 2) && hide_joins.is_none_or(|me| !p.is_join_leave() || p.props.about.iter().any(|u| u == me));
-    posts.iter().filter(|p| if p.is_system() { notice(p) } else { p.root_id.is_empty() || !roots.contains(p.root_id.as_str()) }).collect()
+    posts.iter().filter(|p| if p.is_system() { notice(p) } else { p.root_id.is_empty() || !roots.contains(&Id::NULL.with(p.root_id.as_str())) }).collect()
 }
 
 /// Which held posts survive a refetch of a page: a post inside the fetched time range that the server no longer returns was deleted
