@@ -49,6 +49,11 @@ const TIMEOUT: &str = "Too short a time cuts off ordinary requests; pages then f
 const LOG_LEVELS: &[(&str, &str)] = &[("DEBUG", "Debug"), ("INFO", "Info"), ("WARN", "Warning"), ("ERROR", "Error")];
 const SECURITY: &[(&str, &str)] = &[("", "None"), ("TLS", "TLS"), ("STARTTLS", "STARTTLS"), ("PLAIN", "Plain")];
 
+// "default" is what the server sets itself; the light and dark names are its own presets
+const THEMES: &[(&str, &str)] = &[("default", "Default"), ("denim", "Denim"), ("sapphire", "Sapphire"), ("quartz", "Quartz"), ("indigo", "Indigo"), ("onyx", "Onyx")];
+const LIGHT_THEMES: &[(&str, &str)] = &[("", "Not set"), ("denim", "Denim"), ("sapphire", "Sapphire"), ("quartz", "Quartz")];
+const DARK_THEMES: &[(&str, &str)] = &[("", "Not set"), ("indigo", "Indigo"), ("onyx", "Onyx")];
+
 const WEB_SERVER: &[Field] = &[
     r("ServiceSettings.SiteURL", "Site URL", Line, "Links, sign-in and notifications use this address; a wrong one breaks them."),
     r("ServiceSettings.ListenAddress", "Listen address", Line, UNREACHABLE),
@@ -64,6 +69,7 @@ const WEB_SERVER: &[Field] = &[
     f("ServiceSettings.WebserverMode", "Webserver mode", Choice(&[("gzip", "gzip"), ("disabled", "Disabled")])),
     r("ServiceSettings.EnableInsecureOutgoingConnections", "Allow insecure outgoing connections", Flag, "The server stops checking certificates on outgoing connections."),
     f("ServiceSettings.ManagedResourcePaths", "Managed resource paths", Line),
+    r("ServiceSettings.MinimumDesktopAppVersion", "Minimum desktop app version (like 5.0.0, empty for any)", Line, "Desktop apps older than this version are turned away."),
 ];
 const DATABASE: &[Field] = &[
     f("SqlSettings.DriverName", "Driver", Fixed),
@@ -168,6 +174,13 @@ const CUSTOMIZATION: &[Field] = &[
     f("ServiceSettings.EnableDesktopLandingPage", "App download splash page", Flag),
     f("ServiceSettings.EnableTutorial", "Enable tutorial", Flag),
     f("ServiceSettings.EnableOnboardingFlow", "Enable onboarding", Flag),
+    f("ThemeSettings.EnableThemeSelection", "People may choose a theme", Flag),
+    f("ThemeSettings.AllowCustomThemes", "People may make custom themes", Flag),
+    f("ThemeSettings.AllowedThemes", "Allowed themes, one per line (empty for all)", List),
+    f("ThemeSettings.DefaultTheme", "Default theme", Choice(THEMES)),
+    f("ThemeSettings.DefaultFollowOSAppearance", "New accounts follow the system's light or dark mode", Flag),
+    f("ThemeSettings.DefaultLightTheme", "Default light theme", Choice(LIGHT_THEMES)),
+    f("ThemeSettings.DefaultDarkTheme", "Default dark theme", Choice(DARK_THEMES)),
 ];
 const LOCALIZATION: &[Field] = &[
     f("LocalizationSettings.DefaultServerLocale", "Default server language", Line),

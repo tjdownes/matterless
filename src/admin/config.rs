@@ -268,6 +268,16 @@ fn way_in(loaded: &Loaded, changes: &[Change]) -> Option<&'static str> {
     None
 }
 
+/// What a new password will have to be, with the typed changes applied. `None`: the server did not send the length.
+pub fn password_rule(loaded: &Loaded, changes: &[Change]) -> Option<String> {
+    let min = "PasswordSettings.MinimumLength";
+    let length = changes.iter().find(|c| c.field.path == min).map(|c| c.to.0.trim().to_string()).or_else(|| raw(&loaded.cfg, min).as_i64().map(|n| n.to_string()))?;
+    let kinds = [("Lowercase", "a lowercase letter"), ("Uppercase", "an uppercase letter"), ("Number", "a number"), ("Symbol", "a symbol")];
+    let need: Vec<&str> = kinds.iter().filter(|k| loaded.get_bool(changes, &format!("PasswordSettings.{}", k.0))).map(|k| k.1).collect();
+    let with = if need.is_empty() { String::new() } else { format!(", with at least {}", need.join(", ")) };
+    Some(format!("New passwords will need {length} to 72 characters{with}."))
+}
+
 /// The line of the confirmation for one change. A secret's text never appears.
 pub fn diff_line(c: &Change) -> String {
     // shortcut: a value longer than this is cut in the question; show added and removed entries if such long lists turn up
@@ -505,6 +515,15 @@ mod tests {
         assert!(locks_readable(&Value::Null) && locks_readable(&json!({})));
         assert!(!locks_readable(&json!("<html>")) && !locks_readable(&json!([])));
         assert!(!Loaded::new(json!({}), Value::Null).locked("EmailSettings.SMTPServer"));
+    }
+
+    #[test]
+    fn the_password_rule_follows_the_typed_changes() {
+        let l = Loaded::new(json!({"PasswordSettings": {"MinimumLength": 8, "Lowercase": true, "Symbol": false}}), Value::Null);
+        assert_eq!(password_rule(&l, &[]).unwrap(), "New passwords will need 8 to 72 characters, with at least a lowercase letter.");
+        let c = changes(&l, page("password"), &edits(&[("PasswordSettings.MinimumLength", "14"), ("PasswordSettings.Lowercase", "false")])).unwrap();
+        assert_eq!(password_rule(&l, &c).unwrap(), "New passwords will need 14 to 72 characters.");
+        assert_eq!(password_rule(&Loaded::new(json!({}), Value::Null), &[]), None);
     }
 
     #[test]

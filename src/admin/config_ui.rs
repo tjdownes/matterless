@@ -5,7 +5,7 @@
 //! are saved, discarded or the console closes; secrets typed and not saved are dropped on leaving the page.
 //! shortcut: egui and the per-frame copies of a typed secret are not overwritten (as for a temporary password, `actions.rs`).
 use super::actions::Secret;
-use super::config::{Ans, Change, Field, Input, Loaded, PAGES, Req, changes, diff_line, needs_restart, refused};
+use super::config::{Ans, Change, Field, Input, Loaded, PAGES, Req, changes, diff_line, needs_restart, password_rule, refused};
 use super::confirm::{Answer, Confirm};
 use super::list::{FORM_W, friendly, sticky};
 use crate::kit;
@@ -287,10 +287,15 @@ pub fn view(ui: &mut egui::Ui, st: &mut State, page: &'static str, title: &str, 
             row(ui, field, loaded, edits, can_write);
             ui.add_space(4.0);
         }
+        let due = changes(loaded, fields, edits);
+        if page == "password"
+            && let Some(rule) = password_rule(loaded, due.as_deref().unwrap_or_default())
+        {
+            muted(ui, &rule);
+        }
         if !can_write {
             return None;
         }
-        let due = changes(loaded, fields, edits);
         ui.add_space(6.0);
         let problem = match &due {
             Err(e) => Some(e.clone()),
