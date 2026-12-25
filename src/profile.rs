@@ -29,7 +29,7 @@ pub fn read_picture(path: &std::path::Path) -> Result<Vec<u8>, String> {
     if len > PICTURE_MAX {
         return Err(too_big());
     }
-    let mut bytes = Vec::new();
+    let mut bytes = Vec::with_capacity(len as usize + 1); // (growing step by step would copy it, too)
     file.take(PICTURE_MAX + 1).read_to_end(&mut bytes).map_err(|e| format!("The file could not be read: {e}"))?;
     if bytes.len() as u64 > PICTURE_MAX {
         return Err(too_big()); // it grew meanwhile

@@ -307,6 +307,9 @@ pub(crate) const OPEN_COPY_MAX_AGE: std::time::Duration = std::time::Duration::f
 
 /// At startup: remove open folders in the temp folder that are over an hour old and half-written downloads in Downloads over a day old.
 pub fn sweep_stale() {
+    if cfg!(test) {
+        return; // a test run never cleans up the user's real temp folder or Downloads (tests call `sweep` with their own folder)
+    }
     let day = std::time::Duration::from_secs(24 * 3600);
     #[cfg(unix)]
     let uid = dirs::home_dir().and_then(|h| std::fs::metadata(h).ok()).map(|m| std::os::unix::fs::MetadataExt::uid(&m));
@@ -333,7 +336,7 @@ pub fn make_open_dir() -> io::Result<PathBuf> {
     Ok(dir)
 }
 
-fn run_detached(mut cmd: std::process::Command) -> io::Result<()> {
+pub(crate) fn run_detached(mut cmd: std::process::Command) -> io::Result<()> {
     use std::process::Stdio;
     let mut child = cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn()?;
     thread::spawn(move || {
@@ -588,7 +591,13 @@ impl App {
     /// Is this file attached to a burn-on-read post that is seen by this session (`burn_files`, which also covers the Files window, search and the lists) or on screen? Such files are view only: no Save, no
     /// Open, so no copy of one is ever written to Downloads or to the open folder.
     pub fn is_burn_file(&self, id: &str) -> bool {
-        self.burn_files.borrow().contains(id) || self.posts.iter().chain(self.thread.iter().flat_map(|t| t.posts.iter())).any(|p| crate::priority::is_burn(p) && p.metadata.files.iter().any(|f| f.id == id))
+        self.burn_files.borrow().contains(id) || self.burn_files_shown().any(|f| f == id)
+    }
+
+    /// Ids of the files of the burn-on-read posts loaded now.
+    fn burn_files_shown(&self) -> impl Iterator<Item = &str> {
+        let posts = self.posts.iter().chain(self.thread.iter().flat_map(|t| t.posts.iter()));
+        posts.filter(|p| crate::priority::is_burn(p)).flat_map(|p| p.metadata.files.iter().map(|f| f.id.as_str()))
     }
 
     /// Save a file to Downloads (`open` false) or put it in the private folder and open it with the system (`open` true, only for the
@@ -734,6 +743,7 @@ impl App {
         let public_link = self.caps.public_link;
         let (mut more, mut retry, mut show, mut close_note) = (false, false, false, false);
         let twelve = self.settings.is_12h(&self.lang);
+        let burning: HashSet<&str> = self.burn_files_shown().collect(); // one pass over the posts, not one per row
         let resp = crate::dialog::Dialog::new("files-list", &dlg.title).size(crate::dialog::Size::Large).show(ui, |ui, dlg_parts| {
             let first = dlg_parts.first_frame;
             dlg_parts.body(ui, |ui, _| {
@@ -752,7 +762,7 @@ impl App {
                 crate::kit::scroll_top(egui::ScrollArea::vertical().max_height((ui.available_height() - note_room).max(120.0)).auto_shrink([false, true]), first).show(ui, |ui| {
                     for r in &dlg.rows {
                         crate::kit::list_row(ui, &r.name, 56.0, false, |ui, row| {
-                            let burn = self.is_burn_file(&r.id);
+                            let burn = burning.contains(r.id.as_str()) || self.burn_files.borrow().contains(&r.id);
                             row.actions(ui, |ui| {
                                 if burn {
                                     ui.label(RichText::new("view only").size(11.0).color(pal().faint));
@@ -930,6 +940,29 @@ mod tests {
         for n in ["../../etc/passwd", "\u{202E}fdp.exe", long.as_str(), "CON", ".x"] {
             assert_eq!(safe_name(&safe_name(n)), safe_name(n));
         }
+    }
+
+    #[test]
+    fn the_window_offers_no_save_for_a_burn_file_loaded_or_only_recorded() {
+        let ctx = egui::Context::default();
+        let mut app = App::new(ctx.clone(), Default::default(), Some(demo::Run::for_scene("main")));
+        let frame = |app: &mut App| {
+            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(1280.0, 800.0))), ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| app.files_ui(ui));
+            out.textures_delta.clear();
+            out.shapes.iter().filter(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == "view only")).count()
+        };
+        (app.me, *app.channels, app.teams) = (Some(demo::me()), demo::channels(), demo::teams());
+        app.current = Some(app.channels[0].id.clone());
+        app.open_files();
+        app.demo_files(["f-1", "f-2", "f-3"].map(|id| Row { id: id.into(), raw_name: "a.png".into(), name: "a.png".into(), size: 1, user_id: String::new(), create_at: 1, thumb: false }).into());
+        assert_eq!((frame(&mut app), frame(&mut app)), (0, 0));
+        app.posts = vec![serde_json::from_value(json!({"id": "p", "user_id": "u", "channel_id": "c", "message": "x", "type": "burn_on_read", "metadata": {"files": [{"id": "f-1", "name": "a.png"}]}})).unwrap()];
+        assert_eq!(frame(&mut app), 1);
+        app.burn_files.borrow_mut().insert("f-2".into());
+        assert_eq!(frame(&mut app), 2);
+        app.posts.clear();
+        assert_eq!(frame(&mut app), 1);
     }
 
     #[test]

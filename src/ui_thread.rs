@@ -185,7 +185,7 @@ impl App {
                                 scrolled = true;
                             }
                             ui.add_space(self.settings.density.gap(grouped, 12.0));
-                            th_heights.insert(p.id.clone(), ui.cursor().top() - row_top);
+                            th_heights.insert(&p.id, ui.cursor().top() - row_top);
                             prev = Some(p);
                         }
                         crate::outbox::rows(ui, self.send.unsent.iter().filter(|u| u.root == th.root), &mut fa.unsent);

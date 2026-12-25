@@ -23,7 +23,7 @@ pub struct Access {
 }
 
 const CREATE: [&str; 2] = ["create_public_channel", "create_private_channel"];
-const OTHER: [&str; 9] = ["manage_team", "edit_other_users", "manage_roles", "add_user_to_team", "remove_user_from_team", "manage_team_roles", "create_emojis", "delete_emojis", "delete_others_emojis"];
+const OTHER: [&str; 10] = ["manage_team", "edit_other_users", "manage_roles", "add_user_to_team", "remove_user_from_team", "manage_team_roles", "create_emojis", "delete_emojis", "delete_others_emojis", "edit_brand"];
 
 fn clean_name(s: &str) -> bool {
     !s.is_empty() && s.len() <= 100 && s.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
@@ -54,6 +54,11 @@ impl Access {
     /// I am a system administrator.
     pub fn is_admin(&self) -> bool {
         self.all
+    }
+
+    /// I may give users roles and take them away.
+    pub fn may_give_roles(&self) -> bool {
+        self.may("manage_roles") && pages::find("users").is_some_and(|p| self.can_write(p))
     }
 
     /// I hold this permission (one of `OTHER`).

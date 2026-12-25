@@ -76,7 +76,7 @@ impl App {
     fn drafts_behind_page(&self, from: &str) -> bool {
         let a = &self.admin;
         match from {
-            "users" => a.accounts.user_draft() || a.accounts.token_shown(),
+            "users" => a.accounts.user_draft() || a.accounts.token_shown() || a.user_actions.password_typed(),
             "teams" => a.spaces.drafts(a.teams.shown().map(team_target)),
             "channels" => a.spaces.drafts(a.channels.shown().map(channel_target)),
             "bots" => a.accounts.bot_draft() || a.accounts.token_shown(),
@@ -240,6 +240,7 @@ impl App {
 
     /// The pages that keep something only while shown drop it.
     fn after_page(&mut self, at: &'static str) {
+        self.admin.user_actions.shown_page(at);
         self.admin.hooks.shown_page(at);
         self.admin.accounts.shown_page(at);
         self.admin.oauth.shown_page(at);
@@ -328,6 +329,23 @@ impl App {
         }
     }
 
+    /// From another page to this user on the Users page. Returns the request that reads them.
+    fn open_user(&mut self, row: users::Row, access: &Access) -> Option<Cmd> {
+        let a = &mut self.admin;
+        let same = a.users.shown().is_some_and(|d| d.row.id == row.id);
+        if !same && a.user_actions.drafts(a.users.shown()) {
+            self.status = "The user open on the Users page has unsaved changes: save or discard them first.".into();
+            return None;
+        }
+        a.open = Some("users");
+        if same {
+            return None; // with what was typed for them
+        }
+        let (seq, _) = a.users.ask_detail(row.clone());
+        let me = self.me.as_ref().map_or("", |m| m.id.as_str());
+        Some(Cmd::AdminUsers { epoch: a.epoch, seq, req: UsersReq::Detail(row.id, actions::want(access, me)) })
+    }
+
     /// Draws one page and sends what it asks for.
     fn admin_page(&mut self, ui: &mut egui::Ui, page: &'static pages::Page, access: &Access) {
         let at = page.id;
@@ -337,16 +355,17 @@ impl App {
         let can_write = access.can_write(page);
         let (me, server) = (self.me.as_ref().map_or("", |m| m.id.as_str()), self.server.as_str());
         let a = &mut self.admin;
-        let (mut ask, mut question, mut space_out) = (None, None, None);
+        let (mut ask, mut question, mut space_out, mut holder) = (None, None, None, None);
         let (mut oauth_ask, mut plugins_ask) = (None, None);
         let (mut hooks_ask, mut accounts_ask, mut reports_ask, mut schemes_ask, mut config_ask) = (None, None, None, None, None);
         match at {
             "users" if a.accounts.adding_user() => accounts_ui::add_user(ui, &mut a.accounts, server),
             "users" => {
                 let (actions, accounts, reports) = (&mut a.user_actions, &mut a.accounts, &mut a.reports);
+                let filter = a.users.q.clone();
                 let tools = |ui: &mut egui::Ui| {
                     if access.is_admin() {
-                        reports.export_bar(ui, server);
+                        reports.export_bar(ui, server, &filter);
                     }
                     accounts_ui::users_tools(ui, accounts, server, access.is_admin());
                 };
@@ -358,14 +377,18 @@ impl App {
                     Cmd::AdminUsers { epoch, seq, req }
                 });
             }
-            "bots" => accounts_ask = accounts_ui::bots(ui, &mut a.accounts, server, can_write),
+            "system_roles" => match system_roles::view(ui, &mut a.system_roles, access, pages::find("users").is_some_and(|p| access.can_read(p))) {
+                Some(system_roles::Out::Fetch(seq, req)) => ask = Some(Cmd::AdminUsers { epoch, seq, req }),
+                Some(system_roles::Out::Open(row)) => holder = Some(row),
+                None => {}
+            },
+            "bots" => {
+                let settings = |ui: &mut egui::Ui| config_ask = folded_settings(ui, &mut a.config, page, "Server-wide bot settings", server, can_write);
+                accounts_ask = accounts_ui::bots(ui, &mut a.accounts, server, can_write, settings);
+            }
             "oauth_apps" => oauth_ask = oauth_apps::view(ui, &mut a.oauth, server, can_write, access.is_admin()),
             "plugins" => {
-                let config = &mut a.config;
-                let settings = |ui: &mut egui::Ui| {
-                    let open = egui::CollapsingHeader::new("Server-wide plugin settings").id_salt("admin_plugin_settings").show(ui, |ui| config_ui::view(ui, config, at, page.title, server, can_write));
-                    config_ask = open.body_returned.flatten();
-                };
+                let settings = |ui: &mut egui::Ui| config_ask = folded_settings(ui, &mut a.config, page, "Server-wide plugin settings", server, can_write);
                 plugins_ask = plugins::view(ui, &mut a.plugins, server, can_write, settings);
             }
             "teams" => {
@@ -384,10 +407,11 @@ impl App {
                 let can = schemes::Can { channels: channels.is_some_and(|p| access.can_read(p)), edit: can_write, edit_override: access.may("sysconsole_write_user_management_system_roles"), moderate: channels.is_some_and(|p| access.can_write(p)) };
                 schemes_ask = schemes::view(ui, &mut a.schemes, can, server);
             }
-            "edition" | "site_stats" | "team_stats" => {
+            "edition" | "site_stats" | "team_stats" | "workspace" => {
                 let view = match at {
                     "edition" => stats::edition,
                     "site_stats" => stats::site,
+                    "workspace" => stats::workspace,
                     _ => stats::team,
                 };
                 ask = view(ui, &mut a.stats).map(|(seq, req)| Cmd::AdminStats { epoch, seq, req });
@@ -397,6 +421,7 @@ impl App {
                     hooks_ask = hooks_ui::view(ui, &mut a.hooks, kind, server, can_write);
                 } else if config_ui::draws(at) {
                     ui.heading(page.title);
+                    a.config.brand.may = access.may("edit_brand");
                     config_ask = config_ui::view(ui, &mut a.config, at, page.title, server, can_write);
                 } else {
                     page_view(ui, page, can_write);
@@ -436,6 +461,13 @@ impl App {
         if question.is_some() {
             self.admin.confirm = question;
         }
+        if std::mem::take(&mut self.admin.config.brand.pick) {
+            self.pickers += 1;
+            crate::attach::pick(ui.ctx(), &self.attach_tx, crate::attach::Dest::Brand, self.attach_gen);
+        }
+        if let Some(row) = holder {
+            ask = self.open_user(row, access);
+        }
         if let Some((seq, req)) = config_ask {
             self.send_admin_config(seq, req);
         }
@@ -444,6 +476,11 @@ impl App {
                 && let Cmd::AdminStats { seq, req, .. } = &cmd
             {
                 self.admin.stats.apply(*seq, Ok(stats::demo_answer(req))); // demo mode sends nothing: answered here
+            }
+            if self.demo.is_some()
+                && let Cmd::AdminUsers { seq, req: UsersReq::Holders(q), .. } = &cmd
+            {
+                self.on_admin_users(epoch, *seq, Ok(system_roles::demo_answer(q)));
             }
             self.cmd(cmd);
         }
@@ -466,6 +503,11 @@ impl App {
             self.send_admin_schemes(seq, req);
         }
     }
+}
+
+/// The server settings of a page that has more than settings, folded: read only when unfolded.
+fn folded_settings(ui: &mut egui::Ui, config: &mut config_ui::State, page: &'static pages::Page, head: &str, server: &str, can_write: bool) -> Option<(u64, ConfigReq)> {
+    egui::CollapsingHeader::new(head).show(ui, |ui| config_ui::view(ui, config, page.id, page.title, server, can_write)).body_returned.flatten()
 }
 
 /// The menu, scrolling in its column: each category is a header that folds (state in `fold`, one bit per category), its pages below. Up and
@@ -569,7 +611,7 @@ mod tests {
         for size in [(900.0, 500.0), (692.0, 385.0), (1920.0, 1080.0)] {
             let ctx = egui::Context::default();
             let mut app = app(&ctx, "users");
-            for scene in ["users", "user", "teams", "team", "channels", "channel", "incoming_hooks", "outgoing_hooks", "commands", "bots", "oauth_apps", "plugins", "smtp", "all_settings", "edition", "site_stats", "team_stats", "logs", "permissions"] {
+            for scene in ["users", "user", "teams", "team", "channels", "channel", "incoming_hooks", "outgoing_hooks", "commands", "bots", "oauth_apps", "plugins", "smtp", "customization", "all_settings", "edition", "site_stats", "team_stats", "workspace", "logs", "permissions", "system_roles"] {
                 app.admin.open = None;
                 app.demo_admin(scene);
                 let mut texts = vec![];
@@ -631,6 +673,34 @@ mod tests {
         assert!(app.admin.open == Some("users") && app.admin.ask_leave.is_none());
     }
 
+    /// Clicks the text `what` of the last frame; the texts drawn a second later.
+    fn click(app: &mut App, ctx: &egui::Context, what: &str) -> Vec<(String, egui::Pos2)> {
+        let size = (1280.0, 800.0);
+        let at = frame(app, ctx, size, vec![]).iter().find(|t| t.0 == what).unwrap_or_else(|| panic!("no {what}")).1 + egui::vec2(4.0, 4.0);
+        for pressed in [true, false] {
+            frame(app, ctx, size, vec![egui::Event::PointerMoved(at), egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE }]);
+        }
+        (0..60).map(|_| frame(app, ctx, size, vec![])).last().unwrap()
+    }
+
+    #[test]
+    fn bot_settings_are_above_the_list_and_only_there() {
+        let ctx = egui::Context::default();
+        let mut app = app(&ctx, "bots");
+        assert!(frame(&mut app, &ctx, (1280.0, 800.0), vec![]).iter().all(|t| t.0 != "Server-wide bot settings"), "a bot is open");
+        app.admin.accounts.back();
+        assert!(frame(&mut app, &ctx, (1280.0, 800.0), vec![]).iter().all(|t| t.0 != "Allow creating bot accounts"), "folded");
+        let open = click(&mut app, &ctx, "Server-wide bot settings");
+        let y = |what: &str| open.iter().find(|t| t.0 == what).unwrap_or_else(|| panic!("no {what}")).1.y;
+        assert!(y("Allow creating bot accounts") < y("Disable bots when the owner is deactivated") && y("Save changes...") < y("buildbot"));
+        app.admin.config.type_draft("ServiceSettings.EnableBotAccountCreation", "false");
+        assert_eq!(app.admin.config.edited_pages(), ["bots"]);
+        // saved with a bot open: told in the status line
+        let (epoch, seq) = (app.admin.epoch, app.admin.config.sent());
+        app.on_admin_config(epoch, seq, Ok(ConfigAns::Saved(None, Vec::new())));
+        assert!(app.status.starts_with("Server settings: Saved"), "{}", app.status);
+    }
+
     #[test]
     fn plugin_settings_are_above_the_list_and_unsaved_ones_are_asked_about() {
         let ctx = egui::Context::default();
@@ -640,15 +710,9 @@ mod tests {
         frame(&mut app, &ctx, size, vec![]);
         let at = |texts: &[(String, egui::Pos2)], what: &str| texts.iter().find(|t| t.0 == what).map(|t| t.1);
         let closed = frame(&mut app, &ctx, size, vec![]);
-        let head = at(&closed, "Server-wide plugin settings").unwrap() + egui::vec2(4.0, 4.0);
+        let head = at(&closed, "Server-wide plugin settings").unwrap();
         assert!(at(&closed, "Enable plugins").is_none() && head.y < at(&closed, "Board").unwrap().y);
-        for pressed in [true, false] {
-            frame(&mut app, &ctx, size, vec![egui::Event::PointerMoved(head), egui::Event::PointerButton { pos: head, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE }]);
-        }
-        let mut open = vec![];
-        for _ in 0..60 {
-            open = frame(&mut app, &ctx, size, vec![]);
-        }
+        let open = click(&mut app, &ctx, "Server-wide plugin settings");
         assert!(at(&open, "Enable plugins").is_some() && at(&open, "Plugin uploads (set on the server): Off").is_some(), "{open:?}");
         app.admin.config.type_draft("PluginSettings.Enable", "false");
         assert_eq!(app.admin.config.edited_pages(), ["plugins"]);
@@ -728,17 +792,37 @@ mod tests {
     }
 
     #[test]
-    fn a_users_typed_password_does_not_hold_up_other_pages() {
+    fn a_holder_of_a_role_opens_on_the_users_page() {
+        let ctx = egui::Context::default();
+        let mut app = app(&ctx, "system_roles");
+        frame(&mut app, &ctx, (1280.0, 800.0), vec![]);
+        let access = app.admin.access.clone().unwrap();
+        let (tj, ivy) = (app.admin.system_roles.list.rows[0].clone(), users::row(&serde_json::json!({"id": "u1", "username": "ivy"})).unwrap());
+        assert!(app.admin.users.rows.is_empty(), "the answer went to its own page");
+        assert!(matches!(app.open_user(tj.clone(), &access), Some(Cmd::AdminUsers { req: UsersReq::Detail(id, _), .. }) if id == "u0"));
+        assert_eq!((app.admin.open, app.admin.users.open.as_ref().map(|r| r.id.as_str())), (Some("users"), Some("u0")));
+        // typed changes to the user already open there are kept
+        app.demo_admin("user");
+        app.admin.user_actions.type_password("u1", "secret");
+        app.admin.open = Some("system_roles");
+        assert!(app.open_user(tj, &access).is_none() && app.admin.open == Some("system_roles") && app.status.contains("unsaved"));
+        assert!(app.open_user(ivy, &access).is_none() && app.admin.open == Some("users") && app.admin.user_actions.password_typed());
+    }
+
+    #[test]
+    fn a_users_typed_password_does_not_outlive_the_page() {
         let ctx = egui::Context::default();
         let mut app = app(&ctx, "user");
         let user = app.admin.users.open.as_ref().unwrap().id.clone();
         app.admin.user_actions.type_password(&user, "secret");
         app.admin_go(Leave::Page("teams"));
-        assert!(app.admin.open == Some("teams") && app.admin.ask_leave.is_none());
+        assert_eq!((app.admin.open, app.admin.ask_leave), (Some("users"), Some(Leave::Page("teams"))), "asks first");
+        // however the page changes
+        (app.admin.open, app.admin.ask_leave) = (Some("teams"), None);
         frame(&mut app, &ctx, (1280.0, 800.0), vec![]);
-        // Esc on the Teams list is about leaving, and discarding there does leave
+        assert!(!app.admin.user_actions.password_typed() && app.admin.users.open.is_some(), "the user stays open");
         app.admin_escape();
-        assert_eq!(app.admin.ask_leave, Some(Leave::Close));
+        assert!(app.admin.open.is_none(), "and nothing is asked about it on another page");
     }
 
     #[test]

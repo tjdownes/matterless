@@ -28,8 +28,8 @@ pub const MAIN: &str = "c-engineering";
 pub const ROOT: &str = "p-thread";
 const CHART: &str = "f-chart";
 
-pub const SCENES: [&str; 82] = [
-    "update", "aboutupdate", "rowmenu", "dmmenu", "catmenu", "catmenu2", "main", "rich", "rich2", "rich3", "latex", "settings", "saved", "admin", "adminusers", "adminuser", "adminteams", "adminchannels", "adminteam", "adminchannel", "adminhooks", "adminoutgoing", "admincommand", "adminbots", "adminoauth", "adminplugins", "adminconfig", "adminsettings", "adminedition", "adminstats", "adminteamstats", "adminlogs", "adminpermissions", "thread", "switcher", "picker", "splash", "login", "dm", "dm2", "priority", "priority2", "confirmburn", "about", "confirm", "archive", "leavechan", "create", "browse", "archived", "details", "card", "cardadd", "myprofile", "status", "notif", "search", "files", "threads", "pinned", "jointeam", "leaveteam", "link", "catnew", "confirmread", "plusmenu", "addmenu", "createtaken", "createcat", "teammenu", "createteam", "inviteteam", "addpeople", "teamsettings", "teamaccess", "teammembers", "scheduled", "security", "bookmarks", "bookmarkedit", "pdf", "audio",
+pub const SCENES: [&str; 84] = [
+    "update", "aboutupdate", "rowmenu", "dmmenu", "catmenu", "catmenu2", "main", "rich", "rich2", "rich3", "latex", "settings", "saved", "admin", "adminusers", "adminuser", "adminteams", "adminchannels", "adminteam", "adminchannel", "adminhooks", "adminoutgoing", "admincommand", "adminbots", "adminoauth", "adminplugins", "adminconfig", "adminsettings", "admincustom", "adminedition", "adminstats", "adminworkspace", "adminteamstats", "adminlogs", "adminpermissions", "thread", "switcher", "picker", "splash", "login", "dm", "dm2", "priority", "priority2", "confirmburn", "about", "confirm", "archive", "leavechan", "create", "browse", "archived", "details", "card", "cardadd", "myprofile", "status", "notif", "search", "files", "threads", "pinned", "jointeam", "leaveteam", "link", "catnew", "confirmread", "plusmenu", "addmenu", "createtaken", "createcat", "teammenu", "createteam", "inviteteam", "addpeople", "teamsettings", "teamaccess", "teammembers", "scheduled", "security", "bookmarks", "bookmarkedit", "pdf", "audio",
 ];
 
 /// What `MATTERLESS_SCREENSHOT*` asked for.
@@ -264,13 +264,15 @@ impl crate::App {
             ("adminbots", Some(1)) => self.demo_admin("bots"),
             ("adminoauth", Some(1)) => self.demo_admin("oauth_apps"),
             ("adminplugins", Some(1)) => self.demo_admin("plugins"),
-            ("adminconfig" | "adminsettings", Some(0)) => send(Evt::AdminAccess { epoch: 0, result: Ok(crate::admin::Access::from_roles(&["system_admin".to_string()], &json!([]))) }),
+            ("adminconfig" | "adminsettings" | "admincustom", Some(0)) => send(Evt::AdminAccess { epoch: 0, result: Ok(crate::admin::Access::from_roles(&["system_admin".to_string()], &json!([]))) }),
             ("adminconfig", Some(1)) => self.demo_admin("smtp"),
+            ("admincustom", Some(1)) => self.demo_admin("customization"),
             ("adminsettings", Some(1)) => self.demo_admin("all_settings"),
             ("adminedition", Some(0)) => send(Evt::AdminAccess { epoch: 0, result: Ok(crate::admin::Access::from_roles(&["system_admin".to_string()], &json!([]))) }),
             ("adminedition", Some(1)) => self.demo_admin("edition"),
-            ("adminstats", Some(0)) => send(Evt::AdminAccess { epoch: 0, result: Ok(crate::admin::Access::from_roles(&["system_admin".to_string()], &json!([]))) }),
+            ("adminstats" | "adminworkspace", Some(0)) => send(Evt::AdminAccess { epoch: 0, result: Ok(crate::admin::Access::from_roles(&["system_admin".to_string()], &json!([]))) }),
             ("adminstats", Some(1)) => self.demo_admin("site_stats"),
+            ("adminworkspace", Some(1)) => self.demo_admin("workspace"),
             ("adminteamstats", Some(0)) => send(Evt::AdminAccess { epoch: 0, result: Ok(crate::admin::Access::from_roles(&["system_admin".to_string()], &json!([]))) }),
             ("adminteamstats", Some(1)) => self.demo_admin("team_stats"),
             ("adminlogs" | "adminpermissions", Some(0)) => send(Evt::AdminAccess { epoch: 0, result: Ok(crate::admin::Access::from_roles(&["system_admin".to_string()], &json!([]))) }),
@@ -326,7 +328,7 @@ impl crate::App {
 /// The newer version the update scenes announce.
 fn demo_offer() -> update_core::Offer {
     let asset = update_core::Asset { os: "macos".into(), arch: "aarch64".into(), kind: "dmg".into(), url: "https://github.com/tjdownes/matterless/releases/download/v0.5.0/matterless-0.5.0-arm64.dmg".into(), sha256: "ab".repeat(32), size: 30_000_000 };
-    update_core::Offer { version: "0.5.0".into(), notes: "Read receipts.\nDelete for everyone.\nFaster start-up.".into(), asset }
+    update_core::Offer { version: "0.5.0".into(), published_at: String::new(), notes: "Read receipts.\nDelete for everyone.\nFaster start-up.".into(), asset }
 }
 
 impl crate::App {

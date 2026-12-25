@@ -9,7 +9,7 @@
 use super::confirm::Confirm;
 use super::list::{self, cl};
 use super::perms::Access;
-use super::users::{self, Detail, Team};
+use super::users::{self, ADMIN_ROLES, Detail, Team};
 use super::{member, pages};
 use crate::api::{Client, safe_id};
 use crate::teamdlg::{self, TeamReq};
@@ -24,8 +24,7 @@ const USERNAME: usize = 0;
 const EMAIL: usize = 5;
 /// The server's longest password, in bytes.
 const PASSWORD_MAX: usize = 72;
-/// The administrator roles a change of role replaces (every other role is kept): (role, label). `""` is a plain member.
-const ROLES: [(&str, &str); 5] = [("", "Member"), ("system_admin", "System admin"), ("system_manager", "System manager"), ("system_user_manager", "User manager"), ("system_read_only_admin", "Read-only admin")];
+const ADMIN: &str = "system_admin";
 const PASSWORD_ID: &str = "admin_user_password";
 const STALE: &str = "This user changed on the server after you opened them. Nothing was changed: check the details and try again.";
 const OWN: &str = "You cannot do this to your own account here. Use your profile, or ask another administrator.";
@@ -57,8 +56,10 @@ pub enum Act {
     RemoveMfa,
     VerifyEmail,
     RevokeSessions,
-    /// One of `ROLES`.
+    /// Give one of `ADMIN_ROLES` beside those held; `""` takes them all away.
     SetRole(&'static str),
+    /// Take one of `ADMIN_ROLES` away.
+    TakeRole(&'static str),
     /// Changed fields only: (the server's name, the new value).
     Patch(Vec<(&'static str, String)>),
     AddTeam(Team),
@@ -132,7 +133,7 @@ impl Act {
             Act::AddTeam(_) => Kind::AddTeam,
             Act::TeamAdmin(..) => Kind::TeamRole,
             Act::LeaveTeam(_) => Kind::LeaveTeam,
-            Act::SetRole(_) => Kind::Role,
+            Act::SetRole(_) | Act::TakeRole(_) => Kind::Role,
             Act::Patch(_) => Kind::Edit,
         }
     }
@@ -197,14 +198,10 @@ pub fn allowed(access: &Access, me: &str, d: &Detail) -> Vec<Kind> {
     out
 }
 
-/// The new `roles` string: the administrator roles are replaced by `role`, everything else stays.
-fn new_roles(raw: &str, role: &str) -> String {
-    let mut out = vec!["system_user"];
-    out.extend(raw.split_whitespace().filter(|r| *r != "system_user" && !ROLES.iter().any(|(k, _)| k == r)));
-    if !role.is_empty() {
-        out.push(role);
-    }
-    out.join(" ")
+/// The new `roles` string: without the roles in `gone`, with `add` (if any); everything else stays.
+fn new_roles(raw: &str, gone: &[&str], add: &str) -> String {
+    let kept = raw.split_whitespace().filter(|r| !["system_user", add].contains(r) && !gone.contains(r));
+    std::iter::once("system_user").chain(kept).chain((!add.is_empty()).then_some(add)).collect::<Vec<_>>().join(" ")
 }
 
 /// The one request of a change. `fresh` is the user as just read.
@@ -222,7 +219,9 @@ fn request(id: &str, fresh: &[String], act: &Act) -> Result<(&'static str, Strin
         Act::RemoveMfa => ("PUT", user("/mfa"), json!({"activate": false})),
         Act::VerifyEmail => ("POST", user("/email/verify/member"), json!({})),
         Act::RevokeSessions => ("POST", user("/sessions/revoke/all"), json!({})),
-        Act::SetRole(r) => ("PUT", user("/roles"), json!({"roles": new_roles(&fresh[FIELDS.len()], r)})),
+        Act::SetRole("") => ("PUT", user("/roles"), json!({"roles": new_roles(&fresh[FIELDS.len()], &ADMIN_ROLES.map(|r| r.0), "")})),
+        Act::SetRole(r) => ("PUT", user("/roles"), json!({"roles": new_roles(&fresh[FIELDS.len()], &[], r)})),
+        Act::TakeRole(r) => ("PUT", user("/roles"), json!({"roles": new_roles(&fresh[FIELDS.len()], &[r], "")})),
         Act::Patch(changes) => ("PUT", user("/patch"), Value::Object(changes.iter().map(|(k, v)| (k.to_string(), json!(v))).collect())),
     })
 }
@@ -236,7 +235,7 @@ fn done(act: &Act) -> &'static str {
         Act::RemoveMfa => "Multi-factor authentication removed.",
         Act::VerifyEmail => "Email marked as verified.",
         Act::RevokeSessions => "Sessions revoked.",
-        Act::SetRole(_) => "Role changed.",
+        Act::SetRole(_) | Act::TakeRole(_) => "Roles changed.",
         Act::Patch(_) => "Saved.",
         Act::AddTeam(_) => "Added to the team.",
         Act::TeamAdmin(..) => "Team role changed.",
@@ -304,7 +303,18 @@ impl Actions {
     /// Something typed for user `d` that is not sent: a password, or changed profile fields.
     pub fn drafts(&self, d: Option<&Detail>) -> bool {
         let Some(d) = d.filter(|d| d.row.id == self.for_id) else { return false };
-        !self.password.0.is_empty() || self.edit.as_ref().is_some_and(|(_, typed)| !changes(d, typed).is_empty())
+        self.password_typed() || self.edit.as_ref().is_some_and(|(_, typed)| !changes(d, typed).is_empty())
+    }
+
+    pub fn password_typed(&self) -> bool {
+        !self.password.0.is_empty()
+    }
+
+    /// Page `id` is showing: a password typed for a user does not outlive the Users page (the user and profile edits do).
+    pub fn shown_page(&mut self, id: &str) {
+        if id != "users" && self.password_typed() {
+            self.password = Secret::default();
+        }
     }
 
     #[cfg(test)]
@@ -357,8 +367,55 @@ fn changes(d: &Detail, typed: &[String; 6]) -> Vec<(&'static str, String)> {
     (0..FIELDS.len()).filter(|&i| typed[i].trim() != was[i].trim()).map(|i| (FIELDS[i].0, typed[i].trim().to_string())).collect()
 }
 
-fn role_of(d: &Detail) -> &'static str {
-    ROLES.iter().skip(1).find(|(k, _)| has_role(raw_roles(d), k)).map_or("", |(k, _)| k)
+/// The administrator roles they hold, or (`held` false) do not hold: (role, label).
+fn admin_roles(d: &Detail, held: bool) -> Vec<(&'static str, &'static str)> {
+    ADMIN_ROLES.into_iter().filter(|(k, _)| has_role(raw_roles(d), k) == held).collect()
+}
+
+/// Taking the system administrator role (`admin`) from someone asks for their name.
+fn demotion(d: &Detail, admin: bool, c: Confirm) -> Confirm {
+    if admin { c.risk("They can no longer administer the server, and only another system administrator can give the role back.").typed(&d.stamp[USERNAME]) } else { c }
+}
+
+fn role_label(role: &str) -> &'static str {
+    ADMIN_ROLES.iter().find(|r| r.0 == role).map_or("", |r| r.1)
+}
+
+/// Giving and taking the administrator roles.
+fn roles_section(ui: &mut egui::Ui, st: &mut Actions, d: &Detail, on: bool) -> Option<Act> {
+    let mut act = None;
+    ui.add_space(6.0);
+    ui.label(RichText::new("Administrator roles").strong());
+    let held = admin_roles(d, true);
+    if !held.is_empty() {
+        ui.horizontal_wrapped(|ui| {
+            for (role, label) in &held {
+                if crate::kit::secondary(ui, &format!("Take away {label}…"), on) {
+                    act = Some(Act::TakeRole(role));
+                }
+            }
+            if held.len() > 1 && crate::kit::secondary(ui, "Take all away…", on) {
+                act = Some(Act::SetRole(""));
+            }
+        });
+    }
+    let mut free = admin_roles(d, false);
+    if free.is_empty() {
+        return act;
+    }
+    free.insert(0, ("", "Choose a role")); // none is preselected
+    ui.horizontal_wrapped(|ui| {
+        let mut pick = st.role.filter(|r| free.iter().any(|f| f.0 == *r)).unwrap_or("");
+        if list::combo(ui, "admin_user_role", &mut pick, &free) {
+            st.role = Some(pick);
+        }
+        if crate::kit::secondary(ui, "Give role…", on && !pick.is_empty()) {
+            act = Some(Act::SetRole(pick));
+        }
+    });
+    let note = "Without a licence for delegated administration the server accepts only System admin and Custom group manager.";
+    ui.add(egui::Label::new(RichText::new(note).color(pal().muted)).wrap());
+    act
 }
 
 /// The confirmation of a change (FR-020) and the change itself.
@@ -374,11 +431,12 @@ pub(super) fn ask(server: &str, d: &Detail, act: Act) -> (Confirm, Write) {
         Act::RemoveMfa => new("Remove multi-factor from", "Multi-factor authentication is switched off for them.").button("Remove").risk("Until they set it up again, the password alone signs in."),
         Act::VerifyEmail => new("Verify the email of", &format!("{} counts as verified without any proof from them. The server does not say whether it already is.", d.stamp[EMAIL])).button("Mark as verified"),
         Act::RevokeSessions => new("Revoke all sessions of", "They are signed out on every device and must sign in again.").button("Revoke sessions"),
+        Act::SetRole("") => demotion(d, has_role(raw_roles(d), ADMIN), new("Take all administrator roles from", "They become a plain member; other roles they hold stay.").button("Take all away").details(admin_roles(d, true).iter().map(|r| format!("Takes away: {}", r.1)).collect())),
         Act::SetRole(r) => {
-            let label = |k: &str| ROLES.iter().find(|x| x.0 == k).map_or("Member", |x| x.1);
-            let c = new("Change the role of", &format!("Their administrator role goes from {} to {}. Other administrator roles they hold are removed.", label(role_of(d)), label(r))).button("Change role");
-            if *r == "system_admin" { c.risk("A system administrator can read and change everything on the server.").typed(&d.stamp[USERNAME]) } else { c }
+            let c = new("Give an administrator role to", "They get it beside the roles they hold.").button("Give role").details(vec![format!("Role: {}", role_label(r))]);
+            if *r == ADMIN { c.risk("A system administrator can read and change everything on the server.").typed(&d.stamp[USERNAME]) } else { c }
         }
+        Act::TakeRole(r) => demotion(d, *r == ADMIN, new("Take an administrator role from", "The other roles they hold stay.").button("Take role away").details(vec![format!("Role: {}", role_label(r))])),
         Act::AddTeam(t) => new("Add", &format!("They join the team {} and see its open channels.", t.name)).button("Add to team").details(vec![format!("Team: {}", t.name)]),
         Act::TeamAdmin(t, true) => new("Make a team admin of", &format!("They can manage the team {}, its members and its channels.", t.name)).button("Make team admin").details(vec![format!("Team: {}", t.name)]),
         Act::TeamAdmin(t, false) => new("Remove the team admin role from", &format!("They stay a member of {} but no longer manage it.", t.name)).button("Make member").details(vec![format!("Team: {}", t.name)]),
@@ -439,18 +497,7 @@ pub fn section(ui: &mut egui::Ui, st: &mut Actions, access: &Access, me: &str, s
         }
     });
     if has(Kind::Role) {
-        ui.add_space(6.0);
-        ui.horizontal_wrapped(|ui| {
-            ui.label("Role");
-            let now = role_of(d);
-            let mut pick = st.role.unwrap_or(now);
-            if list::combo(ui, "admin_user_role", &mut pick, &ROLES) {
-                st.role = Some(pick);
-            }
-            if crate::kit::secondary(ui, "Change role…", on && pick != now) {
-                act = Some(Act::SetRole(pick));
-            }
-        });
+        act = roles_section(ui, st, d, on).or(act);
     }
     if let Some(a) = member::section(ui, st, &kinds, d, on) {
         act = Some(a);
@@ -597,7 +644,9 @@ mod tests {
         assert_eq!(r(Act::RemoveMfa), r#"PUT /users/u1/mfa {"activate":false}"#);
         assert_eq!(r(Act::VerifyEmail), "POST /users/u1/email/verify/member {}");
         assert_eq!(r(Act::RevokeSessions), "POST /users/u1/sessions/revoke/all {}");
-        assert_eq!(r(Act::SetRole("system_admin")), r#"PUT /users/u1/roles {"roles":"system_user system_post_all system_admin"}"#);
+        assert_eq!(r(Act::SetRole("system_admin")), r#"PUT /users/u1/roles {"roles":"system_user system_post_all system_manager system_admin"}"#);
+        assert_eq!(r(Act::SetRole("system_manager")), r#"PUT /users/u1/roles {"roles":"system_user system_post_all system_manager"}"#, "not twice");
+        assert_eq!(r(Act::TakeRole("system_manager")), r#"PUT /users/u1/roles {"roles":"system_user system_post_all"}"#);
         assert_eq!(r(Act::SetRole("")), r#"PUT /users/u1/roles {"roles":"system_user system_post_all"}"#);
         assert_eq!(r(Act::Patch(vec![("position", "Ops".into())])), r#"PUT /users/u1/patch {"position":"Ops"}"#);
         let t = |id: &str| Team { id: id.into(), name: "Ops".into(), admin: None };
@@ -606,6 +655,47 @@ mod tests {
         assert_eq!(r(Act::LeaveTeam(t("t1"))), "DELETE /teams/t1/members/u1 null");
         assert_eq!(r(Act::RevokeSession("s1".into(), "x".into())), r#"POST /users/u1/sessions/revoke {"session_id":"s1"}"#);
         assert!(request("u1", &fresh, &Act::LeaveTeam(t("../x"))).is_err());
+    }
+
+    #[test]
+    fn nothing_is_written_when_the_user_changed_or_is_me() {
+        let send_to = |me: &'static str, now: &'static str| {
+            let (c, asked) = super::super::crud::serve(vec![(200, me), (200, now), (200, "{}")]);
+            let r = send(&c, &ask("s", &det(json!({"roles": "system_user system_admin system_manager"})), Act::TakeRole("system_admin")).1);
+            let asked = asked.lock().unwrap().clone();
+            (r, asked)
+        };
+        const ME: &str = r#"{"id":"me","username":"me"}"#;
+        const SHOWN: &str = r#"{"id":"u1","username":"bob","email":"bob@x.io","roles":"system_user system_admin system_manager"}"#;
+        let (r, asked) = send_to(ME, SHOWN);
+        assert!(r.is_ok());
+        assert_eq!(asked[1..], ["GET /users/u1".to_string(), r#"PUT /users/u1/roles {"roles":"system_user system_manager"}"#.to_string()]);
+        // another administrator took the manager role away meanwhile: it is not given back
+        let (r, asked) = send_to(ME, r#"{"id":"u1","username":"bob","email":"bob@x.io","roles":"system_user system_admin"}"#);
+        assert!(r.is_err_and(|e| e == STALE) && asked.len() == 2, "{asked:?}");
+        let (r, asked) = send_to(r#"{"id":"u1","username":"bob"}"#, SHOWN);
+        assert!(r.is_err_and(|e| e == OWN) && asked.len() == 2, "{asked:?}");
+    }
+
+    #[test]
+    fn roles_held_and_not_held_and_the_questions_about_them() {
+        let d = det(json!({"roles": "system_user system_admin system_manager"}));
+        let names = |held| admin_roles(&d, held).iter().map(|r| r.0).collect::<Vec<_>>();
+        assert_eq!(names(true), ["system_admin", "system_manager"]);
+        assert_eq!(names(false), ["system_user_manager", "system_read_only_admin", "system_custom_group_admin", "system_shared_channel_manager"]);
+        let q = |d: &Detail, act| ask("s", d, act).0;
+        assert_eq!(q(&d, Act::SetRole("")).details, ["Takes away: System admin", "Takes away: System manager"]);
+        for act in [Act::SetRole(""), Act::TakeRole("system_admin")] {
+            let c = q(&d, act);
+            assert!(c.prompt().as_deref() == Some("Type bob to confirm") && c.risk_text().contains("no longer administer"));
+        }
+        assert!(q(&d, Act::TakeRole("system_manager")).prompt().is_none());
+        assert!(q(&det(json!({"roles": "system_user system_manager"})), Act::SetRole("")).prompt().is_none());
+        // no role is preselected
+        let ctx = egui::Context::default();
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| drop(section(ui, &mut Actions::default(), &admin_access(), "me", "s", &d)));
+        out.textures_delta.clear();
+        assert!(format!("{:?}", out.shapes).contains("Choose a role"));
     }
 
     #[test]

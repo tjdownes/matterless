@@ -36,12 +36,14 @@ jobs:
         if: github.ref_type == 'tag'
         env:
           TAG: ${{ github.ref_name }}
-        run: |
-          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
-          [ "$TAG" = "v$version" ] || { echo "tag $TAG does not match Cargo.toml version $version"; exit 1; }
-          git merge-base --is-ancestor "$GITHUB_SHA" origin/main || { echo "tag $TAG is not on main"; exit 1; }
+        run: tools/check-tag.sh
       - name: FFmpeg for the video helper
         run: brew install ffmpeg pkgconf
+      - name: FFmpeg is the version in THIRD-PARTY-FFMPEG.md (Homebrew only installs its newest; docs/releasing.md, "Pinned tools")
+        run: |
+          want=$(sed -n 's/^| ffmpeg | \([^ ]*\) |.*/\1/p' THIRD-PARTY-FFMPEG.md)
+          have=$(brew list --versions ffmpeg | awk '{print $2}')
+          [ -n "$want" ] && [ "$have" = "$want" ] || { echo "Homebrew installed FFmpeg $have, the repository was reviewed with '$want'"; exit 1; }
       - name: Build the app (no secret exists yet, dependency build scripts run here)
         run: tools/bundle-macos.sh
       - name: Fetch the corresponding source of the bundled libraries (GPL source offer, no secret exists yet)
@@ -121,13 +123,13 @@ jobs:
       GH_REPO: ${{ github.repository }}
       TAG: ${{ github.ref_name }}
     steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4 (only for tools/attach-release.sh, of the same tag)
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           path: artifacts
       - name: Create the draft release if needed and attach the files
-        run: |
-          # the other release workflows may create the draft at the same moment: create, and accept that it exists
-          gh release view "$TAG" > /dev/null 2>&1 || gh release create "$TAG" --draft --verify-tag --title "matterless ${TAG#v}" --notes "Draft: see CHANGELOG.md. Verify the dmg against SHA256SUMS before publishing (docs/releasing.md). The macOS app bundles GPL-licensed FFmpeg libraries: the written source offer is SOURCE-OFFER.md (also in the dmg, folder Licenses) and their corresponding source is the attached matterless-*-third-party-sources.tar, available for at least three years." || gh release view "$TAG" > /dev/null
-          [ "$(gh release view "$TAG" --json isDraft --jq .isDraft)" = true ] || { echo "release $TAG is already published: not touching it"; exit 1; }
-          (cd artifacts/macos-dmg && shasum -a 256 -c SHA256SUMS)
-          gh release upload "$TAG" artifacts/macos-dmg/* --clobber
+        run: >-
+          tools/attach-release.sh artifacts/macos-dmg SHA256SUMS
+          'Draft: see CHANGELOG.md. Verify the dmg against SHA256SUMS before publishing (docs/releasing.md). The macOS app bundles GPL-licensed FFmpeg libraries: the written source offer is SOURCE-OFFER.md (also in the dmg, folder Licenses) and their corresponding source is the attached matterless-*-third-party-sources.tar, available for at least three years.'
