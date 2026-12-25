@@ -806,9 +806,12 @@ impl App {
                                     None => self.want_files.borrow_mut().push((r.id.clone(), Want::Picture)),
                                     _ => {}
                                 }
+                            } else {
+                                icons::paint(ui.painter(), rect.shrink(12.0), Icon::File, pal().muted);
                             }
                             {
                                 ui.vertical(|ui| {
+                                    ui.add_space(8.0); // (a column starts at the top of the row: level with the picture)
                                     ui.add(egui::Label::new(RichText::new(&r.name).color(pal().text)).truncate());
                                     let who = if r.user_id.is_empty() { "someone".to_string() } else { self.names.get(&r.user_id).map_or_else(|| "…".to_string(), |n| clean_name(n)) };
                                     let date = when(r.create_at).map(|d| crate::settings::format_date_time(&d, twelve, true)).unwrap_or_default();

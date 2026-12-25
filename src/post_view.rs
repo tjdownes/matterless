@@ -4,6 +4,7 @@
 //! Drawing a message: the `PostView` the list and the thread panel build, `draw_post` with its reaction chips, attachments and quick bar,
 //! and the helpers that clean text from other people for display.
 
+use crate::icons::Icon;
 use crate::api::*;
 use crate::botpost;
 use crate::cards;
@@ -445,7 +446,10 @@ fn draw_files(ui: &mut egui::Ui, p: &Post, v: &PostView, action: &mut PostAction
         }
         let kind = if f.mime_type.starts_with("video/") { "Video" } else { "File" };
         ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new(format!("{kind}: {name} ({})", media::human_size(f.size))).size(12.5).color(pal().muted));
+            let text = format!("{name} ({})", media::human_size(f.size));
+            mark(ui, Icon::File, pal().muted);
+            let r = ui.label(RichText::new(&text).size(12.5).color(pal().muted));
+            r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, format!("{kind}: {text}")));
             // viewing is allowed for a burn-on-read file too; `image` opens the viewer, which shows text for a text file
             if crate::preview::can_view(f) && ui.small_button("Preview").on_hover_text("Read it here").clicked() {
                 action.image = Some(f.clone());
@@ -463,6 +467,13 @@ fn draw_files(ui: &mut egui::Ui, p: &Post, v: &PostView, action: &mut PostAction
             }
         });
     }
+}
+
+/// The small icon in front of a marker or a file name; the text beside it says the same to a screen reader.
+fn mark(ui: &mut egui::Ui, icon: Icon, color: Color32) {
+    let (rect, _) = ui.allocate_exact_size(vec2(12.0, 12.0), Sense::hover());
+    crate::icons::paint(ui.painter(), rect, icon, color);
+    ui.add_space(-4.0);
 }
 
 /// Save (and, for safe types, Open) buttons for an attachment; a program or script gets a warning and only Save.
@@ -691,9 +702,11 @@ pub(crate) fn draw_post(ui: &mut egui::Ui, p: &Post, grouped: bool, v: &PostView
             if p.is_pinned || v.flags.contains(&p.id) {
                 ui.horizontal(|ui| {
                     if p.is_pinned {
+                        mark(ui, Icon::Pin, pal().accent);
                         ui.label(RichText::new("Pinned").size(11.0).color(pal().accent));
                     }
                     if v.flags.contains(&p.id) {
+                        mark(ui, Icon::Bookmark, pal().away);
                         ui.label(RichText::new("Saved").size(11.0).color(pal().away));
                     }
                 });

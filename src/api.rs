@@ -2210,7 +2210,7 @@ fn ws_once(c: &Client, url: &str, stop: &AtomicBool, later: bool, link: &mut Lin
     let mut activity = crate::away::Activity::default();
     let up_since = std::time::Instant::now();
     while !stop.load(Ordering::Relaxed) {
-        if announced && let Some(active) = activity.report(std::time::Instant::now(), crate::away::idle()) {
+        if announced && let Some(active) = activity.look(std::time::Instant::now(), WS_TICK, crate::away::idle) {
             seq += 1;
             ws.send(Message::text(activity_message(seq, active)))?;
         }
