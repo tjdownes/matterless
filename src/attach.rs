@@ -81,6 +81,8 @@ pub enum Dest {
     Avatar,
     /// The picture of a new custom emoji (one).
     Emoji,
+    /// The server's brand image, on the Admin console's Customization page (one).
+    Brand,
     /// A file for a bookmark of this channel (the picker takes one).
     Bookmark(String),
 }
@@ -141,14 +143,18 @@ pub fn add(list: &mut Vec<Att>, path: &Path, channel: &str, room: u64) -> Result
     }
 }
 
-/// What a thumbnail may cost: a picture over 24 MB or 8000 px a side (or needing more than 128 MB to decode) gets the plain file card instead;
+/// What a thumbnail may cost: a picture over 24 MB or 8000 px a side (or needing more than 128 MB beside the file to decode) gets the plain file card instead;
 /// the result is 96 px at most.
 const THUMB: media::Limits = media::Limits { max_bytes: 24 << 20, max_side: 8000, max_alloc: 128 << 20, out_side: 96, square: false, gif: true, webp: true };
+
+fn decode_thumb(bytes: &[u8]) -> Result<media::Rgba, String> {
+    media::decode(bytes, &media::Limits { max_alloc: THUMB.max_alloc.saturating_sub(media::progressive_extra(bytes)), ..THUMB })
+}
 
 /// The thumbnail of an image file's bytes (None for anything else or when it does not decode: the card shows a file icon then).
 #[cfg(test)]
 pub fn thumbnail(name: &str, bytes: &[u8]) -> Option<media::Rgba> {
-    is_picture_name(&name.to_ascii_lowercase()).then(|| media::decode(bytes, &THUMB).ok()).flatten()
+    is_picture_name(&name.to_ascii_lowercase()).then(|| decode_thumb(bytes).ok()).flatten()
 }
 
 /// Make the thumbnail of the picture at `path` on its own thread and hand it to `done`; the upload does not wait for it. The file is opened
@@ -170,7 +176,7 @@ pub fn spawn_thumbnail(name: &str, path: &Path, done: impl FnOnce(media::Rgba) +
         let work = move || {
             let mut bytes = Vec::with_capacity(len as usize);
             f.take(THUMB.max_bytes + 1).read_to_end(&mut bytes).map_err(|e| e.to_string())?;
-            media::decode(&bytes, &THUMB)
+            decode_thumb(&bytes)
         };
         if let Ok(Ok(p)) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)) {
             done(p);
@@ -226,6 +232,9 @@ pub fn forget(p: &Path) {
 /// At start: pasted images left over from an earlier run (a crash, a failed send) are removed once a day old (another running copy of the
 /// app keeps its fresh ones).
 pub fn clean_stale() {
+    if cfg!(test) {
+        return; // a test run never touches the user's real paste folder
+    }
     let Some(d) = paste_dir().and_then(|d| std::fs::read_dir(d).ok()) else { return };
     let old = std::time::Duration::from_secs(24 * 3600);
     for e in d.flatten() {
@@ -349,7 +358,7 @@ pub fn pick(ctx: &egui::Context, tx: &Sender<Done>, dest: Dest, epoch: u64) {
     let (ctx, tx) = (ctx.clone(), tx.clone());
     std::thread::spawn(move || {
         // an answer is always sent, even if the dialog panics: the window counts open pickers
-        let (picture, emoji, one) = (dest == Dest::Avatar, dest == Dest::Emoji, matches!(dest, Dest::Bookmark(_)));
+        let (picture, emoji, one) = (matches!(dest, Dest::Avatar | Dest::Brand), dest == Dest::Emoji, matches!(dest, Dest::Bookmark(_)));
         let files = std::panic::catch_unwind(move || {
             let d = rfd::FileDialog::new();
             if emoji {

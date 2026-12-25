@@ -1,4 +1,4 @@
-#!/bin/sh
+#!/bin/bash
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Copyright (C) 2026 TJ Downes
 #
@@ -9,7 +9,7 @@
 # relinked to @rpath, so the app runs on a Mac without Homebrew. The bundle is signed ad hoc ("-"): good for running on this Mac, not
 # for handing to others (tools/sign-macos.sh does the Developer ID signing, the dmg and notarisation). The libraries are GPL-3.0-or-later
 # builds: their notices and the source offer go into Contents/Resources (tools/ffmpeg-notices.sh, docs/licence-audit.md).
-set -eu
+set -euo pipefail
 
 cd -P "$(dirname "$0")/.."
 VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
@@ -70,7 +70,8 @@ bundle_libs() {
     case "$dep" in /opt/homebrew/*) ;; *) continue ;; esac
     name=${dep##*/}
     if [ ! -f "$FW/$name" ]; then
-      cp -L "$dep" "$FW/$name" && chmod u+w "$FW/$name"
+      cp -L "$dep" "$FW/$name" # not `cp && chmod`: `set -e` ignores a failure on the left of &&
+      chmod u+w "$FW/$name"
       install_name_tool -id "@rpath/$name" "$FW/$name"
       bundle_libs "$FW/$name"
     fi
@@ -80,7 +81,8 @@ bundle_libs() {
 mkdir -p "$FW"
 bundle_libs "$APP/Contents/MacOS/video-helper"
 install_name_tool -add_rpath @executable_path/../Frameworks "$APP/Contents/MacOS/video-helper"
-if otool -L "$APP/Contents/MacOS/"* "$FW"/* | grep -q /opt/homebrew; then echo "a library still points into /opt/homebrew" >&2; exit 1; fi
+links=$(otool -L "$APP/Contents/MacOS/"* "$FW"/*) # not `if otool | grep -q`: a failing otool would count as "none found"
+case "$links" in */opt/homebrew/*) echo "a library still points into /opt/homebrew" >&2; exit 1 ;; esac
 for f in "$FW"/*; do codesign --force --sign - "$f"; done
 for f in video-helper matterless-latex matterless-pdf; do codesign --force --sign - "$APP/Contents/MacOS/$f"; done
 codesign --force --sign - "$APP"

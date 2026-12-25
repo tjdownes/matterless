@@ -49,6 +49,7 @@ trailer
 %%EOF
 PDF
 size=$(($(wc -c < "$tmp/pdf")))
+# shellcheck disable=SC2059 # the format is meant: two octal escapes made from numbers
 { printf "$(printf '\\%03o\\%03o\\000\\000\\000\\000\\000\\000' $((size % 256)) $((size / 256)))"; cat "$tmp/pdf"; } | helper matterless-pdf 0 100 | cat > "$tmp/page"
 grep -aq 'pages=1' "$tmp/page" && [ "$(wc -c < "$tmp/page")" -gt 40000 ] || fail "matterless-pdf drew no page: $(head -c 200 "$tmp/page" | tr -cd ' -~')"
 echo "matterless-latex and matterless-pdf in $dir draw in their sandbox"

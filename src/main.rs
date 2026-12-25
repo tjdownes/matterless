@@ -502,6 +502,8 @@ struct App {
     /// The names that messages are styled with, what they were built from, and a number that changes when they do (see `refresh_known`).
     known: markdown::Known,
     known_key: (u64, u64, usize, usize, usize),
+    /// The same with the stamps of the lists instead of hashes of their names.
+    known_at: (u64, u64, usize, usize, usize),
     known_gen: u64,
     /// Links whose text shows another address than their destination (destination -> text), and the one being asked about (text, destination).
     guard: std::cell::RefCell<HashMap<String, String>>,
@@ -874,6 +876,18 @@ struct Switcher {
     asked: String,
     /// The text waiting for the typing to pause, and when it last changed.
     typed: (String, f64),
+    people: sidebar::Tracked<Vec<Me>>,
+    found: Found,
+}
+
+/// What the switcher lists for `key` (the text, my id, and the stamps of the channels, the names and the people the server found):
+/// labelling and searching every channel in every frame cost too much.
+#[derive(Default)]
+struct Found {
+    key: Option<(String, String, [u64; 3])>,
+    /// Label, id and glyph of the matching channels.
+    chans: Vec<(String, String, Glyph)>,
+    /// The people I have no direct channel with yet.
     people: Vec<Me>,
 }
 
@@ -893,7 +907,7 @@ enum Hit {
 /// place (the main list only).
 macro_rules! post_view {
     ($app:ident, $modal_open:expr, $inline_ok:expr, $inline:expr) => {
-        PostView { twelve: $app.settings.is_12h(&$app.lang), always_time: $app.settings.always_timestamps, names: &$app.names, me: $app.me.as_ref().map_or("", |m| m.id.as_str()), md: &$app.md, prepared: &$app.prepared, known: &$app.known, known_gen: $app.known_gen, guard: &$app.guard, avatars: &$app.avatars, want_avatars: &$app.want_avatars, files: &$app.files, want_files: &$app.want_files, now: $app.now, video_len: &$app.video_len, video_ok: $app.video_ok, seen_files: &$app.seen_files, previews: &$app.preview_ok, custom: &$app.custom, status: &$app.cstat, my_status: custom_status::shown_of($app.me.as_ref()), editing: &$app.editing, flags: &$app.pins.flags, recent: &$app.recent_top, modal_open: $modal_open, rights: &$app.history.rights, permalink: permalink::parts(&$app.server, $app.teams.get($app.team)), reveal: $app.jump.as_ref().and_then(|j| j.mark($app.now)), inline_ok: $inline_ok, inline: $inline, lean: false, burn: &$app.burn, caps: &$app.caps, busy: &$app.interact.busy, channels: &$app.channels }
+        PostView { twelve: $app.settings.is_12h(&$app.lang), always_time: $app.settings.always_timestamps, names: &$app.names, me: $app.me.as_ref().map_or("", |m| m.id.as_str()), md: &$app.md, prepared: &$app.prepared, known: &$app.known, known_gen: $app.known_gen, guard: &$app.guard, avatars: &$app.avatars, want_avatars: &$app.want_avatars, files: &$app.files, want_files: &$app.want_files, now: $app.now, video_len: &$app.video_len, video_ok: $app.video_ok, seen_files: &$app.seen_files, previews: &$app.preview_ok, custom: &$app.custom, status: &$app.cstat, my_status: custom_status::shown_of($app.me.as_ref()), editing: &$app.editing, flags: &$app.pins.flags, recent: &$app.recent_top, modal_open: $modal_open, rights: &$app.history.rights, permalink: permalink::parts(&$app.server, $app.teams.get($app.team)), reveal: $app.jump.as_ref().and_then(|j| j.mark($app.now)), inline_ok: $inline_ok, inline: $inline, lean: false, burn: &$app.burn, caps: &$app.caps, busy: &$app.interact.busy, channels: &$app.channels, reply_drafts: &$app.thread_drafts }
     };
 }
 pub(crate) use post_view as view_of; // for `pins.rs`, declared before the macro (the module `post_view` has the same name)
@@ -1000,6 +1014,7 @@ impl App {
             prepared: Default::default(),
             known: Default::default(),
             known_key: (0, 0, 0, 0, 0),
+            known_at: (0, 0, 0, 0, 0),
             known_gen: 0,
             guard: Default::default(),
             link_ask: None,
@@ -1143,7 +1158,7 @@ impl App {
             announce_flip: false,
             last_tick: std::time::Instant::now(),
             events: out2,
-            update: update::State { active: update::enabled(), last_check: cfg.last_check, skipped: cfg.skipped_version, next_at: Some(std::time::Instant::now() + std::time::Duration::from_secs(update::delay(cfg.last_check, update::now()))), install: if std::env::args_os().any(|a| a == update_install::FAILED_FLAG) { update::Install::Failed(update_install::FAILED_LINE.into()) } else { update::Install::Idle }, ..Default::default() },
+            update: update::State { active: update::enabled(), last_check: cfg.last_check, skipped: cfg.skipped_version, seen: cfg.update_seen, next_at: Some(std::time::Instant::now() + std::time::Duration::from_secs(update::delay(cfg.last_check, update::now()))), install: if std::env::args_os().any(|a| a == update_install::FAILED_FLAG) { update::Install::Failed(update_install::FAILED_LINE.into()) } else { update::Install::Idle }, ..Default::default() },
             alerts: cfg.notifications,
             settings: cfg.settings,
             settings_open: None,
@@ -1237,6 +1252,7 @@ impl App {
         self.link_ok = None;
         self.known = Default::default();
         self.known_key = (0, 0, 0, 0, 0);
+        self.known_at = (0, 0, 0, 0, 0);
         self.avatars.clear(); // drops the textures
         self.team_icons.clear();
         self.avatar_drawn.borrow_mut().clear();
@@ -1361,7 +1377,7 @@ impl App {
 
     fn config(&self, server: &str) -> Config {
         let recents = searchq::persisted(self.keeps_drafts(), &self.recent_searches, &self.recent_owner);
-        Config { server: server.to_string(), username: self.user.clone(), stay_signed_in: self.stay, notifications: self.alerts, settings: self.settings, token_login: self.token_login, last_team: self.last_team.clone(), last_channels: self.last_channels.clone(), drafts: if self.keeps_drafts() { self.draft_store.clone() } else if self.stay { self.draft_store.without_text() } else { store::Drafts::default() }, recent_searches: recents.0, recent_owner: recents.1, last_check: self.update.last_check, skipped_version: self.update.skipped.clone(), name: self.servers.name.clone(), others: self.servers.others.clone() }
+        Config { server: server.to_string(), username: self.user.clone(), stay_signed_in: self.stay, notifications: self.alerts, settings: self.settings, token_login: self.token_login, last_team: self.last_team.clone(), last_channels: self.last_channels.clone(), drafts: if self.keeps_drafts() { self.draft_store.clone() } else if self.stay { self.draft_store.without_text() } else { store::Drafts::default() }, recent_searches: recents.0, recent_owner: recents.1, last_check: self.update.last_check, skipped_version: self.update.skipped.clone(), update_seen: self.update.seen.clone(), name: self.servers.name.clone(), others: self.servers.others.clone() }
     }
 
     /// The remembered searches belong to one server and user: for anyone else they are emptied (needs both to be known).
@@ -1891,8 +1907,8 @@ impl App {
                     self.cmd(Cmd::Complete { seq: self.comp_seq, kind: t.kind, team, channel: channel.clone(), prefix: t.prefix.clone() });
                 }
                 Some((k, at)) if k == key => {
+                    ctx.request_repaint_after(std::time::Duration::from_secs_f64((at - self.now).max(0.05)));
                     self.comp_due = Some((k, at));
-                    ctx.request_repaint_after(std::time::Duration::from_millis(50));
                 }
                 _ => {
                     self.comp_due = Some((key.clone(), self.now + 0.15));
@@ -2254,16 +2270,25 @@ impl App {
         }
     }
 
+    /// Bring `sw.found` up to date with the text, the channels, the names and the people found.
+    fn switcher_find(&self, sw: &mut Switcher) {
+        let me = self.my_id();
+        let stamps = [self.channels.stamp(), self.names.stamp(), sw.people.stamp()];
+        if sw.found.key.as_ref().is_some_and(|(q, m, s)| *q == sw.query && m == me && *s == stamps) {
+            return;
+        }
+        let labels: Vec<String> = self.channels.iter().map(|c| self.label(c)).collect();
+        let glyph = |c: &Channel| match c.kind.as_str() { "P" => Glyph::Ring, "O" => Glyph::Hash, _ => Glyph::Dot };
+        let chans = filter(&labels, &sw.query, 8).into_iter().map(|i| (labels[i].clone(), self.channels[i].id.clone(), glyph(&self.channels[i]))).collect();
+        // People you already have a direct channel with show up as channels above.
+        let has_dm = |id: &str| self.channels.iter().any(|c| c.kind == "D" && dm_other(&c.name, me) == Some(id));
+        let people = sw.people.iter().filter(|u| u.id != me && !has_dm(&u.id)).take(5).cloned().collect();
+        sw.found = Found { key: Some((sw.query.clone(), me.to_string(), stamps)), chans, people };
+    }
+
     /// Ctrl/Cmd+K: filter this team's channels and DMs by name, and search the server for people to message.
     fn switcher_ui(&mut self, ui: &mut egui::Ui) {
         let Some(mut sw) = self.switcher.take() else { return };
-        let me = self.my_id().to_string();
-        let items: Vec<(String, String, Glyph)> = self
-            .channels
-            .iter()
-            .map(|c| (self.label(c), c.id.clone(), match c.kind.as_str() { "P" => Glyph::Ring, "O" => Glyph::Hash, _ => Glyph::Dot }))
-            .collect();
-        let labels: Vec<String> = items.iter().map(|i| i.0.clone()).collect();
         let q = sw.query.trim().to_string();
         if q.len() >= 2 && q != sw.asked {
             if sw.typed.0 != q {
@@ -2278,12 +2303,13 @@ impl App {
         } else if q.len() < 2 {
             sw.typed.0.clear();
             sw.asked.clear();
-            sw.people.clear();
+            if !sw.people.is_empty() {
+                sw.people.clear(); // (only then: it moves the stamp)
+            }
         }
-        // People you already have a direct channel with show up as channels above.
-        let has_dm = |id: &str| self.channels.iter().any(|c| c.kind == "D" && dm_other(&c.name, &me) == Some(id));
-        let people: Vec<Me> = sw.people.iter().filter(|u| u.id != me && !has_dm(&u.id)).take(5).cloned().collect();
-        let mut rows: Vec<Hit> = filter(&labels, &sw.query, 8).into_iter().map(Hit::Chan).collect();
+        self.switcher_find(&mut sw);
+        let Found { chans, people, .. } = &sw.found;
+        let mut rows: Vec<Hit> = (0..chans.len()).map(Hit::Chan).collect();
         rows.extend((0..people.len()).map(Hit::Person));
         if !q.is_empty() && people.is_empty() {
             rows.push(Hit::NewDm);
@@ -2316,7 +2342,7 @@ impl App {
                         section(ui, "People");
                     }
                     let clicked = match h {
-                        Hit::Chan(i) => sidebar_row(ui, &items[*i].0, items[*i].2, n == sw.sel, false, 0, RowFlags::default()).clicked(),
+                        Hit::Chan(i) => sidebar_row(ui, &chans[*i].0, chans[*i].2, n == sw.sel, false, 0, RowFlags::default()).clicked(),
                         Hit::Person(i) => {
                             let r = sidebar_row(ui, &people[*i].username, Glyph::Dot, n == sw.sel, false, 0, RowFlags::default());
                             if r.secondary_clicked() || (r.clicked() && ui.input(|s| s.modifiers.shift)) {
@@ -2337,7 +2363,7 @@ impl App {
             });
         });
         match chosen {
-            Some(Hit::Chan(i)) => self.open_channel(items[i].1.clone()),
+            Some(Hit::Chan(i)) => self.open_channel(chans[i].1.clone()),
             Some(Hit::Person(i)) => {
                 self.names.insert(people[i].id.clone(), people[i].username.clone());
                 self.cmd(Cmd::Dm(people[i].id.clone()));
@@ -2467,7 +2493,7 @@ impl App {
     fn maybe_notify(&mut self, p: &Post, channel: Option<&Channel>, is_dm: bool, v: notify::Verdict) {
         // collapsed reply threads: a reply is only on screen if its thread is
         let hidden = self.caps.crt && !p.root_id.is_empty() && self.thread.as_ref().is_none_or(|t| t.root != p.root_id);
-        let open = !hidden && !self.chat_hidden() && self.current.as_deref() == Some(&p.channel_id);
+        let open = !hidden && self.on_screen(&p.channel_id);
         if !notify::should_show(v, self.alerts, open, self.window_focused, self.dnd_now()) || self.now - self.last_notified.get(&p.channel_id).copied().unwrap_or(-100.0) < 3.0 {
             return;
         }
@@ -2634,8 +2660,18 @@ impl App {
     /// the picture viewer and video player when they show one of its files.
     fn scrub_burn(&mut self, p: &Post) {
         *self.md.borrow_mut() = Default::default();
-        self.prepared.borrow_mut().clear();
-        self.guard.borrow_mut().clear();
+        self.prepared.borrow_mut().remove(&p.id);
+        let mut guard = self.guard.borrow_mut();
+        if !guard.is_empty() {
+            // the guard does not know whose links it holds: it goes, and the prepared messages with it, so that theirs are watched again
+            guard.clear();
+            self.prepared.borrow_mut().clear();
+        }
+        drop(guard);
+        // coloured code blocks. shortcut: egui offers no way to empty its cache of laid-out text, which forgets what is not drawn in the next
+        // frame (requested here)
+        self.ctx.memory_mut(|m| m.caches = Default::default());
+        self.ctx.request_repaint();
         for f in &p.metadata.files {
             self.files.remove(&f.id);
             self.file_last_drawn.remove(&f.id);
@@ -2738,7 +2774,7 @@ impl App {
         };
         if p.is_system() {
             // a notice, not a message: shown in the open channel, never announced or notified
-            if !p.is_join_leave() && !self.chat_hidden() && self.current.as_deref() == Some(&p.channel_id) {
+            if !p.is_join_leave() && self.on_screen(&p.channel_id) {
                 self.read_open_channel(&p.channel_id); // the server counts these as unread (join and leave notices it does not)
             }
             if self.current.as_deref() == Some(&p.channel_id) && !self.posts.iter().any(|x| x.id == p.id) {
@@ -2787,7 +2823,7 @@ impl App {
         }
         if self.current.as_deref() == Some(&p.channel_id) {
             if !mine && !threaded {
-                if !self.chat_hidden() {
+                if self.on_screen(&p.channel_id) {
                     self.read_open_channel(&p.channel_id);
                 } else if v.unread {
                     // the Admin console covers it: counted like any other channel, and read on return
@@ -2798,7 +2834,7 @@ impl App {
             }
             let hidden_in_thread = threaded || !p.root_id.is_empty() && self.posts.iter().any(|x| x.id == p.root_id);
             if !hidden_in_thread && !self.posts.iter().any(|x| x.id == p.id) {
-                if !mine && !self.chat_hidden() {
+                if !mine && self.on_screen(&p.channel_id) {
                     let who = self.names.get(&p.user_id).map_or_else(|| "Someone".to_string(), |n| clean_to(n, 40));
                     self.announce_flip = !self.announce_flip;
                     // the zero-width mark makes two identical messages in a row different text, so both are read
@@ -2844,6 +2880,12 @@ impl App {
                 }
                 continue;
             }
+            if d.dest == Dest::Brand {
+                if d.epoch == self.attach_gen && let Some(p) = paths.into_iter().next() {
+                    self.brand_picked(p);
+                }
+                continue;
+            }
             if let Dest::Bookmark(channel) = &d.dest {
                 if d.epoch == self.attach_gen && let Some(p) = paths.into_iter().next() {
                     self.bookmark_file(channel.clone(), p);
@@ -2855,7 +2897,7 @@ impl App {
             let mut room = attach::MAX_PENDING_ALL.saturating_sub(self.all_atts().map(|a| a.size).sum());
             let (list, channel) = match &d.dest {
                 _ if d.epoch != self.attach_gen => (None, String::new()),
-                Dest::Avatar | Dest::Emoji | Dest::Bookmark(_) => (None, String::new()), // handled above
+                Dest::Avatar | Dest::Emoji | Dest::Brand | Dest::Bookmark(_) => (None, String::new()), // handled above
                 Dest::Channel(c) if self.current.as_ref() == Some(c) => (Some(&mut self.attachments), c.clone()),
                 Dest::Channel(c) => (Some(self.attach_stash.entry(c.clone()).or_default()), c.clone()),
                 Dest::Thread(_, ch) if open_thread => (self.thread.as_mut().map(|t| &mut t.attachments), ch.clone()),
@@ -3619,6 +3661,37 @@ mod tests {
         assert_eq!(remembered_id("../x"), "");
     }
 
+    #[test]
+    fn the_switcher_lists_what_is_there_now() {
+        let mut app = App::new(egui::Context::default(), Default::default(), None);
+        (app.me, *app.channels) = (Some(demo::me()), demo::channels());
+        let me = app.my_id().to_string();
+        let person = |id: &str, name: &str| -> Me { serde_json::from_value(serde_json::json!({"id": id, "username": name})).unwrap() };
+        let mut sw = Switcher { query: "zeb".into(), ..Default::default() };
+        let found = |app: &App, sw: &mut Switcher| {
+            app.switcher_find(sw);
+            (sw.found.chans.iter().map(|c| c.0.clone()).collect::<Vec<_>>().join(","), sw.found.people.len())
+        };
+        assert_eq!(found(&app, &mut sw), (String::new(), 0));
+        *sw.people = vec![person("u-zeb", "zebra"), person(&me, "zeb-me")];
+        assert_eq!(found(&app, &mut sw), (String::new(), 1), "the server's answer, without me");
+        app.channels[0].display_name = "Zebras".into();
+        assert_eq!(found(&app, &mut sw).0, "Zebras", "a renamed channel");
+        let mut dm = app.channels[0].clone();
+        (dm.id, dm.kind, dm.name) = ("d-zeb".into(), "D".into(), format!("u-zeb__{me}"));
+        app.channels.push(dm);
+        assert_eq!(found(&app, &mut sw), ("Zebras".into(), 0), "a direct channel takes the person's place; its name is not known yet");
+        app.names.insert("u-zeb".into(), "zeb".into());
+        assert_eq!(found(&app, &mut sw).0, "Zebras,zeb");
+        sw.query = "zebr".into();
+        assert_eq!(found(&app, &mut sw).0, "Zebras");
+        app.channels.remove(0);
+        assert_eq!(found(&app, &mut sw).0, "");
+        // nothing changed: nothing is made again
+        sw.found.chans.push(("kept".into(), String::new(), Glyph::Dot));
+        assert_eq!(found(&app, &mut sw).0, "kept");
+    }
+
     fn burn_app() -> App {
         let mut app = App::new(egui::Context::default(), Default::default(), Some(demo::Run::for_scene("main")));
         (app.me, *app.channels) = (Some(demo::me()), demo::channels());
@@ -3695,6 +3768,42 @@ mod tests {
         app.announce = Default::default();
         app.drop_post("a".into(), String::new());
         assert!(app.announce.1.is_empty());
+    }
+
+    /// After a real frame drew it: nothing of a burned message is left in any cache, and what other messages keep stays (unless a disguised
+    /// link is watched, whose owner is not known).
+    #[test]
+    fn nothing_of_a_burned_message_is_left_in_the_caches() {
+        for disguised in [false, true] {
+            let mut app = burn_app();
+            let ctx = app.ctx.clone();
+            let link = if disguised { "[bank-sesame.com](https://evil-sesame.test)" } else { "" };
+            app.burn.burns.insert("a".into(), priority::Deadline::after_ms(60_000));
+            app.posts = vec![burn_post("a", "u-ann", &format!("**sesame** {link}\n```rust\nlet sesame = 1;\n```")), burn_post("b", "u-ann", "**other**")];
+            app.posts[1].kind = String::new();
+            let frame = |app: &mut App| {
+                let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(900.0, 700.0))), ..Default::default() };
+                let mut out = ctx.run_ui(input, |ui| {
+                    let posts = app.posts.clone();
+                    let v = view_of!(app, false, true, None);
+                    for p in &posts {
+                        post_view::markdown_body(ui, &p.id, &p.message, &v);
+                    }
+                });
+                out.textures_delta.clear();
+                format!("{:?}", out.shapes).contains("sesame")
+            };
+            assert!(frame(&mut app));
+            let coloured = |ctx: &egui::Context| ctx.memory(|m| format!("{:?}", m.caches));
+            assert_eq!((app.prepared.borrow().len(), app.guard.borrow().len()), (2, usize::from(disguised)));
+            assert_ne!(coloured(&ctx), format!("{:?}", egui::cache::CacheStorage::default()), "the code block is cached");
+            app.drop_post("a".into(), String::new());
+            assert!(app.posts.iter().all(|p| p.id == "b") && app.guard.borrow().is_empty());
+            assert!(app.prepared.borrow().iter().all(|(k, p)| k != "a" && !p.text.contains("sesame") && !p.out.contains("sesame")));
+            assert_eq!(app.prepared.borrow().contains_key("b"), !disguised);
+            assert_eq!(coloured(&ctx), format!("{:?}", egui::cache::CacheStorage::default()));
+            assert!(!frame(&mut app) && ctx.has_requested_repaint(), "the next frame comes at once and does not hold it");
+        }
     }
 
     /// Files of a burn-on-read post are view only: Save and Open are refused (nothing reaches Downloads or the open folder).

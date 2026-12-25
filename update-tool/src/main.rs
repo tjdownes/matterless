@@ -4,7 +4,7 @@
 //! Maintainer tool for the signed update manifest (spec 072 phase 2). Not part of the app.
 //!
 //!   update-tool keygen <dir>                       new key pair: <dir>/update-signing.key (private, 0600) and .pub; prints the public key
-//!   update-tool manifest <assets-dir> --version V --notes <file> --published-at YYYY-MM-DDTHH:MM:SSZ [--min-version V] [--out latest.json]
+//!   update-tool manifest <assets-dir> --version V --notes <file> --published-at YYYY-MM-DDTHH:MM:SSZ [--out latest.json]
 //!   update-tool sign <manifest> --key <file|->     writes <manifest>.sig (the key file, or its text on stdin)
 //!   update-tool verify <manifest> --pub <key|file> [--sig <file>]
 //!
@@ -46,14 +46,13 @@ fn run(args: &[String]) -> R<()> {
         }
         "manifest" => {
             let out = flag("--out").transpose()?.unwrap_or("latest.json");
-            let min = flag("--min-version").transpose()?;
-            manifest(Path::new(target()?), need("--version")?, need("--notes")?, need("--published-at")?, min, out)
+            manifest(Path::new(target()?), need("--version")?, need("--notes")?, need("--published-at")?, out)
         }
         _ => Err(USAGE.into()),
     }
 }
 
-const USAGE: &str = "usage: update-tool keygen <dir> | manifest <assets-dir> --version V --notes <file> --published-at T [--min-version V] [--out F] | sign <manifest> --key <file|-> | verify <manifest> --pub <key|file> [--sig F]";
+const USAGE: &str = "usage: update-tool keygen <dir> | manifest <assets-dir> --version V --notes <file> --published-at T [--out F] | sign <manifest> --key <file|-> | verify <manifest> --pub <key|file> [--sig F]";
 
 fn keygen(dir: &Path) -> R<()> {
     let mut seed = [0u8; 32];
@@ -132,7 +131,7 @@ fn classify(file: &str, version: &str) -> R<Option<(&'static str, &'static str, 
     Ok(Some((os, arch, kind)))
 }
 
-fn manifest(dir: &Path, version: &str, notes: &str, published_at: &str, min_version: Option<&str>, out: &str) -> R<()> {
+fn manifest(dir: &Path, version: &str, notes: &str, published_at: &str, out: &str) -> R<()> {
     update_core::parse_version(version)?;
     let mut assets = Vec::new();
     let mut files: Vec<_> = fs::read_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))?.filter_map(|e| e.ok()).collect();
@@ -147,7 +146,7 @@ fn manifest(dir: &Path, version: &str, notes: &str, published_at: &str, min_vers
     }
     let notes = fs::read_to_string(notes).map_err(|e| format!("{notes}: {e}"))?;
     let release_notes = if notes.chars().count() > NOTES_MAX { notes.chars().take(NOTES_MAX - 1).chain(['…']).collect() } else { notes };
-    let m = Manifest { schema: 1, version: version.into(), published_at: published_at.into(), min_version: min_version.map(String::from), release_notes, assets };
+    let m = Manifest { schema: 1, version: version.into(), published_at: published_at.into(), release_notes, assets };
     let json = serde_json::to_string_pretty(&m).map_err(|e| e.to_string())? + "\n";
     update_core::parse_manifest(json.as_bytes())?; // the same checks the app makes
     fs::write(out, &json).map_err(|e| format!("{out}: {e}"))?;
