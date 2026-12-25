@@ -19,13 +19,32 @@ fn real_or_scratch(_real: impl Fn() -> Option<PathBuf>, name: &str) -> Option<Pa
     Some(dir)
 }
 
-/// This test process's own folder. shortcut: left behind at the end (a static is never dropped); the system empties its temp folder.
+#[cfg(test)]
+const SCRATCH: &str = "matterless-testuser-";
+
+#[cfg(test)]
+fn is_old(t: std::time::SystemTime) -> bool {
+    t.elapsed().is_ok_and(|age| age > std::time::Duration::from_secs(24 * 3600))
+}
+
+/// This test process's own folder (owner only). shortcut: left behind at the end (a static is never dropped); a run a day later removes it.
 #[cfg(test)]
 fn scratch() -> &'static std::path::Path {
     static DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
     DIR.get_or_init(|| {
-        let d = std::env::temp_dir().join(format!("matterless-testuser-{}", std::process::id()));
+        let temp = std::env::temp_dir();
+        for e in std::fs::read_dir(&temp).into_iter().flatten().flatten().filter(|e| e.file_name().to_string_lossy().starts_with(SCRATCH)) {
+            if e.metadata().and_then(|m| m.modified()).is_ok_and(is_old) {
+                let _ = std::fs::remove_dir_all(e.path());
+            }
+        }
+        let d = temp.join(format!("{SCRATCH}{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d); // an earlier run with this process id
+        #[cfg_attr(not(unix), allow(unused_mut))]
+        let mut b = std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut b, 0o700);
+        b.create(&d).unwrap(); // not recursive: a folder someone else put there is an error
         d
     })
 }
@@ -67,16 +86,37 @@ mod tests {
     use std::path::Path;
     use std::time::{Duration, Instant, SystemTime};
 
+    /// Path, size, time of the last change.
+    type Seen = (PathBuf, u64, SystemTime);
+
     /// The app's places in the real user's folders with size and time of what is in them. Looked at only, never opened. Of Downloads only
     /// the folder itself: listing it makes macOS ask for permission.
-    fn real_files() -> Vec<(PathBuf, u64, SystemTime)> {
+    fn real_files() -> Vec<Seen> {
         let ours = [dirs::config_dir(), dirs::cache_dir(), dirs::cache_dir().map(|d| d.join("matterless/paste")), dirs::data_local_dir(), dirs::runtime_dir()];
         let ours = ours.into_iter().flatten().map(|d| if d.ends_with("paste") { d } else { d.join("matterless") });
         let login = if cfg!(target_os = "macos") { dirs::home_dir().map(|h| h.join("Library/LaunchAgents")) } else { dirs::config_dir().map(|c| c.join("autostart")) };
         let mut all: Vec<PathBuf> = ours.chain(login).flat_map(|d| std::fs::read_dir(&d).into_iter().flatten().flatten().map(|e| e.path()).chain([d]).collect::<Vec<_>>()).collect();
         all.extend(dirs::download_dir());
         all.sort();
+        look(all)
+    }
+
+    /// The app's old entries in the real temp folder (other test runs add and remove new ones all the time, and old scratch folders).
+    fn old_in_temp() -> Vec<Seen> {
+        let ours = |n: &str| n.starts_with("matterless-") && !n.starts_with(SCRATCH);
+        let all = std::fs::read_dir(std::env::temp_dir()).into_iter().flatten().flatten().filter(|e| ours(&e.file_name().to_string_lossy()));
+        look(all.map(|e| e.path()).collect()).into_iter().filter(|s| is_old(s.2)).collect()
+    }
+
+    fn look(all: Vec<PathBuf>) -> Vec<Seen> {
         all.into_iter().filter_map(|p| std::fs::symlink_metadata(&p).ok().and_then(|m| Some((p, m.len(), m.modified().ok()?)))).collect()
+    }
+
+    /// Something for a clean-up to find.
+    fn plant(p: PathBuf) -> PathBuf {
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::File::create(&p).unwrap().set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(1_577_836_800)).unwrap(); // 2020
+        p
     }
 
     fn in_scratch(p: &Path) -> bool {
@@ -89,6 +129,8 @@ mod tests {
             assert!(d.as_deref().is_some_and(in_scratch), "{d:?}");
         }
         assert!(files::downloads_dir().is_some_and(|d| in_scratch(&d)));
+        #[cfg(unix)]
+        assert_eq!(std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(scratch()).unwrap().permissions()) & 0o777, 0o700);
     }
 
     #[test]
@@ -111,6 +153,12 @@ mod tests {
             let list = r.line.contains("/teams") || r.line.contains("/preferences") || r.line.contains("/emoji");
             testhttp::answer(200, if r.line.ends_with("/users/me") { r#"{"id":"u1","username":"tj"}"# } else if list { "[]" } else { "{}" })
         });
+        // the clean-ups of the start, here once more and waited for (`App::new` leaves one to a thread)
+        let old = [plant(cache().unwrap().join("matterless/paste/old.png")), plant(downloads().unwrap().join(".matterless-1-1.part"))];
+        attach::clean_stale();
+        files::sweep_stale();
+        assert!(!old.iter().any(|p| p.exists()), "they look in the scratch folders");
+
         let ctx = egui::Context::default();
         let mut app = App::new(ctx.clone(), Default::default(), None);
         app.stay = true;
@@ -157,13 +205,15 @@ mod tests {
         eframe::App::on_exit(&mut app);
     }
 
-    /// shortcut: the real app or another program may write there meanwhile, so only a change in each of three rounds fails; something a
-    /// round does once per process is left to the two tests above.
+    /// The real app or another program may write there meanwhile, so only a change in each of three rounds fails. But a clean-up deletes once:
+    /// something old that vanished fails in any round (a running app does that only when it starts).
     #[test]
     fn a_whole_session_leaves_the_users_files_alone() {
         let quiet = (0..3).any(|_| {
-            let before = real_files();
+            let (before, temp) = (real_files(), old_in_temp());
             std::thread::spawn(session).join().unwrap(); // a thread that no demo test has used (`store::set_demo`)
+            let gone: Vec<_> = before.iter().chain(&temp).filter(|s| is_old(s.2) && std::fs::symlink_metadata(&s.0).is_err()).collect();
+            assert!(gone.is_empty(), "a test run deleted the user's own files: {gone:?}");
             real_files() == before
         });
         assert!(quiet, "a test run changed the user's own files (or something else did, three times in a row)");

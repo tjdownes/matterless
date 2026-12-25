@@ -7,7 +7,7 @@ handler. Under `cfg!(test)` each of these is a scratch folder of the test proces
 
 | Area | In a test run | Where |
 |---|---|---|
-| Home, config, cache, Downloads, runtime and swept temp folder | `matterless-testuser-<pid>` in the temp folder | `src/userdirs.rs` |
+| Home, config, cache, Downloads, runtime and swept temp folder | `matterless-testuser-<pid>` in the temp folder, owner only; the next run removes those over a day old | `src/userdirs.rs` |
 | Login item | written to the scratch folder; on Windows (registry) nothing | `autostart::set` |
 | Pasted pictures, single-instance lock and port, own word list on Linux | in the scratch folder | `attach`, `instance`, `spell` |
 | Settings file, keychain | nothing is read or saved | `Config::load`, `Config::save`, `store::storage` |
@@ -19,9 +19,11 @@ handler. Under `cfg!(test)` each of these is a scratch folder of the test proces
 | Updates | no request, download, sweep or install | `update::fetch`, `update_download::download`, `update_install::startup` and `finish` |
 | `mattermost://` | only `main` takes the event, for its own process; the system-wide handler is what the installed app's `Info.plist` says | `url_handler::install` |
 
-- `clippy.toml` refuses the calls that reach these (`dirs::…`, the keychain, a notification, a dialog, a tray icon, the clipboard) outside their one
-  guarded place, so `tools/check.sh` and CI fail on a new one. The tests in `src/userdirs.rs` check the guards, and that a whole session (sign in,
-  save, copy, paste, download, start at login, sign out) changes nothing in the real folders.
+- `clippy.toml` refuses the usual calls that reach these (`dirs::…`, the keychain, a notification, a dialog, a tray icon, the clipboard) outside their one
+  guarded place, so `tools/check.sh` and CI fail on a new one.
+  It cannot refuse everything: `std::env::temp_dir`, `env::var("HOME")` and `Command::new` have too many good uses, so a review has to look at those. The tests in `src/userdirs.rs` check the guards, and that a whole session (sign in,
+  save, copy, paste, download, start at login, sign out) changes nothing in the real folders
+  and deletes nothing old there or in the temp folder.
 - **A test that needs a path** uses `crate::userdirs` through the code it tests, or passes its own folder under `std::env::temp_dir()` with the process
   id in its name (`start_in`, `load_from`, `save_to` and `save_with` take one).
 - **A test that needs a server** uses `testhttp::serve`; one that needs the app uses `demo::app` and `demo::frame`.

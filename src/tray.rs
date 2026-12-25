@@ -120,7 +120,7 @@ fn listen(signals: Arc<Signals>, ctx: egui::Context) {
     });
 }
 
-#[allow(clippy::disallowed_methods)]
+#[allow(clippy::disallowed_methods)] // the one place, and a test run stops at its first line
 fn build(label: &str) -> Result<TrayIcon, String> {
     if cfg!(test) {
         return Err("a test run shows no icon".into());
