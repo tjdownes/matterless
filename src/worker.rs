@@ -164,10 +164,10 @@ pub(crate) fn compute(ctx: egui::Context, f: impl FnOnce() + Send + 'static) {
 
 /// The update check (spec 072) on the same pool. It needs no `Client`, so it has no session token and is not dropped at sign-out; `out`
 /// must be the app's own (ungated) channel. While one is already queued or running (started before a server switch) the answer is an error.
-pub(crate) fn check_for_updates(out: &Out, manual: bool) {
+pub(crate) fn check_for_updates(out: &Out, manual: bool, seen: String) {
     let o = out.clone();
     let run = once(&UPDATE_CHECK, Box::new(move || {
-        let result = crate::update::check();
+        let result = crate::update::check(&seen);
         if matches!(result, Ok(Some(_))) {
             crate::update_install::probe(); // the banner asks whether this copy can install it
         }
@@ -1392,7 +1392,7 @@ mod tests {
     fn an_update_check_while_one_runs_is_answered() {
         let (o, rx) = out();
         UPDATE_CHECK.store(true, Ordering::SeqCst); // one started before a server switch
-        check_for_updates(&o, true);
+        check_for_updates(&o, true, String::new());
         UPDATE_CHECK.store(false, Ordering::SeqCst);
         assert!(matches!(rx.try_recv(), Ok(Evt::Update { manual: true, result: Err(_) })));
     }

@@ -442,7 +442,7 @@ mod tests {
         use sha2::Digest;
         let sha256 = sha2::Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect();
         let url = "https://github.com/tjdownes/matterless/releases/download/v99.0.0/m".into();
-        Offer { version: "99.0.0".into(), notes: String::new(), asset: Asset { os: "x".into(), arch: "x".into(), kind: kind.into(), url, sha256, size: bytes.len() as u64 } }
+        Offer { version: "99.0.0".into(), published_at: String::new(), notes: String::new(), asset: Asset { os: "x".into(), arch: "x".into(), kind: kind.into(), url, sha256, size: bytes.len() as u64 } }
     }
 
     const NEW: &str = "#!/bin/sh\necho 99.0.0\n";

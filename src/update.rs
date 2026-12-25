@@ -12,7 +12,7 @@ use crate::update_install::Staged;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
-use update_core::{MANIFEST_MAX, Offer, SIG_MAX, redirect_ok};
+use update_core::{Client, MANIFEST_MAX, Offer, SIG_MAX, redirect_ok};
 
 const RELEASES: &str = "https://github.com/tjdownes/matterless/releases";
 /// `releases/latest/download/<asset>` is GitHub's own address for an asset of the newest published release (it redirects to that tag).
@@ -44,6 +44,8 @@ pub struct State {
     pub last_check: i64,
     /// The version the user chose to skip. Kept in the config file.
     pub skipped: String,
+    /// `published_at` of the newest manifest that made an offer: an older one is a replay. Kept in the config file.
+    pub seen: String,
     /// The one line a manual check ends with (shown in About).
     pub line: String,
     /// Where "Install update" is.
@@ -167,14 +169,20 @@ fn fetch(url: &str, max: usize) -> Result<Vec<u8>, String> {
     body.with_config().limit(max as u64).read_to_vec().map_err(|_| "the update information is too large or was cut off".into())
 }
 
-/// The whole check, for the pool: manifest, signature, then `update_core::evaluate` (which verifies before it parses). `Ok(None)`: up to date.
+/// The latest date a manifest may carry: a day ahead of this computer's clock (its clock or the signing machine's may be off).
+fn latest(now: chrono::DateTime<chrono::Utc>) -> String {
+    (now + chrono::Duration::days(1)).format("%Y-%m-%dT%H:%M:%SZ").to_string()
+}
+
+/// The whole check, for the pool: manifest, signature, then `update_core::evaluate` (which verifies before it parses). `Ok(None)`: up to
+/// date. `seen` is `State::seen`.
 /// shortcut: the two files are two requests, so a release published between them fails the signature check (closed: nothing is offered,
 /// the next check works).
-pub fn check() -> Result<Option<Offer>, String> {
+pub fn check(seen: &str) -> Result<Option<Offer>, String> {
     let manifest = fetch(MANIFEST_URL, MANIFEST_MAX)?;
     let sig = fetch(SIG_URL, SIG_MAX)?;
     let (os, arch) = system();
-    update_core::evaluate(crate::update_key::UPDATE_PUBLIC_KEY, &manifest, &sig, env!("CARGO_PKG_VERSION"), os, arch)
+    update_core::evaluate(crate::update_key::UPDATE_PUBLIC_KEY, &manifest, &sig, &Client { version: env!("CARGO_PKG_VERSION"), os, arch, seen, latest: &latest(chrono::Utc::now()) })
 }
 
 /// The one line a manual check shows when it fails.
@@ -189,7 +197,7 @@ mod tests {
     fn offer(version: &str) -> Offer {
         let (os, arch) = system();
         let a = update_core::Asset { os: os.into(), arch: arch.into(), kind: "dmg".into(), url: format!("https://github.com/tjdownes/matterless/releases/download/v{version}/matterless-{version}-arm64.dmg"), sha256: "ab".repeat(32), size: 5 };
-        Offer { version: version.into(), notes: "n".into(), asset: a }
+        Offer { version: version.into(), published_at: String::new(), notes: "n".into(), asset: a }
     }
 
     #[test]
@@ -203,6 +211,12 @@ mod tests {
     fn the_check_urls_pass_their_own_allow_list() {
         assert!(redirect_ok(MANIFEST_URL) && redirect_ok(SIG_URL));
         assert!(url::Url::parse(RELEASES).is_ok_and(|u| u.host_str() == Some("github.com") && u.path() == "/tjdownes/matterless/releases"));
+    }
+
+    #[test]
+    fn a_manifest_may_be_a_day_ahead_of_this_clock() {
+        let now = chrono::DateTime::from_timestamp(1_798_761_599, 0).unwrap();
+        assert_eq!((now.to_rfc3339().as_str(), latest(now).as_str()), ("2026-12-31T23:59:59+00:00", "2027-01-01T23:59:59Z"));
     }
 
     #[test]

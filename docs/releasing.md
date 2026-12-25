@@ -51,6 +51,8 @@ Per release: `UPDATE_SIGNING_KEY="$(cat ~/.matterless-update-key/update-signing.
 
 Publish the two files **with** the installers in one release, and never edit `latest.json` afterwards (any change breaks the signature: make a new one). The workflow attaches only to a draft and never publishes: you publish after both files are on it, because the app asks for `releases/latest/download/latest.json`. The workflow also needs exactly one dmg, msi, AppImage and deb on the draft (so the three installer workflows must be finished) and only runs from the `main` branch.
 
+**The signing date is a serial.** `make-manifest.sh` writes the current time as `published_at`, and an app that was offered something by one manifest refuses every older one (and one dated more than a day ahead of its clock). So if you withdraw a release, do not just let the previous one become the latest again: people who saw the withdrawn one would only get "older than what this copy has already seen". Publish a fixed release with a higher version, or sign the previous release's manifest again by hand (command above) and replace both files on it.
+
 **Risk to know**: the key lives in the `release` environment, whose branch policy also allows `next` and `v*`. The job itself only runs from `main`, but a workflow file edited on `next` could be dispatched from there with your one approval. Removing `next` from the environment's deployment branches closes that (Settings > Environments > release); the approval screen shows the branch, so read it before approving.
 
 ## Secrets (GitHub repository secrets, by name only)

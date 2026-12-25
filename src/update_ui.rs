@@ -32,7 +32,7 @@ impl App {
         if now >= at && !self.update.checking {
             self.update.checking = true;
             self.update.next_at = Some(now + std::time::Duration::from_secs(update::INTERVAL));
-            worker::check_for_updates(&self.events, false);
+            worker::check_for_updates(&self.events, false, self.update.seen.clone());
         } else if now < at {
             ctx.request_repaint_after(at - now);
         }
@@ -50,7 +50,7 @@ impl App {
         } else {
             self.update.checking = true;
             self.update.manual = true;
-            worker::check_for_updates(&self.events, true);
+            worker::check_for_updates(&self.events, true, self.update.seen.clone());
             "Checking…".into()
         };
     }
@@ -65,6 +65,7 @@ impl App {
             Ok(mut found) => {
                 (u.last_check, u.next_at) = (update::now(), wait(update::INTERVAL));
                 if let Some(o) = &found {
+                    u.seen.clone_from(&o.published_at);
                     if manual {
                         u.skipped.clear(); // asking for it by hand shows it again
                         u.dismissed = false;
@@ -112,12 +113,12 @@ impl App {
         };
     }
 
-    /// `last_check` and the skipped version go to the config file: through the app's own state when signed in, and as a change of the
-    /// file's two fields when signed out (the app's state then has no server, which must not replace the saved one).
+    /// `last_check`, the skipped version and `seen` go to the config file: through the app's own state when signed in, and as a change of the
+    /// file's three fields when signed out (the app's state then has no server, which must not replace the saved one).
     fn save_update_prefs(&mut self) {
         let saved = if self.server.is_empty() {
             let mut c = Config::load();
-            (c.last_check, c.skipped_version) = (self.update.last_check, self.update.skipped.clone());
+            (c.last_check, c.skipped_version, c.update_seen) = (self.update.last_check, self.update.skipped.clone(), self.update.seen.clone());
             c.save()
         } else {
             self.config(&self.server).save()
@@ -265,7 +266,7 @@ mod tests {
     fn offer(v: &str) -> Offer {
         let (os, arch) = update::system();
         let asset = update_core::Asset { os: os.into(), arch: arch.into(), kind: "dmg".into(), url: format!("https://github.com/tjdownes/matterless/releases/download/v{v}/m.dmg"), sha256: "ab".repeat(32), size: 3 };
-        Offer { version: v.into(), notes: "Fixes".into(), asset }
+        Offer { version: v.into(), published_at: format!("2026-12-21T10:00:00Z {v}"), notes: "Fixes".into(), asset }
     }
 
     fn app() -> App {
@@ -289,6 +290,7 @@ mod tests {
         assert!(a.update.found.is_some() && a.update.skipped.is_empty());
         a.on_update(false, Ok(None)); // up to date now (installed by hand)
         assert!(a.update.found.is_none());
+        assert_eq!(a.config("s").update_seen, offer("0.9.1").published_at, "kept, also of a skipped version, for the replay check");
     }
 
     #[test]

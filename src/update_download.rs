@@ -159,7 +159,7 @@ mod tests {
 
     fn offer() -> Offer {
         let url = "https://github.com/tjdownes/matterless/releases/download/v0.9.0/m.dmg".into();
-        Offer { version: "0.9.0".into(), notes: String::new(), asset: Asset { os: "macos".into(), arch: "aarch64".into(), kind: "dmg".into(), url, sha256: ABC.into(), size: 3 } }
+        Offer { version: "0.9.0".into(), published_at: String::new(), notes: String::new(), asset: Asset { os: "macos".into(), arch: "aarch64".into(), kind: "dmg".into(), url, sha256: ABC.into(), size: 3 } }
     }
 
     struct Scratch(PathBuf);
