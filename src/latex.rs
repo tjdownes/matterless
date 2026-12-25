@@ -135,6 +135,9 @@ pub fn tick(ctx: &egui::Context, hidden: bool) {
             *slot = Slot::Failed;
         }
     }
+    if !settings::show_latex() {
+        s.waiting.clear(); // switched off: nothing more is started
+    }
     start(s, ctx, &all);
     if s.drawing.is_some() {
         ctx.request_repaint_after(MAX_TIME);
@@ -155,8 +158,8 @@ pub fn is_plain(ctx: &egui::Context, text: &str) -> bool {
 fn picture(ui: &egui::Ui, source: &str, display: bool) -> Option<(TextureHandle, Vec2)> {
     #[cfg(test)]
     CALLS.set(CALLS.get() + 1);
-    if source.len() > MAX_SOURCE || source.trim().is_empty() {
-        return None;
+    if !settings::show_latex() || source.len() > MAX_SOURCE || source.trim().is_empty() {
+        return None; // (the callers ask the switch too; this holds whatever draws a message later)
     }
     let (ctx, ppp) = (ui.ctx(), ui.ctx().pixels_per_point());
     let em = (egui::TextStyle::Body.resolve(ui.style()).size * SCALE * ppp).round() as u32;
