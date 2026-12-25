@@ -31,7 +31,8 @@ impl Helper {
 
     fn send(&mut self, source: &str) {
         let r = Request { source: source.into(), display: true, em: 34, color: [255; 4] };
-        helper_proto::write(self.0.stdin.as_mut().unwrap(), &[&ID[..], &r.encode()].concat()).unwrap();
+        // (a helper that refuses a request by its length may be gone before all of it is written: the read then says so)
+        let _ = helper_proto::write(self.0.stdin.as_mut().unwrap(), &[&ID[..], &r.encode()].concat());
     }
 
     fn ask(&mut self, source: &str) -> io::Result<Vec<u8>> {
