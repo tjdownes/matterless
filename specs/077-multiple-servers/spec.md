@@ -40,7 +40,9 @@ Failures: a busy server (429) is left alone for as long as it asks; a channel wh
 
 A click is kept in one slot that outlives the switch: the app switches (or says why not) and opens the message as a `mattermost://` link, which waits for the sign-in and channel list and changes team if needed.
 
-Not done (beads): a summary of what arrived while a server was unreachable, opening a `mattermost://` link that belongs to another listed server.
+A server that was unreachable gives one summary after the reconnect (`Live::sum_up`): the rise of the mention count, muted channels left out.
+
+Not done (beads): opening a `mattermost://` link that belongs to another listed server.
 
 ## Tests
 `src/servers.rs`: the config moves (park, switch, adopt, remove), a single-server file loads unchanged, the backup has no drafts; a switch leaves no posts, drafts, pictures, names, undo history or pending link behind, a late event from the old worker's channel is not seen, drafts come back on return; refused switches; the app badge; which notifications show; a click's switch and message.
