@@ -1735,7 +1735,7 @@ pub enum WsEvent {
     /// I read channels, here or on another device (`multiple_channels_viewed`).
     Viewed,
     /// A connection was made: its socket, so that it can be closed from outside.
-    Socket(TcpStream),
+    Socket(Arc<TcpStream>),
     /// The connection's thread is awake: at least every `WS_TICK`.
     Tick,
     /// A draft was written (`false`) or deleted (`true`) on another device.
@@ -1979,8 +1979,8 @@ fn ws_config() -> tungstenite::protocol::WebSocketConfig {
 }
 
 /// Connect with timeouts at every stage (TCP connect to each resolved address, TLS and HTTP upgrade, then reads), through `proxy`
-/// when there is one (`wsproxy`). Also returns a handle on the socket, to change the read timeout.
-pub(crate) fn ws_connect(url: &str, proxy: Option<&ureq::Proxy>) -> R<(Ws, TcpStream)> {
+/// when there is one (`wsproxy`). Also returns the socket, to change the read timeout.
+pub(crate) fn ws_connect(url: &str, proxy: Option<&ureq::Proxy>) -> R<(Ws, Arc<TcpStream>)> {
     let u = url::Url::parse(url)?;
     let host = u.host_str().ok_or("no host")?;
     let port = u.port_or_known_default().ok_or("no port")?;
@@ -2009,7 +2009,7 @@ pub(crate) type Ws = tungstenite::WebSocket<MaybeTlsStream<Box<dyn crate::wsprox
 
 fn ws_once(c: &Client, url: &str, stop: &AtomicBool, later: bool, link: &mut Link, on: &mut impl FnMut(WsEvent)) -> R<()> {
     let (mut ws, socket) = ws_connect(url, crate::wsproxy::for_url(url, c.agent.config().proxy()))?;
-    on(WsEvent::Socket(socket.try_clone()?));
+    on(WsEvent::Socket(socket.clone()));
     if stop.load(Ordering::Relaxed) {
         return Ok(()); // signed out while connecting
     }
@@ -2025,6 +2025,7 @@ fn ws_once(c: &Client, url: &str, stop: &AtomicBool, later: bool, link: &mut Lin
             seq += 1;
             ws.send(Message::text(activity_message(seq, active)))?;
         }
+        on(WsEvent::Tick); // before the read: what the last frame changed is acted on now, not after the next one
         let frame = ws.read();
         if stop.load(Ordering::Relaxed) {
             break; // signed out while blocked in the read: emit nothing for a dead session
@@ -2033,7 +2034,6 @@ fn ws_once(c: &Client, url: &str, stop: &AtomicBool, later: bool, link: &mut Lin
             link.owed_refetch = false;
             on(WsEvent::Reconnected);
         }
-        on(WsEvent::Tick);
         match frame {
             Ok(Message::Text(t)) => {
                 heard = std::time::Instant::now();
@@ -2722,6 +2722,31 @@ mod tests {
             }
         });
         url
+    }
+
+    #[test]
+    fn a_quiet_connection_ticks_after_connecting_and_then_every_few_seconds() {
+        use super::WsEvent;
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", l.local_addr().unwrap());
+        std::thread::spawn(move || {
+            let mut ws = tungstenite::accept(l.accept().unwrap().0).unwrap();
+            ws.send(super::Message::text(r#"{"event":"hello","data":{}}"#)).unwrap();
+            while ws.read().is_ok() {} // says nothing more
+        });
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (mut connected, mut ticks) = (None, Vec::new());
+        super::ws_loop(super::Client::from_token(&url, "t").unwrap(), stop.clone(), |e| match e {
+            WsEvent::Connected => connected = Some(std::time::Instant::now()),
+            WsEvent::Tick => {
+                ticks.extend(connected.map(|t| t.elapsed()));
+                stop.store(ticks.len() == 3, std::sync::atomic::Ordering::Relaxed);
+            }
+            _ => {}
+        });
+        assert!(ticks[0] < std::time::Duration::from_secs(1), "{ticks:?}");
+        // each read ends after WS_TICK, not after the 30 s of the handshake (as it did on Windows)
+        assert!(ticks[2] < std::time::Duration::from_secs(15), "{ticks:?}");
     }
 
     #[test]

@@ -44,7 +44,7 @@ const TITLE_NAME_MAX: usize = 64;
 #[derive(Default)]
 pub struct Link {
     stop: Arc<AtomicBool>,
-    socket: Arc<Mutex<Option<TcpStream>>>,
+    socket: Arc<Mutex<Option<Arc<TcpStream>>>>,
 }
 
 impl Drop for Link {
@@ -54,8 +54,8 @@ impl Drop for Link {
     }
 }
 
-/// Close the connection. Also needed when it ended by itself: the copy of the socket kept here would hold it open.
-fn hang_up(socket: &Mutex<Option<TcpStream>>) {
+/// Close the connection. Also needed when it ended by itself: the socket kept here would stay open.
+fn hang_up(socket: &Mutex<Option<Arc<TcpStream>>>) {
     if let Some(s) = socket.lock().unwrap_or_else(PoisonError::into_inner).take() {
         let _ = s.shutdown(Shutdown::Both);
     }
@@ -137,7 +137,7 @@ struct Live {
     server: String,
     client: Client,
     out: worker::Out,
-    socket: Arc<Mutex<Option<TcpStream>>>,
+    socket: Arc<Mutex<Option<Arc<TcpStream>>>>,
     /// The live connection works (until then only `Retry` asks for the totals).
     up: bool,
     /// My user id there; until it is known no message can be judged.
@@ -165,7 +165,7 @@ struct Live {
 }
 
 impl Live {
-    fn new(server: String, client: Client, out: worker::Out, socket: Arc<Mutex<Option<TcpStream>>>, level: Arc<AtomicU8>) -> Live {
+    fn new(server: String, client: Client, out: worker::Out, socket: Arc<Mutex<Option<Arc<TcpStream>>>>, level: Arc<AtomicU8>) -> Live {
         Live { server, client, out, socket, up: false, me: None, me_stale: true, prefs: Prefs::default(), dnd: None, status_after: None, crt: false, props: HashMap::new(), total: (false, 0), dirty: true, counted: None, props_after: None, unreadable: HashMap::new(), denied: None, level }
     }
 
