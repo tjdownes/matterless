@@ -6,7 +6,7 @@ use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex, PoisonError, atomic::{AtomicBool, Ordering}};
 use std::net::TcpStream;
-use std::{collections::HashMap, error::Error, io, time::Duration};
+use std::{collections::HashMap, error::Error, io, time::{Duration, Instant}};
 use tungstenite::{Message, stream::MaybeTlsStream};
 
 pub(crate) type R<T> = Result<T, Box<dyn Error>>;
@@ -472,6 +472,8 @@ pub struct Client {
     conn: Arc<Mutex<String>>,
     /// Mattermost answered some request with 401 since this was last cleared: my session may be over (`worker::live_events` finds out).
     pub refused: Arc<AtomicBool>,
+    /// The posts `send` was answered with, so that `arrived` never takes one message for another with the same text.
+    sent: Arc<Mutex<std::collections::HashSet<String>>>,
 }
 
 /// Turn what the user typed into a base URL (`https://host[:port][/path]`), or say why it is unusable.
@@ -570,6 +572,28 @@ pub fn may_have_happened(e: &(dyn Error + 'static)) -> bool {
     e.is::<ureq::Error>() || ["500", "502", "503", "504"].iter().any(|s| e.to_string().starts_with(s))
 }
 
+/// How long `Client::send` goes on after a lost answer (the server knows a pending id for 30 s, and the ordered worker waits), and how long one
+/// try and each request of a look may take.
+const SEND_WINDOW: Duration = Duration::from_secs(28);
+const SEND_TRY: Duration = Duration::from_secs(15);
+const SEND_LOOK_SECS: u64 = 5;
+/// A message first tried this long ago (ms) is a retry, or waited behind another request: `Client::send` looks for it first.
+const SEND_LATE_MS: i64 = 5000;
+
+/// The request may have been carried out although no answer says so. `lost`: an earlier one was, so also "I am still at it" (a 500) and
+/// not reaching the server leave it open.
+fn answer_lost(e: &(dyn Error + 'static), lost: bool) -> bool {
+    use std::io::ErrorKind::{ConnectionRefused, HostUnreachable, NetworkUnreachable};
+    use ureq::{Error as E, Timeout};
+    match e.downcast_ref::<E>() {
+        Some(E::StatusCode(s)) => lost && *s >= 500,
+        Some(E::HostNotFound | E::ConnectionFailed | E::Tls(_) | E::Rustls(_) | E::Timeout(Timeout::Resolve | Timeout::Connect)) => lost,
+        Some(E::Io(io)) if matches!(io.kind(), ConnectionRefused | HostUnreachable | NetworkUnreachable) => lost,
+        Some(_) => true,
+        None => e.to_string().get(..3).is_some_and(|s| matches!(s, "502" | "503" | "504") || lost && s == "500"),
+    }
+}
+
 /// Longest wait a server's `Retry-After` can ask of us.
 const RETRY_AFTER_MAX: u64 = 60;
 
@@ -658,7 +682,7 @@ impl Client {
     pub fn from_token(url: &str, token: &str) -> R<Self> {
         let base = normalize(url)?;
         let refused = Arc::<AtomicBool>::default();
-        Ok(Self { agent: agent(&base, refused.clone()), base, token: token.to_string(), kept: Default::default(), crt: Default::default(), conn: Default::default(), refused })
+        Ok(Self { agent: agent(&base, refused.clone()), base, token: token.to_string(), kept: Default::default(), crt: Default::default(), conn: Default::default(), refused, sent: Default::default() })
     }
 
     pub fn logout(&self) -> R<()> {
@@ -688,7 +712,7 @@ impl Client {
             return Err(crate::clean_to(&format!("{}: {} ({})", resp.status(), v["message"].as_str().unwrap_or("login failed"), v["id"].as_str().unwrap_or("?")), ERR_MAX).into());
         }
         let token = resp.headers().get("Token").ok_or("no token in login response")?.to_str()?.to_string();
-        Ok(Self { base, token, agent, kept: Default::default(), crt: Default::default(), conn: Default::default(), refused })
+        Ok(Self { base, token, agent, kept: Default::default(), crt: Default::default(), conn: Default::default(), refused, sent: Default::default() })
     }
 
     /// What a signed-out client may read of the server's settings (the sign-in services it offers).
@@ -1142,10 +1166,63 @@ impl Client {
     }
 
     /// `root` is the thread's root post id, or "" for a new top-level post. `file_ids` are files already uploaded to this channel.
+    /// `pending_id` is `{my id}:{when it was first tried, ms}:{n}`. When an answer is lost, the message may have arrived: the channel is asked
+    /// first, and only then is it sent again, under the same id, for which the server makes one post in 30 s (`deduplicateCreatePost`). A
+    /// later retry by the user starts with the question too. Without an answer to it nothing is sent.
+    /// shortcut: servers in a cluster do not share the ids they remember, so one that is still working on the first try when another gets the
+    /// second makes two posts; only the server could prevent that.
     pub fn send(&self, channel: &str, root: &str, message: &str, file_ids: &[String], opts: &crate::priority::SendOpts, pending_id: &str) -> R<Post> {
         let mut body = json!({"channel_id": channel, "root_id": root, "message": message, "file_ids": file_ids, "pending_post_id": pending_id});
         opts.add_to(&mut body);
-        Ok(serde_json::from_value(self.call("POST", "/posts", Some(body))?)?)
+        let tried = pending_id.split(':').nth(1).and_then(|ms| ms.parse::<i64>().ok());
+        let mut look = tried.is_some_and(|t| chrono::Utc::now().timestamp_millis() - t > SEND_LATE_MS);
+        let end = Instant::now() + SEND_WINDOW;
+        let left = || end.saturating_duration_since(Instant::now());
+        let (mut wait, mut lost) = (Duration::from_secs(1), false);
+        loop {
+            let there = if let (true, Some(t)) = (look, tried) { self.arrived(&body, t) } else { Ok(None) };
+            let e = match there.and_then(|p| p.map_or_else(|| self.send_once(&body, left().min(SEND_TRY)), Ok)) {
+                Ok(p) => {
+                    self.sent.lock().unwrap_or_else(PoisonError::into_inner).insert(p.id.clone());
+                    return Ok(p);
+                }
+                Err(e) => e,
+            };
+            lost |= answer_lost(e.as_ref(), lost);
+            if tried.is_none() || !answer_lost(e.as_ref(), lost) || left() <= wait {
+                return Err(e);
+            }
+            std::thread::sleep(wait);
+            (wait, look) = (wait * 2, true);
+        }
+    }
+
+    fn send_once(&self, body: &Value, limit: Duration) -> R<Post> {
+        let r = self.agent.post(format!("{}/api/v4/posts", self.base)).config().http_status_as_error(false).timeout_global(Some(limit)).build().header("Authorization", format!("Bearer {}", self.token)).send_json(body)?;
+        Ok(Self::explain(r)?.body_mut().read_json()?)
+    }
+
+    /// The post an earlier try of this message (first made at `tried`, by this computer's clock) left on the server. The server does not keep
+    /// pending ids, so it is one of mine from then on with the same text, files and thread that no other send was answered with.
+    /// shortcut: not found when a plugin changed the text, or among more than 1000 posts changed since (the server's limit).
+    fn arrived(&self, body: &Value, tried: i64) -> R<Option<Post>> {
+        let ping = self.fetch(format!("{}/api/v4/system/ping", self.base), SEND_LOOK_SECS)?;
+        // `tried` by the server's clock, which stamps the posts
+        let now = ping.headers().get("date").and_then(|d| d.to_str().ok()).and_then(crate::priority::parse_http_date);
+        let since = now.map_or(tried, |n| n - (chrono::Utc::now().timestamp_millis() - tried)).max(1);
+        let channel = safe_id(body["channel_id"].as_str().unwrap_or_default())?;
+        let mut v: Value = self.fetch(format!("{}/api/v4/channels/{channel}/posts?since={}", self.base, since - 1), SEND_LOOK_SECS)?.body_mut().read_json()?;
+        let me = body["pending_post_id"].as_str().and_then(|p| p.split(':').next()).unwrap_or_default();
+        let sent = self.sent.lock().unwrap_or_else(PoisonError::into_inner);
+        let files = |p: &Value| p["file_ids"].as_array().cloned().unwrap_or_default();
+        let text = |p: &Value| p["message"].as_str().unwrap_or_default().trim().to_string();
+        let same = |p: &&mut Value| {
+            p["user_id"] == me && p["create_at"].as_i64().is_some_and(|at| at >= since) && p["original_id"].as_str().unwrap_or_default().is_empty()
+                && p["root_id"].as_str().unwrap_or_default() == body["root_id"] && text(p) == text(body) && files(p) == files(body)
+                && !p["id"].as_str().is_some_and(|id| sent.contains(id))
+        };
+        let found = v["posts"].as_object_mut().into_iter().flat_map(|m| m.values_mut()).find(same).map(Value::take);
+        Ok(found.map(serde_json::from_value).transpose()?)
     }
 
     /// What the server offers: message priority, acknowledgements, persistent notifications and burn-on-read (all off when unreadable).
@@ -2815,6 +2892,97 @@ pub(crate) mod tests {
     pub(crate) fn reply(status: &str, clock: i64, body: &str) -> String {
         let date = chrono::DateTime::from_timestamp_millis(clock).unwrap().format("%a, %d %b %Y %H:%M:%S GMT");
         format!("HTTP/1.1 {status}\r\nDate: {date}\r\nX-Version-Id: 12\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len())
+    }
+
+    /// What a posting test server was asked and holds. Its clock runs an hour ahead of this computer's.
+    #[derive(Default)]
+    struct Posting {
+        /// The pending id of every `POST /posts`.
+        tries: Vec<String>,
+        posts: Vec<serde_json::Value>,
+    }
+    const AHEAD: i64 = 3_600_000;
+
+    /// `lose`: what becomes of the first try's message, whose answer never comes: Some(true): it is posted.
+    fn posting(posts: Vec<serde_json::Value>, lose: Option<bool>) -> (super::Client, std::sync::Arc<std::sync::Mutex<Posting>>) {
+        let state = std::sync::Arc::new(std::sync::Mutex::new(Posting { posts, ..Default::default() }));
+        let held = state.clone();
+        let base = scripted(move |what, body| {
+            let (now, mut s) = (chrono::Utc::now().timestamp_millis() + AHEAD, held.lock().unwrap());
+            if what == "POST /api/v4/posts" {
+                let mut post: serde_json::Value = serde_json::from_str(body).unwrap();
+                s.tries.push(post["pending_post_id"].as_str().unwrap().into());
+                let first = s.tries.len() == 1;
+                (post["id"], post["user_id"], post["create_at"]) = (format!("new{}", s.posts.len()).into(), "me".into(), now.into());
+                if !first || lose != Some(false) {
+                    s.posts.push(post.clone());
+                }
+                return (!first || lose.is_none()).then(|| reply("201 Created", now, &post.to_string()));
+            }
+            let Some(since) = what.strip_prefix("GET /api/v4/channels/c1/posts?since=") else { return Some(reply("200 OK", now, "{}")) };
+            let since: i64 = since.parse().unwrap();
+            // (not stored by the server: `pending_post_id`)
+            let found: serde_json::Map<_, _> = s.posts.iter().filter(|p| p["create_at"].as_i64().unwrap() > since).map(|p| (p["id"].as_str().unwrap().into(), { let mut p = p.clone(); p["pending_post_id"] = "".into(); p })).collect();
+            Some(reply("200 OK", now, &serde_json::json!({"order": [], "posts": found}).to_string()))
+        });
+        (super::Client::from_token(&base, "t").unwrap(), state)
+    }
+
+    fn say(c: &super::Client, text: &str, ago_ms: i64) -> super::R<super::Post> {
+        c.send("c1", "", text, &[], &Default::default(), &format!("me:{}:1", chrono::Utc::now().timestamp_millis() - ago_ms))
+    }
+
+    fn held(id: &str, text: &str, ago_ms: i64) -> serde_json::Value {
+        serde_json::json!({"id": id, "user_id": "me", "channel_id": "c1", "root_id": "", "message": text, "create_at": chrono::Utc::now().timestamp_millis() + AHEAD - ago_ms})
+    }
+
+    #[test]
+    fn a_message_whose_answer_was_lost_is_posted_once() {
+        for arrived in [true, false] {
+            let (c, server) = posting(vec![held("old", "hi", 20_000)], Some(arrived));
+            let p = say(&c, "hi", 0).unwrap();
+            let s = server.lock().unwrap();
+            assert_eq!((s.posts.len(), p.id.as_str()), (2, "new1"), "arrived: {arrived}");
+            assert_eq!(s.tries.len(), if arrived { 1 } else { 2 });
+            assert!(s.tries.iter().all(|t| *t == s.tries[0]), "always under the same id");
+        }
+    }
+
+    #[test]
+    fn a_late_retry_is_not_posted_again_when_the_first_try_arrived() {
+        // the first try is a minute old: the server has forgotten its pending id
+        let (c, server) = posting(vec![held("before", "hi", 90_000), held("mine", "hi", 59_000)], None);
+        assert_eq!(say(&c, "hi", 60_000).unwrap().id, "mine");
+        assert!(server.lock().unwrap().tries.is_empty());
+        // now that one is known: the same words again are another message
+        assert_eq!(say(&c, "hi", 60_000).unwrap().id, "new2");
+        assert_eq!(say(&c, "something else", 60_000).unwrap().id, "new3");
+        // it cannot be asked: nothing is sent
+        let sent = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let seen = sent.clone();
+        let base = scripted(move |what, _| {
+            seen.fetch_or(what.starts_with("POST"), super::Ordering::Relaxed);
+            Some(reply("500 Internal Server Error", 0, "{}"))
+        });
+        assert!(say(&super::Client::from_token(&base, "t").unwrap(), "hi", 60_000).is_err() && !sent.load(super::Ordering::Relaxed));
+    }
+
+    #[test]
+    fn a_refused_message_or_an_unreachable_server_fails_at_once() {
+        let started = std::time::Instant::now();
+        for status in ["403 Forbidden", "500 Internal Server Error"] {
+            let base = scripted(move |_, _| Some(reply(status, 0, "{}")));
+            assert!(say(&super::Client::from_token(&base, "t").unwrap(), "hi", 0).unwrap_err().to_string().starts_with(&status[..3]));
+        }
+        assert!(say(&super::Client::from_token("http://127.0.0.1:1", "t").unwrap(), "hi", 0).is_err());
+        assert!(started.elapsed() < std::time::Duration::from_secs(1), "no waiting");
+        // but once an answer was lost, "I am still at it" and no connection settle nothing
+        for (said, first, later) in [("500 Internal Server Error: x", false, true), ("502 Bad Gateway: x", true, true), ("403 Forbidden: x", false, false)] {
+            let e: Box<dyn std::error::Error> = said.into();
+            assert_eq!([false, true].map(|lost| super::answer_lost(e.as_ref(), lost)), [first, later], "{said}");
+        }
+        assert_eq!([false, true].map(|lost| super::answer_lost(&ureq::Error::HostNotFound, lost)), [false, true]);
+        assert!(super::answer_lost(&ureq::Error::Timeout(ureq::Timeout::Global), false));
     }
 
     #[test]

@@ -559,8 +559,8 @@ pub(crate) fn live_events(c: Client, out: &Out, stop: Arc<AtomicBool>, [hinted, 
 }
 
 /// Which commands run where. Inline on the one worker thread (so they happen in the order the user gave them, and a later page load
-/// never overtakes the read mark or the send before it): `Send`, `EditPost`, `React`, `DeletePost`, `Deleted`, `Posts`, `Older`, `Thread`, `Read`,
-/// `SetUnread` (after `Read`), `SetUnreadLast`, `ConvShow`, `Channels`, `Users`, `Resolve`, `Locate`, `Dm`, `SetStatus`, `Join`, `Create`, `Leave`, `Archive`. Everything else is independent of
+/// never overtakes the read mark or the send before it): `Send`, `EditPost`, `React`, `DeletePost`, `Deleted`, `Posts`, `Thread`, `Read`,
+/// `SetUnread` (after `Read`), `SetUnreadLast`, `ConvShow`, `Channels`, `Resolve`, `Locate`, `Dm`, `SetStatus`, `Join`, `Create`, `Leave`, `Archive`. Everything else is independent of
 /// those and goes through `bg` (one-line arms), with its own result event, so a slow server never holds up a send; `Upload` has its own
 /// thread, as does `SaveFile` (a big file would hold one of the pool's few threads; at most 3 uploads run at once, see `attach::Slot`). The
 /// sign-ins never get here: `worker` hands them to `begin`.
@@ -1312,17 +1312,20 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
                 out.send(Evt::Uploaded { uid, attempt, result });
             });
         }
-        Cmd::Older { channel, before } => match c.posts_before(&channel, &before) {
-            Ok(p) => out.send(Evt::Older(channel, before, p)),
-            Err(e) => out.send(Evt::OlderFailed(channel, before, e.to_string())),
-        },
+        // in the pool: the window takes only the answer it still waits for, so nothing depends on the order
+        Cmd::Older { channel, before } => {
+            bg(c, out, fail!(channel, before; |e| Evt::OlderFailed(channel, before, e)), move |c, out| match c.posts_before(&channel, &before) {
+                Ok(p) => out.send(Evt::Older(channel, before, p)),
+                Err(e) => out.send(Evt::OlderFailed(channel, before, e.to_string())),
+            });
+        }
         Cmd::Thread(root, cap) => match c.thread(&root, cap) {
             Ok(f) => out.send(Evt::ThreadPosts(root, cap, f)),
             Err(e) => out.send(Evt::ThreadFailed(root, e.to_string())),
         },
         Cmd::Users(ids) => {
             // one request for many ids; ids the server does not return (deleted users) become "(unknown)" so they are not asked again
-            match c.users_by_ids(&ids) {
+            bg(c, out, fail!(ids; |_e| Evt::NamesFailed(ids)), move |c, out| match c.users_by_ids(&ids) {
                 Ok(found) => {
                     let names = ids.into_iter().map(|id| {
                         let n = found.iter().find(|u| u.id == id).map_or_else(|| "(unknown)".to_string(), |u| u.username.clone());
@@ -1335,7 +1338,7 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
                 // A 4xx (e.g. one malformed id) fails the same way forever: give up on these ids. Anything else may be a blip: retry later.
                 Err(e) if is_client_error(e.as_ref()) => out.send(Evt::Names(ids.into_iter().map(|id| (id, "(unknown)".to_string())).collect())),
                 Err(_) => out.send(Evt::NamesFailed(ids)),
-            }
+            });
         }
         Cmd::Login { .. } | Cmd::LoginToken { .. } | Cmd::SsoOptions { .. } | Cmd::LoginSso { .. } | Cmd::Resume { .. } | Cmd::Logout | Cmd::Abandon => unreachable!(),
     }
@@ -1439,6 +1442,52 @@ mod tests {
             }
             assert_eq!(seen.iter().filter(|a| *a == LOGOUT).count(), usize::from(revoked), "resumed: {resumed}, {seen:?}");
         }
+    }
+
+    /// A worker signed in to `base`.
+    fn on(base: &str) -> (Sender<Cmd>, Receiver<Evt>) {
+        let (cmds, rx) = start();
+        cmds.send(Cmd::Resume { url: base.into(), token: "t".into(), pat: false, attempt: ATTEMPT }).unwrap();
+        until(&rx, "session", |e| matches!(e, Evt::Session { .. }));
+        (cmds, rx)
+    }
+
+    fn say(n: u64) -> Cmd {
+        let pending_id = format!("me:{}:{n}", chrono::Utc::now().timestamp_millis());
+        Cmd::Send { channel: "c1".into(), root: String::new(), msg: n.to_string(), files: vec![], opts: Default::default(), pending_id, send_id: n }
+    }
+
+    /// `account`, and posts come back as they were sent.
+    fn echo(what: &str, body: &str) -> Option<String> {
+        if what != "POST /api/v4/posts" {
+            return account(what);
+        }
+        let mut post: serde_json::Value = serde_json::from_str(body).unwrap();
+        (post["id"], post["user_id"]) = (post["message"].clone(), "me".into());
+        Some(reply("201 Created", 0, &post.to_string()))
+    }
+
+    #[test]
+    fn a_hung_page_of_older_messages_or_names_holds_up_no_message() {
+        let ((go, wait), (tx, asked)) = (channel::<()>(), channel());
+        let wait = Mutex::new(wait);
+        let base = scripted(move |what, body| {
+            if what.contains("before=") || what.ends_with("/users/ids") {
+                tx.send(()).unwrap();
+                let _ = wait.lock().unwrap().recv();
+            }
+            echo(what, body)
+        });
+        let (cmds, rx) = on(&base);
+        cmds.send(Cmd::Older { channel: "c1".into(), before: "p1".into() }).unwrap();
+        cmds.send(Cmd::Users(vec!["u1".into()])).unwrap();
+        (0..2).for_each(|_| asked.recv_timeout(Duration::from_secs(10)).unwrap());
+        (1..=3).for_each(|n| cmds.send(say(n)).unwrap());
+        let sent: Vec<u64> = until(&rx, "messages", |e| matches!(e, Evt::Posted(_, 3))).iter().filter_map(|e| if let Evt::Posted(_, n) = e { Some(*n) } else { None }).collect();
+        assert_eq!(sent, [1, 2, 3], "and they stay in order");
+        drop(go);
+        let mut left = 2;
+        until(&rx, "page and names", |e| { left -= usize::from(matches!(e, Evt::Older(..) | Evt::OlderFailed(..) | Evt::Names(_) | Evt::NamesFailed(_))); left == 0 });
     }
 
     #[test]
