@@ -703,6 +703,8 @@ struct App {
     edit_backup: HashMap<String, String>,
     /// Unsaved editor text kept when the channel or team is switched, by post id, offered again when that message is edited.
     edit_stash: HashMap<String, String>,
+    /// The `edit_at` of a message when its edit began, to tell on return that somebody changed it meanwhile.
+    edit_seen: HashMap<String, i64>,
     /// Ids deleted in this channel since it was opened: a refetch that started before the delete must not bring them back.
     deleted: std::collections::HashSet<String>,
     /// Every delete in the open channel up to this server time is known: the newest post of its first page, or heard live since.
@@ -1126,6 +1128,7 @@ impl App {
             burn: Default::default(),
             edit_backup: HashMap::new(),
             edit_stash: HashMap::new(),
+            edit_seen: HashMap::new(),
             deleted: Default::default(),
             deletes_known: 0,
             drops: 0,
@@ -1328,6 +1331,7 @@ impl App {
         self.anchor.reset();
         self.edit_backup.clear();
         self.edit_stash.clear();
+        self.edit_seen.clear();
         self.deleted.clear();
         self.want_avatars.borrow_mut().clear();
         *self.md.borrow_mut() = Default::default(); // the previous user's message text must not linger in memory
@@ -1504,6 +1508,8 @@ impl App {
             Some(text) => Some(notify::preview(text, 80)),
             None => post.map(|p| if burn { String::from("Burn-on-read message") } else { notify::preview(p.preview_text(), 80) }),
         };
+        // the server deletes a thread with its first message
+        let replies = post.filter(|p| save.is_none() && p.root_id.is_empty()).map_or(0, |p| p.reply_count);
         let title = match (&save, burn) {
             (Some(_), _) => "Change someone else's message?",
             (None, true) => "Delete for everyone?",
@@ -1526,6 +1532,9 @@ impl App {
                     (None, true) => "It is removed for every reader, whether they opened it or not, and cannot be undone.",
                     (None, false) => "It is removed for everyone and cannot be undone.",
                 }));
+                if replies > 0 {
+                    ui.label(kit::muted(&if replies == 1 { "Its reply is deleted too.".to_string() } else { format!("Its {replies} replies are deleted too.") }));
+                }
             });
             dlg.footer(ui, |ui| {
                 if if save.is_some() { kit::primary(ui, "Save", true) } else { kit::danger(ui, "Delete", true) } {
@@ -1763,7 +1772,15 @@ impl App {
         if busy_with_other {
             self.status = "Save or cancel the message you are editing first.".into(); // never throw away what the user typed
         } else {
-            let text = self.edit_stash.remove(&id).unwrap_or(text); // unsaved text from before a channel switch comes back
+            let edit_at = self.posts.iter().chain(self.thread.iter().flat_map(|t| t.posts.iter())).find(|p| p.id == id).map_or(0, |p| p.edit_at);
+            // unsaved text from before a channel switch comes back
+            let old = self.edit_stash.remove(&id);
+            if old.is_some() && self.edit_seen.get(&id).is_some_and(|seen| *seen != edit_at) {
+                self.status = "This message was changed after you began this edit: saving replaces the newer text.".into();
+            }
+            self.edit_seen.retain(|k, _| self.edit_stash.contains_key(k));
+            self.edit_seen.insert(id.clone(), edit_at);
+            let text = old.unwrap_or(text);
             *self.editing.borrow_mut() = Some((id, text, true));
         }
     }

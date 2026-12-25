@@ -932,7 +932,8 @@ fn quick_bar(ui: &mut egui::Ui, p: &Post, rect: egui::Rect, v: &PostView, q: Qui
             ui.set_min_width(150.0);
             crate::kit::menu(ui);
             let may = v.rights.get(&p.channel_id).map_or_else(Default::default, |(_, r)| *r);
-            if !v.lean && !burn && (q.mine || may.edit) && ui.button("Edit").clicked() {
+            let (edit, delete) = may_change(q.mine, burn, may);
+            if !v.lean && edit && ui.button("Edit").clicked() {
                 action.edit_start = Some((p.id.clone(), p.message.clone()));
             }
             if !v.lean && !burn && ui.button(if p.is_pinned { "Unpin from channel" } else { "Pin to channel" }).clicked() {
@@ -965,7 +966,7 @@ fn quick_bar(ui: &mut egui::Ui, p: &Post, rect: egui::Rect, v: &PostView, q: Qui
             {
                 ui.ctx().copy_text(url);
             }
-            if !v.lean && (q.mine || (may.delete && !burn)) && crate::kit::menu_danger(ui, "Delete") {
+            if !v.lean && delete && crate::kit::menu_danger(ui, "Delete") {
                 action.delete = Some(p.id.clone());
             }
         });
@@ -1011,10 +1012,58 @@ fn icon_dots(p: &egui::Painter, c: egui::Pos2, ink: Color32) {
     }
 }
 
+/// Whether the menu of a message offers Edit and Delete. A burn-on-read message is never edited, and only its author deletes it.
+fn may_change(mine: bool, burn: bool, may: crate::history::Rights) -> (bool, bool) {
+    (!burn && (mine || may.edit), mine || (may.delete && !burn))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::theme;
+
+    #[test]
+    fn edit_and_delete_are_offered_for_my_messages_and_by_right_for_others() {
+        use crate::history::Rights;
+        let (none, edit, delete) = (Rights::default(), Rights { edit: true, ..Default::default() }, Rights { delete: true, ..Default::default() });
+        for (mine, burn, may, want) in [
+            (true, false, none, (true, true)),
+            (false, false, none, (false, false)),
+            (false, false, edit, (true, false)),
+            (false, false, delete, (false, true)),
+            (true, true, edit, (false, true)),
+            (false, true, Rights { edit: true, delete: true, ..Default::default() }, (false, false)),
+        ] {
+            assert_eq!(may_change(mine, burn, may), want, "mine {mine} burn {burn} {may:?}");
+        }
+    }
+
+    #[test]
+    fn a_mention_in_the_edit_box_is_plain_text_and_enter_saves() {
+        let ctx = egui::Context::default();
+        let mut app = crate::App::new(ctx.clone(), Default::default(), Some(crate::demo::Run::for_scene("main")));
+        let frame = |app: &mut crate::App, events: Vec<egui::Event>| {
+            let input = egui::RawInput { events, screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 800.0))), ..Default::default() };
+            ctx.run_ui(input, |ui| app.main_ui(ui)).textures_delta.clear();
+        };
+        for _ in 0..8 {
+            frame(&mut app, vec![]);
+        }
+        let me = app.my_id().to_string();
+        let id = app.posts.iter().rev().find(|p| p.user_id == me && !p.is_system()).map(|p| p.id.clone()).expect("a post of mine");
+        let name = app.names.values().next().cloned().unwrap();
+        app.begin_edit(id.clone(), String::new());
+        for _ in 0..4 {
+            frame(&mut app, vec![]);
+        }
+        let typed = format!("ask @{} and @here", &name[..1]);
+        frame(&mut app, vec![egui::Event::Text(typed.clone())]);
+        frame(&mut app, vec![]);
+        assert!(app.comp.is_none(), "no list of names that could take the Enter");
+        frame(&mut app, vec![egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }]);
+        assert!(app.editing.borrow().is_none());
+        assert_eq!(app.posts.iter().find(|p| p.id == id).unwrap().message, typed);
+    }
 
     #[test]
     fn esc_cancels_the_edit() {
