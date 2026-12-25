@@ -206,7 +206,7 @@ fn ev_kind(e: &Evt) -> boot::Ev {
     match e {
         Evt::Attempt(n) => boot::Ev::Attempt(*n),
         Evt::Stored(_) => boot::Ev::Stored,
-        Evt::Update { .. } | Evt::UpdateStaged(..) => boot::Ev::Always,
+        Evt::Update { .. } | Evt::UpdateStaged(..) | Evt::LogoutFailed(_) => boot::Ev::Always,
         Evt::Me(_) | Evt::Teams(_) | Evt::ResumeFailed { .. } | Evt::SsoOptions(_) | Evt::Err(_) => boot::Ev::Attempted,
         _ => boot::Ev::Other,
     }

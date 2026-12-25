@@ -174,13 +174,13 @@ pub struct Me {
     pub id: String,
     #[serde(deserialize_with = "crate::text::de_name")]
     pub username: String,
-    #[serde(default, deserialize_with = "text")]
+    #[serde(default, deserialize_with = "typed")]
     pub first_name: String,
-    #[serde(default, deserialize_with = "text")]
+    #[serde(default, deserialize_with = "typed")]
     pub last_name: String,
-    #[serde(default, deserialize_with = "text")]
+    #[serde(default, deserialize_with = "typed")]
     pub nickname: String,
-    #[serde(default, deserialize_with = "text")]
+    #[serde(default, deserialize_with = "typed")]
     pub position: String,
     #[serde(default, deserialize_with = "text")]
     pub email: String,
@@ -215,6 +215,13 @@ const TEXT_MAX: usize = 300;
 fn text<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
     let v = Value::deserialize(d)?;
     Ok(crate::text::clean_name(v.as_str().unwrap_or_default()).chars().take(TEXT_MAX).collect())
+}
+
+/// A profile field its owner typed and may edit: like `text`, but the joiners and marks that scripts need stay (they would be saved back
+/// stripped). Whoever shows it cleans it again as a name.
+fn typed<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    let v = Value::deserialize(d)?;
+    Ok(crate::text::clean(v.as_str().unwrap_or_default()).chars().filter(|c| !c.is_control()).take(TEXT_MAX).collect())
 }
 
 /// `props.customStatus` of a user; anything unreadable is no status.
@@ -1671,6 +1678,8 @@ pub enum WsEvent {
     Bookmarks(String),
     /// My settings for a channel changed (`channel_member_updated`; muted here, by a muted category or on another device): (channel id, user id, muted).
     MemberMuted(String, String, bool),
+    /// Somebody added a custom emoji (`emoji_added`).
+    EmojiAdded(crate::custom_emoji::Emoji),
     /// I was added to or removed from a channel, or one was deleted (`user_added`, `user_removed`, `channel_deleted`): refetch the list. Carries the user and the team the event names (`None` when it names none).
     ChannelMember(Option<String>, Option<String>),
     /// A team event (`added_to_team`, `leave_team`, `update_team`, `delete_team`, `restore_team`).
@@ -1793,13 +1802,13 @@ pub fn ws_loop(c: Client, stop: Arc<AtomicBool>, mut on: impl FnMut(WsEvent)) {
 const PREFS_LIVE_MAX: usize = 100;
 
 /// `preferences_changed` and `preferences_deleted` carry a JSON list in `data.preferences`, `preference_changed` one object in `data.preference`
-/// (both as strings). Only the sidebar's and the emoji skin tone's preferences are kept; anything else (or an unreadable value) is ignored.
+/// (both as strings). Only the sidebar's (favorites too) and the emoji skin tone's preferences are kept; anything else (or an unreadable value) is ignored.
 fn prefs_event(v: &Value) -> Option<WsEvent> {
     let one = v["event"] == "preference_changed";
     let text = v["data"][if one { "preference" } else { "preferences" }].as_str()?;
     let parsed: Value = serde_json::from_str(text).ok()?;
     let items = if one { vec![parsed] } else { parsed.as_array()?.iter().take(PREFS_LIVE_MAX).cloned().collect() };
-    let keep: Vec<Value> = items.into_iter().filter(|p| matches!(p["category"].as_str(), Some("direct_channel_show" | "group_channel_show" | "sidebar_settings" | "emoji" | "teams_order"))).collect();
+    let keep: Vec<Value> = items.into_iter().filter(|p| matches!(p["category"].as_str(), Some("direct_channel_show" | "group_channel_show" | "favorite_channel" | "sidebar_settings" | "emoji" | "teams_order"))).collect();
     (!keep.is_empty()).then(|| WsEvent::Prefs(keep, v["event"] == "preferences_deleted"))
 }
 
@@ -1817,6 +1826,10 @@ fn post_change_event(v: &Value) -> Option<WsEvent> {
     }
     if matches!(v["event"].as_str(), Some("channel_updated" | "channel_converted" | "channel_restored")) {
         return Some(WsEvent::ChannelChanged);
+    }
+    if v["event"] == "emoji_added" {
+        let e: Value = serde_json::from_str(v["data"]["emoji"].as_str()?).ok()?;
+        return crate::custom_emoji::parse_one(&e).map(WsEvent::EmojiAdded);
     }
     if v["event"] == "channel_member_updated" {
         let m: Value = serde_json::from_str(v["data"]["channelMember"].as_str()?).ok()?;
@@ -2409,6 +2422,10 @@ mod tests {
         assert!(matches!(super::post_change_event(&ev("preference_changed", "preference", one.into())), Some(super::WsEvent::Prefs(l, false)) if l.len() == 1));
         assert!(super::post_change_event(&ev("preferences_changed", "preferences", r#"[{"category":"theme"}]"#.into())).is_none());
         assert!(super::post_change_event(&ev("preferences_changed", "preferences", "not json".into())).is_none());
+        assert!(super::post_change_event(&ev("preferences_changed", "preferences", r#"[{"category":"favorite_channel","name":"c1","value":"true"}]"#.into())).is_some());
+        let added = |e: &str| super::post_change_event(&ev("emoji_added", "emoji", e.into()));
+        assert!(matches!(added(r#"{"id":"e1","name":"party"}"#), Some(super::WsEvent::EmojiAdded(e)) if e.name == "party"));
+        assert!(added(r#"{"id":"../x","name":"party"}"#).is_none() && added("nope").is_none());
         let many = format!("[{}]", vec![r#"{"category":"sidebar_settings","name":"a","value":"1"}"#; 500].join(","));
         assert!(matches!(super::post_change_event(&ev("preferences_changed", "preferences", many)), Some(super::WsEvent::Prefs(l, _)) if l.len() == super::PREFS_LIVE_MAX));
     }

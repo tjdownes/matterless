@@ -126,7 +126,7 @@ Starting the app with `MATTERLESS_TOKEN_FILE=1` stores the sign-in in `session.j
 - Logging in to a different server removes the saved sign-in for the previous one.
 - If the keychain or the settings file cannot be written, the app tells you in a red line instead of failing silently.
 - If your session has expired, you will see "Your session expired. Please log in again." with your server and username filled in.
-- Closing the app without signing out does not end the session on the server; it stays valid until it expires, so use **Sign out** on a shared computer. **Sign out** (the arrow at the bottom of the sidebar) removes the saved token and asks the server to end the session. If you are offline at that moment the server session stays valid until it expires on its own.
+- Closing the app without signing out does not end the session on the server; it stays valid until it expires, so use **Sign out** on a shared computer. **Sign out** (the arrow at the bottom of the sidebar) removes the saved token and asks the server to end the session. If the server does not confirm it (for example you are offline), the sign-in screen says so: the server session may stay valid until it expires, and you can end it in Mattermost under **Profile > Security > View and Log Out of Active Sessions**.
 
 On a Mac, the first time you may be asked whether matterless can use the keychain. Choose **Always Allow**.
 
@@ -246,7 +246,7 @@ In message text, channel headers and purposes, `:name:` of a server emoji is sho
 - **Add an emoji**: type a name (letters, digits, `-`, `_`, `+`; it is saved in lower case and may not be a standard emoji's name), **Choose a picture…** (PNG, GIF or JPEG, up to 511 KB and 1028 x 1028 pixels; links are refused), then **Add emoji**. The server shrinks big pictures, limits GIF frames, and says why when it refuses.
 - **Delete** an emoji: your own with the delete permission, other people's with the permission to delete others'. It asks first; deleting cannot be undone.
 
-Emoji other people add while the app is running appear after you restart it.
+Emoji other people add while the app is running appear within a moment (the list is also read again after a lost connection comes back).
 
 ## Earlier messages
 
@@ -416,7 +416,7 @@ In a public or private channel you can change the **Header** and **Purpose** and
 
 ## Favorites and muting
 
-Right-click a channel or direct message in the sidebar, or use the star (**Favorite**) and crossed bell (**Mute**) icons in the channel's top bar. Favorites are listed in **Favorites** at the top of the sidebar and stay there even when they have unread messages (their badge shows in place; other unread channels still go to **Unreads**). **Mute** dims the channel, raises its unread mark only for mentions (`@yourname`; a muted direct message shows no mark) and sends no desktop notifications for it, even for mentions. Both settings are shared with the web app and your other devices; they are read when you sign in, and mute state again at every channel refresh. If the server refuses a change the reason is shown and the change is undone. While the server's sidebar categories are in use (see below) Favorite moves the channel into the **Favorites** category and Unfavorite moves it back to **Channels** or **Direct messages**. Alt+Up/Down steps through channels and direct messages by name, ignoring sections, as before.
+Right-click a channel or direct message in the sidebar, or use the star (**Favorite**) and crossed bell (**Mute**) icons in the channel's top bar. Favorites are listed in **Favorites** at the top of the sidebar and stay there even when they have unread messages (their badge shows in place; other unread channels still go to **Unreads**). **Mute** dims the channel, raises its unread mark only for mentions (`@yourname`; a muted direct message shows no mark) and sends no desktop notifications for it, even for mentions. Both settings are shared with the web app and your other devices; a change made there shows here at once (they are also read when you sign in, and mute state at every channel refresh). If the server refuses a change the reason is shown and the change is undone. While the server's sidebar categories are in use (see below) Favorite moves the channel into the **Favorites** category and Unfavorite moves it back to **Channels** or **Direct messages**. Alt+Up/Down steps through channels and direct messages by name, ignoring sections, as before.
 
 ## Sidebar categories
 

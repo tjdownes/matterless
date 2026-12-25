@@ -60,7 +60,13 @@ pub struct FavState {
     pub muted: HashSet<String>,
     /// Requests in flight, "fav:<id>" and "mute:<id>": a second click waits for the first answer.
     busy: HashSet<String>,
+    /// Mute changes the server just accepted: channel -> when. A member list asked for before the change may still arrive.
+    // shortcut: a timer, not "the list was asked for after the change"; raise it if member reads ever take longer.
+    settled: HashMap<String, std::time::Instant>,
 }
+
+/// How long my accepted mute change outranks a member list.
+const SETTLE: std::time::Duration = std::time::Duration::from_secs(10);
 
 impl FavState {
     /// A request for this key ("mute:<channel>") is in flight.
@@ -72,16 +78,21 @@ impl FavState {
         self.busy.insert(key);
     }
 
+    /// My word on this channel's mute beats a member list: a request is in flight, or was accepted moments ago.
+    pub fn holds_mute(&self, id: &str) -> bool {
+        self.settled.get(id).is_some_and(|t| t.elapsed() < SETTLE) || self.is_busy(&format!("mute:{id}"))
+    }
+
     /// The request ended; false if it was not in flight (a session that ended).
     pub fn end(&mut self, key: &str) -> bool {
         self.busy.remove(key)
     }
 
-    /// Take the mute state from a fresh list of my channel memberships; a channel whose mute request is in flight keeps what the click set.
+    /// Take the mute state from a fresh list of my channel memberships; a channel whose mute I just changed keeps what the click set.
     pub fn apply_members(&mut self, ms: &[Member]) {
-        let busy = &self.busy;
-        let keep: HashSet<String> = self.muted.iter().filter(|id| busy.contains(&format!("mute:{id}"))).cloned().collect();
-        self.muted = ms.iter().filter(|m| m.muted() && !busy.contains(&format!("mute:{}", m.channel_id))).map(|m| m.channel_id.clone()).chain(keep).collect();
+        self.settled.retain(|_, t| t.elapsed() < SETTLE);
+        let keep: HashSet<String> = self.muted.iter().filter(|id| self.holds_mute(id)).cloned().collect();
+        self.muted = ms.iter().filter(|m| m.muted() && !self.holds_mute(&m.channel_id)).map(|m| m.channel_id.clone()).chain(keep).collect();
     }
 }
 
@@ -111,6 +122,23 @@ impl App {
                 return; // the Favorites category says which channels are favorites
             }
             merge_favs(&mut self.fav.favs, &self.fav.touched, ids);
+        }
+    }
+
+    /// A `favorite_channel` preference changed on another device. My own click still in flight wins; with the server's categories in use
+    /// they say which channels are favorites.
+    pub fn on_favorite_live(&mut self, id: &str, on: bool) {
+        if safe_id(id).is_err() || self.cats.favorites_id().is_some() || self.fav.is_busy(&format!("fav:{id}")) {
+            return;
+        }
+        // capped both ways: a server that keeps inventing channels cannot grow these without end
+        if self.fav.touched.len() < FLAGS_MAX {
+            self.fav.touched.insert(id.to_string()); // a late copy of the list must not undo it
+        }
+        if !on {
+            self.fav.favs.remove(id);
+        } else if self.fav.favs.len() < FLAGS_MAX {
+            self.fav.favs.insert(id.to_string());
         }
     }
 
@@ -190,6 +218,8 @@ impl App {
                 self.fav.muted.insert(id);
             }
             self.status = format!("Could not {} the channel: {}", if on { "mute" } else { "unmute" }, clean_to(&e, 200));
+        } else {
+            self.fav.settled.insert(id, std::time::Instant::now());
         }
     }
 }
@@ -236,6 +266,10 @@ mod tests {
     fn mute_state_follows_the_server_except_while_my_request_is_in_flight() {
         let mut f = FavState::default();
         f.apply_members(&[member("a", r#"{"mark_unread":"mention"}"#), member("b", r#"{"mark_unread":"all"}"#), member("c", "null")]);
+        assert_eq!(f.muted, ["a".to_string()].into());
+        f.muted.insert("b".into());
+        f.settled.insert("d".into(), std::time::Instant::now()); // unmuted and confirmed; a list asked for earlier still says muted
+        f.apply_members(&[member("a", r#"{"mark_unread":"mention"}"#), member("d", r#"{"mark_unread":"mention"}"#)]);
         assert_eq!(f.muted, ["a".to_string()].into());
         f.muted.insert("b".into());
         f.busy.insert("mute:b".into()); // I just muted b; the server's copy is older

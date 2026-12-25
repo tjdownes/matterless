@@ -4,6 +4,12 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+- **Fixed: editing your name in Your profile could strip characters it needs** (the zero-width non-joiner of Persian and Indic names; bead mtl-k2v).
+- **Sign out that the server did not confirm now says so** on the sign-in screen (bead mtl-18m).
+- **Fixed: a channel list read just before you muted or unmuted could briefly undo the click** (bead mtl-xd9).
+- **Favorites changed on another device show here at once** (bead mtl-6pn; mute already did).
+- **Custom emoji added by others appear without a restart** (bead mtl-0mw).
+- **Fixed: after a reconnect, the list of slash commands is asked for again if it never arrived**, and a command's page that did not show up within 30 seconds no longer opens later (bead mtl-gkz).
 - **Admin console: theme settings, minimum desktop app version and a password rule preview (beads mtl-b37.10, .11, .13)**: Customization has the server's theme settings, Web Server the minimum desktop app version (asks for the typed word), and Password says in one sentence what a new password will need, following your unsaved changes. Field names checked against the server source; not run against a real server.
 - **Fixed: Admin console settings pages showed only "could not be read"** on a server with no settings set by environment variables.
 - **Fixed: switching Burn on read on now also removes a synced draft that was not shown here** because it was too long or over the draft limit (bead mtl-rid0).
