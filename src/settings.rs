@@ -67,6 +67,29 @@ impl TextSize {
     }
 }
 
+/// The largest video or sound file the player takes.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum PlayLimit {
+    /// `video::MAX_PREVIEW_BYTES`: all in memory, nothing on the disk.
+    Mb16,
+    Mb64,
+    #[default]
+    Mb256,
+    /// `video_proto::MAX_FILE`
+    Gb1,
+}
+
+impl PlayLimit {
+    fn bytes(self) -> u64 {
+        match self {
+            PlayLimit::Mb16 => crate::video::MAX_PREVIEW_BYTES,
+            PlayLimit::Mb64 => 64 << 20,
+            PlayLimit::Mb256 => 256 << 20,
+            PlayLimit::Gb1 => crate::video_proto::MAX_FILE,
+        }
+    }
+}
+
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum NotifyMode {
     /// Every message in a channel you are in.
@@ -115,6 +138,8 @@ pub struct Settings {
     /// Off by default (so lookups are on): do not ask X for previews of its links (see `social`).
     #[serde(deserialize_with = "lenient")]
     pub no_social_previews: bool,
+    #[serde(deserialize_with = "lenient")]
+    pub play_limit: PlayLimit,
     /// Off by default: show the Admin console entry in the account menu (its pages are placeholders).
     #[serde(deserialize_with = "lenient")]
     pub show_admin_preview: bool,
@@ -613,12 +638,12 @@ pub fn still() -> bool {
 }
 
 thread_local! {
-    static VIEW: Cell<(bool, bool, SendMode, bool)> = const { Cell::new((false, false, SendMode::Enter, false)) };
+    static VIEW: Cell<(bool, bool, SendMode, bool, PlayLimit)> = const { Cell::new((false, false, SendMode::Enter, false, PlayLimit::Mb256)) };
 }
 
 /// Mirrors the switches for the drawing code, like `set_still`.
 pub fn set_view(s: &Settings) {
-    VIEW.set((s.hide_link_previews, s.hide_inline_images, s.send_mode, s.show_latex));
+    VIEW.set((s.hide_link_previews, s.hide_inline_images, s.send_mode, s.show_latex, s.play_limit));
     crate::spell::set_enabled(!s.no_spell_check);
 }
 
@@ -632,6 +657,11 @@ pub fn hide_inline_images() -> bool {
 
 pub fn show_latex() -> bool {
     VIEW.get().3
+}
+
+/// The largest video or sound file to play, in bytes.
+pub fn play_max() -> u64 {
+    VIEW.get().4.bytes()
 }
 
 /// The send key setting, for the editors that have no `Settings` at hand.
@@ -975,6 +1005,11 @@ fn advanced_tab(ui: &mut egui::Ui, s: &mut Settings, o: &mut Outcome) {
         o.changed = true;
     }
     ui.add_space(8.0);
+    if crate::video::helper_path().is_some() {
+        o.changed |= choice(ui, "Play videos and sound files up to", &mut s.play_limit, &[(PlayLimit::Mb16, "16 MB"), (PlayLimit::Mb64, "64 MB"), (PlayLimit::Mb256, "256 MB"), (PlayLimit::Gb1, "1 GB")]);
+        note(ui, "A file above 16 MB is downloaded to a temporary file while the player is open. Pictures of videos in messages are only made up to 16 MB, whatever is chosen here.");
+        ui.add_space(8.0);
+    }
     na(ui, "Scroll position when viewing an unread channel", "a channel opens at its newest message.");
     na(ui, "Unread count on the tab", "the window title and the Dock show the unread count already.");
     heading(ui, "This app");

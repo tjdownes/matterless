@@ -9,6 +9,7 @@
 mod proto;
 
 use proto::*;
+use std::fs::File;
 use std::io::Write;
 use std::process::{Child, ChildStdin, ChildStdout, Command as Process, Stdio};
 
@@ -27,13 +28,21 @@ struct Helper(Child, ChildStdin, ChildStdout);
 
 impl Helper {
     fn play(file: &[u8]) -> Helper {
-        let mut child = Process::new(env!("CARGO_BIN_EXE_video-helper")).arg("play").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        Helper::start(file.len() as u64, file, Stdio::inherit()).shown()
+    }
+
+    fn start(len: u64, bytes: &[u8], stderr: impl Into<Stdio>) -> Helper {
+        let mut child = Process::new(env!("CARGO_BIN_EXE_video-helper")).arg("play").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(stderr).spawn().unwrap();
         let (to, from) = (child.stdin.take().unwrap(), child.stdout.take().unwrap());
         let mut h = Helper(child, to, from);
-        h.1.write_all(&(file.len() as u64).to_le_bytes()).and_then(|()| h.1.write_all(file)).unwrap();
+        h.1.write_all(&len.to_le_bytes()).and_then(|()| h.1.write_all(bytes)).unwrap();
         read_hello(&mut h.2).unwrap();
-        h.tell(Command::Play { max_w: 960, max_h: 540, start_ms: 0, audio_rate: 0 });
         h
+    }
+
+    fn shown(mut self) -> Helper {
+        self.tell(Command::Play { max_w: 960, max_h: 540, start_ms: 0, audio_rate: 0 });
+        self
     }
 
     fn tell(&mut self, c: Command) {
@@ -81,4 +90,33 @@ fn a_long_seek_says_that_it_works_and_gives_way_to_the_next() {
     h.until(marker(2));
     h.tell(Command::Seek { ms: 0, exact: true, seq: 3 });
     assert!(h.until(marker(3)).iter().all(|(ty, _)| *ty != R_FRAME));
+}
+
+/// A file that is open for reading only and has no name any more, as the app hands it over.
+fn nameless(name: &str, fill: impl FnOnce(&mut File)) -> File {
+    let path = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+    fill(&mut File::create(&path).unwrap());
+    let f = File::open(&path).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    f
+}
+
+#[test]
+fn an_open_file_plays_and_seeks_like_bytes_in_memory() {
+    let Some(media) = made("-f lavfi -i testsrc=s=320x240:r=30 -t 4 -an -c:v libx264 -preset ultrafast -pix_fmt yuv420p -g 30") else { return };
+    let mut h = Helper::start(FROM_FILE, &[], nameless("plays", |f| f.write_all(&media).unwrap())).shown();
+    h.until(|ty, _| ty == R_FRAME);
+    h.tell(Command::Seek { ms: 3000, exact: true, seq: 1 });
+    h.until(|ty, p| ty == R_DONE && parse_marker(p) == Some(1));
+    let got = h.until(|ty, _| ty == R_FRAME);
+    assert_eq!(i64::from_le_bytes(got[got.len() - 1].1[8..16].try_into().unwrap()) / 100, 30);
+}
+
+#[test]
+fn an_empty_or_too_large_file_is_refused_unread() {
+    for len in [0, MAX_FILE + 1] {
+        let mut h = Helper::start(FROM_FILE, &[], nameless(&format!("size-{len}"), |f| f.set_len(len).unwrap())); // (sparse: takes no room)
+        let (ty, why) = read_msg(&mut h.2).unwrap();
+        assert!(ty == R_ERROR && String::from_utf8_lossy(&why).contains("size"), "{len}");
+    }
 }

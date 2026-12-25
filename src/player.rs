@@ -7,7 +7,7 @@
 
 use crate::api::{Cancel, CancelOnDrop, FileInfo};
 use crate::audio::{self, AudioOut};
-use crate::video::{Event, Session, VFrame};
+use crate::video::{Event, Media, Session, VFrame};
 use crate::media;
 use crate::settings::pal;
 use eframe::egui::{self, Align, Align2, Color32, CornerRadius, FontId, Layout, Margin, RichText, Sense, Stroke, vec2};
@@ -131,7 +131,7 @@ type Opened = Result<(Session, Option<AudioOut>, Option<String>), String>;
 
 /// Open the sound device, start the helper and hand both over; then stay until the player lets go of the device, and close it. A thread
 /// of its own: each of these can take longer than a frame may. When the player is gone already, everything ends here.
-fn open(bytes: Arc<Vec<u8>>, sound: bool, ctx: &egui::Context, tx: &Sender<Opened>) {
+fn open(media: Media, sound: bool, ctx: &egui::Context, tx: &Sender<Opened>) {
     let (audio, device, note) = match AudioOut::open() {
         Ok((a, d)) => (Some(a), Some(d), None),
         Err(e) if sound => {
@@ -141,7 +141,7 @@ fn open(bytes: Arc<Vec<u8>>, sound: bool, ctx: &egui::Context, tx: &Sender<Opene
         Err(e) => (None, None, Some(e)),
     };
     let (c, ring) = (ctx.clone(), audio.as_ref().map(|a| (a.ring.clone(), a.rate)));
-    let _ = tx.send(Session::start(bytes, ring, move || c.request_repaint()).map(|s| (s, audio, note)));
+    let _ = tx.send(Session::start(media, ring, move || c.request_repaint()).map(|s| (s, audio, note)));
     ctx.request_repaint();
     if let Some(d) = device {
         d.close_after_use();
@@ -263,17 +263,17 @@ impl Player {
         &self.id
     }
 
-    /// The whole file arrived (or did not): the sound device is opened and the helper started, in the background.
-    pub fn on_bytes(&mut self, ctx: &egui::Context, bytes: Result<Arc<Vec<u8>>, String>) {
+    /// The whole file is there (or is not): the sound device is opened and the helper started, in the background.
+    pub fn on_media(&mut self, ctx: &egui::Context, media: Result<Media, String>) {
         if !matches!(self.state, State::Downloading) {
             return;
         }
-        let bytes = match bytes {
-            Ok(b) => b,
+        let media = match media {
+            Ok(m) => m,
             Err(e) => return self.fail(format!("The {} could not be downloaded: {e}", self.noun())),
         };
         let ((tx, rx), sound, ctx) = (channel(), self.sound, ctx.clone());
-        std::thread::spawn(move || open(bytes, sound, &ctx, &tx));
+        std::thread::spawn(move || open(media, sound, &ctx, &tx));
         self.state = State::Opening(rx);
     }
 
@@ -918,7 +918,7 @@ mod tests {
             closed
         };
         assert!(!frame(&mut p, &mut prefs, vec![])); // downloading
-        p.on_bytes(&ctx, Err("no network".into()));
+        p.on_media(&ctx, Err("no network".into()));
         assert!(matches!(p.state, State::Failed(_)));
         assert!(!frame(&mut p, &mut prefs, vec![]));
         // opened with metadata, a picture, a scrub in progress, no helper behind it
@@ -936,7 +936,7 @@ mod tests {
         let song = FileInfo { id: "s".into(), name: "song.mp3".into(), size: 1 << 20, ..Default::default() };
         assert!(!frame(&mut Player::demo(&song, 200_000), &mut prefs, vec![]));
         let mut q = Player::new(&song);
-        q.on_bytes(&ctx, Err("no network".into()));
+        q.on_media(&ctx, Err("no network".into()));
         assert!(matches!(&q.state, State::Failed(e) if e.starts_with("The audio")) && !frame(&mut q, &mut prefs, vec![]));
         // the space bar and arrows are taken by the player, Esc closes it
         let key = |k| egui::Event::Key { key: k, physical_key: Some(k), pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
@@ -952,7 +952,7 @@ mod tests {
         let bytes = std::fs::read(std::env::var("AUDIO_TEST_FILE").expect("set AUDIO_TEST_FILE")).unwrap();
         let mut p = Player::new(&FileInfo { id: "s".into(), name: "song.mp3".into(), size: bytes.len() as i64, ..Default::default() });
         let mut prefs = VideoPrefs { volume: 0.0, muted: true };
-        p.on_bytes(&ctx, Ok(Arc::new(bytes)));
+        p.on_media(&ctx, Ok(Media::Memory(Arc::new(bytes))));
         let mut run = |p: &mut Player, until: &dyn Fn(&Player) -> bool| {
             let t = Instant::now();
             while !until(p) {

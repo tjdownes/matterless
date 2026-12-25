@@ -4,6 +4,7 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+- **Videos and sound files over 16 MB play in the app** (part of bead mtl-hw14; macOS): press **Play** on the file line. Settings > Advanced > **Play videos and sound files up to** sets the largest size (16 MB, 64 MB, 256 MB, 1 GB; 256 MB unless changed). They are downloaded to a private temporary file, not into memory: measured with a 68 MB video, the helper used 46 MB. Pictures of videos in messages still stop at 16 MB.
 - **Closing the player or a PDF ends its download at once** (bead mtl-fj68), also when the server has stopped sending; before, it went on for up to 120 seconds, and the next video or PDF waited for it.
 - **Fixed: jumping far ahead in a video with few keyframes could stop it with "The video player stopped responding"** (bead mtl-w4k.3). The helper decodes everything before the spot and said nothing meanwhile; now it says twice a second that it works. Measured with a 4 MB 4K video of 170 s with one keyframe: ended after 15.2 s, now the picture is there after 18.6 s. Another jump, or closing, no longer waits for it.
 - **HDR videos look right on an ordinary screen** (bead mtl-w4k.2): HDR10 (PQ) and HLG are tone-mapped from BT.2020 to sRGB in the video helper, in posters and while playing; before, they were washed out. Measured, 1080p HEVC with 30 pictures a second: 12.6 s of processor time for 30 s of video, before 6.3 s; the first picture takes 0.2-0.4 s longer. Posters now also use the colour matrix the file names, as the player does.

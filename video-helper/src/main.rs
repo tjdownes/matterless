@@ -4,7 +4,7 @@
 //! video-helper: decodes untrusted media. The app runs this under a deny-default sandbox, one process per file.
 //! `video-helper poster <side>`: one poster frame, then exit. `video-helper play`: wait for commands (play, seek, pause, stop) and stream
 //! frames and sound. Input: stdin (see `video_proto.rs`). Output: stdout. It never opens a path, a URL or a socket: FFmpeg reads only from
-//! memory. When the app goes away stdin ends and the helper exits.
+//! memory, or from one file that the app opened. When the app goes away stdin ends and the helper exits.
 
 #[allow(dead_code)] // the app uses the reading half
 #[path = "../../src/video_proto.rs"]
@@ -16,7 +16,9 @@ use ff::format::context::{Input, StreamIo};
 use ff::{Dictionary, Packet, frame, media::Type};
 use proto::*;
 use session::{Look, Session};
-use std::io::{self, Cursor, Read};
+use std::fs::File;
+use std::io::{self, Cursor, Read, Seek};
+use std::os::fd::FromRawFd;
 use std::sync::mpsc::{self, TryRecvError};
 
 mod scale;
@@ -57,9 +59,9 @@ fn is_cover(s: &ff::Stream) -> bool {
     s.disposition().contains(ff::format::stream::Disposition::ATTACHED_PIC)
 }
 
-/// Open from memory with every demuxer feature that could reach outside the data switched off.
-fn open(data: Vec<u8>, allowed: &Allowed) -> Result<Input, String> {
-    let mut io = StreamIo::from_read_seek(Cursor::new(data)).map_err(|e| format!("io: {e}"))?;
+/// Open with every demuxer feature that could reach outside the data switched off.
+fn open(media: impl Read + Seek + Send + 'static, allowed: &Allowed) -> Result<Input, String> {
+    let mut io = StreamIo::from_read_seek(media).map_err(|e| format!("io: {e}"))?;
     // shortcut: unsafe is confined to this helper (a few plain struct reads and two swscale calls); this block exists because ffmpeg-next cannot pass per-stream probe options
     unsafe {
         let mut ps = ffi::avformat_alloc_context();
@@ -215,12 +217,21 @@ fn convert(f: &frame::Video, pts: i64, max: u32) -> Result<(u32, u32, i64, Vec<u
     Ok((w, h, pts, scale::Scaler::default().rgba(f, w, h)?))
 }
 
-/// The media bytes the app sends first on stdin, then FFmpeg set up with its limits.
-fn read_media() -> Result<Vec<u8>, String> {
+/// The media, from stdin or the open file, with FFmpeg set up with its limits.
+fn open_media(allowed: &Allowed) -> Result<Input, String> {
+    ff::init().map_err(|e| e.to_string())?;
+    ff::util::log::set_level(ff::util::log::Level::Quiet);
+    unsafe { ffi::av_max_alloc(MAX_ALLOC) };
     let mut stdin = io::stdin().lock();
     let mut len = [0u8; 8];
     stdin.read_exact(&mut len).map_err(|e| e.to_string())?;
     let len = u64::from_le_bytes(len);
+    if len == FROM_FILE {
+        // SAFETY: the app put the file there; nothing here writes to stderr, and nothing else uses the number
+        let file = unsafe { File::from_raw_fd(2) };
+        let size = file.metadata().map_err(|e| e.to_string())?.len();
+        return if (1..=MAX_FILE).contains(&size) { open(file, allowed) } else { Err("media size is out of range".into()) };
+    }
     if len == 0 || len > MAX_MEDIA {
         return Err("media size is out of range".into());
     }
@@ -229,15 +240,11 @@ fn read_media() -> Result<Vec<u8>, String> {
     if data.len() as u64 != len {
         return Err("media was cut short".into());
     }
-    ff::init().map_err(|e| e.to_string())?;
-    ff::util::log::set_level(ff::util::log::Level::Quiet);
-    unsafe { ffi::av_max_alloc(MAX_ALLOC) };
-    Ok(data)
+    open(Cursor::new(data), allowed)
 }
 
 fn poster_main(max: u32) -> Result<(), String> {
-    let data = read_media()?;
-    let ic = open(data, &FOR_POSTER)?;
+    let ic = open_media(&FOR_POSTER)?;
     let meta = validate(&ic, &FOR_POSTER)?;
     // frame 0 is often black: take the picture a tenth of the way in, at most one second
     let at = (meta.duration_ms / 10).min(1000);
@@ -251,8 +258,7 @@ fn poster_main(max: u32) -> Result<(), String> {
 
 /// `Ok(())` also when the app simply went away (stdin ended): there is nobody to tell.
 fn play_main() -> Result<(), String> {
-    let data = read_media()?;
-    let ic = open(data, &FOR_PLAY)?;
+    let ic = open_media(&FOR_PLAY)?;
     let meta = validate(&ic, &FOR_PLAY)?;
     let mut sess = Session::new(ic, meta.look)?;
     let mut out = io::BufWriter::with_capacity(1 << 20, io::stdout().lock());

@@ -9,6 +9,7 @@
 use crate::audio::{self, Push, Ring};
 use crate::media::Rgba;
 use crate::video_proto::*;
+use std::fs::File;
 use std::io::{BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command as Process, Stdio};
@@ -24,6 +25,26 @@ const TIMEOUT: Duration = Duration::from_secs(20);
 const MAX_RSS_KIB: u64 = 1536 * 1024;
 /// Largest poster side asked of the helper.
 const POSTER_SIDE: u32 = 640;
+
+/// What the player plays.
+pub enum Media {
+    Memory(Arc<Vec<u8>>),
+    /// Larger than `MAX_PREVIEW_BYTES`: open for reading only, and already deleted, so it is gone when nobody has it open.
+    File(File),
+}
+
+/// `fill` a file with media, for `Media::File`. No other user can open it, and after a crash nothing is left of it.
+pub fn spool(fill: impl FnOnce(&mut File) -> Result<(), String>) -> Result<Media, String> {
+    let disk = |e: std::io::Error| format!("no temporary file: {e}");
+    let dir = crate::update_download::private_dir(&std::env::temp_dir(), "matterless-play-").map_err(disk)?;
+    let path = dir.join("media");
+    let files = File::create_new(&path).and_then(|w| Ok((w, File::open(&path)?)));
+    let gone = std::fs::remove_file(&path).and(std::fs::remove_dir(&dir));
+    let (mut w, r) = files.map_err(disk)?;
+    gone.map_err(disk)?;
+    fill(&mut w)?;
+    Ok(Media::File(r))
+}
 
 pub struct Poster {
     pub picture: Rgba,
@@ -117,8 +138,8 @@ fn video_helper(mode: &[&str]) -> Result<Process, String> {
     Ok(cmd)
 }
 
-fn spawn(cmd: &mut Process) -> Result<Child, String> {
-    cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().map_err(|e| format!("cannot start the helper: {e}"))
+fn spawn(cmd: &mut Process, stderr: Stdio) -> Result<Child, String> {
+    cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(stderr).spawn().map_err(|e| format!("cannot start the helper: {e}"))
 }
 
 fn too_big(media: &[u8]) -> bool {
@@ -144,7 +165,7 @@ pub fn poster(media: Arc<Vec<u8>>) -> Result<Poster, String> {
 /// Start `cmd` (a single-use helper), give it `file` and wait for its one picture (see `read_replies`) within `limits`, or until
 /// `cancelled` says that nobody wants it any more. The helper is gone when this returns. Blocking.
 pub(crate) fn run_once(cmd: &mut Process, file: Arc<Vec<u8>>, limits: &Limits, side: u32, key: &'static str, cancelled: &dyn Fn() -> bool) -> Result<(Rgba, i64), String> {
-    let mut child = spawn(cmd)?;
+    let mut child = spawn(cmd, Stdio::null())?;
     let (mut stdin, mut stdout) = (child.stdin.take().ok_or("no pipe")?, child.stdout.take().ok_or("no pipe")?);
     std::thread::spawn(move || {
         let _ = stdin.write_all(&(file.len() as u64).to_le_bytes()).and_then(|()| stdin.write_all(&file)); // a helper that exits early is reported by the reader
@@ -244,13 +265,14 @@ pub struct Session {
 }
 
 impl Session {
-    /// Start the helper on `media`. Sound goes into `ring` (if any; it must be at the rate the helper is asked for).
+    /// Start the helper on `media`, whose size the caller has checked. Sound goes into `ring` (if any; it must be at the rate the helper is asked for).
     /// `wake` is called whenever something new may be waiting (it must be cheap and never block).
-    pub fn start(media: Arc<Vec<u8>>, ring: Option<(Arc<Mutex<Ring>>, u32)>, wake: impl Fn() + Send + Sync + 'static) -> Result<Session, String> {
-        if too_big(&media) {
-            return Err("the video is too big to play".into());
-        }
-        let mut child = spawn(&mut video_helper(&["play"])?)?;
+    pub fn start(media: Media, ring: Option<(Arc<Mutex<Ring>>, u32)>, wake: impl Fn() + Send + Sync + 'static) -> Result<Session, String> {
+        let (len, bytes, file) = match media {
+            Media::Memory(b) => (b.len() as u64, b, Stdio::null()),
+            Media::File(f) => (FROM_FILE, Arc::default(), f.into()),
+        };
+        let mut child = spawn(&mut video_helper(&["play"])?, file)?;
         let (mut stdin, stdout) = (child.stdin.take().ok_or("no pipe")?, child.stdout.take().ok_or("no pipe")?);
         let (shared, t0) = (Arc::new(Shared::default()), Instant::now());
         let (cmd, cmd_rx) = channel::<Command>();
@@ -261,10 +283,10 @@ impl Session {
         let audio_rate = ring.as_ref().map_or(0, |r| r.1);
         // writer: the media first, then the commands. The app never blocks on the pipe.
         std::thread::spawn(move || {
-            if stdin.write_all(&(media.len() as u64).to_le_bytes()).and_then(|()| stdin.write_all(&media)).is_err() {
+            if stdin.write_all(&len.to_le_bytes()).and_then(|()| stdin.write_all(&bytes)).is_err() {
                 return;
             }
-            drop(media);
+            drop(bytes);
             for c in cmd_rx {
                 let (ty, p) = c.encode();
                 if write_msg(&mut stdin, ty, &[&p]).is_err() || c == Command::Stop {
@@ -563,6 +585,16 @@ mod tests {
     }
 
     #[test]
+    fn a_media_file_can_only_be_read_and_has_no_name() {
+        let left = || std::fs::read_dir(std::env::temp_dir()).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().starts_with("matterless-play-")).count();
+        let Ok(Media::File(mut f)) = spool(|w| w.write_all(b"some media").map_err(|e| e.to_string())) else { panic!("no file") };
+        let mut text = String::new();
+        assert!(f.write_all(b"x").is_err() && f.read_to_string(&mut text).is_ok() && text == "some media");
+        assert!(spool(|_| Err("the download failed".into())).is_err_and(|e| e == "the download failed"));
+        assert_eq!(left(), 0);
+    }
+
+    #[test]
     #[cfg(unix)]
     fn a_helper_that_hangs_or_dies_is_ended_and_reported() {
         let ask = |cmd: &mut Process, ms| run_once(cmd, Arc::new(vec![0; 1 << 20]), &Limits { time: Duration::from_millis(ms), rss_kib: u64::MAX }, 640, "pages", &|| false).err().unwrap();
@@ -821,7 +853,12 @@ mod tests {
     #[test]
     #[ignore]
     fn real_helper_plays_seeks_and_stops() {
-        let media = Arc::new(std::fs::read(std::env::var("VIDEO_TEST_FILE").expect("set VIDEO_TEST_FILE")).unwrap());
+        let path = std::env::var("VIDEO_TEST_FILE").expect("set VIDEO_TEST_FILE");
+        plays_seeks_and_stops(Media::Memory(Arc::new(std::fs::read(&path).unwrap())));
+        plays_seeks_and_stops(spool(|w| std::io::copy(&mut File::open(&path).unwrap(), w).map(drop).map_err(|e| e.to_string())).unwrap());
+    }
+
+    fn plays_seeks_and_stops(media: Media) {
         let ring = Arc::new(Mutex::new(Ring::new(48000)));
         let mut s = Session::start(media, Some((ring.clone(), 48000)), || {}).unwrap();
         let wait = |s: &Session, what: &str| match s.events.recv_timeout(Duration::from_secs(15)) {
@@ -896,7 +933,7 @@ mod tests {
         for f in std::fs::read_dir(std::env::var("AUDIO_TEST_DIR").expect("set AUDIO_TEST_DIR")).unwrap() {
             let f = f.unwrap().path();
             let ring = Arc::new(Mutex::new(Ring::new(48000)));
-            let s = Session::start(Arc::new(std::fs::read(&f).unwrap()), Some((ring.clone(), 48000)), || {}).unwrap();
+            let s = Session::start(Media::Memory(Arc::new(std::fs::read(&f).unwrap())), Some((ring.clone(), 48000)), || {}).unwrap();
             let mut meta = None;
             let end = loop {
                 match s.events.recv_timeout(Duration::from_secs(15)).unwrap() {

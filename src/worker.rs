@@ -266,7 +266,7 @@ struct Session {
     /// Custom emoji pictures: small, and never queued behind big pictures.
     media_emoji: Sender<Key>,
     /// The video the player wants (it must not wait behind posters).
-    play_video: Sender<(String, Arc<Cancel>)>,
+    play_video: Sender<(String, u64, Arc<Cancel>)>,
     /// Pages of the PDF in the viewer.
     pdf: Sender<Option<crate::pdf::Job>>,
 }
@@ -521,8 +521,8 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
             };
             let _ = queue.send(key);
         }
-        Cmd::PlayVideo { id, closed } => {
-            let _ = session.play_video.send((id, closed));
+        Cmd::PlayVideo { id, size, closed } => {
+            let _ = session.play_video.send((id, size, closed));
         }
         Cmd::Pdf(job) => {
             let _ = session.pdf.send(job);

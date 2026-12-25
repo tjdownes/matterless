@@ -45,7 +45,7 @@ pub(crate) enum Cmd {
     Older { channel: String, before: String },
     Media(Key),
     /// Fetch the whole video or sound file (or take it from the cache) for the player.
-    PlayVideo { id: String, closed: Arc<crate::api::Cancel> },
+    PlayVideo { id: String, size: u64, closed: Arc<crate::api::Cancel> },
     EditPost { id: String, message: String },
     DeletePost(String),
     /// Add or remove my reaction.
@@ -274,7 +274,7 @@ pub(crate) enum Evt {
     /// An animated custom emoji (by emoji id).
     EmojiAnim(String, media::Animation),
     /// The whole file of the video in the player (or why it could not be fetched).
-    VideoBytes(String, Result<Arc<Vec<u8>>, String>),
+    VideoMedia(String, Result<crate::video::Media, String>),
     /// A video's poster frame and length (the length is sent first, the poster follows as `Picture`).
     VideoLength(String, i64),
     /// The server's custom emoji list, or the server's reason it could not be read.

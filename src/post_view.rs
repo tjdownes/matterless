@@ -441,7 +441,7 @@ fn draw_files(ui: &mut egui::Ui, p: &Post, v: &PostView, action: &mut PostAction
             if crate::preview::can_view(f) && ui.small_button("Preview").on_hover_text("Read it here").clicked() {
                 action.image = Some(f.clone());
             }
-            if v.video_ok && crate::preview::is_sound(f) && ui.small_button("Play").on_hover_text("Listen to it here").clicked() {
+            if v.video_ok && crate::preview::can_play(f, burn) && ui.small_button("Play").on_hover_text("Play it here").clicked() {
                 action.video = Some(f.clone());
             }
             if burn {

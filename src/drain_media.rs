@@ -126,9 +126,9 @@ impl App {
         }
     }
 
-    pub(crate) fn on_video_bytes(&mut self, id: String, bytes: Result<Arc<Vec<u8>>, String>) {
+    pub(crate) fn on_video_media(&mut self, id: String, media: Result<video::Media, String>) {
         if let Some(p) = self.player.as_mut().filter(|p| p.file_id() == id) {
-            p.on_bytes(&self.ctx, bytes);
+            p.on_media(&self.ctx, media);
         }
     }
 

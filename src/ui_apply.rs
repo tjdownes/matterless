@@ -217,7 +217,7 @@ impl App {
             }
         });
         let p = player::Player::new(f);
-        self.cmd(Cmd::PlayVideo { id: f.id.clone(), closed: p.closed() });
+        self.cmd(Cmd::PlayVideo { id: f.id.clone(), size: f.size.max(0) as u64, closed: p.closed() });
         self.player = Some(p);
     }
 

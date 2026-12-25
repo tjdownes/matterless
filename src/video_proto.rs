@@ -3,7 +3,8 @@
 
 //! The wire format between the app and `video-helper` (the helper includes this file too).
 //!
-//! * App to helper (stdin): `u64` little-endian length, then that many bytes of media. The helper never gets a path or a URL.
+//! * App to helper (stdin): `u64` little-endian length, then that many bytes of media, or `FROM_FILE` and no bytes: the media is then the
+//!   file the helper got as its stderr, open for reading only. The helper never gets a path or a URL.
 //!   Playback then continues on the SAME stdin with commands `[u8 type][u32 LE length][payload]` (see `Command`).
 //! * Helper to app (stdout): messages `[u8 type][u32 LE length][payload]`. The first is `R_HELLO`, sent before anything is read.
 //!
@@ -16,6 +17,10 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// Largest media file handed to the helper.
 pub const MAX_MEDIA: u64 = 64 << 20;
+/// In place of the length: the media is the open file.
+pub const FROM_FILE: u64 = u64::MAX;
+/// Largest such file, and so the largest limit in the settings.
+pub const MAX_FILE: u64 = 1 << 30;
 /// Largest reply payload the app will read (a 2048x2048 RGBA frame is 16 MiB).
 pub const MAX_PAYLOAD: usize = 17 << 20;
 pub const MAX_SIDE: u32 = 2048;
