@@ -621,7 +621,7 @@ impl App {
                                         unfollow = Some(r.id.clone());
                                     }
                                     // an archived channel's thread cannot be opened, so this is the way to clear its badge
-                                    let gone = r.unread > 0 && !self.channels.iter().any(|c| c.id == r.channel);
+                                    let gone = r.unread > 0 && !chans.contains_key(r.channel.as_str());
                                     if gone && crate::kit::secondary_tip(ui, "Mark read", true, "Its channel is not in your list, so it cannot be opened") {
                                         read_one = Some(r.id.clone());
                                     }
