@@ -5,7 +5,7 @@
 # The local Mattermost test server (docs/testing.md).
 #   server.sh pull   download the two images (the only command that downloads anything)
 #   server.sh up     start, wait until healthy, seed the first time
-#   server.sh test   run the integration tests against it
+#   server.sh test   restart it and run the integration tests against it
 #   server.sh down   stop it, keeping its data
 #   server.sh wipe   stop it and delete its data and passwords (this project only)
 set -eu
@@ -54,7 +54,12 @@ case "${1:-}" in
     fi
     echo "server.sh: up at $URL (users admin, alice, bob; passwords in $STATE/seed.json)"
     ;;
-  test) cd ../.. && MATTERLESS_TEST_SERVER=$URL cargo test --bin matterless testserver:: -- --include-ignored ;;
+  test)
+    # a fresh process each time: see GOGC in compose.yaml (about 1.3 GiB more per run, and slow once it reaches the limit)
+    ./server.sh down
+    ./server.sh up
+    cd ../.. && MATTERLESS_TEST_SERVER=$URL cargo test --bin matterless testserver:: -- --include-ignored --test-threads=4
+    ;;
   down) MMT_DB_PASSWORD=unused dc down ;;
   wipe) MMT_DB_PASSWORD=unused dc down -v && rm -f "$STATE/env" "$STATE/seed.json" ;;
   *) echo "usage: server.sh pull|up|test|down|wipe" >&2; exit 2 ;;
