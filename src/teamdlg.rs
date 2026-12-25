@@ -22,18 +22,9 @@ const MEMBERS_PAGE: usize = 50;
 /// Words the server keeps for its own addresses (a team of that name would never open).
 const RESERVED: [&str; 18] = ["admin", "api", "channel", "channels", "claim", "error", "files", "help", "landing", "login", "mfa", "oauth", "plugins", "post", "signup", "select_team", "static", "www"];
 
-/// "My Team!" to `my-team`: lowercase ASCII letters and digits, single hyphens, none at the ends, at most `NAME_MAX`.
+/// "My Team!" to `my-team`: the channel rule (`channels::slug`), but the server allows no `_` in a team's name. "" when nothing usable is left.
 pub fn slugify(s: &str) -> String {
-    let mut out = String::new();
-    for c in s.chars().flat_map(char::to_lowercase) {
-        if c.is_ascii_alphanumeric() {
-            out.push(c);
-        } else if !out.is_empty() && !out.ends_with('-') {
-            out.push('-');
-        }
-    }
-    out.truncate(NAME_MAX);
-    out.trim_end_matches('-').to_string()
+    crate::channels::slug(&s.replace('_', " ")).unwrap_or_default()
 }
 
 /// Why a URL name cannot be used, if it cannot.
@@ -268,6 +259,11 @@ pub enum TeamReq {
     /// The team itself (name, description, access, invite id).
     Info,
     Invite(Vec<String>),
+    /// May I add people to the team (`teamadd::load_may`).
+    MayAdd,
+    /// People of the server who are not in the team.
+    FindPeople { term: String },
+    AddPeople(Vec<String>),
     Patch(Value),
     Regenerate,
     /// A page of members, or, with a term, the people matching it.
@@ -286,11 +282,17 @@ pub fn http(team: &str, req: &TeamReq) -> Result<(&'static str, String, Option<V
     Ok(match req {
         TeamReq::Info => ("GET", format!("/teams/{t}"), None),
         TeamReq::Invite(e) => ("POST", format!("/teams/{t}/invite/email"), Some(json!(e))),
+        TeamReq::FindPeople { term } => ("POST", "/users/search".into(), Some(json!({"term": term, "not_in_team_id": t, "allow_inactive": false, "limit": crate::teamadd::FOUND_MAX}))),
+        // graceful: one person the server refuses does not stop the others, and the answer says who
+        TeamReq::AddPeople(ids) => {
+            let members = ids.iter().map(|u| Ok(json!({"team_id": t, "user_id": user(u)?}))).collect::<Result<Vec<_>, String>>()?;
+            ("POST", format!("/teams/{t}/members/batch?graceful=true"), Some(json!(members)))
+        }
         TeamReq::Patch(b) => ("PUT", format!("/teams/{t}/patch"), Some(b.clone())),
         TeamReq::Regenerate => ("POST", format!("/teams/{t}/regenerate_invite_id"), None),
         TeamReq::SetAdmin { user: u, admin } => ("PUT", format!("/teams/{t}/members/{}/schemeRoles", user(u)?), Some(json!({"scheme_admin": admin, "scheme_user": true}))),
         TeamReq::Remove { user: u } => ("DELETE", crate::teams::member_path(t, &user(u)?)?, None),
-        TeamReq::MyRole { .. } | TeamReq::Members { .. } | TeamReq::Create(_) => return Err("not a single call".into()),
+        TeamReq::MyRole { .. } | TeamReq::MayAdd | TeamReq::Members { .. } | TeamReq::Create(_) => return Err("not a single call".into()),
     })
 }
 
@@ -304,6 +306,7 @@ pub fn run(c: &Client, team: &str, req: &TeamReq) -> Result<Value, String> {
             let member = call("GET", &format!("/teams/{t}/members/{}", safe_id(me).map_err(|e| e.to_string())?), None);
             role_answer(member, &user).map(|admin| json!({"admin": admin}))
         }
+        TeamReq::MayAdd => crate::teamadd::load_may(c, team),
         TeamReq::Members { page, term } => {
             let t = safe_id(team).map_err(|e| e.to_string())?;
             let ids = |v: &Value, key: &str| -> Vec<String> { v.as_array().into_iter().flatten().filter_map(|m| m[key].as_str()).filter(|i| safe_id(i).is_ok()).take(MEMBERS_PAGE).map(String::from).collect() };
@@ -343,8 +346,17 @@ pub struct Create {
     error: String,
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Debug)]
+pub enum InvTab {
+    #[default]
+    People,
+    Email,
+}
+
 #[derive(Default)]
 pub struct Invite {
+    tab: InvTab,
+    add: crate::teamadd::Add,
     text: String,
     /// The team's invite id (secret-equivalent: copied, never shown).
     link: String,
@@ -447,21 +459,28 @@ fn create_ui(ui: &egui::Ui, d: &mut Create) -> Out1 {
     Out1 { close: close.close || cancel, go, rect: close.rect }
 }
 
-/// The result of the invite window: nothing yet, closed, or the addresses to send.
+/// The result of the invite window: nothing yet, closed, the addresses to send, or what "Add people" asks.
 enum Inv {
     None,
     Close,
     Send(Vec<String>),
+    People(crate::teamadd::Ask),
 }
 
 fn invite_ui(ui: &egui::Ui, d: &mut Invite, team: &str, server: &str, copy: &mut Option<String>) -> (Inv, egui::Rect) {
-    let (mut send, mut cancel, mut copy_link) = (false, false, false);
+    let (mut send, mut cancel, mut copy_link, mut people) = (false, false, false, None);
     let can_link = invite_link(server, &d.link).is_some();
     let parsed = parse_emails(&d.text);
-    let close = Dialog::new("invite_team", &format!("Invite people to {team}")).keep_on_backdrop().dirty(!d.text.trim().is_empty()).actions().show(ui, |ui, dlg| {
+    let close = Dialog::new("invite_team", &format!("Invite people to {team}")).size(Size::Medium).height(480.0).keep_on_backdrop().dirty(!d.text.trim().is_empty() || d.add.dirty()).actions().show(ui, |ui, dlg| {
         dlg.body(ui, |ui, _| {
-            let r = Field::new("To", &mut d.text).rows(4).hint("Enter email addresses (names are not supported yet)").help("Separate addresses with a comma, a space or a new line. Up to 20.").enabled(!d.busy).show(ui);
-            kit::focus_open(ui, &r, dlg.first_frame);
+            let switched = kit::tabs(ui, &mut d.tab, &[(InvTab::People, "Add people"), (InvTab::Email, "Invite by email")]);
+            if d.tab == InvTab::People {
+                people = d.add.ui(ui, dlg.first_frame || switched);
+                return;
+            }
+            egui::ScrollArea::vertical().id_salt("invite_email").max_height(kit::list_height(ui, 0.0)).auto_shrink([false, false]).show(ui, |ui| {
+            let r = Field::new("To", &mut d.text).rows(4).hint("Enter email addresses").help("Separate addresses with a comma, a space or a new line. Up to 20.").enabled(!d.busy).show(ui);
+            kit::focus_open(ui, &r, dlg.first_frame || switched);
             if r.changed() {
                 (d.note, d.error) = Default::default();
             }
@@ -477,12 +496,22 @@ fn invite_ui(ui: &egui::Ui, d: &mut Invite, team: &str, server: &str, copy: &mut
             if !d.error.is_empty() {
                 kit::banner(ui, Tone::Error, &d.error);
             }
+            });
         });
         dlg.footer(ui, |ui| {
-            send = kit::primary(ui, "Send invitations", !d.busy && !d.text.trim().is_empty());
+            if d.tab == InvTab::People {
+                if kit::primary(ui, if d.add.busy { "Adding…" } else { "Add to team…" }, d.add.can_send()) {
+                    d.add.ask_confirm();
+                }
+            } else {
+                send = kit::primary(ui, "Send invitations", !d.busy && !d.text.trim().is_empty());
+            }
             cancel = kit::secondary(ui, "Close", true);
         });
     });
+    if let Some(ask) = people.or_else(|| d.add.confirm_ui(ui, team)) {
+        return (Inv::People(ask), close.rect);
+    }
     if copy_link {
         *copy = invite_link(server, &d.link);
         d.note = "Link copied.".into();
@@ -750,7 +779,10 @@ impl App {
         match act {
             A::Create | A::Join => {}
             A::Leave => self.ask_leave_team(i),
-            A::Invite => self.open_team_dlg(id.clone(), name, Kind::Invite(Invite::default()), Some(TeamReq::Info)),
+            A::Invite => {
+                self.open_team_dlg(id.clone(), name, Kind::Invite(Invite::default()), Some(TeamReq::Info));
+                self.cmd(Cmd::TeamReq { seq: self.team_seq, team: id, req: TeamReq::MayAdd });
+            }
             A::Settings => {
                 let s = Settings { tab: Tab::Info, orig: Fields::default(), cur: Fields::default(), loaded: false, busy: false, regen: false, error: String::new(), note: String::new() };
                 self.open_team_dlg(id, name, Kind::Settings(s), Some(TeamReq::Info));
@@ -796,7 +828,12 @@ impl App {
             self.cmd(Cmd::TeamsRefresh);
             return;
         }
-        let Some(t) = self.team_dlg.as_mut().filter(|t| t.seq == seq && t.team == team) else { return };
+        let Some(t) = self.team_dlg.as_mut().filter(|t| t.seq == seq && t.team == team) else {
+            if let (TeamReq::AddPeople(_), Err(e)) = (&req, &result) {
+                self.status = clean_to(&format!("Could not add people to the team: {e}"), 240); // the window was closed meanwhile
+            }
+            return;
+        };
         let result = result.map_err(|e| clean_to(&e, 240));
         let (mut refresh, mut open_new, mut close, mut follow) = (false, None, false, None);
         match (&mut t.kind, req, result) {
@@ -808,9 +845,13 @@ impl App {
             (Kind::Invite(d), TeamReq::Info, r) => {
                 d.loaded = true;
                 if let Ok(v) = r {
+                    d.add.on_team(&v);
                     d.link = v["invite_id"].as_str().filter(|i| safe_id(i).is_ok()).unwrap_or_default().to_string();
                 }
             }
+            (Kind::Invite(d), TeamReq::MayAdd, Ok(v)) => d.add.on_may(&v),
+            (Kind::Invite(d), TeamReq::FindPeople { term }, r) => d.add.on_found(&term, r),
+            (Kind::Invite(d), TeamReq::AddPeople(ids), r) => d.add.on_added(&ids, r),
             (Kind::Invite(d), TeamReq::Invite(list), r) => {
                 d.busy = false;
                 match r {
@@ -921,6 +962,8 @@ impl App {
                 match invite_ui(ui, d, &name, &self.server, &mut copy).0 {
                     Inv::Close => close = true,
                     Inv::Send(list) => (d.busy, d.error, d.note, send) = (true, String::new(), String::new(), Some(TeamReq::Invite(list))),
+                    Inv::People(crate::teamadd::Ask::Find(term)) => send = Some(TeamReq::FindPeople { term }),
+                    Inv::People(crate::teamadd::Ask::Add(ids)) => send = Some(TeamReq::AddPeople(ids)),
                     Inv::None => {}
                 }
                 if let Some(link) = copy {
@@ -987,9 +1030,14 @@ impl App {
                         (d.name, d.slug, d.open) = ("Research Lab".into(), "research-lab".into(), true);
                     }
                 }
-                "inviteteam" => {
+                "inviteteam" | "addpeople" => {
                     self.team_act(self.team, crate::teams::MenuAct::Invite);
                     if let Some(TeamDlg { kind: Kind::Invite(d), .. }) = self.team_dlg.as_mut() {
+                        if scene == "addpeople" {
+                            d.add = crate::teamadd::Add::demo();
+                            return;
+                        }
+                        d.tab = InvTab::Email;
                         d.text = "ann@example.com, bob@example.com\ncy@example.org".into();
                     }
                 }
@@ -1001,7 +1049,7 @@ impl App {
         let seq = self.team_seq;
         let info = json!({"display_name": "Team America", "description": "Everything we build", "allow_open_invite": true, "allowed_domains": "example.com, example.org", "invite_id": "demoinvite"});
         match scene {
-            "inviteteam" | "teamsettings" | "teamaccess" => {
+            "inviteteam" | "addpeople" | "teamsettings" | "teamaccess" => {
                 self.on_team_ans(seq, team, TeamReq::Info, Ok(info));
                 if let Some(TeamDlg { kind: Kind::Settings(d), .. }) = self.team_dlg.as_mut().filter(|_| scene == "teamaccess") {
                     d.tab = Tab::Access;
@@ -1038,7 +1086,7 @@ mod tests {
     fn slugs_are_lowercase_ascii_with_single_hyphens() {
         assert_eq!(slugify("My Team!"), "my-team");
         assert_eq!(slugify("  --Rock & Roll--  "), "rock-roll");
-        assert_eq!(slugify("Équipe 42"), "quipe-42");
+        assert_eq!(slugify("Équipe_42"), "equipe-42");
         assert_eq!(slugify("日本"), "");
         assert_eq!(slugify(&"a".repeat(100)).len(), 64);
     }
@@ -1158,6 +1206,10 @@ mod tests {
         let (m, p, b) = http("t1", &TeamReq::SetAdmin { user: "u1".into(), admin: true }).unwrap();
         assert_eq!((m, p.as_str(), b), ("PUT", "/teams/t1/members/u1/schemeRoles", Some(json!({"scheme_admin": true, "scheme_user": true}))));
         assert_eq!(http("t1", &TeamReq::Remove { user: "u1".into() }).unwrap(), ("DELETE", "/teams/t1/members/u1".into(), None));
+        let (m, p, b) = http("t1", &TeamReq::AddPeople(vec!["u1".into(), "u2".into()])).unwrap();
+        assert_eq!((m, p.as_str(), b), ("POST", "/teams/t1/members/batch?graceful=true", Some(json!([{"team_id": "t1", "user_id": "u1"}, {"team_id": "t1", "user_id": "u2"}]))));
+        assert!(http("t1", &TeamReq::AddPeople(vec!["../u".into()])).is_err());
+        assert_eq!(http("t1", &TeamReq::FindPeople { term: "ann".into() }).unwrap().2.unwrap()["not_in_team_id"], "t1");
         assert_eq!(http("", &TeamReq::Create(json!({"name": "x"}))).unwrap().1, "/teams");
         assert!(http("../x", &TeamReq::Info).is_err());
         assert!(http("t1", &TeamReq::Remove { user: "u/../1".into() }).is_err());
@@ -1347,8 +1399,11 @@ mod tests {
             let fits = |r: egui::Rect, what: &str| assert!(r.width() <= screen.x && r.height() <= screen.y && r.min.x >= -0.5 && r.min.y >= -0.5, "{what} fits {screen:?}: {r:?}");
             let mut c = Create { name: "Research Lab".into(), slug: "research-lab".into(), error: "Could not create the team: the name is taken. ".repeat(3), ..Default::default() };
             fits(draw(screen, |ui| create_ui_rect(ui, &mut c)), "create");
-            let mut i = Invite { text: "a@b.co\n".repeat(8), error: "This server cannot send email (it is not set up for it).".into(), loaded: true, link: "abc".into(), ..Default::default() };
-            fits(draw(screen, |ui| invite_ui_rect(ui, &mut i)), "invite");
+            let mut i = Invite { tab: InvTab::Email, text: "a@b.co\n".repeat(8), error: "This server cannot send email (it is not set up for it).".into(), loaded: true, link: "abc".into(), ..Default::default() };
+            let email = draw(screen, |ui| invite_ui_rect(ui, &mut i));
+            fits(email, "invite");
+            let mut a = Invite { add: crate::teamadd::Add::demo(), ..Default::default() };
+            assert_eq!(draw(screen, |ui| invite_ui_rect(ui, &mut a)).size(), email.size(), "both tabs of the invite window");
             let mut s = Settings { tab: Tab::Access, orig: Fields::default(), cur: Fields { name: "Lab".into(), desc: "d".into(), open: true, domains: "a.com, b.org".into() }, loaded: true, busy: false, regen: false, error: "Could not save: refused".into(), note: String::new() };
             fits(draw(screen, |ui| settings_ui_rect(ui, &mut s)), "settings");
             let mut m = Members { rows: dummy_rows(120), more: true, loaded: true, error: "Could not list members: refused".into(), ..Default::default() };
@@ -1386,8 +1441,10 @@ mod tests {
                 let at = format!("{screen:?} light={light}");
                 let mut c = Create { name: "Research Lab".into(), slug: "research-lab".into(), error: "Could not create the team: the name is taken. ".repeat(3), ..Default::default() };
                 assert_eq!(over_footer(screen, light, |ui| create_ui_rect(ui, &mut c)), vec![], "create {at}");
-                let mut i = Invite { text: "a@b.co\n".repeat(8), error: "This server cannot send email (it is not set up for it).".into(), loaded: true, link: "abc".into(), note: "Copied".into(), ..Default::default() };
+                let mut i = Invite { tab: InvTab::Email, text: "a@b.co\n".repeat(8), error: "This server cannot send email (it is not set up for it).".into(), loaded: true, link: "abc".into(), note: "Copied".into(), ..Default::default() };
                 assert_eq!(over_footer(screen, light, |ui| invite_ui_rect(ui, &mut i)), vec![], "invite {at}");
+                let mut a = Invite { add: crate::teamadd::Add::demo(), ..Default::default() };
+                assert_eq!(over_footer(screen, light, |ui| invite_ui_rect(ui, &mut a)), vec![], "add people {at}");
                 for tab in [Tab::Info, Tab::Access] {
                     let mut s = Settings { tab, orig: Fields::default(), cur: Fields { name: "Lab".into(), desc: "d".into(), open: true, domains: "a.com, b.org".into() }, loaded: true, busy: false, regen: false, error: "Could not save: refused".into(), note: "The invite link was regenerated.".into() };
                     assert_eq!(over_footer(screen, light, |ui| settings_ui_rect(ui, &mut s)), vec![], "settings {tab:?} {at}");

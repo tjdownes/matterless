@@ -91,6 +91,7 @@ mod security;
 mod unread;
 mod store;
 mod teams;
+mod teamadd;
 mod teamdlg;
 mod text;
 mod linkguard;
