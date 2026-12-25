@@ -12,9 +12,10 @@ use crate::{admin, attach, bookmarks, priority, categories, channels::ChanAct, c
 use eframe::egui;
 use std::{
     error::Error,
+    ops::Deref,
     sync::{
         Arc,
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
         Mutex, OnceLock, PoisonError,
         mpsc::{Receiver, RecvTimeoutError, SendError, Sender, SyncSender, sync_channel},
     },
@@ -66,7 +67,7 @@ const POOL_QUEUE: usize = 256;
 type Task = Box<dyn FnOnce() + Send>;
 
 /// A fixed set of threads fed by one bounded queue: the OS thread count is capped, a panic in a job costs that job only, and with one
-/// thread the jobs run in the order they were submitted. The threads end when the pool is dropped (the global one never is).
+/// thread the jobs run in the order they were submitted. The threads end when the pool is dropped (the app's own never is).
 struct Pool(SyncSender<(Task, Task)>);
 
 impl Pool {
@@ -134,24 +135,23 @@ fn submit(pool: &Pool, out: &Out, fail: Fail, run: Task) {
 /// Run `f(client, out)` in the background pool: for the calls that are user-triggered or slow, so the worker keeps serving the ordered
 /// ones. `f` answers through `out` itself; `fail` says what is answered if it panics or the queue is full. A job still waiting when the
 /// session is signed out is dropped unrun.
-fn bg(c: &Client, out: &Out, fail: Fail, f: impl FnOnce(&Client, &Out) + Send + 'static) {
-    let (c, out2) = (c.clone(), out.clone());
+fn bg(s: &Session, out: &Out, fail: Fail, f: impl FnOnce(&Client, &Out) + Send + 'static) {
+    let (c, out2) = (s.client.clone(), out.clone());
     let run = move || {
         if !out2.closed() {
             f(&c, &out2);
         }
     };
-    submit(pool(), out, fail, Box::new(run));
+    submit(&s.pool, out, fail, Box::new(run));
 }
 
-/// The one background pool (6 threads, 256 waiting jobs).
+/// The app's own pool, for the few jobs that belong to no session (updates, spelling); each session has its own (`Session::pool`).
 fn pool() -> &'static Pool {
     static POOL: OnceLock<Pool> = OnceLock::new();
-    POOL.get_or_init(|| Pool::new(POOL_THREADS, POOL_QUEUE))
+    POOL.get_or_init(|| Pool::new(2, POOL_QUEUE))
 }
 
-/// Work that needs no server, on the same pool; the window is woken when it ends. With a full queue `f` is dropped unrun, at once.
-/// shortcut: it shares the 6 threads with the server calls and waits behind them when all are stuck; give it a thread of its own if that shows.
+/// Work that needs no server, on the app's pool; the window is woken when it ends. With a full queue `f` is dropped unrun, at once.
 #[cfg(any(all(unix, not(target_os = "macos")), test))] // (Linux spelling suggestions)
 pub(crate) fn compute(ctx: egui::Context, f: impl FnOnce() + Send + 'static) {
     let failed = ctx.clone();
@@ -162,7 +162,7 @@ pub(crate) fn compute(ctx: egui::Context, f: impl FnOnce() + Send + 'static) {
     pool().submit(Box::new(run), Box::new(move || failed.request_repaint()));
 }
 
-/// The update check (spec 072) on the same pool. It needs no `Client`, so it has no session token and is not dropped at sign-out; `out`
+/// The update check (spec 072) on the app's pool. It needs no `Client`, so it has no session token and is not dropped at sign-out; `out`
 /// must be the app's own (ungated) channel. While one is already queued or running (started before a server switch) the answer is an error.
 pub(crate) fn check_for_updates(out: &Out, manual: bool) {
     let o = out.clone();
@@ -181,7 +181,7 @@ pub(crate) fn check_for_updates(out: &Out, manual: bool) {
 }
 static UPDATE_CHECK: AtomicBool = AtomicBool::new(false);
 
-/// Download and check an update on the pool; the answer carries `job`, which also cancels it.
+/// Download and check an update on the app's pool; the answer carries `job`, which also cancels it.
 pub(crate) fn install_update(out: &Out, offer: update_core::Offer, job: Arc<AtomicBool>) {
     let (o, flag) = (out.clone(), job.clone());
     let run = move || {
@@ -193,9 +193,9 @@ pub(crate) fn install_update(out: &Out, offer: update_core::Offer, job: Arc<Atom
 
 /// `task`, unless one of the same kind (`kind`) is still queued or running; the kind is free again when the task ends, panics, is
 /// skipped or is refused (its `Reset` is dropped).
-fn once(kind: &'static AtomicBool, task: Task) -> Option<Task> {
-    struct Reset(&'static AtomicBool);
-    impl Drop for Reset {
+fn once<K: Deref<Target = AtomicBool> + Send + 'static>(kind: K, task: Task) -> Option<Task> {
+    struct Reset<K: Deref<Target = AtomicBool>>(K);
+    impl<K: Deref<Target = AtomicBool>> Drop for Reset<K> {
         fn drop(&mut self) {
             self.0.store(false, Ordering::SeqCst);
         }
@@ -212,37 +212,44 @@ fn once(kind: &'static AtomicBool, task: Task) -> Option<Task> {
 
 /// `bg` for best-effort pings, dropped while one of the same kind is waiting, so a hung server cannot fill the queue with them.
 /// shortcut: the newer ping is the one dropped; fine for typing and presence, which are sent again.
-fn bg_once(kind: &'static AtomicBool, c: &Client, out: &Out, f: impl FnOnce(&Client, &Out) + Send + 'static) {
-    let (c2, out2) = (c.clone(), out.clone());
-    if let Some(run) = once(kind, Box::new(move || f(&c2, &out2))) {
-        bg(c, out, Fail::Silent, move |_, _| run());
+fn bg_once(kind: &Arc<AtomicBool>, s: &Session, out: &Out, f: impl FnOnce(&Client, &Out) + Send + 'static) {
+    let (c, out2) = (s.client.clone(), out.clone());
+    if let Some(run) = once(kind.clone(), Box::new(move || f(&c, &out2))) {
+        bg(s, out, Fail::Silent, move |_, _| run());
     }
 }
-static TYPING: AtomicBool = AtomicBool::new(false);
-static STATUSES: AtomicBool = AtomicBool::new(false);
 
-/// The recent-emoji save: the newest payload, and whether a job is queued to send it.
+/// What a session has on its way of the kinds that are held to one or two at a time.
+#[derive(Default)]
+struct Busy {
+    typing: Arc<AtomicBool>,
+    statuses: Arc<AtomicBool>,
+    completions: Arc<AtomicUsize>,
+    recent: Arc<Mutex<Recent>>,
+}
+
+/// The recent-emoji save: the newest payload (my id, the list), and whether a job is queued to send it.
+#[derive(Default)]
 struct Recent {
-    pending: Option<(Client, String, String)>,
+    pending: Option<(String, String)>,
     queued: bool,
 }
-static RECENT: Mutex<Recent> = Mutex::new(Recent { pending: None, queued: false });
 
 fn lock(m: &Mutex<Recent>) -> std::sync::MutexGuard<'_, Recent> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Frees the `queued` mark if the save job never finishes its loop (it panicked, was skipped at sign-out or was refused).
-struct RecentDone(bool);
+struct RecentDone(Arc<Mutex<Recent>>, bool);
 impl RecentDone {
     fn disarm(&mut self) {
-        self.0 = false;
+        self.1 = false; // (a method, so that the job's closure takes the whole value)
     }
 }
 impl Drop for RecentDone {
     fn drop(&mut self) {
-        if self.0 {
-            lock(&RECENT).queued = false;
+        if self.1 {
+            lock(&self.0).queued = false;
         }
     }
 }
@@ -269,6 +276,18 @@ struct Session {
     play_video: Sender<String>,
     /// Pages of the PDF in the viewer.
     pdf: Sender<Option<crate::pdf::Job>>,
+    /// Its own background threads and limits, so that a server that hangs delays nothing of the next one. The threads end with the session,
+    /// once their last request does.
+    pool: Pool,
+    busy: Busy,
+}
+
+/// A session is asked like its client; `bg` also needs its pool.
+impl Deref for Session {
+    type Target = Client;
+    fn deref(&self) -> &Client {
+        &self.client
+    }
 }
 
 /// What a sign-in ended with, before anything of it is shown.
@@ -488,7 +507,7 @@ fn install(SignedIn { client: c, pat, me, teams, order, caps, .. }: SignedIn, se
     let media_emoji = media_loop(&c, out, &stop, load_emoji);
     let play_video = spawn_play_thread(c.clone(), out.clone(), stop.clone(), cache);
     let pdf = crate::pdf::spawn_thread(c.clone(), out.clone(), stop.clone());
-    *sess = Some(Session { client: c, stop, pat, media, media_pictures, media_direct, media_video, media_emoji, play_video, pdf });
+    *sess = Some(Session { client: c, stop, pat, media, media_pictures, media_direct, media_video, media_emoji, play_video, pdf, pool: Pool::new(POOL_THREADS, POOL_QUEUE), busy: Busy::default() });
 }
 
 /// When the server is asked if my session is over: at most this often after a hint, this often without one, and how long after a yes again.
@@ -594,7 +613,7 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
         _ => {}
     }
     let session = sess.as_ref().ok_or("not logged in")?;
-    let c = &session.client;
+    let c = session;
     // everything below answers through a gate that closes at sign-out, so the answers of background threads that outlive the session
     // (uploads, presence, browsing...) are dropped instead of reaching the next sign-in
     let gated = out.gated(&session.stop);
@@ -707,7 +726,7 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
         }
         // a file upload is slow: its own thread, like `Upload`; the rest goes to the pool. Both always answer.
         Cmd::Bookmarks { channel, req: req @ bookmarks::Req::AddFile { .. } } => {
-            let (c, out) = (c.clone(), out.clone());
+            let (c, out) = (c.client.clone(), out.clone());
             thread::spawn(move || {
                 let work = || bookmarks::perform(&c, &channel, req);
                 let ans = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).unwrap_or_else(|_| bookmarks::Ans::Wrote(Err("the upload stopped unexpectedly".into())));
@@ -804,14 +823,14 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
             };
             // only the big poll is coalesced; a refresh of one person (profile card, details) is never dropped for another
             if many {
-                bg_once(&STATUSES, c, out, poll);
+                bg_once(&c.busy.statuses, c, out, poll);
             } else {
                 bg(c, out, Fail::Silent, poll);
             }
         }
         Cmd::Typing(ch, root) => {
             // best effort, and in the pool so a slow server cannot hold up real work
-            bg_once(&TYPING, c, out, move |c, _| {
+            bg_once(&c.busy.typing, c, out, move |c, _| {
                 let _ = c.typing(&ch, &root);
             });
         }
@@ -826,19 +845,17 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
         // in the pool, best effort: a failure just leaves the local suggestions
         Cmd::Complete { seq, kind, team, channel, prefix } => {
             // at most 2 at once; a request over that is answered empty at once (the next pause in typing asks again for the newer word)
-            static BUSY: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-            struct Slot;
+            struct Slot(Arc<AtomicUsize>);
             impl Drop for Slot {
                 fn drop(&mut self) {
-                    BUSY.fetch_sub(1, Ordering::SeqCst);
+                    self.0.fetch_sub(1, Ordering::SeqCst);
                 }
             }
-            if BUSY.fetch_add(1, Ordering::SeqCst) >= 2 {
-                BUSY.fetch_sub(1, Ordering::SeqCst);
+            let slot = Slot(c.busy.completions.clone()); // given to the job, so it is released whether the job runs, is skipped or is refused
+            if slot.0.fetch_add(1, Ordering::SeqCst) >= 2 {
                 out.send(Evt::Completed { seq, first: Vec::new(), second: Vec::new() });
                 return Ok(());
             }
-            let slot = Slot; // given to the job, so it is released whether the job runs, is skipped or is refused
             bg(c, out, fail!(; |_e| Evt::Completed { seq, first: Vec::new(), second: Vec::new() }), move |c, out| {
                 let _slot = slot;
                 let people = |l: Vec<Me>| l.iter().filter_map(|u| complete::person_item(&u.username, &format!("{} {}", u.first_name, u.last_name))).collect::<Vec<_>>();
@@ -881,7 +898,7 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
         // a download can be big: its own thread (like `Upload`, so it never holds one of the pool's few threads); the user interface allows
         // 4 at once. The answer is always sent, even when the thread panics.
         Cmd::SaveFile { id, name, dir, open, ask, life } => {
-            let (c, out) = (c.clone(), out.clone());
+            let (c, out) = (c.client.clone(), out.clone());
             thread::spawn(move || {
                 let work = || if ask { files::download_as(&c, &id, &name) } else { files::download(&c, &id, &name, dir.as_deref(), open) };
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).unwrap_or_else(|_| Err("the download stopped unexpectedly".into()));
@@ -960,16 +977,17 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
         }
         Cmd::SaveRecent(me, json) => {
             // latest wins: the newest list replaces one still waiting, and nothing is dropped (the save at exit included)
+            let recent = c.busy.recent.clone();
             let first = {
-                let mut r = lock(&RECENT);
-                r.pending = Some((c.clone(), me, json)); // its own client: a later session must never send it elsewhere
+                let mut r = lock(&recent);
+                r.pending = Some((me, json));
                 !std::mem::replace(&mut r.queued, true)
             };
             if first {
-                let mut done = RecentDone(true);
-                bg(c, out, Fail::Silent, move |_, _| loop {
-                    let mut r = lock(&RECENT);
-                    let Some((c, me, json)) = r.pending.take() else {
+                let mut done = RecentDone(recent.clone(), true);
+                bg(c, out, Fail::Silent, move |c, _| loop {
+                    let mut r = lock(&recent);
+                    let Some((me, json)) = r.pending.take() else {
                         r.queued = false; // decided under the lock, so a save stored now starts a new job
                         done.disarm();
                         return;
@@ -1290,7 +1308,7 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
         // slow (a file can be 50 MB): its own thread, so the worker keeps serving everything else (and sign-out). The answer is always sent,
         // even when the thread panics.
         Cmd::Upload { uid, attempt, channel, path, name } => {
-            let (c, out, stop) = (c.clone(), out.clone(), stop.clone());
+            let (c, out, stop) = (c.client.clone(), out.clone(), stop.clone());
             thread::spawn(move || {
                 let _slot = attach::Slot; // the caller reserved it
                 let work = || {
@@ -1350,7 +1368,7 @@ mod tests {
     use super::*;
     use crate::api::tests::{reply, scripted};
     use crate::servers_live::tests::fake;
-    use std::sync::{atomic::AtomicUsize, mpsc::channel};
+    use std::sync::mpsc::channel;
 
     const OVER: &str = "HTTP/1.1 401 Unauthorized\r\nX-Version-Id: 12.2.1\r\nContent-Length: 46\r\nConnection: close\r\n\r\n{\"id\":\"api.context.session_expired.app_error\"}";
     const GATEWAY: &str = "HTTP/1.1 401 Unauthorized\r\nContent-Length: 2\r\nConnection: close\r\n\r\nno";
@@ -1488,6 +1506,39 @@ mod tests {
         drop(go);
         let mut left = 2;
         until(&rx, "page and names", |e| { left -= usize::from(matches!(e, Evt::Older(..) | Evt::OlderFailed(..) | Evt::Names(_) | Evt::NamesFailed(_))); left == 0 });
+    }
+
+    #[test]
+    fn a_hung_server_delays_nothing_of_the_next_one() {
+        let calls = || {
+            let two = vec!["u1".into(), "u2".into()];
+            let complete = |seq| Cmd::Complete { seq, kind: complete::Kind::Mention, team: "t1".into(), channel: "c1".into(), prefix: "a".into() };
+            [Cmd::Typing("c1".into(), String::new()), Cmd::Statuses(two), Cmd::SaveRecent("me".into(), "[]".into()), complete(1), complete(2), Cmd::Favs, Cmd::Flags]
+        };
+        // a server that tells of each such request; `wait`: and never answers it
+        let server = |wait: Option<Receiver<()>>| {
+            let (tx, asked) = channel();
+            let wait = wait.map(Mutex::new);
+            let base = scripted(move |what, body| {
+                if ["typing", "status/ids", "autocomplete", "preferences"].iter().any(|w| what.contains(w)) && !what.contains("teams_order") {
+                    let _ = tx.send(what.to_string());
+                    let _ = wait.as_ref().map(|w| w.lock().unwrap().recv());
+                }
+                echo(what, body)
+            });
+            (base, asked)
+        };
+        let (_go, wait) = channel();
+        let ((hung, stuck), (fine, asked)) = (server(Some(wait)), server(None));
+        let (cmds, rx) = on(&hung);
+        calls().into_iter().for_each(|c| cmds.send(c).unwrap());
+        (0..POOL_THREADS).for_each(|_| drop(stuck.recv_timeout(Duration::from_secs(10)).expect("all threads are taken")));
+        cmds.send(Cmd::Abandon).unwrap();
+        cmds.send(Cmd::Resume { url: fine, token: "t".into(), pat: false, attempt: ATTEMPT }).unwrap();
+        until(&rx, "session", |e| matches!(e, Evt::Session { .. }));
+        calls().into_iter().for_each(|c| cmds.send(c).unwrap());
+        let got: Vec<String> = calls().iter().map(|_| asked.recv_timeout(Duration::from_secs(5)).expect("a request that waited for the old server")).collect();
+        assert_eq!(got.iter().filter(|w| w.contains("autocomplete")).count(), 2, "{got:?}");
     }
 
     #[test]

@@ -4,6 +4,7 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+- **After switching servers, one that hangs no longer delays typing, presence, name completion and other background requests of the next one** (bead mtl-acjl): each session has its own background threads and limits.
 - **A message whose answer was lost is no longer posted twice, and a slow server holds up your messages less** (bead mtl-5de). When the connection fails while a message is on its way, the app first asks the server whether it arrived and sends it again only if not, for up to half a minute; **Retry** asks first too, also much later. **Load earlier messages** and the look-up of names no longer run in the same queue as your messages: with a server that hung on both, a message used to wait up to 60 seconds, now not at all.
 - **Signing in no longer waits for a server that hangs** (bead mtl-st1q): each sign-in runs on its own thread, so another attempt, or going back to the form, is not held up by an earlier one. A session that such an abandoned sign-in still makes is ended on the server.
 - **Docs: contradictions left by merges are gone** (beads mtl-uc4p, mtl-ui9p, mtl-fiyt): README and help no longer say that several servers, the tray icon or live notifications are missing, help says which Admin pages were run against a test server, and each parity matrix has one total. `tools/check-docs.sh` (hooks and CI) now fails on conflict markers, doubled lines, list items and table rows, wrong matrix totals and a few outdated claims.
