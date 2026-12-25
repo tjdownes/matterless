@@ -103,7 +103,8 @@ Everything below is in 0.5.0. Day-to-day use is described in the [user guide](do
 
 **Experimental or not finished**
 - Sidebar categories and the Admin console preview (a full screen beside the team icons; Edition, Statistics, Server Logs and Permissions pages read-only; Users can also add and change accounts, team memberships and sessions; teams and channels can be changed; bot accounts, webhooks and slash commands can be managed, and server settings can be viewed and changed, each change confirmed; the rest placeholders) are off by default.
-- Not supported yet: multiple servers, a tray icon, start at login, mobile-push settings, a time-zone setting, SOCKS proxies. The list is in [docs/help.md](docs/help.md#not-supported-yet).
+- Several servers: add, rename, remove and switch between them from the button under the teams; it shows unread messages and mentions on the others.
+- Not supported yet: live notifications from a server you are not on, a tray icon, start at login, mobile-push settings, a time-zone setting, SOCKS proxies. The list is in [docs/help.md](docs/help.md#not-supported-yet).
 
 ## Quick start
 

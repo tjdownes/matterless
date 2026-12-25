@@ -6,6 +6,7 @@ How to use matterless 0.5.0. Settings marked **(account)** live on your Mattermo
 
 - **Getting started**
   - [Signing in](#signing-in)
+  - [Several servers](#several-servers)
   - [Running as a Mac app](#running-as-a-mac-app)
   - [Where you left off](#where-you-left-off)
   - [Finding your way around](#finding-your-way-around)
@@ -130,6 +131,22 @@ Starting the app with `MATTERLESS_TOKEN_FILE=1` stores the sign-in in `session.j
 - Closing the app without signing out does not end the session on the server; it stays valid until it expires, so use **Sign out** on a shared computer. **Sign out** (the arrow at the bottom of the sidebar) removes the saved token and asks the server to end the session. If the server does not confirm it (for example you are offline), the sign-in screen says so: the server session may stay valid until it expires, and you can end it in Mattermost under **Profile > Security > View and Log Out of Active Sessions**.
 
 On a Mac, the first time you may be asked whether matterless can use the keychain. Choose **Always Allow**.
+
+## Several servers
+
+The server button under the teams on the far left lists your servers, with the current one marked.
+
+- **Add server…** opens the sign-in form. To go back without adding, use **Switch to …** under the form.
+- Choose a server to switch to it. It signs in again with its saved session; without **Stay signed in** you sign in each time.
+- **Rename this server…** changes the name in the list (empty: the address is shown).
+- **Remove …** forgets another server: its saved sign-in and unsent drafts are deleted from this computer and the session is ended on the server (a personal access token is not revoked). Switch away from a server to remove it.
+- The button shows a count of mentions, or a dot for unread messages, on the other servers. It is checked once a minute, only for servers you stay signed in to. There are no live notifications from them.
+
+Each server keeps its own drafts, searches and last channel. Settings (theme, text size, notifications) are the same for all. One account per server address.
+
+A switch is refused while something would be lost: attached or uploading files, a message not yet sent, an open edit, a scheduled message still being saved, burn-on-read text, unsaved Admin console text, a downloading update, or unsent text when drafts are not kept. Unsaved edits left from a channel switch are warned about once; switch again to discard them.
+
+If you go back to an older version of the app, the other servers' entries and their unsent drafts are lost.
 
 ## Running as a Mac app
 
@@ -619,7 +636,7 @@ Settings > Advanced > **Check for updates** switches the daily check off (it is 
 
 ## Not supported yet
 
-Fetching a picture from a link in message text yourself (only the previews the server made for such links show, see Link previews), SOCKS proxies and the system proxy settings (see Web proxy above for what does work), clicking a notification to open the channel on Windows and Linux, a tray icon or start at login, a time-zone setting, a date-and-time "clear after", multiple servers, channel roles, converting group messages to channels, and video on systems other than macOS. The plan is tracked in beads (`bd list`).
+Fetching a picture from a link in message text yourself (only the previews the server made for such links show, see Link previews), SOCKS proxies and the system proxy settings (see Web proxy above for what does work), clicking a notification to open the channel on Windows and Linux, a tray icon or start at login, a time-zone setting, a date-and-time "clear after", live notifications from a server you are not on, channel roles, converting group messages to channels, and video on systems other than macOS. The plan is tracked in beads (`bd list`).
 
 ## Troubleshooting
 

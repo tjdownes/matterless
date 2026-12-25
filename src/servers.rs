@@ -1,0 +1,613 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 TJ Downes
+
+//! Several Mattermost servers, one signed-in at a time (spec 077). The current server's settings are the top-level fields of `Config`
+//! (as with one server); the others wait in `Config::others`. Switching builds a new `App`, so nothing of one server can reach the next.
+
+use super::*;
+use std::{mem::take, sync::mpsc, time::Duration};
+use store::{Config, Profile};
+
+/// How often the other servers are asked for unread messages.
+const ASK_EVERY: Duration = Duration::from_secs(60);
+const NAME_MAX: usize = 40;
+
+/// What the list shows for a server: its name, else its address without the scheme.
+fn label(name: &str, server: &str) -> String {
+    if name.is_empty() { server.trim_start_matches("https://").to_string() } else { name.to_string() }
+}
+
+impl Config {
+    fn take_active(&mut self) -> Profile {
+        let p = Profile { server: take(&mut self.server), name: take(&mut self.name), username: take(&mut self.username), stay_signed_in: self.stay_signed_in, token_login: self.token_login, last_team: take(&mut self.last_team), last_channels: take(&mut self.last_channels), drafts: take(&mut self.drafts), recent_searches: take(&mut self.recent_searches), recent_owner: take(&mut self.recent_owner) };
+        (self.stay_signed_in, self.token_login) = (true, false);
+        p
+    }
+
+    /// Move the current server (if there is one) among the others: the current fields are then empty, ready for a new one.
+    pub fn park(&mut self) {
+        let p = self.take_active();
+        if !p.server.is_empty() {
+            self.others.push(p);
+        }
+    }
+
+    /// Make `server` (one of the others) current. False, and nothing changed, if it is not there.
+    pub fn switch_to(&mut self, server: &str) -> bool {
+        let Some(i) = self.others.iter().position(|p| p.server == server) else { return false };
+        let p = self.others.remove(i);
+        self.park();
+        (self.server, self.name, self.username, self.stay_signed_in, self.token_login) = (p.server, p.name, p.username, p.stay_signed_in, p.token_login);
+        (self.last_team, self.last_channels, self.drafts, self.recent_searches, self.recent_owner) = (p.last_team, p.last_channels, p.drafts, p.recent_searches, p.recent_owner);
+        true
+    }
+}
+
+pub enum Act {
+    Switch(String),
+    Add,
+}
+
+enum Dlg {
+    Rename(String),
+    Remove(String),
+}
+
+#[derive(Default)]
+pub struct State {
+    /// The current server's name ("" : shown by address).
+    pub name: String,
+    pub others: Vec<Profile>,
+    /// (unread, mentions) of the others, by address.
+    unread: HashMap<String, (bool, i64)>,
+    dlg: Option<Dlg>,
+    /// A switch asked for while drawing; done before the next frame (it replaces the whole `App`).
+    pub act: Option<Act>,
+    /// The unsaved edits I was warned about: asking to switch again with the same ones drops them.
+    discard_asked: Option<HashMap<String, String>>,
+    /// Dropping it ends the thread that asks the other servers.
+    watch: Option<mpsc::Sender<()>>,
+}
+
+impl State {
+    pub fn new(name: String, others: Vec<Profile>) -> Self {
+        Self { name, others, ..Default::default() }
+    }
+
+    /// Close what is open (sign-out).
+    pub fn close(&mut self) {
+        (self.dlg, self.act) = (None, None);
+    }
+
+    pub fn modal(&self) -> bool {
+        self.dlg.is_some()
+    }
+
+    /// Start (again) asking the other servers that have a saved sign-in.
+    pub fn watch(&mut self, out: &worker::Out) {
+        self.watch = None;
+        let servers: Vec<String> = self.others.iter().filter(|p| p.stay_signed_in).map(|p| p.server.clone()).collect();
+        if servers.is_empty() {
+            return;
+        }
+        let (tx, rx) = mpsc::channel();
+        self.watch = Some(tx);
+        let out = out.clone();
+        thread::spawn(move || ask_loop(servers, &out, &rx));
+    }
+
+    /// All the other servers together: (something unread, mentions).
+    fn total(&self) -> (bool, i64) {
+        self.unread.values().fold((false, 0), |a, u| (a.0 || u.0, a.1.saturating_add(u.1)))
+    }
+}
+
+/// Each client holds one server's address and that server's token, and its answers are tagged with the same address.
+fn ask_loop(servers: Vec<String>, out: &worker::Out, stop: &mpsc::Receiver<()>) {
+    let mut clients: Vec<(String, api::Client)> = servers.into_iter().filter_map(|s| {
+        let (token, _) = store::token_get(&s).ok().flatten()?;
+        let c = api::Client::from_token(&s, &token).ok()?;
+        Some((s, c))
+    }).collect();
+    while !clients.is_empty() {
+        clients.retain(|(s, c)| match c.server_unread() {
+            Ok(v) => {
+                out.send(Evt::ServerUnread(s.clone(), unread_total(&v)));
+                true
+            }
+            Err(e) if e.to_string().starts_with("401") => { // (`Client::call` words the status into the error)
+                out.send(Evt::ServerUnread(s.clone(), (false, 0)));
+                false
+            }
+            Err(_) => true, // offline for now: the last answer stays
+        });
+        if stop.recv_timeout(ASK_EVERY) != Err(mpsc::RecvTimeoutError::Timeout) {
+            break;
+        }
+    }
+}
+
+/// (something unread, mentions) from `GET /users/me/teams/unread`.
+/// shortcut: without asking whether collapsed threads are on there, an unread reply in a thread not followed shows the dot too.
+fn unread_total(v: &serde_json::Value) -> (bool, i64) {
+    v.as_array().into_iter().flatten().take(1000).fold((false, 0), |(unread, mentions), e| {
+        let n = |k: &str| e[k].as_i64().unwrap_or(0).max(0);
+        let m = n("mention_count");
+        (unread || m > 0 || n("msg_count") > 0, mentions.saturating_add(m))
+    })
+}
+
+impl App {
+    pub(crate) fn on_server_unread(&mut self, server: String, u: (bool, i64)) {
+        if self.servers.others.iter().any(|p| p.server == server) {
+            self.servers.unread.insert(server, u);
+        }
+    }
+
+    /// A session began on `server`; `saved` is the settings file as it was. A different current server is kept in the list when there
+    /// are others (with only one, the new address replaces it); an entry for `server` hands over its name, drafts and searches.
+    pub(crate) fn settle_server(&mut self, mut saved: Config, server: &str) -> Option<String> {
+        let mut problem = None;
+        if !saved.server.is_empty() && saved.server != server {
+            if self.servers.others.is_empty() {
+                problem = store::token_clear(&saved.server).err(); // do not leave the previous server's token behind
+            } else {
+                self.servers.others.push(saved.take_active());
+                self.draft_store = Default::default();
+            }
+            self.servers.name.clear();
+        }
+        if let Some(i) = self.servers.others.iter().position(|p| p.server == server) {
+            let p = self.servers.others.remove(i);
+            self.servers.unread.remove(server);
+            (self.servers.name, self.draft_store, self.recent_searches, self.recent_owner) = (p.name, p.drafts, p.recent_searches, p.recent_owner);
+            (self.last_team, self.last_channels) = (p.last_team, p.last_channels);
+            // the team list came first and opened another team (the channel list has not arrived yet)
+            if !self.teams.is_empty() && self.current.is_none() {
+                let i = pick_team(&self.last_team, &self.teams);
+                if i != self.team {
+                    self.select_team(i);
+                }
+            }
+        }
+        problem
+    }
+
+    /// Why a switch would lose something, if it would.
+    fn switch_blocker(&self) -> Option<&'static str> {
+        let typed = || [self.draft.as_str(), self.thread.as_ref().map_or("", |t| t.draft.as_str())].into_iter().chain(self.drafts.values().map(String::as_str)).chain(self.thread_drafts.values().map(String::as_str)).any(|t| !t.trim().is_empty());
+        if self.quit_would_drop() {
+            Some("Save or discard what you typed in the Admin console first.")
+        } else if self.pickers > 0 || self.all_atts().next().is_some() {
+            Some("Send or remove the attached files first.")
+        } else if self.sched.pending() {
+            Some("A scheduled message is still being saved or was refused: finish it (open its team) first.")
+        } else if self.send.burn_channels().any(|c| !if self.current.as_deref() == Some(c) { &self.draft } else { self.drafts.get(c).map_or("", String::as_str) }.trim().is_empty()) {
+            Some("Burn-on-read text is never saved: send or clear it first.")
+        } else if !self.send.unsent.is_empty() || !self.send.in_flight.is_empty() {
+            Some("A message is not sent yet: wait for it, or delete it.")
+        } else if self.editing.borrow().is_some() {
+            Some("Save or cancel the message you are editing first.")
+        } else if matches!(self.update.install, update::Install::Busy(_)) {
+            Some("An update is downloading: wait for it first.")
+        } else if self.logged_in && !self.keeps_drafts() && typed() {
+            Some("Drafts are not kept on this computer: send or clear your unsent text first.")
+        } else {
+            None
+        }
+    }
+
+    /// Leave the current server for another (`Act::Switch`) or for an empty sign-in form (`Act::Add`).
+    pub(crate) fn switch_server(&mut self, act: Act) {
+        if let Some(why) = self.switch_blocker() {
+            self.status = why.into();
+            return;
+        }
+        if !self.edit_stash.is_empty() && self.servers.discard_asked.as_ref() != Some(&self.edit_stash) {
+            self.servers.discard_asked = Some(self.edit_stash.clone());
+            self.status = "You have unsaved edits: edit those messages again to save them, or switch again to discard them.".into();
+            return;
+        }
+        // everything of this server is saved first
+        self.flush_prefs(true);
+        self.sync_drafts();
+        self.flush_remembered(true);
+        if self.recent_dirty && self.recent_loaded {
+            let me = self.my_id().to_string();
+            self.cmd(Cmd::SaveRecent(me, recent::to_json(&self.recent)));
+        }
+        let mut cfg = if self.logged_in && !self.server.is_empty() {
+            self.config(&self.server)
+        } else {
+            Config { name: self.servers.name.clone(), others: self.servers.others.clone(), ..Config::load() }
+        };
+        match act {
+            Act::Switch(to) => {
+                if !cfg.switch_to(&to) {
+                    return;
+                }
+            }
+            Act::Add => cfg.park(),
+        }
+        if let Err(e) = cfg.save() {
+            self.status = e;
+            return;
+        }
+        // a sign-in that is not kept could never be used again: end it on the server
+        let keep = self.stay && store::storage() != store::Storage::Off;
+        self.cmd(if keep { Cmd::Abandon } else { Cmd::Logout });
+        self.clean_open_dir();
+        self.close_youtube();
+        // text box undo history, cached previews. shortcut: also forgets panel widths and folds egui keeps; keep those if it annoys
+        self.ctx.data_mut(|d| d.clear());
+        self.ctx.forget_all_images();
+        let mut next = App::with_config(self.ctx.clone(), self.ext_inbox.clone(), cfg, self.demo.is_none());
+        next.demo = self.demo.take();
+        // device-wide things carry over, nothing of a server does
+        next.gate = take(&mut self.gate);
+        next.next_gen(); // an attempt of the old worker that is still running stops
+        next.quit_hold = self.quit_hold.clone();
+        next.update = take(&mut self.update);
+        next.update.checking = false; // the answer of a running check goes nowhere now
+        next.video_prefs = take(&mut self.video_prefs);
+        (next.badge, next.badge_focused) = (take(&mut self.badge), self.badge_focused);
+        *self = next; // the old worker's channels close here
+        self.ctx.request_repaint();
+    }
+
+    /// Forget another server: its entry and drafts, its saved sign-in, and (in the background) its session.
+    fn remove_server(&mut self, server: &str) {
+        let Some(i) = self.servers.others.iter().position(|p| p.server == server) else { return };
+        self.servers.others.remove(i);
+        self.servers.unread.remove(server);
+        self.save_settings();
+        // read before it is deleted; a personal access token belongs to the account and is never revoked
+        let session = store::token_get(server).ok().flatten().filter(|(_, pat)| !pat);
+        if let Err(e) = store::token_clear(server) {
+            self.status = e;
+        }
+        if let Some(c) = session.and_then(|(t, _)| api::Client::from_token(server, &t).ok()) {
+            thread::spawn(move || drop(c.logout())); // best effort
+        }
+        if self.demo.is_none() {
+            self.servers.watch(&self.events);
+        }
+    }
+
+    /// The button under the teams: the other servers, adding, renaming, removing.
+    pub(crate) fn server_button(&mut self, ui: &mut egui::Ui) {
+        ui.add_space(8.0);
+        // between the team list and the session the current address is not known yet: a switch then could not keep this server
+        let ready = !self.server.is_empty();
+        let (rect, resp) = ui.allocate_exact_size(vec2(40.0, 40.0), if ready { Sense::click() } else { Sense::hover() });
+        let p = ui.painter();
+        p.rect_stroke(rect, CornerRadius::same(10), Stroke::new(1.0, pal().border), StrokeKind::Inside);
+        icons::paint(p, rect.shrink(11.0), icons::Icon::Globe, if ready { pal().muted } else { pal().faint });
+        let (unread, mentions) = self.servers.total();
+        let at = rect.right_top() + vec2(-4.0, 4.0);
+        if mentions > 0 {
+            p.circle_filled(at, 8.0, pal().badge_bg);
+            p.text(at, Align2::CENTER_CENTER, teams::badge_text(mentions), FontId::proportional(if mentions > 9 { 8.5 } else { 10.0 }), pal().on_badge);
+        } else if unread {
+            p.circle_filled(at, 5.0, pal().text);
+        }
+        let tip = match (unread, mentions) {
+            (_, 1..) => format!("Servers: {mentions} mentions elsewhere"),
+            (true, _) => "Servers: unread messages elsewhere".into(),
+            _ => "Servers".into(),
+        };
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ready, &tip));
+        let resp = resp.on_hover_text(&tip);
+        egui::Popup::menu(&resp).id(egui::Id::NULL.with("rail_servers")).show(|ui| self.server_menu(ui));
+        if self.servers.act.is_some() {
+            ui.ctx().request_repaint(); // the switch happens before the next frame
+        }
+    }
+
+    fn server_menu(&mut self, ui: &mut egui::Ui) {
+        let current = label(&self.servers.name, &self.server);
+        let mut all: Vec<(String, Option<String>)> = self.servers.others.iter().map(|p| (label(&p.name, &p.server), Some(p.server.clone()))).collect();
+        all.push((current.clone(), None));
+        all.sort();
+        for (name, server) in &all {
+            let Some(server) = server else {
+                let _ = ui.selectable_label(true, name);
+                continue;
+            };
+            let text = match self.servers.unread.get(server) {
+                Some((_, n @ 1..)) => format!("{name}  ({n} mentions)"),
+                Some((true, _)) => format!("{name}  (unread)"),
+                _ => name.clone(),
+            };
+            if ui.button(text).clicked() {
+                self.servers.act = Some(Act::Switch(server.clone()));
+                ui.close();
+            }
+        }
+        ui.separator();
+        if ui.button("Add server…").clicked() {
+            self.servers.act = Some(Act::Add);
+            ui.close();
+        }
+        if ui.button("Rename this server…").clicked() {
+            self.servers.dlg = Some(Dlg::Rename(current));
+            ui.close();
+        }
+        for (name, server) in all {
+            if let Some(server) = server
+                && ui.button(format!("Remove {name}…")).clicked()
+            {
+                self.servers.dlg = Some(Dlg::Remove(server));
+                ui.close();
+            }
+        }
+    }
+
+    pub(crate) fn server_dialog(&mut self, ctx: &egui::Context) {
+        let Some(mut dlg) = self.servers.dlg.take() else { return };
+        let (mut done, mut ok) = (false, false);
+        let r = motion::modal(ctx, egui::Id::NULL.with("server_dlg")).show(ctx, |ui| {
+            ui.set_width(340.0);
+            let action = match &mut dlg {
+                Dlg::Rename(name) => {
+                    ui.label(RichText::new("Name of this server").strong());
+                    let r = ui.add(egui::TextEdit::singleline(name).char_limit(NAME_MAX).desired_width(f32::INFINITY));
+                    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, "Name of this server"));
+                    ok = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    if !ok && ui.memory(|m| m.focused().is_none()) {
+                        r.request_focus();
+                    }
+                    "Save"
+                }
+                Dlg::Remove(server) => {
+                    let name = self.servers.others.iter().find(|p| p.server == *server).map_or_else(String::new, |p| label(&p.name, &p.server));
+                    ui.label(RichText::new(format!("Remove {name}?")).strong());
+                    ui.label(format!("You are signed out of {server} on this computer and its unsent drafts are deleted."));
+                    "Remove"
+                }
+            };
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                done = kit::secondary(ui, "Cancel", true);
+                ok |= if action == "Remove" { kit::danger(ui, action, true) } else { kit::primary(ui, action, true) };
+            });
+        });
+        if ok {
+            match dlg {
+                Dlg::Rename(name) => {
+                    self.servers.name = clean_to(name.trim(), NAME_MAX);
+                    self.save_settings();
+                }
+                Dlg::Remove(server) => self.remove_server(&server),
+            }
+        } else if !done && !r.should_close() {
+            self.servers.dlg = Some(dlg);
+        }
+    }
+
+    /// The login form's way to the other servers.
+    pub(crate) fn server_links(&mut self, ui: &mut egui::Ui) {
+        if self.busy || self.servers.others.is_empty() {
+            return;
+        }
+        ui.label(RichText::new("Your other servers").color(pal().muted));
+        for p in &self.servers.others {
+            if ui.link(format!("Switch to {}", label(&p.name, &p.server))).clicked() {
+                self.servers.act = Some(Act::Switch(p.server.clone()));
+                ui.ctx().request_repaint();
+            }
+        }
+        ui.add_space(8.0);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn draft(owner: &str, text: &str) -> store::Drafts {
+        let mut d = store::Drafts::default();
+        d.owner = owner.into();
+        d.items = vec![store::Draft { key: "c:c1".into(), text: text.into(), at: store::unix_now(), channel: String::new() }];
+        d
+    }
+
+    fn two() -> Config {
+        let b = Profile { server: "https://b.test".into(), name: "Bee".into(), username: "bob".into(), stay_signed_in: false, token_login: true, last_team: "tb".into(), drafts: draft("https://b.test\nu2", "for b"), ..Default::default() };
+        Config { server: "https://a.test".into(), username: "ann".into(), last_team: "ta".into(), drafts: draft("https://a.test\nu1", "for a"), recent_searches: vec!["a secret".into()], others: vec![b], ..Default::default() }
+    }
+
+    #[test]
+    fn switching_and_back_keeps_each_servers_own_things() {
+        let mut c = two();
+        assert!(!c.switch_to("https://nowhere.test"));
+        assert_eq!(c, two());
+        assert!(c.switch_to("https://b.test"));
+        assert_eq!((c.server.as_str(), c.name.as_str(), c.username.as_str(), c.stay_signed_in, c.token_login), ("https://b.test", "Bee", "bob", false, true));
+        assert_eq!(c.drafts.items[0].text, "for b");
+        assert!(c.recent_searches.is_empty());
+        assert_eq!(c.others.len(), 1);
+        assert!(c.switch_to("https://a.test"));
+        assert_eq!((c.username.as_str(), c.last_team.as_str(), c.drafts.items[0].text.as_str()), ("ann", "ta", "for a"));
+        c.park();
+        assert!(c.server.is_empty() && c.username.is_empty() && c.drafts.items.is_empty() && c.stay_signed_in && !c.token_login);
+        assert_eq!(c.others.len(), 2);
+        c.park(); // nothing current: no empty entry
+        assert_eq!(c.others.len(), 2);
+    }
+
+    #[test]
+    fn a_single_server_file_loads_as_it_was() {
+        let c: Config = serde_json::from_str(r#"{"server":"https://x","username":"u","stay_signed_in":true,"last_team":"t9"}"#).unwrap();
+        assert!(c.others.is_empty() && c.name.is_empty() && c.server == "https://x" && c.last_team == "t9" && c.stay_signed_in);
+        // and a damaged list costs the list only
+        let c: Config = serde_json::from_str(r#"{"server":"https://x","username":"u","stay_signed_in":true,"others":7}"#).unwrap();
+        assert!(c.others.is_empty() && c.server == "https://x");
+    }
+
+    /// Signed in on A, in demo mode (no worker, no keychain, nothing written).
+    fn on_a() -> App {
+        let mut app = App::new(egui::Context::default(), Default::default(), Some(demo::Run::for_scene("main")));
+        app.drain();
+        assert!(app.current.is_some() && !app.posts.is_empty() && !app.names.is_empty());
+        (app.logged_in, app.stay, app.server, app.user) = (true, true, "https://a.test".into(), "ann".into());
+        app.servers.others = two().others;
+        app
+    }
+
+    #[test]
+    fn nothing_of_one_server_is_there_after_a_switch() {
+        let mut app = on_a();
+        app.draft = "typed on a".into();
+        app.names.insert("u9".into(), "someone_on_a".into());
+        app.ext_pending.push("mattermost://a.test/t/channels/c", std::time::Instant::now());
+        let undo = egui::Id::NULL.with("box");
+        app.ctx.data_mut(|d| d.insert_temp(undo, "typed on a".to_string()));
+        let old_events = app.events.clone();
+        let old_drafts_channel = app.current.clone().unwrap();
+        app.on_server_unread("https://b.test".into(), (true, 3));
+        app.switch_server(Act::Switch("https://b.test".into()));
+
+        assert_eq!(app.url, "https://b.test");
+        assert!(!app.logged_in && app.server.is_empty() && app.me.is_none());
+        assert!(app.posts.is_empty() && app.channels.is_empty() && app.teams.is_empty() && app.names.is_empty() && app.current.is_none());
+        assert!(app.draft.is_empty() && app.thread.is_none() && app.files.is_empty() && app.avatars.is_empty());
+        assert_eq!(app.ctx.data_mut(|d| d.get_temp::<String>(undo)), None);
+        assert_eq!(app.ext_pending.take(true, std::time::Instant::now()), None);
+        assert_eq!(app.servers.total(), (false, 0));
+        assert!(app.draft_store.items.iter().all(|d| !d.text.contains("on a")));
+        // a late answer (or a notification click) of the old worker goes to a channel nobody reads
+        old_events.send(Evt::Err("from a".into()));
+        old_events.send(Evt::OpenChannel { user: "me".into(), channel: old_drafts_channel.clone(), root: String::new() });
+        assert!(app.rx.try_recv().is_err());
+        // and A's unsent text is kept with A
+        let a = &app.servers.others[0];
+        assert_eq!(a.server, "https://a.test");
+        assert!(a.drafts.items.iter().any(|d| d.text == "typed on a" && d.key == format!("c:{old_drafts_channel}")));
+        assert!(a.drafts.owner.starts_with("https://a.test\n"));
+        // signed in on B (signed out, the current server is read from the settings file, which demo mode does not have)
+        (app.logged_in, app.stay, app.server) = (true, true, "https://b.test".into());
+        app.switch_server(Act::Switch("https://a.test".into()));
+        assert!(app.draft_store.items.iter().any(|d| d.text == "typed on a"));
+        assert_eq!(app.servers.others[0].server, "https://b.test");
+    }
+
+    #[test]
+    fn a_switch_that_would_lose_something_is_refused() {
+        let mut app = on_a();
+        app.send.in_flight.insert(1, Default::default());
+        app.switch_server(Act::Add);
+        assert!(app.logged_in && app.server == "https://a.test" && app.status.contains("not sent"));
+        app.send.in_flight.clear();
+        *app.editing.borrow_mut() = Some(("p".into(), "half".into(), false));
+        app.switch_server(Act::Add);
+        assert!(app.logged_in);
+        *app.editing.borrow_mut() = None;
+        app.settings.forget_drafts = true;
+        app.draft = "not kept anywhere".into();
+        app.switch_server(Act::Add);
+        assert!(app.logged_in && app.draft == "not kept anywhere");
+        app.draft.clear();
+        app.settings.forget_drafts = false;
+        // a scheduled message on its way
+        app.sched.busy = Some(("c".into(), String::new()));
+        app.switch_server(Act::Add);
+        assert!(app.logged_in && app.status.contains("scheduled"));
+        app.sched.busy = None;
+        // burn-on-read text is never saved, in the open channel or in another
+        let here = app.current.clone().unwrap();
+        for channel in [here.clone(), "other".to_string()] {
+            app.send.opts = priority::SendOpts { channel: channel.clone(), burn: true, ..Default::default() };
+            if channel == here {
+                app.draft = "secret".into();
+            } else {
+                app.drafts.insert(channel.clone(), "secret".into());
+            }
+            app.switch_server(Act::Add);
+            assert!(app.logged_in && app.status.contains("Burn-on-read"), "{channel}");
+            app.draft.clear();
+            app.drafts.remove(&channel);
+        }
+        app.send.opts = Default::default();
+        // unsaved edits: asked about once, and again when they change
+        app.edit_stash.insert("p1".into(), "half".into());
+        app.switch_server(Act::Add);
+        assert!(app.logged_in && app.status.contains("switch again"));
+        app.edit_stash.insert("p2".into(), "more".into());
+        app.switch_server(Act::Add);
+        assert!(app.logged_in);
+        app.switch_server(Act::Add);
+        assert!(!app.logged_in && app.url.is_empty() && app.edit_stash.is_empty());
+        assert_eq!(app.servers.others.len(), 2);
+    }
+
+    #[test]
+    fn signing_in_elsewhere_keeps_the_old_entry_and_adopts_the_new_ones() {
+        let mut app = on_a();
+        let mut saved = two();
+        saved.others.clear();
+        assert_eq!(app.settle_server(saved, "https://b.test"), None);
+        assert_eq!(app.servers.name, "Bee");
+        assert_eq!(app.draft_store.items[0].text, "for b");
+        assert_eq!(app.last_team, "tb");
+        assert_eq!(app.servers.others.iter().map(|p| p.server.as_str()).collect::<Vec<_>>(), ["https://a.test"]);
+    }
+
+    #[test]
+    fn a_deleted_message_takes_its_unsaved_edit_with_it() {
+        let mut app = on_a();
+        app.edit_stash.insert("p1".into(), "half".into());
+        app.drop_post("p1".into(), String::new());
+        assert!(app.edit_stash.is_empty());
+    }
+
+    #[test]
+    fn the_server_button_waits_for_the_session() {
+        let mut app = on_a();
+        let ctx = app.ctx.clone();
+        for (server, ready) in [("", false), ("https://a.test", true)] {
+            app.server = server.into();
+            ctx.enable_accesskit();
+            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(Default::default(), vec2(1200.0, 800.0))), ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| app.main_ui(ui));
+            out.textures_delta.clear();
+            let tree = out.platform_output.accesskit_update.unwrap();
+            let node = &tree.nodes.iter().find(|(_, n)| n.label() == Some("Servers")).unwrap().1;
+            assert_eq!(node.is_disabled(), !ready);
+        }
+    }
+
+    #[test]
+    fn removing_forgets_only_that_server_and_unread_counts_only_listed_ones() {
+        let mut app = on_a();
+        app.on_server_unread("https://gone.test".into(), (true, 9));
+        assert_eq!(app.servers.total(), (false, 0));
+        app.on_server_unread("https://b.test".into(), (true, 2));
+        assert_eq!(app.servers.total(), (true, 2));
+        app.remove_server("https://b.test");
+        assert!(app.servers.others.is_empty() && app.servers.total() == (false, 0) && app.logged_in);
+    }
+
+    #[test]
+    fn unread_sums_every_entry_direct_messages_included() {
+        let v = serde_json::json!([{"team_id": "t1", "msg_count": 4, "mention_count": 1}, {"team_id": "", "msg_count": 2, "mention_count": 2}, {"team_id": "t2", "msg_count": -3}]);
+        assert_eq!(unread_total(&v), (true, 3));
+        assert_eq!(unread_total(&serde_json::json!([{"msg_count": 0, "mention_count": 0}])), (false, 0));
+        assert_eq!(unread_total(&serde_json::json!({"message": "no"})), (false, 0));
+    }
+
+    #[test]
+    fn the_rail_and_the_login_form_draw_the_list() {
+        let mut app = on_a();
+        app.on_server_unread("https://b.test".into(), (true, 2));
+        app.servers.dlg = Some(Dlg::Remove("https://b.test".into()));
+        let ctx = app.ctx.clone();
+        let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(Default::default(), vec2(1200.0, 800.0))), ..Default::default() };
+        ctx.run_ui(input.clone(), |ui| app.main_ui(ui)).textures_delta.clear();
+        assert!(app.servers.modal() && app.any_modal());
+        app.servers.dlg = None;
+        app.logged_in = false;
+        ctx.run_ui(input, |ui| app.main_ui(ui)).textures_delta.clear();
+        assert!(app.servers.act.is_none());
+    }
+}

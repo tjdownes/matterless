@@ -38,6 +38,28 @@ pub struct Config {
     pub last_check: i64,
     #[serde(default, deserialize_with = "crate::settings::lenient")]
     pub skipped_version: String,
+    /// The current server's name in the server list ("": shown by address), and the other servers (spec 077). The fields above are the
+    /// current server's (app-wide: `notifications`, `settings`, the update check).
+    #[serde(default)]
+    pub name: String,
+    #[serde(default, deserialize_with = "crate::settings::lenient")]
+    pub others: Vec<Profile>,
+}
+
+/// What is kept of a server that is not the current one: the same fields as in `Config`.
+#[derive(Serialize, Deserialize, PartialEq, Debug, Clone, Default)]
+#[serde(default)]
+pub struct Profile {
+    pub server: String,
+    pub name: String,
+    pub username: String,
+    pub stay_signed_in: bool,
+    pub token_login: bool,
+    pub last_team: String,
+    pub last_channels: std::collections::HashMap<String, String>,
+    pub drafts: Drafts,
+    pub recent_searches: Vec<String>,
+    pub recent_owner: String,
 }
 
 /// One unsent message: `key` is `c:<channel id>` for a channel's message box and `t:<thread root id>` for a thread's reply box.
@@ -171,7 +193,7 @@ fn yes() -> bool {
 
 impl Default for Config {
     fn default() -> Self {
-        Self { server: String::new(), username: String::new(), stay_signed_in: true, notifications: true, token_login: false, last_team: String::new(), last_channels: Default::default(), recent_searches: Vec::new(), recent_owner: String::new(), settings: Default::default(), drafts: Drafts::default(), last_check: 0, skipped_version: String::new() }
+        Self { server: String::new(), username: String::new(), stay_signed_in: true, notifications: true, token_login: false, last_team: String::new(), last_channels: Default::default(), recent_searches: Vec::new(), recent_owner: String::new(), settings: Default::default(), drafts: Drafts::default(), last_check: 0, skipped_version: String::new(), name: String::new(), others: Vec::new() }
     }
 }
 
@@ -276,6 +298,11 @@ impl Config {
             v["drafts"] = serde_json::to_value(Drafts::default()).unwrap_or_default();
             v["recent_searches"] = serde_json::json!([]);
             v["recent_owner"] = serde_json::json!("");
+            for o in v["others"].as_array_mut().into_iter().flatten() {
+                o["drafts"] = serde_json::to_value(Drafts::default()).unwrap_or_default();
+                o["recent_searches"] = serde_json::json!([]);
+                o["recent_owner"] = serde_json::json!("");
+            }
             if let Ok(bytes) = serde_json::to_string_pretty(&v) {
                 let prev = prev_path(p);
                 if fs::read(&prev).ok().as_deref() != Some(bytes.as_bytes()) {
@@ -502,7 +529,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("matterless-test-{}", std::process::id()));
         let file = dir.join("nested").join("config.json");
         assert_eq!(Config::load_from(&file), Config::default()); // missing file
-        let c = Config { server: "https://chat.example.com".into(), username: "tj".into(), stay_signed_in: false, notifications: false, token_login: true, last_team: "t1".into(), last_channels: [("t1".to_string(), "c1".to_string())].into(), recent_searches: vec!["from:ann hi".into()], recent_owner: "s|u".into(), settings: crate::settings::Settings { theme: crate::settings::Theme::Light, sound: true, ..Default::default() }, drafts: Drafts { owner: "https://chat.example.com\nu1".into(), items: vec![Draft { key: "c:c1".into(), text: "half a thought\nsecond line".into(), at: 1_700_000_000, channel: String::new() }], ..Default::default() }, last_check: 1_800_000_000, skipped_version: "0.5.0".into() };
+        let c = Config { server: "https://chat.example.com".into(), username: "tj".into(), stay_signed_in: false, notifications: false, token_login: true, last_team: "t1".into(), last_channels: [("t1".to_string(), "c1".to_string())].into(), recent_searches: vec!["from:ann hi".into()], recent_owner: "s|u".into(), settings: crate::settings::Settings { theme: crate::settings::Theme::Light, sound: true, ..Default::default() }, drafts: Drafts { owner: "https://chat.example.com\nu1".into(), items: vec![Draft { key: "c:c1".into(), text: "half a thought\nsecond line".into(), at: 1_700_000_000, channel: String::new() }], ..Default::default() }, last_check: 1_800_000_000, skipped_version: "0.5.0".into(), name: "Work".into(), others: vec![Profile { server: "https://other.example.com".into(), ..Default::default() }] };
         c.save_to(&file).unwrap();
         assert_eq!(Config::load_from(&file), c);
         // a config written before notifications existed still loads, with alerts on
@@ -602,6 +629,20 @@ mod tests {
         assert!((l.server.as_str(), l.last_team.as_str()) == ("s", "t1"), "{l:?}");
         assert!(l.settings.theme == crate::settings::Theme::Light && l.settings.sound && !l.settings.ask_before_direct_pictures);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_backup_copy_has_no_drafts_or_searches_of_any_server() {
+        let dir = std::env::temp_dir().join(format!("matterless-others-{}", std::process::id()));
+        let file = dir.join("config.json");
+        let mut drafts = Drafts { owner: "o".into(), ..Default::default() };
+        drafts.update("o", &[("c:1".into(), "unsent words")]);
+        let other = Profile { server: "https://b".into(), drafts, recent_searches: vec!["looked for".into()], recent_owner: "b|u".into(), ..Default::default() };
+        Config { server: "https://a".into(), others: vec![other], ..Default::default() }.save_to(&file).unwrap();
+        let prev = fs::read_to_string(prev_path(&file)).unwrap();
+        assert!(prev.contains("https://b") && !prev.contains("unsent words") && !prev.contains("looked for") && !prev.contains("b|u"), "{prev}");
+        assert!(fs::read_to_string(&file).unwrap().contains("unsent words"));
+        let _ = fs::remove_dir_all(dir);
     }
 
     #[test]

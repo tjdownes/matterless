@@ -243,7 +243,7 @@ Web list from the product docs, not tested. matterless's list is in `docs/help.m
 | Create, join, leave, invite, settings, members | have | | | | spec 053; `specs/069-left-panel-parity` |
 | Live team events | have | `WS added_to_team`, `leave_team`, `update_team` | | | spec 053 |
 | Drag to reorder teams | have | `PUT /users/{u}/preferences` (teams_order) | | P3 | `mtl-vvrt`, `mtl-7dd` |
-| Several servers at once | missing | | | P3 | `mtl-v69` |
+| Several servers at once | partial | Add, switch, rename, remove; unread and mentions of the others, checked each minute. One signed in at a time (spec 077) | | P3 | `mtl-v69` |
 
 ## 13. Deep links
 

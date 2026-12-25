@@ -1038,6 +1038,12 @@ impl Client {
         self.call("GET", "/users/me/teams/unread?include_collapsed_threads=true", None)
     }
 
+    /// `team_unread` with direct and group messages too: they have no team, and the server leaves out only the team named in
+    /// `exclude_team` (unnamed: the empty one, theirs).
+    pub fn server_unread(&self) -> R<Value> {
+        self.call("GET", "/users/me/teams/unread?exclude_team=none", None)
+    }
+
     /// The pages of `GET /teams` (the teams I could join), at most `MAX_TEAMS` teams.
     pub fn teams_pages(&self) -> R<Vec<Value>> {
         let mut pages = Vec::new();
