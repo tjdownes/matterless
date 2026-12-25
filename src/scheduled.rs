@@ -648,15 +648,24 @@ impl App {
         if !self.sched.open {
             return;
         }
+        // Rows look alike, so one that is well out of view is a gap as high as the first. A focused row comes into view, so Tab finds the
+        // next one drawn; a screen reader needs them all.
+        let (cull, mut height) = (!a11y::tree_on(ui.ctx()), None::<f32>);
         for it in &self.sched.list {
+            let top = ui.cursor().top();
+            if let Some(h) = height.filter(|h| cull && (top + h < ui.clip_rect().top() - rowcache::MARGIN_RESIZING || top > ui.clip_rect().bottom() + rowcache::MARGIN_RESIZING)) {
+                ui.allocate_space(vec2(ui.available_width(), h));
+                continue;
+            }
             let chan = self.channels.iter().find(|c| c.id == it.channel);
             let title = chan.map_or_else(|| "Unavailable channel".to_string(), |c| clean_name(&self.label(c)));
             let open = chan.is_some_and(|c| c.delete_at == 0) && it.alive();
-            ui.horizontal(|ui| {
+            let into_view = |r: &egui::Response| if r.gained_focus() { r.scroll_to_me_animation(None, egui::style::ScrollAnimation::none()) };
+            let row = ui.horizontal(|ui| {
                 ui.add_space(22.0);
                 // the menu is placed first, from the right, so a long text can never push it out of the row
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.menu_button("…", |ui| {
+                    let menu = ui.menu_button("…", |ui| {
                         crate::kit::menu(ui);
                         if ui.add_enabled(open, egui::Button::new("Edit or reschedule…")).clicked() {
                             fa.sched = Some(Side::Edit(it.id.clone()));
@@ -668,12 +677,14 @@ impl App {
                             fa.sched = Some(Side::Delete(it.id.clone()));
                         }
                     })
-                    .response
-                    .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Actions for the scheduled message in {title}")));
+                    .response;
+                    menu.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Actions for the scheduled message in {title}")));
+                    into_view(&menu);
                     ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                         let color = if it.error.is_empty() { pal().muted } else { pal().error };
                         let text = format!("{title}  {}", drafts::preview(it.shown()));
                         let r = ui.add_enabled(open, egui::Button::new(RichText::new(text).size(12.0).color(color)).frame(false).truncate());
+                        into_view(&r);
                         let tip = |ui: &mut egui::Ui| {
                             let weekly = if it.weekly() { ", every week" } else { "" };
                             let failed = it.problem().map(|why| format!(". Not sent: {why}")).unwrap_or_default();
@@ -685,6 +696,7 @@ impl App {
                     });
                 });
             });
+            height.get_or_insert(row.response.rect.height());
         }
     }
 }
@@ -798,6 +810,60 @@ pub(crate) mod tests {
             .clear();
             assert!(app.post_dlg.take().is_some());
         }
+    }
+
+    /// Rows out of view are gaps: the list is as long as with all of them drawn (as for a screen reader), what is in view looks the same, and
+    /// Tab, pressed in every frame, still stops at both buttons of every row, both ways, in view.
+    #[test]
+    fn rows_out_of_view_are_gaps_that_tab_still_reaches() {
+        let run = |all: bool| {
+            let mut app = app();
+            let channels: Vec<String> = app.channels.iter().take(3).map(|c| c.id.clone()).collect();
+            fill(&mut app, 60, &channels);
+            let ctx = egui::Context::default();
+            if all {
+                ctx.enable_accesskit();
+            }
+            let frame = |events: Vec<egui::Event>, offset: Option<f32>| {
+                let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(260.0, 200.0))), events, ..Default::default() };
+                let mut size = 0.0;
+                let mut out = ctx.run_ui(input, |ui| {
+                    let mut area = egui::ScrollArea::vertical();
+                    if let Some(y) = offset {
+                        area = area.vertical_scroll_offset(y);
+                    }
+                    size = area.show(ui, |ui| app.scheduled_entries(ui, &mut FrameActs::default())).content_size.y;
+                });
+                out.textures_delta.clear();
+                let mut texts: Vec<(String, i32)> = out.shapes.iter().filter_map(|s| if let egui::Shape::Text(t) = &s.shape { Some((t.galley.text().to_string(), t.pos.y.round() as i32)) } else { None }).filter(|t| (0..200).contains(&t.1)).collect();
+                texts.sort();
+                (size, texts, ctx.viewport(|v| v.prev_pass.widgets.layers().map(|(_, w)| w.len()).sum::<usize>()))
+            };
+            for _ in 0..3 {
+                frame(vec![], None);
+            }
+            let views: Vec<_> = [0.0, 333.0, 700.0].into_iter().map(|y| { frame(vec![], Some(y)); frame(vec![], None) }).collect();
+            frame(vec![], Some(0.0));
+            let mut seen = [HashSet::new(), HashSet::new()];
+            for (back, seen) in seen.iter_mut().enumerate() {
+                for _ in 0..121 {
+                    let modifiers = if back == 1 { egui::Modifiers::SHIFT } else { Default::default() };
+                    frame(vec![egui::Event::Key { key: egui::Key::Tab, physical_key: None, pressed: true, repeat: false, modifiers }], None);
+                    seen.extend(ctx.memory(|m| m.focused()));
+                }
+                let at = ctx.memory(|m| m.focused()).and_then(|f| ctx.read_response(f)).expect("a focused button").rect;
+                frame(vec![], None);
+                assert!(at.top() > -60.0 && at.bottom() < 260.0, "out of view: {at:?}");
+            }
+            (views, seen)
+        };
+        let ((few, tabbed), (all, _)) = (run(false), run(true));
+        for (f, a) in few.iter().zip(&all) {
+            assert_eq!((f.0, &f.1), (a.0, &a.1));
+            assert!(f.1.len() > 8 && f.2 * 2 < a.2, "{} texts in view, {} widgets, {} with all rows", f.1.len(), f.2, a.2);
+        }
+        assert_eq!(tabbed[0].len(), 121, "the title and two buttons in each of 60 rows");
+        assert!(tabbed[1].len() >= 120, "{}", tabbed[1].len());
     }
 
     #[test]
