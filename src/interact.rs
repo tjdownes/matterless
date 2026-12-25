@@ -91,6 +91,8 @@ pub struct Open {
     id: u64,
     /// What the steps before this one sent: the last step sends all of it, as the web app does.
     kept: Map<String, Value>,
+    /// The names of the passwords in `kept`: they go only with a submit.
+    secret: HashSet<String>,
     /// The files chosen, by field name.
     files: HashMap<String, Vec<Att>>,
     /// Ask for the form again at this time (egui's clock) because of this field ("" for none).
@@ -118,7 +120,7 @@ impl Open {
         Open {
             req, start, late, id,
             error: String::new(), errors: HashMap::new(), sending: None, opened: std::time::Instant::now(), new: true, typing: None, boxes: HashSet::new(),
-            kept: Map::new(), files: HashMap::new(), due: None, asked: None, acting: None, touched: false,
+            kept: Map::new(), secret: HashSet::new(), files: HashMap::new(), due: None, asked: None, acting: None, touched: false,
         }
     }
 
@@ -181,6 +183,7 @@ impl Open {
                     body["file_ids"] = json!(sent);
                 }
                 self.kept = all;
+                self.secret.extend(self.req.form.fields.iter().filter(|f| f.password()).map(|f| f.name.clone()));
                 Some(body)
             }
         }
@@ -193,6 +196,7 @@ impl Open {
         }
         let (_, field) = self.due.take()?;
         let mut all = self.all(so_far(&self.req.form.fields));
+        all.retain(|name, _| !self.secret.contains(name));
         if !field.is_empty() {
             all.insert("selected_field".into(), json!(field));
         }
@@ -401,8 +405,8 @@ impl App {
                 let mut req = d.req.clone();
                 req.form = *form;
                 d.forget_boxes(&self.ctx);
-                let (id, kept) = (d.id, std::mem::take(&mut d.kept));
-                self.interact.open = Some(Open { kept, ..Open::new(req, false, id) });
+                let (id, kept, secret) = (d.id, std::mem::take(&mut d.kept), std::mem::take(&mut d.secret));
+                self.interact.open = Some(Open { kept, secret, ..Open::new(req, false, id) });
             }
             Ok(Answer::Done) => return self.close_dialog(),
         }
@@ -942,7 +946,10 @@ mod tests {
         assert_eq!(sent["submission"], json!({"pw": "hunter2", "r": "b", "g": [], "m": [], "in": "deep"}));
         assert!(sent.get("file_ids").is_none() && sent["cancelled"] == false);
         d.sending = Some(6);
-        app.on_dialog_answer(6, Ok(json!({"type": "form", "form": {"title": "Two", "elements": [{"name": "r", "type": "text", "default": "new"}]}})));
+        app.on_dialog_answer(6, Ok(json!({"type": "form", "form": {"title": "Two", "source_url": "http://x/form", "elements": [{"name": "r", "type": "text", "default": "new"}]}})));
+        open(&mut app).due = Some((0.0, "r".into()));
+        let again = open(&mut app).refresh(1.0, 7).unwrap();
+        assert!(again["submission"]["in"] == "deep" && !again.to_string().contains("hunter2"), "nor a password of an earlier step");
         assert_eq!(open(&mut app).submit().unwrap()["submission"], json!({"pw": "hunter2", "r": "new", "g": [], "m": [], "in": "deep"}));
     }
 
