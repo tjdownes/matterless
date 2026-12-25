@@ -265,6 +265,6 @@ fn it_does_not_work_without_the_sandbox() {
 fn a_forbidden_system_call_ends_the_process() {
     for (call, end) in [("open", None), ("unlink", Some(31)), ("socket", Some(31)), ("kill", Some(31)), ("fork", Some(31)), ("exec", Some(31))] {
         let o = program().args(["0", "9", &format!("--break-out={call}")]).stdin(Stdio::null()).output().unwrap();
-        assert_eq!((std::os::unix::process::ExitStatusExt::signal(&o.status), o.stdout.is_empty()), (end, end.is_some()), "{call}"); // 31: SIGSYS
+        assert_eq!((std::os::unix::process::ExitStatusExt::signal(&o.status), o.stdout.len() == 5 + VERSION.len()), (end, end.is_some()), "{call}"); // 31: SIGSYS, after no more than the greeting
     }
 }
