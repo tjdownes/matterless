@@ -9,6 +9,7 @@ set -eu
 cd -P "$(dirname "$0")/.."
 # The video helper links Homebrew's FFmpeg on a Mac; CI sets the same path.
 [ -d /opt/homebrew/opt/ffmpeg/lib/pkgconfig ] && export PKG_CONFIG_PATH="/opt/homebrew/opt/ffmpeg/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
+tools/check-docs.sh
 d=$(mktemp -d); trap 'rm -rf "$d"' EXIT
 echo "check: cargo clippy --all-targets --workspace -- -D warnings  and  cargo test --workspace  (parallel)"
 (cargo clippy --all-targets --workspace -- -D warnings >"$d/clippy" 2>&1; echo $? >"$d/clippy.rc") &

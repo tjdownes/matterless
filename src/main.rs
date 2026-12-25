@@ -1335,7 +1335,11 @@ impl App {
         self.refresh_channels = false;
         self.unknown_channels.clear();
         self.server.clear();
-        self.status = if keep_saved { String::new() } else { store::token_clear(&server).err().unwrap_or_default() };
+        self.status.clear();
+        if !keep_saved {
+            let server = server.clone();
+            self.change_store(false, move || store::token_clear(&server));
+        }
         if store::storage() == store::Storage::Off {
             // With the keychain off an old saved sign-in (from a normal run) cannot be cleared here, so make sure a later normal launch
             // does not silently resume it: the settings say "not staying signed in" from now on.
@@ -2920,7 +2924,7 @@ impl App {
 
     fn next_gen(&mut self) -> u64 {
         self.sso = None;
-        self.servers.saved = false;
+        self.servers.new_sign_in();
         let n = self.gate.next();
         worker::set_gen(n);
         n
@@ -3183,6 +3187,7 @@ impl eframe::App for App {
             let me = self.my_id().to_string();
             self.cmd(Cmd::SaveRecent(me, recent::to_json(&self.recent))); // best effort: the worker may not finish before the process ends
         }
+        self.finish_servers(std::time::Duration::from_secs(10));
     }
 
     /// Demo screenshots: the pointer is put where `MATTERLESS_SCREENSHOT_HOVER` says, every frame (the real pointer is ignored). Not in release builds.
