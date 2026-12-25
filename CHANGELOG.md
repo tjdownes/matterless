@@ -4,6 +4,7 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+- **The three quick reactions never show the same emoji in two skin tones** (bead mtl-dyu3): the tone you used most stands for it. (Developers: a test pins all 1,405 toned emoji names, compared with the server's list.)
 - **The emoji picker shows whole rows** in every window height (bead mtl-2rz6): the last one was cut in half in some. With no match the skin tones no longer slip 4 points down. In every window a title without a line under it is level with the close button.
 - **The bottom of the sidebar is one row** (bead mtl-coxq): your picture and name, and beside them the alerts switch, Settings and Sign out. One more channel fits above it. A long name is cut; hover it to read all of it.
 - **In every window, Tab goes through the buttons at the bottom from left to right** (bead mtl-p4d9), as they are seen, and a screen reader reads them in that order; before, the main button came before Cancel. **Enter in a one-line box of a form sent by an integration submits it**, as in the web app, once the form has been open for a second. Enter in a box still never presses a button that deletes, leaves or archives.
