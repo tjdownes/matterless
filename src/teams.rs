@@ -61,13 +61,14 @@ pub fn order_value(prefs: &Value) -> String {
 }
 
 /// (unread messages, mentions) per team from `GET /users/me/teams/unread`; only teams with something unread, ids that are safe, at most
-/// `MAX_TEAMS`, counts never negative. With collapsed reply threads (`crt`) the unread threads and their mentions are counted in.
+/// `MAX_TEAMS`, counts never negative. With collapsed reply threads (`crt`) the unread threads and their mentions are counted in; without
+/// them a reply counts as a message of its channel.
 pub fn parse_unread(v: &Value, crt: bool) -> HashMap<String, (i64, i64)> {
     let mut out = HashMap::new();
     for e in v.as_array().into_iter().flatten().take(MAX_TEAMS * 2) {
         let Some(id) = e["team_id"].as_str().filter(|id| safe_id(id).is_ok()) else { continue };
-        // with collapsed threads the server counts replies apart: the `_root` numbers are the channel messages alone
-        let count = |root: &str, all: &str| e[root].as_i64().or_else(|| e[all].as_i64()).unwrap_or(0).max(0);
+        // the `_root` numbers leave replies out
+        let count = |root: &str, all: &str| e[root].as_i64().filter(|_| crt).or_else(|| e[all].as_i64()).unwrap_or(0).max(0);
         let (mut m, mut n) = (count("msg_count_root", "msg_count"), count("mention_count_root", "mention_count"));
         if crt {
             let threads = |k: &str| e[k].as_i64().unwrap_or(0).max(0);
@@ -789,9 +790,9 @@ mod tests {
         let threads = json!([{"team_id": "t9", "msg_count_root": 0, "mention_count_root": 0, "thread_count": 2, "thread_mention_count": 1}]);
         assert_eq!(parse_unread(&threads, true).get("t9"), Some(&(2, 1)));
         assert!(parse_unread(&threads, false).is_empty(), "without collapsed threads the channel counts already hold replies");
-        let m = parse_unread(&json!([{"team_id": "t1", "msg_count": 9, "mention_count": 4, "msg_count_root": 2, "mention_count_root": 0}, {"team_id": "t2", "msg_count": 9, "mention_count": 0, "msg_count_root": 0, "mention_count_root": 0}]), false);
-        assert_eq!(m["t1"], (2, 0));
-        assert!(!m.contains_key("t2"));
+        let both = json!([{"team_id": "t1", "msg_count": 9, "mention_count": 4, "msg_count_root": 2, "mention_count_root": 0}, {"team_id": "t2", "msg_count": 9, "mention_count": 0, "msg_count_root": 0, "mention_count_root": 0}]);
+        assert_eq!(parse_unread(&both, true), HashMap::from([("t1".into(), (2, 0))]));
+        assert_eq!(parse_unread(&both, false), HashMap::from([("t1".into(), (9, 4)), ("t2".into(), (9, 0))]), "a mention in a reply counts");
     }
 
     #[test]
