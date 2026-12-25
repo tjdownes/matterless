@@ -1,15 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 TJ Downes
 
-//! Permalinks (spec 030): build a link to a message, recognise links to this server in messages, and jump to a message (load the channel's
-//! history back to it, scroll to it, mark it for a moment). The pure rules are at the top, with tests; the handlers are an `impl App` block
+//! Permalinks (spec 030): build a link to a message, recognise links to this server in messages, and jump to a message (load the
+//! messages around it: `around`; scroll to it, mark it for a moment). The pure rules are at the top, with tests; the handlers are an `impl App` block
 //! (this module is a child of the crate root, so it can reach `App`'s private fields).
 
 use super::*;
 use url::Url;
 
-/// Most history pages a jump loads looking for a message (`PAGE` posts each).
-pub const MAX_PAGES: u32 = 30;
+
 /// A jump that has not finished after this many seconds is dropped.
 const TIMEOUT: f64 = 90.0;
 /// How long the message stays marked, and how long the list keeps scrolling to it (layout can still shift while pictures load).
@@ -154,75 +153,6 @@ pub fn foreign_note(server: &str, url: &str) -> String {
     }
 }
 
-/// Looking for a message by loading earlier history. All of it is decided here, from what the app holds.
-pub struct Seeker {
-    pub post: String,
-    /// When the message was written (milliseconds), so we know when we have gone back far enough.
-    pub create_at: i64,
-    pages: u32,
-    /// The oldest post we held when the last page was requested: asking again from the same one means the request failed.
-    asked: Option<(String, u8)>,
-    started: f64,
-}
-
-/// What the channel view holds right now.
-pub struct Loaded<'a> {
-    pub posts: &'a [Post],
-    /// The first page has arrived.
-    pub known: bool,
-    pub loading: bool,
-    pub more: bool,
-    pub now: f64,
-}
-
-#[derive(Debug, PartialEq)]
-pub enum Step {
-    Found,
-    Wait,
-    /// Ask for the page before this post id.
-    Older(String),
-    GiveUp(&'static str),
-}
-
-impl Seeker {
-    pub fn new(post: String, create_at: i64, now: f64) -> Self {
-        Self { post, create_at, pages: 0, asked: None, started: now }
-    }
-
-    pub fn step(&mut self, l: &Loaded) -> Step {
-        if l.posts.iter().any(|p| p.id == self.post) {
-            return Step::Found;
-        }
-        if l.now - self.started > TIMEOUT {
-            return Step::GiveUp("it took too long");
-        }
-        if !l.known || l.loading {
-            return Step::Wait;
-        }
-        let Some(oldest) = l.posts.first() else { return Step::GiveUp("the channel shows no messages") };
-        if !l.more {
-            return Step::GiveUp("it is not in this channel's history (it may have been deleted)");
-        }
-        if oldest.create_at < self.create_at {
-            return Step::GiveUp("it is not where it should be in the history (it may have been deleted)");
-        }
-        // the same page asked for again means the last request failed (or was lost to an unrelated error): retry twice, then stop
-        let tries = match &self.asked {
-            Some((id, n)) if *id == oldest.id => *n,
-            _ => 0,
-        };
-        if tries >= 3 {
-            return Step::GiveUp("earlier messages could not be loaded");
-        }
-        if self.pages >= MAX_PAGES {
-            return Step::GiveUp("it is too far back");
-        }
-        self.pages += 1;
-        self.asked = Some((oldest.id.clone(), tries + 1));
-        Step::Older(oldest.id.clone())
-    }
-}
-
 /// Where a link points, as the server describes it (for a channel that is not in my list).
 #[derive(Debug, PartialEq)]
 pub struct Place {
@@ -274,8 +204,8 @@ pub enum Jump {
     Joining { channel: String, link: Link, from: Option<String>, started: f64 },
     /// Asked the server which channel the message is in (and when it was written).
     Resolving { post: String, switched: bool, from: Option<String>, started: f64 },
-    /// The channel is open; loading earlier pages until the message is held.
-    Seeking { channel: String, seeker: Seeker },
+    /// The channel is open; once its first page is here without the message, the messages around it are asked for (`asked`).
+    Seeking { channel: String, post: String, asked: bool, started: f64 },
     /// The message is a reply: its thread panel is open and the reply not in it yet. The channel shows the root meanwhile.
     InThread { root: String, post: String, started: f64 },
     /// The message is held: the channel scrolls to `scroll` (the thread's root for a reply), the thread panel to `post`. Both are marked.
@@ -518,7 +448,7 @@ impl App {
         self.cmd(Cmd::Resolve(post));
     }
 
-    fn reveal(&mut self, post: String) {
+    pub fn reveal(&mut self, post: String) {
         // a reply whose root is in the list is shown under the root: scroll there and open the thread (a notice made in a thread is listed here)
         let root = self.posts.iter().find(|p| p.id == post && !p.is_system()).map(|p| p.root_id.clone()).filter(|r| !r.is_empty() && self.posts.iter().any(|p| p.id == *r));
         if let Some(root) = root {
@@ -587,7 +517,7 @@ impl App {
         }
     }
 
-    fn fail(&mut self, why: &str) {
+    pub fn fail(&mut self, why: &str) {
         self.jump = None;
         self.status = format!("Could not open the message: {}", clean_to(why, 200));
     }
@@ -627,7 +557,12 @@ impl App {
             }
             return;
         }
-        self.jump = Some(Jump::Seeking { channel: p.channel_id, seeker: Seeker::new(id, p.create_at, self.now) });
+        self.jump = Some(Jump::Seeking { channel: p.channel_id, post: id, asked: false, started: self.now });
+    }
+
+    /// Is a jump waiting for the messages around `id`?
+    pub fn seeking(&self, id: &str) -> bool {
+        matches!(&self.jump, Some(Jump::Seeking { post, .. }) if post == id)
     }
 
     /// Once per frame: move a jump along, drop it when I went elsewhere or it ran out.
@@ -653,19 +588,11 @@ impl App {
                     self.status.clear();
                 }
             }
-            Jump::Seeking { channel, mut seeker } => {
-                let load = Loaded { posts: &self.posts, known: self.history_known, loading: self.loading_older.is_some(), more: self.more_history, now: self.now };
-                match seeker.step(&load) {
-                    Step::Found => self.reveal(seeker.post),
-                    Step::Wait => self.jump = Some(Jump::Seeking { channel, seeker }),
-                    Step::GiveUp(why) => self.fail(why),
-                    Step::Older(before) => {
-                        self.loading_older = Some(before.clone());
-                        self.post_cap = usize::MAX; // live posts must not trim the oldest one while we wait: the answer is matched to it
-                        self.cmd(Cmd::Older { channel: channel.clone(), before });
-                        self.jump = Some(Jump::Seeking { channel, seeker });
-                    }
-                }
+            Jump::Seeking { post, .. } if self.posts.iter().any(|p| p.id == post) => self.reveal(post),
+            Jump::Seeking { started, .. } if self.now - started > TIMEOUT => self.fail("it took too long"),
+            Jump::Seeking { channel, post, asked: false, started } if self.history_known => {
+                self.cmd(Cmd::Around { channel: channel.clone(), post: post.clone() });
+                self.jump = Some(Jump::Seeking { channel, post, asked: true, started });
             }
             other => self.jump = Some(other),
         }
@@ -834,44 +761,6 @@ mod tests {
         assert!(take_links(&ctx, "").is_empty());
     }
 
-    fn view<'a>(posts: &'a [Post], known: bool, loading: bool, more: bool) -> Loaded<'a> {
-        Loaded { posts, known, loading, more, now: 1.0 }
-    }
-
-    #[test]
-    fn the_seek_walks_back_one_page_at_a_time_and_stops_when_it_must() {
-        let mut s = Seeker::new("t".into(), 100, 0.0);
-        let held = [post("a", 500), post("b", 600)];
-        assert_eq!(s.step(&view(&held, false, false, false)), Step::Wait); // first page not here yet
-        assert_eq!(s.step(&view(&held, true, true, true)), Step::Wait); // a page is on its way
-        assert_eq!(s.step(&view(&held, true, false, true)), Step::Older("a".into()));
-        // asked from "a" and the oldest is still "a" and nothing is loading: the request failed; asked again twice, then stop
-        assert_eq!(s.step(&view(&held, true, false, true)), Step::Older("a".into()));
-        assert_eq!(s.step(&view(&held, true, false, true)), Step::Older("a".into()));
-        assert_eq!(s.step(&view(&held, true, false, true)), Step::GiveUp("earlier messages could not be loaded"));
-        s.asked = None;
-        s.pages = 0;
-        // the page arrived and the message is in it
-        let more = [post("t", 100), post("a", 500)];
-        assert_eq!(s.step(&view(&more, true, false, true)), Step::Found);
-    }
-
-    #[test]
-    fn the_seek_gives_up_when_the_message_cannot_be_there() {
-        let at = |posts: &[Post], more: bool| Seeker::new("t".into(), 100, 0.0).step(&view(posts, true, false, more));
-        assert!(matches!(at(&[post("a", 500)], false), Step::GiveUp(_))); // no more history
-        assert!(matches!(at(&[post("a", 50)], true), Step::GiveUp(_))); // gone past its time without it: deleted
-        assert_eq!(at(&[post("a", 100)], true), Step::Older("a".into())); // same millisecond: it may still be earlier
-        assert!(matches!(at(&[], true), Step::GiveUp(_)));
-        let mut s = Seeker::new("t".into(), 100, 0.0);
-        s.pages = MAX_PAGES;
-        assert_eq!(s.step(&view(&[post("a", 500)], true, false, true)), Step::GiveUp("it is too far back"));
-        let mut late = Seeker::new("t".into(), 100, 0.0);
-        assert!(matches!(late.step(&Loaded { posts: &[post("a", 500)], known: false, loading: false, more: true, now: TIMEOUT + 1.0 }), Step::GiveUp(_)));
-        // found wins over everything else
-        assert_eq!(late.step(&Loaded { posts: &[post("t", 1)], known: false, loading: true, more: false, now: TIMEOUT + 1.0 }), Step::Found);
-    }
-
     #[test]
     fn a_reveal_marks_for_a_moment_and_scrolls_for_less() {
         let j = Jump::Reveal { post: "p".into(), scroll: "r".into(), started: 10.0 };
@@ -879,7 +768,7 @@ mod tests {
         assert_eq!(j.scroll(10.1), Some("r"));
         assert_eq!(j.scroll(11.0), None);
         assert_eq!(j.mark(10.0 + MARK_SECS), None);
-        assert!(Jump::Seeking { channel: "c".into(), seeker: Seeker::new("p".into(), 1, 0.0) }.mark(0.0).is_none());
+        assert!(Jump::Seeking { channel: "c".into(), post: "p".into(), asked: true, started: 0.0 }.mark(0.0).is_none());
     }
 
     #[test]

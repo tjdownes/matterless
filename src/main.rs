@@ -6,6 +6,7 @@
 mod a11y;
 mod about;
 mod admin;
+mod around;
 mod attach;
 mod away;
 mod boot;
@@ -461,6 +462,8 @@ struct App {
     /// The `before` post id of the page being fetched (the answer is matched to it, not to whatever is oldest by then).
     loading_older: Option<String>,
     history_known: bool,
+    /// The list shows the messages around a linked one, not the latest (see `around`).
+    window: Option<around::Window>,
     /// How many posts to keep in memory for the open channel; grows when the user loads earlier messages.
     post_cap: usize,
     /// Unsent thread replies by root id, kept when the panel is closed.
@@ -990,6 +993,7 @@ impl App {
             more_history: false,
             loading_older: None,
             history_known: false,
+            window: None,
             post_cap: MAX_POSTS,
             thread_drafts: Default::default(),
             recall: Default::default(),
@@ -1210,7 +1214,7 @@ impl App {
         self.channels.clear();
         self.server_chans.clear();
         self.current = None;
-        self.posts.clear();
+        self.forget_history();
         self.unread.clear();
         self.unread_state.reset(false);
         self.names.clear();
@@ -1810,7 +1814,7 @@ impl App {
         self.channels.clear();
         self.server_chans.clear();
         self.current = None;
-        self.posts.clear();
+        self.forget_history();
         self.unread_state.reset(false);
     }
 
@@ -2034,16 +2038,9 @@ impl App {
         self.current = Some(id.clone());
         self.load_rights_for(&id);
         self.load_bookmarks(&id);
-        self.posts.clear();
-        self.row_heights.clear();
-        self.anchor.reset();
-        self.list_at_bottom = true;
+        self.forget_history();
         self.prepared.borrow_mut().clear();
         self.guard.borrow_mut().clear();
-        self.more_history = false;
-        self.loading_older = None;
-        self.history_known = false;
-        self.post_cap = MAX_POSTS;
         // not seen behind the Admin console (a link, or the open channel was archived): read on the way out
         let seen = !self.chat_hidden();
         if seen {
@@ -2656,7 +2653,7 @@ impl App {
             v.iter_mut().for_each(seal);
         };
         match e {
-            Evt::Posts(_, v) | Evt::Older(_, _, v) => list(v),
+            Evt::Posts(_, v) | Evt::Older(_, _, v) | Evt::Around { result: Ok((v, _)), .. } | Evt::Newer { result: Ok(v), .. } => list(v),
             Evt::ThreadPosts(_, _, f) => list(&mut f.posts),
             Evt::Posted(p, _) | Evt::PostedLive(p, _) | Evt::PostEdited(p) => seal(p),
             Evt::Resolved { result: Ok(p), .. } => seal(p),
@@ -2721,7 +2718,7 @@ impl App {
             if !p.is_join_leave() && !self.chat_hidden() && self.current.as_deref() == Some(&p.channel_id) {
                 self.read_open_channel(&p.channel_id); // the server counts these as unread (join and leave notices it does not)
             }
-            if self.current.as_deref() == Some(&p.channel_id) && !self.posts.iter().any(|x| x.id == p.id) {
+            if self.current.as_deref() == Some(&p.channel_id) && self.window.is_none() && !self.posts.iter().any(|x| x.id == p.id) {
                 let at = self.posts.partition_point(|x| x.create_at <= p.create_at);
                 self.posts.insert(at, p);
                 if self.posts.len() > self.post_cap {
@@ -2783,6 +2780,13 @@ impl App {
                     self.announce_flip = !self.announce_flip;
                     // the zero-width mark makes two identical messages in a row different text, so both are read
                     self.announce = (p.channel_id.clone(), format!("{who}: {}{}", priority::alert_text(&p).map_or_else(|| clean_to(p.preview_text(), 200), String::from), if self.announce_flip { "\u{200b}" } else { "" }));
+                }
+                if self.window.is_some() {
+                    // it belongs after messages that are not loaded; my own leads back to the latest
+                    if mine {
+                        self.show_latest();
+                    }
+                    return;
                 }
                 let at = self.posts.partition_point(|x| x.create_at <= p.create_at);
                 self.posts.insert(at, p);
@@ -3611,6 +3615,8 @@ mod tests {
         let mut evs = vec![
             Evt::Posts("c".into(), vec![burn_post("a", "u-ann", "secret")]),
             Evt::Older("c".into(), "b".into(), vec![burn_post("a", "u-ann", "secret")]),
+            Evt::Around { channel: "c".into(), post: "a".into(), result: Ok((vec![burn_post("a", "u-ann", "secret")], false)) },
+            Evt::Newer { channel: "c".into(), after: "b".into(), result: Ok(vec![burn_post("a", "u-ann", "secret")]) },
             Evt::PostedLive(burn_post("a", "u-ann", "secret"), "O".into()),
             Evt::Posted(burn_post("a", "u-ann", "secret"), 1),
             Evt::Resolved { post: "a".into(), result: Ok(burn_post("a", "u-ann", "secret")) },
@@ -3621,7 +3627,7 @@ mod tests {
             Evt::ThreadPosts("r".into(), 1, crate::api::ThreadFetch { posts: vec![burn_post("a", "u-ann", "secret")], ..Default::default() }),
         ];
         let text = |e: &Evt| match e {
-            Evt::Posts(_, v) | Evt::Older(_, _, v) => (v[0].message.clone(), v[0].metadata.files.len()),
+            Evt::Posts(_, v) | Evt::Older(_, _, v) | Evt::Around { result: Ok((v, _)), .. } | Evt::Newer { result: Ok(v), .. } => (v[0].message.clone(), v[0].metadata.files.len()),
             Evt::PostedLive(p, _) | Evt::PostEdited(p) | Evt::Posted(p, _) | Evt::Resolved { result: Ok(p), .. } => (p.message.clone(), p.metadata.files.len()),
             Evt::SearchResults { result: Ok((v, _)), .. } | Evt::PinnedList { result: Ok(v), .. } | Evt::SavedList { result: Ok(v), .. } => (v[0].message.clone(), v[0].metadata.files.len()),
             Evt::ThreadPosts(_, _, f) => (f.posts[0].message.clone(), f.posts[0].metadata.files.len()),

@@ -52,6 +52,8 @@ pub(crate) struct FrameActs {
     pub close_thread: bool,
     pub toggle_follow: Option<String>,
     pub load_older: bool,
+    pub load_newer: bool,
+    pub to_latest: bool,
     pub reply: Option<(String, String, String, Vec<Att>)>,
     pub earlier_replies: Option<(String, usize)>,
     /// Thread reply box: the choice taken from the list, the word at the cursor, the box's id and whether it has the focus.

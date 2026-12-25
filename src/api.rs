@@ -1147,6 +1147,27 @@ impl Client {
         self.fetch_posts(&format!("/channels/{}/posts?per_page={PAGE}&before={}{}", safe_id(channel)?, safe_id(before)?, self.roots_only()))
     }
 
+    /// The page of posts just after the post with id `after`.
+    pub fn posts_after(&self, channel: &str, after: &str) -> R<Vec<Post>> {
+        self.fetch_posts(&format!("/channels/{}/posts?per_page={PAGE}&after={}{}", safe_id(channel)?, safe_id(after)?, self.roots_only()))
+    }
+
+    /// The post `id` with the page before it and the page after it, and whether there are older ones. The server compares times: asked for
+    /// what follows the last post before it, it answers with the post itself and all that share its millisecond.
+    pub fn posts_around(&self, channel: &str, id: &str) -> R<(Vec<Post>, bool)> {
+        let mut posts = self.posts_before(channel, id)?;
+        let more = posts.len() >= PAGE;
+        let from = match posts.last().map(|p| p.id.clone()) {
+            Some(last) => last,
+            None => {
+                posts.push(self.post_by_id(id)?); // the channel's first message
+                id.to_string()
+            }
+        };
+        posts.extend(self.posts_after(channel, &from)?);
+        Ok((posts, more))
+    }
+
     /// With collapsed reply threads a page of a channel is root posts only (their `reply_count` comes with them).
     fn roots_only(&self) -> &'static str {
         if self.crt() { "&collapsedThreads=true" } else { "" }
@@ -2814,6 +2835,28 @@ pub(crate) mod tests {
             }
         });
         super::Client::from_token(&url, "t").unwrap()
+    }
+
+    #[test]
+    fn the_messages_around_one_are_a_page_before_it_and_a_page_after() {
+        let page = |ids: &[&str]| {
+            let posts: serde_json::Map<String, serde_json::Value> = ids.iter().map(|i| (i.to_string(), serde_json::json!({"id": i, "user_id": "u", "channel_id": "c1", "message": "m", "create_at": i[1..].parse::<i64>().unwrap()}))).collect();
+            serde_json::json!({"order": ids.iter().rev().collect::<Vec<_>>(), "posts": posts}).to_string()
+        };
+        let c = client_of(move |path| {
+            Some(match path {
+                "/channels/c1/posts?per_page=60&before=p3" => page(&["p1", "p2"]),
+                "/channels/c1/posts?per_page=60&after=p2" => page(&["p3", "p4"]),
+                "/channels/c1/posts?per_page=60&before=p1" => page(&[]),
+                "/channels/c1/posts?per_page=60&after=p1" => page(&["p2", "p3"]),
+                "/posts/p1" => r#"{"id":"p1","user_id":"u","channel_id":"c1","message":"m","create_at":1}"#.to_string(),
+                _ => return None,
+            })
+        });
+        let ids = |id: &str| c.posts_around("c1", id).map(|(p, more)| (p.into_iter().map(|p| p.id).collect::<Vec<_>>().join(" "), more)).unwrap();
+        assert_eq!(ids("p3"), ("p1 p2 p3 p4".into(), false));
+        assert_eq!(ids("p1"), ("p1 p2 p3".into(), false));
+        assert!(c.posts_around("c1", "../x").is_err());
     }
 
     #[test]

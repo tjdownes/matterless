@@ -98,6 +98,12 @@ impl App {
             self.post_cap = usize::MAX; // live posts must not trim the oldest one while we wait: the answer is matched to it
             self.cmd(Cmd::Older { channel, before });
         }
+        if fa.load_newer {
+            self.load_newer();
+        }
+        if fa.to_latest {
+            self.show_latest();
+        }
         if let Some(root) = fa.open_thread.take() {
             self.open_thread(root);
         }

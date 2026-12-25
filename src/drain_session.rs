@@ -253,6 +253,9 @@ impl App {
     pub(crate) fn on_err(&mut self, e: String) {
         self.busy = false;
         self.loading_older = None; // the request may have failed before reaching the server
+        if let Some(w) = &mut self.window {
+            w.asked = None;
+        }
         self.status = e; // (cleaned and cut with every other status text at the start of `logic`)
     }
 }

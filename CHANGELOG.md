@@ -4,6 +4,7 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+- **Links to old messages open at once, however old** (bead mtl-07j): the app asks for the messages around the linked one instead of loading earlier messages page by page (up to 30 requests, and nothing further back than about 1800 messages). **Load newer messages** and **Jump to latest** lead back.
 - **Links into direct and group messages that the sidebar does not show** (bead mtl-5my): a closed conversation is listed again, and one the app does not know yet is looked up once more before the link fails. On an old server that cannot say which team a message belongs to, the app now finds out from the message's channel.
 - **Links to direct messages open in the app** (bead mtl-j14): `…/messages/@name` opens your messages with that person, or their card when there are none yet (**Message** starts them); links to group messages open too. The reply a link points to is marked in the thread panel's own list.
 - **Fixed: a link to a system notice that is not listed did nothing** (bead mtl-7yy1). The status line now says why, for example that join and leave messages are switched off and where to switch them on.

@@ -43,6 +43,9 @@ pub(crate) enum Cmd {
     /// A thread: the root id and how many posts to keep (root included, newest replies win).
     Thread(String, usize),
     Older { channel: String, before: String },
+    /// The messages around `post` (it included): `around`.
+    Around { channel: String, post: String },
+    Newer { channel: String, after: String },
     Media(Key),
     /// Fetch the whole video or sound file (or take it from the cache) for the player.
     PlayVideo(String),
@@ -333,6 +336,9 @@ pub(crate) enum Evt {
     /// (channel, the post id the page was requested before, posts)
     Older(String, String, Vec<Post>),
     OlderFailed(String, String, String),
+    /// The posts, and whether there are older ones.
+    Around { channel: String, post: String, result: Result<(Vec<Post>, bool), String> },
+    Newer { channel: String, after: String, result: Result<Vec<Post>, String> },
     /// The WebSocket came back after a gap: refetch what may have been missed.
     Resync,
     DraftsFetched { team: String, result: Result<Vec<crate::draftsync::ServerDraft>, String> },

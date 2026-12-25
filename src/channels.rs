@@ -637,7 +637,7 @@ impl App {
                 (self.details, self.jump) = (None, None);
                 self.fl.close();
                 self.unread_state.reset(false);
-                self.posts.clear();
+                self.forget_history();
             }
         }
         had
