@@ -264,7 +264,7 @@ pub struct Join {
 
 /// The state of a jump to a message or channel.
 pub enum Jump {
-    /// Moved to another team: `link` is followed again when that team's channel list arrives.
+    /// Moved to another team, or the list was behind: `link` is followed again when that team's channel list arrives.
     Switching { team: String, link: Link, started: f64 },
     /// Asked the server where a link points; `why` is shown if it does not say.
     Finding { link: Link, why: String, switched: bool, from: Option<String>, started: f64 },
@@ -421,9 +421,15 @@ impl App {
                 None => self.status = NOT_MEMBER.into(),
             }
         } else if p.in_channel || self.channels.iter().any(|c| c.id == p.channel) {
-            // the list is behind (or the channel is archived): no second round, which could go on for ever
-            self.cmd(Cmd::Channels(self.team_id().unwrap_or_default().to_string()));
-            self.fail_link(&link, &why);
+            // the list is behind (a new conversation, say) or the channel is archived: follow the link once more with a new list, and only once
+            let Some(team) = self.team_id().map(String::from) else { return };
+            self.cmd(Cmd::Channels(team.clone()));
+            if switched {
+                self.fail_link(&link, &why);
+            } else {
+                self.status = "Opening the link…".into();
+                self.jump = Some(Jump::Switching { team, link, started: self.now });
+            }
         } else if p.open && !p.team.is_empty() {
             self.jump = Some(Jump::Confirm(Join { team: p.team, channel: p.channel, name: p.name, link, from: self.current.clone() }));
         } else {
@@ -924,6 +930,27 @@ mod tests {
         // an answer nobody waits for changes nothing
         app.on_located(link, Ok(place(&app, true)));
         assert!(app.jump.is_none());
+    }
+
+    #[test]
+    fn a_link_into_a_conversation_missing_from_the_list_is_followed_once_more() {
+        let mut app = app();
+        let mut dm = channel("d-new");
+        (dm.kind, dm.name) = ("G".into(), "0123456789abcdef0123456789abcdef01234567".into());
+        let link = Link::Channel { team: app.teams[app.team].name.clone(), name: dm.name.clone() };
+        let there = || Place { team: String::new(), channel: "d-new".into(), name: String::new(), open: false, in_team: true, in_channel: true };
+        let list = app.channels.to_vec();
+        app.open_link(link.clone());
+        app.on_located(link.clone(), Ok(there()));
+        assert!(matches!(app.jump, Some(Jump::Switching { .. })));
+        app.on_channels(list.clone()); // still without it
+        app.on_located(link.clone(), Ok(there()));
+        assert!(app.jump.is_none() && app.status.starts_with("Could not open"), "only once: {}", app.status);
+
+        app.open_link(link.clone());
+        app.on_located(link, Ok(there()));
+        app.on_channels(list.into_iter().chain([dm]).collect());
+        assert!(app.jump.is_none() && app.current.as_deref() == Some("d-new"), "{}", app.status);
     }
 
     #[test]

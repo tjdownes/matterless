@@ -1115,7 +1115,15 @@ impl Client {
     pub fn locate(&self, team: &str, link: &crate::permalink::Link) -> R<crate::permalink::Place> {
         use crate::permalink::{Link, Place};
         match link {
-            Link::Post(id) => Place::from_info(&self.call("GET", &format!("/posts/{}/info", safe_id(id)?), None)?).ok_or_else(|| "unexpected answer".into()),
+            Link::Post(id) => {
+                let info = self.call("GET", &format!("/posts/{}/info", safe_id(id)?), None).or_else(|e| {
+                    // an old server without that address: a message I may read says its channel, and the channel its team
+                    let channel = self.post_by_id(id).map_err(|_| e)?.channel_id;
+                    let c = self.call("GET", &format!("/channels/{}", safe_id(&channel)?), None)?;
+                    R::Ok(json!({"team_id": c["team_id"], "channel_id": c["id"], "channel_type": c["type"], "channel_display_name": c["display_name"], "has_joined_team": true, "has_joined_channel": c["type"] != "O"}))
+                })?;
+                Place::from_info(&info).ok_or_else(|| "unexpected answer".into())
+            }
             Link::Person(name) => {
                 if name.is_empty() || !name.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_')) || name.starts_with('.') {
                     return Err("not a username".into());
@@ -1127,8 +1135,9 @@ impl Client {
                 let team = safe_id(team)?;
                 let c: Channel = serde_json::from_value(self.call("GET", &format!("/teams/{team}/channels/name/{}", safe_id(name)?), None)?)?;
                 safe_id(&c.id)?;
-                // only asked for a channel that is not in my list
-                Ok(Place { team: team.into(), channel: c.id, name: crate::clean_to(&c.display_name, 64), open: c.kind == "O", in_team: true, in_channel: false })
+                // only asked for a channel that is not in my list; the server shows a direct or group message only to its members
+                let direct = matches!(c.kind.as_str(), "D" | "G");
+                Ok(Place { team: if direct { String::new() } else { team.into() }, channel: c.id, name: crate::clean_to(&c.display_name, 64), open: c.kind == "O", in_team: true, in_channel: direct })
             }
         }
     }
@@ -2784,6 +2793,45 @@ pub(crate) mod tests {
             }
         });
         url
+    }
+
+    /// A client of a local server that answers each path (after `/api/v4`) with what `answer` says, or 404. It lives as long as the test.
+    fn client_of(answer: impl Fn(&str) -> Option<String> + Send + 'static) -> super::Client {
+        use std::io::{BufRead, Write};
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", l.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for c in l.incoming().flatten() {
+                let mut r = std::io::BufReader::new(c);
+                let (mut first, mut line) = (String::new(), String::new());
+                let _ = r.read_line(&mut first);
+                while r.read_line(&mut line).is_ok_and(|n| n > 2) {
+                    line.clear();
+                }
+                let path = first.split(' ').nth(1).and_then(|p| p.strip_prefix("/api/v4")).unwrap_or("");
+                let (code, body) = answer(path).map_or(("404 Not Found", "{}".to_string()), |b| ("200 OK", b));
+                let _ = write!(r.get_mut(), "HTTP/1.1 {code}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+            }
+        });
+        super::Client::from_token(&url, "t").unwrap()
+    }
+
+    #[test]
+    fn an_old_server_says_where_a_message_is_by_its_channel() {
+        use crate::permalink::Link;
+        let c = client_of(|path| {
+            Some(match path {
+                "/posts/p1" => r#"{"id":"p1","user_id":"u","channel_id":"c1","message":"m"}"#.to_string(),
+                "/channels/c1" => r#"{"id":"c1","team_id":"t2","type":"P","display_name":"Plans","name":"plans"}"#.to_string(),
+                "/users/username/ann.lee" => r#"{"id":"u9","username":"ann.lee"}"#.to_string(),
+                _ => return None,
+            })
+        });
+        let p = c.locate("t1", &Link::Post("p1".into())).unwrap();
+        assert!(p.team == "t2" && p.channel == "c1" && p.in_team && p.in_channel && !p.open);
+        assert!(c.locate("t1", &Link::Post("p2".into())).is_err());
+        assert_eq!(c.locate("t1", &Link::Person("ann.lee".into())).unwrap().channel, "u9");
+        assert!(c.locate("t1", &Link::Person("../me".into())).is_err());
     }
 
     #[test]

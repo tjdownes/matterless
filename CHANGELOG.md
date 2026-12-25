@@ -4,6 +4,7 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+- **Links into direct and group messages that the sidebar does not show** (bead mtl-5my): a closed conversation is listed again, and one the app does not know yet is looked up once more before the link fails. On an old server that cannot say which team a message belongs to, the app now finds out from the message's channel.
 - **Links to direct messages open in the app** (bead mtl-j14): `…/messages/@name` opens your messages with that person, or their card when there are none yet (**Message** starts them); links to group messages open too. The reply a link points to is marked in the thread panel's own list.
 - **Fixed: a link to a system notice that is not listed did nothing** (bead mtl-7yy1). The status line now says why, for example that join and leave messages are switched off and where to switch them on.
 - **Links to a reply go to the reply** (bead mtl-fk1q): the thread panel scrolls to it and marks it, also in a thread longer than the 1000 replies loaded at first (the whole thread is then loaded, up to 10,000 posts). Before, the panel stayed at the newest reply.
