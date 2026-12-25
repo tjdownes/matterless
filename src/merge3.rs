@@ -7,7 +7,8 @@
 //! is dropped. The result does not depend on which side is called mine, so two devices that merge the same texts end with the same one.
 
 use std::cell::Cell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use unicode_segmentation::UnicodeSegmentation;
 
 /// Most steps of all comparisons of one merge. shortcut: past that (about 1,000 changed words on both sides) parts count as changed as a
 /// whole and both versions are kept; use a linear-space diff if drafts get that long.
@@ -19,8 +20,11 @@ const MAX_LEN: usize = 16 << 10;
 
 /// Is `part` in `text` as it is, not as a piece of longer words?
 fn inside(text: &str, part: &str) -> bool {
-    let word = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() && !no_spaces(c));
-    let apart = |i: usize| !(word(text[..i].chars().next_back()) && word(text[i..].chars().next()));
+    let letter = |at: usize| text[at..].starts_with(|c: char| c.is_alphanumeric() && !no_spaces(c));
+    let starts: Vec<usize> = if text.is_ascii() || !text.contains(part) { Vec::new() } else { text.grapheme_indices(true).map(|g| g.0).collect() };
+    // where the character before `i` starts, if one ends there
+    let before = |i: usize| if starts.is_empty() { Some(i - 1) } else if i == text.len() { starts.last().copied() } else { starts.binary_search(&i).ok().map(|n| starts[n - 1]) };
+    let apart = |i: usize| i == 0 || before(i).is_some_and(|b| !(letter(b) && letter(i)));
     part.is_empty() || text.match_indices(part).any(|(i, _)| apart(i) && apart(i + part.len()))
 }
 
@@ -62,9 +66,8 @@ pub fn merge(base: Option<&str>, mine: &str, theirs: &str) -> Merged {
     }
     let out = diff3(&bl, &ml, &tl, &left, &|b, m, t| Some(same_lines(b, m, t, &left)));
     let out = out.map(|o| o.strip_prefix('\n').map(String::from).unwrap_or(o));
-    Merged::Both(out.filter(|o| !o.trim().is_empty() && complete(&bl.concat(), mine, theirs, o)).unwrap_or_else(|| {
-        let blank = mine.trim().is_empty() || theirs.trim().is_empty();
-        if blank { format!("{mine}{theirs}") } else { larger(&words(mine), &words(theirs), &left).unwrap_or_else(|| format!("{mine}\n{theirs}")) }
+    Merged::Both(out.filter(|o| !o.trim().is_empty() && complete(&bl.concat(), mine, theirs, o) && all_typed(mine, theirs, o)).unwrap_or_else(|| {
+        if mine.trim().is_empty() { theirs.to_string() } else if theirs.trim().is_empty() { mine.to_string() } else { larger(&words(mine), &words(theirs), &left).unwrap_or_else(|| format!("{mine}\n{theirs}")) }
     }))
 }
 
@@ -265,18 +268,33 @@ fn lines(s: &str) -> Vec<&str> {
     at.windows(2).map(|w| &s[w[0]..w[1]]).collect()
 }
 
-/// Words and single other characters, each with the white space before it.
-fn words(mut s: &str) -> Vec<&str> {
+/// Words and single other characters, each with the white space before it. Never a part of a character made of several code points.
+fn words(s: &str) -> Vec<&str> {
     let mut out = Vec::new();
-    while !s.is_empty() {
-        let gap = s.find(|c: char| !c.is_whitespace()).unwrap_or(s.len());
-        let word = &s[gap..];
-        let len = word.find(|c: char| !c.is_alphanumeric() || no_spaces(c)).unwrap_or(word.len()).max(word.chars().next().map_or(0, char::len_utf8));
-        let (w, rest) = s.split_at(gap + len);
-        out.push(w);
-        s = rest;
+    // where the piece began, whether it has more than white space, and whether it is a word that can go on
+    let (mut start, mut full, mut open) = (0, false, false);
+    for (i, g) in s.grapheme_indices(true) {
+        let letter = g.starts_with(|c: char| c.is_alphanumeric() && !no_spaces(c));
+        if full && !(open && letter) {
+            out.push(&s[start..i]);
+            (start, full) = (i, false);
+        }
+        if !g.trim().is_empty() {
+            (full, open) = (true, letter);
+        }
+    }
+    if start < s.len() {
+        out.push(&s[start..]);
     }
     out
+}
+
+/// Is every character of `out` one of `m` or `t`? Two pieces side by side can grow into one that nobody typed (two halves of a flag).
+fn all_typed(m: &str, t: &str, out: &str) -> bool {
+    out.is_ascii() || {
+        let typed: HashSet<&str> = m.graphemes(true).chain(t.graphemes(true)).collect();
+        out.graphemes(true).all(|g| typed.contains(g) || g.trim().is_empty())
+    }
 }
 
 /// Where a cursor at character `pos` of `old` belongs in `new`: it stays with the text around it.
@@ -394,10 +412,10 @@ mod tests {
             (seed >> 33) as usize % n
         };
         const GAPS: [&str; 14] = [" ", " ", " ", " ", "\n", "\n\n", ", ", ". ", "\n  ", "\n \n", "\n\t", "\t", "\r\n", "\r\n  "];
-        const OLD: [&str; 9] = ["the", "a", "é", "日本", "👍", "cat", "category", "-", "("];
+        const OLD: [&str; 12] = ["the", "a", "é", "日本", "👍", "cat", "category", "-", "(", "👨\u{200d}👩\u{200d}👧", "\u{1112}\u{1161}\u{11ab}", "🇨🇦"];
         let rounds = std::env::var("MERGE_ROUNDS").ok().and_then(|n| n.parse().ok()).unwrap_or(20_000);
         for round in 0..rounds {
-            let base: Vec<String> = (0..next(9)).map(|_| format!("{}{}", OLD[next(9)], GAPS[next(14)])).collect();
+            let base: Vec<String> = (0..next(9)).map(|_| format!("{}{}", OLD[next(12)], GAPS[next(14)])).collect();
             let mut edit = |who: &str| {
                 let mut v = base.clone();
                 let mut typed = Vec::new();
@@ -434,7 +452,60 @@ mod tests {
                 assert!(has(&out) && has(&blind), "{w} lost, {ctx} {blind:?}");
             }
             assert!(complete(&base, &a, &b, &out) && complete("", &a, &b, &blind), "{ctx} {blind:?}");
+            assert!(all_typed(&a, &b, &out) && all_typed(&a, &b, &blind), "{ctx} {blind:?}");
             assert!((a.trim().is_empty() || b.trim().is_empty()) || !out.trim().is_empty(), "{ctx}");
+        }
+    }
+
+    #[test]
+    fn a_character_of_several_code_points_is_never_taken_apart() {
+        for (base, mine, theirs) in [
+            ("👨\u{200d}👩\u{200d}👧", "👴\u{200d}👩\u{200d}👧", "👨\u{200d}👩\u{200d}👶"),
+            ("\u{1112}\u{1161}\u{11ab}", "\u{1112}\u{1161}\u{11bc}", "\u{1100}\u{1161}\u{11ab}"),
+            ("🇨🇦", "🇨🇭", "🇺🇦"),
+            ("は\u{3099} x", "は\u{309a} x", "ひ\u{3099} x"),
+        ] {
+            let out = merge(Some(base), mine, theirs);
+            assert!(out.contains(mine.trim_end_matches(" x")) && out.contains(theirs.trim_end_matches(" x")) && all_typed(mine, theirs, &out), "{out:?}");
+        }
+        for (text, part) in [("👨\u{200d}👩\u{200d}👧", "👩"), ("👍🏽 ok", "👍"), ("cafe\u{301}s", "cafe\u{301}"), ("🇨🇦", "🇨")] {
+            assert!(!holds_all(text, part) && !inside(text, part), "{part:?} in {text:?}");
+        }
+        assert!(holds_all("a 👍🏽👍", "👍") && inside("a 👍🏽👍", "👍") && inside("é cat", "cat"));
+    }
+
+    /// Any code points in any order, also halves of flags and lone marks: a merge never makes a character that is in neither text.
+    #[test]
+    fn no_merge_makes_a_character_nobody_typed() {
+        const ANY: [&str; 22] = ["👨", "👩", "👧", "\u{200d}", "👍", "\u{1f3fd}", "\u{1f3ff}", "\u{1112}", "\u{1100}", "\u{1161}", "\u{11ab}", "\u{11bc}", "🇨", "🇦", "🇺", "e", "\u{301}", "は", "\u{3099}", " ", "\n", "\r"];
+        let mut seed = 5u64;
+        let mut next = |n: usize| {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            (seed >> 33) as usize % n
+        };
+        let rounds = std::env::var("MERGE_ROUNDS").ok().and_then(|n| n.parse().ok()).unwrap_or(20_000);
+        for round in 0..rounds {
+            let base: Vec<&str> = (0..next(10)).map(|_| ANY[next(22)]).collect();
+            let mut edit = || {
+                let mut v = base.clone();
+                for _ in 0..next(4) {
+                    let at = next(v.len() + 1);
+                    match next(3) {
+                        0 if at < v.len() => drop(v.remove(at)),
+                        1 if at < v.len() => v[at] = ANY[next(22)],
+                        _ => v.insert(at, ANY[next(22)]),
+                    }
+                }
+                v.concat()
+            };
+            let (a, b, base) = (edit(), edit(), base.concat());
+            for start in [Some(base.as_str()), None] {
+                let out = merge(start, &a, &b);
+                let ctx = format!("round {round}: {start:?} {a:?} {b:?} -> {out:?}");
+                assert!(all_typed(&a, &b, &out), "{ctx}");
+                assert!(complete(start.unwrap_or(""), &a, &b, &out), "{ctx}");
+                assert_eq!(merge(start, &b, &a), out, "{ctx}");
+            }
         }
     }
 

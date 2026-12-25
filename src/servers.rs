@@ -337,9 +337,9 @@ impl App {
     }
 
     /// Why a switch would lose something, if it would.
-    fn switch_blocker(&self) -> Option<&'static str> {
+    pub(crate) fn switch_blocker(&self) -> Option<String> {
         let typed = || [self.draft.as_str(), self.thread.as_ref().map_or("", |t| t.draft.as_str())].into_iter().chain(self.drafts.values().map(String::as_str)).chain(self.thread_drafts.values().map(String::as_str)).chain(self.dsync.kept.values().map(|k| k.draft.text.as_str())).any(|t| !t.trim().is_empty());
-        if self.servers.removing.is_some() {
+        let why = if self.servers.removing.is_some() {
             Some("A server is being removed: answer the keychain prompt first, or restart the app.") // also keeps its token from being used, or saved again, meanwhile
         } else if !self.servers.storing.is_empty() {
             Some("Your saved sign-in is still being changed: answer the keychain prompt first, or restart the app.") // whether the session can be kept is not known yet
@@ -349,8 +349,8 @@ impl App {
             Some("Send or remove the attached files first.")
         } else if self.sched.pending() {
             Some("A scheduled message is still being saved or was refused: finish it (open its team) first.")
-        } else if self.send.burn_channels().map(|c| format!("c:{c}")).chain(self.dsync.unshared.iter().cloned()).any(|k| !self.box_text(&k).is_empty()) || self.dsync.kept.values().any(|k| k.burns) {
-            Some("Burn-on-read text is never saved: send, clear or dismiss it first.")
+        } else if let Some(key) = self.waiting_burn_text() {
+            return Some(format!("Burn-on-read text is never saved, and some waits in {}. Open it and send or clear the text, or choose Restore or Dismiss above the box. Signing out drops it.", self.box_name(&key)));
         } else if !self.send.unsent.is_empty() || !self.send.in_flight.is_empty() {
             Some("A message is not sent yet: wait for it, or delete it.")
         } else if self.editing.borrow().is_some() {
@@ -361,7 +361,8 @@ impl App {
             Some("Drafts are not kept on this computer: send or clear your unsent text first.")
         } else {
             None
-        }
+        };
+        why.map(String::from)
     }
 
     /// The settings to write now. Signed out, the current server is only known from the file (`load` reads it).
@@ -390,7 +391,7 @@ impl App {
     /// Leave the current server for another (`Act::Switch`) or for an empty sign-in form (`Act::Add`).
     pub(crate) fn switch_server(&mut self, act: Act) {
         if let Some(why) = self.switch_blocker() {
-            self.status = why.into();
+            self.status = why;
             return;
         }
         if !self.edit_stash.is_empty() && self.servers.discard_asked.as_ref() != Some(&self.edit_stash) {

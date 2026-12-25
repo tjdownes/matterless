@@ -2606,6 +2606,9 @@ impl App {
         } else if let Some(t) = self.thread.as_mut() {
             apply_delete(&mut t.posts, &ids);
         }
+        for id in &ids {
+            self.forget_kept(&format!("t:{id}")); // that thread cannot be opened any more
+        }
         self.pins.live_delete(&ids);
         latex::scrub(&self.ctx);
         if self.editing.borrow().as_ref().is_some_and(|(e, ..)| ids.contains(e)) {

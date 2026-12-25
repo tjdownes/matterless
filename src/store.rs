@@ -107,7 +107,7 @@ pub struct Synced {
     pub deleted: bool,
 }
 
-/// The unsent messages of one user on one server, oldest first. At most `MAX_DRAFTS`, each at most `MAX_DRAFT_CHARS` characters (cut), none blank.
+/// The unsent messages of one user on one server, oldest first. At most `MAX_DRAFTS`, each at most `MAX_DRAFT_BYTES` (cut), none blank.
 /// They are only loaded for the same `owner` (server and user id) that wrote them. They live in the settings file, which is private to
 /// this user (folder 0700, file 0600, see `write_private`); never in the keychain.
 #[derive(Serialize, Deserialize, PartialEq, Clone, Default)]
@@ -125,14 +125,12 @@ pub struct Drafts {
 }
 
 pub const MAX_DRAFTS: usize = 50;
-pub const MAX_DRAFT_CHARS: usize = 16_000;
+/// As much as a box takes from another device (`draftsync::MAX_BYTES`), so a merged text comes back whole.
+pub const MAX_DRAFT_BYTES: usize = 65_536;
 
-/// `s` cut to `MAX_DRAFT_CHARS` characters (no copy).
+/// `s` cut to `MAX_DRAFT_BYTES`, between two code points (no copy).
 fn cut(s: &str) -> &str {
-    if s.len() <= MAX_DRAFT_CHARS {
-        return s; // no need to count characters
-    }
-    s.char_indices().nth(MAX_DRAFT_CHARS).map_or(s, |(i, _)| &s[..i])
+    &s[..s.floor_char_boundary(MAX_DRAFT_BYTES)]
 }
 
 impl Drafts {
@@ -610,11 +608,11 @@ mod tests {
         assert_eq!(d.items.last().unwrap().key, "c:59");
         assert!(!d.update("o1", &l), "a second look at the same boxes must change nothing");
         assert_eq!(d.items[0].key, "c:10");
-        // each at most 16000 characters, cut on a character boundary
-        let long = "é".repeat(MAX_DRAFT_CHARS + 500);
+        // each at most 64 KiB, cut on a character boundary
+        let long = format!("a{}", "é".repeat(MAX_DRAFT_BYTES));
         let mut d = Drafts::default();
         d.update("o", &[("c:x".to_string(), long.as_str())]);
-        assert_eq!(d.items[0].text.chars().count(), MAX_DRAFT_CHARS);
+        assert_eq!(d.items[0].text.len(), MAX_DRAFT_BYTES - 1);
         assert!(!d.update("o", &[("c:x".to_string(), long.as_str())])); // the same long text is not "changed" every frame
     }
 
