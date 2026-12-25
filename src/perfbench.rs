@@ -471,6 +471,31 @@ fn a_row_brought_into_view_stays_put() {
     }
 }
 
+/// "Load earlier messages" brings the last older ones: what is on screen stays where it is, although rows and then the channel's
+/// introduction (in place of the button) appear above it.
+#[test]
+fn older_messages_and_the_introduction_do_not_move_what_is_read() {
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    let mut app = app_with(&ctx, 200);
+    app.more_history = true;
+    let older = app.posts.drain(..40).collect::<Vec<_>>();
+    let mut t = 1.0;
+    for _ in 0..4 {
+        articles(&ctx, &mut app, &mut t, vec![]);
+    }
+    let first = articles(&ctx, &mut app, &mut t, vec![])[0].0;
+    articles(&ctx, &mut app, &mut t, ask_node(egui::accesskit::Action::ScrollIntoView, first));
+    let y = |app: &mut App, t: &mut f64| articles(&ctx, app, t, vec![]).iter().find(|a| a.0 == first).unwrap().2.y0;
+    let before = (0..8).map(|_| y(&mut app, &mut t)).last().unwrap();
+    assert!((0.0..800.0).contains(&before), "{before}");
+    app.on_older(older); // less than a page: this is where the channel begins
+    assert!(!app.more_history);
+    let after: Vec<f64> = (0..8).map(|_| y(&mut app, &mut t)).collect();
+    // (it was the oldest message: the day divider above it, 40 high, goes to an older one)
+    assert!(after.iter().all(|y| (y - before).abs() < 40.0), "{before} {after:?}");
+}
+
 /// A list too long to be named in full: each step to the oldest message in the tree brings in older ones.
 #[test]
 fn a_screen_reader_walks_up_a_very_long_channel() {

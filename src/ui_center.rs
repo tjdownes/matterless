@@ -22,6 +22,9 @@ fn channel_texts(ui: &mut egui::Ui, c: &Channel, view: &PostView) {
     }
 }
 
+/// The most the header and purpose take above the oldest message.
+const INTRO_TEXT_H: f32 = 260.0;
+
 // shortcut: laid out every frame even when scrolled out of view (the texts are capped), cull it like a row if it shows in a profile.
 /// What is above the oldest message of a channel: where it begins, its header and purpose, and "Add people". True when that was clicked.
 fn channel_intro(ui: &mut egui::Ui, c: &Channel, name: &str, view: &PostView) -> bool {
@@ -33,7 +36,8 @@ fn channel_intro(ui: &mut egui::Ui, c: &Channel, name: &str, view: &PostView) ->
     ui.add_space(8.0);
     ui.add(egui::Label::new(RichText::new(title).size(20.0).strong().color(pal().text)).wrap());
     ui.add(egui::Label::new(RichText::new(about).color(pal().muted)).wrap());
-    channel_texts(ui, c, view);
+    // (1024 characters can be 1024 lines: they scroll in a box of their own instead of pushing the first message far down)
+    egui::ScrollArea::vertical().id_salt("intro").max_height(INTRO_TEXT_H).auto_shrink([false, true]).show(ui, |ui| channel_texts(ui, c, view));
     let add = (c.kind == "O" || c.kind == "P") && c.delete_at == 0 && {
         ui.add_space(8.0);
         crate::kit::secondary(ui, "Add people", true)
@@ -494,6 +498,23 @@ mod tests {
     fn a_long_header_is_cut_before_it_is_laid_out() {
         assert_eq!(capped("short"), "short");
         assert_eq!(capped(&"é".repeat(5000)).chars().count(), details::HEADER_MAX);
+    }
+
+    #[test]
+    fn a_header_of_a_thousand_lines_leaves_the_first_message_near() {
+        let ctx = egui::Context::default();
+        let mut app = App::new(ctx.clone(), Default::default(), Some(demo::Run::for_scene("main")));
+        frames(&mut app, &ctx, vec![]);
+        app.posts.truncate(1);
+        let mut height = |header: String| {
+            let id = app.current.clone();
+            app.channels.iter_mut().find(|c| Some(&c.id) == id.as_ref()).unwrap().header = header;
+            frames(&mut app, &ctx, vec![]);
+            let (_, _, h): (egui::Rect, f32, f32) = ctx.data(|d| d.get_temp(egui::Id::NULL.with("t_list"))).unwrap();
+            h
+        };
+        let (short, long) = (height("one line".into()), height("x\n\n".repeat(340)));
+        assert!(long > short + 50.0 && long < short + INTRO_TEXT_H, "{short} {long}");
     }
 
     /// A click on the header text shows header and purpose as Markdown: images never, a disguised link is watched. The intro above the
