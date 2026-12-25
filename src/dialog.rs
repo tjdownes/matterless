@@ -151,6 +151,9 @@ impl<'a> Dialog<'a> {
                         ui.vertical(|ui| {
                             ui.set_max_width(head_w - 28.0 - sp::S2);
                             ui.spacing_mut().item_spacing.y = 2.0;
+                            if self.subtitle.is_empty() {
+                                ui.add_space(3.0); // a title alone is level with the close button
+                            }
                             ui.add(egui::Label::new(RichText::new(self.title).size(crate::kit::TITLE).strong().color(p.text)).wrap());
                             if !self.subtitle.is_empty() {
                                 ui.add(egui::Label::new(crate::kit::caption(self.subtitle)).wrap());
