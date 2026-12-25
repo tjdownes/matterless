@@ -20,8 +20,9 @@ use std::process::Command;
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-/// A formula that is not drawn after this time ends the helper, and is not drawn again.
-const MAX_TIME: Duration = Duration::from_millis(500);
+/// A formula that is not drawn after this time ends the helper, and is not drawn again. By the clock, so it is generous: on a busy machine an
+/// innocent formula waits for the processor. On macOS and Linux the helper's own limit, of processor time, comes long before.
+const MAX_TIME: Duration = Duration::from_secs(5);
 /// Kept formulas and their pixels (32 MB; each one still to be drawn counts as the largest picture). Only formulas that are off screen are
 /// dropped for new ones; when those on screen fill it, further ones stay source.
 const MAX_KEPT: usize = 256;
@@ -395,7 +396,7 @@ mod tests {
         }
         lock(&shared(&ctx)).helper = Some(Arc::new(Helper::new(unlimited, MAX_TIME, MAX_REPLY)));
         // 26 GB, no end, no end
-        let bombs = [r"\begin{alignat}{99999999}x\end{alignat}".to_string(), format!(r"\kern{}em", "9".repeat(3900)), format!(r"\def\b{{{}}}{}\b{}", "y".repeat(1000), r"\left(\middle|".repeat(30), r"\right)".repeat(30))];
+        let bombs = [r"\begin{alignat}{99999999}x\end{alignat}".to_string(), format!(r"\kern{}em", "9".repeat(3900)), format!(r"\def\a{{{}}}\kern{}em", "9".repeat(1000), r"\a".repeat(90))];
         let before = memory();
         let (mut slowest, mut drawn) = (Duration::ZERO, false);
         settle(&ctx, |ui| {
@@ -415,6 +416,24 @@ mod tests {
         enable(&ctx, true, true);
         frame(&ctx, |ui| picture(ui, &bombs[0], true));
         assert!(lock(&shared(&ctx)).kept.is_empty() && pid(&ctx).is_none());
+    }
+
+    /// What a busy machine does to the helper: it gets no processor time for a while.
+    #[cfg(unix)]
+    #[test]
+    fn a_formula_that_waits_for_the_processor_is_drawn() {
+        let ctx = ctx_with(true, true);
+        settle(&ctx, |ui| drop(picture(ui, "y^5", true)));
+        let id = pid(&ctx).unwrap();
+        let signal = |s: &str| assert!(Command::new("/bin/kill").args([s, &id.to_string()]).status().unwrap().success());
+        signal("-STOP");
+        frame(&ctx, |ui| drop(picture(ui, "y^6", true)));
+        std::thread::sleep(Duration::from_secs(1));
+        assert!(!idle(&ctx));
+        signal("-CONT");
+        let mut drawn = false;
+        settle(&ctx, |ui| drawn = picture(ui, "y^6", true).is_some());
+        assert!(drawn && pid(&ctx) == Some(id) && !is_bad("y^6"));
     }
 
     /// Runs an ignored test in a process of its own, where no other test takes memory.
@@ -669,14 +688,15 @@ mod tests {
 
     /// Frames until nothing waits.
     fn settle(ctx: &egui::Context, mut f: impl FnMut(&mut egui::Ui)) {
-        for _ in 0..2000 {
+        let until = Instant::now() + Duration::from_secs(60);
+        loop {
             frame(ctx, &mut f);
             if idle(ctx) {
                 return frame(ctx, &mut f);
             }
+            assert!(Instant::now() < until, "still drawing");
             std::thread::sleep(Duration::from_millis(5));
         }
-        panic!("still drawing");
     }
 
     #[test]

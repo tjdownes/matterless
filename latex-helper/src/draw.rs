@@ -10,9 +10,10 @@
 //! what gets past them ends with this process (`limits`).
 
 use crate::latex_proto::{MAX_PIXELS, MAX_SIDE, Request, encode_picture};
+use crate::limits::time_used;
 use ratex_types::{Color, DisplayItem, DisplayList, MathStyle, PathCommand};
 use std::collections::HashMap;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use vello_cpu::kurbo::{Affine, BezPath, Rect, Shape, Stroke};
 
 /// Most glyphs, lines and shapes in one formula.
@@ -21,12 +22,12 @@ const MAX_ITEMS: usize = 5_000;
 /// rasterizer's memory grows with the length of the edges, so a tall thin shape is not cheap.
 const MAX_PAINTED: f64 = 64e6;
 const EDGE: f64 = 64.0;
-/// The painting is given up this long after the formula was begun: a little before the app would end this process.
+/// The painting is given up after this much processor time for the formula (`time_used`): before that ends the process (`renew_time`).
 const MAX_TIME: Duration = Duration::from_millis(400);
 
 /// The reply for a formula, or None: refused.
 pub fn render(r: &Request) -> Option<Vec<u8>> {
-    let deadline = Instant::now() + MAX_TIME;
+    let deadline = time_used() + MAX_TIME;
     draw(&lay_out(r)?, f64::from(r.em), r.display, deadline)
 }
 
@@ -45,7 +46,7 @@ fn lay_out(r: &Request) -> Option<DisplayList> {
 }
 
 /// Paints a laid-out formula, `em` pixels to the em. None: too big, or it needs a character the KaTeX fonts do not have.
-fn draw(list: &DisplayList, em: f64, display: bool, deadline: Instant) -> Option<Vec<u8>> {
+fn draw(list: &DisplayList, em: f64, display: bool, deadline: Duration) -> Option<Vec<u8>> {
     let pad = (em * 0.1).ceil(); // slanted letters lean out of their box
     // A line of text is aligned at its bottom: there the picture ends as far below the baseline as the text does, with nothing added.
     // shortcut: a formula taller than the line (a fraction) sits a few points off the words beside it; the viewer has no baseline to align to
@@ -63,7 +64,7 @@ fn draw(list: &DisplayList, em: f64, display: bool, deadline: Instant) -> Option
         let b = path.bounding_box();
         let shown = b.intersect(Rect::new(0.0, 0.0, w.into(), h.into()));
         painted += shown.area() + EDGE * (shown.width() + shown.height());
-        let over = b.width().max(b.height()) > MAX_SIDE as f64 || painted > MAX_PAINTED || Instant::now() > deadline;
+        let over = b.width().max(b.height()) > MAX_SIDE as f64 || painted > MAX_PAINTED || time_used() > deadline;
         if !b.is_finite() || (over && !unlimited()) {
             return None;
         }
@@ -221,9 +222,9 @@ mod tests {
         std::thread::Builder::new().stack_size(16 << 20).spawn(|| {
             for (name, s) in hostile() {
                 assert!(s.len() <= MAX_SOURCE, "{name}: {}", s.len());
-                let t = Instant::now();
+                let t = time_used();
                 assert!(render(&key(&s)).is_none_or(|i| decode_picture(&i).is_some()), "{name}");
-                assert!(t.elapsed() < Duration::from_secs(5), "{name}: {:?}", t.elapsed()); // (a debug build on a busy machine)
+                assert!(time_used() - t < Duration::from_secs(5), "{name}: {:?}", time_used() - t); // (a debug build)
             }
             // pieces in random order
             let pieces = [r"\frac", "{", "}", "x", "^", "_", "&", r"\\", r"\left(", r"\right)", r"\begin{matrix}", r"\end{matrix}", r"\sqrt", "[", "]", r"\def\a", r"\a", "#1", r"\color{red}", r"\hat", r"\text{é", r"\xrightarrow", r"\rule{1em}{-3em}", r"\kern-9em", "%", "$", "~", "\u{301}", "😀"];
@@ -247,7 +248,7 @@ mod tests {
 
     #[test]
     fn each_drawing_limit_holds() {
-        let later = || Instant::now() + Duration::from_secs(60);
+        let later = || time_used() + Duration::from_secs(60);
         assert!(draw(&squares(MAX_ITEMS, 0.1), 34.0, true, later()).is_some());
         assert!(draw(&squares(MAX_ITEMS + 1, 0.1), 34.0, true, later()).is_none(), "shapes");
         assert!(draw(&squares(10, 1.0), 1000.0, true, later()).is_some());
@@ -260,7 +261,7 @@ mod tests {
         assert!(draw(&shapes(200, 0.01, 100.0), 34.0, true, later()).is_some());
         assert!(draw(&shapes(400, 0.01, 100.0), 34.0, true, later()).is_none(), "length of the edges");
         assert!(draw(&shapes(1, 1.0, 121.0), 34.0, true, later()).is_none(), "one shape");
-        assert!(draw(&squares(1, 1.0), 34.0, true, Instant::now() - Duration::from_millis(1)).is_none(), "time");
+        assert!(draw(&squares(1, 1.0), 34.0, true, Duration::ZERO).is_none(), "time");
         // little for the parser: refused before its list is made
         assert!(ratex_parser::parse(&dashes()).is_ok() && lay_out(&key(&dashes())).is_none());
         // the parser's own: one more than allowed of each
@@ -298,7 +299,7 @@ mod tests {
     #[ignore = "measurement, run by hand (see docs/audits/README.md)"]
     fn perf_latex() {
         let median = |s: &str| {
-            let mut t: Vec<f64> = (0..15).map(|_| { let t = Instant::now(); std::hint::black_box(render(&key(s))); t.elapsed().as_secs_f64() * 1e3 }).collect();
+            let mut t: Vec<f64> = (0..15).map(|_| { let t = std::time::Instant::now(); std::hint::black_box(render(&key(s))); t.elapsed().as_secs_f64() * 1e3 }).collect();
             t.sort_by(f64::total_cmp);
             (t[7], t[14], render(&key(s)).and_then(|i| Some(decode_picture(&i)?.0)))
         };

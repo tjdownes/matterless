@@ -9,7 +9,8 @@
 //! - Files and network: on macOS and Linux what the app left open for its children is closed (the system's graphics code does that with its
 //!   caches), and nothing new can be opened (`RLIMIT_NOFILE` 0, checked). Stdin, stdout and stderr stay. On Windows that rests on this program having no
 //!   code for it; there no other process can be started.
-//! - Time: the app ends this process when a formula takes too long. `RLIMIT_CPU` (macOS, Linux) is for when the app cannot.
+//! - Time: `RLIMIT_CPU` (macOS, Linux) ends a formula that needs too much processor time. The app's clock ends what is left (Windows, a
+//!   process that hangs).
 //! - Traces: on macOS and Linux an abort, also that of a stack overflow, is a plain exit, so macOS writes no crash report; there is no core
 //!   file.
 
@@ -138,6 +139,20 @@ pub fn set() -> Option<()> {
 #[cfg(windows)]
 pub fn renew_time() -> Option<()> {
     Some(())
+}
+
+/// The processor time of this thread: time by the clock would count against a formula that only waits for a busy machine.
+#[cfg(unix)]
+pub fn time_used() -> std::time::Duration {
+    let t = rustix::time::clock_gettime(rustix::time::ClockId::ThreadCPUTime);
+    std::time::Duration::new(t.tv_sec as u64, t.tv_nsec as u32)
+}
+
+/// shortcut: time by the clock, so a busy machine can lose a large formula; `GetThreadTimes` (more unsafe code) if that is ever seen
+#[cfg(windows)]
+pub fn time_used() -> std::time::Duration {
+    static START: std::sync::LazyLock<std::time::Instant> = std::sync::LazyLock::new(std::time::Instant::now);
+    START.elapsed()
 }
 
 #[cfg(test)]
