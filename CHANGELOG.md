@@ -4,6 +4,7 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+- **Fixed (developers): a test run no longer runs the app's start-up cleanup on the real temp folder, Downloads and paste folder.** Tests that built the app outside demo mode could remove the running app's own hour-old open-file folders, day-old half-written downloads and day-old pasted pictures.
 - **A link picture whose site answers 401 no longer makes the app ask whether your session is over** (bead mtl-n7h8): the server's image proxy passes that answer on as its own.
 - **Large pictures are decoded one at a time** (bead mtl-y4e), so a channel full of huge ones takes far less memory: 57 instead of 200 MB with four 11-megapixel pictures at once. One takes about 12 ms.
 - **A window that the system stops updating can no longer block the live connection** (bead mtl-hxf4): when 4096 events wait, it gives up on one after 2 seconds, keeps the connection alive and has the window read everything again once it listens; the connections to your other servers do the same with their counts. Waiting background requests end when you sign out.
