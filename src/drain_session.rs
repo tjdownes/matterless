@@ -148,6 +148,7 @@ impl App {
         self.cats_request();
         self.retry_commands();
         self.custom.reconnected();
+        self.flags_resync();
         self.presence_asked = -1000.0; // events may have been missed: ask again now
         if let Some(t) = self.team_id().map(String::from) {
             self.cmd(Cmd::Channels(t));

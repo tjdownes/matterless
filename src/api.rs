@@ -1884,13 +1884,19 @@ pub fn ws_loop(c: Client, stop: Arc<AtomicBool>, mut on: impl FnMut(WsEvent)) {
 const PREFS_LIVE_MAX: usize = 100;
 
 /// `preferences_changed` and `preferences_deleted` carry a JSON list in `data.preferences`, `preference_changed` one object in `data.preference`
-/// (both as strings). Only the sidebar's (favorites too) and the emoji skin tone's preferences are kept; anything else (or an unreadable value) is ignored.
+/// (both as strings). Only the sidebar's (favorites too), saved posts, the emoji skin tone and my choice of collapsed reply threads are kept;
+/// anything else (or an unreadable value) is ignored.
 fn prefs_event(v: &Value) -> Option<WsEvent> {
     let one = v["event"] == "preference_changed";
     let text = v["data"][if one { "preference" } else { "preferences" }].as_str()?;
     let parsed: Value = serde_json::from_str(text).ok()?;
     let items = if one { vec![parsed] } else { parsed.as_array()?.iter().take(PREFS_LIVE_MAX).cloned().collect() };
-    let keep: Vec<Value> = items.into_iter().filter(|p| matches!(p["category"].as_str(), Some("direct_channel_show" | "group_channel_show" | "favorite_channel" | "sidebar_settings" | "emoji" | "teams_order"))).collect();
+    let wanted = |p: &Value| match p["category"].as_str() {
+        Some("direct_channel_show" | "group_channel_show" | "favorite_channel" | "flagged_post" | "sidebar_settings" | "emoji" | "teams_order") => true,
+        Some("display_settings") => p["name"] == "collapsed_reply_threads",
+        _ => false,
+    };
+    let keep: Vec<Value> = items.into_iter().filter(wanted).collect();
     (!keep.is_empty()).then(|| WsEvent::Prefs(keep, v["event"] == "preferences_deleted"))
 }
 
@@ -2510,6 +2516,10 @@ pub(crate) mod tests {
         assert!(super::post_change_event(&ev("preferences_changed", "preferences", r#"[{"category":"theme"}]"#.into())).is_none());
         assert!(super::post_change_event(&ev("preferences_changed", "preferences", "not json".into())).is_none());
         assert!(super::post_change_event(&ev("preferences_changed", "preferences", r#"[{"category":"favorite_channel","name":"c1","value":"true"}]"#.into())).is_some());
+        let list = r#"[{"category":"flagged_post","name":"p1","value":"true"},{"category":"display_settings","name":"collapsed_reply_threads","value":"on"},{"category":"display_settings","name":"name_format","value":"username"}]"#;
+        for event in ["preferences_changed", "preferences_deleted"] {
+            assert!(matches!(super::post_change_event(&ev(event, "preferences", list.into())), Some(super::WsEvent::Prefs(l, d)) if l.len() == 2 && d == (event == "preferences_deleted")));
+        }
         let added = |e: &str| super::post_change_event(&ev("emoji_added", "emoji", e.into()));
         assert!(matches!(added(r#"{"id":"e1","name":"party"}"#), Some(super::WsEvent::EmojiAdded(e)) if e.name == "party"));
         assert!(added(r#"{"id":"../x","name":"party"}"#).is_none() && added("nope").is_none());

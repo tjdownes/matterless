@@ -22,7 +22,7 @@ The server answer was fine (`GET /users/me/posts/flagged` returns full posts wit
 - **FR-002** Window: `settings::shell_sized`, fixed 1000 x 760 (smaller only on a small screen); it never resizes while loading.
 - **FR-003** Pure rules in `savedlist.rs`: `fold` (case and Latin accents), `select` (AND of up to 8 words of 64 characters over at most 4000 characters of text plus names; channel, author, has file/picture/video/link, age; sort), `append` (safe ids, no duplicates, at most 500).
 - **FR-004** Per frame cost: the filtered rows are cached by (filters, data revision, known names); only rows in view are drawn, heights are measured and remembered per width.
-- **FR-005** Saved shows only posts still marked (`pins.flags`), which gives optimistic unsave and rollback for free. Live `post_edited` and `post_deleted` update both windows; an unpin removes the row from Pinned.
+- **FR-005** Saved shows only posts still marked (`pins.flags`), which gives optimistic unsave and rollback for free. A save or unsave on another device (`preferences_changed`, `preferences_deleted`, category `flagged_post`; mtl-2u7) changes the marks, and a new one reads the first page again. Live `post_edited` and `post_deleted` update both windows; an unpin removes the row from Pinned.
 - **FR-006** Hostile input: ids pass `safe_id` before they are kept; names go through `clean_name`; the query is limited to 200 characters.
 
 - **FR-007** Keys act only while no dialog drawn above the window is open; Delete needs a chosen or clicked message and no focused text field. Undo only exists when an unsave request was sent, saves explicitly, and is dropped once the message is marked again. The list scroll is salted per opening and returns to the top when a filter changes.
@@ -30,5 +30,4 @@ The server answer was fine (`GET /users/me/posts/flagged` returns full posts wit
 ## Out of scope / deferred
 - Highlighting matches inside the drawn text (the row is `draw_post`, which has no highlight hook).
 - Reactions, editing, pinning and deleting from the window: `PostView.lean` hides them (only Save, Reply, Copy text, Copy link remain).
-- Live add of a message saved elsewhere (`preferences_changed`, bead mtl-2u7 stays open for it).
 - Sorting by when saved (Mattermost keeps no such time).
