@@ -4,6 +4,7 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+- **Fixed: Admin console settings pages showed only "could not be read"** on a server with no settings set by environment variables.
 - **Fixed: switching Burn on read on now also removes a synced draft that was not shown here** because it was too long or over the draft limit (bead mtl-rid0).
 - **Fixed: a long host name in a picture's "From ..." line lost its end** (bead mtl-9kcc); it now loses its start, so you can see whose it is. The Admin console setting no longer says its pages are not built (bead mtl-s4md).
 - **Fixed: quitting dropped what you had typed in the Admin console (bead mtl-fhq9)**: the window's close button and **Cmd+Q** (or the Dock's Quit) now ask first, like other ways of leaving the console. A logout or shutdown is not held up.

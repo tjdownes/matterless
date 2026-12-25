@@ -327,6 +327,11 @@ fn ignored(after: &Loaded, changes: &[Change]) -> Vec<&'static str> {
     changes.iter().filter(kept).map(|c| c.field.label).collect()
 }
 
+/// The server answers `null`, not `{}`, when no setting is set by an environment variable.
+fn locks_readable(env: &Value) -> bool {
+    env.is_object() || env.is_null()
+}
+
 fn read(c: &Client) -> Result<(Value, Value), String> {
     let cfg = c.get_value("/config").map_err(|e| e.to_string())?;
     if !cfg.is_object() {
@@ -334,7 +339,7 @@ fn read(c: &Client) -> Result<(Value, Value), String> {
     }
     // the locks are part of the answer: without them a locked setting would look editable
     let env = c.get_value("/config/environment").map_err(|e| e.to_string())?;
-    if !env.is_object() {
+    if !locks_readable(&env) {
         return Err("Which settings are locked by environment variables could not be read.".into());
     }
     Ok((cfg, env))
@@ -493,6 +498,13 @@ mod tests {
         let e = edits(&[("EmailSettings.SMTPServer", "evil"), ("EmailSettings.SMTPPort", "1"), ("SqlSettings.DriverName", "x")]);
         assert!(changes(&l, page("smtp"), &e).unwrap().is_empty());
         assert!(changes(&l, page("database"), &e).unwrap().is_empty());
+    }
+
+    #[test]
+    fn no_environment_variables_is_answered_with_null() {
+        assert!(locks_readable(&Value::Null) && locks_readable(&json!({})));
+        assert!(!locks_readable(&json!("<html>")) && !locks_readable(&json!([])));
+        assert!(!Loaded::new(json!({}), Value::Null).locked("EmailSettings.SMTPServer"));
     }
 
     #[test]
