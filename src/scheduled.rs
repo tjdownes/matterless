@@ -180,6 +180,7 @@ pub enum Ans {
 }
 
 /// Fixtures for the `scheduled` demo scene.
+#[cfg(any(test, feature = "demo"))]
 pub fn demo_list(team: &str) -> Ans {
     let at = store::unix_now() * 1000 + 86_400_000;
     let v = json!({"t": [

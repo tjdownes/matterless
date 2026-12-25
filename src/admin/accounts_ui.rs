@@ -3,7 +3,7 @@
 
 //! The Bot Accounts page, and on the Users page "Add user" and "Revoke all users' sessions". Every change is confirmed first. A new token is
 //! held in memory only until "Done" or until the page is left, and drawn masked.
-use super::accounts::{Ans, Bot, Req, Write, demo_answer, refusal};
+use super::accounts::{Ans, Bot, Req, Write, refusal};
 use super::actions::Secret;
 use super::confirm::Confirm;
 use super::crud::Page;
@@ -161,8 +161,9 @@ impl State {
     }
 
     /// Screenshot scene: the list, the bot open.
+    #[cfg(any(test, feature = "demo"))]
     pub fn demo(&mut self) {
-        self.page.demo(|r| demo_answer(r).map(Into::into));
+        self.page.demo(|r| super::accounts::demo_answer(r).map(Into::into));
     }
 }
 

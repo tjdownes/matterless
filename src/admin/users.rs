@@ -261,6 +261,7 @@ impl UsersState {
     }
 
     /// Screenshot scene: the second fixture user, open.
+    #[cfg(any(test, feature = "demo"))]
     pub fn demo_open(&mut self) {
         let Some(row) = self.rows.get(1).cloned() else { return };
         let v = json!({"id": row.id, "username": row.username, "first_name": "Ivy", "last_name": "Chen", "email": row.email, "position": "Designer", "roles": "system_user", "mfa_active": true, "create_at": 1_750_000_000_000i64});
@@ -275,6 +276,7 @@ impl UsersState {
     }
 
     /// Fixture rows for the screenshot harness (demo mode sends no requests).
+    #[cfg(any(test, feature = "demo"))]
     pub fn demo(&mut self) {
         let people = [("tj", "TJ Downes", "system_user system_admin", 0), ("ivy", "Ivy Chen", "system_user", 0), ("bob", "Bob Marsh", "system_user", 0), ("jo", "Jo Silva", "system_guest", 0), ("kim", "Kim Ode", "system_user", 1_797_000_000_000i64)];
         self.fill(people

@@ -264,6 +264,7 @@ impl State {
     }
 
     /// Fixture lines for the screenshot harness.
+    #[cfg(any(test, feature = "demo"))]
     pub fn demo(&mut self) {
         let (seq, req) = self.ask_logs();
         self.apply(seq, demo_answer(&req));

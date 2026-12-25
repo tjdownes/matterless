@@ -448,11 +448,11 @@ pub fn forget_failures() {
 }
 
 pub fn note_failure(key: &str, why: &str) {
-    if std::env::var_os("MATTERLESS_DEBUG").is_some() {
-        // development aid: `MATTERLESS_DEBUG=1 cargo run`; the host only (an address is taken from message text)
+    crate::store::debug(|| {
+        // the host only (an address is taken from message text)
         let host = target_of(key).or_else(|| direct_target(key)).and_then(|t| url::Url::parse(t).ok()).and_then(|u| u.host_str().map(str::to_string));
-        eprintln!("matterless: picture from {} failed: {why}", host.as_deref().unwrap_or("(not a link)"));
-    }
+        format!("picture from {} failed: {why}", host.as_deref().unwrap_or("(not a link)"))
+    });
     REASONS.with_borrow_mut(|r| {
         r.retain(|(k, _)| k != key);
         r.push((key.to_string(), clean_to(why, 200)));

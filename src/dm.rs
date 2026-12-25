@@ -125,6 +125,7 @@ impl App {
     }
 
     /// Demo scenes: `found` shows a search with two people picked, otherwise the empty box (recent conversations) with an error line.
+    #[cfg(any(test, feature = "demo"))]
     pub(crate) fn demo_dm(&mut self, found: bool) {
         self.open_dm();
         let person = |id: &str, first: &str, last: &str| Me { id: format!("u-{id}"), username: id.into(), first_name: first.into(), last_name: last.into(), ..Default::default() };

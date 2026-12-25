@@ -250,19 +250,30 @@ fn path() -> Option<PathBuf> {
     dirs::config_dir().map(|d| d.join("matterless").join("config.json"))
 }
 
+/// A development aid: `MATTERLESS_DEBUG=1` prints these to the terminal. No secrets, no addresses or text of messages.
+pub fn debug(msg: impl FnOnce() -> String) {
+    if std::env::var_os("MATTERLESS_DEBUG").is_some() {
+        eprintln!("matterless: {}", msg());
+    }
+}
+
+#[cfg(any(test, feature = "demo"))]
 thread_local! {
     static DEMO: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// Demo mode (`src/demo.rs`): the config is never read or written and nothing goes to the keychain. Per thread (the window's thread is the
 /// only one that matters: demo mode starts no worker), so a test that switches it on does not affect the others. One-way: no way to switch it off.
-/// shortcut: compiled into release builds too, but only `demo::Run::parse_env` calls it and that returns before it unless the `demo` feature is on.
+#[cfg(any(test, feature = "demo"))]
 pub fn set_demo() {
     DEMO.set(true);
 }
 
 pub fn demo() -> bool {
-    DEMO.get()
+    #[cfg(any(test, feature = "demo"))]
+    return DEMO.get();
+    #[cfg(not(any(test, feature = "demo")))]
+    false
 }
 
 impl Config {

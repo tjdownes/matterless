@@ -673,6 +673,7 @@ impl App {
     }
 
     /// Screenshot scenes: the list as if the server had answered.
+    #[cfg(any(test, feature = "demo"))]
     pub(crate) fn demo_files(&mut self, rows: Vec<Row>) {
         if let Some(c) = self.fl.dlg.as_ref().map(|d| d.channel.clone()) {
             let seq = self.fl.seq;

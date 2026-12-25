@@ -164,11 +164,14 @@ impl App {
     /// Use the store on a thread, because the system may ask for permission first. One at a time, in the order asked: a sign-out's delete
     /// and the next sign-in's save must not swap.
     fn with_store(&mut self, job: impl FnOnce() + Send + 'static) {
-        let (before, ctx, demo) = (self.servers.store.take(), self.ctx.clone(), store::demo());
+        let (before, ctx) = (self.servers.store.take(), self.ctx.clone());
+        #[cfg(any(test, feature = "demo"))]
+        let demo = store::demo();
         self.servers.store = Some(thread::spawn(move || {
             if let Some(t) = before {
                 let _ = t.join();
             }
+            #[cfg(any(test, feature = "demo"))]
             if demo {
                 store::set_demo(); // (it is per thread: without it the keychain would be used)
             }

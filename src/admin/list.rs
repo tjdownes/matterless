@@ -175,6 +175,7 @@ impl<Q: Paged, R: Item, D> Pager<Q, R, D> {
     }
 
     /// Fixture rows for the screenshot harness.
+    #[cfg(any(test, feature = "demo"))]
     pub(super) fn fill(&mut self, rows: Vec<R>) {
         self.rows = rows;
         self.started = true;

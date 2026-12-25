@@ -237,6 +237,7 @@ impl StatsState {
     }
 
     /// Fixture values for the screenshot harness.
+    #[cfg(any(test, feature = "demo"))]
     pub fn demo(&mut self) {
         let done = |req| match demo_answer(&req) {
             Ans::Lines(l) => Slot { seq: u64::MAX, data: Some(Ok(l)) },

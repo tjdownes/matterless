@@ -1417,9 +1417,7 @@ impl Client {
                 Ok(b) => return Ok(b),
                 // only this exact complaint is worth another way of writing the same request
                 Err(e) if e.to_string().contains("cannot be parsed") => {
-                    if std::env::var_os("MATTERLESS_DEBUG").is_some() {
-                        eprintln!("matterless: image proxy could not parse the request: trying another way to write it"); // (no address: it comes from message text)
-                    }
+                    crate::store::debug(|| "image proxy could not parse the request: trying another way to write it".into()); // (no address: it comes from message text)
                     last = Some(e);
                 }
                 Err(e) => return Err(e),

@@ -976,6 +976,7 @@ impl App {
     }
 
     /// The team window scenes of the screenshot harness: stage 0 opens (Create filled in), stage 1 answers with fixtures.
+    #[cfg(any(test, feature = "demo"))]
     pub(crate) fn demo_team(&mut self, scene: &str, answer: bool) {
         use serde_json::json;
         let team = self.teams.get(self.team).map(|t| t.id.clone()).unwrap_or_default();

@@ -4,6 +4,7 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+- **The demo mode's code is no longer in release builds**, and notes for developers (single instance off, no update key, update settings not saved) reach the terminal only with `MATTERLESS_DEBUG=1` (bead mtl-su11).
 - **Warnings are errors in every build of the project's crates** (`[workspace.lints]`), and `tools/check-deps.sh` finds dependencies nothing uses (developers, bead mtl-6gg4).
 - **The app is a fifth smaller and draws a little faster** (bead mtl-torq): 25.9 MB instead of 32.6 on a Mac. Release builds are optimised as a whole (about 10% less time per frame in the benchmarks), and the licence notices are packed until you open them.
 - **No built-in list of root certificates any more** (bead mtl-zks): the app already trusted only what the operating system trusts; the unused list (`webpki-roots`, twice) is no longer part of it.

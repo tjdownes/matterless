@@ -27,6 +27,7 @@ mod signin_window;
 mod sso;
 mod custom_emoji;
 mod custom_theme;
+#[cfg_attr(not(any(test, feature = "demo")), path = "demo_off.rs")]
 mod demo;
 mod autostart;
 mod desktop;
@@ -2379,7 +2380,6 @@ impl App {
     /// Links opened from outside the app: remember the latest, and open it once signed in with the channel list loaded (same path as a
     /// click on such a link in a message: only this server's links open, any other host gets a status note).
     fn open_external_links(&mut self, ctx: &egui::Context) {
-        let debug = std::env::var_os("MATTERLESS_DEBUG").is_some();
         if let Some(raw) = extlink::take_inbox(&self.ext_inbox) {
             if sso::is_answer(&raw) {
                 if sso::IN_APP {
@@ -2395,9 +2395,7 @@ impl App {
             }
             let now = std::time::Instant::now();
             let ok = self.ext_pending.push(&raw, now);
-            if debug {
-                eprintln!("[matterless] external link {}", if ok { "queued" } else { "rejected" });
-            }
+            store::debug(|| format!("external link {}", if ok { "queued" } else { "rejected" }));
             if !ok {
                 self.status = "That mattermost:// link is too long or not valid.".into();
             } else {
@@ -2426,9 +2424,7 @@ impl App {
                 }
                 None => self.status = permalink::foreign_note(&self.server, &url),
             }
-            if debug {
-                eprintln!("[matterless] external link handled");
-            }
+            store::debug(|| "external link handled".into());
             ctx.request_repaint();
         }
     }
@@ -3304,7 +3300,7 @@ fn main() -> eframe::Result {
         return Ok(());
     }
     let demo = demo::Run::from_env();
-    let size = demo.as_ref().and_then(|d| d.shot.as_ref()).map_or([1280.0, 800.0], |s| [s.size.0, s.size.1]);
+    let size = demo.as_ref().and_then(demo::Run::window_size).map_or([1280.0, 800.0], <[f32; 2]>::from);
     let mut viewport = egui::ViewportBuilder::default().with_inner_size(size).with_min_inner_size([900.0f32.min(size[0]), 500.0f32.min(size[1])]);
     if let Some(icon) = about::window_icon() {
         viewport = viewport.with_icon(std::sync::Arc::new(icon));
@@ -3354,9 +3350,7 @@ fn main() -> eframe::Result {
     {
         let (inbox, wake2) = (ext_inbox.clone(), wake.clone());
         url_handler::install(move |u| {
-            if std::env::var_os("MATTERLESS_DEBUG").is_some() {
-                eprintln!("[matterless] open-URL event received ({} bytes)", u.len());
-            }
+            store::debug(|| format!("open-URL event received ({} bytes)", u.len()));
             extlink::offer(&inbox, u);
             if let Some(ctx) = wake2.get() {
                 ctx.request_repaint(); // wakes an idle (or hidden) app so `logic` runs
