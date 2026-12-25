@@ -100,7 +100,7 @@ Features newer than the last release are listed under Unreleased in the changelo
 - Save and Open received files with an allow-list of types and a content check; preview pictures (next and previous) and text files in the app; copy public links where the server allows them.
 
 **You**
-- Presence dots, custom status, timed Do Not Disturb, profile cards (local time, last online, Add to channel; also from a DM row, the DM header and the quick switcher), editing your own profile (and picture), automatic Away when idle, desktop notifications that open their channel (macOS).
+- Presence dots, custom status, timed Do Not Disturb, profile cards (local time, last online, Add to channel; also from a DM row, the DM header and the quick switcher), editing your own profile (and picture), automatic Away when idle, desktop notifications that open their channel (not yet tried on Windows and Linux).
 - A menu bar or tray icon with the unread badge, closing to it, and start at login (all off by default; the Windows and Linux parts are only built in CI).
 - Dark, light and Mattermost's Denim, Sapphire, Quartz, Indigo and Onyx themes, custom colours pasted from a Mattermost theme, text size, Reduce motion, keyboard access and screen-reader names, contrast checked against WCAG AA.
 

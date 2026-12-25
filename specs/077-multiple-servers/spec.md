@@ -4,7 +4,7 @@ Add, switch, rename and remove Mattermost servers, and see which of the others h
 
 ## What the user sees
 - A server button under the teams on the rail: the list of servers (current one ticked), **Add server…**, **Rename this server…**, **Remove** for each other one (asks first). Its badge sums the other servers: a count of mentions, else a dot. The app badge (Dock, taskbar, tray, title) adds them to the current server's.
-- A direct message or mention on another server raises a notification that starts with the server's name; a click (macOS) goes there.
+- A direct message or mention on another server raises a notification that starts with the server's name; a click goes there.
 - The login form lists the other servers, so you can leave a server you are not signed in to (or cancel **Add server**).
 
 ## Design: one session on screen at a time

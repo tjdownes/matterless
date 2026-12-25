@@ -327,15 +327,16 @@ pub fn escape_markup(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
 }
 
-/// A function to run when the user clicks the notification (macOS only: see `show`).
+/// A function to run when the user clicks the notification (see `show`).
 pub type OnClick = Box<dyn FnOnce() + Send + 'static>;
 
 /// Queue a notification. One background thread delivers them in order, so a flood cannot spawn a flood of threads.
 ///
-/// `on_click` runs when the user clicks the notification, on macOS only: notify-rust reports the click there through
-/// `wait_for_action`, which blocks until the notification is clicked or closed, so each such wait gets its own thread, at most
-/// `MAX_WAITERS` at once (beyond that the notification is still shown, just without the click). Elsewhere it is dropped unused: the
-/// Linux server would need an action button, and Windows toasts have no callback in this library.
+/// `on_click` runs when the user clicks the notification: notify-rust reports the click through `wait_for_response`, which blocks until
+/// the notification is clicked or closed, so each such wait gets its own thread, at most `MAX_WAITERS` recent ones (beyond that the
+/// notification is still shown, just without the click). On Linux the server must support actions.
+/// shortcut: on Windows only while the banner is on screen (the library stops listening when it moves to the notification centre);
+/// lifting that needs an app id and a COM activator, registered by the installer.
 pub fn show(title: String, body: String, sound: bool, on_click: impl FnOnce() + Send + 'static) {
     use std::sync::{OnceLock, mpsc};
     static TX: OnceLock<mpsc::Sender<(String, String, bool, OnClick)>> = OnceLock::new();
@@ -388,17 +389,15 @@ pub fn show_blocked_hint(alerts_on: bool, failed: bool) -> bool {
     alerts_on && failed
 }
 
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))] // click-waits exist on macOS only
 const MAX_WAITERS: usize = 8;
 /// A click-wait older than this stops counting against the cap (macOS may never return from it for an ignored banner).
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 const SLOT_TTL: std::time::Duration = std::time::Duration::from_secs(300);
+/// Threads that wait for a click, old ones included.
+const MAX_THREADS: usize = 200;
 
-/// Take a click-wait slot: drop the expired ones, then claim a new one unless `max` are in use. Returns its id.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))] // the waits are macOS only; the rule is tested everywhere
+/// Take a click-wait slot, unless `max` newer than `ttl` or `MAX_THREADS` in all are in use. Returns its id; the thread gives it back.
 fn claim_slot(slots: &mut Vec<(u64, std::time::Instant)>, next_id: &mut u64, now: std::time::Instant, max: usize, ttl: std::time::Duration) -> Option<u64> {
-    slots.retain(|(_, at)| now.duration_since(*at) < ttl);
-    if slots.len() >= max {
+    if slots.len() >= MAX_THREADS || slots.iter().filter(|(_, at)| now.duration_since(*at) < ttl).count() >= max {
         return None;
     }
     *next_id += 1;
@@ -413,10 +412,20 @@ fn build(title: &str, body: &str, sound: bool) -> notify_rust::Notification {
     if sound {
         n.sound_name(if cfg!(target_os = "macos") { "default" } else { "message-new-instant" });
     }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    if has_actions() {
+        n.action("default", "Open"); // a click on the notification itself, by the freedesktop spec
+    }
     n
 }
 
-#[cfg(target_os = "macos")]
+/// Whether the notification server knows clicks (one without actions may open a dialog for them instead).
+#[cfg(all(unix, not(target_os = "macos")))]
+fn has_actions() -> bool {
+    static YES: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *YES.get_or_init(|| notify_rust::get_capabilities().is_ok_and(|c| c.iter().any(|c| c == "actions")))
+}
+
 fn deliver(title: String, body: String, sound: bool, on_click: OnClick) {
     use std::sync::Mutex;
     static SLOTS: Mutex<(Vec<(u64, std::time::Instant)>, u64)> = Mutex::new((Vec::new(), 0));
@@ -441,8 +450,8 @@ fn deliver(title: String, body: String, sound: bool, on_click: OnClick) {
     let spawned = std::thread::Builder::new().name("notification-wait".into()).spawn(move || {
         let _guard = guard;
         if let Some(h) = seen(build(&title, &body, sound).show()) {
-            h.wait_for_action(|action| {
-                if action == "default" {
+            let _ = h.wait_for_response(|r: &notify_rust::NotificationResponse| {
+                if r.is_default_action() {
                     on_click();
                 }
             });
@@ -450,11 +459,6 @@ fn deliver(title: String, body: String, sound: bool, on_click: OnClick) {
     });
     // if the thread could not start, the closure (and its guard) was dropped and the slot is free again
     let _ = spawned;
-}
-
-#[cfg(not(target_os = "macos"))]
-fn deliver(title: String, body: String, sound: bool, _on_click: OnClick) {
-    let _ = seen(build(&title, &body, sound).show());
 }
 
 #[cfg(test)]
@@ -721,7 +725,10 @@ mod tests {
         assert_eq!(ids, [Some(1), Some(2)]);
         assert_eq!(claim_slot(&mut slots, &mut next, t0 + Duration::from_secs(299), 2, ttl), None); // full
         assert_eq!(claim_slot(&mut slots, &mut next, t0 + ttl, 2, ttl), Some(3)); // both expired
-        assert_eq!(slots.len(), 1);
+        while slots.len() < MAX_THREADS {
+            slots.push((0, t0));
+        }
+        assert_eq!(claim_slot(&mut slots, &mut next, t0 + 9 * ttl, 2, ttl), None, "waits that never end are bounded too");
     }
 
     #[test]
