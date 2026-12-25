@@ -124,6 +124,9 @@ pub struct Settings {
     /// Drafts are not shared with the server (`advanced_settings.sync_drafts` = false).
     #[serde(deserialize_with = "lenient")]
     pub local_drafts_only: bool,
+    /// Off by default (so spelling is checked), see `spell`.
+    #[serde(deserialize_with = "lenient")]
+    pub no_spell_check: bool,
     /// Unread channels get their own sidebar section (off: they stay in their normal section).
     #[serde(deserialize_with = "lenient")]
     pub ungroup_unreads: bool,
@@ -542,6 +545,7 @@ thread_local! {
 /// Mirrors the two "hide" switches for the drawing code, like `set_still`.
 pub fn set_view(s: &Settings) {
     VIEW.set((s.hide_link_previews, s.hide_inline_images, s.send_mode));
+    crate::spell::set_enabled(!s.no_spell_check);
 }
 
 pub fn hide_link_previews() -> bool {
@@ -812,7 +816,9 @@ fn notifications_tab(ui: &mut egui::Ui, s: &mut Settings, a: &Account, o: &mut O
     note(ui, "Separate them with commas. Your @username always counts.");
     let id = ui.make_persistent_id(("mention_keys_buf", a.me.map_or("", |m| m.id.as_str())));
     let mut buf: String = ui.data_mut(|d| d.get_temp::<String>(id)).unwrap_or_else(|| crate::serverprefs::notify_get(a.me, "mention_keys", [], ""));
-    let edited = ui.add_enabled(a.me.is_some() && !a.saving, egui::TextEdit::singleline(&mut buf).desired_width(320.0).char_limit(crate::serverprefs::KEYS_CHARS).hint_text("for example: deploy, oncall")).changed();
+    let r = ui.add_enabled(a.me.is_some() && !a.saving, egui::TextEdit::singleline(&mut buf).desired_width(320.0).char_limit(crate::serverprefs::KEYS_CHARS).hint_text("for example: deploy, oncall"));
+    crate::a11y::name(&r, "Other words that trigger mentions");
+    let edited = r.changed();
     if edited {
         ui.data_mut(|d| d.insert_temp(id, buf.clone()));
     }
@@ -873,7 +879,17 @@ fn advanced_tab(ui: &mut egui::Ui, s: &mut Settings, o: &mut Outcome) {
     na(ui, "Start at login", "not built yet (planned).");
     na(ui, "Tray icon", "not built yet (planned).");
     na(ui, "Flash the taskbar or bounce the Dock icon", "not built yet.");
-    na(ui, "Spell check", "the text box does not check spelling.");
+    match crate::spell::unavailable() {
+        Some(why) => na(ui, "Spell check", why),
+        None => {
+            let mut spell = !s.no_spell_check;
+            if ui.checkbox(&mut spell, "Check spelling in message boxes").on_hover_text("Uses this computer's spell checker; what you type is not sent anywhere. Right-click an underlined word (or Cmd+; with the cursor on it) for suggestions.").changed() {
+                s.no_spell_check = !spell;
+                o.changed = true;
+            }
+            ui.add_space(8.0);
+        }
+    }
     na(ui, "Hardware acceleration", "the app always draws with the graphics card.");
 }
 

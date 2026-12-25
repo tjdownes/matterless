@@ -119,7 +119,7 @@ impl App {
         }
         let (mut go, mut cancel) = (false, false);
         let title = format!("Notify everyone with @{}?", m.word);
-        let out = dialog::Dialog::new("confirm_mass", &title).keep_on_backdrop().actions().show(ui, |ui, dlg| {
+        let out = dialog::Dialog::new("confirm_mass", &title).keep_on_backdrop().no_default().actions().show(ui, |ui, dlg| {
             dlg.body(ui, |ui, _| {
                 let who = match m.members {
                     None => "Checking how many people are in this channel…".to_string(),

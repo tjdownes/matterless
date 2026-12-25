@@ -296,6 +296,10 @@ pub(crate) enum Evt {
     ActDone(String, &'static str),
     /// A line for the status bar (a small action failed).
     Notice(String),
+    /// Signing out did not reach the server (why): the session may still be valid there.
+    LogoutFailed(String),
+    /// A custom emoji was added on the server (`emoji_added`).
+    EmojiLive(custom_emoji::Emoji),
     /// My recently used emoji from the server.
     Recent(Vec<(String, u32)>),
     /// The server refused my status change.

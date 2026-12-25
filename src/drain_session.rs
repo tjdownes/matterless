@@ -140,6 +140,10 @@ impl App {
         self.cmd(Cmd::TeamsRefresh);
         self.team_unread_asked = -1000.0;
         self.cats_request();
+        self.retry_commands();
+        if self.custom.reread() {
+            self.cmd(Cmd::CustomEmoji);
+        }
         self.presence_asked = -1000.0; // events may have been missed: ask again now
         if let Some(t) = self.team_id().map(String::from) {
             self.cmd(Cmd::Channels(t));
@@ -180,6 +184,13 @@ impl App {
             self.ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
             self.ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
         }
+    }
+
+    /// Shown on the sign-in screen: the sign-out happened here, but not (for certain) on the server.
+    pub(crate) fn on_logout_failed(&mut self, why: &str) {
+        let note = format!("Signed out here, but the server did not confirm it ({}). That session may stay signed in: end it in Mattermost under Profile > Security > View and Log Out of Active Sessions.", clean_to(why, 120));
+        // what sign-out itself had to say (unsent text left on the disk) stays
+        self.status = if self.status.is_empty() { note } else { format!("{note} ({})", self.status) };
     }
 
     pub(crate) fn on_session_ended(&mut self) {

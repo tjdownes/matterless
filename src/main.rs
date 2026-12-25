@@ -21,6 +21,7 @@ mod custom_status;
 mod complete;
 mod embeds;
 mod social;
+mod spell;
 mod signin_window;
 mod sso;
 mod custom_emoji;
@@ -207,7 +208,7 @@ fn ev_kind(e: &Evt) -> boot::Ev {
     match e {
         Evt::Attempt(n) => boot::Ev::Attempt(*n),
         Evt::Stored(_) => boot::Ev::Stored,
-        Evt::Update { .. } | Evt::UpdateStaged(..) | Evt::ServerUnread(..) => boot::Ev::Always,
+        Evt::Update { .. } | Evt::UpdateStaged(..) | Evt::ServerUnread(..) | Evt::LogoutFailed(_) => boot::Ev::Always,
         Evt::Me(_) | Evt::Teams(_) | Evt::ResumeFailed { .. } | Evt::SsoOptions(_) | Evt::Err(_) => boot::Ev::Attempted,
         _ => boot::Ev::Other,
     }
@@ -1458,7 +1459,11 @@ impl App {
             (None, true) => "Delete for everyone?",
             (None, false) => "Delete this message?",
         };
-        let out = dialog::Dialog::new("confirm_delete", title).actions().show(ui, |ui, dlg| {
+        let mut d = dialog::Dialog::new("confirm_delete", title).actions();
+        if save.is_some() {
+            d = d.no_default(); // asked by the Enter that saved the edit: a second one must not answer
+        }
+        let out = d.show(ui, |ui, dlg| {
             dlg.body(ui, |ui, _| {
                 if let Some(who) = &author {
                     ui.label(kit::muted(&format!("Written by {who}.")));

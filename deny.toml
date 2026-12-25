@@ -27,7 +27,7 @@ exceptions = [{ crate = "epaint_default_fonts", allow = ["Ubuntu-font-1.0"] }]
 [bans]
 # 40 or so crates exist in two versions (windows-*, objc2*, bitflags...): not ours to fix.
 multiple-versions = "allow"
-wildcards = "allow" # the path dependencies (url-handler, taskbar-badge) have no version
+wildcards = "allow" # the path dependencies (url-handler, taskbar-badge, spell-win) have no version
 
 [sources]
 unknown-registry = "deny"

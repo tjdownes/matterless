@@ -286,14 +286,15 @@ fn stale(attempt: u64) -> bool {
 
 const CANCELLED: &str = "sign-in cancelled";
 
-/// `logout`: also end the session on the server (not for one the user merely walked away from).
-fn stop_session(sess: &mut Option<Session>, logout: bool) {
-    if let Some(s) = sess.take() {
-        s.stop.store(true, Ordering::Relaxed);
-        if logout && !s.pat {
-            let _ = s.client.logout(); // best effort: if offline, the token simply stays valid until it expires
-        }
+/// `logout`: also end the session on the server (not for one the user merely walked away from). The answer is why the server did not
+/// confirm it: the token may then stay valid there until it expires.
+fn stop_session(sess: &mut Option<Session>, logout: bool) -> Option<String> {
+    let s = sess.take()?;
+    s.stop.store(true, Ordering::Relaxed);
+    if !logout || s.pat {
+        return None;
     }
+    s.client.logout().err().filter(|e| !is_unauthorized(e.as_ref())).map(|e| e.to_string()) // 401: already ended
 }
 
 /// Load the account, then start the live connection. Fails on an expired token before anything is shown.
@@ -351,6 +352,7 @@ fn start_inner(c: Client, pat: bool, attempt: u64, sess: &mut Option<Session>, o
                 WsEvent::Status(u, s, e) => o2.send(Evt::Statuses(vec![(u, s, e)])),
                 WsEvent::UserProps(u, c) => o2.send(Evt::UserProps(u, c)),
                 WsEvent::MemberMuted(c, u, on) => o2.send(Evt::MemberMuted(c, u, on)),
+                WsEvent::EmojiAdded(e) => o2.send(Evt::EmojiLive(e)),
                 WsEvent::Unread(c, at) => o2.send(Evt::UnreadAt(c, at)),
                 WsEvent::Prefs(list, deleted) => o2.send(Evt::PrefsLive(list, deleted)),
                 WsEvent::Typing(c, u) => o2.send(Evt::Typing(c, u, std::time::Instant::now())),
@@ -424,7 +426,9 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
             return Ok(());
         }
         Cmd::Logout => {
-            stop_session(sess, true);
+            if let Some(e) = stop_session(sess, true) {
+                out.send(Evt::LogoutFailed(e));
+            }
             return Ok(());
         }
         Cmd::Abandon => {
