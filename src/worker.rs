@@ -387,7 +387,7 @@ fn start_inner(c: Client, pat: bool, attempt: u64, sess: &mut Option<Session>, o
 }
 
 /// Which commands run where. Inline on the one worker thread (so they happen in the order the user gave them, and a later page load
-/// never overtakes the read mark or the send before it): `Send`, `EditPost`, `React`, `DeletePost`, `Posts`, `Older`, `Thread`, `Read`,
+/// never overtakes the read mark or the send before it): `Send`, `EditPost`, `React`, `DeletePost`, `Deleted`, `Posts`, `Older`, `Thread`, `Read`,
 /// `SetUnread` (after `Read`), `SetUnreadLast`, `ConvShow`, `Channels`, `Users`, `Resolve`, `Locate`, `Dm`, `SetStatus`, `Join`, `Create`, `Leave`, `Archive`. Everything else is independent of
 /// those and goes through `bg` (one-line arms), with its own result event, so a slow server never holds up a send; `Upload` has its own
 /// thread, as does `SaveFile` (a big file would hold one of the pool's few threads; at most 3 uploads run at once, see `attach::Slot`).
@@ -1131,6 +1131,7 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
         Cmd::DialogSubmit { seq, body } => {
             bg(c, out, fail!(; |e| Evt::DialogAnswer(seq, Err(e))), move |c, out| out.send(Evt::DialogAnswer(seq, c.submit_dialog(body).map_err(|e| e.to_string()))));
         }
+        Cmd::Deleted { channel, since } => c.deleted_since(&channel, since)?.into_iter().for_each(|(id, root)| out.send(Evt::PostDeleted(id, root))),
         Cmd::Posts(ch) => out.send(Evt::Posts(ch.clone(), c.posts(&ch)?)),
         Cmd::Send { channel, root, msg, files, opts, pending_id, send_id } => match c.send(&channel, &root, &msg, &attach::ids(&files), &opts, &pending_id) {
             Ok(p) => out.send(Evt::Posted(p, send_id)),

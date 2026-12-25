@@ -48,15 +48,13 @@ pub(crate) fn channel_posts<'a>(posts: &'a [Post], hide_joins: Option<&str>) -> 
 }
 
 /// Which held posts survive a refetch of a page: a post inside the fetched time range that the server no longer returns was deleted
-/// meanwhile and must go; posts older (earlier pages) or newer (arrived live after the page was cut) than the range are kept. A newer one
-/// in `asked` (held when a reconnect asked for the page) did not arrive after it: it was deleted while the connection was down.
-/// shortcut: a post deleted while offline that is older than the page (loaded with "Load earlier messages") stays until the channel is
-/// reopened; asking the server for changes since a time (`?since=`) would find those too.
-pub(crate) fn reconcile(held: Vec<Post>, fetched: &[Post], asked: &HashSet<String>) -> Vec<Post> {
+/// meanwhile and must go; posts older (earlier pages) or newer (arrived live after the page was cut) than the range are kept
+/// (those deleted while the connection was down are asked for by a reconnect: `Cmd::Deleted`).
+pub(crate) fn reconcile(held: Vec<Post>, fetched: &[Post]) -> Vec<Post> {
     let (Some(first), Some(last)) = (fetched.first(), fetched.last()) else { return held };
     let ids: HashSet<&str> = fetched.iter().map(|p| p.id.as_str()).collect();
     let (lo, hi) = (first.create_at.min(last.create_at), first.create_at.max(last.create_at));
-    held.into_iter().filter(|h| ids.contains(h.id.as_str()) || h.create_at < lo || (h.create_at > hi && !asked.contains(&h.id))).collect()
+    held.into_iter().filter(|h| ids.contains(h.id.as_str()) || h.create_at < lo || h.create_at > hi).collect()
 }
 
 /// Merge freshly fetched posts with ones that arrived live in the meantime: union by id, oldest first, newest `cap` kept. My own burn-on-read
@@ -323,14 +321,9 @@ mod tests {
     fn a_refetch_drops_posts_deleted_meanwhile_but_keeps_older_and_newer_ones() {
         let held = vec![post("old", "", 1), post("gone", "", 18), post("kept", "", 15), post("live", "", 90)];
         let page = [post("kept", "", 15), post("x", "", 20), post("y", "", 30)];
-        let ids: Vec<String> = reconcile(held, &page, &Default::default()).into_iter().map(|p| p.id).collect();
+        let ids: Vec<String> = reconcile(held, &page).into_iter().map(|p| p.id).collect();
         assert_eq!(ids, ["old", "kept", "live"]); // "gone" sits inside the page's time range but is not in it: deleted
-        assert_eq!(reconcile(vec![post("a", "", 1)], &[], &Default::default()).len(), 1); // an empty fetch says nothing
-        // after a reconnect: the newest message was deleted while offline, one that arrived since the page was asked for stays
-        let asked: HashSet<String> = ["kept", "last"].map(String::from).into();
-        let held = vec![post("kept", "", 1), post("last", "", 2), post("live", "", 3)];
-        let ids: Vec<String> = reconcile(held, &[post("kept", "", 1)], &asked).into_iter().map(|p| p.id).collect();
-        assert_eq!(ids, ["kept", "live"]);
+        assert_eq!(reconcile(vec![post("a", "", 1)], &[]).len(), 1); // an empty fetch says nothing
     }
 
     #[test]

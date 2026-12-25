@@ -179,8 +179,8 @@ impl App {
                 self.file_last_drawn.insert(id.clone(), self.frame);
                 self.cmd(Cmd::Media(match want {
                     Want::Video => Key::Video(id),
-                    Want::Gif => Key::Gif(id),
-                    Want::Picture => Key::Picture(id),
+                    Want::Gif if !self.still_only.contains(&id) => Key::Gif(id),
+                    Want::Gif | Want::Picture => Key::Picture(id),
                 }));
             }
         }

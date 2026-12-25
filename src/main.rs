@@ -506,6 +506,8 @@ struct App {
     files: HashMap<String, PicState>,
     /// Pictures that failed for a passing reason: tries so far and when the next is due (`drain_media.rs`).
     picture_retry: HashMap<Key, (usize, f64)>,
+    /// GIFs whose animation failed: from then on only their still preview is asked for.
+    still_only: std::collections::HashSet<String>,
     file_last_drawn: HashMap<String, u64>,
     /// Frame each sidebar avatar was last drawn at (for dropping the least recent textures).
     avatar_drawn: std::cell::RefCell<HashMap<String, u64>>,
@@ -689,8 +691,10 @@ struct App {
     edit_stash: HashMap<String, String>,
     /// Ids deleted in this channel since it was opened: a refetch that started before the delete must not bring them back.
     deleted: std::collections::HashSet<String>,
-    /// Posts held when the last reconnect asked for them again (`reconcile`).
-    resync_held: std::collections::HashSet<String>,
+    /// Every delete in the open channel up to this server time is known: the newest post of its first page, or heard live since.
+    deletes_known: i64,
+    /// The live connection dropped and `on_resync` has not run yet: what is heard live says nothing about what was missed.
+    live_gap: bool,
     frame: u64,
     want_avatars: std::cell::RefCell<Vec<String>>,
     /// Heights of message rows from the last frame, so rows far off screen are skipped instead of laid out.
@@ -990,6 +994,7 @@ impl App {
             team_icons: HashMap::new(),
             files: HashMap::new(),
             picture_retry: HashMap::new(),
+            still_only: Default::default(),
             file_last_drawn: HashMap::new(),
             avatar_drawn: Default::default(),
             want_files: Default::default(),
@@ -1106,7 +1111,8 @@ impl App {
             edit_backup: HashMap::new(),
             edit_stash: HashMap::new(),
             deleted: Default::default(),
-            resync_held: Default::default(),
+            deletes_known: 0,
+            live_gap: false,
             frame: 0,
             want_avatars: Default::default(),
             row_heights: Default::default(),
@@ -1217,6 +1223,7 @@ impl App {
         self.avatar_drawn.borrow_mut().clear();
         self.files.clear();
         self.picture_retry.clear();
+        self.still_only.clear();
         self.video_len.clear();
         self.file_last_drawn.clear();
         self.want_files.borrow_mut().clear();
@@ -1303,7 +1310,7 @@ impl App {
         self.deleted.clear();
         self.want_avatars.borrow_mut().clear();
         *self.md.borrow_mut() = Default::default(); // the previous user's message text must not linger in memory
-        self.ws_fails = 0;
+        (self.ws_fails, self.live_gap) = (0, false);
         self.lookups_blocked_until = 0.0;
         self.refresh_channels = false;
         self.unknown_channels.clear();
@@ -2641,6 +2648,9 @@ impl App {
     /// A new post arrived live (or as the echo of our own send). `channel_type` is only known for live posts.
     fn on_posted(&mut self, p: Post, channel_type: Option<String>) {
         self.delivered(&p);
+        if channel_type.is_some() && !self.live_gap && self.current.as_deref() == Some(&p.channel_id) {
+            self.deletes_known = self.deletes_known.max(p.create_at);
+        }
         if p.user_id == self.my_id() && priority::is_burn(&p) {
             self.want_burn_info(&p.channel_id.clone());
         }

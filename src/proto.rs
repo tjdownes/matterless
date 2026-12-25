@@ -34,6 +34,8 @@ pub(crate) enum Cmd {
     /// My "collapsed reply threads" choice changed: the client asks for the other counts from now on.
     SetCrt(bool),
     Posts(String),
+    /// What was deleted in a channel after a server time (ms); each comes back as `Evt::PostDeleted`.
+    Deleted { channel: String, since: i64 },
     /// `files` are all uploaded already (their ids go with the post).
     Send { channel: String, root: String, msg: String, files: Vec<Att>, opts: crate::priority::SendOpts, pending_id: String, send_id: u64 },
     /// Upload one attached file now (spec 062): `uid` names it in the answers.
