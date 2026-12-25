@@ -592,7 +592,7 @@ mod tests {
             // the read-only ones are not sent, whatever is typed
             changes(&l, page("plugins"), &edits(&[("PluginSettings.Enable", "false"), ("PluginSettings.EnableUploads", "true"), ("PluginSettings.MarketplaceURL", "https://evil")])).unwrap()
         };
-        assert!(off()[0].field.risk.is_some() && field("PluginSettings.RequirePluginSignature").risk.is_some() && field("PluginSettings.RestrictUnauthenticatedWebappPlugins").risk.is_some());
+        assert!(off()[0].field.risk.is_some() && field("PluginSettings.RequirePluginSignature").risk.is_some() && field("PluginSettings.RestrictUnauthenticatedWebappPlugins").risk.is_some() && field("ServiceSettings.DisableBotsWhenOwnerIsDeactivated").risk.is_some());
         let (c, asked) = super::super::crud::serve(vec![(200, BEFORE), (200, "null"), (200, AFTER), (200, AFTER), (200, "null")]);
         assert!(matches!(fetch(&c, Req::Save(off())), Ok(Ans::Saved(Some(_), not)) if not.is_empty()));
         assert_eq!(asked.lock().unwrap()[2], r#"PUT /config/patch {"PluginSettings":{"Enable":false}}"#);

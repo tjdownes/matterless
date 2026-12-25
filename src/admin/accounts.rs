@@ -172,6 +172,8 @@ fn new_owner(c: &Client, typed: &str) -> Result<String, String> {
         "That is a bot, and a bot cannot own a bot. Nothing was changed."
     } else if ms(&u["delete_at"]) > 0 {
         "That account is deactivated. Nothing was changed."
+    } else if super::perms::role_names(u["roles"].as_str().unwrap_or("")).iter().any(|r| r == "system_guest") {
+        "That is a guest, and a guest should not hold a bot's rights. Nothing was changed."
     } else {
         return Ok(u["id"].as_str().unwrap_or_default().to_string());
     };
@@ -308,7 +310,7 @@ mod tests {
         let (r, asked) = assign(vec![(200, BOT), (200, r#"{"id":"u1","username":"ivy"}"#), (200, BOT), (200, BOT), (200, r#"{"username":"ivy"}"#), (403, "{}")], 5);
         assert!(matches!(r, Ok(Ans::Wrote { bot: Some(b), .. }) if b.owner == "@ivy" && b.tokens == Err("no permission".into())));
         assert_eq!(asked[1..3], ["GET /users/username/ivy", "POST /bots/b1/assign/u1 {}"]);
-        for user in [r#"{"id":"u1","username":"ivy","is_bot":true}"#, r#"{"id":"u1","username":"ivy","delete_at":3}"#, r#"{"id":"../x","username":"ivy"}"#, r#"{"id":"u1","username":"other"}"#] {
+        for user in [r#"{"id":"u1","username":"ivy","is_bot":true}"#, r#"{"id":"u1","username":"ivy","delete_at":3}"#, r#"{"id":"u1","username":"ivy","roles":"system_guest"}"#, r#"{"id":"../x","username":"ivy"}"#, r#"{"id":"u1","username":"other"}"#] {
             let (r, asked) = assign(vec![(200, BOT), (200, user)], 5);
             assert!(r.is_err() && asked.len() == 2, "{user}");
         }

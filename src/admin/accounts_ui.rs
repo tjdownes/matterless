@@ -303,10 +303,7 @@ fn bot_view(ui: &mut egui::Ui, st: &mut State, server: &str, can_write: bool) {
         st.ask(c, Write::NewToken { id, description: st.token_name.clone() });
     } else if assign {
         let to = st.new_owner.trim().trim_start_matches('@').to_string();
-        let c = Confirm::new(server, "Change the owner of", &object, "The new owner can manage this bot; the present one may no longer be able to.").button("Change owner").details(vec![format!("Owner: {} -> @{to}", dash(&b.owner))]);
-        // (a plugin's owner line does not start with "@")
-        let c = if b.owner.starts_with("The plugin") { c.risk("This bot belongs to a plugin, which may stop finding it.") } else { c };
-        st.ask(c, Write::Assign { id, stamp, to });
+        st.ask(owner_question(server, &object, &b.owner, &to), Write::Assign { id, stamp, to });
     } else if let Some((t, act)) = token {
         st.ask(token_question(server, &object, &t, act), Write::SetToken { id, token: t, act });
     }
@@ -353,6 +350,13 @@ fn tokens_view(ui: &mut egui::Ui, b: &Bot, can_write: bool, idle: bool) -> Optio
         });
     }
     out
+}
+
+fn owner_question(server: &str, bot: &str, owner: &str, to: &str) -> Confirm {
+    let c = Confirm::new(server, "Change the owner of", bot, "The new owner can manage this bot, create a token for it and act with all the bot's rights. The present owner may no longer be able to manage it, but tokens they have keep working.");
+    let c = c.button("Change owner").details(vec![format!("Owner: {} -> @{to}", dash(owner))]);
+    // (a user's owner line starts with "@")
+    if owner.starts_with("The plugin") { c.risk("This bot belongs to a plugin, which may stop finding it.") } else { c }
 }
 
 fn token_question(server: &str, bot: &str, t: &Token, act: TokenAct) -> Confirm {
@@ -439,6 +443,8 @@ mod tests {
         let ask = |act| token_question("s", "bot @b", &t, act);
         assert_eq!(ask(TokenAct::Revoke).prompt().as_deref(), Some("Type REVOKE to confirm"));
         assert!(ask(TokenAct::Disable).ready() && ask(TokenAct::Enable).ready());
+        let c = owner_question("s", "bot @b", "The plugin com.x", "ivy");
+        assert!(c.lines().concat().contains("act with all the bot's rights") && c.risk_text().contains("plugin"));
         assert_eq!(ask(TokenAct::Revoke).details, ["Token: ci", "Token ID: t1"]);
         let mut out = ctx.run_ui(egui::RawInput::default(), |ui| drop(bots(ui, &mut st, "s", false, |_| ())));
         out.textures_delta.clear();

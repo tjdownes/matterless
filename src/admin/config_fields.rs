@@ -294,7 +294,7 @@ const INTEGRATIONS: &[Field] = &[
     r("ServiceSettings.EnableUserAccessTokens", "Personal access tokens", Flag, "Turning this off stops apps (and this one, if you signed in with a token) that use one."),
     r("ServiceSettings.MaximumPersonalAccessTokenLifetimeDays", "Maximum token lifetime (days, 0 is no limit)", Int, "Tokens past the new limit can stop working, including the one this app may use."),
 ];
-const BOTS: &[Field] = &[f("ServiceSettings.EnableBotAccountCreation", "Allow creating bot accounts", Flag), f("ServiceSettings.DisableBotsWhenOwnerIsDeactivated", "Disable bots when the owner is deactivated", Flag)];
+const BOTS: &[Field] = &[f("ServiceSettings.EnableBotAccountCreation", "Allow creating bot accounts", Flag), r("ServiceSettings.DisableBotsWhenOwnerIsDeactivated", "Disable bots when the owner is deactivated", Flag, "Off: someone who leaves can go on using the tokens of their bots after their account is deactivated.")];
 const GIF: &[Field] = &[f("ServiceSettings.EnableGifPicker", "Enable GIF picker", Flag)];
 const CORS: &[Field] = &[
     r("ServiceSettings.AllowCorsFrom", "Allow cross-origin requests from", Line, "Other websites can then call the API from a signed-in browser."),
