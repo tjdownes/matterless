@@ -21,7 +21,7 @@ import hashlib, json, os, re, sys, glob, collections
 SHIPPED = {"macOS": ("aarch64-apple-darwin", ["matterless", "video-helper"]),
            "Linux": ("x86_64-unknown-linux-gnu", ["matterless", "signin-helper"]),
            "Windows": ("x86_64-pc-windows-msvc", ["matterless"])}
-metas = {os_: json.load(open(os.path.join(sys.argv[1], t))) for os_, (t, _) in SHIPPED.items()}
+metas = {os_: json.load(open(os.path.join(sys.argv[1], t), encoding="utf-8")) for os_, (t, _) in SHIPPED.items()}
 pk = {p["id"]: p for m in metas.values() for p in m["packages"]}
 members = set(metas["macOS"]["workspace_members"])
 
@@ -44,7 +44,7 @@ other = sorted((p for p in pk.values() if p["id"] not in seen and p["id"] not in
 metakeys = {(p["name"], p["version"]) for p in pk.values()}
 
 # Cargo.lock crates with a source (= not ours) that cargo could not resolve for a shipped platform: other platforms only.
-lock = open("Cargo.lock").read().split("[[package]]")[1:]
+lock = open("Cargo.lock", encoding="utf-8").read().split("[[package]]")[1:]
 lockcrates = set()
 for blk in lock:
     if re.search(r'^source = ', blk, re.M):
@@ -156,7 +156,7 @@ for p in binary:
     lf = p.get("license_file")
     if lf and os.path.normpath(lf) not in files and os.path.isfile(os.path.join(d, lf)):
         files.append(lf)
-    if not any("/" not in f or f.startswith(("LICENSE", "LICENCE")) for f in files):  # none of its own, only perhaps vendored ones
+    if not any(("/" not in f or f.startswith(("LICENSE", "LICENCE"))) and os.path.basename(f).upper().startswith(("LICEN", "COPYING", "UNLICENSE")) for f in files):  # none of its own, only perhaps vendored ones
         missing.append(p)
     for f in files:
         add_text("%s %s" % (p["name"], p["version"]) + (" (%s)" % f if "/" in f else ""), open(os.path.join(d, f), encoding="utf-8", errors="replace").read())
@@ -278,7 +278,7 @@ for p in other:
 for nme, v in elsewhere:
     w("| %s | %s | not checked: used only on other platforms, source not available offline |" % (nme, v))
 w("")
-open("THIRD-PARTY-NOTICES.md", "w").write("\n".join(out))
+open("THIRD-PARTY-NOTICES.md", "w", encoding="utf-8").write("\n".join(out))
 
 # ---- audit -------------------------------------------------------------------------------------------------------------
 a = []
@@ -341,6 +341,6 @@ w("- **`webpki-roots`** (CDLA-Permissive-2.0, Mozilla CA list) is compiled in th
 w("- **Not inspected:** %d crates in `Cargo.lock` that only platforms without an installer (Android, web, BSD) build. They are not in any shipped binary. "
   "Before shipping for another platform, add it to SHIPPED in this script.\n" % len(elsewhere))
 w("- %d crates publish no licence file; `THIRD-PARTY-NOTICES.md` prints the standard text of the licence relied on and the authors named in the crate metadata. Where a crate declares `MIT OR Apache-2.0` this is the text of MIT.\n" % len(nofile))
-open("docs/licence-audit.md", "w").write("\n".join(a))
+open("docs/licence-audit.md", "w", encoding="utf-8").write("\n".join(a))
 print("binary crates %d, other %d, other-platform %d, distinct texts %d" % (len(binary), len(other), len(elsewhere), len(texts)))
 PY
