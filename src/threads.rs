@@ -614,6 +614,7 @@ impl App {
                             let time = when(r.last_reply_at).map(|d| crate::settings::format_date_time(&d, self.settings.is_12h(&self.lang), false)).unwrap_or_default();
                             let replies = if r.replies == 1 { "1 reply".to_string() } else { format!("{} replies", r.replies) };
                             let mark = if r.unread > 0 { "● " } else { "" };
+                            let draft = self.thread_drafts.get(&r.id).is_some_and(|t| !t.trim().is_empty()); // an unsent reply waits in it
                             let on = sel.as_ref() == Some(&r.id);
                             let hit = crate::kit::list_row(ui, &clean_to(&r.text, 80), 56.0, on, |ui, row| {
                                 row.actions(ui, |ui| {
@@ -621,7 +622,7 @@ impl App {
                                         unfollow = Some(r.id.clone());
                                     }
                                     // an archived channel's thread cannot be opened, so this is the way to clear its badge
-                                    let gone = r.unread > 0 && !self.channels.iter().any(|c| c.id == r.channel);
+                                    let gone = r.unread > 0 && !chans.contains_key(r.channel.as_str());
                                     if gone && crate::kit::secondary_tip(ui, "Mark read", true, "Its channel is not in your list, so it cannot be opened") {
                                         read_one = Some(r.id.clone());
                                     }
@@ -629,7 +630,7 @@ impl App {
                                 row.text(ui, |ui| {
                                     ui.vertical(|ui| {
                                         ui.spacing_mut().item_spacing.y = 2.0;
-                                        let head = format!("{mark}{who}  ·  {chan}  ·  {replies}  ·  {time}");
+                                        let head = format!("{mark}{who}  ·  {chan}  ·  {replies}  ·  {time}{}", if draft { "  ·  Draft" } else { "" });
                                         ui.add(egui::Label::new(RichText::new(head).size(crate::kit::CAPTION).color(if r.unread > 0 { pal().accent } else { pal().muted })).truncate());
                                         ui.add(egui::Label::new(RichText::new(&r.text).color(pal().text)).truncate());
                                     });
@@ -638,7 +639,7 @@ impl App {
                             if on && moved {
                                 hit.scroll_to_me(None);
                             }
-                            let said = || format!("{}{who}, {chan}, {replies}, {time}: {}", if r.unread > 0 { "unread, " } else { "" }, clean_to(&r.text, 160));
+                            let said = || format!("{}{who}, {chan}, {replies}, {time}{}: {}", if r.unread > 0 { "unread, " } else { "" }, if draft { ", draft reply" } else { "" }, clean_to(&r.text, 160));
                             if on {
                                 crate::a11y::announce(ui, &said()); // keyboard focus never moves, so the highlight is read out
                             }
