@@ -5,6 +5,7 @@ All notable changes. Newest first. Update this in every commit that changes beha
 ## Unreleased
 
 - **Less work per frame: the names that messages are styled with** (bead mtl-51a): they are compared only after a list of people or channels was touched (5,000 names and 3,500 channels: 0.06-0.09 ms a frame before, under 0.001 now).
+- **Less work per frame: long message lists** (bead mtl-l6kg): the ids of all thread starts are no longer hashed in every frame, and row heights are found faster (10,000 posts: 1.3-1.8 ms a frame before, 0.7-1.0 now; 3,000, the most the app keeps: 0.64-0.71 before, 0.38-0.48 now).
 - **Fixed: the app did not notice that the server had ended your session** (revoked on another device or by an administrator, or a revoked personal access token): Mattermost 12.2.1 does not say so on the live connection, so messages silently stopped arriving. The app now asks the server when it refuses a request, when the connection drops and otherwise every 5 minutes, and shows the login page when Mattermost says twice, 30 seconds apart, that the session is over.
 - **Fixed: a proxy or load balancer that answered 401 to a reconnect signed you out at once.** Only Mattermost's own answer counts now, and a session it calls ended is no longer signed out there as well, so a wrong answer cannot end a good one.
 - **Fixed: a 401 from a proxy or sign-in gateway while the app started or switched servers deleted your saved sign-in.** Only Mattermost's own "session expired" does that now; otherwise it is kept for the next try.
