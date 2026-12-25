@@ -73,8 +73,8 @@ jobs:
         shell: bash
         run: |
           ! grep -q $'\r' dist/SHA256SUMS-windows && (cd dist && sha256sum -c SHA256SUMS-windows)
-      - name: Test a silent per-user install, upgrade and uninstall
-        run: ./packaging/windows/test-install.ps1 -Msi (Get-ChildItem dist/*.msi).FullName -NewerMsi dist/test/matterless-newer.msi
+      - name: Test a silent per-user install, a failing upgrade, an upgrade and uninstall
+        run: ./packaging/windows/test-install.ps1 -Msi (Get-ChildItem dist/*.msi).FullName -NewerMsi dist/test/matterless-newer.msi -FailingMsi dist/test/matterless-failing.msi
       - name: Keep the msi logs if a step failed
         if: failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

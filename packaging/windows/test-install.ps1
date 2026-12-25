@@ -3,15 +3,16 @@
 #
 # Install, upgrade and uninstall the msi silently, for the current user, and check what it leaves (spec 072 phase 1b). Runs on a CI runner or
 # a test machine, never on a machine you care about. Usage: test-install.ps1 -Msi <msi> -NewerMsi <msi with a higher version>
-param([Parameter(Mandatory)][string]$Msi, [Parameter(Mandatory)][string]$NewerMsi)
+# -FailingMsi <the same, built to fail at its last step>
+param([Parameter(Mandatory)][string]$Msi, [Parameter(Mandatory)][string]$NewerMsi, [Parameter(Mandatory)][string]$FailingMsi)
 $ErrorActionPreference = 'Stop'
 $dir = Join-Path $env:LOCALAPPDATA 'Programs\matterless'
 $link = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\matterless.lnk'
 $logs = New-Item -ItemType Directory -Force (Join-Path (Split-Path $Msi) 'logs')
 
-function Invoke-Msi($flag, $file, $log, $extra = @()) {
+function Invoke-Msi($flag, $file, $log, $extra = @(), $expect = 0) {
     $p = Start-Process msiexec.exe -ArgumentList (@($flag, "`"$((Resolve-Path $file).Path)`"", '/qn', '/l*v', "`"$(Join-Path $logs $log)`"") + $extra) -Wait -PassThru
-    if ($p.ExitCode -ne 0) { throw "msiexec $flag $file exited with $($p.ExitCode) (see logs/$log)" }
+    if ($p.ExitCode -ne $expect) { throw "msiexec $flag $file exited with $($p.ExitCode), not $expect (see logs/$log)" }
 }
 # Every Add/Remove Programs entry of ours: per-user (HKCU) and, in case the package went per machine by mistake, HKLM (both views)
 $arpRoots = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall', 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall', 'HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall'
@@ -35,6 +36,19 @@ Show-Entries $old
 Assert ($old.Count -eq 1) 'one uninstall entry'
 # On an elevated CI runner Windows Installer registers the Add/Remove Programs entry under HKLM even for a per-user package; for a normal (non-admin) user it is HKCU. Either is fine here: what matters is one entry, and none after uninstall.
 "  (the entry is under $($old[0].Root))"
+
+# An update that fails after the old version was removed and the new files were copied: everything of the old version is back
+$exe = (Get-FileHash "$dir\matterless.exe").Hash
+Invoke-Msi '/i' $FailingMsi 'failed-upgrade.log' 'MATTERLESS_START=1' 1603
+$log = Join-Path $logs 'failed-upgrade.log'
+Assert (Select-String -Path $log -Pattern 'CustomAction FailForTest returned actual error code 1' -Quiet) 'the update got as far as its last step, which failed'
+Assert (-not (Select-String -Path $log -Pattern $started -Quiet)) 'a failed update starts nothing'
+Assert ((Test-Path "$dir\matterless.exe") -and (Get-FileHash "$dir\matterless.exe").Hash -eq $exe) 'matterless.exe is still there after a failed update'
+Assert (Test-Path "$dir\matterless-latex.exe") 'and the formula helper'
+Assert ((Test-Path $link) -and (Test-Path 'HKCU:\Software\Classes\mattermost\shell\open\command')) 'and the shortcut and the mattermost:// registration'
+$kept = @(Uninstall-Entries)
+Show-Entries $kept
+Assert ($kept.Count -eq 1 -and $kept[0].PSChildName -eq $old[0].PSChildName) 'the old version is the one installed'
 
 # As the app's updater does it (msi_args in src/update_install.rs, with /qb): the new version is started
 Invoke-Msi '/i' $NewerMsi 'upgrade.log' 'MATTERLESS_START=1'

@@ -17,6 +17,7 @@
 //! With the MSI nothing can be tried out first. `finish` checks the file again, starts msiexec and ends, because Windows does not
 //! replace a program that runs. The MSI is per user (never an administrator prompt) and a major upgrade in one transaction: a failure
 //! brings the old files back and is shown by Windows Installer. The new version is started by the MSI (`MATTERLESS_START`), and only then.
+//! The formula helper has been ended by then too (`App::on_exit`).
 // shortcut: a new version that starts and then crashes is not rolled back by itself (the .previous copy is there to restore by hand);
 // add a started-up marker if that happens. After a failed MSI nothing starts the old version again: the user does.
 
@@ -266,6 +267,16 @@ pub struct Staged {
     seen: Identity,
 }
 
+#[cfg(test)]
+impl Staged {
+    /// Only its version means anything; the folder does not exist.
+    pub fn for_test(version: &str) -> Staged {
+        let asset = Asset { os: String::new(), arch: String::new(), kind: "msi".into(), url: String::new(), sha256: String::new(), size: 1 };
+        let work = std::env::temp_dir().join("matterless-test-no-such-folder");
+        Staged { target: Target::Msi { exe: work.clone() }, version: version.into(), asset, new: work.join("m"), work, seen: (0, 0, None) }
+    }
+}
+
 type Identity = (u64, u64, Option<std::time::SystemTime>);
 
 /// Which file is at `path`: inode (Unix), size and modification time.
@@ -305,10 +316,13 @@ pub fn prepare(offer: &Offer, cancel: &AtomicBool) -> Result<Install, String> {
     if matches!(target, Target::Deb { .. }) {
         let saved = crate::files::downloads_dir().ok_or("there is no Downloads folder".into()).and_then(|dir| save_package(&file, offer, &dir));
         file.remove();
+        let saved = saved?;
+        let name = saved.file_name().unwrap_or_default().to_string_lossy().into_owned();
         let mut open = Command::new("/usr/bin/xdg-open");
-        open.arg(saved?);
-        crate::files::run_detached(open).map_err(|_| "it is in your Downloads folder, but nothing here opens it")?;
-        return Ok(Install::Opened(offer.version.clone()));
+        open.arg(saved);
+        // shortcut: whether an installer really opened is not known (xdg-open reports it late or never), so the banner names the other way too
+        let _ = crate::files::run_detached(open);
+        return Ok(Install::Opened { version: offer.version.clone(), file: name });
     }
     let staged = stage(target, seen, offer, &file, check_signature);
     file.remove();
@@ -612,11 +626,11 @@ mod tests {
         assert_eq!(msi_args(&msi), [OsStr::new("/i"), msi.as_os_str(), OsStr::new("/qb"), OsStr::new("/norestart"), OsStr::new("MATTERLESS_START=1")]);
     }
 
-    /// The names the MSI's side of the hand-over uses.
+    /// The names the MSI's side of the hand-over uses, and the schedule that puts the old version back after a failure.
     #[test]
     fn the_installer_knows_the_property_and_the_folder() {
         let wxs = include_str!("../packaging/windows/matterless.wxs");
-        for part in ["<Property Id=\"MATTERLESS_START\" Secure=\"yes\" />", "Condition=\"MATTERLESS_START = 1 AND NOT REMOVE\"", "Scope=\"perUser\"", "Id=\"LocalAppDataFolder\"", "Name=\"Programs\"", "Id=\"INSTALLFOLDER\" Name=\"matterless\""] {
+        for part in ["<MajorUpgrade Schedule=\"afterInstallInitialize\"", "<Property Id=\"MATTERLESS_START\" Secure=\"yes\" />", "Condition=\"MATTERLESS_START = 1 AND NOT REMOVE\"", "Scope=\"perUser\"", "Id=\"LocalAppDataFolder\"", "Name=\"Programs\"", "Id=\"INSTALLFOLDER\" Name=\"matterless\""] {
             assert!(wxs.contains(part), "{part}");
         }
     }

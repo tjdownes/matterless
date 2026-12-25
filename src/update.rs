@@ -60,8 +60,8 @@ pub enum Install {
     Busy(Arc<AtomicBool>),
     /// Checked and waiting for "Restart to update".
     Ready(Box<Staged>),
-    /// This version's `.deb` is in the Downloads folder and the system's installer was asked to open it.
-    Opened(String),
+    /// This version's `.deb` is in the Downloads folder as `file`, and the system's installer was asked to open it.
+    Opened { version: String, file: String },
     Failed(String),
 }
 
@@ -181,10 +181,14 @@ fn latest(now: chrono::DateTime<chrono::Utc>) -> String {
 /// shortcut: the two files are two requests, so a release published between them fails the signature check (closed: nothing is offered,
 /// the next check works).
 pub fn check(seen: &str) -> Result<Option<Offer>, String> {
+    check_with(fetch, crate::update_key::UPDATE_PUBLIC_KEY, seen)
+}
+
+fn check_with(fetch: impl Fn(&str, usize) -> Result<Vec<u8>, String>, key: &str, seen: &str) -> Result<Option<Offer>, String> {
     let manifest = fetch(MANIFEST_URL, MANIFEST_MAX)?;
     let sig = fetch(SIG_URL, SIG_MAX)?;
     let (os, arch) = system();
-    update_core::evaluate(crate::update_key::UPDATE_PUBLIC_KEY, &manifest, &sig, &Client { version: env!("CARGO_PKG_VERSION"), os, arch, kind: crate::update_install::kind(), seen, latest: &latest(chrono::Utc::now()) })
+    update_core::evaluate(key, &manifest, &sig, &Client { version: env!("CARGO_PKG_VERSION"), os, arch, kind: crate::update_install::kind(), seen, latest: &latest(chrono::Utc::now()) })
 }
 
 /// The one line a manual check shows when it fails.
@@ -219,6 +223,24 @@ mod tests {
     fn a_manifest_may_be_a_day_ahead_of_this_clock() {
         let now = chrono::DateTime::from_timestamp(1_798_761_599, 0).unwrap();
         assert_eq!((now.to_rfc3339().as_str(), latest(now).as_str()), ("2026-12-31T23:59:59+00:00", "2027-01-01T23:59:59Z"));
+    }
+
+    /// The whole check with a key of its own: what the app remembers, its clock and its key all reach the rules.
+    #[test]
+    fn the_check_refuses_a_replayed_a_future_and_a_foreign_manifest() {
+        let (private, public) = update_core::keypair([7; 32]);
+        let day = |days: i64| (chrono::Utc::now() + chrono::Duration::days(days)).format("%Y-%m-%dT%H:%M:%SZ").to_string();
+        let check = |published_at: &str, key: &str, seen: &str| {
+            let m = update_core::Manifest { schema: 1, version: "99.0.0".into(), published_at: published_at.into(), release_notes: String::new(), assets: vec![offer("99.0.0").asset] };
+            let m = serde_json::to_vec(&m).unwrap();
+            let sig = update_core::sign(&private, &m).unwrap().into_bytes();
+            check_with(|url, _| Ok(if url == SIG_URL { sig.clone() } else { m.clone() }), key, seen)
+        };
+        let (old, new) = (day(-2), day(-1));
+        assert!(check(&old, &public, "").is_ok() && check(&new, &public, &old).is_ok() && check(&new, &public, &new).is_ok());
+        assert_eq!(check(&old, &public, &new).err().as_deref(), Some(update_core::OLDER));
+        assert!(check(&day(3), &public, "").is_err_and(|e| e.contains("future")));
+        assert!(check(&new, &update_core::keypair([8; 32]).1, "").is_err_and(|e| e.contains("signature")));
     }
 
     #[test]

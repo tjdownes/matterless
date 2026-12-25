@@ -169,6 +169,9 @@ fn is_time(s: &str) -> bool {
     shape(s, b"dddd-dd-ddTdd:dd:ddZ")
 }
 
+/// What `evaluate` says of a manifest older than `Client::seen`: a replay, or what is left after a release was withdrawn.
+pub const OLDER: &str = "the update information is older than what this copy has already seen";
+
 /// Not older than one already seen (an old signed manifest served again would hide a newer release or offer one with known holes), and
 /// not from the future (it would make every later manifest look old).
 fn check_fresh(published_at: &str, seen: &str, latest: &str) -> Result<()> {
@@ -176,7 +179,7 @@ fn check_fresh(published_at: &str, seen: &str, latest: &str) -> Result<()> {
         return Err("the update information is dated in the future (is this computer's clock right?)".into());
     }
     if is_time(seen) && published_at < seen {
-        return Err("the update information is older than what this copy has already seen".into());
+        return Err(OLDER.into());
     }
     Ok(())
 }

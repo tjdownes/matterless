@@ -2,12 +2,14 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 <!-- Copyright (C) 2026 TJ Downes -->
 <!-- Windows installer (WiX v4, spec 072 phase 1b). Per user: no admin, installs to %LOCALAPPDATA%\Programs\matterless. Variables come from
-     build.ps1: Version (numeric x.y.z) and Root (absolute path of the repository). Never change UpgradeCode: it is what lets a newer MSI replace an older one. -->
+     build.ps1: Version (numeric x.y.z), Root (absolute path of the repository) and, only for a test msi, FailForTest. Never change UpgradeCode: it is what lets a newer MSI replace an older one. -->
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
   <Package Name="matterless" Manufacturer="TJ Downes" Version="$(Version)" UpgradeCode="097049F3-24F9-4FBD-98B7-752DBD20D041"
            Scope="perUser" Compressed="yes" InstallerVersion="500">
     <SummaryInformation Description="matterless, a native desktop client for Mattermost" />
-    <MajorUpgrade AllowSameVersionUpgrades="yes" DowngradeErrorMessage="A newer version of matterless is already installed." />
+    <!-- Schedule: the old version is removed inside the new one's transaction, so a failed or cancelled update puts it back. WiX's default
+         removes it before, and a failure would leave no matterless at all. -->
+    <MajorUpgrade Schedule="afterInstallInitialize" AllowSameVersionUpgrades="yes" DowngradeErrorMessage="A newer version of matterless is already installed." />
     <MediaTemplate EmbedCab="yes" />
 
     <Icon Id="AppIcon.ico" SourceFile="$(Root)\assets\logo\app-icon.ico" />
@@ -21,6 +23,14 @@
     <InstallExecuteSequence>
       <Custom Action="StartApp" After="InstallFinalize" Condition="MATTERLESS_START = 1 AND NOT REMOVE" />
     </InstallExecuteSequence>
+
+    <?ifdef FailForTest ?>
+    <!-- Only in the msi test-install.ps1 expects to fail: the last step of the transaction, after the old version is gone and the new files are there -->
+    <CustomAction Id="FailForTest" Directory="INSTALLFOLDER" ExeCommand="&quot;[SystemFolder]cmd.exe&quot; /c exit 1" Execute="deferred" Return="check" />
+    <InstallExecuteSequence>
+      <Custom Action="FailForTest" Before="InstallFinalize" Condition="NOT REMOVE" />
+    </InstallExecuteSequence>
+    <?endif ?>
 
     <StandardDirectory Id="LocalAppDataFolder">
       <Directory Id="ProgramsDir" Name="Programs">
