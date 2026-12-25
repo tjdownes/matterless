@@ -7,7 +7,7 @@ Add, switch, rename and remove Mattermost servers, and see which of the others h
 - The login form lists the other servers, so you can leave a server you are not signed in to (or cancel **Add server**).
 
 ## Design: one signed-in session at a time
-Switching builds a **new `App`** (new worker, channels and every cache), rather than resetting the old one field by field. State added later is isolated by construction. The old worker gets `Abandon` (or `Logout` when the sign-in is not kept) and its answers, live events and notification clicks go to a channel nobody reads. egui's own memory (text box undo history, image caches) is cleared.
+Switching builds a **new `App`** (new worker, channels and every cache), rather than resetting the old one field by field. State added later is isolated by construction. The old worker gets `Abandon` (or `Logout` when the sign-in is not kept: "Stay signed in" is off, or its token could not be saved) and its answers, live events and notification clicks go to a channel nobody reads. egui's own memory (text box undo history, image caches) is cleared.
 
 Carried over on purpose (device-wide, not server data): the link inbox, the quit hook's flag, the sign-in attempt counter, the update check, video volume, the app badge last sent.
 

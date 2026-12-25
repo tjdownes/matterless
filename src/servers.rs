@@ -60,6 +60,8 @@ pub struct State {
     pub others: Vec<Profile>,
     /// (unread, mentions) of the others, by address.
     unread: HashMap<String, (bool, i64)>,
+    /// The token of the current sign-in is in the store (read from there, or written there), so leaving this server can keep the session.
+    pub saved: bool,
     dlg: Option<Dlg>,
     /// A switch asked for while drawing; done before the next frame (it replaces the whole `App`).
     pub act: Option<Act>,
@@ -173,6 +175,11 @@ impl App {
         problem
     }
 
+    /// Whether the current sign-in can be used again later: "Stay signed in" is on (it never is without a store) and the token was saved.
+    pub(crate) fn keeps_session(&self) -> bool {
+        self.stay && self.servers.saved
+    }
+
     /// Why a switch would lose something, if it would.
     fn switch_blocker(&self) -> Option<&'static str> {
         let typed = || [self.draft.as_str(), self.thread.as_ref().map_or("", |t| t.draft.as_str())].into_iter().chain(self.drafts.values().map(String::as_str)).chain(self.thread_drafts.values().map(String::as_str)).any(|t| !t.trim().is_empty());
@@ -234,7 +241,7 @@ impl App {
             return;
         }
         // a sign-in that is not kept could never be used again: end it on the server
-        let keep = self.stay && store::storage() != store::Storage::Off;
+        let keep = self.keeps_session();
         self.cmd(if keep { Cmd::Abandon } else { Cmd::Logout });
         self.clean_open_dir();
         self.close_youtube();
@@ -504,6 +511,32 @@ mod tests {
         app.switch_server(Act::Switch("https://a.test".into()));
         assert!(app.draft_store.items.iter().any(|d| d.text == "typed on a"));
         assert_eq!(app.servers.others[0].server, "https://b.test");
+    }
+
+    #[test]
+    fn a_switch_ends_a_session_whose_token_could_not_be_saved() {
+        let refuse = |_: &str, _: &str, _: bool| Err("keychain locked".to_string());
+        // what the old worker is told; `restored`: the token came from the store
+        let told = |restored: bool, set: fn(&str, &str, bool) -> Result<(), String>| {
+            let mut app = on_a();
+            if restored {
+                app.boot = boot::Boot::new(true);
+                app.on_stored(Ok(Some(("token".into(), false))));
+                (app.busy, app.logged_in, app.boot) = (false, true, boot::Boot::new(false));
+            } else {
+                app.next_gen();
+            }
+            app.on_session("https://a.test".into(), "token".into(), set);
+            let (tx, rx) = mpsc::channel();
+            app.tx = tx;
+            app.switch_server(Act::Switch("https://b.test".into()));
+            assert_eq!(app.url, "https://b.test");
+            assert!(!app.servers.saved, "nothing is known of the next sign-in yet");
+            rx.try_iter().filter(|c| matches!(c, Cmd::Logout | Cmd::Abandon)).map(|c| matches!(c, Cmd::Logout)).collect::<Vec<_>>()
+        };
+        assert_eq!(told(false, refuse), [true], "it could never be used again: signed out");
+        assert_eq!(told(false, |_, _, _| Ok(())), [false], "kept");
+        assert_eq!(told(true, refuse), [false], "the token it was restored from is still saved");
     }
 
     #[test]

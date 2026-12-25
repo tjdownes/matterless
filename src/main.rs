@@ -2877,6 +2877,7 @@ impl App {
 
     fn next_gen(&mut self) -> u64 {
         self.sso = None;
+        self.servers.saved = false;
         let n = self.gate.next();
         worker::set_gen(n);
         n
