@@ -48,7 +48,7 @@ impl App {
     /// Is anything typed on the console that closing it would lose?
     fn admin_drafts(&self) -> bool {
         let a = &self.admin;
-        a.config.unsaved() || a.accounts.drafts() || a.hooks.drafts() || a.schemes.drafts() || self.page_item_drafts()
+        a.config.unsaved() || a.accounts.drafts() || a.hooks.drafts() || a.oauth.drafts() || a.schemes.drafts() || self.page_item_drafts()
     }
 
     /// Typed into the open user, team or channel.
@@ -67,6 +67,7 @@ impl App {
             "teams" => a.spaces.drafts(a.teams.shown().map(team_target)),
             "channels" => a.spaces.drafts(a.channels.shown().map(channel_target)),
             "bots" => a.accounts.bot_draft(),
+            "oauth_apps" => a.oauth.draft(),
             _ => hooks::Kind::from_page(at).is_some() && a.hooks.drafts(),
         }
     }
@@ -79,6 +80,7 @@ impl App {
             "teams" => a.spaces.drafts(a.teams.shown().map(team_target)),
             "channels" => a.spaces.drafts(a.channels.shown().map(channel_target)),
             "bots" => a.accounts.bot_draft() || a.accounts.token_shown(),
+            "oauth_apps" => a.oauth.drafts(),
             _ => a.config.secret_on(from) || hooks::Kind::from_page(from).is_some() && a.hooks.drafts(),
         }
     }
@@ -177,6 +179,8 @@ impl App {
                 a.spaces.forget();
             }
             "bots" => return a.accounts.back(),
+            "oauth_apps" => return a.oauth.back(),
+            "plugins" => return a.plugins.page.back(),
             "logs" => return a.reports.close_line(),
             at => return hooks::Kind::from_page(at).is_some() && a.hooks.back(),
         }
@@ -204,7 +208,7 @@ impl App {
         let Some(to) = self.admin.ask_leave else { return };
         let (mut discard, mut keep) = (false, false);
         let out = crate::dialog::Dialog::new("admin_leave", "Discard changes?").actions().keep_on_backdrop().show(ui, |ui, dlg| {
-            dlg.body(ui, |ui, _| drop(ui.add(egui::Label::new(kit::muted("What you typed on this page of the Admin console and have not saved will be lost. A token that is on screen cannot be shown again.")).wrap())));
+            dlg.body(ui, |ui, _| drop(ui.add(egui::Label::new(kit::muted("What you typed on this page of the Admin console and have not saved will be lost. A token or secret that is on screen cannot be shown again.")).wrap())));
             dlg.footer(ui, |ui| {
                 discard = kit::danger(ui, "Discard", true);
                 keep = kit::secondary(ui, "Keep editing", true);
@@ -238,6 +242,7 @@ impl App {
     fn after_page(&mut self, at: &'static str) {
         self.admin.hooks.shown_page(at);
         self.admin.accounts.shown_page(at);
+        self.admin.oauth.shown_page(at);
         self.admin.config.shown_page(at);
     }
 
@@ -333,6 +338,7 @@ impl App {
         let (me, server) = (self.me.as_ref().map_or("", |m| m.id.as_str()), self.server.as_str());
         let a = &mut self.admin;
         let (mut ask, mut question, mut space_out) = (None, None, None);
+        let (mut oauth_ask, mut plugins_ask) = (None, None);
         let (mut hooks_ask, mut accounts_ask, mut reports_ask, mut schemes_ask, mut config_ask) = (None, None, None, None, None);
         match at {
             "users" if a.accounts.adding_user() => accounts_ui::add_user(ui, &mut a.accounts, server),
@@ -353,6 +359,8 @@ impl App {
                 });
             }
             "bots" => accounts_ask = accounts_ui::bots(ui, &mut a.accounts, server, can_write),
+            "oauth_apps" => oauth_ask = oauth_apps::view(ui, &mut a.oauth, server, can_write, access.is_admin()),
+            "plugins" => plugins_ask = plugins::view(ui, &mut a.plugins, server, can_write),
             "teams" => {
                 let spaces = &mut a.spaces;
                 let below = |ui: &mut egui::Ui, d: &teams::Detail| space_out = spaces::section(ui, spaces, can_write, me, &team_target(d));
@@ -433,6 +441,12 @@ impl App {
         }
         if let Some((seq, req)) = hooks_ask {
             self.send_admin_hooks(seq, req);
+        }
+        if let Some((seq, req)) = oauth_ask {
+            self.send_admin_oauth(seq, req);
+        }
+        if let Some((seq, req)) = plugins_ask {
+            self.send_admin_plugins(seq, req);
         }
         if let Some((seq, req)) = accounts_ask {
             self.send_admin_accounts(seq, req);
@@ -547,7 +561,7 @@ mod tests {
         for size in [(900.0, 500.0), (692.0, 385.0), (1920.0, 1080.0)] {
             let ctx = egui::Context::default();
             let mut app = app(&ctx, "users");
-            for scene in ["users", "user", "teams", "team", "channels", "channel", "incoming_hooks", "outgoing_hooks", "commands", "bots", "smtp", "all_settings", "edition", "site_stats", "team_stats", "logs", "permissions"] {
+            for scene in ["users", "user", "teams", "team", "channels", "channel", "incoming_hooks", "outgoing_hooks", "commands", "bots", "oauth_apps", "plugins", "smtp", "all_settings", "edition", "site_stats", "team_stats", "logs", "permissions"] {
                 app.admin.open = None;
                 app.demo_admin(scene);
                 let mut texts = vec![];

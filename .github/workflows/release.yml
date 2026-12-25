@@ -106,7 +106,7 @@ jobs:
           rm -f "$RUNNER_TEMP/cert.p12" "$RUNNER_TEMP/AuthKey.p8"
 
   # Windows and Linux packages have their own workflows (package-windows.yml, package-linux.yml) and attach to the same draft release.
-  # The signed update manifest (mtl-ff4v.7) is not produced here yet: run tools/make-manifest.sh by hand (docs/releasing.md).
+  # The signed update manifest has its own workflow too (manifest.yml), started by hand after these three.
 
   publish:
     name: attach to the draft release

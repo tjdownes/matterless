@@ -405,7 +405,7 @@ fn pic_of(s: Option<&PicState>) -> Option<Pic> {
 /// `click_only`: never start a direct load by itself, even when the server has no image proxy and the setting allows it for link pictures.
 fn plan_for(v: &PostView, url: &str, auto: bool, click_only: bool) -> Plan {
     let clicks = v.previews.borrow();
-    if NO_PROXY.load(std::sync::atomic::Ordering::Relaxed) {
+    if v.caps.no_image_proxy {
         // nothing to ask the proxy: go directly (a failed direct load stays failed until "Try again")
         return plan_no_proxy(url, pic_of(v.files.get(&direct_key(url))), clicks.contains(&direct_key(url)), !click_only && DIRECT_AUTO.load(std::sync::atomic::Ordering::Relaxed), auto);
     }
@@ -423,16 +423,11 @@ pub fn take_retries(ctx: &egui::Context) -> Vec<String> {
 
 /// Forget what happened to one link picture (state of both loads, and the direct-load choice), so it can be tried again.
 pub fn forget(url: &str, files: &mut HashMap<String, PicState>, clicks: &mut HashSet<String>) {
-    REASONS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).retain(|(k, _)| *k != key(url) && *k != direct_key(url)); // an old reason must not outlive the retry
+    REASONS.with_borrow_mut(|r| r.retain(|(k, _)| *k != key(url) && *k != direct_key(url))); // an old reason must not outlive the retry
     files.remove(&key(url));
     files.remove(&direct_key(url));
     clicks.remove(&direct_key(url)); // (the choice to load through the proxy stays: Try again fetches at once)
 }
-
-/// Why the last load of a link picture failed, by picture key (a few dozen at most), for the card to show: without it a server that
-/// answers oddly is a mystery.
-/// The server has no image proxy (`HasImageProxy` is false): link pictures load straight from their sites, like the official web app does.
-static NO_PROXY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Mirrors `!Settings::ask_before_direct_pictures` for the drawing code.
 static DIRECT_AUTO: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
@@ -441,11 +436,16 @@ pub fn set_direct_auto(v: bool) {
     DIRECT_AUTO.store(v, std::sync::atomic::Ordering::Relaxed);
 }
 
-pub fn set_no_proxy(v: bool) {
-    NO_PROXY.store(v, std::sync::atomic::Ordering::Relaxed);
+thread_local! {
+    /// Why the last load of a link picture failed, by picture key (a few dozen at most), for the card to show: without it a server that
+    /// answers oddly is a mystery. Only the UI thread's: a worker sends its reason with the answer, so a late one of another server is dropped.
+    static REASONS: std::cell::RefCell<Vec<(String, String)>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
-static REASONS: std::sync::Mutex<Vec<(String, String)>> = std::sync::Mutex::new(Vec::new());
+/// The reasons of one session are not the next one's.
+pub fn forget_failures() {
+    REASONS.with_borrow_mut(Vec::clear);
+}
 
 pub fn note_failure(key: &str, why: &str) {
     if std::env::var_os("MATTERLESS_DEBUG").is_some() {
@@ -453,16 +453,17 @@ pub fn note_failure(key: &str, why: &str) {
         let host = target_of(key).or_else(|| direct_target(key)).and_then(|t| url::Url::parse(t).ok()).and_then(|u| u.host_str().map(str::to_string));
         eprintln!("matterless: picture from {} failed: {why}", host.as_deref().unwrap_or("(not a link)"));
     }
-    let mut r = REASONS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    r.retain(|(k, _)| k != key);
-    r.push((key.to_string(), clean_to(why, 200)));
-    if r.len() > 60 {
-        r.remove(0);
-    }
+    REASONS.with_borrow_mut(|r| {
+        r.retain(|(k, _)| k != key);
+        r.push((key.to_string(), clean_to(why, 200)));
+        if r.len() > 60 {
+            r.remove(0);
+        }
+    });
 }
 
 pub fn why(key: &str) -> Option<String> {
-    REASONS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).iter().find(|(k, _)| k == key).map(|(_, w)| w.clone())
+    REASONS.with_borrow(|r| r.iter().find(|(k, _)| k == key).map(|(_, w)| w.clone()))
 }
 
 /// What to say, and the buttons, when a picture could not be had: never a dead end.
@@ -497,7 +498,7 @@ pub fn picture(ui: &mut egui::Ui, v: &PostView, url: &str, w: i64, h: i64, click
     let plan = plan_for(v, url, false, click_only);
     // an image written in a message takes one line until it is asked for (there may be several)
     if click_only {
-        if unloadable(url, NO_PROXY.load(std::sync::atomic::Ordering::Relaxed)) {
+        if unloadable(url, v.caps.no_image_proxy) {
             ui.label(RichText::new("This image cannot be loaded: your server has no image proxy, and only https addresses with a host name and the usual port are loaded directly.").size(11.0).color(pal().faint));
             return;
         }
@@ -598,7 +599,7 @@ pub fn icon(ui: &mut egui::Ui, v: &PostView, url: &str, rect: egui::Rect) -> boo
     if !ui.is_rect_visible(rect) {
         return false;
     }
-    let no_proxy = NO_PROXY.load(Relaxed);
+    let no_proxy = v.caps.no_image_proxy;
     let (proxied, direct) = (format!("{ICON_PREFIX}{url}"), format!("{DIRECT_ICON_PREFIX}{url}"));
     let plan = icon_plan(url, pic_of(v.files.get(&proxied)), pic_of(v.files.get(&direct)), no_proxy, DIRECT_AUTO.load(Relaxed));
     // drawn, whatever its state (a failed one too): never evicted, and so never refetched, while on screen

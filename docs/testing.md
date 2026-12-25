@@ -22,6 +22,7 @@ tools/testserver/server.sh wipe   # stop and delete the data and passwords
 - The port is bound to 127.0.0.1 only, and the Compose project is `matterless-testserver`, so `wipe` removes nothing else.
 - Seeded: `admin` (system admin), `alice`, `bob`, team `test`, channel `project`, three posts. Their random passwords are in
   `~/.matterless-testserver/seed.json`, the database's in `~/.matterless-testserver/env`: outside every checkout, because the one server is shared by all of them.
+  `tools/check-secrets.sh` refuses to commit files with those names, and the script's `curl` calls never use a proxy.
 - The tests run only with `MATTERLESS_TEST_SERVER` set (`server.sh test` sets it) and refuse any address other than
   `http://localhost` or `http://127.0.0.1`. They do not touch the keychain or the app's files.
 - Covered: sign in and out, send, edit and delete, a thread, unread and mention counts, a direct message, draft sync, a scheduled post,
