@@ -4,16 +4,19 @@
 //! The playback decoder: video frames (scaled, rotated, color-converted to RGBA) and audio (resampled to stereo f32 at the device rate),
 //! one item at a time in file order. Everything here works on hostile input: packets without output are counted, sizes are checked.
 
-use crate::{FOR_PLAY, MAX_DIM, MAX_PACKETS, MAX_PIXELS, picture_stream};
+use crate::scale::Scaler;
+use crate::{FOR_PLAY, MAX_PACKETS, MAX_PIXELS, picture_stream};
 use ff::format::context::Input;
-use ff::format::{Pixel, Sample, sample::Type as SType};
-use ff::software::{resampling, scaling};
-use ff::util::color;
+use ff::format::{Sample, sample::Type as SType};
+use ff::software::resampling;
 use ff::{ChannelLayout, Dictionary, Packet, frame, media::Type};
 use ffmpeg_next as ff;
 use std::collections::VecDeque;
+use std::time::{Duration, Instant};
 
 pub enum Item {
+    /// Nothing to show yet, but the file is being worked through: a seek into a long group of pictures can take a minute.
+    Working,
     Video { w: u32, h: u32, pts_ms: i64, rgba: Vec<u8> },
     Audio { pts_ms: i64, samples: Vec<f32> },
 }
@@ -29,10 +32,15 @@ pub struct Look {
 
 /// Audio chunk size handed to the app; a decoder frame can be bigger after resampling.
 const AUDIO_CHUNK_FRAMES: usize = 8192;
-/// Most stereo frames one decoder frame may become (a lying sample rate of 1 Hz must not ask for gigabytes).
-const MAX_RESAMPLED: u64 = 1 << 20;
-/// Decoded output may hold off a seek's target for this many more packets than a plain read (a long group of pictures).
-const SEEK_PACKET_FACTOR: u32 = 5;
+/// Sound below this rate is not played: the lowest anybody uses is 8000 Hz, and brought up to the device's rate a lower one would grow without
+/// measure.
+const MIN_AUDIO_RATE: u32 = 4000;
+/// Most stereo frames one decoder frame may become. The largest FLAC block at the lowest rate, for a 192 kHz device, is 3.1 million.
+const MAX_RESAMPLED: u64 = 1 << 22;
+/// A seek may read this many times more packets without output: browsers record videos of many minutes with one keyframe.
+const SEEK_PACKET_FACTOR: u32 = 100;
+/// How often `Working` is said, and so the longest a new command waits (unless one packet takes longer).
+const WORKING_EVERY: Duration = Duration::from_millis(500);
 
 pub struct Session {
     ic: Input,
@@ -48,34 +56,15 @@ pub struct Session {
     max_w: u32,
     max_h: u32,
     audio_rate: u32,
-    scaler: Option<(scaling::Context, ScalerKey)>,
+    scaler: Scaler,
     resampler: Option<resampling::Context>,
     pending: VecDeque<Item>,
     skip_until_ms: i64,
     pkts_since_output: u32,
+    /// The processor time used up to the last picture, sound or jump.
+    fruitful_at: Duration,
     eof_sent: bool,
     last_vpts: i64,
-}
-
-type ScalerKey = (Pixel, u32, u32, u32, u32, Matrix, bool);
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Matrix {
-    Bt601,
-    Bt709,
-    Bt2020,
-}
-
-/// The YUV to RGB matrix: what the file says, else the usual guess (HD is BT.709, SD is BT.601).
-pub fn matrix_for(space: color::Space, w: u32, h: u32) -> Matrix {
-    use color::Space::*;
-    match space {
-        BT709 => Matrix::Bt709,
-        BT470BG | SMPTE170M | SMPTE240M | FCC => Matrix::Bt601,
-        BT2020NCL | BT2020CL => Matrix::Bt2020,
-        _ if w >= 1280 || h > 576 => Matrix::Bt709,
-        _ => Matrix::Bt601,
-    }
 }
 
 /// Clockwise degrees from a display matrix (nine i32: 16.16 fixed point, the last three 2.30), snapped to a quarter turn.
@@ -133,6 +122,13 @@ fn open_dec(ic: &Input, idx: usize) -> Result<ff::codec::decoder::Opened, String
     ctx.decoder().open_as_with(codec, o).map_err(|e| format!("decoder: {e}"))
 }
 
+/// Room for `samples` at `rate` brought up to `out_rate`, with the `held` ones that still wait in the resampler. None: refuse it, a decoder may
+/// report another rate than the file's header, and a new one with every frame.
+fn resampled(samples: usize, rate: u32, out_rate: u32, held: u64) -> Option<usize> {
+    let room = samples as u64 * u64::from(out_rate) / u64::from(rate.max(1)) + held + 64;
+    (rate >= MIN_AUDIO_RATE && room <= MAX_RESAMPLED).then_some(room as usize)
+}
+
 fn tb(num: i32, den: i32) -> f64 {
     f64::from(num) / f64::from(den.max(1))
 }
@@ -144,7 +140,7 @@ impl Session {
         // a file whose sound cannot be decoded still plays, silently
         let audio = ic.streams().best(Type::Audio).and_then(|st| {
             let (i, t) = (st.index(), tb(st.time_base().numerator(), st.time_base().denominator()));
-            open_dec(&ic, i).ok()?.audio().ok().map(|d| (i, t, d))
+            open_dec(&ic, i).ok()?.audio().ok().filter(|d| d.rate() >= MIN_AUDIO_RATE).map(|d| (i, t, d))
         });
         // container start time in AV_TIME_BASE units; positions shown to the user count from there
         let start = unsafe { (*ic.as_ptr()).start_time };
@@ -155,8 +151,8 @@ impl Session {
             None => (None, 0.0, None),
         };
         Ok(Session {
-            ic, start_ms, vidx, aidx, vdec, adec, vtb, atb, look, max_w: 960, max_h: 540, audio_rate: 0, scaler: None, resampler: None,
-            pending: VecDeque::new(), skip_until_ms: i64::MIN, pkts_since_output: 0, eof_sent: false, last_vpts: 0,
+            ic, start_ms, vidx, aidx, vdec, adec, vtb, atb, look, max_w: 960, max_h: 540, audio_rate: 0, scaler: Scaler::default(), resampler: None,
+            pending: VecDeque::new(), skip_until_ms: i64::MIN, pkts_since_output: 0, fruitful_at: crate::limits::time_used(), eof_sent: false, last_vpts: 0,
         })
     }
 
@@ -169,7 +165,6 @@ impl Session {
         self.max_w = max_w;
         self.max_h = max_h;
         self.audio_rate = audio_rate;
-        self.scaler = None;
         self.resampler = None;
     }
 
@@ -188,6 +183,7 @@ impl Session {
         self.skip_until_ms = if exact { ms } else { i64::MIN };
         self.eof_sent = false;
         self.pkts_since_output = 0;
+        self.fruitful_at = crate::limits::time_used();
         Ok(())
     }
 
@@ -201,27 +197,9 @@ impl Session {
         if pts < self.skip_until_ms {
             return Ok(());
         }
-        let (sw, sh, fmt) = (f.width(), f.height(), f.format());
-        if sw == 0 || sh == 0 || sw as i32 > MAX_DIM || sh as i32 > MAX_DIM {
-            return Err("frame size".into());
-        }
-        let (fw, fh) = display_size(sw, sh, self.look, self.max_w, self.max_h);
+        let (fw, fh) = display_size(f.width(), f.height(), self.look, self.max_w, self.max_h);
         let (tw, th) = if self.look.rotation % 180 == 90 { (fh, fw) } else { (fw, fh) };
-        let matrix = matrix_for(f.color_space(), sw, sh);
-        let full = f.color_range() == color::Range::JPEG || matches!(fmt, Pixel::YUVJ420P | Pixel::YUVJ422P | Pixel::YUVJ444P | Pixel::YUVJ440P);
-        let key = (fmt, sw, sh, tw, th, matrix, full);
-        if self.scaler.as_ref().is_none_or(|(_, k)| *k != key) {
-            let mut c = scaling::Context::get(fmt, sw, sh, Pixel::RGBA, tw, th, scaling::Flags::BILINEAR).map_err(|e| format!("scale: {e}"))?;
-            set_matrix(&mut c, matrix, full);
-            self.scaler = Some((c, key));
-        }
-        let mut out = frame::Video::new(Pixel::RGBA, tw, th);
-        self.scaler.as_mut().ok_or("scaler")?.0.run(f, &mut out).map_err(|e| format!("scale: {e}"))?;
-        let (stride, data) = (out.stride(0), out.data(0));
-        let mut rgba = Vec::with_capacity(tw as usize * th as usize * 4);
-        for y in 0..th as usize {
-            rgba.extend_from_slice(data.get(y * stride..y * stride + tw as usize * 4).ok_or("scaled frame is short")?);
-        }
+        let rgba = self.scaler.rgba(f, tw, th)?;
         let rgba = rotate_rgba(&rgba, tw as usize, th as usize, self.look.rotation);
         self.pending.push_back(Item::Video { w: fw, h: fh, pts_ms: pts, rgba });
         Ok(())
@@ -248,9 +226,9 @@ impl Session {
         }
         let r = self.resampler.as_mut().ok_or("resampler")?;
         // room for all of it: an empty frame would get the input's length, and at a higher output rate the rest would pile up inside the resampler and never be heard
-        let held = r.delay().map_or(0, |d| d.output.max(0) as usize);
-        let room = f.samples() as u64 * u64::from(self.audio_rate) / u64::from(f.rate().max(1)) + held as u64 + 64;
-        let mut out = frame::Audio::new(Sample::F32(SType::Packed), room.min(MAX_RESAMPLED) as usize, ChannelLayout::STEREO);
+        let held = r.delay().map_or(0, |d| d.output.max(0) as u64);
+        let room = resampled(f.samples(), f.rate(), self.audio_rate, held).ok_or("the sound has an absurd rate")?;
+        let mut out = frame::Audio::new(Sample::F32(SType::Packed), room, ChannelLayout::STEREO);
         r.run(f, &mut out).map_err(|e| format!("resample: {e}"))?;
         let frames = out.samples();
         let bytes = out.data(0).get(..frames * 8).ok_or("resampled audio is short")?;
@@ -282,13 +260,21 @@ impl Session {
 
     /// The next decoded item in file order; `None` at the end of the media.
     pub fn next(&mut self) -> Result<Option<Item>, String> {
+        let start = Instant::now();
         loop {
             if let Some(i) = self.pending.pop_front() {
                 self.pkts_since_output = 0;
+                self.fruitful_at = crate::limits::time_used();
                 return Ok(Some(i));
             }
             if self.eof_sent {
                 return Ok(None);
+            }
+            if start.elapsed() >= WORKING_EVERY {
+                if crate::limits::time_used().saturating_sub(self.fruitful_at) > crate::limits::fruitless() {
+                    return Err("it takes too much work to get to this spot".into());
+                }
+                return Ok(Some(Item::Working));
             }
             let mut pkt = Packet::empty();
             match pkt.read(&mut self.ic) {
@@ -321,20 +307,6 @@ impl Session {
                 Err(e) => return Err(format!("read: {e}")),
             }
         }
-    }
-}
-
-/// Tell the scaler which YUV matrix and range the source uses (it assumes BT.601 and limited range otherwise).
-fn set_matrix(c: &mut scaling::Context, m: Matrix, full: bool) {
-    use ff::ffi::{SWS_CS_BT2020, SWS_CS_DEFAULT, SWS_CS_ITU601, SWS_CS_ITU709, sws_getCoefficients, sws_setColorspaceDetails};
-    let cs = match m {
-        Matrix::Bt601 => SWS_CS_ITU601,
-        Matrix::Bt709 => SWS_CS_ITU709,
-        Matrix::Bt2020 => SWS_CS_BT2020,
-    };
-    // the result is ignored on purpose: for an RGB source there is no matrix to set and the call just says no
-    unsafe {
-        sws_setColorspaceDetails(c.as_mut_ptr(), sws_getCoefficients(cs), i32::from(full), sws_getCoefficients(SWS_CS_DEFAULT), 1, 0, 1 << 16, 1 << 16);
     }
 }
 
@@ -386,11 +358,11 @@ mod tests {
     }
 
     #[test]
-    fn color_matrix_follows_the_file_else_the_size() {
-        assert_eq!(matrix_for(color::Space::BT709, 320, 240), Matrix::Bt709);
-        assert_eq!(matrix_for(color::Space::SMPTE170M, 1920, 1080), Matrix::Bt601);
-        assert_eq!(matrix_for(color::Space::BT2020NCL, 640, 480), Matrix::Bt2020);
-        assert_eq!(matrix_for(color::Space::Unspecified, 1920, 1080), Matrix::Bt709);
-        assert_eq!(matrix_for(color::Space::Unspecified, 720, 480), Matrix::Bt601);
+    fn sound_that_would_grow_without_measure_is_refused() {
+        assert_eq!(resampled(1024, 48_000, 48_000, 0), Some(1088));
+        assert_eq!(resampled(65_535, 4000, 192_000, 100), Some(65_535 * 48 + 164)); // the largest FLAC block
+        for (samples, rate) in [(1024, 0), (1024, 1), (1024, 3999), (usize::MAX >> 20, 8000), (1 << 20, 8000)] {
+            assert_eq!(resampled(samples, rate, 192_000, 0), None, "{samples} at {rate}");
+        }
     }
 }

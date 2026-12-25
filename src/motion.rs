@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 TJ Downes
 
-//! Subtle, consistent motion. Everything here collapses to "instant, no repaint" when the user turns on "Reduce motion".
+//! Subtle, consistent motion. Everything here collapses to "instant, no repaint" when the user turns on "Reduce motion", here or in the
+//! system (`osprefs.rs`). The app's other movement: scrolling to a row (`apply_style`), the upload's arc and bar (`composer.rs`) and the
+//! splash's spinner stand still too; animated emoji and GIFs have their own switch ("Play animations"); a video plays only when asked.
 //! A repaint is requested only while a transition is running (egui's `animate_*` do the same), so an idle app never repaints.
 
 use eframe::egui::{self, Id};
@@ -18,7 +20,7 @@ thread_local! {
     static REDUCED: Cell<bool> = const { Cell::new(false) };
 }
 
-/// Mirrors `Settings::reduce_motion` for the drawing code (like `settings::set_still`).
+/// Mirrors `Settings::reduce_motion` or the system's wish for the drawing code (like `settings::set_still`).
 pub fn set_reduced(on: bool) {
     REDUCED.set(on);
 }
@@ -36,7 +38,10 @@ pub fn dur(secs: f32) -> f32 {
 pub fn apply_style(ctx: &egui::Context) {
     let t = dur(BASE);
     if (ctx.global_style().animation_time - t).abs() > f32::EPSILON {
-        ctx.global_style_mut(|s| s.animation_time = t);
+        ctx.global_style_mut(|s| {
+            s.animation_time = t;
+            s.scroll_animation = if reduced() { egui::style::ScrollAnimation::none() } else { Default::default() };
+        });
     }
 }
 
@@ -273,6 +278,16 @@ mod tests {
         assert_eq!(dur(SLOW), 0.0);
         set_reduced(false);
         assert_eq!(dur(SLOW), SLOW);
+    }
+
+    #[test]
+    fn reduced_motion_scrolls_at_once_too() {
+        let ctx = egui::Context::default();
+        for on in [true, false] {
+            set_reduced(on);
+            apply_style(&ctx);
+            assert_eq!(ctx.global_style().scroll_animation == egui::style::ScrollAnimation::none(), on);
+        }
     }
 
     #[test]

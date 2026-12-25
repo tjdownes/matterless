@@ -23,45 +23,34 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 45
     env:
-      WIX_VERSION: 4.0.6 # last WiX v4 on NuGet (2024-10-05); v5 and later ask for a maintenance-fee EULA. Change it here only.
+      WIX_VERSION: 4.0.6 # last WiX v4 on NuGet (2024-10-05); v5 and later ask for a maintenance-fee EULA. Change it here only, with its hash.
+      WIX_SHA512: 9wTcXMuWRtWEj2ccCVJn6vkLXnjTJWTJ+d3uIpzFYuYjPsyEbN9sBQLwzOSRszQ5IVK4wdBDoh0MhCcdYJ61yw== # packageHash in NuGet's catalogue, read 2026-12-25
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0 # the tag check needs main's history
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
-      - name: Cache the cargo registry and the release build (a cold Rust build is 6+ minutes; caches are scoped per branch, so a pull request cannot poison a tag build)
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: pkg-win-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}-none
-          restore-keys: pkg-win-${{ runner.os }}-
       - name: The tag matches Cargo.toml and is on main
         if: github.ref_type == 'tag'
         shell: bash
         env:
           TAG: ${{ github.ref_name }}
-        run: |
-          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
-          [ "$TAG" = "v$version" ] || { echo "tag $TAG does not match Cargo.toml version $version"; exit 1; }
-          git merge-base --is-ancestor "$GITHUB_SHA" origin/main || { echo "tag $TAG is not on main"; exit 1; }
+        run: tools/check-tag.sh
       - name: Release build (no video helper, video is off on Windows)
         run: cargo build --release -p matterless -p latex-helper --locked
-      - name: Save the cache right after the build, even when a later step fails (a failed packaging step must not throw the 6-minute build away)
-        if: always()
-        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: pkg-win-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}-${{ github.run_id }}
       - name: Install WiX
         run: |
-          dotnet tool install --global wix --version $env:WIX_VERSION
+          # download, check, and install from that folder only: `dotnet tool install` by itself takes what nuget.org serves
+          $ErrorActionPreference = 'Stop'
+          $dir = New-Item -ItemType Directory "$env:RUNNER_TEMP\wix"
+          $pkg = "$dir\wix.$env:WIX_VERSION.nupkg"
+          Invoke-WebRequest "https://api.nuget.org/v3-flatcontainer/wix/$env:WIX_VERSION/wix.$env:WIX_VERSION.nupkg" -OutFile $pkg
+          $hash = [Convert]::ToBase64String([Convert]::FromHexString((Get-FileHash $pkg -Algorithm SHA512).Hash))
+          if ($hash -cne $env:WIX_SHA512) { throw "wix $env:WIX_VERSION has the hash $hash, not the pinned one" }
+          Set-Content "$dir\nuget.config" "<configuration><packageSources><clear /><add key=`"checked`" value=`"$dir`" /></packageSources></configuration>"
+          dotnet tool install --global wix --version $env:WIX_VERSION --configfile "$dir\nuget.config"
+          if ($LASTEXITCODE -ne 0) { throw 'dotnet tool install failed' }
           Add-Content $env:GITHUB_PATH "$env:USERPROFILE\.dotnet\tools" # for the later steps
           & "$env:USERPROFILE\.dotnet\tools\wix.exe" --version
       # SIGN_WINDOWS (repository variable) is the switch for signing. Signing is not written yet, so setting it fails the build instead of
@@ -84,8 +73,8 @@ jobs:
         shell: bash
         run: |
           ! grep -q $'\r' dist/SHA256SUMS-windows && (cd dist && sha256sum -c SHA256SUMS-windows)
-      - name: Test a silent per-user install, upgrade and uninstall
-        run: ./packaging/windows/test-install.ps1 -Msi (Get-ChildItem dist/*.msi).FullName -NewerMsi dist/test/matterless-newer.msi
+      - name: Test a silent per-user install, a failing upgrade, an upgrade and uninstall
+        run: ./packaging/windows/test-install.ps1 -Msi (Get-ChildItem dist/*.msi).FullName -NewerMsi dist/test/matterless-newer.msi -FailingMsi dist/test/matterless-failing.msi
       - name: Keep the msi logs if a step failed
         if: failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -119,15 +108,14 @@ jobs:
       GH_REPO: ${{ github.repository }}
       TAG: ${{ github.ref_name }}
     steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4 (only for tools/attach-release.sh, of the same tag)
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: windows-packages
           path: artifacts
       - name: Create the draft release if needed and attach the files
-        run: |
-          printf '%s' "$TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$' || { echo "unexpected tag name"; exit 1; }
-          (cd artifacts && sha256sum -c SHA256SUMS-windows)
-          # release.yml's publish job may create the draft at the same moment: create, and accept that it exists
-          gh release view "$TAG" > /dev/null 2>&1 || gh release create "$TAG" --draft --verify-tag --title "matterless ${TAG#v}" --notes "Draft: see CHANGELOG.md. Verify the Windows files against SHA256SUMS-windows before publishing (docs/releasing.md)." || gh release view "$TAG" > /dev/null
-          [ "$(gh release view "$TAG" --json isDraft --jq .isDraft)" = true ] || { echo "release $TAG is already published: not touching it"; exit 1; }
-          gh release upload "$TAG" artifacts/* --clobber
+        run: >-
+          tools/attach-release.sh artifacts SHA256SUMS-windows
+          'Draft: see CHANGELOG.md. Verify the Windows files against SHA256SUMS-windows before publishing (docs/releasing.md).'

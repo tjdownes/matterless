@@ -12,8 +12,8 @@ use eframe::egui::{self, Align2, Color32, CornerRadius, FontId, RichText, Sense,
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
-/// Height of the sidebar footer: your picture and name, then the alerts switch and sign out.
-pub(crate) const SIDEBAR_FOOT: f32 = 86.0;
+/// Height of the sidebar footer: your picture and name, and beside them the alerts switch, Settings and sign out.
+pub(crate) const SIDEBAR_FOOT: f32 = 48.0;
 /// Height of the sidebar's header (team name, About) above its divider.
 pub(crate) const SIDEBAR_HEAD: f32 = 56.0;
 
