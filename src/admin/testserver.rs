@@ -65,8 +65,9 @@ fn users_teams_and_sessions() {
     let d = ok(Act::AddTeam(team()));
     let teams = d.teams.unwrap();
     assert_eq!((teams.len(), teams[0].admin), (1, Some(false)));
-    // the server keeps these from an administrator, so the page shows "-" (bead mtl-cl0d)
-    assert_eq!((d.verified, d.password_at), (None, 0));
+    // the server keeps these from an administrator, so the page does not show them (bead mtl-cl0d)
+    let v = admin.get_value(&format!("/users/{id}")).unwrap();
+    assert!(v["email_verified"].is_null() && v["last_password_update"].is_null());
     assert!(d.all_teams.iter().any(|t| t.0 == seed.id));
     assert_eq!(ok(Act::TeamAdmin(team(), true)).teams.unwrap()[0].admin, Some(true));
     assert_eq!(ok(Act::TeamAdmin(team(), false)).teams.unwrap()[0].admin, Some(false));

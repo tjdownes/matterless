@@ -1,15 +1,18 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 TJ Downes
 
-//! Several Mattermost servers, one signed-in at a time (spec 077). The current server's settings are the top-level fields of `Config`
+//! Several Mattermost servers, one on screen at a time (spec 077; `servers_live` keeps the others connected). The current server's settings are the top-level fields of `Config`
 //! (as with one server); the others wait in `Config::others`. Switching builds a new `App`, so nothing of one server can reach the next.
 
 use super::*;
-use std::{mem::{replace, take}, sync::{Mutex, mpsc}, time::Duration};
+use std::{mem::{replace, take}, sync::{Mutex, PoisonError, atomic::{AtomicU8, Ordering}, mpsc}};
 use store::{Config, Profile};
 
-/// How often the other servers are asked for unread messages.
-const ASK_EVERY: Duration = Duration::from_secs(60);
+/// Seconds between two notifications about one channel of another server.
+const TOLD_GAP: f64 = 3.0;
+/// And at most `TOLD_MAX` from one server in `TOLD_SPAN` seconds: it chooses the channel ids. The badge counts the rest.
+const TOLD_MAX: usize = 5;
+const TOLD_SPAN: f64 = 10.0;
 const NAME_MAX: usize = 40;
 
 /// What the list shows for a server: its name, else its address without the scheme.
@@ -60,16 +63,31 @@ pub struct State {
     pub others: Vec<Profile>,
     /// (unread, mentions) of the others, by address.
     unread: HashMap<String, (bool, i64)>,
+    /// The token of the current sign-in is in the store (read from there, or written there), so leaving this server can keep the session.
+    pub saved: bool,
+    /// The server being removed, and where the background thread's answer comes in.
+    removing: Option<(String, mpsc::Receiver<Removed>)>,
     dlg: Option<Dlg>,
     /// A switch asked for while drawing; done before the next frame (it replaces the whole `App`).
     pub act: Option<Act>,
     /// The unsaved edits I was warned about: asking to switch again with the same ones drops them.
     discard_asked: Option<HashMap<String, String>>,
-    /// Dropping it ends the thread that asks the other servers.
-    watch: Option<mpsc::Sender<()>>,
+    /// The live connections of the others, by address; dropping one ends it.
+    live: HashMap<String, servers_live::Link>,
+    /// Why a server's connection ended, by address.
+    ended: HashMap<String, &'static str>,
+    /// What the app wants to hear about (`servers_live::level`), shared with the connections.
+    level: Arc<AtomicU8>,
+    /// The last notifications: server, channel, when.
+    told: Vec<(String, String, f64)>,
+    /// The clicked notification's server and post. One slot; it outlives a switch, which replaces the whole `App`.
+    clicked: Arc<Mutex<Option<(String, String)>>>,
     /// Sign-outs of servers left or removed that failed (host, why), until `servers_tick` can show them.
     failed: Failed,
 }
+
+/// What the store said: the saved token (and whether it is a personal access token), and the deletion.
+type Removed = (Result<Option<(String, bool)>, String>, Result<(), String>);
 
 type Failed = Arc<Mutex<Vec<(String, String)>>>;
 
@@ -92,67 +110,51 @@ impl State {
         self.dlg.is_some()
     }
 
-    /// Start (again) asking the other servers that have a saved sign-in.
+    /// Connect to the other servers that have a saved sign-in, and end the connections to any others. Those that go on are not disturbed.
     pub fn watch(&mut self, out: &worker::Out) {
-        self.watch = None;
-        let servers: Vec<String> = self.others.iter().filter(|p| p.stay_signed_in).map(|p| p.server.clone()).collect();
-        if servers.is_empty() {
-            return;
+        let want: Vec<&String> = self.others.iter().filter(|p| p.stay_signed_in).map(|p| &p.server).collect();
+        self.live.retain(|s, _| want.contains(&s));
+        for s in want {
+            self.live.entry(s.clone()).or_insert_with(|| {
+                self.ended.remove(s);
+                servers_live::connect(s, out, &self.level)
+            });
         }
-        let (tx, rx) = mpsc::channel();
-        self.watch = Some(tx);
-        let out = out.clone();
-        thread::spawn(move || ask_loop(servers, &out, &rx));
+    }
+
+    /// Tell the connections which messages the app would show; they send no others.
+    pub fn set_level(&self, alerts: bool, mode: settings::NotifyMode) {
+        self.level.store(servers_live::level(alerts, mode), Ordering::Relaxed);
+    }
+
+    /// Another server's line in the list.
+    fn row(&self, name: &str, server: &str) -> String {
+        match (self.unread.get(server), self.ended.get(server)) {
+            (Some((_, n @ 1..)), _) => format!("{name}  ({n} mentions)"),
+            (Some((true, _)), _) => format!("{name}  (unread)"),
+            (_, Some(why)) => format!("{name}  ({why})"),
+            _ => name.to_string(),
+        }
     }
 
     /// All the other servers together: (something unread, mentions).
-    fn total(&self) -> (bool, i64) {
+    pub fn total(&self) -> (bool, i64) {
         self.unread.values().fold((false, 0), |a, u| (a.0 || u.0, a.1.saturating_add(u.1)))
     }
 }
 
-/// Each client holds one server's address and that server's token, and its answers are tagged with the same address.
-fn ask_loop(servers: Vec<String>, out: &worker::Out, stop: &mpsc::Receiver<()>) {
-    let mut clients: Vec<(String, api::Client)> = servers.into_iter().filter_map(|s| {
-        let (token, _) = store::token_get(&s).ok().flatten()?;
-        let c = api::Client::from_token(&s, &token).ok()?;
-        Some((s, c))
-    }).collect();
-    while !clients.is_empty() {
-        clients.retain(|(s, c)| match c.server_unread() {
-            Ok(v) => {
-                out.send(Evt::ServerUnread(s.clone(), unread_total(&v)));
-                true
-            }
-            Err(e) if e.to_string().starts_with("401") => { // (`Client::call` words the status into the error)
-                out.send(Evt::ServerUnread(s.clone(), (false, 0)));
-                false
-            }
-            Err(_) => true, // offline for now: the last answer stays
-        });
-        if stop.recv_timeout(ASK_EVERY) != Err(mpsc::RecvTimeoutError::Timeout) {
-            break;
-        }
-    }
-}
-
-/// (something unread, mentions) from `GET /users/me/teams/unread`.
-/// shortcut: without asking whether collapsed threads are on there, an unread reply in a thread not followed shows the dot too.
-fn unread_total(v: &serde_json::Value) -> (bool, i64) {
-    v.as_array().into_iter().flatten().take(1000).fold((false, 0), |(unread, mentions), e| {
-        let n = |k: &str| e[k].as_i64().unwrap_or(0).max(0);
-        let m = n("mention_count");
-        (unread || m > 0 || n("msg_count") > 0, mentions.saturating_add(m))
-    })
-}
-
 impl App {
-    /// Before each frame: the switch asked for while drawing, and sign-outs that failed (not during a sign-in, which clears the status line).
+    /// Before each frame: the switch asked for while drawing, and the answers of background threads: a removal, sign-outs that failed (not during a sign-in, which clears the status line).
     pub(crate) fn servers_tick(&mut self) {
         if let Some(act) = self.servers.act.take() {
             self.switch_server(act);
         }
         if !self.busy && !self.boot.splash() {
+            if let Some(cfg) = self.finish_remove(Config::load)
+                && let Err(e) = cfg.save()
+            {
+                self.status = e;
+            }
             let (hosts, whys): (Vec<_>, Vec<_>) = take(&mut *self.servers.failed.lock().unwrap_or_else(|e| e.into_inner())).into_iter().unzip();
             if !hosts.is_empty() {
                 self.on_logout_failed(&format!("{}: {}", hosts.join(", "), whys.join("; "))); // the end may be cut: the reasons, not the servers
@@ -164,6 +166,62 @@ impl App {
         if self.servers.others.iter().any(|p| p.server == server) {
             self.servers.unread.insert(server, u);
         }
+    }
+
+    /// Signed out there, or the saved sign-in cannot be read: the list says so, and an old count would mislead.
+    pub(crate) fn on_server_ended(&mut self, server: String, why: &'static str) {
+        if self.servers.others.iter().any(|p| p.server == server) {
+            self.servers.unread.remove(&server);
+            self.servers.ended.insert(server, why);
+        }
+    }
+
+    /// Announce a message on another server, if the app's switches want it and its channel was not announced just now.
+    pub(crate) fn on_server_post(&mut self, n: servers_live::Note) {
+        if let Some((title, body)) = self.server_note(&n) {
+            let (clicked, ctx) = (self.servers.clicked.clone(), self.ctx.clone());
+            notify::show(title, body, self.settings.sound, move || {
+                *clicked.lock().unwrap_or_else(PoisonError::into_inner) = Some((n.server, n.post));
+                ctx.request_repaint();
+            });
+        }
+    }
+
+    /// The title, which names the server, and the text; `None`: nothing is shown.
+    fn server_note(&mut self, n: &servers_live::Note) -> Option<(String, String)> {
+        let p = self.servers.others.iter().find(|p| p.server == n.server)?; // removed meanwhile
+        let told = &mut self.servers.told;
+        told.retain(|t| self.now - t.2 < TOLD_SPAN);
+        let full = told.iter().filter(|t| t.0 == n.server).count() >= TOLD_MAX;
+        let just_now = told.iter().any(|t| t.0 == n.server && t.1 == n.channel && self.now - t.2 < TOLD_GAP);
+        if !servers_live::wanted(n.asked, self.settings.notify, self.alerts) || full || just_now {
+            return None;
+        }
+        told.push((n.server.clone(), n.channel.clone(), self.now));
+        Some((format!("{}: {}", label(&p.name, &p.server), n.title), n.body.clone()))
+    }
+
+    /// A clicked notification of another server: switch there (unless I am there by now), then open the message like a link from outside,
+    /// which waits for the sign-in and the channel list. A refused switch says why on the status line.
+    pub(crate) fn server_click(&mut self, ctx: &egui::Context) {
+        if self.busy || (self.logged_in && self.server.is_empty()) {
+            return; // a sign-in is on its way: the click waits for it
+        }
+        let Some((server, post)) = self.servers.clicked.lock().unwrap_or_else(PoisonError::into_inner).take() else { return };
+        self.show_window(ctx);
+        if self.current_server() != server {
+            self.switch_server(Act::Switch(server.clone()));
+        }
+        if self.current_server() == server {
+            let place = server.split_once("://").map_or(server.as_str(), |s| s.1);
+            self.ext_pending.push(&format!("mattermost://{place}/_/pl/{post}"), std::time::Instant::now()); // (the team part is not looked at)
+        }
+        ctx.request_repaint();
+    }
+
+    /// The address of the server on screen: the session's, else the one on the sign-in form.
+    fn current_server(&self) -> &str {
+        if self.server.is_empty() { &self.url } else { &self.server }
     }
 
     /// A session began on `server`; `saved` is the settings file as it was. A different current server is kept in the list when there
@@ -195,10 +253,17 @@ impl App {
         problem
     }
 
+    /// Whether the current sign-in can be used again later: "Stay signed in" is on (it never is without a store) and the token was saved.
+    pub(crate) fn keeps_session(&self) -> bool {
+        self.stay && self.servers.saved
+    }
+
     /// Why a switch would lose something, if it would.
     fn switch_blocker(&self) -> Option<&'static str> {
         let typed = || [self.draft.as_str(), self.thread.as_ref().map_or("", |t| t.draft.as_str())].into_iter().chain(self.drafts.values().map(String::as_str)).chain(self.thread_drafts.values().map(String::as_str)).any(|t| !t.trim().is_empty());
-        if self.quit_would_drop() {
+        if self.servers.removing.is_some() {
+            Some("A server is being removed: answer the keychain prompt first, or restart the app.") // also keeps its token from being used, or saved again, meanwhile
+        } else if self.quit_would_drop() {
             Some("Save or discard what you typed in the Admin console first.")
         } else if self.pickers > 0 || self.all_atts().next().is_some() {
             Some("Send or remove the attached files first.")
@@ -216,6 +281,15 @@ impl App {
             Some("Drafts are not kept on this computer: send or clear your unsent text first.")
         } else {
             None
+        }
+    }
+
+    /// The settings to write now. Signed out, the current server is only known from the file (`load` reads it).
+    fn config_now(&self, load: impl FnOnce() -> Config) -> Config {
+        if self.logged_in && !self.server.is_empty() {
+            self.config(&self.server)
+        } else {
+            Config { name: self.servers.name.clone(), others: self.servers.others.clone(), ..load() }
         }
     }
 
@@ -238,11 +312,7 @@ impl App {
             let me = self.my_id().to_string();
             self.cmd(Cmd::SaveRecent(me, recent::to_json(&self.recent)));
         }
-        let mut cfg = if self.logged_in && !self.server.is_empty() {
-            self.config(&self.server)
-        } else {
-            Config { name: self.servers.name.clone(), others: self.servers.others.clone(), ..Config::load() }
-        };
+        let mut cfg = self.config_now(Config::load);
         match act {
             Act::Switch(to) => {
                 if !cfg.switch_to(&to) {
@@ -256,7 +326,7 @@ impl App {
             return;
         }
         // a sign-in that is not kept could never be used again: end it on the server
-        let keep = self.stay && store::storage() != store::Storage::Off;
+        let keep = self.keeps_session();
         self.cmd(if keep { Cmd::Abandon } else { Cmd::Logout });
         self.clean_open_dir();
         self.close_youtube();
@@ -276,6 +346,9 @@ impl App {
         next.update.checking = false; // the answer of a running check goes nowhere now
         next.video_prefs = take(&mut self.video_prefs);
         (next.badge, next.badge_focused) = (take(&mut self.badge), self.badge_focused);
+        next.servers.clicked = self.servers.clicked.clone();
+        next.servers.unread = take(&mut self.servers.unread); // the badge keeps its count while the connections come back
+        next.servers.unread.retain(|s, _| next.servers.others.iter().any(|p| p.server == *s));
         next.tray = take(&mut self.tray); // the menu, the Dock and the quit hook hold its signals
         next.tray.back = None; // a channel of the old server
         next.servers.failed = take(&mut self.servers.failed);
@@ -293,21 +366,53 @@ impl App {
         self.ctx.request_repaint();
     }
 
-    /// Forget another server: its saved sign-in, its entry and drafts, and (in the background) its session. `get` and `clear` are
-    /// `store::token_get` and `store::token_clear`. If a saved sign-in cannot be deleted the entry stays, so removing can be tried again.
-    fn remove_server(&mut self, server: &str, get: impl Fn(&str) -> Result<Option<(String, bool)>, String>, clear: impl Fn(&str) -> Result<(), String>) {
-        let Some(saved) = self.servers.others.iter().find(|p| p.server == server).map(|p| p.stay_signed_in) else { return };
-        let session = get(server); // read before it is deleted; a failed read does not stop the delete
-        if let Err(e) = clear(server) && saved {
-            self.status = format!("{} was not removed: {e}", boot_host(server));
+    /// Forget another server. Its saved sign-in is read and deleted on a thread, because the system may ask for permission first;
+    /// `finish_remove` does the rest. `get` and `clear` are `store::token_get` and `store::token_clear`.
+    fn remove_server(&mut self, server: &str, get: impl FnOnce(&str) -> Result<Option<(String, bool)>, String> + Send + 'static, clear: impl FnOnce(&str) -> Result<(), String> + Send + 'static) {
+        if self.servers.removing.is_some() {
             return;
+        }
+        let (tx, rx) = mpsc::channel();
+        self.servers.removing = Some((server.to_string(), rx));
+        let (server, ctx, demo) = (server.to_string(), self.ctx.clone(), store::demo());
+        thread::spawn(move || {
+            if demo {
+                store::set_demo(); // (it is per thread: without it the keychain would be used)
+            }
+            let session = get(&server); // read before it is deleted; a failed read does not stop the delete
+            let _ = tx.send((session, clear(&server)));
+            ctx.request_repaint();
+        });
+    }
+
+    /// The store answered: drop the entry and drafts, and end the session (in the background). If a saved sign-in could not be deleted
+    /// the entry stays, so removing can be tried again. Returns the settings to write, if they changed.
+    fn finish_remove(&mut self, load: impl FnOnce() -> Config) -> Option<Config> {
+        let (server, rx) = self.servers.removing.as_ref()?;
+        let (session, cleared) = match rx.try_recv() {
+            Err(mpsc::TryRecvError::Empty) => return None,
+            r => r.unwrap_or_else(|_| (Ok(None), Err("the saved sign-in could not be deleted".into()))),
+        };
+        let server = &server.clone();
+        self.servers.removing = None;
+        if self.server == *server {
+            // signed in to it by hand meanwhile: the token read and deleted may be the new one, so it is not signed out and not counted as saved
+            self.servers.saved = false;
+            if !matches!(session, Ok(None | Some((_, true)))) {
+                note_failed(&self.servers.failed, &self.ctx, server, "the earlier session; you signed in again during the removal");
+            }
+            return None;
+        }
+        let saved = self.servers.others.iter().any(|p| p.server == *server && p.stay_signed_in);
+        if let Err(e) = cleared && saved {
+            self.status = format!("{} was not removed: {e}", boot_host(server));
+            return None;
         }
         if let Err(e) = &session && saved {
             note_failed(&self.servers.failed, &self.ctx, server, e);
         }
-        self.servers.others.retain(|p| p.server != server);
+        self.servers.others.retain(|p| p.server != *server);
         self.servers.unread.remove(server);
-        self.save_settings();
         // a personal access token belongs to the account and is never revoked
         if let Ok(Some((token, false))) = session {
             let (server, failed, ctx) = (server.to_string(), self.servers.failed.clone(), self.ctx.clone());
@@ -321,6 +426,7 @@ impl App {
         if self.demo.is_none() {
             self.servers.watch(&self.events);
         }
+        Some(self.config_now(load))
     }
 
     /// The button under the teams: the other servers, adding, renaming, removing.
@@ -363,12 +469,7 @@ impl App {
                 let _ = ui.selectable_label(true, name);
                 continue;
             };
-            let text = match self.servers.unread.get(server) {
-                Some((_, n @ 1..)) => format!("{name}  ({n} mentions)"),
-                Some((true, _)) => format!("{name}  (unread)"),
-                _ => name.clone(),
-            };
-            if ui.button(text).clicked() {
+            if ui.button(self.servers.row(name, server)).clicked() {
                 self.servers.act = Some(Act::Switch(server.clone()));
                 ui.close();
             }
@@ -384,7 +485,7 @@ impl App {
         }
         for (name, server) in all {
             if let Some(server) = server
-                && ui.button(format!("Remove {name}…")).clicked()
+                && ui.add_enabled(self.servers.removing.is_none(), egui::Button::new(if self.servers.removing.as_ref().is_some_and(|r| r.0 == server) { format!("Removing {name}…") } else { format!("Remove {name}…") })).clicked()
             {
                 self.servers.dlg = Some(Dlg::Remove(server));
                 ui.close();
@@ -452,6 +553,7 @@ impl App {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
     use super::*;
 
     fn draft(owner: &str, text: &str) -> store::Drafts {
@@ -553,6 +655,18 @@ mod tests {
         assert_eq!(app.servers.others[0].server, "https://b.test");
     }
 
+    /// Wait for the background thread of `remove_server`, then apply its answer.
+    fn finish(app: &mut App) {
+        for _ in 0..500 {
+            app.servers_tick();
+            if app.servers.removing.is_none() {
+                return;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        panic!("no answer");
+    }
+
     /// Run frames' worth of `servers_tick` until a background thread's failure is on the status line.
     fn wait_for_failure(app: &mut App) {
         for _ in 0..500 {
@@ -599,16 +713,17 @@ mod tests {
         let mut app = on_a();
         app.servers.others[0].stay_signed_in = true;
         app.remove_server("https://b.test", no_read, no_delete);
+        finish(&mut app);
         assert!(app.servers.others.len() == 1 && app.status == "b.test was not removed: no delete", "{}", app.status);
         // the read alone fails: removed, and told that the session may live on
         app.status.clear();
         app.remove_server("https://b.test", no_read, |_| Ok(()));
-        app.servers_tick();
+        finish(&mut app);
         assert!(app.servers.others.is_empty() && app.status.contains("(b.test: no read)"), "{}", app.status);
         // nothing was saved for it: nothing can block or be left behind
         let mut app = on_a();
         app.remove_server("https://b.test", no_read, no_delete);
-        app.servers_tick();
+        finish(&mut app);
         assert!(app.servers.others.is_empty() && app.status.is_empty(), "{}", app.status);
     }
 
@@ -617,9 +732,71 @@ mod tests {
         let mut app = on_a();
         app.servers.others[0].server = "http://127.0.0.1:1".into(); // nothing listens there
         app.remove_server("http://127.0.0.1:1", |_| Ok(Some(("token".into(), false))), |_| Ok(()));
+        finish(&mut app);
         assert!(app.servers.others.is_empty());
         wait_for_failure(&mut app);
         assert!(app.status.contains("did not confirm it (127.0.0.1:1: "), "{}", app.status);
+    }
+
+    #[test]
+    fn removing_does_not_wait_for_the_keychain_and_nothing_switches_meanwhile() {
+        let mut app = on_a();
+        app.servers.others[0].stay_signed_in = true;
+        let (answer, asked) = mpsc::channel::<()>();
+        app.remove_server("https://b.test", move |_| { let _ = asked.recv(); Ok(None) }, |_| if store::demo() { Ok(()) } else { Err("not in demo mode".into()) });
+        app.servers_tick();
+        assert!(app.servers.removing.is_some() && app.servers.others.len() == 1, "the system is still asking for permission");
+        app.switch_server(Act::Switch("https://b.test".into()));
+        assert!(app.server == "https://a.test" && app.status.contains("being removed"), "{}", app.status);
+        // a second removal waits too
+        app.remove_server("https://b.test", |_| panic!("asked twice"), |_| Ok(()));
+        app.status.clear();
+        answer.send(()).unwrap();
+        finish(&mut app);
+        assert!(app.servers.others.is_empty() && app.status.is_empty(), "{}", app.status);
+    }
+
+    #[test]
+    fn a_removal_that_ends_after_a_sign_out_keeps_the_current_server() {
+        let mut app = on_a();
+        let (tx, rx) = mpsc::channel();
+        app.servers.removing = Some(("https://b.test".into(), rx));
+        app.sign_out_keeping(true);
+        assert!(app.server.is_empty());
+        tx.send((Ok(None), Ok(()))).unwrap();
+        let cfg = app.finish_remove(two).unwrap();
+        assert_eq!(cfg, Config { others: vec![], ..two() }, "its last team and drafts too");
+    }
+
+    #[test]
+    fn a_removal_does_not_end_a_session_begun_meanwhile() {
+        // a server that counts the requests it gets
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let b = format!("http://{}", listener.local_addr().unwrap());
+        for cleared in [Ok(()), Err("denied".to_string())] {
+            let mut app = on_a();
+            // signed out of A and in to B by hand, which takes B out of the list
+            app.servers.others.clear();
+            (app.server, app.servers.saved) = (b.clone(), true);
+            let (tx, rx) = mpsc::channel();
+            app.servers.removing = Some((b.clone(), rx));
+            tx.send((Ok(Some(("the new token".into(), false))), cleared)).unwrap();
+            app.servers_tick();
+            assert!(!app.servers.saved && app.servers.removing.is_none());
+            assert!(app.status.contains("earlier session"), "{}", app.status);
+        }
+        thread::sleep(Duration::from_millis(200));
+        assert!(listener.accept().is_err(), "a sign-out was sent");
+    }
+
+    #[test]
+    fn a_removal_that_never_answers_keeps_the_server() {
+        let mut app = on_a();
+        app.servers.others[0].stay_signed_in = true;
+        app.servers.removing = Some(("https://b.test".into(), mpsc::channel().1)); // its thread is gone
+        app.servers_tick();
+        assert!(app.servers.others.len() == 1 && app.servers.removing.is_none() && app.status.contains("was not removed"));
     }
 
     #[test]
@@ -630,6 +807,32 @@ mod tests {
         }
         app.servers_tick();
         assert!(app.status.contains("one.test, two.test, three.test: x"), "{}", app.status);
+    }
+
+    #[test]
+    fn a_switch_ends_a_session_whose_token_could_not_be_saved() {
+        let refuse = |_: &str, _: &str, _: bool| Err("keychain locked".to_string());
+        // what the old worker is told; `restored`: the token came from the store
+        let told = |restored: bool, set: fn(&str, &str, bool) -> Result<(), String>| {
+            let mut app = on_a();
+            if restored {
+                app.boot = boot::Boot::new(true);
+                app.on_stored(Ok(Some(("token".into(), false))));
+                (app.busy, app.logged_in, app.boot) = (false, true, boot::Boot::new(false));
+            } else {
+                app.next_gen();
+            }
+            app.on_session("https://a.test".into(), "token".into(), set);
+            let (tx, rx) = mpsc::channel();
+            app.tx = tx;
+            app.switch_server(Act::Switch("https://b.test".into()));
+            assert_eq!(app.url, "https://b.test");
+            assert!(!app.servers.saved, "nothing is known of the next sign-in yet");
+            rx.try_iter().filter(|c| matches!(c, Cmd::Logout | Cmd::Abandon)).map(|c| matches!(c, Cmd::Logout)).collect::<Vec<_>>()
+        };
+        assert_eq!(told(false, refuse), [true], "it could never be used again: signed out");
+        assert_eq!(told(false, |_, _, _| Ok(())), [false], "kept");
+        assert_eq!(told(true, refuse), [false], "the token it was restored from is still saved");
     }
 
     #[test]
@@ -724,16 +927,125 @@ mod tests {
         assert_eq!(app.servers.total(), (false, 0));
         app.on_server_unread("https://b.test".into(), (true, 2));
         assert_eq!(app.servers.total(), (true, 2));
-        app.remove_server("https://b.test", store::token_get, store::token_clear);
+        app.remove_server("https://b.test", |_| Ok(None), |_| Ok(()));
+        finish(&mut app);
         assert!(app.servers.others.is_empty() && app.servers.total() == (false, 0) && app.logged_in);
     }
 
+    fn note(channel: &str, asked: bool) -> servers_live::Note {
+        servers_live::Note { server: "https://b.test".into(), channel: channel.into(), post: "p1".into(), title: "bob".into(), body: "hi".into(), asked }
+    }
+
     #[test]
-    fn unread_sums_every_entry_direct_messages_included() {
-        let v = serde_json::json!([{"team_id": "t1", "msg_count": 4, "mention_count": 1}, {"team_id": "", "msg_count": 2, "mention_count": 2}, {"team_id": "t2", "msg_count": -3}]);
-        assert_eq!(unread_total(&v), (true, 3));
-        assert_eq!(unread_total(&serde_json::json!([{"msg_count": 0, "mention_count": 0}])), (false, 0));
-        assert_eq!(unread_total(&serde_json::json!({"message": "no"})), (false, 0));
+    fn another_servers_message_is_announced_with_its_name_once_in_a_while() {
+        let mut app = on_a();
+        app.alerts = true;
+        app.settings.notify = settings::NotifyMode::Mentions;
+        assert_eq!(app.server_note(&note("c1", false)), None);
+        assert_eq!(app.server_note(&note("c1", true)), Some(("Bee: bob".into(), "hi".into())), "chatter before it does not use up its turn");
+        assert_eq!(app.server_note(&note("c1", true)), None, "one per channel every 3 s");
+        assert!(app.server_note(&note("c2", true)).is_some());
+        app.now += TOLD_GAP;
+        assert!(app.server_note(&note("c1", true)).is_some());
+        // a server that invents channels gets its five, then waits
+        let shown = (0..1000).filter(|i| app.server_note(&note(&format!("x{i}"), true)).is_some()).count();
+        assert_eq!(shown, TOLD_MAX - 3);
+        app.servers.others.push(Profile { server: "https://c.test".into(), ..Default::default() });
+        assert!(app.server_note(&servers_live::Note { server: "https://c.test".into(), ..note("c1", true) }).is_some(), "another server has its own five");
+        app.now += TOLD_SPAN;
+        assert!(app.server_note(&note("c1", true)).is_some());
+        assert_eq!(app.servers.told.len(), 1, "old ones are forgotten");
+        app.now += TOLD_SPAN;
+        app.alerts = false;
+        assert_eq!(app.server_note(&note("c3", true)), None);
+        app.alerts = true;
+        app.servers.others.clear();
+        assert_eq!(app.server_note(&note("c3", true)), None, "removed meanwhile");
+    }
+
+    #[test]
+    fn a_server_that_signed_me_out_loses_its_count_and_says_why() {
+        let mut app = on_a();
+        app.on_server_unread("https://b.test".into(), (true, 3));
+        app.on_server_ended("https://b.test".into(), servers_live::SIGNED_OUT);
+        app.on_server_ended("https://gone.test".into(), servers_live::SIGNED_OUT);
+        assert_eq!((app.servers.total(), app.servers.ended.len()), ((false, 0), 1));
+        assert_eq!(app.servers.row("Bee", "https://b.test"), "Bee  (signed out)");
+        app.on_server_unread("https://b.test".into(), (true, 0));
+        assert_eq!(app.servers.row("Bee", "https://b.test"), "Bee  (unread)");
+    }
+
+    #[test]
+    fn the_connections_hear_which_messages_the_app_wants() {
+        let mut app = on_a();
+        for (alerts, mode, level) in [(true, settings::NotifyMode::Mentions, 1), (false, settings::NotifyMode::All, 2), (true, settings::NotifyMode::All, 0)] {
+            (app.alerts, app.settings.notify) = (alerts, mode);
+            app.drain();
+            assert_eq!(app.servers.level.load(Ordering::Relaxed), level);
+        }
+    }
+
+    #[test]
+    fn a_clicked_notification_switches_and_then_opens_the_message() {
+        let click = |app: &mut App, server: &str| {
+            *app.servers.clicked.lock().unwrap() = Some((server.into(), "p1".into()));
+            let ctx = app.ctx.clone();
+            app.server_click(&ctx);
+        };
+        let waiting = |app: &mut App| app.ext_pending.take(true, std::time::Instant::now()).and_then(|u| permalink::parse("https://b.test", &u));
+        let mut app = on_a();
+        // refused: something would be lost
+        app.send.in_flight.insert(1, Default::default());
+        click(&mut app, "https://b.test");
+        assert!(app.server == "https://a.test" && app.status.contains("not sent") && waiting(&mut app).is_none());
+        app.send.in_flight.clear();
+        // a server that is not listed any more
+        click(&mut app, "https://gone.test");
+        assert!(app.server == "https://a.test" && waiting(&mut app).is_none());
+        // the slot outlives the switch
+        let slot = app.servers.clicked.clone();
+        click(&mut app, "https://b.test");
+        assert_eq!(app.url, "https://b.test");
+        assert_eq!(waiting(&mut app), Some(permalink::Link::Post("p1".into())));
+        *slot.lock().unwrap() = Some(("https://b.test".into(), "p2".into()));
+        // while signing in the click waits, then opens without another switch
+        let ctx = app.ctx.clone();
+        app.busy = true;
+        app.server_click(&ctx);
+        assert!(waiting(&mut app).is_none());
+        app.busy = false;
+        app.server_click(&ctx);
+        assert_eq!(waiting(&mut app), Some(permalink::Link::Post("p2".into())));
+        assert_eq!(app.servers.others.len(), 1);
+    }
+
+    #[test]
+    fn the_app_badge_counts_the_other_servers_signed_in_or_not() {
+        let mut app = on_a();
+        let ctx = app.ctx.clone();
+        app.unread.clear();
+        app.caps.crt = false;
+        app.unread.insert("c1".into(), (4, 2));
+        app.on_server_unread("https://b.test".into(), (true, 3));
+        app.update_badge(&ctx);
+        assert_eq!(app.badge, "5");
+        app.logged_in = false;
+        app.update_badge(&ctx);
+        assert_eq!(app.badge, "3");
+        app.on_server_unread("https://b.test".into(), (true, 0));
+        app.update_badge(&ctx);
+        assert_eq!(app.badge, "•");
+        app.on_server_unread("https://b.test".into(), (false, 0));
+        app.update_badge(&ctx);
+        assert_eq!(app.badge, "");
+    }
+
+    #[test]
+    fn only_servers_with_a_kept_sign_in_get_a_connection() {
+        let mut app = on_a(); // (b.test does not stay signed in)
+        app.servers.live.insert("https://gone.test".into(), Default::default());
+        app.servers.watch(&app.events);
+        assert!(app.servers.live.is_empty());
     }
 
     #[test]

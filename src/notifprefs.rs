@@ -76,7 +76,7 @@ impl App {
         if thread == Thread::None && self.caps.crt && self.threads.follow_label(&p.root_id) == Some(true) {
             thread = Thread::Joined;
         }
-        let (incoming, props) = (Incoming { message: &p.message, mine: p.user_id == me, direct, thread }, self.props_of(&p.channel_id));
+        let (incoming, props) = (Incoming { message: &p.message, mine: p.user_id == me, direct, thread, named: false }, self.props_of(&p.channel_id));
         notify::apply_mode(notify::decide(&incoming, &props, &self.notif.prefs), self.settings.notify, &incoming, &props)
     }
 
