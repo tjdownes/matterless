@@ -20,7 +20,7 @@ pub trait Checker {
     fn learn(&self, word: &str);
 }
 
-const MAX_TEXT: usize = 20_000; // shortcut: a longer draft is not checked; a post is at most 16 383 characters
+const MAX_TEXT: usize = 20_000; // characters. shortcut: a longer draft is not checked; a post holds at most 16 383
 const MAX_WORD: usize = 40;
 const MAX_CACHED: usize = 4_000;
 const PER_FRAME: usize = 100; // new words asked of the checker in one frame (about 7 ms on macOS); the rest follow on the next
@@ -102,7 +102,7 @@ impl State {
 /// Why spell check cannot work here (the setting is greyed with it).
 pub fn unavailable() -> Option<&'static str> {
     STATE.with_borrow_mut(|s| s.checker()).is_none().then_some(if cfg!(target_os = "linux") {
-        "no Hunspell dictionary for your language was found (for example the hunspell-en-us package)."
+        "no UTF-8 Hunspell dictionary for your language was found (for example the hunspell-en-us package)."
     } else {
         "this computer has no spell checker for your language."
     })
@@ -112,7 +112,7 @@ pub fn unavailable() -> Option<&'static str> {
 /// anything with a digit and slash commands are left out.
 pub fn words(text: &str) -> Vec<(Range<usize>, &str)> {
     let mut out = Vec::new();
-    if text.len() > MAX_TEXT || text.starts_with('/') {
+    if text.chars().nth(MAX_TEXT).is_some() || text.starts_with('/') {
         return out;
     }
     let code = code_spans(text);
@@ -127,9 +127,10 @@ pub fn words(text: &str) -> Vec<(Range<usize>, &str)> {
         }
         let apostrophe = |c: char| c == '\'' || c == '’';
         let mut n = at;
-        for part in piece.split_inclusive(|c: char| !(c.is_alphabetic() || apostrophe(c))) {
-            let lead = part.chars().take_while(|&c| apostrophe(c)).count();
-            let word = part.trim_matches(|c: char| !c.is_alphabetic());
+        for part in piece.split_inclusive(|c: char| !(in_word(c) || apostrophe(c))) {
+            let from = part.trim_start_matches(|c: char| !c.is_alphabetic());
+            let lead = part.chars().count() - from.chars().count();
+            let word = from.trim_end_matches(|c: char| !in_word(c));
             let len = word.chars().count();
             if (2..=MAX_WORD).contains(&len) {
                 out.push((n + lead..n + lead + len, word));
@@ -140,11 +141,22 @@ pub fn words(text: &str) -> Vec<(Range<usize>, &str)> {
     out
 }
 
+/// A letter, or what belongs inside a word without being one: combining marks (a decomposed "ï" is two characters), the soft hyphen
+/// and the zero-width joiners. (Ranges of the common scripts, not a table.)
+fn in_word(c: char) -> bool {
+    c.is_alphabetic() || matches!(c, '\u{ad}' | '\u{200c}' | '\u{200d}' | '\u{300}'..='\u{36f}' | '\u{483}'..='\u{489}' | '\u{591}'..='\u{5c7}' | '\u{610}'..='\u{61a}' | '\u{64b}'..='\u{65f}' | '\u{6d6}'..='\u{6ed}' | '\u{900}'..='\u{963}' | '\u{971}'..='\u{dff}' | '\u{e31}' | '\u{e34}'..='\u{e3a}' | '\u{e47}'..='\u{e4e}' | '\u{1ab0}'..='\u{1aff}' | '\u{1dc0}'..='\u{1dff}' | '\u{20d0}'..='\u{20ff}' | '\u{3099}'..='\u{309a}' | '\u{fe20}'..='\u{fe2f}')
+}
+
+/// A word as the checker, the ignore list and the dictionary know it.
+fn plain(word: &str) -> String {
+    word.replace('’', "'").replace('\u{ad}', "")
+}
+
 /// Is this run of non-blank text something that is not prose?
 fn skipped(piece: &str) -> bool {
     let p = piece.trim_matches(|c: char| c.is_whitespace() || "\"'()[]<>{}*_.,;:!?".contains(c));
     let emoji = piece.matches(':').count() >= 2;
-    let dotted = p.split('.').collect::<Vec<_>>().windows(2).any(|w| w[0].ends_with(char::is_alphanumeric) && w[1].starts_with(char::is_alphanumeric));
+    let dotted = p.split('.').collect::<Vec<_>>().windows(2).any(|w| w[0].ends_with(|c: char| c.is_alphanumeric() || in_word(c)) && w[1].starts_with(char::is_alphanumeric));
     emoji || dotted || p.contains("://") || p.contains(['@', '_', '/', '\\']) || p.contains(|c: char| c.is_numeric()) || p.starts_with('#') || (p.starts_with('~') && !p.starts_with("~~"))
 }
 
@@ -199,7 +211,7 @@ pub fn mark(ui: &mut egui::Ui, out: &TextEditOutput, text: &mut String) {
         let at = click.or(cursor.filter(|_| key));
         let found = at.and_then(|at| misses.iter().find(|m| m.range.start <= at && at <= m.range.end));
         if r.secondary_clicked() || key {
-            s.target = found.map(|m| Target { id, range: m.range.clone(), word: m.word.clone(), suggestions: checker.suggest(&m.word) });
+            s.target = found.map(|m| Target { id, range: m.range.clone(), word: m.word.clone(), suggestions: checker.suggest(&plain(&m.word)) });
         }
         s.target.clone().filter(|t| t.id == id)
     });
@@ -232,10 +244,10 @@ pub fn mark(ui: &mut egui::Ui, out: &TextEditOutput, text: &mut String) {
     }
     if learn || ignore {
         if learn && !crate::store::demo() {
-            checker.learn(&t.word);
+            checker.learn(&plain(&t.word));
         }
         STATE.with_borrow_mut(|s| {
-            s.ignored.insert(t.word.clone()); // also after learning: at once, whatever the checker does with it
+            s.ignored.insert(plain(&t.word)); // also after learning: at once, whatever the checker does with it
             s.forget_marks();
         });
         ui.ctx().request_repaint();
@@ -250,7 +262,7 @@ fn refresh(s: &mut State, ctx: &egui::Context, checker: &dyn Checker, id: egui::
     }
     let (mut misses, mut pending, mut budget) = (Vec::new(), false, PER_FRAME);
     for (range, word) in words(&job.text) {
-        match s.correct(checker, &word.replace('’', "'"), &mut budget) {
+        match s.correct(checker, &plain(word), &mut budget) {
             None => {
                 pending = true;
                 break;
@@ -391,7 +403,18 @@ mod hunspell {
             let lang = language(|k| std::env::var(k).ok());
             let dirs = ["/usr/share/hunspell", "/usr/share/myspell", "/usr/share/myspell/dicts"];
             let own = dirs::config_dir().map(|d| d.join("matterless").join("dictionary.txt"));
-            [lang.as_str(), "en_US"].iter().find_map(|l| dirs.iter().find_map(|d| Self::load(&Path::new(d).join(l), l, own.clone())))
+            Self::find(&dirs.map(Path::new), &lang, own)
+        }
+
+        /// US English only when the language has no dictionary at all: one that cannot be read must not turn into "every word is wrong".
+        pub fn find(dirs: &[&Path], lang: &str, own: Option<PathBuf>) -> Option<Self> {
+            for l in [lang, "en_US"] {
+                let there: Vec<PathBuf> = dirs.iter().map(|d| d.join(l)).filter(|s| s.with_extension("dic").exists()).collect();
+                if !there.is_empty() {
+                    return there.iter().find_map(|s| Self::load(s, l, own.clone()));
+                }
+            }
+            None
         }
 
         pub fn load(stem: &Path, lang: &str, own: Option<PathBuf>) -> Option<Self> {
@@ -456,6 +479,64 @@ mod tests {
         assert_eq!(found("open ```\nlet x"), ["open"]);
         assert!(found("/invite bobb").is_empty());
         assert!(found(&"word ".repeat(MAX_TEXT)).is_empty());
+    }
+
+    #[test]
+    fn marks_and_joiners_stay_inside_their_word() {
+        let nfd = "nai\u{308}ve cafe\u{301}. co\u{ad}operate \u{915}\u{94d}\u{200d}\u{937} \u{301}abc";
+        assert_eq!(found(nfd), ["nai\u{308}ve", "cafe\u{301}", "co\u{ad}operate", "\u{915}\u{94d}\u{200d}\u{937}", "abc"]);
+        for (r, w) in words(nfd) {
+            assert_eq!(nfd.chars().skip(r.start).take(r.len()).collect::<String>(), w);
+        }
+        assert_eq!(plain("don’t co\u{ad}operate"), "don't cooperate");
+    }
+
+    #[test]
+    fn the_length_limit_is_in_characters() {
+        assert_eq!(words(&"да ".repeat(5_000)).len(), 5_000); // 25 000 bytes, 15 000 characters
+    }
+
+    #[test]
+    fn ignore_and_add_work_for_a_curly_apostrophe() {
+        let fake = Rc::new(Fake(Cell::new(0)));
+        let mut s = State::default();
+        s.ignored.insert(plain("dont’t"));
+        assert_eq!(s.correct(&*fake, &plain("dont’t"), &mut 1), Some(true));
+        assert_eq!(fake.0.get(), 0);
+    }
+
+    #[test]
+    fn esc_closes_the_suggestions_and_leaves_the_post_editor_open() {
+        STATE.with_borrow_mut(|s| *s = State { checker: Some(Some(Rc::new(Fake(Cell::new(0))))), ..Default::default() });
+        let ctx = egui::Context::default();
+        let mut app = crate::App::new(ctx.clone(), Default::default(), Some(crate::demo::Run::for_scene("main")));
+        let frame = |app: &mut crate::App, events: Vec<egui::Event>| {
+            let input = egui::RawInput { events, screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 800.0))), ..Default::default() };
+            ctx.run_ui(input, |ui| app.main_ui(ui)).textures_delta.clear();
+        };
+        for _ in 0..8 {
+            frame(&mut app, vec![]);
+        }
+        set_enabled(true);
+        let me = app.my_id();
+        let id = app.posts.iter().rev().find(|p| p.user_id == me && !p.is_system()).map(|p| p.id.clone()).expect("a post of mine");
+        app.begin_edit(id, "wrold".into());
+        for _ in 0..4 {
+            frame(&mut app, vec![]);
+        }
+        let (box_id, mid) = STATE.with_borrow(|s| s.boxes.iter().find(|(_, m)| m.job.text == "wrold").map(|(id, m)| (*id, m.misses[0].line[0].lerp(m.misses[0].line[1], 0.5))).expect("the editor is marked"));
+        let at = ctx.read_response(box_id).expect("drawn").rect.min + egui::vec2(4.0 + mid.x, 2.0 + mid.y - 6.0);
+        let button = |button, pressed| egui::Event::PointerButton { pos: at, button, pressed, modifiers: Default::default() };
+        frame(&mut app, vec![egui::Event::PointerMoved(at), button(egui::PointerButton::Secondary, true)]);
+        frame(&mut app, vec![button(egui::PointerButton::Secondary, false)]);
+        frame(&mut app, vec![]);
+        assert!(egui::Popup::is_id_open(&ctx, box_id.with("spell")), "the menu is open");
+        frame(&mut app, vec![egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }]);
+        frame(&mut app, vec![]);
+        assert!(!egui::Popup::is_id_open(&ctx, box_id.with("spell")), "Esc closed the menu");
+        assert!(app.editing.borrow().is_some(), "and the edit goes on");
+        set_enabled(false);
+        STATE.with_borrow_mut(|s| *s = State::default());
     }
 
     #[test]
@@ -582,7 +663,11 @@ mod tests {
         h.learn("matterless");
         assert!(h.correct("matterless"));
         assert!(hunspell::Hunspell::load(&stem, "en_US", Some(own)).unwrap().correct("matterless"));
-        assert!(hunspell::Hunspell::load(&dir.join("fr_FR"), "fr_FR", None).is_none());
+        let find = |lang| hunspell::Hunspell::find(&[dir.as_path()], lang, None);
+        assert!(find("de_DE").is_some(), "no German dictionary: English");
+        std::fs::write(dir.join("fr_FR.aff"), "SET ISO8859-1\n").unwrap();
+        std::fs::write(dir.join("fr_FR.dic"), b"1\n\xe9t\xe9\n").unwrap();
+        assert!(find("fr_FR").is_none(), "an unreadable French dictionary is not replaced by English");
         std::fs::remove_dir_all(&dir).unwrap();
         let lang = |v: &'static str| hunspell::language(move |k| (k == "LANG").then(|| v.to_string()));
         assert_eq!([lang("de_DE.UTF-8"), lang("C"), lang("../../x_y")], ["de_DE", "en_US", "en_US"]);
