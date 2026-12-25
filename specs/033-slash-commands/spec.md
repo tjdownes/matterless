@@ -15,7 +15,7 @@ Typing `/shrug hi` or `/away` and pressing Enter runs the command on the server 
 3. If the server refuses, its reason is shown and the text goes back where it was typed (the `SendFailed` path). A message with attached files and a command is not sent.
 4. `goto_location`: a relative path is this server's; a page the app knows (`channels/{name}`, `pl/{id}`) opens in the app (waiting for the reloaded channel list if the channel is new), another path of this server or an `https` address opens in the browser through the safe-link check; `//host`, other schemes, logins in the address are refused with a status message.
 5. After `/away`, `/online`, `/dnd`, `/offline` the presence is asked again at once; after `/join`, `/leave`, `/msg`, `/groupmsg`, `/open`, `/header`, `/purpose`, `/invite`, `/kick`, `/remove`, `/rename`, `/mute` the channel list is reloaded; the reload is what drops a left channel.
-6. A live `open_dialog` event shows the form (since beads mtl-38ky and mtl-511m, `src/interact.rs`).
+6. A live `open_dialog` event shows the form (since beads mtl-38ky, mtl-511m and mtl-hqwa, `src/interact.rs` and `src/forms.rs`).
 
 ### User Story 2 - Complete commands and channels (Priority: P2)
 

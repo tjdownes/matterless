@@ -112,6 +112,8 @@ impl App {
                 Evt::Dialog(r) if self.logged_in => self.interact.arrived(*r),
                 Evt::ActionDone(click, result) if self.logged_in => self.on_action_done(*click, result),
                 Evt::DialogAnswer(seq, result) => self.on_dialog_answer(seq, result),
+                Evt::DialogLookup(seq, result) => self.on_dialog_lookup(seq, result),
+                Evt::DialogExecuted(seq, result) => self.on_dialog_executed(seq, result),
                 Evt::Posts(ch, p) if self.current.as_deref() == Some(&ch) => self.on_posts(p),
                 // Only the answer to the request we are waiting for: a late page from before a channel switch would leave a hole.
                 Evt::Older(ch, before, p) if self.loading_older.as_deref() == Some(before.as_str()) && self.current.as_deref() == Some(&ch) => self.on_older(p),

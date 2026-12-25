@@ -80,6 +80,8 @@ mod preview;
 mod posts;
 mod proto;
 mod format;
+mod forms;
+mod forms_ui;
 mod icons;
 mod jumbo;
 mod kit;
@@ -2580,12 +2582,19 @@ impl App {
                 }
                 continue;
             }
+            if let Dest::Form { form, field, .. } = &d.dest {
+                if d.epoch == self.attach_gen {
+                    let room = attach::MAX_PENDING_ALL.saturating_sub(self.all_atts().map(|a| a.size).sum());
+                    self.interact.add_files(*form, field, &paths, room);
+                }
+                continue;
+            }
             // Where it belongs now: the composer it was started for, whichever is open at this moment. An answer of an older sign-in is dropped.
             let open_thread = matches!(&d.dest, Dest::Thread(r, _) if self.thread.as_ref().is_some_and(|t| t.root == *r));
             let mut room = attach::MAX_PENDING_ALL.saturating_sub(self.all_atts().map(|a| a.size).sum());
             let (list, channel) = match &d.dest {
                 _ if d.epoch != self.attach_gen => (None, String::new()),
-                Dest::Avatar | Dest::Emoji | Dest::Bookmark(_) => (None, String::new()), // handled above
+                Dest::Avatar | Dest::Emoji | Dest::Bookmark(_) | Dest::Form { .. } => (None, String::new()), // handled above
                 Dest::Channel(c) if self.current.as_ref() == Some(c) => (Some(&mut self.attachments), c.clone()),
                 Dest::Channel(c) => (Some(self.attach_stash.entry(c.clone()).or_default()), c.clone()),
                 Dest::Thread(_, ch) if open_thread => (self.thread.as_mut().map(|t| &mut t.attachments), ch.clone()),
@@ -2619,11 +2628,11 @@ impl App {
 
     /// Every attached file, wherever its box is (open, or kept with another channel's or thread's draft).
     fn all_atts(&self) -> impl Iterator<Item = &Att> {
-        self.attachments.iter().chain(self.attach_stash.values().flatten()).chain(self.thread_attach.values().flatten()).chain(self.thread.iter().flat_map(|t| t.attachments.iter()))
+        self.attachments.iter().chain(self.attach_stash.values().flatten()).chain(self.thread_attach.values().flatten()).chain(self.thread.iter().flat_map(|t| t.attachments.iter())).chain(self.interact.files())
     }
 
     fn all_atts_mut(&mut self) -> impl Iterator<Item = &mut Att> {
-        self.attachments.iter_mut().chain(self.attach_stash.values_mut().flatten()).chain(self.thread_attach.values_mut().flatten()).chain(self.thread.iter_mut().flat_map(|t| t.attachments.iter_mut()))
+        self.attachments.iter_mut().chain(self.attach_stash.values_mut().flatten()).chain(self.thread_attach.values_mut().flatten()).chain(self.thread.iter_mut().flat_map(|t| t.attachments.iter_mut())).chain(self.interact.files_mut())
     }
 
     fn find_att(&mut self, uid: u64) -> Option<&mut Att> {

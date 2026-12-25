@@ -1191,6 +1191,12 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
         Cmd::DialogSubmit { seq, body } => {
             bg(c, out, fail!(; |e| Evt::DialogAnswer(seq, Err(e))), move |c, out| out.send(Evt::DialogAnswer(seq, c.submit_dialog(body).map_err(|e| e.to_string()))));
         }
+        Cmd::DialogLookup { seq, what } => {
+            bg(c, out, fail!(; |e| Evt::DialogLookup(seq, Err(e))), move |c, out| out.send(Evt::DialogLookup(seq, c.dialog_lookup(what).map_err(|e| e.to_string()))));
+        }
+        Cmd::DialogExecute { seq, body } => {
+            bg(c, out, fail!(; |e| Evt::DialogExecuted(seq, Err(e))), move |c, out| out.send(Evt::DialogExecuted(seq, c.execute_dialog(body).map_err(|e| e.to_string()))));
+        }
         Cmd::Deleted { channel, since, drops } => out.send(Evt::Deleted(drops, c.deleted_since(&channel, since)?)),
         Cmd::Posts(ch) => out.send(Evt::Posts(ch.clone(), c.posts(&ch)?)),
         Cmd::Send { channel, root, msg, files, opts, pending_id, send_id } => match c.send(&channel, &root, &msg, &attach::ids(&files), &opts, &pending_id) {
