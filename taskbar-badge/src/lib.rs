@@ -3,7 +3,8 @@
 
 //! The unread badge on the Windows taskbar button: a small red circle with the count, set with `ITaskbarList3::SetOverlayIcon`.
 //! The icon is drawn here into a bitmap (no image assets). Everything but `set_overlay` is plain safe Rust with tests that run anywhere;
-//! `set_overlay` is a no-op off Windows. This, `url-handler`, `spell-win` and `latex-helper` are the only crates with `unsafe` code.
+//! `set_overlay` is a no-op off Windows. Its `unsafe` code is there
+//! (the other crates with some: `url-handler`, `spell-win` and the helper programs `latex-helper`, `pdf-helper` and `video-helper`).
 
 /// Side of the overlay icon in pixels (Windows scales it to the small-icon size; 32 keeps it sharp at 200 percent).
 const SIZE: usize = 32;

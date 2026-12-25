@@ -56,13 +56,11 @@ if security find-identity -v -p codesigning | grep -qF "\"$IDENTITY\""; then
   # Library validation: the hardened helper only loads libraries from the same team. Exit 2 means it reached main(); a dyld refusal aborts (134).
   rc=0; "$APP/Contents/MacOS/video-helper" >/dev/null 2>&1 || rc=$?
   [ "$rc" = 2 ] || { echo "the signed video-helper does not start (exit $rc): a library was refused" >&2; exit 1; }
-  # Without input it sets its limits, says it is ready (4 zero bytes) and ends.
-  [ "$("$APP/Contents/MacOS/matterless-latex" </dev/null | wc -c | tr -d ' ')" = 4 ] || { echo "the signed matterless-latex does not start" >&2; exit 1; }
-  rc=0; "$APP/Contents/MacOS/matterless-pdf" >/dev/null 2>&1 || rc=$?
-  [ "$rc" = 2 ] || { echo "the signed matterless-pdf does not start (exit $rc)" >&2; exit 1; }
 else
   skip "no code signing identity \"$IDENTITY\" in the keychain: the app stays ad hoc signed (set SIGN_IDENTITY)"
 fi
+# As the app starts them, in the sandbox (also when only signed ad hoc).
+tools/check-helpers.sh "$APP/Contents/MacOS"
 
 mkdir "$TMP/dmg" "$TMP/dmg/Licenses"
 # The licences and the written source offer sit next to the app in the dmg (GPL-3.0 section 6); the release page gets SOURCE-OFFER.md too.
