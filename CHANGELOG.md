@@ -4,6 +4,7 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+- **Browse channels lists all archived channels, up to 5000**, not the first 200 (bead mtl-yab0.20).
 - **Fixed: with the server's image proxy on, the link of an image in a message opened the proxy's address** (bead mtl-th3w), which needs a browser sign-in and hides the real one. It now shows and opens the original address.
 - **The Files window says so when the server lists only the newest 100 files** (bead mtl-bfhp), as Mattermost does without a search engine.
 - **Fixed: a message deleted while you were offline could stay in a channel that had been empty when you opened it** (bead mtl-hhtn).

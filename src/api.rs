@@ -1677,9 +1677,18 @@ impl Client {
         self.channel_of(self.call("PUT", &format!("/channels/{}/privacy", safe_id(id)?), Some(body))?)
     }
 
-    /// Archived channels of a team that the server shows this user (the first 200).
+    /// Archived channels of a team that the server shows this user, at most `BROWSE_MAX`.
     pub fn archived_channels(&self, team: &str) -> R<Vec<Channel>> {
-        Ok(serde_json::from_value(self.call("GET", &format!("/teams/{}/channels/deleted?page=0&per_page=200", safe_id(team)?), None)?)?)
+        let (team, mut all) = (safe_id(team)?, Vec::new());
+        for page in 0..BROWSE_MAX / BROWSE_PAGE {
+            let rows: Vec<Channel> = self.get(&format!("/teams/{team}/channels/deleted?page={page}&per_page={BROWSE_PAGE}"))?;
+            let full = rows.len() >= BROWSE_PAGE;
+            all.extend(rows);
+            if !full {
+                break;
+            }
+        }
+        Ok(all)
     }
 
     pub fn restore_channel(&self, id: &str) -> R<Channel> {

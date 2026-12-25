@@ -281,7 +281,6 @@ pub fn rename_body(old_display: &str, old_name: &str, display: &str, name: &str)
     Ok((!m.is_empty()).then_some(serde_json::Value::Object(m)))
 }
 
-/// shortcut: the server's first 200 archived channels only (`Client::archived_channels`); page them like the public list if a team has more.
 /// The server's archived channels as rows: public and private ones, safe ids, each once, sorted by name, at most `BROWSE_MAX`.
 fn archived_rows(list: Vec<Channel>) -> Vec<ChanRow> {
     let mut seen = HashSet::new();
