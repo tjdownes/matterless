@@ -350,7 +350,7 @@ fn read(c: &Client) -> Result<(Value, Value), String> {
         return Err("The server's configuration could not be read.".into());
     }
     // the locks are part of the answer: without them a locked setting would look editable
-    let env = c.get_value("/config/environment").map_err(|e| e.to_string())?;
+    let env = c.get_json("/config/environment").map_err(|e| e.to_string())?;
     if !locks_readable(&env) {
         return Err("Which settings are locked by environment variables could not be read.".into());
     }
