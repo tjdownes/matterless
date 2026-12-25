@@ -246,6 +246,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)] // (the player runs nowhere else)
     fn a_large_file_is_played_from_the_disk_and_never_grows_past_its_size() {
         let n = video::MAX_PREVIEW_BYTES as usize + 1;
         let get = |claimed: usize| {

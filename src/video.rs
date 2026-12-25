@@ -76,30 +76,21 @@ fn quotable(path: &str) -> bool {
     !path.contains(['"', '\\', '\n'])
 }
 
-/// The folders FFmpeg's libraries are read from: Homebrew's (a development build) or the app bundle's `Contents/Frameworks` (a release:
-/// `tools/bundle-macos.sh` copies them there).
-fn ffmpeg_dirs(helper: &str) -> String {
-    // no grandparent folder: no Frameworks rule at all (an empty subpath would be a rule for nothing sensible)
-    let frameworks = std::path::Path::new(helper).parent().and_then(|d| d.parent()).map(|c| format!("(subpath \"{}\")", c.join("Frameworks").display())).unwrap_or_default();
-    format!(
-        "(subpath \"/opt/homebrew/lib\") (subpath \"/opt/homebrew/opt\") (subpath \"/opt/homebrew/Cellar\") {frameworks} \
-         (literal \"/opt\") (literal \"/opt/homebrew\")"
-    )
+/// The rule for reading FFmpeg's libraries: the app bundle's own (a release: `tools/bundle-macos.sh` copies them to `Contents/Frameworks`),
+/// or else Homebrew's (a development build).
+fn ffmpeg_rule(helper: &Path) -> String {
+    match helper.parent().and_then(Path::parent).map(|c| c.join("Frameworks")).filter(|d| d.is_dir()) {
+        Some(d) => format!("(allow file-read* (subpath \"{}\"))", d.display()),
+        None => include_str!("ffmpeg.sb").into(),
+    }
 }
 
-/// `src/helper.sb`, and `dirs` (sandbox filters) read-only.
-fn profile(dirs: &str) -> String {
-    // (without a filter that rule would allow every file)
-    let more = if dirs.is_empty() { String::new() } else { format!("(allow file-read* {dirs})") };
-    format!("{}{more}", include_str!("helper.sb"))
-}
-
-/// `helper` with a clean environment, on macOS under the sandbox, which may also read `dirs`. (Elsewhere a helper is only started when it
+/// `helper` with a clean environment, on macOS under the sandbox: `src/helper.sb` and `more` rules. (Elsewhere a helper is only started when it
 /// shuts itself in, or needs no sandbox: `beside`.) Files that the app has open can still pass: the helpers close them (`inherited.rs`).
-pub(crate) fn sandboxed(helper: &Path, dirs: &str) -> Process {
+pub(crate) fn sandboxed(helper: &Path, more: &str) -> Process {
     let mut cmd = Process::new(if cfg!(target_os = "macos") { Path::new("/usr/bin/sandbox-exec") } else { helper });
     if cfg!(target_os = "macos") {
-        cmd.arg("-D").arg(format!("HELPER={}", helper.display())).arg("-p").arg(profile(dirs)).arg(helper);
+        cmd.arg("-D").arg(format!("HELPER={}", helper.display())).arg("-p").arg(format!("{}{more}", include_str!("helper.sb"))).arg(helper);
     }
     cmd.env_clear();
     cmd
@@ -139,7 +130,7 @@ fn read_replies<R: Read>(r: &mut R, side: u32, key: &str) -> Result<(Rgba, i64),
 /// The video helper in `mode`, under the sandbox.
 fn video_helper(mode: &[&str]) -> Result<Process, String> {
     let helper = helper_path().ok_or("video previews are not available")?;
-    let mut cmd = sandboxed(&helper, &ffmpeg_dirs(&helper.to_string_lossy()));
+    let mut cmd = sandboxed(&helper, &ffmpeg_rule(&helper));
     cmd.args(mode);
     Ok(cmd)
 }
@@ -602,6 +593,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)] // (the player runs nowhere else)
     fn a_media_file_can_only_be_read_and_has_no_name() {
         let left = || std::fs::read_dir(std::env::temp_dir()).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().starts_with("matterless-play-")).count();
         let Ok(Media::File(mut f)) = spool(|w| w.write_all(b"some media").map_err(|e| e.to_string())) else { panic!("no file") };
@@ -640,16 +632,24 @@ mod tests {
         assert!(env.status.success() && env.stdout.is_empty(), "{}", String::from_utf8_lossy(&env.stdout)); // (the tests themselves have HOME, PATH, ...)
         let cat = run("/bin/cat", &["/etc/hosts"]);
         assert!(!cat.status.success() && cat.stdout.is_empty() && std::fs::read("/etc/hosts").is_ok());
-        assert!(run("/bin/cat", &["/dev/null"]).status.success()); // it did run
+        assert!(run("/bin/cat", &["/System/Library/CoreServices/SystemVersion.plist"]).status.success()); // it did run
     }
 
     #[test]
     #[cfg(unix)] // the profile is only used on macOS and the test paths are Unix-style
     fn profile_has_no_write_or_network() {
-        let helper = "/A.app/Contents/MacOS/video-helper";
-        let p = profile(&ffmpeg_dirs(helper));
-        assert!(p.contains("(subpath \"/A.app/Contents/Frameworks\")") && profile("") == include_str!("helper.sb") && !profile("").contains("homebrew"));
-        assert!(p.contains("\n(version 1)\n(deny default)\n") && !p.contains("network") && !p.contains("file-write") && !p.contains("process-fork"));
+        let app = std::env::temp_dir().join(format!("matterless-profile-{}", std::process::id()));
+        let helper = app.join("MacOS/video-helper");
+        let homebrew = ffmpeg_rule(&helper);
+        std::fs::create_dir_all(app.join("Frameworks")).unwrap();
+        let bundle = ffmpeg_rule(&helper);
+        std::fs::remove_dir_all(&app).unwrap();
+        assert!(homebrew.contains("/opt/homebrew") && bundle == format!("(allow file-read* (subpath \"{}/Frameworks\"))", app.display()));
+        let base = include_str!("helper.sb");
+        assert!(base.contains("\n(version 1)\n(deny default)\n"));
+        // reading is all that is allowed, but for starting the helper itself and asking about the hardware
+        let allowed: Vec<_> = [base, &homebrew, &bundle].iter().flat_map(|p| p.split("(allow ").skip(1)).map(|r| r.split([' ', '\n']).next().unwrap()).collect();
+        assert_eq!(allowed, ["process-exec", "file-read*", "sysctl-read", "file-read*", "file-read*"]);
     }
 
     /// Needs `cargo build -p video-helper` (and FFmpeg) first; run with --ignored.

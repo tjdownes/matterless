@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Copyright (C) 2026 TJ Downes
 #
-# Has the packaged matterless-latex and matterless-pdf in <folder> draw one formula and one page, over their pipes and in their sandbox as
+# Has the packaged matterless-latex and matterless-pdf in <folder> draw one formula and one page, and video-helper, if it is there, open a
+# sound file, over their pipes and in their sandbox as
 # the app does it: a system call that only drawing needs would otherwise first be missed on a user's computer. macOS and Linux.
 # usage: tools/check-helpers.sh <folder of the two programs>
 set -eu
@@ -11,8 +12,9 @@ root=$(cd -P "$(dirname "$0")/.." && pwd)
 
 helper() { # helper <name> <arguments>, into a pipe (it may write no file)
   p=$dir/$1; shift
-  if [ "$(uname)" = Darwin ]; then /usr/bin/sandbox-exec -D "HELPER=$p" -f "$root/src/helper.sb" "$p" "$@"; else "$p" "$@"; fi
+  if [ "$(uname)" = Darwin ]; then /usr/bin/sandbox-exec -D "HELPER=$p" -p "$(cat "$root/src/helper.sb")$more" "$p" "$@"; else "$p" "$@"; fi
 }
+more=
 fail() { echo "check-helpers.sh: $1" >&2; exit 1; }
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/matterless-check.XXXXXX")
 trap 'rm -rf "$tmp"' EXIT
@@ -50,3 +52,11 @@ size=$(($(wc -c < "$tmp/pdf")))
 { printf "$(printf '\\%03o\\%03o\\000\\000\\000\\000\\000\\000' $((size % 256)) $((size / 256)))"; cat "$tmp/pdf"; } | helper matterless-pdf 0 100 | cat > "$tmp/page"
 grep -aq 'pages=1' "$tmp/page" && [ "$(wc -c < "$tmp/page")" -gt 40000 ] || fail "matterless-pdf drew no page: $(head -c 200 "$tmp/page" | tr -cd ' -~')"
 echo "matterless-latex and matterless-pdf in $dir draw in their sandbox"
+
+# video-helper/src/main.rs: the length, a WAV file of 4 silent samples at 8 kHz, and the end of the input. As `ffmpeg_rule` in src/video.rs.
+[ -f "$dir/video-helper" ] || exit 0
+if [ -d "$dir/../Frameworks" ]; then more="(allow file-read* (subpath \"$(cd -P "$dir/../Frameworks" && pwd)\"))"; else more=$(cat "$root/src/ffmpeg.sb"); fi
+printf '\064\0\0\0\0\0\0\0RIFF\054\0\0\0WAVEfmt \020\0\0\0\001\0\001\0\100\037\0\0\200\076\0\0\002\0\020\0data\010\0\0\0\0\0\0\0\0\0\0\0' \
+  | helper video-helper play | cat > "$tmp/sound"
+grep -aq 'has_audio=1' "$tmp/sound" || fail "video-helper opened no sound file: $(head -c 200 "$tmp/sound" | tr -cd ' -~')"
+echo "video-helper in $dir works in its sandbox"

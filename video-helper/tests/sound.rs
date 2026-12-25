@@ -6,6 +6,7 @@
 #[allow(dead_code)]
 #[path = "../../src/video_proto.rs"]
 mod proto;
+mod app;
 
 use proto::*;
 use std::io::Write;
@@ -35,7 +36,7 @@ fn wav_at(rate: u32, codec: u16) -> Vec<u8> {
 
 /// What the helper says to "play from the start at 48 kHz", up to the end of the media, an error or its exit.
 fn play(file: &[u8], then: &[Command]) -> Vec<(u8, Vec<u8>)> {
-    let mut child = Process::new(env!("CARGO_BIN_EXE_video-helper")).arg("play").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    let mut child = app::helper("play").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
     let (mut to, mut from) = (child.stdin.take().unwrap(), child.stdout.take().unwrap());
     let _ = to.write_all(&(file.len() as u64).to_le_bytes()).and_then(|()| to.write_all(file));
     for c in [Command::Play { max_w: 960, max_h: 540, start_ms: 0, audio_rate: 48000 }].iter().chain(then) {
@@ -119,7 +120,7 @@ fn a_cover_picture_is_ignored() {
 #[test]
 fn a_poster_opens_only_video_formats() {
     for file in [wav(1), mp3_with_cover(), b"fLaC\0\0\0\x22".iter().copied().chain([0; 200]).collect(), b"OggS\0\x02".iter().copied().chain([0; 200]).collect()] {
-        let mut child = Process::new(env!("CARGO_BIN_EXE_video-helper")).args(["poster", "64"]).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        let mut child = app::helper("poster").arg("64").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
         let (mut to, mut from) = (child.stdin.take().unwrap(), child.stdout.take().unwrap());
         to.write_all(&(file.len() as u64).to_le_bytes()).and_then(|()| to.write_all(&file)).unwrap();
         read_hello(&mut from).unwrap();
@@ -133,7 +134,8 @@ fn a_poster_opens_only_video_formats() {
 /// The system's graphics code leaves files of the app open for every program it starts; the sandbox does not cover those.
 #[test]
 fn what_the_app_has_open_is_closed() {
-    let mut child = Process::new("/bin/sh").args(["-c", r#"exec "$0" play 7>&2 2>/dev/null"#, env!("CARGO_BIN_EXE_video-helper")])
+    let p = app::helper("play");
+    let mut child = Process::new("/bin/sh").args(["-c", r#"exec "$@" 7>&2 2>/dev/null"#, "sh"]).arg(p.get_program()).args(p.get_args())
         .stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn().unwrap();
     // 7 was the only one that wrote to this: it ends, though the helper still waits for its file
     let mut left = child.stderr.take().unwrap();
@@ -142,5 +144,16 @@ fn what_the_app_has_open_is_closed() {
     assert_eq!(rx.recv_timeout(std::time::Duration::from_secs(10)), Ok(0));
     assert!(child.try_wait().unwrap().is_none());
     drop(child.stdin.take());
+    child.wait().unwrap();
+}
+
+#[test]
+fn without_the_sandbox_nothing_is_read() {
+    let mut child = Process::new(env!("CARGO_BIN_EXE_video-helper")).arg("play").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    let mut from = child.stdout.take().unwrap();
+    read_hello(&mut from).unwrap();
+    // (its input is still open and empty: it does not wait for it)
+    let (ty, why) = read_msg(&mut from).unwrap();
+    assert!(ty == R_ERROR && why == b"the lock-down does not hold", "{}", String::from_utf8_lossy(&why));
     child.wait().unwrap();
 }

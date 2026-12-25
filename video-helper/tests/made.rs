@@ -7,6 +7,7 @@
 #[allow(dead_code)]
 #[path = "../../src/video_proto.rs"]
 mod proto;
+mod app;
 
 use proto::*;
 use std::fs::File;
@@ -32,7 +33,7 @@ impl Helper {
     }
 
     fn start(len: u64, bytes: &[u8], stderr: impl Into<Stdio>) -> Helper {
-        let mut child = Process::new(env!("CARGO_BIN_EXE_video-helper")).arg("play").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(stderr).spawn().unwrap();
+        let mut child = app::helper("play").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(stderr).spawn().unwrap();
         let (to, from) = (child.stdin.take().unwrap(), child.stdout.take().unwrap());
         let mut h = Helper(child, to, from);
         h.1.write_all(&len.to_le_bytes()).and_then(|()| h.1.write_all(bytes)).unwrap();

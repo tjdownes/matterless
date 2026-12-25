@@ -4,6 +4,7 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+- **Tighter sandbox for the helper programs on macOS** (bead mtl-oh3). The video helper now gives up opening files, sockets and processes before it reads anything, checks that this holds and otherwise stops, as the PDF helper does; one step may take 10 s of processor time. The sandbox of all three helpers no longer lets them read sizes and dates of files, `/dev/null`, the account lookup service or any system value but those about the hardware. In a release the video helper reads only the FFmpeg inside the app, in a build from source only the libraries of Homebrew.
 - The YouTube links in a message are looked for once, not at every frame (part of bead mtl-vsi; up to 17 µs a frame for a message full of links).
 - **Videos and sound files over 16 MB play in the app** (part of bead mtl-hw14; macOS): press **Play** on the file line. Settings > Advanced > **Play videos and sound files up to** sets the largest size (16 MB, 64 MB, 256 MB, 1 GB; 256 MB unless changed). They are downloaded to a private temporary file, not into memory: measured with a 68 MB video, the helper used 46 MB. Pictures of videos in messages still stop at 16 MB.
 - **Closing the player or a PDF ends its download at once** (bead mtl-fj68), also when the server has stopped sending; before, it went on for up to 120 seconds, and the next video or PDF waited for it.

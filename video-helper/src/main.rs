@@ -4,13 +4,16 @@
 //! video-helper: decodes untrusted media. The app runs this under a deny-default sandbox, one process per file.
 //! `video-helper poster <side>`: one poster frame, then exit. `video-helper play`: wait for commands (play, seek, pause, stop) and stream
 //! frames and sound. Input: stdin (see `video_proto.rs`). Output: stdout. It never opens a path, a URL or a socket: FFmpeg reads only from
-//! memory, or from one file that the app opened. When the app goes away stdin ends and the helper exits.
+//! memory, or from one file that the app opened, and before the first byte the process gives up the rest and tries it out (`limits`). When the app goes away stdin ends and the helper exits.
 
 #[allow(dead_code)] // the app uses the reading half
 #[path = "../../src/video_proto.rs"]
 mod proto;
 #[path = "../../latex-helper/src/inherited.rs"]
 mod inherited;
+#[cfg(target_os = "macos")]
+#[path = "../../latex-helper/src/sandbox.rs"]
+mod sandbox;
 
 use ffmpeg_next as ff;
 use ff::ffi;
@@ -23,6 +26,7 @@ use std::io::{self, Cursor, Read, Seek};
 use std::os::fd::FromRawFd;
 use std::sync::mpsc::{self, TryRecvError};
 
+mod limits;
 mod scale;
 mod session;
 
@@ -221,6 +225,7 @@ fn convert(f: &frame::Video, pts: i64, max: u32) -> Result<(u32, u32, i64, Vec<u
 
 /// The media, from stdin or the open file, with FFmpeg set up with its limits.
 fn open_media(allowed: &Allowed) -> Result<Input, String> {
+    limits::set()?;
     ff::init().map_err(|e| e.to_string())?;
     ff::util::log::set_level(ff::util::log::Level::Quiet);
     unsafe { ffi::av_max_alloc(MAX_ALLOC) };
@@ -308,6 +313,7 @@ fn play_main() -> Result<(), String> {
     // (without a picture `preview` stays set after a seek while paused: sound is then decoded ahead until the app stops reading, which is harmless)
     let (mut paused, mut preview, mut at_eof) = (false, false, false);
     loop {
+        limits::renew()?;
         // while paused (but not owing a picture after a seek) or at the end, only a command can make progress
         let cmd = if at_eof || (paused && !preview) {
             match rx.recv() {
@@ -384,10 +390,8 @@ fn main() {
     match args.next().as_deref() {
         Some("poster") => {
             // if the app dies mid-decode nobody kills us: stop ourselves after a while
-            std::thread::spawn(|| {
-                std::thread::sleep(std::time::Duration::from_secs(30));
-                std::process::exit(2);
-            });
+            // SAFETY: a plain system call; the signal ends the process
+            unsafe { libc::alarm(30) };
             let max: u32 = args.next().and_then(|a| a.parse().ok()).unwrap_or(960).clamp(2, MAX_SIDE);
             if let Err(e) = poster_main(max) {
                 let _ = write_msg(&mut io::stdout().lock(), R_ERROR, &[e.as_bytes()]);
