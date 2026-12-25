@@ -227,7 +227,6 @@ impl App {
                                 egui::Image::new((t.id(), vec2(w, h))).paint_at(ui, egui::Rect::from_center_size(rect.center(), vec2(w, h)));
                             }
                             ui.add_space(6.0);
-                            ui.label(RichText::new(format!(":{}:", e.name)).color(pal().body));
                             let by = match self.names.get(&e.creator_id) {
                                 _ if e.creator_id == me => Some("added by you".to_string()),
                                 Some(n) => Some(format!("added by {}", clean_name(n))),
@@ -249,6 +248,8 @@ impl App {
                                 if let Some(by) = by {
                                     ui.add(egui::Label::new(crate::kit::caption(&by)).truncate());
                                 }
+                                // last: a name of 64 letters is cut before it pushes the button out of the window
+                                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| ui.add(egui::Label::new(RichText::new(format!(":{}:", e.name)).color(pal().body)).truncate()));
                             });
                         });
                     }
