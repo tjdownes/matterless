@@ -820,12 +820,72 @@ mod tests {
             assert!(!egui::Popup::is_id_open(&ctx, id.with("spell")) && ctx.memory(|m| m.has_focus(id)), "waiting: {waiting}");
             assert_eq!(text, "say wrold now");
         }
+        // "Add to dictionary" and "Ignore" give the focus back too
+        for tabs in [1, 2] {
+            STATE.with_borrow_mut(|s| (s.ignored.clear(), s.forget_marks()));
+            at_word(&mut text);
+            frame(open(), &mut text);
+            frame(vec![], &mut text);
+            for _ in 0..tabs {
+                frame(key(egui::Key::Tab, egui::Modifiers::NONE), &mut text);
+            }
+            frame(enter(), &mut text);
+            STATE.with_borrow(|s| assert!(s.ignored.contains("wrold"), "{tabs} tabs"));
+            frame(vec![], &mut text);
+            assert!(ctx.memory(|m| m.has_focus(id)), "{tabs} tabs");
+        }
+        STATE.with_borrow_mut(|s| (s.ignored.clear(), s.forget_marks()));
+        at_word(&mut text);
         // what was typed is forgotten (sign-out): a late answer too
         frame(open(), &mut text);
         assert!(!late.0.borrow().is_empty());
         forget();
         STATE.with_borrow(|s| assert!(s.target.is_none()));
         assert!(late.0.borrow().iter().all(|tx| tx.send(vec![]).is_err()));
+        set_enabled(false);
+        STATE.with_borrow_mut(|s| *s = State::default());
+    }
+
+    #[test]
+    fn a_held_enter_never_sends_after_the_menu_and_sends_once_without_it() {
+        let ctx = egui::Context::default();
+        let mut app = crate::App::new(ctx.clone(), Default::default(), Some(crate::demo::Run::for_scene("main")));
+        let frame = |app: &mut crate::App, events: Vec<egui::Event>| {
+            let input = egui::RawInput { events, screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 800.0))), ..Default::default() };
+            ctx.run_ui(input, |ui| app.main_ui(ui)).textures_delta.clear();
+        };
+        let key = |key, pressed, modifiers| vec![egui::Event::Key { key, physical_key: None, pressed, repeat: false, modifiers }];
+        let enter = |pressed| key(egui::Key::Enter, pressed, egui::Modifiers::NONE);
+        for _ in 0..8 {
+            frame(&mut app, vec![]);
+        }
+        set_enabled(true);
+        let id = app.box_ids[0].expect("the message box");
+        let checkers: [(Rc<dyn Checker>, &str); 2] = [(Rc::new(Late::default()), "say wrold now"), (Rc::new(Fake(Cell::new(0))), "say world now")];
+        for (checker, left) in checkers {
+            STATE.with_borrow_mut(|s| *s = State { checker: Some(Some(checker)), ..Default::default() });
+            app.draft = "say wrold now".into();
+            crate::composer::set_selection(&ctx, id, (6, 6));
+            frame(&mut app, vec![]);
+            frame(&mut app, vec![]);
+            frame(&mut app, key(egui::Key::Semicolon, true, egui::Modifiers::COMMAND));
+            frame(&mut app, key(egui::Key::Semicolon, false, egui::Modifiers::COMMAND));
+            assert!(egui::Popup::is_id_open(&ctx, id.with("spell")), "the menu is open");
+            for _ in 0..6 {
+                frame(&mut app, enter(true)); // held: egui marks all but the first as repeats
+            }
+            assert!(!egui::Popup::is_id_open(&ctx, id.with("spell")) && ctx.memory(|m| m.has_focus(id)));
+            assert_eq!(app.draft, left, "not sent, and no line break");
+            frame(&mut app, enter(false));
+            frame(&mut app, enter(true));
+            assert_eq!(app.draft, "", "a new press sends");
+            app.draft = "the next one".into();
+            for _ in 0..3 {
+                frame(&mut app, enter(true));
+            }
+            assert_eq!(app.draft, "the next one", "still held: nothing more is sent");
+            frame(&mut app, enter(false));
+        }
         set_enabled(false);
         STATE.with_borrow_mut(|s| *s = State::default());
     }
