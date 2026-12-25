@@ -2,10 +2,19 @@
 // Copyright (C) 2026 TJ Downes
 
 //! What the app needs of jiff beyond its own calls. Times are `ZonedDateTime`s in this computer's zone (`ZonedDateTime::now()`, `when`).
-//! shortcut: jiff notices a change of the computer's time zone after up to 5 minutes; ask it to forget (`jiff::tz::db().reset()`) when that matters.
+//! shortcut: jiff notices a change of the computer's time zone after up to 5 minutes, which is fine for showing times; what turns a wall clock time
+//! into a moment (reminders, scheduled messages, "clear after") asks `now` here instead.
+//! shortcut: on Windows jiff reads only the name of the zone, so with "Adjust for daylight saving time automatically" switched off times are an
+//! hour off in summer; read `DynamicDaylightTimeDisabled` of the system when someone needs it.
 
 use jiff::ZonedDateTime;
 use jiff::tz::{AmbiguousOffset, TimeZone, TimeZoneDatabase};
+
+/// Now, in the time zone this computer has at this moment (a laptop may just have landed).
+pub fn now() -> ZonedDateTime {
+    jiff::tz::reset_system_time_zone_cache();
+    ZonedDateTime::now()
+}
 
 /// The time zone called `name`. Only the rules inside the app are searched: names come from the server, so they never lead to a file, and
 /// they are the same on every system.
@@ -79,7 +88,31 @@ mod tests {
             ("UTC", 1_798_723_800),
         ];
         let got: Vec<String> = moments.iter().map(|(z, t)| line(z, *t)).collect();
-        assert_eq!(got.join("\n"), include_str!("dates_chrono.txt").trim_end());
+        assert_eq!(got, include_str!("dates_chrono.txt").lines().collect::<Vec<_>>());
+    }
+
+    /// Runs itself again with `TZ` naming a file, which then changes as the system's zone does on a journey.
+    #[cfg(unix)]
+    #[test]
+    fn now_follows_a_changed_time_zone_at_once() {
+        const FILE: &str = "matterless-zone-test";
+        let zone = |file: &std::path::Path, name: &str| std::fs::copy(format!("/usr/share/zoneinfo/{name}"), file).unwrap();
+        let hours = |t: jiff::ZonedDateTime| t.offset().seconds() / 3600;
+        if let Some(file) = std::env::var_os("TZ").map(std::path::PathBuf::from).filter(|f| f.ends_with(FILE)) {
+            assert_eq!(hours(super::now()), 9);
+            zone(&file, "Asia/Dubai");
+            assert_eq!(hours(jiff::ZonedDateTime::now()), 9, "jiff still remembers the old one: `now` is needed");
+            assert_eq!(hours(super::now()), 4);
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("matterless-zone-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        zone(&dir.join(FILE), "Asia/Tokyo");
+        let test = "dates::tests::now_follows_a_changed_time_zone_at_once";
+        let out = std::process::Command::new(std::env::current_exe().unwrap()).args(["--exact", test]).env("TZ", dir.join(FILE)).output().unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        let said = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success() && said.contains("1 passed"), "{said}");
     }
 
     #[test]

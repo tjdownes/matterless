@@ -339,7 +339,7 @@ impl App {
     /// Choose Do Not Disturb for `d`: shown at once, sent on its own thread (a refusal comes back as `StatusFailed`).
     pub fn set_dnd(&mut self, d: DndFor) {
         let me = self.my_id().to_string();
-        let end = d.end(&ZonedDateTime::now());
+        let end = d.end(&crate::dates::now());
         self.my_status_set = Some(std::time::Instant::now());
         self.presence.insert(me.clone(), Presence::Dnd);
         self.cstat.dnd_until = end;
@@ -450,7 +450,7 @@ impl App {
             self.picker = Some((PickFor::Status, String::new(), true));
         }
         if save && !d.saving && (!d.text.trim().is_empty() || !d.emoji.is_empty()) {
-            match set_body(&d.emoji, &d.text, d.clear, &ZonedDateTime::now()) {
+            match set_body(&d.emoji, &d.text, d.clear, &crate::dates::now()) {
                 Some(body) => {
                     d.saving = true;
                     d.error.clear();

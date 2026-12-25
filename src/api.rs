@@ -2173,6 +2173,9 @@ fn listing(v: Value) -> R<Value> {
 }
 
 #[cfg(test)]
+mod tls_test;
+
+#[cfg(test)]
 pub(crate) mod tests {
     #[test]
     fn an_unreadable_scheduled_list_is_an_error() {

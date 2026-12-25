@@ -4,9 +4,10 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
-- **Dates and time zones come from `jiff`** (bead mtl-wsqc) instead of chrono and chrono-tz, which nobody maintains any more. Dates look the same; the time zone rules of other people's clocks are the current ones (2026f). After you change the time zone of your computer, times follow within 5 minutes instead of at once.
+- **Dates and time zones come from `jiff`** (bead mtl-wsqc) instead of chrono and chrono-tz, which nobody maintains any more. Dates look the same; the time zone rules of other people's clocks are the current ones (2026f). After you change the time zone of your computer, the times shown follow within 5 minutes instead of at once; scheduled messages, reminders and "clear after" use the new zone immediately.
+- **Tests: self-signed and wrong-host certificates are refused** by the live connection, requests and the update check, against a server on this computer (developers).
 - **The demo mode's code is no longer in release builds**, and notes for developers (single instance off, no update key, update settings not saved) reach the terminal only with `MATTERLESS_DEBUG=1` (bead mtl-su11).
-- **Warnings are errors in every build of the project's crates** (`[workspace.lints]`), and `tools/check-deps.sh` finds dependencies nothing uses (developers, bead mtl-6gg4).
+- **Every crate of the project has the same lints** (`[workspace.lints]`; errors in CI and `tools/check.sh`), and `tools/check-deps.sh` finds dependencies nothing uses (developers, bead mtl-6gg4).
 - **The app is almost a quarter smaller and draws a little faster** (bead mtl-torq): 25.1 MB instead of 32.6 on a Mac. Release builds are optimised as a whole (about 10% less time per frame in the benchmarks), and the licence notices are packed until you open them.
 - **No built-in list of root certificates any more** (bead mtl-zks): the app already trusted only what the operating system trusts; the unused list (`webpki-roots`, twice) is no longer part of it.
 - **Licence notices: two Wayland protocol files under the LGPL are named (Linux)** (bead mtl-zn3a): their crates declare MIT only. They may be used in a GPL app; [docs/licence-audit.md](docs/licence-audit.md) says why and what is due.

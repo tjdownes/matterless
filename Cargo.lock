@@ -3149,6 +3149,7 @@ name = "matterless"
 version = "0.5.0"
 dependencies = [
  "arboard",
+ "aws-lc-rs",
  "base64",
  "cpal",
  "dirs",

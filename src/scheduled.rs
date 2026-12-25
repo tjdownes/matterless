@@ -384,7 +384,7 @@ impl App {
                 if let Some(Dlg::Edit { team, mut item, mut text, mut when, .. }) = edit {
                     let mut error = why;
                     if let Some(newer) = newer {
-                        let now = ZonedDateTime::now();
+                        let now = crate::dates::now();
                         if when == stamp(item.at, &now) {
                             when = stamp(newer.at, &now); // an untouched time follows the other device
                         }
@@ -517,7 +517,7 @@ impl App {
         dialog::forget_discard(&self.ctx, "sched_edit");
         self.post_dlg = Some(PostDlg::Scheduled(match act {
             Side::Edit(_) => {
-                let when = stamp(item.at, &ZonedDateTime::now());
+                let when = stamp(item.at, &crate::dates::now());
                 Dlg::Edit { team: self.sched.team.clone(), text: item.message.clone(), item, when, error: None }
             }
             Side::Send(_) => Dlg::Confirm { item, send: true },
@@ -527,7 +527,7 @@ impl App {
 
     /// Draw one of the windows; `false`: it is done.
     pub(crate) fn sched_dlg(&mut self, ui: &mut egui::Ui, d: &mut Dlg) -> bool {
-        let now = ZonedDateTime::now();
+        let now = crate::dates::now();
         // milliseconds
         let at = match &*d {
             Dlg::New { when, .. } => reminder_time(when, &now).map(|s| s * 1000),

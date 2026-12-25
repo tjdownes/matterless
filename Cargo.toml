@@ -14,12 +14,13 @@ members = ["video-helper", "url-handler", "update-core", "update-tool", "taskbar
 # `cargo build` and `cargo test` also build the program that draws formulas; the app looks for it next to itself (`cargo run` does not build it)
 default-members = [".", "latex-helper"]
 
-# Warnings are errors, in every crate and every build, not only in CI. An exception is an `#[allow]` on the item, with its reason.
+# The same lints in every crate. CI and tools/check.sh make them errors (`-D warnings`); a plain build only warns, because the groups grow with
+# new compilers. An exception is an `#[allow]` on the item, with its reason.
 [workspace.lints.rust]
-unused = "deny" # the group: dead code, imports, variables, results nobody looked at, ...
+unused = "warn" # the group: dead code, imports, variables, results nobody looked at, ...
 
 [workspace.lints.clippy]
-all = "deny"
+all = "warn"
 
 [lints]
 workspace = true
@@ -70,6 +71,7 @@ rfd = "0.18"
 miniz_oxide = "0.9"
 
 [dev-dependencies]
+aws-lc-rs = { version = "1.20", default-features = false } # throwaway certificates (src/api/tls_test.rs); already in the tree through rustls
 # only the color-emoji test uses it directly (eframe brings it in for the app itself)
 egui_system_font_provider = "0.38"
 spellbook = "0.4" # the Linux spell checker's tests run everywhere (see the Linux table below)

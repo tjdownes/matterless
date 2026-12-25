@@ -58,7 +58,7 @@ pub fn reminder_time(text: &str, now: &ZonedDateTime) -> Option<i64> {
 
 /// Tomorrow at 9:00, as the picker's field takes it.
 pub fn tomorrow_morning() -> String {
-    let now = ZonedDateTime::now();
+    let now = crate::dates::now();
     custom_status::DndFor::Tomorrow.end(&now).map(|t| scheduled::stamp(t * 1000, &now)).unwrap_or_default()
 }
 
@@ -157,7 +157,7 @@ impl App {
         let out = match &mut d {
             PostDlg::Scheduled(_) => return, // drawn above
             PostDlg::Remind { when, .. } => {
-                let at = reminder_time(when, &ZonedDateTime::now());
+                let at = reminder_time(when, &crate::dates::now());
                 dialog::Dialog::new("remind_at", "Set a reminder").actions().show(ui, |ui, dlg| {
                     let first = dlg.first_frame;
                     dlg.body(ui, |ui, _| {
@@ -230,7 +230,7 @@ impl App {
         };
         match &mut d {
             PostDlg::Remind { post, when } if go => {
-                if let Some(at) = reminder_time(when, &ZonedDateTime::now()) {
+                if let Some(at) = reminder_time(when, &crate::dates::now()) {
                     self.remind(post.clone(), Some(at));
                     return;
                 }

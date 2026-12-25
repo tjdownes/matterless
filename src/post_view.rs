@@ -949,7 +949,7 @@ fn quick_bar(ui: &mut egui::Ui, p: &Post, rect: egui::Rect, v: &PostView, q: Qui
                     crate::kit::menu(ui);
                     for d in &crate::custom_status::DndFor::ALL[1..] {
                         if ui.button(d.label()).clicked() {
-                            action.remind = Some((p.id.clone(), d.end(&jiff::ZonedDateTime::now())));
+                            action.remind = Some((p.id.clone(), d.end(&crate::dates::now())));
                         }
                     }
                     if ui.button("Custom…").clicked() {
