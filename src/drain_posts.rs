@@ -100,9 +100,7 @@ impl App {
             if let Some(ch) = self.current.clone() {
                 self.cmd(Cmd::Posts(ch));
             }
-            if let Some(th) = &self.thread {
-                self.cmd(Cmd::Thread(th.root.clone(), th.cap));
-            }
+            self.fetch_thread();
         }
     }
 
@@ -176,7 +174,7 @@ impl App {
     }
 
     pub(crate) fn on_posts(&mut self, p: Vec<Post>) {
-        if self.window.is_some() {
+        if self.in_past() {
             return; // the latest messages do not touch the ones shown
         }
         // shortcut: with collapsed threads a page has no replies, so one that races the fetch is counted twice until the next load
@@ -264,6 +262,7 @@ impl App {
 
     pub(crate) fn on_thread_failed(&mut self, root: String, error: String) {
         if let Some(th) = self.thread.as_mut().filter(|t| t.root == root) {
+            th.filling = None;
             th.error = format!("Could not load this thread: {error}");
         }
     }

@@ -161,9 +161,10 @@ impl App {
         }
     }
 
-    /// Esc: the open channel is read, even one I marked unread. Nothing is sent when there is nothing to clear.
+    /// Esc: the open channel is read, even one I marked unread (not while the list shows the past: what is new was not seen). Nothing is sent
+    /// when there is nothing to clear.
     pub fn mark_current_read(&mut self) {
-        let Some(channel) = self.current.clone() else { return };
+        let Some(channel) = self.current.clone().filter(|_| self.window.is_none()) else { return };
         if self.unread_state.dismiss() | self.unread.remove(&channel).is_some() {
             self.cmd(Cmd::Read(channel));
         }

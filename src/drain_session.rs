@@ -164,9 +164,7 @@ impl App {
         } else {
             self.drops_healed = self.drops;
         }
-        if let Some(th) = &self.thread {
-            self.cmd(Cmd::Thread(th.root.clone(), th.cap));
-        }
+        self.fetch_thread();
     }
 
     pub(crate) fn on_open_channel(&mut self, user: String, channel: String, root: String) {

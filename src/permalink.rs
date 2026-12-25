@@ -247,8 +247,8 @@ pub enum Jump {
     Confirm(Join),
     /// Asking me whether to switch to the server the link is for.
     Elsewhere(Elsewhere),
-    /// I said yes: done before the next frame, as it replaces the whole `App` (`leave_for_link`).
-    Leaving(Elsewhere),
+    /// I said yes (when): done before the next frame, as it replaces the whole `App` (`leave_for_link`).
+    Leaving(Elsewhere, f64),
     /// The join is on its way.
     Joining { channel: String, link: Link, from: Option<String>, started: f64 },
     /// Asked the server which channel the message is in (and when it was written).
@@ -256,8 +256,7 @@ pub enum Jump {
     /// The channel is open; once its first page is here without the message, the messages around it are asked for (`asked`).
     Seeking { channel: String, post: String, asked: bool, started: f64 },
     /// The message is a reply: its thread panel is open and the reply not in it yet. The channel shows the root meanwhile.
-    /// `pages`: the thread from its start, while it is read page by page.
-    InThread { root: String, post: String, pages: Option<Vec<Post>>, started: f64 },
+    InThread { root: String, post: String, started: f64 },
     /// The message is held: the channel scrolls to `scroll` (the thread's root for a reply), the thread panel to `post`. Both are marked.
     Reveal { post: String, scroll: String, started: f64 },
 }
@@ -265,13 +264,13 @@ pub enum Jump {
 impl Jump {
     /// A question is open: nothing else may take its place.
     pub fn asking(&self) -> bool {
-        matches!(self, Jump::Confirm(_) | Jump::Elsewhere(_) | Jump::Leaving(_))
+        matches!(self, Jump::Confirm(_) | Jump::Elsewhere(_) | Jump::Leaving(..))
     }
 
     /// The ids to mark while a jump has just arrived.
     pub fn mark(&self, now: f64) -> Option<(&str, &str)> {
         match self {
-            Jump::Reveal { post, scroll: root, started } | Jump::InThread { post, root, started, .. } if now - started < MARK_SECS => Some((post, root)),
+            Jump::Reveal { post, scroll: root, started } | Jump::InThread { post, root, started } if now - started < MARK_SECS => Some((post, root)),
             _ => None,
         }
     }
@@ -295,9 +294,10 @@ impl Jump {
 
 /// The most posts of a thread the server is asked for.
 const THREAD_ALL: usize = THREAD_MAX_PAGES * THREAD_PAGE;
+/// A link that waits for a refused server switch is dropped after this many seconds.
+const LEAVE_SECS: f64 = 60.0;
 const LOADING: &str = "Opening the message…";
 const HIDDEN: &str = "it is a join or leave notice, and those are hidden (Settings > Display > Show join and leave messages)";
-const NOT_IN_THREAD: &str = "it is not in its thread (it may have been deleted)";
 const NOT_LISTED: &str = "it is in a channel that is not in your list";
 const NOT_MEMBER: &str = "That link is for a team you are not a member of.";
 /// One link moves me to another team once at most, whatever the server says next.
@@ -474,7 +474,7 @@ impl App {
             });
         });
         if go {
-            self.jump = Some(Jump::Leaving(e));
+            self.jump = Some(Jump::Leaving(e, self.now));
             if self.servers.settling() {
                 self.status = "The link opens when your saved sign-ins have been changed: answer the keychain prompt first.".into();
             }
@@ -491,10 +491,16 @@ impl App {
     /// Switch to the server of a link I chose to open there, and leave the link for its session, like one from outside: it waits for the
     /// sign-in and the channel list. Only the link goes along; that server is asked with its own token. A refused switch says why.
     pub fn leave_for_link(&mut self) {
+        let Some(Jump::Leaving(_, started)) = &self.jump else { return };
         if self.busy || self.servers.settling() {
-            return; // refused now: the link waits (`elsewhere_ui` said so)
+            // refused now: the link waits a while (`elsewhere_ui` said so)
+            if self.now - started > LEAVE_SECS {
+                self.jump = None;
+                self.status = "The link to the other server waited too long and was dropped. Click it again.".into();
+            }
+            return self.ctx.request_repaint_after(std::time::Duration::from_secs(1));
         }
-        let Some(Jump::Leaving(e)) = self.jump.take_if(|j| matches!(j, Jump::Leaving(_))) else { return };
+        let Some(Jump::Leaving(e, _)) = self.jump.take() else { return };
         self.switch_server(servers::Act::Switch(e.server.clone()));
         if self.server.is_empty() && self.url == e.server {
             self.ext_pending.push(&app_link(&e.server, &e.link), std::time::Instant::now());
@@ -587,12 +593,11 @@ impl App {
             }
             Some(t) if !t.posts.iter().any(|p| p.id == post) => {
                 t.error.clear();
-                let cap = t.cap;
-                self.cmd(Cmd::Thread(root.clone(), cap));
+                self.fetch_thread();
             }
             Some(_) => {}
         }
-        self.jump = Some(Jump::InThread { root, post, pages: None, started: self.now });
+        self.jump = Some(Jump::InThread { root, post, started: self.now });
         self.thread_step();
     }
 
@@ -608,48 +613,63 @@ impl App {
     }
 
     /// The server's answer for the open thread `root` is in it (`cut`: without its older replies). For a jump to a reply that is not there the
-    /// thread is read from its start, one request at a time: a message I send goes in between, and leaving the thread ends it.
+    /// whole thread is asked for.
     pub fn thread_arrived(&mut self, root: &str, cut: bool) {
         self.thread_step();
-        match &mut self.jump {
-            Some(Jump::InThread { root: r, pages: pages @ None, .. }) if r == root && cut => *pages = Some(vec![]),
-            Some(Jump::InThread { root: r, pages: None, .. }) if r == root => return self.fail(NOT_IN_THREAD),
-            _ => return,
+        if !matches!(&self.jump, Some(Jump::InThread { root: r, .. }) if r == root) {
+            return;
         }
-        self.cmd(Cmd::ThreadPage { root: root.to_string(), from: None });
+        match self.thread.as_mut().filter(|_| cut) {
+            Some(t) => {
+                t.cap = THREAD_ALL;
+                self.fetch_thread();
+            }
+            None => self.fail("it is not in its thread (it may have been deleted)"),
+        }
     }
 
-    /// The next page from the start of the thread. Shown once it reaches the replies held: no hole between the two.
+    /// Ask for the open thread (again), as much of it as the panel wants. All of it is read one page per request: a message I send goes in
+    /// between, and closing the panel ends it.
+    pub fn fetch_thread(&mut self) {
+        let Some(t) = &mut self.thread else { return };
+        let (root, cap) = (t.root.clone(), t.cap);
+        let whole = cap >= THREAD_ALL;
+        t.filling = whole.then(Vec::new);
+        self.cmd(if whole { Cmd::ThreadPage { root, from: None } } else { Cmd::Thread(root, cap) });
+    }
+
+    /// The next page of a thread read as a whole. The panel changes only when all of it is here.
+    /// shortcut: a reaction to a message on a page already read shows with the next refetch (edits are applied, see `on_edited`)
     pub fn on_thread_page(&mut self, root: &str, from: Option<(String, i64)>, result: Result<Vec<Post>, String>) {
-        let Some(Jump::InThread { root: r, pages: Some(pages), .. }) = &mut self.jump else { return };
-        let Some(th) = self.thread.as_mut().filter(|t| t.root == root && r == root) else { return };
+        let Some(t) = self.thread.as_mut().filter(|t| t.root == root) else { return };
+        let Some(pages) = &mut t.filling else { return };
         let end = |pages: &[Post]| pages.last().map(|p| (p.id.clone(), p.create_at));
         if end(pages) != from {
             return;
         }
         let mut page = match result {
             Ok(p) => p,
-            Err(e) => return self.fail(&e),
+            Err(e) => return self.on_thread_failed(root.to_string(), e),
         };
+        let short = page.len() < THREAD_PAGE;
         page.sort_by_key(|p| p.create_at);
         let have: HashSet<&str> = pages.iter().map(|p| p.id.as_str()).collect();
         page.retain(|p| !have.contains(p.id.as_str()));
-        let held: HashSet<&str> = th.posts.iter().filter(|p| p.id != root).map(|p| p.id.as_str()).collect();
-        // (nothing new: the end, or a server that ignores the paging)
-        let done = page.is_empty() || page.iter().any(|p| held.contains(p.id.as_str())) || pages.len() >= THREAD_ALL;
+        let finished = short || page.is_empty(); // (nothing new: also a server that ignores the paging)
         pages.extend(page);
-        if !done {
+        if !finished && pages.len() < THREAD_ALL {
             let from = end(pages);
             return self.cmd(Cmd::ThreadPage { root: root.to_string(), from });
         }
-        let mut all = std::mem::take(pages);
-        all.retain(|p| !self.deleted.contains(&p.id));
-        th.posts = merge_posts(all, std::mem::take(&mut th.posts), usize::MAX, self.me.as_ref().map_or("", |m| m.id.as_str()));
-        th.cut = false;
-        self.thread_step();
-        if matches!(self.jump, Some(Jump::InThread { .. })) {
-            self.fail(NOT_IN_THREAD);
+        let mut posts = t.filling.take().unwrap_or_default();
+        // an edit that arrived while its page was on the way
+        for h in &t.posts {
+            if let Some(p) = posts.iter_mut().find(|p| p.id == h.id && p.edit_at < h.edit_at) {
+                apply_edit(std::slice::from_mut(p), h, true);
+            }
         }
+        let cap = t.cap;
+        self.on_thread_posts(root.to_string(), cap, crate::api::ThreadFetch { posts, cut: false, newest_missing: !finished });
     }
 
     /// Drop a "…ing" status line of mine; anything else there stays.
@@ -689,7 +709,10 @@ impl App {
         if !self.channels.iter().any(|c| c.id == p.channel_id) {
             return self.find(Link::Post(id), NOT_LISTED.into(), switched);
         }
-        self.show_channel(p.channel_id.clone());
+        if self.current.as_deref() != Some(&p.channel_id) {
+            self.open_channel_for_message(p.channel_id.clone());
+        }
+        self.reopen_conversation(&p.channel_id);
         // collapsed reply threads: a reply is never in the channel's pages, so open its thread
         if self.caps.crt && !p.root_id.is_empty() {
             let notice = p.is_system(); // the thread panel lists none
@@ -707,8 +730,18 @@ impl App {
         matches!(&self.jump, Some(Jump::Seeking { post, .. }) if post == id)
     }
 
-    /// Once per frame: move a jump along, drop it when I went elsewhere or it ran out.
+    pub fn seeking_any(&self) -> bool {
+        matches!(self.jump, Some(Jump::Seeking { .. }))
+    }
+
+    /// Once per frame.
     pub fn jump_tick(&mut self) {
+        self.jump_step();
+        self.settle_window();
+    }
+
+    /// Move a jump along, drop it when I went elsewhere or it ran out.
+    fn jump_step(&mut self) {
         let Some(j) = self.jump.take() else { return };
         if !j.asking() {
             self.ctx.request_repaint_after(std::time::Duration::from_millis(200)); // an open question needs no ticking
@@ -969,7 +1002,7 @@ pub(crate) mod tests {
 
     /// I said yes to opening `url` on its server.
     pub fn agreed(app: &mut App, url: &str) {
-        app.jump = elsewhere(&app.servers.others, url).map(Jump::Leaving);
+        app.jump = elsewhere(&app.servers.others, url).map(|e| Jump::Leaving(e, app.now));
     }
 
     fn others() -> Vec<store::Profile> {
@@ -1020,7 +1053,7 @@ pub(crate) mod tests {
 
         clicked(&mut app, url);
         let Some(Jump::Elsewhere(e)) = app.jump.take() else { panic!() };
-        app.jump = Some(Jump::Leaving(e));
+        app.jump = Some(Jump::Leaving(e, 0.0));
 
         app.leave_for_link();
         assert!(app.server.is_empty() && app.url == "https://b.test" && app.jump.is_none());
@@ -1096,17 +1129,35 @@ pub(crate) mod tests {
         let root = Post { id: "root1".into(), root_id: String::new(), create_at: 1, ..reply.clone() };
         let middle = Post { id: "reply5".into(), create_at: 5, ..reply.clone() };
         app.on_thread_page("root1", Some(("x".into(), 1)), Ok(vec![])); // not the page asked for
-        app.on_thread_page("root1", None, Ok(vec![root, reply.clone()]));
-        assert!(matches!(app.jump, Some(Jump::InThread { .. })), "a hole before the replies held");
-        app.on_thread_page("root1", Some(("reply1".into(), reply.create_at)), Ok(vec![middle, newest.clone()]));
-        assert_eq!(app.thread.as_ref().unwrap().posts.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(), ["root1", "reply1", "reply5", "reply9"]);
+        let page = |from: i64| -> Vec<Post> { (from..from + THREAD_PAGE as i64).map(|i| Post { id: format!("n{i}"), create_at: i + 10, ..reply.clone() }).collect() };
+        let mut first = page(0);
+        (first[0], first[1]) = (root, reply.clone());
+        let at = |p: &Post| Some((p.id.clone(), p.create_at));
+        app.on_thread_page("root1", None, Ok(first.clone()));
+        assert!(matches!(app.jump, Some(Jump::InThread { .. })), "only when all of it is here");
+        app.on_edited(Post { message: "edited".into(), edit_at: 99, ..first[5].clone() });
+        app.on_thread_page("root1", at(&first[THREAD_PAGE - 1]), Ok(vec![middle, newest.clone()]));
+        let th = app.thread.as_ref().unwrap();
+        assert!(th.posts.len() == THREAD_PAGE + 2 && !th.cut && th.filling.is_none());
+        assert_eq!(th.posts.iter().find(|p| p.id == "n5").unwrap().message, "edited");
         assert_eq!(app.jump.as_ref().and_then(|j| j.thread_scroll(app.now)), Some("reply1"));
         assert_eq!(app.jump.as_ref().and_then(|j| j.mark(app.now)), Some(("reply1", "root1")));
+        // a reconnect reads it all again, page by page, and keeps what is shown until then
+        let (tx, sent) = std::sync::mpsc::channel();
+        app.tx = tx;
+        app.on_resync();
+        let asked: Vec<Cmd> = sent.try_iter().filter(|c| matches!(c, Cmd::Thread(..) | Cmd::ThreadPage { .. })).collect();
+        assert!(matches!(&asked[..], [Cmd::ThreadPage { from: None, .. }]));
+        app.on_thread_posts("root1".into(), THREAD_CAP, fetch(&[&newest], true)); // a late answer for the newest replies only
+        assert_eq!(app.thread.as_ref().unwrap().posts.len(), THREAD_PAGE + 2);
+        app.on_thread_page("root1", None, Ok(first.clone()));
+        app.on_thread_page("root1", at(&first[THREAD_PAGE - 1]), Ok(vec![newest.clone()]));
+        assert_eq!(app.thread.as_ref().unwrap().posts.len(), THREAD_PAGE + 1, "with what was deleted meanwhile gone");
         assert!(app.status.is_empty(), "{}", app.status);
 
         app.open_link(Link::Post("gone".into()));
         app.on_resolved("gone".into(), Ok(Post { id: "gone".into(), ..reply.clone() }));
-        app.on_thread_posts("root1".into(), THREAD_CAP, fetch(&[&reply, &newest], false));
+        app.on_thread_page("root1", None, Ok(vec![reply.clone(), newest.clone()]));
         assert!(app.jump.is_none() && app.status.contains("not in its thread"), "{}", app.status);
     }
 

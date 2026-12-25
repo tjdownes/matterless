@@ -15,7 +15,15 @@ pub struct Window {
     pub asked: Option<String>,
     /// Messages of others that arrived meanwhile.
     pub missed: usize,
+    /// Pages asked for since the last click because the one before was short.
+    auto: usize,
+    /// The channel was opened for a message that is still being looked for: its latest messages are loading, and may be shown or replaced.
+    /// Until that is known nothing counts as read (`settle_window`).
+    pub seeking: bool,
 }
+
+/// Most pages one click on "Load newer messages" asks for.
+const AUTO_MAX: usize = 20;
 
 impl App {
     /// Drop the held messages and what was measured of them: the list starts over.
@@ -31,9 +39,31 @@ impl App {
         self.window = None;
     }
 
+    /// The list shows a part of the past for certain.
+    pub fn in_past(&self) -> bool {
+        self.window.as_ref().is_some_and(|w| !w.seeking)
+    }
+
+    /// Open a channel for a message in it.
+    pub fn open_channel_for_message(&mut self, id: String) {
+        self.open_channel_at(id, false);
+        self.window = Some(Window { seeking: true, ..Default::default() });
+    }
+
+    /// The message was found among the latest, or is not looked for any more: the latest messages are what is shown, so they are read.
+    pub fn settle_window(&mut self) {
+        if self.window.is_none() || self.in_past() || self.seeking_any() {
+            return;
+        }
+        self.window = None;
+        if !self.chat_hidden() {
+            self.read_shown();
+        }
+    }
+
     /// From a window back to the channel's latest messages.
     pub fn show_latest(&mut self) {
-        let Some(channel) = self.current.clone().filter(|_| self.window.is_some()) else { return };
+        let Some(channel) = self.current.clone().filter(|_| self.in_past()) else { return };
         self.forget_history();
         self.end_window(channel);
     }
@@ -96,8 +126,15 @@ impl App {
     }
 
     pub fn load_newer(&mut self) {
+        if let Some(w) = &mut self.window {
+            w.auto = 0;
+        }
+        self.ask_newer();
+    }
+
+    fn ask_newer(&mut self) {
         let (Some(channel), Some(after)) = (self.current.clone(), self.posts.last().map(|p| p.id.clone())) else { return };
-        let Some(w) = self.window.as_mut().filter(|w| w.asked.is_none()) else { return };
+        let Some(w) = self.window.as_mut().filter(|w| w.asked.is_none() && !w.seeking) else { return };
         w.asked = Some(after.clone());
         self.cmd(Cmd::Newer { channel, after });
     }
@@ -108,6 +145,8 @@ impl App {
         }
         let Some(w) = self.window.as_mut().filter(|w| w.asked.as_deref() == Some(after)) else { return };
         w.asked = None;
+        w.auto += 1;
+        let more = w.auto < AUTO_MAX;
         let mut page = match result {
             Ok(p) => p,
             Err(e) => {
@@ -124,8 +163,8 @@ impl App {
             // Nothing newer: the channel's end, but for what arrives right now. Messages are added live again, and the latest page fills
             // what came between.
             self.end_window(channel.to_string());
-        } else if short {
-            self.load_newer(); // probably the end, but an old server also shortens a page by the burn-on-read messages it hides
+        } else if short && more && self.posts.len() < HISTORY_MAX {
+            self.ask_newer(); // probably the end, but an old server also shortens a page by the burn-on-read messages it hides
         }
     }
 }
@@ -242,6 +281,76 @@ mod tests {
             assert_eq!((reads(), app.unread.get(&ch)), (1, None), "{how}");
             app.on_posted(posts(&ch, 963..964).remove(0), Some("O".into()));
             assert_eq!(reads(), 1, "on screen again");
+        }
+    }
+
+    #[test]
+    fn a_message_i_sent_leads_back_also_when_its_live_event_comes_first() {
+        let (mut app, ch, _sent) = app();
+        let id = seek(&mut app, &ch, 100);
+        app.on_around(&ch, &id, Ok((posts(&ch, 40..160), true)));
+        app.send.unsent.push(crate::outbox::Unsent { channel: ch.clone(), root: String::new(), msg: "hi".into(), files: vec![], opts: Default::default(), pending_id: "mine:1".into(), send_id: 1, error: None });
+        let mut p = posts(&ch, 960..961).remove(0);
+        (p.user_id, p.pending_post_id) = (app.my_id().to_string(), "mine:1".into());
+        app.on_posted(p, Some("O".into()));
+        assert!(app.window.is_none());
+    }
+
+    #[test]
+    fn the_servers_counts_and_esc_leave_a_window_unread() {
+        let (mut app, ch, sent) = app();
+        let id = seek(&mut app, &ch, 100);
+        app.on_around(&ch, &id, Ok((posts(&ch, 40..160), true)));
+        sent.try_iter().count();
+        app.channels.iter_mut().find(|c| c.id == ch).unwrap().total_msg_count = 10;
+        app.on_members(vec![serde_json::from_value(serde_json::json!({"channel_id": ch, "msg_count": 7, "mention_count": 1})).unwrap()]);
+        assert_eq!(app.unread.get(&ch).map(|u| u.0), Some(3));
+        app.mark_current_read(); // Esc
+        assert!(app.unread.contains_key(&ch) && !sent.try_iter().any(|c| matches!(c, Cmd::Read(_))));
+    }
+
+    #[test]
+    fn a_channel_opened_for_a_message_is_read_when_its_latest_are_shown() {
+        for (n, wait) in [(100, true), (930, false), (1, false)] {
+            let (mut app, _, sent) = app();
+            let ch = app.channels.iter().find(|c| c.kind == "O" && Some(&c.id) != app.current.as_ref()).unwrap().id.clone();
+            app.unread.insert(ch.clone(), (7, 0));
+            app.posts.clear(); // (the same ids, in the other channel)
+            let id = seek(&mut app, &ch, n);
+            app.on_posted(posts(&ch, 959..960).remove(0), Some("O".into())); // while it is looked for: listed, not read
+            app.on_posts(posts(&ch, 900..959));
+            let reads = || sent.try_iter().filter(|c| matches!(c, Cmd::Read(_))).count();
+            assert_eq!((reads(), app.unread.contains_key(&ch), app.posts.len()), (0, true, 60));
+            app.jump_tick();
+            match n {
+                100 => app.on_around(&ch, &id, Ok((posts(&ch, 40..160), true))),
+                1 => app.on_around(&ch, &id, Err("gone".into())),
+                _ => {}
+            }
+            app.jump_tick();
+            assert_eq!((app.in_past(), app.window.is_some(), reads(), app.unread.contains_key(&ch)), (wait, wait, usize::from(!wait), wait), "{n}");
+            if wait {
+                app.show_latest();
+                assert_eq!((reads(), app.unread.contains_key(&ch)), (1, false));
+            }
+        }
+    }
+
+    #[test]
+    fn one_click_asks_for_a_limited_number_of_short_pages() {
+        let (mut app, ch, sent) = app();
+        let id = seek(&mut app, &ch, 100);
+        app.on_around(&ch, &id, Ok((posts(&ch, 40..160), true)));
+        for _ in 0..2 {
+            sent.try_iter().count();
+            app.load_newer();
+            let mut asked = 0;
+            while let Some(after) = sent.try_iter().find_map(|c| if let Cmd::Newer { after, .. } = c { Some(after) } else { None }) {
+                asked += 1;
+                let next = after[1..].parse::<i64>().unwrap() + 1;
+                app.on_newer(&ch, &after, Ok(posts(&ch, next..next + 1)));
+            }
+            assert_eq!((asked, app.in_past()), (AUTO_MAX, true));
         }
     }
 

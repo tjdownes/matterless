@@ -153,7 +153,7 @@ impl App {
                             ui.vertical_centered(|ui| {
                                 if ui.button("Load earlier replies").clicked() {
                                     th.cap += THREAD_CAP;
-                                    fa.earlier_replies = Some((th.root.clone(), th.cap));
+                                    fa.earlier_replies = true;
                                 }
                             });
                         }

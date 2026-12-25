@@ -695,6 +695,14 @@ mod tests {
         app.leave_for_link();
         assert_eq!(app.url, "https://b.test");
         assert_eq!(app.ext_pending.take(true, std::time::Instant::now()).as_deref(), Some("mattermost://b.test/_/pl/abc"));
+
+        let mut app = on_a();
+        crate::permalink::tests::agreed(&mut app, "https://b.test/t/pl/abc");
+        let (_answer, rx) = mpsc::channel();
+        app.servers.storing.push_back((false, rx));
+        app.now += 61.0;
+        app.leave_for_link();
+        assert!(app.jump.is_none() && app.server == "https://a.test" && app.status.contains("dropped"), "not for ever");
     }
 
     #[test]

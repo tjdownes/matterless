@@ -318,6 +318,8 @@ struct Thread {
     cut: bool,
     /// The fetch hit its page limit: the newest replies are not loaded.
     newest_missing: bool,
+    /// The thread from its start, while it is read page by page (`permalink::fetch_thread`).
+    filling: Option<Vec<Post>>,
 }
 
 /// Which of the decoded pictures to drop: only `Ready` ones count against `max` (a picture that is loading or failed costs nothing and
@@ -1840,7 +1842,7 @@ impl App {
         self.preview[1] = false;
         self.forget_undo(1);
         let attachments = self.thread_attach.remove(&root).unwrap_or_default();
-        self.thread = Some(Thread { root: root.clone(), channel, posts: seed, draft, attachments, error: String::new(), cap: THREAD_CAP, cut: false, newest_missing: false });
+        self.thread = Some(Thread { root: root.clone(), channel, posts: seed, draft, attachments, error: String::new(), cap: THREAD_CAP, cut: false, newest_missing: false, filling: None });
         self.cmd(Cmd::Thread(root.clone(), THREAD_CAP));
         self.thread_opened(&root);
     }
@@ -1998,6 +2000,12 @@ impl App {
     }
 
     fn open_channel(&mut self, id: String) {
+        self.open_channel_at(id, true);
+    }
+
+    /// `latest`: its newest messages will be shown, so it is read. If not (a link to a message, see `around::Window::seeking`), it is read
+    /// when they are.
+    fn open_channel_at(&mut self, id: String, latest: bool) {
         self.reopen_conversation(&id);
         self.remember(None, Some(id.clone()));
         if let Some(t) = self.teams.get(self.team) {
@@ -2042,7 +2050,7 @@ impl App {
         self.prepared.borrow_mut().clear();
         self.guard.borrow_mut().clear();
         // not seen behind the Admin console (a link, or the open channel was archived): read on the way out
-        let seen = !self.chat_hidden();
+        let seen = latest && !self.chat_hidden();
         if seen {
             self.unread.remove(&id);
         }
@@ -2500,7 +2508,12 @@ impl App {
         }
         let locked = self.pin_busy(&p.id);
         let in_channel = apply_edit(&mut self.posts, &p, locked);
-        let in_thread = self.thread.as_mut().is_some_and(|t| apply_edit(&mut t.posts, &p, locked));
+        let in_thread = self.thread.as_mut().is_some_and(|t| {
+            if let Some(pages) = &mut t.filling {
+                apply_edit(pages, &p, locked);
+            }
+            apply_edit(&mut t.posts, &p, locked)
+        });
         if in_channel || in_thread {
             self.row_heights.remove(&p.id);
         }
@@ -2740,7 +2753,7 @@ impl App {
             if !p.is_join_leave() && self.on_screen(&p.channel_id) {
                 self.read_open_channel(&p.channel_id); // the server counts these as unread (join and leave notices it does not)
             }
-            if self.current.as_deref() == Some(&p.channel_id) && self.window.is_none() && !self.posts.iter().any(|x| x.id == p.id) {
+            if self.current.as_deref() == Some(&p.channel_id) && !self.in_past() && !self.posts.iter().any(|x| x.id == p.id) {
                 let at = self.posts.partition_point(|x| x.create_at <= p.create_at);
                 self.posts.insert(at, p);
                 if self.posts.len() > self.post_cap {
@@ -2803,7 +2816,7 @@ impl App {
                     // the zero-width mark makes two identical messages in a row different text, so both are read
                     self.announce = (p.channel_id.clone(), format!("{who}: {}{}", priority::alert_text(&p).map_or_else(|| clean_to(p.preview_text(), 200), String::from), if self.announce_flip { "\u{200b}" } else { "" }));
                 }
-                if let Some(w) = &mut self.window {
+                if let Some(w) = self.window.as_mut().filter(|w| !w.seeking) {
                     // it belongs after messages that are not loaded; one I sent here leads back to the latest (not one from my phone)
                     w.missed += usize::from(!mine);
                     if mine && sent_here {

@@ -127,8 +127,8 @@ impl App {
             self.pickers += 1;
             attach::pick(ui.ctx(), &self.attach_tx, Dest::Thread(root, channel), self.attach_gen);
         }
-        if let Some((root, cap)) = fa.earlier_replies.take() {
-            self.cmd(Cmd::Thread(root, cap));
+        if std::mem::take(&mut fa.earlier_replies) {
+            self.fetch_thread();
             ui.ctx().request_repaint();
         }
         if let Some((channel, root)) = fa.thread_typing.take() {
