@@ -698,7 +698,7 @@ fn members_ui(ui: &egui::Ui, d: &mut Members, team: &str, me: &str) -> MemOut {
             MemAct::DropAdmin => (format!("Remove {who} as admin of {team}?"), "They stay in the team as an ordinary member and can no longer manage it.", "Remove admin"),
         };
         let guard = last_admin(&d.rows, &row, act, !d.more && d.want.1.is_empty());
-        let c = Dialog::new("confirm_member", &title).actions().show(ui, |ui, dlg| {
+        let c = Dialog::new("confirm_member", &title).no_default().actions().show(ui, |ui, dlg| {
             dlg.body(ui, |ui, _| {
                 ui.label(kit::muted(body));
                 match guard {

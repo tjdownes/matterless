@@ -55,15 +55,18 @@ fn submitted_id() -> egui::Id {
 
 /// Call after drawing a one-line text box: Enter in it presses the dialog's primary button.
 fn submits(ui: &egui::Ui, r: &Response) {
-    if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+    // a held key is not a second decision: repeats do not count
+    let enter = |e: &egui::Event| matches!(e, egui::Event::Key { key: egui::Key::Enter, pressed: true, repeat: false, .. });
+    if r.lost_focus() && ui.input(|i| i.events.iter().any(enter)) {
         let pass = ui.ctx().cumulative_pass_nr();
         ui.ctx().data_mut(|d| d.insert_temp(submitted_id(), pass));
     }
 }
 
-/// Was Enter pressed in a one-line box in this frame?
-pub fn submitted(ctx: &egui::Context) -> bool {
-    ctx.data(|d| d.get_temp::<u64>(submitted_id())) == Some(ctx.cumulative_pass_nr())
+/// Was Enter pressed in a one-line box in this frame? The first footer to ask takes it, so it cannot answer a second dialog too.
+pub fn take_submitted(ctx: &egui::Context) -> bool {
+    let pass = ctx.cumulative_pass_nr();
+    ctx.data_mut(|d| d.remove_temp::<u64>(submitted_id())) == Some(pass)
 }
 
 fn row_id() -> egui::Id {

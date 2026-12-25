@@ -270,7 +270,10 @@ impl Parts {
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink2(vec2(sp::S4, 0.0))).layout(egui::Layout::right_to_left(egui::Align::Center)));
         child.spacing_mut().item_spacing.x = sp::S2;
         let ctx = ui.ctx();
-        let foot = crate::kit::Foot { submit: !self.no_default && crate::kit::submitted(ctx), ..Default::default() };
+        // a held Enter or Space must not press the button the dialog has just focused (egui counts key repeats as presses)
+        ctx.input_mut(|i| i.events.retain(|e| !matches!(e, egui::Event::Key { key: egui::Key::Enter | egui::Key::Space, repeat: true, .. })));
+        let submit = crate::kit::take_submitted(ctx) && !self.no_default;
+        let foot = crate::kit::Foot { submit, ..Default::default() };
         ctx.data_mut(|d| d.insert_temp(crate::kit::foot_id(), Some(foot)));
         add(&mut child);
         let foot = ctx.data_mut(|d| d.remove_temp::<Option<crate::kit::Foot>>(crate::kit::foot_id())).flatten().unwrap_or_default();
@@ -601,5 +604,55 @@ mod tests {
             }
         }
         assert_eq!(names, ["Ann Lee", "Remove", "Remove, Ann Lee"]);
+    }
+
+    #[test]
+    fn a_held_key_does_not_press_the_focused_button() {
+        for k in [egui::Key::Enter, egui::Key::Space] {
+            let ctx = egui::Context::default();
+            let mut sent = 0;
+            let mut frame = |events| {
+                run(&ctx, events, |ui| {
+                    Dialog::new("t", "T").actions().show(ui, |ui, dlg| {
+                        dlg.body(ui, |ui, _| drop(ui.label("x")));
+                        dlg.footer(ui, |ui| sent += u32::from(crate::kit::primary(ui, "Go", true)));
+                    });
+                })
+            };
+            // pressed and never released: what follows is the system's key repeat
+            frame(key(k));
+            for _ in 0..3 {
+                frame(key(k));
+            }
+            assert_eq!(sent, 0, "{k:?}");
+        }
+    }
+
+    #[test]
+    fn one_enter_in_a_box_answers_one_dialog_only() {
+        let ctx = egui::Context::default();
+        let (mut text, mut sent) = (String::new(), [0u32; 2]);
+        let mut frame = |events: Vec<egui::Event>| {
+            let second = !events.is_empty(); // the other dialog opens in the very frame of the Enter
+            run(&ctx, events, |ui| {
+                Dialog::new("a", "A").actions().show(ui, |ui, dlg| {
+                    dlg.body(ui, |ui, _| {
+                        let r = crate::kit::Field::new("Name", &mut text).show(ui);
+                        crate::kit::focus_open(ui, &r, dlg.first_frame);
+                    });
+                    dlg.footer(ui, |ui| sent[0] += u32::from(crate::kit::primary(ui, "Save", true)));
+                });
+                if second {
+                    Dialog::new("b", "B").actions().show(ui, |ui, dlg| {
+                        dlg.body(ui, |ui, _| drop(ui.label("x")));
+                        dlg.footer(ui, |ui| sent[1] += u32::from(crate::kit::primary(ui, "Go", true)));
+                    });
+                }
+            })
+        };
+        frame(vec![]);
+        frame(vec![]);
+        frame(key(egui::Key::Enter));
+        assert_eq!(sent, [1, 0]);
     }
 }

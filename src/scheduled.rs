@@ -584,7 +584,7 @@ impl App {
             }
             Dlg::Confirm { item, send } => {
                 let (title, button) = if *send { ("Send now?", "Send now") } else { ("Delete scheduled message?", "Delete") };
-                dialog::Dialog::new("sched_confirm", title).actions().show(ui, |ui, dlg| {
+                dialog::Dialog::new("sched_confirm", title).no_default().actions().show(ui, |ui, dlg| {
                     dlg.body(ui, |ui, _| {
                         ui.label(kit::caption(&format!("To: {name}")));
                         if let Some(w) = warn {
