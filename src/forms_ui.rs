@@ -302,10 +302,7 @@ impl Pen<'_> {
             *self.opened = std::time::Instant::now();
         }
         self.enter |= !area && crate::kit::entered_keep(ui, &r) && self.opened.elapsed() >= SETTLE;
-        // egui's undo history would keep what was typed: it is emptied in every frame
-        if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), r.id) {
-            state.clear_undoer();
-        }
+        crate::kit::forget_undo(ui.ctx(), r.id);
         self.boxes.insert(r.id);
         if let Kind::When(w) = &x.kind {
             ui.add(egui::Label::new(crate::kit::caption(&w.how())).wrap());

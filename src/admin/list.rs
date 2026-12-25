@@ -417,15 +417,11 @@ pub(super) struct Line {
     pub label: String,
 }
 
-fn hashed(s: &str) -> u64 {
-    std::hash::BuildHasher::hash_one(&std::hash::BuildHasherDefault::<std::hash::DefaultHasher>::default(), s)
-}
-
 /// What a table keeps between frames: the row to move the focus to, the row last opened (to return to it) and when it was last drawn.
 #[derive(Clone, Default)]
 struct TableMem {
     want: Option<usize>,
-    opened: Option<(usize, u64)>, // a hash of its label: names are not kept
+    opened: Option<(usize, egui::Id)>, // a hash of its label: names are not kept
     /// The row with the focus: it is drawn even out of view, or egui would drop the focus.
     focus: Option<usize>,
     frame: u64,
@@ -452,7 +448,7 @@ pub(super) fn table<T>(ui: &mut egui::Ui, salt: &str, cols: &[Col], rows: &[T], 
     if frame > mem.frame + 1
         && ui.memory(|m| m.focused()).is_none()
         && let Some((n, label)) = mem.opened.take()
-        && rows.get(n).is_some_and(|r| hashed(&line(r).label) == label)
+        && rows.get(n).is_some_and(|r| egui::Id::NULL.with(&line(r).label) == label)
     {
         mem.want = Some(n);
     }
@@ -527,7 +523,7 @@ pub(super) fn table<T>(ui: &mut egui::Ui, salt: &str, cols: &[Col], rows: &[T], 
                 }
                 if r.on_hover_text(format!("{}{missing}", l.hover)).clicked() {
                     picked = Some(n);
-                    mem.opened = Some((n, hashed(&l.label)));
+                    mem.opened = Some((n, egui::Id::NULL.with(&l.label)));
                 }
             }
             ui.add_space((to - next) as f32 * ROW_H);
