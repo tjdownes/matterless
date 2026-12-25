@@ -61,8 +61,8 @@ impl App {
 
     /// Take the settings from a fresh list of my memberships; a channel whose save is in flight keeps what I set.
     pub fn notif_apply_members(&mut self, ms: &[Member]) {
-        let keep: HashMap<String, ChannelProps> = self.notif.member.iter().filter(|(id, _)| self.fav.is_busy(&format!("mute:{id}"))).map(|(k, v)| (k.clone(), *v)).collect();
-        let fresh = ms.iter().filter(|m| !self.fav.is_busy(&format!("mute:{}", m.channel_id))).map(|m| (m.channel_id.clone(), ChannelProps::from_map(m.notify_props.as_ref())));
+        let keep: HashMap<String, ChannelProps> = self.notif.member.iter().filter(|(id, _)| self.fav.holds_mute(id)).map(|(k, v)| (k.clone(), *v)).collect();
+        let fresh = ms.iter().filter(|m| !self.fav.holds_mute(&m.channel_id)).map(|m| (m.channel_id.clone(), ChannelProps::from_map(m.notify_props.as_ref())));
         self.notif.known = ms.iter().map(|m| m.channel_id.clone()).take(FLAGS_MAX).collect();
         self.notif.member = fresh.filter(|(_, p)| *p != ChannelProps { mark_mentions_only: p.mark_mentions_only, ..Default::default() }).take(FLAGS_MAX).chain(keep).collect();
     }

@@ -33,6 +33,7 @@ impl App {
                 Evt::Retry(n) => self.ws_fails = n,
                 Evt::OpenChannel { user, channel, root } => self.on_open_channel(user, channel, root),
                 Evt::SessionEnded => self.on_session_ended(),
+                Evt::LogoutFailed(e) => self.on_logout_failed(&e),
                 Evt::EmojiAnim(id, a) if self.logged_in => self.on_emoji_anim(id, a),
                 Evt::EmojiAnim(..) => {}
                 Evt::Animation(id, anim) => self.on_animation(id, anim),

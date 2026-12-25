@@ -150,6 +150,9 @@ pub struct Note {
     fresh: bool,
 }
 
+/// How long a command's page waits for the reloaded channel list.
+const GOTO_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
+
 /// What the app keeps about commands. Reset on sign-out and team switch.
 #[derive(Default)]
 pub struct State {
@@ -159,7 +162,7 @@ pub struct State {
     /// What only I can see, shown above the message box of its channel: command answers and the server's ephemeral posts, oldest first.
     pub notes: Vec<Note>,
     /// A page to open once the channel list has been reloaded (a `/join` answer points at a channel I only just joined).
-    goto_after: Option<permalink::Link>,
+    goto_after: Option<(permalink::Link, std::time::Instant)>,
     /// A web page to open in the browser this frame.
     pub open: Option<String>,
 }
@@ -239,6 +242,13 @@ impl App {
         }
     }
 
+    /// After a reconnect: ask again for a list that never came (the notes and the rest of the state stay).
+    pub fn retry_commands(&mut self) {
+        if self.cmdst.list.is_empty() && let Some(t) = self.team_id().map(String::from) {
+            self.cmd(Cmd::CommandList(t));
+        }
+    }
+
     /// Suggestions for `~prefix` from the channels of this team I am in (public and private).
     pub fn channel_items(&self, prefix: &str) -> Vec<(String, String)> {
         complete::suggest_channels(prefix, &local_channels(&self.channels), complete::MAX_ROWS)
@@ -288,7 +298,7 @@ impl App {
         match goto(&self.server, loc) {
             Goto::Here(l) => {
                 if matches!(&l, permalink::Link::Channel { team, name } if self.teams.get(self.team).is_some_and(|t| &t.name == team) && !self.channels.iter().any(|c| &c.name == name)) {
-                    self.cmdst.goto_after = Some(l); // not in the list yet: open it when the reloaded list is here
+                    self.cmdst.goto_after = Some((l, std::time::Instant::now())); // not in the list yet: open it when the reloaded list is here
                     if !listing && let Some(t) = self.team_id().map(String::from) {
                         self.cmd(Cmd::Channels(t));
                     }
@@ -304,8 +314,9 @@ impl App {
     /// The channel list was reloaded: open the page a command asked for, if it is there now.
     pub fn after_channels(&mut self) {
         // an older answer (asked before the join) may come first: keep waiting until the channel is in the list
-        if matches!(&self.cmdst.goto_after, Some(permalink::Link::Channel { team, name }) if self.teams.get(self.team).is_some_and(|t| &t.name == team) && self.channels.iter().any(|c| &c.name == name))
-            && let Some(l) = self.cmdst.goto_after.take()
+        self.cmdst.goto_after.take_if(|g| g.1.elapsed() >= GOTO_WAIT); // long after the command it would pull me away
+        if matches!(&self.cmdst.goto_after, Some((permalink::Link::Channel { team, name }, _)) if self.teams.get(self.team).is_some_and(|t| &t.name == team) && self.channels.iter().any(|c| &c.name == name))
+            && let Some((l, _)) = self.cmdst.goto_after.take()
         {
             self.open_link(l);
         }

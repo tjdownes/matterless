@@ -122,6 +122,15 @@ impl State {
         self.loading = true;
     }
 
+    /// After a reconnect additions may have been missed: true (and marked as under way) when the list should be read again.
+    pub fn reread(&mut self) -> bool {
+        let due = !self.loading && self.list.is_some();
+        if due {
+            self.started(); // the old list stays meanwhile
+        }
+        due
+    }
+
     /// A failed list is asked for again when the picker is opened.
     pub fn retry(&mut self) -> bool {
         let due = !self.loading && matches!(self.list, Some(Err(_)));
