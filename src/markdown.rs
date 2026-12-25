@@ -422,11 +422,12 @@ fn styled_names(text: &str, k: &Known) -> String {
             continue;
         }
         let c = text[i..].chars().next().unwrap_or(' ');
-        if c == '#' && i >= chunk.0 {
+        let marker = matches!(c, '@' | '~' | '#');
+        if marker && i >= chunk.0 {
             chunk = address_chunk(text, i);
         }
-        // a tag is none inside a bare address (`https://x.example/(#part)`, `www.x.example/_#part`)
-        let link = if matches!(c, '@' | '~' | '#') && starts_word(text, i) && !(c == '#' && i >= chunk.1) { name_link(text, i, c, k) } else { None };
+        // nothing is a tag or a name inside a bare address (`https://x.example/(#part)`, `www.x.example/_@bob`)
+        let link = if marker && i < chunk.1 && starts_word(text, i) { name_link(text, i, c, k) } else { None };
         match link {
             Some((len, replacement)) => {
                 out.push_str(&text[pos..i]);
@@ -1002,6 +1003,10 @@ mod tests {
         assert_eq!(styled("ping @here and @channel, @all"), "ping [@here](ml-me:here) and [@channel](ml-me:channel), [@all](ml-me:all)");
         assert_eq!(styled("(@ann_lee)"), "([@ann\\_lee](ml-user:ann_lee))");
         assert_eq!(styled("thanks @bob."), "thanks [@bob](ml-user:bob).");
+        for address in ["https://x.example/a_@bob", "https://x.example/(@bob)", "www.x.example/_~town-square"] {
+            assert_eq!(styled(address), address, "a name in a bare address belongs to it");
+        }
+        assert_eq!(styled("https://x.example/a @bob"), "https://x.example/a [@bob](ml-user:bob)");
         assert_eq!(styled("**@bob**"), "**[@bob](ml-user:bob)**");
         assert_eq!(styled("@tj.smith and @tj"), "[@tj.smith](ml-user:tj.smith) and [**@tj**](ml-me:tj)");
     }
