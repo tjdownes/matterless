@@ -29,7 +29,7 @@ No Electron, no embedded web app: it talks to your server's REST API and WebSock
 
 ## Why matterless
 
-- **Native and small.** One Rust program drawn with [egui](https://github.com/emilk/egui): a stripped release binary of about 25 MB, a macOS `.app` of about 26 MB including the video helper (measured, see [Numbers](#the-numbers)).
+- **Native and small.** One Rust program drawn with [egui](https://github.com/emilk/egui): a stripped release binary of about 31 MB, a macOS `.app` of about 79 MB including the helper programs and the FFmpeg libraries (measured, see [Numbers](#the-numbers)).
 - **Fast by design.** The UI thread never waits for the network: ordered requests go through one worker thread, slow ones through a bounded pool, the WebSocket has its own thread. An idle window with nothing uploading requests no repaint (a focused text box wakes it twice a second for the cursor). Frame cost is measured in a headless benchmark (budgets in [docs/audits](docs/audits/README.md)).
 - **Careful with your data.** Sign-in token in the OS keychain, passwords never stored, certificates checked against the system trust store with no "ignore errors" switch, no telemetry, hostile text and files handled defensively (see [Security and privacy](#security-and-privacy)).
 - **Free software.** GPL-3.0-or-later, with the dependency licences reviewed (open questions, such as the bundled fonts, are listed in [docs/licence-audit.md](docs/licence-audit.md)).
@@ -105,14 +105,9 @@ Features newer than the last release are listed under Unreleased in the changelo
 - Dark, light and Mattermost's Denim, Sapphire, Quartz, Indigo and Onyx themes, custom colours pasted from a Mattermost theme, text size, Reduce motion, keyboard access and screen-reader names, contrast checked against WCAG AA.
 
 **Experimental or not finished**
-- Sidebar categories and the Admin console preview (a full screen beside the team icons; Edition, Statistics, Server Logs and Permissions pages read-only; Users can also add and change accounts, team memberships and sessions; teams and channels can be changed; bot accounts, webhooks and slash commands can be managed, server settings can be viewed and changed, and connection tests and maintenance actions (caches, config reload, database connections, email invites, public link salt) run, each confirmed; the rest placeholders) are off by default.
+- Sidebar categories and the Admin console preview (a full screen beside the team icons; Edition, Statistics and Server Logs pages read-only; permissions, team override schemes and channel moderation can be changed; Users can also add and change accounts, team memberships and sessions; teams and channels can be changed; bot accounts, webhooks, slash commands, OAuth apps and installed plugins can be managed, server settings can be viewed and changed, and connection tests and maintenance actions (caches, config reload, database connections, email invites, public link salt, non-compliant tokens) run, each confirmed; the rest placeholders) are off by default.
 - Several servers: add, rename, remove and switch between them from the button under the teams; each of the others keeps a live connection, so its unread messages and mentions show there and in the app badge, and direct messages and mentions raise a notification that names the server.
-- Not supported yet: mobile-push settings, a time-zone setting, SOCKS proxies. The list is in [docs/help.md](docs/help.md#not-supported-yet).
-- Sidebar categories and the Admin console preview (a full screen beside the team icons; Edition, Statistics and Server Logs pages read-only; permissions and channel moderation can be changed; Users can also add and change accounts, team memberships and sessions; teams and channels can be changed; bot accounts, webhooks and slash commands can be managed, server settings can be viewed and changed, and connection tests and maintenance actions (caches, config reload, database connections, email invites, public link salt) run, each confirmed; the rest placeholders) are off by default.
-- Sidebar categories and the Admin console preview (a full screen beside the team icons; Edition, Statistics, Server Logs and Permissions pages read-only; Users can also add and change accounts, team memberships and sessions; teams and channels can be changed; bot accounts, webhooks, slash commands, OAuth apps and installed plugins can be managed, server settings can be viewed and changed, and connection tests and maintenance actions (caches, config reload, database connections, email invites, public link salt, non-compliant tokens) run, each confirmed; the rest placeholders) are off by default.
-- Not supported yet: multiple servers, a tray icon, start at login, mobile-push settings, a time-zone setting, SOCKS proxies. The list is in [docs/help.md](docs/help.md#not-supported-yet).
-- Several servers: add, rename, remove and switch between them from the button under the teams; it shows unread messages and mentions on the others.
-- Not supported yet: live notifications from a server you are not on, mobile-push settings, a time-zone setting, SOCKS proxies. The list is in [docs/help.md](docs/help.md#not-supported-yet).
+- Not supported yet: mobile-push settings per channel, a time-zone setting, SOCKS proxies. The list is in [docs/help.md](docs/help.md#not-supported-yet).
 
 ## Quick start
 
@@ -151,19 +146,19 @@ Features newer than the last release are listed under Unreleased in the changelo
 
 ## The numbers
 
-Measured by [`tools/stats.sh`](tools/stats.sh) on 2026-12-20 at commit `0a6b9da` (spec 072 came later, so the spec count below is 71) (`next`, before this README change). Run it to refresh them.
+Measured by [`tools/stats.sh`](tools/stats.sh) on 2026-12-25 at commit `79e3bee`. Run it to refresh them.
 
 | What | Value |
 |---|---|
-| Lines of Rust (app, video helper, URL handler) | 41,436 in 87 files |
-| Unit tests (`cargo test --workspace`) | 646 |
-| Commits | 369 |
-| Feature specs (`specs/`) | 71 |
-| Crates in `Cargo.lock` (the project's own included; some only build on other systems) | 641 |
-| Release binary (`target/release/matterless`, stripped) | 25 MB |
-| macOS bundle (`tools/bundle-macos.sh`) | 26 MB |
+| Lines of Rust (all crates of the project) | 84,018 in 162 files |
+| Unit tests (`cargo test --workspace`) | 1,366 |
+| Commits | 933 |
+| Feature specs (`specs/`) | 77 |
+| Crates in `Cargo.lock` (the project's own included; some only build on other systems) | 693 |
+| Release binary (`target/release/matterless`, stripped) | 31 MB |
+| macOS bundle (`tools/bundle-macos.sh`) | 79 MB |
 | Screenshots (`docs/screenshots/`) | 34 |
-| Known vulnerabilities (`cargo audit`, per the security audit in `docs/audits`) | 0 (5 "unmaintained" notices, none fixable; see [docs/audits](docs/audits/)) |
+| Known vulnerabilities (`cargo audit`, per the security audit in `docs/audits`) | 0 (6 "unmaintained" notices; see [docs/audits](docs/audits/)) |
 
 ## Security and privacy
 
@@ -191,7 +186,7 @@ MATTERLESS_DEMO=1 cargo run --features demo   # offline demo with fixture data; 
 - **Branches.** `main` is production, `next` is development and the primary branch. Work on `feat/<topic>` or `fix/<topic>` cut from `next`; changes reach `next` through a pull request. `next` is merged into `main` only for a release, after a review of the release diff.
 - **Process.** Features are specified with [Spec Kit](.specify/memory/constitution.md) (`specs/`), tasks live in [beads](https://github.com/gastownhall/beads) (`bd ready`). AI agents: read [CLAUDE.md](CLAUDE.md). Docs, `docs/help.md` and the changelog change in the same commit as the code; every change gets a hostile review before it is committed.
 - **Parity with the Mattermost web app.** What is built and what is missing, per area: [everyday client](specs/073-client-parity/parity-matrix.md), [left panel](specs/069-left-panel-parity/parity-matrix.md) and [admin console](specs/060-admin-console/parity-matrix.md); search and settings have their own specs ([047](specs/047-search-parity/spec.md), [059](specs/059-settings-parity/spec.md)).
-- **CI** (`.github/workflows/ci.yml`; macOS, Windows and Linux): secret scan, tests, clippy with warnings denied, release build and a check that demo variables are absent from release builds; `tools/audit.sh` (cargo audit and deny, third-party notices up to date) runs on macOS only. Locally, `tools/check.sh` (the same clippy and tests) runs from the pre-commit and pre-push hooks.
+- **CI** (`.github/workflows/ci.yml`; macOS, Windows and Linux): secret scan, tests, clippy with warnings denied, release build and a check that demo variables are absent from release builds; `tools/audit.sh` (cargo audit and deny, third-party notices up to date) runs on macOS only. Locally, `tools/check.sh` (the same clippy and tests) runs from the pre-commit and pre-push hooks. `tools/check-docs.sh` (what a merge leaves twice or outdated in the documents) runs there and in CI.
 - **Architecture.** The UI runs on the main thread. One worker thread makes the ordered network calls, a pool of 6 threads the slow or independent ones, one thread holds the WebSocket (and one more for each other server you stay signed in to), and small threads fetch and decode pictures, emoji and video. They talk over channels, so the UI never blocks on the network.
 
 <details>
@@ -230,18 +225,15 @@ MATTERLESS_DEMO=1 cargo run --features demo   # offline demo with fixture data; 
 | `src/security.rs` | My account's security: password, email, username, multi-factor, signed-in sessions and personal access tokens |
 | `src/recall.rs` | Ctrl+Up / Ctrl+Down: bring back the messages sent from a box |
 | `src/wsproxy.rs` | The live connection through a web proxy (`CONNECT`, with the usual verified TLS to the server inside) |
-| `src/servers.rs` | Several servers: the list, switching (a new `App` per server), removing, unread marks of the others |
 | `src/tray.rs`, `src/autostart.rs` | The menu bar or tray icon and closing the window to it; start at login |
 | `src/launcher.rs` | Linux launcher count over D-Bus (`com.canonical.Unity.LauncherEntry`), safe Rust on zbus |
 | `src/instance.rs` | Windows and Linux: one instance per user (file lock plus a token-guarded loopback port); a second launch hands its link over and exits |
 | `src/notify.rs` | Desktop notifications, and the pure rules (`decide`) that turn a post, the channel's notify props and my global ones into "notify / mark unread / mention", with whole-word keyword matching compiled once |
 | `src/notifprefs.rs` | Notification preferences: per-channel settings state, the "Notification preferences" dialog, saving to the server, applying the rules to live posts |
 | `src/video.rs`, `src/video_proto.rs`, `video-helper/` | Video: the app side (sandboxed helper process, watchdogs, reply validation), the wire format, and the FFmpeg helper crate (poster frames and playback decoding) |
-| `src/player.rs`, `src/audio.rs` | The in-window video player (clock, picture choice, seek bar) and the sound output (cpal, a ring buffer, volume) |
 | `src/admin/` (`mod.rs`, `confirm.rs`, `pages.rs`, `perms.rs`, `list.rs`, `users.rs`, `actions.rs`, `teams.rs`, `channels.rs`, `spaces.rs`, `stats.rs`, `hooks.rs`, `hooks_ui.rs`, `reports.rs`, `schemes.rs`, `schemes_edit.rs`, `schemes_team.rs`, `member.rs`, `accounts.rs`, `accounts_ui.rs`, `config.rs`, `config_fields.rs`, `config_ui.rs`, `env_actions.rs`, `crud.rs`, `oauth_apps.rs`, `plugins.rs`, `screen.rs`) | Admin console preview shell (hidden unless Settings > Advanced turns it on) (spec 060): the screen in place of the chat with its layout and leaving rules (`screen.rs`, spec 075), permission gating from the server's roles, and the shared confirmation dialog; the Users page (list, search, filters, detail) is `users.rs` and the confirmed changes to a user are `actions.rs` (their teams and sessions drawn by `member.rs`), bots, new users and signing everyone out are `accounts.rs` (requests) and `accounts_ui.rs` (pages), webhooks and slash commands are `hooks.rs` (requests) and `hooks_ui.rs` (pages), the Teams page (server-paged list, search, detail) `teams.rs` and the Channels page (the same, with type and archived filters) `channels.rs`, with their members and confirmed changes in `spaces.rs`; the Edition and License and Statistics pages are `stats.rs`, the Server Logs page with its downloads and the user report export `reports.rs`, the Permissions page `schemes.rs`, with changes to roles (playbook and run member roles included) and channel moderation in `schemes_edit.rs` and team override schemes in `schemes_team.rs`; the OAuth apps page is `oauth_apps.rs` and Plugin Management `plugins.rs`; what these two share with the bot, webhook and slash command pages (one confirmed change at a time, the box that shows a new secret once) is `crud.rs`; the server settings pages are a table (`config_fields.rs`) drawn by `config_ui.rs`, with reading, masking, diffing and saving in `config.rs`, and the test and maintenance actions in `env_actions.rs` (Plugin Management draws its server-wide settings the same way, above its list); what the three list pages share (state and stale-answer rules, search box, table, pager, detail sheet) is `list.rs`; the other pages come with their own beads |
 | `src/pdf.rs`, `pdf-helper/` | PDF pages in the viewer: the app side (one page at a time, limits, cache) and `matterless-pdf`, the macOS program that draws one page in a sandbox (its unsafe code is the memory cap, the crash handler and the lock-down) |
 | `src/player.rs`, `src/audio.rs` | The in-window player for videos and sound files (clock, picture choice, seek bar) and the sound output (cpal, a ring buffer, volume) |
-| `src/admin/` (`mod.rs`, `confirm.rs`, `pages.rs`, `perms.rs`, `list.rs`, `users.rs`, `actions.rs`, `teams.rs`, `channels.rs`, `spaces.rs`, `stats.rs`, `hooks.rs`, `hooks_ui.rs`, `reports.rs`, `schemes.rs`, `schemes_edit.rs`, `schemes_team.rs`, `member.rs`, `accounts.rs`, `accounts_ui.rs`, `config.rs`, `config_fields.rs`, `config_ui.rs`, `env_actions.rs`, `crud.rs`, `oauth_apps.rs`, `plugins.rs`, `screen.rs`) | Admin console preview shell (hidden unless Settings > Advanced turns it on) (spec 060): the screen in place of the chat with its layout and leaving rules (`screen.rs`, spec 075), permission gating from the server's roles, and the shared confirmation dialog; the Users page (list, search, filters, detail) is `users.rs` and the confirmed changes to a user are `actions.rs` (their teams and sessions drawn by `member.rs`), bots, new users and signing everyone out are `accounts.rs` (requests) and `accounts_ui.rs` (pages), webhooks and slash commands are `hooks.rs` (requests) and `hooks_ui.rs` (pages), the Teams page (server-paged list, search, detail) `teams.rs` and the Channels page (the same, with type and archived filters) `channels.rs`, with their members and confirmed changes in `spaces.rs`; the Edition and License and Statistics pages are `stats.rs`, the Server Logs page with its downloads and the user report export `reports.rs`, the Permissions page `schemes.rs`, with changes to roles and channel moderation in `schemes_edit.rs` and team override schemes in `schemes_team.rs`; the OAuth apps page is `oauth_apps.rs` and Plugin Management `plugins.rs`, on what the two share (one confirmed change at a time, the box that shows a new secret once), `crud.rs`; the server settings pages are a table (`config_fields.rs`) drawn by `config_ui.rs`, with reading, masking, diffing and saving in `config.rs`, and the test and maintenance actions in `env_actions.rs`; what the three list pages share (state and stale-answer rules, search box, table, pager, detail sheet) is `list.rs`; the other pages come with their own beads |
 | `signin-helper/`, `src/signin_window.rs` | The Linux sign-in window (WebKitGTK, its own process) and the app's side of it |
 | `src/sso.rs` | Single sign-on: the server's services, the per-attempt random value, the check of the returning `mattermost://` link |
 | `src/servers.rs`, `src/servers_live.rs` | Several servers (spec 077): the list, switching, renaming, removing; and the live connection of each server that is not on screen (unread totals, notifications) |
@@ -309,8 +301,7 @@ The design mock-ups live in a design canvas; the main window follows them.
 ## Roadmap
 
 - **Installers and a signed self-updater** for macOS, Windows and Linux (epic `mtl-ff4v`, [spec 072](specs/072-installers-and-updater/spec.md); the Windows and Linux CI is in place).
-- **Admin console** pages (today Edition and License, Site and Team Statistics, Users, Teams, Channels, Bot Accounts, Server Logs, Permissions, webhooks and slash commands, and the server settings with their test and maintenance actions; only user accounts, teams, channels, permissions, bots, webhooks, slash commands and settings can be changed so far; the rest are placeholders).
-- **Admin console** pages (today Edition and License, Site and Team Statistics, Users, Teams, Channels, Bot Accounts, Server Logs, Permissions, webhooks and slash commands, OAuth apps, plugins, and the server settings with their test and maintenance actions; only user accounts, teams, channels, bots, webhooks, slash commands, OAuth apps, plugins and settings can be changed so far; the rest are placeholders).
+- **Admin console** pages (today Edition and License, Site and Team Statistics, Users, Teams, Channels, Bot Accounts, Server Logs, Permissions, webhooks and slash commands, OAuth apps, plugins, and the server settings with their test and maintenance actions; only user accounts, teams, channels, permissions, bots, webhooks, slash commands, OAuth apps, plugins and settings can be changed so far; the rest are placeholders).
 - **More server testing.** Most of 0.4.0 and 0.5.0, including message priority, team creation and invitations, member and team settings and sidebar categories, has been used by the maintainer against one self-hosted Entry-edition server. Still to confirm: burn-on-read (testing now), and other servers, versions and editions.
 - The open work is tracked in beads (`bd list`) and the longer list of gaps is in [docs/help.md](docs/help.md#not-supported-yet).
 

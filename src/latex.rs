@@ -196,7 +196,7 @@ fn draw_waiting(ctx: &egui::Context, all: &Shared, helper: &Arc<Helper>) {
         drop(s);
         let answer = helper.ask(key.encode());
         if answer == Answer::Fatal {
-            lock(&BAD.1).insert(BAD.0.hash_one(key.source.as_str()));
+            note_bad(&mut lock(&BAD.1), BAD.0.hash_one(key.source.as_str()));
         }
         let drawn = if let Answer::Reply(r) = &answer { image(r).map(|i| ctx.load_texture("latex", i, egui::TextureOptions::LINEAR)) } else { None };
         let Some(mut s) = mine() else { return };
@@ -219,6 +219,15 @@ fn image(reply: &[u8]) -> Option<ColorImage> {
 /// Formulas that ended the helper (hashes with a random key, no text), for as long as the app runs: also after another sign-in, where
 /// `State` is new.
 static BAD: LazyLock<(RandomState, Mutex<HashSet<u64>>)> = LazyLock::new(Default::default);
+const BAD_MAX: usize = 1000;
+
+/// shortcut: a full list starts empty again, so its formulas may each end the helper once more; drop the oldest if that ever shows.
+fn note_bad(bad: &mut HashSet<u64>, hash: u64) {
+    if bad.len() >= BAD_MAX {
+        bad.clear();
+    }
+    bad.insert(hash);
+}
 
 fn is_latex(lang: &str) -> bool {
     lang.eq_ignore_ascii_case("latex") || lang.eq_ignore_ascii_case("tex")
@@ -371,6 +380,13 @@ mod tests {
 
     fn is_bad(source: &str) -> bool {
         lock(&BAD.1).contains(&BAD.0.hash_one(source))
+    }
+
+    #[test]
+    fn the_list_of_bad_formulas_is_bounded() {
+        let mut bad = HashSet::new();
+        (0..=BAD_MAX as u64).for_each(|h| note_bad(&mut bad, h));
+        assert_eq!(bad, HashSet::from([BAD_MAX as u64]));
     }
 
     fn pid(ctx: &egui::Context) -> Option<u32> {

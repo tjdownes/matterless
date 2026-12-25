@@ -8,6 +8,10 @@ Companion to `spec.md`; same format as `specs/060-admin-console/parity-matrix.md
 - **What was seen** is from the owner's server (Entry edition, one team). Labels only; no names, emails or codes are recorded.
 - **Phase**: P1 first, P2, P3. **Bead**: `mtl-yab0.N` = child of epic `mtl-yab0`.
 
+**Total: 85 have, 5 partial, 0 missing, 7 out. Score 97.2% of the 90 rows in scope.**
+
+Score = (have + half of partial) / rows in scope; `built` and `done` count as `have`. `tools/check-docs.sh` recounts it.
+
 ## 1. Team rail and team header
 
 | Feature | Where in web | Status in matterless | Endpoint(s) | Perm | Phase | Bead |
@@ -115,7 +119,7 @@ Menu seen on a DM: **Open in new window**, **Mark as Unread**, **Favorite**, **M
 | Move to... (from the header) | built in feat/left-panel-rows (was: missing) | | | P2 | `.4` |
 | More actions > Enable calls | out (Calls plugin) | | | | |
 | Leave Channel / Archive Channel (red) | have | `DELETE /channels/{c}/members/{u}`, `DELETE /channels/{c}` | | | 023 |
-| Member count button, pinned, files, "Start call" | partial (pins have; files via search; call out) | | | | |
+| Member count button, pinned, files, "Start call" | have (top bar; the call button is out: Calls plugin) | | | | |
 
 ## 7. Dialogs
 

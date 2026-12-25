@@ -3,8 +3,8 @@
 
 //! PDF pages in the file viewer. A PDF is hostile input, so the app never parses one: when the user presses Preview the file is downloaded
 //! and each page that is looked at is drawn by its own `matterless-pdf` process (`pdf-helper/`) in the macOS sandbox, with a hard memory cap and
-//! a time limit, which answers with pixels. Other systems have no sandbox for it yet (mtl-zina), so no PDF is read there. Whatever goes wrong there, the viewer keeps its plain panel (name,
-//! size, Save, Open). Nothing is downloaded or drawn before the button is pressed.
+//! a time limit, which answers with pixels. Whatever goes wrong there, the viewer keeps its plain panel (name, size, Save, Open). Other systems
+//! have no sandbox for it yet (mtl-zina), so no PDF is read there. Nothing is downloaded or drawn before the button is pressed.
 
 use super::*;
 use crate::api::Client;
