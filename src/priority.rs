@@ -118,6 +118,9 @@ pub struct Caps {
     pub crt_default: Option<bool>,
     /// The server keeps drafts for all of my devices.
     pub sync_drafts: bool,
+    /// The server says it has no image proxy: link pictures load straight from their sites, like in its own web app. Anything else
+    /// (also an unreadable answer) counts as "has one": nothing is loaded directly.
+    pub no_image_proxy: bool,
 }
 
 impl Caps {
@@ -143,6 +146,7 @@ impl Caps {
             crt: false,
             crt_default: None,
             sync_drafts: on("AllowSyncedDrafts"),
+            no_image_proxy: v["HasImageProxy"].as_str() == Some("false"),
         }
     }
 }
@@ -683,6 +687,7 @@ mod tests {
             "EnableBurnOnRead": "true", "FeatureFlagBurnOnRead": "true", "BurnOnReadDurationSeconds": "600"});
         assert_eq!(Caps::parse(&v), Caps { priority: true, ack: true, persistent: false, interval_min: 5, burn: true, burn_secs: 600, ..Default::default() });
         assert_eq!(Caps::parse(&json!({})), Caps { interval_min: 1, ..Default::default() }); // nothing offered
+        assert!(Caps::parse(&json!({"HasImageProxy": "false"})).no_image_proxy && !Caps::parse(&json!({"HasImageProxy": "true"})).no_image_proxy);
         let off = Caps::parse(&json!({"PostPriority": "false", "PostAcknowledgements": "true", "EnableBurnOnRead": "true"}));
         assert!(!off.priority && !off.ack && !off.burn, "acknowledgements need priority; burn-on-read needs its flag too");
         assert_eq!(Caps::parse(&json!({"PersistentNotificationIntervalMinutes": "999999999"})).interval_min, 1440);

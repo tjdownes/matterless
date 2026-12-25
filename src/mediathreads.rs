@@ -81,17 +81,7 @@ pub(crate) fn spawn_direct_pool(out: Out, stop: Arc<AtomicBool>) -> Sender<Key> 
                     Ok(bytes) => embeds::decode_for(id, &bytes).map_err(|e| format!("the answer ({} bytes) could not be read as a picture: {e}", bytes.len())),
                     Err(e) => Err(e.to_string()),
                 }));
-                let picture = match done {
-                    Ok(Ok(p)) => Some(p),
-                    Ok(Err(e)) => {
-                        embeds::note_failure(id, &e);
-                        None
-                    }
-                    Err(_) => {
-                        embeds::note_failure(id, "the picture reader crashed on this file");
-                        None
-                    }
-                };
+                let picture = done.unwrap_or_else(|_| Err("the picture reader crashed on this file".into()));
                 if !stop.load(Ordering::Relaxed) {
                     out.send(Evt::Picture(key, picture));
                 }
@@ -152,8 +142,8 @@ fn may_pass(fetched: &Result<Vec<u8>, Box<dyn Error>>) -> bool {
 }
 
 /// The answer for a picture, and after a failure that may pass, the request to try again later.
-fn answer(out: &Out, key: Key, picture: Option<media::Rgba>, later: bool) {
-    let again = (later && picture.is_none()).then(|| key.clone());
+fn answer(out: &Out, key: Key, picture: Result<media::Rgba, String>, later: bool) {
+    let again = (later && picture.is_err()).then(|| key.clone());
     out.send(Evt::Picture(key, picture));
     if let Some(key) = again {
         out.send(Evt::PictureLater(key));
@@ -178,7 +168,7 @@ pub(crate) fn load_avatar(c: &Client, out: &Out, key: Key) {
         _ => return,
     };
     let later = may_pass(&fetched);
-    let picture = decode_fetched(fetched, media::decode_avatar).ok();
+    let picture = decode_fetched(fetched, media::decode_avatar);
     answer(out, key, picture, later);
 }
 
@@ -195,10 +185,7 @@ pub(crate) fn load_picture(c: &Client, out: &Out, key: Key) {
             let fetched = fetch_picture(link, || out.closed(), fetch);
             let later = !link && may_pass(&fetched); // a link gets its one try (its card says why it failed)
             let picture = decode_fetched(fetched, |b| embeds::decode_for(id, b));
-            if let (Err(e), true) = (&picture, link) {
-                embeds::note_failure(id, e);
-            }
-            answer(out, key, picture.ok(), later);
+            answer(out, key, picture, later);
         }
         Key::Gif(id) => {
             // the original file, all frames; any failure falls back to the still preview (see `Evt::Animation`)
@@ -217,7 +204,7 @@ pub(crate) fn load_poster(c: &Client, out: &Out, cache: &VideoCache, key: Key) {
         out.send(Evt::VideoLength(id.clone(), p.duration_ms));
         Ok(p.picture)
     };
-    let picture = decode_fetched(with_retry(false, || out.closed(), || c.file_bytes(id, video::MAX_PREVIEW_BYTES)), poster).ok();
+    let picture = decode_fetched(with_retry(false, || out.closed(), || c.file_bytes(id, video::MAX_PREVIEW_BYTES)), poster);
     out.send(Evt::Picture(key, picture));
 }
 
@@ -227,12 +214,9 @@ pub(crate) fn load_emoji(c: &Client, out: &Out, key: Key) {
     let fetched = with_retry(true, || out.closed(), || c.emoji_image(id));
     let later = may_pass(&fetched);
     match decode_fetched(fetched, media::decode_emoji) {
-        Ok(media::EmojiPicture::Still(p)) => out.send(Evt::Picture(key, Some(p))),
+        Ok(media::EmojiPicture::Still(p)) => out.send(Evt::Picture(key, Ok(p))),
         Ok(media::EmojiPicture::Animated(a)) => out.send(Evt::EmojiAnim(id.clone(), a)),
-        Err(e) => {
-            embeds::note_failure(&format!("emoji:{id}"), &e);
-            answer(out, key, None, later);
-        }
+        Err(e) => answer(out, key, Err(e), later),
     }
 }
 

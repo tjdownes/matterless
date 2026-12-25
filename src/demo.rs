@@ -631,8 +631,8 @@ pub fn events(scene: &str) -> Vec<Evt> {
         Evt::Favs(Ok(favorites())),
         Evt::Statuses(statuses()),
         Evt::Flags(Ok(vec!["p-s1".into(), "p-s2".into(), "p-s3".into()])),
-        Evt::Picture(Key::Picture(CHART.into()), Some(chart())),
-        Evt::Picture(Key::TeamIcon("t-america".into(), 1), Some(team_icon())),
+        Evt::Picture(Key::Picture(CHART.into()), Ok(chart())),
+        Evt::Picture(Key::TeamIcon("t-america".into(), 1), Ok(team_icon())),
         // the "rich" scenes end the channel at the first posts, so the code, table, card and picture are in view instead of scrolled away
         Evt::Posts(MAIN.into(), if matches!(scene, "priority2" | "confirmburn") { priority_posts() } else { posts().into_iter().take(match scene { "rich" => 8, "rich2" => 10, "rich3" => 14, _ => usize::MAX }).collect() }),
     ]
