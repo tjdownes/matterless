@@ -300,7 +300,7 @@ pub fn switch_row(ui: &mut egui::Ui, label: &str, desc: &str, on: &mut bool) -> 
     let sub = (!desc.is_empty()).then(|| ui.painter().layout(desc.into(), FontId::proportional(CAPTION), p.muted, text_w));
     let h = (title.size().y + sub.as_ref().map_or(0.0, |s| s.size().y + 2.0) + 2.0 * sp::S2).max(36.0);
     let (rect, mut r) = ui.allocate_exact_size(vec2(w, h), Sense::click());
-    r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Switch, true, *on, label));
+    r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Switch, ui.is_enabled(), *on, label));
     if r.clicked() {
         *on = !*on;
         r.mark_changed();
@@ -360,19 +360,19 @@ pub fn radio_row(ui: &mut egui::Ui, on: bool, label: &str, desc: &str) -> Respon
     r
 }
 
-/// 2 to 4 exclusive options in one raised capsule. Returns whether the value changed.
+/// A few exclusive options in one raised capsule (in lines when they are too wide). Returns whether the value changed.
 pub fn segmented<T: PartialEq + Copy>(ui: &mut egui::Ui, value: &mut T, options: &[(T, &str)]) -> bool {
     let p = pal();
     let mut changed = false;
     egui::Frame::new().fill(p.raised).corner_radius(8).inner_margin(2).show(ui, |ui| {
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 2.0;
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(2.0, 2.0);
             for (v, label) in options {
                 let on = *value == *v;
                 let b = egui::Button::new(RichText::new(*label).color(if on { p.text } else { p.muted })).fill(if on { p.accent.gamma_multiply(0.22) } else { Color32::TRANSPARENT }).stroke(Stroke::NONE).corner_radius(RADIUS).min_size(vec2(0.0, 28.0));
                 let r = ui.add(b);
                 focus_ring(ui, &r);
-                r.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, on, *label));
+                r.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, ui.is_enabled(), on, *label));
                 if r.clicked() && !on {
                     *value = *v;
                     changed = true;

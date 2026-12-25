@@ -76,7 +76,7 @@ Colours come only from `pal()` (`settings::Palette`); no `Color32` literals in d
 - **Field**: label above (caption, muted), box 32 high with outline, optional helper line below (caption), or an error line instead of it
   (error colour, with the field outlined in the error colour). Placeholder is a hint, never the label.
 - **Switch row**: label, optional description (caption), a 36 x 20 switch on the right; the whole row is the hit area; role CheckBox.
-- **Segmented control**: 2 to 4 options in a raised capsule, the selected one filled with `accent` at 22 percent.
+- **Segmented control**: a few options in a raised capsule (it wraps when they are wider than the dialog), the selected one filled with `accent` at 22 percent.
 - **Search field**: field with a leading search icon and a trailing clear button (shown when not empty).
 - **Tabs**: underline style: text, the selected tab in `text` colour with a 2 pt accent underline, others `muted`; 36 high.
 - **List row**: 44 pt (two lines) or 36 pt (one line); hover fill `strong` 8 percent, selected fill `accent` 18 percent, leading avatar or
