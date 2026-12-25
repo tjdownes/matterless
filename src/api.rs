@@ -2376,8 +2376,13 @@ pub(crate) mod tests {
 
     #[test]
     fn both_connections_can_build_their_certificate_verifier() {
-        let _ = super::agent("https://chat.example.com", Default::default());
         assert!(super::ws_tls().is_ok());
+        // ureq builds its own on the first https request: get as far as an answer that is not TLS
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("https://{}", l.local_addr().unwrap());
+        std::thread::spawn(move || std::io::Write::write_all(&mut l.accept().unwrap().0, b"HTTP/1.1 400 Bad Request\r\n\r\n"));
+        let e = super::agent(&url, Default::default()).get(&url).call().unwrap_err().to_string();
+        assert!(e.contains("InvalidContentType"), "{e}");
     }
 
     /// Needs the internet. Run with `cargo test -- --ignored`.

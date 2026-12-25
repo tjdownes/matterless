@@ -61,7 +61,6 @@ OK = {  # atom -> why it is fine under GPL-3.0-or-later
     "Unlicense": "public-domain dedication", "MIT-0": "permissive", "CC0-1.0": "public-domain dedication", "BSL-1.0": "permissive",
     "WTFPL": "FSF lists it as GPL-compatible",
     "MPL-2.0": "MPL-2.0 section 3.3 allows combination with GPL-3.0; the MPL-covered files stay under MPL (source: the crate on crates.io)",
-    "CDLA-Permissive-2.0": "permissive data licence (Mozilla CA list); notice must be kept",
     "GPL-3.0-or-later": "our own licence",
 }
 UNCLEAR = {  # fonts: free licences the FSF calls GPL-incompatible as a combined *licence*; here they are separate data files (aggregation)
@@ -410,7 +409,6 @@ w("- **`ffmpeg-next` / `ffmpeg-sys-next`** are WTFPL wrappers (fine). FFmpeg its
   "All are compatible with this GPL-3.0-or-later work (GPL-2.0-only would not be; none is). Obligations met: the notices and licence texts are generated into `THIRD-PARTY-FFMPEG.md` by `tools/ffmpeg-notices.sh` (inside the app and the dmg's `Licenses` folder); the written source offer (GPL-3.0 section 6, three years, upstream URLs and sha256, FFmpeg configuration, how to rebuild or replace the libraries given library validation) is `SOURCE-OFFER.md`; the release workflow attaches the corresponding source archives to the release page. "
   "Checked by `tools/sign-macos.sh` (the dmg must carry the files). **Still open (bead mtl-ff4v.12, later):** a decoder-only LGPL FFmpeg linked statically into the helper would remove the GPL weight, the H.264/HEVC encoders and libvmaf that the helper never uses (patents, 38 MB) and the rebuild caveat. This is an engineering review, not legal advice; the owner decides whether it is adequate.\n")
 w("- **`aws-lc-sys` / `ring`**: their licence files mention OpenSSL/SSLeay, but the OpenSSL-derived parts are Apache-2.0 (no advertising clause).\n")
-w("- **`webpki-roots`** (CDLA-Permissive-2.0, Mozilla CA list) is compiled in through tungstenite's feature but not used for verification; the notice is kept anyway.\n")
 w("- **LGPL-2.1-or-later protocol files on Linux (bead mtl-zn3a, 2026-12-25).** Two crates declare MIT but carry Wayland protocol descriptions under the LGPL, and Rust code is generated from them at build time: "
   + "; ".join("`%s` %s, `%s` (%s): %s" % (c, v, f, who, use) for c, v, f, use, who in LGPL) + ". "
   "The other LGPL files of `wayland-protocols-plasma` are compiled the same way, but winit uses only `blur`. Read from the crates' sources; no Linux binary was inspected. We treat the generated code as derived from the files, the careful reading. "

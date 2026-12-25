@@ -40,7 +40,6 @@ const C_STOP: u8 = 7;
 
 /// What the app tells the helper to do once it has the media. The helper treats these as untrusted too (it clamps every number).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(not(test), allow(dead_code))] // the helper parses, the app encodes
 pub enum Command {
     /// Start decoding: frames fit `max_w` x `max_h`; `audio_rate` 0 means no sound, else resample to that rate.
     Play { max_w: u32, max_h: u32, start_ms: i64, audio_rate: u32 },
@@ -52,7 +51,6 @@ pub enum Command {
     Stop,
 }
 
-#[cfg_attr(not(test), allow(dead_code))] // the helper parses, the app encodes
 impl Command {
     pub fn encode(&self) -> (u8, Vec<u8>) {
         match *self {
@@ -92,7 +90,6 @@ impl Command {
 }
 
 /// The payload of the `R_DONE` that ends a seek.
-#[cfg_attr(not(test), allow(dead_code))] // the helper writes it, the app only reads it
 pub fn seek_marker(seq: u32) -> [u8; 5] {
     let s = seq.to_le_bytes();
     [b'S', s[0], s[1], s[2], s[3]]
@@ -103,7 +100,6 @@ pub fn parse_marker(p: &[u8]) -> Option<u32> {
     (p.len() == 5 && p[0] == b'S').then(|| u32::from_le_bytes([p[1], p[2], p[3], p[4]]))
 }
 
-#[cfg_attr(not(test), allow(dead_code))] // the app only writes in tests (the helper writes for real)
 pub fn write_msg<W: Write>(w: &mut W, ty: u8, parts: &[&[u8]]) -> io::Result<()> {
     let len: usize = parts.iter().map(|p| p.len()).sum();
     let len = u32::try_from(len).map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "message too long"))?;

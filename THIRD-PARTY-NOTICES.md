@@ -671,7 +671,7 @@ http://creativecommons.org/publicdomain/zero/1.0/
 
 The logo files are GPL-3.0-or-later like the program (see `assets/logo/README.md`).
 
-## Rust crates in the binaries (544)
+## Rust crates in the binaries (542)
 
 Everything reachable through normal dependencies of the programs each installer ships: macOS (Apple silicon: `matterless`, `video-helper`, `matterless-latex`, `matterless-pdf`), Linux (x86_64: `matterless`, `matterless-signin`, `matterless-latex`) and Windows (x86_64: `matterless`, `matterless-latex`). The last column says which; this one file is in every installer. WebKitGTK and GTK themselves are the system's libraries and are not bundled. Build-only and test-only crates are listed in the next section.
 
@@ -1149,8 +1149,6 @@ Everything reachable through normal dependencies of the programs each installer 
 | webbrowser | 1.2.8 | MIT OR Apache-2.0 | macOS, Linux, Windows |
 | webkit2gtk | 3.1.0 | MIT | Linux |
 | webkit2gtk-sys | 3.1.0 | MIT | Linux |
-| webpki-roots | 0.26.11 | CDLA-Permissive-2.0 | macOS, Linux, Windows |
-| webpki-roots | 1.0.12 | CDLA-Permissive-2.0 | macOS, Linux, Windows |
 | weezl | 0.1.12 | MIT OR Apache-2.0 | macOS, Linux, Windows |
 | wgpu | 30.0.2 | MIT OR Apache-2.0 | macOS, Linux, Windows |
 | wgpu-core | 30.0.2 | MIT OR Apache-2.0 | macOS, Linux, Windows |
@@ -19199,74 +19197,6 @@ CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ### Text 274
 
-Used by: webpki-roots 0.26.11, webpki-roots 1.0.12
-
-```text
-# Community Data License Agreement - Permissive - Version 2.0
-
-This is the Community Data License Agreement - Permissive, Version
-2.0 (the "agreement"). Data Provider(s) and Data Recipient(s) agree
-as follows:
-
-## 1. Provision of the Data
-
-1.1. A Data Recipient may use, modify, and share the Data made
-available by Data Provider(s) under this agreement if that Data
-Recipient follows the terms of this agreement.
-
-1.2. This agreement does not impose any restriction on a Data
-Recipient's use, modification, or sharing of any portions of the
-Data that are in the public domain or that may be used, modified,
-or shared under any other legal exception or limitation.
-
-## 2. Conditions for Sharing Data
-
-2.1. A Data Recipient may share Data, with or without modifications, so
-long as the Data Recipient makes available the text of this agreement
-with the shared Data.
-
-## 3. No Restrictions on Results
-
-3.1. This agreement does not impose any restriction or obligations
-with respect to the use, modification, or sharing of Results.
-
-## 4. No Warranty; Limitation of Liability
-
-4.1. All Data Recipients receive the Data subject to the following
-terms:
-
-THE DATA IS PROVIDED ON AN "AS IS" BASIS, WITHOUT REPRESENTATIONS,
-WARRANTIES OR CONDITIONS OF ANY KIND, EITHER EXPRESS OR IMPLIED
-INCLUDING, WITHOUT LIMITATION, ANY WARRANTIES OR CONDITIONS OF TITLE,
-NON-INFRINGEMENT, MERCHANTABILITY OR FITNESS FOR A PARTICULAR PURPOSE.
-
-NO DATA PROVIDER SHALL HAVE ANY LIABILITY FOR ANY DIRECT, INDIRECT,
-INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING
-WITHOUT LIMITATION LOST PROFITS), HOWEVER CAUSED AND ON ANY THEORY OF
-LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING
-NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE DATA OR RESULTS,
-EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGES.
-
-## 5. Definitions
-
-5.1. "Data" means the material received by a Data Recipient under
-this agreement.
-
-5.2. "Data Provider" means any person who is the source of Data
-provided under this agreement and in reliance on a Data Recipient's
-agreement to its terms.
-
-5.3. "Data Recipient" means any person who receives Data directly
-or indirectly from a Data Provider and agrees to the terms of this
-agreement.
-
-5.4. "Results" means any outcome obtained by computational analysis
-of Data, including for example machine learning models and models'
-insights.
-```
-
-### Text 275
-
 Used by: weezl 0.1.12
 
 ```text
@@ -19293,7 +19223,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### Text 276
+### Text 275
 
 Used by: winapi-util 0.1.11
 
@@ -19321,7 +19251,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ```
 
-### Text 277
+### Text 276
 
 Used by: windows 0.62.2, windows-collections 0.3.2, windows-core 0.62.2, windows-future 0.3.2, windows-implement 0.60.2, windows-interface 0.59.3, windows-link 0.101.0, windows-link 0.2.1, windows-numerics 0.3.1, windows-result 0.4.1, windows-strings 0.5.1, windows-sys 0.101.0, windows-sys 0.52.0, windows-sys 0.61.2, windows-targets 0.52.6, windows-threading 0.2.1, windows-version 0.1.7, windows_x86_64_msvc 0.52.6
 
@@ -19529,7 +19459,7 @@ Used by: windows 0.62.2, windows-collections 0.3.2, windows-core 0.62.2, windows
    limitations under the License.
 ```
 
-### Text 278
+### Text 277
 
 Used by: windows 0.62.2, windows-collections 0.3.2, windows-core 0.62.2, windows-future 0.3.2, windows-implement 0.60.2, windows-interface 0.59.3, windows-link 0.101.0, windows-link 0.2.1, windows-numerics 0.3.1, windows-result 0.4.1, windows-strings 0.5.1, windows-sys 0.101.0, windows-sys 0.52.0, windows-sys 0.61.2, windows-targets 0.52.6, windows-threading 0.2.1, windows-version 0.1.7, windows_x86_64_msvc 0.52.6
 
@@ -19557,7 +19487,7 @@ Used by: windows 0.62.2, windows-collections 0.3.2, windows-core 0.62.2, windows
     SOFTWARE
 ```
 
-### Text 279
+### Text 278
 
 Used by: wl-clipboard-rs 0.9.5
 
@@ -19589,7 +19519,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Text 280
+### Text 279
 
 Used by: wry 0.58.2
 
@@ -19617,7 +19547,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### Text 281
+### Text 280
 
 Used by: wry 0.58.2
 
@@ -19644,7 +19574,7 @@ PackageDownloadLocation: git+ssh://github.com/tauri-apps/wry.git
 Creator: Person: Daniel Thompson-Yvetot
 ```
 
-### Text 282
+### Text 281
 
 Used by: x11rb 0.13.2, x11rb-protocol 0.13.2
 
@@ -19676,7 +19606,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Text 283
+### Text 282
 
 Used by: xcursor 0.3.12
 
@@ -19704,7 +19634,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### Text 284
+### Text 283
 
 Used by: xkbcommon-dl 0.4.2
 
@@ -19732,7 +19662,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### Text 285
+### Text 284
 
 Used by: xkeysym 0.2.1
 
@@ -19940,7 +19870,7 @@ Used by: xkeysym 0.2.1
    limitations under the License.
 ```
 
-### Text 286
+### Text 285
 
 Used by: xkeysym 0.2.1
 
@@ -19966,7 +19896,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### Text 287
+### Text 286
 
 Used by: xkeysym 0.2.1
 
@@ -19984,7 +19914,7 @@ Permission is granted to anyone to use this software for any purpose, including 
 3. This notice may not be removed or altered from any source distribution.
 ```
 
-### Text 288
+### Text 287
 
 Used by: yeslogic-fontconfig-sys 6.0.2
 
@@ -20015,7 +19945,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### Text 289
+### Text 288
 
 Used by: zbus 5.19.0, zbus 6.7.0, zbus_macros 5.19.0, zbus_macros 6.7.0, zbus_names 4.3.5, zbus_utils 6.2.0, zbus_xml 5.2.1, zvariant 5.15.1, zvariant_derive 5.15.1
 
@@ -20047,7 +19977,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Text 290
+### Text 289
 
 Used by: zcheapstr 1.4.0
 
@@ -20079,7 +20009,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Text 291
+### Text 290
 
 Used by: zerocopy 0.8.66, zerocopy-derive 0.8.66
 
@@ -20287,7 +20217,7 @@ Used by: zerocopy 0.8.66, zerocopy-derive 0.8.66
    limitations under the License.
 ```
 
-### Text 292
+### Text 291
 
 Used by: zerocopy 0.8.66, zerocopy-derive 0.8.66
 
@@ -20318,7 +20248,7 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
-### Text 293
+### Text 292
 
 Used by: zerocopy 0.8.66, zerocopy-derive 0.8.66
 
@@ -20350,7 +20280,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Text 294
+### Text 293
 
 Used by: zeroize 1.9.2
 
@@ -20382,7 +20312,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Text 295
+### Text 294
 
 Used by: zlib-rs 0.6.10
 
@@ -20408,7 +20338,7 @@ freely, subject to the following restrictions:
 3. This notice may not be removed or altered from any source distribution.
 ```
 
-### Text 296
+### Text 295
 
 Used by: zocket 0.2.1
 
@@ -20440,7 +20370,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Text 297
+### Text 296
 
 Used by: zruntime 0.2.5
 
@@ -20478,7 +20408,7 @@ benchmark (`benches/broadcast.rs`) come from the async-broadcast crate
 Copyright (c) 2020 Yoshua Wuyts, Stjepan Glavina & Zeeshan Ali Khan
 ```
 
-### Text 298
+### Text 297
 
 Used by: zune-core 0.5.5, zune-jpeg 0.5.17
 
@@ -20506,7 +20436,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### Text 299
+### Text 298
 
 Used by: zune-core 0.5.5, zune-jpeg 0.5.17
 
@@ -20532,7 +20462,7 @@ freely, subject to the following restrictions:
 3. This notice may not be removed or altered from any source distribution.
 ```
 
-### Text 300
+### Text 299
 
 Used by: Rust standard library: the library itself
 
@@ -20564,7 +20494,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Text 301
+### Text 300
 
 Used by: Rust standard library: stdarch (in core)
 
@@ -20596,7 +20526,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Text 302
+### Text 301
 
 Used by: Rust standard library: portable-simd (in core)
 
@@ -20622,7 +20552,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### Text 303
+### Text 302
 
 Used by: Rust standard library: Unicode tables (in core)
 
@@ -20668,7 +20598,7 @@ dealings in these Data Files or Software without prior written
 authorization of the copyright holder.
 ```
 
-### Text 304
+### Text 303
 
 Used by: Rust standard library: compiler-builtins
 
@@ -20950,7 +20880,7 @@ Additionally, some source files may contain comments with specific copyrights
 or licenses.
 ```
 
-### Text 305
+### Text 304
 
 Used by: Rust standard library: addr2line 0.25.1
 
@@ -20982,7 +20912,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Text 306
+### Text 305
 
 Used by: Rust standard library: object 0.37.3
 
@@ -21014,7 +20944,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Text 307
+### Text 306
 
 Used by: epaint_default_fonts 0.38.1
 
@@ -21113,7 +21043,7 @@ FROM, OUT OF THE USE OR INABILITY TO USE THE FONT SOFTWARE OR FROM
 OTHER DEALINGS IN THE FONT SOFTWARE.
 ```
 
-### Text 308
+### Text 307
 
 Used by: epaint_default_fonts 0.38.1
 

@@ -98,7 +98,7 @@ mod drafts;
 mod draftsync;
 mod threads;
 mod video;
-#[path = "video_proto.rs"]
+#[allow(dead_code)] // one half is for the helper
 mod video_proto;
 mod widgets;
 mod webplayer;

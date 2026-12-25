@@ -4,6 +4,7 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+- **No built-in list of root certificates any more** (bead mtl-zks): the app already trusted only what the operating system trusts; the unused list (`webpki-roots`, twice) is no longer part of it.
 - **Licence notices: two Wayland protocol files under the LGPL are named (Linux)** (bead mtl-zn3a): their crates declare MIT only. They may be used in a GPL app; [docs/licence-audit.md](docs/licence-audit.md) says why and what is due.
 - **Licence notices: the Rust standard library is included** (bead mtl-92ua): it is part of every program but is not in `Cargo.lock`, so THIRD-PARTY-NOTICES.md and the About window left it out.
 - **Docs: contradictions left by merges are gone** (beads mtl-uc4p, mtl-ui9p, mtl-fiyt): README and help no longer say that several servers, the tray icon or live notifications are missing, help says which Admin pages were run against a test server, and each parity matrix has one total. `tools/check-docs.sh` (hooks and CI) now fails on conflict markers, doubled lines, list items and table rows, wrong matrix totals and a few outdated claims.
