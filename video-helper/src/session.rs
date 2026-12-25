@@ -4,11 +4,11 @@
 //! The playback decoder: video frames (scaled, rotated, color-converted to RGBA) and audio (resampled to stereo f32 at the device rate),
 //! one item at a time in file order. Everything here works on hostile input: packets without output are counted, sizes are checked.
 
-use crate::{FOR_PLAY, MAX_DIM, MAX_PACKETS, MAX_PIXELS, picture_stream};
+use crate::scale::Scaler;
+use crate::{FOR_PLAY, MAX_PACKETS, MAX_PIXELS, picture_stream};
 use ff::format::context::Input;
-use ff::format::{Pixel, Sample, sample::Type as SType};
-use ff::software::{resampling, scaling};
-use ff::util::color;
+use ff::format::{Sample, sample::Type as SType};
+use ff::software::resampling;
 use ff::{ChannelLayout, Dictionary, Packet, frame, media::Type};
 use ffmpeg_next as ff;
 use std::collections::VecDeque;
@@ -51,34 +51,13 @@ pub struct Session {
     max_w: u32,
     max_h: u32,
     audio_rate: u32,
-    scaler: Option<(scaling::Context, ScalerKey)>,
+    scaler: Scaler,
     resampler: Option<resampling::Context>,
     pending: VecDeque<Item>,
     skip_until_ms: i64,
     pkts_since_output: u32,
     eof_sent: bool,
     last_vpts: i64,
-}
-
-type ScalerKey = (Pixel, u32, u32, u32, u32, Matrix, bool);
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Matrix {
-    Bt601,
-    Bt709,
-    Bt2020,
-}
-
-/// The YUV to RGB matrix: what the file says, else the usual guess (HD is BT.709, SD is BT.601).
-pub fn matrix_for(space: color::Space, w: u32, h: u32) -> Matrix {
-    use color::Space::*;
-    match space {
-        BT709 => Matrix::Bt709,
-        BT470BG | SMPTE170M | SMPTE240M | FCC => Matrix::Bt601,
-        BT2020NCL | BT2020CL => Matrix::Bt2020,
-        _ if w >= 1280 || h > 576 => Matrix::Bt709,
-        _ => Matrix::Bt601,
-    }
 }
 
 /// Clockwise degrees from a display matrix (nine i32: 16.16 fixed point, the last three 2.30), snapped to a quarter turn.
@@ -165,7 +144,7 @@ impl Session {
             None => (None, 0.0, None),
         };
         Ok(Session {
-            ic, start_ms, vidx, aidx, vdec, adec, vtb, atb, look, max_w: 960, max_h: 540, audio_rate: 0, scaler: None, resampler: None,
+            ic, start_ms, vidx, aidx, vdec, adec, vtb, atb, look, max_w: 960, max_h: 540, audio_rate: 0, scaler: Scaler::default(), resampler: None,
             pending: VecDeque::new(), skip_until_ms: i64::MIN, pkts_since_output: 0, eof_sent: false, last_vpts: 0,
         })
     }
@@ -179,7 +158,6 @@ impl Session {
         self.max_w = max_w;
         self.max_h = max_h;
         self.audio_rate = audio_rate;
-        self.scaler = None;
         self.resampler = None;
     }
 
@@ -211,27 +189,9 @@ impl Session {
         if pts < self.skip_until_ms {
             return Ok(());
         }
-        let (sw, sh, fmt) = (f.width(), f.height(), f.format());
-        if sw == 0 || sh == 0 || sw as i32 > MAX_DIM || sh as i32 > MAX_DIM {
-            return Err("frame size".into());
-        }
-        let (fw, fh) = display_size(sw, sh, self.look, self.max_w, self.max_h);
+        let (fw, fh) = display_size(f.width(), f.height(), self.look, self.max_w, self.max_h);
         let (tw, th) = if self.look.rotation % 180 == 90 { (fh, fw) } else { (fw, fh) };
-        let matrix = matrix_for(f.color_space(), sw, sh);
-        let full = f.color_range() == color::Range::JPEG || matches!(fmt, Pixel::YUVJ420P | Pixel::YUVJ422P | Pixel::YUVJ444P | Pixel::YUVJ440P);
-        let key = (fmt, sw, sh, tw, th, matrix, full);
-        if self.scaler.as_ref().is_none_or(|(_, k)| *k != key) {
-            let mut c = scaling::Context::get(fmt, sw, sh, Pixel::RGBA, tw, th, scaling::Flags::BILINEAR).map_err(|e| format!("scale: {e}"))?;
-            set_matrix(&mut c, matrix, full);
-            self.scaler = Some((c, key));
-        }
-        let mut out = frame::Video::new(Pixel::RGBA, tw, th);
-        self.scaler.as_mut().ok_or("scaler")?.0.run(f, &mut out).map_err(|e| format!("scale: {e}"))?;
-        let (stride, data) = (out.stride(0), out.data(0));
-        let mut rgba = Vec::with_capacity(tw as usize * th as usize * 4);
-        for y in 0..th as usize {
-            rgba.extend_from_slice(data.get(y * stride..y * stride + tw as usize * 4).ok_or("scaled frame is short")?);
-        }
+        let rgba = self.scaler.rgba(f, tw, th)?;
         let rgba = rotate_rgba(&rgba, tw as usize, th as usize, self.look.rotation);
         self.pending.push_back(Item::Video { w: fw, h: fh, pts_ms: pts, rgba });
         Ok(())
@@ -334,20 +294,6 @@ impl Session {
     }
 }
 
-/// Tell the scaler which YUV matrix and range the source uses (it assumes BT.601 and limited range otherwise).
-fn set_matrix(c: &mut scaling::Context, m: Matrix, full: bool) {
-    use ff::ffi::{SWS_CS_BT2020, SWS_CS_DEFAULT, SWS_CS_ITU601, SWS_CS_ITU709, sws_getCoefficients, sws_setColorspaceDetails};
-    let cs = match m {
-        Matrix::Bt601 => SWS_CS_ITU601,
-        Matrix::Bt709 => SWS_CS_ITU709,
-        Matrix::Bt2020 => SWS_CS_BT2020,
-    };
-    // the result is ignored on purpose: for an RGB source there is no matrix to set and the call just says no
-    unsafe {
-        sws_setColorspaceDetails(c.as_mut_ptr(), sws_getCoefficients(cs), i32::from(full), sws_getCoefficients(SWS_CS_DEFAULT), 1, 0, 1 << 16, 1 << 16);
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -402,14 +348,5 @@ mod tests {
         for (samples, rate) in [(1024, 0), (1024, 1), (1024, 3999), (usize::MAX >> 20, 8000), (1 << 20, 8000)] {
             assert_eq!(resampled(samples, rate, 192_000, 0), None, "{samples} at {rate}");
         }
-    }
-
-    #[test]
-    fn color_matrix_follows_the_file_else_the_size() {
-        assert_eq!(matrix_for(color::Space::BT709, 320, 240), Matrix::Bt709);
-        assert_eq!(matrix_for(color::Space::SMPTE170M, 1920, 1080), Matrix::Bt601);
-        assert_eq!(matrix_for(color::Space::BT2020NCL, 640, 480), Matrix::Bt2020);
-        assert_eq!(matrix_for(color::Space::Unspecified, 1920, 1080), Matrix::Bt709);
-        assert_eq!(matrix_for(color::Space::Unspecified, 720, 480), Matrix::Bt601);
     }
 }

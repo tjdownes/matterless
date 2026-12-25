@@ -4,6 +4,7 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+- **HDR videos look right on an ordinary screen** (bead mtl-w4k.2): HDR10 (PQ) and HLG are tone-mapped from BT.2020 to sRGB in the video helper, in posters and while playing; before, they were washed out. Measured, 1080p HEVC with 30 pictures a second: 12.6 s of processor time for 30 s of video, before 6.3 s; the first picture takes 0.2-0.4 s longer. Posters now also use the colour matrix the file names, as the player does.
 - **Video posters stay when you scroll away** (bead mtl-w4k.1): they shared the 16 places of attached pictures, and a dropped one cost a download of up to 16 MB. They now have 64 places of their own. A downloaded video is also no longer copied in memory before its poster is made.
 - **A helper program from another version is refused, and the app says so** (bead mtl-w4k.1): the video and PDF helpers say their version first, and nothing else they send is read when it is not the version of the app.
 - **Sound with a tiny sample rate is not played** (bead mtl-w4k.4): below 4,000 Hz the video helper refuses a sound file, and plays a video without its sound. Brought up to the rate of the sound device, a second of sound that claims 1 Hz became hundreds of MB.

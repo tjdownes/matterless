@@ -1,7 +1,7 @@
 # Feature Specification: Video attachments
 
 **Feature Branch**: `feat/video-*` (epic bead `mtl-w4k`, spike bead `mtl-bp9`)
-**Status**: Specified from the spike (verdict GO). Phase 1 (poster frames) and phase 2 (in-window playback with sound, seek, volume) implemented; phase 3 is partly done (rotation, pixel shape and color matrix are in the helper; HDR tone mapping, coverage-guided fuzzing and the LGPL FFmpeg build are not).
+**Status**: Specified from the spike (verdict GO). Phase 1 (poster frames) and phase 2 (in-window playback with sound, seek, volume) implemented; phase 3 is partly done (rotation, pixel shape, color matrix and HDR tone mapping are in the helper; coverage-guided fuzzing and the LGPL FFmpeg build are not).
 
 ## User Scenarios & Testing
 
@@ -46,7 +46,7 @@ Clicking the poster opens a player inside the app window: play/pause, seek bar, 
 
 1. **Phase 1**: helper, protocol, hardening, sandbox, poster + metadata, video tile in message list.
 2. **Phase 2** (done): in-window player, audio (cpal), seek, volume.
-3. **Phase 3** (rotation, SAR, color matrix done; the rest open): rotation/SAR/color matrix, HDR, deeper fuzzing (coverage-guided), LGPL FFmpeg build for releases.
+3. **Phase 3** (rotation, SAR, color matrix, HDR done; the rest open): rotation/SAR/color matrix, HDR, deeper fuzzing (coverage-guided), LGPL FFmpeg build for releases.
 
 ## Out of scope
 

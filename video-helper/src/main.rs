@@ -13,14 +13,13 @@ mod proto;
 use ffmpeg_next as ff;
 use ff::ffi;
 use ff::format::context::{Input, StreamIo};
-use ff::format::Pixel;
-use ff::software::scaling;
 use ff::{Dictionary, Packet, frame, media::Type};
 use proto::*;
 use session::{Look, Session};
 use std::io::{self, Cursor, Read};
 use std::sync::mpsc::{self, TryRecvError};
 
+mod scale;
 mod session;
 
 // Whitelists match both codec ids and decoder implementation names (libdav1d); the container list must name every alias.
@@ -212,20 +211,8 @@ fn poster(mut ic: Input, at_ms: i64, max: u32) -> Result<(u32, u32, i64, Vec<u8>
 }
 
 fn convert(f: &frame::Video, pts: i64, max: u32) -> Result<(u32, u32, i64, Vec<u8>), String> {
-    let (sw, sh) = (f.width(), f.height());
-    if sw == 0 || sh == 0 || sw as i32 > MAX_DIM || sh as i32 > MAX_DIM {
-        return Err("frame size".into());
-    }
-    let (dw, dh) = fit(sw, sh, max);
-    let mut sws = scaling::Context::get(f.format(), sw, sh, Pixel::RGBA, dw, dh, scaling::Flags::BILINEAR).map_err(|e| format!("scale: {e}"))?;
-    let mut out = frame::Video::new(Pixel::RGBA, dw, dh);
-    sws.run(f, &mut out).map_err(|e| format!("scale: {e}"))?;
-    let (stride, data) = (out.stride(0), out.data(0));
-    let mut rgba = Vec::with_capacity(dw as usize * dh as usize * 4);
-    for y in 0..dh as usize {
-        rgba.extend_from_slice(&data[y * stride..y * stride + dw as usize * 4]);
-    }
-    Ok((dw, dh, pts, rgba))
+    let (w, h) = fit(f.width(), f.height(), max);
+    Ok((w, h, pts, scale::Scaler::default().rgba(f, w, h)?))
 }
 
 /// The media bytes the app sends first on stdin, then FFmpeg set up with its limits.
