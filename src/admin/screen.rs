@@ -741,6 +741,7 @@ mod tests {
         let url = format!("mattermost://chat.example.com/{}/channels/{name}", app.teams[app.team].name);
         assert!(app.ext_pending.push(&url, std::time::Instant::now()));
         app.open_external_links(&ctx);
+        app.tray_tick(&ctx); // (as `logic` does next)
         assert!(!app.chat_hidden(), "{}", app.status);
         assert_eq!(reads(&sent), 1);
     }

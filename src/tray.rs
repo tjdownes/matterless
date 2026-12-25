@@ -38,6 +38,8 @@ pub struct State {
     pub signals: Arc<Signals>,
     /// The window is hidden to the tray: `ui` may not run, so `logic` does its work.
     pub hidden: bool,
+    /// The window came back with this channel behind it: `read_after_show` reads it once it is clear that it stays.
+    pub back: Option<Option<String>>,
     icon: Option<TrayIcon>,
     /// The badge label the icon shows.
     shown: String,
@@ -132,9 +134,9 @@ fn build(label: &str) -> Result<TrayIcon, String> {
 
 impl App {
     pub(crate) fn show_window(&mut self, ctx: &egui::Context) {
-        // what arrived while it was hidden is read now that it is on screen (not what the Admin console still covers)
-        if std::mem::take(&mut self.tray.hidden) && !self.chat_hidden() {
-            self.read_shown();
+        // nothing is read here: a link or a click may be about to open another channel (the console reads what it covers when it closes)
+        if std::mem::take(&mut self.tray.hidden) && !self.admin_open() {
+            self.tray.back = Some(self.current.clone());
         }
         ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
         ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
@@ -164,12 +166,29 @@ impl App {
         }
     }
 
+    /// The one place that reads what arrived while the window was hidden (or, for a link, behind the console): after navigation is
+    /// settled, and only if the same channel is still there. A channel that was opened instead has been read by opening it.
+    fn read_after_show(&mut self) {
+        use permalink::Jump;
+        if matches!(self.jump, Some(Jump::Switching { .. } | Jump::Finding { .. } | Jump::Confirm(_) | Jump::Joining { .. } | Jump::Resolving { .. })) {
+            return; // a link is still on its way
+        }
+        if self.tray.back.take().is_some_and(|was| was == self.current) && !self.chat_hidden() {
+            self.read_shown();
+        }
+    }
+
     /// Make, update or remove the icon to match the setting and the badge, and answer a request to show the window. Every frame, on the
     /// main thread (as macOS wants); it does nothing unless something changed.
     pub(crate) fn tray_tick(&mut self, ctx: &egui::Context) {
         if self.tray.signals.show.swap(false, Ordering::Relaxed) {
             self.show_window(ctx);
         }
+        self.sync_icon(ctx);
+        self.read_after_show();
+    }
+
+    fn sync_icon(&mut self, ctx: &egui::Context) {
         if !self.settings.tray {
             (self.tray.icon, self.tray.failed) = (None, false);
             if self.tray.hidden {
@@ -239,15 +258,60 @@ mod tests {
         ctx.run_ui(Default::default(), |ui| app.main_ui(ui)).textures_delta.clear();
         assert_eq!((reads(), app.unread.get(demo::MAIN).map(|u| u.0)), (0, Some(1)));
         app.show_window(&ctx);
+        assert_eq!(reads(), 0, "not before it is known where the window goes");
+        app.tray_tick(&ctx);
         assert_eq!((reads(), app.unread.get(demo::MAIN)), (1, None));
         app.show_window(&ctx);
+        app.tray_tick(&ctx);
         assert_eq!(reads(), 0, "showing a window that was on screen reads nothing");
         // marked unread by hand: stays unread
         app.tray.hidden = true;
         app.unread_state.hold = true;
         app.on_posted(post("new2"), None);
         app.show_window(&ctx);
+        app.tray_tick(&ctx);
         assert_eq!((reads(), app.unread.get(demo::MAIN).map(|u| u.0)), (0, Some(1)));
+    }
+
+    #[test]
+    fn what_was_hidden_is_not_read_when_the_window_comes_up_elsewhere() {
+        let ctx = egui::Context::default();
+        let mut app = App::new(ctx.clone(), Default::default(), Some(demo::Run::for_scene("main")));
+        for _ in 0..8 {
+            ctx.run_ui(Default::default(), |ui| app.main_ui(ui)).textures_delta.clear();
+        }
+        let (tx, sent) = std::sync::mpsc::channel();
+        app.tx = tx;
+        let read = || sent.try_iter().filter_map(|c| if let Cmd::Read(ch) = c { Some(ch) } else { None }).collect::<Vec<_>>();
+        let other = app.channels.iter().find(|c| c.id != demo::MAIN).expect("another channel").id.clone();
+        let me = app.my_id().to_string();
+        // a notification of another channel: only that one is read
+        app.tray.hidden = true;
+        app.on_open_channel(me.clone(), other.clone(), String::new());
+        app.tray_tick(&ctx);
+        assert_eq!(read(), std::slice::from_ref(&other));
+        // of the channel that was hidden: read, once
+        app.tray.hidden = true;
+        app.on_open_channel(me.clone(), other.clone(), String::new());
+        app.tray_tick(&ctx);
+        assert_eq!(read(), std::slice::from_ref(&other));
+        // a refused click leaves the channel on screen: it is read
+        app.tray.hidden = true;
+        app.about = true;
+        app.settings_open = Some(Default::default());
+        app.on_open_channel(me, demo::MAIN.into(), String::new());
+        app.tray_tick(&ctx);
+        assert_eq!((app.current.as_deref(), read()), (Some(other.as_str()), vec![other.clone()]));
+        // a link still being looked up: nothing is read until it lands, and not the channel it leads away from
+        app.tray.hidden = true;
+        app.show_window(&ctx);
+        app.jump = Some(permalink::Jump::Resolving { post: "p1".into(), switched: false, from: app.current.clone(), started: app.now });
+        app.tray_tick(&ctx);
+        assert!(read().is_empty());
+        app.jump = None;
+        app.open_channel(demo::MAIN.into());
+        app.tray_tick(&ctx);
+        assert_eq!(read(), [demo::MAIN.to_string()]);
     }
 
     #[test]

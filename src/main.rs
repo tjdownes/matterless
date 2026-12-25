@@ -2356,12 +2356,12 @@ impl App {
             match permalink::parse(&self.server, &url) {
                 // the Admin console is left for it. shortcut: if that would drop something typed it asks and the link must be clicked again
                 Some(l) => {
-                    let (covered, was) = (self.chat_hidden(), self.current.clone());
+                    let (covered, was) = (self.admin_open(), self.current.clone());
                     if self.leave_admin(false) {
                         self.open_link(l);
-                        // a link that stays in this channel (or fails) leaves it on screen
-                        if covered && self.current == was {
-                            self.read_shown();
+                        // a link that stays in this channel (or fails) leaves it on screen: see `read_after_show`
+                        if covered {
+                            self.tray.back = Some(was);
                         }
                     }
                 }

@@ -156,8 +156,8 @@ impl App {
         // A click on a notification of an earlier sign-in (another account) must do nothing.
         if click_applies(&user, self.my_id()) && self.channels.iter().any(|c| c.id == channel) {
             let same = self.current.as_deref() == Some(&channel);
-            // the window is coming up: cleared first, so that only what the click leads to is read, not the channel left behind
-            let from_tray = std::mem::take(&mut self.tray.hidden);
+            // the window comes up first: it is no longer hidden, so opening a channel reads it
+            self.show_window(&self.ctx.clone());
             if self.chat_hidden() {
                 // the Admin console leaves (or asks first); with a window over it, the usual refusal
                 if self.over_admin() {
@@ -178,10 +178,6 @@ impl App {
                 self.open_thread(root);
                 self.thread_jump = true;
             }
-            if from_tray && same && !self.chat_hidden() {
-                self.read_shown();
-            }
-            self.show_window(&self.ctx.clone());
         }
     }
 
