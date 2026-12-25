@@ -4,43 +4,47 @@
 #
 # Regenerates THIRD-PARTY-NOTICES.md and docs/licence-audit.md from `cargo metadata` (offline, --locked) and the crate sources in
 # ~/.cargo/registry/src. Needs only python3 (stdlib). Run it after every change to Cargo.lock; the unit test in src/about.rs fails
-# when the notices miss a crate. Fails (non-zero) on a crate without a licence field or on a licence it has not been taught to judge.
+# when the notices miss a crate. Fails (non-zero) on a crate without a licence field or text, or a licence it has not been taught to judge.
 set -eu
 cd -P "$(dirname "$0")/.."
-export PKG_CONFIG_PATH="${PKG_CONFIG_PATH:-/opt/homebrew/opt/ffmpeg/lib/pkgconfig}"
-META=$(mktemp)
-trap 'rm -f "$META"' EXIT
-# The crates of the macOS and Linux binaries are read from their sources, so those of both targets must be in the registry: if cargo says
-# a crate is missing, run `cargo fetch --locked` once. Windows-only crates are read from Cargo.lock.
-LINUX=$(mktemp)
-trap 'rm -f "$META" "$LINUX"' EXIT
-cargo metadata --format-version 1 --locked --offline --filter-platform aarch64-apple-darwin > "$META"
-cargo metadata --format-version 1 --locked --offline --filter-platform x86_64-unknown-linux-gnu > "$LINUX"
-python3 -I - "$META" "$LINUX" <<'PY'
+# The crates of each shipped platform are read from their sources, so all of them must be in the registry: if cargo says a crate is
+# missing, run `cargo fetch --locked` once. tools/audit.sh (CI) runs this and fails when the checked-in files differ.
+META=$(mktemp -d)
+trap 'rm -rf "$META"' EXIT
+for t in aarch64-apple-darwin x86_64-unknown-linux-gnu x86_64-pc-windows-msvc; do
+  cargo metadata --format-version 1 --locked --offline --filter-platform "$t" > "$META/$t"
+done
+python3 -I - "$META" <<'PY'
 import hashlib, json, os, re, sys, glob, collections
 
-metas = [json.load(open(a)) for a in sys.argv[1:]]
-pk = {p["id"]: p for m in metas for p in m["packages"]}
-members = set(metas[0]["workspace_members"])
+# platform -> (target, the workspace programs its installer ships: tools/bundle-macos.sh, packaging/linux, packaging/windows/build.ps1)
+SHIPPED = {"macOS": ("aarch64-apple-darwin", ["matterless", "video-helper"]),
+           "Linux": ("x86_64-unknown-linux-gnu", ["matterless", "signin-helper"]),
+           "Windows": ("x86_64-pc-windows-msvc", ["matterless"])}
+metas = {os_: json.load(open(os.path.join(sys.argv[1], t), encoding="utf-8")) for os_, (t, _) in SHIPPED.items()}
+pk = {p["id"]: p for m in metas.values() for p in m["packages"]}
+members = set(metas["macOS"]["workspace_members"])
 
-# Crates that end up in the binaries: reachable through normal (not build/dev) dependencies on macOS or on Linux.
-seen = set()
-for m in metas:
+# Crates that end up in the binaries: reachable through normal (not build/dev) dependencies from the programs of a platform.
+seen = collections.defaultdict(list)  # id -> platforms
+for os_, m in metas.items():
     node = {n["id"]: n for n in m["resolve"]["nodes"]}
-    here, stack = set(), list(members)
+    stack = [i for i in members if pk[i]["name"] in SHIPPED[os_][1]]
+    here = set()
     while stack:
         i = stack.pop()
         if i in here:
             continue
         here.add(i)
         stack += [d["pkg"] for d in node[i]["deps"] if any(k["kind"] is None for k in d["dep_kinds"])]
-    seen |= here
+    for i in here:
+        seen[i].append(os_)
 binary = sorted((pk[i] for i in seen if i not in members), key=lambda p: (p["name"], p["version"]))
 other = sorted((p for p in pk.values() if p["id"] not in seen and p["id"] not in members), key=lambda p: (p["name"], p["version"]))
 metakeys = {(p["name"], p["version"]) for p in pk.values()}
 
-# Cargo.lock crates with a source (= not ours) that cargo could not resolve for macOS or Linux: other platforms only.
-lock = open("Cargo.lock").read().split("[[package]]")[1:]
+# Cargo.lock crates with a source (= not ours) that cargo could not resolve for a shipped platform: other platforms only.
+lock = open("Cargo.lock", encoding="utf-8").read().split("[[package]]")[1:]
 lockcrates = set()
 for blk in lock:
     if re.search(r'^source = ', blk, re.M):
@@ -142,19 +146,20 @@ def add_text(label, text):
 
 for p in binary:
     d = os.path.dirname(p["manifest_path"])
-    files = []
-    for f in sorted(os.listdir(d)):
-        if LIC.match(f) and os.path.isfile(os.path.join(d, f)):
-            files.append(f)
-        elif LIC.match(f) and os.path.isdir(os.path.join(d, f)):  # e.g. a LICENSES/ directory
-            files += [f + "/" + g for g in sorted(os.listdir(os.path.join(d, f))) if os.path.isfile(os.path.join(d, f, g))]
+    files = []  # also the licences of vendored code and data in subdirectories (aws-lc, ring's fiat, chrono-tz's tz, ...)
+    for root, dirs, names in os.walk(d):
+        dirs[:] = sorted(x for x in dirs if x != "tests")
+        under = os.path.relpath(root, d)
+        for f in sorted(names):
+            if not f.endswith(".rs") and (LIC.match(f) or LIC.match(os.path.basename(under))):  # the second: a LICENSES/ directory
+                files.append(os.path.normpath(os.path.join(under, f)).replace(os.sep, "/"))
     lf = p.get("license_file")
-    if lf and os.path.basename(lf) not in files and os.path.isfile(os.path.join(d, lf)):
+    if lf and os.path.normpath(lf) not in files and os.path.isfile(os.path.join(d, lf)):
         files.append(lf)
-    if not files:
+    if not any(("/" not in f or f.startswith(("LICENSE", "LICENCE"))) and os.path.basename(f).upper().startswith(("LICEN", "COPYING", "UNLICENSE")) for f in files):  # none of its own, only perhaps vendored ones
         missing.append(p)
     for f in files:
-        add_text("%s %s" % (p["name"], p["version"]), open(os.path.join(d, f), encoding="utf-8", errors="replace").read())
+        add_text("%s %s" % (p["name"], p["version"]) + (" (%s)" % f if "/" in f else ""), open(os.path.join(d, f), encoding="utf-8", errors="replace").read())
 
 # Crates whose published source has no licence file (workspace crates keep it at the repository root): add the standard text of the
 # licence we rely on, and name the copyright holders from the crate's own metadata (printed in a table below).
@@ -185,7 +190,7 @@ def std_text(atom):
         return rd(fd + "/OFL.txt").strip("\n")
     if atom == "Ubuntu-font-1.0":
         return rd(fd + "/UFL.txt").strip("\n")
-    cands = {"Apache-2.0": ("Apache License", "APPENDIX"), "WTFPL": ("DO WHAT THE FUCK", "")}.get(atom)
+    cands = {"Apache-2.0": ("Apache License", "APPENDIX"), "BSL-1.0": ("Boost Software License", ""), "WTFPL": ("DO WHAT THE FUCK", "")}.get(atom)
     if cands:
         hit = [t for t, _ in texts.values() if cands[0] in t and cands[1] in t]
         if hit:
@@ -240,14 +245,14 @@ for t, names in asset_texts.values():
     w(f + "text\n" + t + "\n" + f + "\n")
 w("The logo files are GPL-3.0-or-later like the program (see `assets/logo/README.md`).\n")
 
-w("## Rust crates in the macOS and Linux binaries (%d)\n" % len(binary))
-w("Everything reachable through normal dependencies of the programs on macOS (Apple silicon: `matterless`, `video-helper`) or Linux (x86_64: `matterless`, `matterless-signin`). WebKitGTK and GTK themselves are the system's libraries and are not bundled. Build-only and test-only crates are listed in the next section.\n")
-w("| Crate | Version | Licence (as declared) |\n|---|---|---|")
+w("## Rust crates in the binaries (%d)\n" % len(binary))
+w("Everything reachable through normal dependencies of the programs each installer ships: macOS (Apple silicon: `matterless`, `video-helper`), Linux (x86_64: `matterless`, `matterless-signin`) and Windows (x86_64: `matterless`). The last column says which; this one file is in every installer. WebKitGTK and GTK themselves are the system's libraries and are not bundled. Build-only and test-only crates are listed in the next section.\n")
+w("| Crate | Version | Licence (as declared) | In |\n|---|---|---|---|")
 for p in binary:
-    w("| %s | %s | %s |" % (p["name"], p["version"], p["license"]))
+    w("| %s | %s | %s | %s |" % (p["name"], p["version"], p["license"], ", ".join(seen[p["id"]])))
 w("")
 w("## Licence texts of the crates\n")
-w("Each text is printed once, followed by the crates whose source tree carries exactly that text (whitespace aside). A crate declared `MIT OR Apache-2.0` is offered under both; we rely on the option named in the audit.\n")
+w("Each text is printed once, followed by the crates whose source tree carries exactly that text (whitespace aside; a path in brackets is code or data the crate carries under its own licence). A crate declared `MIT OR Apache-2.0` is offered under both; we rely on the option named in the audit.\n")
 n = 0
 for t, labels in texts.values():
     n += 1
@@ -255,25 +260,25 @@ for t, labels in texts.values():
     w("Used by: " + ", ".join(sorted(set(labels))) + "\n")
     f = fence(t)
     w(f + "text\n" + t + "\n" + f + "\n")
-if nofile or missing:
+if nofile:
     w("### Copyright holders of crates whose source carries no licence file\n")
     w("For these the standard text of the licence we rely on is printed above; the copyright holders are those the crate names in its own metadata.\n")
     w("| Crate | Version | Licence | Authors (from the crate) | Repository |\n|---|---|---|---|---|")
-    for p in nofile + missing:
+    for p in nofile:
         w("| %s | %s | %s | %s | %s |" % (p["name"], p["version"], p["license"], "; ".join(p["authors"]) or "(none named)", p.get("repository") or "(none)"))
     w("")
 if missing:
-    print("WARNING: no licence text for: " + ", ".join(p["name"] for p in missing), file=sys.stderr)
+    raise SystemExit("no licence text for: " + ", ".join(p["name"] for p in missing))
 
-w("## Crates that are not in the macOS or Linux binaries\n")
-w("Build-time and test-only crates (they are not distributed), and crates that only other operating systems use. Listed so that every crate in `Cargo.lock` is named here.\n")
+w("## Crates that are not in the binaries\n")
+w("Build-time and test-only crates (they are not distributed), and crates that only platforms without an installer use. Listed so that every crate in `Cargo.lock` is named here.\n")
 w("| Crate | Version | Licence (as declared) |\n|---|---|---|")
 for p in other:
     w("| %s | %s | %s |" % (p["name"], p["version"], p["license"]))
 for nme, v in elsewhere:
     w("| %s | %s | not checked: used only on other platforms, source not available offline |" % (nme, v))
 w("")
-open("THIRD-PARTY-NOTICES.md", "w").write("\n".join(out))
+open("THIRD-PARTY-NOTICES.md", "w", encoding="utf-8").write("\n".join(out))
 
 # ---- audit -------------------------------------------------------------------------------------------------------------
 a = []
@@ -281,7 +286,7 @@ w = a.append
 w("# Licence audit\n")
 w("<!-- Generated by tools/third-party-notices.sh. Do not edit by hand. -->\n")
 w("Question: may the combined work (matterless plus everything in `THIRD-PARTY-NOTICES.md`) be distributed under GPL-3.0-or-later? "
-  "Scope: Rust crates in the macOS and Linux binaries (%d), build/test-only crates (%d), crates only other platforms use (%d, not inspected), bundled assets. "
+  "Scope: Rust crates in the macOS, Linux and Windows binaries (%d), build/test-only crates (%d), crates only other platforms use (%d, not inspected), bundled assets. "
   "This is an engineering review, not legal advice.\n" % (len(binary), len(other), len(elsewhere)))
 by = collections.defaultdict(list)
 for p in binary:
@@ -299,7 +304,7 @@ def row(expr, ps):
     if notes:
         why += "; " + "; ".join(sorted(set(notes)))
     return "| `%s` | %s | %s | %s |" % (expr, names(ps), verdict, why.replace("|", "/"))
-w("## Rust crates in the macOS and Linux binaries\n")
+w("## Rust crates in the binaries\n")
 w("| Licence expression | Crates | Compatible | Why / option relied on |\n|---|---|---|---|")
 for e in sorted(by):
     w(row(e, by[e]))
@@ -333,11 +338,9 @@ w("- **`ffmpeg-next` / `ffmpeg-sys-next`** are WTFPL wrappers (fine). FFmpeg its
   "Checked by `tools/sign-macos.sh` (the dmg must carry the files). **Still open (bead mtl-ff4v.12, later):** a decoder-only LGPL FFmpeg linked statically into the helper would remove the GPL weight, the H.264/HEVC encoders and libvmaf that the helper never uses (patents, 38 MB) and the rebuild caveat. This is an engineering review, not legal advice; the owner decides whether it is adequate.\n")
 w("- **`aws-lc-sys` / `ring`**: their licence files mention OpenSSL/SSLeay, but the OpenSSL-derived parts are Apache-2.0 (no advertising clause).\n")
 w("- **`webpki-roots`** (CDLA-Permissive-2.0, Mozilla CA list) is compiled in through tungstenite's feature but not used for verification; the notice is kept anyway.\n")
-w("- **Not inspected:** %d crates in `Cargo.lock` that only other operating systems (Windows/Android) build; cargo cannot read their manifests offline. They are not in the macOS or Linux binaries. "
-  "Before shipping for another platform, run this script on a machine with network access and that target.\n" % len(elsewhere))
+w("- **Not inspected:** %d crates in `Cargo.lock` that only platforms without an installer (Android, web, BSD) build. They are not in any shipped binary. "
+  "Before shipping for another platform, add it to SHIPPED in this script.\n" % len(elsewhere))
 w("- %d crates publish no licence file; `THIRD-PARTY-NOTICES.md` prints the standard text of the licence relied on and the authors named in the crate metadata. Where a crate declares `MIT OR Apache-2.0` this is the text of MIT.\n" % len(nofile))
-if missing:
-    w("- No licence text could be produced for: " + ", ".join(p["name"] for p in missing) + ".\n")
-open("docs/licence-audit.md", "w").write("\n".join(a))
-print("binary crates %d, other %d, other-platform %d, distinct texts %d, missing texts %d" % (len(binary), len(other), len(elsewhere), len(texts), len(missing)))
+open("docs/licence-audit.md", "w", encoding="utf-8").write("\n".join(a))
+print("binary crates %d, other %d, other-platform %d, distinct texts %d" % (len(binary), len(other), len(elsewhere), len(texts)))
 PY

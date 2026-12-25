@@ -78,7 +78,7 @@ Companion to `spec.md`; same format as `specs/069-left-panel-parity/parity-matri
 | LaTeX (code block `latex`, inline) | missing | client side (server flag `EnableLatex`, `EnableInlineLatex`) | | P3 | `mtl-nciv` |
 | Show more / Show less on long messages | have | | | | help.md "Message formatting" |
 | Large emoji-only messages | have | | | | spec 063; `src/jumbo.rs` |
-| Custom emoji inside message text (pictures) | partial | `GET /emoji/{id}/image` | | P4 | shown as `:name:` in text, pictures on chips; `mtl-2fh` |
+| Custom emoji inside message text (pictures) | partial | `GET /emoji/{id}/image` | | P4 | shown as `:name:` in text, pictures on chips; `mtl-2fh`; additions by others arrive live (`emoji_added`) |
 | Emoji in text from colour font, `:name:` | have | | | | spec 011, 024 |
 | `@mention` and `~channel` links, mention highlight | have | | | | spec 049; help.md "Odd links" |
 | Hashtags as links that search | have | `POST /teams/{t}/posts/search` | | | help.md |
@@ -112,7 +112,7 @@ Companion to `spec.md`; same format as `specs/069-left-panel-parity/parity-matri
 | Channel admin role (give, remove) | have | `PUT /channels/{c}/members/{u}/schemeRoles` | manage_channel_roles | | spec 061; not run against a real server |
 | Notification preferences per channel | have | `PUT /channels/{c}/members/{u}/notify_props` | member | | spec 044; help.md "Notifications" |
 | Mute a channel | have | same (`mark_unread` mention) | | | spec 029 |
-| Favorite a channel | have | `POST .../categories` (favorites) | | | spec 029, 050 |
+| Favorite a channel | have | `POST .../categories` (favorites) | | | spec 029, 050; changes elsewhere show live (`preferences_changed`) |
 | Pinned messages window | have | `GET /channels/{c}/pinned` | | | spec 025 |
 | Files list of the channel | have | `POST /teams/{t}/files/search` | | | spec 054; `mtl-tmu` (unverified on a real server) |
 | Channel bookmarks bar | have: licensed servers; emoji cannot be chosen, a file cannot be swapped | `GET/POST/PATCH/DELETE /channels/{c}/bookmarks`, `POST .../{id}/sort_order`, `POST /files?bookmark=true` | {add,edit,delete,order}_bookmark_{public,private}_channel; DM/GM: not a guest | P3 | `mtl-1y6` |

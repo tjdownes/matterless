@@ -9,3 +9,7 @@ cd "$(dirname "$0")/.."
 cargo audit --deny warnings \
   --ignore RUSTSEC-2026-0543 --ignore RUSTSEC-2026-0555 --ignore RUSTSEC-2026-0192 --ignore RUSTSEC-2026-0371 --ignore RUSTSEC-2026-0370 --ignore RUSTSEC-2026-0372
 cargo deny --workspace check
+# The shipped third-party notices must match Cargo.lock on every platform (crates of the other platforms have to be fetched first).
+cargo fetch --locked --quiet
+tools/third-party-notices.sh
+git diff --exit-code --stat -- THIRD-PARTY-NOTICES.md docs/licence-audit.md || { echo "the notices are stale: commit the regenerated files" >&2; exit 1; }

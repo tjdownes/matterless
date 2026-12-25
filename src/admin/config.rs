@@ -268,6 +268,18 @@ fn way_in(loaded: &Loaded, changes: &[Change]) -> Option<&'static str> {
     None
 }
 
+/// What a new password will have to be, with the typed changes applied. `None`: no length the server would accept.
+pub fn password_rule(loaded: &Loaded, changes: &[Change]) -> Option<String> {
+    let min = "PasswordSettings.MinimumLength";
+    let length = changes.iter().find(|c| c.field.path == min).map(|c| c.to.0.trim().to_string()).or_else(|| raw(&loaded.cfg, min).as_i64().map(|n| n.to_string()))?;
+    // the server takes 5 to 72
+    let length = length.parse::<u32>().ok().filter(|n| (5..=72).contains(n))?;
+    let kinds = [("Lowercase", "a lowercase letter"), ("Uppercase", "an uppercase letter"), ("Number", "a number"), ("Symbol", "a symbol")];
+    let need: Vec<&str> = kinds.iter().filter(|k| loaded.get_bool(changes, &format!("PasswordSettings.{}", k.0))).map(|k| k.1).collect();
+    let with = if need.is_empty() { String::new() } else { format!(", with at least {}", need.join(", ")) };
+    Some(format!("New passwords will need {length} to 72 characters{with}."))
+}
+
 /// The line of the confirmation for one change. A secret's text never appears.
 pub fn diff_line(c: &Change) -> String {
     // shortcut: a value longer than this is cut in the question; show added and removed entries if such long lists turn up
@@ -327,14 +339,19 @@ fn ignored(after: &Loaded, changes: &[Change]) -> Vec<&'static str> {
     changes.iter().filter(kept).map(|c| c.field.label).collect()
 }
 
+/// The server answers `null`, not `{}`, when no setting is set by an environment variable.
+fn locks_readable(env: &Value) -> bool {
+    env.is_object() || env.is_null()
+}
+
 fn read(c: &Client) -> Result<(Value, Value), String> {
     let cfg = c.get_value("/config").map_err(|e| e.to_string())?;
     if !cfg.is_object() {
         return Err("The server's configuration could not be read.".into());
     }
     // the locks are part of the answer: without them a locked setting would look editable
-    let env = c.get_value("/config/environment").map_err(|e| e.to_string())?;
-    if !env.is_object() {
+    let env = c.get_json("/config/environment").map_err(|e| e.to_string())?;
+    if !locks_readable(&env) {
         return Err("Which settings are locked by environment variables could not be read.".into());
     }
     Ok((cfg, env))
@@ -493,6 +510,23 @@ mod tests {
         let e = edits(&[("EmailSettings.SMTPServer", "evil"), ("EmailSettings.SMTPPort", "1"), ("SqlSettings.DriverName", "x")]);
         assert!(changes(&l, page("smtp"), &e).unwrap().is_empty());
         assert!(changes(&l, page("database"), &e).unwrap().is_empty());
+    }
+
+    #[test]
+    fn no_environment_variables_is_answered_with_null() {
+        assert!(locks_readable(&Value::Null) && locks_readable(&json!({})));
+        assert!(!locks_readable(&json!("<html>")) && !locks_readable(&json!([])));
+        assert!(!Loaded::new(json!({}), Value::Null).locked("EmailSettings.SMTPServer"));
+    }
+
+    #[test]
+    fn the_password_rule_follows_the_typed_changes() {
+        let l = Loaded::new(json!({"PasswordSettings": {"MinimumLength": 8, "Lowercase": true, "Symbol": false}}), Value::Null);
+        assert_eq!(password_rule(&l, &[]).unwrap(), "New passwords will need 8 to 72 characters, with at least a lowercase letter.");
+        let c = changes(&l, page("password"), &edits(&[("PasswordSettings.MinimumLength", "14"), ("PasswordSettings.Lowercase", "false")])).unwrap();
+        assert_eq!(password_rule(&l, &c).unwrap(), "New passwords will need 14 to 72 characters.");
+        assert_eq!(password_rule(&Loaded::new(json!({}), Value::Null), &[]), None);
+        assert_eq!(password_rule(&Loaded::new(json!({"PasswordSettings": {"MinimumLength": 100}}), Value::Null), &[]), None);
     }
 
     #[test]
