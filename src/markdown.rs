@@ -114,13 +114,16 @@ fn hard_breaks(text: &str) -> String {
 /// Rewrite every image in `text` as a link, so nothing is ever loaded because of a message and a message cannot make this computer
 /// read a file or call a URL. Done on what the parser actually sees as an image (not by looking for "!["), repeated because
 /// removing one `!` can expose another image (`!![a](u)`). An empty alt text would give an invisible link, so it becomes "image".
+/// An address of the server's image proxy becomes the original one (see `unproxied`).
+/// shortcut: not for an image whose address is in a reference definition (`![a][r]`); rewrite the definition if a server sends those.
 fn images_to_links(text: &str) -> String {
     let mut current = text.to_string();
     for _ in 0..4 {
         let mut edits: Vec<(Range<usize>, String)> = vec![];
         for (ev, r) in Parser::new_ext(&current, opts()).into_offset_iter() {
-            if !matches!(ev, Event::Start(Tag::Image { .. })) || edits.last().is_some_and(|(p, _)| r.start < p.end) {
-                continue; // not an image, or nested inside one already rewritten
+            let Event::Start(Tag::Image { dest_url, .. }) = ev else { continue };
+            if edits.last().is_some_and(|(p, _)| r.start < p.end) {
+                continue; // nested inside one already rewritten
             }
             let src = &current[r.clone()];
             let lead = if current[..r.start].ends_with('!') { " " } else { "" }; // "!" + "[a](u)" would be an image again
@@ -130,6 +133,11 @@ fn images_to_links(text: &str) -> String {
                     Some(rest) => format!("{lead}[{rest}"),
                     None => format!("{lead}{}", src.trim_start_matches('!')),
                 },
+            };
+            let new = match unproxied(&dest_url).and_then(|u| crate::embeds::web(&u)) {
+                // (what would end or change a Markdown address is escaped)
+                Some(u) => new.replace(&*dest_url, &u.replace('(', "%28").replace(')', "%29").replace('\\', "%5C")),
+                None => new,
             };
             edits.push((r, new));
         }
@@ -153,8 +161,14 @@ fn images_to_links(text: &str) -> String {
 /// Most pictures offered under one message.
 const MAX_IMAGES: usize = 5;
 
+/// The original address (any text) of an image that a server with an image proxy rewrote to its own `/api/v4/image?url=…`.
+fn unproxied(url: &str) -> Option<String> {
+    let u = url::Url::parse(url).ok().filter(|u| u.path().ends_with("/api/v4/image"))?;
+    u.query_pairs().find(|(k, _)| k == "url").map(|(_, v)| v.into_owned())
+}
+
 /// The web addresses of the images written in a message, for the click-to-load pictures under it (the text itself only gets links, see
-/// `images_to_links`). A server with an image proxy rewrites them to its own `/api/v4/image?url=…`: the original address is taken out.
+/// `images_to_links`), without the server's image proxy.
 pub fn image_urls(text: &str) -> Vec<String> {
     let mut found: Vec<String> = vec![];
     let text = crate::text::clean(text);
@@ -163,8 +177,7 @@ pub fn image_urls(text: &str) -> Vec<String> {
     }
     for ev in Parser::new_ext(&text, opts()) {
         let Event::Start(Tag::Image { dest_url, .. }) = ev else { continue };
-        let original = url::Url::parse(&dest_url).ok().filter(|u| u.path().ends_with("/api/v4/image")).and_then(|u| u.query_pairs().find(|(k, _)| k == "url").map(|(_, v)| v.into_owned()));
-        if let Some(u) = crate::embeds::web(original.as_deref().unwrap_or(&dest_url))
+        if let Some(u) = crate::embeds::web(unproxied(&dest_url).as_deref().unwrap_or(&dest_url))
             && !found.contains(&u)
         {
             found.push(u);
@@ -818,6 +831,11 @@ mod tests {
         assert_eq!(prep("look ![cat](https://x.example/cat.png) here"), "look [cat](https://x.example/cat.png) here");
         assert_eq!(prep("![](https://x.example/a.png)"), "[image](https://x.example/a.png)");
         assert_eq!(prep("```\n![a](b)\n```"), "```\n![a](b)\n```");
+        // as a server with an image proxy rewrites it: the link shows and opens the original address, or stays if that is none for the web
+        let proxied = |url: &str| prep(&format!("![cat](https://c.example/api/v4/image?url={url})"));
+        assert_eq!(proxied("https%3A%2F%2Fx.example%2Fa%20%28b%29.png%3Fs%3D1"), "[cat](https://x.example/a%20%28b%29.png?s=1)");
+        assert_eq!(proxied("https%3A%2F%2Fx.example%2F%29%5B%21%5Da%5D%28https%3A%2F%2Fy.example"), "[cat](https://x.example/%29[!]a]%28https://y.example)");
+        assert_eq!(proxied("file%3A%2F%2F%2Fx"), "[cat](https://c.example/api/v4/image?url=file%3A%2F%2F%2Fx)");
         assert_eq!(prep("`![a](b)`"), "`![a](b)`");
     }
 

@@ -4,6 +4,7 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+- **Fixed: with the server's image proxy on, the link of an image in a message opened the proxy's address** (bead mtl-th3w), which needs a browser sign-in and hides the real one. It now shows and opens the original address.
 - **The Files window says so when the server lists only the newest 100 files** (bead mtl-bfhp), as Mattermost does without a search engine.
 - **Fixed: a message deleted while you were offline could stay in a channel that had been empty when you opened it** (bead mtl-hhtn).
 - **Fixed: the number beside a team's icon missed mentions in replies when collapsed reply threads are off** (bead mtl-upuy).
