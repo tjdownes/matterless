@@ -98,6 +98,12 @@ impl State {
         self.edits.insert(path, Secret(value.into()));
     }
 
+    /// Tests: a save is on its way; its number.
+    #[cfg(test)]
+    pub fn sent(&mut self) -> u64 {
+        self.request(Req::Save(Vec::new())).0
+    }
+
     pub fn confirm_open(&self) -> bool {
         self.confirm.is_some()
     }

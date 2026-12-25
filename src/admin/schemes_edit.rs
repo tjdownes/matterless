@@ -65,6 +65,13 @@ const GUEST_GRANTS: [&str; 10] = ["create_private_channel", "create_post", "edit
 /// Giving members one of these lets them manage other people's roles: the confirmation asks for a typed word.
 pub const ROLE_GRANTS: [&str; 7] = ["manage_team", "manage_team_roles", "manage_channel_roles", "promote_guest", "demote_to_guest", "playbook_public_manage_roles", "playbook_private_manage_roles"];
 
+/// Giving members one of these reaches outside the server or into other people's agents: it asks for the same word.
+pub const REACH_GRANTS: [(&str, &str); 3] = [
+    ("manage_secure_connections", "connect to outside servers"),
+    ("manage_shared_channels", "share channels with outside servers"),
+    ("manage_others_agent", "change others' agents"),
+];
+
 pub fn may_grant(column: usize, perm: &str) -> bool {
     column != 0 || GUEST_GRANTS.contains(&perm)
 }
@@ -109,6 +116,12 @@ pub fn loaded(s: &Scheme, have: &[Role], column: usize) -> bool {
 /// Some role of the column has the permission.
 pub fn has(s: &Scheme, have: &[Role], column: usize, perm: &str) -> bool {
     have.iter().any(|r| s.roles[column].contains(&r.name) && r.perms.iter().any(|p| p == perm))
+}
+
+/// The server knows the permission: one of the roles read has it. The System Administrator's, which is always read too, holds every
+/// permission of its server version. One unknown name makes the server refuse the whole role, so such a one is neither offered nor reset.
+pub fn known(have: &[Role], perm: &str) -> bool {
+    have.iter().any(|r| r.perms.iter().any(|p| p == perm))
 }
 
 /// The administration rights a column's roles hold. No default has any and the editor neither lists nor changes them, so they are named.
@@ -187,10 +200,11 @@ fn is_default(column: usize, level: usize, perm: &str) -> bool {
 
 /// The ticks that bring a column to the defaults of the roles the scheme has there, and the defaults that may not be given here (guests).
 /// They go through `plan` and the confirmation like any other tick; a permission that is not in `EDITABLE` is not touched. One whose
+/// server does not know is left out; one whose
 /// default is in the server-wide role is skipped for an override scheme, which has no such role: members have it (or not) from there.
 pub fn reset(s: &Scheme, have: &[Role], column: usize) -> (Changes, Vec<&'static str>) {
     let (mut changes, mut withheld) = (Changes::new(), Vec::new());
-    for &(perm, _) in EDITABLE.iter().filter(|e| !LEGACY.contains(&e.0) && holder(s, column, e.1).is_some()) {
+    for &(perm, _) in EDITABLE.iter().filter(|e| !LEGACY.contains(&e.0) && known(have, e.0) && holder(s, column, e.1).is_some()) {
         let on = (0..LEVELS).any(|l| !s.roles[column][l].is_empty() && is_default(column, l, perm));
         let elsewhere = s.roles[column][SYSTEM].is_empty() && is_default(column, SYSTEM, perm);
         if elsewhere || !loaded(s, have, column) || on == has(s, have, column, perm) {
@@ -227,7 +241,7 @@ pub fn plan(s: &Scheme, have: &[Role], changes: &Changes) -> Vec<RoleWrite> {
     for (&(column, perm), &on) in changes {
         let Some(&(_, level)) = EDITABLE.iter().find(|e| e.0 == perm) else { continue };
         let Some(target) = holder(s, column, level).filter(|_| loaded(s, have, column)) else { continue };
-        if on == has(s, have, column, perm) || (on && !may_grant(column, perm)) {
+        if on == has(s, have, column, perm) || (on && !(may_grant(column, perm) && known(have, perm))) {
             continue;
         }
         for (r, list) in have.iter().zip(&mut after) {
@@ -239,7 +253,7 @@ pub fn plan(s: &Scheme, have: &[Role], changes: &Changes) -> Vec<RoleWrite> {
         }
     }
     let mut out: Vec<RoleWrite> = have.iter().zip(after).filter(|(r, a)| &r.perms != a).map(|(r, after)| RoleWrite { name: r.name.clone(), label: label(s, &r.name), id: r.id.clone(), before: r.perms.clone(), after }).collect();
-    // the writes most likely to be refused go first, so that a refusal leaves nothing half saved: guest roles (they need a licence;
+    // the writes most likely to be refused go first, so that a refusal seldom leaves something half saved (`partial` says what was): guest roles (they need a licence;
     // override scheme role names are random, so found by column), then `system_user` (needs a system administrator)
     out.sort_by_key(|w| if s.roles[0].contains(&w.name) { 0 } else if w.name == "system_user" { 1 } else { 2 });
     out
@@ -321,14 +335,21 @@ mod tests {
     use super::super::schemes::system_scheme;
     use super::*;
 
+    /// The System Administrator's role of a server that knows every permission listed but `without`.
+    fn admin(without: &[&str]) -> Role {
+        Role { name: "system_admin".into(), id: "z".into(), perms: EDITABLE.iter().map(|e| e.0.to_string()).filter(|p| !without.contains(&p.as_str())).collect() }
+    }
+
     fn have() -> Vec<Role> {
-        roles(&json!([
+        let mut have = roles(&json!([
             {"id": "a", "name": "system_user", "permissions": ["create_direct_channel", "create_post", "sysconsole_read_about", "Some Future Thing"]},
             {"id": "b", "name": "team_user", "permissions": ["view_team"]},
             {"id": "c", "name": "channel_user", "permissions": ["create_post", "add_reaction"]},
             {"id": "p", "name": "playbook_member", "permissions": []},
             {"id": "r", "name": "run_member", "permissions": []},
-        ]))
+        ]));
+        have.push(admin(&[]));
+        have
     }
 
     #[test]
@@ -366,9 +387,12 @@ mod tests {
         let s = system_scheme();
         let mut have = have();
         have.extend(roles(&json!([{"id": "g", "name": "system_guest", "permissions": ["manage_team"]}, {"id": "h", "name": "team_guest", "permissions": []}, {"id": "i", "name": "channel_guest", "permissions": []}])));
-        for p in ["promote_guest", "manage_team_roles", "demote_to_guest", "remove_user_from_team", "manage_team", "edit_others_posts", "manage_own_agent", "manage_shared_channels", "manage_others_outgoing_webhooks", "playbook_public_create", "playbook_public_view", "run_create", "run_view"] {
-            assert!(!may_grant(0, p));
-        }
+        let mut offered: Vec<_> = EDITABLE.iter().map(|e| e.0).filter(|p| may_grant(0, p)).collect();
+        offered.sort();
+        assert_eq!(offered, [
+            "add_reaction", "create_post", "create_private_channel", "delete_post", "edit_file_attachment", "edit_post", "remove_reaction", "upload_file",
+            "use_channel_mentions", "use_group_mentions",
+        ]);
         assert!(plan(&s, &have, &Changes::from([((0, "edit_others_posts"), true), ((0, "promote_guest"), true)])).is_empty());
         let p = plan(&s, &have, &Changes::from([((0, "manage_team"), false), ((0, "create_post"), true), ((1, "create_post"), false)]));
         assert_eq!(p.iter().map(|w| w.name.as_str()).collect::<Vec<_>>(), ["system_guest", "channel_guest", "system_user", "channel_user"]);
@@ -377,7 +401,7 @@ mod tests {
     /// A scheme's roles with exactly the default permissions.
     fn fresh(s: &Scheme) -> Vec<Role> {
         let roles = (0..4).flat_map(|c| (0..LEVELS).map(move |l| (c, l))).filter(|&(c, l)| !s.roles[c][l].is_empty());
-        roles.map(|(c, l)| Role { name: s.roles[c][l].clone(), id: "x".into(), perms: EDITABLE.iter().filter(|e| is_default(c, l, e.0)).map(|e| e.0.to_string()).collect() }).collect()
+        roles.map(|(c, l)| Role { name: s.roles[c][l].clone(), id: "x".into(), perms: EDITABLE.iter().filter(|e| is_default(c, l, e.0)).map(|e| e.0.to_string()).collect() }).chain([admin(&[])]).collect()
     }
 
     #[test]
@@ -400,9 +424,19 @@ mod tests {
         let mut guests = of(0);
         guests.sort();
         assert_eq!(guests, ["add_reaction", "create_direct_channel", "create_group_channel", "create_post", "edit_file_attachment", "edit_post", "remove_reaction", "upload_file", "use_channel_mentions", "view_team"]);
+        let mut admins: Vec<_> = of(3).into_iter().filter(|p| !p.contains("_bookmark_")).collect();
+        admins.sort();
+        assert_eq!(admins, [
+            "add_reaction", "bypass_incoming_webhook_channel_lock", "convert_private_channel_to_public", "convert_public_channel_to_private", "create_post",
+            "delete_others_posts", "delete_post", "manage_channel_roles", "manage_others_incoming_webhooks", "manage_others_outgoing_webhooks",
+            "manage_others_slash_commands", "manage_own_incoming_webhooks", "manage_own_outgoing_webhooks", "manage_own_slash_commands",
+            "manage_private_channel_banner", "manage_private_channel_members", "manage_public_channel_banner", "manage_public_channel_members", "manage_team",
+            "manage_team_roles", "playbook_private_manage_roles", "playbook_public_manage_roles", "remove_reaction", "remove_user_from_team", "upload_file",
+            "use_channel_mentions", "use_group_mentions",
+        ]);
         let members = of(1);
         assert!(members.contains(&"create_post"));
-        for p in ROLE_GRANTS.iter().chain(&["manage_others_slash_commands", "manage_others_incoming_webhooks", "manage_others_outgoing_webhooks", "bypass_incoming_webhook_channel_lock", "manage_shared_channels", "manage_secure_connections", "manage_others_agent", "playbook_public_make_private", "playbook_private_make_public", "run_manage_members", "invite_guest", "manage_oauth", "edit_others_posts", "delete_others_posts", "remove_user_from_team"]) {
+        for p in ROLE_GRANTS.iter().chain(REACH_GRANTS.iter().map(|g| &g.0)).chain(&["manage_others_slash_commands", "manage_others_incoming_webhooks", "manage_others_outgoing_webhooks", "bypass_incoming_webhook_channel_lock", "playbook_public_make_private", "playbook_private_make_public", "run_manage_members", "invite_guest", "manage_oauth", "edit_others_posts", "delete_others_posts", "remove_user_from_team"]) {
             assert!(!members.contains(p), "{p}");
         }
     }
@@ -448,6 +482,26 @@ mod tests {
         assert!(!p[0].after.iter().any(|a| a == "manage_oauth"));
         // a role that was not read: nothing is known, nothing is ticked
         assert!(reset(&s, &have[..1], 1).0.is_empty());
+    }
+
+    #[test]
+    fn an_older_server_is_not_sent_what_it_does_not_know() {
+        let old = |without: &[&str]| {
+            let s = system_scheme();
+            let mut have = fresh(&s);
+            have.iter_mut().for_each(|r| r.perms.retain(|p| !without.contains(&p.as_str())));
+            (s, have)
+        };
+        for without in [&["edit_file_attachment"][..], &["edit_file_attachment", "manage_own_agent", "manage_others_agent", "bypass_incoming_webhook_channel_lock"]] {
+            let (s, mut have) = old(without); // 11.7 and 10.11 at their defaults
+            for c in 0..4 {
+                assert_eq!(reset(&s, &have, c), (Changes::new(), Vec::new()));
+            }
+            assert!(plan(&s, &have, &without.iter().map(|&p| ((1, p), true)).collect()).is_empty());
+            // what is missing and known is still given back
+            have.iter_mut().find(|r| r.name == "channel_user").unwrap().perms.retain(|p| p != "create_post");
+            assert_eq!(reset(&s, &have, 1).0, Changes::from([((1, "create_post"), true)]));
+        }
     }
 
     #[test]

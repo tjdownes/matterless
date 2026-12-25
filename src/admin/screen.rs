@@ -657,6 +657,21 @@ mod tests {
     }
 
     #[test]
+    fn a_settings_save_reads_the_plugin_list_again_and_is_told_with_the_section_folded() {
+        let ctx = egui::Context::default();
+        let mut app = app(&ctx, "plugins");
+        app.admin.plugins.page.back();
+        app.admin.plugins.page.pager.rows.clear();
+        frame(&mut app, &ctx, (1280.0, 800.0), vec![]);
+        assert!(app.admin.plugins.page.pager.rows.is_empty(), "not read again by itself");
+        let (epoch, seq) = (app.admin.epoch, app.admin.config.sent());
+        app.on_admin_config(epoch, seq, Ok(ConfigAns::Saved(None, Vec::new())));
+        assert!(app.status.starts_with("Server settings: Saved"), "{}", app.status);
+        frame(&mut app, &ctx, (1280.0, 800.0), vec![]);
+        assert!(!app.admin.plugins.page.pager.rows.is_empty());
+    }
+
+    #[test]
     fn quitting_asks_before_it_drops_what_was_typed() {
         let ctx = egui::Context::default();
         let mut app = app(&ctx, "smtp");

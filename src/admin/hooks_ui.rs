@@ -478,6 +478,28 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_confirmed_change_is_not_sent_where_the_server_refused_one() {
+        for refused in [false, true] {
+            let mut st = State { kind: Kind::Command, team: "t1".into(), ..Default::default() };
+            st.ask("s", "Create", "N", "e", vec![], Write::Create { kind: Kind::Command, team: "t1".into(), values: vec![] });
+            if refused {
+                st.refused.insert((Kind::Command, "t1".into()));
+            }
+            let ctx = egui::Context::default();
+            let key = |key, pressed| egui::Event::Key { key, physical_key: Some(key), pressed, repeat: false, modifiers: Default::default() };
+            let mut sent = None;
+            // Tab to Cancel, Tab to the button, Enter
+            for k in [None, Some(egui::Key::Tab), Some(egui::Key::Tab), Some(egui::Key::Enter)] {
+                let events = k.map(|k| vec![key(k, true), key(k, false)]).unwrap_or_default();
+                let mut out = ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| sent = st.show_confirm(ui, true));
+                out.textures_delta.clear();
+            }
+            assert!(!st.confirm_open(), "the button was pressed");
+            assert_eq!((sent.is_some(), st.page.notice().is_some()), (!refused, refused));
+        }
+    }
+
     /// A delete of `id` on its way (an empty id: a create).
     fn sent(st: &mut State, id: &str) -> u64 {
         let (kind, team) = (st.kind, st.team.clone());

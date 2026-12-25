@@ -309,7 +309,7 @@ const PLUGINS: &[Field] = &[
     r("PluginSettings.RequirePluginSignature", "Require plugin signature", Flag, "On: plugins without a valid signature are refused, at the latest when the server restarts. Off: plugins nobody signed are accepted too."),
     f("PluginSettings.AutomaticPrepackagedPlugins", "Install enabled prepackaged plugins automatically", Flag),
     f("PluginSettings.EnableMarketplace", "Enable the marketplace", Flag),
-    f("PluginSettings.EnableRemoteMarketplace", "Enable the remote marketplace", Flag),
+    r("PluginSettings.EnableRemoteMarketplace", "Enable the remote marketplace", Flag, "On: the server lists and installs plugins from the outside service at the marketplace address."),
     f("PluginSettings.MarketplaceURL", "Marketplace URL", Fixed),
     f("PluginSettings.EnableUploads", "Plugin uploads (set on the server)", Fixed),
 ];
