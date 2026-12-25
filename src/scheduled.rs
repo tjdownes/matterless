@@ -571,7 +571,7 @@ impl App {
                             kit::banner(ui, kit::Tone::Info, w);
                         }
                         egui::ScrollArea::vertical().id_salt("sched_text").max_height((area.y - if error.is_some() { 170.0 } else { 90.0 }).max(60.0)).show(ui, |ui| {
-                            ui.add(egui::TextEdit::multiline(text).desired_rows(4).desired_width(f32::INFINITY).char_limit(MAX_POST));
+                            crate::a11y::name(&ui.add(egui::TextEdit::multiline(text).desired_rows(4).desired_width(f32::INFINITY).char_limit(MAX_POST)), "Message");
                         });
                         // Enter in the one-line time field saves
                         go = when_field(ui, when, first, at) && ok;

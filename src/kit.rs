@@ -37,11 +37,67 @@ pub fn rule(ui: &mut egui::Ui, width: f32) {
     ui.painter().rect_filled(r, 0.0, pal().border);
 }
 
-fn action(ui: &mut egui::Ui, label: &str, enabled: bool, fill: Color32, text: Color32, stroke: Stroke, tip: &str) -> bool {
+/// What the footer being drawn knows about its buttons (`dialog::Parts::footer` sets it up and reads it back).
+#[derive(Clone, Copy, Default)]
+pub struct Foot {
+    pub primary: Option<egui::Id>,
+    /// Enter was pressed in a one-line `Field` this frame: the primary button counts as clicked.
+    pub submit: bool,
+}
+
+pub fn foot_id() -> egui::Id {
+    egui::Id::NULL.with("dialog-foot")
+}
+
+fn submitted_id() -> egui::Id {
+    egui::Id::NULL.with("dialog-submit")
+}
+
+/// Call after drawing a one-line text box: Enter in it presses the dialog's primary button.
+fn submits(ui: &egui::Ui, r: &Response) {
+    if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+        let pass = ui.ctx().cumulative_pass_nr();
+        ui.ctx().data_mut(|d| d.insert_temp(submitted_id(), pass));
+    }
+}
+
+/// Was Enter pressed in a one-line box in this frame?
+pub fn submitted(ctx: &egui::Context) -> bool {
+    ctx.data(|d| d.get_temp::<u64>(submitted_id())) == Some(ctx.cumulative_pass_nr())
+}
+
+fn row_id() -> egui::Id {
+    egui::Id::NULL.with("row-name")
+}
+
+/// Buttons drawn by `add` are named "label, row" for screen readers: ten "Remove" buttons in a list are otherwise all alike.
+pub fn in_row(ui: &mut egui::Ui, row: &str, add: impl FnOnce(&mut egui::Ui)) {
+    let on = crate::a11y::tree_on(ui.ctx());
+    if on {
+        ui.ctx().data_mut(|d| d.insert_temp(row_id(), row.to_string()));
+    }
+    add(ui);
+    if on {
+        ui.ctx().data_mut(|d| d.remove::<String>(row_id()));
+    }
+}
+
+/// A button's own stroke (none, or the border) also replaces egui's focus outline, so the focus is drawn: a ring just outside.
+fn focus_ring(ui: &egui::Ui, r: &Response) {
+    if r.has_focus() {
+        ui.painter().rect_stroke(r.rect.expand(2.0), RADIUS + 2, Stroke::new(2.0, pal().accent), egui::StrokeKind::Outside);
+    }
+}
+
+fn action(ui: &mut egui::Ui, label: &str, enabled: bool, fill: Color32, text: Color32, stroke: Stroke, tip: &str) -> Response {
     let b = egui::Button::new(RichText::new(label).color(text).strong()).fill(fill).stroke(stroke).corner_radius(RADIUS).min_size(vec2(72.0, CONTROL_H));
     let r = ui.add_enabled(enabled, b);
     if r.gained_focus() {
         r.scroll_to_me(None); // Tab into a button inside a scroll area brings it into view
+    }
+    focus_ring(ui, &r);
+    if let Some(row) = ui.ctx().data(|d| d.get_temp::<String>(row_id())) {
+        ui.ctx().accesskit_node_builder(r.id, |n| n.set_label(format!("{label}, {row}")));
     }
     #[cfg(test)]
     crate::icons::SEEN.with(|s| {
@@ -50,27 +106,37 @@ fn action(ui: &mut egui::Ui, label: &str, enabled: bool, fill: Color32, text: Co
             s.borrow_mut().push((format!("focused button {label}"), r.rect));
         }
     });
-    if tip.is_empty() { r.clicked() } else { r.on_hover_text(tip).clicked() }
+    if tip.is_empty() { r } else { r.on_hover_text(tip) }
 }
 
 /// The main action of a dialog (one per dialog, the rightmost).
 pub fn primary(ui: &mut egui::Ui, label: &str, enabled: bool) -> bool {
-    action(ui, label, enabled, pal().accent, pal().on_accent, Stroke::NONE, "")
+    let r = action(ui, label, enabled, pal().accent, pal().on_accent, Stroke::NONE, "");
+    let mut enter = false;
+    if enabled {
+        ui.ctx().data_mut(|d| {
+            if let Some(f) = d.get_temp_mut_or_default::<Option<Foot>>(foot_id()) {
+                enter = f.submit && f.primary.is_none();
+                f.primary.get_or_insert(r.id);
+            }
+        });
+    }
+    r.clicked() || enter
 }
 
 /// Cancel and other non-committing actions.
 pub fn secondary(ui: &mut egui::Ui, label: &str, enabled: bool) -> bool {
-    action(ui, label, enabled, pal().raised, pal().text, Stroke::new(1.0, pal().border), "")
+    secondary_tip(ui, label, enabled, "")
 }
 
 /// `secondary` with a tooltip.
 pub fn secondary_tip(ui: &mut egui::Ui, label: &str, enabled: bool, tip: &str) -> bool {
-    action(ui, label, enabled, pal().raised, pal().text, Stroke::new(1.0, pal().border), tip)
+    action(ui, label, enabled, pal().raised, pal().text, Stroke::new(1.0, pal().border), tip).clicked()
 }
 
 /// The main action when it destroys or sends something away (delete, leave, archive).
 pub fn danger(ui: &mut egui::Ui, label: &str, enabled: bool) -> bool {
-    action(ui, label, enabled, pal().badge_bg, pal().on_badge, Stroke::NONE, "")
+    action(ui, label, enabled, pal().badge_bg, pal().on_badge, Stroke::NONE, "").clicked()
 }
 
 /// A text box with its label above, an optional helper line and an error line (which replaces the helper and outlines the box).
@@ -143,6 +209,9 @@ impl<'a> Field<'a> {
             .inner;
         if r.gained_focus() {
             r.scroll_to_me(None);
+        }
+        if self.rows == 1 {
+            submits(ui, &r);
         }
         // egui's undo history would keep what was typed: a password box empties it in every frame
         if self.password && let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), r.id) {
@@ -272,6 +341,7 @@ pub fn segmented<T: PartialEq + Copy>(ui: &mut egui::Ui, value: &mut T, options:
                 let on = *value == *v;
                 let b = egui::Button::new(RichText::new(*label).color(if on { p.text } else { p.muted })).fill(if on { p.accent.gamma_multiply(0.22) } else { Color32::TRANSPARENT }).stroke(Stroke::NONE).corner_radius(RADIUS).min_size(vec2(0.0, 28.0));
                 let r = ui.add(b);
+                focus_ring(ui, &r);
                 r.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, on, *label));
                 if r.clicked() && !on {
                     *value = *v;
@@ -361,16 +431,17 @@ pub fn media_close(ui: &mut egui::Ui, center: egui::Pos2) -> Response {
 
 /// The two halves of a `list_row`: call `actions` first (they are laid out at the right and their width is reserved), then `text`
 /// (which truncates inside what is left), so a long text never runs under a button.
-pub struct RowParts {
+pub struct RowParts<'a> {
+    name: &'a str,
     rect: egui::Rect,
     reserved: std::cell::Cell<f32>,
 }
 
-impl RowParts {
+impl RowParts<'_> {
     pub fn actions(&self, ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(self.rect).layout(egui::Layout::right_to_left(egui::Align::Center)));
         child.spacing_mut().item_spacing.x = sp::S2;
-        add(&mut child);
+        in_row(&mut child, self.name, add);
         self.reserved.set(child.min_rect().width() + sp::S2);
     }
 
@@ -399,7 +470,7 @@ pub fn list_row(ui: &mut egui::Ui, label: &str, height: f32, selected: bool, add
         if r.has_focus() {
             ui.painter().rect_stroke(rect.shrink(1.0), RADIUS, Stroke::new(2.0, p.accent), egui::StrokeKind::Inside);
         }
-        add(&mut child, &RowParts { rect: rect.shrink2(vec2(sp::S3, 0.0)), reserved: std::cell::Cell::new(0.0) });
+        add(&mut child, &RowParts { name: label, rect: rect.shrink2(vec2(sp::S3, 0.0)), reserved: std::cell::Cell::new(0.0) });
     }
     r
 }

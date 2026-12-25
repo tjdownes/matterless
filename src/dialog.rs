@@ -54,6 +54,7 @@ pub struct Dialog<'a> {
     actions: bool,
     width: Option<f32>,
     dirty: bool,
+    no_default: bool,
 }
 
 /// What a dialog frame reports: it was closed (close button, Esc or, unless kept, a click outside), and where its content is.
@@ -65,7 +66,7 @@ pub struct Outcome {
 
 impl<'a> Dialog<'a> {
     pub fn new(id: &'static str, title: &'a str) -> Self {
-        Self { id, title, subtitle: "", size: Size::Small, height: None, keep_on_backdrop: false, actions: false, width: None, dirty: false }
+        Self { id, title, subtitle: "", size: Size::Small, height: None, keep_on_backdrop: false, actions: false, width: None, dirty: false, no_default: false }
     }
     pub fn size(mut self, s: Size) -> Self {
         self.size = s;
@@ -97,6 +98,12 @@ impl<'a> Dialog<'a> {
         self.dirty = d;
         self
     }
+    /// Nothing is focused on opening and Enter in a box does not press the primary button: for questions that a second Enter,
+    /// a moment after the one that opened them, must not answer.
+    pub fn no_default(mut self) -> Self {
+        self.no_default = true;
+        self
+    }
     /// The dialog has a footer with actions (`Parts::footer`).
     pub fn actions(mut self) -> Self {
         self.actions = true;
@@ -123,6 +130,15 @@ impl<'a> Dialog<'a> {
         let max_h = (screen.y * zoom - SCREEN_GAP).max(MIN_H) / zoom;
         let mut close = false;
         let mut got = egui::Rect::NOTHING;
+        let first_frame = opening(ctx, self.id);
+        if first_frame {
+            // the focus must not stay behind the dialog: egui's Tab cannot leave a widget under a modal, and typing would land in it
+            ctx.memory_mut(|m| {
+                if let Some(old) = m.focused() {
+                    m.surrender_focus(old);
+                }
+            });
+        }
         let resp = crate::motion::modal(ctx, host.make_persistent_id(self.id))
             .frame(egui::Frame::new().fill(p.panel).stroke(Stroke::new(1.0, p.border)).corner_radius(12).shadow(egui::Shadow { offset: [0, 8], blur: 24, spread: 0, color: egui::Color32::from_black_alpha(90) }))
             .show(ctx, |ui| {
@@ -147,7 +163,7 @@ impl<'a> Dialog<'a> {
                 let foot_h = if self.actions { FOOT_H + 1.0 } else { 0.0 };
                 let fixed = size.y > 0.0;
                 let body_h = if fixed { size.y - head.response.rect.height() - foot_h - 1.0 } else { max_h - head.response.rect.height() - foot_h - 1.0 };
-                content(ui, &Parts { id: self.id, first_frame: opening(ctx, self.id), width: size.x, body_h, fixed });
+                content(ui, &Parts { id: self.id, first_frame, no_default: self.no_default, width: size.x, body_h, fixed });
                 got = ui.min_rect();
             });
         resp.response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Dialog, true, self.title));
@@ -210,6 +226,7 @@ pub struct Parts {
     id: &'static str,
     /// The first frame of an opening: a text box takes the focus now (`kit::focus_open`), a list starts at the top (`kit::scroll_top`).
     pub first_frame: bool,
+    no_default: bool,
     width: f32,
     body_h: f32,
     fixed: bool,
@@ -246,12 +263,20 @@ impl Parts {
     }
 
     /// The pinned footer; it draws right to left, so add the primary action first, then Cancel.
+    /// On opening, if no box took the focus, the primary button has it, so Enter is the default action. A destructive one never does.
     pub fn footer(&self, ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
         crate::kit::rule(ui, self.width);
         let (rect, _) = ui.allocate_exact_size(vec2(self.width, FOOT_H), egui::Sense::hover());
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink2(vec2(sp::S4, 0.0))).layout(egui::Layout::right_to_left(egui::Align::Center)));
         child.spacing_mut().item_spacing.x = sp::S2;
+        let ctx = ui.ctx();
+        let foot = crate::kit::Foot { submit: !self.no_default && crate::kit::submitted(ctx), ..Default::default() };
+        ctx.data_mut(|d| d.insert_temp(crate::kit::foot_id(), Some(foot)));
         add(&mut child);
+        let foot = ctx.data_mut(|d| d.remove_temp::<Option<crate::kit::Foot>>(crate::kit::foot_id())).flatten().unwrap_or_default();
+        if self.first_frame && !self.no_default && ctx.memory(|m| m.focused().is_none()) && let Some(id) = foot.primary {
+            ctx.memory_mut(|m| m.request_focus(id));
+        }
     }
 }
 
@@ -473,5 +498,108 @@ mod tests {
         run(&ctx, esc(), |ui| clean.push(Dialog::new("u", "U").show(ui, |ui, d| d.body(ui, |ui, _| drop(ui.label("x")))).close));
         run(&ctx, esc(), |ui| clean.push(Dialog::new("u", "U").show(ui, |ui, d| d.body(ui, |ui, _| drop(ui.label("x")))).close));
         assert!(clean.contains(&true), "a clean dialog closes at once");
+    }
+
+    fn key(key: egui::Key) -> Vec<egui::Event> {
+        vec![egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE }]
+    }
+
+    /// The accessible name of the focused widget.
+    fn focused_name(ctx: &egui::Context, events: Vec<egui::Event>, f: &mut impl FnMut(&mut egui::Ui)) -> String {
+        ctx.enable_accesskit();
+        let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(900.0, 700.0))), events, ..Default::default() };
+        let mut out = ctx.run_ui(input, f);
+        out.textures_delta.clear();
+        let u = out.platform_output.accesskit_update.expect("accesskit is on");
+        u.nodes.iter().find(|(id, _)| *id == u.focus).and_then(|(_, n)| n.label().map(str::to_string)).unwrap_or_default()
+    }
+
+    /// A button behind a dialog that holds the focus as it opens; returns (name focused after opening, names Tab visits, presses).
+    fn open_over_a_focused_button(danger: bool, no_default: bool) -> (String, std::collections::BTreeSet<String>, [u32; 2]) {
+        let ctx = egui::Context::default();
+        let (mut open, mut presses) = (false, [0u32; 2]);
+        let mut frame = |events: Vec<egui::Event>, open: bool| {
+            focused_name(&ctx, events, &mut |ui| {
+                let r = ui.button("behind");
+                if !open {
+                    r.request_focus();
+                    return;
+                }
+                let mut d = Dialog::new("t", "T").actions();
+                if no_default {
+                    d = d.no_default();
+                }
+                d.show(ui, |ui, dlg| {
+                    dlg.body(ui, |ui, _| drop(ui.label("x")));
+                    dlg.footer(ui, |ui| {
+                        let go = if danger { crate::kit::danger(ui, "Go", true) } else { crate::kit::primary(ui, "Go", true) };
+                        presses[0] += u32::from(go);
+                        presses[1] += u32::from(crate::kit::secondary(ui, "Cancel", true));
+                    });
+                });
+            })
+        };
+        frame(vec![], open);
+        open = true;
+        frame(vec![], open);
+        let first = frame(vec![], open);
+        frame(key(egui::Key::Enter), open);
+        let mut seen = std::collections::BTreeSet::new();
+        for _ in 0..8 {
+            frame(key(egui::Key::Tab), open);
+            seen.insert(frame(vec![], open));
+        }
+        (first, seen, presses)
+    }
+
+    #[test]
+    fn a_dialog_focuses_only_a_safe_default_and_keeps_tab_inside() {
+        let inside: std::collections::BTreeSet<String> = ["Cancel", "Close", "Go"].map(str::to_string).into();
+        for (danger, no_default, first, presses) in [(false, false, "Go", [1, 0]), (true, false, "", [0, 0]), (false, true, "", [0, 0])] {
+            assert_eq!(open_over_a_focused_button(danger, no_default), (first.to_string(), inside.clone(), presses), "danger {danger}, no_default {no_default}");
+        }
+    }
+
+    #[test]
+    fn enter_in_a_one_line_box_presses_the_primary_button_once() {
+        for (ready, expect) in [(true, 1), (false, 0)] {
+            let ctx = egui::Context::default();
+            let (mut text, mut sent) = (String::new(), 0);
+            let mut frame = |events| {
+                run(&ctx, events, |ui| {
+                    Dialog::new("t", "T").actions().show(ui, |ui, dlg| {
+                        dlg.body(ui, |ui, _| {
+                            let r = crate::kit::Field::new("Name", &mut text).show(ui);
+                            crate::kit::focus_open(ui, &r, dlg.first_frame);
+                        });
+                        dlg.footer(ui, |ui| sent += u32::from(crate::kit::primary(ui, "Save", ready)));
+                    });
+                })
+            };
+            frame(vec![]);
+            frame(vec![]);
+            frame(key(egui::Key::Enter));
+            frame(vec![]);
+            assert_eq!(sent, expect, "ready {ready}");
+        }
+    }
+
+    #[test]
+    fn buttons_in_a_list_row_are_named_after_the_row() {
+        let ctx = egui::Context::default();
+        let mut names = vec![];
+        for _ in 0..3 {
+            ctx.enable_accesskit();
+            let mut out = ctx.run_ui(Default::default(), |ui| {
+                crate::kit::list_row(ui, "Ann Lee", 44.0, false, |ui, row| row.actions(ui, |ui| { crate::kit::secondary(ui, "Remove", true); }));
+                crate::kit::secondary(ui, "Remove", true);
+            });
+            out.textures_delta.clear();
+            if let Some(u) = out.platform_output.accesskit_update {
+                names = u.nodes.iter().filter(|(_, n)| n.role() == egui::accesskit::Role::Button).filter_map(|(_, n)| n.label().map(str::to_string)).collect();
+                names.sort();
+            }
+        }
+        assert_eq!(names, ["Ann Lee", "Remove", "Remove, Ann Lee"]);
     }
 }

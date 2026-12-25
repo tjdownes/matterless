@@ -486,6 +486,7 @@ impl App {
                 let count = format!("{} of {}{more}", rows.len(), cache.total);
                 let w = (ui.available_width() - 110.0).max(120.0);
                 let r = ui.add(egui::TextEdit::singleline(&mut d.f.query).id(search_id).hint_text("Search text, people, channels, file names").char_limit(QUERY_CHARS).desired_width(w));
+                crate::a11y::name(&r, "Search text, people, channels, file names");
                 if std::mem::take(&mut d.focus_search) || cmd_f {
                     r.request_focus();
                 }

@@ -345,9 +345,13 @@ fn page(ui: &mut egui::Ui, w: &mut Window, server: &str, on: bool, h12: bool) ->
                 ui.label(crate::kit::caption(&format!("Last active {} · signed in {}", date(s.active, h12), date(s.created, h12))));
                 if s.token {
                     ui.label(crate::kit::caption("Signing this out would not stop the token. Disable or delete it under Access tokens."));
-                } else if crate::kit::secondary(ui, "Sign out…", on) {
-                    let c = Confirm::new(server, "Sign out", &format!("the session \"{}\"", s.label), &format!("Last active {}. That device must sign in again.", date(s.active, h12))).button("Sign out").risk("If it is the one this app uses, you are signed out here.");
-                    w.confirm = Some((c, Act::Revoke(s.id.clone())));
+                } else {
+                    crate::kit::in_row(ui, &s.label, |ui| {
+                        if crate::kit::secondary(ui, "Sign out…", on) {
+                            let c = Confirm::new(server, "Sign out", &format!("the session \"{}\"", s.label), &format!("Last active {}. That device must sign in again.", date(s.active, h12))).button("Sign out").risk("If it is the one this app uses, you are signed out here.");
+                            w.confirm = Some((c, Act::Revoke(s.id.clone())));
+                        }
+                    });
                 }
             }
             if w.sessions.iter().flatten().flatten().count() >= ROWS {
@@ -488,7 +492,7 @@ fn page(ui: &mut egui::Ui, w: &mut Window, server: &str, on: bool, h12: bool) ->
                 ui.label(RichText::new(&t.description).strong().color(pal().text));
                 let life = if t.expires > 0 { format!("expires {}", date(t.expires, h12)) } else { "never expires".to_string() };
                 ui.label(crate::kit::caption(&format!("{} · {life}", if t.active { "Active" } else { "Disabled" })));
-                ui.horizontal(|ui| {
+                ui.horizontal(|ui| crate::kit::in_row(ui, &t.description, |ui| {
                     let object = format!("the token \"{}\"", t.description);
                     if t.active && crate::kit::secondary(ui, "Disable…", on) {
                         let c = Confirm::new(server, "Disable", &object, "Whatever uses it stops working until it is enabled again.").risk(OWN_TOKEN);
@@ -502,7 +506,7 @@ fn page(ui: &mut egui::Ui, w: &mut Window, server: &str, on: bool, h12: bool) ->
                         let c = Confirm::new(server, "Delete", &object, "Whatever uses it stops working. This cannot be undone.").risk(OWN_TOKEN);
                         w.confirm = Some((c, Act::TokenRevoke(t.id.clone())));
                     }
-                });
+                }));
             }
         }
         Tab::Sessions => {}

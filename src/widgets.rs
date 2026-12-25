@@ -88,7 +88,7 @@ pub(crate) fn new_messages_line(ui: &mut egui::Ui) {
 }
 
 pub(crate) fn field(ui: &mut egui::Ui, label: &str, text: &mut String, password: bool) -> egui::Response {
-    ui.label(RichText::new(label).size(12.0).color(pal().muted));
+    let caption = ui.label(RichText::new(label).size(12.0).color(pal().muted)).id;
     // an outline and the raised colour: in the light theme the page colour was the box's colour, so the box could not be seen at all
     let r = ui
         .scope(|ui| {
@@ -97,7 +97,8 @@ pub(crate) fn field(ui: &mut egui::Ui, label: &str, text: &mut String, password:
             v.widgets.inactive.bg_stroke = Stroke::new(1.0, pal().border);
             ui.add(egui::TextEdit::singleline(text).id_salt(label).password(password).desired_width(f32::INFINITY).margin(Margin::symmetric(12, 11)))
         })
-        .inner;
+        .inner
+        .labelled_by(caption);
     // as in `kit::Field`: egui's undo history would keep what was typed
     if password && let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), r.id) {
         state.clear_undoer();

@@ -11,6 +11,11 @@ pub fn live(r: &egui::Response, ctx: &egui::Context, mode: egui::accesskit::Live
     ctx.accesskit_node_builder(r.id, |n| n.set_live(mode));
 }
 
+/// The screen-reader name of a widget that has no visible label of its own (a text box with only a placeholder).
+pub fn name(r: &egui::Response, name: &str) {
+    r.ctx.accesskit_node_builder(r.id, |n| n.set_label(name.to_string()));
+}
+
 /// A one-pixel invisible label that screen readers announce whenever `text` changes (a new message in the open channel).
 pub fn announce(ui: &mut egui::Ui, text: &str) {
     if text.is_empty() {
@@ -134,6 +139,10 @@ mod tests {
         let sel = blend(p.accent, 0.35, p.panel);
         v.push(("text on selection (panel)".into(), p.text, sel, 4.5));
         v.push(("text on selection (raised)".into(), p.text, blend(p.accent, 0.35, p.raised), 4.5));
+        // `kit::banner`: the text on a 14 percent tint of its tone, in a dialog
+        for (tn, t) in [("info", p.accent), ("warn", p.warn_text), ("error", p.error), ("success", p.online)] {
+            v.push((format!("body on a {tn} banner"), p.body, blend(t, 0.14, p.panel), 4.5));
+        }
         v
     }
 
@@ -231,5 +240,32 @@ mod tests {
     fn egui_hyperlink_color_is_the_accent() {
         assert_eq!(crate::settings::visuals(false).hyperlink_color, DARK.accent);
         assert_eq!(crate::settings::visuals(true).hyperlink_color, LIGHT.accent);
+    }
+
+    /// Every control of every demo scene has a name a screen reader can say. (The admin console's scenes are left to its own work.)
+    #[test]
+    fn every_control_in_the_demo_scenes_has_a_name() {
+        use egui::accesskit::{Action, Role};
+        let mut bad = std::collections::BTreeSet::new();
+        for scene in crate::demo::SCENES.iter().filter(|s| !s.starts_with("admin")) {
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            let mut app = crate::App::new(ctx.clone(), Default::default(), Some(crate::demo::Run::for_scene(scene)));
+            for i in 0..40 {
+                let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 800.0))), time: Some(i as f64 * 0.1), ..Default::default() };
+                let mut out = ctx.run_ui(input, |ui| app.main_ui(ui));
+                out.textures_delta.clear();
+                if i < 39 {
+                    continue;
+                }
+                for (_, n) in &out.platform_output.accesskit_update.expect("accesskit is on").nodes {
+                    let control = (n.supports_action(Action::Click) || n.supports_action(Action::Focus)) && !matches!(n.role(), Role::Label | Role::ScrollBar);
+                    if control && n.label().is_none_or(str::is_empty) && n.labelled_by().is_empty() {
+                        bad.insert(format!("{scene}: {:?} {:?}", n.role(), n.bounds()));
+                    }
+                }
+            }
+        }
+        assert!(bad.is_empty(), "controls with no name:\n{}", bad.into_iter().collect::<Vec<_>>().join("\n"));
     }
 }

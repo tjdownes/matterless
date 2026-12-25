@@ -502,7 +502,7 @@ fn invite_ui(ui: &egui::Ui, d: &mut Invite, team: &str, server: &str, copy: &mut
     if d.confirm {
         let (mut yes, mut no) = (false, false);
         let n = parsed.ok.len();
-        let o = Dialog::new("confirm_invite", &format!("Send {n} invitations to {team}?")).actions().show(ui, |ui, dlg| {
+        let o = Dialog::new("confirm_invite", &format!("Send {n} invitations to {team}?")).no_default().actions().show(ui, |ui, dlg| {
             dlg.body(ui, |ui, _| drop(ui.label(kit::muted("Each address gets an email with a link to join. You cannot call them back."))));
             dlg.footer(ui, |ui| {
                 yes = kit::primary(ui, &format!("Send {n} invitations"), true);
