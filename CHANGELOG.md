@@ -4,6 +4,7 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+- **macOS: the hint under Desktop alerts also shows when the system refuses to send a notification at all** (part of bead mtl-kel); before, that error was lost. Notifications switched off in System Settings still go unnoticed.
 - **Clicking a notification opens its channel on Windows and Linux too** (bead mtl-gty): on Windows while the banner is on the screen, on Linux where the desktop supports it. Checked by compiling for both; not yet tried on real machines.
 - **A message that lost its burn-on-read or priority setting is reported also when the request itself failed** (bead mtl-nfu1), and for burn-on-read as soon as the message appears.
 - **Fixed: a message sent twice (a retry, or Send now on two devices) was wrongly reported as sent without its priority** (bead mtl-jhyo): the app reads the message once more before it says so.

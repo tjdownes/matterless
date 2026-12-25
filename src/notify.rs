@@ -385,6 +385,8 @@ pub fn delivery_failed() -> bool {
 }
 
 /// The hint under the Alerts switch: only while alerts are on and the last delivery failed.
+/// shortcut: macOS does not report blocked notifications as failed. Its permission query (UNUserNotificationCenter) answers for this app,
+/// but notify-rust sends as Finder: use it once the app sends under its own bundle id (mtl-kel).
 pub fn show_blocked_hint(alerts_on: bool, failed: bool) -> bool {
     alerts_on && failed
 }
@@ -450,11 +452,15 @@ fn deliver(title: String, body: String, sound: bool, on_click: OnClick) {
     let spawned = std::thread::Builder::new().name("notification-wait".into()).spawn(move || {
         let _guard = guard;
         if let Some(h) = seen(build(&title, &body, sound).show()) {
-            let _ = h.wait_for_response(|r: &notify_rust::NotificationResponse| {
+            let end = h.wait_for_response(|r: &notify_rust::NotificationResponse| {
                 if r.is_default_action() {
                     on_click();
                 }
             });
+            // on macOS `show` always succeeds and this is what sends; elsewhere an error only means that the wait broke off
+            if cfg!(target_os = "macos") && end.is_err() {
+                seen(end);
+            }
         }
     });
     // if the thread could not start, the closure (and its guard) was dropped and the slot is free again
