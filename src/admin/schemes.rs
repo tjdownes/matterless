@@ -3,14 +3,16 @@
 
 //! The Permissions page of the Admin console (spec 060): what each role may do in the system scheme and in the team override
 //! schemes (`POST /roles/names`, `GET /schemes`), and a channel's moderation (`GET /channels/{id}/moderations`, licensed servers only).
-//! Server data is hostile: names are checked and capped. The only changes are the confirmed ones in `schemes_edit.rs`.
+//! Server data is hostile: names are checked and capped. The only changes are the confirmed ones in `schemes_edit.rs` and `schemes_team.rs`.
 //! shortcut: the first 60 team schemes and 50 channel search results; `sysconsole_*` permissions are left out (the System Roles page's job).
 use super::channels;
 use super::confirm::{Answer, Confirm};
 use super::list::{self, Line, cl, friendly, table, title, col, Col};
 use super::perms::role_names;
 use super::schemes_edit::{self as edit, Changes, ModChanges, Role, RoleWrite};
+use super::schemes_team as team;
 use super::stats::Slot;
+use super::teams;
 use crate::api::{Client, safe_id};
 use crate::settings::pal;
 use eframe::egui::{self, RichText};
@@ -33,11 +35,16 @@ pub struct Scheme {
     pub title: String,
     /// By level (`schemes_edit::SYSTEM`, `TEAM`, `CHANNEL`); "" where the column has no role there.
     pub roles: [[String; 3]; 5],
+    /// Display name and description, longer than `title`: what the edit form starts with.
+    /// shortcut: line breaks in a description show as spaces, and are lost when it is edited here.
+    pub text: [String; 2],
+    /// `update_at`, to notice a change before writing.
+    pub stamp: i64,
 }
 
 pub fn system_scheme() -> Scheme {
     let roles = [["system_guest", "team_guest", "channel_guest"], ["system_user", "team_user", "channel_user"], ["", "", "channel_admin"], ["", "team_admin", ""], ["system_admin", "", ""]];
-    Scheme { id: String::new(), title: "System scheme".into(), roles: roles.map(|r| r.map(str::to_string)) }
+    Scheme { id: String::new(), title: "System scheme".into(), roles: roles.map(|r| r.map(str::to_string)), text: Default::default(), stamp: 0 }
 }
 
 fn scheme(v: &Value) -> Option<Scheme> {
@@ -45,7 +52,7 @@ fn scheme(v: &Value) -> Option<Scheme> {
     let r = |k: &str| role_names(v[k].as_str().unwrap_or("")).into_iter().next().unwrap_or_default();
     let none = String::new;
     let roles = [[none(), r("default_team_guest_role"), r("default_channel_guest_role")], [none(), r("default_team_user_role"), r("default_channel_user_role")], [none(), none(), r("default_channel_admin_role")], [none(), r("default_team_admin_role"), none()], [none(), none(), none()]];
-    Some(Scheme { id, title: title(&cl(&v["display_name"], 64), &cl(&v["name"], 64)).to_string(), roles })
+    Some(Scheme { id, title: title(&cl(&v["display_name"], 64), &cl(&v["name"], 64)).to_string(), roles, text: [cl(&v["display_name"], 128), cl(&v["description"], 1024)], stamp: list::ms(&v["update_at"]) })
 }
 
 /// A permission as words, and which columns have it.
@@ -127,23 +134,32 @@ pub fn moderations(v: &Value) -> Result<Vec<Moderation>, String> {
 
 pub enum Req {
     Schemes,
-    /// The roles of one scheme, and the names of the teams that use it (none for the system scheme).
+    /// The roles of one scheme, and the teams that use it (none for the system scheme).
     Roles(Box<Scheme>),
     Channels(String),
     Moderations(String),
     SaveRoles(Vec<RoleWrite>),
     /// The channel, what was shown, and the patch.
     SaveModerations(String, Vec<Moderation>, Value),
+    /// A change to a team override scheme or to who uses it.
+    Team(team::Write),
+    /// Teams by name, to add one to a scheme.
+    Teams(String),
 }
 
 pub enum Ans {
     Schemes(Vec<Scheme>),
-    /// The table, the teams using the scheme ("" for the system scheme), and the roles as given.
-    Roles(Vec<Perm>, String, Vec<Role>),
+    /// The table, the teams using the scheme (none for the system scheme) or why they are not known, and the roles as given.
+    Roles(Vec<Perm>, TeamsUsing, Vec<Role>),
     Channels(Vec<channels::Row>),
     Moderations(Vec<Moderation>),
     Saved,
+    /// A `Req::Team` was done: the scheme to show next.
+    Team(String),
+    Teams(Vec<teams::Row>),
 }
+
+type TeamsUsing = Result<Vec<teams::Row>, String>;
 
 /// Runs on a worker thread.
 pub fn fetch(c: &Client, req: Req) -> Result<Ans, String> {
@@ -157,18 +173,8 @@ pub fn fetch(c: &Client, req: Req) -> Result<Ans, String> {
             let names: Vec<&String> = s.roles.iter().flatten().filter(|n| !n.is_empty()).collect();
             let answer = c.post_value("/roles/names", json!(names)).map_err(err)?;
             let table = matrix(&s, &answer)?;
-            let mut teams = String::new();
-            if !s.id.is_empty() {
-                // best effort: it needs the Teams read permission
-                let id = safe_id(&s.id).map_err(|e| e.to_string())?;
-                teams = match c.get_value(&format!("/schemes/{id}/teams?page=0&per_page=50")) {
-                    Ok(v) => v.as_array().into_iter().flatten().take(50).map(|t| cl(&t["display_name"], 64)).collect::<Vec<_>>().join(", "),
-                    Err(e) => format!("not available ({})", list::reason(&e.to_string())),
-                };
-                if teams.is_empty() {
-                    teams = "none".into();
-                }
-            }
+            // best effort: it needs the Teams read permission
+            let teams = if s.id.is_empty() { Ok(Vec::new()) } else { team::teams_of(c, &s.id) };
             Ans::Roles(table, teams, edit::roles(&answer))
         }
         Req::Channels(term) => {
@@ -191,6 +197,11 @@ pub fn fetch(c: &Client, req: Req) -> Result<Ans, String> {
             edit::save_moderations(c, &id, &shown, patch)?;
             Ans::Saved
         }
+        Req::Team(w) => Ans::Team(team::write(c, w)?),
+        Req::Teams(term) => match teams::fetch(c, teams::Req::List(teams::Query { term, page: 0 }))? {
+            teams::Ans::List { rows, .. } => Ans::Teams(rows),
+            _ => return Err("unexpected answer".into()),
+        },
     })
 }
 
@@ -200,7 +211,7 @@ pub struct State {
     schemes: Slot<Vec<Scheme>>,
     /// The id of the shown scheme ("" is the system scheme).
     pick: String,
-    roles: Slot<(Vec<Perm>, String, Vec<Role>)>,
+    roles: Slot<(Vec<Perm>, TeamsUsing, Vec<Role>)>,
     filter: String,
     term: String,
     found: Slot<Vec<channels::Row>>,
@@ -213,6 +224,8 @@ pub struct State {
     column: usize,
     changes: Changes,
     mod_changes: ModChanges,
+    /// The name form and the team search of an override scheme.
+    team: team::State,
     confirm: Option<(Confirm, Req)>,
     /// The save on its way, or how the last one went.
     save: Slot<()>,
@@ -223,7 +236,7 @@ pub struct State {
 impl State {
     /// Ticked and not saved.
     pub fn drafts(&self) -> bool {
-        !self.changes.is_empty() || !self.mod_changes.is_empty()
+        !self.changes.is_empty() || !self.mod_changes.is_empty() || self.team.unsaved()
     }
 
     /// A team override scheme is shown: its roles need one more permission to write.
@@ -268,6 +281,10 @@ impl State {
     /// True when a save was refused for lack of permission.
     pub fn apply(&mut self, seq: u64, r: Result<Ans, String>) -> bool {
         if seq == self.save.seq {
+            if let Ok(Ans::Team(next)) = &r {
+                self.pick.clone_from(next);
+                self.team = team::State::default();
+            }
             let r = r.map(|_| ());
             let refused = r.as_ref().is_err_and(|e| e.starts_with("403"));
             self.save.data = Some(r);
@@ -276,15 +293,17 @@ impl State {
             if self.saved_moderation {
                 self.mod_changes.clear();
             } else {
+                self.schemes = Slot::default();
+                self.team.found = Slot::default();
                 self.roles = Slot::default(); // and the moderation's limits come from these
                 self.changes.clear();
             }
             return refused;
         }
         macro_rules! take {
-            ($slot:ident, $p:pat => $v:expr) => {
-                if seq == self.$slot.seq {
-                    self.$slot.data = Some(r.and_then(|a| match a {
+            ($($slot:ident).+, $p:pat => $v:expr) => {
+                if seq == self.$($slot).+.seq {
+                    self.$($slot).+.data = Some(r.and_then(|a| match a {
                         $p => Ok($v),
                         _ => Err("unexpected answer".into()),
                     }));
@@ -295,6 +314,7 @@ impl State {
         take!(schemes, Ans::Schemes(s) => s);
         take!(roles, Ans::Roles(t, teams, roles) => (t, teams, roles));
         take!(found, Ans::Channels(c) => c);
+        take!(team.found, Ans::Teams(t) => t);
         if seq == self.moderation.seq
             && let Ok(Ans::Moderations(rows)) = &r
         {
@@ -321,18 +341,16 @@ pub struct Can {
 pub fn view(ui: &mut egui::Ui, st: &mut State, can: Can, server: &str) -> Option<(u64, Req)> {
     ui.heading("Permissions");
     ui.label(RichText::new(if can.edit { "Which roles may do what. Nothing changes until you review and confirm it." } else { "Read-only: which roles may do what." }).color(pal().muted));
-    if st.saving() {
-        ui.label(RichText::new("Saving…").color(pal().muted));
-    } else if let Some(r) = &st.save.data {
-        match r {
-            Ok(()) => drop(ui.label("Saved.")),
-            Err(e) => drop(ui.add(egui::Label::new(RichText::new(format!("Save failed: {e}")).color(pal().danger)).wrap())),
-        }
-    }
+    save_line(ui, st);
     ui.add_space(6.0);
     // one request a frame: the list first, then the shown scheme
     if st.schemes.seq == 0 {
         return Some(st.schemes.ask(&mut st.count, Req::Schemes));
+    }
+    if st.schemes.data.is_none() && !st.pick.is_empty() {
+        // read again after a change: until the list is here, the picked scheme is not in it
+        ui.label(RichText::new("Loading team override schemes…").color(pal().muted));
+        return None;
     }
     let overrides: &[Scheme] = match &st.schemes.data {
         Some(Ok(s)) => s,
@@ -368,6 +386,7 @@ pub fn view(ui: &mut egui::Ui, st: &mut State, can: Can, server: &str) -> Option
         st.pick = pick;
         st.roles = Slot::default();
         st.changes.clear();
+        st.team = team::State::default();
     }
     let mut out = None;
     if st.roles.seq == 0 {
@@ -378,8 +397,20 @@ pub fn view(ui: &mut egui::Ui, st: &mut State, can: Can, server: &str) -> Option
     let saving = st.saving();
     let can_edit = can.edit && (st.pick.is_empty() || can.edit_override);
     if let Some((perms, teams, roles)) = list::loaded(ui, &st.roles.data) {
-        if !st.pick.is_empty() {
-            ui.add(egui::Label::new(format!("Teams using it: {teams}")).wrap());
+        if can.edit {
+            // one kind of change at a time: a new scheme or a move reads the roles again, which would drop the ticks
+            let free = !saving && st.changes.is_empty();
+            let act = ui.add_enabled_ui(free, |ui| team::view(ui, &mut st.team, overrides, shown, teams, server)).inner;
+            if !st.changes.is_empty() {
+                ui.label(RichText::new("Save or undo the changed permissions to change the schemes themselves.").color(pal().muted));
+            }
+            match act {
+                Some(team::Act::Find(term)) if out.is_none() => out = Some(st.team.found.ask(&mut st.count, Req::Teams(term))),
+                Some(team::Act::Ask(c, w)) => st.confirm = Some((*c, Req::Team(w))),
+                _ => {}
+            }
+        } else if !st.pick.is_empty() {
+            ui.add(egui::Label::new(team::teams_line(teams)).wrap());
         }
         ui.horizontal_wrapped(|ui| {
             ui.add(egui::TextEdit::singleline(&mut st.filter).hint_text("Filter permissions").char_limit(60).desired_width(220.0));
@@ -391,16 +422,7 @@ pub fn view(ui: &mut egui::Ui, st: &mut State, can: Can, server: &str) -> Option
             ui.label(RichText::new(format!("Only {PERMS_MAX} permissions are listed; there may be more.")).color(pal().muted));
         }
         let want = st.filter.trim().to_lowercase();
-        let rows: Vec<&Perm> = perms.iter().filter(|p| want.is_empty() || p.name.to_lowercase().contains(&want)).collect();
-        let columns = if st.pick.is_empty() { 5 } else { 4 };
-        let row = |p: &&Perm| {
-            let who: Vec<&str> = (0..columns).filter(|&i| p.has[i]).map(|i| WHO[i]).collect();
-            let marks = p.has[..columns].iter().map(|&h| if h { "Yes".to_string() } else { "-".into() });
-            let label = format!("{}: {}", p.name, if who.is_empty() { "nobody".into() } else { who.join(", ") });
-            Line { cells: std::iter::once(p.name.clone()).chain(marks).collect(), dim: false, hover: label.clone(), label }
-        };
         ui.label(RichText::new("Channel, Team and System are those administrators.").color(pal().muted));
-        let cols: Vec<Col> = HEADS[..=columns].iter().enumerate().map(|(i, h)| if i == 0 { col(h, 220.0, 1.0, 0) } else { col(h, 70.0, 0.0, 0) }).collect();
         if can.edit && !can_edit {
             ui.label(RichText::new("Changing an override scheme also needs the System Roles write permission.").color(pal().muted));
         }
@@ -416,7 +438,7 @@ pub fn view(ui: &mut egui::Ui, st: &mut State, can: Can, server: &str) -> Option
                 }
             }
         } else {
-            table(ui, "admin_perm_rows", &cols, &rows, row, None);
+            perm_table(ui, perms, if st.pick.is_empty() { 5 } else { 4 }, &want);
         }
     }
     if can.channels {
@@ -424,6 +446,31 @@ pub fn view(ui: &mut egui::Ui, st: &mut State, can: Can, server: &str) -> Option
         out = out.or(asked);
     }
     out
+}
+
+/// How the last save went.
+fn save_line(ui: &mut egui::Ui, st: &State) {
+    if st.saving() {
+        ui.label(RichText::new("Saving…").color(pal().muted));
+    } else if let Some(r) = &st.save.data {
+        match r {
+            Ok(()) => drop(ui.label("Saved.")),
+            Err(e) => drop(ui.add(egui::Label::new(RichText::new(format!("Save failed: {e}")).color(pal().danger)).wrap())),
+        }
+    }
+}
+
+/// Who has what, read-only: the first `columns` of `WHO`.
+fn perm_table(ui: &mut egui::Ui, perms: &[Perm], columns: usize, want: &str) {
+    let rows: Vec<&Perm> = perms.iter().filter(|p| want.is_empty() || p.name.to_lowercase().contains(want)).collect();
+    let row = |p: &&Perm| {
+        let who: Vec<&str> = (0..columns).filter(|&i| p.has[i]).map(|i| WHO[i]).collect();
+        let marks = p.has[..columns].iter().map(|&h| if h { "Yes".to_string() } else { "-".into() });
+        let label = format!("{}: {}", p.name, if who.is_empty() { "nobody".into() } else { who.join(", ") });
+        Line { cells: std::iter::once(p.name.clone()).chain(marks).collect(), dim: false, hover: label.clone(), label }
+    };
+    let cols: Vec<Col> = HEADS[..=columns].iter().enumerate().map(|(i, h)| if i == 0 { col(h, 220.0, 1.0, 0) } else { col(h, 70.0, 0.0, 0) }).collect();
+    table(ui, "admin_perm_rows", &cols, &rows, row, None);
 }
 
 /// "Review changes…" (true when clicked) and "Undo all".
@@ -456,6 +503,21 @@ fn editor(ui: &mut egui::Ui, s: &Scheme, roles: &[Role], column: &mut usize, cha
         return;
     }
     ui.label(RichText::new("Administrators also have what members have.").color(pal().muted));
+    let (defaults, withheld) = edit::reset(s, roles, c);
+    let hint = "Ticks what a new server gives them. Nothing is sent until you review it. Permissions that are not in this list stay as they are.";
+    if ui.add_enabled(!defaults.is_empty(), egui::Button::new(format!("Reset {} to defaults", edit::COLUMNS[c].to_lowercase()))).on_hover_text(hint).on_disabled_hover_text("Everything in this list is at its default. Permissions not listed here are not checked.").clicked() {
+        changes.retain(|k, _| k.0 != c);
+        changes.extend(defaults);
+    }
+    let admin = edit::admin_rights(s, roles, c);
+    if !admin.is_empty() {
+        let more = if admin.len() > 10 { ", …" } else { "" };
+        ui.colored_label(pal().warn_text, format!("Also held, not by default, and not changed here or by a reset: {}{more}.", admin.iter().take(10).map(String::as_str).collect::<Vec<_>>().join(", ")));
+    }
+    if !withheld.is_empty() {
+        let names: Vec<String> = withheld.iter().map(|p| words(p)).collect();
+        ui.label(RichText::new(format!("Defaults that cannot be given to guests here, so a reset leaves them off: {}.", names.join(", "))).color(pal().muted));
+    }
     egui::ScrollArea::vertical().id_salt("admin_perm_edit").max_height(320.0).show(ui, |ui| {
         for &(perm, level) in edit::EDITABLE {
             let name = words(perm);
@@ -483,11 +545,17 @@ pub fn change(on: bool) -> &'static str {
 /// The confirmation of a role change: every difference, and what taking rights away means.
 fn role_question(server: &str, s: &Scheme, changes: &Changes) -> Confirm {
     let effect = if s.id.is_empty() { "Takes effect at once on the whole server, wherever no override scheme applies." } else { "Takes effect at once in every team that uses this scheme." };
-    let lines = changes.iter().map(|(&(c, perm), &on)| format!("{}: {} {}", edit::COLUMNS[c], words(perm), change(on))).collect();
+    // what is given first: it must not be lost among a reset's many lines
+    let lines = [true, false].iter().flat_map(|want| changes.iter().filter(move |c| c.1 == want)).map(|(&(c, perm), &on)| format!("{}: {} {}", edit::COLUMNS[c], words(perm), change(on))).collect();
     let c = Confirm::new(server, "Change", &format!("permissions of the {}", s.title), effect).button("Change permissions").details(lines);
     let grants_roles = changes.iter().any(|(&(column, perm), &on)| on && column == 1 && edit::ROLE_GRANTS.contains(&perm));
-    let takes = changes.values().any(|&on| !on);
-    let mut risk = if takes { "You are taking rights away: people lose them at once. System administrators are not affected and can put them back." } else { "You are giving people more rights." }.to_string();
+    let (gives, takes) = (changes.values().any(|&on| on), changes.values().any(|&on| !on));
+    let lost = "people lose them at once. System administrators are not affected and can put them back.";
+    let mut risk = match (gives, takes) {
+        (true, true) => format!("You are giving people more rights and also taking rights away: {lost}"),
+        (false, true) => format!("You are taking rights away: {lost}"),
+        _ => "You are giving people more rights.".into(),
+    };
     if grants_roles {
         risk.push_str(" Every member will be able to manage other people's roles.");
         c.risk(&risk).typed("GRANT")
@@ -581,18 +649,23 @@ fn moderation_section(ui: &mut egui::Ui, st: &mut State, can: Can, server: &str,
 
 const DEMO_PERMS: [&str; 5] = ["create_post", "add_reaction", "create_public_channel", "manage_team", "manage_system"];
 
+fn demo_teams(scheme: &str) -> Vec<teams::Row> {
+    teams::row(&json!({"id": "t1", "display_name": "Design", "scheme_id": scheme})).into_iter().collect()
+}
+
 /// What demo mode (which sends no requests) answers.
 pub fn demo_answer(req: &Req) -> Result<Ans, String> {
     Ok(match req {
-        Req::Schemes => Ans::Schemes(scheme(&json!({"id": "s1", "display_name": "Restricted teams", "default_team_user_role": "team_user", "default_channel_user_role": "channel_user", "default_team_admin_role": "team_admin"})).into_iter().collect()),
+        Req::Schemes => Ans::Schemes(scheme(&json!({"id": "s1", "display_name": "Restricted teams", "default_team_user_role": "team_user", "default_channel_user_role": "channel_user", "default_team_admin_role": "team_admin", "description": "For guests and contractors"})).into_iter().collect()),
         Req::Roles(s) => {
             let answer: Vec<Value> = s.roles.iter().enumerate().flat_map(|(i, names)| names.iter().filter(|n| !n.is_empty()).map(move |n| json!({"id": n, "name": n, "permissions": &DEMO_PERMS[..=i]}))).collect();
             let answer = json!(answer);
-            Ans::Roles(matrix(s, &answer).unwrap_or_default(), if s.id.is_empty() { String::new() } else { "Design".into() }, edit::roles(&answer))
+            Ans::Roles(matrix(s, &answer).unwrap_or_default(), Ok(if s.id.is_empty() { Vec::new() } else { demo_teams("s1") }), edit::roles(&answer))
         }
         Req::Channels(_) => Ans::Channels(channels::row(&json!({"id": "c1", "display_name": "Town Square", "type": "O", "team_display_name": "Engineering"})).into_iter().collect()),
         Req::Moderations(_) => Ans::Moderations(moderations(&json!([{"name": "create_post", "roles": {"members": {"value": true, "enabled": true}, "guests": {"value": false, "enabled": false}}}])).unwrap_or_default()),
-        Req::SaveRoles(_) | Req::SaveModerations(..) => return Err("Demo mode: nothing was sent.".into()),
+        Req::Teams(_) => Ans::Teams(demo_teams("")),
+        Req::SaveRoles(_) | Req::SaveModerations(..) | Req::Team(_) => return Err("Demo mode: nothing was sent.".into()),
     })
 }
 
@@ -663,6 +736,36 @@ mod tests {
     }
 
     #[test]
+    fn after_a_scheme_change_the_list_is_read_again_and_that_scheme_shown() {
+        let ctx = egui::Context::default();
+        let mut s = State { mod_changes: [(("create_post".into(), false), false)].into(), ..Default::default() };
+        let run = |s: &mut State| {
+            let mut asked = None;
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| asked = view(ui, s, Can { edit: true, ..Default::default() }, "s"));
+            out.textures_delta.clear();
+            asked
+        };
+        let write = || Req::Team(team::Write::Create(["A".into(), String::new()]));
+        let (n, _) = s.send(write());
+        s.apply(n, Ok(Ans::Team("s1".into())));
+        assert!(s.pick == "s1" && s.mod_changes.len() == 1);
+        let (list, req) = run(&mut s).unwrap();
+        assert!(matches!(req, Req::Schemes));
+        assert!(run(&mut s).is_none() && s.pick == "s1", "the pick waits for the list");
+        s.apply(list, demo_answer(&req));
+        assert!(matches!(run(&mut s), Some((_, Req::Roles(x))) if x.id == "s1"));
+        // refused: the reason is kept and the server is asked again
+        let (n, _) = s.send(write());
+        s.apply(n, Err("Nothing was changed. No licence".into()));
+        assert!(matches!(&s.save.data, Some(Err(e)) if e.contains("licence")) && s.schemes.seq == 0);
+        // deleted: back to the system scheme
+        s.apply(list, demo_answer(&Req::Schemes));
+        let (n, _) = s.send(write());
+        s.apply(n, Ok(Ans::Team(String::new())));
+        assert!(!s.on_override());
+    }
+
+    #[test]
     fn a_save_keeps_the_other_sections_ticks() {
         let mut s = State::default();
         s.changes.insert((1, "create_post"), false);
@@ -698,6 +801,42 @@ mod tests {
             }
         }
         assert!(!s.drafts(), "drawing the ticks changes nothing");
+    }
+
+    #[test]
+    fn a_mixed_save_says_both_lists_what_is_given_first_and_asks_for_the_stricter_word() {
+        let ask = |list: &[((usize, &'static str), bool)]| role_question("s", &system_scheme(), &list.iter().copied().collect());
+        let c = ask(&[((0, "create_post"), false), ((1, "manage_team"), true)]);
+        assert_eq!(c.details, ["Members: Manage team No -> Yes", "Guests: Create post Yes -> No"]);
+        assert_eq!(c.prompt().as_deref(), Some("Type GRANT to confirm"));
+        assert!(c.risk_text().contains("giving people more rights") && c.risk_text().contains("taking rights away") && c.risk_text().ends_with("other people's roles."));
+        assert_eq!(ask(&[((1, "create_post"), false), ((1, "create_team"), true)]).prompt().as_deref(), Some("Type REMOVE to confirm"));
+        let most: Vec<_> = (0..4).flat_map(|c| edit::EDITABLE.iter().map(move |e| ((c, e.0), true))).take(edit::CHANGES_MAX).collect();
+        assert_eq!(ask(&most).details.len(), edit::CHANGES_MAX, "every change is listed");
+    }
+
+    #[test]
+    fn schemes_cannot_be_changed_while_ticks_are_unsaved() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut s = State::default();
+        let disabled = |s: &mut State| {
+            let mut found = None;
+            for _ in 0..4 {
+                let mut req = None;
+                let mut out = ctx.run_ui(egui::RawInput::default(), |ui| req = view(ui, s, Can { edit: true, ..Default::default() }, "s"));
+                out.textures_delta.clear();
+                let tree = out.platform_output.accesskit_update.unwrap();
+                found = tree.nodes.iter().find(|(_, n)| n.label() == Some("New team override scheme…")).map(|(_, n)| n.is_disabled());
+                if let Some((n, req)) = req {
+                    s.apply(n, demo_answer(&req));
+                }
+            }
+            found.expect("the button is drawn")
+        };
+        assert!(!disabled(&mut s));
+        s.changes.insert((1, "create_post"), false);
+        assert!(disabled(&mut s));
     }
 
     #[test]

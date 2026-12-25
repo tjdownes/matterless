@@ -107,7 +107,7 @@ mod tests {
             let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 800.0))), events, ..Default::default() };
             ctx.run_ui(input, |ui| app.main_ui(ui)).textures_delta.clear();
         };
-        let key = |key, modifiers| vec![egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers }];
+        let key = |key, modifiers| [true, false].map(|pressed| egui::Event::Key { key, physical_key: None, pressed, repeat: false, modifiers }).to_vec();
         frame(&mut app, vec![]);
         let root = app.posts[0].id.clone();
         app.open_thread(root);

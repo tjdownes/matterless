@@ -10,19 +10,20 @@ use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, mpsc};
 
-/// What a platform checker does. All on the UI thread.
+/// What a platform checker does. All called on the UI thread.
 pub trait Checker {
     fn correct(&self, word: &str) -> bool;
-    fn suggest(&self, word: &str) -> Vec<String>;
+    /// The answer may come later, from another thread (which then wakes the window). Nobody waits for it once the receiver is dropped.
+    fn suggest(&self, word: &str, ctx: &egui::Context) -> mpsc::Receiver<Vec<String>>;
     /// "Add to dictionary".
     fn learn(&self, word: &str);
 }
 
 const MAX_TEXT: usize = 20_000; // characters. shortcut: a longer draft is not checked; a post holds at most 16 383
 const MAX_WORD: usize = 40;
-const MAX_CACHED: usize = 4_000;
+const MAX_CACHED: usize = 8_000; // more than a draft of `MAX_TEXT` can hold (6 667), so typing in one does not ask again
 const PER_FRAME: usize = 100; // new words asked of the checker in one frame (about 7 ms on macOS); the rest follow on the next
 const MAX_MARKS: usize = 100;
 
@@ -51,7 +52,8 @@ struct Marks {
     /// The layout the marks were made for (the same `Arc` as long as text, width and font are unchanged).
     job: Arc<LayoutJob>,
     misses: Vec<Miss>,
-    pending: bool,
+    /// Words checked so far, while some are left for the next frames. The check goes on from there: it ends whatever the cache still holds.
+    pending: Option<usize>,
 }
 
 struct Miss {
@@ -68,6 +70,25 @@ struct Target {
     range: Range<usize>,
     word: String,
     suggestions: Vec<String>,
+    /// Where the suggestions will come from, until they are here. A newer target (or none, after a sign-out) drops it, and a late answer with it.
+    waiting: Option<Rc<mpsc::Receiver<Vec<String>>>>,
+}
+
+impl Target {
+    fn poll(&mut self) {
+        match self.waiting.as_ref().map(|w| w.try_recv()) {
+            None | Some(Err(mpsc::TryRecvError::Empty)) => {}
+            Some(answer) => (self.suggestions, self.waiting) = (answer.unwrap_or_default(), None), // (an error: the job was refused or died)
+        }
+    }
+}
+
+/// An answer that is there at once.
+#[cfg(any(windows, target_os = "macos", test))]
+fn ready(found: Vec<String>) -> mpsc::Receiver<Vec<String>> {
+    let (tx, rx) = mpsc::channel();
+    let _ = tx.send(found);
+    rx
 }
 
 impl State {
@@ -216,7 +237,11 @@ pub fn mark(ui: &mut egui::Ui, out: &TextEditOutput, text: &mut String) {
         let at = click.or(cursor.filter(|_| key));
         let found = at.and_then(|at| misses.iter().find(|m| m.range.start <= at && at <= m.range.end));
         if r.secondary_clicked() || key {
-            s.target = found.map(|m| Target { id, range: m.range.clone(), word: m.word.clone(), suggestions: checker.suggest(&plain(&m.word)) });
+            let waiting = |m: &Miss| Some(Rc::new(checker.suggest(&plain(&m.word), ui.ctx())));
+            s.target = found.map(|m| Target { id, range: m.range.clone(), word: m.word.clone(), suggestions: vec![], waiting: waiting(m) });
+        }
+        if let Some(t) = &mut s.target {
+            t.poll();
         }
         s.target.clone().filter(|t| t.id == id)
     });
@@ -224,7 +249,7 @@ pub fn mark(ui: &mut egui::Ui, out: &TextEditOutput, text: &mut String) {
     let open = (key || r.secondary_clicked()).then_some(egui::SetOpenCommand::Bool(true));
     let at = origin + out.galley.pos_from_cursor(CCursor::new(t.range.start)).left_bottom().to_vec2();
     let mut chosen = None;
-    let (mut learn, mut ignore) = (false, false);
+    let (mut learn, mut ignore, mut inside) = (false, false, false);
     egui::Popup::menu(r).id(id.with("spell")).open_memory(open).at_position(at).show(|ui| {
         for (n, s) in t.suggestions.iter().take(6).enumerate() {
             let b = ui.button(s);
@@ -233,15 +258,31 @@ pub fn mark(ui: &mut egui::Ui, out: &TextEditOutput, text: &mut String) {
             }
             if b.clicked() {
                 chosen = Some(s.clone());
+                ui.close(); // (a key press does not close a menu by itself)
             }
         }
         if t.suggestions.is_empty() {
-            ui.label(egui::RichText::new("No suggestions").color(Color32::GRAY));
+            // A button, to hold the focus: Enter closes the menu and does not send the message. The first suggestion takes its place, its id
+            // and so its focus.
+            let b = ui.button(egui::RichText::new(if t.waiting.is_some() { "Looking for suggestions…" } else { "No suggestions" }).color(Color32::GRAY));
+            if key {
+                b.request_focus();
+            }
+            if b.clicked() {
+                ui.close();
+            }
         }
         ui.separator();
         learn = ui.button("Add to dictionary").clicked();
         ignore = ui.button("Ignore").clicked();
+        inside = ui.memory(|m| m.focused()).and_then(|f| ui.ctx().read_response(f)).is_some_and(|w| w.layer_id == ui.layer_id());
     });
+    if !egui::Popup::is_id_open(ui.ctx(), id.with("spell")) {
+        STATE.with_borrow_mut(|s| s.target = None);
+        if inside || ui.memory(|m| m.focused()).is_none() {
+            r.request_focus(); // the menu had it (Esc has already dropped it)
+        }
+    }
     if let Some(new) = chosen
         && let Some(end) = replace(text, t.range.clone(), &t.word, &new)
     {
@@ -255,6 +296,7 @@ pub fn mark(ui: &mut egui::Ui, out: &TextEditOutput, text: &mut String) {
             s.ignored.insert(plain(&t.word)); // also after learning: at once, whatever the checker does with it
             s.forget_marks();
         });
+        r.request_focus();
         ui.ctx().request_repaint();
     }
 }
@@ -262,14 +304,15 @@ pub fn mark(ui: &mut egui::Ui, out: &TextEditOutput, text: &mut String) {
 /// Bring the box's marks up to date: only when its layout changed, or words were left over from the last frame.
 fn refresh(s: &mut State, ctx: &egui::Context, checker: &dyn Checker, id: egui::Id, out: &TextEditOutput) {
     let job = &out.galley.job;
-    if s.boxes.get(&id).is_some_and(|m| !m.pending && Arc::ptr_eq(&m.job, job)) {
+    if s.boxes.get(&id).is_some_and(|m| m.pending.is_none() && Arc::ptr_eq(&m.job, job)) {
         return;
     }
-    let (mut misses, mut pending, mut budget) = (Vec::new(), false, PER_FRAME);
-    for (range, word) in words(&job.text) {
+    let (mut misses, from) = s.boxes.remove(&id).filter(|m| Arc::ptr_eq(&m.job, job)).map_or_else(Default::default, |m| (m.misses, m.pending.unwrap_or(0)));
+    let (mut pending, mut budget) = (None, PER_FRAME);
+    for (n, (range, word)) in words(&job.text).into_iter().enumerate().skip(from) {
         match s.correct(checker, &plain(word), &mut budget) {
             None => {
-                pending = true;
+                pending = Some(n);
                 break;
             }
             Some(true) => {}
@@ -286,7 +329,7 @@ fn refresh(s: &mut State, ctx: &egui::Context, checker: &dyn Checker, id: egui::
             }
         }
     }
-    if pending {
+    if pending.is_some() {
         ctx.request_repaint();
     }
     if s.boxes.len() >= 8 {
@@ -332,8 +375,9 @@ impl Checker for spell_win::Checker {
     fn correct(&self, word: &str) -> bool {
         self.correct(word)
     }
-    fn suggest(&self, word: &str) -> Vec<String> {
-        self.suggest(word)
+    fn suggest(&self, word: &str, _: &egui::Context) -> mpsc::Receiver<Vec<String>> {
+        // shortcut: asked on the UI thread, like macOS (median 5 ms there, not measured on Windows); the checker belongs to this thread
+        ready(self.suggest(word))
     }
     fn learn(&self, word: &str) {
         self.learn(word)
@@ -360,11 +404,12 @@ mod mac {
             NSSpellChecker::sharedSpellChecker().checkSpellingOfString_startingAt(&NSString::from_str(word), 0).length == 0
         }
 
-        fn suggest(&self, word: &str) -> Vec<String> {
+        fn suggest(&self, word: &str, _: &eframe::egui::Context) -> std::sync::mpsc::Receiver<Vec<String>> {
+            // shortcut: on the UI thread (median 5 ms, worst 12): AppKit's checker belongs to it
             let word = NSString::from_str(word);
             let all = NSRange::new(0, word.length());
             let found = NSSpellChecker::sharedSpellChecker().guessesForWordRange_inString_language_inSpellDocumentWithTag(all, &word, None, 0);
-            found.map_or_else(Vec::new, |list| list.iter().take(8).map(|s| s.to_string()).collect())
+            super::ready(found.map_or_else(Vec::new, |list| list.iter().take(8).map(|s| s.to_string()).collect()))
         }
 
         fn learn(&self, word: &str) {
@@ -377,12 +422,14 @@ mod mac {
 #[cfg(any(all(unix, not(target_os = "macos")), test))]
 mod hunspell {
     use std::path::{Path, PathBuf};
+    use std::sync::{Arc, PoisonError, RwLock, mpsc};
 
     const MAX_FILE: u64 = 20 << 20;
     const MAX_OWN: usize = 5_000;
 
     pub struct Hunspell {
-        dict: std::cell::RefCell<spellbook::Dictionary>,
+        /// Shared with the pool, which works out suggestions. shortcut: "Add to dictionary" waits for one under way (about 10 to 30 ms).
+        dict: Arc<RwLock<spellbook::Dictionary>>,
         /// Where added words are kept, one per line.
         own: Option<PathBuf>,
         latin_only: bool,
@@ -428,25 +475,30 @@ mod hunspell {
             for word in own.as_deref().and_then(read).iter().flat_map(|t| t.lines()).take(MAX_OWN) {
                 let _ = dict.add(word);
             }
-            Some(Self { dict: dict.into(), own, latin_only: lang.starts_with("en") })
+            Some(Self { dict: Arc::new(RwLock::new(dict)), own, latin_only: lang.starts_with("en") })
         }
     }
 
     impl super::Checker for Hunspell {
         fn correct(&self, word: &str) -> bool {
             // an English dictionary knows nothing about other scripts
-            (self.latin_only && word.chars().any(|c| c > '\u{24f}' && c != '’')) || self.dict.borrow().check(word)
+            (self.latin_only && word.chars().any(|c| c > '\u{24f}' && c != '’')) || self.dict.read().unwrap_or_else(PoisonError::into_inner).check(word)
         }
 
-        fn suggest(&self, word: &str) -> Vec<String> {
-            let mut out = Vec::new();
-            self.dict.borrow().suggest(word, &mut out);
-            out.truncate(8);
-            out
+        fn suggest(&self, word: &str, ctx: &eframe::egui::Context) -> mpsc::Receiver<Vec<String>> {
+            let (tx, rx) = mpsc::channel();
+            let (dict, word, ctx) = (self.dict.clone(), word.to_string(), ctx.clone());
+            crate::worker::compute(ctx, move || {
+                let mut out = Vec::new();
+                dict.read().unwrap_or_else(PoisonError::into_inner).suggest(&word, &mut out);
+                out.truncate(8);
+                let _ = tx.send(out); // (nobody listens any more: the menu was closed or is for another word)
+            });
+            rx
         }
 
         fn learn(&self, word: &str) {
-            let _ = self.dict.borrow_mut().add(word);
+            let _ = self.dict.write().unwrap_or_else(PoisonError::into_inner).add(word);
             let Some(p) = &self.own else { return };
             // a list that cannot be read (hand-edited into another encoding, say) is left alone, not overwritten
             let mut all = match std::fs::read_to_string(p) {
@@ -539,6 +591,7 @@ mod tests {
         frame(&mut app, vec![egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }]);
         frame(&mut app, vec![]);
         assert!(!egui::Popup::is_id_open(&ctx, box_id.with("spell")), "Esc closed the menu");
+        frame(&mut app, vec![egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }]); // still held: egui marks it a repeat
         assert!(app.editing.borrow().is_some(), "and the edit goes on");
         set_enabled(false);
         STATE.with_borrow_mut(|s| *s = State::default());
@@ -569,8 +622,8 @@ mod tests {
             self.0.set(self.0.get() + 1);
             word != "wrold"
         }
-        fn suggest(&self, _: &str) -> Vec<String> {
-            vec!["world".into()]
+        fn suggest(&self, _: &str, _: &egui::Context) -> mpsc::Receiver<Vec<String>> {
+            ready(vec!["world".into()])
         }
         fn learn(&self, _: &str) {}
     }
@@ -606,9 +659,20 @@ mod tests {
         // a draft with more new words than one frame's budget is finished over the next frames
         text = (0..PER_FRAME + 50).map(|n| format!("{}{} ", (b'a' + (n / 26) as u8) as char, (b'a' + (n % 26) as u8) as char)).collect();
         frame(&mut text);
-        STATE.with_borrow(|s| assert!(s.boxes[&id.get()].pending));
+        STATE.with_borrow(|s| assert!(s.boxes[&id.get()].pending.is_some()));
         frame(&mut text);
-        STATE.with_borrow(|s| assert!(!s.boxes[&id.get()].pending));
+        STATE.with_borrow(|s| assert!(s.boxes[&id.get()].pending.is_none()));
+        // the longest draft, with a cache that overflows on the way: still finished, each word asked once
+        let before = fake.0.get();
+        STATE.with_borrow_mut(|s| s.words = (0..MAX_CACHED - 150).map(|n| (n.to_string(), true)).collect());
+        let abc = |n: usize| (b'a' + (n % 26) as u8) as char;
+        text = (0..4_900).map(|n| format!("{}{}{} ", abc(n / 676), abc(n / 26), abc(n))).collect();
+        for _ in 0..4_900 / PER_FRAME + 1 {
+            frame(&mut text);
+        }
+        STATE.with_borrow(|s| assert!(s.boxes[&id.get()].pending.is_none(), "the check ends"));
+        assert_eq!(fake.0.get() - before, 4_900);
+        const { assert!(MAX_CACHED > MAX_TEXT / 3) }; // the longest draft fits
         set_enabled(false);
         STATE.with_borrow_mut(|s| *s = State::default());
     }
@@ -675,7 +739,153 @@ mod tests {
                 frame(vec![key(egui::Key::Enter, egui::Modifiers::NONE)], &mut text);
                 frame(vec![], &mut text);
                 assert_eq!(text, "say world now");
+                assert!(!egui::Popup::is_id_open(&ctx, id.with("spell")), "the menu closed");
             }
+        }
+        set_enabled(false);
+        STATE.with_borrow_mut(|s| *s = State::default());
+    }
+
+    /// Answers when the test says so.
+    #[derive(Default)]
+    struct Late(RefCell<Vec<mpsc::Sender<Vec<String>>>>);
+    impl Checker for Late {
+        fn correct(&self, word: &str) -> bool {
+            word != "wrold"
+        }
+        fn suggest(&self, _: &str, _: &egui::Context) -> mpsc::Receiver<Vec<String>> {
+            let (tx, rx) = mpsc::channel();
+            self.0.borrow_mut().push(tx);
+            rx
+        }
+        fn learn(&self, _: &str) {}
+    }
+
+    #[test]
+    fn late_suggestions_fill_the_open_menu_and_stale_ones_are_dropped() {
+        let late = Rc::new(Late::default());
+        STATE.with_borrow_mut(|s| *s = State { checker: Some(Some(late.clone())), ..Default::default() });
+        set_enabled(true);
+        let ctx = egui::Context::default();
+        let mut text = "say wrold now".to_string();
+        let id = egui::Id::NULL.with("box");
+        let key = |key, modifiers| vec![egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers }];
+        let open = || key(egui::Key::Semicolon, egui::Modifiers::COMMAND);
+        let enter = || key(egui::Key::Enter, egui::Modifiers::NONE);
+        let frame = |events: Vec<egui::Event>, text: &mut String| {
+            let input = egui::RawInput { events, screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(600.0, 400.0))), ..Default::default() };
+            let mut shown = ctx.run_ui(input, |ui| {
+                let out = egui::TextEdit::multiline(text).id(id).show(ui);
+                mark(ui, &out, text);
+            });
+            shown.textures_delta.clear();
+        };
+        let at_word = |text: &mut String| {
+            crate::composer::set_selection(&ctx, id, (6, 6));
+            frame(vec![], text);
+            frame(vec![], text);
+        };
+        // Enter before the answer closes the menu and does not reach the text
+        at_word(&mut text);
+        frame(open(), &mut text);
+        assert!(!ctx.memory(|m| m.has_focus(id)), "the text has lost the focus at once");
+        frame(vec![], &mut text);
+        frame(enter(), &mut text);
+        frame(vec![], &mut text);
+        assert!(!egui::Popup::is_id_open(&ctx, id.with("spell")) && text == "say wrold now", "{text}");
+        // asked again: the first answer has nobody to go to, the second fills the menu and Enter takes it
+        at_word(&mut text);
+        frame(open(), &mut text);
+        frame(vec![], &mut text);
+        assert!(late.0.borrow()[0].send(vec!["stale".into()]).is_err());
+        late.0.borrow()[1].send(vec!["world".into()]).unwrap();
+        frame(vec![], &mut text);
+        frame(enter(), &mut text);
+        frame(vec![], &mut text);
+        assert_eq!(text, "say world now");
+        // no answer at all (refused, or it died): "No suggestions" keeps the focus, and Enter or Esc gives it back to the text
+        for (waiting, close) in [(false, enter()), (true, enter()), (false, key(egui::Key::Escape, egui::Modifiers::NONE)), (true, key(egui::Key::Escape, egui::Modifiers::NONE))] {
+            text = "say wrold now".into();
+            at_word(&mut text);
+            frame(open(), &mut text);
+            for _ in 0..3 {
+                if !waiting {
+                    late.0.borrow_mut().clear();
+                }
+                frame(vec![], &mut text);
+                assert!(egui::Popup::is_id_open(&ctx, id.with("spell")) && !ctx.memory(|m| m.has_focus(id)), "Enter cannot reach the text");
+            }
+            STATE.with_borrow(|s| assert_eq!(s.target.as_ref().unwrap().waiting.is_some(), waiting));
+            frame(close, &mut text);
+            frame(vec![], &mut text);
+            assert!(!egui::Popup::is_id_open(&ctx, id.with("spell")) && ctx.memory(|m| m.has_focus(id)), "waiting: {waiting}");
+            assert_eq!(text, "say wrold now");
+        }
+        // "Add to dictionary" and "Ignore" give the focus back too
+        for tabs in [1, 2] {
+            STATE.with_borrow_mut(|s| (s.ignored.clear(), s.forget_marks()));
+            at_word(&mut text);
+            frame(open(), &mut text);
+            frame(vec![], &mut text);
+            for _ in 0..tabs {
+                frame(key(egui::Key::Tab, egui::Modifiers::NONE), &mut text);
+            }
+            frame(enter(), &mut text);
+            STATE.with_borrow(|s| assert!(s.ignored.contains("wrold"), "{tabs} tabs"));
+            frame(vec![], &mut text);
+            assert!(ctx.memory(|m| m.has_focus(id)), "{tabs} tabs");
+        }
+        STATE.with_borrow_mut(|s| (s.ignored.clear(), s.forget_marks()));
+        at_word(&mut text);
+        // what was typed is forgotten (sign-out): a late answer too
+        frame(open(), &mut text);
+        assert!(!late.0.borrow().is_empty());
+        forget();
+        STATE.with_borrow(|s| assert!(s.target.is_none()));
+        assert!(late.0.borrow().iter().all(|tx| tx.send(vec![]).is_err()));
+        set_enabled(false);
+        STATE.with_borrow_mut(|s| *s = State::default());
+    }
+
+    #[test]
+    fn a_held_enter_never_sends_after_the_menu_and_sends_once_without_it() {
+        let ctx = egui::Context::default();
+        let mut app = crate::App::new(ctx.clone(), Default::default(), Some(crate::demo::Run::for_scene("main")));
+        let frame = |app: &mut crate::App, events: Vec<egui::Event>| {
+            let input = egui::RawInput { events, screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 800.0))), ..Default::default() };
+            ctx.run_ui(input, |ui| app.main_ui(ui)).textures_delta.clear();
+        };
+        let key = |key, pressed, modifiers| vec![egui::Event::Key { key, physical_key: None, pressed, repeat: false, modifiers }];
+        let enter = |pressed| key(egui::Key::Enter, pressed, egui::Modifiers::NONE);
+        for _ in 0..8 {
+            frame(&mut app, vec![]);
+        }
+        set_enabled(true);
+        let id = app.box_ids[0].expect("the message box");
+        let checkers: [(Rc<dyn Checker>, &str); 2] = [(Rc::new(Late::default()), "say wrold now"), (Rc::new(Fake(Cell::new(0))), "say world now")];
+        for (checker, left) in checkers {
+            STATE.with_borrow_mut(|s| *s = State { checker: Some(Some(checker)), ..Default::default() });
+            app.draft = "say wrold now".into();
+            crate::composer::set_selection(&ctx, id, (6, 6));
+            frame(&mut app, vec![]);
+            frame(&mut app, vec![]);
+            frame(&mut app, key(egui::Key::Semicolon, true, egui::Modifiers::COMMAND));
+            frame(&mut app, key(egui::Key::Semicolon, false, egui::Modifiers::COMMAND));
+            assert!(egui::Popup::is_id_open(&ctx, id.with("spell")), "the menu is open");
+            for _ in 0..6 {
+                frame(&mut app, enter(true)); // held: egui marks all but the first as repeats
+            }
+            assert!(!egui::Popup::is_id_open(&ctx, id.with("spell")) && ctx.memory(|m| m.has_focus(id)));
+            assert_eq!(app.draft, left, "not sent, and no line break");
+            frame(&mut app, enter(false));
+            frame(&mut app, enter(true));
+            assert_eq!(app.draft, "", "a new press sends");
+            app.draft = "the next one".into();
+            for _ in 0..3 {
+                frame(&mut app, enter(true));
+            }
+            assert_eq!(app.draft, "the next one", "still held: nothing more is sent");
+            frame(&mut app, enter(false));
         }
         set_enabled(false);
         STATE.with_borrow_mut(|s| *s = State::default());
@@ -690,7 +900,7 @@ mod tests {
         let (stem, own) = (dir.join("en_US"), dir.join("own.txt"));
         let h = hunspell::Hunspell::load(&stem, "en_US", Some(own.clone())).unwrap();
         assert!(h.correct("hello") && h.correct("日本") && !h.correct("wrold"));
-        assert!(h.suggest("wrold").contains(&"world".to_string()));
+        assert!(h.suggest("wrold", &egui::Context::default()).recv_timeout(std::time::Duration::from_secs(30)).unwrap().contains(&"world".to_string()));
         h.learn("matterless");
         assert!(h.correct("matterless"));
         assert!(hunspell::Hunspell::load(&stem, "en_US", Some(own)).unwrap().correct("matterless"));

@@ -179,8 +179,8 @@ impl App {
                 self.file_last_drawn.insert(id.clone(), self.frame);
                 self.cmd(Cmd::Media(match want {
                     Want::Video => Key::Video(id),
-                    Want::Gif => Key::Gif(id),
-                    Want::Picture => Key::Picture(id),
+                    Want::Gif if !self.still_only.contains(&id) => Key::Gif(id),
+                    Want::Gif | Want::Picture => Key::Picture(id),
                 }));
             }
         }
@@ -188,6 +188,9 @@ impl App {
             self.file_last_drawn.insert(id, self.frame);
         }
         self.evict_pictures();
+        if self.custom.reread_due(self.now) {
+            self.cmd(Cmd::CustomEmoji);
+        }
         for id in self.custom.tick(self.frame) {
             self.cmd(Cmd::Media(Key::Emoji(id)));
         }

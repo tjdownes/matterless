@@ -149,6 +149,18 @@ fn pool() -> &'static Pool {
     POOL.get_or_init(|| Pool::new(POOL_THREADS, POOL_QUEUE))
 }
 
+/// Work that needs no server, on the same pool; the window is woken when it ends. With a full queue `f` is dropped unrun, at once.
+/// shortcut: it shares the 6 threads with the server calls and waits behind them when all are stuck; give it a thread of its own if that shows.
+#[cfg(any(all(unix, not(target_os = "macos")), test))] // (Linux spelling suggestions)
+pub(crate) fn compute(ctx: egui::Context, f: impl FnOnce() + Send + 'static) {
+    let failed = ctx.clone();
+    let run = move || {
+        f();
+        ctx.request_repaint();
+    };
+    pool().submit(Box::new(run), Box::new(move || failed.request_repaint()));
+}
+
 /// The update check (spec 072) on the same pool. It needs no `Client`, so it has no session token and is not dropped at sign-out; `out`
 /// must be the app's own (ungated) channel. While one is already queued or running (started before a server switch) the answer is an error.
 pub(crate) fn check_for_updates(out: &Out, manual: bool) {
@@ -388,7 +400,7 @@ fn start_inner(c: Client, pat: bool, attempt: u64, sess: &mut Option<Session>, o
 }
 
 /// Which commands run where. Inline on the one worker thread (so they happen in the order the user gave them, and a later page load
-/// never overtakes the read mark or the send before it): `Send`, `EditPost`, `React`, `DeletePost`, `Posts`, `Older`, `Thread`, `Read`,
+/// never overtakes the read mark or the send before it): `Send`, `EditPost`, `React`, `DeletePost`, `Deleted`, `Posts`, `Older`, `Thread`, `Read`,
 /// `SetUnread` (after `Read`), `SetUnreadLast`, `ConvShow`, `Channels`, `Users`, `Resolve`, `Locate`, `Dm`, `SetStatus`, `Join`, `Create`, `Leave`, `Archive`. Everything else is independent of
 /// those and goes through `bg` (one-line arms), with its own result event, so a slow server never holds up a send; `Upload` has its own
 /// thread, as does `SaveFile` (a big file would hold one of the pool's few threads; at most 3 uploads run at once, see `attach::Slot`).
@@ -1138,6 +1150,7 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
         Cmd::DialogSubmit { seq, body } => {
             bg(c, out, fail!(; |e| Evt::DialogAnswer(seq, Err(e))), move |c, out| out.send(Evt::DialogAnswer(seq, c.submit_dialog(body).map_err(|e| e.to_string()))));
         }
+        Cmd::Deleted { channel, since, drops } => out.send(Evt::Deleted(drops, c.deleted_since(&channel, since)?)),
         Cmd::Posts(ch) => out.send(Evt::Posts(ch.clone(), c.posts(&ch)?)),
         Cmd::Send { channel, root, msg, files, opts, pending_id, send_id } => match c.send(&channel, &root, &msg, &attach::ids(&files), &opts, &pending_id) {
             Ok(p) => out.send(Evt::Posted(p, send_id)),
