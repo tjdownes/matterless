@@ -4,6 +4,7 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+- **Licence notices: the Rust standard library is included** (bead mtl-92ua): it is part of every program but is not in `Cargo.lock`, so THIRD-PARTY-NOTICES.md and the About window left it out.
 - **Fixed: the app did not notice that the server had ended your session** (revoked on another device or by an administrator, or a revoked personal access token): Mattermost 12.2.1 does not say so on the live connection, so messages silently stopped arriving. The app now asks the server when it refuses a request, when the connection drops and otherwise every 5 minutes, and shows the login page when Mattermost says twice, 30 seconds apart, that the session is over.
 - **Fixed: a proxy or load balancer that answered 401 to a reconnect signed you out at once.** Only Mattermost's own answer counts now, and a session it calls ended is no longer signed out there as well, so a wrong answer cannot end a good one.
 - **Fixed: a 401 from a proxy or sign-in gateway while the app started or switched servers deleted your saved sign-in.** Only Mattermost's own "session expired" does that now; otherwise it is kept for the next try.

@@ -45,6 +45,19 @@ Question: may the combined work (matterless plus everything in `THIRD-PARTY-NOTI
 | `Zlib` | foldhash, zlib-rs | yes | relied on **Zlib** |
 | `Zlib OR Apache-2.0 OR MIT` | 17 crates (bytemuck, bytemuck_derive, dispatch2, objc2-app-kit, ...) | yes | relied on **MIT** |
 
+## Rust standard library (Rust 1.98, in every program)
+
+| Licence expression | Parts | Compatible | Why / option relied on |
+|---|---|---|---|
+| `0BSD OR MIT OR Apache-2.0` | adler2 2.0.1 | yes | relied on **MIT** |
+| `Apache-2.0 OR MIT` | addr2line 0.25.1, object 0.37.3 | yes | relied on **MIT** |
+| `MIT` | libm (in compiler-builtins) | yes | relied on **MIT** |
+| `MIT AND Apache-2.0 WITH LLVM-exception` | compiler-builtins | yes | relied on **MIT AND Apache-2.0 WITH LLVM-exception** |
+| `MIT OR Apache-2.0` | 10 crates (backtrace (in std), cfg-if 1.0.4, gimli 0.32.3, hashbrown 0.17.1, ...) | yes | relied on **MIT** |
+| `MIT OR Zlib OR Apache-2.0` | miniz_oxide 0.8.9 | yes | relied on **MIT** |
+| `Unicode-3.0` | Unicode tables (in core) | yes | relied on **Unicode-3.0** |
+| `Unlicense OR MIT` | memchr 2.7.6 | yes | relied on **MIT** |
+
 ## Build-only and test-only crates (not distributed)
 
 | Licence expression | Crates | Compatible | Why / option relied on |

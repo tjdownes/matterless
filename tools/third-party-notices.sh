@@ -14,7 +14,10 @@ trap 'rm -rf "$META"' EXIT
 for t in aarch64-apple-darwin x86_64-unknown-linux-gnu x86_64-pc-windows-msvc; do
   cargo metadata --format-version 1 --locked --offline --filter-platform "$t" > "$META/$t"
 done
-python3 -I - "$META" <<'PY'
+# The standard library's notices are checked-in copies (assets/rust-std), so the result does not depend on the installed toolchain.
+RUST_STD=1.98
+rustc --version | grep -q "^rustc $RUST_STD\." || echo "third-party-notices: assets/rust-std is from Rust $RUST_STD, this is $(rustc --version): compare them with that release's library/ sources before a release" >&2
+python3 -I - "$META" "$RUST_STD" <<'PY'
 import hashlib, json, os, re, sys, glob, collections
 
 # platform -> (target, the workspace programs its installer ships: tools/bundle-macos.sh, packaging/linux, packaging/windows/build.ps1)
@@ -161,6 +164,30 @@ for p in binary:
     for f in files:
         add_text("%s %s" % (p["name"], p["version"]) + (" (%s)" % f if "/" in f else ""), open(os.path.join(d, f), encoding="utf-8", errors="replace").read())
 
+# The Rust standard library is linked into every program but is not in Cargo.lock.
+STD = [  # part, licence as declared, file in assets/rust-std
+    ("the library itself", "MIT OR Apache-2.0", "rust-LICENSE-MIT.txt"),
+    ("backtrace (in std)", "MIT OR Apache-2.0", "backtrace.txt"),
+    ("std::sync::mpmc from crossbeam-channel (in std)", "MIT OR Apache-2.0", "std-mpmc.txt"),
+    ("stdarch (in core)", "MIT OR Apache-2.0", "stdarch.txt"),
+    ("portable-simd (in core)", "MIT OR Apache-2.0", "portable-simd.txt"),
+    ("Unicode tables (in core)", "Unicode-3.0", "unicode-tables.txt"),
+    ("compiler-builtins", "MIT AND Apache-2.0 WITH LLVM-exception", "compiler-builtins.txt"),
+    ("libm (in compiler-builtins)", "MIT", "libm.txt"),
+    ("addr2line 0.25.1", "Apache-2.0 OR MIT", "addr2line-0.25.1.txt"),
+    ("adler2 2.0.1", "0BSD OR MIT OR Apache-2.0", "adler2-2.0.1.txt"),
+    ("cfg-if 1.0.4", "MIT OR Apache-2.0", "cfg-if-1.0.4.txt"),
+    ("gimli 0.32.3", "MIT OR Apache-2.0", "gimli-0.32.3.txt"),
+    ("hashbrown 0.17.1", "MIT OR Apache-2.0", "hashbrown-0.17.1.txt"),
+    ("libc 0.2.185", "MIT OR Apache-2.0", "libc-0.2.185.txt"),
+    ("memchr 2.7.6", "Unlicense OR MIT", "memchr-2.7.6.txt"),
+    ("miniz_oxide 0.8.9", "MIT OR Zlib OR Apache-2.0", "miniz_oxide-0.8.9.txt"),
+    ("object 0.37.3", "Apache-2.0 OR MIT", "object-0.37.3.txt"),
+    ("rustc-demangle 0.1.27", "MIT OR Apache-2.0", "rustc-demangle-0.1.27.txt"),
+]
+for part, _, f in STD:
+    add_text("Rust standard library: " + part, open("assets/rust-std/" + f, encoding="utf-8").read())
+
 # Crates whose published source has no licence file (workspace crates keep it at the repository root): add the standard text of the
 # licence we rely on, and name the copyright holders from the crate's own metadata (printed in a table below).
 fonts = glob.glob(os.path.expanduser("~/.cargo/registry/src/*/epaint_default_fonts-*/fonts"))
@@ -262,6 +289,12 @@ w("| Crate | Version | Licence (as declared) | In |\n|---|---|---|---|")
 for p in binary:
     w("| %s | %s | %s | %s |" % (p["name"], p["version"], p["license"], ", ".join(seen[p["id"]])))
 w("")
+w("## Rust standard library (Rust %s)\n" % sys.argv[2])
+w("Linked into every program of every platform, with the crates it is built from. Where a choice is offered we rely on MIT; the texts are in the next section.\n")
+w("| Part | Licence (as declared) |\n|---|---|")
+for part, lic, _ in STD:
+    w("| %s | %s |" % (part, lic))
+w("")
 w("## Licence texts of the crates\n")
 w("Each text is printed once, followed by the crates whose source tree carries exactly that text (whitespace aside; a path in brackets is code or data the crate carries under its own licence). A crate declared `MIT OR Apache-2.0` is offered under both; we rely on the option named in the audit.\n")
 n = 0
@@ -319,6 +352,14 @@ w("## Rust crates in the binaries\n")
 w("| Licence expression | Crates | Compatible | Why / option relied on |\n|---|---|---|---|")
 for e in sorted(by):
     w(row(e, by[e]))
+w("")
+w("## Rust standard library (Rust %s, in every program)\n" % sys.argv[2])
+w("| Licence expression | Parts | Compatible | Why / option relied on |\n|---|---|---|---|")
+bystd = collections.defaultdict(list)
+for part, lic, _ in STD:
+    bystd[lic].append({"name": part, "j": judge(parse(lic))})
+for e in sorted(bystd):
+    w(row(e, bystd[e]))
 w("")
 w("## Build-only and test-only crates (not distributed)\n")
 w("| Licence expression | Crates | Compatible | Why / option relied on |\n|---|---|---|---|")

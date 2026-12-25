@@ -155,6 +155,7 @@ mod tests {
             n += 1;
             assert!(THIRD_PARTY.contains(&format!("| {name} | {version} |")), "THIRD-PARTY-NOTICES.md lacks {name} {version}: run tools/third-party-notices.sh");
         }
+        assert!(THIRD_PARTY.contains("## Rust standard library (Rust "), "the standard library is linked but not in Cargo.lock");
         assert!(n > 100, "Cargo.lock parsing found only {n} crates");
         assert!(THIRD_PARTY.len() < 2_000_000 && third_party_lines().len() > 1000);
     }
