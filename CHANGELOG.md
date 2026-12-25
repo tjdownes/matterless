@@ -4,6 +4,7 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+- **The spelling menu's "No suggestions" and "Looking for suggestions…" follow the theme** (bead mtl-5pw5) instead of one fixed grey.
 - **Fixed (developers): a test run never touches the keychain.** Since the keychain moved to background threads, the tests that sign in to the local test server reached the real keychain and macOS asked for its password. A test build now always reads the store as switched off.
 - **Fixed: sound files stopped after a second and froze the window** (performance audit 8, bead mtl-1qn7). The thread that reads the sound slept while it held the lock that the window and the sound device need. Measured with 90-180 s M4A, MP3 and WAV files, before: over within 0.3-1.2 s, frames of up to 967 ms; now: still playing when each 10 s run ended (40 s in a real window), slowest frame 1.9 ms. **Videos with few pictures a second** (tested at 5; by calculation below about 6, such as some screen recordings) had the same fault in 0.3.0 to 0.5.0: the sound was lost after about a second, with frames of up to 507 ms. Videos at 10 and 30 pictures a second did not. Switching to other headphones or speakers, or one late buffer, no longer counts as a broken sound device.
 - **Playing or closing a video or sound file no longer holds up the window** (bead mtl-2x8f): the sound device is opened and closed, and the helper started, in the background. Before: 86-100 ms for the first Play, 33-41 ms for later ones, 39-50 ms to close; now under 0.2 ms.
