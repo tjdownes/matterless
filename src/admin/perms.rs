@@ -56,6 +56,11 @@ impl Access {
         self.all
     }
 
+    /// I may give users roles and take them away.
+    pub fn may_give_roles(&self) -> bool {
+        self.may("manage_roles") && pages::find("users").is_some_and(|p| self.can_write(p))
+    }
+
     /// I hold this permission (one of `OTHER`).
     pub fn may(&self, permission: &str) -> bool {
         self.all || self.perms.contains(permission)

@@ -161,6 +161,14 @@ fn username(typed: &str) -> Option<String> {
     ok.then_some(u)
 }
 
+/// The user with this (typed) name, as the server has them; the answer has a valid id.
+pub(super) fn user_named(c: &Client, typed: &str) -> Result<Value, String> {
+    let name = username(typed).ok_or("That is not a username. Nothing was changed.")?;
+    let u = c.get_value(&format!("/users/username/{name}")).map_err(|x| if x.to_string().starts_with("404") { format!("There is no user @{name}. Nothing was changed.") } else { x.to_string() })?;
+    let ok = u["username"].as_str() == Some(name.as_str()) && u["id"].as_str().is_some_and(|i| safe_id(i).is_ok());
+    if ok { Ok(u) } else { Err("unexpected answer".into()) }
+}
+
 /// The one request of a change. `user` is the id of the person it is about, empty when it is about nobody.
 fn request(space: Space, id: &str, act: &Act, user: &str) -> Result<(&'static str, String, Option<Value>), String> {
     let at = format!("/{}/{id}", space.base());
@@ -206,9 +214,7 @@ fn send(c: &Client, w: &Write) -> Result<String, String> {
     }
     let user = match &w.act {
         Act::Add(name) => {
-            let name = username(name).ok_or("That is not a username.")?;
-            let u = c.get_value(&format!("/users/username/{name}")).map_err(|x| if x.to_string().starts_with("404") { format!("There is no user @{name}. Nothing was changed.") } else { x.to_string() })?;
-            u["id"].as_str().filter(|_| u["username"].as_str() == Some(name.as_str())).ok_or("unexpected answer")?.to_string()
+            user_named(c, name)?["id"].as_str().unwrap_or_default().to_string()
         }
         Act::Remove(m) | Act::Role(m, _) => {
             if c.me().map_err(e)?.id == m.id {

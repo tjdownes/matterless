@@ -48,7 +48,7 @@ pub static CATEGORIES: [Category; 9] = [
             p("teams", "Teams", "user_management_teams", "Teams, including archived and private ones: settings, access and members.", "mtl-b37.6"),
             p("channels", "Channels", "user_management_channels", "Channels, including archived and private ones: privacy, archive and members.", "mtl-b37.7"),
             p("permissions", "Permissions", "user_management_permissions", "The permission schemes, role by role.", "mtl-b37.8"),
-            p("system_roles", "System Roles", "user_management_system_roles", "Who holds the system administrator roles.", "mtl-b37.5"),
+            p("system_roles", "System Roles", "user_management_system_roles", "Who holds the system administrator roles.", "mtl-b37.5, mtl-b37.25"),
         ],
     },
     Category {
