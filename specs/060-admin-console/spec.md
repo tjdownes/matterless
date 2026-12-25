@@ -128,6 +128,7 @@ Order is enforced with `bd dep`. Each bead is sized for one subagent session.
 | 2 | mtl-b37.12 (B3b) | Environment test and maintenance actions | B3 |
 | 2 | mtl-b37.13 (B4) | Authentication pages (non-enterprise) | B1 |
 | 2 | mtl-b37.14 (B5) | Permission scheme editor, channel moderation edit | A7 |
+| 2 | mtl-b37.31, mtl-b37.32 | Team override schemes (create, edit, delete, teams); Reset to defaults, bookmark and custom-group permissions | B5 |
 | 2 | mtl-b37.15 (B6) | Create user, Experimental Features, Developer allowlist | A4 |
 | 3 | mtl-b37.16 (C1) | Incoming and outgoing webhooks (built: per team list, create, edit, delete; outgoing token regenerate; an incoming webhook has no token to regenerate. Secrets are masked in the open item with Show and Copy, and can be shown again, since the server gives them again: looser than FR-025. TO CHECK on a real server: all of it) | A1 |
 | 3 | mtl-b37.17 (C2) | Slash commands management (built, as C1; TO CHECK on a real server: all of it) | A1 |

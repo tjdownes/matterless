@@ -30,6 +30,8 @@ pub struct Row {
     pub access: &'static str,
     pub description: String,
     pub archived: bool,
+    /// The id of its team override scheme ("": the system scheme).
+    pub scheme: String,
 }
 
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -64,7 +66,7 @@ pub fn row(v: &Value) -> Option<Row> {
         Some("I") => "Invite only",
         _ => "-",
     };
-    Some(Row { id, display_name: cl(&v["display_name"], 64), name: cl(&v["name"], 64), access, description: cl(&v["description"], 255), archived: ms(&v["delete_at"]) > 0 })
+    Some(Row { id, display_name: cl(&v["display_name"], 64), name: cl(&v["name"], 64), access, description: cl(&v["description"], 255), archived: ms(&v["delete_at"]) > 0, scheme: cl(&v["scheme_id"], 64) })
 }
 
 fn detail(v: &Value, stats: Result<&Value, String>) -> Option<Detail> {
