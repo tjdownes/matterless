@@ -1302,6 +1302,8 @@ impl App {
             self.ctx.data_mut(|d| d.remove::<(u64, String)>(id.with("prepared"))); // the cached preview of a draft
             self.ctx.data_mut(|d| d.remove::<egui::text_edit::TextEditState>(id)); // undo history must not outlive the sign-in
         }
+        spell::forget();
+        embeds::forget_failures();
         self.preview = [false; 2];
         self.box_ids = [None; 2];
         self.reactions_in_flight = ReactionTracker::default();
@@ -3114,9 +3116,7 @@ impl eframe::App for App {
     /// `request_repaint` for every event, so this is where live events are applied then and the Dock badge and notifications keep up.
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         desktop::remember_window(frame);
-        if let Some(act) = self.servers.act.take() {
-            self.switch_server(act);
-        }
+        self.servers_tick();
         // The one place every status text passes before it is drawn: whatever its source (a server's words included), it is a clean, short line.
         if self.status.len() > STATUS_MAX || text::dirty(&self.status) || self.status.contains(['\n', '\r', '\t']) {
             self.status = clean_to(&self.status, STATUS_MAX);

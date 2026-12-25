@@ -987,12 +987,6 @@ impl Client {
         self.channel_of(self.post("/channels/direct", json!([self.me()?.id, other]))?)
     }
 
-    /// Does the server say it has no image proxy? Then its own web app loads link pictures straight from the sites, and so do we.
-    /// Any trouble reading the answer counts as "has one" (the safe side: nothing is loaded directly).
-    pub fn no_image_proxy(&self) -> bool {
-        self.get::<Value>("/config/client?format=old").is_ok_and(|v| v["HasImageProxy"].as_str() == Some("false"))
-    }
-
     pub fn me(&self) -> R<Me> {
         self.get_within("/users/me", SIGN_IN_SECS)
     }

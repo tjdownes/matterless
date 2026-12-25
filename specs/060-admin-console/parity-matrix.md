@@ -17,9 +17,9 @@ Companion to `spec.md`. Rule from the owner: **parity except plugins and enterpr
 | Post, edit, delete own post | have | `POST /posts`, `PUT /posts/{id}/patch`, `DELETE /posts/{id}` | create_post / edit_post | 012 |
 | Reactions | have | `POST /reactions`, `DELETE /users/{u}/posts/{p}/reactions/{e}` | add_reaction | 013 |
 | Threads panel (reply thread) | have | `/posts/{id}/thread` | read | 002 |
-| Collapsed reply threads, Threads view, follow | partial | `/users/{u}/teams/{t}/threads`, `.../following` | read | spec 035; open follow-ups mtl-2no, mtl-672, mtl-de2 |
+| Collapsed reply threads, Threads view, follow | have | `/users/{u}/teams/{t}/threads`, `.../following` | read | spec 035 |
 | Search (words, from:, in:, on:, before:, after:) | have | `POST /teams/{t}/posts/search` | read | 047 |
-| File search | partial | `POST /teams/{t}/files/search` | read | mtl-tmu (verify) |
+| File search | have (built, unverified) | `POST /teams/{t}/files/search` | read | 054; mtl-tmu (verify) |
 | Markdown, emoji, code blocks | have | | | 007, 048; mtl-5o6 (syntax highlight) |
 | Attachments, images, video preview | have | `/files/{id}`, `/files/{id}/preview` | read | 010, mtl-w4k (video, in progress) |
 | Send files (attach, drop, paste) | have | `POST /files` | upload_file | 016, 058 |
@@ -27,7 +27,7 @@ Companion to `spec.md`. Rule from the owner: **parity except plugins and enterpr
 | Autocomplete @user ~channel :emoji: /command | have | `/users/autocomplete`, `/channels/search`, `/commands` | read | 057 |
 | Slash commands (built-in + server) | have | `POST /commands/execute` | use_slash_commands | 033 |
 | Typing indicators, presence dots | have | WebSocket `typing`, `POST /users/status/ids` | | mtl-a6w, mtl-ywo |
-| Set own status (online/away/DND/offline) | partial | `PUT /users/{u}/status` | | DND with expiry is done (051); picker for online/away/offline is mtl-bvu |
+| Set own status (online/away/DND/offline) | have | `PUT /users/{u}/status` | | 021, 051 |
 | Custom status (emoji, text, expiry) | have | `PUT /users/me/status/custom`, `DELETE` | | 051 |
 | Profile popover, own profile (name, picture, position) | partial | `GET /users/{id}`, `PUT /users/{id}/patch`, `POST /users/{id}/image` | | 034; mtl-d0x open |
 | Profile > Security: change password | have | `PUT /users/me/password` |  | mtl-9t9 |
@@ -37,43 +37,43 @@ Companion to `spec.md`. Rule from the owner: **parity except plugins and enterpr
 | Change email | have | `PUT /users/me/patch` (with password) | | mtl-9t9 |
 | Notification settings (global + per channel) | have | `PUT /users/{id}/patch` (notify_props), `PUT /channels/{c}/members/{u}/notify_props` | | 044 |
 | Display settings (theme, clock, timezone, density) | have | `PUT /users/me/preferences` | | mtl-8fg; mtl-3ad open |
-| Sidebar categories, favorites, mute, reorder | partial | `/users/{u}/teams/{t}/channels/categories` | | 050; drag-and-drop mtl-8b1 |
+| Sidebar categories, favorites, mute, reorder | partial | `/users/{u}/teams/{t}/channels/categories` | | 050; drag and drop is built (mtl-8b1); the server's categories are off by default |
 | Pinned messages | have | `GET /channels/{c}/pinned`, `POST /posts/{id}/pin` | | 025, follow-up mtl-2u7 |
 | Saved (flagged) messages | have | `GET /users/{u}/posts/flagged` | | 025 |
-| Recent mentions | missing | `POST /teams/{t}/posts/search` with `@me` terms | | new bead mtl-i46 |
-| Drafts (persisted, synced) | partial | `/users/{u}/drafts`, `PUT /teams/{t}/drafts` | | 049; Drafts list view and server sync are open (mtl-eie) |
+| Recent mentions | have | `POST /teams/{t}/posts/search` with `@me` terms | | 069, mtl-i46 |
+| Drafts (persisted, synced) | partial | `/users/{u}/drafts`, `PUT /teams/{t}/drafts` | | 049; list and server sync are built; draft attachments are not shared |
 | Scheduled messages | have | `POST /posts/schedule`, `GET /posts/scheduled/team/{t}`, `PUT/DELETE /posts/schedule/{id}` | | `mtl-9zd`; setting up weekly repeats is not offered |
-| Post reminders ("Remind") | missing | `POST /users/{u}/posts/{p}/reminder` | | new bead mtl-1xm |
-| Forward a message | missing | `POST /posts` with permalink | | new bead mtl-1xm |
-| Message priority + persistent notifications + acknowledgement | missing | `POST /posts` metadata.priority, `POST /users/{u}/posts/{p}/ack` | | server setting seen under Posts. New bead mtl-h3d |
+| Post reminders ("Remind") | have | `POST /users/{u}/posts/{p}/reminder` | | mtl-1xm |
+| Forward a message | have | `POST /posts` with permalink | | mtl-1xm |
+| Message priority + persistent notifications + acknowledgement | have | `POST /posts` metadata.priority, `POST /users/{u}/posts/{p}/ack` | | `src/priority.rs`; mtl-h3d |
 | Burn-on-read messages | out | | | enterprise advanced |
 | Channel bookmarks | done (mtl-1y6; licensed servers) | `/channels/{c}/bookmarks` | | mtl-1y6 |
 | Browse channels (public) | have | `/teams/{t}/channels` | | mtl-3pp; >1000 channels mtl-3pp.4 |
-| Browse archived channels, unarchive | missing | `GET /teams/{t}/channels/deleted`, `POST /channels/{c}/restore` | manage channel (public/private) | mtl-3pp.2 |
+| Browse archived channels, unarchive | have | `GET /teams/{t}/channels/deleted`, `POST /channels/{c}/restore` | manage channel (public/private) | mtl-3pp.2 |
 | Create channel, join, leave, archive | have | `POST /channels`, `/channels/{c}/members`, `DELETE /channels/{c}` | create_public/private_channel, delete_* | 023 |
 | Create group message / DM | have | `POST /channels/group`, `/channels/direct` | | 023 |
-| Convert GM to private channel | missing | `POST /channels/{c}/convert_to_channel?team_id=` | | new bead mtl-7c6 |
-| Convert channel public <-> private | missing | `PUT /channels/{c}/privacy` | convert_public_channel_to_private / convert_private_channel_to_public | new bead mtl-7c6 |
-| Rename channel (name, URL) | missing | `PUT /channels/{c}/patch` | manage_*_channel_properties | new bead mtl-7c6 (header/purpose done) |
+| Convert GM to private channel | have | `POST /channels/{c}/convert_to_channel?team_id=` | | 061, mtl-7c6 (verify) |
+| Convert channel public <-> private | have | `PUT /channels/{c}/privacy` | convert_public_channel_to_private / convert_private_channel_to_public | 061, mtl-7c6 (verify) |
+| Rename channel (name, URL) | have | `PUT /channels/{c}/patch` | manage_*_channel_properties | 061, mtl-7c6 (verify) |
 | Channel details, header, purpose, members, add/remove | have | `/channels/{c}/members`, `PUT /channels/{c}/patch` | manage_*_channel_members | 032 / mtl-1b1 |
-| Channel member roles (make channel admin) | missing | `PUT /channels/{c}/members/{u}/schemeRoles` | manage_channel_roles | new bead mtl-7c6 |
+| Channel member roles (make channel admin) | have | `PUT /channels/{c}/members/{u}/schemeRoles` | manage_channel_roles | 061, mtl-7c6 (verify) |
 | Channel notification preferences | have | `PUT /channels/{c}/members/{u}/notify_props` | | 044 |
-| Team menu: Invite people (email, invite link) | missing | `POST /teams/{t}/invite/email`, `POST /teams/{t}/invite-guests/email` (guests: enterprise), `GET /teams/{t}` (invite_id) | invite_user, add_user_to_team | new bead mtl-wbm |
-| Team menu: Team settings (name, description, icon, open invite, allowed domains) | missing | `PUT /teams/{t}/patch`, `POST /teams/{t}/image` | manage_team | new bead mtl-wbm |
-| Team menu: Manage members (roles, remove) | missing | `GET /teams/{t}/members`, `PUT /teams/{t}/members/{u}/schemeRoles`, `DELETE /teams/{t}/members/{u}` | manage_team_roles, remove_user_from_team | new bead mtl-wbm |
-| Team menu: Leave team, create team, join with invite link | partial | `DELETE /teams/{t}/members/{u}`, `POST /teams`, `POST /teams/members/invite` | | 053 have leave and join list; mtl-bil (create, invite link) |
-| Teams rail, badges, order | partial | `/users/me/teams/unread` | | 053; mtl-49k, mtl-emr verify by eye |
+| Team menu: Invite people (email, invite link) | partial: email and link; existing users by name are not built | `POST /teams/{t}/invite/email`, `POST /teams/{t}/invite-guests/email` (guests: enterprise), `GET /teams/{t}` (invite_id) | invite_user, add_user_to_team | 069, mtl-yab0.10 |
+| Team menu: Team settings (name, description, icon, open invite, allowed domains) | partial: no icon upload | `PUT /teams/{t}/patch`, `POST /teams/{t}/image` | manage_team | 069, mtl-yab0.12 |
+| Team menu: Manage members (roles, remove) | have | `GET /teams/{t}/members`, `PUT /teams/{t}/members/{u}/schemeRoles`, `DELETE /teams/{t}/members/{u}` | manage_team_roles, remove_user_from_team | 069, mtl-wbm |
+| Team menu: Leave team, create team, join with invite link | have | `DELETE /teams/{t}/members/{u}`, `POST /teams`, `POST /teams/members/invite` | | 053, 069 |
+| Teams rail, badges, order | have | `/users/me/teams/unread` | | 053, mtl-vvrt |
 | Integrations: incoming webhooks | have (mtl-b37.16) | `GET/POST /hooks/incoming`, `GET/PUT/DELETE /hooks/incoming/{id}` | manage_own_incoming_webhooks (+ manage_others_) | No regenerate: the URL is the hook's id |
 | Integrations: outgoing webhooks | have (mtl-b37.16) | `GET/POST /hooks/outgoing`, `GET/PUT/DELETE /hooks/outgoing/{id}`, `POST /hooks/outgoing/{id}/regen_token` | manage_own_outgoing_webhooks (+ manage_others_) | |
 | Integrations: slash commands (create, edit, regenerate token, delete) | have (mtl-b37.17) | `GET /commands?team_id=&custom_only=true`, `POST /commands`, `GET/PUT/DELETE /commands/{id}`, `PUT /commands/{id}/regen_token` | manage_own_slash_commands (+ manage_others_) | Tokens masked |
-| Integrations: OAuth 2.0 apps | missing | `/oauth/apps` | manage_oauth | Phase 3 |
+| Integrations: OAuth 2.0 apps | have (mtl-b37.18) | `GET/POST /oauth/apps`, `GET/PUT/DELETE /oauth/apps/{id}`, `POST /oauth/apps/{id}/regen_secret` | manage_oauth (+ manage_system_wide_oauth) | Secret shown once, at creation and regeneration |
 | Integrations: Bot accounts (create, edit, disable, token) | partial: admin console list, create, edit, disable, enable, new token (mtl-b37.19); no token list or revoke, no owner change; non-admin Integrations page missing | `/bots`, `POST /bots/{id}/disable`, `POST /users/{bot}/tokens` | create_bot, manage_bots / manage_others_bots | Phase 3 |
 | Custom emoji: upload, delete, list | have | `POST /emoji` multipart, `DELETE /emoji/{id}` | create_emojis, delete_emojis (+ delete_others_emojis) | 037, mtl-b37.20 |
-| Keyboard shortcuts | partial | | | window exists in Settings; shortcuts for switching channels etc. mtl-l7d |
+| Keyboard shortcuts | have | | | mtl-l7d, mtl-84c0 |
 | Do Not Disturb with expiry | have | `PUT /users/{u}/status`, `PUT /users/me/status/dnd` | | 051 |
 | Desktop notifications, badge, tray, autostart | have | | | 003, mtl-htv, mtl-grx, mtl-aer |
-| Link previews, YouTube | partial | `GET /posts/{id}/...`, post metadata | | mtl-01s, mtl-7ie, mtl-7w0 |
-| Bot message attachment cards | missing | post props.attachments | | mtl-bje |
+| Link previews, YouTube | have | `GET /posts/{id}/...`, post metadata | | 039, 042 |
+| Bot message attachment cards | have | post props.attachments | | mtl-bje, mtl-38ky |
 | Multiple servers | partial | | | switching between servers (spec 077) |
 | Plugin UI: Calls, Boards, Playbooks, Polls (Matterpoll), GitHub, Copilot, Dice Roller | out | `/plugins/...` | | plugins; names only. Calls and Copilot were listed on the server |
 | Channel banner, classification markings, data spillage (content flagging), auto-translation, AI recaps | out | | | enterprise / advanced features, feature-flagged on this server |
@@ -119,7 +119,7 @@ Phase column: P1/P2/P3 = delivery phase (see `spec.md`); L = later; out = out of
 | Manage user settings (edit someone's preferences) | Enterprise-ish button | missing | | | L |
 | Groups | Page says "Connect AD/LDAP and create groups"; "Link Selected Groups"; the call failed on this server (LDAP not configured) | out | `GET /groups`, `/ldap/groups` | sysconsole_read_user_management_groups | out (enterprise) |
 | Teams list | Search; Filters (Management type); columns Name, Management (Invite Only / Anyone can join), Edit; archived teams shown with "(Archived)"; pagination | partial: list, search, detail, archive/restore, access, domains, members and roles (mtl-b37.6); no Management filter or group sync | `GET /teams?page=&per_page=&include_total_count=` (docs); detail uses obs below | sysconsole_read_user_management_teams | P1 |
-| Team detail | Team Profile (Team Name, Archive Team), Team Management (Sync Group Members; "Anyone can join this team"; "Manage membership with attribute based membership policies" [enterprise]; "Only specific email domains can join this team" + domain list), Groups (Add Group), Members list (Add Members, Filters by Name and Role, Remove, role dropdown), Save | missing | `GET /teams/{id}` , `/teams/{id}/stats`, `/teams/{id}/groups`, `GET /users?in_team=`, `POST /teams/{id}/members/ids`, `GET /teams/{id}/access_control/policy` (obs); `PUT /teams/{id}/patch`, `PUT /teams/{id}/privacy`, `DELETE /teams/{id}` (archive) and `?permanent=true`, `POST /teams/{id}/restore` (docs) | sysconsole_write_user_management_teams | P1 view + members; P1 archive/restore/privacy |
+| Team detail | Team Profile (Team Name, Archive Team), Team Management (Sync Group Members; "Anyone can join this team"; "Manage membership with attribute based membership policies" [enterprise]; "Only specific email domains can join this team" + domain list), Groups (Add Group), Members list (Add Members, Filters by Name and Role, Remove, role dropdown), Save | partial: profile, access, domains, members and roles, archive/restore (mtl-b37.6); no group sync or member filters | `GET /teams/{id}` , `/teams/{id}/stats`, `/teams/{id}/groups`, `GET /users?in_team=`, `POST /teams/{id}/members/ids`, `GET /teams/{id}/access_control/policy` (obs); `PUT /teams/{id}/patch`, `PUT /teams/{id}/privacy`, `DELETE /teams/{id}` (archive) and `?permanent=true`, `POST /teams/{id}/restore` (docs) | sysconsole_write_user_management_teams | P1 view + members; P1 archive/restore/privacy |
 | Channels list | Search; Filters (Team, Management, public/private/archived); columns Name, Team, Management (Manual Invites / Group Sync), Edit; pagination | partial: list, search, type and archived filters, detail, archive/restore, privacy, members and roles (mtl-b37.7); no Team filter or group sync | `POST /channels/search` or `GET /channels?include_deleted=true&page=&per_page=` (docs) | sysconsole_read_user_management_channels | P1 |
 | Channel detail | Channel Profile (Name, Team, Archive Channel), Advanced Access Control with channel permission toggles per role: Create Posts, Post Reactions, Manage Members, Channel Mentions, Manage Bookmarks ("channel moderation"; Members and Guests columns); Channel Management (Sync Group Members; Public/Private switch "Use this switch to change this channel from public to private"); Members (Add Members, filters, role, remove); Save | partial: moderation can be edited from the Permissions page (mtl-b37.14, not run on a real server) | `GET /channels/{id}`, `/channels/{id}/groups`, `/channels/{id}/moderations` (obs); `PUT /channels/{id}/moderations/patch`, `PUT /channels/{id}/privacy`, `DELETE /channels/{id}`, `POST /channels/{id}/restore`, `POST /channels/{id}/members`, `DELETE /channels/{id}/members/{u}`, `PUT /channels/{id}/members/{u}/schemeRoles` (docs) | sysconsole_write_user_management_channels | P1 view, members, privacy, archive/restore; P2 moderation edit. Moderation can be viewed on the Permissions page (mtl-b37.8, licensed servers) |
 | Permissions: schemes | "Permission Schemes": System Scheme (Edit Scheme), Team Override Schemes (create, edit, delete) | partial: viewer (mtl-b37.8); an existing override scheme's permissions can be edited (mtl-b37.14); create, rename, assign to teams, delete need a licence and are not built | `GET /schemes?scope=team&page=&per_page=` (obs); `POST/PUT/DELETE /schemes` (docs) | sysconsole_read_user_management_permissions / write | P1 viewer, P2 edit |
@@ -188,7 +188,7 @@ Phase column: P1/P2/P3 = delivery phase (see `spec.md`); L = later; out = out of
 
 | Page | Fields / behaviour | Status | Endpoint(s) | Phase |
 |---|---|---|---|---|
-| Plugin Management | Enable Plugins, Require Plugin Signature, Enable Automatic Prepackaged Plugins, Upload Plugin (drop a bundle), Enable Marketplace, Enable Remote Marketplace, Marketplace URL, Installed Plugins list with name, id, version, description, status line ("This plugin is not enabled"), actions Enable / Disable, Remove, Settings; "Plugin disabled by feature flag" | missing | `GET /plugins`, `GET /plugins/statuses`, `GET /plugins/webapp` (obs); `POST /plugins/{id}/enable|disable`, `DELETE /plugins/{id}`, `POST /plugins` (multipart), `GET /plugins/marketplace` (docs) | P3 enable/disable/remove/list; upload later |
+| Plugin Management | Enable Plugins, Require Plugin Signature, Enable Automatic Prepackaged Plugins, Upload Plugin (drop a bundle), Enable Marketplace, Enable Remote Marketplace, Marketplace URL, Installed Plugins list with name, id, version, description, status line ("This plugin is not enabled"), actions Enable / Disable, Remove, Settings; "Plugin disabled by feature flag" | partial (mtl-b37.21): list, status, enable, disable, remove; no plugin settings, upload or marketplace | `GET /plugins`, `GET /plugins/statuses`, `GET /plugins/webapp` (obs); `POST /plugins/{id}/enable|disable`, `DELETE /plugins/{id}`, `POST /plugins` (multipart), `GET /plugins/marketplace` (docs) | P3 enable/disable/remove/list; upload later |
 | Per-plugin settings pages (Antivirus, Apps, Calls, Channel Export, Copilot, Dice Roller, GitHub, Matterpoll) | plugin-defined schema | out | | out (plugin) |
 
 ### Integrations (admin)
@@ -196,6 +196,8 @@ Phase column: P1/P2/P3 = delivery phase (see `spec.md`); L = later; out = out of
 | Page | Fields | Status | Endpoint(s) | Phase |
 |---|---|---|---|---|
 | Integration Management | Enable Incoming Webhooks, Enable Outgoing Webhooks, Enable Outgoing OAuth Connections, Enable Custom Slash Commands, Enable OAuth 2.0 Service Provider, Enable OAuth 2.0 Dynamic Client Registration, DCR Redirect URI Allowlist, Integration request timeout, Enable integrations to override usernames and profile picture icons, Enable Personal Access Tokens, Maximum Personal Access Token Lifetime (days), **Revoke non-compliant tokens** (shows "none need revoking") | partial: settings built; no token revocation or OAuth apps | config + `POST /users/tokens/revoke` (docs) | P3 |
+| Bot Accounts | Enable Bot Account Creation, Disable bot accounts when owner is deactivated | built: the two settings; the accounts have their own page (mtl-b37.19) | config | P3 |
+| Integration Management | Enable Incoming Webhooks, Enable Outgoing Webhooks, Enable Outgoing OAuth Connections, Enable Custom Slash Commands, Enable OAuth 2.0 Service Provider, Enable OAuth 2.0 Dynamic Client Registration, DCR Redirect URI Allowlist, Integration request timeout, Enable integrations to override usernames and profile picture icons, Enable Personal Access Tokens, Maximum Personal Access Token Lifetime (days), **Revoke non-compliant tokens** (shows "none need revoking") | have: settings, token revocation and OAuth apps (mtl-b37.18) | config + `GET /users/tokens/non_compliant/count`, `POST /users/tokens/non_compliant/revoke` (12.0 or newer) | P3 |
 | Bot Accounts | Enable Bot Account Creation, Disable bot accounts when owner is deactivated | partial: the two settings; no bot accounts | config | P3 |
 | GIF | Enable GIF Picker | built (mtl-b37.9) | config | P3 |
 | CORS | Enable cross-origin requests from, CORS Exposed Headers, Allow Credentials, CORS Debug | built (mtl-b37.9) | config | P3 |
