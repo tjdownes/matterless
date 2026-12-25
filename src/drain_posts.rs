@@ -211,7 +211,9 @@ impl App {
     /// What was deleted while the live connection was down. Only this answer ends the gap: after a failed request the next reconnect asks
     /// from the same time again. (A channel opened since then has a page newer than the gap.)
     pub(crate) fn on_deleted(&mut self, drops: u32, list: Vec<(String, String)>) {
-        self.drops_healed = drops;
+        if drops == self.drops {
+            self.drops_healed = drops; // an answer for an older drop has nothing to end
+        }
         for (id, root) in list {
             // shortcut: the root's count may have been read after this delete, so it is lowered only for a reply known here; for another
             // one it can stay too high until the root is loaded again
@@ -349,6 +351,9 @@ mod tests {
         app.on_posted(post("h", 100), Some("O".into()));
         app.on_resync();
         assert_eq!(asked(), [(100, 3)]);
+        app.on_deleted(3, vec![]);
+        app.on_deleted(2, vec![]); // a late answer for an older drop does not reopen the gap
+        assert_eq!(app.drops_healed, app.drops);
     }
 
     #[test]
