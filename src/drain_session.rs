@@ -193,7 +193,7 @@ impl App {
                 }
             }
             // collapsed reply threads: the reply is only in its thread
-            if self.caps.crt && !root.is_empty() && !self.chat_hidden() && self.current.as_deref() == Some(&channel) && self.thread.as_ref().is_none_or(|t| t.root != root) {
+            if self.caps.crt && !root.is_empty() && self.on_screen(&channel) && self.thread.as_ref().is_none_or(|t| t.root != root) {
                 self.open_thread(root);
                 self.thread_jump = true;
             }

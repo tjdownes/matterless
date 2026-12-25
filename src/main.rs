@@ -2484,7 +2484,7 @@ impl App {
     fn maybe_notify(&mut self, p: &Post, channel: Option<&Channel>, is_dm: bool, v: notify::Verdict) {
         // collapsed reply threads: a reply is only on screen if its thread is
         let hidden = self.caps.crt && !p.root_id.is_empty() && self.thread.as_ref().is_none_or(|t| t.root != p.root_id);
-        let open = !hidden && !self.chat_hidden() && self.current.as_deref() == Some(&p.channel_id);
+        let open = !hidden && self.on_screen(&p.channel_id);
         if !notify::should_show(v, self.alerts, open, self.window_focused, self.dnd_now()) || self.now - self.last_notified.get(&p.channel_id).copied().unwrap_or(-100.0) < 3.0 {
             return;
         }
@@ -2750,7 +2750,7 @@ impl App {
         };
         if p.is_system() {
             // a notice, not a message: shown in the open channel, never announced or notified
-            if !p.is_join_leave() && !self.chat_hidden() && self.current.as_deref() == Some(&p.channel_id) {
+            if !p.is_join_leave() && self.on_screen(&p.channel_id) {
                 self.read_open_channel(&p.channel_id); // the server counts these as unread (join and leave notices it does not)
             }
             if self.current.as_deref() == Some(&p.channel_id) && !self.posts.iter().any(|x| x.id == p.id) {
@@ -2799,7 +2799,7 @@ impl App {
         }
         if self.current.as_deref() == Some(&p.channel_id) {
             if !mine && !threaded {
-                if !self.chat_hidden() {
+                if self.on_screen(&p.channel_id) {
                     self.read_open_channel(&p.channel_id);
                 } else if v.unread {
                     // the Admin console covers it: counted like any other channel, and read on return
@@ -2810,7 +2810,7 @@ impl App {
             }
             let hidden_in_thread = threaded || !p.root_id.is_empty() && self.posts.iter().any(|x| x.id == p.root_id);
             if !hidden_in_thread && !self.posts.iter().any(|x| x.id == p.id) {
-                if !mine && !self.chat_hidden() {
+                if !mine && self.on_screen(&p.channel_id) {
                     let who = self.names.get(&p.user_id).map_or_else(|| "Someone".to_string(), |n| clean_to(n, 40));
                     self.announce_flip = !self.announce_flip;
                     // the zero-width mark makes two identical messages in a row different text, so both are read
