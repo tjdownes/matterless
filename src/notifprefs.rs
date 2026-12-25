@@ -5,7 +5,7 @@
 //! rules in `notify::decide` to a live post. This module is a child of the crate root, so it can reach `App`'s private fields.
 
 use super::*;
-use notify::{ChannelProps, Ignore, Incoming, Level, Prefs, Thread, Verdict};
+use notify::{ChannelProps, Ignore, Incoming, Level, Prefs, Verdict};
 
 /// The open dialog: the channel and the settings as edited so far.
 struct Dialog {
@@ -37,6 +37,14 @@ pub struct NotifState {
     /// What arrived while offline, for one summary, and when that is shown at the latest.
     found: Vec<Missed>,
     tell_by: Option<f64>,
+    /// My status was heard since the connection came back: Do Not Disturb may have been switched on meanwhile.
+    pub(crate) status_known: bool,
+    /// The list of all my channels could not be read: when to ask again.
+    away_retry: Option<f64>,
+    /// ... and I was told so (once is enough).
+    away_told: bool,
+    /// A clicked reply of another team (channel, thread), until that team's channel is open.
+    pub(crate) then_thread: Option<(String, String)>,
     dialog: Option<Dialog>,
 }
 
@@ -50,7 +58,7 @@ pub struct Away {
     pub props: ChannelProps,
     /// Messages in total, those I have seen, and the mentions waiting.
     pub total: i64,
-    seen: i64,
+    pub seen: i64,
     pub mentions: i64,
 }
 
@@ -111,22 +119,9 @@ fn level_name(l: Level) -> &'static str {
     }
 }
 
-/// My part in the thread of a reply (`root`, empty for a post that is not a reply), as far as the loaded posts show it.
-fn thread_of(posts: &[Post], root: &str, me: &str) -> Thread {
-    if root.is_empty() {
-        Thread::None
-    } else if posts.iter().any(|x| x.id == root && x.user_id == me) {
-        Thread::Mine
-    } else if posts.iter().any(|x| (x.root_id == root && x.user_id == me) || (x.id == root && x.participants.iter().any(|u| u == me))) {
-        Thread::Joined
-    } else {
-        Thread::None
-    }
-}
-
 impl App {
     /// My settings for a channel. The mute state is the sidebar's (`fav.muted`), the one source for `mark_unread`.
-    fn props_of(&self, id: &str) -> ChannelProps {
+    pub(crate) fn props_of(&self, id: &str) -> ChannelProps {
         if !self.notif.known.contains(id) && let Some(a) = self.notif.away.get(id) {
             return a.props;
         }
@@ -144,7 +139,9 @@ impl App {
     /// The open team is being left: its channels are among the others from now on, with what is known of them here.
     pub(crate) fn away_leaves(&mut self) {
         for c in self.channels.iter() {
+            let props = self.props_of(&c.id); // with a mute of mine that the server has not confirmed yet
             if let Some(a) = self.notif.away.get_mut(&c.id) {
+                a.props = props;
                 (a.total, a.mentions) = (c.total_msg_count, self.unread.get(&c.id).map_or(0, |u| u.1));
             }
         }
@@ -153,7 +150,7 @@ impl App {
     /// Ask for my channels of all teams, when there is more than the open one.
     pub(crate) fn ask_away(&mut self) {
         if self.teams.len() > 1 {
-            self.notif.away_asked = Some(self.now);
+            (self.notif.away_asked, self.notif.away_retry) = (Some(self.now), None);
             self.cmd(Cmd::Away);
         }
     }
@@ -164,17 +161,25 @@ impl App {
                 self.notif.away = all;
                 self.notify_missed_away();
             }
-            None => self.notif.away_before = None, // no summary, not a late one
+            None => {
+                self.notif.away_before = None; // no summary, not a late one
+                self.notif.away_retry = Some(self.now + AWAY_EVERY);
+                if self.notif.away.is_empty() && !self.notif.away_told {
+                    self.notif.away_told = true;
+                    self.status = "The channels of your other teams could not be read: until that works, only the open team and direct messages notify you.".into();
+                }
+            }
         }
     }
 
     /// A live message in a channel that is not in the open team's list: it notifies when it is a direct one (`direct`) or the channel is known.
-    pub(crate) fn posted_away(&mut self, p: &Post, direct: bool) {
+    pub(crate) fn posted_away(&mut self, p: &Post, kind: &str) {
+        let direct = matches!(kind, "D" | "G");
         if p.is_system() {
             return;
         }
         if direct || self.notif.away.contains_key(&p.channel_id) {
-            let v = self.verdict(p, direct);
+            let v = self.verdict(p, kind);
             self.maybe_notify(p, None, direct, v);
             // so a reconnect counts only what arrives after this (as for the open team in `on_posted`)
             if let Some(a) = self.notif.away.get_mut(&p.channel_id) {
@@ -200,6 +205,13 @@ impl App {
         Some(permalink::Link::Channel { team: team.name.clone(), name: a.name.clone() })
     }
 
+    /// A change of mine was refused: the list of all teams may hold it already (`away_leaves`).
+    pub(crate) fn away_props(&mut self, id: &str, p: ChannelProps) {
+        if let Some(a) = self.notif.away.get_mut(id) {
+            a.props = p;
+        }
+    }
+
     /// My account changed (here or on another device): the names and settings that decide what mentions me.
     pub(crate) fn on_my_props(&mut self, new: Option<Box<Me>>) {
         let Some((new, me)) = new.zip(self.me.as_mut()).filter(|(n, m)| n.id == m.id) else { return };
@@ -209,11 +221,14 @@ impl App {
 
     /// My settings for a channel changed (live). A change of mine still in flight wins: its answer settles it.
     pub(crate) fn on_member_props(&mut self, id: &str, user: &str, p: ChannelProps) {
-        if user != self.my_id() || self.fav.is_busy(&format!("mute:{id}")) {
+        if user != self.my_id() {
             return;
         }
         if let Some(a) = self.notif.away.get_mut(id) {
-            a.props = p;
+            a.props = p; // also while busy: this may be the echo of my own change, and no other word of it reaches this list
+        }
+        if self.fav.is_busy(&format!("mute:{id}")) {
+            return;
         }
         if self.notif.known.contains(id) {
             self.notif.member.insert(id.to_string(), p);
@@ -221,25 +236,16 @@ impl App {
         }
     }
 
-    /// What a live post does for me, by my channel and global settings.
-    pub fn verdict(&self, p: &Post, direct: bool) -> Verdict {
-        let me = self.my_id();
-        let mut thread = thread_of(&self.posts, &p.root_id, me);
-        // collapsed reply threads: the channel list holds no replies, so a thread I follow counts as one I took part in
-        // follow states are known for the newest listed and the opened threads; the event's `followers` cover the rest
-        if thread == Thread::None && self.caps.crt && self.threads.follow_label(&p.root_id) == Some(true) {
-            thread = Thread::Joined;
-        }
-        if thread == Thread::None && self.caps.crt && !p.followers.is_empty() {
-            thread = Thread::Joined; // (only me is left in it)
-        }
-        let (incoming, props) = (Incoming { message: &p.message, mine: p.user_id == me, direct, thread, named: !p.names.is_empty() }, self.props_of(&p.channel_id));
+    /// What a live post does for me, by my channel and global settings and by whom the server says it names (`kind`: the channel's type).
+    pub fn verdict(&self, p: &Post, kind: &str) -> Verdict {
+        let incoming = Incoming::of(p, self.my_id(), kind, self.caps.crt, !p.names.is_empty(), !p.followers.is_empty()); // (only me is left in them)
+        let props = self.props_of(&p.channel_id);
         notify::apply_mode(notify::decide(&incoming, &props, &self.notif.prefs), self.settings.notify, &incoming, &props)
     }
 
     /// A reconnect: remember what is known of the teams that are not open, to compare the next list with, and start one summary.
     pub(crate) fn missed_starts(&mut self) {
-        self.notif.tell_by = Some(self.now + MISSED_WAIT);
+        (self.notif.tell_by, self.notif.status_known) = (Some(self.now + MISSED_WAIT), false);
         if self.notif.away_before.is_none() && !self.notif.away.is_empty() {
             let counts = self.notif.away.iter().map(|(id, a)| (id.clone(), (a.total, a.mentions))).collect();
             self.notif.away_before = Some((self.now, counts));
@@ -280,13 +286,16 @@ impl App {
 
     /// How many messages of a channel are worth telling (see `notify::missed`). `since`: when the connection came back.
     fn missed_in(&self, id: &str, now: (i64, i64, i64), since: f64, before: &UnreadCounts) -> i64 {
-        if self.last_notified.get(id).is_some_and(|t| *t >= since) {
-            return 0; // told live already
+        let props = self.props_of(id);
+        // of a group message at "mention" the counts do not say whether I am named (the server counts every one)
+        let unsure = props.desktop == Level::Mention && self.channels.iter().any(|c| c.id == id && c.kind == "G");
+        if unsure || self.last_notified.get(id).is_some_and(|t| *t >= since) {
+            return 0; // (or told live already)
         }
         let (total, mentions) = before.get(id).copied().unwrap_or_default();
         // all of the old ones were read (perhaps on another device): every mention waiting now is new
         let mentions = if now.1 >= total { 0 } else { mentions };
-        notify::missed(now, (total, mentions), &self.props_of(id), &self.notif.prefs, self.settings.notify)
+        notify::missed(now, (total, mentions), &props, &self.notif.prefs, self.settings.notify)
     }
 
     /// And for the threads I follow, from the first list after the reconnect.
@@ -297,7 +306,9 @@ impl App {
             .filter(|r| !(self.window_focused && !self.chat_hidden() && self.thread.as_ref().is_some_and(|t| t.root == r.id)))
             .filter_map(|r| {
                 let c = self.channels.iter().find(|c| c.id == r.channel)?; // an archived one can be neither named nor opened
-                let n = notify::missed((r.unread, 0, r.mentions), then.before(r)?, &self.props_of(&r.channel), &self.notif.prefs, self.settings.notify);
+                let before = then.before(r)?.0;
+                // at the level "mention" every reply to a thread I follow is worth telling
+                let n = notify::missed((r.unread, 0, r.unread), (before, before), &self.props_of(&r.channel), &self.notif.prefs, self.settings.notify);
                 (n > 0).then(|| Missed { n, channel: r.channel.clone(), root: r.id.clone(), place: clean_name(&self.label(c)) })
             })
             .collect();
@@ -305,7 +316,7 @@ impl App {
     }
 
     fn missed_found(&mut self, found: Vec<Missed>) {
-        if found.is_empty() || !self.alerts || self.dnd_now() {
+        if found.is_empty() {
             return;
         }
         for m in found.iter().filter(|m| m.root.is_empty()) {
@@ -315,20 +326,31 @@ impl App {
         self.notif.tell_by.get_or_insert(self.now); // an answer after the summary gets its own
     }
 
-    /// Show the summary once every answer it waits for is in, or `MISSED_WAIT` is over. Called with every batch of events.
+    /// Show the summary once every answer it waits for is in, or `MISSED_WAIT` is over, but never before my status is known.
+    /// Called with every batch of events.
     pub(crate) fn tell_missed(&mut self) {
-        let Some(by) = self.notif.tell_by else { return };
+        if self.notif.away_retry.is_some_and(|t| self.now >= t) {
+            self.ask_away();
+        }
+        let Some((body, Missed { channel, root, .. })) = self.missed_due() else { return };
+        let (out, user) = (self.events.clone(), self.my_id().to_string());
+        notify::show("While you were offline".into(), notify::preview(&body, 160), self.settings.sound, move || out.send(Evt::OpenChannel { user, channel, root }));
+    }
+
+    /// The summary's text and what a click opens, once.
+    fn missed_due(&mut self) -> Option<(String, Missed)> {
+        let by = self.notif.tell_by?;
         let waiting = self.missed.is_some() || self.notif.away_before.is_some() || self.threads.missed.is_some();
         if waiting && self.now < by {
             self.ctx.request_repaint_after(std::time::Duration::from_secs_f64(by - self.now));
-            return;
+            return None;
+        }
+        if !self.notif.status_known {
+            return None; // its answer is an event, which calls this again
         }
         self.notif.tell_by = None;
         let found = std::mem::take(&mut self.notif.found);
-        let Some((body, first)) = missed_text(found) else { return };
-        let (out, user) = (self.events.clone(), self.my_id().to_string());
-        let Missed { channel, root, .. } = first;
-        notify::show("While you were offline".into(), notify::preview(&body, 160), self.settings.sound, move || out.send(Evt::OpenChannel { user, channel, root }));
+        if self.alerts && !self.dnd_now() { missed_text(found) } else { None }
     }
 
     pub fn settings_modal(&self) -> bool {
@@ -397,6 +419,7 @@ impl App {
             return; // not ours (a session that ended)
         }
         if let Some(e) = error {
+            self.away_props(&id, prev);
             self.notif.member.insert(id.clone(), prev);
             self.set_muted_here(&id, prev.mark_mentions_only);
             self.status = format!("Could not save the notification settings: {}", clean_to(&e, 200));
@@ -464,20 +487,6 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    fn post(id: &str, root: &str, user: &str) -> Post {
-        serde_json::from_value(serde_json::json!({"id": id, "root_id": root, "user_id": user, "channel_id": "c", "message": "", "create_at": 1})).unwrap()
-    }
-
-    #[test]
-    fn thread_detection_tells_my_threads_from_ones_i_joined() {
-        let posts = [post("r1", "", "me"), post("a", "r1", "bob"), post("r2", "", "bob"), post("b", "r2", "me"), post("c", "r2", "bob"), post("r3", "", "bob"), post("d", "r3", "bob")];
-        assert_eq!(thread_of(&posts, "", "me"), Thread::None);
-        assert_eq!(thread_of(&posts, "r1", "me"), Thread::Mine);
-        assert_eq!(thread_of(&posts, "r2", "me"), Thread::Joined);
-        assert_eq!(thread_of(&posts, "r3", "me"), Thread::None);
-        assert_eq!(thread_of(&posts, "unloaded", "me"), Thread::None);
-    }
-
     /// Signed in to two teams, the first open; "ops-1" is a channel of the other one.
     fn two_teams() -> App {
         let mut app = App::new(egui::Context::default(), Default::default(), Some(demo::Run::for_scene("main")));
@@ -506,23 +515,28 @@ mod tests {
         !app.last_notified.is_empty()
     }
 
+    /// What the `posted` event says when it names me.
+    fn named(app: &App) -> serde_json::Value {
+        json!({"mentions": json!([app.my_id()]).to_string()})
+    }
+
     #[test]
     fn a_mention_in_another_team_notifies_by_that_channels_settings() {
         let mut app = two_teams();
         assert_eq!(app.notif.away.len(), 1, "{:?}", app.notif.away);
         assert_eq!(app.away_title("ops1").as_deref(), Some("Alarms (Operations)"));
         assert!(!told(&mut app, said("ops1", "chatter", json!({}))));
-        assert!(told(&mut app, said("ops1", "look @tj", json!({}))));
-        // the server's word counts too (a group mention, a reply to a thread that is not loaded), but only about me
-        let me = app.my_id().to_string();
-        assert!(told(&mut app, said("ops1", "chatter", json!({"mentions": json!([me]).to_string()}))));
+        // the server's word counts, not the text, and only about me
+        let (me, for_me) = (app.my_id().to_string(), named(&app));
+        assert!(told(&mut app, said("ops1", "chatter", for_me.clone())));
+        assert!(!told(&mut app, said("ops1", "`@tj` @channel", json!({}))));
         assert!(!told(&mut app, said("ops1", "chatter", json!({"mentions": r#"["someone"]"#}))));
         assert!(!told(&mut app, said("ops1", "chatter", json!({"mentions": "junk"}))));
         // changed on another device
         app.on_member_props("ops1", &me, ChannelProps { mark_mentions_only: true, ..Default::default() });
-        assert!(!told(&mut app, said("ops1", "look @tj", json!({}))), "muted");
+        assert!(!told(&mut app, said("ops1", "look @tj", for_me.clone())), "muted");
         app.on_member_props("ops1", "someone", ChannelProps::default());
-        assert!(!told(&mut app, said("ops1", "look @tj", json!({}))), "not my settings");
+        assert!(!told(&mut app, said("ops1", "look @tj", for_me.clone())), "not my settings");
         // a click goes to the other team
         assert!(matches!(app.away_link("ops1"), Some(permalink::Link::Channel { team, name }) if team == "ops" && name == "alarms"));
         app.logged_in = true;
@@ -554,7 +568,8 @@ mod tests {
         (app.now, app.window_focused) = (100.0, false);
         app.threads.missed = None;
         // told live before the connection dropped: not told again
-        assert!(told(&mut app, said("ops1", "@tj", json!({}))));
+        let for_me = named(&app);
+        assert!(told(&mut app, said("ops1", "@tj", for_me)));
         assert_eq!((app.notif.away["ops1"].total, app.notif.away["ops1"].mentions), (11, 1));
         app.now = 200.0;
         app.on_resync();
@@ -567,14 +582,13 @@ mod tests {
         };
         app.on_away(later(16, 10, 3)); // five more, two of them mentions
         assert_eq!(app.notif.found.iter().map(|m| (m.n, m.place.as_str())).collect::<Vec<_>>(), [(2, "Alarms (Operations)")]);
-        app.tell_missed();
-        assert!(app.notif.tell_by.is_some(), "the open team's list is still to come");
+        app.on_statuses(vec![(app.my_id().to_string(), "online".into(), None)]);
+        assert!(app.missed_due().is_none() && app.notif.tell_by.is_some(), "the open team's list is still to come");
         let c = app.channels.iter().find(|c| c.kind == "D").unwrap().clone();
         app.channels.iter_mut().find(|x| x.id == c.id).unwrap().total_msg_count += 1;
         app.on_members(vec![serde_json::from_value(json!({"channel_id": c.id, "msg_count": c.total_msg_count, "mention_count": 1})).unwrap()]);
         assert_eq!(app.notif.found.len(), 2);
-        app.tell_missed();
-        assert!(app.notif.tell_by.is_none() && app.notif.found.is_empty(), "told once, together");
+        assert!(app.missed_due().unwrap().0.starts_with("3 new messages in ") && app.missed_due().is_none(), "told once, together");
 
         // read on another device meanwhile: the one mention waiting now is new
         app.now = 300.0;
@@ -583,18 +597,98 @@ mod tests {
         assert_eq!(app.notif.found.iter().map(|m| m.n).collect::<Vec<_>>(), [1]);
         app.now += MISSED_WAIT;
         app.missed = Some((0.0, HashMap::new())); // that answer never came
-        app.tell_missed();
-        assert!(app.notif.tell_by.is_none());
+        assert!(app.missed_due().is_none(), "Do Not Disturb may have been switched on meanwhile");
+        app.on_statuses(vec![(app.my_id().to_string(), "online".into(), None)]);
+        assert!(app.missed_due().is_some());
 
         // a failed list, or alerts off: nothing, also not later
         app.now = 400.0;
         app.missed_starts();
         app.on_away(None);
         app.on_away(later(30, 17, 9));
-        app.missed_starts();
-        app.alerts = false;
-        app.on_away(later(40, 17, 19));
         assert!(app.notif.found.is_empty());
+        for (status, alerts) in [("dnd", true), ("ooo", true), ("online", false)] {
+            app.now += 100.0;
+            app.missed = None;
+            app.missed_starts();
+            app.alerts = alerts;
+            app.on_away(later(40, 17, 19));
+            assert!(app.missed_due().is_none() && app.notif.tell_by.is_some());
+            app.on_statuses(vec![(app.my_id().to_string(), status.into(), None)]);
+            assert!(app.missed_due().is_none() && app.notif.tell_by.is_none(), "{status}: not later either");
+            app.on_away(later(30, 17, 9));
+        }
+    }
+
+    #[test]
+    fn a_mute_made_here_holds_after_a_team_switch() {
+        for echo in [true, false] {
+            let mut app = two_teams();
+            let (me, for_me) = (app.my_id().to_string(), named(&app));
+            let c = app.channels.iter().find(|c| c.kind == "O").unwrap().clone();
+            app.notif.away.insert(c.id.clone(), Away { team: "t-america".into(), ..app.notif.away["ops1"].clone() });
+            app.notif.known.insert(c.id.clone());
+            app.fav.begin(format!("mute:{}", c.id));
+            app.set_muted_here(&c.id, true);
+            if echo {
+                app.on_member_props(&c.id, &me, ChannelProps { mark_mentions_only: true, ..Default::default() }); // before the answer to the click
+            }
+            app.select_team(1);
+            app.notif_apply_members(&[]); // the other team's list
+            assert!(app.props_of(&c.id).muted() && !told(&mut app, said(&c.id, "@tj", for_me.clone())), "echo: {echo}");
+            app.on_mute_result(c.id.clone(), true, Some("no".into()));
+            assert!(!app.props_of(&c.id).muted() && told(&mut app, said(&c.id, "@tj", for_me)), "refused");
+        }
+    }
+
+    #[test]
+    fn a_list_that_cannot_be_read_is_said_once_and_asked_for_again() {
+        let mut app = two_teams();
+        let (tx, rx) = std::sync::mpsc::channel();
+        app.tx = tx;
+        app.notif.away.clear();
+        app.on_away(None);
+        assert!(app.status.contains("other teams"));
+        app.status.clear();
+        app.tell_missed();
+        assert_eq!(rx.try_iter().filter(|c| matches!(c, Cmd::Away)).count(), 0);
+        app.now += AWAY_EVERY;
+        app.tell_missed();
+        app.tell_missed();
+        assert_eq!(rx.try_iter().filter(|c| matches!(c, Cmd::Away)).count(), 1);
+        app.on_away(None);
+        assert!(app.status.is_empty(), "once");
+    }
+
+    #[test]
+    fn a_reconnect_reads_my_settings_and_status_before_the_lists() {
+        let mut app = two_teams();
+        let (tx, rx) = std::sync::mpsc::channel();
+        app.tx = tx;
+        app.on_resync();
+        let sent: Vec<Cmd> = rx.try_iter().collect();
+        let at = |f: fn(&Cmd) -> bool| sent.iter().position(f).unwrap();
+        assert!(at(|c| matches!(c, Cmd::MyProps)) < at(|c| matches!(c, Cmd::Channels(_))) && sent.iter().any(|c| matches!(c, Cmd::Statuses(l) if l.len() == 1)));
+    }
+
+    #[test]
+    fn a_clicked_reply_in_another_team_opens_its_thread() {
+        let mut app = two_teams();
+        (app.caps.crt, app.logged_in) = (true, true);
+        app.on_open_channel(app.my_id().to_string(), "ops1".into(), "root1".into());
+        assert!(app.team == 1 && app.thread.is_none());
+        app.on_channels(vec![serde_json::from_value(json!({"id": "ops1", "team_id": "t-ops", "type": "O", "name": "alarms", "display_name": "Alarms"})).unwrap()]);
+        assert_eq!((app.current.as_deref(), app.thread.as_ref().map(|t| t.root.as_str())), (Some("ops1"), Some("root1")));
+    }
+
+    #[test]
+    fn a_group_message_at_mention_is_left_out_of_the_summary() {
+        let mut app = two_teams();
+        let c = app.channels.iter().find(|c| c.kind == "G").unwrap().clone();
+        let n = |app: &App| app.missed_in(&c.id, (9, 0, 9), 1.0, &HashMap::new());
+        assert_eq!(n(&app), 9);
+        app.notif.member.insert(c.id.clone(), ChannelProps { desktop: Level::Mention, ..Default::default() });
+        assert_eq!(n(&app), 0);
     }
 
     #[test]

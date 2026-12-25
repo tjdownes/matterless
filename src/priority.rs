@@ -258,6 +258,8 @@ pub struct PostProps {
     pub bot: crate::botpost::BotProps,
     /// Bot cards (`props.attachments`).
     pub cards: Vec<crate::cards::Card>,
+    /// `silent_notification`: an integration's message that is to notify nobody.
+    pub silent: bool,
 }
 
 impl PostProps {
@@ -266,7 +268,7 @@ impl PostProps {
         let about = ["username", "addedUsername", "removedUsername"].iter().filter_map(|k| props[*k].as_str()).filter(username).map(String::from).collect();
         let text = |a: &str, b: &str| props[a].as_str().or_else(|| props[b].as_str()).unwrap_or("").chars().take(600).collect();
         let (old, new) = (text("old_header", "old_purpose"), text("new_header", "new_purpose"));
-        PostProps { old, new, expire_at: clamp_ms(props["expire_at"].as_i64().unwrap_or(0)), read_ms: props["read_duration"].as_i64().unwrap_or(0).clamp(0, MAX_READ_MS), about, bot: crate::botpost::BotProps::from_json(props), cards: crate::cards::parse(&props["attachments"]) }
+        PostProps { old, new, expire_at: clamp_ms(props["expire_at"].as_i64().unwrap_or(0)), read_ms: props["read_duration"].as_i64().unwrap_or(0).clamp(0, MAX_READ_MS), about, bot: crate::botpost::BotProps::from_json(props), cards: crate::cards::parse(&props["attachments"]), silent: props["silent_notification"].as_bool() == Some(true) }
     }
 }
 

@@ -4,10 +4,11 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+- **Who gets notified now follows the web app** (review of beads mtl-ukk, mtl-h1rt, mtl-iba5): a muted channel never notifies, also with a level of its own; the server decides whom a message mentions (your groups count, names inside code and `@channel` without the permission do not); with collapsed reply threads, replies to threads you follow notify and others do not; out of office is silent; a group message set to "Mentions only" needs your name.
 - **One "While you were offline" notification for another server** (bead mtl-iba5) that could not be reached for a while: how many new mentions and direct messages came meanwhile, by your settings and Do Not Disturb there. Clicking it switches to that server.
 - **"While you were offline" covers all your teams, in one notification** (bead mtl-h1rt): channels of every team, direct messages and replies to followed threads together, by the same mutes, levels and Do Not Disturb. Clicking it opens the busiest channel, also in another team.
 - **Messages in your other teams notify you too** (bead mtl-ukk): direct mentions, keywords and channels set to "All new messages", by the same rules as in the open team. Clicking the notification switches to that team. Before, only the open team and direct messages did.
-- **Notification settings changed on another device apply at once** (bead mtl-ukk): your account's and each channel's. Mentions of your groups and replies to threads that are not loaded count now, because the server says so.
+- **Notification settings changed on another device apply at once** (bead mtl-ukk): your account's and each channel's; after a dropped connection they are read again.
 - **Settings: mobile push and email notifications are greyed out when the server sends none** (bead mtl-ukk).
 - **macOS: the hint under Desktop alerts also shows when the system refuses to send a notification at all** (part of bead mtl-kel); before, that error was lost. Notifications switched off in System Settings still go unnoticed.
 - **Clicking a notification opens its channel on Windows and Linux too** (bead mtl-gty): on Windows while the banner is on the screen, on Linux where the desktop supports it. Checked by compiling for both; not yet tried on real machines.

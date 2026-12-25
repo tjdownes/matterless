@@ -146,6 +146,8 @@ pub(crate) enum Cmd {
     NotifyProps { id: String, body: serde_json::Value, prev: notify::ChannelProps },
     /// My notification settings for one channel, asked before its dialog shows them.
     NotifyLoad(String),
+    /// Read my own user again (the connection was down): answered like a live change, by `Evt::UserProps`.
+    MyProps,
     /// My channels of all teams, for notifications about the teams not open.
     Away,
     /// The ids of my favorite channels.

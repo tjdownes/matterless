@@ -2725,7 +2725,7 @@ impl App {
         let Some(channel) = self.channels.iter().find(|c| c.id == p.channel_id).cloned() else {
             // Another team's channel, or a new DM/channel we have not loaded: reload the list soon (see ui()).
             // The server tells us a post's channel type even for channels we do not know, so a first DM still notifies.
-            self.posted_away(&p, matches!(channel_type.as_deref(), Some("D" | "G")));
+            self.posted_away(&p, channel_type.as_deref().unwrap_or_default());
             self.team_unread_soon |= !matches!(channel_type.as_deref(), Some("D" | "G")) && p.user_id != self.my_id(); // maybe another team's post
             // a direct message is in every team's list, so one still missing after a reload is worth asking for again
             let again = if matches!(channel_type.as_deref(), Some("D" | "G")) { drain_posts::UNKNOWN_RETRIES } else { 0 };
@@ -2759,7 +2759,7 @@ impl App {
         if is_dm {
             self.reopen_conversation(&p.channel_id); // a message shows a closed conversation again, as on the web (the write happens once)
         }
-        let v = self.verdict(&p, is_dm); // the channel's settings, then mine (spec 043)
+        let v = self.verdict(&p, &channel.kind); // the channel's settings, then mine (spec 043)
         self.maybe_notify(&p, Some(&channel), is_dm, v);
         // with collapsed reply threads a reply is no channel message: not listed there, not counted, not a reason to mark the channel read
         let threaded = self.caps.crt && !p.root_id.is_empty();

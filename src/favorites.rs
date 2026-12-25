@@ -205,6 +205,7 @@ impl App {
             return;
         }
         if let Some(e) = error {
+            self.away_props(&id, crate::notify::ChannelProps { mark_mentions_only: !on, ..self.props_of(&id) });
             if on {
                 self.fav.muted.remove(&id);
             } else {

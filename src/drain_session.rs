@@ -143,6 +143,8 @@ impl App {
             self.missed = Some((self.now, counts));
         }
         self.missed_starts();
+        self.cmd(Cmd::MyProps); // first: the summary is made by these settings
+        self.cmd(Cmd::Statuses(vec![self.my_id().to_string()]));
         self.threads_snapshot();
         self.threads_stale();
         self.sched.stale = true;
@@ -179,6 +181,7 @@ impl App {
         // A click on a notification of an earlier sign-in (another account) must do nothing.
         if click_applies(&user, self.my_id()) && (self.channels.iter().any(|c| c.id == channel) || self.away_link(&channel).is_some()) {
             let same = self.current.as_deref() == Some(&channel);
+            self.notif.then_thread = None;
             // the window comes up first: it is no longer hidden, so opening a channel reads it
             self.show_window(&self.ctx.clone());
             if self.chat_hidden() {
@@ -200,6 +203,8 @@ impl App {
             if self.caps.crt && !root.is_empty() && !self.chat_hidden() && self.current.as_deref() == Some(&channel) && self.thread.as_ref().is_none_or(|t| t.root != root) {
                 self.open_thread(root);
                 self.thread_jump = true;
+            } else if self.caps.crt && !root.is_empty() && self.current.as_deref() != Some(&channel) {
+                self.notif.then_thread = Some((channel, root)); // its team is on the way (`resume_link`)
             }
         }
     }

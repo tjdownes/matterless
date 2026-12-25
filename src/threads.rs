@@ -898,15 +898,13 @@ mod tests {
         app.demo_threads(Page { total_unread: 1, total_mentions: 3, ..Default::default() });
         assert_eq!(app.threads.waiting(), (3, true));
 
-        // a thread I follow is one I took part in, though no reply of mine is in the channel list
-        app.notif.prefs = notify::Prefs::of(&serde_json::from_value(json!({"id": "me", "username": "me", "notify_props": {"comments": "any"}})).unwrap());
+        // a reply notifies when the server lists me as a follower of its thread
         let reply: Post = serde_json::from_value(json!({"id": "r", "user_id": "other", "channel_id": app.current, "root_id": "old", "message": "hi"})).unwrap();
-        assert!(!app.verdict(&reply, false).mention);
+        assert!(!app.verdict(&reply, "O").desktop);
+        assert!(app.verdict(&Post { followers: vec!["me".into()], ..reply }, "O").desktop);
         app.threads.rows = vec![Row { unread: 4, ..row("unr", 1) }];
         app.thread_opened("unr");
         assert_eq!((app.threads.new_on_open("unr"), app.threads.new_on_open("old")), (Some(4), None));
-        app.threads.joined("old");
-        assert!(app.verdict(&reply, false).mention);
 
         // the first reply in the open thread is read at once, the next ones wait their turn, and a tick sends the held one
         app.now = 100.0;

@@ -199,6 +199,11 @@ pub fn dnd_end_after(status: &str, end: Option<i64>) -> Option<i64> {
     if status == "dnd" { end.filter(|e| *e > 0) } else { None }
 }
 
+/// Whether this status of mine silences notifications: Do Not Disturb, and out of office, as in the web app.
+pub fn silences(status: &str) -> bool {
+    matches!(status, "dnd" | "ooo")
+}
+
 /// The custom status I have after a set (`set` is its body) or clear (`None`) finished: the server's own answer when the re-read worked,
 /// else what was sent (nothing for a clear); or the server's reason.
 pub fn settled(my_id: &str, result: Result<Option<&Me>, &str>, set: Option<&Value>) -> Result<Option<CustomStatus>, String> {
@@ -240,6 +245,8 @@ pub struct State {
     others: HashMap<String, Option<CustomStatus>>,
     /// When my Do Not Disturb ends, if I set it here with an end.
     pub dnd_until: Option<i64>,
+    /// The server says I am out of office.
+    pub away_office: bool,
     /// Statuses I set in this session (not stored anywhere), newest first.
     recent: Vec<(String, String)>,
 }
@@ -315,7 +322,7 @@ impl App {
     }
 
     pub fn dnd_now(&self) -> bool {
-        dnd_active(self.presence.get(self.my_id()).copied() == Some(Presence::Dnd), self.cstat.dnd_until, now_unix())
+        self.cstat.away_office || dnd_active(self.presence.get(self.my_id()).copied() == Some(Presence::Dnd), self.cstat.dnd_until, now_unix())
     }
 
     /// When my Do Not Disturb ends ("until 14:30"), if it is on and the end is known.
@@ -349,12 +356,14 @@ impl App {
         self.my_status_set = Some(std::time::Instant::now());
         self.presence.insert(me.clone(), Presence::Dnd);
         self.cstat.dnd_until = end;
+        self.cstat.away_office = false;
         self.cmd(Cmd::SetDnd(me, end));
     }
 
     /// I chose another presence: a Do Not Disturb end time no longer applies.
     pub fn dnd_cleared(&mut self) {
         self.cstat.dnd_until = None;
+        self.cstat.away_office = false;
     }
 
     pub fn clear_custom(&mut self) {
@@ -632,6 +641,7 @@ mod tests {
             assert_eq!(dnd_end_after(s, Some(500)), None, "{s}");
         }
         // an unknown end keeps silencing popups; a known one stops at its time
+        assert!(silences("dnd") && silences("ooo") && !silences("away"));
         assert!(dnd_active(true, dnd_end_after("dnd", None), 1_000_000));
         assert!(!dnd_active(true, dnd_end_after("dnd", Some(500)), 1_000_000));
     }

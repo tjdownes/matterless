@@ -338,6 +338,12 @@ impl App {
         {
             self.status.clear();
             self.follow(link, true);
+            if let Some((channel, root)) = self.notif.then_thread.take()
+                && self.current == Some(channel)
+            {
+                self.open_thread(root);
+                self.thread_jump = true;
+            }
         }
     }
 

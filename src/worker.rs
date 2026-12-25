@@ -957,6 +957,12 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
                 out.send(Evt::NotifyPatched { epoch, result: r });
             });
         }
+        // inline: before the lists that are judged by it; without an answer the old settings stay
+        Cmd::MyProps => {
+            if let Ok(m) = c.me() {
+                out.send(Evt::UserProps(m.id.clone(), m.custom_status.clone(), Some(Box::new(m))));
+            }
+        }
         Cmd::Away => {
             bg(c, out, fail!(; |_e| Evt::Away(None)), move |c, out| out.send(Evt::Away(c.away().ok())));
         }
