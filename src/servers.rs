@@ -5,7 +5,7 @@
 //! (as with one server); the others wait in `Config::others`. Switching builds a new `App`, so nothing of one server can reach the next.
 
 use super::*;
-use std::{mem::take, sync::mpsc, time::Duration};
+use std::{mem::{replace, take}, sync::{Mutex, mpsc}, time::Duration};
 use store::{Config, Profile};
 
 /// How often the other servers are asked for unread messages.
@@ -67,6 +67,15 @@ pub struct State {
     discard_asked: Option<HashMap<String, String>>,
     /// Dropping it ends the thread that asks the other servers.
     watch: Option<mpsc::Sender<()>>,
+    /// Sign-outs of servers left or removed that failed ("host: why"), until `servers_tick` can show them.
+    failed: Failed,
+}
+
+type Failed = Arc<Mutex<Vec<String>>>;
+
+fn note_failed(failed: &Failed, ctx: &egui::Context, server: &str, why: &str) {
+    failed.lock().unwrap_or_else(|e| e.into_inner()).push(format!("{}: {why}", boot_host(server)));
+    ctx.request_repaint();
 }
 
 impl State {
@@ -138,6 +147,19 @@ fn unread_total(v: &serde_json::Value) -> (bool, i64) {
 }
 
 impl App {
+    /// Before each frame: the switch asked for while drawing, and sign-outs that failed (not during a sign-in, which clears the status line).
+    pub(crate) fn servers_tick(&mut self) {
+        if let Some(act) = self.servers.act.take() {
+            self.switch_server(act);
+        }
+        if !self.busy && !self.boot.splash() {
+            let failed = take(&mut *self.servers.failed.lock().unwrap_or_else(|e| e.into_inner()));
+            if !failed.is_empty() {
+                self.on_logout_failed(&failed.join("; "));
+            }
+        }
+    }
+
     pub(crate) fn on_server_unread(&mut self, server: String, u: (bool, i64)) {
         if self.servers.others.iter().any(|p| p.server == server) {
             self.servers.unread.insert(server, u);
@@ -251,23 +273,50 @@ impl App {
         next.update.checking = false; // the answer of a running check goes nowhere now
         next.video_prefs = take(&mut self.video_prefs);
         (next.badge, next.badge_focused) = (take(&mut self.badge), self.badge_focused);
-        *self = next; // the old worker's channels close here
+        next.tray = take(&mut self.tray); // the menu, the Dock and the quit hook hold its signals
+        next.servers.failed = take(&mut self.servers.failed);
+        let old = replace(self, next); // its channels close here, except to hear that the sign-out failed
+        if !keep {
+            let (rx, server, failed, ctx) = (old.rx, old.server, self.servers.failed.clone(), self.ctx.clone());
+            thread::spawn(move || {
+                for e in rx {
+                    if let Evt::LogoutFailed(why) = e {
+                        note_failed(&failed, &ctx, &server, &why);
+                    }
+                }
+            });
+        }
         self.ctx.request_repaint();
     }
 
-    /// Forget another server: its entry and drafts, its saved sign-in, and (in the background) its session.
+    /// Forget another server: its saved sign-in, its entry and drafts, and (in the background) its session.
     fn remove_server(&mut self, server: &str) {
-        let Some(i) = self.servers.others.iter().position(|p| p.server == server) else { return };
-        self.servers.others.remove(i);
+        // read before it is deleted
+        let session = store::token_get(server).and_then(|t| store::token_clear(server).map(|()| t));
+        self.finish_remove(server, session);
+    }
+
+    /// `session`: the sign-in that was saved and is now deleted. If that failed the entry stays, so removing can be tried again.
+    fn finish_remove(&mut self, server: &str, session: Result<Option<(String, bool)>, String>) {
+        let session = match session {
+            Ok(s) => s,
+            Err(e) => {
+                self.status = format!("{} was not removed: {e}", boot_host(server));
+                return;
+            }
+        };
+        self.servers.others.retain(|p| p.server != server);
         self.servers.unread.remove(server);
         self.save_settings();
-        // read before it is deleted; a personal access token belongs to the account and is never revoked
-        let session = store::token_get(server).ok().flatten().filter(|(_, pat)| !pat);
-        if let Err(e) = store::token_clear(server) {
-            self.status = e;
-        }
-        if let Some(c) = session.and_then(|(t, _)| api::Client::from_token(server, &t).ok()) {
-            thread::spawn(move || drop(c.logout())); // best effort
+        // a personal access token belongs to the account and is never revoked
+        if let Some((token, false)) = session {
+            let (server, failed, ctx) = (server.to_string(), self.servers.failed.clone(), self.ctx.clone());
+            thread::spawn(move || {
+                let r = api::Client::from_token(&server, &token).and_then(|c| c.logout());
+                if let Err(e) = r && !api::is_unauthorized(e.as_ref()) { // 401: already ended
+                    note_failed(&failed, &ctx, &server, &e.to_string());
+                }
+            });
         }
         if self.demo.is_none() {
             self.servers.watch(&self.events);
@@ -490,6 +539,59 @@ mod tests {
         app.switch_server(Act::Switch("https://a.test".into()));
         assert!(app.draft_store.items.iter().any(|d| d.text == "typed on a"));
         assert_eq!(app.servers.others[0].server, "https://b.test");
+    }
+
+    /// Run frames' worth of `servers_tick` until a background thread's failure is on the status line.
+    fn wait_for_failure(app: &mut App) {
+        for _ in 0..500 {
+            app.servers_tick();
+            if !app.status.is_empty() {
+                return;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[test]
+    fn the_tray_menu_and_the_dock_still_reach_the_app_after_a_switch() {
+        let mut app = on_a();
+        let signals = app.tray.signals.clone();
+        app.switch_server(Act::Switch("https://b.test".into()));
+        assert!(Arc::ptr_eq(&signals, &app.tray.signals));
+    }
+
+    #[test]
+    fn a_failed_sign_out_is_told_after_the_switch_once_no_sign_in_is_running() {
+        let mut app = on_a();
+        app.stay = false;
+        let (tx, rx) = mpsc::sync_channel(4);
+        app.rx = rx; // the old worker's answers
+        app.switch_server(Act::Switch("https://b.test".into()));
+        app.busy = true;
+        tx.send(Evt::Err("from a".into())).unwrap();
+        tx.send(Evt::LogoutFailed("offline".into())).unwrap();
+        while app.servers.failed.lock().unwrap().is_empty() {
+            thread::sleep(Duration::from_millis(5));
+        }
+        app.servers_tick();
+        assert!(app.status.is_empty(), "a sign-in would wipe it");
+        app.busy = false;
+        app.servers_tick();
+        assert!(app.status.contains("a.test: offline") && !app.status.contains("from a"), "{}", app.status);
+    }
+
+    #[test]
+    fn removing_keeps_the_entry_when_the_sign_in_stays_saved_and_tells_a_failed_sign_out() {
+        let mut app = on_a();
+        app.finish_remove("https://b.test", Err("the keychain said no".into()));
+        assert!(app.servers.others.len() == 1 && app.status.contains("b.test was not removed: the keychain said no"));
+        app.status.clear();
+        // nothing listens on port 1
+        app.servers.others[0].server = "http://127.0.0.1:1".into();
+        app.finish_remove("http://127.0.0.1:1", Ok(Some(("token".into(), false))));
+        assert!(app.servers.others.is_empty());
+        wait_for_failure(&mut app);
+        assert!(app.status.contains("did not confirm it (127.0.0.1:1:"), "{}", app.status);
     }
 
     #[test]
