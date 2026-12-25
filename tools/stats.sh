@@ -6,7 +6,7 @@
 set -eu
 cd "$(dirname "$0")/.."
 export PKG_CONFIG_PATH="${PKG_CONFIG_PATH:-/opt/homebrew/opt/ffmpeg/lib/pkgconfig}"
-src() { find src video-helper/src pdf-helper/src latex-helper/src url-handler/src taskbar-badge/src spell-win/src -name '*.rs'; }
+src() { find src video-helper/src pdf-helper/src latex-helper/src url-handler/src taskbar-badge/src spell-win/src signin-helper/src update-core/src update-tool/src -name '*.rs'; }
 loc=$(src | xargs cat | wc -l | tr -d ' ')
 files=$(src | wc -l | tr -d ' ')
 commits=$(git rev-list --count HEAD)
@@ -20,7 +20,7 @@ if [ "${1:-}" = "--no-build" ]; then tests="n/a"; size="n/a"; else
 fi
 echo "| What | Value |"
 echo "|---|---|"
-echo "| Lines of Rust (app, helper programs, system crates) | $loc in $files files |"
+echo "| Lines of Rust (all crates of the project) | $loc in $files files |"
 echo "| Unit tests (\`cargo test --workspace\`) | $tests |"
 echo "| Commits | $commits |"
 echo "| Feature specs (\`specs/\`) | $specs |"

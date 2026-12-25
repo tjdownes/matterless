@@ -150,7 +150,7 @@ Measured by [`tools/stats.sh`](tools/stats.sh) on 2026-12-25 at commit `35bd833`
 
 | What | Value |
 |---|---|
-| Lines of Rust (app, helper programs, system crates) | 82,186 in 158 files |
+| Lines of Rust (all crates of the project) | 82,186 in 158 files |
 | Unit tests (`cargo test --workspace`) | 1,359 |
 | Commits | 921 |
 | Feature specs (`specs/`) | 77 |
