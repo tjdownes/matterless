@@ -1921,8 +1921,8 @@ impl App {
                     self.cmd(Cmd::Complete { seq: self.comp_seq, kind: t.kind, team, channel: channel.clone(), prefix: t.prefix.clone() });
                 }
                 Some((k, at)) if k == key => {
+                    ctx.request_repaint_after(std::time::Duration::from_secs_f64((at - self.now).max(0.05)));
                     self.comp_due = Some((k, at));
-                    ctx.request_repaint_after(std::time::Duration::from_millis(50));
                 }
                 _ => {
                     self.comp_due = Some((key.clone(), self.now + 0.15));
