@@ -14,8 +14,6 @@
 - **One account per server address.** Why: the keychain entry is keyed by address already; changing it would sign existing users out.
 - **Only a server you are not on can be removed**, and a switch is refused (not confirmed) when something typed would be lost. Why: smallest safe behaviour. Undo: `remove_server` and `switch_blocker`.
 - **With more than one server, signing in to a new address keeps the old entry** (with one, it replaces it as before). Why: never drop a listed server silently.
-# Decisions made without asking
-
 - **Spell check uses the computer's checker, one backend per system (mtl-3e54).** What: macOS `NSSpellChecker` (safe calls), Windows `ISpellChecker` in a new crate `spell-win` (the unsafe code stays out of the app crate), Linux the installed Hunspell dictionaries through `spellbook` (MPL-2.0). Why: no dictionary to ship or keep up to date, the user's languages and learned words, nothing leaves the machine; the dictionary inside the `spellbook` package is licensed GPL version 2 only as far as its files say, so it is not used. Undo: revert the commit (`src/spell.rs`, `spell-win/`).
 - **On by default, kept on this computer.** What: setting `no_spell_check`, not the account. Why: the official desktop app checks spelling by default and it is a per-computer choice. Undo: invert the default in `src/settings.rs`.
 - **Add to dictionary writes to the system's dictionary on macOS and Windows.** Why: that is what other apps do, and words you already added count here. On Linux it is our own `dictionary.txt`. Undo: keep our own list in `Checker::learn`.
@@ -26,27 +24,18 @@
 - **Held keys (mtl-3ax)**: a dialog footer ignores repeated Enter and Space. Undo: the `retain` in `Parts::footer`.
 - **Enter in a one-line `kit::Field` presses the footer's primary button (mtl-3ax)**: never a destructive one. Undo: `submits` in `src/kit.rs`.
 - **One line changed in the vendored `egui_commonmark_backend` (mtl-3ax)**: a code block is named "Code" for screen readers. Undo: delete the line in `vendor/egui_commonmark_backend/src/elements.rs`.
-# Decisions
-
 - **One notices file for all platforms** (bead mtl-53n). Why: every installer and the About window already carry `THIRD-PARTY-NOTICES.md`; per-platform files would need packaging and `include_str!` changes for no legal gain (extra notices are harmless), and a column says which platform uses each crate. Undo: make `tools/third-party-notices.sh` write one file per entry of `SHIPPED`.
 - **Licence files in subdirectories of crates are printed** (except under `tests/`). Why: they cover vendored code and data that is compiled in (aws-lc, ring's fiat, chrono-tz, regex-syntax's Unicode tables); printing a few that are not is harmless. Undo: restrict the walk to the crate root.
 - **The staleness check lives in `tools/audit.sh`**, not in `tools/check.sh`. Why: it needs the crates of all platforms fetched (network); CI already runs audit.sh on every pull request. Undo: delete its last three commands.
-# Judgement calls
-
 - **Mute after a click (mtl-xd9):** for 10 s after the server accepts a mute or unmute, member lists do not override it (a list asked for earlier may arrive late). Chosen over request numbering for size. Undo: remove `FavState::settled`.
 - **Profile names (mtl-k2v):** `first_name`, `last_name`, `nickname`, `position` are now cleaned as message text when they arrive (script joiners and direction marks stay, bidi overrides and controls go); every place that shows them cleans them again as a name. Undo: put `deserialize_with = "text"` back on those fields.
 - **Unconfirmed sign-out (mtl-18m):** any logout failure except 401 (already ended) is shown on the sign-in screen; nothing is retried. Undo: drop `Evt::LogoutFailed`.
 - **Custom emoji (mtl-0mw):** follow `emoji_added` and read the list again after a reconnect; no refresh triggered by unknown names (the two cover additions, and unknown names are attacker-chosen). Undo: remove `State::reread` and the `emoji_added` arm.
 - **/leave (mtl-gkz):** already switched channel (the server's `goto_location` is followed), so only the command-list retry and a 30 s limit on a pending page were added; thread-box command notices stay above the channel box (left for a later bead).
-# Decisions
-
 - Minimum desktop app version is on the Web Server page, not Customization: the server guards it with the web server permission. Undo: move its line in `src/admin/config_fields.rs`.
 - Brand image upload, salt regeneration and invite invalidation are not part of the settings pages: they are actions, not settings, and stay in mtl-b37.29 and mtl-b37.12. Undo: nothing to undo.
 - The password page shows one plain sentence instead of copying the web console's error message. Undo: remove `password_rule`.
-
-# Local test server (mtl-d32q)
-
-- **Server 12.2.1, unlicensed enterprise image.** Why: newest release at the time; without a licence it takes the Entry licence, as the owner's server has. Undo: the tag in `tools/testserver/compose.yaml`.
+- **Local test server (mtl-d32q): 12.2.1, unlicensed enterprise image.** Why: newest release at the time; without a licence it takes the Entry licence, as the owner's server has. Undo: the tag in `tools/testserver/compose.yaml`.
 - **`server.sh up` never downloads; `server.sh pull` does.** Why: a download needs the owner's permission. Undo: drop `--pull never`.
 - **The tests live in `src/testserver.rs`, not `tests/`.** Why: the app is a binary crate. `scheduled::new_body` became `pub(crate)` for them. Undo: delete the file and its `mod` line.
 - **Not in CI yet.** Why: it needs a 1 GB image and has only run on one Mac. Undo: add a job that runs `server.sh pull`, `up`, `test`.
@@ -64,6 +53,10 @@
 - **New direct message not listed (mtl-06t):** asked for twice more, only for direct and group messages (they are in every team's list; another team's channel never will be). Undo: set `UNKNOWN_RETRIES` to 0.
 - **Failed pictures (mtl-g4e):** retried 3 times (30 s, 2 min, 10 min); not link pictures (a hostile link gets one try) and not video posters (up to 30 MB a try). Undo: empty `PICTURE_RETRY`.
 - **DNS lookup (mtl-ciz):** 10 s limit, at most 4 abandoned lookup threads; only the WebSocket (REST calls have ureq's own timeouts). Undo: call `to_socket_addrs` directly in `wsproxy::tcp`.
+- **Parity matrices reported, not corrected, by Ponytail audit 7 (corrected since, mtl-r99p):** the audit was read-only, so the corrected rows are listed in its report and filed as mtl-r99p. Built but not tried on a real server counts as "have", as the matrices already do. Undo: nothing to undo.
+- **Removing a server stops when its saved sign-in cannot be deleted (mtl-qhjn):** the entry stays, so it can be tried again, instead of leaving a token nobody can reach. Not when nothing was saved for it, and a failed read only warns that the session may still be valid. Undo: `remove_server` in `src/servers.rs`.
+- **A failed sign-out of a server you left or removed is told only once no sign-in is running (mtl-p8lj, mtl-qhjn):** signing in clears the status line. Nothing is retried. Undo: the condition in `servers_tick`.
+- **The permission table and its editor use the same number, 2000 (mtl-wk6e):** per scheme in the table (which says when it is full), per role in the editor; it was 1000 in the table. The limit on my own permissions (`admin/perms.rs`) is separate. Undo: `PERMS_MAX` in `src/admin/schemes.rs`.
 - **OAuth client secrets (mtl-b37.18):** shown only when made (created or regenerated), although the server sends the secret of every app with every read; the app drops those at once. The web console can show them again. Undo: keep `client_secret` in `oauth_apps::Row`.
 - **OAuth apps page:** its own page under Integrations, gated by the Integration Management console permission; the server also asks for `manage_oauth`, and its refusal is explained rather than predicted. "Trusted" is offered to system administrators only (the server silently ignores it from others). Undo: the `oauth_apps` line in `pages.rs`, the `is_admin` argument in `oauth_apps::view`.
 - **Revoke non-compliant tokens:** a button on Integration Management, where the web console has it, not on the OAuth page (these are personal access tokens, not OAuth ones). The count is asked first and named in the question; they are counted again just before revoking, and nothing is sent if there are more. That check is only a help: the server takes no expected number, so a token made in between goes too. Undo: remove `env_actions::revoke_tokens` and its button in `config_ui.rs`.
