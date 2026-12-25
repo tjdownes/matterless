@@ -161,7 +161,7 @@ Companion to `spec.md`; same format as `specs/069-left-panel-parity/parity-matri
 | Sound | have | | | | `specs/059-settings-parity`; `src/notify.rs` |
 | Click opens the channel | have: on Windows while the banner is on the screen | | | | not tried on Windows or Linux; `src/notify.rs`; `mtl-gty` |
 | Dock, taskbar, launcher and title unread badge | have | | | | spec 072; `src/launcher.rs`, `src/desktop.rs` |
-| Messages that arrived while offline notify | partial | member counts after reconnect | | P3 | one summary, open team only, after a dropped connection; spec 074 |
+| Messages that arrived while offline notify | partial | member counts after reconnect | | P3 | one summary for all teams after a dropped connection; what waited before the app started shows as unread only; specs 044, 074 |
 | Live update of notification settings from other devices | have | `WS user_updated`, `channel_member_updated` | | | `src/notifprefs.rs`; `mtl-ukk` |
 | Detect blocked system notifications | partial | | | P3 | best effort hint only; `mtl-kel` |
 | Tray icon, start at login | have | spec 076 | not tried on Windows or Linux | P3 | `mtl-dm6` |

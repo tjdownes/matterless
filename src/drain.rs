@@ -139,6 +139,7 @@ impl App {
                 other => self.on_window_event(other),
             }
         }
+        self.tell_missed();
         self.sync_drafts();
         self.draft_sync_tick();
         self.sched_sync();

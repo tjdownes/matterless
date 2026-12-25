@@ -4,6 +4,7 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+- **"While you were offline" covers all your teams, in one notification** (bead mtl-h1rt): channels of every team, direct messages and replies to followed threads together, by the same mutes, levels and Do Not Disturb. Clicking it opens the busiest channel, also in another team.
 - **Messages in your other teams notify you too** (bead mtl-ukk): direct mentions, keywords and channels set to "All new messages", by the same rules as in the open team. Clicking the notification switches to that team. Before, only the open team and direct messages did.
 - **Notification settings changed on another device apply at once** (bead mtl-ukk): your account's and each channel's. Mentions of your groups and replies to threads that are not loaded count now, because the server says so.
 - **Settings: mobile push and email notifications are greyed out when the server sends none** (bead mtl-ukk).

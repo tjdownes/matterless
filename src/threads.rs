@@ -190,7 +190,7 @@ pub struct ThreadsState {
     unread_only: bool,
     /// The thread I marked unread: nothing marks it read again until I open it anew.
     hold: Option<String>,
-    missed: Option<Snapshot>,
+    pub(crate) missed: Option<Snapshot>,
     /// The thread last opened and how many replies were unread then (opening reads them).
     fresh: Option<(String, i64)>,
 }
@@ -301,6 +301,7 @@ impl App {
         let Some(on) = self.crt_owed.take() else { return };
         self.caps.crt = on;
         self.cmd(Cmd::SetCrt(on));
+        self.ask_away(); // its counts are of the other kind
         if !self.teams.is_empty() {
             self.select_team(self.team);
         }

@@ -32,6 +32,11 @@ pub struct NotifState {
     away: HashMap<String, Away>,
     /// When they were last asked for.
     away_asked: Option<f64>,
+    /// When the connection came back, and the counts of `away` from before: until the list has been read again.
+    away_before: Option<(f64, UnreadCounts)>,
+    /// What arrived while offline, for one summary, and when that is shown at the latest.
+    found: Vec<Missed>,
+    tell_by: Option<f64>,
     dialog: Option<Dialog>,
 }
 
@@ -43,17 +48,53 @@ pub struct Away {
     pub name: String,
     pub title: String,
     pub props: ChannelProps,
+    /// Messages in total, those I have seen, and the mentions waiting.
+    pub total: i64,
+    seen: i64,
+    pub mentions: i64,
+}
+
+/// Messages that arrived in a channel, or replies in a thread (`root`), while I was offline.
+struct Missed {
+    n: i64,
+    channel: String,
+    root: String,
+    place: String,
+}
+
+/// The summary waits this long (seconds) for all its answers; a slower one gets a summary of its own.
+const MISSED_WAIT: f64 = 5.0;
+
+/// One text for all of it, and what a click opens: the channel with the most messages, or without any the thread with the most replies.
+fn missed_text(mut found: Vec<Missed>) -> Option<(String, Missed)> {
+    found.sort_by_key(|m| (!m.root.is_empty(), std::cmp::Reverse(m.n)));
+    let part = |replies: bool, one: &str, many: &str| {
+        let (mut total, mut places) = (0i64, Vec::new());
+        for m in found.iter().filter(|m| m.root.is_empty() != replies) {
+            total = total.saturating_add(m.n);
+            if !places.contains(&m.place.as_str()) {
+                places.push(&m.place);
+            }
+        }
+        let more = places.len().saturating_sub(3);
+        places.truncate(3);
+        let more = if more > 0 { format!(", {more} more") } else { String::new() };
+        (total > 0).then(|| format!("{total} new {} {}{more}", if total == 1 { one } else { many }, places.join(", ")))
+    };
+    let parts: Vec<String> = [part(false, "message in", "messages in"), part(true, "reply to threads you follow in", "replies to threads you follow in")].into_iter().flatten().collect();
+    let body = parts.join("; ");
+    (!found.is_empty()).then(|| (body, found.swap_remove(0)))
 }
 
 impl Away {
     pub fn join(channels: Vec<Channel>, members: Vec<Member>) -> HashMap<String, Away> {
-        let mut props: HashMap<String, ChannelProps> = members.into_iter().map(|m| (m.channel_id, ChannelProps::from_map(m.notify_props.as_ref()))).collect();
+        let mut mine: HashMap<String, Member> = members.into_iter().map(|m| (m.channel_id.clone(), m)).collect();
         channels
             .into_iter()
             .filter(|c| !c.team_id.is_empty() && c.delete_at == 0 && safe_id(&c.id).is_ok())
-            .filter_map(|c| Some((props.remove(&c.id)?, c)))
+            .filter_map(|c| Some((mine.remove(&c.id)?, c)))
             .take(FLAGS_MAX)
-            .map(|(props, c)| (c.id, Away { team: c.team_id, name: c.name, title: c.display_name, props }))
+            .map(|(m, c)| (c.id, Away { team: c.team_id, name: c.name, title: c.display_name, props: ChannelProps::from_map(m.notify_props.as_ref()), total: c.total_msg_count, seen: m.msg_count, mentions: m.mention_count }))
             .collect()
     }
 }
@@ -100,6 +141,15 @@ impl App {
         self.notif.member = fresh.filter(|(_, p)| *p != ChannelProps { mark_mentions_only: p.mark_mentions_only, ..Default::default() }).take(FLAGS_MAX).chain(keep).collect();
     }
 
+    /// The open team is being left: its channels are among the others from now on, with what is known of them here.
+    pub(crate) fn away_leaves(&mut self) {
+        for c in self.channels.iter() {
+            if let Some(a) = self.notif.away.get_mut(&c.id) {
+                (a.total, a.mentions) = (c.total_msg_count, self.unread.get(&c.id).map_or(0, |u| u.1));
+            }
+        }
+    }
+
     /// Ask for my channels of all teams, when there is more than the open one.
     pub(crate) fn ask_away(&mut self) {
         if self.teams.len() > 1 {
@@ -109,8 +159,12 @@ impl App {
     }
 
     pub(crate) fn on_away(&mut self, r: Option<HashMap<String, Away>>) {
-        if let Some(all) = r {
-            self.notif.away = all;
+        match r {
+            Some(all) => {
+                self.notif.away = all;
+                self.notify_missed_away();
+            }
+            None => self.notif.away_before = None, // no summary, not a late one
         }
     }
 
@@ -122,6 +176,11 @@ impl App {
         if direct || self.notif.away.contains_key(&p.channel_id) {
             let v = self.verdict(p, direct);
             self.maybe_notify(p, None, direct, v);
+            // so a reconnect counts only what arrives after this (as for the open team in `on_posted`)
+            if let Some(a) = self.notif.away.get_mut(&p.channel_id) {
+                a.total += i64::from(!(self.caps.crt && !p.root_id.is_empty()));
+                a.mentions += i64::from(v.mention);
+            }
         } else if self.notif.away_asked.is_none_or(|t| self.now - t >= AWAY_EVERY) {
             self.ask_away(); // perhaps I joined it since: the next message there can notify
         }
@@ -178,77 +237,97 @@ impl App {
         notify::apply_mode(notify::decide(&incoming, &props, &self.notif.prefs), self.settings.notify, &incoming, &props)
     }
 
-    /// The first member list after a reconnect: one notification that sums up what arrived meanwhile (never one per message).
-    /// shortcut: the open team only (other teams show their rail badge); ask their member lists too if that is not enough.
+    /// A reconnect: remember what is known of the teams that are not open, to compare the next list with, and start one summary.
+    pub(crate) fn missed_starts(&mut self) {
+        self.notif.tell_by = Some(self.now + MISSED_WAIT);
+        if self.notif.away_before.is_none() && !self.notif.away.is_empty() {
+            let counts = self.notif.away.iter().map(|(id, a)| (id.clone(), (a.total, a.mentions))).collect();
+            self.notif.away_before = Some((self.now, counts));
+        }
+    }
+
+    /// The first member list after a reconnect: what arrived meanwhile in the open team's channels and direct messages.
     /// With collapsed reply threads these counts are root posts only: replies are summed up by `notify_missed_threads`.
     pub(crate) fn notify_missed(&mut self, ms: &[Member]) {
         let Some((since, before)) = self.missed.take() else { return };
-        if !self.alerts || self.dnd_now() {
-            return;
-        }
-        let mut found: Vec<(i64, String)> = ms
+        let found = ms
             .iter()
             .filter(|m| !(self.window_focused && !self.chat_hidden() && self.current.as_deref() == Some(&m.channel_id)))
-            .filter(|m| self.last_notified.get(&m.channel_id).is_none_or(|t| *t < since)) // told live already
             .filter_map(|m| {
-                let total = self.channels.iter().find(|c| c.id == m.channel_id)?.total_msg_count;
-                let (total_before, mentions_before) = before.get(&m.channel_id).copied().unwrap_or_default();
-                let n = notify::missed((total, m.msg_count, m.mention_count), (total_before, mentions_before), &self.props_of(&m.channel_id), &self.notif.prefs, self.settings.notify);
-                (n > 0).then(|| (n, m.channel_id.clone()))
+                let c = self.channels.iter().find(|c| c.id == m.channel_id)?;
+                let n = self.missed_in(&m.channel_id, (c.total_msg_count, m.msg_count, m.mention_count), since, &before);
+                (n > 0).then(|| Missed { n, channel: m.channel_id.clone(), root: String::new(), place: clean_name(&self.label(c)) })
             })
             .collect();
-        found.sort_by(|a, b| b.cmp(a));
-        let Some((_, first)) = found.first().cloned() else { return };
-        let total = found.iter().fold(0i64, |a, f| a.saturating_add(f.0));
-        let names = self.channel_names(found.iter().map(|f| f.1.as_str()));
-        for (_, id) in found {
-            self.last_notified.insert(id, self.now);
-        }
-        let body = format!("{total} new {} in {names}", if total == 1 { "message" } else { "messages" });
-        self.show_missed(body, first, String::new());
+        self.missed_found(found);
     }
 
-    /// The same for the threads I follow, from the first list after the reconnect (the open team only).
-    /// shortcut: a second notification beside the channel one; only the first page of threads is compared.
-    pub(crate) fn notify_missed_threads(&mut self, then: &crate::threads::Snapshot, rows: &[crate::threads::Row]) {
-        if !self.alerts || self.dnd_now() {
-            return;
+    /// The same for the teams that are not open, when the list of all my channels has just been read.
+    fn notify_missed_away(&mut self) {
+        let Some((since, before)) = self.notif.away_before.take() else { return };
+        let found = self
+            .notif
+            .away
+            .iter()
+            .filter(|(id, a)| Some(a.team.as_str()) != self.team_id() && !self.channels.iter().any(|c| c.id == **id))
+            .filter_map(|(id, a)| {
+                let n = self.missed_in(id, (a.total, a.seen, a.mentions), since, &before);
+                (n > 0).then(|| self.away_title(id)).flatten().map(|place| Missed { n, channel: id.clone(), root: String::new(), place })
+            })
+            .collect();
+        self.missed_found(found);
+    }
+
+    /// How many messages of a channel are worth telling (see `notify::missed`). `since`: when the connection came back.
+    fn missed_in(&self, id: &str, now: (i64, i64, i64), since: f64, before: &UnreadCounts) -> i64 {
+        if self.last_notified.get(id).is_some_and(|t| *t >= since) {
+            return 0; // told live already
         }
-        let mut found: Vec<(i64, &crate::threads::Row)> = rows
+        let (total, mentions) = before.get(id).copied().unwrap_or_default();
+        // all of the old ones were read (perhaps on another device): every mention waiting now is new
+        let mentions = if now.1 >= total { 0 } else { mentions };
+        notify::missed(now, (total, mentions), &self.props_of(id), &self.notif.prefs, self.settings.notify)
+    }
+
+    /// And for the threads I follow, from the first list after the reconnect.
+    /// shortcut: the open team only, and only its first page of threads is compared.
+    pub(crate) fn notify_missed_threads(&mut self, then: &crate::threads::Snapshot, rows: &[crate::threads::Row]) {
+        let found = rows
             .iter()
             .filter(|r| !(self.window_focused && !self.chat_hidden() && self.thread.as_ref().is_some_and(|t| t.root == r.id)))
-            .filter(|r| self.channels.iter().any(|c| c.id == r.channel)) // an archived one can be neither named nor opened
             .filter_map(|r| {
-                let (unread, mentions) = then.before(r)?;
-                let n = notify::missed((r.unread, 0, r.mentions), (unread, mentions), &self.props_of(&r.channel), &self.notif.prefs, self.settings.notify);
-                (n > 0).then_some((n, r))
+                let c = self.channels.iter().find(|c| c.id == r.channel)?; // an archived one can be neither named nor opened
+                let n = notify::missed((r.unread, 0, r.mentions), then.before(r)?, &self.props_of(&r.channel), &self.notif.prefs, self.settings.notify);
+                (n > 0).then(|| Missed { n, channel: r.channel.clone(), root: r.id.clone(), place: clean_name(&self.label(c)) })
             })
             .collect();
-        found.sort_by_key(|f| std::cmp::Reverse(f.0));
-        let Some(&(_, first)) = found.first() else { return };
-        let total = found.iter().fold(0i64, |a, f| a.saturating_add(f.0));
-        let mut channels: Vec<&str> = Vec::new();
-        for (_, r) in &found {
-            if !channels.contains(&r.channel.as_str()) {
-                channels.push(&r.channel);
-            }
-        }
-        let body = format!("{total} new {} to threads you follow in {}", if total == 1 { "reply" } else { "replies" }, self.channel_names(channels.into_iter()));
-        self.show_missed(body, first.channel.clone(), first.id.clone());
+        self.missed_found(found);
     }
 
-    /// Up to three channel names, then how many more.
-    fn channel_names<'a>(&self, ids: impl Iterator<Item = &'a str>) -> String {
-        let ids: Vec<&str> = ids.collect();
-        let mut names: Vec<String> = ids.iter().take(3).filter_map(|id| self.channels.iter().find(|c| c.id == *id)).map(|c| clean_name(&self.label(c))).collect();
-        if ids.len() > 3 {
-            names.push(format!("{} more", ids.len() - 3));
+    fn missed_found(&mut self, found: Vec<Missed>) {
+        if found.is_empty() || !self.alerts || self.dnd_now() {
+            return;
         }
-        names.join(", ")
+        for m in found.iter().filter(|m| m.root.is_empty()) {
+            self.last_notified.insert(m.channel.clone(), self.now);
+        }
+        self.notif.found.extend(found);
+        self.notif.tell_by.get_or_insert(self.now); // an answer after the summary gets its own
     }
 
-    fn show_missed(&self, body: String, channel: String, root: String) {
+    /// Show the summary once every answer it waits for is in, or `MISSED_WAIT` is over. Called with every batch of events.
+    pub(crate) fn tell_missed(&mut self) {
+        let Some(by) = self.notif.tell_by else { return };
+        let waiting = self.missed.is_some() || self.notif.away_before.is_some() || self.threads.missed.is_some();
+        if waiting && self.now < by {
+            self.ctx.request_repaint_after(std::time::Duration::from_secs_f64(by - self.now));
+            return;
+        }
+        self.notif.tell_by = None;
+        let found = std::mem::take(&mut self.notif.found);
+        let Some((body, first)) = missed_text(found) else { return };
         let (out, user) = (self.events.clone(), self.my_id().to_string());
+        let Missed { channel, root, .. } = first;
         notify::show("While you were offline".into(), notify::preview(&body, 160), self.settings.sound, move || out.send(Evt::OpenChannel { user, channel, root }));
     }
 
@@ -465,6 +544,79 @@ mod tests {
         app.teams.truncate(1);
         app.ask_away();
         assert_eq!(asked(), 0, "one team: every channel is in the list");
+    }
+
+    #[test]
+    fn what_arrived_offline_in_any_team_is_one_summary() {
+        let mut app = two_teams();
+        let (tx, _rx) = std::sync::mpsc::channel();
+        app.tx = tx;
+        (app.now, app.window_focused) = (100.0, false);
+        app.threads.missed = None;
+        // told live before the connection dropped: not told again
+        assert!(told(&mut app, said("ops1", "@tj", json!({}))));
+        assert_eq!((app.notif.away["ops1"].total, app.notif.away["ops1"].mentions), (11, 1));
+        app.now = 200.0;
+        app.on_resync();
+        app.threads.missed = None;
+        let later = |total: i64, seen: i64, mentions: i64| {
+            let mut all = ops(json!({}));
+            let a = all.get_mut("ops1").unwrap();
+            (a.total, a.seen, a.mentions) = (total, seen, mentions);
+            Some(all)
+        };
+        app.on_away(later(16, 10, 3)); // five more, two of them mentions
+        assert_eq!(app.notif.found.iter().map(|m| (m.n, m.place.as_str())).collect::<Vec<_>>(), [(2, "Alarms (Operations)")]);
+        app.tell_missed();
+        assert!(app.notif.tell_by.is_some(), "the open team's list is still to come");
+        let c = app.channels.iter().find(|c| c.kind == "D").unwrap().clone();
+        app.channels.iter_mut().find(|x| x.id == c.id).unwrap().total_msg_count += 1;
+        app.on_members(vec![serde_json::from_value(json!({"channel_id": c.id, "msg_count": c.total_msg_count, "mention_count": 1})).unwrap()]);
+        assert_eq!(app.notif.found.len(), 2);
+        app.tell_missed();
+        assert!(app.notif.tell_by.is_none() && app.notif.found.is_empty(), "told once, together");
+
+        // read on another device meanwhile: the one mention waiting now is new
+        app.now = 300.0;
+        app.missed_starts();
+        app.on_away(later(18, 17, 1));
+        assert_eq!(app.notif.found.iter().map(|m| m.n).collect::<Vec<_>>(), [1]);
+        app.now += MISSED_WAIT;
+        app.missed = Some((0.0, HashMap::new())); // that answer never came
+        app.tell_missed();
+        assert!(app.notif.tell_by.is_none());
+
+        // a failed list, or alerts off: nothing, also not later
+        app.now = 400.0;
+        app.missed_starts();
+        app.on_away(None);
+        app.on_away(later(30, 17, 9));
+        app.missed_starts();
+        app.alerts = false;
+        app.on_away(later(40, 17, 19));
+        assert!(app.notif.found.is_empty());
+    }
+
+    #[test]
+    fn a_team_that_is_left_is_compared_with_what_was_known_here() {
+        let mut app = two_teams();
+        let id = app.channels.iter().find(|c| c.kind == "O").unwrap().id.clone();
+        app.notif.away.insert(id.clone(), Away { team: "t-america".into(), ..app.notif.away["ops1"].clone() });
+        app.unread.insert(id.clone(), (4, 2));
+        let total = app.channels.iter().find(|c| c.id == id).unwrap().total_msg_count;
+        app.select_team(1);
+        assert_eq!((app.notif.away[&id].total, app.notif.away[&id].mentions), (total, 2));
+    }
+
+    #[test]
+    fn the_summary_names_three_places_and_how_many_more() {
+        let m = |n: i64, place: &str, root: &str| Missed { n, channel: place.into(), root: root.into(), place: place.into() };
+        assert!(missed_text(vec![]).is_none());
+        let (text, first) = missed_text(vec![m(9, "T", "r"), m(1, "A", ""), m(3, "B", "")]).unwrap();
+        assert_eq!((text.as_str(), first.channel.as_str()), ("4 new messages in B, A; 9 new replies to threads you follow in T", "B"));
+        let (text, first) = missed_text(vec![m(1, "T", "r")]).unwrap();
+        assert_eq!((text.as_str(), first.root.as_str()), ("1 new reply to threads you follow in T", "r"));
+        assert_eq!(missed_text((0..5).map(|i| m(5 - i, &format!("c{i}"), "")).collect()).unwrap().0, "15 new messages in c0, c1, c2, 2 more");
     }
 
     #[test]

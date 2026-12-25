@@ -14,4 +14,4 @@ Beads `mtl-otu`, `mtl-7ie`. Scheduled messages (the other half of `mtl-otu`) wer
 - Missed messages: one notification per reconnect, from the member counts (no extra requests).
 
 ## Known limits
-No attachments; priority-only changes on an empty box are not kept; a write applied by the server but never confirmed before a quit may merge with itself; other teams' and app-not-running messages do not notify.
+No attachments; priority-only changes on an empty box are not kept; a write applied by the server but never confirmed before a quit may merge with itself; messages that arrived while the app was not running do not notify.
