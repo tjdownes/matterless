@@ -44,7 +44,7 @@ Companion to `spec.md`; same format as `specs/069-left-panel-parity/parity-matri
 | Up arrow edits the last message | have | | | | help.md "Keyboard shortcuts" |
 | Ctrl+Up/Down recalls earlier sent texts | have | client side | | | help.md "Keyboard shortcuts"; `src/recall.rs` |
 | Send with Enter or Ctrl+Enter | have | preference `send_on_ctrl_enter` | | | spec 059 |
-| Spell check in the box | missing | client side | | P3 | `mtl-3e54` |
+| Spell check in the box | have | client side (the computer's checker) | | | help.md "Spell check"; `src/spell.rs` |
 
 ## 2. Message list
 

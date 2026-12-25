@@ -21,6 +21,7 @@ mod custom_status;
 mod complete;
 mod embeds;
 mod social;
+mod spell;
 mod signin_window;
 mod sso;
 mod custom_emoji;

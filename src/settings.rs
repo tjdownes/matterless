@@ -124,6 +124,9 @@ pub struct Settings {
     /// Drafts are not shared with the server (`advanced_settings.sync_drafts` = false).
     #[serde(deserialize_with = "lenient")]
     pub local_drafts_only: bool,
+    /// Off by default (so spelling is checked), see `spell`.
+    #[serde(deserialize_with = "lenient")]
+    pub no_spell_check: bool,
     /// Unread channels get their own sidebar section (off: they stay in their normal section).
     #[serde(deserialize_with = "lenient")]
     pub ungroup_unreads: bool,
@@ -542,6 +545,7 @@ thread_local! {
 /// Mirrors the two "hide" switches for the drawing code, like `set_still`.
 pub fn set_view(s: &Settings) {
     VIEW.set((s.hide_link_previews, s.hide_inline_images, s.send_mode));
+    crate::spell::set_enabled(!s.no_spell_check);
 }
 
 pub fn hide_link_previews() -> bool {
@@ -873,7 +877,17 @@ fn advanced_tab(ui: &mut egui::Ui, s: &mut Settings, o: &mut Outcome) {
     na(ui, "Start at login", "not built yet (planned).");
     na(ui, "Tray icon", "not built yet (planned).");
     na(ui, "Flash the taskbar or bounce the Dock icon", "not built yet.");
-    na(ui, "Spell check", "the text box does not check spelling.");
+    match crate::spell::unavailable() {
+        Some(why) => na(ui, "Spell check", why),
+        None => {
+            let mut spell = !s.no_spell_check;
+            if ui.checkbox(&mut spell, "Check spelling in message boxes").on_hover_text("Uses this computer's spell checker; what you type is not sent anywhere. Right-click an underlined word (or Cmd+; with the cursor on it) for suggestions.").changed() {
+                s.no_spell_check = !spell;
+                o.changed = true;
+            }
+            ui.add_space(8.0);
+        }
+    }
     na(ui, "Hardware acceleration", "the app always draws with the graphics card.");
 }
 

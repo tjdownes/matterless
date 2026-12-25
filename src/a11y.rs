@@ -43,6 +43,7 @@ pub const SHORTCUTS: &[(&str, &str)] = &[
     ("Cmd+Shift+U", "filter the sidebar by unread (toggle)"),
     ("Cmd+Shift+M", "recent mentions"),
     ("Cmd+U", "attach files"),
+    ("Cmd+;", "spelling suggestions for the underlined word at the cursor"),
     ("Cmd+Shift+E (Mac; elsewhere outside text boxes)", "emoji picker"),
     ("Cmd+.", "close the thread, or reopen the last one"),
     ("Shift+Up (empty message box)", "reply to the newest message in its thread"),

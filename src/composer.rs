@@ -282,6 +282,9 @@ fn text_area(ui: &mut egui::Ui, c: &mut Core) -> Option<egui::text_edit::TextEdi
                 edit = edit.event_filter(egui::EventFilter { tab: true, horizontal_arrows: true, vertical_arrows: true, escape: true });
             }
             let out = edit.show(ui);
+            if !c.locked {
+                crate::spell::mark(ui, &out, c.draft);
+            }
             ui.data_mut(|d| d.insert_temp(height_id, out.response.rect.height().min(200.0)));
             Some(out)
         }

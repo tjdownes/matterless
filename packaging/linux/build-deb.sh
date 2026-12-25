@@ -60,7 +60,7 @@ Priority: optional
 Homepage: https://github.com/tjdownes/matterless
 Installed-Size: $(du -sk "$root" | cut -f1)
 Depends: $linked, $dlopened
-Recommends: gnome-keyring | kwalletd5 | kwalletd6 | keepassxc, xdg-desktop-portal
+Recommends: gnome-keyring | kwalletd5 | kwalletd6 | keepassxc, xdg-desktop-portal, hunspell-en-us
 Description: Native desktop client for Mattermost
  matterless is a fast, native Mattermost client written in Rust with egui.
  The session token is kept in the desktop's secret service (gnome-keyring,
