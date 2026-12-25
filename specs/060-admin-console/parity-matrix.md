@@ -8,7 +8,7 @@ Companion to `spec.md`. Rule from the owner: **parity except plugins and enterpr
 - No personal data, secrets or license details are recorded here: only feature and field names.
 - Bead column: existing bead id, or the new one made by this plan (`mtl-...`, filled in the "Beads" section of `spec.md`).
 
-**Total: 101 have, 20 partial, 4 missing, 21 out. Score 88.8% of the 125 rows in scope.**
+**Total: 102 have, 19 partial, 4 missing, 21 out. Score 89.2% of the 125 rows in scope.**
 
 Score = (have + half of partial) / rows in scope, over sections 1 and 2; `built` counts as `have`. `tools/check-docs.sh` recounts it.
 
@@ -162,7 +162,7 @@ Phase column: P1/P2/P3 = delivery phase (see `spec.md`); L = later; out = out of
 
 | Page | Fields (names only) | Status | Phase |
 |---|---|---|---|
-| Customization | Site Name, Site Description, Enable Custom Branding, Brand image (upload), Custom Brand Text, Enable Custom Terms/Help links, Allowed Themes, Default Theme, Allow users to set custom themes, Help Link, Terms of Use Link, Privacy Policy Link, About Link, Forgot Password Custom Link, Report a Problem (link + type), Mattermost Apps Download Page Link, Android/iOS App Download Link, Enable app download splash page, Enable Guest/... | partial: text, link and theme settings (minimum desktop app version is on Web Server); no brand image upload (mtl-b37.29) | P2 |
+| Customization | Site Name, Site Description, Enable Custom Branding, Brand image (upload), Custom Brand Text, Enable Custom Terms/Help links, Allowed Themes, Default Theme, Allow users to set custom themes, Help Link, Terms of Use Link, Privacy Policy Link, About Link, Forgot Password Custom Link, Report a Problem (link + type), Mattermost Apps Download Page Link, Android/iOS App Download Link, Enable app download splash page, Enable Guest/... | have: text, link and theme settings (minimum desktop app version is on Web Server), brand image shown, replaced and removed (mtl-b37.29; not run on a real server) | P2 |
 | Localization | Default Server Language, Default Client Language, Available Languages, Enable experimental locales | built (mtl-b37.9); not run against a real server; experimental locales are no longer a server setting | P2 |
 | Users and Teams | Max Users Per Team, Max Channels Per Team, Enable users to create teams, Enable users to open DMs with (any / same team), Teammate Name Display, Lock Profile Fields for Email Users, Enable users to view archived channels, Allow Custom Status, Enable Custom Status expiry, User Status Away Timeout, User Statistics Update Time, Delete Account Link, Enable Last Active Time | built (mtl-b37.9); not run against a real server; team creation, archived channels, status expiry and statistics time are no longer server settings | P2 |
 | Notifications (under Environment in the sidebar) | Show @channel/@all confirmation, Enable email notifications, Enable preview mode banner, Enable email batching (+Buffer Size, Interval), Email Notification Contents, Notification Display Name, From Address, Support Email, Reply-To, Footer Mailing Address, Push Notification Contents | built (mtl-b37.9); not run against a real server | P2 |

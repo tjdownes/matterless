@@ -585,6 +585,21 @@ impl std::fmt::Display for RateLimited {
 
 impl Error for RateLimited {}
 
+/// The server said no: its words, as every caller shows them, and its own name for the reason (`model.config.is_valid.site_url.app_error`).
+#[derive(Debug)]
+pub struct Refusal {
+    pub id: String,
+    text: String,
+}
+
+impl std::fmt::Display for Refusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.text)
+    }
+}
+
+impl Error for Refusal {}
+
 /// `Retry-After` (seconds or an HTTP date, read against the answer's `Date`), else `X-RateLimit-Reset`, else 5 s; 1..=`RETRY_AFTER_MAX`.
 fn retry_after(h: &ureq::http::HeaderMap) -> Duration {
     let text = |k: &str| h.get(k).and_then(|v| v.to_str().ok()).map(str::trim);
@@ -1326,10 +1341,27 @@ impl Client {
 
     /// Replace my profile picture (`POST /users/{id}/image`, a multipart field called `image`). The caller has checked type and size.
     pub fn set_picture(&self, my_id: &str, bytes: &[u8]) -> R<()> {
+        self.send_image(&format!("/users/{}/image", safe_id(my_id)?), bytes)
+    }
+
+    /// The server's brand image (`None`: it has none).
+    pub fn brand_image(&self) -> R<Option<Vec<u8>>> {
+        match self.fetch(format!("{}/api/v4/brand/image", self.base), 30) {
+            Ok(mut r) => Ok(Some(r.body_mut().with_config().limit(crate::media::PICTURE.max_bytes).read_to_vec()?)),
+            Err(e) if matches!(e.downcast_ref(), Some(ureq::Error::StatusCode(404))) => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
+    pub fn set_brand_image(&self, bytes: &[u8]) -> R<()> {
+        self.send_image("/brand/image", bytes)
+    }
+
+    fn send_image(&self, path: &str, bytes: &[u8]) -> R<()> {
         const EDGE: &str = "matterless-picture-3f9c1d7a5b8e42f6";
         let r = self
             .agent
-            .post(format!("{}/api/v4/users/{}/image", self.base, safe_id(my_id)?))
+            .post(format!("{}/api/v4{path}", self.base))
             .config()
             .timeout_global(Some(Duration::from_secs(120)))
             .http_status_as_error(false)
@@ -1516,7 +1548,8 @@ impl Client {
             return Err(RateLimited(retry_after(r.headers())).into()); // the body is just "limit exceeded"
         }
         let v: Value = r.body_mut().read_json().unwrap_or_default();
-        Err(crate::clean_to(&format!("{}: {}", r.status(), v["message"].as_str().unwrap_or("the server refused the request")), ERR_MAX).into()) // the server's words: one clean line
+        let text = crate::clean_to(&format!("{}: {}", r.status(), v["message"].as_str().unwrap_or("the server refused the request")), ERR_MAX); // the server's words: one clean line
+        Err(Refusal { id: crate::clean_to(v["id"].as_str().unwrap_or(""), 200), text }.into())
     }
 
     /// Change the text of one of my posts.

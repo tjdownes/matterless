@@ -161,3 +161,4 @@
 - **The user report always follows the Users page's search, role and status (mtl-b37.30):** the question lists them before anything is sent, instead of a separate choice. Undo: pass an empty `Query` to `export_bar` in `src/admin/screen.rs`.
 - **Workspace Optimization leaves out the check for a newer server version (mtl-b37.23):** asking makes the server contact Mattermost's update service, which opening a page should not do. Undo: add `GET /latest_version` behind a button in `src/admin/checks.rs`.
 - **Statistics charts load on request (mtl-b37.24):** three more counts can be slow on a large server. Undo: use `report` instead of `on_request` in `src/admin/stats.rs`.
+- **The brand image changes at once, after its own question (mtl-b37.29):** it is no setting, so **Save changes** and the unsaved-edits question do not cover it; the picker takes PNG and JPEG only, like the profile picture. Undo: remove `brand.section` from `src/admin/config_ui.rs`.

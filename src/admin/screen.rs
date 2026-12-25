@@ -399,6 +399,7 @@ impl App {
                     hooks_ask = hooks_ui::view(ui, &mut a.hooks, kind, server, can_write);
                 } else if config_ui::draws(at) {
                     ui.heading(page.title);
+                    a.config.brand.may = access.may("edit_brand");
                     config_ask = config_ui::view(ui, &mut a.config, at, page.title, server, can_write);
                 } else {
                     page_view(ui, page, can_write);
@@ -437,6 +438,10 @@ impl App {
         }
         if question.is_some() {
             self.admin.confirm = question;
+        }
+        if std::mem::take(&mut self.admin.config.brand.pick) {
+            self.pickers += 1;
+            crate::attach::pick(ui.ctx(), &self.attach_tx, crate::attach::Dest::Brand, self.attach_gen);
         }
         if let Some((seq, req)) = config_ask {
             self.send_admin_config(seq, req);
@@ -571,7 +576,7 @@ mod tests {
         for size in [(900.0, 500.0), (692.0, 385.0), (1920.0, 1080.0)] {
             let ctx = egui::Context::default();
             let mut app = app(&ctx, "users");
-            for scene in ["users", "user", "teams", "team", "channels", "channel", "incoming_hooks", "outgoing_hooks", "commands", "bots", "oauth_apps", "plugins", "smtp", "all_settings", "edition", "site_stats", "team_stats", "workspace", "logs", "permissions"] {
+            for scene in ["users", "user", "teams", "team", "channels", "channel", "incoming_hooks", "outgoing_hooks", "commands", "bots", "oauth_apps", "plugins", "smtp", "customization", "all_settings", "edition", "site_stats", "team_stats", "workspace", "logs", "permissions"] {
                 app.admin.open = None;
                 app.demo_admin(scene);
                 let mut texts = vec![];
