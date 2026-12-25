@@ -4,8 +4,8 @@
 //! Tells the server whether I am at the computer (mtl-76fk), so it shows Away after a while without input and Online again on the next one.
 //! The live connection's thread asks every time it wakes (every 2 s), so it works with the window hidden. The server leaves a status of
 //! Away, Do not disturb or Offline that I chose myself alone.
-//! shortcut: only macOS has the system's idle time; elsewhere input in this window counts (like the web app in a browser), so working in
-//! another program shows Away. Use the Windows and Linux idle APIs when that is not wanted.
+//! The system's idle time is read on macOS, Windows, GNOME and KDE on X11. shortcut: on other Linux desktops (KDE on Wayland too) input in
+//! this window counts, like in a browser, so working in another program shows Away; the Wayland protocol `ext-idle-notify` would cover them.
 
 use eframe::egui;
 use std::sync::Mutex;
@@ -42,10 +42,36 @@ pub fn idle() -> Duration {
     Duration::try_from_secs_f64(secs).unwrap_or_default()
 }
 
-/// How long I have been without input in this window.
+/// How long I have been without input: in the whole system if it says so, else in this window.
 #[cfg(not(target_os = "macos"))]
 pub fn idle() -> Duration {
-    last_input().get_or_insert_with(Instant::now).elapsed()
+    system_idle().unwrap_or_else(|| last_input().get_or_insert_with(Instant::now).elapsed())
+}
+
+#[cfg(windows)]
+fn system_idle() -> Option<Duration> {
+    taskbar_badge::system::idle_ms().map(|ms| Duration::from_millis(ms.into()))
+}
+
+/// GNOME's shell, or KDE's screen locker (on X11; on Wayland it refuses), both in milliseconds. Where neither answers they are asked again
+/// after a minute: one that hangs must not hold up the live connection's thread every time.
+#[cfg(target_os = "linux")]
+fn system_idle() -> Option<Duration> {
+    use crate::launcher::ask;
+    static NOBODY: Mutex<Option<Instant>> = Mutex::new(None);
+    let mut nobody = NOBODY.lock().unwrap_or_else(|e| e.into_inner());
+    if nobody.is_some_and(|at| at.elapsed() < Duration::from_secs(60)) {
+        return None;
+    }
+    let ms = ask::<u64>("org.gnome.Mutter.IdleMonitor", "/org/gnome/Mutter/IdleMonitor/Core", "org.gnome.Mutter.IdleMonitor", "GetIdletime", &())
+        .or_else(|| ask::<u32>("org.kde.screensaver", "/ScreenSaver", "org.freedesktop.ScreenSaver", "GetSessionIdleTime", &()).map(u64::from));
+    *nobody = ms.is_none().then(Instant::now);
+    ms.map(Duration::from_millis)
+}
+
+#[cfg(not(any(target_os = "macos", windows, target_os = "linux")))]
+fn system_idle() -> Option<Duration> {
+    None
 }
 
 /// What one connection has told the server (a new connection starts clean: the server sets me online when it connects).

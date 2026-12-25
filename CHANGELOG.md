@@ -4,6 +4,7 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+- **Windows and Linux: Away goes by the whole computer's idle time** (bead mtl-2ehs), as on macOS, so working in another program keeps you Online. On Linux with GNOME, and with KDE on X11; other desktops, KDE on Wayland included, still count input in this window only. Not yet run on a real Windows or Linux desktop.
 - **The three quick reactions never show the same emoji in two skin tones** (bead mtl-dyu3): the tone you used most stands for it. (Developers: a test pins all 1,405 toned emoji names, compared with the server's list.)
 - **The emoji picker shows whole rows** in every window height (bead mtl-2rz6): the last one was cut in half in some. With no match the skin tones no longer slip 4 points down. In every window a title without a line under it is level with the close button.
 - **The bottom of the sidebar is one row** (bead mtl-coxq): your picture and name, and beside them the alerts switch, Settings and Sign out. One more channel fits above it. A long name is cut; hover it to read all of it.

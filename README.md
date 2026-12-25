@@ -199,7 +199,7 @@ MATTERLESS_DEMO=1 cargo run --features demo   # offline demo with fixture data; 
 | `src/ui_frame.rs` | The start of a frame, the window-wide shortcuts, and `FrameActs`: what the panels ask for and pass to each other during a frame |
 | `src/ui_rail.rs`, `src/ui_sidebar.rs`, `src/ui_thread.rs`, `src/ui_center.rs`, `src/ui_compose.rs` | The panels, in layout order: team rail, sidebar (head, lists, footer), thread panel, channel header, channel intro and message list, message box |
 | `src/ui_apply.rs`, `src/ui_windows.rs` | What a frame applies after drawing its panels (row actions, requests, pictures asked for, sidebar and header choices), and the modal windows drawn on top |
-| `src/away.rs` | Reads my idle time (system-wide on macOS) for the live connection to tell the server, so my dot turns Away and back |
+| `src/away.rs` | Reads my idle time (system-wide on macOS, Windows, GNOME and KDE on X11; else this window's) for the live connection to tell the server, so my dot turns Away and back |
 | `src/drain.rs` | `App::drain`: the receive loop, the gate that drops late events of a session that ended, and one line per event |
 | `src/drain_session.rs`, `src/drain_posts.rs`, `src/drain_media.rs`, `src/drain_misc.rs`, `src/drain_windows.rs` | The event handlers by family: sign-in and session, posts and channels, pictures and uploads, presence and search, answers for windows and lists |
 | `src/worker.rs` | The worker side: the REST worker thread (ordered commands inline), the bounded background pool for slow calls (`bg`), the signed-in session, and `handle` (one `Cmd` in, `Evt`s out) |
@@ -218,7 +218,7 @@ MATTERLESS_DEMO=1 cargo run --features demo   # offline demo with fixture data; 
 | `src/bookmarks.rs` | Channel bookmarks: the bar, its dialog and requests |
 | `src/picker.rs`, `src/pins.rs`, `src/profile.rs`, `src/threads.rs`, `src/unread.rs` | Emoji picker, pinned and saved windows (`src/savedlist.rs`: their search, filter and paging rules), profile card, threads view, unread line and counts |
 | `url-handler/` | macOS open-URL Apple event receiver for `mattermost://` links, and the hook that lets the app hold a quit (one of three crates with unsafe code that are linked into the app) |
-| `taskbar-badge/` | Windows taskbar overlay badge (`ITaskbarList3`), icon drawn in code (also unsafe code) |
+| `taskbar-badge/` | Windows taskbar overlay badge (`ITaskbarList3`), icon drawn in code; Windows idle time and accessibility settings (also unsafe code) |
 | `src/spell.rs`, `spell-win/` | Spell check in the message, reply and edit boxes: the computer's own checker (macOS, Windows; the third crate with unsafe code) or its Hunspell dictionaries (Linux) |
 | `src/extlink.rs` | accept rules and the pending slot for such links |
 | `src/desktop.rs` | Badge text, window title and the setter for the app icon (Dock, Windows taskbar, Linux launcher), the rule for the connection banner |
@@ -226,7 +226,7 @@ MATTERLESS_DEMO=1 cargo run --features demo   # offline demo with fixture data; 
 | `src/recall.rs` | Ctrl+Up / Ctrl+Down: bring back the messages sent from a box |
 | `src/wsproxy.rs` | The live connection through a web proxy (`CONNECT`, with the usual verified TLS to the server inside) |
 | `src/tray.rs`, `src/autostart.rs` | The menu bar or tray icon and closing the window to it; start at login |
-| `src/launcher.rs` | Linux launcher count over D-Bus (`com.canonical.Unity.LauncherEntry`), safe Rust on zbus |
+| `src/launcher.rs` | Linux launcher count over D-Bus (`com.canonical.Unity.LauncherEntry`), and questions to the desktop's services; safe Rust on zbus |
 | `src/instance.rs` | Windows and Linux: one instance per user (file lock plus a token-guarded loopback port); a second launch hands its link over and exits |
 | `src/notify.rs` | Desktop notifications, and the pure rules (`decide`) that turn a post, the channel's notify props and my global ones into "notify / mark unread / mention", with whole-word keyword matching compiled once |
 | `src/notifprefs.rs` | Notification preferences: per-channel settings state, the "Notification preferences" dialog, saving to the server, applying the rules to live posts |

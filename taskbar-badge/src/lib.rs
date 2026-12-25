@@ -3,7 +3,7 @@
 
 //! The unread badge on the Windows taskbar button: a small red circle with the count, set with `ITaskbarList3::SetOverlayIcon`.
 //! The icon is drawn here into a bitmap (no image assets). Everything but `set_overlay` is plain safe Rust with tests that run anywhere;
-//! `set_overlay` is a no-op off Windows. This, `url-handler`, `spell-win` and `latex-helper` are the only crates with `unsafe` code.
+//! `set_overlay` is a no-op off Windows. `system` (Windows only) reads the idle time and two accessibility settings. This, `url-handler`, `spell-win` and `latex-helper` are the only crates with `unsafe` code.
 
 /// Side of the overlay icon in pixels (Windows scales it to the small-icon size; 32 keeps it sharp at 200 percent).
 const SIZE: usize = 32;
@@ -80,6 +80,40 @@ pub fn set_overlay(hwnd: isize, label: &str) {
     imp::set_overlay(hwnd, label);
     #[cfg(not(windows))]
     let _ = (hwnd, label);
+}
+
+/// What Windows knows about the user, each a quick local call.
+#[cfg(windows)]
+pub mod system {
+    use windows::Win32::Foundation::ERROR_SUCCESS;
+    use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
+    use windows::Win32::System::SystemInformation::GetTickCount;
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
+    use windows::Win32::UI::WindowsAndMessaging::{SPI_GETCLIENTAREAANIMATION, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SystemParametersInfoW};
+    use windows::core::w;
+
+    /// Milliseconds since the last input anywhere in this session.
+    pub fn idle_ms() -> Option<u32> {
+        let mut last = LASTINPUTINFO { cbSize: size_of::<LASTINPUTINFO>() as u32, dwTime: 0 };
+        // SAFETY: `last` is a valid LASTINPUTINFO with its size set, as the call asks, and lives through it.
+        unsafe { GetLastInputInfo(&mut last).as_bool().then(|| GetTickCount().wrapping_sub(last.dwTime)) } // both wrap after 49.7 days
+    }
+
+    /// Settings > Accessibility > Visual effects > Animation effects is off.
+    pub fn reduced_motion() -> bool {
+        let mut on = 1i32;
+        // SAFETY: this action writes one BOOL (an i32) to the pointer, which is valid for the whole call.
+        let read = unsafe { SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, Some((&raw mut on).cast()), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0)) };
+        read.is_ok() && on == 0
+    }
+
+    /// Settings > Accessibility > Text size, in percent (100 to 225).
+    pub fn text_percent() -> u32 {
+        let (mut value, mut size) = (100u32, 4u32);
+        // SAFETY: only a REG_DWORD is accepted, which is `size` (4) bytes, written to `value`; both live through the call.
+        let read = unsafe { RegGetValueW(HKEY_CURRENT_USER, w!("Software\\Microsoft\\Accessibility"), w!("TextScaleFactor"), RRF_RT_REG_DWORD, None, Some((&raw mut value).cast()), Some(&mut size)) };
+        if read == ERROR_SUCCESS { value } else { 100 }
+    }
 }
 
 #[cfg(windows)]
