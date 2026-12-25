@@ -4,6 +4,8 @@
 //! The real helper over its real pipes, mostly on files made to break it. It must answer properly, refuse, or die; it must never hang,
 //! grow without end or answer nonsense. The files are written here byte by byte, so nothing hostile is checked in.
 
+#![cfg(target_os = "macos")] // the helper refuses to work anywhere else
+
 #[allow(dead_code)]
 #[path = "../../src/video_proto.rs"]
 mod proto;
@@ -19,7 +21,9 @@ const SIDE: u32 = 512;
 enum Answer {
     Page { pages: String, w: usize, h: usize, rgba: Vec<u8> },
     Refused(String),
-    /// It ended without a full answer: a limit or a crash.
+    /// It ended itself at the memory cap.
+    TooLarge,
+    /// It ended without a full answer in another way: the processor limit or a crash.
     Died,
 }
 
@@ -58,19 +62,14 @@ fn ask(file: &[u8], page: usize) -> Answer {
             Answer::Page { pages: String::from_utf8(m.clone()).unwrap(), w: n(0), h: n(4), rgba: f[16..].to_vec() }
         }
         [(R_ERROR, e)] => Answer::Refused(String::from_utf8(e.clone()).unwrap()),
+        _ if child.wait().unwrap().code() == Some(EXIT_TOO_LARGE) => Answer::TooLarge,
         _ => Answer::Died,
     }
 }
 
-#[cfg(unix)]
 fn rss_kib(pid: u32) -> u64 {
     let o = Command::new("/bin/ps").args(["-o", "rss=", "-p", &pid.to_string()]).output().unwrap();
     String::from_utf8_lossy(&o.stdout).trim().parse().unwrap_or(0)
-}
-
-#[cfg(not(unix))]
-fn rss_kib(_: u32) -> u64 {
-    0
 }
 
 /// A file of these objects (numbered from 1; 1 is the catalogue) with a correct cross-reference table.
@@ -179,10 +178,10 @@ fn thousands_of_pages_are_counted_and_the_last_one_is_drawn() {
 
 #[test]
 fn a_small_file_that_unpacks_to_gigabytes_dies_at_the_memory_cap() {
-    assert_eq!(ask(&page(stream(FLATE, &squeezed(1500, 0)), A4, "", vec![]), 0), Answer::Died);
+    assert_eq!(ask(&page(stream(FLATE, &squeezed(1500, 0)), A4, "", vec![]), 0), Answer::TooLarge);
     let twice = miniz_oxide::deflate::compress_to_vec_zlib(&squeezed(1500, 0), 6);
     assert!(twice.len() < 100_000);
-    assert_eq!(ask(&page(stream("/Filter[/FlateDecode/FlateDecode]", &twice), A4, "", vec![]), 0), Answer::Died);
+    assert_eq!(ask(&page(stream("/Filter[/FlateDecode/FlateDecode]", &twice), A4, "", vec![]), 0), Answer::TooLarge);
 }
 
 fn picture(w: u32, h: u32, data: &[u8]) -> Vec<u8> {
@@ -193,17 +192,27 @@ fn picture(w: u32, h: u32, data: &[u8]) -> Vec<u8> {
 fn huge_pictures_stay_within_the_memory_cap() {
     let show = |times| stream("", format!("500 0 0 500 0 0 cm {}", "/I Do ".repeat(times)).as_bytes());
     let res = "/XObject<</I 5 0 R>>";
-    assert_eq!(ask(&page(show(1), A4, res, vec![picture(i32::MAX as u32, i32::MAX as u32, &squeezed(1, 0))]), 0), Answer::Died);
+    assert_eq!(ask(&page(show(1), A4, res, vec![picture(i32::MAX as u32, i32::MAX as u32, &squeezed(1, 0))]), 0), Answer::TooLarge);
     // each drawing unpacks 48 MB again; `ask` watches that they do not pile up (they did, to 15 GB, before `MallocLargeCache=0`)
     ask(&page(show(40), A4, res, vec![picture(4000, 4000, &squeezed(46, 0))]), 0);
 }
 
-/// Ten forms that each draw the next one ten times. Without the processor limit (Windows) the app's clock ends it instead.
+/// Ten forms that each draw the next one ten times.
 #[test]
-#[cfg(unix)]
 fn endless_drawing_is_ended_by_the_processor_limit() {
     let form = |i: usize| stream(&format!("/Type/XObject/Subtype/Form/BBox[0 0 500 500]/Resources<</XObject<</F {} 0 R>>>>", i + 1), "/F Do ".repeat(10).as_bytes());
     let mut forms: Vec<_> = (5..15).map(form).collect();
     forms.push(stream("/Type/XObject/Subtype/Form/BBox[0 0 500 500]", b"0 0 9 9 re f"));
     assert_eq!(ask(&page(stream("", b"/F Do"), A4, "/XObject<</F 5 0 R>>", forms), 0), Answer::Died);
+}
+
+/// A crash (here: signals from outside) is a plain exit, so that macOS writes no report of a process that holds someone's document.
+#[test]
+fn a_crash_is_a_quiet_exit() {
+    for signal in ["-SEGV", "-ABRT", "-BUS", "-ILL", "-TRAP"] {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_matterless-pdf")).args(["0", "9"]).stdin(Stdio::piped()).stdout(Stdio::null()).spawn().unwrap();
+        std::thread::sleep(Duration::from_millis(500)); // it waits for its file by then
+        assert!(Command::new("/bin/kill").args([signal, &child.id().to_string()]).status().unwrap().success());
+        assert_eq!(child.wait().unwrap().code(), Some(4), "{signal}");
+    }
 }

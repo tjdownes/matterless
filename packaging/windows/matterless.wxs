@@ -39,11 +39,6 @@
         <RemoveFolder Id="RemoveInstallFolder" On="uninstall" />
         <RemoveFolder Id="RemovePrograms" Directory="ProgramsDir" On="uninstall" />
       </Component>
-      <!-- The PDF page drawer (pdf-helper), a component of its own so that the first one's Guid stays unchanged -->
-      <Component Guid="3C7F6D6C-B1C9-4D17-99C2-0B2960DA8BDC">
-        <RegistryValue Root="HKCU" Key="Software\matterless" Name="pdf" Type="integer" Value="1" KeyPath="yes" />
-        <File Id="PdfHelper" Source="$(Root)\target\release\matterless-pdf.exe" />
-      </Component>
       <!-- mattermost:// links (spec 072, mtl-ff4v.13): per-user keys under HKCU\Software\Classes, so no admin is needed and it only affects this user. They
            take the scheme from the official Mattermost client for this user (docs/help.md says so). A second component with its own fixed Guid, so the
            first component's Guid stays unchanged. Windows removes the keys with the component at uninstall. -->

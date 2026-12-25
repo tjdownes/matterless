@@ -2,8 +2,8 @@
 // Copyright (C) 2026 TJ Downes
 
 //! PDF pages in the file viewer. A PDF is hostile input, so the app never parses one: when the user presses Preview the file is downloaded
-//! and each page that is looked at is drawn by its own `matterless-pdf` process (`pdf-helper/`), which has no files, network or environment
-//! of ours, a hard memory cap and a time limit, and answers with pixels. Whatever goes wrong there, the viewer keeps its plain panel (name,
+//! and each page that is looked at is drawn by its own `matterless-pdf` process (`pdf-helper/`) in the macOS sandbox, with a hard memory cap and
+//! a time limit, which answers with pixels. Other systems have no sandbox for it yet (mtl-zina), so no PDF is read there. Whatever goes wrong there, the viewer keeps its plain panel (name,
 //! size, Save, Open). Nothing is downloaded or drawn before the button is pressed.
 
 use super::*;
@@ -29,6 +29,9 @@ const LIMITS: Limits = Limits { time: Duration::from_secs(12), rss_kib: 1 << 20 
 /// Pixels of drawn pages kept, for paging back and forth.
 const CACHE_BYTES: usize = 64 << 20;
 
+/// Why there is no preview: see `video::beside` (a build from source may also lack the helper).
+const NO_HELPER: &str = if cfg!(target_os = "macos") { "The program that draws PDF pages is not installed next to the app. Use Open or Save." } else { "PDF pages are shown on macOS only for now: this system has no sandbox for the PDF reader yet. Use Open or Save." };
+
 fn helper() -> Option<&'static Path> {
     static HELPER: OnceLock<Option<PathBuf>> = OnceLock::new();
     HELPER.get_or_init(|| video::beside("matterless-pdf")).as_deref()
@@ -38,9 +41,9 @@ fn is_pdf(f: &FileInfo) -> bool {
     files::ext_of(&files::safe_name(&f.name)) == "pdf"
 }
 
-/// Can the viewer offer a preview of this file? By its name, like `preview::can_text`; what the file really is only the helper finds out.
+/// Does the PDF panel of the viewer open for this file? By its name, like `preview::can_text`; what it really is only the helper finds out.
 pub fn can_pdf(f: &FileInfo) -> bool {
-    is_pdf(f) && (1..=FILE_MAX as i64).contains(&f.size) && helper().is_some()
+    is_pdf(f) && (1..=FILE_MAX as i64).contains(&f.size)
 }
 
 pub struct Job {
@@ -48,6 +51,8 @@ pub struct Job {
     pub page: usize,
     /// See `files::State::life`.
     pub life: u64,
+    /// Set when the viewer that asked is gone.
+    pub closed: Arc<AtomicBool>,
 }
 
 pub struct Drawn {
@@ -56,48 +61,80 @@ pub struct Drawn {
     image: ColorImage,
 }
 
-/// Draw one page. Blocking: call from a worker thread.
-fn draw(file: Arc<Vec<u8>>, page: usize) -> Result<Drawn, String> {
-    let helper = helper().ok_or("the PDF helper is missing")?;
-    let mut cmd = if cfg!(target_os = "macos") { video::sandboxed(helper, "") } else { Process::new(helper) };
-    cmd.env_clear().args([page.to_string(), SIDE.to_string()]);
+/// The helper for one page, in the sandbox.
+fn command(helper: &Path, page: usize) -> Process {
+    let mut cmd = video::sandboxed(helper, "");
+    cmd.args([page.to_string(), SIDE.to_string()]);
     cmd.env("MallocLargeCache", "0"); // macOS keeps big freed blocks otherwise: gigabytes in a file with many pictures, whatever the cap says
-    if let Some(root) = std::env::var_os("SystemRoot") {
-        cmd.env("SystemRoot", root); // Windows system libraries are found through it
-    }
-    let (p, pages) = video::run_once(&mut cmd, file, &LIMITS, SIDE, "pages")
-        .map_err(|e| if e.starts_with("the helper stopped") { "it is damaged, or needs too much memory or time".into() } else { e })?;
+    cmd
+}
+
+/// Draw one page. Blocking: call from a worker thread.
+fn draw(file: Arc<Vec<u8>>, page: usize, cancelled: &dyn Fn() -> bool) -> Result<Drawn, String> {
+    let helper = helper().ok_or("the PDF helper is missing")?;
+    let (p, pages) = video::run_once(&mut command(helper, page), file, &LIMITS, SIDE, "pages", cancelled)
+        .map_err(|e| if e.starts_with("the helper stopped") { "it is damaged or takes too long to draw".into() } else { e })?;
     Ok(Drawn { pages: usize::try_from(pages).unwrap_or(0).max(page + 1), image: ColorImage::from_rgba_premultiplied([p.width, p.height], &p.data) })
 }
 
-/// The thread that downloads and draws, one page at a time, so there is never more than one PDF helper per session. It keeps the last file
-/// for the next page; `None` (the viewer closed) forgets it. Only the newest request matters.
-/// shortcut: a download that is running when the viewer closes is not cut off (120 s at most), like the video player's.
+/// The last file, for its next page.
+type Held = Option<(String, Arc<Vec<u8>>)>;
+
+/// Fetch the file, unless it is held, and draw the page. `None`: nobody wants it any more, and the file is forgotten.
+fn work<F, D>(job: &Job, held: &mut Held, stop: &AtomicBool, fetch: F, draw: D) -> Option<Result<Drawn, String>>
+where
+    F: FnOnce(&dyn Fn() -> bool) -> Result<Vec<u8>, String>,
+    D: FnOnce(Arc<Vec<u8>>, &dyn Fn() -> bool) -> Result<Drawn, String>,
+{
+    let cancelled = || stop.load(Ordering::Relaxed) || job.closed.load(Ordering::Relaxed);
+    let file = match held.take().filter(|(id, _)| *id == job.id) {
+        _ if cancelled() => return None,
+        Some((_, b)) => Ok(b),
+        None => fetch(&cancelled).map(Arc::new),
+    };
+    let result = file.and_then(|b| {
+        if cancelled() {
+            return Err("cancelled".into());
+        }
+        *held = Some((job.id.clone(), b.clone()));
+        draw(b, &cancelled)
+    });
+    if cancelled() {
+        *held = None;
+        return None;
+    }
+    Some(result)
+}
+
+/// The thread that downloads and draws, one page at a time, so there is never more than one PDF helper per session. A viewer that closes, a
+/// sign-out or a server switch ends the download or the helper that is running (`work`); `None` forgets the file held between two pages.
+/// shortcut: a download whose server sends nothing at all ends only at its 120 s limit, and the next PDF waits for that.
 pub(crate) fn spawn_thread(c: Client, out: Out, stop: Arc<AtomicBool>) -> std::sync::mpsc::Sender<Option<Job>> {
     let (tx, rx) = std::sync::mpsc::channel::<Option<Job>>();
     std::thread::spawn(move || {
-        let mut held: Option<(String, Arc<Vec<u8>>)> = None;
-        while let Ok(mut job) = rx.recv() {
-            while let Ok(newer) = rx.try_recv() {
-                job = newer;
-            }
-            if stop.load(Ordering::Relaxed) {
-                break;
-            }
-            held = held.filter(|(id, _)| job.as_ref().is_some_and(|j| j.id == *id));
-            let Some(Job { id, page, life }) = job else { continue };
-            let file = match &held {
-                Some((_, b)) => Ok(b.clone()),
-                None => c.file_bytes(&id, FILE_MAX).map(Arc::new).map_err(|e| format!("it could not be downloaded: {e}")),
+        let mut held = None;
+        while let Ok(job) = rx.recv() {
+            let Some(job) = job else {
+                held = None;
+                continue;
             };
-            let result = file.and_then(|b| {
-                held = Some((id.clone(), b.clone()));
-                draw(b, page)
-            });
-            out.send(Evt::PdfPage { id, life, page, result });
+            let fetch = |cancelled: &dyn Fn() -> bool| c.file_bytes_unless(&job.id, FILE_MAX, cancelled).map_err(|e| format!("it could not be downloaded: {e}"));
+            if let Some(result) = work(&job, &mut held, &stop, fetch, |b, cancelled| draw(b, job.page, cancelled)) {
+                out.send(Evt::PdfPage { id: job.id, life: job.life, page: job.page, result });
+            }
         }
     });
     tx
+}
+
+/// Tells the worker that the viewer is gone, however it went (closed, burned, signed out, server switched).
+#[derive(Default)]
+struct Closed(Arc<AtomicBool>);
+
+impl Drop for Closed {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
 }
 
 /// A PDF in the viewer.
@@ -114,6 +151,7 @@ pub struct View {
     /// The page that could not be drawn, and why.
     failed: Option<(usize, String)>,
     shown: VecDeque<(usize, TextureHandle)>,
+    closed: Closed,
 }
 
 impl View {
@@ -155,9 +193,10 @@ impl View {
     fn ui(&mut self, ui: &mut egui::Ui, height: f32) {
         let muted = |ui: &mut egui::Ui, t: &str| drop(ui.label(crate::kit::muted(t)));
         if !self.wanted {
-            // Windows has no such lock yet: do not claim it
-            let locked = if cfg!(unix) { " without access to your files or the network" } else { "" };
-            muted(ui, &format!("Preview downloads the file and draws its pages here. That happens in a separate program{locked}, and nothing in the PDF is run."));
+            if helper().is_none() {
+                return muted(ui, NO_HELPER);
+            }
+            muted(ui, "Preview downloads the file and draws its pages here. That happens in a separate program without access to the contents of your files or the network, and nothing in the PDF is run.");
             ui.add_space(8.0);
             self.wanted = crate::kit::primary(ui, "Preview", true);
             return;
@@ -201,8 +240,8 @@ impl App {
         let Some(v) = self.fl.pdf.as_mut() else { return };
         v.ui(ui, height);
         if let Some(page) = v.next_job() {
-            let id = v.id.clone();
-            self.cmd(Cmd::Pdf(Some(Job { id, page, life })));
+            let job = Job { id: v.id.clone(), page, life, closed: v.closed.0.clone() };
+            self.cmd(Cmd::Pdf(Some(job)));
         }
     }
 
@@ -231,7 +270,7 @@ impl App {
             text.len()
         );
         let mut v = View { wanted: true, waiting: Some(0), ..View::new("f-report") };
-        v.on_page(&self.ctx, 0, draw(Arc::new(file.into_bytes()), 0));
+        v.on_page(&self.ctx, 0, draw(Arc::new(file.into_bytes()), 0, &|| false));
         self.fl.pdf = Some(v);
     }
 }
@@ -314,6 +353,105 @@ mod tests {
     }
 
     #[test]
+    fn a_pdf_is_only_asked_for_after_the_click_and_the_worker_hears_that_the_viewer_closed() {
+        let mut app = App::new(egui::Context::default(), Default::default(), Some(demo::Run::for_scene("main")));
+        let (tx, sent) = std::sync::mpsc::channel();
+        app.tx = tx;
+        let frame = |app: &mut App| {
+            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 800.0))), ..Default::default() };
+            app.ctx.clone().run_ui(input, |ui| app.main_ui(ui)).textures_delta.clear();
+            sent.try_iter().filter_map(|c| if let Cmd::Pdf(j) = c { Some(j) } else { None }).collect::<Vec<_>>()
+        };
+        let open = |app: &mut App| app.viewer = Some(file("a", "x.pdf", 9));
+        frame(&mut app); // the demo's sign-in
+        open(&mut app);
+        for _ in 0..3 {
+            assert!(frame(&mut app).is_empty() && app.fl.pdf.is_some(), "nothing before the click");
+        }
+        let click = |app: &mut App| app.fl.pdf.as_mut().unwrap().wanted = true; // all the button does
+        click(&mut app);
+        let job = frame(&mut app).pop().unwrap().unwrap();
+        assert!((job.id.as_str(), job.page) == ("a", 0) && !job.closed.load(Ordering::Relaxed));
+        assert!(frame(&mut app).is_empty());
+        app.viewer = None;
+        assert!(matches!(frame(&mut app)[..], [None]) && job.closed.load(Ordering::Relaxed));
+        // burned while the window is hidden: gone before any other frame
+        open(&mut app);
+        frame(&mut app);
+        click(&mut app);
+        let job = frame(&mut app).pop().unwrap().unwrap();
+        let p: Post = serde_json::from_value(serde_json::json!({ "id": "p", "user_id": "u", "channel_id": "c", "message": "", "metadata": { "files": [{ "id": "a", "name": "x.pdf", "size": 9 }] } })).unwrap();
+        app.scrub_burn(&p);
+        assert!(app.fl.pdf.is_none() && job.closed.load(Ordering::Relaxed));
+        // a sign-out (`files::State::reset`) or a dropped app (server switch)
+        open(&mut app);
+        frame(&mut app);
+        click(&mut app);
+        let job = frame(&mut app).pop().unwrap().unwrap();
+        app.fl.reset();
+        assert!(job.closed.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn a_closed_viewer_or_a_sign_out_stops_the_work_wherever_it_is() {
+        let job = || Job { id: "a".into(), page: 0, life: 0, closed: Arc::default() };
+        let (stop, bytes) = (AtomicBool::new(false), || Ok(vec![1]));
+        let mut held = None;
+        // the whole way, then the second page without a download, then another file
+        assert!(matches!(work(&job(), &mut held, &stop, |_| bytes(), |_, _| drawn(1, 1)), Some(Ok(_))) && held.is_some());
+        assert!(matches!(work(&job(), &mut held, &stop, |_| panic!("it is held"), |_, _| drawn(1, 1)), Some(Ok(_))));
+        assert!(matches!(work(&Job { id: "b".into(), ..job() }, &mut held, &stop, |_| Err("no".into()), |_, _| panic!("nothing to draw")), Some(Err(_))) && held.is_none());
+        // closed during the download: no helper is started
+        let j = job();
+        let fetch = |cancelled: &dyn Fn() -> bool| {
+            assert!(!cancelled());
+            j.closed.store(true, Ordering::Relaxed);
+            assert!(cancelled());
+            bytes()
+        };
+        assert!(work(&j, &mut held, &stop, fetch, |_, _| panic!("a helper was started")).is_none() && held.is_none());
+        assert!(work(&j, &mut held, &stop, |_| panic!("a download was started"), |_, _| drawn(1, 1)).is_none());
+        // signed out while the helper draws
+        let draw = |_, cancelled: &dyn Fn() -> bool| {
+            stop.store(true, Ordering::Relaxed);
+            assert!(cancelled());
+            drawn(1, 1)
+        };
+        assert!(work(&job(), &mut held, &stop, |_| bytes(), draw).is_none() && held.is_none());
+    }
+
+    #[test]
+    fn a_download_past_the_limit_or_no_longer_wanted_fails() {
+        let reply = |n: usize| [format!("HTTP/1.1 200 OK\r\nContent-Length: {n}\r\nConnection: close\r\n\r\n").into_bytes(), vec![b'x'; n]].concat();
+        let get = |n: usize, cancelled: &dyn Fn() -> bool| Client::from_token(&crate::api::tests::serve(reply(n)), "t").unwrap().file_bytes_unless("abc", 1 << 20, cancelled).map_err(|e| e.to_string());
+        assert_eq!(get(1 << 20, &|| false).unwrap().len(), 1 << 20);
+        assert!(get((1 << 20) + 1, &|| false).is_err());
+        assert_eq!(get(1 << 20, &|| true).unwrap_err(), "cancelled");
+    }
+
+    /// What reaches the thread's own download: `FILE_MAX`, not the size the message claims.
+    #[test]
+    fn the_worker_stops_a_file_that_is_bigger_than_it_said() {
+        let n = FILE_MAX as usize + 1;
+        let reply = [format!("HTTP/1.1 200 OK\r\nContent-Length: {n}\r\nConnection: close\r\n\r\n").into_bytes(), vec![b'x'; n]].concat();
+        let (tx, rx) = std::sync::mpsc::sync_channel(9);
+        let jobs = spawn_thread(Client::from_token(&crate::api::tests::serve(reply), "t").unwrap(), Out(tx, egui::Context::default(), None), Arc::default());
+        jobs.send(Some(Job { id: "abc".into(), page: 0, life: 0, closed: Arc::default() })).unwrap();
+        let Ok(Evt::PdfPage { result: Err(e), .. }) = rx.recv_timeout(Duration::from_secs(60)) else { panic!("it was taken") };
+        assert!(e.contains("downloaded"), "{e}");
+    }
+
+    #[test]
+    fn the_helper_runs_only_in_the_macos_sandbox() {
+        assert!(cfg!(target_os = "macos") || helper().is_none());
+        let cmd = command(Path::new("/A.app/Contents/MacOS/matterless-pdf"), 6);
+        let args: Vec<_> = cmd.get_args().map(|a| a.to_string_lossy()).collect();
+        assert_eq!((cmd.get_program().to_str(), args[0].as_ref(), &args[2..]), (Some("/usr/bin/sandbox-exec"), "-p", &["/A.app/Contents/MacOS/matterless-pdf".into(), "6".into(), "2048".into()][..]));
+        assert!(args[1].starts_with("(version 1)(deny default)") && !args[1].contains("homebrew") && !args[1].contains("Frameworks"));
+        assert_eq!(cmd.get_envs().map(|(k, _)| k.to_str().unwrap()).collect::<Vec<_>>(), ["MallocLargeCache"]);
+    }
+
+    #[test]
     fn every_state_draws() {
         let ctx = egui::Context::default();
         let mut v = View::new("a");
@@ -352,7 +490,7 @@ mod tests {
         app.viewer = Some(file("a", "x.pdf", 1));
         app.fl.pdf = Some(View { wanted: true, waiting: Some(0), ..View::new("a") });
         let (ctx, start) = (app.ctx.clone(), std::time::Instant::now());
-        let work = std::thread::spawn(move || draw(Arc::new(text.into_bytes()), 0));
+        let work = std::thread::spawn(move || draw(Arc::new(text.into_bytes()), 0, &|| false));
         let mut frames = vec![];
         while !work.is_finished() {
             let t = std::time::Instant::now();
@@ -364,7 +502,7 @@ mod tests {
         let why = work.join().unwrap().err().unwrap();
         frames.sort();
         println!("ended after {:?} ({why}); {} frames, median {:?}, 99% {:?}, worst {:?}", start.elapsed(), frames.len(), frames[frames.len() / 2], frames[frames.len() * 99 / 100], frames[frames.len() - 1]);
-        assert!(start.elapsed() < LIMITS.time + Duration::from_secs(2) && why.contains("too much"));
+        assert!(start.elapsed() < LIMITS.time + Duration::from_secs(2) && why.contains("too long"));
     }
 
     /// Needs `cargo build -p pdf-helper` first; run with --ignored. The hostile files are tested in `pdf-helper/tests`.
@@ -378,12 +516,12 @@ mod tests {
         // PDF_TEST_FILE: also time every page of a real file, as the app would draw it
         if let Ok(f) = std::env::var("PDF_TEST_FILE") {
             let file = Arc::new(std::fs::read(f).unwrap());
-            for page in 0..draw(file.clone(), 0).unwrap().pages {
+            for page in 0..draw(file.clone(), 0, &|| false).unwrap().pages {
                 let t = std::time::Instant::now();
-                draw(file.clone(), page).unwrap();
+                draw(file.clone(), page, &|| false).unwrap();
                 println!("page {}: {:?}", page + 1, t.elapsed());
             }
         }
-        assert!(draw(Arc::new(b"nonsense".to_vec()), 0).is_err_and(|e| e.contains("not a PDF")));
+        assert!(draw(Arc::new(b"nonsense".to_vec()), 0, &|| false).is_err_and(|e| e.contains("not a PDF")));
     }
 }

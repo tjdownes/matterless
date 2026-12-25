@@ -261,7 +261,7 @@ Web list from the product docs, not tested. matterless's list is in `docs/help.m
 |---|---|---|---|---|---|
 | Picture viewer (larger view, Save) | have | | | | spec 010, 054; close button `mtl-i6wm.2` |
 | Next and previous picture in a post | have | `GET /files/{f}/preview` | | | help.md "Attachments and pictures"; `src/preview.rs` |
-| PDF, text, code and audio preview inside the app | partial | `GET /files/{f}` | | P3 | text and code (`src/preview.rs`); PDF pages (`src/pdf.rs`, `pdf-helper/`; no text selection, search or zoom); audio in the player, macOS only (other systems `mtl-ff4v.1`); `mtl-d0td` |
+| PDF, text, code and audio preview inside the app | partial | `GET /files/{f}` | | P3 | text and code (`src/preview.rs`); PDF pages (`src/pdf.rs`, `pdf-helper/`; no text selection, search or zoom), macOS only (other systems `mtl-zina`); audio in the player, macOS only (other systems `mtl-ff4v.1`); `mtl-d0td` |
 | Copy public link | have | `GET /files/{f}/link` | | | help.md "Saving and opening files"; server setting `EnablePublicLink` |
 | Native save-as dialog | have | | | P3 | `mtl-5tq` |
 | Files of a channel, search | have | `POST /teams/{t}/files/search` | | | spec 054 |

@@ -3,11 +3,9 @@
 
 //! matterless-pdf: draws one page of an untrusted PDF. `matterless-pdf <page from 0> <largest side in pixels>`, one process per page.
 //! Input: stdin (`u64` little-endian length, then the file). Output: stdout, the messages of `video_proto.rs`: the page count, the page as
-//! RGBA, the end. The file is hostile: before a byte of it is parsed the process gives up opening files, sockets and processes (Unix), and
-//! it can never hold more than `MAX_MEMORY`. A file that breaks a limit ends the process; the app shows its plain panel then.
+//! RGBA, the end. The file is hostile: the app starts this under `sandbox-exec`, and before a byte is parsed the process also gives up opening
+//! files, sockets and processes and checks that this holds. It never holds more than `MAX_MEMORY`. macOS only, like the app's use of it.
 //! The renderer runs no scripts or actions and follows no links; nothing here does either.
-
-#![cfg_attr(windows, windows_subsystem = "windows")] // no console window flashes up; the pipes work all the same
 
 #[allow(dead_code)] // the app uses the reading half
 #[path = "../../src/video_proto.rs"]
@@ -17,49 +15,44 @@ use hayro::hayro_interpret::InterpreterSettings;
 use hayro::hayro_syntax::{DecryptionError, LoadPdfError, Pdf};
 use hayro::vello_cpu::color::palette::css::WHITE;
 use hayro::{PixmapSettings, RenderCache, RenderSettings, render};
-use proto::{MAX_MEDIA, MAX_SIDE, R_DONE, R_ERROR, R_FRAME, R_META, write_msg};
+use proto::{EXIT_TOO_LARGE, MAX_MEDIA, MAX_SIDE, R_DONE, R_ERROR, R_FRAME, R_META, write_msg};
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::io::{self, Read};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-/// The most memory all allocations together may hold. Counted here because no system limit does it everywhere: macOS refuses a small
-/// `RLIMIT_AS`, and Windows has none without a job object.
+/// The most memory all allocations together may hold. Counted here because macOS refuses a small `RLIMIT_AS`.
 const MAX_MEMORY: usize = 768 << 20;
-/// Processor time for one page (Unix); the app also kills the helper by the clock.
-#[cfg(unix)]
-const CPU_SECONDS: u64 = 10;
-/// Nested forms and groups recurse: more than the 8 MB (Windows: 1 MB) a main thread has.
+/// Nested forms and groups recurse: more than the 8 MB a main thread has.
 const STACK: usize = 64 << 20;
 
 struct Capped;
 static USED: AtomicUsize = AtomicUsize::new(0);
 
-/// Count `n` more bytes, unless that is too many.
-fn take(n: usize) -> bool {
-    let ok = USED.fetch_add(n, Ordering::Relaxed).saturating_add(n) <= MAX_MEMORY;
-    if !ok {
-        USED.fetch_sub(n, Ordering::Relaxed);
+/// Count `n` more bytes. Too many end the process here and now: a null answer would abort it, and macOS writes a crash report for that.
+fn take(n: usize) {
+    if USED.fetch_add(n, Ordering::Relaxed).saturating_add(n) > MAX_MEMORY {
+        // SAFETY: ends the process without running anything else
+        unsafe { libc::_exit(EXIT_TOO_LARGE) }
     }
-    ok
 }
 
-// SAFETY: every call goes to the system allocator unchanged; a null answer is how an allocator says "no" (Rust then ends the process).
+// SAFETY: every call goes to the system allocator unchanged.
 unsafe impl GlobalAlloc for Capped {
     unsafe fn alloc(&self, l: Layout) -> *mut u8 {
-        if take(l.size()) { unsafe { System.alloc(l) } } else { std::ptr::null_mut() }
+        take(l.size());
+        unsafe { System.alloc(l) }
     }
     unsafe fn alloc_zeroed(&self, l: Layout) -> *mut u8 {
-        if take(l.size()) { unsafe { System.alloc_zeroed(l) } } else { std::ptr::null_mut() }
+        take(l.size());
+        unsafe { System.alloc_zeroed(l) }
     }
     unsafe fn dealloc(&self, p: *mut u8, l: Layout) {
         unsafe { System.dealloc(p, l) };
         USED.fetch_sub(l.size(), Ordering::Relaxed);
     }
     unsafe fn realloc(&self, p: *mut u8, l: Layout, new: usize) -> *mut u8 {
-        if !take(new) {
-            return std::ptr::null_mut();
-        }
+        take(new);
         let q = unsafe { System.realloc(p, l, new) };
         USED.fetch_sub(if q.is_null() { new } else { l.size() }, Ordering::Relaxed);
         q
@@ -69,32 +62,50 @@ unsafe impl GlobalAlloc for Capped {
 #[global_allocator]
 static ALLOCATOR: Capped = Capped;
 
-/// From here on: no new file, socket or process, no file growth, no core dump, and little processor time. Stdin and stdout stay open.
-/// The limits are hard, so nothing in this process can raise them again.
-#[cfg(unix)]
+/// A crash ends the process quietly: a system crash report could carry pieces of the document.
+fn no_crash_reports() {
+    extern "C" fn end(_: libc::c_int) {
+        // SAFETY: async-signal-safe, ends the process
+        unsafe { libc::_exit(4) }
+    }
+    for s in [libc::SIGSEGV, libc::SIGBUS, libc::SIGILL, libc::SIGTRAP, libc::SIGFPE, libc::SIGABRT, libc::SIGSYS] {
+        // SAFETY: a zeroed `sigaction` is valid; the handler runs on the spare stack Rust gives every thread, so a full stack is covered
+        unsafe {
+            let mut a: libc::sigaction = std::mem::zeroed();
+            a.sa_sigaction = end as *const () as usize;
+            a.sa_flags = libc::SA_ONSTACK;
+            libc::sigaction(s, &a, std::ptr::null_mut());
+        }
+    }
+}
+
+/// From here on: no new file, socket or process, no file growth, no core dump, and ten seconds of processor time. Stdin and stdout stay
+/// open. The limits are hard, so nothing in this process can raise them again. Tried out before it is trusted: if one does not hold, no
+/// file is read.
+#[cfg(target_os = "macos")]
 fn lock_down() -> Result<(), String> {
-    let limits = [
-        (libc::RLIMIT_CPU, CPU_SECONDS),
-        (libc::RLIMIT_FSIZE, 0),
-        (libc::RLIMIT_CORE, 0),
-        (libc::RLIMIT_NPROC, 0),
-        (libc::RLIMIT_NOFILE, 0),
-        #[cfg(target_os = "linux")]
-        (libc::RLIMIT_AS, 2 << 30), // a second line behind MAX_MEMORY; address space also counts stacks and the allocator's reserves
-    ];
-    for (what, max) in limits {
+    for (what, max) in [(libc::RLIMIT_CPU, 10), (libc::RLIMIT_FSIZE, 0), (libc::RLIMIT_CORE, 0), (libc::RLIMIT_NPROC, 0), (libc::RLIMIT_NOFILE, 0)] {
         let l = libc::rlimit { rlim_cur: max, rlim_max: max };
         // SAFETY: a plain system call reading one struct
         if unsafe { libc::setrlimit(what, &l) } != 0 {
             return Err(format!("cannot lock down: {}", io::Error::last_os_error()));
         }
     }
+    let file = std::fs::File::open("/usr/lib/dyld").is_ok(); // (the sandbox lets this one be read)
+    // SAFETY: plain system calls; a child, if there is one after all, ends at once
+    let (socket, child) = unsafe { (libc::socket(libc::AF_INET, libc::SOCK_STREAM, 0), libc::fork()) };
+    if child == 0 {
+        unsafe { libc::_exit(0) }
+    }
+    if file || socket >= 0 || child > 0 {
+        return Err("the lock-down does not hold".into());
+    }
     Ok(())
 }
 
-#[cfg(not(unix))]
+#[cfg(not(target_os = "macos"))]
 fn lock_down() -> Result<(), String> {
-    Ok(()) // shortcut: Windows has only the memory cap, the app's time limit and safe Rust; a job object or AppContainer is mtl-ff4v.1
+    Err("there is no sandbox for it on this system".into()) // mtl-zina
 }
 
 fn read_file() -> Result<Vec<u8>, String> {
@@ -141,6 +152,8 @@ fn draw(page: usize, side: u32) -> Result<(), String> {
 }
 
 fn main() {
+    no_crash_reports();
+    std::panic::set_hook(Box::new(|_| {})); // a panic message can quote the document
     let mut args = std::env::args().skip(1).map(|a| a.parse::<u32>());
     let (Some(Ok(page)), Some(Ok(side))) = (args.next(), args.next()) else { std::process::exit(2) };
     // if the app dies nobody kills us: stop ourselves after a while

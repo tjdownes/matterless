@@ -13,8 +13,7 @@ set -euo pipefail
 cd -P "$(dirname "$0")/../.."
 bin=target/release/matterless
 helper=target/release/matterless-signin # the single sign-on window (signin-helper): its WebKitGTK ends up in Depends
-pdf=target/release/matterless-pdf # draws PDF pages (pdf-helper)
-[ -x "$bin" ] && [ -x "$helper" ] && [ -x "$pdf" ] || { echo "build first: cargo build --release -p matterless -p signin-helper -p pdf-helper --locked"; exit 1; }
+[ -x "$bin" ] && [ -x "$helper" ] || { echo "build first: cargo build --release -p matterless -p signin-helper --locked"; exit 1; }
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 out=target/linux
 root=$out/deb-root
@@ -24,8 +23,6 @@ install -m 0755 "$bin" "$root/usr/bin/matterless"
 strip --strip-unneeded "$root/usr/bin/matterless"
 install -m 0755 "$helper" "$root/usr/bin/matterless-signin"
 strip --strip-unneeded "$root/usr/bin/matterless-signin"
-install -m 0755 "$pdf" "$root/usr/bin/matterless-pdf"
-strip --strip-unneeded "$root/usr/bin/matterless-pdf"
 install -m 0644 packaging/linux/matterless.desktop "$root/usr/share/applications/matterless.desktop"
 for s in 16 32 64 128 256 512; do
   install -D -m 0644 "assets/logo/app-icon-$s.png" "$root/usr/share/icons/hicolor/${s}x${s}/apps/matterless.png"
@@ -49,7 +46,7 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 mkdir "$tmp/debian"
 printf 'Source: matterless\n\nPackage: matterless\nArchitecture: amd64\n' > "$tmp/debian/control"
-linked=$(cd "$tmp" && dpkg-shlibdeps -O -e"$OLDPWD/$root/usr/bin/matterless" -e"$OLDPWD/$root/usr/bin/matterless-signin" -e"$OLDPWD/$root/usr/bin/matterless-pdf" | sed -n 's/^shlibs:Depends=//p')
+linked=$(cd "$tmp" && dpkg-shlibdeps -O -e"$OLDPWD/$root/usr/bin/matterless" -e"$OLDPWD/$root/usr/bin/matterless-signin" | sed -n 's/^shlibs:Depends=//p')
 [ -n "$linked" ] || { echo "dpkg-shlibdeps found nothing"; exit 1; }
 # Opened with dlopen at run time: Wayland and X11 windowing (winit), OpenGL/EGL (glutin), the keyboard map, and the file dialogs go through xdg-desktop-portal over D-Bus (rfd, no GTK; see Recommends)
 dlopened="libwayland-client0, libwayland-cursor0, libwayland-egl1, libxkbcommon0, libxkbcommon-x11-0, libx11-6, libxcursor1, libxi6, libxrandr2, libgl1, libegl1"

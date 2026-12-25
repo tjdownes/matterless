@@ -582,12 +582,12 @@ The logo files are GPL-3.0-or-later like the program (see `assets/logo/README.md
 
 ## Rust crates in the binaries (535)
 
-Everything reachable through normal dependencies of the programs each installer ships: macOS (Apple silicon: `matterless`, `video-helper`, `matterless-pdf`), Linux (x86_64: `matterless`, `matterless-signin`, `matterless-pdf`) and Windows (x86_64: `matterless`, `matterless-pdf`). The last column says which; this one file is in every installer. WebKitGTK and GTK themselves are the system's libraries and are not bundled. Build-only and test-only crates are listed in the next section.
+Everything reachable through normal dependencies of the programs each installer ships: macOS (Apple silicon: `matterless`, `video-helper`, `matterless-pdf`), Linux (x86_64: `matterless`, `matterless-signin`) and Windows (x86_64: `matterless`). The last column says which; this one file is in every installer. WebKitGTK and GTK themselves are the system's libraries and are not bundled. Build-only and test-only crates are listed in the next section.
 
 | Crate | Version | Licence (as declared) | In |
 |---|---|---|---|
 | ab_glyph | 0.2.33 | Apache-2.0 | Linux |
-| ab_glyph_rasterizer | 0.1.10 | Apache-2.0 | macOS, Linux, Windows |
+| ab_glyph_rasterizer | 0.1.10 | Apache-2.0 | macOS, Linux |
 | accesskit | 0.25.2 | MIT OR Apache-2.0 | macOS, Linux, Windows |
 | accesskit_atspi_common | 0.21.2 | MIT OR Apache-2.0 | Linux |
 | accesskit_consumer | 0.39.3 | MIT OR Apache-2.0 | macOS, Linux, Windows |
@@ -599,8 +599,8 @@ Everything reachable through normal dependencies of the programs each installer 
 | aes | 0.9.4 | MIT OR Apache-2.0 | Linux |
 | ahash | 0.8.17 | MIT OR Apache-2.0 | macOS, Linux, Windows |
 | aho-corasick | 1.1.5 | Unlicense OR MIT | Windows |
-| alloc-no-stdlib | 2.0.4 | BSD-3-Clause | macOS, Linux, Windows |
-| alloc-stdlib | 0.2.4 | BSD-3-Clause | macOS, Linux, Windows |
+| alloc-no-stdlib | 2.0.4 | BSD-3-Clause | macOS |
+| alloc-stdlib | 0.2.4 | BSD-3-Clause | macOS |
 | allocator-api2 | 0.2.22 | MIT OR Apache-2.0 | macOS, Linux, Windows |
 | alsa | 0.11.0 | Apache-2.0/MIT | Linux |
 | alsa-sys | 0.4.0 | MIT | Linux |
@@ -639,8 +639,8 @@ Everything reachable through normal dependencies of the programs each installer 
 | block2 | 0.5.1 | MIT | macOS |
 | block2 | 0.6.2 | MIT | macOS |
 | blocking | 1.7.0 | Apache-2.0 OR MIT | Linux |
-| brotli | 8.0.4 | BSD-3-Clause AND MIT | macOS, Linux, Windows |
-| brotli-decompressor | 5.0.3 | BSD-3-Clause/MIT | macOS, Linux, Windows |
+| brotli | 8.0.4 | BSD-3-Clause AND MIT | macOS |
+| brotli-decompressor | 5.0.3 | BSD-3-Clause/MIT | macOS |
 | bytemuck | 1.25.2 | Zlib OR Apache-2.0 OR MIT | macOS, Linux, Windows |
 | bytemuck_derive | 1.12.1 | Zlib OR Apache-2.0 OR MIT | macOS, Linux, Windows |
 | byteorder | 1.5.1 | Unlicense OR MIT | Windows |
@@ -785,15 +785,15 @@ Everything reachable through normal dependencies of the programs each installer 
 | hashbrown | 0.15.5 | MIT OR Apache-2.0 | Linux |
 | hashbrown | 0.16.1 | MIT OR Apache-2.0 | macOS, Linux, Windows |
 | hashbrown | 0.17.2 | MIT OR Apache-2.0 | macOS, Linux, Windows |
-| hayro | 0.10.0 | Apache-2.0 OR MIT | macOS, Linux, Windows |
-| hayro-ccitt | 0.6.0 | Apache-2.0 OR MIT | macOS, Linux, Windows |
-| hayro-cmap | 0.1.2 | Apache-2.0 OR MIT | macOS, Linux, Windows |
-| hayro-font | 0.6.0 | Apache-2.0 OR MIT | macOS, Linux, Windows |
-| hayro-interpret | 0.10.0 | Apache-2.0 OR MIT | macOS, Linux, Windows |
-| hayro-jbig2 | 0.5.0 | Apache-2.0 OR MIT | macOS, Linux, Windows |
-| hayro-jpeg2000 | 0.6.0 | Apache-2.0 OR MIT | macOS, Linux, Windows |
-| hayro-postscript | 0.2.0 | Apache-2.0 OR MIT | macOS, Linux, Windows |
-| hayro-syntax | 0.10.0 | Apache-2.0 OR MIT | macOS, Linux, Windows |
+| hayro | 0.10.0 | Apache-2.0 OR MIT | macOS |
+| hayro-ccitt | 0.6.0 | Apache-2.0 OR MIT | macOS |
+| hayro-cmap | 0.1.2 | Apache-2.0 OR MIT | macOS |
+| hayro-font | 0.6.0 | Apache-2.0 OR MIT | macOS |
+| hayro-interpret | 0.10.0 | Apache-2.0 OR MIT | macOS |
+| hayro-jbig2 | 0.5.0 | Apache-2.0 OR MIT | macOS |
+| hayro-jpeg2000 | 0.6.0 | Apache-2.0 OR MIT | macOS |
+| hayro-postscript | 0.2.0 | Apache-2.0 OR MIT | macOS |
+| hayro-syntax | 0.10.0 | Apache-2.0 OR MIT | macOS |
 | heck | 0.5.0 | MIT OR Apache-2.0 | Linux |
 | hex | 0.4.3 | MIT OR Apache-2.0 | Linux |
 | hkdf | 0.13.0 | MIT OR Apache-2.0 | Linux |
@@ -908,7 +908,7 @@ Everything reachable through normal dependencies of the programs each installer 
 | phf_shared | 0.12.1 | MIT | macOS, Linux, Windows |
 | phf_shared | 0.13.1 | MIT | macOS, Linux, Windows |
 | phf_shared | 0.14.0 | MIT | Linux |
-| pic-scale | 0.7.18 | BSD-3-Clause OR Apache-2.0 | macOS, Linux, Windows |
+| pic-scale | 0.7.18 | BSD-3-Clause OR Apache-2.0 | macOS |
 | pin-project-lite | 0.2.19 | Apache-2.0 OR MIT | macOS, Linux, Windows |
 | piper | 0.2.5 | MIT OR Apache-2.0 | Linux |
 | png | 0.18.1 | MIT OR Apache-2.0 | macOS, Linux, Windows |
@@ -933,7 +933,7 @@ Everything reachable through normal dependencies of the programs each installer 
 | raw-window-handle | 0.6.2 | MIT OR Apache-2.0 OR Zlib | macOS, Linux, Windows |
 | raw-window-metal | 1.1.0 | MIT OR Apache-2.0 | macOS |
 | read-fonts | 0.46.0 | MIT OR Apache-2.0 | macOS, Linux, Windows |
-| read-fonts | 0.47.0 | MIT OR Apache-2.0 | macOS, Linux, Windows |
+| read-fonts | 0.47.0 | MIT OR Apache-2.0 | macOS |
 | regex | 1.13.2 | MIT OR Apache-2.0 | Windows |
 | regex-automata | 0.4.19 | MIT OR Apache-2.0 | Windows |
 | regex-syntax | 0.8.12 | MIT OR Apache-2.0 | Windows |
@@ -971,7 +971,7 @@ Everything reachable through normal dependencies of the programs each installer 
 | simd-adler32 | 0.3.10 | MIT | macOS, Linux, Windows |
 | siphasher | 1.0.5 | MIT OR Apache-2.0 | macOS, Linux, Windows |
 | skrifa | 0.49.0 | MIT OR Apache-2.0 | macOS, Linux, Windows |
-| skrifa | 0.50.0 | MIT OR Apache-2.0 | macOS, Linux, Windows |
+| skrifa | 0.50.0 | MIT OR Apache-2.0 | macOS |
 | slab | 0.4.12 | MIT | Linux |
 | smallvec | 1.16.7 | MIT OR Apache-2.0 | macOS, Linux, Windows |
 | smithay-client-toolkit | 0.19.2 | MIT | Linux |

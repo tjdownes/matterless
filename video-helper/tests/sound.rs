@@ -78,3 +78,37 @@ fn what_is_not_a_supported_sound_is_refused() {
         assert_eq!(play(&bad, &[]).last().map(|(t, _)| *t), Some(R_ERROR));
     }
 }
+
+/// A second of silent MP3 frames behind a tag with a cover picture.
+fn mp3_with_cover() -> Vec<u8> {
+    let picture = [&b"\0image/jpeg\0\x03\0"[..], &[0xff, 0xd8, 0xff, 0xe0, 0, 4, 0, 0, 0xff, 0xd9], &[0; 90]].concat();
+    let size = |n: usize| [(n >> 21) as u8 & 127, (n >> 14) as u8 & 127, (n >> 7) as u8 & 127, n as u8 & 127];
+    let mut v = [&b"ID3\x04\0\0"[..], &size(picture.len() + 10), b"APIC", &size(picture.len()), &[0, 0], &picture].concat();
+    for _ in 0..39 {
+        v.extend([0xff, 0xfb, 0x90, 0x00]); // 128 kbit/s at 44.1 kHz: 417 bytes a frame
+        v.extend([0; 413]);
+    }
+    v
+}
+
+#[test]
+fn a_cover_picture_is_ignored() {
+    let got = play(&mp3_with_cover(), &[]);
+    let meta = String::from_utf8_lossy(&got[0].1).into_owned();
+    assert!(got[0].0 == R_META && meta.contains("width=0\nheight=0\n") && meta.contains("has_audio=1"), "{meta}");
+    assert!(got.iter().all(|(t, _)| *t != R_FRAME) && got.last().unwrap().0 == R_EOF && frames(&got) > 40_000);
+}
+
+/// Posters are made without a click, so a sound file that calls itself a video must not reach the parsers for sound files.
+#[test]
+fn a_poster_opens_only_video_formats() {
+    for file in [wav(1), mp3_with_cover(), b"fLaC\0\0\0\x22".iter().copied().chain([0; 200]).collect(), b"OggS\0\x02".iter().copied().chain([0; 200]).collect()] {
+        let mut child = Process::new(env!("CARGO_BIN_EXE_video-helper")).args(["poster", "64"]).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        let (mut to, mut from) = (child.stdin.take().unwrap(), child.stdout.take().unwrap());
+        to.write_all(&(file.len() as u64).to_le_bytes()).and_then(|()| to.write_all(&file)).unwrap();
+        let (ty, why) = read_msg(&mut from).unwrap();
+        child.wait().unwrap();
+        // refused when it is opened, not later for want of a picture
+        assert!(ty == R_ERROR && why.starts_with(b"not a supported file"), "{}", String::from_utf8_lossy(&why));
+    }
+}

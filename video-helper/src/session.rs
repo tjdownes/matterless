@@ -4,7 +4,7 @@
 //! The playback decoder: video frames (scaled, rotated, color-converted to RGBA) and audio (resampled to stereo f32 at the device rate),
 //! one item at a time in file order. Everything here works on hostile input: packets without output are counted, sizes are checked.
 
-use crate::{CODECS, MAX_DIM, MAX_PACKETS, MAX_PIXELS, picture_stream};
+use crate::{FOR_PLAY, MAX_DIM, MAX_PACKETS, MAX_PIXELS, picture_stream};
 use ff::format::context::Input;
 use ff::format::{Pixel, Sample, sample::Type as SType};
 use ff::software::{resampling, scaling};
@@ -129,7 +129,7 @@ fn open_dec(ic: &Input, idx: usize) -> Result<ff::codec::decoder::Opened, String
     let ctx = ff::codec::Context::from_parameters(st.parameters()).map_err(|e| e.to_string())?;
     let mut o = Dictionary::new();
     o.set("max_pixels", &MAX_PIXELS.to_string());
-    o.set("codec_whitelist", CODECS);
+    o.set("codec_whitelist", FOR_PLAY.codecs);
     ctx.decoder().open_as_with(codec, o).map_err(|e| format!("decoder: {e}"))
 }
 

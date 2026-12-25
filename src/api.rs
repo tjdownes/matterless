@@ -1425,9 +1425,24 @@ impl Client {
 
     /// The whole file, at most `max` bytes (a longer one is an error, never a truncated success).
     pub fn file_bytes(&self, file: &str, max: u64) -> R<Vec<u8>> {
+        self.file_bytes_unless(file, max, &|| false)
+    }
+
+    /// `file_bytes`, given up between two reads once `cancelled` says so.
+    pub fn file_bytes_unless(&self, file: &str, max: u64, cancelled: &dyn Fn() -> bool) -> R<Vec<u8>> {
         // a big file on a slow link needs more than the usual 30 s
         let mut r = self.fetch(format!("{}/api/v4/files/{}", self.base, safe_id(file)?), 120)?;
-        Ok(r.body_mut().with_config().limit(max).read_to_vec()?)
+        let mut body = r.body_mut().with_config().limit(max).reader();
+        let (mut all, mut buf) = (Vec::new(), vec![0; 64 << 10]);
+        loop {
+            if cancelled() {
+                return Err("cancelled".into());
+            }
+            match std::io::Read::read(&mut body, &mut buf)? {
+                0 => return Ok(all),
+                n => all.extend_from_slice(&buf[..n]),
+            }
+        }
     }
 
     /// A link to the file that works without signing in (the server must allow public links).
@@ -2142,7 +2157,7 @@ fn listing(v: Value) -> R<Value> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     #[test]
     fn an_unreadable_scheduled_list_is_an_error() {
         use super::{listing, Value};
@@ -2701,7 +2716,7 @@ mod tests {
     }
 
     /// A one-shot local server: reads the request, writes `reply`, closes.
-    fn serve(reply: Vec<u8>) -> String {
+    pub(crate) fn serve(reply: Vec<u8>) -> String {
         use std::io::{Read, Write};
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}", l.local_addr().unwrap());

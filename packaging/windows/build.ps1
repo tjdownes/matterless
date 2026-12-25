@@ -3,12 +3,11 @@
 #
 # Package the release build for Windows (spec 072 phase 1b): dist/matterless-<version>-windows-x86_64.msi, the portable .zip and SHA256SUMS-windows,
 # plus dist/test/ with a copy of the msi one patch version higher (only used by test-install.ps1 to prove the major upgrade; never published).
-# Run from the repository root after `cargo build --release -p matterless -p pdf-helper --locked`, with the WiX CLI (`wix`) on the PATH.
+# Run from the repository root after `cargo build --release -p matterless --locked`, with the WiX CLI (`wix`) on the PATH.
 $ErrorActionPreference = 'Stop'
 $root = (Get-Location).Path
 $exe = Join-Path $root 'target\release\matterless.exe'
-$pdf = Join-Path $root 'target\release\matterless-pdf.exe' # draws PDF pages (pdf-helper)
-foreach ($f in $exe, $pdf) { if (-not (Test-Path $f)) { throw "no ${f}: build the release first" } }
+if (-not (Test-Path $exe)) { throw "no ${exe}: build the release first" }
 
 # Cargo.toml's [package] version (the first `version =` after the [package] line). An MSI version is numeric major.minor.patch (major and
 # minor below 256, patch below 65535 so the test msi can add one), so a pre-release suffix is dropped.
@@ -28,7 +27,7 @@ foreach ($v in @(@{ Version = $msiVersion; Out = "dist\$name.msi" }, @{ Version 
 }
 
 # The portable build: the exe and the licence notices, no installer, nothing written outside its own folder
-Copy-Item $exe, $pdf, LICENSE, THIRD-PARTY-NOTICES.md "dist\$name"
+Copy-Item $exe, LICENSE, THIRD-PARTY-NOTICES.md "dist\$name"
 Compress-Archive -Path "dist\$name" -DestinationPath "dist\$name.zip"
 Remove-Item "dist\$name" -Recurse
 

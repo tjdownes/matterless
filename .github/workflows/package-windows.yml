@@ -8,7 +8,6 @@ on:
   pull_request:
     paths:
       - packaging/windows/**
-      - pdf-helper/**
       - .github/workflows/package-windows.yml
       - Cargo.toml
       - Cargo.lock
@@ -49,7 +48,7 @@ jobs:
           [ "$TAG" = "v$version" ] || { echo "tag $TAG does not match Cargo.toml version $version"; exit 1; }
           git merge-base --is-ancestor "$GITHUB_SHA" origin/main || { echo "tag $TAG is not on main"; exit 1; }
       - name: Release build (no video helper, video is off on Windows)
-        run: cargo build --release -p matterless -p pdf-helper --locked
+        run: cargo build --release -p matterless --locked
       - name: Save the cache right after the build, even when a later step fails (a failed packaging step must not throw the 6-minute build away)
         if: always()
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
@@ -65,7 +64,7 @@ jobs:
           Add-Content $env:GITHUB_PATH "$env:USERPROFILE\.dotnet\tools" # for the later steps
           & "$env:USERPROFILE\.dotnet\tools\wix.exe" --version
       # SIGN_WINDOWS (repository variable) is the switch for signing. Signing is not written yet, so setting it fails the build instead of
-      # shipping an unsigned file the owner believes is signed. When it is written, sign target\release\matterless.exe and matterless-pdf.exe HERE (before the msi
+      # shipping an unsigned file the owner believes is signed. When it is written, sign target\release\matterless.exe HERE (before the msi
       # is built) and the .msi after build.ps1, then rewrite dist\SHA256SUMS-windows. Example only, not wired up:
       #   signtool sign /fd SHA256 /tr <timestamp-url> /td SHA256 <certificate options> target\release\matterless.exe
       - name: Refuse to ship unsigned when signing is switched on

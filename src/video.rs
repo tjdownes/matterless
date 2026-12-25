@@ -30,26 +30,24 @@ pub struct Poster {
     pub duration_ms: i64,
 }
 
-/// A helper program next to the app binary.
+/// A helper program next to the app binary. Helpers read hostile files, and only macOS has a sandbox for them (`sandbox-exec`): elsewhere
+/// there is none (None), so video, sound and PDF pages are off. They never run unsandboxed. Windows and Linux: mtl-ff4v.1, mtl-zina.
 pub(crate) fn beside(name: &str) -> Option<PathBuf> {
+    if !cfg!(target_os = "macos") {
+        return None;
+    }
     let exe = std::env::current_exe().ok()?;
     let mut dir = exe.parent()?;
     if dir.file_name().is_some_and(|n| n == "deps") {
         dir = dir.parent()?; // `cargo test` runs from target/debug/deps
     }
-    let p = dir.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
-    if !cfg!(target_os = "macos") {
-        return p.is_file().then_some(p);
-    }
-    let p = p.canonicalize().ok()?;
+    let p = dir.join(name).canonicalize().ok()?;
     // the path goes into the sandbox profile text: refuse anything that could end the quoted string
     (p.is_file() && !p.to_string_lossy().contains(['"', '\\', '\n'])).then_some(p)
 }
 
-/// Only macOS has a sandbox for the video helper (`sandbox-exec`): elsewhere video is off (None), and ffmpeg is never run unsandboxed.
-/// Windows and Linux sandboxes are tracked in mtl-ff4v.1.
 pub fn helper_path() -> Option<PathBuf> {
-    if cfg!(target_os = "macos") { beside("video-helper") } else { None }
+    beside("video-helper")
 }
 
 /// The folders FFmpeg's libraries are read from: Homebrew's (a development build) or the app bundle's `Contents/Frameworks` (a release:
@@ -143,12 +141,13 @@ pub fn poster(media: Arc<Vec<u8>>) -> Result<Poster, String> {
     if too_big(&media) {
         return Err("the video is too big to preview".into());
     }
-    let (picture, ms) = run_once(&mut video_helper(&["poster", &POSTER_SIDE.to_string()])?, media, &Limits { time: TIMEOUT, rss_kib: MAX_RSS_KIB }, POSTER_SIDE, "duration_ms")?;
+    let (picture, ms) = run_once(&mut video_helper(&["poster", &POSTER_SIDE.to_string()])?, media, &Limits { time: TIMEOUT, rss_kib: MAX_RSS_KIB }, POSTER_SIDE, "duration_ms", &|| false)?;
     Ok(Poster { picture, duration_ms: ms.clamp(0, 24 * 3600 * 1000) })
 }
 
-/// Start `cmd` (a single-use helper), give it `file` and wait for its one picture (see `read_replies`) within `limits`. Blocking.
-pub(crate) fn run_once(cmd: &mut Process, file: Arc<Vec<u8>>, limits: &Limits, side: u32, key: &'static str) -> Result<(Rgba, i64), String> {
+/// Start `cmd` (a single-use helper), give it `file` and wait for its one picture (see `read_replies`) within `limits`, or until
+/// `cancelled` says that nobody wants it any more. The helper is gone when this returns. Blocking.
+pub(crate) fn run_once(cmd: &mut Process, file: Arc<Vec<u8>>, limits: &Limits, side: u32, key: &'static str, cancelled: &dyn Fn() -> bool) -> Result<(Rgba, i64), String> {
     let mut child = spawn(cmd)?;
     let (mut stdin, mut stdout) = (child.stdin.take().ok_or("no pipe")?, child.stdout.take().ok_or("no pipe")?);
     std::thread::spawn(move || {
@@ -165,6 +164,9 @@ pub(crate) fn run_once(cmd: &mut Process, file: Arc<Vec<u8>>, limits: &Limits, s
             Ok(r) => break r,
             Err(RecvTimeoutError::Disconnected) => break Err("the helper stopped".into()),
             Err(RecvTimeoutError::Timeout) => {
+                if cancelled() {
+                    break Err("cancelled".into());
+                }
                 if start.elapsed() > limits.time {
                     break Err("it took too long to read".into());
                 }
@@ -175,7 +177,10 @@ pub(crate) fn run_once(cmd: &mut Process, file: Arc<Vec<u8>>, limits: &Limits, s
         }
     };
     let _ = child.kill(); // also the normal end: the helper is single-use
-    let _ = child.wait();
+    let end = child.wait();
+    if result.is_err() && end.is_ok_and(|e| e.code() == Some(EXIT_TOO_LARGE)) {
+        return Err("it needs too much memory".into());
+    }
     result
 }
 
@@ -531,15 +536,31 @@ mod tests {
     #[test]
     #[cfg(unix)]
     fn a_helper_that_hangs_or_dies_is_ended_and_reported() {
-        let ask = |cmd: &mut Process, ms| run_once(cmd, Arc::new(vec![0; 1 << 20]), &Limits { time: Duration::from_millis(ms), rss_kib: u64::MAX }, 640, "pages").err().unwrap();
+        let ask = |cmd: &mut Process, ms| run_once(cmd, Arc::new(vec![0; 1 << 20]), &Limits { time: Duration::from_millis(ms), rss_kib: u64::MAX }, 640, "pages", &|| false).err().unwrap();
         let t = Instant::now();
         assert!(ask(Process::new("/bin/sleep").arg("60"), 300).contains("too long"));
         assert!(t.elapsed() < Duration::from_secs(5));
-        assert!(ask(Process::new("/bin/sh").args(["-c", "exit 3"]), 10_000).contains("stopped"));
+        assert!(ask(Process::new("/bin/sh").args(["-c", "exit 5"]), 10_000).contains("stopped"));
         assert!(ask(&mut Process::new("/no/such/helper"), 300).contains("cannot start"));
         // more memory than allowed: any process has more than 1 KiB
         let tight = Limits { time: Duration::from_secs(20), rss_kib: 1 };
-        assert!(run_once(Process::new("/bin/sleep").arg("60"), Arc::new(vec![0]), &tight, 640, "pages").err().unwrap().contains("memory"));
+        assert!(run_once(Process::new("/bin/sleep").arg("60"), Arc::new(vec![0]), &tight, 640, "pages", &|| false).err().unwrap().contains("memory"));
+        assert!(ask(Process::new("/bin/sh").args(["-c", &format!("exit {EXIT_TOO_LARGE}")]), 10_000).contains("too much memory"));
+        // nobody waits for it any more
+        let (t, limits) = (Instant::now(), Limits { time: Duration::from_secs(20), rss_kib: u64::MAX });
+        assert_eq!(run_once(Process::new("/bin/sleep").arg("60"), Arc::new(vec![0]), &limits, 640, "pages", &|| t.elapsed() > Duration::from_millis(300)).err().unwrap(), "cancelled");
+        assert!(t.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn a_sandboxed_program_gets_no_environment_and_no_files() {
+        let run = |program: &str, arg: &[&str]| sandboxed(Path::new(program), "").args(arg).output().unwrap();
+        let env = run("/usr/bin/env", &[]);
+        assert!(env.status.success() && env.stdout.is_empty(), "{}", String::from_utf8_lossy(&env.stdout)); // (the tests themselves have HOME, PATH, ...)
+        let cat = run("/bin/cat", &["/etc/hosts"]);
+        assert!(!cat.status.success() && cat.stdout.is_empty() && std::fs::read("/etc/hosts").is_ok());
+        assert!(run("/bin/cat", &["/dev/null"]).status.success()); // it did run
     }
 
     #[test]
