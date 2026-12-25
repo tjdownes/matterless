@@ -182,3 +182,38 @@ fn main() {
     };
     refuse(&e);
 }
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    use super::*;
+
+    /// Each half alone is not enough: the limits without the sandbox, the sandbox without the limits. (In processes of their own: it is for good.)
+    #[test]
+    fn the_self_test_wants_the_sandbox_and_the_limits() {
+        assert!(sandbox::seal().is_none(), "neither");
+        let me = std::env::current_exe().unwrap().canonicalize().unwrap();
+        let run = |sandboxed: bool, name: &str| {
+            let mut c = std::process::Command::new(if sandboxed { "/usr/bin/sandbox-exec".as_ref() } else { me.as_path() });
+            if sandboxed {
+                c.arg("-D").arg(format!("HELPER={}", me.display())).args(["-p", include_str!("../../src/helper.sb")]).arg(&me);
+            }
+            let o = c.args(["--exact", "--ignored", "--nocapture", "--test-threads=1", name]).output().unwrap();
+            String::from_utf8_lossy(&o.stdout).lines().find_map(|l| Some(l.split_once("seal: ")?.1.to_string()))
+        };
+        assert_eq!(run(true, "tests::seal_now").as_deref(), Some("false"), "no limits");
+        assert_eq!(run(false, "tests::seal_limited").as_deref(), Some("false"), "no sandbox");
+        assert_eq!(run(true, "tests::seal_limited").as_deref(), Some("true"));
+    }
+
+    #[test]
+    #[ignore = "run by the_self_test_wants_the_sandbox_and_the_limits"]
+    fn seal_now() {
+        println!("seal: {}", sandbox::seal().is_some());
+    }
+
+    #[test]
+    #[ignore = "run by the_self_test_wants_the_sandbox_and_the_limits"]
+    fn seal_limited() {
+        println!("seal: {}", lock_down().is_ok());
+    }
+}

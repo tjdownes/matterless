@@ -62,6 +62,10 @@ pub struct Drawn {
 }
 
 /// The helper for one page, in the sandbox.
+fn page_helper(page: usize) -> Result<Process, String> {
+    Ok(command(helper().ok_or("the PDF helper is missing")?, page))
+}
+
 fn command(helper: &Path, page: usize) -> Process {
     let mut cmd = video::sandboxed(helper, "");
     cmd.args([page.to_string(), SIDE.to_string()]);
@@ -69,10 +73,9 @@ fn command(helper: &Path, page: usize) -> Process {
     cmd
 }
 
-/// Draw one page. Blocking: call from a worker thread.
-fn draw(file: Arc<Vec<u8>>, page: usize, cancelled: &dyn Fn() -> bool) -> Result<Drawn, String> {
-    let helper = helper().ok_or("the PDF helper is missing")?;
-    let (p, pages) = video::run_once(&mut command(helper, page), file, &LIMITS, SIDE, "pages", cancelled)
+/// Draw one page with `helper` (see `command`). Blocking: call from a worker thread.
+fn draw(helper: &mut Process, file: Arc<Vec<u8>>, page: usize, cancelled: &dyn Fn() -> bool) -> Result<Drawn, String> {
+    let (p, pages) = video::run_once(helper, file, &LIMITS, SIDE, "pages", cancelled)
         .map_err(|e| if e.starts_with("the helper stopped") { "it is damaged or takes too long to draw".into() } else { e })?;
     Ok(Drawn { pages: usize::try_from(pages).unwrap_or(0).max(page + 1), image: ColorImage::from_rgba_premultiplied([p.width, p.height], &p.data) })
 }
@@ -109,6 +112,10 @@ where
 /// The thread that downloads and draws, one page at a time, so there is never more than one PDF helper per session. A viewer that closes, a
 /// sign-out or a server switch ends the download or the helper that is running (`work`); `None` forgets the file held between two pages.
 pub(crate) fn spawn_thread(c: Client, out: Out, stop: Arc<AtomicBool>) -> std::sync::mpsc::Sender<Option<Job>> {
+    spawn_with(page_helper, c, out, stop)
+}
+
+fn spawn_with(helper: fn(usize) -> Result<Process, String>, c: Client, out: Out, stop: Arc<AtomicBool>) -> std::sync::mpsc::Sender<Option<Job>> {
     let (tx, rx) = std::sync::mpsc::channel::<Option<Job>>();
     std::thread::spawn(move || {
         let mut held = None;
@@ -118,7 +125,7 @@ pub(crate) fn spawn_thread(c: Client, out: Out, stop: Arc<AtomicBool>) -> std::s
                 continue;
             };
             let fetch = || c.until(&job.closed).file_bytes(&job.id, FILE_MAX).map_err(|e| format!("it could not be downloaded: {e}"));
-            if let Some(result) = work(&job, &mut held, &stop, fetch, |b, cancelled| draw(b, job.page, cancelled)) {
+            if let Some(result) = work(&job, &mut held, &stop, fetch, |b, cancelled| draw(&mut helper(job.page)?, b, job.page, cancelled)) {
                 out.send(Evt::PdfPage { id: job.id, life: job.life, page: job.page, result });
             }
         }
@@ -259,7 +266,7 @@ impl App {
             text.len()
         );
         let mut v = View { wanted: true, waiting: Some(0), ..View::new("f-report") };
-        v.on_page(&self.ctx, 0, draw(Arc::new(file.into_bytes()), 0, &|| false));
+        v.on_page(&self.ctx, 0, page_helper(0).and_then(|mut h| draw(&mut h, Arc::new(file.into_bytes()), 0, &|| false)));
         self.fl.pdf = Some(v);
     }
 }
@@ -415,6 +422,31 @@ mod tests {
         assert!(get((1 << 20) + 1).is_err());
     }
 
+    /// The thread itself, first on a server that stops in the middle of the file, then with a helper that never ends.
+    #[test]
+    #[cfg(unix)]
+    fn closing_the_viewer_frees_the_thread_for_the_next_file() {
+        let endless = |_| {
+            let mut p = Process::new("/bin/sleep");
+            p.arg("60");
+            Ok(p)
+        };
+        for in_download in [true, false] {
+            let (url, there) = crate::api::tests::stuck(if in_download { b"HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\n%PDF" } else { b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\n%PDF" });
+            let (tx, rx) = std::sync::mpsc::sync_channel(9);
+            let jobs = spawn_with(endless, Client::from_token(&url, "t").unwrap(), Out(tx, egui::Context::default(), None), Arc::default());
+            let closed = Arc::new(Cancel::default());
+            jobs.send(Some(Job { id: "abc".into(), page: 0, life: 0, closed: closed.clone() })).unwrap();
+            let _open = there.recv().unwrap();
+            std::thread::sleep(Duration::from_millis(300)); // long enough to be reading, or to have started the helper
+            let begun = std::time::Instant::now();
+            closed.cancel();
+            jobs.send(Some(Job { id: "../x".into(), page: 7, life: 0, closed: Arc::default() })).unwrap(); // (refused before anything is sent)
+            let Ok(Evt::PdfPage { page: 7, result: Err(_), .. }) = rx.recv_timeout(Duration::from_secs(20)) else { panic!("the closed one answered, or nothing did") };
+            assert!(begun.elapsed() < Duration::from_millis(1500), "download {in_download}: {:?}", begun.elapsed());
+        }
+    }
+
     /// What reaches the thread's own download: `FILE_MAX`, not the size the message claims.
     #[test]
     fn the_worker_stops_a_file_that_is_bigger_than_it_said() {
@@ -476,7 +508,7 @@ mod tests {
         app.viewer = Some(file("a", "x.pdf", 1));
         app.fl.pdf = Some(View { wanted: true, waiting: Some(0), ..View::new("a") });
         let (ctx, start) = (app.ctx.clone(), std::time::Instant::now());
-        let work = std::thread::spawn(move || draw(Arc::new(text.into_bytes()), 0, &|| false));
+        let work = std::thread::spawn(move || draw(&mut page_helper(0).unwrap(), Arc::new(text.into_bytes()), 0, &|| false));
         let mut frames = vec![];
         while !work.is_finished() {
             let t = std::time::Instant::now();
@@ -502,12 +534,12 @@ mod tests {
         // PDF_TEST_FILE: also time every page of a real file, as the app would draw it
         if let Ok(f) = std::env::var("PDF_TEST_FILE") {
             let file = Arc::new(std::fs::read(f).unwrap());
-            for page in 0..draw(file.clone(), 0, &|| false).unwrap().pages {
+            for page in 0..draw(&mut page_helper(0).unwrap(), file.clone(), 0, &|| false).unwrap().pages {
                 let t = std::time::Instant::now();
-                draw(file.clone(), page, &|| false).unwrap();
+                draw(&mut page_helper(page).unwrap(), file.clone(), page, &|| false).unwrap();
                 println!("page {}: {:?}", page + 1, t.elapsed());
             }
         }
-        assert!(draw(Arc::new(b"nonsense".to_vec()), 0, &|| false).is_err_and(|e| e.contains("not a PDF")));
+        assert!(draw(&mut page_helper(0).unwrap(), Arc::new(b"nonsense".to_vec()), 0, &|| false).is_err_and(|e| e.contains("not a PDF")));
     }
 }
