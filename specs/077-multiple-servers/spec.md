@@ -23,6 +23,8 @@ An older version ignores `others` and `name`: going back loses the other servers
 A switch is refused, with the reason on the status line, while: files are waiting or uploading, a message is unsent or being sent, a message is being edited, a scheduled message is being saved or was refused, burn-on-read text is typed (never saved), admin changes are typed, a file picker is open, an update is downloading, or text is typed and drafts are not kept. Unsaved edits left by a channel switch are warned about once; asking again discards them. The server button is off until the session is known.
 
 ## Removing
+The saved sign-in is read and deleted on a thread, since the system may ask for permission; until it answers no switch and no second removal starts.
+
 Deletes its saved sign-in (if there was one and that fails, the entry stays, so it can be tried again; a failed read only warns), removes the entry with its drafts, and ends the session on the server in the background (never for a personal access token). A sign-out the server did not confirm, here or on a switch, is told on the status line, once no sign-in is running. Only another server can be removed: switch away first.
 
 ## Unread on the other servers
