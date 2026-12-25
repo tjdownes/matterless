@@ -152,6 +152,8 @@ struct Live {
     crt: bool,
     props: HashMap<String, ChannelProps>,
     total: (bool, i64),
+    /// The app was told the totals since the connection came up; from then on only changes are worth waking it for.
+    told: bool,
     /// Something happened that the totals may not show yet.
     dirty: bool,
     counted: Option<Instant>,
@@ -166,7 +168,7 @@ struct Live {
 
 impl Live {
     fn new(server: String, client: Client, out: worker::Out, socket: Arc<Mutex<Option<Arc<TcpStream>>>>, level: Arc<AtomicU8>) -> Live {
-        Live { server, client, out, socket, up: false, me: None, me_stale: true, prefs: Prefs::default(), dnd: None, status_after: None, crt: false, props: HashMap::new(), total: (false, 0), dirty: true, counted: None, props_after: None, unreadable: HashMap::new(), denied: None, level }
+        Live { server, client, out, socket, up: false, me: None, me_stale: true, prefs: Prefs::default(), dnd: None, status_after: None, crt: false, props: HashMap::new(), total: (false, 0), told: false, dirty: true, counted: None, props_after: None, unreadable: HashMap::new(), denied: None, level }
     }
 
     fn on(&mut self, e: WsEvent) {
@@ -187,7 +189,7 @@ impl Live {
         match e {
             WsEvent::Connected => {
                 // changes made meanwhile were missed: nothing is judged by the old settings or status
-                (self.up, self.me, self.me_stale, self.dnd, self.dirty) = (true, None, true, None, true);
+                (self.up, self.me, self.me_stale, self.dnd, self.dirty, self.told) = (true, None, true, None, true, false);
                 self.props.clear();
                 self.unreadable.clear();
                 self.counted = self.counted.filter(|t| *t > Instant::now()); // asked for at once, unless the server wants to be left alone
@@ -233,7 +235,10 @@ impl Live {
         match r.and_then(|()| self.client.server_unread(self.crt)) {
             Ok(v) => {
                 (self.dirty, self.denied) = (false, None);
-                self.tell(unread_total(&v, self.crt));
+                let total = unread_total(&v, self.crt);
+                if total != self.total || !self.told {
+                    self.tell(total);
+                }
             }
             Err(e) => {
                 self.dirty = true; // the last answer stays, and the question is asked again
@@ -293,7 +298,7 @@ impl Live {
     }
 
     fn tell(&mut self, total: (bool, i64)) {
-        self.total = total;
+        (self.total, self.told) = (total, true);
         self.out.send(Evt::ServerUnread(self.server.clone(), total));
     }
 
@@ -688,6 +693,22 @@ pub(crate) mod tests {
         }
         assert_eq!(count.try_iter().count(), 1);
         assert!(l.counted.unwrap() > Instant::now() + Duration::from_secs(50));
+    }
+
+    #[test]
+    fn only_a_changed_total_wakes_the_app() {
+        let (mut l, rx, _count) = refused_at("/nothing", BUSY);
+        let mut told_after = |change: fn(&mut Live)| {
+            change(&mut l);
+            (l.dirty, l.counted) = (true, Instant::now().checked_sub(RECOUNT_GAP));
+            l.on(WsEvent::Tick);
+            assert!(!l.dirty, "it was counted");
+            rx.try_iter().filter(|e| matches!(e, Evt::ServerUnread(_, (true, 2)))).count()
+        };
+        assert_eq!(told_after(|_| {}), 1, "the first");
+        assert_eq!(told_after(|_| {}), 0, "the same again");
+        assert_eq!(told_after(|l| l.total = (true, 5)), 1, "another one");
+        assert_eq!(told_after(|l| l.on(WsEvent::Connected)), 1, "once after a reconnect");
     }
 
     #[test]
