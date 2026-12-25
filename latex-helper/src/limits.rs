@@ -3,15 +3,23 @@
 
 //! What this process may use, whatever a formula does. All unsafe code of this crate is here.
 //!
-//! - Memory: the allocator below refuses to go over `MEMORY`, and Rust then ends the process. It is ours because macOS has no limit that
+//! - Memory: the allocator below ends the process before it goes over `MEMORY`. It is ours because macOS has no limit that
 //!   works: `RLIMIT_AS` and `RLIMIT_DATA` are accepted there, but 2 GB in small pieces went past them (measured on macOS 27). Linux
 //!   (`RLIMIT_AS`) and Windows (a job object) limit the process as well.
-//! - Files and network: on macOS and Linux nothing new can be opened (`RLIMIT_NOFILE` 0). On Windows that rests on this program having no
+//! - Files and network: on macOS and Linux what the app left open for its children is closed (the system's graphics code does that with its
+//!   caches), and nothing new can be opened (`RLIMIT_NOFILE` 0, checked). Stdin, stdout and stderr stay. On Windows that rests on this program having no
 //!   code for it; there no other process can be started.
 //! - Time: the app ends this process when a formula takes too long. `RLIMIT_CPU` (macOS, Linux) is for when the app cannot.
+//! - Traces: on macOS and Linux an abort, also that of a stack overflow, is a plain exit, so macOS writes no crash report; there is no core
+//!   file.
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+
+/// The exit code when there is no more memory, and (macOS, Linux) instead of an abort.
+const OUT_OF_MEMORY: i32 = 3;
+#[cfg(unix)]
+const ABORTED: i32 = 4;
 
 /// Most memory on the heap, in bytes. (Formulas within the limits of the parser and of `draw` stay below 40 MB.)
 const MEMORY: usize = 256 << 20;
@@ -25,20 +33,41 @@ struct Capped;
 static HEAP: Capped = Capped;
 static USED: AtomicUsize = AtomicUsize::new(0);
 
-// SAFETY: every call goes to the system's allocator unchanged, or `alloc` returns null, which stands for "out of memory". (The provided
-// `realloc` and `alloc_zeroed` are built on these two.)
+/// What an allocation is counted as: no allocator gives out less than 16 bytes, and many tiny ones would otherwise count for nothing.
+fn cost(layout: Layout) -> usize {
+    layout.size().max(layout.align()).max(1).next_multiple_of(16)
+}
+
+/// Ends the process at once: nothing is cleaned up, allocated or reported.
+#[allow(unsafe_code)]
+fn quit(code: i32) -> ! {
+    // SAFETY: no arguments but the code; `_exit` may be called anywhere, also in a signal handler and in an allocator.
+    #[cfg(unix)]
+    unsafe {
+        libc::_exit(code)
+    }
+    // SAFETY: the handle is this process itself.
+    #[cfg(windows)]
+    unsafe {
+        use windows::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
+        let _ = TerminateProcess(GetCurrentProcess(), code as u32);
+        std::process::abort()
+    }
+}
+
+// SAFETY: every call goes to the system's allocator unchanged, or does not return. (The provided `realloc` and `alloc_zeroed` are built on
+// these two, so they count the same.)
 #[allow(unsafe_code)]
 unsafe impl GlobalAlloc for Capped {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        if USED.fetch_add(layout.size(), Relaxed).saturating_add(layout.size()) > MEMORY {
-            USED.fetch_sub(layout.size(), Relaxed);
-            return std::ptr::null_mut();
+        if USED.fetch_add(cost(layout), Relaxed).saturating_add(cost(layout)) > MEMORY {
+            quit(OUT_OF_MEMORY);
         }
         unsafe { System.alloc(layout) }
     }
 
     unsafe fn dealloc(&self, at: *mut u8, layout: Layout) {
-        USED.fetch_sub(layout.size(), Relaxed);
+        USED.fetch_sub(cost(layout), Relaxed);
         unsafe { System.dealloc(at, layout) }
     }
 }
@@ -47,12 +76,34 @@ unsafe impl GlobalAlloc for Capped {
 #[cfg(unix)]
 pub fn set() -> Option<()> {
     use rustix::process::{Resource, Rlimit, setrlimit};
+    close_inherited()?;
     let limit = |what, n: usize| setrlimit(what, Rlimit { current: Some(n as u64), maximum: Some(n as u64) }).ok();
     limit(Resource::Nofile, 0)?;
     limit(Resource::Core, 0)?; // (a core file would hold message text)
+    #[cfg(target_os = "linux")] // (a program that takes core files ignores that limit)
+    rustix::process::set_dumpable_behavior(rustix::process::DumpableBehavior::NotDumpable).ok()?;
     #[cfg(not(target_os = "macos"))]
     limit(Resource::As, PROCESS_MEMORY)?;
-    renew_time()
+    renew_time()?;
+    (std::fs::File::open("/dev/null").is_err() && std::net::UdpSocket::bind("127.0.0.1:0").is_err()).then_some(())
+}
+
+/// Closes all but stdin, stdout and stderr, and has an abort end the process without a crash report.
+#[cfg(unix)]
+#[allow(unsafe_code)]
+fn close_inherited() -> Option<()> {
+    extern "C" fn aborted(_: libc::c_int) {
+        quit(ABORTED)
+    }
+    let open: Vec<i32> = std::fs::read_dir("/dev/fd").ok()?.filter_map(|e| e.ok()?.file_name().to_str()?.parse().ok()).collect();
+    // SAFETY: called before this program opens anything, so nothing here owns these (the one of the list itself is closed already). The
+    // handler only calls `_exit`.
+    unsafe {
+        open.into_iter().filter(|fd| *fd > 2).for_each(|fd| {
+            libc::close(fd);
+        });
+        (libc::signal(libc::SIGABRT, aborted as *const () as libc::sighandler_t) != libc::SIG_ERR).then_some(())
+    }
 }
 
 /// From now on, this process may use one to two more seconds of processor time.
@@ -82,4 +133,48 @@ pub fn set() -> Option<()> {
 #[cfg(windows)]
 pub fn renew_time() -> Option<()> {
     Some(())
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::process::{Command, ExitStatus};
+
+    /// Runs the ignored test `name` in a process of its own: the limits are for good.
+    fn alone(name: &str) -> ExitStatus {
+        Command::new(std::env::current_exe().unwrap()).args(["--exact", "--ignored", &format!("limits::tests::{name}")]).output().unwrap().status
+    }
+
+    #[test]
+    fn the_limits_hold() {
+        for (name, code) in [("nothing_opens", 0), ("tiny_pieces", OUT_OF_MEMORY), ("aborts", ABORTED)] {
+            assert_eq!(alone(name).code(), Some(code), "{name}");
+        }
+    }
+
+    #[test]
+    #[ignore = "run by the_limits_hold"]
+    fn nothing_opens() {
+        assert!(std::fs::File::open("/dev/null").is_ok());
+        set().unwrap();
+        assert!(std::fs::File::open("/dev/null").is_err() && std::fs::File::create("/tmp/matterless-latex-test").is_err());
+        assert!(std::net::UdpSocket::bind("127.0.0.1:0").is_err() && std::net::TcpStream::connect("127.0.0.1:9").is_err_and(|e| e.raw_os_error() == Some(libc::EMFILE)));
+    }
+
+    /// Never more than twice the limit in real memory, however small the pieces.
+    #[test]
+    #[ignore = "run by the_limits_hold"]
+    fn tiny_pieces() {
+        set().unwrap();
+        for _ in 0..MEMORY / 16 {
+            std::mem::forget(std::hint::black_box(Box::new(1u8)));
+        }
+    }
+
+    #[test]
+    #[ignore = "run by the_limits_hold"]
+    fn aborts() {
+        set().unwrap();
+        std::process::abort();
+    }
 }

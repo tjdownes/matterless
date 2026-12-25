@@ -410,8 +410,31 @@ mod tests {
         assert!(lock(&shared(&ctx)).kept.is_empty() && pid(&ctx).is_none());
     }
 
+    /// In a process of its own, where no other test takes memory.
+    #[cfg(unix)]
+    #[test]
+    fn large_pictures_leave_no_memory_behind() {
+        let o = Command::new(std::env::current_exe().unwrap()).args(["--exact", "--ignored", "--nocapture", "latex::tests::memory_of_large_pictures"]).output().unwrap();
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stdout) + String::from_utf8_lossy(&o.stderr));
+    }
+
+    #[test]
+    #[ignore = "run by large_pictures_leave_no_memory_behind"]
+    fn memory_of_large_pictures() {
+        let ctx = ctx_with(true, true);
+        settle(&ctx, |ui| drop(picture(ui, "x", true)));
+        let (before, mut drawn, mut most) = (memory(), 0, 0);
+        for n in 0..200 {
+            let mut last = false;
+            settle(&ctx, |ui| last = picture(ui, &format!(r"\rule{{{n}sp}}{{0pt}}\rule{{78em}}{{78em}}"), true).is_some());
+            drawn += usize::from(last);
+            most = most.max(memory());
+        }
+        println!("{drawn} drawn, {before} MB before, {most} MB at most, {} MB after", memory());
+        assert!(drawn == 200 && most < before + 120, "(32 MB are kept, the rest is on its way)");
+    }
+
     /// Resident memory of this process in MB (0 on Windows).
-    #[cfg(debug_assertions)]
     fn memory() -> u64 {
         let o = Command::new("/bin/ps").args(["-o", "rss=", "-p", &std::process::id().to_string()]).output();
         o.ok().and_then(|o| String::from_utf8_lossy(&o.stdout).trim().parse::<u64>().ok()).unwrap_or(0) / 1024

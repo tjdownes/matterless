@@ -2880,6 +2880,7 @@ dependencies = [
 name = "latex-helper"
 version = "0.5.0"
 dependencies = [
+ "libc",
  "ratex-font",
  "ratex-katex-fonts",
  "ratex-layout",

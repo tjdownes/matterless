@@ -18,6 +18,8 @@ use std::io;
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
+const ID: helper_proto::Id = *b"request1";
+
 struct Helper(Child);
 
 impl Helper {
@@ -29,12 +31,13 @@ impl Helper {
 
     fn send(&mut self, source: &str) {
         let r = Request { source: source.into(), display: true, em: 34, color: [255; 4] };
-        helper_proto::write(self.0.stdin.as_mut().unwrap(), &r.encode()).unwrap();
+        helper_proto::write(self.0.stdin.as_mut().unwrap(), &[&ID[..], &r.encode()].concat()).unwrap();
     }
 
     fn ask(&mut self, source: &str) -> io::Result<Vec<u8>> {
         self.send(source);
-        helper_proto::read(self.0.stdout.as_mut().unwrap(), MAX_REPLY)
+        let reply = helper_proto::read(self.0.stdout.as_mut().unwrap(), ID.len() + MAX_REPLY)?;
+        Ok(reply.strip_prefix(&ID).expect("the id of the request").to_vec())
     }
 }
 
@@ -76,9 +79,7 @@ fn too_much_memory_ends_the_process() {
         let mut h = Helper::start(&["--no-limits"]);
         assert!(h.ask(&worst(name)).is_err(), "{name}");
         let status = ended(h);
-        #[cfg(unix)]
-        assert_eq!(std::os::unix::process::ExitStatusExt::signal(&status), Some(6), "{name}: {status}"); // SIGABRT: no memory
-        assert!(!status.success(), "{name}");
+        assert_eq!(status.code(), Some(3), "{name}: {status}"); // `OUT_OF_MEMORY`: an exit, so no crash report
     }
 }
 
@@ -115,4 +116,20 @@ fn it_ends_with_the_app_also_in_the_middle_of_a_formula() {
         drop(h.0.stdin.take());
         assert!(ended(h).success(), "busy: {busy}"); // (not by the time limit)
     }
+}
+
+/// The app's own files are not marked "close on exec" everywhere: the system's graphics code leaves some open.
+#[cfg(unix)]
+#[test]
+fn what_the_app_has_open_is_closed() {
+    let script = format!("exec '{}' 7>&2 2>/dev/null", env!("CARGO_BIN_EXE_matterless-latex"));
+    let mut child = Command::new("/bin/sh").args(["-c", &script]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    let mut left = child.stderr.take().unwrap();
+    let mut h = Helper(child);
+    assert_eq!(helper_proto::read(h.0.stdout.as_mut().unwrap(), 0).unwrap(), []);
+    // 7 was the only one that wrote to this: it ends, though the helper goes on
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || tx.send(io::Read::read(&mut left, &mut [0]).unwrap()));
+    assert_eq!(rx.recv_timeout(Duration::from_secs(10)), Ok(0));
+    assert!(!h.ask("x").unwrap().is_empty());
 }

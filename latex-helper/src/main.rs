@@ -31,7 +31,7 @@ fn main() {
         std::process::exit(1);
     }
     // When the app is gone, this ends, and the process with it, also in the middle of a formula.
-    while let Ok(request) = helper_proto::read(&mut stdin(), latex_proto::MAX_REQUEST) {
+    while let Ok(request) = helper_proto::read(&mut stdin(), size_of::<helper_proto::Id>() + latex_proto::MAX_REQUEST) {
         if tx.send(request).is_err() {
             break;
         }
@@ -41,9 +41,10 @@ fn main() {
 fn answer(requests: Receiver<Vec<u8>>) {
     for r in requests {
         limits::renew_time();
+        let Some((id, r)) = r.split_first_chunk::<{ size_of::<helper_proto::Id>() }>() else { std::process::exit(1) };
         // a known panic of the layout (docs/decisions.md) costs one formula, not the process
-        let reply = latex_proto::Request::decode(&r).and_then(|r| catch_unwind(AssertUnwindSafe(|| draw::render(&r))).ok()?).unwrap_or_default();
-        if helper_proto::write(&mut stdout(), &reply).is_err() {
+        let reply = latex_proto::Request::decode(r).and_then(|r| catch_unwind(AssertUnwindSafe(|| draw::render(&r))).ok()?).unwrap_or_default();
+        if helper_proto::write(&mut stdout(), &[&id[..], &reply].concat()).is_err() {
             std::process::exit(1);
         }
     }

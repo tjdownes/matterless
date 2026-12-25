@@ -5,7 +5,7 @@
 //! when it is first needed, ended when an answer takes too long, and started again for the next request, but not without end. Nothing in
 //! this file knows what the requests are about.
 
-use crate::helper_proto::{read, write};
+use crate::helper_proto::{Id, read, write};
 use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
@@ -83,11 +83,18 @@ impl Helper {
             self.ended();
         }
         let Some(ready) = pipes.take().or_else(|| self.start()) else { return Answer::Unavailable };
-        match self.exchange(ready, Some(request), self.limit) {
+        let mut id = Id::default();
+        if getrandom::fill(&mut id).is_err() {
+            *pipes = Some(ready);
+            return Answer::Unavailable;
+        }
+        let answer = self.exchange(ready, Some([&id[..], &request].concat()), self.limit);
+        match answer.and_then(|(still, reply)| Some((still, reply.strip_prefix(&id)?.to_vec()))) {
             Some((still, reply)) => {
                 *pipes = Some(still);
                 Answer::Reply(reply)
             }
+            // (also when it sent something else than the answer to this request)
             None if self.ended() => Answer::Fatal,
             None => Answer::Unavailable,
         }
@@ -119,7 +126,7 @@ impl Helper {
         }
         s.child = Some(child);
         drop(s);
-        let ready = self.exchange(pipes?, None, START_TIME);
+        let ready = self.exchange(pipes?, None, START_TIME).filter(|(_, message)| message.is_empty());
         if ready.is_none() {
             self.ended();
         }
@@ -139,7 +146,7 @@ impl Helper {
     /// time limit of its own.
     fn exchange(&self, (mut to, mut from): Pipes, request: Option<Vec<u8>>, limit: Duration) -> Option<(Pipes, Vec<u8>)> {
         let (tx, rx) = channel();
-        let max = self.max_reply;
+        let max = size_of::<Id>() + self.max_reply;
         let work = move || {
             let reply = request.map_or(Ok(()), |r| write(&mut to, &r)).and_then(|()| read(&mut from, max));
             let _ = tx.send(reply.ok().map(|r| ((to, from), r)));
@@ -259,6 +266,15 @@ mod tests {
         for command in [|| sh("exit 1"), || Some(Command::new("/no/such/program")), || None] {
             assert_eq!(Helper::new(command, LIMIT, 100).ask(vec![1]), Answer::Unavailable);
         }
+    }
+
+    #[test]
+    fn what_was_not_asked_for_is_no_answer() {
+        // ready, and at once an answer to a request that was not made; then it would send back what it gets
+        let h = Helper::new(|| sh(r"printf '\000\000\000\000\011\000\000\000123456789'; exec cat"), LIMIT, 100);
+        assert_eq!((h.ask(vec![1]), h.pid()), (Answer::Fatal, None));
+        let h = Helper::new(|| sh(r"printf '\001\000\000\0001'; exec cat"), LIMIT, 100);
+        assert_eq!((h.ask(vec![1]), h.pid()), (Answer::Unavailable, None));
     }
 
     #[test]
