@@ -6,6 +6,8 @@
 //! Endpoints and permissions were read in the server source (`channels/api4/user.go`, `bot.go`). Only a system administrator's
 //! `POST /users` creates an account directly (anyone else goes through public signup), and only `manage_system` may revoke everyone.
 use super::actions::Secret;
+pub use super::crud::Query;
+use super::crud;
 use super::list::{PER_PAGE, cl, friendly, ms};
 use crate::api::{Client, may_have_happened, safe_id};
 use serde_json::{Value, json};
@@ -41,18 +43,7 @@ pub enum Write {
     NewToken { id: String, description: String },
 }
 
-#[derive(Clone, PartialEq, Eq, Default)]
-pub struct Query {
-    /// Unused (the server has no bot search): the shared pager wants a term.
-    pub term: String,
-    pub page: u32,
-}
-
-pub enum Req {
-    List(Query),
-    Detail(String),
-    Write(Box<Write>),
-}
+pub type Req = crud::Req<Write>;
 
 pub enum Ans {
     List { rows: Vec<Bot>, more: bool },
@@ -61,6 +52,17 @@ pub enum Ans {
     Wrote { done: &'static str, bot: Option<Box<Bot>>, token: Option<Secret> },
     /// Sent, but no usable answer: it may or may not have been done.
     Unsure(String),
+}
+
+impl From<Ans> for crud::Ans<Bot> {
+    fn from(a: Ans) -> Self {
+        match a {
+            Ans::List { rows, more } => Self::List { rows, more },
+            Ans::Detail(b) => Self::Detail(b),
+            Ans::Wrote { done, bot, token } => Self::Wrote { done, row: bot, secret: token },
+            Ans::Unsure(e) => Self::Unsure(e),
+        }
+    }
 }
 
 /// A failure in words, keeping the server's reason for a refusal (bot creation switched off, for example).

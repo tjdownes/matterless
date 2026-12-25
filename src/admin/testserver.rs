@@ -513,10 +513,10 @@ fn oauth_app_round_trip() {
     let _one = global();
     {
         let _undo = set(&admin, PROVIDER, "false");
-        assert!(refused(oauth(&admin, crud::Req::List(0)).map(drop), "service provider is turned off"));
+        assert!(refused(oauth(&admin, crud::Req::List(Default::default())).map(drop), "service provider is turned off"));
     }
     let _undo = set(&admin, PROVIDER, "true");
-    assert!(refused(oauth(&bob, crud::Req::List(0)).map(drop), "manage OAuth"));
+    assert!(refused(oauth(&bob, crud::Req::List(Default::default())).map(drop), "manage OAuth"));
 
     let write = |w| match oauth(&admin, crud::Req::Write(Box::new(w)))? {
         crud::Ans::Wrote { row, secret, .. } => Ok::<_, String>((row.map(|r| r.id().to_string()), secret.map(|s| s.0.clone()))),
@@ -532,7 +532,7 @@ fn oauth_app_round_trip() {
     let stamp = |v: &Value| v["update_at"].as_i64().unwrap();
     let before = raw();
     assert_eq!(before["client_secret"].as_str(), Some(secret.as_str()));
-    let crud::Ans::List { rows, .. } = oauth(&admin, crud::Req::List(0)).unwrap() else { unreachable!() };
+    let crud::Ans::List { rows, .. } = oauth(&admin, crud::Req::List(Default::default())).unwrap() else { unreachable!() };
     assert!(rows.iter().any(|r| r.id() == id));
 
     let update = |name: &str| Update { id: id.clone(), stamp: stamp(&before), values: vec![("name", json!(name))] };
@@ -560,7 +560,7 @@ fn oauth_app_round_trip() {
 fn plugins_are_off_and_the_page_says_so() {
     let Some(s) = Server::get() else { return };
     // tools/testserver/compose.yaml turns them off
-    let answer = plugins::fetch(&s.login("admin"), crud::Req::List(0)).map(drop).map_err(|e| plugins::explain(&e));
+    let answer = plugins::fetch(&s.login("admin"), crud::Req::List(Default::default())).map(drop).map_err(|e| plugins::explain(&e));
     assert!(refused(answer, "Plugins are turned off on this server"));
 }
 

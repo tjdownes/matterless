@@ -3,25 +3,19 @@
 
 //! The Bot Accounts page, and on the Users page "Add user" and "Revoke all users' sessions". Every change is confirmed first. A new token is
 //! held in memory only until "Done" or until the page is left, and drawn masked.
-use super::accounts::{Ans, Bot, Query, Req, Write, demo_answer, refusal};
+use super::accounts::{Ans, Bot, Req, Write, demo_answer, refusal};
 use super::actions::Secret;
-use super::confirm::{Answer, Confirm};
-use super::crud::Once;
-use super::list::{self, Ask, Item, Line, Pager, dash, table, col};
+use super::confirm::Confirm;
+use super::crud::Page;
+use super::list::{self, Item, Line, dash, table, col};
 use crate::settings::pal;
 use eframe::egui::{self, RichText};
 
-/// Write requests are numbered apart from the pager's reads.
-const WRITES: u64 = 1 << 62;
+/// Stands where a bot's id would be, for a change from the Users page (no id has a `*`).
+const USERS: &str = "*users";
 /// (server name, label, the server's longest).
 const BOT_FIELDS: [(&str, &str, usize); 3] = [("username", "Username", 64), ("display_name", "Display name", 64), ("description", "Description", 1024)];
 const USER_FIELDS: [(&str, usize); 4] = [("Email", 128), ("Username", 64), ("First name", 64), ("Last name", 64)];
-
-impl list::Paged for Query {
-    fn parts(&mut self) -> (&mut String, &mut u32) {
-        (&mut self.term, &mut self.page)
-    }
-}
 
 impl Item for Bot {
     fn id(&self) -> &str {
@@ -59,37 +53,21 @@ struct UserForm {
     password: Secret,
 }
 
-struct Sent {
-    seq: u64,
-    what: String,
-    /// The bot it changes (empty: a new one); `None` for a change from the Users page.
-    bot: Option<String>,
-}
-
 #[derive(Default)]
 pub struct State {
-    pager: Pager<Query, Bot, Bot>,
+    /// The bots, and the one change at a time that the Users page shares with them.
+    page: Page<Bot, Write>,
     form: Option<BotForm>,
     user: Option<UserForm>,
     token_name: String,
-    /// A new token, shown until "Done".
-    token: Once,
-    confirm: Option<(Confirm, Write)>,
-    /// The change on its way: no second one until it is answered.
-    writing: Option<Sent>,
-    writes: u64,
-    notice: Option<Result<String, String>>,
 }
 
 impl State {
     /// The console closed or my permissions went: drop everything typed or secret. A change on its way stays, and so does a token nobody
     /// has seen yet (only signing out drops that: it cannot be fetched again).
     pub fn reset(&mut self) {
-        let mut pager = std::mem::take(&mut self.pager);
-        pager.reset();
-        let mut token = std::mem::take(&mut self.token);
-        token.drop_seen();
-        *self = State { pager, token, writing: self.writing.take(), writes: self.writes, ..Default::default() };
+        self.page.reset();
+        *self = State { page: std::mem::take(&mut self.page), ..Default::default() };
     }
 
     /// The console shows page `id`.
@@ -99,7 +77,7 @@ impl State {
         }
         if id != "bots" {
             self.form = None;
-            self.token.drop_seen();
+            self.page.once.drop_seen();
         }
     }
 
@@ -115,7 +93,7 @@ impl State {
 
     /// A new token is on screen: it cannot be shown again.
     pub fn token_shown(&self) -> bool {
-        self.token.shown()
+        self.page.once.shown()
     }
 
     pub fn drafts(&self) -> bool {
@@ -128,17 +106,13 @@ impl State {
 
     /// Back to the list. False: it was showing.
     pub fn back(&mut self) -> bool {
-        if self.form.take().is_some() {
-            return true;
-        }
-        self.pager.detail = None;
-        self.pager.open.take().is_some()
+        self.form.take().is_some() || self.page.back()
     }
 
     /// Drop what was typed, and the token that was seen.
     pub fn discard(&mut self) {
         (self.user, self.form) = (None, None);
-        self.token.drop_seen();
+        self.page.once.drop_seen();
     }
 
     /// The new-user form is open: it takes the Users page's place.
@@ -147,141 +121,67 @@ impl State {
     }
 
     pub fn confirm_open(&self) -> bool {
-        self.confirm.is_some()
+        self.page.confirm_open()
     }
 
     /// An answer from the worker. `Some(refused)` when it answered a change (the Users list is then out of date).
     pub fn apply(&mut self, seq: u64, r: Result<Ans, String>) -> Option<bool> {
-        if let Some(sent) = self.writing.take_if(|s| s.seq == seq) {
-            return Some(self.wrote(sent, r));
+        let new_token = matches!(&r, Ok(Ans::Wrote { token: Some(_), .. }));
+        // only one of the two forms can be open: each is dropped with its page
+        let form = if self.user.is_some() { Some(USERS) } else { self.form.as_ref().map(|f| f.edit.as_ref().map_or("", |e| e.0.as_str())) };
+        let done = self.page.apply(seq, r.map(Into::into), form, refusal)?;
+        if done.close_form {
+            (self.user, self.form) = (None, None);
         }
-        match r {
-            Ok(Ans::List { rows, more }) => self.pager.listed(seq, rows, more, false),
-            Ok(Ans::Detail(b)) => self.pager.found(seq, &b.id.clone(), Ok(*b)),
-            Ok(Ans::Wrote { .. } | Ans::Unsure(_)) => {}
-            Err(e) => self.pager.failed(seq, e),
+        if new_token {
+            self.token_name.clear();
         }
-        None
-    }
-
-    fn wrote(&mut self, sent: Sent, r: Result<Ans, String>) -> bool {
-        let what = sent.what;
-        // the answer only touches what it belongs to: the person may have gone Back and opened something else
-        let form_of = |f: &BotForm| f.edit.as_ref().map_or("", |e| e.0.as_str()).to_string();
-        let own_form = self.form.as_ref().is_some_and(|f| sent.bot == Some(form_of(f)));
-        let own_open = self.pager.open.as_ref().is_some_and(|o| sent.bot.as_deref() == Some(o.id.as_str()));
-        match r {
-            Ok(Ans::Wrote { done, bot, token }) => {
-                self.notice = Some(Ok(format!("{done} ({what})")));
-                if sent.bot.is_none() {
-                    self.user = None;
-                }
-                if let Some(t) = token {
-                    self.token.set(what, t);
-                    self.token_name.clear();
-                }
-                // show the bot as read back, if it is the open one or the new one still waited for
-                match bot {
-                    Some(b) if own_open || (own_form && self.pager.open.is_none()) => (self.pager.open, self.pager.detail) = (Some((*b).clone()), Some(Ok(*b))),
-                    // it could not be read back: what is shown is out of date, so back to the list
-                    None if own_open => (self.pager.open, self.pager.detail) = (None, None),
-                    _ => {}
-                }
-                if own_form {
-                    self.form = None;
-                }
-            }
-            Ok(Ans::Unsure(e)) => {
-                self.notice = Some(Err(format!("No answer from the server ({e}): the change ({what}) may have been made. Check before trying again.")));
-                if sent.bot.is_none() {
-                    self.user = None;
-                }
-                if own_form {
-                    self.form = None;
-                }
-                if own_open {
-                    (self.pager.open, self.pager.detail) = (None, None);
-                }
-            }
-            Ok(_) => {}
-            Err(e) => {
-                let refused = e.starts_with("403");
-                self.notice = Some(Err(format!("{what}: {}", refusal(&e))));
-                return refused;
-            }
-        }
-        self.pager.restart_list();
-        false
+        Some(done.refused)
     }
 
     /// The confirmation, over the console window. Returns the request once confirmed; `may` is asked again at the click.
     pub fn show_confirm(&mut self, ui: &mut egui::Ui, may: impl Fn(&Write) -> bool) -> Option<(u64, Req)> {
-        let (mut c, w) = self.confirm.take()?;
-        match c.show(ui) {
-            Answer::Pending => self.confirm = Some((c, w)),
-            Answer::Cancelled => {}
-            Answer::Confirmed if !may(&w) || self.writing.is_some() => self.notice = Some(Err("Nothing was changed: your permissions changed, or another change is still on its way.".into())),
-            Answer::Confirmed => return Some(self.send(w)),
-        }
-        None
+        let may = may(self.page.asked()?);
+        self.page.show_confirm(ui, may)
     }
 
-    fn send(&mut self, w: Write) -> (u64, Req) {
-        self.writes += 1;
-        let seq = WRITES + self.writes;
-        let open = self.pager.open.as_ref().map_or_else(String::new, |b| format!("bot @{}", b.username));
-        let what = match &w {
-            Write::CreateUser { username, .. } => format!("user @{}", username.trim()),
-            Write::RevokeEveryone => "all users".into(),
-            Write::CreateBot(v) => format!("bot @{}", v.first().map_or("", |v| v.1.trim())),
-            _ => open,
-        };
-        let bot = match &w {
-            Write::CreateUser { .. } | Write::RevokeEveryone => None,
-            Write::CreateBot(_) => Some(String::new()),
-            Write::PatchBot { id, .. } | Write::SetBot { id, .. } | Write::NewToken { id, .. } => Some(id.clone()),
-        };
-        (self.writing, self.notice) = (Some(Sent { seq, what, bot }), None);
-        (seq, Req::Write(Box::new(w)))
+    fn ask(&mut self, c: Confirm, w: Write) {
+        let (id, what) = self.about(&w);
+        self.page.ask(c, w, &id, what);
     }
 
-    fn status(&self, ui: &mut egui::Ui) {
-        match &self.notice {
-            Some(Ok(m)) => drop(ui.colored_label(pal().accent, m)),
-            Some(Err(m)) => drop(ui.colored_label(pal().danger, m)),
-            None => {}
-        }
-        if self.writing.is_some() {
-            ui.label(RichText::new("Working…").color(pal().muted));
+    /// The entry a change is about (empty: a new bot), and its name for the notice.
+    fn about(&self, w: &Write) -> (String, String) {
+        match w {
+            Write::CreateUser { username, .. } => (USERS.into(), format!("user @{}", username.trim())),
+            Write::RevokeEveryone => (USERS.into(), "all users".into()),
+            Write::CreateBot(v) => (String::new(), format!("bot @{}", v.first().map_or("", |v| v.1.trim()))),
+            Write::PatchBot { id, .. } | Write::SetBot { id, .. } | Write::NewToken { id, .. } => (id.clone(), self.page.pager.open.as_ref().map_or_else(String::new, |b| format!("bot @{}", b.username))),
         }
     }
 
     /// Screenshot scene: the list, the bot open.
     pub fn demo(&mut self) {
-        let (seq, _) = self.pager.ask_list();
-        self.apply(seq, demo_answer(&Req::List(Query::default())));
-        if let Some(b) = self.pager.rows.first().cloned() {
-            let (seq, _) = self.pager.ask_detail(b);
-            self.apply(seq, demo_answer(&Req::Detail("bot1".into())));
-        }
+        self.page.demo(|r| demo_answer(r).map(Into::into));
     }
 }
 
 /// Above the Users list: the two changes that are not about one listed user. Only a system administrator sees them.
 pub fn users_tools(ui: &mut egui::Ui, st: &mut State, server: &str, is_admin: bool) {
     ui.add_space(8.0);
-    st.status(ui);
+    st.page.status(ui, true);
     if !is_admin {
         return;
     }
-    let idle = st.writing.is_none();
+    let idle = st.page.idle();
     ui.horizontal_wrapped(|ui| {
         if crate::kit::secondary(ui, "Add user…", idle) {
-            (st.user, st.notice) = (Some(UserForm::default()), None);
+            st.user = Some(UserForm::default());
+            st.page.quiet();
         }
         if crate::kit::danger(ui, "Revoke all users' sessions…", idle) {
             let c = Confirm::new(server, "Revoke all sessions of", "every user", "Everyone, you included, is signed out on every device and must sign in again.").button("Revoke all sessions").typed("REVOKE");
-            st.confirm = Some((c, Write::RevokeEveryone));
+            st.ask(c, Write::RevokeEveryone);
         }
     });
 }
@@ -290,8 +190,8 @@ pub fn add_user(ui: &mut egui::Ui, st: &mut State, server: &str) {
     ui.set_max_width(ui.available_width().min(list::FORM_W));
     ui.heading("Add user");
     ui.label(RichText::new("The account is created with its email marked verified. Give the person the password safely.").color(pal().muted));
-    st.status(ui);
-    let idle = st.writing.is_none();
+    st.page.status(ui, true);
+    let idle = st.page.idle();
     let Some(form) = &mut st.user else { return };
     for ((label, max), v) in USER_FIELDS.iter().zip(&mut form.values) {
         crate::kit::Field::new(label, v).max(*max).show(ui);
@@ -312,41 +212,32 @@ pub fn add_user(ui: &mut egui::Ui, st: &mut State, server: &str) {
         let mut password = Secret::default();
         password.0.push_str(&form.password.0);
         let c = Confirm::new(server, "Create", &format!("user @{}", username.trim()), "A new account that can sign in at once.").button("Create user").details(vec![format!("Email: {}", email.trim())]);
-        st.confirm = Some((c, Write::CreateUser { email, username, first, last, password }));
+        st.ask(c, Write::CreateUser { email, username, first, last, password });
     }
 }
 
 /// The Bot Accounts page. Returns the request to send, if one is due.
 pub fn bots(ui: &mut egui::Ui, st: &mut State, server: &str, can_write: bool) -> Option<(u64, Req)> {
     ui.heading("Bot Accounts");
-    if !can_write {
-        ui.label(RichText::new("Read-only: you may view this but not change it.").color(pal().muted));
-    }
-    st.status(ui);
-    st.token.show(ui, "token");
-    if st.form.is_some() || st.pager.open.is_some() {
+    st.page.status(ui, can_write);
+    st.page.once.show(ui, "token");
+    if st.form.is_some() || st.page.pager.open.is_some() {
         ui.set_max_width(ui.available_width().min(list::FORM_W));
     }
     if st.form.is_some() {
         bot_form(ui, st, server, can_write);
         None
-    } else if st.pager.open.is_some() {
+    } else if st.page.pager.open.is_some() {
         bot_view(ui, st, server, can_write);
         None
     } else {
-        if can_write && crate::kit::secondary(ui, "Add bot…", st.writing.is_none()) {
-            (st.form, st.notice) = (Some(BotForm::new(None)), None);
+        if can_write && crate::kit::secondary(ui, "Add bot…", st.page.idle()) {
+            st.form = Some(BotForm::new(None));
+            st.page.quiet();
         }
         let texts = list::Texts { title: "", what: "bots", hint: "" };
-        let line = |p: &mut Pager<Query, Bot, Bot>| p.rows.is_empty().then(|| "No bot accounts (or none you may see).".to_string());
-        let out = list::list(ui, &mut st.pager, &texts, |_, _| false, line, rows_table);
-        out.map(|(seq, ask)| match ask {
-            Ask::List(q) => (seq, Req::List(q)),
-            Ask::Detail(id) => {
-                st.notice = None;
-                (seq, Req::Detail(id))
-            }
-        })
+        let out = list::list(ui, &mut st.page.pager, &texts, |_, _| false, |p| p.rows.is_empty().then(|| "No bot accounts (or none you may see).".to_string()), rows_table);
+        out.map(|due| st.page.request(due))
     }
 }
 
@@ -359,18 +250,18 @@ fn rows_table(ui: &mut egui::Ui, rows: &[Bot]) -> Option<usize> {
 }
 
 fn bot_view(ui: &mut egui::Ui, st: &mut State, server: &str, can_write: bool) {
-    if list::back(ui, &mut st.pager, "bots") {
-        st.notice = None;
+    if list::back(ui, &mut st.page.pager, "bots") {
+        st.page.quiet();
         st.token_name.clear();
         return;
     }
-    let Some(b) = list::loaded(ui, &st.pager.detail) else { return };
+    let Some(b) = list::loaded(ui, &st.page.pager.detail) else { return };
     let gone = b.off.then(|| "Disabled".to_string());
     list::sheet(ui, "admin_bot", &format!("@{}", b.username), gone, [("Display name", dash(&b.name).to_string()), ("Description", dash(&b.description).to_string())]);
     if !can_write {
         return;
     }
-    let idle = st.writing.is_none();
+    let idle = st.page.idle();
     let (mut edit, mut toggle, mut make) = (false, false, false);
     ui.add_space(8.0);
     ui.horizontal_wrapped(|ui| {
@@ -380,22 +271,23 @@ fn bot_view(ui: &mut egui::Ui, st: &mut State, server: &str, can_write: bool) {
     if !b.off {
         ui.add_space(8.0);
         crate::kit::Field::new("New access token: what is it for?", &mut st.token_name).max(255).show(ui);
-        make = crate::kit::secondary(ui, "Create token…", idle && !st.token_name.trim().is_empty() && !st.token.held());
+        make = crate::kit::secondary(ui, "Create token…", idle && !st.token_name.trim().is_empty() && !st.page.once.held());
     }
     let (object, id, stamp, on) = (format!("bot @{}", b.username), b.id.clone(), b.stamp, b.off);
     if edit {
-        (st.form, st.notice) = (Some(BotForm::new(Some(b))), None);
+        st.form = Some(BotForm::new(Some(b)));
+        st.page.quiet();
     } else if toggle {
         let (verb, effect) = if on { ("Enable", "It can post and its tokens work again.") } else { ("Disable", "It can no longer post and its tokens stop working.") };
-        st.confirm = Some((Confirm::new(server, verb, &object, effect), Write::SetBot { id, stamp, on }));
+        st.ask(Confirm::new(server, verb, &object, effect), Write::SetBot { id, stamp, on });
     } else if make {
         let c = Confirm::new(server, "Create a token for", &object, "Whoever holds the token can act as this bot. The token never expires: it works until it is revoked or the bot is disabled.").button("Create token");
-        st.confirm = Some((c, Write::NewToken { id, description: st.token_name.clone() }));
+        st.ask(c, Write::NewToken { id, description: st.token_name.clone() });
     }
 }
 
 fn bot_form(ui: &mut egui::Ui, st: &mut State, server: &str, can_write: bool) {
-    let idle = st.writing.is_none();
+    let idle = st.page.idle();
     let Some(form) = &mut st.form else { return };
     for ((_, label, max), v) in BOT_FIELDS.iter().zip(&mut form.values) {
         crate::kit::Field::new(label, v).max(*max).show(ui);
@@ -416,7 +308,7 @@ fn bot_form(ui: &mut egui::Ui, st: &mut State, server: &str, can_write: bool) {
             Some((id, stamp)) => (Confirm::new(server, "Save changes to", &object, "The fields listed below are changed.").button("Save changes"), Write::PatchBot { id: id.clone(), stamp: *stamp, values }),
             None => (Confirm::new(server, "Create", &object, "A new bot account that you own.").button("Create bot"), Write::CreateBot(values)),
         };
-        st.confirm = Some((c.details(lines), w));
+        st.ask(c.details(lines), w);
     }
 }
 
@@ -431,33 +323,39 @@ mod tests {
         out.shapes.iter().filter_map(|s| if let egui::Shape::Text(t) = &s.shape { Some(t.galley.text().to_string()) } else { None }).collect::<Vec<_>>().join("\n")
     }
 
+    /// `w` was confirmed.
+    fn send(st: &mut State, w: Write) -> u64 {
+        let (id, what) = st.about(&w);
+        st.page.sent_as(w, &id, &what)
+    }
+
     #[test]
     fn a_new_token_is_masked_and_dropped_when_the_page_is_left_after_seeing_it() {
         let ctx = egui::Context::default();
         let mut st = State::default();
         st.demo();
-        let (seq, _) = st.send(Write::NewToken { id: "bot1".into(), description: "ci".into() });
+        let seq = send(&mut st, Write::NewToken { id: "bot1".into(), description: "ci".into() });
         st.reset();
-        assert!(st.writing.is_some(), "closing the console allows no second write");
+        assert!(!st.page.idle(), "closing the console allows no second write");
         assert_eq!(st.apply(seq, Ok(Ans::Wrote { done: "Token created.", bot: None, token: Some(Secret("tokensecret1".into())) })), Some(false));
         st.shown_page("users");
-        assert!(st.token.held(), "not seen yet: kept, or it would be lost");
+        assert!(st.page.once.held(), "not seen yet: kept, or it would be lost");
         frame(&ctx, &mut st);
         let text = frame(&ctx, &mut st);
         assert!(text.contains(MASK) && !text.contains("tokensecret1"), "{text}");
         st.shown_page("users");
-        assert!(!st.token.held());
+        assert!(!st.page.once.held());
     }
 
     #[test]
     fn an_unseen_token_survives_a_reset() {
         let mut st = State::default();
-        st.token.set("bot @b".into(), Secret("t".into()));
+        st.page.once.set("bot @b".into(), Secret("t".into()));
         st.reset();
-        assert!(st.token.held());
+        assert!(st.page.once.held());
         frame(&egui::Context::default(), &mut st);
         st.reset();
-        assert!(!st.token.held());
+        assert!(!st.page.once.held());
     }
 
     #[test]
@@ -466,15 +364,15 @@ mod tests {
         st.demo();
         let off = || Write::SetBot { id: "bot1".into(), stamp: 1, on: false };
         let done = |b: Option<Box<Bot>>| Ok(Ans::Wrote { done: "x", bot: b, token: None });
-        let b = st.pager.open.clone().unwrap();
-        let (seq, _) = st.send(off());
-        (st.pager.open, st.pager.detail) = (None, None); // Back
+        let b = st.page.pager.open.clone().unwrap();
+        let seq = send(&mut st, off());
+        (st.page.pager.open, st.page.pager.detail) = (None, None); // Back
         st.apply(seq, done(Some(Box::new(b.clone()))));
-        assert!(st.pager.open.is_none(), "not reopened");
-        (st.pager.open, st.pager.detail) = (Some(b.clone()), Some(Ok(b)));
-        let (seq, _) = st.send(off());
+        assert!(st.page.pager.open.is_none(), "not reopened");
+        (st.page.pager.open, st.page.pager.detail) = (Some(b.clone()), Some(Ok(b)));
+        let seq = send(&mut st, off());
         st.apply(seq, done(None));
-        assert!(st.pager.open.is_none() && st.pager.detail.is_none(), "no stale bot with buttons");
+        assert!(st.page.pager.open.is_none() && st.page.pager.detail.is_none(), "no stale bot with buttons");
     }
 
     #[test]
@@ -494,8 +392,34 @@ mod tests {
     #[test]
     fn a_refused_change_says_so_and_asks_for_permissions_again() {
         let mut st = State::default();
-        let (seq, _) = st.send(Write::RevokeEveryone);
+        let seq = send(&mut st, Write::RevokeEveryone);
         assert_eq!(st.apply(seq, Err("403 Forbidden: no".into())), Some(true));
-        assert!(matches!(&st.notice, Some(Err(m)) if m.starts_with("all users") && m.contains("403 Forbidden: no")));
+        assert!(matches!(st.page.notice(), Some(Err(m)) if m.starts_with("all users") && m.contains("403 Forbidden: no")));
+    }
+
+    #[test]
+    fn an_answer_closes_only_the_form_it_came_from() {
+        let new_bot = || Write::CreateBot(vec![("username", "bb".into())]);
+        let unsure = || Ok(Ans::Unsure("timeout".into()));
+        // from the Users page
+        let mut st = State { user: Some(UserForm::default()), ..Default::default() };
+        let seq = send(&mut st, Write::RevokeEveryone);
+        assert_eq!(st.apply(seq, unsure()), Some(false));
+        assert!(st.user.is_none());
+        // a refusal keeps what was typed
+        let mut st = State { form: Some(BotForm::new(None)), ..Default::default() };
+        let seq = send(&mut st, new_bot());
+        st.apply(seq, Err("400 Bad Request: taken".into()));
+        assert!(st.form.is_some());
+        // a new bot opens from its form; its answer leaves the new-user form alone
+        let b = super::super::accounts::bot(&serde_json::json!({"user_id": "b1", "username": "bb"})).unwrap();
+        let seq = send(&mut st, new_bot());
+        st.apply(seq, Ok(Ans::Wrote { done: "Bot created.", bot: Some(Box::new(b)), token: None }));
+        assert!(st.form.is_none() && st.page.pager.open.as_ref().is_some_and(|o| o.id == "b1"));
+        assert_eq!(st.page.notice(), Some(&Ok("Bot created. (bot @bb)".into())));
+        let mut st = State { user: Some(UserForm::default()), ..Default::default() };
+        let seq = send(&mut st, new_bot());
+        st.apply(seq, unsure());
+        assert!(st.user.is_some() && st.page.pager.open.is_none());
     }
 }

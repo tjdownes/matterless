@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 TJ Downes
 
-//! The Plugin Management page (spec 060, bead mtl-b37.21): the installed plugins with their status; enable, disable and remove. Uploading,
-//! installing and a plugin's own settings are left out on purpose. What a plugin says about itself is hostile: cleaned, capped, plain text,
-//! no address is opened or loaded.
+//! The Plugin Management page (spec 060, bead mtl-b37.21): the installed plugins with their status; enable, disable and remove. The
+//! server-wide settings above the list are drawn by `config_ui.rs`. Uploading, installing and a plugin's own settings are left out on
+//! purpose. What a plugin says about itself is hostile: cleaned, capped, plain text, no address is opened or loaded.
 //! Endpoints and answers were read in the server source (`api4/plugin.go`, `app/plugin.go`, `app/plugin_install.go`,
 //! `model/plugin_status.go`, `model/manifest.go`, `model/plugin_valid.go`).
 use super::confirm::Confirm;
@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 use std::collections::HashMap;
 
 const FORBIDDEN: &str = "The server refused this.";
-const OFF: &str = "Plugins are turned off on this server (PluginSettings.Enable), so there is nothing to manage here.";
+const OFF: &str = "Plugins are turned off on this server (PluginSettings.Enable), so none are listed. They can be turned on under Server-wide plugin settings.";
 const GONE: &str = "This plugin is no longer installed. Nothing was changed.";
 const STALE: &str = "Another version of this plugin was installed after you opened it. Nothing was changed: open it again and retry.";
 /// Most plugins listed, and most statuses read (one per plugin and cluster node).
@@ -200,13 +200,15 @@ fn question(server: &str, act: Act, r: &Row) -> Confirm {
     c.details(vec![format!("Plugin ID: {}", r.id), format!("Version: {}", dash(&r.version))])
 }
 
-pub fn view(ui: &mut egui::Ui, st: &mut State, server: &str, can_write: bool) -> Option<(u64, Req)> {
+/// The page; `settings` draws the server-wide settings, above the list.
+pub fn view(ui: &mut egui::Ui, st: &mut State, server: &str, can_write: bool, settings: impl FnOnce(&mut egui::Ui)) -> Option<(u64, Req)> {
     ui.heading("Plugin Management");
     st.page.status(ui, can_write);
     if st.page.pager.open.is_some() {
         detail_view(ui, st, server, can_write);
         return None;
     }
+    settings(ui);
     if crate::kit::secondary(ui, "Refresh", !st.page.pager.loading) {
         st.page.pager.restart_list();
     }

@@ -271,11 +271,14 @@ impl App {
             return;
         }
         let save = self.admin.config.awaits_save(seq);
+        if save {
+            self.admin.plugins.page.pager.restart_list(); // plugins may just have been turned on or off
+        }
         if self.admin.config.apply(seq, r) {
             self.load_admin_access(); // my permissions may have changed
         }
-        // nobody is looking at the settings any more: say how the save went in the status line
-        if save && !self.admin.open.is_some_and(config_ui::draws) && let Some(o) = self.admin.config.outcome() {
+        // nobody may be looking at the settings any more (Plugin Management folds them, or shows a plugin instead): say how it went in the status line
+        if save && !self.admin.open.is_some_and(|p| config_ui::draws(p) && p != "plugins") && let Some(o) = self.admin.config.outcome() {
             self.status = format!("Server settings: {o}");
         }
     }
