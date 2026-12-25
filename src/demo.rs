@@ -28,8 +28,8 @@ pub const MAIN: &str = "c-engineering";
 pub const ROOT: &str = "p-thread";
 const CHART: &str = "f-chart";
 
-pub const SCENES: [&str; 79] = [
-    "update", "aboutupdate", "rowmenu", "dmmenu", "catmenu", "catmenu2", "main", "rich", "rich2", "rich3", "latex", "settings", "saved", "admin", "adminusers", "adminuser", "adminteams", "adminchannels", "adminteam", "adminchannel", "adminhooks", "adminoutgoing", "admincommand", "adminbots", "adminoauth", "adminplugins", "adminconfig", "adminsettings", "adminedition", "adminstats", "adminteamstats", "adminlogs", "adminpermissions", "thread", "switcher", "picker", "splash", "login", "dm", "dm2", "priority", "priority2", "confirmburn", "about", "confirm", "archive", "leavechan", "create", "browse", "archived", "details", "card", "myprofile", "status", "notif", "search", "files", "threads", "pinned", "jointeam", "leaveteam", "link", "catnew", "confirmread", "plusmenu", "addmenu", "createtaken", "createcat", "teammenu", "createteam", "inviteteam", "teamsettings", "teamaccess", "teammembers", "scheduled", "security", "bookmarks", "pdf", "audio",
+pub const SCENES: [&str; 81] = [
+    "update", "aboutupdate", "rowmenu", "dmmenu", "catmenu", "catmenu2", "main", "rich", "rich2", "rich3", "latex", "settings", "saved", "admin", "adminusers", "adminuser", "adminteams", "adminchannels", "adminteam", "adminchannel", "adminhooks", "adminoutgoing", "admincommand", "adminbots", "adminoauth", "adminplugins", "adminconfig", "adminsettings", "admincustom", "adminedition", "adminstats", "adminworkspace", "adminteamstats", "adminlogs", "adminpermissions", "thread", "switcher", "picker", "splash", "login", "dm", "dm2", "priority", "priority2", "confirmburn", "about", "confirm", "archive", "leavechan", "create", "browse", "archived", "details", "card", "myprofile", "status", "notif", "search", "files", "threads", "pinned", "jointeam", "leaveteam", "link", "catnew", "confirmread", "plusmenu", "addmenu", "createtaken", "createcat", "teammenu", "createteam", "inviteteam", "teamsettings", "teamaccess", "teammembers", "scheduled", "security", "bookmarks", "pdf", "audio",
 ];
 
 /// What `MATTERLESS_SCREENSHOT*` asked for.
@@ -264,13 +264,15 @@ impl crate::App {
             ("adminbots", Some(1)) => self.demo_admin("bots"),
             ("adminoauth", Some(1)) => self.demo_admin("oauth_apps"),
             ("adminplugins", Some(1)) => self.demo_admin("plugins"),
-            ("adminconfig" | "adminsettings", Some(0)) => send(Evt::AdminAccess { epoch: 0, result: Ok(crate::admin::Access::from_roles(&["system_admin".to_string()], &json!([]))) }),
+            ("adminconfig" | "adminsettings" | "admincustom", Some(0)) => send(Evt::AdminAccess { epoch: 0, result: Ok(crate::admin::Access::from_roles(&["system_admin".to_string()], &json!([]))) }),
             ("adminconfig", Some(1)) => self.demo_admin("smtp"),
+            ("admincustom", Some(1)) => self.demo_admin("customization"),
             ("adminsettings", Some(1)) => self.demo_admin("all_settings"),
             ("adminedition", Some(0)) => send(Evt::AdminAccess { epoch: 0, result: Ok(crate::admin::Access::from_roles(&["system_admin".to_string()], &json!([]))) }),
             ("adminedition", Some(1)) => self.demo_admin("edition"),
-            ("adminstats", Some(0)) => send(Evt::AdminAccess { epoch: 0, result: Ok(crate::admin::Access::from_roles(&["system_admin".to_string()], &json!([]))) }),
+            ("adminstats" | "adminworkspace", Some(0)) => send(Evt::AdminAccess { epoch: 0, result: Ok(crate::admin::Access::from_roles(&["system_admin".to_string()], &json!([]))) }),
             ("adminstats", Some(1)) => self.demo_admin("site_stats"),
+            ("adminworkspace", Some(1)) => self.demo_admin("workspace"),
             ("adminteamstats", Some(0)) => send(Evt::AdminAccess { epoch: 0, result: Ok(crate::admin::Access::from_roles(&["system_admin".to_string()], &json!([]))) }),
             ("adminteamstats", Some(1)) => self.demo_admin("team_stats"),
             ("adminlogs" | "adminpermissions", Some(0)) => send(Evt::AdminAccess { epoch: 0, result: Ok(crate::admin::Access::from_roles(&["system_admin".to_string()], &json!([]))) }),

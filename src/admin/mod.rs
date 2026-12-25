@@ -17,7 +17,10 @@
 mod accounts;
 mod accounts_ui;
 mod actions;
+mod brand;
 mod channels;
+mod charts;
+mod checks;
 mod config;
 mod config_fields;
 mod config_ui;
@@ -297,12 +300,20 @@ impl App {
         }
     }
 
+    /// A file was chosen for the brand image: ask before it is sent, unless the page was left meanwhile.
+    pub fn brand_picked(&mut self, path: std::path::PathBuf) {
+        if self.admin.open == Some("customization") {
+            self.admin.config.brand_picked(&self.server, path);
+        }
+    }
+
     /// Demo mode sends nothing: a read is answered with fixtures, a save is refused.
     fn send_admin_config(&mut self, seq: u64, req: ConfigReq) {
         if self.demo.is_some() {
             let answer = match req {
                 ConfigReq::Load => Ok(ConfigAns::Loaded(Box::new(config::demo()))),
-                ConfigReq::Save(_) | ConfigReq::Run(_) | ConfigReq::CountTokens | ConfigReq::RevokeTokens(_) => Err("Demo mode: nothing was sent.".into()),
+                ConfigReq::Brand(brand::Req::Load) => Ok(ConfigAns::Brand(Ok(brand::demo()))),
+                ConfigReq::Save(_) | ConfigReq::Brand(_) | ConfigReq::Run(_) | ConfigReq::CountTokens | ConfigReq::RevokeTokens(_) => Err("Demo mode: nothing was sent.".into()),
             };
             self.admin.config.apply(seq, answer);
         } else {
