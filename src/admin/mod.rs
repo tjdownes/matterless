@@ -5,8 +5,8 @@
 //! The screen (spec 075) is in `screen.rs`: a menu of collapsible categories where the channel list is, and one page in the rest.
 //! The pages are filled in by their own beads; each placeholder says what will be there. The only changes made to the server are the
 //! confirmed ones to a user (`actions.rs`), to a team or channel (`spaces.rs`), to webhooks and slash commands (`hooks.rs`),
-//! to bots, new users and sessions (`accounts.rs`), to the server's configuration (`config.rs`), and the user report export
-//! (`reports.rs`).
+//! to bots, new users and sessions (`accounts.rs`), to the server's configuration (`config.rs`), to roles and channel moderation
+//! (`schemes_edit.rs`), and the user report export (`reports.rs`).
 mod accounts;
 mod accounts_ui;
 mod actions;
@@ -15,6 +15,7 @@ mod config;
 mod config_fields;
 mod config_ui;
 mod confirm;
+mod env_actions;
 mod hooks;
 mod hooks_ui;
 mod list;
@@ -23,6 +24,7 @@ mod pages;
 mod perms;
 mod reports;
 mod schemes;
+mod schemes_edit;
 mod screen;
 mod spaces;
 mod stats;
@@ -117,7 +119,7 @@ pub struct AdminState {
     stats: stats::StatsState,
     /// Server Logs, the downloads and the user report export.
     reports: reports::State,
-    /// The permission schemes viewer.
+    /// The permission schemes and channel moderation.
     schemes: schemes::State,
     /// The settings pages, Feature Flags and All Settings.
     config: config_ui::State,
@@ -270,7 +272,7 @@ impl App {
         if self.demo.is_some() {
             let answer = match req {
                 ConfigReq::Load => Ok(ConfigAns::Loaded(Box::new(config::demo()))),
-                ConfigReq::Save(_) => Err("Demo mode: nothing was sent.".into()),
+                ConfigReq::Save(_) | ConfigReq::Run(_) => Err("Demo mode: nothing was sent.".into()),
             };
             self.admin.config.apply(seq, answer);
         } else {
@@ -323,8 +325,8 @@ impl App {
     }
 
     pub fn on_admin_schemes(&mut self, epoch: u64, seq: u64, r: Result<SchemesAns, String>) {
-        if epoch == self.admin.epoch {
-            self.admin.schemes.apply(seq, r);
+        if epoch == self.admin.epoch && self.admin.schemes.apply(seq, r) {
+            self.load_admin_access(); // my permissions may have changed
         }
     }
 
@@ -339,7 +341,7 @@ impl App {
 
     fn send_admin_schemes(&mut self, seq: u64, req: SchemesReq) {
         if self.demo.is_some() {
-            self.admin.schemes.apply(seq, Ok(schemes::demo_answer(&req)));
+            self.admin.schemes.apply(seq, schemes::demo_answer(&req));
         } else {
             self.cmd(Cmd::AdminSchemes { epoch: self.admin.epoch, seq, req });
         }
@@ -362,7 +364,7 @@ impl App {
 
     /// The console (or its confirmation) is open: it counts as a modal for the keyboard shortcuts and the composer.
     pub fn admin_modal(&self) -> bool {
-        self.admin.open.is_some() || self.admin.ask_leave.is_some() || self.admin.confirm.is_some() || self.admin.hooks.confirm_open() || self.admin.accounts.confirm_open() || self.admin.reports.confirm_open() || self.admin.config.confirm_open()
+        self.admin.open.is_some() || self.admin.ask_leave.is_some() || self.admin.confirm.is_some() || self.admin.hooks.confirm_open() || self.admin.accounts.confirm_open() || self.admin.reports.confirm_open() || self.admin.config.confirm_open() || self.admin.schemes.confirm_open()
     }
 
     /// Screenshot scenes `adminusers`, `adminedition` and so on: that page with fixture rows.
@@ -450,6 +452,13 @@ impl App {
         }
         if let Some((seq, req)) = self.admin.config.show_confirm(ui, may) {
             self.send_admin_config(seq, req);
+        }
+        let access = self.admin.access.clone().unwrap_or_default();
+        let may_on = |page| self.admin.open.is_some() && pages::find(page).is_some_and(|p| access.can_write(p));
+        let edit = may_on("permissions") && (!self.admin.schemes.on_override() || access.may("sysconsole_write_user_management_system_roles"));
+        let moderate = may_on("channels");
+        if let Some((seq, req)) = self.admin.schemes.show_confirm(ui, |r| if matches!(r, SchemesReq::SaveModerations(..)) { moderate } else { edit }) {
+            self.send_admin_schemes(seq, req);
         }
     }
 
