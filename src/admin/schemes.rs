@@ -9,7 +9,7 @@ use super::channels;
 use super::confirm::{Answer, Confirm};
 use super::list::{self, Line, cl, friendly, table, title, col, Col};
 use super::perms::role_names;
-use super::schemes_edit::{self as edit, Changes, ModChanges, Role, RoleWrite};
+use super::schemes_edit::{self as edit, Changes, LEVELS, ModChanges, Role, RoleWrite};
 use super::schemes_team as team;
 use super::stats::Slot;
 use super::teams;
@@ -24,6 +24,7 @@ const SCHEMES_MAX: usize = 60;
 /// Most permissions the table lists (all roles of a scheme together; `view` says when it is full), and most in one role to edit.
 pub const PERMS_MAX: usize = 2000;
 
+const ADMIN: &str = "system_admin";
 const HEADS: [&str; 6] = ["Permission", "Guest", "Member", "Channel", "Team", "System"];
 /// The same columns in full, for hover text and screen readers.
 const WHO: [&str; 5] = ["guests", "members", "channel admins", "team admins", "system admins"];
@@ -33,8 +34,8 @@ const WHO: [&str; 5] = ["guests", "members", "channel admins", "team admins", "s
 pub struct Scheme {
     pub id: String,
     pub title: String,
-    /// By level (`schemes_edit::SYSTEM`, `TEAM`, `CHANNEL`); "" where the column has no role there.
-    pub roles: [[String; 3]; 5],
+    /// By level (`schemes_edit::SYSTEM`, `TEAM`, `CHANNEL`, `PLAYBOOK`, `RUN`); "" where the column has no role there.
+    pub roles: [[String; LEVELS]; 5],
     /// Display name and description, longer than `title`: what the edit form starts with.
     /// shortcut: line breaks in a description show as spaces, and are lost when it is edited here.
     pub text: [String; 2],
@@ -43,15 +44,28 @@ pub struct Scheme {
 }
 
 pub fn system_scheme() -> Scheme {
-    let roles = [["system_guest", "team_guest", "channel_guest"], ["system_user", "team_user", "channel_user"], ["", "", "channel_admin"], ["", "team_admin", ""], ["system_admin", "", ""]];
+    let roles = [
+        ["system_guest", "team_guest", "channel_guest", "", ""],
+        ["system_user", "team_user", "channel_user", "playbook_member", "run_member"],
+        ["", "", "channel_admin", "", ""],
+        ["", "team_admin", "", "", ""],
+        [ADMIN, "", "", "", ""],
+    ];
     Scheme { id: String::new(), title: "System scheme".into(), roles: roles.map(|r| r.map(str::to_string)), text: Default::default(), stamp: 0 }
 }
 
 fn scheme(v: &Value) -> Option<Scheme> {
     let id = safe_id(v["id"].as_str()?).ok()?.to_string();
     let r = |k: &str| role_names(v[k].as_str().unwrap_or("")).into_iter().next().unwrap_or_default();
-    let none = String::new;
-    let roles = [[none(), r("default_team_guest_role"), r("default_channel_guest_role")], [none(), r("default_team_user_role"), r("default_channel_user_role")], [none(), none(), r("default_channel_admin_role")], [none(), r("default_team_admin_role"), none()], [none(), none(), none()]];
+    // a key the server does not send reads as "", no role
+    let roles = [
+        ["", "default_team_guest_role", "default_channel_guest_role", "", ""],
+        ["", "default_team_user_role", "default_channel_user_role", "default_playbook_member_role", "default_run_member_role"],
+        ["", "", "default_channel_admin_role", "", ""],
+        ["", "default_team_admin_role", "", "", ""],
+        [""; LEVELS],
+    ];
+    let roles = roles.map(|keys| keys.map(r));
     Some(Scheme { id, title: title(&cl(&v["display_name"], 64), &cl(&v["name"], 64)).to_string(), roles, text: [cl(&v["display_name"], 128), cl(&v["description"], 1024)], stamp: list::ms(&v["update_at"]) })
 }
 
@@ -76,6 +90,9 @@ fn matrix(s: &Scheme, answer: &Value) -> Result<Vec<Perm>, String> {
     for role in roles.iter().take(20) {
         let Some(name) = role["name"].as_str() else { continue };
         let columns: Vec<usize> = (0..5).filter(|&i| s.roles[i].iter().any(|r| r == name)).collect();
+        if columns.is_empty() && name == ADMIN {
+            continue; // read with an override scheme, but not part of it
+        }
         for p in role["permissions"].as_array().into_iter().flatten().filter_map(Value::as_str) {
             let ok = !p.is_empty() && p.len() <= 100 && p.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_');
             if ok && !p.starts_with("sysconsole_") && (all.len() < PERMS_MAX || all.contains_key(p)) {
@@ -170,7 +187,8 @@ pub fn fetch(c: &Client, req: Req) -> Result<Ans, String> {
             Ans::Schemes(v.as_array().ok_or("unexpected answer")?.iter().filter_map(scheme).take(SCHEMES_MAX).collect())
         }
         Req::Roles(s) => {
-            let names: Vec<&String> = s.roles.iter().flatten().filter(|n| !n.is_empty()).collect();
+            let mut names: Vec<&str> = s.roles.iter().flatten().map(String::as_str).filter(|n| !n.is_empty() && *n != ADMIN).collect();
+            names.push(ADMIN); // for an override scheme too: it tells which permissions this server knows
             let answer = c.post_value("/roles/names", json!(names)).map_err(err)?;
             let table = matrix(&s, &answer)?;
             // best effort: it needs the Teams read permission
@@ -521,7 +539,7 @@ fn editor(ui: &mut egui::Ui, s: &Scheme, roles: &[Role], column: &mut usize, cha
     egui::ScrollArea::vertical().id_salt("admin_perm_edit").max_height(320.0).show(ui, |ui| {
         for &(perm, level) in edit::EDITABLE {
             let name = words(perm);
-            if edit::holder(s, c, level).is_none() || !(want.is_empty() || name.to_lowercase().contains(want)) {
+            if edit::holder(s, c, level).is_none() || !edit::known(roles, perm) || !(want.is_empty() || name.to_lowercase().contains(want)) {
                 continue;
             }
             let now = edit::has(s, roles, c, perm);
@@ -548,7 +566,9 @@ fn role_question(server: &str, s: &Scheme, changes: &Changes) -> Confirm {
     // what is given first: it must not be lost among a reset's many lines
     let lines = [true, false].iter().flat_map(|want| changes.iter().filter(move |c| c.1 == want)).map(|(&(c, perm), &on)| format!("{}: {} {}", edit::COLUMNS[c], words(perm), change(on))).collect();
     let c = Confirm::new(server, "Change", &format!("permissions of the {}", s.title), effect).button("Change permissions").details(lines);
-    let grants_roles = changes.iter().any(|(&(column, perm), &on)| on && column == 1 && edit::ROLE_GRANTS.contains(&perm));
+    let given = |perm: &str| changes.iter().any(|(&(column, p), &on)| on && column == 1 && p == perm);
+    let roles = edit::ROLE_GRANTS.iter().any(|p| given(p)).then_some("manage other people's roles");
+    let power: Vec<&str> = roles.into_iter().chain(edit::REACH_GRANTS.iter().filter(|g| given(g.0)).map(|g| g.1)).collect();
     let (gives, takes) = (changes.values().any(|&on| on), changes.values().any(|&on| !on));
     let lost = "people lose them at once. System administrators are not affected and can put them back.";
     let mut risk = match (gives, takes) {
@@ -556,8 +576,8 @@ fn role_question(server: &str, s: &Scheme, changes: &Changes) -> Confirm {
         (false, true) => format!("You are taking rights away: {lost}"),
         _ => "You are giving people more rights.".into(),
     };
-    if grants_roles {
-        risk.push_str(" Every member will be able to manage other people's roles.");
+    if !power.is_empty() {
+        risk.push_str(&format!(" Every member will be able to {}.", power.join(", ")));
         c.risk(&risk).typed("GRANT")
     } else if changes.iter().any(|(&(column, _), &on)| !on && column <= 1) {
         c.risk(&risk).typed("REMOVE")
@@ -658,7 +678,9 @@ pub fn demo_answer(req: &Req) -> Result<Ans, String> {
     Ok(match req {
         Req::Schemes => Ans::Schemes(scheme(&json!({"id": "s1", "display_name": "Restricted teams", "default_team_user_role": "team_user", "default_channel_user_role": "channel_user", "default_team_admin_role": "team_admin", "description": "For guests and contractors"})).into_iter().collect()),
         Req::Roles(s) => {
-            let answer: Vec<Value> = s.roles.iter().enumerate().flat_map(|(i, names)| names.iter().filter(|n| !n.is_empty()).map(move |n| json!({"id": n, "name": n, "permissions": &DEMO_PERMS[..=i]}))).collect();
+            let mut answer: Vec<Value> = s.roles[..4].iter().enumerate().flat_map(|(i, names)| names.iter().filter(|n| !n.is_empty()).map(move |n| json!({"id": n, "name": n, "permissions": &DEMO_PERMS[..=i]}))).collect();
+            let all: Vec<&str> = edit::EDITABLE.iter().map(|e| e.0).chain(["manage_system"]).collect();
+            answer.push(json!({"id": ADMIN, "name": ADMIN, "permissions": all}));
             let answer = json!(answer);
             Ans::Roles(matrix(s, &answer).unwrap_or_default(), Ok(if s.id.is_empty() { Vec::new() } else { demo_teams("s1") }), edit::roles(&answer))
         }
@@ -690,10 +712,21 @@ mod tests {
     }
 
     #[test]
+    fn an_override_scheme_is_read_with_the_administrator_role_but_lists_only_its_own() {
+        let s = Scheme { id: "s1".into(), roles: [["", "tg", "", "", ""], ["", "tu", "", "", ""], [""; LEVELS], [""; LEVELS], [""; LEVELS]].map(|r| r.map(String::from)), ..system_scheme() };
+        let answer = r#"[{"id":"u","name":"tu","permissions":["view_team"]},{"id":"a","name":"system_admin","permissions":["view_team","create_post"]}]"#;
+        let (c, asked) = super::super::crud::serve(vec![(200, answer), (200, "[]")]);
+        let Ok(Ans::Roles(table, _, roles)) = fetch(&c, Req::Roles(Box::new(s))) else { panic!("no roles") };
+        assert_eq!(asked.lock().unwrap()[0], r#"POST /roles/names ["tg","tu","system_admin"]"#);
+        assert_eq!(table.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["View team"]);
+        assert!(edit::known(&roles, "create_post") && !edit::known(&roles, "edit_file_attachment"));
+    }
+
+    #[test]
     fn team_schemes_are_read_with_checked_ids_and_role_names() {
         assert!(scheme(&json!({"id": "../x"})).is_none() && scheme(&json!({})).is_none());
-        let s = scheme(&json!({"id": "abc", "name": "n", "default_team_user_role": "r1 r2", "default_channel_user_role": "Bad-Name", "default_channel_admin_role": "r3"})).unwrap();
-        assert_eq!((s.title.as_str(), s.roles[1].clone(), s.roles[2][2].as_str(), s.roles[4].concat().len()), ("n", ["".to_string(), "r1".to_string(), "".to_string()], "r3", 0));
+        let s = scheme(&json!({"id": "abc", "name": "n", "default_team_user_role": "r1 r2", "default_channel_user_role": "Bad-Name", "default_channel_admin_role": "r3", "default_playbook_member_role": "r4", "default_run_member_role": "r5"})).unwrap();
+        assert_eq!((s.title.as_str(), s.roles[1].clone(), s.roles[2][2].as_str(), s.roles[4].concat().len()), ("n", ["", "r1", "", "r4", "r5"].map(String::from), "r3", 0));
     }
 
     #[test]
@@ -790,6 +823,17 @@ mod tests {
         assert!(!ask(1, false).ready() && !ask(0, false).ready());
         assert!(ask(1, true).ready() && ask(3, false).ready());
         assert!(!role_question("s", &system_scheme(), &Changes::from([((1, "manage_team_roles"), true)])).ready());
+        let grant = [
+            "manage_team", "manage_team_roles", "manage_channel_roles", "promote_guest", "demote_to_guest", "playbook_public_manage_roles",
+            "playbook_private_manage_roles", "manage_secure_connections", "manage_shared_channels", "manage_others_agent",
+        ];
+        for &(p, _) in edit::EDITABLE {
+            let word = role_question("s", &system_scheme(), &Changes::from([((1, p), true)])).prompt();
+            assert_eq!(word.as_deref(), grant.contains(&p).then_some("Type GRANT to confirm"), "{p}");
+        }
+        let all = role_question("s", &system_scheme(), &grant.map(|p| ((1, p), true)).into_iter().chain([((1, "create_post"), false)]).collect());
+        let end = "manage other people's roles, connect to outside servers, share channels with outside servers, change others' agents.";
+        assert!(all.risk_text().ends_with(end), "not cut: {}", all.risk_text());
         let ctx = egui::Context::default();
         let mut s = State { editing: true, column: 1, ..Default::default() };
         for _ in 0..3 {

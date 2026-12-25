@@ -169,7 +169,7 @@ fn list_ans(v: &Value) -> Ans {
 pub fn fetch(c: &Client, req: Req) -> Result<Ans, String> {
     let get = |path: &str| c.get_value(path).map_err(|e| e.to_string());
     match req {
-        Req::List(page) => Ok(list_ans(&get(&format!("/oauth/apps?page={page}&per_page={PER_PAGE}"))?)),
+        Req::List(q) => Ok(list_ans(&get(&format!("/oauth/apps?page={}&per_page={PER_PAGE}", q.page))?)),
         Req::Detail(id) => {
             let id = safe_id(&id).map_err(|e| e.to_string())?;
             row(&get(&format!("/oauth/apps/{id}"))?).map(|r| Ans::Detail(Box::new(r))).ok_or_else(|| "the server sent an app without a valid id".into())

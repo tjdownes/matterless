@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 TJ Downes
 
-//! Editing on the Permissions page (spec 060, beads mtl-b37.14 and .32): what a role of a scheme may do (`PUT /roles/{id}/patch`) and a channel's
+//! Editing on the Permissions page (spec 060, beads mtl-b37.14, .32 and .34): what a role of a scheme may do (`PUT /roles/{id}/patch`) and a channel's
 //! moderation (`PUT /channels/{id}/moderations/patch`). Endpoints, licence checks and body shapes were read in the server source
 //! (`api4/role.go`, `api4/channel.go`, `app/channel.go`, `model/permission.go`).
 //! A role patch replaces the whole permission list, so it is always the list the server gave, with only the ticked differences; the roles
@@ -23,6 +23,10 @@ pub const COLUMNS: [&str; 4] = ["Guests", "Members", "Channel admins", "Team adm
 pub const SYSTEM: usize = 0;
 pub const TEAM: usize = 1;
 pub const CHANNEL: usize = 2;
+pub const PLAYBOOK: usize = 3;
+pub const RUN: usize = 4;
+/// How many levels there are.
+pub const LEVELS: usize = 5;
 
 /// What may be ticked, and at which level the server checks it (`PermissionScope*`). Anything else a role holds is sent back untouched.
 /// `manage_system`, `manage_roles` and the System Console permissions are left out on purpose.
@@ -32,27 +36,41 @@ pub const EDITABLE: &[(&str, usize)] = &[
     ("create_bot", SYSTEM), ("manage_bots", SYSTEM), ("manage_others_bots", SYSTEM), ("create_user_access_token", SYSTEM), ("create_custom_group", SYSTEM),
     // group-scoped on the server, which also looks for them in the system roles (`SessionHasPermissionToGroup`), where the web console puts them
     ("manage_custom_group_members", SYSTEM), ("edit_custom_group", SYSTEM), ("delete_custom_group", SYSTEM), ("restore_custom_group", SYSTEM),
+    ("manage_own_agent", SYSTEM), ("manage_others_agent", SYSTEM), ("manage_shared_channels", SYSTEM), ("manage_secure_connections", SYSTEM),
     ("view_team", TEAM), ("invite_user", TEAM), ("add_user_to_team", TEAM), ("invite_guest", TEAM), ("remove_user_from_team", TEAM), ("manage_team", TEAM),
     ("manage_team_roles", TEAM), ("create_public_channel", TEAM), ("create_private_channel", TEAM), ("join_public_channels", TEAM), ("read_public_channel", TEAM),
     ("manage_slash_commands", TEAM), ("manage_own_slash_commands", TEAM), ("manage_incoming_webhooks", TEAM), ("manage_own_incoming_webhooks", TEAM),
     ("manage_others_incoming_webhooks", TEAM), ("manage_outgoing_webhooks", TEAM), ("manage_own_outgoing_webhooks", TEAM), ("create_emojis", TEAM),
-    ("delete_emojis", TEAM), ("delete_others_emojis", TEAM),
+    ("manage_others_slash_commands", TEAM), ("manage_others_outgoing_webhooks", TEAM), ("bypass_incoming_webhook_channel_lock", TEAM),
+    ("delete_emojis", TEAM), ("delete_others_emojis", TEAM), ("playbook_public_create", TEAM), ("playbook_private_create", TEAM),
     ("create_post", CHANNEL), ("create_post_public", CHANNEL), ("edit_post", CHANNEL), ("delete_post", CHANNEL), ("edit_others_posts", CHANNEL),
-    ("delete_others_posts", CHANNEL), ("upload_file", CHANNEL), ("add_reaction", CHANNEL), ("remove_reaction", CHANNEL), ("use_channel_mentions", CHANNEL),
+    ("delete_others_posts", CHANNEL), ("upload_file", CHANNEL), ("edit_file_attachment", CHANNEL), ("add_reaction", CHANNEL), ("remove_reaction", CHANNEL), ("use_channel_mentions", CHANNEL),
     ("use_group_mentions", CHANNEL), ("manage_channel_roles", CHANNEL), ("manage_public_channel_members", CHANNEL), ("manage_public_channel_properties", CHANNEL),
     ("manage_public_channel_banner", CHANNEL), ("delete_public_channel", CHANNEL), ("convert_public_channel_to_private", CHANNEL),
     ("manage_private_channel_members", CHANNEL), ("manage_private_channel_properties", CHANNEL), ("manage_private_channel_banner", CHANNEL),
     ("delete_private_channel", CHANNEL), ("convert_private_channel_to_public", CHANNEL),
     ("add_bookmark_public_channel", CHANNEL), ("edit_bookmark_public_channel", CHANNEL), ("delete_bookmark_public_channel", CHANNEL), ("order_bookmark_public_channel", CHANNEL),
     ("add_bookmark_private_channel", CHANNEL), ("edit_bookmark_private_channel", CHANNEL), ("delete_bookmark_private_channel", CHANNEL), ("order_bookmark_private_channel", CHANNEL),
+    ("playbook_public_view", PLAYBOOK), ("playbook_public_manage_properties", PLAYBOOK), ("playbook_public_manage_members", PLAYBOOK),
+    ("playbook_public_manage_roles", PLAYBOOK), ("playbook_public_make_private", PLAYBOOK),
+    ("playbook_private_view", PLAYBOOK), ("playbook_private_manage_properties", PLAYBOOK), ("playbook_private_manage_members", PLAYBOOK),
+    ("playbook_private_manage_roles", PLAYBOOK), ("playbook_private_make_public", PLAYBOOK),
+    ("run_create", PLAYBOOK), ("run_view", RUN), ("run_manage_properties", RUN), ("run_manage_members", RUN),
 ];
 
 /// The only permissions that can be given to guests here: the web console's guest tree (`GUEST_INCLUDED_PERMISSIONS`). Anything listed
 /// above that a guest already has can still be taken away.
-const GUEST_GRANTS: [&str; 9] = ["create_private_channel", "create_post", "edit_post", "delete_post", "upload_file", "add_reaction", "remove_reaction", "use_channel_mentions", "use_group_mentions"];
+const GUEST_GRANTS: [&str; 10] = ["create_private_channel", "create_post", "edit_post", "delete_post", "upload_file", "edit_file_attachment", "add_reaction", "remove_reaction", "use_channel_mentions", "use_group_mentions"];
 
 /// Giving members one of these lets them manage other people's roles: the confirmation asks for a typed word.
-pub const ROLE_GRANTS: [&str; 5] = ["manage_team", "manage_team_roles", "manage_channel_roles", "promote_guest", "demote_to_guest"];
+pub const ROLE_GRANTS: [&str; 7] = ["manage_team", "manage_team_roles", "manage_channel_roles", "promote_guest", "demote_to_guest", "playbook_public_manage_roles", "playbook_private_manage_roles"];
+
+/// Giving members one of these reaches outside the server or into other people's agents: it asks for the same word.
+pub const REACH_GRANTS: [(&str, &str); 3] = [
+    ("manage_secure_connections", "connect to outside servers"),
+    ("manage_shared_channels", "share channels with outside servers"),
+    ("manage_others_agent", "change others' agents"),
+];
 
 pub fn may_grant(column: usize, perm: &str) -> bool {
     column != 0 || GUEST_GRANTS.contains(&perm)
@@ -77,12 +95,14 @@ pub fn roles(answer: &Value) -> Vec<Role> {
 }
 
 /// The role of a column that a permission of this level is added to. Channel admins only get channel permissions, team admins team and
-/// channel ones; a team override scheme has no system-level role.
+/// channel ones; a team override scheme has no system-level role. The Playbooks plugin looks for playbook rights in the playbook's
+/// member role, then in the team's roles, so team admins hold them (and the run ones) there; guests cannot be given any, only lose what they have.
 pub fn holder(s: &Scheme, column: usize, level: usize) -> Option<&str> {
     let level = match (column, level) {
+        (0, PLAYBOOK | RUN) => TEAM,
         (0 | 1, l) => l,
         (2, CHANNEL) => CHANNEL,
-        (3, TEAM | CHANNEL) => TEAM,
+        (3, TEAM | CHANNEL | PLAYBOOK | RUN) => TEAM,
         _ => return None,
     };
     Some(s.roles[column][level].as_str()).filter(|n| !n.is_empty())
@@ -96,6 +116,12 @@ pub fn loaded(s: &Scheme, have: &[Role], column: usize) -> bool {
 /// Some role of the column has the permission.
 pub fn has(s: &Scheme, have: &[Role], column: usize, perm: &str) -> bool {
     have.iter().any(|r| s.roles[column].contains(&r.name) && r.perms.iter().any(|p| p == perm))
+}
+
+/// The server knows the permission: one of the roles read has it. The System Administrator's, which is always read too, holds every
+/// permission of its server version. One unknown name makes the server refuse the whole role, so such a one is neither offered nor reset.
+pub fn known(have: &[Role], perm: &str) -> bool {
+    have.iter().any(|r| r.perms.iter().any(|p| p == perm))
 }
 
 /// The administration rights a column's roles hold. No default has any and the editor neither lists nor changes them, so they are named.
@@ -113,19 +139,31 @@ pub type Changes = BTreeMap<(usize, &'static str), bool>;
 /// What the roles of a new server have, by column and level, of the permissions in `EDITABLE` (bookmarks: see `is_default`). Facts read in
 /// the server source of 12.2.1: `MakeDefaultRoles` (`model/role.go`, Apache-2.0) and what the permission migrations add to it on the first
 /// start (`app/permissions_migrations.go`, `app/migrations.go`); no code was copied. The web console has its own list, which differs a little.
-const DEFAULTS: [[&[&str]; 3]; 4] = [
-    [&["create_direct_channel", "create_group_channel"], &["view_team"], &["create_post", "edit_post", "upload_file", "add_reaction", "remove_reaction", "use_channel_mentions"]],
+const DEFAULTS: [[&[&str]; LEVELS]; 4] = [
+    [
+        &["create_direct_channel", "create_group_channel"],
+        &["view_team"],
+        &["create_post", "edit_post", "upload_file", "edit_file_attachment", "add_reaction", "remove_reaction", "use_channel_mentions"],
+        &[],
+        &[],
+    ],
     [
         &[
             "create_team", "list_public_teams", "join_public_teams", "create_direct_channel", "create_group_channel", "create_emojis", "delete_emojis",
             "create_custom_group", "manage_custom_group_members", "edit_custom_group", "delete_custom_group", "restore_custom_group",
+            "manage_own_agent",
         ],
-        &["view_team", "invite_user", "add_user_to_team", "join_public_channels", "read_public_channel", "create_public_channel", "create_private_channel"],
+        &["view_team", "invite_user", "add_user_to_team", "join_public_channels", "read_public_channel", "create_public_channel", "create_private_channel", "playbook_public_create", "playbook_private_create"],
         &[
-            "create_post", "edit_post", "delete_post", "upload_file", "add_reaction", "remove_reaction", "use_channel_mentions", "use_group_mentions",
+            "create_post", "edit_post", "delete_post", "upload_file", "edit_file_attachment", "add_reaction", "remove_reaction", "use_channel_mentions", "use_group_mentions",
             "manage_public_channel_members", "manage_public_channel_properties", "delete_public_channel",
             "manage_private_channel_members", "manage_private_channel_properties", "delete_private_channel",
         ],
+        &[
+            "playbook_public_view", "playbook_public_manage_members", "playbook_public_manage_properties",
+            "playbook_private_view", "playbook_private_manage_members", "playbook_private_manage_properties", "run_create",
+        ],
+        &["run_view"],
     ],
     [
         &[],
@@ -134,6 +172,8 @@ const DEFAULTS: [[&[&str]; 3]; 4] = [
             "manage_channel_roles", "create_post", "upload_file", "add_reaction", "remove_reaction", "use_channel_mentions", "use_group_mentions",
             "manage_public_channel_members", "manage_private_channel_members", "manage_public_channel_banner", "manage_private_channel_banner",
         ],
+        &[],
+        &[],
     ],
     [
         &[],
@@ -142,7 +182,11 @@ const DEFAULTS: [[&[&str]; 3]; 4] = [
             "manage_others_incoming_webhooks", "manage_own_outgoing_webhooks", "create_post", "delete_post", "delete_others_posts", "upload_file",
             "add_reaction", "remove_reaction", "use_channel_mentions", "use_group_mentions", "manage_public_channel_members", "manage_private_channel_members",
             "manage_public_channel_banner", "manage_private_channel_banner", "convert_public_channel_to_private", "convert_private_channel_to_public",
+            "manage_others_slash_commands", "manage_others_outgoing_webhooks", "bypass_incoming_webhook_channel_lock",
+            "playbook_public_manage_roles", "playbook_private_manage_roles",
         ],
+        &[],
+        &[],
         &[],
     ],
 ];
@@ -156,11 +200,12 @@ fn is_default(column: usize, level: usize, perm: &str) -> bool {
 
 /// The ticks that bring a column to the defaults of the roles the scheme has there, and the defaults that may not be given here (guests).
 /// They go through `plan` and the confirmation like any other tick; a permission that is not in `EDITABLE` is not touched. One whose
+/// server does not know is left out; one whose
 /// default is in the server-wide role is skipped for an override scheme, which has no such role: members have it (or not) from there.
 pub fn reset(s: &Scheme, have: &[Role], column: usize) -> (Changes, Vec<&'static str>) {
     let (mut changes, mut withheld) = (Changes::new(), Vec::new());
-    for &(perm, _) in EDITABLE.iter().filter(|e| !LEGACY.contains(&e.0) && holder(s, column, e.1).is_some()) {
-        let on = (0..3).any(|l| !s.roles[column][l].is_empty() && is_default(column, l, perm));
+    for &(perm, _) in EDITABLE.iter().filter(|e| !LEGACY.contains(&e.0) && known(have, e.0) && holder(s, column, e.1).is_some()) {
+        let on = (0..LEVELS).any(|l| !s.roles[column][l].is_empty() && is_default(column, l, perm));
         let elsewhere = s.roles[column][SYSTEM].is_empty() && is_default(column, SYSTEM, perm);
         if elsewhere || !loaded(s, have, column) || on == has(s, have, column, perm) {
             continue;
@@ -186,8 +231,8 @@ pub struct RoleWrite {
 }
 
 fn label(s: &Scheme, role: &str) -> String {
-    let at = (0..COLUMNS.len()).flat_map(|c| (0..3).map(move |l| (c, l))).find(|&(c, l)| s.roles[c][l] == role);
-    at.map_or_else(String::new, |(c, l)| format!("{} ({})", COLUMNS[c], ["server", "team", "channel"][l]))
+    let at = (0..COLUMNS.len()).flat_map(|c| (0..LEVELS).map(move |l| (c, l))).find(|&(c, l)| s.roles[c][l] == role);
+    at.map_or_else(String::new, |(c, l)| format!("{} ({})", COLUMNS[c], ["server", "team", "channel", "playbook", "run"][l]))
 }
 
 /// The roles that the changes alter. Turning a permission off takes it from every role of the column; turning it on adds it to one.
@@ -196,7 +241,7 @@ pub fn plan(s: &Scheme, have: &[Role], changes: &Changes) -> Vec<RoleWrite> {
     for (&(column, perm), &on) in changes {
         let Some(&(_, level)) = EDITABLE.iter().find(|e| e.0 == perm) else { continue };
         let Some(target) = holder(s, column, level).filter(|_| loaded(s, have, column)) else { continue };
-        if on == has(s, have, column, perm) || (on && !may_grant(column, perm)) {
+        if on == has(s, have, column, perm) || (on && !(may_grant(column, perm) && known(have, perm))) {
             continue;
         }
         for (r, list) in have.iter().zip(&mut after) {
@@ -208,7 +253,7 @@ pub fn plan(s: &Scheme, have: &[Role], changes: &Changes) -> Vec<RoleWrite> {
         }
     }
     let mut out: Vec<RoleWrite> = have.iter().zip(after).filter(|(r, a)| &r.perms != a).map(|(r, after)| RoleWrite { name: r.name.clone(), label: label(s, &r.name), id: r.id.clone(), before: r.perms.clone(), after }).collect();
-    // the writes most likely to be refused go first, so that a refusal leaves nothing half saved: guest roles (they need a licence;
+    // the writes most likely to be refused go first, so that a refusal seldom leaves something half saved (`partial` says what was): guest roles (they need a licence;
     // override scheme role names are random, so found by column), then `system_user` (needs a system administrator)
     out.sort_by_key(|w| if s.roles[0].contains(&w.name) { 0 } else if w.name == "system_user" { 1 } else { 2 });
     out
@@ -290,12 +335,21 @@ mod tests {
     use super::super::schemes::system_scheme;
     use super::*;
 
+    /// The System Administrator's role of a server that knows every permission listed but `without`.
+    fn admin(without: &[&str]) -> Role {
+        Role { name: "system_admin".into(), id: "z".into(), perms: EDITABLE.iter().map(|e| e.0.to_string()).filter(|p| !without.contains(&p.as_str())).collect() }
+    }
+
     fn have() -> Vec<Role> {
-        roles(&json!([
+        let mut have = roles(&json!([
             {"id": "a", "name": "system_user", "permissions": ["create_direct_channel", "create_post", "sysconsole_read_about", "Some Future Thing"]},
             {"id": "b", "name": "team_user", "permissions": ["view_team"]},
             {"id": "c", "name": "channel_user", "permissions": ["create_post", "add_reaction"]},
-        ]))
+            {"id": "p", "name": "playbook_member", "permissions": []},
+            {"id": "r", "name": "run_member", "permissions": []},
+        ]));
+        have.push(admin(&[]));
+        have
     }
 
     #[test]
@@ -333,9 +387,12 @@ mod tests {
         let s = system_scheme();
         let mut have = have();
         have.extend(roles(&json!([{"id": "g", "name": "system_guest", "permissions": ["manage_team"]}, {"id": "h", "name": "team_guest", "permissions": []}, {"id": "i", "name": "channel_guest", "permissions": []}])));
-        for p in ["promote_guest", "manage_team_roles", "demote_to_guest", "remove_user_from_team", "manage_team", "edit_others_posts"] {
-            assert!(!may_grant(0, p));
-        }
+        let mut offered: Vec<_> = EDITABLE.iter().map(|e| e.0).filter(|p| may_grant(0, p)).collect();
+        offered.sort();
+        assert_eq!(offered, [
+            "add_reaction", "create_post", "create_private_channel", "delete_post", "edit_file_attachment", "edit_post", "remove_reaction", "upload_file",
+            "use_channel_mentions", "use_group_mentions",
+        ]);
         assert!(plan(&s, &have, &Changes::from([((0, "edit_others_posts"), true), ((0, "promote_guest"), true)])).is_empty());
         let p = plan(&s, &have, &Changes::from([((0, "manage_team"), false), ((0, "create_post"), true), ((1, "create_post"), false)]));
         assert_eq!(p.iter().map(|w| w.name.as_str()).collect::<Vec<_>>(), ["system_guest", "channel_guest", "system_user", "channel_user"]);
@@ -343,8 +400,8 @@ mod tests {
 
     /// A scheme's roles with exactly the default permissions.
     fn fresh(s: &Scheme) -> Vec<Role> {
-        let roles = (0..4).flat_map(|c| (0..3).map(move |l| (c, l))).filter(|&(c, l)| !s.roles[c][l].is_empty());
-        roles.map(|(c, l)| Role { name: s.roles[c][l].clone(), id: "x".into(), perms: EDITABLE.iter().filter(|e| is_default(c, l, e.0)).map(|e| e.0.to_string()).collect() }).collect()
+        let roles = (0..4).flat_map(|c| (0..LEVELS).map(move |l| (c, l))).filter(|&(c, l)| !s.roles[c][l].is_empty());
+        roles.map(|(c, l)| Role { name: s.roles[c][l].clone(), id: "x".into(), perms: EDITABLE.iter().filter(|e| is_default(c, l, e.0)).map(|e| e.0.to_string()).collect() }).chain([admin(&[])]).collect()
     }
 
     #[test]
@@ -363,13 +420,23 @@ mod tests {
 
     #[test]
     fn the_defaults_give_guests_this_list_and_members_no_power_over_others() {
-        let of = |c: usize| EDITABLE.iter().map(|e| e.0).filter(|p| (0..3).any(|l| is_default(c, l, p))).collect::<Vec<_>>();
+        let of = |c: usize| EDITABLE.iter().map(|e| e.0).filter(|p| (0..LEVELS).any(|l| is_default(c, l, p))).collect::<Vec<_>>();
         let mut guests = of(0);
         guests.sort();
-        assert_eq!(guests, ["add_reaction", "create_direct_channel", "create_group_channel", "create_post", "edit_post", "remove_reaction", "upload_file", "use_channel_mentions", "view_team"]);
+        assert_eq!(guests, ["add_reaction", "create_direct_channel", "create_group_channel", "create_post", "edit_file_attachment", "edit_post", "remove_reaction", "upload_file", "use_channel_mentions", "view_team"]);
+        let mut admins: Vec<_> = of(3).into_iter().filter(|p| !p.contains("_bookmark_")).collect();
+        admins.sort();
+        assert_eq!(admins, [
+            "add_reaction", "bypass_incoming_webhook_channel_lock", "convert_private_channel_to_public", "convert_public_channel_to_private", "create_post",
+            "delete_others_posts", "delete_post", "manage_channel_roles", "manage_others_incoming_webhooks", "manage_others_outgoing_webhooks",
+            "manage_others_slash_commands", "manage_own_incoming_webhooks", "manage_own_outgoing_webhooks", "manage_own_slash_commands",
+            "manage_private_channel_banner", "manage_private_channel_members", "manage_public_channel_banner", "manage_public_channel_members", "manage_team",
+            "manage_team_roles", "playbook_private_manage_roles", "playbook_public_manage_roles", "remove_reaction", "remove_user_from_team", "upload_file",
+            "use_channel_mentions", "use_group_mentions",
+        ]);
         let members = of(1);
         assert!(members.contains(&"create_post"));
-        for p in ROLE_GRANTS.iter().chain(&["invite_guest", "manage_oauth", "edit_others_posts", "delete_others_posts", "remove_user_from_team"]) {
+        for p in ROLE_GRANTS.iter().chain(REACH_GRANTS.iter().map(|g| &g.0)).chain(&["manage_others_slash_commands", "manage_others_incoming_webhooks", "manage_others_outgoing_webhooks", "bypass_incoming_webhook_channel_lock", "playbook_public_make_private", "playbook_private_make_public", "run_manage_members", "invite_guest", "manage_oauth", "edit_others_posts", "delete_others_posts", "remove_user_from_team"]) {
             assert!(!members.contains(p), "{p}");
         }
     }
@@ -387,7 +454,7 @@ mod tests {
     #[test]
     fn roles_that_changed_meanwhile_are_not_written() {
         let s = system_scheme();
-        let have = roles(&json!([{"id": "c", "name": "channel_user", "permissions": ["create_post"]}, {"id": "a", "name": "system_user", "permissions": []}, {"id": "b", "name": "team_user", "permissions": []}]));
+        let have = roles(&json!([{"id": "c", "name": "channel_user", "permissions": ["create_post"]}, {"id": "a", "name": "system_user", "permissions": []}, {"id": "b", "name": "team_user", "permissions": []}, {"id": "p", "name": "playbook_member", "permissions": []}, {"id": "r", "name": "run_member", "permissions": []}]));
         let writes = plan(&s, &have, &Changes::from([((1, "create_post"), false)]));
         for (now, puts) in [("create_post", 1), ("edit_post", 0)] {
             let answer = json!([{"id": "c", "name": "channel_user", "permissions": [now]}]);
@@ -415,6 +482,26 @@ mod tests {
         assert!(!p[0].after.iter().any(|a| a == "manage_oauth"));
         // a role that was not read: nothing is known, nothing is ticked
         assert!(reset(&s, &have[..1], 1).0.is_empty());
+    }
+
+    #[test]
+    fn an_older_server_is_not_sent_what_it_does_not_know() {
+        let old = |without: &[&str]| {
+            let s = system_scheme();
+            let mut have = fresh(&s);
+            have.iter_mut().for_each(|r| r.perms.retain(|p| !without.contains(&p.as_str())));
+            (s, have)
+        };
+        for without in [&["edit_file_attachment"][..], &["edit_file_attachment", "manage_own_agent", "manage_others_agent", "bypass_incoming_webhook_channel_lock"]] {
+            let (s, mut have) = old(without); // 11.7 and 10.11 at their defaults
+            for c in 0..4 {
+                assert_eq!(reset(&s, &have, c), (Changes::new(), Vec::new()));
+            }
+            assert!(plan(&s, &have, &without.iter().map(|&p| ((1, p), true)).collect()).is_empty());
+            // what is missing and known is still given back
+            have.iter_mut().find(|r| r.name == "channel_user").unwrap().perms.retain(|p| p != "create_post");
+            assert_eq!(reset(&s, &have, 1).0, Changes::from([((1, "create_post"), true)]));
+        }
     }
 
     #[test]
@@ -475,5 +562,33 @@ mod tests {
         let patch = moderation_patch(&shown, &changes);
         assert_eq!(patch, json!([{"name": "create_post", "roles": {"members": false}}]));
         assert_eq!(moderation_lines(&patch), ["Create post: members Yes -> No"]);
+    }
+
+    #[test]
+    fn playbook_and_run_rights_go_to_their_member_roles_and_only_away_from_guests() {
+        let s = system_scheme();
+        let mut have = fresh(&s);
+        have.iter_mut().find(|r| r.name == "team_guest").unwrap().perms.push("run_view".into());
+        let on = [((0, "playbook_public_view"), true), ((1, "playbook_public_make_private"), true), ((1, "run_manage_members"), true), ((3, "run_create"), true)];
+        let off = [((0, "run_view"), false), ((1, "playbook_public_create"), false), ((1, "manage_own_agent"), false)];
+        let writes = plan(&s, &have, &on.into_iter().chain(off).collect());
+        let labels: Vec<_> = writes.iter().map(|w| (w.name.as_str(), w.label.as_str())).collect();
+        assert_eq!(labels, [
+            ("team_guest", "Guests (team)"), ("system_user", "Members (server)"), ("team_user", "Members (team)"), ("playbook_member", "Members (playbook)"),
+            ("run_member", "Members (run)"), ("team_admin", "Team admins (team)"),
+        ]);
+        assert_eq!(writes[0].after, ["view_team"]);
+        assert_eq!(writes[4].after, ["run_view", "run_manage_members"]);
+        assert!(holder(&s, 2, PLAYBOOK).is_none());
+        // the whole list goes out, with what the editor does not know
+        let kept = roles(&json!([{"id": "r", "name": "run_member", "permissions": ["run_view", "future_thing"]}]));
+        let change = Changes::from([((1, "run_manage_members"), true)]);
+        have.retain(|r| r.name != "run_member");
+        assert!(plan(&s, &have, &change).is_empty(), "the run role was not read");
+        have.extend(kept);
+        let now = r#"[{"id":"r","name":"run_member","permissions":["run_view","future_thing"]}]"#;
+        let (c, asked) = super::super::crud::serve(vec![(200, now), (200, "{}")]);
+        assert_eq!(save_roles(&c, &plan(&s, &have, &change)), Ok(()));
+        assert_eq!(*asked.lock().unwrap(), [r#"POST /roles/names ["run_member"]"#, r#"PUT /roles/r/patch {"permissions":["run_view","future_thing","run_manage_members"]}"#]);
     }
 }

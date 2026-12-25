@@ -405,6 +405,7 @@ pub fn demo() -> Loaded {
         "ServiceSettings": {"SiteURL": "https://chat.example.com", "MaximumLoginAttempts": 10, "EnableMultifactorAuthentication": true, "EnforceMultifactorAuthentication": false},
         "PasswordSettings": {"MinimumLength": 12, "Lowercase": true, "Uppercase": true, "Number": false, "Symbol": false, "EnableForgotLink": true},
         "EmailSettings": {"SMTPServer": "mail.example.com", "SMTPPort": "587", "EnableSMTPAuth": true, "SMTPUsername": "chat", "SMTPPassword": MASK, "ConnectionSecurity": "STARTTLS", "SkipServerCertificateVerification": false, "SMTPServerTimeout": 10},
+        "PluginSettings": {"Enable": true, "EnableUploads": false, "RequirePluginSignature": false, "AutomaticPrepackagedPlugins": true, "EnableMarketplace": true, "EnableRemoteMarketplace": true, "MarketplaceURL": "https://api.integrations.mattermost.com"},
         "FeatureFlags": {"TestFeature": "off", "BurnOnRead": false},
     });
     Loaded::new(cfg, json!({"EmailSettings": {"SMTPServer": true}}))
@@ -580,5 +581,23 @@ mod tests {
         let both = edits(&[("ServiceSettings.EnforceMultifactorAuthentication", "true"), ("ServiceSettings.EnableMultifactorAuthentication", "true")]);
         assert!(refused(&l, &changes(&l, page("mfa"), &both).unwrap()).is_none());
         assert!(refused(&l, &changes(&l, page("web_server"), &edits(&[("ServiceSettings.SiteURL", " ")])).unwrap()).is_some());
+    }
+
+    #[test]
+    fn a_plugin_switch_is_sent_alone_and_never_when_it_is_locked() {
+        const BEFORE: &str = r#"{"PluginSettings":{"Enable":true,"EnableUploads":false,"MarketplaceURL":"https://m","Plugins":{"x":{"k":"v"}}}}"#;
+        const AFTER: &str = r#"{"PluginSettings":{"Enable":false,"EnableUploads":false,"MarketplaceURL":"https://m"}}"#;
+        let off = || {
+            let l = Loaded::new(serde_json::from_str(BEFORE).unwrap(), Value::Null);
+            // the read-only ones are not sent, whatever is typed
+            changes(&l, page("plugins"), &edits(&[("PluginSettings.Enable", "false"), ("PluginSettings.EnableUploads", "true"), ("PluginSettings.MarketplaceURL", "https://evil")])).unwrap()
+        };
+        assert!(off()[0].field.risk.is_some() && field("PluginSettings.RequirePluginSignature").risk.is_some());
+        let (c, asked) = super::super::crud::serve(vec![(200, BEFORE), (200, "null"), (200, AFTER), (200, AFTER), (200, "null")]);
+        assert!(matches!(fetch(&c, Req::Save(off())), Ok(Ans::Saved(Some(_), not)) if not.is_empty()));
+        assert_eq!(asked.lock().unwrap()[2], r#"PUT /config/patch {"PluginSettings":{"Enable":false}}"#);
+        let (c, asked) = super::super::crud::serve(vec![(200, BEFORE), (200, r#"{"PluginSettings":{"Enable":true}}"#)]);
+        assert!(fetch(&c, Req::Save(off())).is_err_and(|e| e.contains("environment")));
+        assert_eq!(asked.lock().unwrap().len(), 2, "nothing was written");
     }
 }
