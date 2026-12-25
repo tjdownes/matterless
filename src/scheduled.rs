@@ -114,7 +114,7 @@ pub(crate) fn new_body(channel: &str, root: &str, msg: &str, file_ids: &[String]
 }
 
 /// The body of `POST /posts` for "send now".
-fn now_body(it: &Item, pending_id: &str) -> Value {
+pub(crate) fn now_body(it: &Item, pending_id: &str) -> Value {
     let mut body = json!({"channel_id": it.channel, "root_id": it.root, "message": it.message, "file_ids": it.raw["file_ids"].as_array().cloned().unwrap_or_default(), "pending_post_id": pending_id});
     let prio = if it.raw["priority"].is_object() { &it.raw["priority"] } else { &it.raw["metadata"]["priority"] };
     if prio.is_object() {

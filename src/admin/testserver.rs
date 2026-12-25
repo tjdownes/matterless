@@ -18,7 +18,7 @@ use super::users::{self, Team};
 use super::{Space, channel_target, channels, crud, oauth_apps, plugins, team_target, teams};
 use crate::api::Client;
 use crate::security::{self, Act as MyAct, Done, Reply};
-use crate::testserver::{Server, Undo, global, my, now_ms, outsider, person, refused, room, unique};
+use crate::testserver::{MAIL_HOST, Server, Undo, global, mail, mailbox, my, now_ms, outsider, patch, person, refused, room, token_in, unique};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 
@@ -57,6 +57,7 @@ pub(crate) fn revoke_sessions(admin: &Client, id: &str) {
 fn users_teams_and_sessions() {
     let Some(s) = Server::get() else { return };
     let admin = s.login("admin");
+    let _one = global(); // another test asks for verified email addresses
     let (name, first, second) = (unique(), password(), password());
     let id = new_user(&admin, &name, &first);
     let _undo = Undo("a test user's deactivation", || off(&admin, &id));
@@ -491,7 +492,12 @@ fn slash_command() {
         assert!(run().unwrap()["text"].as_str().is_some_and(|t| t.starts_with("User-agent")), "the command's answer did not come back");
     }
     let token = made.secret("");
-    let fresh = write_hook(&admin, hooks::Write::Regenerate { kind: Kind::Command, id: made.row.id.clone(), stamp: made.stamp }).unwrap().unwrap();
+    let edit = |c: &Client| write_hook(c, hooks::Write::Update { kind: Kind::Command, id: made.row.id.clone(), stamp: made.stamp, values: vec![("display_name", "Robots".into())] });
+    assert!(refused(edit(&bob), "404"), "a member changed someone's command");
+    let edited = edit(&admin).unwrap().unwrap();
+    assert!(edited.values.iter().any(|v| v == "Robots") && edited.secret("") == token, "saving lost the token");
+    assert!(refused(edit(&admin), "changed on the server after"));
+    let fresh = write_hook(&admin, hooks::Write::Regenerate { kind: Kind::Command, id: made.row.id.clone(), stamp: edited.stamp }).unwrap().unwrap();
     assert!(!token.is_empty() && fresh.secret("") != token);
     delete_hook(&admin, &fresh);
     assert!(run().unwrap_err().starts_with("404"), "a deleted command still runs");
@@ -553,6 +559,22 @@ fn oauth_app_round_trip() {
     let (public_id, none) = write(Create(public)).unwrap();
     gone(&public_id.unwrap()).unwrap();
     assert!(none.is_none());
+
+    // one that registered itself: without a homepage or an owner, and an edit leaves what the form does not show
+    let _undo = patch(&admin, "ServiceSettings", json!({"EnableDynamicClientRegistration": true}));
+    let name = unique();
+    let register = json!({"client_name": name, "redirect_uris": ["http://127.0.0.1:9/callback"]});
+    assert_eq!(outsider(&format!("{}/api/v4/oauth/apps/register", s.url), Some(register)), 201);
+    let all = admin.get_value("/oauth/apps?page=0&per_page=200").unwrap();
+    let before = all.as_array().unwrap().iter().find(|a| a["name"] == name.as_str()).expect("the registered app").clone();
+    let id = before["id"].as_str().unwrap().to_string();
+    let _undo_registered = Undo("a registered OAuth app's deletion", || gone(&id));
+    assert!(before["is_dynamically_registered"] == true && before["creator_id"] == "" && before["homepage"] == "");
+    write(Update { id: id.clone(), stamp: stamp(&before), values: vec![("description", json!("Looked at"))] }).unwrap();
+    let (after, mut want) = (admin.get_value(&format!("/oauth/apps/{id}")).unwrap(), before);
+    (want["description"], want["update_at"]) = (json!("Looked at"), after["update_at"].clone());
+    assert_eq!(after, want);
+    write(Delete { id: id.clone(), stamp: stamp(&after) }).unwrap();
 }
 
 #[test]
@@ -562,6 +584,30 @@ fn plugins_are_off_and_the_page_says_so() {
     // tools/testserver/compose.yaml turns them off
     let answer = plugins::fetch(&s.login("admin"), crud::Req::List(Default::default())).map(drop).map_err(|e| plugins::explain(&e));
     assert!(refused(answer, "Plugins are turned off on this server"));
+}
+
+/// The server-wide switches of the Plugin Management page, each alone and put back. (No plugin runs, so none of them does anything here.)
+#[test]
+#[ignore = "needs the local test server"]
+fn plugin_switches() {
+    let Some(s) = Server::get() else { return };
+    let admin = s.login("admin");
+    let _one = global();
+    let before = load(&admin).unwrap();
+    assert!(before.locked("PluginSettings.Enable") && typed(&before, "PluginSettings.Enable", "true").is_empty(), "set by the environment");
+    let raw = || admin.get_value("/config").unwrap()["PluginSettings"].clone();
+    let was = raw();
+    for key in ["RequirePluginSignature", "AutomaticPrepackagedPlugins", "EnableMarketplace", "EnableRemoteMarketplace"] {
+        let path = PAGES.iter().flat_map(|p| p.1).map(|f| f.path).find(|p| p.strip_prefix("PluginSettings.") == Some(key)).unwrap();
+        let on = was[key].as_bool().unwrap();
+        {
+            let _undo = set(&admin, path, if on { "false" } else { "true" });
+            let mut want = was.clone();
+            want[key] = json!(!on);
+            assert_eq!(raw(), want, "{key}");
+        }
+        assert_eq!(raw(), was, "{key} was not put back");
+    }
 }
 
 #[test]
@@ -629,6 +675,13 @@ fn multi_factor_sign_in_and_its_removal() {
     assert!(refused(login(""), "401"));
     change(&admin, &me.id, Act::RemoveMfa).0.unwrap();
     assert!(login("").is_ok(), "removing it did not help");
+
+    // on again, and off by myself
+    let Ok(Done::Mfa(secret, _)) = my(&me.c, MyAct::MfaSetup) else { panic!("no secret") };
+    my(&me.c, MyAct::MfaActivate(Secret(totp(&secret.0)))).map(drop).unwrap();
+    assert!(refused(login(""), "401"));
+    my(&me.c, MyAct::MfaRemove).map(drop).unwrap();
+    assert!(login("").is_ok(), "turning it off did not help");
 }
 
 /// The code an authenticator shows now (RFC 6238); python has the HMAC that the app does not need.
@@ -683,6 +736,28 @@ fn latex_settings_reach_the_app() {
     let _undo_inline = set(&admin, "ServiceSettings.EnableInlineLatex", "true");
     let seen = || { let c = bob.caps(); (c.latex, c.inline_latex) };
     assert_eq!(seen(), (true, true));
+    // a message as another person's app gets it, drawn by the helper program
+    let alice = s.login("alice");
+    let (_, channel) = room(&alice, &bob);
+    alice.send(&channel.id, "", "so $x^5$ is, not $5 and $6\n\n```latex\n\\frac{1}{2}\n```", &[], &Default::default(), "").unwrap();
+    let text = bob.posts(&channel.id).unwrap().into_iter().find(|p| p.message.starts_with("so ")).expect("post").message;
+    crate::settings::set_view(&crate::settings::Settings { show_latex: true, ..Default::default() });
+    let ctx = eframe::egui::Context::default();
+    crate::latex::enable(&ctx, true, true);
+    let (_, inline) = crate::latex::prepare(&ctx, &text, &Default::default());
+    assert_eq!(inline.iter().map(|f| f.1.as_str()).collect::<Vec<_>>(), ["$x^5$"]);
+    let code = text.split("```latex\n").nth(1).unwrap().trim_end_matches('`');
+    let (until, mut drawn) = (std::time::Instant::now() + std::time::Duration::from_secs(60), false);
+    while !drawn {
+        assert!(std::time::Instant::now() < until, "not drawn: is matterless-latex built (server.sh does it)?");
+        ctx.run_ui(Default::default(), |ui| {
+            crate::latex::tick(ui.ctx(), false);
+            // (not `&&`: both are asked for)
+            drawn = crate::latex::block(ui, "latex", code, 400.0) & crate::latex::uri(ui, &inline[0].1).is_some();
+        }).textures_delta.clear();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    crate::latex::forget(&ctx);
     save(&admin, "ServiceSettings.EnableInlineLatex", "false").unwrap();
     assert_eq!(seen(), (true, false));
     save(&admin, "ServiceSettings.EnableInlineLatex", "true").unwrap();
@@ -742,19 +817,35 @@ fn permission_defaults_and_reset() {
     let mut changes = flip(3, &|p| p.contains("_bookmark_") || ["delete_others_posts", "invite_guest"].contains(&p));
     assert_eq!(changes.len(), 10);
     changes.extend(flip(1, &|p| p.ends_with("_custom_group") || p == "manage_custom_group_members"));
+    // of the server's later versions; and guests and channel admins, of whom there are none in the tests or who lose nothing they use
+    let later = flip(1, &|p| ["playbook_", "run_"].iter().any(|k| p.starts_with(k)) || p.ends_with("_agent") || ["manage_shared_channels", "manage_secure_connections", "manage_others_outgoing_webhooks", "manage_others_slash_commands", "bypass_incoming_webhook_channel_lock"].contains(&p));
+    assert_eq!(later.len(), 23);
+    changes.extend(later);
+    changes.extend(flip(0, &|p| ["edit_file_attachment", "create_private_channel"].contains(&p)));
+    changes.extend(flip(2, &|p| ["manage_private_channel_banner", "manage_public_channel_banner"].contains(&p)));
     {
         let back: Changes = changes.iter().map(|(k, on)| (*k, !on)).collect();
         let _undo = Undo("the team admins' and members' roles", || save(&back));
         save(&changes).unwrap();
         let now = shown().unwrap();
-        assert!(changes.iter().all(|(&(column, perm), &on)| edit::has(&scheme, &now, column, perm) == on), "the server did not take every permission");
+        let lost: Vec<_> = changes.iter().filter(|&(&(column, perm), &on)| edit::has(&scheme, &now, column, perm) != on).collect();
+        assert!(lost.is_empty(), "the server did not take every permission: {lost:?}");
         // each column's reset asks for exactly the way back
-        for column in [1, 3] {
+        for column in 0..edit::COLUMNS.len() {
             let (reset, withheld) = edit::reset(&scheme, &shown().unwrap(), column);
             assert!(withheld.is_empty() && reset == back.iter().filter(|c| c.0.0 == column).map(|(k, v)| (*k, *v)).collect());
             save(&reset).unwrap();
         }
         assert!(roles(&admin) == before, "the reset did not lead back to the defaults");
+    }
+    // a name the server does not know: the whole role is refused (so the page offers none)
+    let role = admin.get_value("/roles/name/playbook_member").unwrap();
+    let put = |perms: Value| admin.raw("PUT", &format!("/roles/{}/patch", role["id"].as_str().unwrap()), Some(json!({"permissions": perms}))).map(drop).map_err(|e| e.to_string());
+    {
+        let _undo = Undo("the playbook members' role", || put(role["permissions"].clone()));
+        let mut perms = role["permissions"].as_array().unwrap().clone();
+        perms.push(json!("no_such_permission"));
+        assert!(refused(put(perms.into()), "4"));
     }
     assert!(roles(&admin) == before);
 }
@@ -783,4 +874,71 @@ fn team_override_schemes() {
     // taking a team off a scheme needs none
     let team = admin.teams().unwrap().into_iter().find(|t| t.name == "test").expect("team").id;
     assert_eq!(write(SchemeWrite::Assign { team, from: String::new(), to: String::new(), stamp: 0 }), Ok(String::new()));
+}
+
+/// Everything the server sends by email, to a mail server of this test.
+#[test]
+#[ignore = "needs the local test server"]
+fn mails_and_their_links() {
+    let Some(s) = Server::get() else { return };
+    let (admin, me) = (s.login("admin"), person(&s));
+    let _one = global();
+    let (port, inbox) = mailbox();
+    let _undo_host = set(&admin, "EmailSettings.SMTPServer", MAIL_HOST);
+    let _undo_port = set(&admin, "EmailSettings.SMTPPort", &port.to_string());
+    let post = |path: &str, body: Value| outsider(&format!("{}/api/v4{path}", s.url), Some(body));
+
+    // the console's test, with the saved settings
+    let run = |action| config::fetch(&admin, env_actions::ask("", action, &load(&admin).unwrap(), vec![]).unwrap().1).map(drop);
+    run(Action::TestEmail).unwrap();
+    mail(&inbox, &admin.me().unwrap().email);
+
+    // password reset
+    let address = me.c.me().unwrap().email;
+    change(&admin, &me.id, Act::ResetEmail).0.unwrap();
+    let next = password();
+    let reset = json!({"token": token_in(&mail(&inbox, &address), "token="), "new_password": next});
+    assert_eq!((post("/users/password/reset", reset.clone()), post("/users/password/reset", reset)), (200, 400), "the link does not work once");
+    let login = |password: &str| Client::login(&s.url, &me.name, password, "");
+    assert!(refused(login(&me.password), "401"));
+    let mine = login(&next).unwrap(); // (the reset ended the other sessions)
+
+    // a new address counts only once its link was followed
+    let _undo_verify = set(&admin, "EmailSettings.RequireEmailVerification", "true");
+    let new = format!("{}@example.net", me.name);
+    let Ok(Done::Me(now, note)) = my(&mine, MyAct::Email { email: new.clone(), password: Secret(next) }) else { panic!("the email was not changed") };
+    assert!(now.email == address && note.starts_with("Check the new address"));
+    assert_eq!(post("/users/email/verify", json!({"token": token_in(&mail(&inbox, &new), "token=")})), 200);
+    assert_eq!(mine.me().unwrap().email, new);
+
+    // invitations, until they are cancelled
+    let team = crate::teamdlg::run(&admin, "", &crate::teamdlg::TeamReq::Create(json!({"name": unique(), "display_name": "Invitations", "type": "I"}))).unwrap()["id"].as_str().unwrap().to_string();
+    let _undo_team = Undo("a test team's archiving", || admin.raw("DELETE", &format!("/teams/{team}"), None).map(drop).map_err(|e| e.to_string()));
+    let guest = unique();
+    let to = format!("{guest}@example.com");
+    let invite = || crate::teamdlg::run(&admin, &team, &crate::teamdlg::TeamReq::Invite(vec![to.clone()]));
+    assert!(invite().is_err(), "invitations by email are off");
+    let _undo_invites = set(&admin, "ServiceSettings.EnableEmailInvitations", "true");
+    let sign_up = |token: &str| post(&format!("/users?t={token}"), json!({"email": to, "username": guest, "password": password()}));
+    invite().unwrap();
+    let old = token_in(&mail(&inbox, &to), "&t=");
+    run(Action::InvalidateInvites).unwrap();
+    assert_eq!(sign_up(&old), 404, "a cancelled invitation still works");
+    invite().unwrap();
+    assert_eq!(sign_up(&token_in(&mail(&inbox, &to), "&t=")), 201);
+    let id = admin.search_users(&guest).unwrap().into_iter().find(|u| u.username == guest).expect("the new user").id;
+    off(&admin, &id).unwrap();
+}
+
+/// The services a signed-out app offers. The free Entry licence includes GitLab; a sign-in needs a real provider.
+#[test]
+#[ignore = "needs the local test server"]
+fn single_sign_on_services_offered() {
+    let Some(s) = Server::get() else { return };
+    let admin = s.login("admin");
+    let _one = global();
+    let offered = || crate::sso::providers(&Client::public_config(&s.url).unwrap().1).into_iter().map(|p| (p.label, p.path)).collect::<Vec<_>>();
+    assert!(offered().is_empty());
+    let _undo = patch(&admin, "GitLabSettings", json!({"Enable": true, "Id": "test", "Secret": "test", "AuthEndpoint": "http://127.0.0.1:9/", "TokenEndpoint": "http://127.0.0.1:9/", "UserAPIEndpoint": "http://127.0.0.1:9/", "ButtonText": "Our GitLab"}));
+    assert_eq!(offered(), [("Our GitLab".to_string(), "/oauth/gitlab/login")]);
 }

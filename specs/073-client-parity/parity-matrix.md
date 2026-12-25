@@ -114,7 +114,7 @@ Companion to `spec.md`; same format as `specs/069-left-panel-parity/parity-matri
 | Mute a channel | have | same (`mark_unread` mention) | | | spec 029 |
 | Favorite a channel | have | `POST .../categories` (favorites) | | | spec 029, 050; changes elsewhere show live (`preferences_changed`) |
 | Pinned messages window | have | `GET /channels/{c}/pinned` | | | spec 025 |
-| Files list of the channel | have | `POST /teams/{t}/files/search` | | | spec 054; `mtl-tmu` (unverified on a real server) |
+| Files list of the channel | have | `POST /teams/{t}/files/search` | | | spec 054; docs/testing.md; without a search engine the server lists only the newest 100 |
 | Channel bookmarks bar | have: licensed servers; emoji cannot be chosen, a file cannot be swapped | `GET/POST/PATCH/DELETE /channels/{c}/bookmarks`, `POST .../{id}/sort_order`, `POST /files?bookmark=true` | {add,edit,delete,order}_bookmark_{public,private}_channel; DM/GM: not a guest | P3 | `mtl-1y6` |
 | Join and leave messages (show or hide) | have | preference `advanced_settings/join_leave` | | | Settings, Display; `src/serverprefs.rs` |
 | Channel banner | out | | | | enterprise |

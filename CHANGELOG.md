@@ -4,11 +4,12 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
-- **Browse channels lists all archived channels, up to 5000**, not the first 200 (bead mtl-yab0.20).
+- **Fixed: the number beside a team's icon missed mentions in replies when collapsed reply threads are off** (bead mtl-upuy).
+- **Fixed: a message deleted while you were offline could stay in a channel that had been empty when you opened it** (bead mtl-hhtn).
 - **Fixed: with the server's image proxy on, the link of an image in a message opened the proxy's address** (bead mtl-th3w), which needs a browser sign-in and hides the real one. It now shows and opens the original address.
 - **The Files window says so when the server lists only the newest 100 files** (bead mtl-bfhp), as Mattermost does without a search engine.
-- **Fixed: a message deleted while you were offline could stay in a channel that had been empty when you opened it** (bead mtl-hhtn).
-- **Fixed: the number beside a team's icon missed mentions in replies when collapsed reply threads are off** (bead mtl-upuy).
+- **Browse channels lists all archived channels, up to 5000**, not the first 200 (bead mtl-yab0.20).
+- **More tests against the local server (developers)**: channel management, two servers at once, emails, single sign-on offers, plugin switches, weekly scheduled messages and image links; [docs/testing.md](docs/testing.md) has the list.
 - **Docs: contradictions left by merges are gone** (beads mtl-uc4p, mtl-ui9p, mtl-fiyt): README and help no longer say that several servers, the tray icon or live notifications are missing, help says which Admin pages were run against a test server, and each parity matrix has one total. `tools/check-docs.sh` (hooks and CI) now fails on conflict markers, doubled lines, list items and table rows, wrong matrix totals and a few outdated claims.
 - **Fixed: signing in or out, or an expired session, could freeze the window while macOS asked for permission to use the keychain** (bead mtl-08rl). The app now waits in the background; switching servers waits until it is done. Quitting waits up to 10 seconds for your answer, and also finishes removing a server (its session is ended).
 - **The list of formulas that ended the helper program holds at most 1000** (bead mtl-ghgr); then it starts again.

@@ -36,6 +36,7 @@ services:
       MM_SERVICESETTINGS_ENABLESECURITYFIXALERT: "false"
       MM_LOGSETTINGS_ENABLEDIAGNOSTICS: "false"
       MM_PLUGINSETTINGS_ENABLE: "false"
+      MM_FEATUREFLAGS_RECURRINGSCHEDULEDPOSTS: "true" # weekly scheduled messages: off by default in 12.2.1
       # Under QEMU 7.0 (Colima on an arm64 Mac) the server crashed with a corrupted Go heap after some minutes of tests, and hung. It has not
       # since garbage collection waits until 8 GiB.
       GOGC: "off"
