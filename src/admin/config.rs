@@ -402,7 +402,7 @@ pub fn fetch(c: &Client, req: Req) -> Result<Ans, String> {
 /// Demo mode sends nothing: this is its configuration.
 pub fn demo() -> Loaded {
     let cfg = json!({
-        "ServiceSettings": {"SiteURL": "https://chat.example.com", "MaximumLoginAttempts": 10, "EnableMultifactorAuthentication": true, "EnforceMultifactorAuthentication": false},
+        "ServiceSettings": {"SiteURL": "https://chat.example.com", "MaximumLoginAttempts": 10, "EnableMultifactorAuthentication": true, "EnforceMultifactorAuthentication": false, "EnableBotAccountCreation": true, "DisableBotsWhenOwnerIsDeactivated": true},
         "PasswordSettings": {"MinimumLength": 12, "Lowercase": true, "Uppercase": true, "Number": false, "Symbol": false, "EnableForgotLink": true},
         "EmailSettings": {"SMTPServer": "mail.example.com", "SMTPPort": "587", "EnableSMTPAuth": true, "SMTPUsername": "chat", "SMTPPassword": MASK, "ConnectionSecurity": "STARTTLS", "SkipServerCertificateVerification": false, "SMTPServerTimeout": 10},
         "PluginSettings": {"Enable": true, "EnableUploads": false, "RequirePluginSignature": false, "AutomaticPrepackagedPlugins": true, "EnableMarketplace": true, "EnableRemoteMarketplace": true, "MarketplaceURL": "https://api.integrations.mattermost.com"},

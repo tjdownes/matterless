@@ -216,8 +216,8 @@ pub fn add_user(ui: &mut egui::Ui, st: &mut State, server: &str) {
     }
 }
 
-/// The Bot Accounts page. Returns the request to send, if one is due.
-pub fn bots(ui: &mut egui::Ui, st: &mut State, server: &str, can_write: bool) -> Option<(u64, Req)> {
+/// The Bot Accounts page; `settings` draws what is above the list. Returns the request to send, if one is due.
+pub fn bots(ui: &mut egui::Ui, st: &mut State, server: &str, can_write: bool, settings: impl FnOnce(&mut egui::Ui)) -> Option<(u64, Req)> {
     ui.heading("Bot Accounts");
     st.page.status(ui, can_write);
     st.page.once.show(ui, "token");
@@ -231,6 +231,7 @@ pub fn bots(ui: &mut egui::Ui, st: &mut State, server: &str, can_write: bool) ->
         bot_view(ui, st, server, can_write);
         None
     } else {
+        settings(ui);
         if can_write && crate::kit::secondary(ui, "Add bot…", st.page.idle()) {
             st.form = Some(BotForm::new(None));
             st.page.quiet();
@@ -318,7 +319,7 @@ mod tests {
     use super::*;
 
     fn frame(ctx: &egui::Context, st: &mut State) -> String {
-        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| drop(bots(ui, st, "s", true)));
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| drop(bots(ui, st, "s", true, |_| ())));
         out.textures_delta.clear();
         out.shapes.iter().filter_map(|s| if let egui::Shape::Text(t) = &s.shape { Some(t.galley.text().to_string()) } else { None }).collect::<Vec<_>>().join("\n")
     }

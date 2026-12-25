@@ -8,7 +8,7 @@ Companion to `spec.md`. Rule from the owner: **parity except plugins and enterpr
 - No personal data, secrets or license details are recorded here: only feature and field names.
 - Bead column: existing bead id, or the new one made by this plan (`mtl-...`, filled in the "Beads" section of `spec.md`).
 
-**Total: 99 have, 21 partial, 5 missing, 21 out. Score 87.6% of the 125 rows in scope.**
+**Total: 100 have, 20 partial, 5 missing, 21 out. Score 88.0% of the 125 rows in scope.**
 
 Score = (have + half of partial) / rows in scope, over sections 1 and 2; `built` counts as `have`. `tools/check-docs.sh` recounts it.
 
@@ -199,7 +199,7 @@ Phase column: P1/P2/P3 = delivery phase (see `spec.md`); L = later; out = out of
 
 | Page | Fields | Status | Endpoint(s) | Phase |
 |---|---|---|---|---|
-| Bot Accounts | Enable Bot Account Creation, Disable bot accounts when owner is deactivated | partial: the accounts have their own page (mtl-b37.19); the two settings show only under All Settings, read-only (mtl-b37.40) | config | P3 |
+| Bot Accounts | Enable Bot Account Creation, Disable bot accounts when owner is deactivated | have: both, folded above the list of accounts (mtl-b37.40) | config | P3 |
 | Integration Management | Enable Incoming Webhooks, Enable Outgoing Webhooks, Enable Outgoing OAuth Connections, Enable Custom Slash Commands, Enable OAuth 2.0 Service Provider, Enable OAuth 2.0 Dynamic Client Registration, DCR Redirect URI Allowlist, Integration request timeout, Enable integrations to override usernames and profile picture icons, Enable Personal Access Tokens, Maximum Personal Access Token Lifetime (days), **Revoke non-compliant tokens** (shows "none need revoking") | have: settings, token revocation and OAuth apps (mtl-b37.18) | config + `GET /users/tokens/non_compliant/count`, `POST /users/tokens/non_compliant/revoke` (12.0 or newer) | P3 |
 | GIF | Enable GIF Picker | built (mtl-b37.9) | config | P3 |
 | CORS | Enable cross-origin requests from, CORS Exposed Headers, Allow Credentials, CORS Debug | built (mtl-b37.9) | config | P3 |

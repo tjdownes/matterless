@@ -43,6 +43,11 @@ pub struct State {
     tokens: Option<u64>,
 }
 
+/// The pages that show their settings in a folded section above a list of their own.
+pub fn folded(page: &str) -> bool {
+    matches!(page, "plugins" | "bots")
+}
+
 /// The pages this module draws.
 pub fn draws(page: &str) -> bool {
     page == "flags" || page == "all_settings" || PAGES.iter().any(|p| p.0 == page)
@@ -316,9 +321,6 @@ pub fn view(ui: &mut egui::Ui, st: &mut State, page: &'static str, title: &str, 
     } else {
         ui.set_max_width(ui.available_width().min(FORM_W));
         let fields = PAGES.iter().find(|p| p.0 == page)?.1;
-        if page == "bots" {
-            muted(ui, "Only the server's bot settings: the bot accounts themselves are not managed here yet.");
-        }
         if !can_write {
             muted(ui, "Read-only: you may view this page but not change it.");
         }

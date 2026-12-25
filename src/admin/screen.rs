@@ -358,14 +358,13 @@ impl App {
                     Cmd::AdminUsers { epoch, seq, req }
                 });
             }
-            "bots" => accounts_ask = accounts_ui::bots(ui, &mut a.accounts, server, can_write),
+            "bots" => {
+                let settings = |ui: &mut egui::Ui| config_ask = folded_settings(ui, &mut a.config, page, "Server-wide bot settings", server, can_write);
+                accounts_ask = accounts_ui::bots(ui, &mut a.accounts, server, can_write, settings);
+            }
             "oauth_apps" => oauth_ask = oauth_apps::view(ui, &mut a.oauth, server, can_write, access.is_admin()),
             "plugins" => {
-                let config = &mut a.config;
-                let settings = |ui: &mut egui::Ui| {
-                    let open = egui::CollapsingHeader::new("Server-wide plugin settings").id_salt("admin_plugin_settings").show(ui, |ui| config_ui::view(ui, config, at, page.title, server, can_write));
-                    config_ask = open.body_returned.flatten();
-                };
+                let settings = |ui: &mut egui::Ui| config_ask = folded_settings(ui, &mut a.config, page, "Server-wide plugin settings", server, can_write);
                 plugins_ask = plugins::view(ui, &mut a.plugins, server, can_write, settings);
             }
             "teams" => {
@@ -466,6 +465,11 @@ impl App {
             self.send_admin_schemes(seq, req);
         }
     }
+}
+
+/// The server settings of a page that has more than settings, folded: read only when unfolded.
+fn folded_settings(ui: &mut egui::Ui, config: &mut config_ui::State, page: &'static pages::Page, head: &str, server: &str, can_write: bool) -> Option<(u64, ConfigReq)> {
+    egui::CollapsingHeader::new(head).show(ui, |ui| config_ui::view(ui, config, page.id, page.title, server, can_write)).body_returned.flatten()
 }
 
 /// The menu, scrolling in its column: each category is a header that folds (state in `fold`, one bit per category), its pages below. Up and
@@ -631,6 +635,34 @@ mod tests {
         assert!(app.admin.open == Some("users") && app.admin.ask_leave.is_none());
     }
 
+    /// Clicks the text `what` of the last frame; the texts drawn a second later.
+    fn click(app: &mut App, ctx: &egui::Context, what: &str) -> Vec<(String, egui::Pos2)> {
+        let size = (1280.0, 800.0);
+        let at = frame(app, ctx, size, vec![]).iter().find(|t| t.0 == what).unwrap_or_else(|| panic!("no {what}")).1 + egui::vec2(4.0, 4.0);
+        for pressed in [true, false] {
+            frame(app, ctx, size, vec![egui::Event::PointerMoved(at), egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE }]);
+        }
+        (0..60).map(|_| frame(app, ctx, size, vec![])).last().unwrap()
+    }
+
+    #[test]
+    fn bot_settings_are_above_the_list_and_only_there() {
+        let ctx = egui::Context::default();
+        let mut app = app(&ctx, "bots");
+        assert!(frame(&mut app, &ctx, (1280.0, 800.0), vec![]).iter().all(|t| t.0 != "Server-wide bot settings"), "a bot is open");
+        app.admin.accounts.back();
+        assert!(frame(&mut app, &ctx, (1280.0, 800.0), vec![]).iter().all(|t| t.0 != "Allow creating bot accounts"), "folded");
+        let open = click(&mut app, &ctx, "Server-wide bot settings");
+        let y = |what: &str| open.iter().find(|t| t.0 == what).unwrap_or_else(|| panic!("no {what}")).1.y;
+        assert!(y("Allow creating bot accounts") < y("Disable bots when the owner is deactivated") && y("Save changes...") < y("buildbot"));
+        app.admin.config.type_draft("ServiceSettings.EnableBotAccountCreation", "false");
+        assert_eq!(app.admin.config.edited_pages(), ["bots"]);
+        // saved with a bot open: told in the status line
+        let (epoch, seq) = (app.admin.epoch, app.admin.config.sent());
+        app.on_admin_config(epoch, seq, Ok(ConfigAns::Saved(None, Vec::new())));
+        assert!(app.status.starts_with("Server settings: Saved"), "{}", app.status);
+    }
+
     #[test]
     fn plugin_settings_are_above_the_list_and_unsaved_ones_are_asked_about() {
         let ctx = egui::Context::default();
@@ -640,15 +672,9 @@ mod tests {
         frame(&mut app, &ctx, size, vec![]);
         let at = |texts: &[(String, egui::Pos2)], what: &str| texts.iter().find(|t| t.0 == what).map(|t| t.1);
         let closed = frame(&mut app, &ctx, size, vec![]);
-        let head = at(&closed, "Server-wide plugin settings").unwrap() + egui::vec2(4.0, 4.0);
+        let head = at(&closed, "Server-wide plugin settings").unwrap();
         assert!(at(&closed, "Enable plugins").is_none() && head.y < at(&closed, "Board").unwrap().y);
-        for pressed in [true, false] {
-            frame(&mut app, &ctx, size, vec![egui::Event::PointerMoved(head), egui::Event::PointerButton { pos: head, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE }]);
-        }
-        let mut open = vec![];
-        for _ in 0..60 {
-            open = frame(&mut app, &ctx, size, vec![]);
-        }
+        let open = click(&mut app, &ctx, "Server-wide plugin settings");
         assert!(at(&open, "Enable plugins").is_some() && at(&open, "Plugin uploads (set on the server): Off").is_some(), "{open:?}");
         app.admin.config.type_draft("PluginSettings.Enable", "false");
         assert_eq!(app.admin.config.edited_pages(), ["plugins"]);
