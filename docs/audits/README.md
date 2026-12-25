@@ -33,7 +33,7 @@ Findings are beads labelled `audit` (`bd list --label audit`). P1 = exploitable,
 ```text
 export PKG_CONFIG_PATH=/opt/homebrew/opt/ffmpeg/lib/pkgconfig
 cargo test --release --no-run          # prints the test binary path
-HOME=$(mktemp -d) MATTERLESS_NO_KEYCHAIN=1 target/release/deps/matterless-<hash> --ignored --nocapture --test-threads=1 perf_resize perf_thread perf_sidebar perf_drafts
+HOME=$(mktemp -d) MATTERLESS_NO_KEYCHAIN=1 target/release/deps/matterless-<hash> --ignored --nocapture --test-threads=1 perf_resize perf_thread perf_sidebar perf_drafts perf_lists
 ```
 
 Other sessions on the machine make timings swing up to 2x: compare before and after in the same sitting.

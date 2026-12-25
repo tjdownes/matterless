@@ -6,7 +6,7 @@ use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex, PoisonError, atomic::{AtomicBool, Ordering}};
 use std::net::TcpStream;
-use std::{collections::HashMap, error::Error, io, time::Duration};
+use std::{collections::HashMap, error::Error, io, time::{Duration, Instant}};
 use tungstenite::{Message, stream::MaybeTlsStream};
 
 pub(crate) type R<T> = Result<T, Box<dyn Error>>;
@@ -472,6 +472,8 @@ pub struct Client {
     conn: Arc<Mutex<String>>,
     /// Mattermost answered some request with 401 since this was last cleared: my session may be over (`worker::live_events` finds out).
     pub refused: Arc<AtomicBool>,
+    /// The posts `send` was answered with, so that `arrived` never takes one message for another with the same text.
+    sent: Arc<Mutex<std::collections::HashSet<String>>>,
 }
 
 /// Turn what the user typed into a base URL (`https://host[:port][/path]`), or say why it is unusable.
@@ -495,11 +497,13 @@ pub fn normalize(input: &str) -> R<String> {
 }
 
 /// 30 s per request, and never follow redirects: the API does not redirect, and a redirect could move credentials to another URL.
-/// `refused` is set by every 401 of Mattermost's own.
+/// `refused` is set by every 401 of Mattermost's own, whichever thread asked: `worker::live_events` alone decides what it means.
 fn agent(base: &str, refused: Arc<AtomicBool>) -> ureq::Agent {
     let note = move |req: ureq::http::Request<ureq::SendBody>, next: ureq::middleware::MiddlewareNext| {
+        // the image proxy passes the other site's status on, under Mattermost's own header (`imageproxy/local.go`, `ServeImage`)
+        let third_party = req.uri().path().ends_with("/api/v4/image");
         let r = next.handle(req)?;
-        refused.fetch_or(own_401(&r), Ordering::Relaxed);
+        refused.fetch_or(!third_party && own_401(&r), Ordering::Relaxed);
         Ok(r)
     };
     // Trust what the operating system trusts (including a company CA installed on this computer), not a built-in list.
@@ -570,6 +574,51 @@ pub fn may_have_happened(e: &(dyn Error + 'static)) -> bool {
     e.is::<ureq::Error>() || ["500", "502", "503", "504"].iter().any(|s| e.to_string().starts_with(s))
 }
 
+/// How long `Client::send` goes on after a lost answer (the server knows a pending id for 30 s, and the ordered worker waits), and how long one
+/// try and each request of a look may take.
+const SEND_WINDOW: Duration = Duration::from_secs(if cfg!(test) { 6 } else { 28 });
+const SEND_TRY: Duration = Duration::from_secs(15);
+const SEND_LOOK: Duration = Duration::from_secs(5);
+/// A message first tried this long ago (ms) is a retry, or waited behind another request: `Client::send` looks for it first.
+const SEND_LATE_MS: i64 = 5000;
+/// How much earlier (ms) than the first try a post may be dated and still be it: the server tells its time in whole seconds, and late.
+const SEND_SLACK_MS: i64 = 5000;
+
+/// A message with images as the author wrote it, to compare two of them: a server with an image proxy rewrites each address to its own
+/// `/api/v4/image?url=…` in what it returns, and writes others anew (`PostWithProxyAddedToImageURLs`), so escapes are resolved on both sides.
+/// shortcut: an address without a scheme or with `&amp;` in it still differs.
+fn unproxied(text: &str) -> String {
+    const PROXY: &str = "/api/v4/image?url=";
+    if !text.contains("![") {
+        return text.into();
+    }
+    let decoded = |s: &str| url::form_urlencoded::parse(s.as_bytes()).next().map(|(k, _)| k.into_owned()).unwrap_or_default();
+    let (mut out, mut rest) = (String::new(), text);
+    while let Some((before, after)) = rest.split_once(PROXY) {
+        let host = before.rfind("://").filter(|i| !before[*i..].contains(|c: char| c.is_whitespace() || "()<>".contains(c)));
+        out += host.map_or(before, |i| before[..i].trim_end_matches(|c: char| c.is_ascii_alphabetic()));
+        let end = after.find(|c: char| !(c.is_ascii_alphanumeric() || "-_.~%+".contains(c))).unwrap_or(after.len());
+        out += &decoded(&after[..end]);
+        rest = &after[end..];
+    }
+    out += rest;
+    decoded(&out.replace('\\', "").replace('+', "%2B").replace('&', "%26").replace('=', "%3D"))
+}
+
+/// The request may have been carried out although no answer says so. `lost`: an earlier one was, so also "I am still at it" (a 500) and
+/// not reaching the server leave it open.
+fn answer_lost(e: &(dyn Error + 'static), lost: bool) -> bool {
+    use std::io::ErrorKind::{ConnectionRefused, HostUnreachable, NetworkUnreachable};
+    use ureq::{Error as E, Timeout};
+    match e.downcast_ref::<E>() {
+        Some(E::StatusCode(s)) => lost && *s >= 500,
+        Some(E::HostNotFound | E::ConnectionFailed | E::Tls(_) | E::Rustls(_) | E::Timeout(Timeout::Resolve | Timeout::Connect)) => lost,
+        Some(E::Io(io)) if matches!(io.kind(), ConnectionRefused | HostUnreachable | NetworkUnreachable) => lost,
+        Some(_) => true,
+        None => e.to_string().get(..3).is_some_and(|s| matches!(s, "502" | "503" | "504") || lost && s == "500"),
+    }
+}
+
 /// Longest wait a server's `Retry-After` can ask of us.
 const RETRY_AFTER_MAX: u64 = 60;
 
@@ -627,8 +676,8 @@ fn backoff(fails: u32, random: u32) -> Duration {
     Duration::from_millis(base + u64::from(random) % (base / 2))
 }
 
-/// Seconds each sign-in step (login, `me`, `teams`) may take. Worst case a new login waits this long behind a hung restore, which
-/// stops after its current call (`worker::stale`). shortcut: the steps still run on the one worker thread (bead mtl-st1q).
+/// Seconds each sign-in step (login, `me`, `teams`) may take. They run on a thread of their own (`worker::begin`), which stops after its
+/// current call once a newer attempt started (`worker::stale`).
 const SIGN_IN_SECS: u64 = 10;
 
 /// True when the server could not be reached or its gateway failed (no route, DNS, refused, timed out, HTTP 5xx such as 502/503/504).
@@ -658,7 +707,7 @@ impl Client {
     pub fn from_token(url: &str, token: &str) -> R<Self> {
         let base = normalize(url)?;
         let refused = Arc::<AtomicBool>::default();
-        Ok(Self { agent: agent(&base, refused.clone()), base, token: token.to_string(), kept: Default::default(), crt: Default::default(), conn: Default::default(), refused })
+        Ok(Self { agent: agent(&base, refused.clone()), base, token: token.to_string(), kept: Default::default(), crt: Default::default(), conn: Default::default(), refused, sent: Default::default() })
     }
 
     pub fn logout(&self) -> R<()> {
@@ -688,7 +737,7 @@ impl Client {
             return Err(crate::clean_to(&format!("{}: {} ({})", resp.status(), v["message"].as_str().unwrap_or("login failed"), v["id"].as_str().unwrap_or("?")), ERR_MAX).into());
         }
         let token = resp.headers().get("Token").ok_or("no token in login response")?.to_str()?.to_string();
-        Ok(Self { base, token, agent, kept: Default::default(), crt: Default::default(), conn: Default::default(), refused })
+        Ok(Self { base, token, agent, kept: Default::default(), crt: Default::default(), conn: Default::default(), refused, sent: Default::default() })
     }
 
     /// What a signed-out client may read of the server's settings (the sign-in services it offers).
@@ -705,7 +754,11 @@ impl Client {
 
     /// An authorised GET with its own time limit; 429 and other refusals are errors (see `checked`).
     fn fetch(&self, url: String, secs: u64) -> R<ureq::http::Response<ureq::Body>> {
-        checked(self.agent.get(url).config().http_status_as_error(false).timeout_global(Some(Duration::from_secs(secs))).build().header("Authorization", format!("Bearer {}", self.token)).call()?)
+        self.fetch_in(url, Duration::from_secs(secs))
+    }
+
+    fn fetch_in(&self, url: String, limit: Duration) -> R<ureq::http::Response<ureq::Body>> {
+        checked(self.agent.get(url).config().http_status_as_error(false).timeout_global(Some(limit)).build().header("Authorization", format!("Bearer {}", self.token)).call()?)
     }
 
     fn get<T: DeserializeOwned>(&self, path: &str) -> R<T> {
@@ -1142,10 +1195,70 @@ impl Client {
     }
 
     /// `root` is the thread's root post id, or "" for a new top-level post. `file_ids` are files already uploaded to this channel.
-    pub fn send(&self, channel: &str, root: &str, message: &str, file_ids: &[String], opts: &crate::priority::SendOpts, pending_id: &str) -> R<Post> {
+    /// `pending_id` is `{my id}:{when it was first tried, ms}:{n}`. When an answer is lost, the message may have arrived: the channel is asked
+    /// first, and only then is it sent again, under the same id, for which the server makes one post in 30 s (`deduplicateCreatePost`). A
+    /// later retry by the user starts with the question too. Without an answer to it nothing is sent, nor once `ended` says that the user
+    /// signed out.
+    /// shortcut: servers in a cluster do not share the ids they remember, so one that is still working on the first try when another gets the
+    /// second makes two posts; only the server could prevent that.
+    #[allow(clippy::too_many_arguments)]
+    pub fn send_unless(&self, ended: &dyn Fn() -> bool, channel: &str, root: &str, message: &str, file_ids: &[String], opts: &crate::priority::SendOpts, pending_id: &str) -> R<Post> {
         let mut body = json!({"channel_id": channel, "root_id": root, "message": message, "file_ids": file_ids, "pending_post_id": pending_id});
         opts.add_to(&mut body);
-        Ok(serde_json::from_value(self.call("POST", "/posts", Some(body))?)?)
+        let tried = pending_id.split(':').nth(1).and_then(|ms| ms.parse::<i64>().ok());
+        let mut look = tried.is_some_and(|t| chrono::Utc::now().timestamp_millis() - t > SEND_LATE_MS);
+        let end = Instant::now() + SEND_WINDOW;
+        let left = || end.saturating_duration_since(Instant::now());
+        let (mut wait, mut lost) = (Duration::from_secs(1), false);
+        loop {
+            let there = if let (true, Some(t)) = (look, tried) { self.arrived(&body, t, &left) } else { Ok(None) };
+            let post = || if ended() { Err("signed out".into()) } else { self.send_once(&body, left().min(SEND_TRY)) };
+            let e = match there.and_then(|p| p.map_or_else(post, Ok)) {
+                Ok(p) => {
+                    self.sent.lock().unwrap_or_else(PoisonError::into_inner).insert(p.id.clone());
+                    return Ok(p);
+                }
+                Err(e) => e,
+            };
+            lost |= answer_lost(e.as_ref(), lost);
+            if tried.is_none() || !answer_lost(e.as_ref(), lost) || left() <= wait || !pause(wait, ended) {
+                return Err(e);
+            }
+            (wait, look) = (wait * 2, true);
+        }
+    }
+
+    #[cfg(test)]
+    pub fn send(&self, channel: &str, root: &str, message: &str, file_ids: &[String], opts: &crate::priority::SendOpts, pending_id: &str) -> R<Post> {
+        self.send_unless(&|| false, channel, root, message, file_ids, opts, pending_id)
+    }
+
+    fn send_once(&self, body: &Value, limit: Duration) -> R<Post> {
+        let r = self.agent.post(format!("{}/api/v4/posts", self.base)).config().http_status_as_error(false).timeout_global(Some(limit)).build().header("Authorization", format!("Bearer {}", self.token)).send_json(body)?;
+        Ok(Self::explain(r)?.body_mut().read_json()?)
+    }
+
+    /// The post an earlier try of this message (first made at `tried`, by this computer's clock) left on the server. The server does not keep
+    /// pending ids, so it is one of mine from then on with the same text, files and thread that no other send was answered with.
+    /// shortcut: not found when a plugin changed the text, or among more than 1000 posts changed since (the server's limit).
+    fn arrived(&self, body: &Value, tried: i64, left: &dyn Fn() -> Duration) -> R<Option<Post>> {
+        let ping = self.fetch_in(format!("{}/api/v4/system/ping", self.base), left().min(SEND_LOOK))?;
+        // `tried` by the server's clock, which stamps the posts
+        let now = ping.headers().get("date").and_then(|d| d.to_str().ok()).and_then(crate::priority::parse_http_date);
+        let since = (now.map_or(tried, |n| n - (chrono::Utc::now().timestamp_millis() - tried)) - SEND_SLACK_MS).max(1);
+        let channel = safe_id(body["channel_id"].as_str().unwrap_or_default())?;
+        let mut v: Value = self.fetch_in(format!("{}/api/v4/channels/{channel}/posts?since={}", self.base, since - 1), left().min(SEND_LOOK))?.body_mut().read_json()?;
+        let me = body["pending_post_id"].as_str().and_then(|p| p.split(':').next()).unwrap_or_default();
+        let sent = self.sent.lock().unwrap_or_else(PoisonError::into_inner);
+        let files = |p: &Value| p["file_ids"].as_array().cloned().unwrap_or_default();
+        let text = |p: &Value| unproxied(p["message"].as_str().unwrap_or_default().trim());
+        let same = |p: &&mut Value| {
+            p["user_id"] == me && p["create_at"].as_i64().is_some_and(|at| at >= since) && p["original_id"].as_str().unwrap_or_default().is_empty()
+                && p["root_id"].as_str().unwrap_or_default() == body["root_id"] && text(p) == text(body) && files(p) == files(body)
+                && !p["id"].as_str().is_some_and(|id| sent.contains(id))
+        };
+        let found = v["posts"].as_object_mut().into_iter().flat_map(|m| m.values_mut()).find(same).map(Value::take);
+        Ok(found.map(serde_json::from_value).transpose()?)
     }
 
     /// What the server offers: message priority, acknowledgements, persistent notifications and burn-on-read (all off when unreadable).
@@ -1326,7 +1439,10 @@ impl Client {
 
     /// Replace my profile picture (`POST /users/{id}/image`, a multipart field called `image`). The caller has checked type and size.
     pub fn set_picture(&self, my_id: &str, bytes: &[u8]) -> R<()> {
+        use std::io::Read;
         const EDGE: &str = "matterless-picture-3f9c1d7a5b8e42f6";
+        // sent in three pieces: no second copy of the picture in memory
+        let (head, tail) = around_image(EDGE);
         let r = self
             .agent
             .post(format!("{}/api/v4/users/{}/image", self.base, safe_id(my_id)?))
@@ -1336,7 +1452,8 @@ impl Client {
             .build()
             .header("Authorization", format!("Bearer {}", self.token))
             .header("Content-Type", &format!("multipart/form-data; boundary={EDGE}"))
-            .send(&multipart_image(EDGE, bytes)[..])?;
+            .header("Content-Length", head.len() + bytes.len() + tail.len())
+            .send(ureq::SendBody::from_reader(&mut head.as_bytes().chain(bytes).chain(tail.as_bytes())))?;
         Self::explain(r)?;
         Ok(())
     }
@@ -2146,10 +2263,9 @@ impl<R: std::io::Read> std::io::Read for Exactly<R> {
     }
 }
 
-/// A `multipart/form-data` body with one file field, `image`.
-fn multipart_image(edge: &str, bytes: &[u8]) -> Vec<u8> {
-    let head = format!("--{edge}\r\nContent-Disposition: form-data; name=\"image\"; filename=\"picture\"\r\nContent-Type: application/octet-stream\r\n\r\n");
-    [head.as_bytes(), bytes, format!("\r\n--{edge}--\r\n").as_bytes()].concat()
+/// What goes before and after the picture in a `multipart/form-data` body with one file field, `image`.
+fn around_image(edge: &str) -> (String, String) {
+    (format!("--{edge}\r\nContent-Disposition: form-data; name=\"image\"; filename=\"picture\"\r\nContent-Type: application/octet-stream\r\n\r\n"), format!("\r\n--{edge}--\r\n"))
 }
 
 /// The body of `POST /emoji`.
@@ -2185,7 +2301,28 @@ pub(crate) mod tests {
 
     #[test]
     fn the_picture_is_sent_as_the_image_field() {
-        assert_eq!(super::multipart_image("E", b"abc"), b"--E\r\nContent-Disposition: form-data; name=\"image\"; filename=\"picture\"\r\nContent-Type: application/octet-stream\r\n\r\nabc\r\n--E--\r\n");
+        use std::io::{Read, Write};
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", l.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            let mut c = l.accept().unwrap().0;
+            let (mut got, mut buf) = (Vec::new(), [0u8; 65536]);
+            while !got.ends_with(b"42f6--\r\n") {
+                let n = c.read(&mut buf).unwrap();
+                assert!(n > 0);
+                got.extend_from_slice(&buf[..n]);
+            }
+            c.write_all(b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 2\r\n\r\n{}").unwrap();
+            got
+        });
+        super::Client::from_token(&url, "t").unwrap().set_picture("me", &[7u8; 100_000]).unwrap();
+        let got = server.join().unwrap();
+        let at = got.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 4;
+        let (head, body) = (String::from_utf8_lossy(&got[..at]).to_ascii_lowercase(), &got[at..]);
+        assert!(head.contains(&format!("content-length: {}\r\n", body.len())) && !head.contains("chunked"), "{head}");
+        let (before, after) = super::around_image("matterless-picture-3f9c1d7a5b8e42f6");
+        assert_eq!(body, [before.as_bytes(), &[7; 100_000], after.as_bytes()].concat());
+        assert_eq!(super::around_image("E"), ("--E\r\nContent-Disposition: form-data; name=\"image\"; filename=\"picture\"\r\nContent-Type: application/octet-stream\r\n\r\n".into(), "\r\n--E--\r\n".into()));
     }
 
     #[test]
@@ -2777,6 +2914,171 @@ pub(crate) mod tests {
             }
         });
         url
+    }
+
+    /// A local server that hands every request, with its body, to `handle` ("POST /api/v4/posts") and writes back the whole answer it gives.
+    /// None: it hangs up without a word.
+    pub(crate) fn scripted(handle: impl Fn(&str, &str) -> Option<String> + Send + Sync + 'static) -> String {
+        use std::io::{BufRead, BufReader, Read, Write};
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", l.local_addr().unwrap());
+        let handle = std::sync::Arc::new(handle);
+        std::thread::spawn(move || {
+            for mut s in l.incoming().flatten() {
+                let handle = handle.clone();
+                std::thread::spawn(move || {
+                    let mut r = BufReader::new(s.try_clone().unwrap());
+                    let (mut first, mut len) = (String::new(), 0);
+                    r.read_line(&mut first).unwrap();
+                    loop {
+                        let mut line = String::new();
+                        if r.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                            break;
+                        }
+                        len = line.to_lowercase().strip_prefix("content-length:").map_or(len, |n| n.trim().parse().unwrap());
+                    }
+                    let mut body = vec![0; len];
+                    r.read_exact(&mut body).unwrap();
+                    if let Some(answer) = handle(first.trim_end().trim_end_matches(" HTTP/1.1"), &String::from_utf8(body).unwrap()) {
+                        let _ = s.write_all(answer.as_bytes());
+                    }
+                });
+            }
+        });
+        url
+    }
+
+    /// `body` as a whole answer with `status`, and `clock` (ms) in its `Date`.
+    pub(crate) fn reply(status: &str, clock: i64, body: &str) -> String {
+        let date = chrono::DateTime::from_timestamp_millis(clock).unwrap().format("%a, %d %b %Y %H:%M:%S GMT");
+        format!("HTTP/1.1 {status}\r\nDate: {date}\r\nX-Version-Id: 12\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len())
+    }
+
+    /// What a posting test server was asked and holds. Its clock runs an hour ahead of this computer's.
+    #[derive(Default)]
+    struct Posting {
+        /// The pending id of every `POST /posts`.
+        tries: Vec<String>,
+        posts: Vec<serde_json::Value>,
+    }
+    const AHEAD: i64 = 3_600_000;
+
+    /// `lose`: what becomes of the first try's message, whose answer never comes: Some(true): it is posted.
+    fn posting(posts: Vec<serde_json::Value>, lose: Option<bool>) -> (super::Client, std::sync::Arc<std::sync::Mutex<Posting>>) {
+        let state = std::sync::Arc::new(std::sync::Mutex::new(Posting { posts, ..Default::default() }));
+        let held = state.clone();
+        let base = scripted(move |what, body| {
+            let (now, mut s) = (chrono::Utc::now().timestamp_millis() + AHEAD, held.lock().unwrap());
+            if what == "POST /api/v4/posts" {
+                let mut post: serde_json::Value = serde_json::from_str(body).unwrap();
+                s.tries.push(post["pending_post_id"].as_str().unwrap().into());
+                let first = s.tries.len() == 1;
+                (post["id"], post["user_id"], post["create_at"]) = (format!("new{}", s.posts.len()).into(), "me".into(), now.into());
+                if !first || lose != Some(false) {
+                    s.posts.push(post.clone());
+                }
+                return (!first || lose.is_none()).then(|| reply("201 Created", now, &post.to_string()));
+            }
+            let Some(since) = what.strip_prefix("GET /api/v4/channels/c1/posts?since=") else { return Some(reply("200 OK", now, "{}")) };
+            let since: i64 = since.parse().unwrap();
+            // (not stored by the server: `pending_post_id`)
+            let found: serde_json::Map<_, _> = s.posts.iter().filter(|p| p["create_at"].as_i64().unwrap() > since).map(|p| (p["id"].as_str().unwrap().into(), { let mut p = p.clone(); p["pending_post_id"] = "".into(); p })).collect();
+            Some(reply("200 OK", now, &serde_json::json!({"order": [], "posts": found}).to_string()))
+        });
+        (super::Client::from_token(&base, "t").unwrap(), state)
+    }
+
+    fn say(c: &super::Client, text: &str, ago_ms: i64) -> super::R<super::Post> {
+        c.send("c1", "", text, &[], &Default::default(), &format!("me:{}:1", chrono::Utc::now().timestamp_millis() - ago_ms))
+    }
+
+    fn held(id: &str, text: &str, ago_ms: i64) -> serde_json::Value {
+        serde_json::json!({"id": id, "user_id": "me", "channel_id": "c1", "root_id": "", "message": text, "create_at": chrono::Utc::now().timestamp_millis() + AHEAD - ago_ms})
+    }
+
+    #[test]
+    fn a_message_whose_answer_was_lost_is_posted_once() {
+        for arrived in [true, false] {
+            let (c, server) = posting(vec![held("old", "hi", 20_000)], Some(arrived));
+            let p = say(&c, "hi", 0).unwrap();
+            let s = server.lock().unwrap();
+            assert_eq!((s.posts.len(), p.id.as_str()), (2, "new1"), "arrived: {arrived}");
+            assert_eq!(s.tries.len(), if arrived { 1 } else { 2 });
+            assert!(s.tries.iter().all(|t| *t == s.tries[0]), "always under the same id");
+        }
+    }
+
+    #[test]
+    fn a_late_retry_is_not_posted_again_when_the_first_try_arrived() {
+        // the first try is a minute old: the server has forgotten its pending id
+        let (c, server) = posting(vec![held("before", "hi", 90_000), held("mine", "hi", 59_000)], None);
+        assert_eq!(say(&c, "hi", 60_000).unwrap().id, "mine");
+        assert!(server.lock().unwrap().tries.is_empty());
+        // now that one is known: the same words again are another message
+        assert_eq!(say(&c, "hi", 60_000).unwrap().id, "new2");
+        assert_eq!(say(&c, "something else", 60_000).unwrap().id, "new3");
+        // it cannot be asked: nothing is sent
+        let sent = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let seen = sent.clone();
+        let base = scripted(move |what, _| {
+            seen.fetch_or(what.starts_with("POST"), super::Ordering::Relaxed);
+            Some(reply("500 Internal Server Error", 0, "{}"))
+        });
+        assert!(say(&super::Client::from_token(&base, "t").unwrap(), "hi", 60_000).is_err() && !sent.load(super::Ordering::Relaxed));
+    }
+
+    #[test]
+    fn a_first_try_is_known_again_behind_the_image_proxy_and_with_a_slightly_earlier_date() {
+        let proxied = |url: &str| format!("https://chat.example/sub/api/v4/image?url={}", url::form_urlencoded::byte_serialize(url.as_bytes()).collect::<String>());
+        let (a, b) = ("https://x.example/a%20b.png?s=1&t=2+3", "http://y.example/c_(1).png");
+        let typed = format!("100% see ![one]({a}) and ![two](http://y.example/c_\\(1\\).png \"t\") ![mine](https://chat.example/\u{fc}.png)");
+        let stored = format!("100% see ![one]({}) and ![two]({} \"t\") ![mine](https://chat.example/%C3%BC.png)", proxied(a), proxied(b));
+        let (c, server) = posting(vec![held("mine", &stored, 63_000)], None);
+        assert_eq!(say(&c, &typed, 60_000).unwrap().id, "mine");
+        assert!(server.lock().unwrap().tries.is_empty());
+        // another picture is another message
+        let (c, _) = posting(vec![held("mine", &stored, 59_000)], None);
+        assert_eq!(say(&c, &typed.replace("a%20b", "z"), 60_000).unwrap().id, "new1");
+    }
+
+    #[test]
+    fn one_send_ends_within_its_window_however_slow_the_server_is() {
+        let base = scripted(|what, _| {
+            std::thread::sleep(std::time::Duration::from_secs(if what.contains("ping") { 4 } else { 20 }));
+            Some(reply("200 OK", chrono::Utc::now().timestamp_millis(), "{}"))
+        });
+        let started = std::time::Instant::now();
+        assert!(say(&super::Client::from_token(&base, "t").unwrap(), "hi", 60_000).is_err());
+        assert!(started.elapsed() < super::SEND_WINDOW + std::time::Duration::from_secs(2), "{:?}", started.elapsed());
+    }
+
+    #[test]
+    fn a_refused_message_or_an_unreachable_server_fails_at_once() {
+        let started = std::time::Instant::now();
+        for status in ["403 Forbidden", "500 Internal Server Error"] {
+            let base = scripted(move |_, _| Some(reply(status, 0, "{}")));
+            assert!(say(&super::Client::from_token(&base, "t").unwrap(), "hi", 0).unwrap_err().to_string().starts_with(&status[..3]));
+        }
+        assert!(started.elapsed() < std::time::Duration::from_secs(1), "no waiting");
+        // (Windows takes about 2 s to say that a closed local port refuses: the system retries the connection itself)
+        let started = std::time::Instant::now();
+        assert!(say(&super::Client::from_token("http://127.0.0.1:1", "t").unwrap(), "hi", 0).is_err());
+        assert!(started.elapsed() < std::time::Duration::from_secs(5), "one try, no look, no second send");
+        // but once an answer was lost, "I am still at it" and no connection settle nothing
+        for (said, first, later) in [("500 Internal Server Error: x", false, true), ("502 Bad Gateway: x", true, true), ("403 Forbidden: x", false, false)] {
+            let e: Box<dyn std::error::Error> = said.into();
+            assert_eq!([false, true].map(|lost| super::answer_lost(e.as_ref(), lost)), [first, later], "{said}");
+        }
+        assert_eq!([false, true].map(|lost| super::answer_lost(&ureq::Error::HostNotFound, lost)), [false, true]);
+        assert!(super::answer_lost(&ureq::Error::Timeout(ureq::Timeout::Global), false));
+    }
+
+    #[test]
+    fn a_401_the_image_proxy_passes_on_says_nothing_about_my_session() {
+        let base = scripted(|_, _| Some(reply("401 Unauthorized", 0, "")));
+        let c = super::Client::from_token(&base, "t").unwrap();
+        assert!(c.proxied_image("https://other.example/a.png").is_err() && !c.refused.load(super::Ordering::Relaxed));
+        assert!(c.avatar("u1").is_err() && c.refused.load(super::Ordering::Relaxed), "a picture of Mattermost's own counts");
     }
 
     #[test]

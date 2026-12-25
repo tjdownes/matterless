@@ -43,6 +43,11 @@ pub struct State {
     tokens: Option<u64>,
 }
 
+/// The pages that show their settings in a folded section above a list of their own.
+pub fn folded(page: &str) -> bool {
+    matches!(page, "plugins" | "bots")
+}
+
 /// The pages this module draws.
 pub fn draws(page: &str) -> bool {
     page == "flags" || page == "all_settings" || PAGES.iter().any(|p| p.0 == page)
@@ -205,26 +210,28 @@ fn row(ui: &mut egui::Ui, field: &'static Field, loaded: &Loaded, edits: &mut Ha
     let secret = matches!(field.input, Input::Secret);
     let enabled = can_write && !locked && !matches!(field.input, Input::Fixed);
     // a secret's box starts empty: what is there is never shown
-    let mut now = edits.get(field.path).map_or_else(|| if secret { String::new() } else { was.clone() }, |s| s.0.clone());
-    let before = now.clone();
+    // (this frame's copies may hold a typed secret: both are overwritten when dropped)
+    let (mut now, mut before) = (Secret::default(), Secret::default());
+    now.0.push_str(edits.get(field.path).map_or(if secret { "" } else { &was }, |s| &s.0));
+    before.0.push_str(&now.0);
     let mut help = if locked { "Locked: set by an environment variable." } else { "" }.to_string();
     if secret {
         help = format!("{}. {}", if was.is_empty() { "Not set" } else { "Set" }, if help.is_empty() { "Leave empty to keep it." } else { &help });
     }
     match field.input {
         Input::Flag => {
-            let mut on = now == "true";
+            let mut on = now.0 == "true";
             if ui.add_enabled(enabled, egui::Checkbox::new(&mut on, field.label)).changed() {
-                now = on.to_string();
+                now.0 = on.to_string();
             }
         }
         Input::Choice(options) => {
             let name = |v: &str| options.iter().find(|o| o.0 == v).map_or(v, |o| o.1).to_string();
             let label = ui.label(kit::caption(field.label));
             ui.add_enabled_ui(enabled, |ui| {
-                egui::ComboBox::from_id_salt(field.path).selected_text(name(&now)).width(260.0).show_ui(ui, |ui| {
+                egui::ComboBox::from_id_salt(field.path).selected_text(name(&now.0)).width(260.0).show_ui(ui, |ui| {
                     for (v, l) in options {
-                        ui.selectable_value(&mut now, v.to_string(), *l);
+                        ui.selectable_value(&mut now.0, v.to_string(), *l);
                     }
                 })
                 .response
@@ -242,7 +249,7 @@ fn row(ui: &mut egui::Ui, field: &'static Field, loaded: &Loaded, edits: &mut Ha
             muted(ui, &format!("{}: {shown}", field.label));
         }
         _ => {
-            let mut f = kit::Field::new(field.label, &mut now).enabled(enabled).max(4000).help(&help);
+            let mut f = kit::Field::new(field.label, &mut now.0).enabled(enabled).max(4000).help(&help);
             if secret {
                 f = f.password();
             }
@@ -256,12 +263,12 @@ fn row(ui: &mut egui::Ui, field: &'static Field, loaded: &Loaded, edits: &mut Ha
     if !help.is_empty() {
         ui.label(kit::caption(&help));
     }
-    if now != before {
+    if now.0 != before.0 {
         // put back to the server's value: not an edit, so that a later reload cannot turn it into a change nobody made
-        if !secret && now == was {
+        if !secret && now.0 == was {
             edits.remove(field.path);
         } else {
-            edits.insert(field.path, Secret(now));
+            edits.insert(field.path, now);
         }
     }
 }
@@ -316,9 +323,6 @@ pub fn view(ui: &mut egui::Ui, st: &mut State, page: &'static str, title: &str, 
     } else {
         ui.set_max_width(ui.available_width().min(FORM_W));
         let fields = PAGES.iter().find(|p| p.0 == page)?.1;
-        if page == "bots" {
-            muted(ui, "Only the server's bot settings: the bot accounts themselves are not managed here yet.");
-        }
         if !can_write {
             muted(ui, "Read-only: you may view this page but not change it.");
         }
