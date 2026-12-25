@@ -3,7 +3,7 @@
 
 //! The actions of the Environment (and two other) settings pages (spec 060, FR-040; bead mtl-b37.12): connection tests, caches, reload,
 //! database connections, e-mail invites and the public link salt. Each is asked in a confirmation and sent once, never retried.
-//! Endpoints, bodies and permissions were read in the server source (`channels/api4/system.go`, `config.go`, `team.go`); the salt has no
+//! Endpoints, bodies and permissions were read in the server source (`channels/api4/system.go`, `config.go`, `team.go`, `user.go`); the salt has no
 //! endpoint of its own, the web console also just writes a new one with `PUT /config/patch`.
 //! A test sends the whole settings section as the server gave it, with what was typed laid over it. A secret nobody typed is still the
 //! server's mask there: the server puts its saved one back (`config.Desanitize` for file storage; `TestEmail` only when server, port, user
@@ -77,6 +77,35 @@ impl Action {
             Action::NewSalt => "The server accepted the request for a new public link salt. It never shows the salt, so check that an old public link no longer opens.",
         }
     }
+}
+
+/// How many personal access tokens break the saved maximum lifetime (0 when none is set). Needs `manage_system`.
+pub fn count_tokens(c: &Client) -> Result<u64, String> {
+    let v = c.get_value("/users/tokens/non_compliant/count").map_err(|e| {
+        let e = e.to_string();
+        if e.starts_with("404") { "This server cannot do this: it needs Mattermost 12.0 or newer.".into() } else { e }
+    })?;
+    v["count"].as_u64().ok_or_else(|| "The server did not say how many tokens there are.".into())
+}
+
+/// The question before revoking the `tokens` just counted.
+pub fn ask_revoke(server: &str, tokens: u64) -> (Confirm, Req) {
+    let object = format!("{tokens} personal access token{}", if tokens == 1 { "" } else { "s" });
+    let c = Confirm::new(server, "Revoke", &object, "Every token of a person or their bot that never expires, or expires later than the saved maximum lifetime allows, is deleted with its sessions. This cannot be undone.")
+        .risk("Whatever uses such a token stops working, this app included if you signed in with one.")
+        .button("Revoke tokens")
+        .typed("REVOKE");
+    (c, Req::RevokeTokens(tokens))
+}
+
+/// Revokes them, unless there are more by now than the `shown` ones. The server's own count of what it revoked (none: it did not say).
+/// shortcut: tokens made between this count and the revocation go too (the server takes no expected number).
+pub fn revoke_tokens(c: &Client, shown: u64) -> Result<Option<u64>, String> {
+    if count_tokens(c)? > shown {
+        return Err("More tokens would be revoked now than you were shown. Nothing was changed: try again.".into());
+    }
+    let v = c.raw("POST", "/users/tokens/non_compliant/revoke", None).map_err(|e| uncertain(clean_to(&e.to_string(), 500)))?;
+    Ok(v["count"].as_u64())
 }
 
 /// The question before `action`, and the request it confirms. `Err`: why it cannot be asked.
@@ -242,6 +271,28 @@ mod tests {
         let c = typed("smtp", &[("EmailSettings.SMTPPassword", "hunter2")]);
         let (q, _) = ask("chat", Action::TestEmail, &demo(), c).unwrap();
         assert!(q.details.iter().all(|d| !d.contains("hunter2")), "{:?}", q.details);
+    }
+
+    #[test]
+    fn revoking_tokens_names_the_count_and_asks_for_a_word() {
+        let (q, req) = ask_revoke("chat", 3);
+        assert_eq!((q.title().as_str(), q.prompt().as_deref()), ("Revoke 3 personal access tokens?", Some("Type REVOKE to confirm")));
+        assert!(matches!(req, Req::RevokeTokens(3)));
+    }
+
+    #[test]
+    fn tokens_are_revoked_only_if_there_are_no_more_than_shown() {
+        use super::super::crud::serve;
+        let (c, asked) = serve(vec![(200, r#"{"count":4}"#)]);
+        assert!(revoke_tokens(&c, 3).is_err_and(|e| e.contains("Nothing was changed")));
+        assert_eq!(*asked.lock().unwrap(), ["GET /users/tokens/non_compliant/count"]);
+        let (c, asked) = serve(vec![(200, r#"{"count":3}"#), (200, r#"{"count":2}"#)]);
+        assert_eq!(revoke_tokens(&c, 3), Ok(Some(2)), "what the server says it did");
+        assert_eq!(asked.lock().unwrap()[1], "POST /users/tokens/non_compliant/revoke {}");
+        let (c, _) = serve(vec![(200, r#"{"count":3}"#), (500, r#"{"message":"batch limit"}"#)]);
+        assert!(revoke_tokens(&c, 3).is_err_and(|e| e.contains("may have been made") && e.contains("batch limit")));
+        let (c, _) = serve(vec![(404, "{}")]);
+        assert!(count_tokens(&c).is_err_and(|e| e.contains("12.0")));
     }
 
     #[test]

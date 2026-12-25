@@ -4,6 +4,8 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+- **Admin console: OAuth apps (spec 060, bead mtl-b37.18)**: list, add, edit, regenerate the secret of and delete OAuth 2.0 applications; a new client secret is shown once and never stored. **Revoke non-compliant tokens** on Integration Management counts the personal access tokens past the maximum lifetime, then asks you to type a word (Mattermost 12.0 or newer). Endpoints checked against the server source; unit tests; not run against a real server.
+- **Admin console: plugins (spec 060, bead mtl-b37.21)**: the installed plugins with their status and the server's reason when one failed; enable, disable and remove (type the name). No upload, marketplace or per-plugin settings. Endpoints checked against the server source; unit tests; not run against a real server.
 - **Fixed: after switching servers, a slow answer of the old server could make the new session load link pictures straight from their sites** although its server has an image proxy, so those sites saw your address (security audit 7, bead mtl-krqj).
 - **Spell check forgets what you typed when you sign out or switch servers** (bead mtl-n0x3); it was only ever kept in memory. Words you chose to **Ignore** stay ignored until you quit.
 - **Fixed: after switching servers, "Check for updates" could stay on "Checking…"**, and the channel browser could stay loading, when the old server's work was still running.
