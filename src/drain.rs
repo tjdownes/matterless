@@ -32,7 +32,12 @@ impl App {
                 Evt::SendFailed { channel, root, msg, error, send_id } => self.on_send_failed(channel, root, msg, error, send_id),
                 Evt::Resync => self.on_resync(),
                 Evt::DraftsFetched { team, result } => self.on_drafts_fetched(team, result),
-                Evt::DraftSaved { key, sent, error } => self.on_draft_saved(key, sent, error),
+                Evt::DraftSaved { key, sent, result } => {
+                    if let Ok(at) = result {
+                        self.dsync.stamps.insert(key.clone(), at);
+                    }
+                    self.on_draft_saved(key, sent, result.err());
+                }
                 Evt::DraftLive(deleted, d) => self.on_draft_live(deleted, *d),
                 Evt::Retry(n) => self.on_retry(n),
                 Evt::OpenChannel { user, channel, root } => self.on_open_channel(user, channel, root),

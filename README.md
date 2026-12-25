@@ -259,7 +259,8 @@ MATTERLESS_DEMO=1 cargo run --features demo   # offline demo with fixture data; 
 | `src/store.rs` | Saved settings (config file, including unsent drafts) and the saved sign-in (OS keychain; optional development file) |
 | `src/text.rs` | Hostile text: removes reordering and hidden characters from names and messages, keeping emoji joiners |
 | `src/history.rs` | Earlier versions of my edited messages, and my rights over other people's messages in a channel |
-| `src/draftsync.rs` | Drafts shared with the server: what travels which way, merging when both sides changed, nothing of burn-on-read |
+| `src/draftsync.rs` | Drafts shared with the server: what travels which way, the order of versions, nothing of burn-on-read |
+| `src/merge3.rs` | The three-way merge of a draft changed on two devices, by lines and words; never drops typed text |
 | `src/drafts.rs` | Drafts kept per channel and thread between switches and restarts (app side; the rules are in `store.rs`), and the sidebar's Drafts and Recent mentions entries |
 | `src/scheduled.rs` | Scheduled messages: the server calls, the sidebar list and the schedule, edit and confirm windows |
 | `src/botpost.rs` | Bot and webhook posts: the `props` behind the BOT tag and the overridden name and picture |

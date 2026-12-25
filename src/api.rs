@@ -1203,8 +1203,8 @@ impl Client {
         Ok(v.as_array().into_iter().flatten().take(crate::draftsync::MAX_LIST).filter_map(ServerDraft::parse).collect())
     }
 
-    /// Write one draft, or (`None`) delete it.
-    pub fn save_draft(&self, channel: &str, root: &str, draft: Option<&Remote>) -> R<()> {
+    /// Write one draft, or (`None`) delete it. Returns the server's time of the stored version (0: none given).
+    pub fn save_draft(&self, channel: &str, root: &str, draft: Option<&Remote>) -> R<i64> {
         let (channel, conn) = (safe_id(channel)?, self.conn.lock().map(|c| c.clone()).unwrap_or_default());
         let auth = format!("Bearer {}", self.token);
         let r = match draft {
@@ -1222,7 +1222,9 @@ impl Client {
                 self.agent.delete(format!("{}/api/v4/users/me/channels/{channel}/drafts{thread}", self.base)).config().http_status_as_error(false).build().header("Authorization", auth).header("Connection-Id", conn).call()?
             }
         };
-        Self::explain(r).map(drop)
+        // (it is stored whatever the answer's body says)
+        let v: Value = Self::explain(r)?.body_mut().read_json().unwrap_or_default();
+        Ok(crate::priority::clamp_ms(v["update_at"].as_i64().unwrap_or(0)))
     }
 
     /// Acknowledge (or take back the acknowledgement of) a post.

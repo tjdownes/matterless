@@ -7,11 +7,14 @@ Beads `mtl-otu`, `mtl-7ie`. Scheduled messages (the other half of `mtl-otu`) wer
 
 ## Rules
 - Nothing is written before the team's drafts were read; one write per draft at a time.
-- Changed on one side: it travels. Changed on both: the box holds both texts, mine first.
+- Changed on one side: it travels. Changed on both: a three-way merge (`src/merge3.rs`) from the last version both knew, by lines and then by words. A clash keeps both versions of the line, one under the other, in an order that does not depend on the device, so both end with the same text. Start not known (after a restart only its hash is): lines that both have are kept once.
+- Versions are ordered by the server's `update_at`, never by a local clock. An older version that arrives late changes nothing, unless a write of mine replaced it unseen: then it is merged.
+- A version stored within 10 s of a write of mine that has none of its new words was written without knowing it, and is merged from the version before. A deletion within 2 s of my write leaves my text.
+- Nothing from elsewhere enters an open box within 2 s of the last change to its text; the cursor stays with the words around it.
 - Gone on the server and unchanged here since it was in step: cleared here. `Drafts.server` keeps a hash of each server copy across restarts, and marks deletions not yet confirmed; failed deletes are retried every 30 s.
 - Switching burn-on-read off reads the list again before anything is written.
 - Burn-on-read text is never written; a server copy is deleted when the switch is turned on; burn-on-read drafts from elsewhere are neither shown nor overwritten.
 - Missed messages: one notification per reconnect, from the member counts (no extra requests).
 
 ## Known limits
-No attachments; priority-only changes on an empty box are not kept; a write applied by the server but never confirmed before a quit may merge with itself; other teams' and app-not-running messages do not notify.
+The server does not say which version a device started from, so for two people typing at the same moment that is a guess: a part of the text can come twice (never lost; about 1 in 100 simulated sessions of constant typing on both sides). No attachments; priority-only changes on an empty box are not kept; a write applied by the server but never confirmed before a quit may merge with itself; other teams' and app-not-running messages do not notify.

@@ -336,7 +336,8 @@ pub(crate) enum Evt {
     /// The WebSocket came back after a gap: refetch what may have been missed.
     Resync,
     DraftsFetched { team: String, result: Result<Vec<crate::draftsync::ServerDraft>, String> },
-    DraftSaved { key: String, sent: Option<crate::draftsync::Remote>, error: Option<String> },
+    /// `result`: the server's time of the stored version.
+    DraftSaved { key: String, sent: Option<crate::draftsync::Remote>, result: Result<i64, String> },
     DraftLive(bool, Box<crate::draftsync::ServerDraft>),
     /// The live connection was refused by the server: the session is over.
     SessionEnded,

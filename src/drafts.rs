@@ -210,7 +210,10 @@ impl App {
         if self.drafts_fp == Some(fp) {
             return;
         }
-        self.drafts_fp = Some(fp);
+        // (`None`: the server's word changed it, not the keyboard)
+        if self.drafts_fp.replace(fp).is_some() && self.dsync.open == self.open_boxes() {
+            self.dsync.typed = Some(self.now);
+        }
         self.dsync.dirty = true;
         if !self.keeps_drafts() {
             let mut keep = store::Drafts::default();

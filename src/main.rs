@@ -55,6 +55,7 @@ mod forward;
 mod markdown;
 mod massmention;
 mod media;
+mod merge3;
 mod motion;
 mod mediathreads;
 mod navkeys;

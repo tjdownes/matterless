@@ -1193,7 +1193,7 @@ fn perf_drafts() {
     for (n, len) in [(10, 200), (50, 2_000), (500, 2_000), (500, 4_000), (500, 16_000), (100, 262_000)] {
         let (mut app, _rx) = fresh();
         let team = app.team_id().unwrap().to_string();
-        let list = (0..n).map(|k| draftsync::ServerDraft { channel: id("c", k + 2), root: String::new(), copy: draftsync::Remote { text: "x".repeat(len), ..Default::default() }, burn: false }).collect();
+        let list = (0..n).map(|k| draftsync::ServerDraft { channel: id("c", k + 2), root: String::new(), copy: draftsync::Remote { text: "x".repeat(len), ..Default::default() }, ..Default::default() }).collect();
         let t0 = Instant::now();
         app.on_drafts_fetched(team, Ok(list));
         step(&mut app);

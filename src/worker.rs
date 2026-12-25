@@ -910,9 +910,9 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
         }
         Cmd::DraftSave { key, channel, root, draft } => {
             let (k, sent) = (key.clone(), draft.clone());
-            bg(c, out, fail!(k, sent; |e| Evt::DraftSaved { key: k, sent, error: Some(e) }), move |c, out| {
-                let error = c.save_draft(&channel, &root, draft.as_ref()).err().map(|e| e.to_string());
-                out.send(Evt::DraftSaved { key, sent: draft, error });
+            bg(c, out, fail!(k, sent; |e| Evt::DraftSaved { key: k, sent, result: Err(e) }), move |c, out| {
+                let result = c.save_draft(&channel, &root, draft.as_ref()).map_err(|e| e.to_string());
+                out.send(Evt::DraftSaved { key, sent: draft, result });
             });
         }
         Cmd::NotifyProps { id, body, prev } => {
