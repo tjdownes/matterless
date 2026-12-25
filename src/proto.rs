@@ -398,7 +398,7 @@ pub(crate) enum Evt {
     Saved { saving: Arc<crate::files::Saving>, life: u64, result: Result<(std::path::PathBuf, bool), String> },
     ChannelFiles { channel: String, page: u32, seq: u64, result: Result<files::Page, String> },
     FileText { id: String, life: u64, result: Result<Vec<String>, String> },
-    PdfPage { id: String, life: u64, page: usize, result: Result<crate::pdf::Drawn, String> },
+    Pdf { id: String, life: u64, ask: crate::pdf::Ask, result: Result<crate::pdf::Answer, String> },
     PublicLink { life: u64, seq: u64, result: Result<String, String> },
     SavedList { team: String, page: u32, result: Result<Vec<Post>, String> },
     Flags(Result<Vec<String>, String>),

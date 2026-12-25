@@ -157,7 +157,7 @@ impl App {
         let screen = ui.ctx().content_rect().size();
         let picture = is_picture(&f);
         let pdf = !picture && crate::pdf::can_pdf(&f);
-        if self.fl.pdf.as_ref().is_some_and(|v| !pdf || v.id() != f.id) {
+        if self.fl.pdf.as_ref().is_some_and(|v| !pdf || v.id != f.id) {
             self.close_pdf();
         }
         // ask for what is shown, when it is not here or on its way
@@ -170,7 +170,7 @@ impl App {
             self.seen_files.borrow_mut().push(f.id.clone());
         } else if pdf {
             self.fl.preview = None;
-            self.fl.pdf.get_or_insert_with(|| crate::pdf::View::new(&f.id));
+            self.fl.pdf.get_or_insert_with(|| crate::pdf_view::View::new(&f.id));
         } else if self.fl.preview.as_ref().is_none_or(|t| t.id != f.id) {
             let ok = can_text(&f);
             self.fl.preview = Some(Text { id: f.id.clone(), lines: (!ok).then(|| Err("This file cannot be shown here.".into())) });
@@ -216,7 +216,7 @@ impl App {
                     ui.set_width((screen.x * 0.8).min(900.0));
                     ui.add_space(crate::kit::CONTROL_H); // the close button must not cover the text's scroll bar
                     match text.as_ref().and_then(|t| t.lines.as_ref()) {
-                        _ if pdf => self.pdf_ui(ui, screen.y * 0.7),
+                        _ if pdf => self.pdf_ui(ui, (screen.y * 0.7).min(screen.y - 210.0), burn),
                         None => drop(ui.label(RichText::new("Loading…").color(pal().muted))),
                         Some(Err(e)) => drop(ui.label(RichText::new(e).color(pal().muted))),
                         Some(Ok(lines)) if lines.is_empty() => drop(ui.label(RichText::new("The file is empty.").color(pal().muted))),

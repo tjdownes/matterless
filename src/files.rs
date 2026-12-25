@@ -554,7 +554,7 @@ pub struct State {
     /// The text shown in the viewer, and the number of the newest public link asked for.
     pub(crate) preview: Option<preview::Text>,
     /// The PDF in the viewer.
-    pub(crate) pdf: Option<crate::pdf::View>,
+    pub(crate) pdf: Option<crate::pdf_view::View>,
     pub(crate) link_seq: u64,
 }
 

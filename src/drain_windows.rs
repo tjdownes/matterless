@@ -17,7 +17,7 @@ impl App {
             Evt::Saved { saving, life, result } => self.on_saved(&saving, life, result),
             Evt::ChannelFiles { channel, page, seq, result } => self.on_channel_files(channel, page, seq, result),
             Evt::FileText { id, life, result } => self.on_file_text(id, life, result),
-            Evt::PdfPage { id, life, page, result } => self.on_pdf_page(&id, life, page, result),
+            Evt::Pdf { id, life, ask, result } => self.on_pdf(&id, life, ask, result),
             Evt::PublicLink { life, seq, result } => self.on_public_link(life, seq, result),
             Evt::SavedList { team, page, result } => self.on_saved_list(team, page, result),
             Evt::Flags(r) => self.on_flags(r),
