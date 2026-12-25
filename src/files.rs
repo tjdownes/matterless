@@ -309,6 +309,9 @@ pub(crate) const OPEN_COPY_MAX_AGE: std::time::Duration = std::time::Duration::f
 
 /// At startup: remove open folders in the temp folder that are over an hour old and half-written downloads in Downloads over a day old.
 pub fn sweep_stale() {
+    if cfg!(test) {
+        return; // a test run never cleans up the user's real temp folder or Downloads (tests call `sweep` with their own folder)
+    }
     let day = std::time::Duration::from_secs(24 * 3600);
     #[cfg(unix)]
     let uid = dirs::home_dir().and_then(|h| std::fs::metadata(h).ok()).map(|m| std::os::unix::fs::MetadataExt::uid(&m));
@@ -335,7 +338,7 @@ pub fn make_open_dir() -> io::Result<PathBuf> {
     Ok(dir)
 }
 
-fn run_detached(mut cmd: std::process::Command) -> io::Result<()> {
+pub(crate) fn run_detached(mut cmd: std::process::Command) -> io::Result<()> {
     use std::process::Stdio;
     let mut child = cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn()?;
     thread::spawn(move || {
@@ -860,9 +863,12 @@ impl App {
                                     None => self.want_files.borrow_mut().push((r.id.clone(), Want::Picture)),
                                     _ => {}
                                 }
+                            } else {
+                                icons::paint(ui.painter(), rect.shrink(12.0), Icon::File, pal().muted);
                             }
                             {
                                 ui.vertical(|ui| {
+                                    ui.add_space(8.0); // (a column starts at the top of the row: level with the picture)
                                     ui.add(egui::Label::new(RichText::new(&r.name).color(pal().text)).truncate());
                                     let who = if r.user_id.is_empty() { "someone".to_string() } else { self.names.get(&r.user_id).map_or_else(|| "…".to_string(), |n| clean_name(n)) };
                                     let date = when(r.create_at).map(|d| crate::settings::format_date_time(&d, twelve, true)).unwrap_or_default();

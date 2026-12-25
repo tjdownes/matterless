@@ -59,6 +59,7 @@ mod motion;
 mod mediathreads;
 mod navkeys;
 mod notify;
+mod osprefs;
 mod outbox;
 mod settings;
 mod sidebar;
@@ -1162,7 +1163,7 @@ impl App {
             announce_flip: false,
             last_tick: std::time::Instant::now(),
             events: out2,
-            update: update::State { active: update::enabled(), last_check: cfg.last_check, skipped: cfg.skipped_version, next_at: Some(std::time::Instant::now() + std::time::Duration::from_secs(update::delay(cfg.last_check, update::now()))), install: if std::env::args_os().any(|a| a == update_install::FAILED_FLAG) { update::Install::Failed(update_install::FAILED_LINE.into()) } else { update::Install::Idle }, ..Default::default() },
+            update: update::State { active: update::enabled(), last_check: cfg.last_check, skipped: cfg.skipped_version, seen: cfg.update_seen, next_at: Some(std::time::Instant::now() + std::time::Duration::from_secs(update::delay(cfg.last_check, update::now()))), install: if std::env::args_os().any(|a| a == update_install::FAILED_FLAG) { update::Install::Failed(update_install::FAILED_LINE.into()) } else { update::Install::Idle }, ..Default::default() },
             alerts: cfg.notifications,
             settings: cfg.settings,
             settings_open: None,
@@ -1381,7 +1382,7 @@ impl App {
 
     fn config(&self, server: &str) -> Config {
         let recents = searchq::persisted(self.keeps_drafts(), &self.recent_searches, &self.recent_owner);
-        Config { server: server.to_string(), username: self.user.clone(), stay_signed_in: self.stay, notifications: self.alerts, settings: self.settings, token_login: self.token_login, last_team: self.last_team.clone(), last_channels: self.last_channels.clone(), drafts: if self.keeps_drafts() { self.draft_store.clone() } else if self.stay { self.draft_store.without_text() } else { store::Drafts::default() }, recent_searches: recents.0, recent_owner: recents.1, last_check: self.update.last_check, skipped_version: self.update.skipped.clone(), name: self.servers.name.clone(), others: self.servers.others.clone() }
+        Config { server: server.to_string(), username: self.user.clone(), stay_signed_in: self.stay, notifications: self.alerts, settings: self.settings, token_login: self.token_login, last_team: self.last_team.clone(), last_channels: self.last_channels.clone(), drafts: if self.keeps_drafts() { self.draft_store.clone() } else if self.stay { self.draft_store.without_text() } else { store::Drafts::default() }, recent_searches: recents.0, recent_owner: recents.1, last_check: self.update.last_check, skipped_version: self.update.skipped.clone(), update_seen: self.update.seen.clone(), name: self.servers.name.clone(), others: self.servers.others.clone() }
     }
 
     /// The remembered searches belong to one server and user: for anyone else they are emptied (needs both to be known).
@@ -1518,7 +1519,6 @@ impl App {
     /// The question before a message is deleted, or before my edit is saved over someone else's message.
     fn show_post_confirm(&mut self, ui: &mut egui::Ui) {
         let Some((id, save)) = self.confirm_post.clone() else { return };
-        let mut decision = None;
         let me = self.my_id().to_string();
         let post = self.posts.iter().chain(self.thread.iter().flat_map(|t| t.posts.iter())).find(|p| p.id == id);
         let burn = post.is_some_and(priority::is_burn);
@@ -1533,47 +1533,35 @@ impl App {
             (None, true) => "Delete for everyone?",
             (None, false) => "Delete this message?",
         };
-        let mut d = dialog::Dialog::new("confirm_delete", title).actions();
+        let mut d = dialog::Dialog::new("confirm_delete", title);
         if save.is_some() {
             d = d.no_default(); // asked by the Enter that saved the edit: a second one must not answer
         }
-        let out = d.show(ui, |ui, dlg| {
-            dlg.body(ui, |ui, _| {
-                if let Some(who) = &author {
-                    ui.label(kit::muted(&format!("Written by {who}.")));
-                }
-                if let Some(text) = &preview {
-                    ui.label(RichText::new(format!("“{text}”")).color(pal().body));
-                }
-                ui.label(kit::muted(match (&save, burn) {
-                    (Some(_), _) => "Everyone will see your text in place of theirs, marked as edited.",
-                    (None, true) => "It is removed for every reader, whether they opened it or not, and cannot be undone.",
-                    (None, false) => "It is removed for everyone and cannot be undone.",
-                }));
-            });
-            dlg.footer(ui, |ui| {
-                if if save.is_some() { kit::primary(ui, "Save", true) } else { kit::danger(ui, "Delete", true) } {
-                    decision = Some(true);
-                }
-                if kit::secondary(ui, "Cancel", true) {
-                    decision = Some(false);
-                }
-            });
-        });
-        match decision {
-            Some(true) => {
-                if let Some(text) = save {
-                    self.finish_edit(id, text);
-                } else if !burn {
-                    self.cmd(Cmd::DeletePost(id));
-                } else if mine && self.begin_act(&id, "burn") {
-                    self.cmd(Cmd::Burn(id)); // the author's burn deletes it for everyone
-                }
-                self.confirm_post = None;
+        let answer = kit::confirm(ui, d, if save.is_some() { "Save" } else { "Delete" }, save.is_none(), |ui| {
+            if let Some(who) = &author {
+                ui.label(kit::muted(&format!("Written by {who}.")));
             }
-            Some(false) => self.confirm_post = None,
-            None if out.close => self.confirm_post = None,
-            None => {}
+            if let Some(text) = &preview {
+                ui.label(RichText::new(format!("“{text}”")).color(pal().body));
+            }
+            ui.label(kit::muted(match (&save, burn) {
+                (Some(_), _) => "Everyone will see your text in place of theirs, marked as edited.",
+                (None, true) => "It is removed for every reader, whether they opened it or not, and cannot be undone.",
+                (None, false) => "It is removed for everyone and cannot be undone.",
+            }));
+            true
+        });
+        if answer == Some(true) {
+            if let Some(text) = save {
+                self.finish_edit(id, text);
+            } else if !burn {
+                self.cmd(Cmd::DeletePost(id));
+            } else if mine && self.begin_act(&id, "burn") {
+                self.cmd(Cmd::Burn(id)); // the author's burn deletes it for everyone
+            }
+        }
+        if answer.is_some() {
+            self.confirm_post = None;
         }
     }
 
@@ -1911,8 +1899,8 @@ impl App {
                     self.cmd(Cmd::Complete { seq: self.comp_seq, kind: t.kind, team, channel: channel.clone(), prefix: t.prefix.clone() });
                 }
                 Some((k, at)) if k == key => {
+                    ctx.request_repaint_after(std::time::Duration::from_secs_f64((at - self.now).max(0.05)));
                     self.comp_due = Some((k, at));
-                    ctx.request_repaint_after(std::time::Duration::from_millis(50));
                 }
                 _ => {
                     self.comp_due = Some((key.clone(), self.now + 0.15));
@@ -2884,6 +2872,12 @@ impl App {
                 }
                 continue;
             }
+            if d.dest == Dest::Brand {
+                if d.epoch == self.attach_gen && let Some(p) = paths.into_iter().next() {
+                    self.brand_picked(p);
+                }
+                continue;
+            }
             if let Dest::Bookmark(channel) = &d.dest {
                 if d.epoch == self.attach_gen && let Some(p) = paths.into_iter().next() {
                     self.bookmark_file(channel.clone(), p);
@@ -2895,7 +2889,7 @@ impl App {
             let mut room = attach::MAX_PENDING_ALL.saturating_sub(self.all_atts().map(|a| a.size).sum());
             let (list, channel) = match &d.dest {
                 _ if d.epoch != self.attach_gen => (None, String::new()),
-                Dest::Avatar | Dest::Emoji | Dest::Bookmark(_) => (None, String::new()), // handled above
+                Dest::Avatar | Dest::Emoji | Dest::Brand | Dest::Bookmark(_) => (None, String::new()), // handled above
                 Dest::Channel(c) if self.current.as_ref() == Some(c) => (Some(&mut self.attachments), c.clone()),
                 Dest::Channel(c) => (Some(self.attach_stash.entry(c.clone()).or_default()), c.clone()),
                 Dest::Thread(_, ch) if open_thread => (self.thread.as_mut().map(|t| &mut t.attachments), ch.clone()),
@@ -3010,7 +3004,9 @@ impl App {
                 }
                 ui.label(RichText::new("matterless").size(26.0).strong());
                 ui.add_space(14.0);
-                ui.add(egui::Spinner::new().size(18.0).color(pal().muted));
+                if !motion::reduced() {
+                    ui.add(egui::Spinner::new().size(18.0).color(pal().muted));
+                }
                 ui.add_space(8.0);
                 let r = ui.label(RichText::new(format!("Signing in to {host}…")).color(pal().muted));
                 a11y::live(&r, ui.ctx(), egui::accesskit::Live::Polite);
@@ -3061,8 +3057,8 @@ impl App {
                                 if pw.lost_focus() { pw } else { mf }
                             };
                             match store::storage() {
-                                store::Storage::Keychain => drop(ui.checkbox(&mut self.stay, "Stay signed in on this computer")),
-                                store::Storage::File => drop(ui.checkbox(&mut self.stay, "Stay signed in (development mode: kept in a file)")),
+                                store::Storage::Keychain => drop(crate::kit::outlined(ui, |ui| ui.checkbox(&mut self.stay, "Stay signed in on this computer"))),
+                                store::Storage::File => drop(crate::kit::outlined(ui, |ui| ui.checkbox(&mut self.stay, "Stay signed in (development mode: kept in a file)"))),
                                 store::Storage::Off => {
                                     let mut unavailable = false; // a disabled box must not look ticked
                                     ui.add_enabled(false, egui::Checkbox::new(&mut unavailable, "Stay signed in (unavailable: keychain off)"));
@@ -3185,6 +3181,9 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         notify::set_repaint(ui.ctx());
         away::note_input(ui.ctx());
+        if self.demo.is_none() {
+            osprefs::follow(ui.ctx());
+        }
         self.main_ui(ui);
         self.quit_hold.store(self.quit_would_drop(), Ordering::Relaxed);
         self.demo_tick(ui.ctx());
@@ -3250,12 +3249,15 @@ impl eframe::App for App {
         self.finish_servers(std::time::Duration::from_secs(10));
     }
 
-    /// Demo screenshots: the pointer is put where `MATTERLESS_SCREENSHOT_HOVER` says, every frame (the real pointer is ignored). Not in release builds.
+    /// Demo screenshots: the pointer is put where `MATTERLESS_SCREENSHOT_HOVER` says (the real pointer is ignored). Not in release builds.
     #[cfg(any(test, feature = "demo"))]
-    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw: &mut egui::RawInput) {
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
         if let Some((x, y)) = self.demo.as_ref().and_then(|d| d.shot.as_ref()).and_then(|s| s.hover) {
             raw.events.retain(|e| !matches!(e, egui::Event::PointerMoved(_) | egui::Event::PointerGone));
-            raw.events.push(egui::Event::PointerMoved(egui::pos2(x, y)));
+            let at = egui::pos2(x, y);
+            if ctx.input(|i| i.pointer.latest_pos()) != Some(at) {
+                raw.events.push(egui::Event::PointerMoved(at)); // once: a tooltip waits until the pointer rests
+            }
         }
     }
 
@@ -3365,7 +3367,7 @@ fn main() -> eframe::Result {
     }
     let demo = demo::Run::from_env();
     let size = demo.as_ref().and_then(|d| d.shot.as_ref()).map_or([1280.0, 800.0], |s| [s.size.0, s.size.1]);
-    let mut viewport = egui::ViewportBuilder::default().with_inner_size(size).with_min_inner_size([900.0f32.min(size[0]), 500.0f32.min(size[1])]);
+    let mut viewport = egui::ViewportBuilder::default().with_inner_size(size).with_min_inner_size(osprefs::MIN_WINDOW.min(size.into()));
     if let Some(icon) = about::window_icon() {
         viewport = viewport.with_icon(std::sync::Arc::new(icon));
     }
@@ -4311,13 +4313,13 @@ mod tests {
                     assert_eq!(btns.len(), 7, "{scene}: at full width every icon fits beside the menu");
                 }
                 let side = 64.0;
-                let account_bottom = 800.0 - SIDEBAR_FOOT + 47.0;
+                let account_right = side + 260.0 - 102.0;
                 let foot: Vec<(String, egui::Rect)> = seen.iter().filter(|(l, _)| ["Sign out", "Settings", "Desktop alerts"].contains(&l.as_str())).cloned().collect();
                 assert_eq!(foot.len(), 3, "{scene} {width}: footer buttons {foot:?}");
                 assert!(foot.windows(2).all(|w| w[0].1.left() < w[1].1.left()), "footer buttons are not created left to right (Tab order)");
                 for (i, (name, r)) in foot.iter().enumerate() {
                     assert_eq!((r.width(), r.height()), (28.0, 28.0), "{name}");
-                    assert!(r.top() >= account_bottom && r.bottom() <= 800.0, "{scene} {width}: {name} is not in the footer's second row: {r:?}");
+                    assert!(r.top() >= 800.0 - SIDEBAR_FOOT && r.bottom() <= 800.0 && r.left() >= account_right, "{scene} {width}: {name} is not in the footer, right of the account button: {r:?}");
                     assert!(r.left() >= side && r.right() <= side + 260.0 - 4.0, "{scene} {width}: {name} leaves the sidebar: {r:?}");
                     for (n2, r2) in &foot[..i] {
                         assert!(!r.intersects(*r2), "{name} overlaps {n2}");

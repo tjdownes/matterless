@@ -5,7 +5,8 @@
 //! are saved, discarded or the console closes; secrets typed and not saved are dropped on leaving the page.
 //! shortcut: egui and the per-frame copies of a typed secret are not overwritten (as for a temporary password, `actions.rs`).
 use super::actions::Secret;
-use super::config::{Ans, Change, Field, Input, Loaded, PAGES, Req, changes, diff_line, needs_restart, password_rule, refused};
+use super::brand;
+use super::config::{Ans, Change, Field, Input, Loaded, PAGES, Req, changes, diff_line, needs_restart, password_rule};
 use super::confirm::{Answer, Confirm};
 use super::env_actions::{self, Action};
 use super::list::{FORM_W, friendly, sticky};
@@ -31,6 +32,8 @@ pub struct State {
     edits: HashMap<&'static str, Secret>,
     /// Why the last request failed.
     error: Option<String>,
+    /// The setting the server refused the last save for, and its words: shown beside it until it is edited or something else is sent.
+    refused: Option<(&'static str, String)>,
     /// What the last save did.
     notice: Option<String>,
     /// The page drawn last.
@@ -41,6 +44,8 @@ pub struct State {
     sent: (Vec<&'static str>, bool),
     /// Tokens that break the maximum lifetime, just counted: the question about revoking them is due.
     tokens: Option<u64>,
+    /// The brand image, on the Customization page.
+    pub brand: brand::State,
 }
 
 /// The pages that show their settings in a folded section above a list of their own.
@@ -115,14 +120,21 @@ impl State {
 
     fn request(&mut self, req: Req) -> (u64, Req) {
         self.seq += 1;
-        self.error = None;
+        (self.error, self.refused) = (None, None);
         match req {
-            Req::Load | Req::CountTokens => self.loading = true,
+            Req::Load | Req::CountTokens | Req::Brand(brand::Req::Load) => self.loading = true,
             Req::Save(_) => self.saving = true,
             // counts as a write on its way: nothing else is sent meanwhile, and its outcome is still told after closing
-            Req::Run(_) | Req::RevokeTokens(_) => (self.saving, self.sent, self.notice) = (true, Default::default(), None),
+            Req::Run(_) | Req::RevokeTokens(_) | Req::Brand(_) => (self.saving, self.sent, self.notice) = (true, Default::default(), None),
         }
         (self.seq, req)
+    }
+
+    /// The picker gave a file for the brand image. With another question open the file is dropped.
+    pub fn brand_picked(&mut self, server: &str, path: std::path::PathBuf) {
+        if self.confirm.is_none() {
+            self.confirm = Some(brand::ask_set(server, path));
+        }
     }
 
     /// An answer from the worker. True when the server refused, so that my permissions are read again.
@@ -134,6 +146,19 @@ impl State {
         self.loading = false;
         match r {
             Ok(Ans::Loaded(l)) => self.loaded = Some(*l),
+            Ok(Ans::Brand(image)) => self.brand.loaded(image),
+            Ok(Ans::BrandChanged(done)) => {
+                self.notice = Some(done.into());
+                self.brand.forget();
+            }
+            Ok(Ans::BrandUnsure(e)) => {
+                self.error = Some(e);
+                self.brand.forget();
+            }
+            Ok(Ans::Refused(path, e)) => {
+                self.error = Some(format!("{e} Nothing was saved."));
+                self.refused = Some((path, e));
+            }
             Ok(Ans::Revoked(Some(n))) => self.notice = Some(format!("Personal access tokens revoked: {n}.")),
             Ok(Ans::Revoked(None)) => self.notice = Some("The server accepted this but did not say how many tokens it revoked. Press the button again to count what is left.".into()),
             Ok(Ans::Tokens(_)) if self.page != TOKENS_PAGE => {} // the page was left: no question about it on another one
@@ -170,6 +195,7 @@ impl State {
     /// The question before a save; `may` is whether the page may still be changed. Returns the request when confirmed.
     pub fn show_confirm(&mut self, ui: &mut egui::Ui, may: bool) -> Option<(u64, Req)> {
         let (mut c, w) = self.confirm.take()?;
+        let may = if matches!(w, Req::Brand(_)) { self.brand.may } else { may };
         match c.show(ui) {
             Answer::Pending => self.confirm = Some((c, w)),
             Answer::Cancelled => {}
@@ -201,7 +227,8 @@ fn muted(ui: &mut egui::Ui, text: &str) {
 }
 
 /// One setting. The edit is kept only while it differs from nothing: a value put back to the server's is not a change.
-fn row(ui: &mut egui::Ui, field: &'static Field, loaded: &Loaded, edits: &mut HashMap<&'static str, Secret>, can_write: bool) {
+fn row(ui: &mut egui::Ui, field: &'static Field, loaded: &Loaded, edits: &mut HashMap<&'static str, Secret>, refused: &mut Option<(&'static str, String)>, can_write: bool) {
+    let error = refused.as_ref().filter(|r| r.0 == field.path).map_or("", |r| &r.1);
     let Some(was) = loaded.text(field) else {
         muted(ui, &format!("{}: not available", field.label));
         return;
@@ -249,7 +276,7 @@ fn row(ui: &mut egui::Ui, field: &'static Field, loaded: &Loaded, edits: &mut Ha
             muted(ui, &format!("{}: {shown}", field.label));
         }
         _ => {
-            let mut f = kit::Field::new(field.label, &mut now.0).enabled(enabled).max(4000).help(&help);
+            let mut f = kit::Field::new(field.label, &mut now.0).enabled(enabled).max(4000).help(&help).error(error);
             if secret {
                 f = f.password();
             }
@@ -260,10 +287,14 @@ fn row(ui: &mut egui::Ui, field: &'static Field, loaded: &Loaded, edits: &mut Ha
             help.clear();
         }
     }
+    if !error.is_empty() && matches!(field.input, Input::Flag | Input::Choice(_) | Input::Fixed) {
+        ui.label(RichText::new(error).size(kit::CAPTION).color(pal().error)); // (a text box shows it itself)
+    }
     if !help.is_empty() {
         ui.label(kit::caption(&help));
     }
     if now.0 != before.0 {
+        refused.take_if(|r| r.0 == field.path);
         // put back to the server's value: not an edit, so that a later reload cannot turn it into a change nobody made
         if !secret && now.0 == was {
             edits.remove(field.path);
@@ -291,6 +322,7 @@ pub fn view(ui: &mut egui::Ui, st: &mut State, page: &'static str, title: &str, 
         }
     });
     if reload {
+        st.brand.forget();
         return Some(st.request(Req::Load));
     }
     if let Some(n) = st.tokens.take().filter(|_| can_write) {
@@ -299,7 +331,10 @@ pub fn view(ui: &mut egui::Ui, st: &mut State, page: &'static str, title: &str, 
     if let Some(n) = &st.notice {
         ui.add(egui::Label::new(RichText::new(n).color(pal().body)).wrap());
     }
-    let State { loaded, edits, saving, loading, confirm, .. } = st;
+    if page == "customization" && st.brand.due() && st.loaded.is_some() && !st.loading && !st.saving && st.error.is_none() {
+        return Some(st.request(Req::Brand(brand::Req::Load)));
+    }
+    let State { loaded, edits, saving, loading, confirm, refused, brand, .. } = st;
     let loaded = loaded.as_ref()?;
     ui.add_space(6.0);
     if page == "flags" {
@@ -327,8 +362,13 @@ pub fn view(ui: &mut egui::Ui, st: &mut State, page: &'static str, title: &str, 
             muted(ui, "Read-only: you may view this page but not change it.");
         }
         for field in fields {
-            row(ui, field, loaded, edits, can_write);
+            row(ui, field, loaded, edits, refused, can_write);
             ui.add_space(4.0);
+        }
+        if page == "customization"
+            && let Some(q) = brand.section(ui, server, !*saving && !*loading)
+        {
+            *confirm = Some(q);
         }
         let due = changes(loaded, fields, edits);
         if page == "password"
@@ -365,7 +405,7 @@ pub fn view(ui: &mut egui::Ui, st: &mut State, page: &'static str, title: &str, 
         ui.add_space(6.0);
         let problem = match &due {
             Err(e) => Some(e.clone()),
-            Ok(c) => refused(loaded, c),
+            Ok(c) => super::config::refused(loaded, c),
         };
         if let Some(p) = &problem {
             ui.add(egui::Label::new(RichText::new(p).color(pal().warn_text)).wrap());
@@ -381,6 +421,7 @@ pub fn view(ui: &mut egui::Ui, st: &mut State, page: &'static str, title: &str, 
             }
         });
         if discard {
+            *refused = None;
             fields.iter().for_each(|f| drop(edits.remove(f.path)));
         }
         if save && let Ok(c) = due {
@@ -433,6 +474,84 @@ mod tests {
         st.apply(second, Ok(Ans::Loaded(Box::new(demo()))));
         assert!(st.loaded.is_none(), "answer from before the console closed");
         let _ = fetch; // the requests themselves need a server
+    }
+
+    #[test]
+    fn a_refused_setting_says_why_beside_itself_until_it_is_edited() {
+        let ctx = egui::Context::default();
+        let mut st = State { page: "web_server", loaded: Some(demo()), ..Default::default() };
+        st.type_draft("ServiceSettings.SiteURL", "nonsense");
+        let (seq, _) = st.request(Req::Save(Vec::new()));
+        assert!(!st.apply(seq, Ok(Ans::Refused("ServiceSettings.SiteURL", "400 Bad Request: not a URL.".into()))));
+        assert!(st.unsaved() && !st.saving, "what was typed stays");
+        let shown = |st: &mut State| {
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| drop(view(ui, st, "web_server", "t", "s", true)));
+            out.textures_delta.clear();
+            out.shapes.iter().filter(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == "400 Bad Request: not a URL.")).count()
+        };
+        assert_eq!(shown(&mut st), 1);
+        st.refused = Some(("ServiceSettings.WebserverMode", "400 Bad Request: not a URL.".into())); // a choice, which has no line of its own for it
+        st.loaded = Some(Loaded::new(serde_json::json!({"ServiceSettings": {"WebserverMode": "gzip"}}), serde_json::Value::Null));
+        assert_eq!(shown(&mut st), 1);
+        st.request(Req::Load);
+        assert!(st.refused.is_none());
+    }
+
+    #[test]
+    fn nothing_is_sent_while_another_request_is_on_its_way_or_without_permission() {
+        for (busy, may) in [(false, true), (true, true), (false, false)] {
+            let mut st = State::default();
+            st.brand.may = may;
+            if busy {
+                st.request(Req::Load);
+            }
+            st.brand_picked("s", "/tmp/a.png".into());
+            let ctx = egui::Context::default();
+            let key = |key, pressed| egui::Event::Key { key, physical_key: Some(key), pressed, repeat: false, modifiers: Default::default() };
+            let mut sent = None;
+            // Tab to Close, Cancel and the button, Enter; the page itself may be written in every case
+            for k in [None, Some(egui::Key::Tab), Some(egui::Key::Tab), Some(egui::Key::Tab), Some(egui::Key::Enter)] {
+                let events = k.map(|k| vec![key(k, true), key(k, false)]).unwrap_or_default();
+                let mut out = ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| sent = st.show_confirm(ui, true));
+                out.textures_delta.clear();
+            }
+            assert!(!st.confirm_open(), "the button was pressed");
+            assert_eq!((sent.is_some(), st.error.is_some()), (!busy && may, busy || !may), "busy {busy}, may {may}");
+        }
+    }
+
+    #[test]
+    fn the_brand_image_is_read_after_the_settings_and_again_after_a_change() {
+        let ctx = egui::Context::default();
+        let mut st = State::default();
+        let due = |st: &mut State| {
+            let mut asked = None;
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| asked = view(ui, st, "customization", "t", "s", true));
+            out.textures_delta.clear();
+            asked
+        };
+        let (seq, _) = due(&mut st).unwrap();
+        st.apply(seq, Ok(Ans::Loaded(Box::new(demo()))));
+        st.type_draft("TeamSettings.SiteName", "New");
+        let (seq, req) = due(&mut st).unwrap();
+        assert!(matches!(req, Req::Brand(brand::Req::Load)) && due(&mut st).is_none());
+        st.apply(seq, Ok(Ans::Brand(Ok(brand::demo()))));
+        assert!(due(&mut st).is_none());
+        st.brand_picked("s", "/tmp/a.png".into());
+        let (c, w) = st.confirm.take().unwrap();
+        assert!(c.details == ["File: a.png"] && matches!(w, Req::Brand(brand::Req::Set(_))));
+        let (seq, _) = st.request(w);
+        st.apply(seq, Ok(Ans::BrandChanged("done")));
+        assert!(matches!(due(&mut st), Some((_, Req::Brand(brand::Req::Load)))) && st.unsaved(), "typed settings stay");
+        // a change nobody confirmed: the old picture is not left on screen, and Reload reads it
+        let (seq, _) = st.request(Req::Brand(brand::Req::Load));
+        st.apply(seq, Ok(Ans::Brand(Ok(brand::demo()))));
+        let (seq, _) = st.request(Req::Brand(brand::Req::Remove));
+        st.apply(seq, Ok(Ans::BrandUnsure("may have".into())));
+        assert!(st.brand.due() && st.error.is_some() && due(&mut st).is_none());
+        // a failed read is told once, not asked again in every frame
+        st.apply(st.seq, Err("500: x".into()));
+        assert!(due(&mut st).is_none() && st.error.is_some());
     }
 
     #[test]
@@ -501,6 +620,7 @@ mod tests {
             let mut st = State::default();
             let (seq, _) = st.request(Req::Load);
             st.apply(seq, Ok(Ans::Loaded(Box::new(demo()))));
+            st.brand.loaded(Err("None."));
             let mut due = false;
             let mut out = ctx.run_ui(egui::RawInput::default(), |ui| due = view(ui, &mut st, page, "T", "chat", true).is_some());
             out.textures_delta.clear();

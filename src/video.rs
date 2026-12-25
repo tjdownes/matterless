@@ -749,7 +749,8 @@ mod tests {
     #[test]
     fn the_helpers_have_the_version_of_the_app() {
         for manifest in [include_str!("../video-helper/Cargo.toml"), include_str!("../pdf-helper/Cargo.toml")] {
-            assert!(manifest.contains(&format!("\nversion = \"{VERSION}\"\n")), "{manifest}");
+            // by line: a Windows checkout ends them with \r\n
+            assert!(manifest.lines().any(|l| l == format!("version = \"{VERSION}\"")), "{manifest}");
         }
     }
 
