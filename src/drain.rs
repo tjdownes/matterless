@@ -8,6 +8,7 @@ use super::*;
 
 impl App {
     pub(crate) fn drain(&mut self) {
+        self.servers.set_level(self.alerts, self.settings.notify);
         self.drain_attach();
         self.pump_uploads();
         while let Ok(mut e) = self.rx.try_recv() {

@@ -144,7 +144,7 @@ The server button under the teams on the far left lists your servers, with the c
 - A direct message or mention on another server raises a desktop notification that starts with that server's name. It follows your notification settings, muted channels and Do Not Disturb on that server, and this app's Alerts switch and notification level. **Clicking it** (macOS) switches to that server and opens the message; if the switch is refused (see below), the reason shows at the bottom of the window. Messages that arrived while a server could not be reached only show in the count.
 - At most 5 notifications in 10 seconds come from one server; the count includes the rest.
 - **While the app runs you show as online on every server in the list you stay signed in to** (Away after 5 minutes without input). Mattermost then sends you no email notifications from them, and phone notifications that you set to come only when away or offline stay quiet.
-- A server that has signed you out says **(signed out)** in the list, and one whose saved sign-in could not be read says so. Choose it to sign in again.
+- A server that has signed you out says **(signed out)** in the list (after a second try 5 minutes later), and one whose saved sign-in could not be read says so. Choose it to sign in again.
 
 Each server keeps its own drafts, searches and last channel. Settings (theme, text size, notifications) are the same for all. One account per server address.
 

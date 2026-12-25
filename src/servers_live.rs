@@ -28,8 +28,12 @@ const RECOUNT_GAP: Duration = Duration::from_secs(10);
 const OFFLINE_GAP: Duration = Duration::from_secs(60);
 /// And in any case this often: no event tells about everything (a deleted message, a server with "viewed" events off).
 const RECOUNT_EVERY: Duration = Duration::from_secs(600);
-/// After a channel's notification settings could not be read, none are asked for this long (a busy server says itself how long).
-const PROPS_WAIT: Duration = Duration::from_secs(60);
+/// After a channel's notification settings, or my status, could not be read, none are asked for this long (a busy server says itself how long).
+const WAIT: Duration = Duration::from_secs(60);
+/// And that channel's not for this long, so that one that always fails does not hold up the others for ever.
+const CHANNEL_WAIT: Duration = Duration::from_secs(600);
+/// A 401 may be a gateway's or a restarting server's: asked once more after this long, and the second one ends the connection.
+const DENIED_WAIT: Duration = Duration::from_secs(if cfg!(test) { 3 } else { 300 });
 /// Why a connection ended, for the list.
 pub const SIGNED_OUT: &str = "signed out";
 const UNREADABLE: &str = "saved sign-in could not be read";
@@ -72,7 +76,13 @@ fn connect_with(server: &str, token: impl FnOnce() -> Result<String, &'static st
         match token().and_then(|t| Client::from_token(&server, &t).map_err(|_| SIGNED_OUT)) {
             Ok(c) => {
                 let mut live = Live::new(server, c.clone(), out, socket, level);
-                api::ws_loop(c, stop, |e| live.on(e));
+                loop {
+                    api::ws_loop(c.clone(), stop.clone(), |e| live.on(e));
+                    // it returns when stopped, or after a 401: then once more, later
+                    if !api::pause(live.denied_left(), || stop.load(Ordering::Relaxed)) {
+                        break;
+                    }
+                }
             }
             Err(why) => out.send(Evt::ServerEnded(server, why)),
         }
@@ -100,11 +110,6 @@ pub fn wanted(asked: bool, mode: NotifyMode, alerts: bool) -> bool {
 /// settings there ask for, 2 none.
 pub fn level(alerts: bool, mode: NotifyMode) -> u8 {
     if wanted(false, mode, alerts) { 0 } else if wanted(true, mode, alerts) { 1 } else { 2 }
-}
-
-/// A 401: the session is over. `Client::call` only words the status into its error, the other requests keep it.
-fn signed_out(e: &(dyn std::error::Error + 'static)) -> bool {
-    api::is_unauthorized(e) || e.to_string().starts_with("401")
 }
 
 /// Whether to ask for the totals now. `since`: how long ago they were last asked for.
@@ -140,8 +145,10 @@ struct Live {
     /// Who I am, my settings and my status must be read (again).
     me_stale: bool,
     prefs: Prefs,
-    /// Do not disturb there, and when it ends.
-    dnd: (bool, Option<i64>),
+    /// Do not disturb there, and when it ends; `None` while that is not known: then no notification is sent, but the counts go on.
+    dnd: Option<(bool, Option<i64>)>,
+    /// My status is not asked for before this.
+    status_after: Option<Instant>,
     crt: bool,
     props: HashMap<String, ChannelProps>,
     total: (bool, i64),
@@ -150,12 +157,16 @@ struct Live {
     counted: Option<Instant>,
     /// No channel settings are asked for before this.
     props_after: Option<Instant>,
+    /// Channels whose settings could not be read, and when to try again (at most `PROPS_MAX`).
+    unreadable: HashMap<String, Instant>,
+    /// When the server first answered 401 (see `DENIED_WAIT`); forgotten once it answers again.
+    denied: Option<Instant>,
     level: Arc<AtomicU8>,
 }
 
 impl Live {
     fn new(server: String, client: Client, out: worker::Out, socket: Arc<Mutex<Option<TcpStream>>>, level: Arc<AtomicU8>) -> Live {
-        Live { server, client, out, socket, up: false, me: None, me_stale: true, prefs: Prefs::default(), dnd: (false, None), crt: false, props: HashMap::new(), total: (false, 0), dirty: true, counted: None, props_after: None, level }
+        Live { server, client, out, socket, up: false, me: None, me_stale: true, prefs: Prefs::default(), dnd: None, status_after: None, crt: false, props: HashMap::new(), total: (false, 0), dirty: true, counted: None, props_after: None, unreadable: HashMap::new(), denied: None, level }
     }
 
     fn on(&mut self, e: WsEvent) {
@@ -176,8 +187,10 @@ impl Live {
         match e {
             WsEvent::Connected => {
                 // changes made meanwhile were missed: nothing is judged by the old settings or status
-                (self.up, self.me, self.me_stale, self.dirty) = (true, None, true, true);
+                (self.up, self.me, self.me_stale, self.dnd, self.dirty) = (true, None, true, None, true);
                 self.props.clear();
+                self.unreadable.clear();
+                self.counted = self.counted.filter(|t| *t > Instant::now()); // asked for at once, unless the server wants to be left alone
             }
             WsEvent::Retry(_) => {
                 self.up = false;
@@ -187,13 +200,21 @@ impl Live {
                     self.recount();
                 }
             }
-            WsEvent::AuthFailed => self.end(),
-            WsEvent::Tick if self.up => self.recount(),
+            WsEvent::AuthFailed => {
+                self.up = false;
+                hang_up(&self.socket);
+                self.denied(); // `ws_loop` ends; `connect_with` runs it once more
+            }
+            WsEvent::Tick if self.up => {
+                self.recount();
+                self.read_status();
+            }
             WsEvent::Unread(..) | WsEvent::Viewed | WsEvent::Threads => self.dirty = true,
-            WsEvent::Status(u, s, end) if mine(&u) => self.dnd = (s == "dnd", dnd_end_after(&s, end)),
+            WsEvent::Status(u, s, end) if mine(&u) => self.dnd = Some((s == "dnd", dnd_end_after(&s, end))),
             WsEvent::UserProps(u, _) if mine(&u) => (self.me_stale, self.dirty) = (true, true),
             WsEvent::MemberMuted(c, u, _) if mine(&u) => {
                 self.props.remove(&c);
+                self.unreadable.remove(&c);
                 self.dirty = true;
             }
             WsEvent::Post(p, kind, data) => self.posted(*p, &kind, &data),
@@ -209,24 +230,36 @@ impl Live {
         let r = if self.me_stale { self.load_me() } else { Ok(()) };
         match r.and_then(|()| self.client.server_unread(self.crt)) {
             Ok(v) => {
-                self.dirty = false;
+                (self.dirty, self.denied) = (false, None);
                 self.tell(unread_total(&v, self.crt));
             }
             Err(e) => {
                 self.dirty = true; // the last answer stays, and the question is asked again
-                self.failed(e.as_ref());
+                self.counted = Some(self.ask_again(e.as_ref(), Duration::ZERO));
             }
         }
     }
 
-    /// A request failed: over for good when the session is, and a busy server is left alone for as long as it asks.
-    fn failed(&mut self, e: &(dyn std::error::Error + 'static)) {
-        if signed_out(e) {
-            self.end();
-        } else if let Some(l) = e.downcast_ref::<api::RateLimited>() {
-            let then = Instant::now() + l.0;
-            (self.counted, self.props_after) = (Some(then), Some(then));
+    /// A request failed: when that kind of request may be made again. After `wait`, unless a busy server says when, or it was a 401.
+    fn ask_again(&mut self, e: &(dyn std::error::Error + 'static), wait: Duration) -> Instant {
+        if api::is_unauthorized(e) {
+            return self.denied();
         }
+        Instant::now() + e.downcast_ref::<api::RateLimited>().map_or(wait, |l| l.0)
+    }
+
+    /// A 401: when to try again. Those within `DENIED_WAIT` of the first belong to it; a later one is the end.
+    fn denied(&mut self) -> Instant {
+        let again = *self.denied.get_or_insert_with(Instant::now) + DENIED_WAIT;
+        if Instant::now() >= again {
+            self.end();
+        }
+        again
+    }
+
+    /// How long until a 401 may be tried again.
+    fn denied_left(&self) -> Duration {
+        self.denied.map_or(Duration::ZERO, |t| (t + DENIED_WAIT).saturating_duration_since(Instant::now()))
     }
 
     /// Signed out there: say so, and stop (`ws_loop` sees the flag).
@@ -238,15 +271,22 @@ impl Live {
         hang_up(&self.socket);
     }
 
-    /// All or nothing: with only some of it, Do Not Disturb or a muted thread could be missed.
+    /// Who I am and my settings there; needed for the counts and to judge a message.
     fn load_me(&mut self) -> api::R<()> {
         let me = self.client.me()?;
-        let (status, end) = self.client.my_status(&me.id)?;
         self.crt = self.client.my_crt()?;
-        self.dnd = (status == "dnd", dnd_end_after(&status, end));
         self.prefs = Prefs::of(&me);
         (self.me, self.me_stale) = (Some(me.id), false);
         Ok(())
+    }
+
+    /// Ask for my status until it is known; from then on events tell. Apart from the counts, which must not depend on it.
+    fn read_status(&mut self) {
+        let Some(me) = self.me.clone().filter(|_| self.dnd.is_none() && self.status_after.is_none_or(|t| Instant::now() >= t)) else { return };
+        match self.client.my_status(&me) {
+            Ok((s, end)) => self.dnd = Some((s == "dnd", dnd_end_after(&s, end))),
+            Err(e) => self.status_after = Some(self.ask_again(e.as_ref(), WAIT)),
+        }
     }
 
     fn tell(&mut self, total: (bool, i64)) {
@@ -259,7 +299,8 @@ impl Live {
         if let Some(p) = self.props.get(channel) {
             return Some(*p);
         }
-        if self.props_after.is_some_and(|t| Instant::now() < t) {
+        let now = Instant::now();
+        if self.props_after.is_some_and(|t| now < t) || self.unreadable.get(channel).is_some_and(|t| now < *t) {
             return None;
         }
         match self.client.my_notify_props(channel) {
@@ -271,8 +312,14 @@ impl Live {
                 Some(p)
             }
             Err(e) => {
-                self.props_after = Some(Instant::now() + PROPS_WAIT);
-                self.failed(e.as_ref());
+                self.props_after = Some(self.ask_again(e.as_ref(), WAIT));
+                if self.unreadable.len() >= PROPS_MAX {
+                    self.unreadable.clear();
+                }
+                // (a busy server or a 401 is not about the channel)
+                if !e.is::<api::RateLimited>() && !api::is_unauthorized(e.as_ref()) {
+                    self.unreadable.insert(channel.to_string(), Instant::now() + CHANNEL_WAIT);
+                }
                 None
             }
         }
@@ -290,8 +337,7 @@ impl Live {
             return;
         };
         let direct = matches!(kind, "D" | "G");
-        // (a direct message always mentions me: that alone must not wake a muted one)
-        let named = !direct && lists_me(data, "mentions", &me);
+        let named = lists_me(data, "mentions", &me);
         let follows = self.crt && !p.root_id.is_empty() && lists_me(data, "followers", &me);
         let incoming = |named| Incoming { message: &p.message, mine: false, direct, thread: Thread::None, named };
         let v = notify::decide(&incoming(named), &props, &self.prefs);
@@ -309,7 +355,7 @@ impl Live {
             1 => asked,
             _ => false,
         };
-        if !show || dnd_active(self.dnd.0, self.dnd.1, now_unix()) {
+        if !show || self.dnd.is_none_or(|(on, end)| dnd_active(on, end, now_unix())) {
             return;
         }
         let name = |k: &str| clean_to(data[k].as_str().unwrap_or("").trim_start_matches('@'), TITLE_NAME_MAX);
@@ -462,25 +508,32 @@ mod tests {
     }
 
     #[test]
-    fn a_rejected_session_is_reported_and_closes_the_connection() {
+    fn a_rejected_connection_is_tried_once_more_and_then_reported() {
         let (tx, rx) = mpsc::sync_channel(64);
         let out = worker::Out(tx, eframe::egui::Context::default(), None);
-        let (t, _tokens) = mpsc::channel();
-        let (base, conns) = fake(t, |_| None);
+        // the totals work once: a good answer after the first 401 would make the next one a first one again
+        let counted = AtomicBool::new(false);
+        let (base, conns) = fake(mpsc::channel().0, move |p| (p.starts_with("/users/me/teams/unread") && counted.swap(true, Ordering::Relaxed)).then_some(BROKEN));
         let _link = connect_with(&base, || Ok("t".into()), &out, &Default::default());
         let wait = Duration::from_secs(20);
-        let mut ws = conns.recv_timeout(wait).unwrap();
-        assert!(matches!(rx.recv_timeout(wait).unwrap(), Evt::ServerUnread(_, (true, 2))));
-        ws.send(Message::text(r#"{"status":"FAIL","error":{"status_code":401}}"#)).unwrap();
-        assert!(matches!(rx.recv_timeout(wait).unwrap(), Evt::ServerEnded(s, SIGNED_OUT) if s == base));
-        ws.get_ref().set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-        let end = loop {
-            if let Err(e) = ws.read() {
-                break e; // (after the activity report it had sent)
+        for last in [false, true] {
+            let mut ws = conns.recv_timeout(wait).unwrap();
+            if !last {
+                assert!(matches!(rx.recv_timeout(wait).unwrap(), Evt::ServerUnread(_, (true, 2))));
             }
-        };
-        assert!(!matches!(&end, tungstenite::Error::Io(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut)), "still open: {end}");
-        assert!(conns.recv_timeout(Duration::from_secs(5)).is_err(), "no reconnect");
+            let t = Instant::now();
+            ws.send(Message::text(r#"{"status":"FAIL","error":{"status_code":401}}"#)).unwrap();
+            ws.get_ref().set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            let end = loop {
+                if let Err(e) = ws.read() {
+                    break e; // (after the activity report it had sent)
+                }
+            };
+            assert!(!matches!(&end, tungstenite::Error::Io(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut)), "still open: {end}");
+            assert!(t.elapsed() < Duration::from_secs(4));
+        }
+        while !matches!(rx.recv_timeout(wait).unwrap(), Evt::ServerEnded(s, SIGNED_OUT) if s == base) {}
+        assert!(conns.recv_timeout(DENIED_WAIT + Duration::from_secs(2)).is_err(), "no third time");
     }
 
     const EXPIRED: &str = "HTTP/1.1 401 Unauthorized\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}";
@@ -493,6 +546,7 @@ mod tests {
         let out = worker::Out(tx, eframe::egui::Context::default(), None).gated(&Default::default());
         let mut l = Live::new(base.into(), Client::from_token(base, "t").unwrap(), out, Default::default(), Default::default());
         (l.up, l.me, l.me_stale, l.dirty, l.counted) = (true, Some("me".into()), false, false, Some(Instant::now()));
+        l.dnd = Some((false, None));
         l.prefs = Prefs::of(&serde_json::from_value(json!({"id": "me", "username": "ann", "notify_props": {"desktop": "mention"}})).unwrap());
         (l, rx)
     }
@@ -508,7 +562,7 @@ mod tests {
         struct Case(&'static str, api::Post, &'static str, Value, fn(&mut Live), (bool, i64), Option<bool>);
         let plain: fn(&mut Live) = |_| {};
         let crt: fn(&mut Live) = |l| l.crt = true;
-        let dnd: fn(&mut Live) = |l| l.dnd = (true, None);
+        let dnd: fn(&mut Live) = |l| l.dnd = Some((true, None));
         let asked_only: fn(&mut Live) = |l| l.level.store(1, Ordering::Relaxed);
         // name, message, channel kind, event data, state, the totals after it, the notification (asked for or not)
         for Case(name, p, kind, data, set, total, note) in [
@@ -524,7 +578,8 @@ mod tests {
             Case("a muted direct message", message("bob", "muted", "", "hi"), "D", me("mentions"), plain, (true, 1), None),
             Case("my own", message("me", "c", "", "@ann"), "D", me("mentions"), plain, (false, 0), None),
             Case("do not disturb", message("bob", "c", "", "@ann"), "O", none.clone(), dnd, (true, 1), None),
-            Case("do not disturb that has ended", message("bob", "c", "", "@ann"), "O", none.clone(), |l| l.dnd = (true, Some(1)), (true, 1), Some(true)),
+            Case("do not disturb that has ended", message("bob", "c", "", "@ann"), "O", none.clone(), |l| l.dnd = Some((true, Some(1))), (true, 1), Some(true)),
+            Case("my status is not known", message("bob", "c", "", "@ann"), "O", none.clone(), |l| l.dnd = None, (true, 1), None),
             Case("a reply", message("bob", "c", "r", "hi"), "O", none.clone(), plain, (true, 0), Some(false)),
             Case("a reply, collapsed threads", message("bob", "c", "r", "hi"), "O", none.clone(), crt, (false, 0), Some(false)),
             Case("a reply I follow, collapsed threads", message("bob", "c", "r", "hi"), "O", me("followers"), |l| (l.crt, _) = (true, l.level.store(1, Ordering::Relaxed)), (true, 0), Some(true)),
@@ -559,23 +614,56 @@ mod tests {
     }
 
     #[test]
-    fn a_401_to_any_request_ends_it() {
-        for at in ["/users/me", "/users/me/teams/unread", "/channels/c/"] {
+    fn a_second_401_to_any_request_ends_it() {
+        for at in ["/users/me", "/users/me/teams/unread", "/users/me/status", "/channels/c/"] {
             let (mut l, rx, count) = refused_at(at, EXPIRED);
-            l.me_stale = at == "/users/me";
-            l.total = (true, 3);
-            l.counted = None;
-            if at.starts_with("/channels") {
-                l.on(WsEvent::Post(Box::new(message("bob", "c", "", "@ann")), "O".into(), json!({})));
-            } else {
-                l.on(WsEvent::Tick);
-            }
-            assert!(matches!(rx.try_recv(), Ok(Evt::ServerEnded(..))), "{at}");
-            assert!(l.out.closed(), "{at}: the connection's loop ends");
-            l.counted = None;
-            l.on(WsEvent::Tick);
-            assert!(rx.try_recv().is_err() && count.try_iter().count() == 1, "{at}: not asked again");
+            let ask = |l: &mut Live| {
+                (l.counted, l.status_after, l.props_after) = (None, None, None);
+                match at {
+                    "/users/me" => l.me_stale = true,
+                    "/users/me/status" => (l.dnd, l.counted) = (None, Some(Instant::now())),
+                    _ => {}
+                }
+                if at.starts_with("/channels") {
+                    l.on(WsEvent::Post(Box::new(message("bob", "c", "", "@ann")), "O".into(), json!({})));
+                } else {
+                    l.on(WsEvent::Tick);
+                }
+            };
+            let ended = |rx: &mpsc::Receiver<Evt>| rx.try_iter().any(|e| matches!(e, Evt::ServerEnded(..)));
+            ask(&mut l);
+            assert!(!ended(&rx) && l.denied.is_some() && count.try_iter().count() == 1, "{at}: the first may be a gateway's");
+            let held = [l.counted, l.status_after, l.props_after].into_iter().flatten().max().unwrap();
+            assert_eq!(held, l.denied.unwrap() + DENIED_WAIT, "{at}: left alone until then");
+            l.denied = Instant::now().checked_sub(DENIED_WAIT);
+            ask(&mut l);
+            assert!(ended(&rx) && l.out.closed(), "{at}: the connection's loop ends");
+            count.try_iter().count();
+            ask(&mut l);
+            assert!(!ended(&rx) && count.try_iter().count() == 0, "{at}: not asked again");
         }
+        // an answer in between makes the next 401 a first one again
+        let (mut l, _rx, _count) = refused_at("/nothing", BUSY);
+        (l.denied, l.counted) = (Some(Instant::now()), None);
+        l.on(WsEvent::Tick);
+        assert_eq!(l.denied, None);
+    }
+
+    #[test]
+    fn one_channel_that_always_fails_does_not_silence_the_others() {
+        let (mut l, rx, count) = refused_at("/channels/x/", PORTAL);
+        let mention = |channel: &str| WsEvent::Post(Box::new(message("bob", channel, "", "@ann")), "O".into(), json!({}));
+        for round in 0..30 {
+            l.on(mention("x"));
+            l.on(mention(&format!("good{round}")));
+            l.props_after = None; // the shared wait is over
+        }
+        assert_eq!(count.try_iter().count(), 1, "x is asked about once in ten minutes");
+        let told: Vec<String> = rx.try_iter().filter_map(|e| if let Evt::ServerPost(n) = e { Some(n.channel) } else { None }).collect();
+        assert_eq!(told.len(), 29, "only the one right after x's failure waits: {told:?}");
+        l.unreadable.insert("x".into(), Instant::now());
+        l.on(mention("x"));
+        assert_eq!(count.try_iter().count(), 1, "and then again");
     }
 
     #[test]
@@ -607,15 +695,59 @@ mod tests {
         assert!(l.dirty && l.total == (true, 3) && rx.try_recv().is_err());
     }
 
+    const BAD_REQUEST: &str = "HTTP/1.1 400 Bad Request\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}";
+    const NOT_FOUND: &str = "HTTP/1.1 404 Not Found\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}";
+    const BROKEN: &str = "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}";
+    const THREADS_ON: &str = "HTTP/1.1 200 OK\r\nContent-Length: 33\r\nConnection: close\r\n\r\n{\"CollapsedThreads\":\"default_on\"}";
+
+    /// What a fresh connection learns in its first tick.
+    fn first_tick(l: &mut Live) {
+        l.on(WsEvent::Connected);
+        assert!(l.me.is_none() && l.dnd.is_none());
+        l.on(WsEvent::Tick);
+    }
+
     #[test]
-    fn not_knowing_my_status_or_threads_is_asked_again() {
-        for at in ["/users/me/status", "/config/client"] {
-            let (mut l, _rx, _count) = refused_at(at, BUSY);
-            l.on(WsEvent::Connected);
-            l.counted = None;
+    fn the_counts_go_on_whatever_becomes_of_my_status() {
+        // statuses switched off: known, and not Do Not Disturb; any other failure: not known, so no notification
+        for (answer, dnd) in [(NOT_FOUND, Some((false, None))), (BROKEN, None), (BUSY, None), (PORTAL, None)] {
+            let (mut l, rx, count) = refused_at("/users/me/status", answer);
+            first_tick(&mut l);
+            assert_eq!((l.dnd, l.total), (dnd, (true, 2)));
+            assert!(matches!(rx.try_recv(), Ok(Evt::ServerUnread(_, (true, 2)))));
+            (l.total, l.counted, l.dirty) = ((false, 0), Instant::now().checked_sub(RECOUNT_GAP), true);
             l.on(WsEvent::Tick);
-            assert!(l.me_stale && l.dirty && l.me.is_none(), "{at}: nothing is judged until all of it is known");
+            assert_eq!((l.total, count.try_iter().count()), ((true, 2), 1), "counted again, and the status is not asked for at every tick");
+            // the server says it by itself: known from then on
+            l.on(WsEvent::Status("me".into(), "dnd".into(), None));
+            assert_eq!(l.dnd, Some((true, None)));
         }
+    }
+
+    #[test]
+    fn a_thread_setting_i_never_changed_is_the_servers() {
+        for (pref, crt) in [(BAD_REQUEST, Some(true)), (NOT_FOUND, Some(true)), (BUSY, None), (BROKEN, None)] {
+            let (base, _) = fake(mpsc::channel().0, move |p| if p.starts_with("/config/client") { Some(THREADS_ON) } else { p.starts_with("/users/me/preferences/").then_some(pref) });
+            let (mut l, _rx) = signed_in(&base);
+            assert_eq!(l.client.my_crt().ok(), crt);
+            first_tick(&mut l);
+            assert_eq!(l.me.is_some(), crt.is_some(), "not known: neither judged nor counted, asked again");
+            assert!(crt.is_some() || (l.me_stale && l.dirty));
+        }
+    }
+
+    #[test]
+    fn a_reconnect_asks_everything_again_at_once() {
+        let (mut l, rx, _count) = refused_at("/nothing", BUSY);
+        l.props.insert("c".into(), ChannelProps::default());
+        l.unreadable.insert("x".into(), Instant::now() + CHANNEL_WAIT);
+        first_tick(&mut l); // (`signed_in` counted a moment ago)
+        assert!(l.props.is_empty() && l.unreadable.is_empty());
+        assert!(l.me.is_some() && l.dnd.is_some() && matches!(rx.try_recv(), Ok(Evt::ServerUnread(..))));
+        // but a server that wants to be left alone is
+        l.counted = Some(Instant::now() + WAIT);
+        first_tick(&mut l);
+        assert!(l.me.is_none() && rx.try_recv().is_err());
     }
 
     #[test]

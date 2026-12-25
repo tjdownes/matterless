@@ -1132,10 +1132,10 @@ impl Client {
 
     /// Whether collapsed reply threads are on for me, for the server's `CollapsedThreads` setting.
     fn crt_for(&self, server: &str) -> R<bool> {
-        // my own choice only matters where the server leaves it to me; unset (404) means the server's default
+        // my own choice only matters where the server leaves it to me; unset means the server's default (it answers 400 then, not 404)
         let mine = if server.starts_with("default_") {
             match self.get::<Value>("/users/me/preferences/display_settings/name/collapsed_reply_threads") {
-                Err(e) if !matches!(e.downcast_ref(), Some(ureq::Error::StatusCode(404))) => return Err(e),
+                Err(e) if !matches!(e.downcast_ref(), Some(ureq::Error::StatusCode(400 | 404))) => return Err(e),
                 r => r.ok(),
             }
         } else {
@@ -1149,9 +1149,13 @@ impl Client {
         self.crt_for(self.get::<Value>("/config/client?format=old")?["CollapsedThreads"].as_str().unwrap_or(""))
     }
 
-    /// My presence ("dnd", ...) and when Do Not Disturb ends (unix seconds); unlike `statuses`, a failure is an error.
+    /// My presence ("dnd", ...; "" when the server has statuses switched off, a 404) and when Do Not Disturb ends (unix seconds). Unlike
+    /// `statuses`, a failure is an error.
     pub fn my_status(&self, me: &str) -> R<(String, Option<i64>)> {
-        let v: Value = self.get(&format!("/users/{}/status", safe_id(me)?))?;
+        let v: Value = match self.get(&format!("/users/{}/status", safe_id(me)?)) {
+            Err(e) if matches!(e.downcast_ref(), Some(ureq::Error::StatusCode(404))) => return Ok(Default::default()),
+            r => r?,
+        };
         Ok((v["status"].as_str().ok_or("no status in the answer")?.to_string(), v["dnd_end_time"].as_i64()))
     }
 

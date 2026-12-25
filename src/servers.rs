@@ -111,6 +111,16 @@ impl State {
         self.level.store(servers_live::level(alerts, mode), Ordering::Relaxed);
     }
 
+    /// Another server's line in the list.
+    fn row(&self, name: &str, server: &str) -> String {
+        match (self.unread.get(server), self.ended.get(server)) {
+            (Some((_, n @ 1..)), _) => format!("{name}  ({n} mentions)"),
+            (Some((true, _)), _) => format!("{name}  (unread)"),
+            (_, Some(why)) => format!("{name}  ({why})"),
+            _ => name.to_string(),
+        }
+    }
+
     /// All the other servers together: (something unread, mentions).
     pub fn total(&self) -> (bool, i64) {
         self.unread.values().fold((false, 0), |a, u| (a.0 || u.0, a.1.saturating_add(u.1)))
@@ -355,12 +365,7 @@ impl App {
                 let _ = ui.selectable_label(true, name);
                 continue;
             };
-            let text = match self.servers.unread.get(server) {
-                Some((_, n @ 1..)) => format!("{name}  ({n} mentions)"),
-                Some((true, _)) => format!("{name}  (unread)"),
-                _ => self.servers.ended.get(server).map_or_else(|| name.clone(), |why| format!("{name}  ({why})")),
-            };
-            if ui.button(text).clicked() {
+            if ui.button(self.servers.row(name, server)).clicked() {
                 self.servers.act = Some(Act::Switch(server.clone()));
                 ui.close();
             }
@@ -659,6 +664,8 @@ mod tests {
         // a server that invents channels gets its five, then waits
         let shown = (0..1000).filter(|i| app.server_note(&note(&format!("x{i}"), true)).is_some()).count();
         assert_eq!(shown, TOLD_MAX - 3);
+        app.servers.others.push(Profile { server: "https://c.test".into(), ..Default::default() });
+        assert!(app.server_note(&servers_live::Note { server: "https://c.test".into(), ..note("c1", true) }).is_some(), "another server has its own five");
         app.now += TOLD_SPAN;
         assert!(app.server_note(&note("c1", true)).is_some());
         assert_eq!(app.servers.told.len(), 1, "old ones are forgotten");
@@ -677,7 +684,19 @@ mod tests {
         app.on_server_ended("https://b.test".into(), servers_live::SIGNED_OUT);
         app.on_server_ended("https://gone.test".into(), servers_live::SIGNED_OUT);
         assert_eq!((app.servers.total(), app.servers.ended.len()), ((false, 0), 1));
-        assert_eq!(app.servers.ended["https://b.test"], "signed out");
+        assert_eq!(app.servers.row("Bee", "https://b.test"), "Bee  (signed out)");
+        app.on_server_unread("https://b.test".into(), (true, 0));
+        assert_eq!(app.servers.row("Bee", "https://b.test"), "Bee  (unread)");
+    }
+
+    #[test]
+    fn the_connections_hear_which_messages_the_app_wants() {
+        let mut app = on_a();
+        for (alerts, mode, level) in [(true, settings::NotifyMode::Mentions, 1), (false, settings::NotifyMode::All, 2), (true, settings::NotifyMode::All, 0)] {
+            (app.alerts, app.settings.notify) = (alerts, mode);
+            app.drain();
+            assert_eq!(app.servers.level.load(Ordering::Relaxed), level);
+        }
     }
 
     #[test]
