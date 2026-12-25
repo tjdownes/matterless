@@ -59,6 +59,7 @@ mod motion;
 mod mediathreads;
 mod navkeys;
 mod notify;
+mod osprefs;
 mod outbox;
 mod settings;
 mod sidebar;
@@ -2952,7 +2953,9 @@ impl App {
                 }
                 ui.label(RichText::new("matterless").size(26.0).strong());
                 ui.add_space(14.0);
-                ui.add(egui::Spinner::new().size(18.0).color(pal().muted));
+                if !motion::reduced() {
+                    ui.add(egui::Spinner::new().size(18.0).color(pal().muted));
+                }
                 ui.add_space(8.0);
                 let r = ui.label(RichText::new(format!("Signing in to {host}…")).color(pal().muted));
                 a11y::live(&r, ui.ctx(), egui::accesskit::Live::Polite);
@@ -3127,6 +3130,9 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         notify::set_repaint(ui.ctx());
         away::note_input(ui.ctx());
+        if self.demo.is_none() {
+            osprefs::follow(ui.ctx());
+        }
         self.main_ui(ui);
         self.quit_hold.store(self.quit_would_drop(), Ordering::Relaxed);
         self.demo_tick(ui.ctx());

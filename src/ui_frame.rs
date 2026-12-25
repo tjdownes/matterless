@@ -121,7 +121,7 @@ impl App {
         self.applied_theme = Some((look, schemes));
         settings::set_scheme(schemes[(ui.ctx().theme() == egui::Theme::Light) as usize]);
         settings::set_still(self.settings.still_images);
-        motion::set_reduced(self.settings.reduce_motion);
+        motion::set_reduced(self.settings.reduce_motion || osprefs::reduced());
         motion::apply_style(ui.ctx());
         // The screen being shown fades in when it changes (splash -> main, login <-> main).
         let screen = if self.boot.splash() { 0 } else if !self.logged_in { 1 } else { 2 };
@@ -131,9 +131,10 @@ impl App {
         embeds::set_direct_auto(!self.settings.ask_before_direct_pictures);
         // "ask before loading from other sites" switches the lookups off too
         social::set_on(!self.settings.no_social_previews && !self.settings.ask_before_direct_pictures);
-        // The setting is the only zoom (egui's Cmd+/- zoom is off, see `setup`), so it is compared with what egui has, not with the last choice.
-        if (ui.ctx().zoom_factor() - self.settings.text_size.zoom()).abs() > 1e-3 {
-            ui.ctx().set_zoom_factor(self.settings.text_size.zoom());
+        // The setting (times the system's text size) is the only zoom (egui's Cmd+/- zoom is off, see `setup`), so it is compared with what egui has, not with the last choice.
+        let zoom = self.settings.text_size.zoom() * osprefs::text_scale();
+        if (ui.ctx().zoom_factor() - zoom).abs() > 1e-3 {
+            ui.ctx().set_zoom_factor(zoom);
         }
         if let Some(sso::Step::Waiting(a)) = &self.sso {
             let now = std::time::Instant::now();

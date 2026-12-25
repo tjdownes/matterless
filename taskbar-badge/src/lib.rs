@@ -194,6 +194,14 @@ mod tests {
         assert!(white("3") > 10 && white("9+") > white("3"));
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn windows_answers() {
+        assert!(system::idle_ms().is_some());
+        assert!((100..=225).contains(&system::text_percent()));
+        let _ = system::reduced_motion();
+    }
+
     #[test]
     fn every_glyph_is_three_wide() {
         for c in "0123456789+".chars() {
