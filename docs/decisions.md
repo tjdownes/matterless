@@ -64,3 +64,4 @@
 - **New direct message not listed (mtl-06t):** asked for twice more, only for direct and group messages (they are in every team's list; another team's channel never will be). Undo: set `UNKNOWN_RETRIES` to 0.
 - **Failed pictures (mtl-g4e):** retried 3 times (30 s, 2 min, 10 min); not link pictures (a hostile link gets one try) and not video posters (up to 30 MB a try). Undo: empty `PICTURE_RETRY`.
 - **DNS lookup (mtl-ciz):** 10 s limit, at most 4 abandoned lookup threads; only the WebSocket (REST calls have ureq's own timeouts). Undo: call `to_socket_addrs` directly in `wsproxy::tcp`.
+- **Parity matrices reported, not corrected (Ponytail audit 7):** the audit was read-only, so the corrected rows are listed in its report and filed as mtl-r99p. Built but not tried on a real server counts as "have", as the matrices already do. Undo: nothing to undo.
