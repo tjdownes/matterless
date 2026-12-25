@@ -9,7 +9,7 @@ use super::channels;
 use super::confirm::{Answer, Confirm};
 use super::list::{self, Line, cl, friendly, table, title, col, Col};
 use super::perms::role_names;
-use super::schemes_edit::{self as edit, Changes, ModChanges, Role, RoleWrite};
+use super::schemes_edit::{self as edit, Changes, LEVELS, ModChanges, Role, RoleWrite};
 use super::schemes_team as team;
 use super::stats::Slot;
 use super::teams;
@@ -33,8 +33,8 @@ const WHO: [&str; 5] = ["guests", "members", "channel admins", "team admins", "s
 pub struct Scheme {
     pub id: String,
     pub title: String,
-    /// By level (`schemes_edit::SYSTEM`, `TEAM`, `CHANNEL`); "" where the column has no role there.
-    pub roles: [[String; 3]; 5],
+    /// By level (`schemes_edit::SYSTEM`, `TEAM`, `CHANNEL`, `PLAYBOOK`, `RUN`); "" where the column has no role there.
+    pub roles: [[String; LEVELS]; 5],
     /// Display name and description, longer than `title`: what the edit form starts with.
     /// shortcut: line breaks in a description show as spaces, and are lost when it is edited here.
     pub text: [String; 2],
@@ -43,15 +43,28 @@ pub struct Scheme {
 }
 
 pub fn system_scheme() -> Scheme {
-    let roles = [["system_guest", "team_guest", "channel_guest"], ["system_user", "team_user", "channel_user"], ["", "", "channel_admin"], ["", "team_admin", ""], ["system_admin", "", ""]];
+    let roles = [
+        ["system_guest", "team_guest", "channel_guest", "", ""],
+        ["system_user", "team_user", "channel_user", "playbook_member", "run_member"],
+        ["", "", "channel_admin", "", ""],
+        ["", "team_admin", "", "", ""],
+        ["system_admin", "", "", "", ""],
+    ];
     Scheme { id: String::new(), title: "System scheme".into(), roles: roles.map(|r| r.map(str::to_string)), text: Default::default(), stamp: 0 }
 }
 
 fn scheme(v: &Value) -> Option<Scheme> {
     let id = safe_id(v["id"].as_str()?).ok()?.to_string();
     let r = |k: &str| role_names(v[k].as_str().unwrap_or("")).into_iter().next().unwrap_or_default();
-    let none = String::new;
-    let roles = [[none(), r("default_team_guest_role"), r("default_channel_guest_role")], [none(), r("default_team_user_role"), r("default_channel_user_role")], [none(), none(), r("default_channel_admin_role")], [none(), r("default_team_admin_role"), none()], [none(), none(), none()]];
+    // a key the server does not send reads as "", no role
+    let roles = [
+        ["", "default_team_guest_role", "default_channel_guest_role", "", ""],
+        ["", "default_team_user_role", "default_channel_user_role", "default_playbook_member_role", "default_run_member_role"],
+        ["", "", "default_channel_admin_role", "", ""],
+        ["", "default_team_admin_role", "", "", ""],
+        [""; LEVELS],
+    ];
+    let roles = roles.map(|keys| keys.map(r));
     Some(Scheme { id, title: title(&cl(&v["display_name"], 64), &cl(&v["name"], 64)).to_string(), roles, text: [cl(&v["display_name"], 128), cl(&v["description"], 1024)], stamp: list::ms(&v["update_at"]) })
 }
 
@@ -692,8 +705,8 @@ mod tests {
     #[test]
     fn team_schemes_are_read_with_checked_ids_and_role_names() {
         assert!(scheme(&json!({"id": "../x"})).is_none() && scheme(&json!({})).is_none());
-        let s = scheme(&json!({"id": "abc", "name": "n", "default_team_user_role": "r1 r2", "default_channel_user_role": "Bad-Name", "default_channel_admin_role": "r3"})).unwrap();
-        assert_eq!((s.title.as_str(), s.roles[1].clone(), s.roles[2][2].as_str(), s.roles[4].concat().len()), ("n", ["".to_string(), "r1".to_string(), "".to_string()], "r3", 0));
+        let s = scheme(&json!({"id": "abc", "name": "n", "default_team_user_role": "r1 r2", "default_channel_user_role": "Bad-Name", "default_channel_admin_role": "r3", "default_playbook_member_role": "r4", "default_run_member_role": "r5"})).unwrap();
+        assert_eq!((s.title.as_str(), s.roles[1].clone(), s.roles[2][2].as_str(), s.roles[4].concat().len()), ("n", ["", "r1", "", "r4", "r5"].map(String::from), "r3", 0));
     }
 
     #[test]
@@ -790,6 +803,8 @@ mod tests {
         assert!(!ask(1, false).ready() && !ask(0, false).ready());
         assert!(ask(1, true).ready() && ask(3, false).ready());
         assert!(!role_question("s", &system_scheme(), &Changes::from([((1, "manage_team_roles"), true)])).ready());
+        let playbook = role_question("s", &system_scheme(), &Changes::from([((1, "playbook_public_manage_roles"), true)]));
+        assert_eq!(playbook.prompt().as_deref(), Some("Type GRANT to confirm"));
         let ctx = egui::Context::default();
         let mut s = State { editing: true, column: 1, ..Default::default() };
         for _ in 0..3 {
