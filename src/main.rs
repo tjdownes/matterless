@@ -42,6 +42,7 @@ mod categories;
 mod rowmenu;
 mod favorites;
 mod highlight;
+mod latex;
 mod history;
 mod files;
 mod forward;
@@ -194,6 +195,7 @@ fn theme(ctx: &egui::Context) {
     ctx.set_fonts(font_definitions());
     ctx.add_texture_loader(std::sync::Arc::new(custom_emoji::Loader)); // server emoji in message text
     let _ = egui_commonmark_backend::misc::HIGHLIGHT.set(highlight::job); // (only the first call counts)
+    let _ = egui_commonmark_backend::misc::BLOCK.set(latex::block);
     let _ = egui_commonmark_backend::misc::LINK_STYLE.set(markdown::mention_style);
     ctx.options_mut(|o| o.zoom_with_keyboard = false); // Settings > Text size is the zoom
     set_visuals(ctx, settings::Theme::default());
@@ -1289,10 +1291,11 @@ impl App {
         self.custom = Default::default(); // drops the textures
         (self.emoji_mgr, self.emoji_busy) = (None, false);
         for id in self.box_ids.into_iter().flatten() {
-            self.ctx.data_mut(|d| d.remove::<(u64, String)>(id.with("prepared"))); // the cached preview of a draft
+            self.ctx.data_mut(|d| d.remove::<(u64, latex::Prepared)>(id.with("prepared"))); // the cached preview of a draft
             self.ctx.data_mut(|d| d.remove::<egui::text_edit::TextEditState>(id)); // undo history must not outlive the sign-in
         }
         spell::forget();
+        latex::forget(&self.ctx);
         embeds::forget_failures();
         self.preview = [false; 2];
         self.box_ids = [None; 2];

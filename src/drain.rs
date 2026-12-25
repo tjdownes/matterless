@@ -65,7 +65,12 @@ impl App {
                 Evt::SchedStale => self.sched.stale = true,
                 Evt::Bookmarks { channel, ans } => self.on_bookmarks(channel, ans),
                 Evt::BookmarksStale(channel) => self.on_bookmarks_stale(&channel),
-                Evt::Caps(c) => (self.burn.secs, self.caps, self.crt_owed) = (c.burn_secs, c, None),
+                Evt::Caps(c) => {
+                    if latex::enable(&self.ctx, c.latex, c.inline_latex) {
+                        self.prepared.borrow_mut().clear(); // `$...$` in messages is prepared differently
+                    }
+                    (self.burn.secs, self.caps, self.crt_owed) = (c.burn_secs, c, None);
+                }
                 Evt::BurnInfo { channel, members, server_now } => self.on_burn_info(channel, members, server_now),
                 Evt::BurnRead(id, who) => self.on_burn_read(&id, &who),
                 Evt::BurnAllRead(id, at) => self.on_burn_all_read(&id, at),

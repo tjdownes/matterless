@@ -16,6 +16,7 @@ The macOS app also bundles FFmpeg and its libraries (copied from Homebrew) for t
 | Ubuntu-Light (egui default proportional font) | Ubuntu-font-1.0 | via epaint_default_fonts |
 | NotoEmoji-Regular (egui monochrome emoji fallback) | OFL-1.1 | via epaint_default_fonts |
 | emoji-icon-font and the egui-icons subset | MIT | via epaint_default_fonts |
+| KaTeX fonts (KaTeX_*.ttf, formulas) | OFL-1.1 | via ratex-katex-fonts, from KaTeX |
 | matterless logo and app icon (assets/logo/) | GPL-3.0-or-later | original work of the project |
 
 ### Licence text for: Inter (InterVariable.ttf)
@@ -389,9 +390,99 @@ The above copyright notice and this permission notice shall be included in all c
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
 
+### Licence text for: KaTeX fonts (KaTeX_*.ttf, formulas)
+
+```text
+SIL OPEN FONT LICENSE Version 1.1 - 26 February 2007
+-----------------------------------------------------------
+
+PREAMBLE
+The goals of the Open Font License (OFL) are to stimulate worldwide
+development of collaborative font projects, to support the font creation
+efforts of academic and linguistic communities, and to provide a free and
+open framework in which fonts may be shared and improved in partnership
+with others.
+
+The OFL allows the licensed fonts to be used, studied, modified and
+redistributed freely as long as they are not sold by themselves. The
+fonts, including any derivative works, can be bundled, embedded, 
+redistributed and/or sold with any software provided that any reserved
+names are not used by derivative works. The fonts and derivatives,
+however, cannot be released under any other type of license. The
+requirement for fonts to remain under this license does not apply
+to any document created using the fonts or their derivatives.
+
+DEFINITIONS
+"Font Software" refers to the set of files released by the Copyright
+Holder(s) under this license and clearly marked as such. This may
+include source files, build scripts and documentation.
+
+"Reserved Font Name" refers to any names specified as such after the
+copyright statement(s).
+
+"Original Version" refers to the collection of Font Software components as
+distributed by the Copyright Holder(s).
+
+"Modified Version" refers to any derivative made by adding to, deleting,
+or substituting -- in part or in whole -- any of the components of the
+Original Version, by changing formats or by porting the Font Software to a
+new environment.
+
+"Author" refers to any designer, engineer, programmer, technical
+writer or other person who contributed to the Font Software.
+
+PERMISSION & CONDITIONS
+Permission is hereby granted, free of charge, to any person obtaining
+a copy of the Font Software, to use, study, copy, merge, embed, modify,
+redistribute, and sell modified and unmodified copies of the Font
+Software, subject to the following conditions:
+
+1) Neither the Font Software nor any of its individual components,
+in Original or Modified Versions, may be sold by itself.
+
+2) Original or Modified Versions of the Font Software may be bundled,
+redistributed and/or sold with any software, provided that each copy
+contains the above copyright notice and this license. These can be
+included either as stand-alone text files, human-readable headers or
+in the appropriate machine-readable metadata fields within text or
+binary files as long as those fields can be easily viewed by the user.
+
+3) No Modified Version of the Font Software may use the Reserved Font
+Name(s) unless explicit written permission is granted by the corresponding
+Copyright Holder. This restriction only applies to the primary font name as
+presented to the users.
+
+4) The name(s) of the Copyright Holder(s) or the Author(s) of the Font
+Software shall not be used to promote, endorse or advertise any
+Modified Version, except to acknowledge the contribution(s) of the
+Copyright Holder(s) and the Author(s) or with their explicit written
+permission.
+
+5) The Font Software, modified or unmodified, in part or in whole,
+must be distributed entirely under this license, and must not be
+distributed under any other license. The requirement for fonts to
+remain under this license does not apply to any document created
+using the Font Software.
+
+TERMINATION
+This license becomes null and void if any of the above conditions are
+not met.
+
+DISCLAIMER
+THE FONT SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO ANY WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT
+OF COPYRIGHT, PATENT, TRADEMARK, OR OTHER RIGHT. IN NO EVENT SHALL THE
+COPYRIGHT HOLDER BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY,
+INCLUDING ANY GENERAL, SPECIAL, INDIRECT, INCIDENTAL, OR CONSEQUENTIAL
+DAMAGES, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+FROM, OUT OF THE USE OR INABILITY TO USE THE FONT SOFTWARE OR FROM
+OTHER DEALINGS IN THE FONT SOFTWARE.
+```
+
 The logo files are GPL-3.0-or-later like the program (see `assets/logo/README.md`).
 
-## Rust crates in the binaries (517)
+## Rust crates in the binaries (528)
 
 Everything reachable through normal dependencies of the programs each installer ships: macOS (Apple silicon: `matterless`, `video-helper`), Linux (x86_64: `matterless`, `matterless-signin`) and Windows (x86_64: `matterless`). The last column says which; this one file is in every installer. WebKitGTK and GTK themselves are the system's libraries and are not bundled. Build-only and test-only crates are listed in the next section.
 
@@ -535,7 +626,7 @@ Everything reachable through normal dependencies of the programs each installer 
 | euclid | 0.22.14 | MIT OR Apache-2.0 | macOS, Linux, Windows |
 | event-listener | 5.4.2 | Apache-2.0 OR MIT | Linux |
 | event-listener-strategy | 0.5.4 | Apache-2.0 OR MIT | Linux |
-| fastrand | 2.5.0 | Apache-2.0 OR MIT | Linux |
+| fastrand | 2.5.0 | Apache-2.0 OR MIT | macOS, Linux, Windows |
 | fax | 0.2.7 | MIT | macOS, Linux, Windows |
 | fdeflate | 0.3.7 | MIT OR Apache-2.0 | macOS, Linux, Windows |
 | fearless_simd | 1.3.0 | Apache-2.0 OR MIT | macOS, Linux, Windows |
@@ -699,7 +790,9 @@ Everything reachable through normal dependencies of the programs each installer 
 | phf | 0.12.1 | MIT | macOS, Linux, Windows |
 | phf | 0.13.1 | MIT | macOS, Linux, Windows |
 | phf | 0.14.0 | MIT | Linux |
+| phf_generator | 0.13.1 | MIT | macOS, Linux, Windows |
 | phf_generator | 0.14.0 | MIT | Linux |
+| phf_macros | 0.13.1 | MIT | macOS, Linux, Windows |
 | phf_macros | 0.14.0 | MIT | Linux |
 | phf_shared | 0.12.1 | MIT | macOS, Linux, Windows |
 | phf_shared | 0.13.1 | MIT | macOS, Linux, Windows |
@@ -725,11 +818,18 @@ Everything reachable through normal dependencies of the programs each installer 
 | rand | 0.10.5 | MIT OR Apache-2.0 | macOS, Linux, Windows |
 | rand_core | 0.10.1 | MIT OR Apache-2.0 | macOS, Linux, Windows |
 | range-alloc | 0.1.5 | MIT OR Apache-2.0 | Windows |
+| ratex-font | 0.1.16 | MIT | macOS, Linux, Windows |
+| ratex-katex-fonts | 0.1.16 | MIT | macOS, Linux, Windows |
+| ratex-layout | 0.1.16 | MIT | macOS, Linux, Windows |
+| ratex-lexer | 0.1.16 | MIT | macOS, Linux, Windows |
+| ratex-parser | 0.1.16 | MIT | macOS, Linux, Windows |
+| ratex-types | 0.1.16 | MIT | macOS, Linux, Windows |
 | raw-window-handle | 0.6.2 | MIT OR Apache-2.0 OR Zlib | macOS, Linux, Windows |
 | raw-window-metal | 1.1.0 | MIT OR Apache-2.0 | macOS |
 | read-fonts | 0.46.0 | MIT OR Apache-2.0 | macOS, Linux, Windows |
 | regex | 1.13.2 | MIT OR Apache-2.0 | Windows |
 | regex-automata | 0.4.19 | MIT OR Apache-2.0 | Windows |
+| regex-lite | 0.1.9 | MIT OR Apache-2.0 | macOS, Linux, Windows |
 | regex-syntax | 0.8.12 | MIT OR Apache-2.0 | Windows |
 | renderdoc-sys | 1.1.0 | MIT OR Apache-2.0 | macOS, Linux, Windows |
 | rfd | 0.18.0 | MIT | macOS, Linux, Windows |
@@ -786,9 +886,9 @@ Everything reachable through normal dependencies of the programs each installer 
 | task-local | 0.1.1 | MIT OR Apache-2.0 | Linux |
 | tauri-winrt-notification | 0.8.1 | MIT OR Apache-2.0 | Windows |
 | termcolor | 1.4.1 | Unlicense OR MIT | macOS, Linux, Windows |
-| thiserror | 1.0.69 | MIT OR Apache-2.0 | Linux |
+| thiserror | 1.0.69 | MIT OR Apache-2.0 | macOS, Linux, Windows |
 | thiserror | 2.0.21 | MIT OR Apache-2.0 | macOS, Linux, Windows |
-| thiserror-impl | 1.0.69 | MIT OR Apache-2.0 | Linux |
+| thiserror-impl | 1.0.69 | MIT OR Apache-2.0 | macOS, Linux, Windows |
 | thiserror-impl | 2.0.21 | MIT OR Apache-2.0 | macOS, Linux, Windows |
 | tiff | 0.11.3 | MIT | macOS, Linux, Windows |
 | time | 0.3.55 | MIT OR Apache-2.0 | macOS, Linux, Windows |
@@ -797,6 +897,7 @@ Everything reachable through normal dependencies of the programs each installer 
 | tiny-skia | 0.11.4 | BSD-3-Clause | Linux |
 | tiny-skia-path | 0.11.4 | BSD-3-Clause | Linux |
 | tinystr | 0.8.5 | Unicode-3.0 | macOS, Linux, Windows |
+| tinyvec | 1.13.3 | Zlib OR Apache-2.0 OR MIT | macOS, Linux, Windows |
 | toml_datetime | 1.1.3+spec-1.1.0 | MIT OR Apache-2.0 | Linux |
 | toml_edit | 0.25.22+spec-1.1.0 | MIT OR Apache-2.0 | Linux |
 | toml_parser | 1.1.7+spec-1.1.0 | MIT OR Apache-2.0 | Linux |
@@ -813,6 +914,7 @@ Everything reachable through normal dependencies of the programs each installer 
 | unicase | 2.10.0 | MIT OR Apache-2.0 | macOS, Linux, Windows |
 | unicode-general-category | 1.1.0 | Apache-2.0 | macOS, Linux, Windows |
 | unicode-ident | 1.0.27 | (MIT OR Apache-2.0) AND Unicode-3.0 | macOS, Linux, Windows |
+| unicode-normalization | 0.1.26 | (MIT OR Apache-2.0) AND Unicode-3.0 | macOS, Linux, Windows |
 | unicode-properties | 0.1.5 | (MIT OR Apache-2.0) AND Unicode-3.0 | macOS, Linux, Windows |
 | unicode-script | 0.5.9 | MIT OR Apache-2.0 | macOS, Linux, Windows |
 | unicode-segmentation | 1.14.0 | MIT OR Apache-2.0 | macOS, Linux, Windows |
@@ -1331,7 +1433,7 @@ limitations under the License.
 
 ### Text 4
 
-Used by: adler2 2.0.1, allocator-api2 0.2.22, async-channel 2.5.0, async-executor 1.14.1, async-io 2.7.0, async-lock 3.5.0, async-process 2.6.0, async-recursion 1.2.0, async-signal 0.2.15, async-task 4.8.0, async-trait 0.1.92, atk 0.19.0, atk-sys 0.19.0, atomic-waker 1.1.2, blocking 1.7.0, cairo-rs 0.22.11, cairo-sys-rs 0.22.9, concurrent-queue 2.5.0, curve25519-dalek-derive 0.1.1, displaydoc 0.2.7, emojis 0.9.1, endi 1.1.1, enumn 0.1.14, event-listener 5.4.2, event-listener-strategy 0.5.4, fastrand 2.5.0, futures-lite 2.7.0, gdk 0.19.0, gdk-pixbuf 0.22.11, gdk-pixbuf-sys 0.22.9, gdk-sys 0.19.0, gio 0.22.11, gio-sys 0.22.11, glib 0.22.11, glib-macros 0.22.11, glib-sys 0.22.11, glow 0.17.0, gobject-sys 0.22.9, gtk 0.19.0, gtk-sys 0.19.0, gtk3-macros 0.19.0, itoa 1.0.19, khronos-egl 6.0.0, linux-raw-sys 0.12.1, linux-raw-sys 0.4.15, once_cell 1.21.4, ordered-stream 0.2.0, pango 0.22.9, pango-sys 0.22.11, parking 2.2.1, pastey 0.2.3, pin-project-lite 0.2.19, piper 0.2.5, polling 3.12.0, proc-macro-crate 3.5.0, proc-macro2 1.0.107, quote 1.0.47, raw-window-metal 1.1.0, rustc-hash 1.1.0, rustc-hash 2.1.5, rustix 0.38.44, rustix 1.1.6, rustversion 1.0.23, semver 1.0.28, serde 1.0.230, serde_core 1.0.230, serde_derive 1.0.230, serde_json 1.0.157, serde_repr 0.1.21, siphasher 1.0.5, smol_str 0.2.2, syn 2.0.119, syn 3.0.10, thiserror 1.0.69, thiserror 2.0.21, thiserror-impl 1.0.69, thiserror-impl 2.0.21, typeid 1.0.3, unicode-ident 1.0.27, utf8-zero 0.8.1, winnow 1.0.5, x11-dl 2.21.0, zbus-lockstep 0.5.2, zbus-lockstep-macros 0.5.2, zmij 1.0.23, zvariant_utils 4.2.0
+Used by: adler2 2.0.1, allocator-api2 0.2.22, async-channel 2.5.0, async-executor 1.14.1, async-io 2.7.0, async-lock 3.5.0, async-process 2.6.0, async-recursion 1.2.0, async-signal 0.2.15, async-task 4.8.0, async-trait 0.1.92, atk 0.19.0, atk-sys 0.19.0, atomic-waker 1.1.2, blocking 1.7.0, cairo-rs 0.22.11, cairo-sys-rs 0.22.9, concurrent-queue 2.5.0, curve25519-dalek-derive 0.1.1, displaydoc 0.2.7, emojis 0.9.1, endi 1.1.1, enumn 0.1.14, event-listener 5.4.2, event-listener-strategy 0.5.4, fastrand 2.5.0, futures-lite 2.7.0, gdk 0.19.0, gdk-pixbuf 0.22.11, gdk-pixbuf-sys 0.22.9, gdk-sys 0.19.0, gio 0.22.11, gio-sys 0.22.11, glib 0.22.11, glib-macros 0.22.11, glib-sys 0.22.11, glow 0.17.0, gobject-sys 0.22.9, gtk 0.19.0, gtk-sys 0.19.0, gtk3-macros 0.19.0, itoa 1.0.19, khronos-egl 6.0.0, linux-raw-sys 0.12.1, linux-raw-sys 0.4.15, once_cell 1.21.4, ordered-stream 0.2.0, pango 0.22.9, pango-sys 0.22.11, parking 2.2.1, pastey 0.2.3, pin-project-lite 0.2.19, piper 0.2.5, polling 3.12.0, proc-macro-crate 3.5.0, proc-macro2 1.0.107, quote 1.0.47, raw-window-metal 1.1.0, rustc-hash 1.1.0, rustc-hash 2.1.5, rustix 0.38.44, rustix 1.1.6, rustversion 1.0.23, semver 1.0.28, serde 1.0.230, serde_core 1.0.230, serde_derive 1.0.230, serde_json 1.0.157, serde_repr 0.1.21, siphasher 1.0.5, smol_str 0.2.2, syn 2.0.119, syn 3.0.10, thiserror 1.0.69, thiserror 2.0.21, thiserror-impl 1.0.69, thiserror-impl 2.0.21, tinyvec 1.13.3, typeid 1.0.3, unicode-ident 1.0.27, utf8-zero 0.8.1, winnow 1.0.5, x11-dl 2.21.0, zbus-lockstep 0.5.2, zbus-lockstep-macros 0.5.2, zmij 1.0.23, zvariant_utils 4.2.0
 
 ```text
 Permission is hereby granted, free of charge, to any
@@ -1361,7 +1463,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### Text 5
 
-Used by: aes 0.9.4, ahash 0.8.17, arc-swap 1.9.5, arrayvec 0.7.9, as-raw-xcb-connection 1.0.1, async-channel 2.5.0, async-executor 1.14.1, async-io 2.7.0, async-lock 3.5.0, async-process 2.6.0, async-recursion 1.2.0, async-signal 0.2.15, async-task 4.8.0, atomic-waker 1.1.2, atspi 0.29.0, atspi-common 0.13.0, atspi-proxies 0.13.0, base64 0.23.1, bit-set 0.10.0, bit-vec 0.9.1, bitflags 1.3.2, bitflags 2.13.2, block-buffer 0.12.3, block-padding 0.4.2, blocking 1.7.0, bytemuck 1.25.2, bytemuck_derive 1.12.1, cbc 0.2.1, cfg-if 1.0.5, cgl 0.3.2, chacha20 0.10.2, cipher 0.5.2, cmov 0.5.4, codespan-reporting 0.13.1, concurrent-queue 2.5.0, const-oid 0.10.3, core-foundation 0.10.1, core-foundation 0.9.4, core-foundation-sys 0.8.7, core-graphics 0.23.2, core-graphics-types 0.1.3, coreaudio-rs 0.14.2, cpal 0.18.2, cpubits 0.1.1, cpufeatures 0.3.2, crossbeam-channel 0.5.17, crossbeam-queue 0.3.14, crossbeam-utils 0.8.23, crypto-common 0.2.2, ctutils 0.4.9, curve25519-dalek-derive 0.1.1, digest 0.11.3, displaydoc 0.2.7, document-features 0.2.12, downcast-rs 1.2.1, egui_commonmark 0.27.0, egui_commonmark_backend 0.27.0, either 1.19.0, emojis 0.9.1, enum-map 3.1.0 (LICENSES/Apache-2.0.txt), enum-map-derive 1.0.1 (LICENSES/Apache-2.0.txt), equivalent 1.0.3, errno 0.3.15, euclid 0.22.14, event-listener 5.4.2, event-listener-strategy 0.5.4, fastrand 2.5.0, fixedbitset 0.5.9, flate2 1.1.11, fontique 0.13.0, form_urlencoded 1.2.3, futures-lite 2.7.0, gethostname 1.1.0, gif 0.14.2, glow 0.17.0, hashbrown 0.15.5, hashbrown 0.16.1, hashbrown 0.17.2, heck 0.5.0, hkdf 0.13.0, hmac 0.13.0, httparse 1.10.1, hybrid-array 0.4.16, idna 1.1.0, idna_adapter 1.2.2, indexmap 2.15.0, inout 0.2.6, itertools 0.15.0, keyboard-types 0.8.3, khronos-egl 6.0.0, kurbo 0.13.2, linux-raw-sys 0.12.1, linux-raw-sys 0.4.15, lock_api 0.4.14, log 0.4.35, muda 0.22.3, nohash-hasher 0.2.0, num 0.4.3, num-bigint 0.4.8, num-complex 0.4.6, num-integer 0.1.47, num-iter 0.1.46, num-rational 0.4.2, num-traits 0.2.19, once_cell 1.21.4, openssl-probe 0.2.2, ordered-stream 0.2.0, parking 2.2.1, parking_lot 0.12.5, parking_lot_core 0.9.12, parlance 0.1.2, peniko 0.6.1, percent-encoding 2.3.2, petgraph 0.8.3, piper 0.2.5, png 0.18.1, poll-promise 0.3.0, polling 3.12.0, pollster 1.0.3, polycool 0.4.0, presser 0.3.1, raw-window-metal 1.1.0, regex 1.13.2, regex-automata 0.4.19, regex-syntax 0.8.12, renderdoc-sys 1.1.0, ring 0.17.14 (src/polyfill/once_cell/LICENSE-APACHE), ron 0.12.3, rustc-hash 1.1.0, rustix 0.38.44, rustix 1.1.6, rustls 0.23.49, rustls-native-certs 0.8.5, rustls-platform-verifier 0.7.1, scoped-tls 1.0.1, scopeguard 1.2.0, secret-service 5.2.0, security-framework 3.7.0, security-framework-sys 2.17.0, self_cell 1.3.0, sha1 0.11.0, sha2 0.11.3, signal-hook-registry 1.4.9, signature 3.0.0, siphasher 1.0.5, smallvec 1.16.7, smol_str 0.2.2, stable_deref_trait 1.2.1, static_assertions 1.1.0, sys-locale 0.3.2, tray-icon 0.29.0, ttf-parser 0.25.1, tungstenite 0.30.0, unicase 2.10.0, unicode-properties 0.1.5, unicode-segmentation 1.14.0, unicode-width 0.2.3, ureq 3.6.0, ureq-proto 0.7.2, url 2.5.9, utf8_iter 1.1.0, utf_types 1.0.0, uuid 1.29.3, weezl 0.1.12, wl-clipboard-rs 0.9.5, wry 0.58.2, x11rb 0.13.2, x11rb-protocol 0.13.2, zeroize 1.9.2, zune-core 0.5.5, zune-jpeg 0.5.17
+Used by: aes 0.9.4, ahash 0.8.17, arc-swap 1.9.5, arrayvec 0.7.9, as-raw-xcb-connection 1.0.1, async-channel 2.5.0, async-executor 1.14.1, async-io 2.7.0, async-lock 3.5.0, async-process 2.6.0, async-recursion 1.2.0, async-signal 0.2.15, async-task 4.8.0, atomic-waker 1.1.2, atspi 0.29.0, atspi-common 0.13.0, atspi-proxies 0.13.0, base64 0.23.1, bit-set 0.10.0, bit-vec 0.9.1, bitflags 1.3.2, bitflags 2.13.2, block-buffer 0.12.3, block-padding 0.4.2, blocking 1.7.0, bytemuck 1.25.2, bytemuck_derive 1.12.1, cbc 0.2.1, cfg-if 1.0.5, cgl 0.3.2, chacha20 0.10.2, cipher 0.5.2, cmov 0.5.4, codespan-reporting 0.13.1, concurrent-queue 2.5.0, const-oid 0.10.3, core-foundation 0.10.1, core-foundation 0.9.4, core-foundation-sys 0.8.7, core-graphics 0.23.2, core-graphics-types 0.1.3, coreaudio-rs 0.14.2, cpal 0.18.2, cpubits 0.1.1, cpufeatures 0.3.2, crossbeam-channel 0.5.17, crossbeam-queue 0.3.14, crossbeam-utils 0.8.23, crypto-common 0.2.2, ctutils 0.4.9, curve25519-dalek-derive 0.1.1, digest 0.11.3, displaydoc 0.2.7, document-features 0.2.12, downcast-rs 1.2.1, egui_commonmark 0.27.0, egui_commonmark_backend 0.27.0, either 1.19.0, emojis 0.9.1, enum-map 3.1.0 (LICENSES/Apache-2.0.txt), enum-map-derive 1.0.1 (LICENSES/Apache-2.0.txt), equivalent 1.0.3, errno 0.3.15, euclid 0.22.14, event-listener 5.4.2, event-listener-strategy 0.5.4, fastrand 2.5.0, fixedbitset 0.5.9, flate2 1.1.11, fontique 0.13.0, form_urlencoded 1.2.3, futures-lite 2.7.0, gethostname 1.1.0, gif 0.14.2, glow 0.17.0, hashbrown 0.15.5, hashbrown 0.16.1, hashbrown 0.17.2, heck 0.5.0, hkdf 0.13.0, hmac 0.13.0, httparse 1.10.1, hybrid-array 0.4.16, idna 1.1.0, idna_adapter 1.2.2, indexmap 2.15.0, inout 0.2.6, itertools 0.15.0, keyboard-types 0.8.3, khronos-egl 6.0.0, kurbo 0.13.2, linux-raw-sys 0.12.1, linux-raw-sys 0.4.15, lock_api 0.4.14, log 0.4.35, muda 0.22.3, nohash-hasher 0.2.0, num 0.4.3, num-bigint 0.4.8, num-complex 0.4.6, num-integer 0.1.47, num-iter 0.1.46, num-rational 0.4.2, num-traits 0.2.19, once_cell 1.21.4, openssl-probe 0.2.2, ordered-stream 0.2.0, parking 2.2.1, parking_lot 0.12.5, parking_lot_core 0.9.12, parlance 0.1.2, peniko 0.6.1, percent-encoding 2.3.2, petgraph 0.8.3, piper 0.2.5, png 0.18.1, poll-promise 0.3.0, polling 3.12.0, pollster 1.0.3, polycool 0.4.0, presser 0.3.1, raw-window-metal 1.1.0, regex 1.13.2, regex-automata 0.4.19, regex-lite 0.1.9, regex-syntax 0.8.12, renderdoc-sys 1.1.0, ring 0.17.14 (src/polyfill/once_cell/LICENSE-APACHE), ron 0.12.3, rustc-hash 1.1.0, rustix 0.38.44, rustix 1.1.6, rustls 0.23.49, rustls-native-certs 0.8.5, rustls-platform-verifier 0.7.1, scoped-tls 1.0.1, scopeguard 1.2.0, secret-service 5.2.0, security-framework 3.7.0, security-framework-sys 2.17.0, self_cell 1.3.0, sha1 0.11.0, sha2 0.11.3, signal-hook-registry 1.4.9, signature 3.0.0, siphasher 1.0.5, smallvec 1.16.7, smol_str 0.2.2, stable_deref_trait 1.2.1, static_assertions 1.1.0, sys-locale 0.3.2, tinyvec 1.13.3, tray-icon 0.29.0, ttf-parser 0.25.1, tungstenite 0.30.0, unicase 2.10.0, unicode-normalization 0.1.26, unicode-properties 0.1.5, unicode-segmentation 1.14.0, unicode-width 0.2.3, ureq 3.6.0, ureq-proto 0.7.2, url 2.5.9, utf8_iter 1.1.0, utf_types 1.0.0, uuid 1.29.3, weezl 0.1.12, wl-clipboard-rs 0.9.5, wry 0.58.2, x11rb 0.13.2, x11rb-protocol 0.13.2, zeroize 1.9.2, zune-core 0.5.5, zune-jpeg 0.5.17
 
 ```text
                               Apache License
@@ -3239,7 +3341,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### Text 33
 
-Used by: bitflags 1.3.2, bitflags 2.13.2, log 0.4.35, num 0.4.3, num-bigint 0.4.8, num-complex 0.4.6, num-integer 0.1.47, num-iter 0.1.46, num-rational 0.4.2, num-traits 0.2.19, regex 1.13.2, regex-automata 0.4.19, regex-syntax 0.8.12
+Used by: bitflags 1.3.2, bitflags 2.13.2, log 0.4.35, num 0.4.3, num-bigint 0.4.8, num-complex 0.4.6, num-integer 0.1.47, num-iter 0.1.46, num-rational 0.4.2, num-traits 0.2.19, regex 1.13.2, regex-automata 0.4.19, regex-lite 0.1.9, regex-syntax 0.8.12
 
 ```text
 Copyright (c) 2014 The Rust Project Developers
@@ -3319,7 +3421,7 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 
 ### Text 36
 
-Used by: bytemuck 1.25.2, bytemuck_derive 1.12.1
+Used by: bytemuck 1.25.2, bytemuck_derive 1.12.1, tinyvec 1.13.3
 
 ```text
 Copyright (c) 2019 Daniel "Lokathor" Gee.
@@ -3486,7 +3588,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### Text 42
 
-Used by: cgl 0.3.2, core-graphics 0.23.2, euclid 0.22.14, unicode-properties 0.1.5, unicode-segmentation 1.14.0, unicode-width 0.2.3
+Used by: cgl 0.3.2, core-graphics 0.23.2, euclid 0.22.14, unicode-normalization 0.1.26, unicode-properties 0.1.5, unicode-segmentation 1.14.0, unicode-width 0.2.3
 
 ```text
 Licensed under the Apache License, Version 2.0 <LICENSE-APACHE or
@@ -4119,7 +4221,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### Text 50
 
-Used by: accesskit 0.25.2, accesskit_atspi_common 0.21.2, accesskit_consumer 0.39.3, accesskit_macos 0.27.3, accesskit_unix 0.24.2, accesskit_windows 0.35.3, block2 0.5.1, block2 0.6.2, color 0.3.3, dasp_sample 0.11.0, dispatch 0.2.0, dispatch2 0.3.1, ecolor 0.38.1, eframe 0.38.1, egui 0.38.1, egui-wgpu 0.38.1, egui-winit 0.38.1, egui_extras 0.38.1, egui_glow 0.38.1, egui_system_font_provider 0.38.1, emath 0.38.1, enum-map 3.1.0, enum-map-derive 1.0.1, epaint 0.38.1, epaint_default_fonts 0.38.1, fdeflate 0.3.7, half 2.7.1, image 0.25.10, image-webp 0.2.5, linebender_resource_handle 0.1.1, mac-notification-sys 0.6.16, objc-sys 0.3.5, objc2 0.5.3, objc2 0.6.5, objc2-app-kit 0.2.2, objc2-app-kit 0.3.2, objc2-audio-toolbox 0.3.2, objc2-core-audio 0.3.2, objc2-core-audio-types 0.3.2, objc2-core-data 0.2.2, objc2-core-foundation 0.3.2, objc2-core-graphics 0.3.2, objc2-core-image 0.2.2, objc2-core-text 0.3.2, objc2-encode 4.1.0, objc2-exception-helper 0.1.1, objc2-foundation 0.2.2, objc2-foundation 0.3.2, objc2-io-surface 0.3.2, objc2-metal 0.2.2, objc2-metal 0.3.2, objc2-quartz-core 0.2.2, objc2-quartz-core 0.3.2, objc2-uniform-type-identifiers 0.3.2, objc2-web-kit 0.3.2, profiling 1.0.18
+Used by: accesskit 0.25.2, accesskit_atspi_common 0.21.2, accesskit_consumer 0.39.3, accesskit_macos 0.27.3, accesskit_unix 0.24.2, accesskit_windows 0.35.3, block2 0.5.1, block2 0.6.2, color 0.3.3, dasp_sample 0.11.0, dispatch 0.2.0, dispatch2 0.3.1, ecolor 0.38.1, eframe 0.38.1, egui 0.38.1, egui-wgpu 0.38.1, egui-winit 0.38.1, egui_extras 0.38.1, egui_glow 0.38.1, egui_system_font_provider 0.38.1, emath 0.38.1, enum-map 3.1.0, enum-map-derive 1.0.1, epaint 0.38.1, epaint_default_fonts 0.38.1, fdeflate 0.3.7, half 2.7.1, image 0.25.10, image-webp 0.2.5, linebender_resource_handle 0.1.1, mac-notification-sys 0.6.16, objc-sys 0.3.5, objc2 0.5.3, objc2 0.6.5, objc2-app-kit 0.2.2, objc2-app-kit 0.3.2, objc2-audio-toolbox 0.3.2, objc2-core-audio 0.3.2, objc2-core-audio-types 0.3.2, objc2-core-data 0.2.2, objc2-core-foundation 0.3.2, objc2-core-graphics 0.3.2, objc2-core-image 0.2.2, objc2-core-text 0.3.2, objc2-encode 4.1.0, objc2-exception-helper 0.1.1, objc2-foundation 0.2.2, objc2-foundation 0.3.2, objc2-io-surface 0.3.2, objc2-metal 0.2.2, objc2-metal 0.3.2, objc2-quartz-core 0.2.2, objc2-quartz-core 0.3.2, objc2-uniform-type-identifiers 0.3.2, objc2-web-kit 0.3.2, profiling 1.0.18, ratex-font 0.1.16, ratex-katex-fonts 0.1.16, ratex-layout 0.1.16, ratex-lexer 0.1.16, ratex-parser 0.1.16, ratex-types 0.1.16
 
 ```text
 MIT License
@@ -6688,7 +6790,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### Text 81
 
-Used by: emojis 0.9.1, unicode-ident 1.0.27
+Used by: emojis 0.9.1, unicode-ident 1.0.27, unicode-normalization 0.1.26
 
 ```text
 UNICODE LICENSE V3
@@ -8758,7 +8860,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### Text 120
 
-Used by: heck 0.5.0, unicode-properties 0.1.5, unicode-segmentation 1.14.0, unicode-width 0.2.3
+Used by: heck 0.5.0, unicode-normalization 0.1.26, unicode-properties 0.1.5, unicode-segmentation 1.14.0, unicode-width 0.2.3
 
 ```text
 Copyright (c) 2015 The Rust Project Developers
@@ -11605,7 +11707,7 @@ work.  If not, see <http://creativecommons.org/licenses/by-sa/4.0/>.
 
 ### Text 166
 
-Used by: phf 0.12.1, phf 0.13.1, phf 0.14.0, phf_generator 0.14.0, phf_macros 0.14.0, phf_shared 0.12.1, phf_shared 0.13.1, phf_shared 0.14.0
+Used by: phf 0.12.1, phf 0.13.1, phf 0.14.0, phf_generator 0.13.1, phf_generator 0.14.0, phf_macros 0.13.1, phf_macros 0.14.0, phf_shared 0.12.1, phf_shared 0.13.1, phf_shared 0.14.0
 
 ```text
 The MIT License (MIT)
@@ -20167,6 +20269,12 @@ For these the standard text of the licence we rely on is printed above; the copy
 | objc2-uniform-type-identifiers | 0.3.2 | Zlib OR Apache-2.0 OR MIT | (none named) | https://github.com/madsmtm/objc2 |
 | objc2-web-kit | 0.3.2 | Zlib OR Apache-2.0 OR MIT | (none named) | https://github.com/madsmtm/objc2 |
 | profiling | 1.0.18 | MIT OR Apache-2.0 | Philip Degarmo <aclysma@gmail.com> | https://github.com/aclysma/profiling |
+| ratex-font | 0.1.16 | MIT | (none named) | https://github.com/erweixin/RaTeX |
+| ratex-katex-fonts | 0.1.16 | MIT | (none named) | https://github.com/erweixin/RaTeX |
+| ratex-layout | 0.1.16 | MIT | (none named) | https://github.com/erweixin/RaTeX |
+| ratex-lexer | 0.1.16 | MIT | (none named) | https://github.com/erweixin/RaTeX |
+| ratex-parser | 0.1.16 | MIT | (none named) | https://github.com/erweixin/RaTeX |
+| ratex-types | 0.1.16 | MIT | (none named) | https://github.com/erweixin/RaTeX |
 | spirv | 0.4.0+sdk-1.4.341.0 | Apache-2.0 | Lei Zhang <antiagainst@gmail.com> | https://github.com/gfx-rs/rspirv |
 
 ## Crates that are not in the binaries

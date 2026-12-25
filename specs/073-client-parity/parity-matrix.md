@@ -75,7 +75,7 @@ Companion to `spec.md`; same format as `specs/069-left-panel-parity/parity-matri
 | Markdown: headings, emphasis, lists, quotes, links, rules | have | | | | spec 007, 048; `src/markdown.rs` |
 | Markdown tables and task lists | have | | | | spec 048; help.md "Message formatting" |
 | Code blocks with copy; syntax colours | have | | | | copy, fold, language label, colours for common languages (`src/highlight.rs`) |
-| LaTeX (code block `latex`, inline) | missing | client side (server flag `EnableLatex`, `EnableInlineLatex`) | | P3 | `mtl-nciv` |
+| LaTeX (code block `latex`, inline) | have | client side (server flag `EnableLatex`, `EnableInlineLatex`) | | | `src/latex.rs`; help.md "Message formatting"; not run against a server |
 | Show more / Show less on long messages | have | | | | help.md "Message formatting" |
 | Large emoji-only messages | have | | | | spec 063; `src/jumbo.rs` |
 | Custom emoji inside message text (pictures) | partial | `GET /emoji/{id}/image` | | P4 | shown as `:name:` in text, pictures on chips; `mtl-2fh`; additions by others arrive live (`emoji_added`) |
@@ -284,7 +284,7 @@ Counts are rows with a status other than `out`. Score = (have + half of partial)
 | Area | have | partial | missing | out | In scope | Score |
 |---|---|---|---|---|---|---|
 | 1. Message composer | 27 | 2 | 1 | 1 | 30 | 93% |
-| 2. Message list | 42 | 1 | 1 | 3 | 44 | 97% |
+| 2. Message list | 43 | 1 | 0 | 3 | 44 | 99% |
 | 3. Channel view | 16 | 0 | 0 | 2 | 16 | 100% |
 | 4. Threads view, mentions, saved, pinned, recent | 10 | 0 | 0 | 0 | 10 | 100% |
 | 5. Presence and custom status | 6 | 2 | 0 | 2 | 8 | 88% |
@@ -298,8 +298,8 @@ Counts are rows with a status other than `out`. Score = (have + half of partial)
 | 13. Deep links | 3 | 0 | 1 | 0 | 4 | 75% |
 | 14. File preview | 5 | 1 | 0 | 0 | 6 | 92% |
 | 15. Performance and offline behaviour | 5 | 2 | 0 | 0 | 7 | 86% |
-| **Total** | 149 | 17 | 12 | 12 | 178 | **88%** |
+| **Total** | 150 | 17 | 11 | 12 | 178 | **89%** |
 
-**Overall: 88%** (147 have + half of 19 partial, over 178 in-scope items).
+**Overall: 89%** (150 have + half of 17 partial, over 178 in-scope items).
 
 **How reliable is this number?** Roughly plus or minus 10 points. The items are my own list of the web app's features from the product docs and memory, not a walk of a live web client, so a feature I forgot is not counted (the real score is probably lower), and rows are uneven in size (one row for the whole formatting bar, one each for MFA and sessions). `have` means the code and help text say so and a unit test or spec exists in most cases; none of it was run against a server or looked at on screen in this pass, and Windows and Linux were not run by hand. Items marked `out` are not counted. Several old beads are open although built, so bead status was not used as evidence. Redo the count after a walk of the web client, as was done for specs 060 and 069.
