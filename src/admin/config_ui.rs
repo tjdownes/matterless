@@ -225,7 +225,16 @@ fn row(ui: &mut egui::Ui, field: &'static Field, loaded: &Loaded, edits: &mut Ha
                 .labelled_by(label.id)
             });
         }
-        Input::Fixed => muted(ui, &format!("{}: {}", field.label, if was.is_empty() { "(empty)" } else if was.starts_with('*') { "set" } else { &was })),
+        Input::Fixed => {
+            let shown = match was.as_str() {
+                "" => "(empty)",
+                "true" => "On",
+                "false" => "Off",
+                w if w.starts_with('*') => "set",
+                w => w,
+            };
+            muted(ui, &format!("{}: {shown}", field.label));
+        }
         _ => {
             let mut f = kit::Field::new(field.label, &mut now).enabled(enabled).max(4000).help(&help);
             if secret {
@@ -251,10 +260,9 @@ fn row(ui: &mut egui::Ui, field: &'static Field, loaded: &Loaded, edits: &mut Ha
     }
 }
 
-/// Draws page `page`; returns the request that is due.
+/// Draws page `page` under its heading; returns the request that is due.
 pub fn view(ui: &mut egui::Ui, st: &mut State, page: &'static str, title: &str, server: &str, can_write: bool) -> Option<(u64, Req)> {
     st.shown_page(page);
-    ui.heading(title);
     if let Some(e) = &st.error {
         ui.add(egui::Label::new(RichText::new(e).color(pal().warn_text)).wrap());
     }
@@ -291,7 +299,7 @@ pub fn view(ui: &mut egui::Ui, st: &mut State, page: &'static str, title: &str, 
             }
         });
     } else if page == "all_settings" {
-        muted(ui, "Read-only. Secrets show only as set; plugin settings are left out.");
+        muted(ui, "Read-only. Secrets show only as set; the settings of single plugins are left out.");
         for (section, rows) in &loaded.rows {
             ui.collapsing(section, |ui| {
                 for (k, v) in rows {

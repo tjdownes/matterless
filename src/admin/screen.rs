@@ -360,7 +360,14 @@ impl App {
             }
             "bots" => accounts_ask = accounts_ui::bots(ui, &mut a.accounts, server, can_write),
             "oauth_apps" => oauth_ask = oauth_apps::view(ui, &mut a.oauth, server, can_write, access.is_admin()),
-            "plugins" => plugins_ask = plugins::view(ui, &mut a.plugins, server, can_write),
+            "plugins" => {
+                let config = &mut a.config;
+                let settings = |ui: &mut egui::Ui| {
+                    let open = egui::CollapsingHeader::new("Server-wide plugin settings").id_salt("admin_plugin_settings").show(ui, |ui| config_ui::view(ui, config, at, page.title, server, can_write));
+                    config_ask = open.body_returned.flatten();
+                };
+                plugins_ask = plugins::view(ui, &mut a.plugins, server, can_write, settings);
+            }
             "teams" => {
                 let spaces = &mut a.spaces;
                 let below = |ui: &mut egui::Ui, d: &teams::Detail| space_out = spaces::section(ui, spaces, can_write, me, &team_target(d));
@@ -389,6 +396,7 @@ impl App {
                 if let Some(kind) = hooks::Kind::from_page(at) {
                     hooks_ask = hooks_ui::view(ui, &mut a.hooks, kind, server, can_write);
                 } else if config_ui::draws(at) {
+                    ui.heading(page.title);
                     config_ask = config_ui::view(ui, &mut a.config, at, page.title, server, can_write);
                 } else {
                     page_view(ui, page, can_write);
@@ -621,6 +629,31 @@ mod tests {
         app.admin.config.type_draft("EmailSettings.SMTPPort", "");
         app.admin_go(Leave::Page("users"));
         assert!(app.admin.open == Some("users") && app.admin.ask_leave.is_none());
+    }
+
+    #[test]
+    fn plugin_settings_are_above_the_list_and_unsaved_ones_are_asked_about() {
+        let ctx = egui::Context::default();
+        let mut app = app(&ctx, "plugins");
+        app.admin.plugins.page.back();
+        let size = (1280.0, 800.0);
+        frame(&mut app, &ctx, size, vec![]);
+        let at = |texts: &[(String, egui::Pos2)], what: &str| texts.iter().find(|t| t.0 == what).map(|t| t.1);
+        let closed = frame(&mut app, &ctx, size, vec![]);
+        let head = at(&closed, "Server-wide plugin settings").unwrap() + egui::vec2(4.0, 4.0);
+        assert!(at(&closed, "Enable plugins").is_none() && head.y < at(&closed, "Board").unwrap().y);
+        for pressed in [true, false] {
+            frame(&mut app, &ctx, size, vec![egui::Event::PointerMoved(head), egui::Event::PointerButton { pos: head, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE }]);
+        }
+        let mut open = vec![];
+        for _ in 0..60 {
+            open = frame(&mut app, &ctx, size, vec![]);
+        }
+        assert!(at(&open, "Enable plugins").is_some() && at(&open, "Plugin uploads (set on the server): Off").is_some(), "{open:?}");
+        app.admin.config.type_draft("PluginSettings.Enable", "false");
+        assert_eq!(app.admin.config.edited_pages(), ["plugins"]);
+        app.admin_go(Leave::Close);
+        assert_eq!(app.admin.ask_leave, Some(Leave::Close));
     }
 
     #[test]

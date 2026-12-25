@@ -271,6 +271,9 @@ impl App {
             return;
         }
         let save = self.admin.config.awaits_save(seq);
+        if save {
+            self.admin.plugins.page.pager.restart_list(); // plugins may just have been turned on or off
+        }
         if self.admin.config.apply(seq, r) {
             self.load_admin_access(); // my permissions may have changed
         }
