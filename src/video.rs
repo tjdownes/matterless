@@ -389,7 +389,8 @@ impl Reader {
 
     fn push_audio(&self, ring: &Mutex<Ring>, seen: u32, pts_ms: i64, mut rest: &[f32]) {
         while !rest.is_empty() && !self.stopped(seen) {
-            match audio::lock(ring).push(seen, pts_ms, rest) {
+            let took = audio::lock(ring).push(seen, pts_ms, rest); // not inside the `match`: that would keep the lock while it sleeps
+            match took {
                 Push::Stale => break,
                 Push::Took(n) => {
                     rest = &rest[n..];
@@ -480,8 +481,9 @@ impl Reader {
                     break;
                 }
             }
-            if ty != R_DONE {
-                (self.wake)(); // a flood of empty end markers must not keep the window redrawing
+            // sound changes nothing on screen (the player looks at its clock itself), and a flood of empty end markers must not keep the window redrawing
+            if !matches!(ty, R_DONE | R_AUDIO) {
+                (self.wake)();
             }
         }
         let _ = self.kill.send(()); // whatever the reason, the helper is of no use now
@@ -737,6 +739,32 @@ mod tests {
         assert!(!t.is_finished() && sh.blocked.load(Ordering::Relaxed));
         sh.stop.store(true, Ordering::SeqCst);
         t.join().unwrap();
+    }
+
+    /// The device takes sound from a full ring while the reader waits to add more: both must get on (the reader once slept with the lock).
+    #[test]
+    fn a_reader_waiting_for_room_leaves_the_ring_to_the_device() {
+        let mut r = rig(1);
+        let woken = Arc::new(AtomicU32::new(0));
+        let w = woken.clone();
+        r.reader.wake = Arc::new(move || _ = w.fetch_add(1, Ordering::Relaxed));
+        let s = [msg(R_META, &[META]), audio_msg(0, MAX_AUDIO_FRAMES), audio_msg(0, MAX_AUDIO_FRAMES)].concat(); // four times what fits
+        audio::lock(&r.ring).set_paused(false);
+        let ring = r.ring.clone();
+        let t = std::thread::spawn(move || r.reader.run(s.as_slice()));
+        let (mut played, mut refused, mut looks, start) = (0, 0, 0, Instant::now());
+        while played < 2 * MAX_AUDIO_FRAMES && start.elapsed() < Duration::from_secs(20) {
+            looks += 1;
+            match ring.try_lock() {
+                Ok(mut g) => played += (0..200).map_while(|_| g.pop_frame()).count(),
+                Err(_) => refused += 1,
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(played, 2 * MAX_AUDIO_FRAMES, "refused {refused} of {looks}");
+        assert!(refused * 5 < looks, "the ring was taken {refused} of {looks} times");
+        t.join().unwrap();
+        assert_eq!(woken.load(Ordering::Relaxed), 3, "the metadata and the end (two), not the sound");
     }
 
     #[test]
