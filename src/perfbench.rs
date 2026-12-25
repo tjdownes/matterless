@@ -153,6 +153,24 @@ fn perf_thread() {
     }
 }
 
+/// A steady frame with a screen reader connected (the accessibility tree is on), and one while typing.
+#[test]
+#[ignore = "measurement, run by hand (see docs/audits/README.md)"]
+fn perf_screen_reader() {
+    for (posts, replies) in [(100usize, 0usize), (500, 0), (1000, 0), (1999, 0), (3000, 0), (100, 990), (100, 3000)] {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut app = app_with(&ctx, posts);
+        if replies > 0 {
+            thread_panel(&mut app, replies);
+        }
+        let mut t = 1.0;
+        let still = steady(&ctx, &mut app, &mut t, 60);
+        let typing: Vec<f64> = (0..30).map(|_| { t += 0.016; app.draft.push('a'); frame(&ctx, &mut app, t, 1280.0) }).collect();
+        println!("screen reader on, {posts} posts, {replies} replies: steady {still:.2} ms; typing {}", stats(&typing));
+    }
+}
+
 #[test]
 #[ignore = "measurement, run by hand (see docs/audits/README.md)"]
 fn perf_sidebar() {
@@ -340,6 +358,139 @@ fn an_empty_channel_does_not_repaint() {
     }
     let (_, delay) = frame_ev(&ctx, &mut app, t + 0.5, 1280.0, vec![]);
     assert_eq!(delay, Duration::MAX, "repaint delay in an empty channel: {delay:?}");
+}
+
+/// The messages in the accessibility tree after a frame with these events: node, name and place, in the order of the list.
+fn articles(ctx: &egui::Context, app: &mut App, t: &mut f64, events: Vec<egui::Event>) -> Vec<(egui::accesskit::NodeId, String, egui::accesskit::Rect)> {
+    *t += 0.016;
+    let mut out = ctx.run_ui(egui::RawInput { events, ..input(*t, 1280.0) }, |ui| app.main_ui(ui));
+    out.textures_delta.clear();
+    let mut all: Vec<_> = out.platform_output.accesskit_update.expect("accesskit is on").nodes.into_iter().filter(|(_, n)| n.role() == egui::Role::Article).map(|(id, n)| (id, n.label().unwrap_or_default().to_string(), n.bounds().unwrap())).collect();
+    all.sort_by(|a, b| a.2.y0.total_cmp(&b.2.y0));
+    all
+}
+
+fn ask_node(action: egui::accesskit::Action, target_node: egui::accesskit::NodeId) -> Vec<egui::Event> {
+    vec![egui::Event::AccessKitActionRequest(egui::accesskit::ActionRequest { action, target_tree: egui::accesskit::TreeId::ROOT, target_node, data: None })]
+}
+
+/// With a screen reader every message is in the tree by name, only those near the view are laid out, and asking for the oldest one (or giving
+/// it the focus) brings it into view as the same node, in the channel and in a thread.
+#[test]
+fn a_screen_reader_reaches_every_message_without_laying_them_all_out() {
+    use egui::accesskit::Action;
+    for (thread, action) in [(false, Action::ScrollIntoView), (false, Action::Focus), (true, Action::ScrollIntoView), (true, Action::Focus)] {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut app = app_with(&ctx, if thread { 1 } else { 400 });
+        if thread {
+            thread_panel(&mut app, 400);
+            app.posts.clear();
+        }
+        let laid = |app: &App| if thread { app.thread_heights.laid } else { app.row_heights.laid };
+        let mut t = 1.0;
+        for _ in 0..4 {
+            articles(&ctx, &mut app, &mut t, vec![]);
+        }
+        let all = articles(&ctx, &mut app, &mut t, vec![]);
+        assert_eq!(all.len(), 400);
+        assert!(laid(&app) > 0 && laid(&app) <= 60, "{} rows laid out", laid(&app));
+        let (oldest, name, place) = all[0].clone();
+        assert!(name.starts_with("Message from user0: ok sounds good #0.") && place.y1 < 0.0, "{name} {place:?}");
+        articles(&ctx, &mut app, &mut t, ask_node(action, oldest));
+        for _ in 0..4 {
+            articles(&ctx, &mut app, &mut t, vec![]);
+        }
+        let now = articles(&ctx, &mut app, &mut t, vec![]);
+        assert_eq!((now.len(), now[0].0, &now[0].1), (400, oldest, &name), "the same node, drawn or not");
+        assert!(now[0].2.y0 >= 0.0 && now[0].2.y1 <= 800.0, "in view: {:?}", now[0].2);
+        assert!(laid(&app) <= 60, "{} rows laid out", laid(&app));
+        // the middle one: its place is only an estimate
+        articles(&ctx, &mut app, &mut t, ask_node(action, now[200].0));
+        for _ in 0..4 {
+            articles(&ctx, &mut app, &mut t, vec![]);
+        }
+        let mid = articles(&ctx, &mut app, &mut t, vec![])[200].2;
+        assert!(mid.y0 < 800.0 && mid.y1 > 0.0, "thread {thread}, {action:?}: in view: {mid:?}");
+    }
+}
+
+/// A system notice is one node with one id, in and out of view.
+#[test]
+fn a_notice_stays_the_same_node_when_it_is_drawn() {
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    let mut app = app_with(&ctx, 200);
+    app.posts[3].kind = "system_join_channel".into();
+    app.posts[3].message = "Ann joined the channel.".into();
+    let mut t = 1.0;
+    let mut notice = |app: &mut App, events: Vec<egui::Event>| {
+        t += 0.016;
+        let mut out = ctx.run_ui(egui::RawInput { events, ..input(t, 1280.0) }, |ui| app.main_ui(ui));
+        out.textures_delta.clear();
+        let nodes = out.platform_output.accesskit_update.expect("accesskit is on").nodes;
+        let mut found: Vec<_> = nodes.into_iter().filter(|(_, n)| n.role() != egui::Role::TextRun && [n.label(), n.value()].contains(&Some("Ann joined the channel."))).map(|(id, n)| (id, n.role(), n.bounds().unwrap())).collect();
+        assert_eq!(found.len(), 1, "one node");
+        found.remove(0)
+    };
+    for _ in 0..4 {
+        notice(&mut app, vec![]);
+    }
+    let before = notice(&mut app, vec![]);
+    assert!(before.2.y1 < 0.0 && app.row_heights.get(&app.posts[3].id).is_none(), "not drawn yet");
+    notice(&mut app, ask_node(egui::accesskit::Action::ScrollIntoView, before.0));
+    for _ in 0..4 {
+        notice(&mut app, vec![]);
+    }
+    let after = notice(&mut app, vec![]);
+    assert!(app.row_heights.get(&app.posts[3].id).is_some() && after.2.y0 >= 0.0 && after.2.y1 <= 800.0, "drawn, in view: {:?}", after.2);
+    assert_eq!((before.0, before.1), (after.0, after.1));
+}
+
+/// A row above the view, drawn already or not, that gets the focus (or is asked for) is put in place at once: neither the rows measured
+/// around it nor the scroll anchor move it again.
+#[test]
+fn a_row_brought_into_view_stays_put() {
+    for action in [egui::accesskit::Action::ScrollIntoView, egui::accesskit::Action::Focus] {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut app = app_with(&ctx, 400);
+        let mut t = 1.0;
+        for _ in 0..6 {
+            articles(&ctx, &mut app, &mut t, vec![]);
+        }
+        for step in 0..12 {
+            let all = articles(&ctx, &mut app, &mut t, vec![]);
+            let near = all.iter().position(|a| a.2.y1 > -390.0).expect("a drawn row above the view");
+            let id = all[near.saturating_sub([0, 0, 15, 1][step % 4])].0;
+            articles(&ctx, &mut app, &mut t, ask_node(action, id));
+            let ys: Vec<f64> = (0..6).map(|_| articles(&ctx, &mut app, &mut t, vec![]).iter().find(|a| a.0 == id).unwrap().2.y0).collect();
+            // (ys[0]: egui scrolls one frame later)
+            assert!(ys[1..].iter().all(|y| (y - ys[5]).abs() < 6.0 && (0.0..800.0).contains(y)), "{action:?}, step {step}: {ys:?}");
+        }
+    }
+}
+
+/// A list too long to be named in full: each step to the oldest message in the tree brings in older ones.
+#[test]
+fn a_screen_reader_walks_up_a_very_long_channel() {
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    let mut app = app_with(&ctx, a11y::KEEP_ALL_ROWS + 100);
+    let mut t = 1.0;
+    for _ in 0..4 {
+        articles(&ctx, &mut app, &mut t, vec![]);
+    }
+    let top = |all: &[(egui::accesskit::NodeId, String, egui::accesskit::Rect)], app: &App| app.posts.iter().position(|p| all[0].1.contains(&format!(": {}. Tab", clean_to(&p.message, 160)))).expect("a post");
+    let mut all = articles(&ctx, &mut app, &mut t, vec![]);
+    assert!(all.len() <= 60, "{} messages in the tree", all.len());
+    for action in [egui::accesskit::Action::ScrollIntoView, egui::accesskit::Action::Focus].into_iter().cycle().take(6) {
+        let before = top(&all, &app);
+        articles(&ctx, &mut app, &mut t, ask_node(action, all[0].0));
+        articles(&ctx, &mut app, &mut t, vec![]);
+        all = articles(&ctx, &mut app, &mut t, vec![]);
+        assert!(top(&all, &app) < before, "{action:?}: still at message {before}");
+    }
 }
 
 /// A thread opens at its newest reply and lays out only those first.
@@ -941,7 +1092,7 @@ fn perf_cold_rows() {
 }
 
 /// egui never trims its memory, so no per-post state may be kept: 500 posts of every shape but tables (code blocks, attachments, reactions), all
-/// drawn (a screen reader is on), over 3 channels, must leave a bounded number of temp entries behind.
+/// drawn (the window is very tall), over 3 channels, must leave a bounded number of temp entries behind.
 #[test]
 fn drawing_posts_leaves_no_per_post_state_in_egui_memory() {
     let ctx = egui::Context::default();
@@ -953,7 +1104,9 @@ fn drawing_posts_leaves_no_per_post_state_in_egui_memory() {
         app.posts = (0..560).filter(|i| i % 10 != 3).map(|i| serde_json::from_value(post_json(i + n * 1000, &id("c", n), 50, "", false)).unwrap()).collect(); // no tables: egui's own grid state is one small entry each
         app.history_known = true;
         for k in 0..6 {
-            frame(&ctx, &mut app, 1.0 + (n * 10 + k) as f64 * 0.016, 1280.0);
+            let mut tall = input(1.0 + (n * 10 + k) as f64 * 0.016, 1280.0);
+            tall.screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(1280.0, 100_000.0)));
+            ctx.run_ui(tall, |ui| app.main_ui(ui)).textures_delta.clear();
         }
         assert!(app.row_heights.laid >= 450, "all posts were drawn ({})", app.row_heights.laid);
         counts.push(ctx.data(|d| d.len() - d.count::<egui::scroll_area::State>() - d.count::<egui::text_edit::TextEditState>())); // shortcut: a code block's scroll area and text box keep one small egui entry each per block viewed (types private to egui widgets, not ours to trim); revisit if it shows in RSS

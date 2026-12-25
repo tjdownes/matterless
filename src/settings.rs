@@ -225,15 +225,18 @@ pub fn in_code_fence(text: &str) -> bool {
     open.is_some()
 }
 
-/// Consumes the "send" key press of the composer. Shift+Enter is always a new line.
+/// Consumes the "send" key press of the composer. Shift+Enter is always a new line. A held key sends nothing: its first press may have
+/// closed a menu or sent the message before.
 pub fn send_pressed(i: &mut egui::InputState, mode: SendMode, draft: &str) -> bool {
     let plain = match mode {
         SendMode::Enter => true,
         SendMode::CtrlEnter => false,
         SendMode::CtrlEnterInCode => !in_code_fence(draft),
     };
+    let fresh = i.events.iter().any(|e| matches!(e, egui::Event::Key { key: egui::Key::Enter, pressed: true, repeat: false, .. }));
     let ctrl = !i.modifiers.shift && i.consume_key(egui::Modifiers::COMMAND, egui::Key::Enter); // sends in every mode
-    ctrl || (plain && !i.modifiers.shift && i.consume_key(egui::Modifiers::NONE, egui::Key::Enter))
+    let sent = ctrl || (plain && !i.modifiers.shift && i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
+    sent && fresh
 }
 
 impl Theme {

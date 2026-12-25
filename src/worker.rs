@@ -149,6 +149,18 @@ fn pool() -> &'static Pool {
     POOL.get_or_init(|| Pool::new(POOL_THREADS, POOL_QUEUE))
 }
 
+/// Work that needs no server, on the same pool; the window is woken when it ends. With a full queue `f` is dropped unrun, at once.
+/// shortcut: it shares the 6 threads with the server calls and waits behind them when all are stuck; give it a thread of its own if that shows.
+#[cfg(any(all(unix, not(target_os = "macos")), test))] // (Linux spelling suggestions)
+pub(crate) fn compute(ctx: egui::Context, f: impl FnOnce() + Send + 'static) {
+    let failed = ctx.clone();
+    let run = move || {
+        f();
+        ctx.request_repaint();
+    };
+    pool().submit(Box::new(run), Box::new(move || failed.request_repaint()));
+}
+
 /// The update check (spec 072) on the same pool. It needs no `Client`, so it has no session token and is not dropped at sign-out; `out`
 /// must be the app's own (ungated) channel. While one is already queued or running (started before a server switch) the answer is an error.
 pub(crate) fn check_for_updates(out: &Out, manual: bool) {

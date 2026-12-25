@@ -188,6 +188,9 @@ impl App {
             self.file_last_drawn.insert(id, self.frame);
         }
         self.evict_pictures();
+        if self.custom.reread_due(self.now) {
+            self.cmd(Cmd::CustomEmoji);
+        }
         for id in self.custom.tick(self.frame) {
             self.cmd(Cmd::Media(Key::Emoji(id)));
         }

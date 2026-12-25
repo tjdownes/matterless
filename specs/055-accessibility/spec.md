@@ -14,6 +14,7 @@
 - **FR-002**: egui's hyperlink colour is the palette accent.
 - **FR-003**: Settings gains `text_size` (egui zoom factor 0.9/1.0/1.15/1.3) and `still_images`, both `#[serde(default)]` and lenient.
 - **FR-004**: `settings::still()` (thread-local, like `pal()`) makes `Anim::at` and `custom_emoji::State::texture_at` return the first frame and ask for no repaint.
+- **FR-005**: With a screen reader connected, every message of a channel or thread of up to 2,000 is in the tree by name; only those near the view are laid out. A message out of view scrolls into view when the reader or the focus moves to it, and stays the same node (tested headless; mtl-uzss).
 
 ## Out of scope / known gaps
 Shift+Tab order follows drawing order, so it visits a message's own buttons before the message stop (known limit). Focus is not returned to the composer when a window closes (egui does not restore it). Focus order is drawing order. No high-contrast theme; reduced-motion does not follow the OS setting. The native video helper window is not accessible.
