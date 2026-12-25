@@ -269,11 +269,11 @@ Emoji can be written as `:name:` using either the short GitHub-style name (`:rof
 
 ## Custom emoji
 
-In message text, channel headers and purposes, `:name:` of a server emoji is shown as a small picture once it has loaded (hover it for the name; animated ones play). It stays as text inside code, links and the message preview, when its picture cannot be loaded, and after the first 64 in one message. Selecting and copying message text leaves the pictures out; **Copy text** in the message menu keeps the names.
+In message text, channel headers and purposes, `:name:` of a server emoji is shown as a small picture once it has loaded (hover it for the name; animated ones play). The preview of the message box shows it too. It stays as text inside code and links, when its picture cannot be loaded, and after the first 64 in one message. Selecting and copying message text leaves the pictures out; **Copy text** in the message menu keeps the names.
 
 **Custom emoji…** at the bottom of the emoji picker opens the list of the server's emoji: search them, see who added each, and, where your account may (the server decides):
 
-- **Add an emoji**: type a name (letters, digits, `-`, `_`, `+`; it is saved in lower case and may not be a standard emoji's name), **Choose a picture…** (PNG, GIF or JPEG, up to 511 KB and 1028 x 1028 pixels; links are refused), then **Add emoji**. The server shrinks big pictures, limits GIF frames, and says why when it refuses.
+- **Add an emoji**: type a name (letters, digits, `-`, `_`, `+`; it is saved in lower case and may not be a standard emoji's name), **Choose a picture…** (PNG, GIF or JPEG, up to 511 KB and 1028 x 1028 pixels; links are refused), then **Add emoji**. The server shrinks big pictures, limits GIF frames, and says why when it refuses. When custom emoji are switched off on the server, the window says so instead.
 - **Delete** an emoji: your own with the delete permission, other people's with the permission to delete others'. It asks first; deleting cannot be undone.
 
 Emoji other people add while the app is running appear within a moment (the list is also read again after a lost connection comes back).

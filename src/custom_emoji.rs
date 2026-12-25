@@ -518,6 +518,22 @@ mod tests {
     }
 
     #[test]
+    fn the_preview_of_the_message_box_asks_for_the_picture() {
+        let ctx = egui::Context::default();
+        let custom = list(&["party"]);
+        let (known, md, guard) = Default::default();
+        let mut draft = "hi :party: and :other:".to_string();
+        ctx.run_ui(Default::default(), |ui| {
+            let env = crate::composer::Env { known: &known, md: &md, guard: &guard, custom: &custom };
+            let mut core = crate::composer::Core { id: egui::Id::unique("box"), draft: &mut draft, atts: &mut vec![], hint: "", preview: true, format_on: true, keep_keys: false, modal: false, focused: false, compact: false, locked: false, env, schedule: false, send: None };
+            crate::composer::show(ui, &mut core);
+        })
+        .textures_delta
+        .clear();
+        assert!(custom.has_wants());
+    }
+
+    #[test]
     fn unknown_or_unloaded_pictures_are_not_requested() {
         let s = list(&["party"]);
         assert!(s.texture("nope").is_none() && !s.has_wants());
