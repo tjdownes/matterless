@@ -307,7 +307,7 @@ Pictures are fetched only from your own server, with your sign-in, and only for 
 
 ## Animated pictures
 
-GIF attachments play in the message list and in the larger view. matterless fetches the original file (at most 8 MB), plays at most the first 150 frames, and shrinks the frames as it reads them so they take at most about 32 MB together: each frame is first cut to 480 pixels on its longer side, and when the GIF passes 36 frames, and again at 74, all frames so far are shrunk further (to about 336, then 236 pixels at 150 frames), then a last shrink fits the final count; a long animation is therefore softer than a short one; the larger view shows the same shrunk frames, a little softer than a still. A GIF that is too big or damaged is shown as the server's still preview instead, and only a few animations are kept decoded at once.
+GIF attachments play in the message list and in the larger view. matterless fetches the original file (at most 8 MB), plays at most the first 150 frames, and shrinks the frames as it reads them so they take at most about 32 MB together: each frame is first cut to 480 pixels on its longer side, and when the GIF passes 36 frames, and again at 74, all frames so far are shrunk further (to about 336, then 236 pixels at 150 frames), then a last shrink fits the final count; a long animation is therefore softer than a short one; the larger view shows the same shrunk frames, a little softer than a still. A GIF that is too big or damaged is shown as the server's still preview instead, and only a few animations are kept decoded at once. A GIF that could not be played once, also because its download failed, stays a still picture until you sign out or restart the app.
 
 ## Profile pictures
 

@@ -53,6 +53,7 @@ impl App {
                 Evt::PostEdited(p) => self.on_edited(p),
                 Evt::Ephemeral(p) => self.on_ephemeral(p),
                 Evt::PostDeleted(id, event_root) => self.drop_post(id, event_root),
+                Evt::Deleted(drops, list) => self.on_deleted(drops, list),
                 Evt::ReactionChanged(add, r) => self.apply_reaction_everywhere(&r, add),
                 Evt::Recent(l) if self.logged_in => self.on_recent(l),
                 Evt::Recent(_) => {}

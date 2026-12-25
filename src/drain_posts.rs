@@ -208,6 +208,18 @@ impl App {
         }
     }
 
+    /// What was deleted while the live connection was down. Only this answer ends the gap: after a failed request the next reconnect asks
+    /// from the same time again. (A channel opened since then has a page newer than the gap.)
+    pub(crate) fn on_deleted(&mut self, drops: u32, list: Vec<(String, String)>) {
+        self.drops_healed = drops;
+        for (id, root) in list {
+            // shortcut: the root's count may have been read after this delete, so it is lowered only for a reply known here; for another
+            // one it can stay too high until the root is loaded again
+            let known = self.counted_replies.contains(&id);
+            self.drop_post(id, if known { root } else { String::new() }); // (a held reply knows its root itself)
+        }
+    }
+
     pub(crate) fn on_older(&mut self, p: Vec<Post>) {
         self.loading_older = None;
         self.more_history = p.len() >= PAGE;
@@ -307,7 +319,7 @@ mod tests {
         let ch = app.channels.iter().find(|c| Some(&c.id) != app.current.as_ref()).unwrap().id.clone();
         app.open_channel(ch.clone());
         let post = |id: &str, at: i64| -> Post { serde_json::from_value(serde_json::json!({"id": id, "user_id": "someone", "channel_id": ch, "message": "hi", "create_at": at})).unwrap() };
-        let asked = || sent.try_iter().filter_map(|c| match c { Cmd::Deleted { since, .. } => Some(since), _ => None }).collect::<Vec<_>>();
+        let asked = || sent.try_iter().filter_map(|c| match c { Cmd::Deleted { since, drops, .. } => Some((since, drops)), _ => None }).collect::<Vec<_>>();
         app.on_resync();
         assert!(asked().is_empty(), "nothing loaded yet: the page on its way is fresh");
         app.on_posts(vec![post("b", 20), post("c", 30)]);
@@ -318,12 +330,37 @@ mod tests {
         app.on_retry(0);
         app.on_posted(post("e", 70), Some("O".into())); // live again, but the refetch is still owed
         app.on_resync();
-        assert_eq!(asked(), [40]);
+        assert_eq!(asked(), [(40, 1)]);
         app.on_posts(vec![post("b", 20), post("c", 30), post("d", 40)]); // an answer from before the last two
         let ids = |app: &App| app.posts.iter().map(|p| p.id.clone()).collect::<Vec<_>>();
         assert_eq!(ids(&app), ["a", "b", "c", "d", "mine", "e"]);
+        // that request failed: a later live post does not hide what is still unknown
         app.on_posted(post("f", 80), Some("O".into()));
+        app.on_retry(1);
         app.on_resync();
-        assert_eq!(asked(), [80]);
+        assert_eq!(asked(), [(40, 2)]);
+        app.on_retry(1); // dropped again before the answer: the answer is not about this drop
+        app.on_deleted(2, vec![("a".into(), String::new())]);
+        assert_eq!(ids(&app), ["b", "c", "d", "mine", "e", "f"]);
+        app.on_posted(post("g", 90), Some("O".into()));
+        app.on_resync();
+        assert_eq!(asked(), [(40, 3)]);
+        app.on_deleted(3, vec![]);
+        app.on_posted(post("h", 100), Some("O".into()));
+        app.on_resync();
+        assert_eq!(asked(), [(100, 3)]);
+    }
+
+    #[test]
+    fn a_reply_deleted_while_offline_lowers_the_count_only_when_it_was_known_here() {
+        let mut app = App::new(egui::Context::default(), Default::default(), Some(demo::Run::for_scene("main")));
+        let post = |id: &str, root: &str, replies: i64| -> Post { serde_json::from_value(serde_json::json!({"id": id, "user_id": "someone", "channel_id": "c", "message": "hi", "create_at": 1, "root_id": root, "reply_count": replies})).unwrap() };
+        app.posts = vec![post("root", "", 3), post("held", "root", 0)];
+        app.counted_replies.insert("counted".into());
+        let gone = |id: &str| (id.to_string(), "root".to_string());
+        app.on_deleted(0, vec![gone("unknown")]);
+        assert_eq!(app.posts[0].reply_count, 3, "the count was read without it");
+        app.on_deleted(0, vec![gone("held"), gone("counted")]);
+        assert_eq!((app.posts.len(), app.posts[0].reply_count), (1, 1));
     }
 }

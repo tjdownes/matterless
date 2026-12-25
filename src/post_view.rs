@@ -577,7 +577,7 @@ pub(crate) fn draw_post(ui: &mut egui::Ui, p: &Post, grouped: bool, v: &PostView
                     let focused = ui.memory(|m| m.has_focus(eid)) && !v.modal_open;
                     let enter = focused && ui.input_mut(|i| settings::send_pressed(i, settings::send_mode(), text));
                     // a menu over the box (spelling suggestions) closes first
-                    let esc = focused && !egui::Popup::is_any_open(ui.ctx()) && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+                    let esc = focused && !egui::Popup::is_any_open(ui.ctx()) && crate::ui_frame::esc_press(ui).is_some_and(|m| m.is_none());
                     // `escape`: or egui takes the focus away on Esc before `focused` is read
                     let keys = egui::EventFilter { horizontal_arrows: true, vertical_arrows: true, escape: true, tab: false };
                     let out = egui::TextEdit::multiline(text).id(eid).event_filter(keys).desired_width((ui.available_width() - 8.0).max(80.0)).desired_rows(2).show(ui);
