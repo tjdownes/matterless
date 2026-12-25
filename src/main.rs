@@ -175,6 +175,8 @@ const MAX_UPLOAD: u64 = 50 << 20;
 const MAX_ATTACH: usize = 5;
 /// What the emoji picker was opened for.
 enum PickFor {
+    /// The icon of the bookmark in the open dialog (`bookmarks.rs`).
+    Bookmark,
     /// A reaction on this post.
     Reaction(String),
     /// The custom status window's emoji.

@@ -621,7 +621,7 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
             });
         }
         // a file upload is slow: its own thread, like `Upload`; the rest goes to the pool. Both always answer.
-        Cmd::Bookmarks { channel, req: req @ bookmarks::Req::AddFile { .. } } => {
+        Cmd::Bookmarks { channel, req } if req.uploads() => {
             let (c, out) = (c.clone(), out.clone());
             thread::spawn(move || {
                 let work = || bookmarks::perform(&c, &channel, req);
