@@ -434,6 +434,8 @@ struct App {
     current: Option<String>,
     posts: Vec<Post>,
     names: sidebar::Tracked<HashMap<String, String>>,
+    /// People whose account is deactivated, as far as their record was read (`dm.rs`).
+    deactivated: HashSet<String>,
     asked: HashSet<String>,
     draft: String,
     status: String,
@@ -973,6 +975,7 @@ impl App {
             current: None,
             posts: vec![],
             names: Default::default(),
+            deactivated: Default::default(),
             asked: HashSet::new(),
             draft: String::new(),
             status: String::new(),
@@ -1215,6 +1218,7 @@ impl App {
         self.unread.clear();
         self.unread_state.reset(false);
         self.names.clear();
+        self.deactivated.clear();
         self.asked.clear();
         self.switcher = None;
         self.drafts.clear();

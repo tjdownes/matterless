@@ -243,6 +243,9 @@ impl App {
 
     /// "Message" failed: the reason goes on the card, nothing else is touched.
     pub fn on_profile_dm_failed(&mut self, id: String, error: String) {
+        if id == self.my_id() {
+            self.status = clean_to(&format!("Could not open your own conversation: {error}"), 240); // that window is closed already
+        }
         if let Some(c) = self.profile.card.as_mut().filter(|c| c.id == id) {
             c.opening = false;
             c.error = clean_to(&error, 200);
@@ -432,7 +435,7 @@ impl App {
     fn my_profile_ui(&mut self, ui: &mut egui::Ui) {
         let Some(mut d) = self.profile.mine.take() else { return };
         let Some(me) = self.me.clone() else { return };
-        let (mut save, mut changed, mut cancel, mut choose) = (false, false, false, false);
+        let (mut save, mut changed, mut cancel, mut choose, mut to_self) = (false, false, false, false, false);
         let email = field(&me.email, 128);
         let sub = format!("@{}{}", field(&me.username, 64), if email.is_empty() { String::new() } else { format!(" · {email}") });
         let mut enter = false;
@@ -468,8 +471,12 @@ impl App {
                 if crate::kit::secondary(ui, "Cancel", !d.saving) {
                     cancel = true;
                 }
+                to_self = crate::kit::secondary_tip(ui, "Message yourself", !changed && !d.saving, "Open the direct message that only you can see");
             });
         });
+        if to_self {
+            self.cmd(Cmd::Direct(me.id.clone()));
+        }
         if choose {
             self.pickers += 1;
             attach::pick(ui.ctx(), &self.attach_tx, Dest::Avatar, self.attach_gen);
@@ -479,7 +486,7 @@ impl App {
             d.error.clear();
             self.cmd(Cmd::PatchMe(body));
         }
-        if !resp.close && !cancel {
+        if !resp.close && !cancel && !to_self {
             self.profile.mine = Some(d);
         }
     }

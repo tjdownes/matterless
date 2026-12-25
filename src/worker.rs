@@ -1239,6 +1239,7 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
                         (id, n)
                     });
                     out.send(Evt::Names(names.collect()));
+                    out.send(Evt::Deactivated(found.iter().filter(|u| u.delete_at > 0).map(|u| u.id.clone()).collect()));
                     // shortcut: read once, with the name; live `user_updated` events keep it right, one missed while offline stays until restart
                     out.send(Evt::CustomStatuses(found.into_iter().filter_map(|u| Some((u.id, u.custom_status?))).collect()));
                 }

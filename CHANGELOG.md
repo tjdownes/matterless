@@ -4,6 +4,7 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+- **Direct Messages: a conversation with yourself, and deactivated people are labelled** (bead mtl-yab0.19). **Your profile** has **Message yourself**, and the Direct Messages window lists you as *(you)*. People whose account is deactivated are listed only while you have a conversation with them, and a click opens it; they cannot be picked for a new message.
 - **Team settings: upload, change or remove the team's icon** (bead mtl-yab0.12): a PNG or JPEG of at most 10 MB. It changes at once for everyone in the team; removing asks first. Pictures with more than about 33 million pixels are refused before the upload, also for your own profile picture, because the server refuses them.
 - **Invite people: add people of the server to the team by name** (beads mtl-yab0.10, mtl-lqjd): search, pick up to 20, and confirm a question that names each of them and the team. The window says who was added and whom the server refused. It is off when your roles do not allow it or the team is managed by groups. A new team's URL name now keeps accented letters as plain ones (`Équipe` becomes `equipe`, before `quipe`), as for channels.
 - **Fixed (developers): a test run never touches the keychain.** Since the keychain moved to background threads, the tests that sign in to the local test server reached the real keychain and macOS asked for its password. A test build now always reads the store as switched off.

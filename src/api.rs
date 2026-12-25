@@ -992,9 +992,9 @@ impl Client {
         self.post("/users/search", json!({"term": term}))
     }
 
-    /// People for the Direct Messages window: active accounts of `team` matching `term`, at most 50 (the server's own `limit`).
+    /// People for the Direct Messages window: accounts of `team` matching `term`, deactivated ones too, at most 50 (the server's own `limit`).
     pub fn search_people(&self, team: &str, term: &str) -> R<Vec<Me>> {
-        self.post("/users/search", json!({"term": term, "team_id": safe_id(team)?, "allow_inactive": false, "limit": 50}))
+        self.post("/users/search", json!({"term": term, "team_id": safe_id(team)?, "allow_inactive": true, "limit": 50}))
     }
 
     /// Opens (creating if needed) my direct channel with `other`.
