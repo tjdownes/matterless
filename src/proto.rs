@@ -45,7 +45,7 @@ pub(crate) enum Cmd {
     Older { channel: String, before: String },
     Media(Key),
     /// Fetch the whole video or sound file (or take it from the cache) for the player.
-    PlayVideo(String),
+    PlayVideo { id: String, closed: Arc<crate::api::Cancel> },
     EditPost { id: String, message: String },
     DeletePost(String),
     /// Add or remove my reaction.

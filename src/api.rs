@@ -474,6 +474,37 @@ pub struct Client {
     pub refused: Arc<AtomicBool>,
 }
 
+/// Ends the downloads made for it (`Client::until`) at once, whatever they wait for: also when the server sends nothing.
+/// shortcut: a connection that is still being made ends by its own time limit; ureq has no handle for it.
+#[derive(Default)]
+pub struct Cancel {
+    on: AtomicBool,
+    agent: Mutex<Option<ureq::Agent>>,
+}
+
+impl Cancel {
+    pub fn cancel(&self) {
+        self.on.store(true, Ordering::SeqCst);
+        if let Some(a) = self.agent.lock().unwrap_or_else(PoisonError::into_inner).take() {
+            a.shutdown();
+        }
+    }
+
+    pub fn is_on(&self) -> bool {
+        self.on.load(Ordering::SeqCst)
+    }
+}
+
+/// Held by whatever wants a download: however it goes (closed, signed out, server switched), the download goes with it.
+#[derive(Default)]
+pub struct CancelOnDrop(pub Arc<Cancel>);
+
+impl Drop for CancelOnDrop {
+    fn drop(&mut self) {
+        self.0.cancel();
+    }
+}
+
 /// Turn what the user typed into a base URL (`https://host[:port][/path]`), or say why it is unusable.
 /// Only https is accepted (http only for localhost), so the password and token never cross the network in the clear.
 pub fn normalize(input: &str) -> R<String> {
@@ -1448,26 +1479,21 @@ impl Client {
         Ok(r.body_mut().with_config().limit(crate::media::PICTURE.max_bytes).read_to_vec()?)
     }
 
-    /// The whole file, at most `max` bytes (a longer one is an error, never a truncated success).
-    pub fn file_bytes(&self, file: &str, max: u64) -> R<Vec<u8>> {
-        self.file_bytes_unless(file, max, &|| false)
+    /// The same sign-in on connections of its own, which `cancel` ends. What was read then may be cut short without an error: ask `is_on`.
+    pub fn until(&self, cancel: &Cancel) -> Client {
+        let c = Client { agent: agent(&self.base, self.refused.clone()), ..self.clone() };
+        *cancel.agent.lock().unwrap_or_else(PoisonError::into_inner) = Some(c.agent.clone());
+        if cancel.is_on() {
+            cancel.cancel(); // it came before there was anything to end
+        }
+        c
     }
 
-    /// `file_bytes`, given up between two reads once `cancelled` says so.
-    pub fn file_bytes_unless(&self, file: &str, max: u64, cancelled: &dyn Fn() -> bool) -> R<Vec<u8>> {
+    /// The whole file, at most `max` bytes (a longer one is an error, never a truncated success).
+    pub fn file_bytes(&self, file: &str, max: u64) -> R<Vec<u8>> {
         // a big file on a slow link needs more than the usual 30 s
         let mut r = self.fetch(format!("{}/api/v4/files/{}", self.base, safe_id(file)?), 120)?;
-        let mut body = r.body_mut().with_config().limit(max).reader();
-        let (mut all, mut buf) = (Vec::new(), vec![0; 64 << 10]);
-        loop {
-            if cancelled() {
-                return Err("cancelled".into());
-            }
-            match std::io::Read::read(&mut body, &mut buf)? {
-                0 => return Ok(all),
-                n => all.extend_from_slice(&buf[..n]),
-            }
-        }
+        Ok(r.body_mut().with_config().limit(max).read_to_vec()?)
     }
 
     /// A link to the file that works without signing in (the server must allow public links).
@@ -2777,6 +2803,43 @@ pub(crate) mod tests {
             }
         });
         url
+    }
+
+    /// A server that begins to answer and then says nothing more, and a sign that it did.
+    pub(crate) fn stuck(reply: &'static [u8]) -> (String, std::sync::mpsc::Receiver<std::net::TcpStream>) {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", l.local_addr().unwrap());
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for mut c in l.incoming().flatten() {
+                std::io::Write::write_all(&mut c, reply).unwrap();
+                if tx.send(c).is_err() {
+                    break;
+                }
+            }
+        });
+        (url, rx)
+    }
+
+    #[test]
+    fn a_cancelled_download_ends_at_once_even_if_the_server_is_silent() {
+        use super::{Arc, Cancel, CancelOnDrop, Client, Duration};
+        use std::time::Instant;
+        for reply in [&b""[..], b"HTTP/1.1 200 OK\r\nContent-Length: 999\r\n\r\nsome"] {
+            let (url, there) = stuck(reply);
+            let cancel = Arc::new(Cancel::default());
+            let c = Client::from_token(&url, "t").unwrap().until(&cancel);
+            let get = std::thread::spawn(move || c.file_bytes("abc", 1000).map_err(|e| e.to_string()));
+            let _open = there.recv().unwrap();
+            std::thread::sleep(Duration::from_millis(100));
+            assert!(!get.is_finished());
+            let t = Instant::now();
+            drop(CancelOnDrop(cancel.clone()));
+            assert!(get.join().unwrap().is_err() && t.elapsed() < Duration::from_secs(5) && cancel.is_on());
+            // too late to begin
+            assert!(Client::from_token(&url, "t").unwrap().until(&cancel).file_bytes("abc", 1000).is_err());
+            assert!(there.try_recv().is_err());
+        }
     }
 
     #[test]

@@ -5,7 +5,7 @@
 //! decides which picture is on screen. Sound drives the clock (the position the sound device has reached); a video without sound, or whose
 //! sound ended or failed, runs on the wall clock. Of the pictures that are due the newest is shown and older ones are dropped.
 
-use crate::api::FileInfo;
+use crate::api::{Cancel, CancelOnDrop, FileInfo};
 use crate::audio::{self, AudioOut};
 use crate::video::{Event, Session, VFrame};
 use crate::media;
@@ -197,6 +197,7 @@ pub struct Player {
     we_entered: bool,
     /// The close button was clicked this frame.
     close_clicked: bool,
+    closed: CancelOnDrop,
 }
 
 impl Drop for Player {
@@ -241,6 +242,7 @@ impl Player {
             ctx: None,
             we_entered: false,
             close_clicked: false,
+            closed: CancelOnDrop::default(),
         }
     }
 
@@ -250,6 +252,11 @@ impl Player {
         (p.state, p.meta, p.duration_ms) = (State::Open, true, duration_ms);
         p.wall.seek(duration_ms / 3, Instant::now());
         p
+    }
+
+    /// Ends the download when the player goes.
+    pub fn closed(&self) -> Arc<Cancel> {
+        self.closed.0.clone()
     }
 
     pub fn file_id(&self) -> &str {
