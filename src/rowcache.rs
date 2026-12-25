@@ -25,8 +25,6 @@ pub struct Heights {
     width: f32,
     /// Join and leave notices are filtered out of the list these heights were measured in.
     hides_joins: bool,
-    /// Every row is laid out (a screen reader needs them in its tree).
-    all: bool,
     /// Rows laid out (not culled) since the last `begin`; the regression test and the benchmark read it.
     pub laid: usize,
     /// Rows laid out since the start, over every pass of every frame (the cold-frame test counts the first frame's work).
@@ -40,9 +38,8 @@ pub struct Heights {
 
 impl Heights {
     /// Start of a frame at this list width. Returns true when the width moved (estimates may be stale, so use the small margin).
-    pub fn begin(&mut self, width: f32, keep_all: bool) -> bool {
+    pub fn begin(&mut self, width: f32) -> bool {
         self.laid = 0;
-        self.all = keep_all;
         let moved = (width - self.width).abs() > 1.0;
         if moved {
             self.est.clear(); // wrapping changed
@@ -68,7 +65,7 @@ impl Heights {
 
     /// Is a row of height `h` at `top` far enough outside `clip` to be replaced by a gap?
     pub fn culled(&self, h: f32, top: f32, clip: egui::Rect, margin: f32) -> bool {
-        !self.all && (top + h < clip.top() - margin || top > clip.bottom() + margin)
+        top + h < clip.top() - margin || top > clip.bottom() + margin
     }
 
     /// `Some(height)` when the row at `top` is replaced by a gap: its measured height, or its estimate when it never was measured (so the
@@ -216,21 +213,12 @@ mod tests {
     }
 
     #[test]
-    fn nothing_is_a_gap_when_all_rows_are_kept() {
-        let clip = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(100.0, 100.0));
-        let mut h = Heights::default();
-        h.begin(800.0, true);
-        h.insert("a".into(), 50.0);
-        assert_eq!(h.gap("a", 5000.0, clip, MARGIN, || (0, 99.0)), None);
-    }
-
-    #[test]
     fn width_change_keeps_heights() {
         let mut h = Heights::default();
-        assert!(h.begin(800.0, false));
+        assert!(h.begin(800.0));
         h.insert("a".into(), 50.0);
-        assert!(!h.begin(800.5, false));
-        assert!(h.begin(700.0, false));
+        assert!(!h.begin(800.5));
+        assert!(h.begin(700.0));
         assert_eq!(h.get("a"), Some(50.0));
         assert_eq!(h.laid, 0, "the counter restarts each frame");
     }

@@ -132,7 +132,7 @@ use files::State as FileState;
 use notifprefs::NotifState;
 use pins::PinState;
 use proto::{Cmd, Evt, Key};
-use post_view::{PostAction, PostView, clean_name, clean_to, draw_notice, draw_post};
+use post_view::{PostAction, PostView, clean_name, clean_to, draw_notice, draw_post, skip_row};
 use posts::{ReactionTracker, apply_delete, apply_edit, apply_reaction, apply_reply, channel_posts, edit_failure_message, gap_survivors, merge_posts, oldest_id, reconcile, set_message};
 use threads::ThreadsState;
 use profile::ProfileState;

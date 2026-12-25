@@ -141,9 +141,7 @@ impl App {
         self.team_unread_asked = -1000.0;
         self.cats_request();
         self.retry_commands();
-        if self.custom.reread() {
-            self.cmd(Cmd::CustomEmoji);
-        }
+        self.custom.reconnected();
         self.presence_asked = -1000.0; // events may have been missed: ask again now
         if let Some(t) = self.team_id().map(String::from) {
             self.cmd(Cmd::Channels(t));

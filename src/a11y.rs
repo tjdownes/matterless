@@ -67,12 +67,26 @@ pub const SHORTCUTS: &[(&str, &str)] = &[
     ("Space (player)", "play / pause; Left / Right seek, Esc leaves full screen"),
 ];
 
-/// Is a screen reader connected? Culled list rows are not in its tree, so lists of up to `KEEP_ALL_ROWS` rows are then drawn in full.
+/// A list row that is cut off or out of view comes into view when it gets the focus or a screen reader moves to it. Without this neither
+/// could get past the rows near the view, since the others are not drawn.
+pub fn follow(ui: &egui::Ui, r: &egui::Response) {
+    let view = ui.clip_rect().y_range();
+    if view.contains(r.rect.top()) && view.contains(r.rect.bottom()) {
+        return;
+    }
+    r.ctx.accesskit_node_builder(r.id, |n| n.add_action(egui::accesskit::Action::ScrollIntoView)); // egui does the scrolling
+    if r.gained_focus() {
+        r.scroll_to_me_animation(Some(egui::Align::Center), egui::style::ScrollAnimation::none()); // (no animation: rows are measured on the way)
+    }
+}
+
+/// Is a screen reader connected?
 pub fn tree_on(ctx: &egui::Context) -> bool {
     ctx.has_accesskit_node(egui::accesskit_root_id())
 }
 
-/// A list this short is drawn in full while a screen reader is connected.
+/// While a screen reader is connected, a list this short has every row in the tree: messages out of view by name only (`skip_row`), sidebar
+/// rows drawn in full (they are cheap). A longer list has the rows near the view, and `follow` brings in the next ones.
 pub const KEEP_ALL_ROWS: usize = 2000;
 
 #[cfg(test)]

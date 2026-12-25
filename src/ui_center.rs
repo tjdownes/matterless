@@ -317,8 +317,8 @@ impl App {
                     ui.ctx().request_repaint(); // this frame was laid out before the scroll area went to the bottom: the next one follows at once
                 }
                 // A width change keeps the old heights as estimates: only rows near the view are measured again (see `rowcache`).
-                let keep_all = shown.len() < a11y::KEEP_ALL_ROWS && a11y::tree_on(ui.ctx());
-                let margin = if self.row_heights.begin(ui.available_width(), keep_all) { rowcache::MARGIN_RESIZING } else { rowcache::MARGIN };
+                let named = shown.len() < a11y::KEEP_ALL_ROWS && a11y::tree_on(ui.ctx());
+                let margin = if self.row_heights.begin(ui.available_width()) { rowcache::MARGIN_RESIZING } else { rowcache::MARGIN };
                 #[cfg(test)]
                 ui.ctx().data_mut(|d| d.remove::<Vec<(String, f32)>>(egui::Id::NULL.with("t_rows"))); // one pass's rows only
                 let mut first_visible: Option<(String, f32)> = None;
@@ -349,8 +349,7 @@ impl App {
                     }
                     let wanted = scroll_to == Some(p.id.as_str()) || (line_at == Some(n) && self.unread_state.scroll); // a jump needs its row drawn
                     if !wanted && self.row_heights.culled(old, row_top, clip, margin) {
-                        let h = old;
-                        ui.allocate_space(vec2(1.0, (h - ui.spacing().item_spacing.y).max(0.0))); // allocate_space adds item spacing itself
+                        jumped |= skip_row(ui, p, old, named, &view, &mut fa.ask);
                         prev = Some(p);
                         continue;
                     }
