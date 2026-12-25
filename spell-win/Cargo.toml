@@ -2,7 +2,7 @@
 name = "spell-win"
 version = "0.5.0"
 edition = "2024"
-description = "The Windows spell checker (ISpellChecker) for matterless; with url-handler and taskbar-badge, a crate with unsafe code"
+description = "The Windows spell checker (ISpellChecker) for matterless; with url-handler, taskbar-badge and latex-helper, a crate with unsafe code"
 license = "GPL-3.0-or-later"
 publish = false
 

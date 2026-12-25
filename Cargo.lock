@@ -3021,6 +3021,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "latex-helper"
+version = "0.5.0"
+dependencies = [
+ "libc",
+ "ratex-font",
+ "ratex-katex-fonts",
+ "ratex-layout",
+ "ratex-parser",
+ "ratex-types",
+ "rustix 1.1.6",
+ "skrifa 0.49.0",
+ "vello_cpu",
+ "windows",
+]
+
+[[package]]
 name = "libc"
 version = "0.2.191"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3158,11 +3174,6 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "png",
  "pulldown-cmark",
- "ratex-font",
- "ratex-katex-fonts",
- "ratex-layout",
- "ratex-parser",
- "ratex-types",
  "raw-window-handle",
  "rfd",
  "rustls",
@@ -3170,7 +3181,6 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
- "skrifa 0.49.0",
  "spell-win",
  "spellbook",
  "taskbar-badge",
@@ -3180,7 +3190,6 @@ dependencies = [
  "ureq",
  "url",
  "url-handler",
- "vello_cpu",
  "wry",
  "zbus 5.19.0",
 ]

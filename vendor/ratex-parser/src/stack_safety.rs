@@ -91,7 +91,7 @@ pub(crate) fn validate_parse_nodes(
     if depth > limit {
         return Err(crate::error::ParseError::recursion_limit_exceeded());
     }
-    if work > MAX_LAYOUT_WORK {
+    if work > crate::limit(MAX_LAYOUT_WORK) {
         return Err(crate::error::ParseError::msg(
             "Layout resource limit exceeded",
         ));

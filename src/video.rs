@@ -30,20 +30,16 @@ pub struct Poster {
     pub duration_ms: i64,
 }
 
-/// A helper program next to the app binary. Helpers read hostile files, and only macOS has a sandbox for them (`sandbox-exec`): elsewhere
-/// there is none (None), so video, sound and PDF pages are off. They never run unsandboxed. Windows and Linux: mtl-ff4v.1, mtl-zina.
+/// The helper for video and sound, or for PDF pages, next to the app. Both read hostile files with code that is partly unsafe, and only macOS
+/// has a sandbox for them (`sandbox-exec`): elsewhere this is None, so those two never run unsandboxed. (The LaTeX helper needs no
+/// `sandbox-exec`: `helper::beside_app`, docs/decisions.md.) Windows and Linux: mtl-ff4v.1, mtl-zina.
 pub(crate) fn beside(name: &str) -> Option<PathBuf> {
     if !cfg!(target_os = "macos") {
         return None;
     }
-    let exe = std::env::current_exe().ok()?;
-    let mut dir = exe.parent()?;
-    if dir.file_name().is_some_and(|n| n == "deps") {
-        dir = dir.parent()?; // `cargo test` runs from target/debug/deps
-    }
-    let p = dir.join(name).canonicalize().ok()?;
+    let p = crate::helper::beside_app(name)?.canonicalize().ok()?;
     // the path goes into the sandbox profile text: refuse anything that could end the quoted string
-    (p.is_file() && !p.to_string_lossy().contains(['"', '\\', '\n'])).then_some(p)
+    (!p.to_string_lossy().contains(['"', '\\', '\n'])).then_some(p)
 }
 
 pub fn helper_path() -> Option<PathBuf> {
@@ -503,6 +499,14 @@ mod tests {
         p.extend(0i64.to_le_bytes());
         p.extend(vec![7u8; w as usize * h as usize * 4 + extra]);
         p
+    }
+
+    /// The LaTeX helper stands in for the two: it is built next to the app on every system.
+    #[test]
+    fn helpers_that_need_the_sandbox_are_found_on_macos_only() {
+        assert!(crate::helper::beside_app("matterless-latex").is_some(), "it is there");
+        assert_eq!(beside("matterless-latex").is_some(), cfg!(target_os = "macos"));
+        assert!(cfg!(target_os = "macos") || helper_path().is_none());
     }
 
     #[test]
