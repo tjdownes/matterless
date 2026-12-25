@@ -29,7 +29,7 @@ No Electron, no embedded web app: it talks to your server's REST API and WebSock
 
 ## Why matterless
 
-- **Native and small.** One Rust program drawn with [egui](https://github.com/emilk/egui): a stripped release binary of about 25 MB, a macOS `.app` of about 26 MB including the video helper (measured, see [Numbers](#the-numbers)).
+- **Native and small.** One Rust program drawn with [egui](https://github.com/emilk/egui): a stripped release binary of about 31 MB, a macOS `.app` of about 79 MB including the helper programs and the FFmpeg libraries (measured, see [Numbers](#the-numbers)).
 - **Fast by design.** The UI thread never waits for the network: ordered requests go through one worker thread, slow ones through a bounded pool, the WebSocket has its own thread. An idle window with nothing uploading requests no repaint (a focused text box wakes it twice a second for the cursor). Frame cost is measured in a headless benchmark (budgets in [docs/audits](docs/audits/README.md)).
 - **Careful with your data.** Sign-in token in the OS keychain, passwords never stored, certificates checked against the system trust store with no "ignore errors" switch, no telemetry, hostile text and files handled defensively (see [Security and privacy](#security-and-privacy)).
 - **Free software.** GPL-3.0-or-later, with the dependency licences reviewed (open questions, such as the bundled fonts, are listed in [docs/licence-audit.md](docs/licence-audit.md)).
@@ -146,19 +146,19 @@ Features newer than the last release are listed under Unreleased in the changelo
 
 ## The numbers
 
-Measured by [`tools/stats.sh`](tools/stats.sh) on 2026-12-20 at commit `0a6b9da` (spec 072 came later, so the spec count below is 71) (`next`, before this README change). Run it to refresh them.
+Measured by [`tools/stats.sh`](tools/stats.sh) on 2026-12-25 at commit `35bd833`. Run it to refresh them.
 
 | What | Value |
 |---|---|
-| Lines of Rust (app, video helper, URL handler) | 41,436 in 87 files |
-| Unit tests (`cargo test --workspace`) | 646 |
-| Commits | 369 |
-| Feature specs (`specs/`) | 71 |
-| Crates in `Cargo.lock` (the project's own included; some only build on other systems) | 641 |
-| Release binary (`target/release/matterless`, stripped) | 25 MB |
-| macOS bundle (`tools/bundle-macos.sh`) | 26 MB |
+| Lines of Rust (app, helper programs, system crates) | 82,186 in 158 files |
+| Unit tests (`cargo test --workspace`) | 1,359 |
+| Commits | 921 |
+| Feature specs (`specs/`) | 77 |
+| Crates in `Cargo.lock` (the project's own included; some only build on other systems) | 693 |
+| Release binary (`target/release/matterless`, stripped) | 31 MB |
+| macOS bundle (`tools/bundle-macos.sh`) | 79 MB |
 | Screenshots (`docs/screenshots/`) | 34 |
-| Known vulnerabilities (`cargo audit`, per the security audit in `docs/audits`) | 0 (5 "unmaintained" notices, none fixable; see [docs/audits](docs/audits/)) |
+| Known vulnerabilities (`cargo audit`, per the security audit in `docs/audits`) | 0 (6 "unmaintained" notices; see [docs/audits](docs/audits/)) |
 
 ## Security and privacy
 

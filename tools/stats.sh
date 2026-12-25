@@ -20,7 +20,7 @@ if [ "${1:-}" = "--no-build" ]; then tests="n/a"; size="n/a"; else
 fi
 echo "| What | Value |"
 echo "|---|---|"
-echo "| Lines of Rust (app, video helper, URL handler) | $loc in $files files |"
+echo "| Lines of Rust (app, helper programs, system crates) | $loc in $files files |"
 echo "| Unit tests (\`cargo test --workspace\`) | $tests |"
 echo "| Commits | $commits |"
 echo "| Feature specs (\`specs/\`) | $specs |"
