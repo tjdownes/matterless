@@ -21,6 +21,10 @@ fn plain(seg: &str) -> bool {
     !seg.is_empty() && seg.len() <= 64 && seg.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
+fn plain_user(name: &str) -> bool {
+    plain(&name.replace('.', "-"))
+}
+
 /// The link to copy for a message: `{server}/{team name}/pl/{post id}`. `None` when the team name or id is not usable.
 pub fn link(server: &str, team: &str, post: &str) -> Option<String> {
     (plain(team) && plain(post) && Url::parse(server).is_ok_and(|u| matches!(u.scheme(), "http" | "https"))).then(|| format!("{}/{team}/pl/{post}", server.trim_end_matches('/')))
@@ -33,7 +37,7 @@ pub fn channel_link(server: &str, team: &str, name: &str) -> Option<String> {
 
 /// The link that opens a direct message with someone: `{server}/{team name}/messages/@{username}`.
 pub fn dm_link(server: &str, team: &str, username: &str) -> Option<String> {
-    (plain(team) && plain(&username.replace('.', "-")) && Url::parse(server).is_ok_and(|u| matches!(u.scheme(), "http" | "https"))).then(|| format!("{}/{team}/messages/@{username}", server.trim_end_matches('/')))
+    (plain(team) && plain_user(username) && Url::parse(server).is_ok_and(|u| matches!(u.scheme(), "http" | "https"))).then(|| format!("{}/{team}/messages/@{username}", server.trim_end_matches('/')))
 }
 
 /// The server address and the team's URL name, when a link to a message can be made (for the message menu).
@@ -49,9 +53,12 @@ const MM_SCHEME: &str = "mattermost://";
 pub enum Link {
     Post(String),
     Channel { team: String, name: String },
+    /// Direct messages with this username (`…/messages/@name`). Conversations belong to no team, so the link's is not kept.
+    Person(String),
 }
 
-/// Recognise `{server}/{team}/pl/{post id}` and `{server}/{team}/channels/{name}`. Scheme, host and port must equal the server's exactly
+/// Recognise `{server}/{team}/pl/{post id}`, `{server}/{team}/channels/{name}`, `{server}/{team}/messages/@{username}` and
+/// `{server}/{team}/messages/{name}` of a group or direct message (40 letters and digits, or two user ids). Scheme, host and port must equal the server's exactly
 /// (the parser lowercases the host and drops a default port; a login in the address, a query or a fragment is refused), the path must start
 /// with the server's own path (a server under `/chat`) and then have exactly those segments (one trailing slash is fine). Anything else is
 /// `None` and the link is handled as any other link.
@@ -88,6 +95,10 @@ pub fn parse(server: &str, url: &str) -> Option<Link> {
     match segs.strip_prefix(base.as_slice())? {
         [team, "pl", id] if plain(team) && plain(id) => Some(Link::Post((*id).to_string())),
         [team, "channels", name] if plain(team) && plain(name) => Some(Link::Channel { team: (*team).to_string(), name: (*name).to_string() }),
+        [team, "messages", who] if plain(team) => match who.strip_prefix('@') {
+            Some(user) => plain_user(user).then(|| Link::Person(user.to_ascii_lowercase())),
+            None => (plain(who) && matches!(who.len(), 40 | 54)).then(|| Link::Channel { team: (*team).to_string(), name: (*who).to_string() }),
+        },
         _ => None,
     }
 }
@@ -217,6 +228,7 @@ impl Seeker {
 pub struct Place {
     /// Empty for a direct or group message.
     pub team: String,
+    /// For `Link::Person`: the user's id.
     pub channel: String,
     pub name: String,
     pub open: bool,
@@ -315,23 +327,50 @@ impl App {
     fn follow(&mut self, l: Link, switched: bool) {
         match l {
             Link::Post(id) => self.jump_post(id, switched),
+            Link::Person(name) => {
+                self.jump = None;
+                self.clear_progress();
+                match self.names.iter().find(|(_, n)| n.eq_ignore_ascii_case(&name)).map(|(id, _)| id.clone()) {
+                    Some(id) => self.open_person(id),
+                    None => self.find(Link::Person(name), "the server knows nobody by that name, or you may not see them".into(), switched),
+                }
+            }
             Link::Channel { team, name } => {
                 self.jump = None; // a newer link replaces whatever was on its way
                 self.clear_progress();
-                if self.teams.get(self.team).is_none_or(|t| t.name != team) {
+                // a direct or group message is in every team's list
+                if let Some(c) = self.channels.iter().find(|c| c.name == name && matches!(c.kind.as_str(), "D" | "G")).map(|c| c.id.clone()) {
+                    self.show_channel(c);
+                } else if self.teams.get(self.team).is_none_or(|t| t.name != team) {
                     match self.teams.iter().position(|t| t.name == team) {
                         Some(i) if !switched => self.switch_for(i, Link::Channel { team, name }),
                         Some(_) => self.fail_link(&Link::Channel { team, name }, SWITCHED),
                         None => self.status = NOT_MEMBER.into(),
                     }
                 } else if let Some(c) = self.channels.iter().find(|c| c.name == name).map(|c| c.id.clone()) {
-                    if self.current.as_deref() != Some(&c) {
-                        self.open_channel(c);
-                    }
+                    self.show_channel(c);
                 } else {
                     self.find(Link::Channel { team, name }, "that channel cannot be found".into(), switched);
                 }
             }
+        }
+    }
+
+    /// Open a channel a link points to. A direct or group message closed in the sidebar is listed there again.
+    fn show_channel(&mut self, id: String) {
+        if self.current.as_deref() != Some(&id) {
+            self.open_channel(id.clone());
+        }
+        self.reopen_conversation(&id);
+    }
+
+    /// Open my direct messages with someone. If there are none yet, open the person's card, which offers to start them: a link must not
+    /// make a conversation on the server by itself.
+    fn open_person(&mut self, id: String) {
+        let me = self.my_id();
+        match self.channels.iter().find(|c| c.kind == "D" && dm_other(&c.name, me) == Some(id.as_str())).map(|c| c.id.clone()) {
+            Some(c) => self.show_channel(c),
+            None => self.open_profile(id),
         }
     }
 
@@ -371,7 +410,9 @@ impl App {
         let Ok(p) = result else { return self.fail_link(&link, &why) };
         self.jump = None;
         self.status.clear();
-        if !p.in_team {
+        if matches!(link, Link::Person(_)) {
+            self.open_person(p.channel);
+        } else if !p.in_team {
             self.status = NOT_MEMBER.into();
         } else if !p.team.is_empty() && self.team_id() != Some(p.team.as_str()) {
             match self.teams.iter().position(|t| t.id == p.team) {
@@ -548,8 +589,10 @@ impl App {
     /// `fail` for either kind of link.
     fn fail_link(&mut self, link: &Link, why: &str) {
         self.fail(why);
-        if matches!(link, Link::Channel { .. }) {
-            self.status = format!("Could not open the channel: {}. Public channels are listed in Browse channels (Ctrl/Cmd+Shift+L).", clean_to(why, 200));
+        match link {
+            Link::Post(_) => {}
+            Link::Person(_) => self.status = format!("Could not open the direct messages: {}", clean_to(why, 200)),
+            Link::Channel { .. } => self.status = format!("Could not open the channel: {}. Public channels are listed in Browse channels (Ctrl/Cmd+Shift+L).", clean_to(why, 200)),
         }
     }
 
@@ -568,9 +611,7 @@ impl App {
         if !self.channels.iter().any(|c| c.id == p.channel_id) {
             return self.find(Link::Post(id), NOT_LISTED.into(), switched);
         }
-        if self.current.as_deref() != Some(&p.channel_id) {
-            self.open_channel(p.channel_id.clone());
-        }
+        self.show_channel(p.channel_id.clone());
         // collapsed reply threads: a reply is never in the channel's pages, so open its thread
         if self.caps.crt && !p.root_id.is_empty() {
             let notice = p.is_system(); // the thread panel lists none
@@ -639,6 +680,12 @@ mod tests {
     #[test]
     fn a_dm_link_names_the_person_and_refuses_odd_names() {
         assert_eq!(dm_link(S, "team-a", "ann.lee").as_deref(), Some("https://chat.example.com/team-a/messages/@ann.lee"));
+        assert_eq!(pl(&dm_link(S, "team-a", "Ann.Lee").unwrap()), Some(Link::Person("ann.lee".into())));
+        let group = "0123456789abcdef0123456789abcdef01234567";
+        assert_eq!(pl(&format!("{S}/t/messages/{group}")), Some(Link::Channel { team: "t".into(), name: group.into() }));
+        for bad in ["@", "@a%2fb", "@a b", "@@a", "town-square", "@bob/x", ""] {
+            assert_eq!(pl(&format!("{S}/t/messages/{bad}")), None, "{bad}");
+        }
         assert_eq!(dm_link(S, "team-a", "a/../b"), None);
         assert_eq!(dm_link("ftp://x", "team-a", "ann"), None);
     }
@@ -708,7 +755,7 @@ mod tests {
             format!("{S}/team/channels/"),
             format!("{S}/team/channels/a%2fb"),
             format!("{S}/team/channels/a/b"),
-            format!("{S}/team/messages/@bob"),
+            "https://evil.example/team/messages/@bob".to_string(),
             "javascript:alert(1)".to_string(),
             "file:///etc/passwd".to_string(),
             "not a url".to_string(),
@@ -877,6 +924,25 @@ mod tests {
         // an answer nobody waits for changes nothing
         app.on_located(link, Ok(place(&app, true)));
         assert!(app.jump.is_none());
+    }
+
+    #[test]
+    fn a_link_to_a_person_opens_our_messages_or_their_card() {
+        let mut app = app();
+        let dm = app.channels.iter().find(|c| c.kind == "D").unwrap().clone();
+        let id = dm_other(&dm.name, app.my_id()).unwrap().to_string();
+        let name = app.names[&id].clone();
+        app.open_link(Link::Person(name.clone()));
+        assert!(app.current.as_deref() == Some(&dm.id) && app.jump.is_none() && !app.any_modal());
+
+        // not known by name: the server is asked, and there is no conversation yet
+        app.open_link(Link::Person("new.person".into()));
+        assert!(matches!(app.jump, Some(Jump::Finding { .. })));
+        app.on_located(Link::Person("new.person".into()), Ok(Place { team: String::new(), channel: "u-new".into(), ..place(&app, false) }));
+        assert!(app.jump.is_none() && app.any_modal() && app.current.as_deref() == Some(&dm.id));
+        app.open_link(Link::Person("nobody".into()));
+        app.on_located(Link::Person("nobody".into()), Err("404".into()));
+        assert!(app.status.contains("direct messages") && app.status.contains("nobody by that name"), "{}", app.status);
     }
 
     #[test]

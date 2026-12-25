@@ -1110,12 +1110,19 @@ impl Client {
         Ok(serde_json::from_value(self.call("GET", &format!("/posts/{}", safe_id(id)?), None)?)?)
     }
 
-    /// Where a link points: a message's channel and team (`/posts/{id}/info`, which also answers for channels I have not joined), or
-    /// a channel of `team` by its name.
+    /// Where a link points: a message's channel and team (`/posts/{id}/info`, which also answers for channels I have not joined),
+    /// a channel of `team` by its name, or a person by username.
     pub fn locate(&self, team: &str, link: &crate::permalink::Link) -> R<crate::permalink::Place> {
         use crate::permalink::{Link, Place};
         match link {
             Link::Post(id) => Place::from_info(&self.call("GET", &format!("/posts/{}/info", safe_id(id)?), None)?).ok_or_else(|| "unexpected answer".into()),
+            Link::Person(name) => {
+                if name.is_empty() || !name.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_')) || name.starts_with('.') {
+                    return Err("not a username".into());
+                }
+                let u = self.call("GET", &format!("/users/username/{name}"), None)?;
+                Ok(Place { team: String::new(), channel: safe_id(u["id"].as_str().unwrap_or(""))?.into(), name: String::new(), open: false, in_team: true, in_channel: false })
+            }
             Link::Channel { name, .. } => {
                 let team = safe_id(team)?;
                 let c: Channel = serde_json::from_value(self.call("GET", &format!("/teams/{team}/channels/name/{}", safe_id(name)?), None)?)?;
