@@ -577,7 +577,9 @@ pub(crate) fn draw_post(ui: &mut egui::Ui, p: &Post, grouped: bool, v: &PostView
                     let focused = ui.memory(|m| m.has_focus(eid)) && !v.modal_open;
                     let enter = focused && ui.input_mut(|i| settings::send_pressed(i, settings::send_mode(), text));
                     let esc = focused && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
-                    let r = ui.add(egui::TextEdit::multiline(text).id(eid).desired_width((ui.available_width() - 8.0).max(80.0)).desired_rows(2));
+                    let out = egui::TextEdit::multiline(text).id(eid).desired_width((ui.available_width() - 8.0).max(80.0)).desired_rows(2).show(ui);
+                    crate::spell::mark(ui, &out, text);
+                    let r = out.response.response;
                     crate::a11y::name(&r, "Edit message");
                     if std::mem::take(needs_focus) {
                         r.request_focus(); // only when the editor has just opened

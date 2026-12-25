@@ -14,9 +14,14 @@ use zbus::zvariant::Value;
 /// retry. shortcut: a bus that appears later is not noticed until the app restarts.
 static BUS: OnceLock<Option<Connection>> = OnceLock::new();
 
+/// The session bus (also asked by `tray` whether something shows tray icons).
+pub fn bus() -> Option<&'static Connection> {
+    BUS.get_or_init(|| Connection::session().ok()).as_ref()
+}
+
 /// Send the count to the launcher; `(0, false)` clears it. Quick (one socket write after the first call), made only when the label changes.
 pub fn set_count((count, visible): (i64, bool)) {
-    let Some(bus) = BUS.get_or_init(|| Connection::session().ok()) else { return };
+    let Some(bus) = bus() else { return };
     let props = HashMap::from([("count", Value::from(count)), ("count-visible", Value::from(visible))]);
     let _ = bus.emit_signal(None::<&str>, "/com/canonical/unity/launcherentry/1", "com.canonical.Unity.LauncherEntry", "Update", &("application://matterless.desktop", props));
 }

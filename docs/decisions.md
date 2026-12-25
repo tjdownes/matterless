@@ -1,5 +1,26 @@
+# Decisions
+
+- Tray icon: the `tray-icon` crate on all three systems, not our own Win32/AppKit/D-Bus code. Why: no new `unsafe`, no GTK on Linux. Undo: drop the dependency and `src/tray.rs`.
+- "Closing the window hides it" is its own switch, not implied by the icon. Why: someone may want only the unread icon. Undo: remove `close_to_tray` and use `tray`.
+- The Dock icon stays while the window is hidden on macOS. Why: it keeps the badge and a way back. Undo: set the activation policy to accessory when hiding.
+- Close to tray is disabled on Wayland. Why: a hidden window cannot be shown again there. Undo: change `tray::can_hide_windows`.
+- A full-screen window only leaves full screen on the first close. Why: hiding it leaves an empty Space on macOS. Undo: remove that branch in `close_guard`.
+- Start at login uses a LaunchAgent (not `SMAppService`), `reg.exe` (not a registry crate) and an autostart file. Why: no `unsafe`, no dependency, works unsigned. Undo: replace `src/autostart.rs`.
+- Start at login opens the window normally, with no "start hidden" option. Why: not asked. Undo: add a flag to the startup entry and hide on the first frame.
+- Both new switches and the login switch are per computer (config file), not server preferences.
+- **Multi-server: one signed-in server at a time** (mtl-v69). Why: live connections to all would need every cache keyed by server; a new `App` per switch isolates them by construction. Undo/extend: the follow-up bead adds background connections.
+- **The others are polled once a minute for unread** instead of no indication. Why: small, and asked for. Undo: drop `State::watch` in `src/servers.rs`.
+- **Settings are shared by all servers**; drafts, searches and last channel are per server. Why: settings are mostly about this device. Server account preferences apply on each sign-in, so one a server never set keeps the last value. Undo: move `settings` into `store::Profile`.
+- **One account per server address.** Why: the keychain entry is keyed by address already; changing it would sign existing users out.
+- **Only a server you are not on can be removed**, and a switch is refused (not confirmed) when something typed would be lost. Why: smallest safe behaviour. Undo: `remove_server` and `switch_blocker`.
+- **With more than one server, signing in to a new address keeps the old entry** (with one, it replaces it as before). Why: never drop a listed server silently.
 # Decisions made without asking
 
+- **Spell check uses the computer's checker, one backend per system (mtl-3e54).** What: macOS `NSSpellChecker` (safe calls), Windows `ISpellChecker` in a new crate `spell-win` (the unsafe code stays out of the app crate), Linux the installed Hunspell dictionaries through `spellbook` (MPL-2.0). Why: no dictionary to ship or keep up to date, the user's languages and learned words, nothing leaves the machine; the dictionary inside the `spellbook` package is licensed GPL version 2 only as far as its files say, so it is not used. Undo: revert the commit (`src/spell.rs`, `spell-win/`).
+- **On by default, kept on this computer.** What: setting `no_spell_check`, not the account. Why: the official desktop app checks spelling by default and it is a per-computer choice. Undo: invert the default in `src/settings.rs`.
+- **Add to dictionary writes to the system's dictionary on macOS and Windows.** Why: that is what other apps do, and words you already added count here. On Linux it is our own `dictionary.txt`. Undo: keep our own list in `Checker::learn`.
+- **The `.deb` recommends `hunspell-en-us`.** Why: without a dictionary there is nothing to check with. Undo: `packaging/linux/build-deb.sh`.
+- **One language on macOS.** What: the checker's automatic language identification is switched off (for this app only). Why: words are checked one at a time, and per-word guessing accepted "plese", "minuts" and "teh" (seen on this Mac). Undo: drop the `setAutomaticallyIdentifiesLanguages(false)` call; mixed-language support would need the text-range call, which is unsafe.
 - **Dialog default focus (mtl-3ax)**: only a primary (non-destructive) footer button is focused on opening; destructive and secondary-only footers focus nothing. Why: Enter as the default action without ever deleting by a repeated Enter. Undo: `Parts::footer` in `src/dialog.rs`.
 - **No default for some questions (mtl-3ax)**: `.no_default()` on the @all question, saving over someone else's message, the large-invitation question and server-sent interactive dialogs, joining a channel from a link, Send now, member role changes and mark-all-read. Why: they open from an Enter, can arrive while one types, or are costly to take back after a double Enter. Undo: remove the call.
 - **Held keys (mtl-3ax)**: a dialog footer ignores repeated Enter and Space. Undo: the `retain` in `Parts::footer`.
@@ -27,3 +48,7 @@
 - File storage is tested with `/file/s3_test`, not `/file/test`: the old path also exists on older servers. Undo: one line in `env_actions::run`.
 - The public link salt is made here (32 characters from the system's random numbers) and written with a settings patch, since the server has no endpoint for it. The server never shows it back, so success means the patch was accepted. Undo: remove `Action::NewSalt`.
 - Only email invite invalidation and salt regeneration ask for a typed word (they cannot be undone); reload, purge and recycle ask with a warning. Undo: `.typed(...)` in `env_actions::ask`.
+- **Deleted while offline (mtl-ndq):** the posts held when a reconnect asks for the page again are remembered; one of them newer than the answer is dropped. Deletions further back than one page are left (bead filed): a `?since=` catch-up is a larger change. Undo: pass an empty set to `reconcile`.
+- **New direct message not listed (mtl-06t):** asked for twice more, only for direct and group messages (they are in every team's list; another team's channel never will be). Undo: set `UNKNOWN_RETRIES` to 0.
+- **Failed pictures (mtl-g4e):** retried 3 times (30 s, 2 min, 10 min); not link pictures (a hostile link gets one try) and not video posters (up to 30 MB a try). Undo: empty `PICTURE_RETRY`.
+- **DNS lookup (mtl-ciz):** 10 s limit, at most 4 abandoned lookup threads; only the WebSocket (REST calls have ureq's own timeouts). Undo: call `to_socket_addrs` directly in `wsproxy::tcp`.

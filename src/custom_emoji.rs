@@ -283,6 +283,13 @@ impl State {
         }
     }
 
+    /// Forget a picture that failed, so the next draw asks again.
+    pub fn forget_missing(&mut self, id: &str) {
+        if matches!(self.pics.get(id), Some(Pic::Missing)) {
+            self.pics.remove(id);
+        }
+    }
+
     /// A fetched animated emoji. Only a few animations are kept (they are heavier than a picture): the least recently drawn go first.
     pub fn on_animation(&mut self, id: String, frames: Vec<egui::TextureHandle>, delays: Vec<u32>) {
         if !self.pics.contains_key(&id) || frames.is_empty() {

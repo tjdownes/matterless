@@ -5,6 +5,9 @@
 
 use super::*;
 
+/// How many more times the channel list is read for a new direct message that it does not have yet.
+pub(crate) const UNKNOWN_RETRIES: u8 = 2;
+
 impl App {
     pub(crate) fn on_post_sent(&mut self, p: Post, send_id: u64) {
         self.send.unsent.retain(|u| u.send_id != send_id);
@@ -126,6 +129,13 @@ impl App {
                 self.lookup(o);
             }
         }
+        // a new conversation this answer does not list yet: ask again (throttled in `frame_start`), a few times
+        for (id, left) in &mut self.unknown_channels {
+            if *left > 0 && !c.iter().any(|n| &n.id == id) {
+                *left -= 1;
+                self.refresh_channels = true;
+            }
+        }
         // A group message being made into a channel (`converting`: false while the request runs, true once done) may be missing from a
         // list without being gone: its unsent text stays. A list that shows it as a channel ends that.
         self.converting.retain(|id, _| !c.iter().any(|n| &n.id == id && n.kind == "P"));
@@ -186,7 +196,7 @@ impl App {
         let mut p = p;
         p.retain(|x| !self.deleted.contains(&x.id));
         // keep live posts that arrived while the list was loading, drop ones deleted while we were disconnected
-        let held = reconcile(std::mem::take(&mut self.posts), &p);
+        let held = reconcile(std::mem::take(&mut self.posts), &p, &self.resync_held);
         self.posts = merge_posts(p, held, self.post_cap, self.me.as_ref().map_or("", |m| m.id.as_str()));
         self.more_history |= self.posts.len() >= self.post_cap; // the merge may have trimmed the oldest
         self.unread_posts_in();
@@ -223,7 +233,9 @@ impl App {
             (th.cut, th.newest_missing) = (fetch.cut, fetch.newest_missing);
             let mut p = fetch.posts;
             p.retain(|x| !self.deleted.contains(&x.id));
-            let held = reconcile(std::mem::take(&mut th.posts), &p);
+            // a thread cut before its newest replies says nothing about the ones held past it
+            let asked = if fetch.newest_missing { &Default::default() } else { &self.resync_held };
+            let held = reconcile(std::mem::take(&mut th.posts), &p, asked);
             th.posts = merge_posts(p, held, usize::MAX, self.me.as_ref().map_or("", |m| m.id.as_str()));
             self.thread_loaded(&root);
         }
@@ -261,5 +273,26 @@ impl App {
             self.chan_rev = self.chan_rev.wrapping_add(1);
         }
         self.open_channel(c.id);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_unlisted_direct_message_is_asked_for_a_few_times_and_another_teams_channel_once() {
+        let mut app = App::new(egui::Context::default(), Default::default(), Some(demo::Run::for_scene("main")));
+        let post = |channel: &str| -> Post { serde_json::from_value(serde_json::json!({"id": format!("p-{channel}"), "user_id": "someone", "channel_id": channel, "message": "hi"})).unwrap() };
+        app.on_posted(post("new-dm"), Some("D".into()));
+        app.on_posted(post("other-team"), Some("O".into()));
+        let mut asks = 0;
+        while std::mem::take(&mut app.refresh_channels) {
+            asks += 1;
+            app.on_channels(app.channels.to_vec());
+        }
+        assert_eq!(asks, 1 + UNKNOWN_RETRIES);
+        app.on_posted(post("new-dm"), Some("D".into()));
+        assert!(!app.refresh_channels, "not asked for again on every post");
     }
 }

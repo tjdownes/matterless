@@ -7,8 +7,10 @@
 
 use base64::{Engine, prelude::BASE64_STANDARD};
 use std::io::{self, Read, Write};
-use std::net::{TcpStream, ToSocketAddrs};
+use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 use ureq::{Proxy, ProxyProtocol};
 
@@ -29,11 +31,37 @@ pub fn for_url<'a>(url: &str, proxy: Option<&'a Proxy>) -> Option<&'a Proxy> {
     proxy.filter(|p| uri.scheme_str() == Some("wss") && matches!(p.protocol(), ProxyProtocol::Http | ProxyProtocol::Https) && !p.is_no_proxy(&uri))
 }
 
+/// How long the address lookup may take, and how many lookups that were given up on may still be running.
+const LOOKUP: Duration = Duration::from_secs(10);
+const LOOKUPS_MAX: usize = 4;
+
+/// std has no timeout for a DNS lookup, so it runs on a thread of its own, which is left behind when it takes longer than `wait`.
+fn within<T: Send + 'static>(wait: Duration, lookup: impl FnOnce() -> io::Result<T> + Send + 'static) -> io::Result<T> {
+    static RUNNING: AtomicUsize = AtomicUsize::new(0);
+    let slow = || io::Error::new(io::ErrorKind::TimedOut, "looking up the address took too long");
+    if RUNNING.fetch_add(1, Ordering::Relaxed) >= LOOKUPS_MAX {
+        RUNNING.fetch_sub(1, Ordering::Relaxed);
+        return Err(slow());
+    }
+    let (tx, rx) = mpsc::channel();
+    let started = std::thread::Builder::new().spawn(move || {
+        let found = lookup();
+        RUNNING.fetch_sub(1, Ordering::Relaxed); // before the answer is read, so the next lookup sees the free slot
+        let _ = tx.send(found);
+    });
+    if let Err(e) = started {
+        RUNNING.fetch_sub(1, Ordering::Relaxed);
+        return Err(e);
+    }
+    rx.recv_timeout(wait).map_err(|_| slow())?
+}
+
 /// TCP connect to each resolved address in turn, then 30 s read and write timeouts.
-/// shortcut: DNS lookup itself is not bounded (std has no timeout for it); a stuck lookup only delays this background thread.
 fn tcp(host: &str, port: u16) -> io::Result<TcpStream> {
     let mut last = io::Error::other("could not resolve the address");
-    for addr in (host.trim_matches(['[', ']']), port).to_socket_addrs()? {
+    let name = host.trim_matches(['[', ']']).to_string();
+    let found: Vec<SocketAddr> = within(LOOKUP, move || Ok((name.as_str(), port).to_socket_addrs()?.collect()))?;
+    for addr in found {
         match TcpStream::connect_timeout(&addr, Duration::from_secs(10)) {
             Ok(s) => {
                 s.set_read_timeout(Some(TIMEOUT))?;
@@ -99,6 +127,15 @@ fn connect(s: &mut impl Duplex, target: &str, p: &Proxy) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_stuck_lookup_is_given_up_on() {
+        let (tx, rx) = mpsc::channel::<()>();
+        let stuck = within(Duration::from_millis(20), move || rx.recv().map_err(io::Error::other));
+        assert_eq!(stuck.unwrap_err().kind(), io::ErrorKind::TimedOut);
+        assert_eq!(within(Duration::from_secs(5), || Ok(7)).unwrap(), 7);
+        drop(tx); // lets the left thread end
+    }
     use std::net::TcpListener;
     use std::thread;
 

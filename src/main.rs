@@ -21,11 +21,14 @@ mod custom_status;
 mod complete;
 mod embeds;
 mod social;
+mod spell;
 mod signin_window;
 mod sso;
 mod custom_emoji;
 mod demo;
+mod autostart;
 mod desktop;
+mod tray;
 #[cfg(target_os = "linux")]
 mod launcher;
 mod dm;
@@ -53,6 +56,7 @@ mod outbox;
 mod settings;
 mod sidebar;
 mod serverprefs;
+mod servers;
 mod notifprefs;
 mod player;
 mod priority;
@@ -206,7 +210,7 @@ fn ev_kind(e: &Evt) -> boot::Ev {
     match e {
         Evt::Attempt(n) => boot::Ev::Attempt(*n),
         Evt::Stored(_) => boot::Ev::Stored,
-        Evt::Update { .. } | Evt::UpdateStaged(..) | Evt::LogoutFailed(_) => boot::Ev::Always,
+        Evt::Update { .. } | Evt::UpdateStaged(..) | Evt::ServerUnread(..) | Evt::LogoutFailed(_) => boot::Ev::Always,
         Evt::Me(_) | Evt::Teams(_) | Evt::ResumeFailed { .. } | Evt::SsoOptions(_) | Evt::Err(_) => boot::Ev::Attempted,
         _ => boot::Ev::Other,
     }
@@ -475,6 +479,7 @@ struct App {
     /// The badge label last sent to the title and the app icon, and whether the window was focused then (see `desktop::badge_due`).
     badge: String,
     badge_focused: bool,
+    tray: tray::State,
     md: std::cell::RefCell<egui_commonmark::CommonMarkCache>,
     prepared: std::cell::RefCell<HashMap<String, post_view::Prepared>>,
     /// The names that messages are styled with, what they were built from, and a number that changes when they do (see `refresh_known`).
@@ -497,6 +502,8 @@ struct App {
     team_icons: HashMap<String, (i64, PicState)>,
     /// Attached pictures by file id; at most `MAX_PICTURES` kept (webhook pictures: `MAX_ICONS`), least recently drawn dropped first.
     files: HashMap<String, PicState>,
+    /// Pictures that failed for a passing reason: tries so far and when the next is due (`drain_media.rs`).
+    picture_retry: HashMap<Key, (usize, f64)>,
     file_last_drawn: HashMap<String, u64>,
     /// Frame each sidebar avatar was last drawn at (for dropping the least recent textures).
     avatar_drawn: std::cell::RefCell<HashMap<String, u64>>,
@@ -680,6 +687,8 @@ struct App {
     edit_stash: HashMap<String, String>,
     /// Ids deleted in this channel since it was opened: a refetch that started before the delete must not bring them back.
     deleted: std::collections::HashSet<String>,
+    /// Posts held when the last reconnect asked for them again (`reconcile`).
+    resync_held: std::collections::HashSet<String>,
     frame: u64,
     want_avatars: std::cell::RefCell<Vec<String>>,
     /// Heights of message rows from the last frame, so rows far off screen are skipped instead of laid out.
@@ -703,8 +712,9 @@ struct App {
     events: Out,
     /// The update check: the offer on screen, the schedule, the saved time and skipped version (`update.rs`, `update_ui.rs`).
     update: update::State,
-    /// Channel ids seen in live posts that are not in our list (other teams); we reload the list once per id, not on every post.
-    unknown_channels: HashSet<String>,
+    /// Channel ids seen in live posts that are not in our list, with how many more times to ask for one: we reload the list once per id,
+    /// not on every post, and again for a direct message the server has not listed yet (`on_channels`).
+    unknown_channels: HashMap<String, u8>,
     /// Unsent text per channel, so a failed send or a channel switch never moves text to another channel.
     drafts: drafts::DraftMap,
     /// Seconds since start, refreshed each frame (egui clock).
@@ -718,6 +728,8 @@ struct App {
     pending: Vec<String>,
     /// Normalized server URL of the signed-in session (keychain key).
     server: String,
+    /// The other servers (spec 077).
+    servers: servers::State,
 }
 
 /// The open autocomplete list: the word, the cursor (characters), what to insert for each choice with its label, and the highlighted one.
@@ -891,19 +903,27 @@ fn admit_lookup(asked: &mut HashSet<String>, pending: &mut Vec<String>, id: &str
 impl App {
     fn new(ctx: egui::Context, ext_inbox: extlink::Inbox, demo: Option<demo::Run>) -> Self {
         theme(&ctx);
+        let mut app = Self::with_config(ctx, ext_inbox, Config::load(), demo.is_none());
+        app.demo = demo;
+        if app.demo.is_some() {
+            app.demo_start(app.events.0.clone());
+        }
+        app
+    }
+
+    /// A fresh app for the server `cfg` names: at start-up, and on every switch of server (`servers`). `live`: not in demo mode.
+    fn with_config(ctx: egui::Context, ext_inbox: extlink::Inbox, cfg: Config, live: bool) -> Self {
         let (ctx_tx, rx) = std::sync::mpsc::sync_channel(worker::EVT_QUEUE);
         let (tx, cmd_rx) = channel();
         let (attach_tx, attach_rx) = channel();
-        let demo_tx = ctx_tx.clone();
         let out = Out(ctx_tx, ctx.clone(), None);
         let out2 = out.clone();
         let logo = about::logo_image().map(|i| ctx.load_texture("logo", i, egui::TextureOptions::LINEAR));
-        if demo.is_none() {
+        if live {
             attach::clean_stale(); // pasted pictures of an earlier run
             thread::spawn(move || worker(cmd_rx, out));
             thread::spawn(files::sweep_stale);
         } // demo: no worker, so every command is dropped (its receiver goes away here)
-        let cfg = Config::load();
         ctx.set_theme(cfg.settings.theme.preference()); // the first frame's background is the saved theme's, not a white flash
         if cfg.stay_signed_in && !cfg.server.is_empty() && store::storage() != store::Storage::Off {
             // the keychain can take a moment (or ask for a password): never on the thread that paints the first frame
@@ -944,7 +964,7 @@ impl App {
             pat: String::new(),
             token_login: cfg.token_login,
             ctx,
-            demo,
+            demo: None,
             thread: None,
             more_history: false,
             loading_older: None,
@@ -967,6 +987,7 @@ impl App {
             avatars: HashMap::new(),
             team_icons: HashMap::new(),
             files: HashMap::new(),
+            picture_retry: HashMap::new(),
             file_last_drawn: HashMap::new(),
             avatar_drawn: Default::default(),
             want_files: Default::default(),
@@ -1083,6 +1104,7 @@ impl App {
             edit_backup: HashMap::new(),
             edit_stash: HashMap::new(),
             deleted: Default::default(),
+            resync_held: Default::default(),
             frame: 0,
             want_avatars: Default::default(),
             row_heights: Default::default(),
@@ -1114,7 +1136,8 @@ impl App {
             window_focused: true,
             badge: String::new(), // the window opens as plain "matterless"
             badge_focused: false,
-            unknown_channels: HashSet::new(),
+            tray: Default::default(),
+            unknown_channels: HashMap::new(),
             drafts: Default::default(),
             now: 0.0,
             lookups_blocked_until: 0.0,
@@ -1122,9 +1145,10 @@ impl App {
             refreshed_at: -100.0,
             pending: vec![],
             server: String::new(),
+            servers: servers::State::new(cfg.name, cfg.others),
         };
-        if app.demo.is_some() {
-            app.demo_start(demo_tx);
+        if live && store::storage() != store::Storage::Off {
+            app.servers.watch(&app.events);
         }
         app
     }
@@ -1153,6 +1177,7 @@ impl App {
         self.logged_in = false;
         self.unread_only = false;
         self.dm = None;
+        self.servers.close(); // (the list and its unread marks are not the session's)
         self.boot.sign_out();
         self.ext_pending.clear(); // a link that waited for the old session is not for the next one
         self.me = None;
@@ -1189,6 +1214,7 @@ impl App {
         self.team_icons.clear();
         self.avatar_drawn.borrow_mut().clear();
         self.files.clear();
+        self.picture_retry.clear();
         self.video_len.clear();
         self.file_last_drawn.clear();
         self.want_files.borrow_mut().clear();
@@ -1288,6 +1314,10 @@ impl App {
                 self.status = e;
             }
         }
+        // the server can end a session while the window is in the tray: the login form must be seen
+        if self.tray.hidden {
+            self.show_window(&self.ctx.clone());
+        }
     }
 
     fn cmd(&self, c: Cmd) {
@@ -1296,7 +1326,7 @@ impl App {
 
     fn config(&self, server: &str) -> Config {
         let recents = searchq::persisted(self.keeps_drafts(), &self.recent_searches, &self.recent_owner);
-        Config { server: server.to_string(), username: self.user.clone(), stay_signed_in: self.stay, notifications: self.alerts, settings: self.settings, token_login: self.token_login, last_team: self.last_team.clone(), last_channels: self.last_channels.clone(), drafts: if self.keeps_drafts() { self.draft_store.clone() } else if self.stay { self.draft_store.without_text() } else { store::Drafts::default() }, recent_searches: recents.0, recent_owner: recents.1, last_check: self.update.last_check, skipped_version: self.update.skipped.clone() }
+        Config { server: server.to_string(), username: self.user.clone(), stay_signed_in: self.stay, notifications: self.alerts, settings: self.settings, token_login: self.token_login, last_team: self.last_team.clone(), last_channels: self.last_channels.clone(), drafts: if self.keeps_drafts() { self.draft_store.clone() } else if self.stay { self.draft_store.without_text() } else { store::Drafts::default() }, recent_searches: recents.0, recent_owner: recents.1, last_check: self.update.last_check, skipped_version: self.update.skipped.clone(), name: self.servers.name.clone(), others: self.servers.others.clone() }
     }
 
     /// The remembered searches belong to one server and user: for anyone else they are emptied (needs both to be known).
@@ -1504,7 +1534,7 @@ impl App {
 
     /// The one list of windows: all but the switcher, search and the pinned and saved lists, which some keys treat differently.
     fn windows_over_lists(&self) -> bool {
-        self.pickers > 0 || self.link_ask.is_some() || self.viewer.is_some() || self.confirm_post.is_some() || self.post_dlg.is_some() || self.history.open.is_some() || self.picker.is_some() || self.emoji_mgr.is_some() || self.chan_modal() || self.team_modal() || self.player.is_some() || self.bm.modal() || self.files_modal() || self.threads_modal() || self.profile_modal() || self.notif_modal() || self.settings_modal() || self.security_modal() || self.admin_modal()
+        self.pickers > 0 || self.link_ask.is_some() || self.viewer.is_some() || self.confirm_post.is_some() || self.post_dlg.is_some() || self.history.open.is_some() || self.picker.is_some() || self.emoji_mgr.is_some() || self.chan_modal() || self.team_modal() || self.player.is_some() || self.bm.modal() || self.files_modal() || self.threads_modal() || self.profile_modal() || self.notif_modal() || self.settings_modal() || self.security_modal() || self.admin_modal() || self.servers.modal()
     }
 
     /// Clicks on YouTube cards: play in place in the list, open the player window ("Larger", or a card outside the main list), stop.
@@ -2288,10 +2318,10 @@ impl App {
 
     /// Raise the window for a link from outside, at most every 5 s: a flood of links must not keep stealing focus.
     fn focus_for_link(&mut self, ctx: &egui::Context, now: std::time::Instant) {
-        if self.ext_focus.is_none_or(|t| now.duration_since(t) > std::time::Duration::from_secs(5)) {
+        // (a hidden window is always brought up: the link would otherwise be opened where nobody sees it)
+        if self.tray.hidden || self.ext_focus.is_none_or(|t| now.duration_since(t) > std::time::Duration::from_secs(5)) {
             self.ext_focus = Some(now);
-            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
-            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+            self.show_window(ctx);
         }
     }
 
@@ -2310,15 +2340,6 @@ impl App {
             }
             signin_window::Answer::Closed => (self.sso, self.status) = (None, "The sign-in window was closed. If you had finished signing in there, check that the server address is the one the server itself uses.".into()),
             signin_window::Answer::Failed => (self.sso, self.status) = (None, sso::UNAVAILABLE.into()),
-        }
-    }
-
-    /// The window was asked to close: stay if the Admin console has something typed to ask about.
-    fn close_guard(&mut self, ctx: &egui::Context) {
-        if ctx.input(|i| i.viewport().close_requested()) && !self.may_quit() {
-            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
-            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
         }
     }
 
@@ -2361,12 +2382,12 @@ impl App {
             match permalink::parse(&self.server, &url) {
                 // the Admin console is left for it. shortcut: if that would drop something typed it asks and the link must be clicked again
                 Some(l) => {
-                    let (covered, was) = (self.chat_hidden(), self.current.clone());
+                    let (covered, was) = (self.admin_open(), self.current.clone());
                     if self.leave_admin(false) {
                         self.open_link(l);
-                        // a link that stays in this channel (or fails) leaves it on screen
-                        if covered && self.current == was {
-                            self.read_shown();
+                        // a link that stays in this channel (or fails) leaves it on screen: see `read_after_show`
+                        if covered {
+                            self.tray.back = Some(was);
                         }
                     }
                 }
@@ -2463,6 +2484,7 @@ impl App {
             self.scrub_burn(&p);
         }
         // Our own delete and its live echo both arrive: the second one must change nothing (not lower the reply count again).
+        self.edit_stash.remove(&id);
         let first_time = self.deleted.insert(id.clone());
         self.cmdst.notes.retain(|n| n.id != id);
         if self.deleted.len() > 5000 {
@@ -2635,7 +2657,12 @@ impl App {
                 self.maybe_notify(&p, None, true, v);
             }
             self.team_unread_soon |= !matches!(channel_type.as_deref(), Some("D" | "G")) && p.user_id != self.my_id(); // maybe another team's post
-            self.refresh_channels |= self.unknown_channels.insert(p.channel_id);
+            // a direct message is in every team's list, so one still missing after a reload is worth asking for again
+            let again = if matches!(channel_type.as_deref(), Some("D" | "G")) { drain_posts::UNKNOWN_RETRIES } else { 0 };
+            self.unknown_channels.entry(p.channel_id).or_insert_with(|| {
+                self.refresh_channels = true;
+                again
+            });
             return;
         };
         if p.is_system() {
@@ -2959,6 +2986,7 @@ impl App {
                             let col = if self.status.ends_with('…') { pal().muted } else { pal().error };
                             ui.label(RichText::new(&self.status).color(col));
                             ui.add_space(8.0);
+                            self.server_links(ui);
                             if ui.link("About matterless").clicked() {
                                 self.about = true;
                             }
@@ -3071,6 +3099,9 @@ impl eframe::App for App {
     /// `request_repaint` for every event, so this is where live events are applied then and the Dock badge and notifications keep up.
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         desktop::remember_window(frame);
+        if let Some(act) = self.servers.act.take() {
+            self.switch_server(act);
+        }
         // The one place every status text passes before it is drawn: whatever its source (a server's words included), it is a clean, short line.
         if self.status.len() > STATUS_MAX || text::dirty(&self.status) || self.status.contains(['\n', '\r', '\t']) {
             self.status = clean_to(&self.status, STATUS_MAX);
@@ -3081,7 +3112,7 @@ impl eframe::App for App {
         self.update_tick(ctx);
         let dt = self.last_tick.elapsed().as_secs_f64();
         self.last_tick = std::time::Instant::now();
-        let hidden = ctx.input(|i| i.viewport().occluded == Some(true) || i.viewport().minimized == Some(true));
+        let hidden = self.tray.hidden || ctx.input(|i| i.viewport().occluded == Some(true) || i.viewport().minimized == Some(true));
         if hidden {
             self.now += dt; // egui's clock is that of the last drawn frame: keep the notification throttle moving
             self.window_focused = false; // nobody is looking: notify even for the open channel
@@ -3089,6 +3120,7 @@ impl eframe::App for App {
             self.update_badge(ctx);
             self.sweep_burns(ctx);
         }
+        self.tray_tick(ctx);
         self.quit_hold.store(self.quit_would_drop(), Ordering::Relaxed); // (`ui` does not run while hidden)
     }
 
@@ -3140,7 +3172,7 @@ impl App {
         self.banners(ui);
         let mut fa = FrameActs::default();
         self.rail(ui, &mut fa);
-        if self.chat_hidden() {
+        if self.admin_open() {
             self.admin_frame(ui, &mut fa);
         } else {
             self.chat_frame(ui, &mut fa);
@@ -3169,7 +3201,7 @@ impl App {
         {
             (fa.pick_team, fa.team_menu_act) = (None, None);
         }
-        if self.chat_hidden() {
+        if self.admin_open() {
             self.admin_screen(ui);
         }
     }
@@ -3238,6 +3270,7 @@ fn main() -> eframe::Result {
     // wait in a one-link slot; the window's context (for waking an idle app) is known later.
     let ext_inbox = extlink::Inbox::default();
     let wake = Arc::new(std::sync::OnceLock::<egui::Context>::new());
+    let signals = Arc::new(tray::Signals::default());
     // Windows and Linux: the link comes on the command line, and a second launch hands it to the running instance and exits (src/instance.rs).
     // A demo run never takes part, so screenshots do not collide with the real app.
     #[cfg(not(target_os = "macos"))]
@@ -3246,16 +3279,14 @@ fn main() -> eframe::Result {
         let guard = if demo.is_some() {
             None
         } else {
-            let (inbox, wake2) = (ext_inbox.clone(), wake.clone());
+            let (inbox, wake2, signals) = (ext_inbox.clone(), wake.clone(), signals.clone());
             match instance::start(link.as_deref(), move |m| {
                 // a link that arrives before the window exists waits in the slot; only the raise needs the context
                 if let Some(u) = &m {
                     extlink::offer(&inbox, u.clone()); // the UI thread raises the window when it takes the link
                 }
                 if let Some(ctx) = wake2.get() {
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
-                    ctx.request_repaint();
+                    signals.show(ctx);
                 }
             }) {
                 instance::Start::Delivered => return Ok(()),
@@ -3291,19 +3322,22 @@ fn main() -> eframe::Result {
         opts,
         Box::new(move |cc| {
             let _ = wake.set(cc.egui_ctx.clone());
-            let app = App::new(cc.egui_ctx.clone(), ext_inbox, demo);
+            let mut app = App::new(cc.egui_ctx.clone(), ext_inbox, demo);
+            app.tray.signals = signals.clone();
             // macOS: Cmd+Q and the Dock's Quit bypass the window's close request, so they are turned into one while something would be lost
             #[cfg(target_os = "macos")]
             {
-                let (hold, ctx) = (app.quit_hold.clone(), cc.egui_ctx.clone());
+                let (hold, ctx, quit) = (app.quit_hold.clone(), cc.egui_ctx.clone(), signals.clone());
                 url_handler::hold_quit(move || {
                     let held = hold.load(Ordering::Relaxed);
                     if held {
-                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                        ctx.request_repaint();
+                        quit.quit(&ctx);
                     }
                     held
                 });
+                // a click on the Dock icon brings back a window that was closed to the menu bar
+                let ctx = cc.egui_ctx.clone();
+                url_handler::on_reopen(move || signals.show(&ctx));
             }
             Ok(Box::new(app))
         }),

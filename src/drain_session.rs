@@ -9,9 +9,10 @@ use super::*;
 impl App {
     pub(crate) fn on_session(&mut self, server: String, token: String) {
         let mut problems = vec![];
-        let old = Config::load().server;
-        if !old.is_empty() && old != server {
-            problems.extend(store::token_clear(&old).err()); // do not leave the previous server's token behind
+        let listed: Vec<String> = self.servers.others.iter().map(|p| p.server.clone()).collect();
+        problems.extend(self.settle_server(Config::load(), &server));
+        if self.demo.is_none() && !listed.iter().eq(self.servers.others.iter().map(|p| &p.server)) {
+            self.servers.watch(&self.events);
         }
         problems.extend(self.config(&server).save().err());
         let r = if self.stay { store::token_set(&server, &token, self.token_login) } else { store::token_clear(&server) };
@@ -147,6 +148,8 @@ impl App {
         if let Some(t) = self.team_id().map(String::from) {
             self.cmd(Cmd::Channels(t));
         }
+        // what is held now is older than the pages asked for below: see `reconcile`
+        self.resync_held = self.posts.iter().chain(self.thread.iter().flat_map(|t| &t.posts)).map(|p| p.id.clone()).collect();
         if let Some(ch) = self.current.clone() {
             self.auto_read(&ch); // after `Channels`, so the member list still counts what arrived meanwhile
             self.cmd(Cmd::Posts(ch));
@@ -160,6 +163,8 @@ impl App {
         // A click on a notification of an earlier sign-in (another account) must do nothing.
         if click_applies(&user, self.my_id()) && self.channels.iter().any(|c| c.id == channel) {
             let same = self.current.as_deref() == Some(&channel);
+            // the window comes up first: it is no longer hidden, so opening a channel reads it
+            self.show_window(&self.ctx.clone());
             if self.chat_hidden() {
                 // the Admin console leaves (or asks first); with a window over it, the usual refusal
                 if self.over_admin() {
@@ -180,8 +185,6 @@ impl App {
                 self.open_thread(root);
                 self.thread_jump = true;
             }
-            self.ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
-            self.ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
         }
     }
 

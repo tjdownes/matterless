@@ -87,6 +87,7 @@ impl App {
         self.refresh_known();
         self.jump_tick();
         self.threads_tick();
+        self.picture_retry_tick();
         self.teams_tick();
         if self.refresh_channels && self.now - self.refreshed_at > 5.0 {
             self.refresh_channels = false;

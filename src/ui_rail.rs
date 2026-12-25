@@ -98,8 +98,10 @@ impl App {
                                 fa.team_menu_act = Some((self.team, a));
                             }
                         });
+                        self.server_button(ui);
                     });
                 });
         });
+        self.server_dialog(ui.ctx());
     }
 }

@@ -286,6 +286,10 @@ pub struct State {
 
 impl State {
     /// Is this box's text being scheduled right now? Then it must not also be sent.
+    pub fn pending(&self) -> bool {
+        self.busy.is_some() || self.edit.is_some()
+    }
+
     pub fn holds(&self, channel: &str, root: &str) -> bool {
         self.busy.as_ref().is_some_and(|(c, r)| c == channel && r == root)
     }

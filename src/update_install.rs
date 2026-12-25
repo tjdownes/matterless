@@ -89,6 +89,11 @@ fn exe() -> Option<PathBuf> {
     std::env::current_exe().ok()?.canonicalize().ok()
 }
 
+/// The AppImage file this process runs from, on Linux.
+pub fn appimage() -> Option<PathBuf> {
+    cfg!(target_os = "linux").then(|| exe().and_then(|e| installed_at(&e)))?
+}
+
 /// This process runs from an AppImage (and did not merely inherit another one's `APPIMAGE`).
 pub fn is_appimage() -> bool {
     cfg!(target_os = "linux") && exe().and_then(|e| installed_at(&e)).is_some()

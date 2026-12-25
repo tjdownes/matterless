@@ -208,7 +208,7 @@ static STATUSES: AtomicBool = AtomicBool::new(false);
 
 /// The recent-emoji save: the newest payload, and whether a job is queued to send it.
 struct Recent {
-    pending: Option<(String, String)>,
+    pending: Option<(Client, String, String)>,
     queued: bool,
 }
 static RECENT: Mutex<Recent> = Mutex::new(Recent { pending: None, queued: false });
@@ -781,7 +781,8 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
         Cmd::ThreadInfo { team, id } => {
             bg(c, out, fail!(team, id; |_e| Evt::ThreadInfo { team, id, following: Some(false) }) /* a failed marker: not probed again in a loop */, move |c, out| {
                 let following = match c.thread_info(&team, &id) {
-                    Ok(v) => Some(threads::parse_following(&v)),
+                    // the server answers only for a thread I follow (its answer has no flag saying so), else 404
+                    Ok(_) => Some(true),
                     Err(e) if e.to_string().starts_with("404") => Some(false),
                     Err(_) => None,
                 };
@@ -811,14 +812,14 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
             // latest wins: the newest list replaces one still waiting, and nothing is dropped (the save at exit included)
             let first = {
                 let mut r = lock(&RECENT);
-                r.pending = Some((me, json));
+                r.pending = Some((c.clone(), me, json)); // its own client: a later session must never send it elsewhere
                 !std::mem::replace(&mut r.queued, true)
             };
             if first {
                 let mut done = RecentDone(true);
-                bg(c, out, Fail::Silent, move |c, _| loop {
+                bg(c, out, Fail::Silent, move |_, _| loop {
                     let mut r = lock(&RECENT);
-                    let Some((me, json)) = r.pending.take() else {
+                    let Some((c, me, json)) = r.pending.take() else {
                         r.queued = false; // decided under the lock, so a save stored now starts a new job
                         done.disarm();
                         return;
