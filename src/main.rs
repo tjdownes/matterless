@@ -1363,8 +1363,8 @@ impl App {
     }
 
     fn config(&self, server: &str) -> Config {
-        let recents = searchq::persisted(self.keeps_drafts(), &self.recent_searches, &self.recent_owner);
-        Config { server: server.to_string(), username: self.user.clone(), stay_signed_in: self.stay, notifications: self.alerts, settings: self.settings, token_login: self.token_login, last_team: self.last_team.clone(), last_channels: self.last_channels.clone(), drafts: if self.keeps_drafts() { self.draft_store.clone() } else if self.stay { self.draft_store.without_text() } else { store::Drafts::default() }, recent_searches: recents.0, recent_owner: recents.1, last_check: self.update.last_check, skipped_version: self.update.skipped.clone(), name: self.servers.name.clone(), others: self.servers.others.clone() }
+        let recents = searchq::persisted(self.keeps_searches(), &self.recent_searches, &self.recent_owner);
+        Config { server: server.to_string(), username: self.user.clone(), stay_signed_in: self.stay, notifications: self.alerts, settings: self.settings, token_login: self.token_login, last_team: self.last_team.clone(), last_channels: self.last_channels.clone(), drafts: if self.keeps_drafts() { self.draft_store.clone() } else if self.stay { self.draft_store.without_text() } else { store::Drafts::default() }, recent_searches: recents.0, recent_owner: recents.1, last_check: self.update.last_check, skipped_version: self.update.skipped.clone(), name: self.servers.name.clone(), others: self.others_to_save() }
     }
 
     /// The remembered searches belong to one server and user: for anyone else they are emptied (needs both to be known).

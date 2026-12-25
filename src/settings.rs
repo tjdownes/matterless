@@ -101,6 +101,9 @@ pub struct Settings {
     /// Do not keep unsent drafts on the disk (off by default: drafts are kept between runs, see `store::Drafts`).
     #[serde(deserialize_with = "lenient")]
     pub forget_drafts: bool,
+    /// Do not keep the last searches on the disk (off by default; they are never kept when drafts are not).
+    #[serde(deserialize_with = "lenient")]
+    pub forget_searches: bool,
     #[serde(deserialize_with = "lenient")]
     pub text_size: TextSize,
     /// Show animated emoji and GIFs as their first frame only (off by default: they play).
@@ -967,8 +970,13 @@ fn advanced_tab(ui: &mut egui::Ui, s: &mut Settings, o: &mut Outcome) {
     }
     o.changed |= ui.checkbox(&mut s.show_admin_preview, "Show the admin console preview").on_hover_text("Adds Admin console… to your account menu if your server account may use it. It can change users, teams, channels and server settings. A few pages are still placeholders.").changed();
     let mut keep = !s.forget_drafts;
-    if ui.checkbox(&mut keep, "Keep drafts between runs").on_hover_text("Unsent text is saved in your settings file. Off: it is never written, and what was saved is deleted. It is also not kept when \"Stay signed in\" is off.").changed() {
+    if ui.checkbox(&mut keep, "Keep drafts between runs").on_hover_text("Unsent text is saved in your settings file, as plain text that only your user account can read. Off: it is never written, and what was saved is deleted. It is also not kept when \"Stay signed in\" is off.").changed() {
         s.forget_drafts = !keep;
+        o.changed = true;
+    }
+    let mut searches = !s.forget_searches && keep;
+    if ui.add_enabled(keep, egui::Checkbox::new(&mut searches, "Keep recent searches between runs")).on_hover_text("Your last 10 searches are saved in your settings file, as plain text like the drafts. Off, or with drafts not kept: they are forgotten when you quit.").changed() {
+        s.forget_searches = !searches;
         o.changed = true;
     }
     ui.add_space(8.0);

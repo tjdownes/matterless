@@ -369,8 +369,22 @@ impl App {
         if self.logged_in && !self.server.is_empty() {
             self.config(&self.server)
         } else {
-            Config { name: self.servers.name.clone(), others: self.servers.others.clone(), ..load() }
+            Config { name: self.servers.name.clone(), others: self.others_to_save(), ..load() }
         }
+    }
+
+    /// The servers I am not on, as they may be written: what the settings say not to keep is kept for none of them.
+    pub(crate) fn others_to_save(&self) -> Vec<Profile> {
+        let mut others = self.servers.others.clone();
+        for p in &mut others {
+            if self.settings.forget_drafts {
+                p.drafts = p.drafts.without_text();
+            }
+            if self.settings.forget_drafts || self.settings.forget_searches {
+                (p.recent_searches, p.recent_owner) = Default::default();
+            }
+        }
+        others
     }
 
     /// Leave the current server for another (`Act::Switch`) or for an empty sign-in form (`Act::Add`).
@@ -637,6 +651,25 @@ mod tests {
     fn two() -> Config {
         let b = Profile { server: "https://b.test".into(), name: "Bee".into(), username: "bob".into(), stay_signed_in: false, token_login: true, last_team: "tb".into(), drafts: draft("https://b.test\nu2", "for b"), ..Default::default() };
         Config { server: "https://a.test".into(), username: "ann".into(), last_team: "ta".into(), drafts: draft("https://a.test\nu1", "for a"), recent_searches: vec!["a secret".into()], others: vec![b], ..Default::default() }
+    }
+
+    #[test]
+    fn what_is_not_to_be_kept_is_written_for_no_server() {
+        let mut app = App::new(egui::Context::default(), Default::default(), Some(crate::demo::Run::for_scene("main")));
+        app.logged_in = true;
+        app.server = "https://a.test".into();
+        app.stay = true;
+        app.draft_store = draft("https://a.test\nu1", "words for a");
+        (app.recent_searches, app.recent_owner) = (vec!["looked for a".into()], "a".into());
+        app.servers.others = vec![Profile { recent_searches: vec!["looked for b".into()], recent_owner: "b".into(), ..two().others.remove(0) }];
+        for (drafts, searches) in [(true, true), (true, false), (false, true)] {
+            (app.settings.forget_drafts, app.settings.forget_searches) = (!drafts, !searches);
+            let file = serde_json::to_string(&app.config("https://a.test")).unwrap();
+            for text in ["words for a", "for b"] {
+                assert_eq!(file.contains(&format!("\"{text}\"")), drafts, "{text}: {drafts} {searches}");
+            }
+            assert_eq!(file.matches("looked for").count(), if drafts && searches { 2 } else { 0 }, "{drafts} {searches}");
+        }
     }
 
     #[test]

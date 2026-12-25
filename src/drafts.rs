@@ -183,6 +183,11 @@ impl App {
         !self.settings.forget_drafts && self.stay
     }
 
+    /// The last searches go with the drafts, unless they alone are not wanted.
+    pub(crate) fn keeps_searches(&self) -> bool {
+        self.keeps_drafts() && !self.settings.forget_searches
+    }
+
     /// Bring the saved copy in line with the text in the message boxes (cheap; a write is only asked for when something changed).
     pub fn sync_drafts(&mut self) {
         let Some(owner) = self.drafts_owner() else { return };
