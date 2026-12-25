@@ -576,11 +576,34 @@ pub fn may_have_happened(e: &(dyn Error + 'static)) -> bool {
 
 /// How long `Client::send` goes on after a lost answer (the server knows a pending id for 30 s, and the ordered worker waits), and how long one
 /// try and each request of a look may take.
-const SEND_WINDOW: Duration = Duration::from_secs(28);
+const SEND_WINDOW: Duration = Duration::from_secs(if cfg!(test) { 6 } else { 28 });
 const SEND_TRY: Duration = Duration::from_secs(15);
-const SEND_LOOK_SECS: u64 = 5;
+const SEND_LOOK: Duration = Duration::from_secs(5);
 /// A message first tried this long ago (ms) is a retry, or waited behind another request: `Client::send` looks for it first.
 const SEND_LATE_MS: i64 = 5000;
+/// How much earlier (ms) than the first try a post may be dated and still be it: the server tells its time in whole seconds, and late.
+const SEND_SLACK_MS: i64 = 5000;
+
+/// A message with images as the author wrote it, to compare two of them: a server with an image proxy rewrites each address to its own
+/// `/api/v4/image?url=…` in what it returns, and writes others anew (`PostWithProxyAddedToImageURLs`), so escapes are resolved on both sides.
+/// shortcut: an address without a scheme or with `&amp;` in it still differs.
+fn unproxied(text: &str) -> String {
+    const PROXY: &str = "/api/v4/image?url=";
+    if !text.contains("![") {
+        return text.into();
+    }
+    let decoded = |s: &str| url::form_urlencoded::parse(s.as_bytes()).next().map(|(k, _)| k.into_owned()).unwrap_or_default();
+    let (mut out, mut rest) = (String::new(), text);
+    while let Some((before, after)) = rest.split_once(PROXY) {
+        let host = before.rfind("://").filter(|i| !before[*i..].contains(|c: char| c.is_whitespace() || "()<>".contains(c)));
+        out += host.map_or(before, |i| before[..i].trim_end_matches(|c: char| c.is_ascii_alphabetic()));
+        let end = after.find(|c: char| !(c.is_ascii_alphanumeric() || "-_.~%+".contains(c))).unwrap_or(after.len());
+        out += &decoded(&after[..end]);
+        rest = &after[end..];
+    }
+    out += rest;
+    decoded(&out.replace('\\', "").replace('+', "%2B").replace('&', "%26").replace('=', "%3D"))
+}
 
 /// The request may have been carried out although no answer says so. `lost`: an earlier one was, so also "I am still at it" (a 500) and
 /// not reaching the server leave it open.
@@ -731,7 +754,11 @@ impl Client {
 
     /// An authorised GET with its own time limit; 429 and other refusals are errors (see `checked`).
     fn fetch(&self, url: String, secs: u64) -> R<ureq::http::Response<ureq::Body>> {
-        checked(self.agent.get(url).config().http_status_as_error(false).timeout_global(Some(Duration::from_secs(secs))).build().header("Authorization", format!("Bearer {}", self.token)).call()?)
+        self.fetch_in(url, Duration::from_secs(secs))
+    }
+
+    fn fetch_in(&self, url: String, limit: Duration) -> R<ureq::http::Response<ureq::Body>> {
+        checked(self.agent.get(url).config().http_status_as_error(false).timeout_global(Some(limit)).build().header("Authorization", format!("Bearer {}", self.token)).call()?)
     }
 
     fn get<T: DeserializeOwned>(&self, path: &str) -> R<T> {
@@ -1170,10 +1197,12 @@ impl Client {
     /// `root` is the thread's root post id, or "" for a new top-level post. `file_ids` are files already uploaded to this channel.
     /// `pending_id` is `{my id}:{when it was first tried, ms}:{n}`. When an answer is lost, the message may have arrived: the channel is asked
     /// first, and only then is it sent again, under the same id, for which the server makes one post in 30 s (`deduplicateCreatePost`). A
-    /// later retry by the user starts with the question too. Without an answer to it nothing is sent.
+    /// later retry by the user starts with the question too. Without an answer to it nothing is sent, nor once `ended` says that the user
+    /// signed out.
     /// shortcut: servers in a cluster do not share the ids they remember, so one that is still working on the first try when another gets the
     /// second makes two posts; only the server could prevent that.
-    pub fn send(&self, channel: &str, root: &str, message: &str, file_ids: &[String], opts: &crate::priority::SendOpts, pending_id: &str) -> R<Post> {
+    #[allow(clippy::too_many_arguments)]
+    pub fn send_unless(&self, ended: &dyn Fn() -> bool, channel: &str, root: &str, message: &str, file_ids: &[String], opts: &crate::priority::SendOpts, pending_id: &str) -> R<Post> {
         let mut body = json!({"channel_id": channel, "root_id": root, "message": message, "file_ids": file_ids, "pending_post_id": pending_id});
         opts.add_to(&mut body);
         let tried = pending_id.split(':').nth(1).and_then(|ms| ms.parse::<i64>().ok());
@@ -1182,8 +1211,9 @@ impl Client {
         let left = || end.saturating_duration_since(Instant::now());
         let (mut wait, mut lost) = (Duration::from_secs(1), false);
         loop {
-            let there = if let (true, Some(t)) = (look, tried) { self.arrived(&body, t) } else { Ok(None) };
-            let e = match there.and_then(|p| p.map_or_else(|| self.send_once(&body, left().min(SEND_TRY)), Ok)) {
+            let there = if let (true, Some(t)) = (look, tried) { self.arrived(&body, t, &left) } else { Ok(None) };
+            let post = || if ended() { Err("signed out".into()) } else { self.send_once(&body, left().min(SEND_TRY)) };
+            let e = match there.and_then(|p| p.map_or_else(post, Ok)) {
                 Ok(p) => {
                     self.sent.lock().unwrap_or_else(PoisonError::into_inner).insert(p.id.clone());
                     return Ok(p);
@@ -1191,12 +1221,16 @@ impl Client {
                 Err(e) => e,
             };
             lost |= answer_lost(e.as_ref(), lost);
-            if tried.is_none() || !answer_lost(e.as_ref(), lost) || left() <= wait {
+            if tried.is_none() || !answer_lost(e.as_ref(), lost) || left() <= wait || !pause(wait, ended) {
                 return Err(e);
             }
-            std::thread::sleep(wait);
             (wait, look) = (wait * 2, true);
         }
+    }
+
+    #[cfg(test)]
+    pub fn send(&self, channel: &str, root: &str, message: &str, file_ids: &[String], opts: &crate::priority::SendOpts, pending_id: &str) -> R<Post> {
+        self.send_unless(&|| false, channel, root, message, file_ids, opts, pending_id)
     }
 
     fn send_once(&self, body: &Value, limit: Duration) -> R<Post> {
@@ -1207,17 +1241,17 @@ impl Client {
     /// The post an earlier try of this message (first made at `tried`, by this computer's clock) left on the server. The server does not keep
     /// pending ids, so it is one of mine from then on with the same text, files and thread that no other send was answered with.
     /// shortcut: not found when a plugin changed the text, or among more than 1000 posts changed since (the server's limit).
-    fn arrived(&self, body: &Value, tried: i64) -> R<Option<Post>> {
-        let ping = self.fetch(format!("{}/api/v4/system/ping", self.base), SEND_LOOK_SECS)?;
+    fn arrived(&self, body: &Value, tried: i64, left: &dyn Fn() -> Duration) -> R<Option<Post>> {
+        let ping = self.fetch_in(format!("{}/api/v4/system/ping", self.base), left().min(SEND_LOOK))?;
         // `tried` by the server's clock, which stamps the posts
         let now = ping.headers().get("date").and_then(|d| d.to_str().ok()).and_then(crate::priority::parse_http_date);
-        let since = now.map_or(tried, |n| n - (chrono::Utc::now().timestamp_millis() - tried)).max(1);
+        let since = (now.map_or(tried, |n| n - (chrono::Utc::now().timestamp_millis() - tried)) - SEND_SLACK_MS).max(1);
         let channel = safe_id(body["channel_id"].as_str().unwrap_or_default())?;
-        let mut v: Value = self.fetch(format!("{}/api/v4/channels/{channel}/posts?since={}", self.base, since - 1), SEND_LOOK_SECS)?.body_mut().read_json()?;
+        let mut v: Value = self.fetch_in(format!("{}/api/v4/channels/{channel}/posts?since={}", self.base, since - 1), left().min(SEND_LOOK))?.body_mut().read_json()?;
         let me = body["pending_post_id"].as_str().and_then(|p| p.split(':').next()).unwrap_or_default();
         let sent = self.sent.lock().unwrap_or_else(PoisonError::into_inner);
         let files = |p: &Value| p["file_ids"].as_array().cloned().unwrap_or_default();
-        let text = |p: &Value| p["message"].as_str().unwrap_or_default().trim().to_string();
+        let text = |p: &Value| unproxied(p["message"].as_str().unwrap_or_default().trim());
         let same = |p: &&mut Value| {
             p["user_id"] == me && p["create_at"].as_i64().is_some_and(|at| at >= since) && p["original_id"].as_str().unwrap_or_default().is_empty()
                 && p["root_id"].as_str().unwrap_or_default() == body["root_id"] && text(p) == text(body) && files(p) == files(body)
@@ -2967,6 +3001,31 @@ pub(crate) mod tests {
             Some(reply("500 Internal Server Error", 0, "{}"))
         });
         assert!(say(&super::Client::from_token(&base, "t").unwrap(), "hi", 60_000).is_err() && !sent.load(super::Ordering::Relaxed));
+    }
+
+    #[test]
+    fn a_first_try_is_known_again_behind_the_image_proxy_and_with_a_slightly_earlier_date() {
+        let proxied = |url: &str| format!("https://chat.example/sub/api/v4/image?url={}", url::form_urlencoded::byte_serialize(url.as_bytes()).collect::<String>());
+        let (a, b) = ("https://x.example/a%20b.png?s=1&t=2+3", "http://y.example/c_(1).png");
+        let typed = format!("100% see ![one]({a}) and ![two](http://y.example/c_\\(1\\).png \"t\") ![mine](https://chat.example/\u{fc}.png)");
+        let stored = format!("100% see ![one]({}) and ![two]({} \"t\") ![mine](https://chat.example/%C3%BC.png)", proxied(a), proxied(b));
+        let (c, server) = posting(vec![held("mine", &stored, 63_000)], None);
+        assert_eq!(say(&c, &typed, 60_000).unwrap().id, "mine");
+        assert!(server.lock().unwrap().tries.is_empty());
+        // another picture is another message
+        let (c, _) = posting(vec![held("mine", &stored, 59_000)], None);
+        assert_eq!(say(&c, &typed.replace("a%20b", "z"), 60_000).unwrap().id, "new1");
+    }
+
+    #[test]
+    fn one_send_ends_within_its_window_however_slow_the_server_is() {
+        let base = scripted(|what, _| {
+            std::thread::sleep(std::time::Duration::from_secs(if what.contains("ping") { 4 } else { 20 }));
+            Some(reply("200 OK", chrono::Utc::now().timestamp_millis(), "{}"))
+        });
+        let started = std::time::Instant::now();
+        assert!(say(&super::Client::from_token(&base, "t").unwrap(), "hi", 60_000).is_err());
+        assert!(started.elapsed() < super::SEND_WINDOW + std::time::Duration::from_secs(2), "{:?}", started.elapsed());
     }
 
     #[test]

@@ -152,7 +152,6 @@ pub fn decode_gif(bytes: &[u8]) -> Result<Animation, String> {
     if w == 0 || h == 0 || w > GIF_MAX_SIDE || h > GIF_MAX_SIDE {
         return Err("GIF canvas is too large".into());
     }
-    let _one = one_big();
     let mut limits = image::Limits::default();
     limits.max_image_width = Some(GIF_MAX_SIDE);
     limits.max_image_height = Some(GIF_MAX_SIDE);
@@ -452,11 +451,26 @@ mod tests {
         let held = one_big();
         let small = png(2, 2, ColorType::L8, 0);
         assert!(decode_avatar(&small).is_ok() && decode_emoji(&small).is_ok());
-        let decoding = [std::thread::spawn({ let b = small.clone(); move || decode_picture(&b).is_ok() }), std::thread::spawn(|| decode_gif(&gif_two_frames()).is_ok())];
+        let decoding = std::thread::spawn(move || decode_picture(&small).is_ok());
         std::thread::sleep(std::time::Duration::from_millis(200));
-        assert!(decoding.iter().all(|d| !d.is_finished()), "they wait for the one before");
+        assert!(!decoding.is_finished(), "it waits for the one before");
         drop(held);
-        assert!(decoding.into_iter().all(|d| d.join().unwrap()));
+        assert!(decoding.join().unwrap());
+    }
+
+    /// Run by hand (bead mtl-y4e): the longest GIF, 150 frames of 2048 x 2048.
+    #[test]
+    #[ignore = "a measurement"]
+    fn perf_gif() {
+        let mut bytes = Vec::new();
+        let mut enc = image::codecs::gif::GifEncoder::new_with_speed(&mut bytes, 30);
+        for n in 0..150u8 {
+            enc.encode_frame(image::Frame::new(image::RgbaImage::from_pixel(2048, 2048, image::Rgba([n, 0, 0, 255])))).unwrap();
+        }
+        drop(enc);
+        let t = std::time::Instant::now();
+        assert_eq!(decode_gif(&bytes).unwrap().frames.len(), 150);
+        eprintln!("took {:?} for {} bytes", t.elapsed(), bytes.len());
     }
 
     /// Run by hand (bead mtl-y4e) under `/usr/bin/time -l` for the memory: four threads with three pictures of 11 megapixels each.

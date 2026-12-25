@@ -12,7 +12,7 @@ use crate::scheduled::Op;
 use crate::{admin, attach, bookmarks, priority, categories, channels::ChanAct, commands, complete, details, embeds, files, serverprefs, teams::{self, TeamAct}, threads};
 use eframe::egui;
 use std::{
-    cell::Cell,
+    cell::{Cell, RefCell},
     collections::VecDeque,
     error::Error,
     ops::Deref,
@@ -33,7 +33,7 @@ pub(crate) const EVT_QUEUE: usize = 4096;
 const FULL_LOOK: Duration = Duration::from_millis(50);
 /// How long the live connection waits for room. Then it goes on without the event (the server drops a client that does not read), and the
 /// window reads everything again once there is room, as after a lost connection.
-const LIVE_WAIT: Duration = Duration::from_secs(2);
+pub(crate) const LIVE_WAIT: Duration = Duration::from_secs(2);
 
 /// Live events that only refresh a hint (who is typing, one person's presence): safe to drop when the queue is full.
 fn low_value(e: &Evt) -> bool {
@@ -53,7 +53,7 @@ impl Out {
     }
 
     /// `send` that waits at most `wait` for room; `false`: there was none, and the event is lost.
-    fn offer(&self, mut e: Evt, wait: Duration) -> bool {
+    pub(crate) fn offer(&self, mut e: Evt, wait: Duration) -> bool {
         let started = Instant::now();
         loop {
             if self.closed() {
@@ -398,10 +398,17 @@ const SIGNING_LOOK: Duration = Duration::from_millis(20);
 
 pub(crate) fn worker(rx: Receiver<Cmd>, out: Out) {
     let (mut sess, mut signing) = (None, None::<Signing>);
+    let ahead = RefCell::new(VecDeque::new()); // read while a message was being sent, and still to be done
+    let ended = || {
+        ahead.borrow_mut().extend(rx.try_iter());
+        ahead.borrow().iter().any(|c| matches!(c, Cmd::Logout | Cmd::Abandon))
+    };
     loop {
-        let cmd = match &signing {
-            None => rx.recv().map_err(|_| RecvTimeoutError::Disconnected),
-            Some(_) => rx.recv_timeout(SIGNING_LOOK),
+        let next = ahead.borrow_mut().pop_front();
+        let cmd = match (next, &signing) {
+            (Some(cmd), _) => Ok(cmd),
+            (None, None) => rx.recv().map_err(|_| RecvTimeoutError::Disconnected),
+            (None, Some(_)) => rx.recv_timeout(SIGNING_LOOK),
         };
         // (when the window is gone, the one on its way is still finished)
         let answer = match (&signing, &cmd) {
@@ -439,7 +446,7 @@ pub(crate) fn worker(rx: Receiver<Cmd>, out: Out) {
         // and a panicking scheduled-message request its answer: only that releases the box
         let sched = if let Cmd::Sched(op) = &cmd { Some(op.failed(PANICKED)) } else { None };
         // a panic in any inline arm must not end the one ordered worker: report it (the user interface clears its busy flags on `Evt::Err`)
-        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| handle(cmd, &mut sess, &out))) {
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| handle(cmd, &mut sess, &out, &ended))) {
             Ok(Ok(())) => {}
             Ok(Err(e)) => out.send(Evt::Err(e.to_string())),
             Err(_) => match send {
@@ -677,7 +684,9 @@ pub(crate) fn live_events(c: Client, out: &Out, stop: Arc<AtomicBool>, [hinted, 
 /// those and goes through `bg` or `bg_rest` (one-line arms), with its own result event, so a slow server never holds up a send; `Upload` has its own
 /// thread, as does `SaveFile` (a big file would hold one of the pool's few threads; at most 3 uploads run at once, see `attach::Slot`). The
 /// sign-ins never get here: `worker` hands them to `begin`.
-fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn Error>> {
+///
+/// `ended`: a sign-out waits behind this command.
+fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out, ended: &dyn Fn() -> bool) -> Result<(), Box<dyn Error>> {
     match cmd {
         Cmd::Logout => {
             if let Some(e) = stop_session(sess, true) {
@@ -1397,7 +1406,7 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
         }
         Cmd::Deleted { channel, since, drops } => out.send(Evt::Deleted(drops, c.deleted_since(&channel, since)?)),
         Cmd::Posts(ch) => out.send(Evt::Posts(ch.clone(), c.posts(&ch)?)),
-        Cmd::Send { channel, root, msg, files, opts, pending_id, send_id } => match c.send(&channel, &root, &msg, &attach::ids(&files), &opts, &pending_id) {
+        Cmd::Send { channel, root, msg, files, opts, pending_id, send_id } => match c.send_unless(ended, &channel, &root, &msg, &attach::ids(&files), &opts, &pending_id) {
             Ok(p) => out.send(Evt::Posted(p, send_id)),
             Err(e) => out.send(Evt::SendFailed { channel, root, msg, error: e.to_string(), send_id }),
         },
@@ -1579,6 +1588,61 @@ mod tests {
         let mut post: serde_json::Value = serde_json::from_str(body).unwrap();
         (post["id"], post["user_id"]) = (post["message"].clone(), "me".into());
         Some(reply("201 Created", 0, &post.to_string()))
+    }
+
+    #[test]
+    fn nothing_is_sent_once_the_user_signed_out() {
+        for end in [Cmd::Logout, Cmd::Abandon] {
+            let (tx, asked) = channel();
+            let base = scripted(move |what, _| {
+                let _ = tx.send(what.to_string());
+                if what == "POST /api/v4/posts" { None } else { account(what) } // the answer to a message is lost
+            });
+            let (cmds, rx) = on(&base);
+            cmds.send(say(1)).unwrap();
+            until(&asked, "first try", |a| a == "POST /api/v4/posts");
+            cmds.send(say(2)).unwrap();
+            cmds.send(end).unwrap();
+            cmds.send(Cmd::Favs).unwrap(); // (what was read ahead is still done, in order)
+            let got = until(&rx, "refusal", |e| matches!(e, Evt::Err(e) if e == "not logged in"));
+            let failed: Vec<u64> = got.iter().filter_map(|e| if let Evt::SendFailed { send_id, .. } = e { Some(*send_id) } else { None }).collect();
+            assert_eq!(failed, [1, 2]);
+            assert!(!asked.try_iter().any(|a| a == "POST /api/v4/posts"));
+        }
+    }
+
+    #[test]
+    fn signing_out_during_a_sign_in_that_was_already_given_up_ends_its_session_once() {
+        let (base, go, asked) = slow();
+        let (cmds, rx) = start();
+        cmds.send(login(&base, 0)).unwrap();
+        until(&asked, "sign-in", |a| a.ends_with("/users/me"));
+        set_gen(1); // (the other tests' attempts are never stale)
+        cmds.send(Cmd::Logout).unwrap();
+        cmds.send(Cmd::Favs).unwrap();
+        drop(go);
+        until(&rx, "refusal", |e| matches!(e, Evt::Err(e) if e == "not logged in"));
+        let mut seen = Vec::new();
+        while let Ok(a) = asked.recv_timeout(Duration::from_millis(500)) {
+            seen.push(a);
+        }
+        assert_eq!(seen, [LOGOUT], "and it asks for nothing more");
+    }
+
+    #[test]
+    fn the_threads_of_a_session_end_with_it() {
+        let ((out, _rx), mut sess) = (out(), None);
+        let client = Client::from_token(&scripted(|what, _| account(what)), "t").unwrap();
+        let me = client.me().unwrap();
+        install(SignedIn { client, pat: false, fresh: false, me, teams: vec![], order: None, caps: Default::default() }, &mut sess, &out);
+        let pool = Arc::downgrade(&sess.as_ref().unwrap().pool.shared); // (each thread holds one)
+        assert!(pool.strong_count() > POOL_THREADS);
+        stop_session(&mut sess, false);
+        let started = Instant::now();
+        while pool.strong_count() > 0 {
+            assert!(started.elapsed() < Duration::from_secs(10), "{} threads are left", pool.strong_count());
+            thread::sleep(Duration::from_millis(10));
+        }
     }
 
     #[test]
