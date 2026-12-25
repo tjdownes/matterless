@@ -4,6 +4,7 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+- **The Files window says so when the server lists only the newest 100 files** (bead mtl-bfhp), as Mattermost does without a search engine.
 - **Fixed: a message deleted while you were offline could stay in a channel that had been empty when you opened it** (bead mtl-hhtn).
 - **Fixed: the number beside a team's icon missed mentions in replies when collapsed reply threads are off** (bead mtl-upuy).
 - **Docs: contradictions left by merges are gone** (beads mtl-uc4p, mtl-ui9p, mtl-fiyt): README and help no longer say that several servers, the tray icon or live notifications are missing, help says which Admin pages were run against a test server, and each parity matrix has one total. `tools/check-docs.sh` (hooks and CI) now fails on conflict markers, doubled lines, list items and table rows, wrong matrix totals and a few outdated claims.

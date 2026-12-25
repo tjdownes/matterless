@@ -430,6 +430,9 @@ pub struct Row {
     pub thumb: bool,
 }
 
+/// Without a search engine the server does not page: whatever is asked, it answers with up to this many files, and nothing after them.
+const UNPAGED: usize = 100;
+
 /// A page of the answer: the rows (newest first) and how many files the server sent (a full page means there may be more).
 #[derive(Debug, Default)]
 pub struct Page {
@@ -499,6 +502,8 @@ struct Dlg {
     page: u32,
     loading: bool,
     more: bool,
+    /// The server lists no more than these, but there may be more.
+    cut: bool,
     error: Option<String>,
 }
 
@@ -668,7 +673,7 @@ impl App {
         let (Some(channel), Some(team)) = (self.current.clone(), self.team_id().map(str::to_string)) else { return };
         let (title, name) = self.channels.iter().find(|c| c.id == channel).map_or_else(|| ("this channel".to_string(), String::new()), |c| (clean_name(&self.label(c)), c.name.clone()));
         self.fl.seq += 1;
-        self.fl.dlg = Some(Dlg { channel: channel.clone(), title: format!("Files in {title}"), rows: Vec::new(), page: 0, loading: true, more: false, error: None });
+        self.fl.dlg = Some(Dlg { channel: channel.clone(), title: format!("Files in {title}"), rows: Vec::new(), page: 0, loading: true, more: false, cut: false, error: None });
         self.cmd(Cmd::ChannelFiles { team, channel, name, page: 0, seq: self.fl.seq });
     }
 
@@ -716,7 +721,9 @@ impl App {
                     }
                 }
                 d.rows.sort_by_key(|r| std::cmp::Reverse(r.create_at));
-                d.more = p.sent >= PER_PAGE && d.rows.len() < MAX_ROWS;
+                // more than was asked for: everything the server will ever list
+                d.more = p.sent == PER_PAGE && d.rows.len() < MAX_ROWS;
+                d.cut |= p.sent >= UNPAGED;
                 let who: Vec<String> = d.rows.iter().map(|r| r.user_id.clone()).filter(|u| !u.is_empty()).collect();
                 for u in who {
                     self.lookup(&u);
@@ -810,6 +817,9 @@ impl App {
                     }
                     if dlg.more && crate::kit::secondary(ui, if dlg.loading { "Loading…" } else { "Load more" }, !dlg.loading) {
                         more = true;
+                    }
+                    if dlg.cut {
+                        ui.label(crate::kit::muted(&format!("This server lists only the newest {UNPAGED} files here. Older ones are at their messages.")));
                     }
                 });
                 (show, close_note) = note_row(&self.fl.note, ui);
@@ -1072,6 +1082,17 @@ mod tests {
         let many: serde_json::Map<String, serde_json::Value> = (0..400).map(|i| (format!("f{i}"), json!({"name": "n", "create_at": i}))).collect();
         let order: Vec<String> = many.keys().cloned().collect();
         assert!(parse_page(&json!({"order": order, "file_infos": many}), "ch").rows.len() <= PER_PAGE * 2);
+    }
+
+    #[test]
+    fn a_server_that_does_not_page_is_not_asked_again_and_the_window_says_what_is_missing() {
+        let mut app = App::new(egui::Context::default(), Default::default(), Some(demo::Run::for_scene("main")));
+        for (sent, more, cut) in [(49, false, false), (50, true, false), (51, false, false), (100, false, true)] {
+            app.fl.dlg = Some(Dlg { channel: "ch".into(), title: String::new(), rows: Vec::new(), page: 0, loading: true, more: false, cut: false, error: None });
+            app.on_channel_files("ch".into(), 0, app.fl.seq, Ok(Page { rows: Vec::new(), sent }));
+            let d = app.fl.dlg.as_ref().unwrap();
+            assert_eq!((d.more, d.cut), (more, cut), "{sent}");
+        }
     }
 
     #[test]
