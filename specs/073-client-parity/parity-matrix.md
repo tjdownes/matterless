@@ -31,7 +31,7 @@ Companion to `spec.md`; same format as `specs/069-left-panel-parity/parity-matri
 | Drafts synced with the server (other devices) | partial | `POST /drafts`, `GET /users/{u}/teams/{t}/drafts`, `DELETE /users/{u}/channels/{c}/drafts[/{root}]`, `WS draft_*` | `AllowSyncedDrafts` | P3 | spec 074; text and priority, no attachments, at most 4 MiB of draft text held; `src/draftsync.rs` |
 | File upload: picker, drop, upload at once, progress, retry, limits | have | `POST /files` | upload_file | | spec 016, 058; help.md "Sending files" |
 | Paste a picture from the clipboard | have | `POST /files` | upload_file | | spec 064; `src/attach.rs` |
-| Paste files copied in Finder (macOS) | partial | | | P2 | works per spec 064; open bug `mtl-70m` |
+| Paste files copied in Finder (macOS) | have | | | | spec 064; help.md "Sending files" |
 | Edit own message (Up in empty box, menu, Esc cancels) | have | `PUT /posts/{p}/patch` | edit_post | | spec 012; help.md |
 | Delete own message (confirm) | have | `DELETE /posts/{p}` | delete_post | | spec 012 |
 | Edit or delete other people's messages | have | same, with `*_others_posts` | edit_others_posts, delete_others_posts | P3 | `mtl-fo2h` |
@@ -78,7 +78,7 @@ Companion to `spec.md`; same format as `specs/069-left-panel-parity/parity-matri
 | LaTeX (code block `latex`, inline) | missing | client side (server flag `EnableLatex`, `EnableInlineLatex`) | | P3 | `mtl-nciv` |
 | Show more / Show less on long messages | have | | | | help.md "Message formatting" |
 | Large emoji-only messages | have | | | | spec 063; `src/jumbo.rs` |
-| Custom emoji inside message text (pictures) | partial | `GET /emoji/{id}/image` | | P4 | shown as `:name:` in text, pictures on chips; `mtl-2fh`; additions by others arrive live (`emoji_added`) |
+| Custom emoji inside message text (pictures) | have | `GET /emoji/{id}/image` | | | spec 037; help.md "Custom emoji"; `src/custom_emoji.rs` |
 | Emoji in text from colour font, `:name:` | have | | | | spec 011, 024 |
 | `@mention` and `~channel` links, mention highlight | have | | | | spec 049; help.md "Odd links" |
 | Hashtags as links that search | have | `POST /teams/{t}/posts/search` | | | help.md |
@@ -175,10 +175,10 @@ Companion to `spec.md`; same format as `specs/069-left-panel-parity/parity-matri
 | Edit own name, nickname, position | have | `PUT /users/me/patch` | | | spec 034; help.md "Profiles" |
 | Change profile picture | partial (upload built; going back to the default picture is not) | `POST /users/{u}/image`, `DELETE /users/{u}/image` | | P3 | help.md "Profiles"; `mtl-d0x` |
 | Change username or email | have | `PUT /users/me/patch` | | | help.md "Your account's security"; `src/security.rs` |
-| Change password | missing | `PUT /users/{u}/password` | | P2 | `mtl-9t9` |
-| Multi-factor setup and removal | missing | `POST /users/{u}/mfa/generate`, `/mfa` | | P2 | `mtl-9t9` |
-| Active sessions, revoke | missing | `GET /users/{u}/sessions`, `POST .../sessions/revoke` | | P2 | `mtl-9t9` |
-| Personal access tokens: create, revoke | missing | `POST /users/{u}/tokens`, `/tokens/revoke` | create_user_access_token | P2 | `mtl-9t9` |
+| Change password | have | `PUT /users/{u}/password` | | | help.md "Your account's security"; `src/security.rs` |
+| Multi-factor setup and removal | have | `POST /users/{u}/mfa/generate`, `/mfa` | | | help.md "Your account's security"; `src/security.rs` |
+| Active sessions, revoke | have | `GET /users/{u}/sessions`, `POST .../sessions/revoke` | | | help.md "Your account's security"; `src/security.rs` |
+| Personal access tokens: create, revoke | have | `POST /users/{u}/tokens`, `/tokens/revoke` | create_user_access_token | | help.md "Your account's security"; `src/security.rs` |
 | Sign in with password and MFA code | have | `POST /users/login` | | | spec 005; help.md "Signing in" |
 | Sign in with a personal access token | have | | | | spec 005 |
 | Sign in through SSO in a browser (OAuth, SAML button) | have | `GET /oauth/{service}/login`, `/login/sso/saml`, `POST /users/login/desktop_token` | | P3 | `mtl-sgy`; `src/sso.rs`, `signin-helper/` (Linux window); not tried against a real server |
@@ -274,7 +274,7 @@ Web list from the product docs, not tested. matterless's list is in `docs/help.m
 | Reconnect with a "Connection lost" banner and resync | have | | | | spec 001; help.md "The connection banner" |
 | Reconnect back-off with jitter, 429 Retry-After | have | | | | spec 001; help.md "The connection banner" (`mtl-7m9`) |
 | Live connection through a web proxy | have: environment proxy only, no SOCKS or system settings | `WS /websocket` over HTTP `CONNECT` | | | help.md "Web proxy"; `src/wsproxy.rs` (`mtl-227`) |
-| Sidebar cost with thousands of channels | partial | | | P2 | measured 2.5 to 3.6 ms at 3500 rows; `mtl-n1ts` |
+| Sidebar cost with thousands of channels | have | | | | rows sorted only on change, 0.28 to 0.30 ms at 3500 channels (`mtl-n1ts`); `src/sidebar.rs` |
 | Optimistic send, Retry or Delete on a failed post; message cache for reading offline | partial | `POST /posts` (pending_post_id) | | P3 | pending row, Retry, Delete (help.md "Writing"); no message cache |
 
 ## Summary
@@ -283,23 +283,23 @@ Counts are rows with a status other than `out`. Score = (have + half of partial)
 
 | Area | have | partial | missing | out | In scope | Score |
 |---|---|---|---|---|---|---|
-| 1. Message composer | 27 | 2 | 1 | 1 | 30 | 93% |
-| 2. Message list | 42 | 1 | 1 | 3 | 44 | 97% |
+| 1. Message composer | 29 | 1 | 0 | 1 | 30 | 98% |
+| 2. Message list | 43 | 0 | 1 | 3 | 44 | 98% |
 | 3. Channel view | 16 | 0 | 0 | 2 | 16 | 100% |
 | 4. Threads view, mentions, saved, pinned, recent | 10 | 0 | 0 | 0 | 10 | 100% |
 | 5. Presence and custom status | 6 | 2 | 0 | 2 | 8 | 88% |
-| 6. Notifications | 5 | 4 | 1 | 1 | 10 | 70% |
-| 7. Profile and account | 5 | 2 | 6 | 0 | 13 | 46% |
+| 6. Notifications | 6 | 4 | 0 | 1 | 10 | 80% |
+| 7. Profile and account | 11 | 2 | 0 | 0 | 13 | 92% |
 | 8. Calls | 0 | 0 | 0 | 2 | 0 | n/a |
 | 9. Keyboard shortcuts | 12 | 0 | 0 | 1 | 12 | 100% |
 | 10. Accessibility | 7 | 2 | 1 | 0 | 10 | 80% |
 | 11. Themes | 2 | 1 | 0 | 0 | 3 | 83% |
-| 12. Teams and servers | 4 | 0 | 1 | 0 | 5 | 80% |
+| 12. Teams and servers | 4 | 1 | 0 | 0 | 5 | 90% |
 | 13. Deep links | 3 | 0 | 1 | 0 | 4 | 75% |
 | 14. File preview | 5 | 1 | 0 | 0 | 6 | 92% |
-| 15. Performance and offline behaviour | 5 | 2 | 0 | 0 | 7 | 86% |
-| **Total** | 149 | 17 | 12 | 12 | 178 | **88%** |
+| 15. Performance and offline behaviour | 6 | 1 | 0 | 0 | 7 | 93% |
+| **Total** | 160 | 15 | 3 | 12 | 178 | **94%** |
 
-**Overall: 88%** (147 have + half of 19 partial, over 178 in-scope items).
+**Overall: 94%** (160 have + half of 15 partial, over 178 in-scope items).
 
 **How reliable is this number?** Roughly plus or minus 10 points. The items are my own list of the web app's features from the product docs and memory, not a walk of a live web client, so a feature I forgot is not counted (the real score is probably lower), and rows are uneven in size (one row for the whole formatting bar, one each for MFA and sessions). `have` means the code and help text say so and a unit test or spec exists in most cases; none of it was run against a server or looked at on screen in this pass, and Windows and Linux were not run by hand. Items marked `out` are not counted. Several old beads are open although built, so bead status was not used as evidence. Redo the count after a walk of the web client, as was done for specs 060 and 069.

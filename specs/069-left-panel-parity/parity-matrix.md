@@ -35,7 +35,7 @@ Companion to `spec.md`; same format as `specs/060-admin-console/parity-matrix.md
 | Header "+" ("Browse or create channels") menu: Create new channel, Browse channels, Open a direct message, Create new user group, Create new category, Invite people | sidebar header | built in feat/left-panel-create (was: missing); Invite people shown off until `.10` | | | P2 | `.7` |
 | Create new user group | header "+" | out (enterprise: user groups) | | | | |
 | "Add Channels" row at the end of Channels | list | built in feat/left-panel-create (was: missing) | | | P2 | `.7` |
-| "Invite Members" row at the end of Direct messages | list | missing (drawn with `.10`, when invite works) | | | P2 | `.7`, `.10` |
+| "Invite Members" row at the end of Direct messages | list | partial: no row; **Invite people** is in the "+" and team menus | | | P2 | `.7`, `.10` |
 | Find channel box / Jump to (Cmd+K): recent first; channels, DMs, Threads, people | sidebar top | have (people without a DM, max 5; plus a "Create a direct message..." row when nothing matches) | `POST /users/search`, `GET /teams/{t}/channels/search` | | | spec 023/018 |
 | Filter by unread (toggle, Cmd+Shift+U): hides all but unread and the open channel | icon left of Find | built in feat/unread-filter (was: missing; the *Unreads* section already existed) | client side | | P2 | built in feat/unread-filter |
 | Threads entry | top of list | have | `/users/{u}/teams/{t}/threads` | | | 035, mtl-2no |
@@ -77,9 +77,9 @@ Hover "..." (tooltip "Channel options") and, in web, no custom right-click menu.
 | Favorite / Unfavorite | have | `PUT .../categories` (Favorites) / `PUT /users/me/preferences` | | | 029 |
 | Mute / Unmute channel | have | `PUT /channels/{c}/members/{u}/notify_props` | member | | 029 |
 | Mark as Unread / Mark as read | built in feat/left-panel-rows (was: partial (mark unread on a message; mark read on open)) | `POST /channels/members/{me}/view`, `POST /users/{u}/posts/{p}/set_unread` | member | P1 | `.4` |
-| Move to... incl. New Category | have (experimental mode) / New Category missing in submenu | `PUT .../categories` | | P1 | `.4` |
+| Move to... incl. New Category | have (while server categories are on; with New Category) | `PUT .../categories` | | P1 | `.4` |
 | Copy Link | built in feat/left-panel-rows (was: missing) | none (builds `<site>/<team>/channels/<name>`) | | P1 | `.4` |
-| Add Members | partial (details window) | `POST /channels/{c}/members` | manage_*_channel_members | P2 | `.4`, `.8` |
+| Add Members | have (row menu opens Details) | `POST /channels/{c}/members` | manage_*_channel_members | P2 | `.4`, `.8` |
 | Notification preferences | have | `PUT /channels/{c}/members/{u}/notify_props` | | | 044 |
 | Open in new window | out (web-only) | | | | |
 | Leave channel (confirm) | built in feat/left-panel-rows (was: partial (top bar only)) | `DELETE /channels/{c}/members/{u}` | | P1 | `.4` |
@@ -94,7 +94,7 @@ Menu seen on a DM: **Open in new window**, **Mark as Unread**, **Favorite**, **M
 |---|---|---|---|---|---|
 | Presence dot, custom status emoji, "(you)" | built in feat/left-panel-rows (was: partial (dot yes; emoji and "(you)" no)) | `POST /users/status/ids`, custom status in profile | | P3 | `.4` |
 | Favorite / Mute / Move to | have / have / have | as above | | | |
-| Mark as unread | see section 4 | | | P1 | `.4` |
+| Mark as unread | have (row menu) | | | P1 | `.4` |
 | Close Conversation | built in feat/left-panel-rows (was: missing) | `PUT /users/me/preferences` (`direct_channel_show` / `group_channel_show` false); reopens on new message or opening | | P1 | `.4` |
 | View profile (from row) | built in feat/profile-card (was: missing): "View profile" in a direct message row's menu; the card also opens from member lists, pins/search authors and the quick switcher (right-click or Shift+click a person) | `GET /users/{id}`, `GET /users/{id}/status` | | P1 | `.3` |
 | Group message rows (numbered badge) | have | | | | 023 |
@@ -109,9 +109,9 @@ Menu seen on a DM: **Open in new window**, **Mark as Unread**, **Favorite**, **M
 | View Info | have (Details) | `GET /channels/{c}` | | | 032 |
 | Mute Channel | have | | | | 029 |
 | Notification Preferences | have | | | | 044 |
-| Channel Settings (rename, URL, header, purpose, privacy, archive, bookmarks) | partial | `PUT /channels/{c}/patch`, `PUT /channels/{c}/privacy` | manage_*_channel_properties | P2 | mtl-7c6 |
+| Channel Settings (rename, URL, header, purpose, privacy, archive, bookmarks) | have (Details and the header menu) | `PUT /channels/{c}/patch`, `PUT /channels/{c}/privacy` | manage_*_channel_properties | P2 | mtl-7c6 |
 | Bookmarks Bar submenu | done (channel header menu and the bar; licensed servers) | `/channels/{c}/bookmarks` | *_bookmark_*_channel | P3 | mtl-1y6 |
-| Members (side panel: Channel admins / Members, Manage, Add) | partial (Details window, up to 200) | `GET /channels/{c}/members` | | P2 | `.3`, mtl-1b1 |
+| Members (side panel: Channel admins / Members, Manage, Add) | have (Details window, up to 5000; make or remove admin) | `GET /channels/{c}/members` | | P2 | `.3`, mtl-1b1 |
 | Move to... (from the header) | built in feat/left-panel-rows (was: missing) | | | P2 | `.4` |
 | More actions > Enable calls | out (Calls plugin) | | | | |
 | Leave Channel / Archive Channel (red) | have | `DELETE /channels/{c}/members/{u}`, `DELETE /channels/{c}` | | | 023 |
@@ -121,14 +121,14 @@ Menu seen on a DM: **Open in new window**, **Mark as Unread**, **Favorite**, **M
 
 | Dialog | What was seen | Status | Endpoint(s) | Perm | Phase | Bead |
 |---|---|---|---|---|---|---|
-| **Direct Messages** (built, `.1`; double-click-to-go and deactivated people are not offered) | Search box "Search for people", hint "Use up/down to browse, enter to select. You can add 7 more people.", "6 of 14 members", rows: avatar, @name, full name, status dot, email; labels Deactivated and BOT; recent first; **Go** | partial (group tab only, needs 2 to 7) | `POST /users/search`, `POST /channels/direct`, `POST /channels/group` | | P1 | `.1` |
+| **Direct Messages** (built, `.1`; double-click-to-go and deactivated people are not offered) | Search box "Search for people", hint "Use up/down to browse, enter to select. You can add 7 more people.", "6 of 14 members", rows: avatar, @name, full name, status dot, email; labels Deactivated and BOT; recent first; **Go** | have | `POST /users/search`, `POST /channels/direct`, `POST /channels/group` | | P1 | `.1` |
 | **Create a new channel** | Channel name (floating label), URL preview with Edit, Public (checked) / Private radio cards, "Choose a default category (optional)" with note "sets the default sidebar category for users when they join", Channel Purpose (note "displayed when browsing"), Cancel, Create channel (disabled when empty) | built in feat/left-panel-create (was: partial; the web's "default category" note is not shown) | `POST /channels` | create_public_channel / create_private_channel | P1 | `.6` |
-| **Create New Category** | Name box, hint "Drag channels into this category to organize your sidebar", Cancel/Create | partial (exists, experimental) | `POST .../categories` | | P1 | `.5` |
+| **Create New Category** | Name box, hint "Drag channels into this category to organize your sidebar", Cancel/Create | have (while server categories are on) | `POST .../categories` | | P1 | `.5` |
 | **Browse Channels** | Title, "Create New Channel" button, search, "N Results", Channel Type: All / Public / Private / Archived, Hide Archived (default on), Hide Joined, rows: icon, name, Joined tick, member count; **Join** button on hover | built in feat/browse-parity (was: partial); Join is always shown (not only on hover), archived list is the first 200; not run against a real server | `GET /teams/{t}/channels`, `POST /teams/{t}/channels/search`, `GET /teams/{t}/channels/deleted`, `POST /channels/stats/member_count` | | P2 | `.8` |
 | **Find Channels** (Cmd+K) | "Type to find a channel. Use up/down, enter, esc.", Recent list; results mix channels, DMs, Threads | have | | | | 018 |
-| **Invite people to <team>** | To: "Enter a name or email address", Copy invite link, Invite | missing | see section 1 | | P2 | `.10` |
-| **Team Settings** | left tabs Info and Access (see section 1) | missing | | manage_team | P2 | `.12` |
-| **Create a team** | web page flow: name, then URL, then open-invite choice (not opened; docs) | missing | `POST /teams` | create_team | P2 | `.11` |
+| **Invite people to <team>** | To: "Enter a name or email address", Copy invite link, Invite | partial: email and link; existing users by name are not built | see section 1 | | P2 | `.10` |
+| **Team Settings** | left tabs Info and Access (see section 1) | partial: no team icon upload | | manage_team | P2 | `.12` |
+| **Create a team** | web page flow: name, then URL, then open-invite choice (not opened; docs) | have | `POST /teams` | create_team | P2 | `.11` |
 | **Leave team** confirm | | have | | | | 053 |
 
 ## 8. Profile popover (card)
@@ -140,14 +140,14 @@ Seen for another user: role badge (System admin), picture with status dot, "Last
 | Open from author / @mention | have | `GET /users/{id}` | | | 034 |
 | Open from a sidebar DM row, the member list, the switcher, the DM header picture or name | built (DM header: mtl-yab0.17) | | | P1 | `.3`, `.17` |
 | Message (creates or opens the DM) | have | `POST /channels/direct` | | | 034 |
-| Add to channel | missing | `POST /channels/{c}/members` | manage members | P2 | `.3` |
-| Local time, custom status, last online, role badge, email (if shown) | partial (nickname, position, email, presence) | `GET /users/{id}`, `/users/{id}/status` | | P2 | `.3` |
+| Add to channel | have | `POST /channels/{c}/members` | manage members | P2 | `.3` |
+| Local time, custom status, last online, role badge, email (if shown) | have | `GET /users/{id}`, `/users/{id}/status` | | P2 | `.3` |
 | Mention / Copy @username (matterless extras) | have | | | | 034 |
 | Call | out | | | | |
 
 ## 9. User status menu (avatar, top right in web; footer in matterless)
 
-Seen: Set custom status; Online (tick), Away, Do not disturb (submenu, "Disables all notifications"), Offline; Profile; Log out. All covered: status menu is in the sidebar footer (spec 021, 051); bead mtl-bvu tracks only the missing Away/Offline picker polish. Row status: partial. Not part of this epic.
+Seen: Set custom status; Online (tick), Away, Do not disturb (submenu, "Disables all notifications"), Offline; Profile; Log out. All covered: status menu is in the sidebar footer (spec 021, 051); Away and Offline included. Row status: have. Not part of this epic.
 
 ## 10. Keyboard (web names seen or documented; matterless today in brackets)
 
