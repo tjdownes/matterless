@@ -4,7 +4,7 @@
 //! The playback decoder: video frames (scaled, rotated, color-converted to RGBA) and audio (resampled to stereo f32 at the device rate),
 //! one item at a time in file order. Everything here works on hostile input: packets without output are counted, sizes are checked.
 
-use crate::{CODECS, MAX_DIM, MAX_PACKETS, MAX_PIXELS};
+use crate::{FOR_PLAY, MAX_DIM, MAX_PACKETS, MAX_PIXELS, picture_stream};
 use ff::format::context::Input;
 use ff::format::{Pixel, Sample, sample::Type as SType};
 use ff::software::{resampling, scaling};
@@ -29,15 +29,18 @@ pub struct Look {
 
 /// Audio chunk size handed to the app; a decoder frame can be bigger after resampling.
 const AUDIO_CHUNK_FRAMES: usize = 8192;
+/// Most stereo frames one decoder frame may become (a lying sample rate of 1 Hz must not ask for gigabytes).
+const MAX_RESAMPLED: u64 = 1 << 20;
 /// Decoded output may hold off a seek's target for this many more packets than a plain read (a long group of pictures).
 const SEEK_PACKET_FACTOR: u32 = 5;
 
 pub struct Session {
     ic: Input,
     start_ms: i64,
-    vidx: usize,
+    /// `None` for a sound file, like `vdec`.
+    vidx: Option<usize>,
     aidx: Option<usize>,
-    vdec: ff::decoder::Video,
+    vdec: Option<ff::decoder::Video>,
     adec: Option<ff::decoder::Audio>,
     vtb: f64,
     atb: f64,
@@ -126,7 +129,7 @@ fn open_dec(ic: &Input, idx: usize) -> Result<ff::codec::decoder::Opened, String
     let ctx = ff::codec::Context::from_parameters(st.parameters()).map_err(|e| e.to_string())?;
     let mut o = Dictionary::new();
     o.set("max_pixels", &MAX_PIXELS.to_string());
-    o.set("codec_whitelist", CODECS);
+    o.set("codec_whitelist", FOR_PLAY.codecs);
     ctx.decoder().open_as_with(codec, o).map_err(|e| format!("decoder: {e}"))
 }
 
@@ -136,9 +139,8 @@ fn tb(num: i32, den: i32) -> f64 {
 
 impl Session {
     pub fn new(ic: Input, look: Look) -> Result<Session, String> {
-        let vst = ic.streams().best(Type::Video).ok_or("no video stream")?;
-        let (vidx, vtb) = (vst.index(), tb(vst.time_base().numerator(), vst.time_base().denominator()));
-        let vdec = open_dec(&ic, vidx)?.video().map_err(|e| e.to_string())?;
+        let (vidx, vtb) = picture_stream(&ic).map_or((None, 0.0), |s| (Some(s.index()), tb(s.time_base().numerator(), s.time_base().denominator())));
+        let vdec = vidx.map(|i| open_dec(&ic, i)?.video().map_err(|e| e.to_string())).transpose()?;
         // a file whose sound cannot be decoded still plays, silently
         let audio = ic.streams().best(Type::Audio).and_then(|st| {
             let (i, t) = (st.index(), tb(st.time_base().numerator(), st.time_base().denominator()));
@@ -149,6 +151,7 @@ impl Session {
         let start_ms = if start == ff::ffi::AV_NOPTS_VALUE { 0 } else { (start / 1000).clamp(-crate::proto::MAX_PTS_MS, crate::proto::MAX_PTS_MS) };
         let (aidx, atb, adec) = match audio {
             Some((i, t, d)) => (Some(i), t, Some(d)),
+            None if vdec.is_none() => return Err("the sound cannot be decoded".into()),
             None => (None, 0.0, None),
         };
         Ok(Session {
@@ -174,7 +177,9 @@ impl Session {
     pub fn seek(&mut self, ms: i64, exact: bool) -> Result<(), String> {
         let ts = (ms.max(0) + self.start_ms) * 1000; // AV_TIME_BASE
         self.ic.seek(ts, ..ts).map_err(|e| format!("seek: {e}"))?;
-        self.vdec.flush();
+        if let Some(d) = &mut self.vdec {
+            d.flush();
+        }
         if let Some(d) = &mut self.adec {
             d.flush();
         }
@@ -241,8 +246,12 @@ impl Session {
                     .map_err(|e| format!("resample: {e}"))?,
             );
         }
-        let mut out = frame::Audio::empty();
-        self.resampler.as_mut().ok_or("resampler")?.run(f, &mut out).map_err(|e| format!("resample: {e}"))?;
+        let r = self.resampler.as_mut().ok_or("resampler")?;
+        // room for all of it: an empty frame would get the input's length, and at a higher output rate the rest would pile up inside the resampler and never be heard
+        let held = r.delay().map_or(0, |d| d.output.max(0) as usize);
+        let room = f.samples() as u64 * u64::from(self.audio_rate) / u64::from(f.rate().max(1)) + held as u64 + 64;
+        let mut out = frame::Audio::new(Sample::F32(SType::Packed), room.min(MAX_RESAMPLED) as usize, ChannelLayout::STEREO);
+        r.run(f, &mut out).map_err(|e| format!("resample: {e}"))?;
         let frames = out.samples();
         let bytes = out.data(0).get(..frames * 8).ok_or("resampled audio is short")?;
         let samples: Vec<f32> = bytes.as_chunks::<4>().0.iter().map(|c| f32::from_le_bytes(*c)).collect();
@@ -255,7 +264,7 @@ impl Session {
 
     fn drain_video(&mut self) -> Result<(), String> {
         let mut f = frame::Video::empty();
-        while self.vdec.receive_frame(&mut f).is_ok() {
+        while self.vdec.as_mut().is_some_and(|d| d.receive_frame(&mut f).is_ok()) {
             let g = std::mem::replace(&mut f, frame::Video::empty());
             self.push_video(&g)?;
         }
@@ -287,11 +296,11 @@ impl Session {
                     self.pkts_since_output += 1;
                     let cap = if self.skip_until_ms > 0 { MAX_PACKETS * SEEK_PACKET_FACTOR } else { MAX_PACKETS };
                     if self.pkts_since_output > cap {
-                        return Err("too many packets without a picture".into());
+                        return Err("too many packets without a picture or sound".into());
                     }
                     let si = pkt.stream();
-                    if si == self.vidx {
-                        if self.vdec.send_packet(&pkt).is_ok() {
+                    if Some(si) == self.vidx {
+                        if self.vdec.as_mut().is_some_and(|d| d.send_packet(&pkt).is_ok()) {
                             self.drain_video()?;
                         }
                     } else if Some(si) == self.aidx && self.audio_rate != 0 && self.adec.as_mut().is_some_and(|d| d.send_packet(&pkt).is_ok()) {
@@ -299,8 +308,10 @@ impl Session {
                     }
                 }
                 Err(ff::Error::Eof) => {
-                    let _ = self.vdec.send_eof();
-                    self.drain_video()?;
+                    if let Some(d) = &mut self.vdec {
+                        let _ = d.send_eof();
+                        self.drain_video()?;
+                    }
                     if self.audio_rate != 0 && let Some(d) = &mut self.adec {
                         let _ = d.send_eof();
                         self.drain_audio()?;

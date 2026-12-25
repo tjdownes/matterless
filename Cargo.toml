@@ -10,7 +10,7 @@ default-run = "matterless"
 
 # video-helper needs FFmpeg to build, so it is a separate crate: `cargo build` of the app never needs it
 [workspace]
-members = ["video-helper", "url-handler", "update-core", "update-tool", "taskbar-badge", "signin-helper", "spell-win", "latex-helper"]
+members = ["video-helper", "url-handler", "update-core", "update-tool", "taskbar-badge", "signin-helper", "spell-win", "latex-helper", "pdf-helper"]
 # `cargo build` and `cargo test` also build the program that draws formulas; the app looks for it next to itself (`cargo run` does not build it)
 default-members = [".", "latex-helper"]
 

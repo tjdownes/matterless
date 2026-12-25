@@ -380,6 +380,13 @@ mod tests {
     #[cfg(debug_assertions)]
     #[test]
     fn what_ends_the_helper_costs_one_formula_and_nothing_in_the_app() {
+        alone("bombs");
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    #[ignore = "run by what_ends_the_helper_costs_one_formula_and_nothing_in_the_app"]
+    fn bombs() {
         let ctx = ctx_with(true, true);
         fn unlimited() -> Option<Command> {
             let mut c = command()?;
@@ -401,8 +408,8 @@ mod tests {
         });
         assert!(drawn && bombs.iter().all(|b| is_bad(b)) && !is_bad("y^7"));
         assert!(slowest < Duration::from_millis(100), "the UI waited {slowest:?}");
-        // (the tests beside this one take some too)
-        assert!(memory() < before + 500, "{before} MB, then {} MB", memory());
+        assert!(memory() < before + 120, "{before} MB, then {} MB", memory());
+        println!("{before} MB, then {} MB", memory());
         // not begun again, also after another sign-in
         forget(&ctx);
         enable(&ctx, true, true);
@@ -410,12 +417,17 @@ mod tests {
         assert!(lock(&shared(&ctx)).kept.is_empty() && pid(&ctx).is_none());
     }
 
-    /// In a process of its own, where no other test takes memory.
+    /// Runs an ignored test in a process of its own, where no other test takes memory.
+    fn alone(name: &str) {
+        let o = Command::new(std::env::current_exe().unwrap()).args(["--exact", "--ignored", "--nocapture", &format!("latex::tests::{name}")]).output().unwrap();
+        let said = String::from_utf8_lossy(&o.stdout) + String::from_utf8_lossy(&o.stderr);
+        assert!(o.status.success() && said.contains("1 passed"), "{said}");
+    }
+
     #[cfg(unix)]
     #[test]
     fn large_pictures_leave_no_memory_behind() {
-        let o = Command::new(std::env::current_exe().unwrap()).args(["--exact", "--ignored", "--nocapture", "latex::tests::memory_of_large_pictures"]).output().unwrap();
-        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stdout) + String::from_utf8_lossy(&o.stderr));
+        alone("memory_of_large_pictures");
     }
 
     #[test]

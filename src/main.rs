@@ -82,6 +82,7 @@ mod icons;
 mod jumbo;
 mod kit;
 mod composer;
+mod pdf;
 mod pins;
 mod savedlist;
 mod scheduled;
@@ -2618,6 +2619,7 @@ impl App {
             self.want_files.borrow_mut().retain(|(x, _)| *x != f.id);
             if self.viewer.as_ref().is_some_and(|v| v.id == f.id) {
                 self.viewer = None;
+                self.close_pdf(); // not at the next frame: a hidden window may not draw one for a long time
             }
             if self.player.as_ref().is_some_and(|pl| pl.file_id() == f.id) {
                 self.player = None;

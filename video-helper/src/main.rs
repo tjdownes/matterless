@@ -24,8 +24,17 @@ use std::sync::mpsc::{self, TryRecvError};
 mod session;
 
 // Whitelists match both codec ids and decoder implementation names (libdav1d); the container list must name every alias.
-const FORMATS: &str = "mov,mp4,m4a,3gp,3g2,mj2,matroska,webm";
-const CODECS: &str = "h264,hevc,vp8,vp9,av1,libdav1d,aac,opus,vorbis,mp3,mp3float";
+pub(crate) struct Allowed {
+    formats: &'static str,
+    codecs: &'static str,
+}
+/// Posters are made without a click, as soon as a video is on screen: only what a video needs.
+const FOR_POSTER: Allowed = Allowed { formats: "mov,mp4,m4a,3gp,3g2,mj2,matroska,webm", codecs: "h264,hevc,vp8,vp9,av1,libdav1d,aac,opus,vorbis,mp3,mp3float" };
+/// The player opens on a click, on sound files too.
+pub(crate) const FOR_PLAY: Allowed = Allowed {
+    formats: "mov,mp4,m4a,3gp,3g2,mj2,matroska,webm,mp3,aac,ogg,wav,flac",
+    codecs: "h264,hevc,vp8,vp9,av1,libdav1d,aac,opus,vorbis,mp3,mp3float,flac,alac,pcm_u8,pcm_s16le,pcm_s24le,pcm_s32le,pcm_f32le",
+};
 const MAX_DIM: i32 = 8192;
 const MAX_PIXELS: i64 = 8192 * 4608;
 const MAX_STREAMS: u32 = 16;
@@ -40,8 +49,17 @@ struct Meta {
     look: Look,
 }
 
+/// The stream with the moving picture. The cover of a sound file is a video stream too, to FFmpeg: it is never decoded.
+pub(crate) fn picture_stream(ic: &Input) -> Option<ff::Stream<'_>> {
+    ic.streams().best(Type::Video).filter(|s| !is_cover(s))
+}
+
+fn is_cover(s: &ff::Stream) -> bool {
+    s.disposition().contains(ff::format::stream::Disposition::ATTACHED_PIC)
+}
+
 /// Open from memory with every demuxer feature that could reach outside the data switched off.
-fn open(data: Vec<u8>) -> Result<Input, String> {
+fn open(data: Vec<u8>, allowed: &Allowed) -> Result<Input, String> {
     let mut io = StreamIo::from_read_seek(Cursor::new(data)).map_err(|e| format!("io: {e}"))?;
     // shortcut: unsafe is confined to this helper (a few plain struct reads and two swscale calls); this block exists because ffmpeg-next cannot pass per-stream probe options
     unsafe {
@@ -52,8 +70,8 @@ fn open(data: Vec<u8>) -> Result<Input, String> {
         (*ps).pb = io.as_mut_ptr();
         (*ps).flags |= ffi::AVFMT_FLAG_CUSTOM_IO;
         let mut o = Dictionary::new();
-        o.set("format_whitelist", FORMATS);
-        o.set("codec_whitelist", CODECS);
+        o.set("format_whitelist", allowed.formats);
+        o.set("codec_whitelist", allowed.codecs);
         o.set("protocol_whitelist", "crypto"); // nested opens (mp4 data references, playlists) all fail
         o.set("probesize", "5000000");
         o.set("analyzeduration", "2000000");
@@ -63,14 +81,14 @@ fn open(data: Vec<u8>) -> Result<Input, String> {
         let res = ffi::avformat_open_input(&mut ps, std::ptr::null(), std::ptr::null(), &mut opts);
         drop(Dictionary::own(opts));
         if res < 0 {
-            return Err(format!("not a supported video: {}", ff::Error::from(res)));
+            return Err(format!("not a supported file: {}", ff::Error::from(res)));
         }
         let n = (*ps).nb_streams as usize;
         let mut per: Vec<*mut ffi::AVDictionary> = (0..n)
             .map(|_| {
                 let mut d = Dictionary::new();
                 d.set("max_pixels", &MAX_PIXELS.to_string());
-                d.set("codec_whitelist", CODECS);
+                d.set("codec_whitelist", allowed.codecs);
                 d.disown()
             })
             .collect();
@@ -80,13 +98,13 @@ fn open(data: Vec<u8>) -> Result<Input, String> {
         }
         if r < 0 {
             ffi::avformat_close_input(&mut ps);
-            return Err(format!("cannot read the video: {}", ff::Error::from(r)));
+            return Err(format!("cannot read the file: {}", ff::Error::from(r)));
         }
         Ok(Input::wrap_with_custom_io(ps, io))
     }
 }
 
-fn validate(ic: &Input) -> Result<Meta, String> {
+fn validate(ic: &Input, allowed: &Allowed) -> Result<Meta, String> {
     if ic.nb_streams() >= MAX_STREAMS {
         return Err("too many streams".into());
     }
@@ -94,10 +112,9 @@ fn validate(ic: &Input) -> Result<Meta, String> {
     if dur as f64 / 1e6 > 24.0 * 3600.0 {
         return Err("duration is absurd".into());
     }
-    let mut video = None;
-    for s in ic.streams() {
+    for s in ic.streams().filter(|s| !is_cover(s)) {
         let p = s.parameters();
-        if matches!(p.medium(), Type::Video | Type::Audio) && !CODECS.split(',').any(|c| c == p.id().name()) {
+        if matches!(p.medium(), Type::Video | Type::Audio) && !allowed.codecs.split(',').any(|c| c == p.id().name()) {
             return Err(format!("codec {} is not allowed", p.id().name()));
         }
         if p.medium() == Type::Video {
@@ -107,18 +124,20 @@ fn validate(ic: &Input) -> Result<Meta, String> {
             }
         }
     }
-    if let Some(s) = ic.streams().best(Type::Video) {
+    // no picture (0 x 0) is fine as long as there is sound
+    let (mut width, mut height) = (0, 0);
+    if let Some(s) = picture_stream(ic) {
         let fr = s.avg_frame_rate();
         let fps = if fr.denominator() != 0 { f64::from(fr.numerator()) / f64::from(fr.denominator()) } else { 0.0 };
         if fps.is_nan() || fps > MAX_FPS {
             return Err(format!("absurd frame rate {fps}"));
         }
-        let p = s.parameters();
-        video = Some(dims(&p));
+        (width, height) = dims(&s.parameters());
+    } else if ic.streams().best(Type::Audio).is_none() {
+        return Err("no picture and no sound".into());
     }
-    let (width, height) = video.ok_or("no video stream")?;
     let mut look = Look { rotation: 0, sar: (1, 1) };
-    if let Some(s) = ic.streams().best(Type::Video) {
+    if let Some(s) = picture_stream(ic) {
         let sar = unsafe { (*s.parameters().as_ptr()).sample_aspect_ratio }; // a plain struct read, like `dims`
         look.sar = (sar.num, sar.den);
         for sd in s.side_data() {
@@ -150,12 +169,12 @@ fn fit(w: u32, h: u32, max: u32) -> (u32, u32) {
 
 /// One frame near `at_ms`, scaled to fit `max` pixels per side, as tightly packed RGBA.
 fn poster(mut ic: Input, at_ms: i64, max: u32) -> Result<(u32, u32, i64, Vec<u8>), String> {
-    let st = ic.streams().best(Type::Video).ok_or("no video stream")?;
+    let st = picture_stream(&ic).ok_or("no video stream")?;
     let (idx, tb) = (st.index(), st.time_base());
     let tb = f64::from(tb.numerator()) / f64::from(tb.denominator().max(1));
     let mut opts = Dictionary::new();
     opts.set("max_pixels", &MAX_PIXELS.to_string());
-    opts.set("codec_whitelist", CODECS);
+    opts.set("codec_whitelist", FOR_POSTER.codecs);
     let codec = ff::codec::decoder::find(st.parameters().id()).ok_or("no decoder")?;
     let ctx = ff::codec::Context::from_parameters(st.parameters()).map_err(|e| e.to_string())?;
     let mut dec = ctx.decoder().open_as_with(codec, opts).map_err(|e| format!("decoder: {e}"))?.video().map_err(|e| e.to_string())?;
@@ -231,8 +250,8 @@ fn read_media() -> Result<Vec<u8>, String> {
 
 fn poster_main(max: u32) -> Result<(), String> {
     let data = read_media()?;
-    let ic = open(data)?;
-    let meta = validate(&ic)?;
+    let ic = open(data, &FOR_POSTER)?;
+    let meta = validate(&ic, &FOR_POSTER)?;
     // frame 0 is often black: take the picture a tenth of the way in, at most one second
     let at = (meta.duration_ms / 10).min(1000);
     let (w, h, pts, rgba) = poster(ic, at, max)?;
@@ -246,8 +265,8 @@ fn poster_main(max: u32) -> Result<(), String> {
 /// `Ok(())` also when the app simply went away (stdin ended): there is nobody to tell.
 fn play_main() -> Result<(), String> {
     let data = read_media()?;
-    let ic = open(data)?;
-    let meta = validate(&ic)?;
+    let ic = open(data, &FOR_PLAY)?;
+    let meta = validate(&ic, &FOR_PLAY)?;
     let mut sess = Session::new(ic, meta.look)?;
     let mut out = io::BufWriter::with_capacity(1 << 20, io::stdout().lock());
     let send = |out: &mut io::BufWriter<io::StdoutLock>, ty: u8, parts: &[&[u8]]| write_msg(out, ty, parts).is_ok();
@@ -291,6 +310,7 @@ fn play_main() -> Result<(), String> {
             Ok(Some(_)) => {}
         }
     }
+    // (without a picture `preview` stays set after a seek while paused: sound is then decoded ahead until the app stops reading, which is harmless)
     let (mut paused, mut preview, mut at_eof) = (false, false, false);
     loop {
         // while paused (but not owing a picture after a seek) or at the end, only a command can make progress

@@ -17,6 +17,9 @@ The macOS app also bundles FFmpeg and its libraries (copied from Homebrew) for t
 | NotoEmoji-Regular (egui monochrome emoji fallback) | OFL-1.1 | via epaint_default_fonts |
 | emoji-icon-font and the egui-icons subset | MIT | via epaint_default_fonts |
 | KaTeX fonts (KaTeX_*.ttf, formulas) | OFL-1.1 | in `matterless-latex`, via ratex-katex-fonts, from KaTeX |
+| Foxit fonts (14 PDF standard fonts) | BSD-3-Clause | via hayro-font, in matterless-pdf |
+| Adobe character maps (cmap-resources) | BSD-3-Clause | via hayro-cmap, in matterless-pdf |
+| CMYK and Lab colour profiles | CC0-1.0 | via hayro-interpret, in matterless-pdf |
 | matterless logo and app icon (assets/logo/) | GPL-3.0-or-later | original work of the project |
 
 ### Licence text for: Inter (InterVariable.ttf)
@@ -480,16 +483,202 @@ FROM, OUT OF THE USE OR INABILITY TO USE THE FONT SOFTWARE OR FROM
 OTHER DEALINGS IN THE FONT SOFTWARE.
 ```
 
+### Licence text for: Foxit fonts (14 PDF standard fonts)
+
+```text
+// Copyright 2014 PDFium Authors. All rights reserved.
+//
+// Redistribution and use in source and binary forms, with or without
+// modification, are permitted provided that the following conditions are
+// met:
+//
+//    * Redistributions of source code must retain the above copyright
+// notice, this list of conditions and the following disclaimer.
+//    * Redistributions in binary form must reproduce the above
+// copyright notice, this list of conditions and the following disclaimer
+// in the documentation and/or other materials provided with the
+// distribution.
+//    * Neither the name of Google Inc. nor the names of its
+// contributors may be used to endorse or promote products derived from
+// this software without specific prior written permission.
+//
+// THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+// "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+// LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+// A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+// OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+// SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+// LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+// DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+// THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+// (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+// OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+```
+
+### Licence text for: Adobe character maps (cmap-resources)
+
+```text
+Copyright 1990-2023 Adobe. All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are
+met:
+
+Redistributions of source code must retain the above copyright notice,
+this list of conditions and the following disclaimer.
+
+Redistributions in binary form must reproduce the above copyright
+notice, this list of conditions and the following disclaimer in the
+documentation and/or other materials provided with the distribution.
+
+Neither the name of Adobe nor the names of its contributors may be
+used to endorse or promote products derived from this software without
+specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+"AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+```
+
+### Licence text for: CMYK and Lab colour profiles
+
+```text
+CC0 1.0 Universal
+
+Statement of Purpose
+
+The laws of most jurisdictions throughout the world automatically confer
+exclusive Copyright and Related Rights (defined below) upon the creator and
+subsequent owner(s) (each and all, an "owner") of an original work of
+authorship and/or a database (each, a "Work").
+
+Certain owners wish to permanently relinquish those rights to a Work for the
+purpose of contributing to a commons of creative, cultural and scientific
+works ("Commons") that the public can reliably and without fear of later
+claims of infringement build upon, modify, incorporate in other works, reuse
+and redistribute as freely as possible in any form whatsoever and for any
+purposes, including without limitation commercial purposes. These owners may
+contribute to the Commons to promote the ideal of a free culture and the
+further production of creative, cultural and scientific works, or to gain
+reputation or greater distribution for their Work in part through the use and
+efforts of others.
+
+For these and/or other purposes and motivations, and without any expectation
+of additional consideration or compensation, the person associating CC0 with a
+Work (the "Affirmer"), to the extent that he or she is an owner of Copyright
+and Related Rights in the Work, voluntarily elects to apply CC0 to the Work
+and publicly distribute the Work under its terms, with knowledge of his or her
+Copyright and Related Rights in the Work and the meaning and intended legal
+effect of CC0 on those rights.
+
+1. Copyright and Related Rights. A Work made available under CC0 may be
+protected by copyright and related or neighboring rights ("Copyright and
+Related Rights"). Copyright and Related Rights include, but are not limited
+to, the following:
+
+  i. the right to reproduce, adapt, distribute, perform, display, communicate,
+  and translate a Work;
+
+  ii. moral rights retained by the original author(s) and/or performer(s);
+
+  iii. publicity and privacy rights pertaining to a person's image or likeness
+  depicted in a Work;
+
+  iv. rights protecting against unfair competition in regards to a Work,
+  subject to the limitations in paragraph 4(a), below;
+
+  v. rights protecting the extraction, dissemination, use and reuse of data in
+  a Work;
+
+  vi. database rights (such as those arising under Directive 96/9/EC of the
+  European Parliament and of the Council of 11 March 1996 on the legal
+  protection of databases, and under any national implementation thereof,
+  including any amended or successor version of such directive); and
+
+  vii. other similar, equivalent or corresponding rights throughout the world
+  based on applicable law or treaty, and any national implementations thereof.
+
+2. Waiver. To the greatest extent permitted by, but not in contravention of,
+applicable law, Affirmer hereby overtly, fully, permanently, irrevocably and
+unconditionally waives, abandons, and surrenders all of Affirmer's Copyright
+and Related Rights and associated claims and causes of action, whether now
+known or unknown (including existing as well as future claims and causes of
+action), in the Work (i) in all territories worldwide, (ii) for the maximum
+duration provided by applicable law or treaty (including future time
+extensions), (iii) in any current or future medium and for any number of
+copies, and (iv) for any purpose whatsoever, including without limitation
+commercial, advertising or promotional purposes (the "Waiver"). Affirmer makes
+the Waiver for the benefit of each member of the public at large and to the
+detriment of Affirmer's heirs and successors, fully intending that such Waiver
+shall not be subject to revocation, rescission, cancellation, termination, or
+any other legal or equitable action to disrupt the quiet enjoyment of the Work
+by the public as contemplated by Affirmer's express Statement of Purpose.
+
+3. Public License Fallback. Should any part of the Waiver for any reason be
+judged legally invalid or ineffective under applicable law, then the Waiver
+shall be preserved to the maximum extent permitted taking into account
+Affirmer's express Statement of Purpose. In addition, to the extent the Waiver
+is so judged Affirmer hereby grants to each affected person a royalty-free,
+non transferable, non sublicensable, non exclusive, irrevocable and
+unconditional license to exercise Affirmer's Copyright and Related Rights in
+the Work (i) in all territories worldwide, (ii) for the maximum duration
+provided by applicable law or treaty (including future time extensions), (iii)
+in any current or future medium and for any number of copies, and (iv) for any
+purpose whatsoever, including without limitation commercial, advertising or
+promotional purposes (the "License"). The License shall be deemed effective as
+of the date CC0 was applied by Affirmer to the Work. Should any part of the
+License for any reason be judged legally invalid or ineffective under
+applicable law, such partial invalidity or ineffectiveness shall not
+invalidate the remainder of the License, and in such case Affirmer hereby
+affirms that he or she will not (i) exercise any of his or her remaining
+Copyright and Related Rights in the Work or (ii) assert any associated claims
+and causes of action with respect to the Work, in either case contrary to
+Affirmer's express Statement of Purpose.
+
+4. Limitations and Disclaimers.
+
+  a. No trademark or patent rights held by Affirmer are waived, abandoned,
+  surrendered, licensed or otherwise affected by this document.
+
+  b. Affirmer offers the Work as-is and makes no representations or warranties
+  of any kind concerning the Work, express, implied, statutory or otherwise,
+  including without limitation warranties of title, merchantability, fitness
+  for a particular purpose, non infringement, or the absence of latent or
+  other defects, accuracy, or the present or absence of errors, whether or not
+  discoverable, all to the greatest extent permissible under applicable law.
+
+  c. Affirmer disclaims responsibility for clearing rights of other persons
+  that may apply to the Work or any use thereof, including without limitation
+  any person's Copyright and Related Rights in the Work. Further, Affirmer
+  disclaims responsibility for obtaining any necessary consents, permissions
+  or other rights required for any use of the Work.
+
+  d. Affirmer understands and acknowledges that Creative Commons is not a
+  party to this document and has no duty or obligation with respect to this
+  CC0 or use of the Work.
+
+For more information, please see
+http://creativecommons.org/publicdomain/zero/1.0/
+```
+
 The logo files are GPL-3.0-or-later like the program (see `assets/logo/README.md`).
 
-## Rust crates in the binaries (528)
+## Rust crates in the binaries (544)
 
-Everything reachable through normal dependencies of the programs each installer ships: macOS (Apple silicon: `matterless`, `video-helper`, `matterless-latex`), Linux (x86_64: `matterless`, `matterless-signin`, `matterless-latex`) and Windows (x86_64: `matterless`, `matterless-latex`). The last column says which; this one file is in every installer. WebKitGTK and GTK themselves are the system's libraries and are not bundled. Build-only and test-only crates are listed in the next section.
+Everything reachable through normal dependencies of the programs each installer ships: macOS (Apple silicon: `matterless`, `video-helper`, `matterless-latex`, `matterless-pdf`), Linux (x86_64: `matterless`, `matterless-signin`, `matterless-latex`) and Windows (x86_64: `matterless`, `matterless-latex`). The last column says which; this one file is in every installer. WebKitGTK and GTK themselves are the system's libraries and are not bundled. Build-only and test-only crates are listed in the next section.
 
 | Crate | Version | Licence (as declared) | In |
 |---|---|---|---|
 | ab_glyph | 0.2.33 | Apache-2.0 | Linux |
-| ab_glyph_rasterizer | 0.1.10 | Apache-2.0 | Linux |
+| ab_glyph_rasterizer | 0.1.10 | Apache-2.0 | macOS, Linux |
 | accesskit | 0.25.2 | MIT OR Apache-2.0 | macOS, Linux, Windows |
 | accesskit_atspi_common | 0.21.2 | MIT OR Apache-2.0 | Linux |
 | accesskit_consumer | 0.39.3 | MIT OR Apache-2.0 | macOS, Linux, Windows |
@@ -501,6 +690,8 @@ Everything reachable through normal dependencies of the programs each installer 
 | aes | 0.9.4 | MIT OR Apache-2.0 | Linux |
 | ahash | 0.8.17 | MIT OR Apache-2.0 | macOS, Linux, Windows |
 | aho-corasick | 1.1.5 | Unlicense OR MIT | Windows |
+| alloc-no-stdlib | 2.0.4 | BSD-3-Clause | macOS |
+| alloc-stdlib | 0.2.4 | BSD-3-Clause | macOS |
 | allocator-api2 | 0.2.22 | MIT OR Apache-2.0 | macOS, Linux, Windows |
 | alsa | 0.11.0 | Apache-2.0/MIT | Linux |
 | alsa-sys | 0.4.0 | MIT | Linux |
@@ -539,6 +730,8 @@ Everything reachable through normal dependencies of the programs each installer 
 | block2 | 0.5.1 | MIT | macOS |
 | block2 | 0.6.2 | MIT | macOS |
 | blocking | 1.7.0 | Apache-2.0 OR MIT | Linux |
+| brotli | 8.0.4 | BSD-3-Clause AND MIT | macOS |
+| brotli-decompressor | 5.0.3 | BSD-3-Clause/MIT | macOS |
 | bytemuck | 1.25.2 | Zlib OR Apache-2.0 OR MIT | macOS, Linux, Windows |
 | bytemuck_derive | 1.12.1 | Zlib OR Apache-2.0 OR MIT | macOS, Linux, Windows |
 | byteorder | 1.5.1 | Unlicense OR MIT | Windows |
@@ -683,6 +876,15 @@ Everything reachable through normal dependencies of the programs each installer 
 | hashbrown | 0.15.5 | MIT OR Apache-2.0 | Linux |
 | hashbrown | 0.16.1 | MIT OR Apache-2.0 | macOS, Linux, Windows |
 | hashbrown | 0.17.2 | MIT OR Apache-2.0 | macOS, Linux, Windows |
+| hayro | 0.10.0 | Apache-2.0 OR MIT | macOS |
+| hayro-ccitt | 0.6.0 | Apache-2.0 OR MIT | macOS |
+| hayro-cmap | 0.1.2 | Apache-2.0 OR MIT | macOS |
+| hayro-font | 0.6.0 | Apache-2.0 OR MIT | macOS |
+| hayro-interpret | 0.10.0 | Apache-2.0 OR MIT | macOS |
+| hayro-jbig2 | 0.5.0 | Apache-2.0 OR MIT | macOS |
+| hayro-jpeg2000 | 0.6.0 | Apache-2.0 OR MIT | macOS |
+| hayro-postscript | 0.2.0 | Apache-2.0 OR MIT | macOS |
+| hayro-syntax | 0.10.0 | Apache-2.0 OR MIT | macOS |
 | heck | 0.5.0 | MIT OR Apache-2.0 | Linux |
 | hex | 0.4.3 | MIT OR Apache-2.0 | Linux |
 | hkdf | 0.13.0 | MIT OR Apache-2.0 | Linux |
@@ -797,6 +999,7 @@ Everything reachable through normal dependencies of the programs each installer 
 | phf_shared | 0.12.1 | MIT | macOS, Linux, Windows |
 | phf_shared | 0.13.1 | MIT | macOS, Linux, Windows |
 | phf_shared | 0.14.0 | MIT | Linux |
+| pic-scale | 0.7.18 | BSD-3-Clause OR Apache-2.0 | macOS |
 | pin-project-lite | 0.2.19 | Apache-2.0 OR MIT | macOS, Linux, Windows |
 | piper | 0.2.5 | MIT OR Apache-2.0 | Linux |
 | png | 0.18.1 | MIT OR Apache-2.0 | macOS, Linux, Windows |
@@ -827,6 +1030,7 @@ Everything reachable through normal dependencies of the programs each installer 
 | raw-window-handle | 0.6.2 | MIT OR Apache-2.0 OR Zlib | macOS, Linux, Windows |
 | raw-window-metal | 1.1.0 | MIT OR Apache-2.0 | macOS |
 | read-fonts | 0.46.0 | MIT OR Apache-2.0 | macOS, Linux, Windows |
+| read-fonts | 0.47.0 | MIT OR Apache-2.0 | macOS |
 | regex | 1.13.2 | MIT OR Apache-2.0 | Windows |
 | regex-automata | 0.4.19 | MIT OR Apache-2.0 | Windows |
 | regex-lite | 0.1.9 | MIT OR Apache-2.0 | macOS, Linux, Windows |
@@ -865,6 +1069,7 @@ Everything reachable through normal dependencies of the programs each installer 
 | simd-adler32 | 0.3.10 | MIT | macOS, Linux, Windows |
 | siphasher | 1.0.5 | MIT OR Apache-2.0 | macOS, Linux, Windows |
 | skrifa | 0.49.0 | MIT OR Apache-2.0 | macOS, Linux, Windows |
+| skrifa | 0.50.0 | MIT OR Apache-2.0 | macOS |
 | slab | 0.4.12 | MIT | Linux |
 | smallvec | 1.16.7 | MIT OR Apache-2.0 | macOS, Linux, Windows |
 | smithay-client-toolkit | 0.19.2 | MIT | Linux |
@@ -1023,7 +1228,7 @@ Each text is printed once, followed by the crates whose source tree carries exac
 
 ### Text 1
 
-Used by: ab_glyph 0.2.33, ab_glyph_rasterizer 0.1.10, allocator-api2 0.2.22, alsa 0.11.0, arboard 3.7.0, async-trait 0.1.92, color 0.3.3, enumn 0.1.14, fdeflate 0.3.7, fearless_simd 1.3.0, fearless_simd_macros 0.1.0, field-offset 0.3.7, glifo 0.5.0, half 2.7.1, image 0.25.10, image-webp 0.2.5, itoa 1.0.19, libc 0.2.191, linebender_resource_handle 0.1.1, litrs 1.1.0, mach2 0.6.0, miniz_oxide 0.8.9, miniz_oxide 0.9.1, naga 30.0.2, naga-types 30.0.2, num-conv 0.2.2, owned_ttf_parser 0.25.3, pastey 0.2.3, pin-project-lite 0.2.19, proc-macro2 1.0.107, quote 1.0.47, range-alloc 0.1.5, raw-window-handle 0.6.2, rustc-hash 2.1.5, rustversion 1.0.23, semver 1.0.28, serde 1.0.230, serde_core 1.0.230, serde_derive 1.0.230, serde_json 1.0.157, serde_repr 0.1.21, syn 2.0.119, syn 3.0.10, tauri-winrt-notification 0.8.1, thiserror 1.0.69, thiserror 2.0.21, thiserror-impl 1.0.69, thiserror-impl 2.0.21, time 0.3.55, time-core 0.1.9, time-macros 0.2.32, typeid 1.0.3, unicode-ident 1.0.27, utf8-zero 0.8.1, vello_common 0.4.0, vello_cpu 0.4.0, wgpu 30.0.2, wgpu-core 30.0.2, wgpu-core-deps-apple 30.0.2, wgpu-core-deps-windows-linux-android 30.0.2, wgpu-hal 30.0.2, wgpu-naga-bridge 30.0.2, wgpu-types 30.0.2
+Used by: ab_glyph 0.2.33, ab_glyph_rasterizer 0.1.10, allocator-api2 0.2.22, alsa 0.11.0, arboard 3.7.0, async-trait 0.1.92, color 0.3.3, enumn 0.1.14, fdeflate 0.3.7, fearless_simd 1.3.0, fearless_simd_macros 0.1.0, field-offset 0.3.7, glifo 0.5.0, half 2.7.1, hayro 0.10.0, hayro-ccitt 0.6.0, hayro-cmap 0.1.2, hayro-font 0.6.0, hayro-interpret 0.10.0, hayro-jbig2 0.5.0, hayro-jpeg2000 0.6.0, hayro-postscript 0.2.0, hayro-syntax 0.10.0, image 0.25.10, image-webp 0.2.5, itoa 1.0.19, libc 0.2.191, linebender_resource_handle 0.1.1, litrs 1.1.0, mach2 0.6.0, miniz_oxide 0.8.9, miniz_oxide 0.9.1, naga 30.0.2, naga-types 30.0.2, num-conv 0.2.2, owned_ttf_parser 0.25.3, pastey 0.2.3, pin-project-lite 0.2.19, proc-macro2 1.0.107, quote 1.0.47, range-alloc 0.1.5, raw-window-handle 0.6.2, rustc-hash 2.1.5, rustversion 1.0.23, semver 1.0.28, serde 1.0.230, serde_core 1.0.230, serde_derive 1.0.230, serde_json 1.0.157, serde_repr 0.1.21, syn 2.0.119, syn 3.0.10, tauri-winrt-notification 0.8.1, thiserror 1.0.69, thiserror 2.0.21, thiserror-impl 1.0.69, thiserror-impl 2.0.21, time 0.3.55, time-core 0.1.9, time-macros 0.2.32, typeid 1.0.3, unicode-ident 1.0.27, utf8-zero 0.8.1, vello_common 0.4.0, vello_cpu 0.4.0, wgpu 30.0.2, wgpu-core 30.0.2, wgpu-core-deps-apple 30.0.2, wgpu-core-deps-windows-linux-android 30.0.2, wgpu-hal 30.0.2, wgpu-naga-bridge 30.0.2, wgpu-types 30.0.2
 
 ```text
                                  Apache License
@@ -1805,6 +2010,25 @@ For more information, please refer to <http://unlicense.org/>
 
 ### Text 11
 
+Used by: alloc-no-stdlib 2.0.4, alloc-stdlib 0.2.4, brotli 8.0.4, brotli-decompressor 5.0.3
+
+```text
+Copyright (c) 2016 Dropbox, Inc.
+All rights reserved.
+
+Redistribution and use in source and binary forms, with or without modification, are permitted provided that the following conditions are met:
+
+1. Redistributions of source code must retain the above copyright notice, this list of conditions and the following disclaimer.
+
+2. Redistributions in binary form must reproduce the above copyright notice, this list of conditions and the following disclaimer in the documentation and/or other materials provided with the distribution.
+
+3. Neither the name of the copyright holder nor the names of its contributors may be used to endorse or promote products derived from this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+```
+
+### Text 12
+
 Used by: alsa 0.11.0
 
 ```text
@@ -1831,7 +2055,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### Text 12
+### Text 13
 
 Used by: alsa-sys 0.4.0
 
@@ -1859,7 +2083,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### Text 13
+### Text 14
 
 Used by: apple-native-keyring-store 1.0.3, keyring 4.2.0, keyring-core 1.1.0, windows-native-keyring-store 1.1.0, zbus-secret-service-keyring-store 1.0.1
 
@@ -2067,7 +2291,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ```
 
-### Text 14
+### Text 15
 
 Used by: apple-native-keyring-store 1.0.3, keyring 4.2.0, keyring-core 1.1.0, windows-native-keyring-store 1.1.0, zbus-secret-service-keyring-store 1.0.1
 
@@ -2099,7 +2323,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Text 15
+### Text 16
 
 Used by: arboard 3.7.0
 
@@ -2127,7 +2351,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### Text 16
+### Text 17
 
 Used by: arc-swap 1.9.5
 
@@ -2159,7 +2383,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Text 17
+### Text 18
 
 Used by: arrayref 0.3.9
 
@@ -2192,7 +2416,7 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
-### Text 18
+### Text 19
 
 Used by: arrayvec 0.7.9
 
@@ -2224,7 +2448,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Text 19
+### Text 20
 
 Used by: as-raw-xcb-connection 1.0.1
 
@@ -2256,7 +2480,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Text 20
+### Text 21
 
 Used by: ash 0.38.0+1.3.281
 
@@ -2330,7 +2554,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ```
 
-### Text 21
+### Text 22
 
 Used by: ash 0.38.0+1.3.281
 
@@ -2362,7 +2586,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Text 22
+### Text 23
 
 Used by: async-broadcast 0.7.2
 
@@ -2559,7 +2783,7 @@ Used by: async-broadcast 0.7.2
    limitations under the License.
 ```
 
-### Text 23
+### Text 24
 
 Used by: async-broadcast 0.7.2
 
@@ -2587,7 +2811,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### Text 24
+### Text 25
 
 Used by: atk 0.19.0, cairo-rs 0.22.11, gdk 0.19.0, gdk-pixbuf 0.22.11, gio 0.22.11, glib 0.22.11, glib-macros 0.22.11, gtk 0.19.0, gtk3-macros 0.19.0, pango 0.22.9
 
@@ -2608,7 +2832,7 @@ LGPL or other licenses. For more information check the license of each GNOME
 library.
 ```
 
-### Text 25
+### Text 26
 
 Used by: atomic-waker 1.1.2, futures-lite 2.7.0
 
@@ -2660,7 +2884,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Text 26
+### Text 27
 
 Used by: atspi 0.29.0, atspi-common 0.13.0, atspi-proxies 0.13.0
 
@@ -2686,7 +2910,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ```
 
-### Text 27
+### Text 28
 
 Used by: aws-lc-rs 1.20.0
 
@@ -2895,7 +3119,7 @@ ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
 OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 ```
 
-### Text 28
+### Text 29
 
 Used by: aws-lc-sys 0.48.0, aws-lc-sys 0.48.0 (aws-lc/LICENSE)
 
@@ -3218,7 +3442,7 @@ Permission is hereby granted, free of charge, to any person obtaining a copy of 
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ````
 
-### Text 29
+### Text 30
 
 Used by: aws-lc-sys 0.48.0 (aws-lc/third_party/fiat/LICENSE)
 
@@ -3247,7 +3471,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### Text 30
+### Text 31
 
 Used by: base64 0.23.1
 
@@ -3275,7 +3499,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ```
 
-### Text 31
+### Text 32
 
 Used by: bit-set 0.10.0
 
@@ -3307,7 +3531,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Text 32
+### Text 33
 
 Used by: bit-vec 0.9.1
 
@@ -3339,7 +3563,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Text 33
+### Text 34
 
 Used by: bitflags 1.3.2, bitflags 2.13.2, log 0.4.35, num 0.4.3, num-bigint 0.4.8, num-complex 0.4.6, num-integer 0.1.47, num-iter 0.1.46, num-rational 0.4.2, num-traits 0.2.19, regex 1.13.2, regex-automata 0.4.19, regex-lite 0.1.9, regex-syntax 0.8.12
 
@@ -3371,7 +3595,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Text 34
+### Text 35
 
 Used by: block-buffer 0.12.3, block-padding 0.4.2
 
@@ -3403,7 +3627,33 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Text 35
+### Text 36
+
+Used by: brotli 8.0.4
+
+```text
+Copyright (c) 2009, 2010, 2013-2016 by the Brotli Authors.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.  IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+```
+
+### Text 37
 
 Used by: bytemuck 1.25.2, bytemuck_derive 1.12.1
 
@@ -3419,7 +3669,7 @@ The above copyright notice and this permission notice (including the next paragr
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
 
-### Text 36
+### Text 38
 
 Used by: bytemuck 1.25.2, bytemuck_derive 1.12.1, tinyvec 1.13.3
 
@@ -3437,7 +3687,7 @@ Permission is granted to anyone to use this software for any purpose, including 
 3. This notice may not be removed or altered from any source distribution.
 ```
 
-### Text 37
+### Text 39
 
 Used by: bytes 1.12.2
 
@@ -3469,7 +3719,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Text 38
+### Text 40
 
 Used by: calloop 0.13.0, calloop 0.14.5, smithay-client-toolkit 0.19.2, smithay-client-toolkit 0.20.0
 
@@ -3495,7 +3745,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ```
 
-### Text 39
+### Text 41
 
 Used by: calloop-wayland-source 0.3.0, calloop-wayland-source 0.4.2, cursor-icon 1.2.0, wayland-csd-frame 0.3.0
 
@@ -3521,7 +3771,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ```
 
-### Text 40
+### Text 42
 
 Used by: cbc 0.2.1
 
@@ -3554,7 +3804,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Text 41
+### Text 43
 
 Used by: cfg-if 1.0.5, openssl-probe 0.2.2, scoped-tls 1.0.1
 
@@ -3586,7 +3836,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Text 42
+### Text 44
 
 Used by: cgl 0.3.2, core-graphics 0.23.2, euclid 0.22.14, unicode-normalization 0.1.26, unicode-properties 0.1.5, unicode-segmentation 1.14.0, unicode-width 0.2.3
 
@@ -3598,7 +3848,7 @@ option. All files in the project carrying such notice may not be
 copied, modified, or distributed except according to those terms.
 ```
 
-### Text 43
+### Text 45
 
 Used by: cgl 0.3.2, core-foundation 0.10.1, core-foundation 0.9.4, core-foundation-sys 0.8.7, core-graphics 0.23.2, core-graphics-types 0.1.3, euclid 0.22.14
 
@@ -3630,7 +3880,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Text 44
+### Text 46
 
 Used by: chacha20 0.10.2
 
@@ -3662,7 +3912,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Text 45
+### Text 47
 
 Used by: chrono 0.4.46
 
@@ -3908,7 +4158,7 @@ limitations under the License.
 ~~~~
 ```
 
-### Text 46
+### Text 48
 
 Used by: chrono-tz 0.10.4
 
@@ -4143,7 +4393,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ```
 
-### Text 47
+### Text 49
 
 Used by: chrono-tz 0.10.4 (tz/LICENSE)
 
@@ -4155,7 +4405,7 @@ If the files date.c, newstrftime.3, and strftime.c are present, they
 contain material derived from BSD and use the BSD 3-clause license.
 ```
 
-### Text 48
+### Text 50
 
 Used by: cipher 0.5.2
 
@@ -4187,7 +4437,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Text 49
+### Text 51
 
 Used by: cmov 0.5.4, hybrid-array 0.4.16
 
@@ -4219,7 +4469,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Text 50
+### Text 52
 
 Used by: accesskit 0.25.2, accesskit_atspi_common 0.21.2, accesskit_consumer 0.39.3, accesskit_macos 0.27.3, accesskit_unix 0.24.2, accesskit_windows 0.35.3, block2 0.5.1, block2 0.6.2, color 0.3.3, dasp_sample 0.11.0, dispatch 0.2.0, dispatch2 0.3.1, ecolor 0.38.1, eframe 0.38.1, egui 0.38.1, egui-wgpu 0.38.1, egui-winit 0.38.1, egui_extras 0.38.1, egui_glow 0.38.1, egui_system_font_provider 0.38.1, emath 0.38.1, enum-map 3.1.0, enum-map-derive 1.0.1, epaint 0.38.1, epaint_default_fonts 0.38.1, fdeflate 0.3.7, half 2.7.1, image 0.25.10, image-webp 0.2.5, linebender_resource_handle 0.1.1, mac-notification-sys 0.6.16, objc-sys 0.3.5, objc2 0.5.3, objc2 0.6.5, objc2-app-kit 0.2.2, objc2-app-kit 0.3.2, objc2-audio-toolbox 0.3.2, objc2-core-audio 0.3.2, objc2-core-audio-types 0.3.2, objc2-core-data 0.2.2, objc2-core-foundation 0.3.2, objc2-core-graphics 0.3.2, objc2-core-image 0.2.2, objc2-core-text 0.3.2, objc2-encode 4.1.0, objc2-exception-helper 0.1.1, objc2-foundation 0.2.2, objc2-foundation 0.3.2, objc2-io-surface 0.3.2, objc2-metal 0.2.2, objc2-metal 0.3.2, objc2-quartz-core 0.2.2, objc2-quartz-core 0.3.2, objc2-uniform-type-identifiers 0.3.2, objc2-web-kit 0.3.2, profiling 1.0.18, ratex-font 0.1.16, ratex-katex-fonts 0.1.16, ratex-layout 0.1.16, ratex-lexer 0.1.16, ratex-types 0.1.16
 
@@ -4245,7 +4495,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### Text 51
+### Text 53
 
 Used by: color_quant 1.1.0
 
@@ -4273,7 +4523,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### Text 52
+### Text 54
 
 Used by: const-oid 0.10.3, cpufeatures 0.3.2
 
@@ -4305,7 +4555,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Text 53
+### Text 55
 
 Used by: cookie 0.18.4
 
@@ -4514,7 +4764,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ```
 
-### Text 54
+### Text 56
 
 Used by: cookie 0.18.4
 
@@ -4547,7 +4797,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Text 55
+### Text 57
 
 Used by: cookie_store 0.22.1, crc32fast 1.5.6, dpi 0.1.2, foreign-types 0.5.0, foreign-types-macros 0.2.4, foreign-types-shared 0.3.1, hex 0.4.3, notify-rust 4.19.0, quick-error 2.0.1, unicode-general-category 1.1.0, winit 0.30.13
 
@@ -4755,7 +5005,7 @@ Used by: cookie_store 0.22.1, crc32fast 1.5.6, dpi 0.1.2, foreign-types 0.5.0, f
    limitations under the License.
 ```
 
-### Text 56
+### Text 58
 
 Used by: cookie_store 0.22.1
 
@@ -4783,7 +5033,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### Text 57
+### Text 59
 
 Used by: coreaudio-rs 0.14.2, either 1.19.0, itertools 0.15.0, petgraph 0.8.3
 
@@ -4815,7 +5065,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Text 58
+### Text 60
 
 Used by: cpubits 0.1.1
 
@@ -4847,7 +5097,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Text 59
+### Text 61
 
 Used by: crc32fast 1.5.6
 
@@ -4875,7 +5125,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### Text 60
+### Text 62
 
 Used by: crossbeam-channel 0.5.17, crossbeam-queue 0.3.14, crossbeam-utils 0.8.23
 
@@ -4909,7 +5159,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Text 61
+### Text 63
 
 Used by: crossbeam-channel 0.5.17
 
@@ -5509,7 +5759,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ```
 
-### Text 62
+### Text 64
 
 Used by: crypto-common 0.2.2
 
@@ -5541,7 +5791,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Text 63
+### Text 65
 
 Used by: ctutils 0.4.9
 
@@ -5573,7 +5823,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Text 64
+### Text 66
 
 Used by: cursor-icon 1.2.0
 
@@ -5781,7 +6031,7 @@ Used by: cursor-icon 1.2.0
    limitations under the License.
 ```
 
-### Text 65
+### Text 67
 
 Used by: cursor-icon 1.2.0
 
@@ -5799,7 +6049,7 @@ Permission is granted to anyone to use this software for any purpose, including 
 3. This notice may not be removed or altered from any source distribution.
 ```
 
-### Text 66
+### Text 68
 
 Used by: curve25519-dalek 5.1.0
 
@@ -5836,7 +6086,7 @@ NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
 SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
-### Text 67
+### Text 69
 
 Used by: data-encoding 2.11.1
 
@@ -5865,7 +6115,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### Text 68
+### Text 70
 
 Used by: deranged 0.5.9
 
@@ -6073,7 +6323,7 @@ Used by: deranged 0.5.9
    limitations under the License.
 ```
 
-### Text 69
+### Text 71
 
 Used by: deranged 0.5.9
 
@@ -6099,7 +6349,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### Text 70
+### Text 72
 
 Used by: digest 0.11.3
 
@@ -6132,7 +6382,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Text 71
+### Text 73
 
 Used by: dirs 7.0.0, dirs-sys 0.5.0
 
@@ -6313,7 +6563,7 @@ TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION
    of your accepting any such warranty or additional liability.
 ```
 
-### Text 72
+### Text 74
 
 Used by: dirs 7.0.0, dirs-sys 0.5.0
 
@@ -6339,7 +6589,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### Text 73
+### Text 75
 
 Used by: dlib 0.5.3
 
@@ -6365,7 +6615,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ```
 
-### Text 74
+### Text 76
 
 Used by: document-features 0.2.12
 
@@ -6391,7 +6641,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### Text 75
+### Text 77
 
 Used by: downcast-rs 1.2.1
 
@@ -6423,7 +6673,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Text 76
+### Text 78
 
 Used by: dpi 0.1.2
 
@@ -6481,7 +6731,7 @@ have been licensed under extremely permissive terms.
 ------------------------------------------------------------------------------
 ```
 
-### Text 77
+### Text 79
 
 Used by: ed25519 3.0.0
 
@@ -6689,7 +6939,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ```
 
-### Text 78
+### Text 80
 
 Used by: ed25519 3.0.0, signature 3.0.0
 
@@ -6721,7 +6971,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Text 79
+### Text 81
 
 Used by: ed25519-dalek 3.0.0
 
@@ -6756,7 +7006,7 @@ NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
 SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE. 
 ```
 
-### Text 80
+### Text 82
 
 Used by: egui_commonmark 0.27.0, egui_commonmark_backend 0.27.0
 
@@ -6788,7 +7038,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Text 81
+### Text 83
 
 Used by: emojis 0.9.1, unicode-ident 1.0.27, unicode-normalization 0.1.26
 
@@ -6834,7 +7084,7 @@ dealings in these Data Files or Software without prior written
 authorization of the copyright holder.
 ```
 
-### Text 82
+### Text 84
 
 Used by: enum-map 3.1.0 (LICENSES/CC0-1.0.txt), enum-map-derive 1.0.1 (LICENSES/CC0-1.0.txt), wayland-protocols-plasma 0.3.12 (plasma-wayland-protocols/LICENSES/CC0-1.0.txt)
 
@@ -6962,7 +7212,7 @@ express Statement of Purpose.
     this CC0 or use of the Work.
 ```
 
-### Text 83
+### Text 85
 
 Used by: enum-map 3.1.0 (LICENSES/MIT.txt), enum-map-derive 1.0.1 (LICENSES/MIT.txt)
 
@@ -6978,7 +7228,7 @@ The above copyright notice and this permission notice shall be included in all c
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
 
-### Text 84
+### Text 86
 
 Used by: enumflags2 0.7.12
 
@@ -7053,7 +7303,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ```
 
-### Text 85
+### Text 87
 
 Used by: enumflags2 0.7.12
 
@@ -7085,7 +7335,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Text 86
+### Text 88
 
 Used by: enumflags2_derive 0.7.12
 
@@ -7160,7 +7410,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ```
 
-### Text 87
+### Text 89
 
 Used by: enumflags2_derive 0.7.12
 
@@ -7192,7 +7442,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Text 88
+### Text 90
 
 Used by: equivalent 1.0.3
 
@@ -7224,7 +7474,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Text 89
+### Text 91
 
 Used by: errno 0.3.15
 
@@ -7256,7 +7506,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Text 90
+### Text 92
 
 Used by: clipboard-win 5.5.0, error-code 3.4.0
 
@@ -7286,7 +7536,7 @@ ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Text 91
+### Text 93
 
 Used by: fax 0.2.7
 
@@ -7300,7 +7550,7 @@ The above copyright notice and this permission notice shall be included in all c
 THE SOFTWARE IS PROVIDED “AS IS”, WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
 
-### Text 92
+### Text 94
 
 Used by: fearless_simd 1.3.0, kurbo 0.13.2, peniko 0.6.1, polycool 0.4.0
 
@@ -7332,7 +7582,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Text 93
+### Text 95
 
 Used by: fearless_simd_macros 0.1.0
 
@@ -7364,7 +7614,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Text 94
+### Text 96
 
 Used by: ffmpeg-next 9.1.0, ffmpeg-sys-next 9.1.1
 
@@ -7382,7 +7632,7 @@ Used by: ffmpeg-next 9.1.0, ffmpeg-sys-next 9.1.1
   0. You just DO WHAT THE FUCK YOU WANT TO.
 ```
 
-### Text 95
+### Text 97
 
 Used by: field-offset 0.3.7
 
@@ -7410,7 +7660,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### Text 96
+### Text 98
 
 Used by: fixedbitset 0.5.9
 
@@ -7442,7 +7692,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Text 97
+### Text 99
 
 Used by: flate2 1.1.11
 
@@ -7474,7 +7724,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Text 98
+### Text 100
 
 Used by: foldhash 0.1.5, foldhash 0.2.0
 
@@ -7500,9 +7750,9 @@ the following restrictions:
 3. This notice may not be removed or altered from any source distribution.
 ```
 
-### Text 99
+### Text 101
 
-Used by: font-types 0.12.7, read-fonts 0.46.0, skrifa 0.49.0
+Used by: font-types 0.12.7, read-fonts 0.46.0, read-fonts 0.47.0, skrifa 0.49.0, skrifa 0.50.0
 
 ```text
 Apache License
@@ -7574,9 +7824,9 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ```
 
-### Text 100
+### Text 102
 
-Used by: font-types 0.12.7, read-fonts 0.46.0, skrifa 0.49.0
+Used by: font-types 0.12.7, read-fonts 0.46.0, read-fonts 0.47.0, skrifa 0.49.0, skrifa 0.50.0
 
 ```text
 Copyright (c) 2019 Fontations Developers
@@ -7606,7 +7856,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Text 101
+### Text 103
 
 Used by: fontique 0.13.0
 
@@ -7638,7 +7888,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Text 102
+### Text 104
 
 Used by: foreign-types 0.5.0, foreign-types-macros 0.2.4, foreign-types-shared 0.3.1
 
@@ -7664,7 +7914,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### Text 103
+### Text 105
 
 Used by: form_urlencoded 1.2.3
 
@@ -7696,7 +7946,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Text 104
+### Text 106
 
 Used by: futures-channel 0.3.34, futures-core 0.3.34, futures-executor 0.3.34, futures-io 0.3.34, futures-macro 0.3.34, futures-task 0.3.34, futures-util 0.3.34
 
@@ -7905,7 +8155,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ```
 
-### Text 105
+### Text 107
 
 Used by: futures-channel 0.3.34, futures-core 0.3.34, futures-executor 0.3.34, futures-io 0.3.34, futures-macro 0.3.34, futures-task 0.3.34, futures-util 0.3.34
 
@@ -7938,7 +8188,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Text 106
+### Text 108
 
 Used by: getrandom 0.2.17, getrandom 0.4.4
 
@@ -8146,7 +8396,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ```
 
-### Text 107
+### Text 109
 
 Used by: getrandom 0.2.17
 
@@ -8179,7 +8429,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Text 108
+### Text 110
 
 Used by: getrandom 0.4.4
 
@@ -8212,7 +8462,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Text 109
+### Text 111
 
 Used by: gif 0.14.2
 
@@ -8240,7 +8490,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### Text 110
+### Text 112
 
 Used by: glifo 0.5.0
 
@@ -8272,7 +8522,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Text 111
+### Text 113
 
 Used by: glow 0.17.0
 
@@ -8294,7 +8544,7 @@ freely, subject to the following restrictions:
 3. This notice may not be removed or altered from any source distribution.
 ```
 
-### Text 112
+### Text 114
 
 Used by: glutin 0.32.3, glutin_egl_sys 0.7.1, glutin_glx_sys 0.6.1, glutin_wgl_sys 0.6.1
 
@@ -8502,7 +8752,7 @@ Apache License
    limitations under the License.
 ```
 
-### Text 113
+### Text 115
 
 Used by: glutin-winit 0.5.0
 
@@ -8528,7 +8778,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### Text 114
+### Text 116
 
 Used by: gpu-allocator 0.28.0
 
@@ -8736,7 +8986,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ```
 
-### Text 115
+### Text 117
 
 Used by: gpu-allocator 0.28.0
 
@@ -8750,7 +9000,7 @@ The above copyright notice and this permission notice shall be included in all c
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
 
-### Text 116
+### Text 118
 
 Used by: guillotiere 0.7.0
 
@@ -8770,7 +9020,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ```
 
-### Text 117
+### Text 119
 
 Used by: guillotiere 0.7.0
 
@@ -8797,7 +9047,7 @@ IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
 CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
 
-### Text 118
+### Text 120
 
 Used by: harfrust 0.15.0
 
@@ -8826,7 +9076,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### Text 119
+### Text 121
 
 Used by: hashbrown 0.15.5, hashbrown 0.16.1, hashbrown 0.17.2
 
@@ -8858,7 +9108,213 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Text 120
+### Text 122
+
+Used by: hayro 0.10.0, hayro-ccitt 0.6.0, hayro-cmap 0.1.2, hayro-font 0.6.0, hayro-interpret 0.10.0, hayro-jbig2 0.5.0, hayro-jpeg2000 0.6.0, hayro-postscript 0.2.0, hayro-syntax 0.10.0
+
+```text
+Copyright (c) The Hayro Authors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the “Software”), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED “AS IS”, WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+```
+
+### Text 123
+
+Used by: hayro-cmap 0.1.2 (assets/LICENSE.txt)
+
+```text
+Copyright 1990-2023 Adobe. All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are
+met:
+
+Redistributions of source code must retain the above copyright notice,
+this list of conditions and the following disclaimer.
+
+Redistributions in binary form must reproduce the above copyright
+notice, this list of conditions and the following disclaimer in the
+documentation and/or other materials provided with the distribution.
+
+Neither the name of Adobe nor the names of its contributors may be
+used to endorse or promote products derived from this software without
+specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+"AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+```
+
+### Text 124
+
+Used by: hayro-font 0.6.0 (assets/LICENSE_FOXIT)
+
+```text
+// Copyright 2014 PDFium Authors. All rights reserved.
+//
+// Redistribution and use in source and binary forms, with or without
+// modification, are permitted provided that the following conditions are
+// met:
+//
+//    * Redistributions of source code must retain the above copyright
+// notice, this list of conditions and the following disclaimer.
+//    * Redistributions in binary form must reproduce the above
+// copyright notice, this list of conditions and the following disclaimer
+// in the documentation and/or other materials provided with the
+// distribution.
+//    * Neither the name of Google Inc. nor the names of its
+// contributors may be used to endorse or promote products derived from
+// this software without specific prior written permission.
+//
+// THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+// "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+// LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+// A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+// OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+// SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+// LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+// DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+// THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+// (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+// OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+```
+
+### Text 125
+
+Used by: hayro-jpeg2000 0.6.0 (assets/LICENSE.txt)
+
+```text
+CC0 1.0 Universal
+
+Statement of Purpose
+
+The laws of most jurisdictions throughout the world automatically confer
+exclusive Copyright and Related Rights (defined below) upon the creator and
+subsequent owner(s) (each and all, an "owner") of an original work of
+authorship and/or a database (each, a "Work").
+
+Certain owners wish to permanently relinquish those rights to a Work for the
+purpose of contributing to a commons of creative, cultural and scientific
+works ("Commons") that the public can reliably and without fear of later
+claims of infringement build upon, modify, incorporate in other works, reuse
+and redistribute as freely as possible in any form whatsoever and for any
+purposes, including without limitation commercial purposes. These owners may
+contribute to the Commons to promote the ideal of a free culture and the
+further production of creative, cultural and scientific works, or to gain
+reputation or greater distribution for their Work in part through the use and
+efforts of others.
+
+For these and/or other purposes and motivations, and without any expectation
+of additional consideration or compensation, the person associating CC0 with a
+Work (the "Affirmer"), to the extent that he or she is an owner of Copyright
+and Related Rights in the Work, voluntarily elects to apply CC0 to the Work
+and publicly distribute the Work under its terms, with knowledge of his or her
+Copyright and Related Rights in the Work and the meaning and intended legal
+effect of CC0 on those rights.
+
+1. Copyright and Related Rights. A Work made available under CC0 may be
+protected by copyright and related or neighboring rights ("Copyright and
+Related Rights"). Copyright and Related Rights include, but are not limited
+to, the following:
+
+  i. the right to reproduce, adapt, distribute, perform, display, communicate,
+  and translate a Work;
+
+  ii. moral rights retained by the original author(s) and/or performer(s);
+
+  iii. publicity and privacy rights pertaining to a person's image or likeness
+  depicted in a Work;
+
+  iv. rights protecting against unfair competition in regards to a Work,
+  subject to the limitations in paragraph 4(a), below;
+
+  v. rights protecting the extraction, dissemination, use and reuse of data in
+  a Work;
+
+  vi. database rights (such as those arising under Directive 96/9/EC of the
+  European Parliament and of the Council of 11 March 1996 on the legal
+  protection of databases, and under any national implementation thereof,
+  including any amended or successor version of such directive); and
+
+  vii. other similar, equivalent or corresponding rights throughout the world
+  based on applicable law or treaty, and any national implementations thereof.
+
+2. Waiver. To the greatest extent permitted by, but not in contravention of,
+applicable law, Affirmer hereby overtly, fully, permanently, irrevocably and
+unconditionally waives, abandons, and surrenders all of Affirmer's Copyright
+and Related Rights and associated claims and causes of action, whether now
+known or unknown (including existing as well as future claims and causes of
+action), in the Work (i) in all territories worldwide, (ii) for the maximum
+duration provided by applicable law or treaty (including future time
+extensions), (iii) in any current or future medium and for any number of
+copies, and (iv) for any purpose whatsoever, including without limitation
+commercial, advertising or promotional purposes (the "Waiver"). Affirmer makes
+the Waiver for the benefit of each member of the public at large and to the
+detriment of Affirmer's heirs and successors, fully intending that such Waiver
+shall not be subject to revocation, rescission, cancellation, termination, or
+any other legal or equitable action to disrupt the quiet enjoyment of the Work
+by the public as contemplated by Affirmer's express Statement of Purpose.
+
+3. Public License Fallback. Should any part of the Waiver for any reason be
+judged legally invalid or ineffective under applicable law, then the Waiver
+shall be preserved to the maximum extent permitted taking into account
+Affirmer's express Statement of Purpose. In addition, to the extent the Waiver
+is so judged Affirmer hereby grants to each affected person a royalty-free,
+non transferable, non sublicensable, non exclusive, irrevocable and
+unconditional license to exercise Affirmer's Copyright and Related Rights in
+the Work (i) in all territories worldwide, (ii) for the maximum duration
+provided by applicable law or treaty (including future time extensions), (iii)
+in any current or future medium and for any number of copies, and (iv) for any
+purpose whatsoever, including without limitation commercial, advertising or
+promotional purposes (the "License"). The License shall be deemed effective as
+of the date CC0 was applied by Affirmer to the Work. Should any part of the
+License for any reason be judged legally invalid or ineffective under
+applicable law, such partial invalidity or ineffectiveness shall not
+invalidate the remainder of the License, and in such case Affirmer hereby
+affirms that he or she will not (i) exercise any of his or her remaining
+Copyright and Related Rights in the Work or (ii) assert any associated claims
+and causes of action with respect to the Work, in either case contrary to
+Affirmer's express Statement of Purpose.
+
+4. Limitations and Disclaimers.
+
+  a. No trademark or patent rights held by Affirmer are waived, abandoned,
+  surrendered, licensed or otherwise affected by this document.
+
+  b. Affirmer offers the Work as-is and makes no representations or warranties
+  of any kind concerning the Work, express, implied, statutory or otherwise,
+  including without limitation warranties of title, merchantability, fitness
+  for a particular purpose, non infringement, or the absence of latent or
+  other defects, accuracy, or the present or absence of errors, whether or not
+  discoverable, all to the greatest extent permissible under applicable law.
+
+  c. Affirmer disclaims responsibility for clearing rights of other persons
+  that may apply to the Work or any use thereof, including without limitation
+  any person's Copyright and Related Rights in the Work. Further, Affirmer
+  disclaims responsibility for obtaining any necessary consents, permissions
+  or other rights required for any use of the Work.
+
+  d. Affirmer understands and acknowledges that Creative Commons is not a
+  party to this document and has no duty or obligation with respect to this
+  CC0 or use of the Work.
+
+For more information, please see
+http://creativecommons.org/publicdomain/zero/1.0/
+```
+
+### Text 126
 
 Used by: heck 0.5.0, unicode-normalization 0.1.26, unicode-properties 0.1.5, unicode-segmentation 1.14.0, unicode-width 0.2.3
 
@@ -8890,7 +9346,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Text 121
+### Text 127
 
 Used by: hex 0.4.3
 
@@ -8917,7 +9373,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### Text 122
+### Text 128
 
 Used by: hkdf 0.13.0
 
@@ -8950,7 +9406,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Text 123
+### Text 129
 
 Used by: hmac 0.13.0
 
@@ -8982,7 +9438,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Text 124
+### Text 130
 
 Used by: http 1.6.0
 
@@ -9190,7 +9646,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ```
 
-### Text 125
+### Text 131
 
 Used by: http 1.6.0
 
@@ -9222,7 +9678,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Text 126
+### Text 132
 
 Used by: httparse 1.10.1
 
@@ -9248,7 +9704,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ```
 
-### Text 127
+### Text 133
 
 Used by: iana-time-zone 0.1.65
 
@@ -9456,7 +9912,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ```
 
-### Text 128
+### Text 134
 
 Used by: iana-time-zone 0.1.65
 
@@ -9488,7 +9944,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Text 129
+### Text 135
 
 Used by: icu_collections 2.4.0, icu_locale_core 2.4.0, icu_normalizer 2.4.0, icu_normalizer_data 2.4.0, icu_properties 2.4.0, icu_properties_data 2.4.0, icu_provider 2.4.0, litemap 0.8.3, potential_utf 0.1.6, tinystr 0.8.5, writeable 0.6.4, yoke 0.8.4, yoke-derive 0.8.4, zerofrom 0.1.8, zerofrom-derive 0.1.8, zerotrie 0.2.5, zerovec 0.11.9, zerovec-derive 0.11.7
 
@@ -9541,7 +9997,7 @@ Portions of ICU4X may have been adapted from ICU4C and/or ICU4J.
 ICU 1.8.1 to ICU 57.1 © 1995-2016 International Business Machines Corporation and others.
 ```
 
-### Text 130
+### Text 136
 
 Used by: idna 1.1.0, percent-encoding 2.3.2, url 2.5.9
 
@@ -9573,7 +10029,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Text 131
+### Text 137
 
 Used by: idna_adapter 1.2.2
 
@@ -9605,7 +10061,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Text 132
+### Text 138
 
 Used by: indexmap 2.15.0
 
@@ -9637,7 +10093,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Text 133
+### Text 139
 
 Used by: inout 0.2.6
 
@@ -9670,7 +10126,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Text 134
+### Text 140
 
 Used by: javascriptcore-rs 2.1.0
 
@@ -9699,7 +10155,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### Text 135
+### Text 141
 
 Used by: javascriptcore-rs-sys 2.1.0, soup3 0.9.0, soup3-sys 0.9.0
 
@@ -9727,7 +10183,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### Text 136
+### Text 142
 
 Used by: keyboard-types 0.8.3
 
@@ -9753,7 +10209,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ```
 
-### Text 137
+### Text 143
 
 Used by: libc 0.2.191
 
@@ -9785,7 +10241,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Text 138
+### Text 144
 
 Used by: libloading 0.8.9
 
@@ -9804,7 +10260,7 @@ NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE US
 THIS SOFTWARE.
 ```
 
-### Text 139
+### Text 145
 
 Used by: libm 0.2.16
 
@@ -10069,7 +10525,7 @@ have been licensed under extremely permissive terms.
 Copyright notices are retained in src/* files where relevant.
 ```
 
-### Text 140
+### Text 146
 
 Used by: linux-raw-sys 0.12.1, linux-raw-sys 0.4.15
 
@@ -10105,7 +10561,7 @@ is licensed under:
 at your option.
 ```
 
-### Text 141
+### Text 147
 
 Used by: linux-raw-sys 0.12.1, linux-raw-sys 0.4.15, rustix 0.38.44, rustix 1.1.6
 
@@ -10330,7 +10786,7 @@ the License, but only in their entirety and only with respect to the Combined
 Software.
 ```
 
-### Text 142
+### Text 148
 
 Used by: litrs 1.1.0
 
@@ -10362,7 +10818,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Text 143
+### Text 149
 
 Used by: lock_api 0.4.14, parking_lot 0.12.5, parking_lot_core 0.9.12
 
@@ -10394,7 +10850,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Text 144
+### Text 150
 
 Used by: mach2 0.6.0
 
@@ -10424,7 +10880,7 @@ ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
-### Text 145
+### Text 151
 
 Used by: mach2 0.6.0
 
@@ -10456,7 +10912,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Text 146
+### Text 152
 
 Used by: memmap2 0.9.12
 
@@ -10664,7 +11120,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ```
 
-### Text 147
+### Text 153
 
 Used by: memmap2 0.9.12
 
@@ -10697,7 +11153,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Text 148
+### Text 154
 
 Used by: memoffset 0.9.1
 
@@ -10723,7 +11179,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### Text 149
+### Text 155
 
 Used by: miniz_oxide 0.8.9, miniz_oxide 0.9.1
 
@@ -10755,7 +11211,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### Text 150
+### Text 156
 
 Used by: miniz_oxide 0.8.9, miniz_oxide 0.9.1
 
@@ -10776,9 +11232,9 @@ Permission is granted to anyone to use this software for any purpose, including 
 3. This notice may not be removed or altered from any source distribution.
 ```
 
-### Text 151
+### Text 157
 
-Used by: moxcms 0.8.2, pxfm 0.2.2
+Used by: moxcms 0.8.2, pic-scale 0.7.18, pxfm 0.2.2
 
 ```text
                                  Apache License
@@ -10984,9 +11440,9 @@ Used by: moxcms 0.8.2, pxfm 0.2.2
    limitations under the License.
 ```
 
-### Text 152
+### Text 158
 
-Used by: moxcms 0.8.2, pxfm 0.2.2
+Used by: moxcms 0.8.2, pic-scale 0.7.18, pxfm 0.2.2
 
 ```text
 Copyright (c) Radzivon Bartoshyk. All rights reserved.
@@ -11017,7 +11473,7 @@ OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
-### Text 153
+### Text 159
 
 Used by: muda 0.22.3, tray-icon 0.29.0
 
@@ -11045,7 +11501,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### Text 154
+### Text 160
 
 Used by: muda 0.22.3
 
@@ -11071,7 +11527,7 @@ PackageDownloadLocation: git+ssh://github.com/tauri-apps/muda.git
 Creator: Person: Daniel Thompson-Yvetot
 ```
 
-### Text 155
+### Text 161
 
 Used by: naga 30.0.2, naga-types 30.0.2, wgpu 30.0.2, wgpu-core 30.0.2, wgpu-core-deps-apple 30.0.2, wgpu-core-deps-windows-linux-android 30.0.2, wgpu-hal 30.0.2, wgpu-naga-bridge 30.0.2, wgpu-types 30.0.2
 
@@ -11099,7 +11555,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### Text 156
+### Text 162
 
 Used by: nohash-hasher 0.2.0
 
@@ -11124,7 +11580,7 @@ WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
 CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
 
-### Text 157
+### Text 163
 
 Used by: nom 8.0.0
 
@@ -11151,7 +11607,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
 WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
 
-### Text 158
+### Text 164
 
 Used by: notify-rust 4.19.0
 
@@ -11179,7 +11635,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### Text 159
+### Text 165
 
 Used by: num-conv 0.2.2
 
@@ -11205,7 +11661,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### Text 160
+### Text 166
 
 Used by: option-ext 0.2.0
 
@@ -11585,7 +12041,7 @@ Exhibit B - "Incompatible With Secondary Licenses" Notice
   defined by the Mozilla Public License, v. 2.0.
 ```
 
-### Text 161
+### Text 167
 
 Used by: ordered-float 5.5.1
 
@@ -11617,7 +12073,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Text 162
+### Text 168
 
 Used by: os_pipe 1.2.4
 
@@ -11643,7 +12099,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ```
 
-### Text 163
+### Text 169
 
 Used by: parking 2.2.1
 
@@ -11659,7 +12115,7 @@ option. All files in the project carrying such notice may not be
 copied, modified, or distributed except according to those terms.
 ```
 
-### Text 164
+### Text 170
 
 Used by: parlance 0.1.2
 
@@ -11691,7 +12147,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Text 165
+### Text 171
 
 Used by: petgraph 0.8.3 (assets/images/LICENSE.md)
 
@@ -11705,7 +12161,7 @@ You should have received a copy of the license along with this
 work.  If not, see <http://creativecommons.org/licenses/by-sa/4.0/>.
 ```
 
-### Text 166
+### Text 172
 
 Used by: phf 0.12.1, phf 0.13.1, phf 0.14.0, phf_generator 0.13.1, phf_generator 0.14.0, phf_macros 0.13.1, phf_macros 0.14.0, phf_shared 0.12.1, phf_shared 0.13.1, phf_shared 0.14.0
 
@@ -11732,7 +12188,7 @@ IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
 CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
 
-### Text 167
+### Text 173
 
 Used by: png 0.18.1
 
@@ -11764,7 +12220,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Text 168
+### Text 174
 
 Used by: poll-promise 0.3.0, presser 0.3.1
 
@@ -11796,7 +12252,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Text 169
+### Text 175
 
 Used by: pollster 1.0.3
 
@@ -11828,7 +12284,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Text 170
+### Text 176
 
 Used by: powerfmt 0.2.1
 
@@ -12036,7 +12492,7 @@ Used by: powerfmt 0.2.1
    limitations under the License.
 ```
 
-### Text 171
+### Text 177
 
 Used by: powerfmt 0.2.1
 
@@ -12062,7 +12518,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### Text 172
+### Text 178
 
 Used by: pulldown-cmark 0.13.6
 
@@ -12090,7 +12546,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ```
 
-### Text 173
+### Text 179
 
 Used by: quick-error 2.0.1
 
@@ -12116,7 +12572,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### Text 174
+### Text 180
 
 Used by: quick-xml 0.41.0
 
@@ -12146,7 +12602,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ```
 
-### Text 175
+### Text 181
 
 Used by: rand 0.10.5
 
@@ -12165,7 +12621,7 @@ The Rand project includes code from the Rust project
 published under these same licenses.
 ```
 
-### Text 176
+### Text 182
 
 Used by: rand 0.10.5
 
@@ -12348,7 +12804,7 @@ TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION
 END OF TERMS AND CONDITIONS
 ```
 
-### Text 177
+### Text 183
 
 Used by: rand 0.10.5
 
@@ -12381,7 +12837,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Text 178
+### Text 184
 
 Used by: rand_core 0.10.1
 
@@ -12397,7 +12853,7 @@ licensed under the Apache License, Version 2.0 <LICENSE-APACHE> or
 <LICENSE-MIT> or <http://opensource.org/licenses/MIT>, at your option.
 ```
 
-### Text 179
+### Text 185
 
 Used by: accesskit_winit 0.34.3, rand_core 0.10.1, spirv 0.4.0+sdk-1.4.341.0
 
@@ -12591,7 +13047,7 @@ APPENDIX: How to apply the Apache License to your work.
    identification within third-party archives.
 ```
 
-### Text 180
+### Text 186
 
 Used by: rand_core 0.10.1
 
@@ -12623,7 +13079,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Text 181
+### Text 187
 
 Used by: range-alloc 0.1.5
 
@@ -12651,7 +13107,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### Text 182
+### Text 188
 
 Used by: ratex-parser 0.1.16
 
@@ -12685,7 +13141,7 @@ are not under the MIT License above. They are licensed under the SIL Open Font
 License, Version 1.1. See THIRD_PARTY_NOTICES.txt and the licenses/ directory.
 ```
 
-### Text 183
+### Text 189
 
 Used by: raw-window-handle 0.6.2
 
@@ -12713,7 +13169,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### Text 184
+### Text 190
 
 Used by: raw-window-handle 0.6.2
 
@@ -12731,7 +13187,7 @@ Permission is granted to anyone to use this software for any purpose, including 
 3. This notice may not be removed or altered from any source distribution.
 ```
 
-### Text 185
+### Text 191
 
 Used by: regex-syntax 0.8.12 (src/unicode_tables/LICENSE-UNICODE)
 
@@ -12795,7 +13251,7 @@ use or other dealings in these Data Files or Software without prior
 written authorization of the copyright holder.
 ```
 
-### Text 186
+### Text 192
 
 Used by: renderdoc-sys 1.1.0
 
@@ -12827,7 +13283,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Text 187
+### Text 193
 
 Used by: rfd 0.18.0, sctk-adwaita 0.10.1
 
@@ -12855,7 +13311,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### Text 188
+### Text 194
 
 Used by: rfd 0.18.0 (src/backend/xdg_desktop_portal/window_identifier/LICENSE)
 
@@ -12883,7 +13339,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### Text 189
+### Text 195
 
 Used by: ring 0.17.14
 
@@ -12899,7 +13355,7 @@ See src/polyfill/once_cell/LICENSE-APACHE and src/polyfill/once_cell/LICENSE-MIT
 for the license to code that was sourced from the once_cell project.
 ```
 
-### Text 190
+### Text 196
 
 Used by: ring 0.17.14
 
@@ -13177,7 +13633,7 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
-### Text 191
+### Text 197
 
 Used by: ring 0.17.14
 
@@ -13197,7 +13653,7 @@ OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF OR IN
 CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 ```
 
-### Text 192
+### Text 198
 
 Used by: ring 0.17.14 (src/polyfill/once_cell/LICENSE-MIT)
 
@@ -13227,7 +13683,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Text 193
+### Text 199
 
 Used by: ring 0.17.14 (third_party/fiat/LICENSE)
 
@@ -13249,7 +13705,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ```
 
-### Text 194
+### Text 200
 
 Used by: ron 0.12.3
 
@@ -13281,7 +13737,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Text 195
+### Text 201
 
 Used by: rustix 0.38.44, rustix 1.1.6
 
@@ -13317,7 +13773,7 @@ is licensed under:
 at your option.
 ```
 
-### Text 196
+### Text 202
 
 Used by: rustls 0.23.49, rustls-native-certs 0.8.5
 
@@ -13339,7 +13795,7 @@ ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF
 THIS SOFTWARE.
 ```
 
-### Text 197
+### Text 203
 
 Used by: rustls 0.23.49, rustls-native-certs 0.8.5
 
@@ -13371,7 +13827,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Text 198
+### Text 204
 
 Used by: rustls-native-certs 0.8.5
 
@@ -13387,7 +13843,7 @@ respectively.  You may use this software under the terms of any
 of these licenses, at your option.
 ```
 
-### Text 199
+### Text 205
 
 Used by: rustls-pki-types 1.16.0
 
@@ -13595,7 +14051,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ```
 
-### Text 200
+### Text 206
 
 Used by: rustls-pki-types 1.16.0
 
@@ -13627,7 +14083,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Text 201
+### Text 207
 
 Used by: rustls-platform-verifier 0.7.1
 
@@ -13655,7 +14111,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### Text 202
+### Text 208
 
 Used by: rustls-webpki 0.103.17
 
@@ -13681,7 +14137,7 @@ The files under third-party/chromium are licensed as described in
 third-party/chromium/LICENSE.
 ```
 
-### Text 203
+### Text 209
 
 Used by: scopeguard 1.2.0
 
@@ -13713,7 +14169,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Text 204
+### Text 210
 
 Used by: secret-service 5.2.0
 
@@ -13745,7 +14201,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Text 205
+### Text 211
 
 Used by: security-framework 3.7.0, security-framework-sys 2.17.0
 
@@ -13772,7 +14228,7 @@ IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
 CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
 
-### Text 206
+### Text 212
 
 Used by: self_cell 1.3.0
 
@@ -14118,7 +14574,7 @@ library.  If this is what you want to do, use the GNU Lesser General
 Public License instead of this License.
 ```
 
-### Text 207
+### Text 213
 
 Used by: sha1 0.11.0, sha2 0.11.3
 
@@ -14153,7 +14609,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Text 208
+### Text 214
 
 Used by: signal-hook-registry 1.4.9
 
@@ -14185,7 +14641,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Text 209
+### Text 215
 
 Used by: simd-adler32 0.3.10
 
@@ -14213,7 +14669,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### Text 210
+### Text 216
 
 Used by: siphasher 1.0.5
 
@@ -14227,7 +14683,7 @@ http://www.apache.org/licenses/LICENSE-2.0> or the MIT license
 option.
 ```
 
-### Text 211
+### Text 217
 
 Used by: slab 0.4.12
 
@@ -14259,7 +14715,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Text 212
+### Text 218
 
 Used by: smallvec 1.16.7
 
@@ -14291,7 +14747,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Text 213
+### Text 219
 
 Used by: smithay-clipboard 0.7.3
 
@@ -14317,7 +14773,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ```
 
-### Text 214
+### Text 220
 
 Used by: spellbook 0.4.2, spellbook 0.4.2 (vendor/fr_FR/license.txt)
 
@@ -14697,7 +15153,7 @@ Exhibit B - "Incompatible With Secondary Licenses" Notice
   defined by the Mozilla Public License, v. 2.0.
 ```
 
-### Text 215
+### Text 221
 
 Used by: spellbook 0.4.2 (vendor/en_US/license.txt)
 
@@ -14984,7 +15440,7 @@ POSSIBILITY OF SUCH DAMAGES.
 		     END OF TERMS AND CONDITIONS
 ```
 
-### Text 216
+### Text 222
 
 Used by: stable_deref_trait 1.2.1
 
@@ -15016,7 +15472,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Text 217
+### Text 223
 
 Used by: static_assertions 1.1.0
 
@@ -15044,7 +15500,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### Text 218
+### Text 224
 
 Used by: strict-num 0.1.1
 
@@ -15070,7 +15526,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ```
 
-### Text 219
+### Text 225
 
 Used by: subtle 2.6.1
 
@@ -15106,7 +15562,7 @@ NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
 SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE. 
 ```
 
-### Text 220
+### Text 226
 
 Used by: synstructure 0.14.0
 
@@ -15120,7 +15576,7 @@ The above copyright notice and this permission notice shall be included in all c
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
 
-### Text 221
+### Text 227
 
 Used by: sys-locale 0.3.2
 
@@ -15148,7 +15604,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### Text 222
+### Text 228
 
 Used by: task-local 0.1.1
 
@@ -15161,7 +15617,7 @@ This project is licensed under either of
 at your option.
 ```
 
-### Text 223
+### Text 229
 
 Used by: task-local 0.1.1
 
@@ -15185,7 +15641,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ```
 
-### Text 224
+### Text 230
 
 Used by: task-local 0.1.1
 
@@ -15213,7 +15669,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### Text 225
+### Text 231
 
 Used by: tauri-winrt-notification 0.8.1
 
@@ -15239,7 +15695,7 @@ PackageDownloadLocation: git+ssh://github.com/tauri-apps/winrt-notification.git
 Creator: Person: Daniel Thompson-Yvetot
 ```
 
-### Text 226
+### Text 232
 
 Used by: tauri-winrt-notification 0.8.1
 
@@ -15267,7 +15723,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### Text 227
+### Text 233
 
 Used by: tiff 0.11.3
 
@@ -15295,7 +15751,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### Text 228
+### Text 234
 
 Used by: time 0.3.55, time-core 0.1.9, time-macros 0.2.32
 
@@ -15321,7 +15777,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### Text 229
+### Text 235
 
 Used by: tiny-skia 0.11.4, tiny-skia-path 0.11.4
 
@@ -15358,7 +15814,7 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
-### Text 230
+### Text 236
 
 Used by: toml_datetime 1.1.3+spec-1.1.0, toml_edit 0.25.22+spec-1.1.0, toml_parser 1.1.7+spec-1.1.0
 
@@ -15566,7 +16022,7 @@ Used by: toml_datetime 1.1.3+spec-1.1.0, toml_edit 0.25.22+spec-1.1.0, toml_pars
    limitations under the License.
 ```
 
-### Text 231
+### Text 237
 
 Used by: toml_datetime 1.1.3+spec-1.1.0, toml_edit 0.25.22+spec-1.1.0, toml_parser 1.1.7+spec-1.1.0
 
@@ -15592,7 +16048,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### Text 232
+### Text 238
 
 Used by: tracing 0.1.45, tracing-attributes 0.1.32, tracing-core 0.1.37
 
@@ -15624,7 +16080,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Text 233
+### Text 239
 
 Used by: tracing-core 0.1.37 (src/spin/LICENSE)
 
@@ -15652,7 +16108,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### Text 234
+### Text 240
 
 Used by: tray-icon 0.29.0
 
@@ -15678,7 +16134,7 @@ PackageDownloadLocation: git+ssh://github.com/tauri-apps/tray-icon.git
 Creator: Person: Daniel Thompson-Yvetot
 ```
 
-### Text 235
+### Text 241
 
 Used by: tree_magic_mini 3.2.2
 
@@ -15706,7 +16162,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### Text 236
+### Text 242
 
 Used by: ttf-parser 0.25.1
 
@@ -15732,7 +16188,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ```
 
-### Text 237
+### Text 243
 
 Used by: tungstenite 0.30.0
 
@@ -15759,7 +16215,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ```
 
-### Text 238
+### Text 244
 
 Used by: type-map 0.5.1
 
@@ -16171,7 +16627,7 @@ limitations under the License.
    limitations under the License.
 ```
 
-### Text 239
+### Text 245
 
 Used by: type-map 0.5.1
 
@@ -16257,7 +16713,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Text 240
+### Text 246
 
 Used by: typenum 1.20.1
 
@@ -16265,7 +16721,7 @@ Used by: typenum 1.20.1
 MIT OR Apache-2.0
 ```
 
-### Text 241
+### Text 247
 
 Used by: typenum 1.20.1
 
@@ -16473,7 +16929,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ```
 
-### Text 242
+### Text 248
 
 Used by: typenum 1.20.1
 
@@ -16501,7 +16957,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### Text 243
+### Text 249
 
 Used by: unicase 2.10.0
 
@@ -16527,7 +16983,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ```
 
-### Text 244
+### Text 250
 
 Used by: unicode-properties 0.1.5
 
@@ -16573,7 +17029,7 @@ dealings in these Data Files or Software without prior written
 authorization of the copyright holder.
 ```
 
-### Text 245
+### Text 251
 
 Used by: unicode-script 0.5.9
 
@@ -16781,7 +17237,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ```
 
-### Text 246
+### Text 252
 
 Used by: unicode-script 0.5.9
 
@@ -16815,7 +17271,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Text 247
+### Text 253
 
 Used by: untrusted 0.9.0
 
@@ -16835,7 +17291,7 @@ Used by: untrusted 0.9.0
 // OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 ```
 
-### Text 248
+### Text 254
 
 Used by: ureq 3.6.0
 
@@ -16863,7 +17319,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### Text 249
+### Text 255
 
 Used by: ureq-proto 0.7.2
 
@@ -16877,7 +17333,7 @@ The above copyright notice and this permission notice shall be included in all c
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
 
-### Text 250
+### Text 256
 
 Used by: utf8_iter 1.1.0
 
@@ -16926,7 +17382,7 @@ licensed under the Apache License, Version 2.0 <LICENSE-APACHE> or
 <LICENSE-MIT> or <http://opensource.org/licenses/MIT>, at your option.
 ```
 
-### Text 251
+### Text 257
 
 Used by: utf8_iter 1.1.0, utf_types 1.0.0
 
@@ -16958,7 +17414,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Text 252
+### Text 258
 
 Used by: utf_types 1.0.0
 
@@ -16985,7 +17441,7 @@ Test code is dedicated to the Public Domain when so designated (see
 the individual files for PD/CC0-dedicated sections).
 ```
 
-### Text 253
+### Text 259
 
 Used by: uuid 1.29.3
 
@@ -17018,7 +17474,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Text 254
+### Text 260
 
 Used by: vello_common 0.4.0, vello_cpu 0.4.0
 
@@ -17050,7 +17506,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Text 255
+### Text 261
 
 Used by: wayland-backend 0.3.17, wayland-client 0.31.15, wayland-cursor 0.31.14, wayland-protocols 0.32.13, wayland-protocols-experimental 20250721.0.1, wayland-protocols-misc 0.3.12, wayland-protocols-plasma 0.3.12, wayland-protocols-wlr 0.3.12, wayland-scanner 0.31.11, wayland-sys 0.31.11
 
@@ -17076,7 +17532,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ```
 
-### Text 256
+### Text 262
 
 Used by: wayland-protocols 0.32.13 (protocols/COPYING)
 
@@ -17116,7 +17572,7 @@ The above is the version of the MIT "Expat" License used by X.org:
     http://cgit.freedesktop.org/xorg/xserver/tree/COPYING
 ```
 
-### Text 257
+### Text 263
 
 Used by: wayland-protocols-plasma 0.3.12 (plasma-wayland-protocols/COPYING.LIB)
 
@@ -17630,7 +18086,7 @@ if necessary.  Here is a sample; alter the names:
 That's all there is to it!
 ```
 
-### Text 258
+### Text 264
 
 Used by: wayland-protocols-plasma 0.3.12 (plasma-wayland-protocols/LICENSES/BSD-3-Clause.txt)
 
@@ -17663,7 +18119,7 @@ OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE
 USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
-### Text 259
+### Text 265
 
 Used by: wayland-protocols-plasma 0.3.12 (plasma-wayland-protocols/LICENSES/LGPL-2.1-or-later.txt)
 
@@ -18138,7 +18594,7 @@ Ty Coon, President of Vice
 That's all there is to it!
 ```
 
-### Text 260
+### Text 266
 
 Used by: wayland-protocols-plasma 0.3.12 (plasma-wayland-protocols/LICENSES/MIT-CMU.txt)
 
@@ -18162,7 +18618,7 @@ PROFITS, WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION,
 ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 ```
 
-### Text 261
+### Text 267
 
 Used by: wayland-protocols-plasma 0.3.12 (plasma-wayland-protocols/LICENSES/MIT.txt)
 
@@ -18188,7 +18644,7 @@ WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF
 OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
 
-### Text 262
+### Text 268
 
 Used by: web-time 1.1.0
 
@@ -18396,7 +18852,7 @@ Used by: web-time 1.1.0
    limitations under the License.
 ```
 
-### Text 263
+### Text 269
 
 Used by: web-time 1.1.0
 
@@ -18424,7 +18880,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### Text 264
+### Text 270
 
 Used by: webbrowser 1.2.8
 
@@ -18621,7 +19077,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ```
 
-### Text 265
+### Text 271
 
 Used by: webbrowser 1.2.8
 
@@ -18655,7 +19111,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Text 266
+### Text 272
 
 Used by: webkit2gtk 3.1.0
 
@@ -18682,7 +19138,7 @@ IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
 CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
 
-### Text 267
+### Text 273
 
 Used by: webkit2gtk-sys 3.1.0
 
@@ -18707,7 +19163,7 @@ IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
 CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
 
-### Text 268
+### Text 274
 
 Used by: webpki-roots 0.26.11, webpki-roots 1.0.12
 
@@ -18775,7 +19231,7 @@ of Data, including for example machine learning models and models'
 insights.
 ```
 
-### Text 269
+### Text 275
 
 Used by: weezl 0.1.12
 
@@ -18803,7 +19259,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### Text 270
+### Text 276
 
 Used by: winapi-util 0.1.11
 
@@ -18831,7 +19287,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ```
 
-### Text 271
+### Text 277
 
 Used by: windows 0.62.2, windows-collections 0.3.2, windows-core 0.62.2, windows-future 0.3.2, windows-implement 0.60.2, windows-interface 0.59.3, windows-link 0.101.0, windows-link 0.2.1, windows-numerics 0.3.1, windows-result 0.4.1, windows-strings 0.5.1, windows-sys 0.101.0, windows-sys 0.52.0, windows-sys 0.61.2, windows-targets 0.52.6, windows-threading 0.2.1, windows-version 0.1.7, windows_x86_64_msvc 0.52.6
 
@@ -19039,7 +19495,7 @@ Used by: windows 0.62.2, windows-collections 0.3.2, windows-core 0.62.2, windows
    limitations under the License.
 ```
 
-### Text 272
+### Text 278
 
 Used by: windows 0.62.2, windows-collections 0.3.2, windows-core 0.62.2, windows-future 0.3.2, windows-implement 0.60.2, windows-interface 0.59.3, windows-link 0.101.0, windows-link 0.2.1, windows-numerics 0.3.1, windows-result 0.4.1, windows-strings 0.5.1, windows-sys 0.101.0, windows-sys 0.52.0, windows-sys 0.61.2, windows-targets 0.52.6, windows-threading 0.2.1, windows-version 0.1.7, windows_x86_64_msvc 0.52.6
 
@@ -19067,7 +19523,7 @@ Used by: windows 0.62.2, windows-collections 0.3.2, windows-core 0.62.2, windows
     SOFTWARE
 ```
 
-### Text 273
+### Text 279
 
 Used by: wl-clipboard-rs 0.9.5
 
@@ -19099,7 +19555,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Text 274
+### Text 280
 
 Used by: wry 0.58.2
 
@@ -19127,7 +19583,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### Text 275
+### Text 281
 
 Used by: wry 0.58.2
 
@@ -19154,7 +19610,7 @@ PackageDownloadLocation: git+ssh://github.com/tauri-apps/wry.git
 Creator: Person: Daniel Thompson-Yvetot
 ```
 
-### Text 276
+### Text 282
 
 Used by: x11rb 0.13.2, x11rb-protocol 0.13.2
 
@@ -19186,7 +19642,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Text 277
+### Text 283
 
 Used by: xcursor 0.3.12
 
@@ -19214,7 +19670,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### Text 278
+### Text 284
 
 Used by: xkbcommon-dl 0.4.2
 
@@ -19242,7 +19698,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### Text 279
+### Text 285
 
 Used by: xkeysym 0.2.1
 
@@ -19450,7 +19906,7 @@ Used by: xkeysym 0.2.1
    limitations under the License.
 ```
 
-### Text 280
+### Text 286
 
 Used by: xkeysym 0.2.1
 
@@ -19476,7 +19932,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### Text 281
+### Text 287
 
 Used by: xkeysym 0.2.1
 
@@ -19494,7 +19950,7 @@ Permission is granted to anyone to use this software for any purpose, including 
 3. This notice may not be removed or altered from any source distribution.
 ```
 
-### Text 282
+### Text 288
 
 Used by: yeslogic-fontconfig-sys 6.0.2
 
@@ -19525,7 +19981,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### Text 283
+### Text 289
 
 Used by: zbus 5.19.0, zbus 6.7.0, zbus_macros 5.19.0, zbus_macros 6.7.0, zbus_names 4.3.5, zbus_utils 6.2.0, zbus_xml 5.2.1, zvariant 5.15.1, zvariant_derive 5.15.1
 
@@ -19557,7 +20013,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Text 284
+### Text 290
 
 Used by: zcheapstr 1.4.0
 
@@ -19589,7 +20045,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Text 285
+### Text 291
 
 Used by: zerocopy 0.8.66, zerocopy-derive 0.8.66
 
@@ -19797,7 +20253,7 @@ Used by: zerocopy 0.8.66, zerocopy-derive 0.8.66
    limitations under the License.
 ```
 
-### Text 286
+### Text 292
 
 Used by: zerocopy 0.8.66, zerocopy-derive 0.8.66
 
@@ -19828,7 +20284,7 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
-### Text 287
+### Text 293
 
 Used by: zerocopy 0.8.66, zerocopy-derive 0.8.66
 
@@ -19860,7 +20316,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Text 288
+### Text 294
 
 Used by: zeroize 1.9.2
 
@@ -19892,7 +20348,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Text 289
+### Text 295
 
 Used by: zlib-rs 0.6.10
 
@@ -19918,7 +20374,7 @@ freely, subject to the following restrictions:
 3. This notice may not be removed or altered from any source distribution.
 ```
 
-### Text 290
+### Text 296
 
 Used by: zocket 0.2.1
 
@@ -19950,7 +20406,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Text 291
+### Text 297
 
 Used by: zruntime 0.2.5
 
@@ -19988,7 +20444,7 @@ benchmark (`benches/broadcast.rs`) come from the async-broadcast crate
 Copyright (c) 2020 Yoshua Wuyts, Stjepan Glavina & Zeeshan Ali Khan
 ```
 
-### Text 292
+### Text 298
 
 Used by: zune-core 0.5.5, zune-jpeg 0.5.17
 
@@ -20016,7 +20472,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### Text 293
+### Text 299
 
 Used by: zune-core 0.5.5, zune-jpeg 0.5.17
 
@@ -20042,7 +20498,7 @@ freely, subject to the following restrictions:
 3. This notice may not be removed or altered from any source distribution.
 ```
 
-### Text 294
+### Text 300
 
 Used by: epaint_default_fonts 0.38.1
 
@@ -20141,7 +20597,7 @@ FROM, OUT OF THE USE OR INABILITY TO USE THE FONT SOFTWARE OR FROM
 OTHER DEALINGS IN THE FONT SOFTWARE.
 ```
 
-### Text 295
+### Text 301
 
 Used by: epaint_default_fonts 0.38.1
 
@@ -20257,6 +20713,7 @@ For these the standard text of the licence we rely on is printed above; the copy
 | accesskit_unix | 0.24.2 | MIT OR Apache-2.0 | The AccessKit contributors | https://github.com/AccessKit/accesskit |
 | accesskit_windows | 0.35.3 | MIT OR Apache-2.0 | The AccessKit contributors | https://github.com/AccessKit/accesskit |
 | accesskit_winit | 0.34.3 | Apache-2.0 | The AccessKit contributors | https://github.com/AccessKit/accesskit |
+| alloc-stdlib | 0.2.4 | BSD-3-Clause | Daniel Reiter Horn <danielrh@dropbox.com> | https://github.com/dropbox/rust-alloc-no-stdlib |
 | block2 | 0.5.1 | MIT | Steven Sheldon; Mads Marquart <mads@marquart.dk> | https://github.com/madsmtm/objc2 |
 | block2 | 0.6.2 | MIT | Mads Marquart <mads@marquart.dk> | https://github.com/madsmtm/objc2 |
 | clipboard-win | 5.5.0 | BSL-1.0 | Douman <douman@gmx.se> | https://github.com/DoumanAsh/clipboard-win |
