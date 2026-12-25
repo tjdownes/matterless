@@ -142,7 +142,7 @@ struct Live {
     up: bool,
     /// My user id there; until it is known no message can be judged.
     me: Option<String>,
-    /// Who I am, my settings and my status must be read (again).
+    /// Who I am and my settings must be read (again).
     me_stale: bool,
     prefs: Prefs,
     /// Do not disturb there, and when it ends; `None` while that is not known: then no notification is sent, but the counts go on.
@@ -250,6 +250,7 @@ impl Live {
 
     /// A 401: when to try again. Those within `DENIED_WAIT` of the first belong to it; a later one is the end.
     fn denied(&mut self) -> Instant {
+        self.dirty = true; // a count soon: if it is answered, this 401 was not a sign-out
         let again = *self.denied.get_or_insert_with(Instant::now) + DENIED_WAIT;
         if Instant::now() >= again {
             self.end();
