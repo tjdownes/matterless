@@ -17,8 +17,10 @@ Carried over on purpose (device-wide, not server data): the link inbox, the quit
 - Settings (theme, text size, notifications...) are for the app, not per server.
 - Signing in to a new address on a form whose server differs keeps the old entry when there are others (with one server it replaces it, as before).
 
+An older version ignores `others` and `name`: going back loses the other servers' entries and their unsent drafts.
+
 ## Refused switches (nothing typed is lost)
-A switch is refused, with the reason on the status line, while: files are waiting or uploading, a message is unsent or being sent, a message is being edited, admin changes are typed, a file picker is open, an update is downloading, or text is typed and drafts are not kept.
+A switch is refused, with the reason on the status line, while: files are waiting or uploading, a message is unsent or being sent, a message is being edited, a scheduled message is being saved or was refused, burn-on-read text is typed (never saved), admin changes are typed, a file picker is open, an update is downloading, or text is typed and drafts are not kept. Unsaved edits left by a channel switch are warned about once; asking again discards them. The server button is off until the session is known.
 
 ## Removing
 Removes the entry (with its drafts), deletes its saved sign-in, and ends the session on the server in the background (never for a personal access token). Only another server can be removed: switch away first.

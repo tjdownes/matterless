@@ -38,7 +38,7 @@ pub struct Config {
     pub last_check: i64,
     #[serde(default, deserialize_with = "crate::settings::lenient")]
     pub skipped_version: String,
-    /// The current server's name in the server list ("": shown by address), and the other servers (spec 076). The fields above are the
+    /// The current server's name in the server list ("": shown by address), and the other servers (spec 077). The fields above are the
     /// current server's (app-wide: `notifications`, `settings`, the update check).
     #[serde(default)]
     pub name: String,

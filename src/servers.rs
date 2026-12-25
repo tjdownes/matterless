@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 TJ Downes
 
-//! Several Mattermost servers, one signed-in at a time (spec 076). The current server's settings are the top-level fields of `Config`
+//! Several Mattermost servers, one signed-in at a time (spec 077). The current server's settings are the top-level fields of `Config`
 //! (as with one server); the others wait in `Config::others`. Switching builds a new `App`, so nothing of one server can reach the next.
 
 use super::*;
@@ -63,6 +63,8 @@ pub struct State {
     dlg: Option<Dlg>,
     /// A switch asked for while drawing; done before the next frame (it replaces the whole `App`).
     pub act: Option<Act>,
+    /// The unsaved edits I was warned about: asking to switch again with the same ones drops them.
+    discard_asked: Option<HashMap<String, String>>,
     /// Dropping it ends the thread that asks the other servers.
     watch: Option<mpsc::Sender<()>>,
 }
@@ -159,6 +161,14 @@ impl App {
             let p = self.servers.others.remove(i);
             self.servers.unread.remove(server);
             (self.servers.name, self.draft_store, self.recent_searches, self.recent_owner) = (p.name, p.drafts, p.recent_searches, p.recent_owner);
+            (self.last_team, self.last_channels) = (p.last_team, p.last_channels);
+            // the team list came first and opened another team (the channel list has not arrived yet)
+            if !self.teams.is_empty() && self.current.is_none() {
+                let i = pick_team(&self.last_team, &self.teams);
+                if i != self.team {
+                    self.select_team(i);
+                }
+            }
         }
         problem
     }
@@ -170,6 +180,10 @@ impl App {
             Some("Save or discard what you typed in the Admin console first.")
         } else if self.pickers > 0 || self.all_atts().next().is_some() {
             Some("Send or remove the attached files first.")
+        } else if self.sched.pending() {
+            Some("A scheduled message is still being saved or was refused: finish it (open its team) first.")
+        } else if self.send.burn_channels().any(|c| !if self.current.as_deref() == Some(c) { &self.draft } else { self.drafts.get(c).map_or("", String::as_str) }.trim().is_empty()) {
+            Some("Burn-on-read text is never saved: send or clear it first.")
         } else if !self.send.unsent.is_empty() || !self.send.in_flight.is_empty() {
             Some("A message is not sent yet: wait for it, or delete it.")
         } else if self.editing.borrow().is_some() {
@@ -187,6 +201,11 @@ impl App {
     pub(crate) fn switch_server(&mut self, act: Act) {
         if let Some(why) = self.switch_blocker() {
             self.status = why.into();
+            return;
+        }
+        if !self.edit_stash.is_empty() && self.servers.discard_asked.as_ref() != Some(&self.edit_stash) {
+            self.servers.discard_asked = Some(self.edit_stash.clone());
+            self.status = "You have unsaved edits: edit those messages again to save them, or switch again to discard them.".into();
             return;
         }
         // everything of this server is saved first
@@ -258,10 +277,12 @@ impl App {
     /// The button under the teams: the other servers, adding, renaming, removing.
     pub(crate) fn server_button(&mut self, ui: &mut egui::Ui) {
         ui.add_space(8.0);
-        let (rect, resp) = ui.allocate_exact_size(vec2(40.0, 40.0), Sense::click());
+        // between the team list and the session the current address is not known yet: a switch then could not keep this server
+        let ready = !self.server.is_empty();
+        let (rect, resp) = ui.allocate_exact_size(vec2(40.0, 40.0), if ready { Sense::click() } else { Sense::hover() });
         let p = ui.painter();
         p.rect_stroke(rect, CornerRadius::same(10), Stroke::new(1.0, pal().border), StrokeKind::Inside);
-        icons::paint(p, rect.shrink(11.0), icons::Icon::Globe, pal().muted);
+        icons::paint(p, rect.shrink(11.0), icons::Icon::Globe, if ready { pal().muted } else { pal().faint });
         let (unread, mentions) = self.servers.total();
         let at = rect.right_top() + vec2(-4.0, 4.0);
         if mentions > 0 {
@@ -275,7 +296,7 @@ impl App {
             (true, _) => "Servers: unread messages elsewhere".into(),
             _ => "Servers".into(),
         };
-        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &tip));
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ready, &tip));
         let resp = resp.on_hover_text(&tip);
         egui::Popup::menu(&resp).id(egui::Id::NULL.with("rail_servers")).show(|ui| self.server_menu(ui));
         if self.servers.act.is_some() {
@@ -487,8 +508,36 @@ mod tests {
         app.switch_server(Act::Add);
         assert!(app.logged_in && app.draft == "not kept anywhere");
         app.draft.clear();
+        app.settings.forget_drafts = false;
+        // a scheduled message on its way
+        app.sched.busy = Some(("c".into(), String::new()));
         app.switch_server(Act::Add);
-        assert!(!app.logged_in && app.url.is_empty());
+        assert!(app.logged_in && app.status.contains("scheduled"));
+        app.sched.busy = None;
+        // burn-on-read text is never saved, in the open channel or in another
+        let here = app.current.clone().unwrap();
+        for channel in [here.clone(), "other".to_string()] {
+            app.send.opts = priority::SendOpts { channel: channel.clone(), burn: true, ..Default::default() };
+            if channel == here {
+                app.draft = "secret".into();
+            } else {
+                app.drafts.insert(channel.clone(), "secret".into());
+            }
+            app.switch_server(Act::Add);
+            assert!(app.logged_in && app.status.contains("Burn-on-read"), "{channel}");
+            app.draft.clear();
+            app.drafts.remove(&channel);
+        }
+        app.send.opts = Default::default();
+        // unsaved edits: asked about once, and again when they change
+        app.edit_stash.insert("p1".into(), "half".into());
+        app.switch_server(Act::Add);
+        assert!(app.logged_in && app.status.contains("switch again"));
+        app.edit_stash.insert("p2".into(), "more".into());
+        app.switch_server(Act::Add);
+        assert!(app.logged_in);
+        app.switch_server(Act::Add);
+        assert!(!app.logged_in && app.url.is_empty() && app.edit_stash.is_empty());
         assert_eq!(app.servers.others.len(), 2);
     }
 
@@ -500,7 +549,32 @@ mod tests {
         assert_eq!(app.settle_server(saved, "https://b.test"), None);
         assert_eq!(app.servers.name, "Bee");
         assert_eq!(app.draft_store.items[0].text, "for b");
+        assert_eq!(app.last_team, "tb");
         assert_eq!(app.servers.others.iter().map(|p| p.server.as_str()).collect::<Vec<_>>(), ["https://a.test"]);
+    }
+
+    #[test]
+    fn a_deleted_message_takes_its_unsaved_edit_with_it() {
+        let mut app = on_a();
+        app.edit_stash.insert("p1".into(), "half".into());
+        app.drop_post("p1".into(), String::new());
+        assert!(app.edit_stash.is_empty());
+    }
+
+    #[test]
+    fn the_server_button_waits_for_the_session() {
+        let mut app = on_a();
+        let ctx = app.ctx.clone();
+        for (server, ready) in [("", false), ("https://a.test", true)] {
+            app.server = server.into();
+            ctx.enable_accesskit();
+            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(Default::default(), vec2(1200.0, 800.0))), ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| app.main_ui(ui));
+            out.textures_delta.clear();
+            let tree = out.platform_output.accesskit_update.unwrap();
+            let node = &tree.nodes.iter().find(|(_, n)| n.label() == Some("Servers")).unwrap().1;
+            assert_eq!(node.is_disabled(), !ready);
+        }
     }
 
     #[test]

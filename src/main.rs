@@ -719,7 +719,7 @@ struct App {
     pending: Vec<String>,
     /// Normalized server URL of the signed-in session (keychain key).
     server: String,
-    /// The other servers (spec 076).
+    /// The other servers (spec 077).
     servers: servers::State,
 }
 
@@ -2472,6 +2472,7 @@ impl App {
             self.scrub_burn(&p);
         }
         // Our own delete and its live echo both arrive: the second one must change nothing (not lower the reply count again).
+        self.edit_stash.remove(&id);
         let first_time = self.deleted.insert(id.clone());
         self.cmdst.notes.retain(|n| n.id != id);
         if self.deleted.len() > 5000 {

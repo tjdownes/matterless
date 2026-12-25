@@ -4,7 +4,7 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
-- **Multiple servers (bead mtl-v69)**: a server button under the teams adds, renames, removes and switches Mattermost servers, each with its own sign-in, unsent drafts and last channel. It shows unread messages and mentions on the other servers, checked once a minute. One server is signed in at a time: no live notifications from the others yet. An existing single-server setup keeps its session and settings. Going back to an older version keeps the current server only. Not run against real servers.
+- **Multiple servers (bead mtl-v69)**: a server button under the teams adds, renames, removes and switches Mattermost servers, each with its own sign-in, unsent drafts and last channel. It shows unread messages and mentions on the other servers, checked once a minute. One server is signed in at a time: no live notifications from the others yet. An existing single-server setup keeps its session and settings. Downgrading to an older version loses the other servers' entries and their unsent drafts. Not run against real servers.
 - **Fixed: switching Burn on read on now also removes a synced draft that was not shown here** because it was too long or over the draft limit (bead mtl-rid0).
 - **Fixed: a long host name in a picture's "From ..." line lost its end** (bead mtl-9kcc); it now loses its start, so you can see whose it is. The Admin console setting no longer says its pages are not built (bead mtl-s4md).
 - **Fixed: quitting dropped what you had typed in the Admin console (bead mtl-fhq9)**: the window's close button and **Cmd+Q** (or the Dock's Quit) now ask first, like other ways of leaving the console. A logout or shutdown is not held up.

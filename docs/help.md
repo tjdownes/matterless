@@ -143,7 +143,9 @@ The server button under the teams on the far left lists your servers, with the c
 
 Each server keeps its own drafts, searches and last channel. Settings (theme, text size, notifications) are the same for all. One account per server address.
 
-A switch is refused while something would be lost: attached or uploading files, a message not yet sent, an open edit, unsaved Admin console text, a downloading update, or unsent text when drafts are not kept.
+A switch is refused while something would be lost: attached or uploading files, a message not yet sent, an open edit, a scheduled message still being saved, burn-on-read text, unsaved Admin console text, a downloading update, or unsent text when drafts are not kept. Unsaved edits left from a channel switch are warned about once; switch again to discard them.
+
+If you go back to an older version of the app, the other servers' entries and their unsent drafts are lost.
 
 ## Running as a Mac app
 
