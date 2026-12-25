@@ -2025,7 +2025,6 @@ fn ws_once(c: &Client, url: &str, stop: &AtomicBool, later: bool, link: &mut Lin
             seq += 1;
             ws.send(Message::text(activity_message(seq, active)))?;
         }
-        on(WsEvent::Tick); // before the read: what the last frame changed is acted on now, not after the next one
         let frame = ws.read();
         if stop.load(Ordering::Relaxed) {
             break; // signed out while blocked in the read: emit nothing for a dead session
@@ -2034,6 +2033,7 @@ fn ws_once(c: &Client, url: &str, stop: &AtomicBool, later: bool, link: &mut Lin
             link.owed_refetch = false;
             on(WsEvent::Reconnected);
         }
+        on(WsEvent::Tick); // after the read, not at once after a frame: the server's totals may lag the event (replica)
         match frame {
             Ok(Message::Text(t)) => {
                 heard = std::time::Instant::now();
@@ -2051,6 +2051,7 @@ fn ws_once(c: &Client, url: &str, stop: &AtomicBool, later: bool, link: &mut Lin
                     announced = true;
                     link.announced = true;
                     on(WsEvent::Connected);
+                    on(WsEvent::Tick); // the first counts are asked for now, not a read later
                     match refetch_policy(later, link.previous_uptime) {
                         Refetch::Now => on(WsEvent::Reconnected),
                         Refetch::Later => link.owed_refetch = true,
