@@ -85,6 +85,34 @@ pub fn decode(bytes: &[u8], lim: &Limits) -> Result<Rgba, String> {
     Ok(Rgba { width: small.width() as usize, height: small.height() as usize, data: small.into_raw() })
 }
 
+/// Bytes a progressive JPEG needs beside its result: the decoder keeps every coefficient (2 bytes each) until the last scan and does not
+/// count them against `max_alloc`. 0 for any other file.
+pub fn progressive_extra(jpeg: &[u8]) -> u64 {
+    let mut at = 2; // after the start marker: segments of `ff`, kind, length (2 bytes, which count themselves)
+    while let Some(&[0xff, kind, hi, lo]) = jpeg.get(at..).and_then(|b| b.first_chunk::<4>()) {
+        if kind == 0xff {
+            at += 1; // padding
+            continue;
+        }
+        let len = usize::from(u16::from_be_bytes([hi, lo]));
+        if kind != 0xc2 {
+            if kind == 0xda || len < 2 {
+                break; // the picture data starts, or nonsense
+            }
+            at += 2 + len;
+            continue;
+        }
+        // precision, height, width, components, then for each: id, sampling (across and down, 4 bits each), table
+        let Some(&[_, h1, h0, w1, w0, n]) = jpeg.get(at + 4..).and_then(|b| b.first_chunk::<6>()) else { break };
+        let side = |a, b| u64::from(u16::from_be_bytes([a, b]));
+        let parts: Vec<(u64, u64)> = jpeg[at + 10..].as_chunks::<3>().0.iter().take(n.into()).map(|c| (u64::from(c[1] >> 4).max(1), u64::from(c[1] & 15).max(1))).collect();
+        let (across, down) = parts.iter().fold((1, 1), |m, p| (m.0.max(p.0), m.1.max(p.1)));
+        let units = side(w1, w0).div_ceil(8 * across) * side(h1, h0).div_ceil(8 * down);
+        return units * parts.iter().map(|p| p.0 * p.1).sum::<u64>() * 64 * 2;
+    }
+    0
+}
+
 /// A WebP, with the same limits as the other formats; an animated one gives its first frame.
 fn decode_webp(bytes: &[u8], limits: image::Limits, lim: &Limits) -> Result<image::DynamicImage, String> {
     use image::{AnimationDecoder, ImageDecoder};
@@ -303,6 +331,23 @@ pub fn human_size(bytes: i64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_progressive_jpeg_counts_the_coefficients_the_decoder_keeps() {
+        let jpeg = |kind: u8, sampling: u8| {
+            let mut b = vec![0xff, 0xd8, 0xff, 0xe0, 0, 4, 1, 2, 0xff]; // start, one other segment, a padding byte
+            b.extend([0xff, kind, 0, 17, 8, 0, 100, 0, 200, 3, 1, sampling, 0, 2, 0x11, 1, 3, 0x11, 1, 0xff, 0xda]); // 200 x 100
+            b
+        };
+        assert_eq!(progressive_extra(&jpeg(0xc2, 0x22)), 13 * 7 * 6 * 64 * 2, "colour at half size: 6 blocks for each 16 x 16");
+        assert_eq!(progressive_extra(&jpeg(0xc2, 0x11)), 25 * 13 * 3 * 64 * 2);
+        assert_eq!(progressive_extra(&jpeg(0xc0, 0x22)), 0, "not progressive");
+        let whole = jpeg(0xc2, 0);
+        for cut in 0..whole.len() {
+            progressive_extra(&whole[..cut]); // a cut or senseless header must not panic
+        }
+        assert_eq!(progressive_extra(b"not a picture"), 0);
+    }
 
     /// A tiny two-frame GIF made by hand: 2x2, red then blue, 100 ms each.
     fn gif_two_frames() -> Vec<u8> {

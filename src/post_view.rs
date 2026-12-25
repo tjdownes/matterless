@@ -99,6 +99,15 @@ pub(crate) struct PostView<'a> {
     /// Card buttons on their way, and my channels (for channel menus on cards).
     pub(crate) busy: &'a HashSet<(String, String)>,
     pub(crate) channels: &'a [crate::api::Channel],
+    /// Unsent replies by root id, except the one in the open thread's box.
+    pub(crate) reply_drafts: &'a HashMap<String, String>,
+}
+
+impl PostView<'_> {
+    /// Does an unsent reply wait in this thread (while the thread is closed)?
+    fn has_reply_draft(&self, root: &str) -> bool {
+        self.reply_drafts.get(root).is_some_and(|t| !t.trim().is_empty())
+    }
 }
 
 /// A message as `markdown::prepare` left it, and what it was made from: valid while the text and the known names are unchanged.
@@ -694,8 +703,13 @@ pub(crate) fn draw_post(ui: &mut egui::Ui, p: &Post, grouped: bool, v: &PostView
             embeds::draw(ui, p, v);
             draw_reactions(ui, p, v, ask, &mut action);
             draw_acks(ui, p, v, ask, &mut action);
+            let chip = match reply_chip(p) {
+                Some(c) if threads && v.has_reply_draft(thread_root(p)) => Some(format!("{c}  ·  Draft")),
+                None if threads && v.has_reply_draft(&p.id) => Some("Draft reply".into()),
+                c => c,
+            };
             if threads
-                && let Some(chip) = reply_chip(p)
+                && let Some(chip) = chip
                     && {
                         let r = ui.add(egui::Label::new(RichText::new(&chip).size(12.0).color(pal().accent)).sense(Sense::click()));
                         r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Link, true, format!("Open the thread, {chip}")));
@@ -1181,7 +1195,7 @@ mod tests {
             let (known, guard): (markdown::Known, std::cell::RefCell<HashMap<String, String>>) = Default::default();
             let (video_len, flags, recent, custom) = (Default::default(), Default::default(), Vec::new(), custom_emoji::State::default());
             let caps = crate::priority::Caps { override_name: true, override_icon: true, no_image_proxy, ..Default::default() };
-            let view = PostView { twelve: true, always_time: false, names: &names, me: "me", md: &md, prepared: &prepared, known: &known, known_gen: 0, guard: &guard, avatars: &avatars, want_avatars: &want_avatars, files: &files, want_files: &want_files, now: 0.0, video_len: &video_len, video_ok: false, seen_files: &seen, previews: &previews, editing: &editing, flags: &flags, recent: &recent, modal_open: false, rights: &Default::default(), permalink: None, reveal: None, custom: &custom, status: &Default::default(), my_status: None, inline_ok: false, inline: None, lean: false, burn: &Default::default(), caps: &caps, busy: &Default::default(), channels: &[] };
+            let view = PostView { twelve: true, always_time: false, names: &names, me: "me", md: &md, prepared: &prepared, known: &known, known_gen: 0, guard: &guard, avatars: &avatars, want_avatars: &want_avatars, files: &files, want_files: &want_files, now: 0.0, video_len: &video_len, video_ok: false, seen_files: &seen, previews: &previews, editing: &editing, flags: &flags, recent: &recent, modal_open: false, rights: &Default::default(), permalink: None, reveal: None, custom: &custom, status: &Default::default(), my_status: None, inline_ok: false, inline: None, lean: false, burn: &Default::default(), caps: &caps, busy: &Default::default(), channels: &[], reply_drafts: &HashMap::new() };
             let ctx = egui::Context::default();
             theme(&ctx);
             let tall = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(900.0, 4000.0))), ..Default::default() };
@@ -1196,6 +1210,47 @@ mod tests {
         assert!(plain.len() >= 4 && plain.iter().all(|k| embeds::direct_target(k).is_none()), "through this server's proxy: {plain:?}");
         assert!(!direct.is_empty() && direct.iter().all(|k| embeds::direct_target(k).is_some()), "this server has none: {direct:?}");
         assert!(asked("burn_on_read", false).is_empty() && asked("burn_on_read", true).is_empty());
+    }
+
+    #[test]
+    fn an_unsent_reply_marks_its_message_and_its_row_in_the_threads_window() {
+        use crate::{App, custom_status, demo};
+        let ctx = egui::Context::default();
+        let mut app = App::new(ctx.clone(), Default::default(), None);
+        let post = |id: &str, replies: i64| -> Post { serde_json::from_value(serde_json::json!({"id": id, "user_id": "u", "channel_id": "c", "message": "hi", "create_at": 1, "reply_count": replies})).unwrap() };
+        app.posts = vec![post("none", 0), post("two", 2)];
+        app.teams = demo::teams();
+        app.open_threads();
+        app.demo_threads(crate::threads::Page { rows: vec![crate::threads::Row { id: "two".into(), channel: "c".into(), author: "u".into(), text: "hi".into(), replies: 2, last_reply_at: 1, unread: 0, mentions: 0 }], ..Default::default() });
+        let texts = |app: &mut App, threads: bool| {
+            let mut out = vec![];
+            for _ in 0..2 {
+                let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(1200.0, 800.0))), ..Default::default() };
+                let mut done = ctx.run_ui(input, |ui| {
+                    if threads {
+                        return app.threads_ui(ui);
+                    }
+                    let v = crate::view_of!(app, false, false, None);
+                    for p in &app.posts {
+                        draw_post(ui, p, false, &v, &mut vec![], true);
+                        draw_post(ui, p, false, &v, &mut vec![], false); // as in the thread panel: no chip
+                    }
+                });
+                done.textures_delta.clear();
+                out = done.shapes.iter().filter_map(|s| if let egui::Shape::Text(t) = &s.shape { Some(t.galley.text().to_string()) } else { None }).filter(|t| t.contains("Draft") || t.contains("replies")).collect();
+            }
+            out
+        };
+        assert_eq!(texts(&mut app, false), ["2 replies"]);
+        assert!(!texts(&mut app, true).concat().contains("Draft"));
+        app.thread_drafts.insert("none".into(), "text".into());
+        app.thread_drafts.insert("two".into(), " \n".into());
+        assert_eq!(texts(&mut app, false), ["Draft reply", "2 replies"], "a blank draft is none");
+        app.thread_drafts.insert("two".into(), "text".into());
+        assert_eq!(texts(&mut app, false), ["Draft reply", "2 replies  ·  Draft"]);
+        assert!(texts(&mut app, true).concat().contains("  ·  Draft"));
+        app.thread_drafts.clear();
+        assert_eq!(texts(&mut app, false), ["2 replies"]);
     }
 
     fn hover_check(light: bool, grouped: bool, always_time: bool) {
@@ -1214,7 +1269,7 @@ mod tests {
         let flags: HashSet<String> = Default::default();
         let recent = vec!["+1".to_string(), "grinning".to_string(), "white_check_mark".to_string()];
         let custom = custom_emoji::State::default();
-        let view = PostView { twelve: true, always_time, names: &names, me: "me", md: &md, prepared: &prepared, known: &known, known_gen: 0, guard: &guard, avatars: &avatars, want_avatars: &want_avatars, files: &files, want_files: &want_files, now: 0.0, video_len: &video_len, video_ok: false, seen_files: &seen, previews: &previews, editing: &editing, flags: &flags, recent: &recent, modal_open: false, rights: &Default::default(), permalink: None, reveal: None, custom: &custom, status: &Default::default(), my_status: None, inline_ok: false, inline: None, lean: false, burn: &Default::default(), caps: &Default::default(), busy: &Default::default(), channels: &[] };
+        let view = PostView { twelve: true, always_time, names: &names, me: "me", md: &md, prepared: &prepared, known: &known, known_gen: 0, guard: &guard, avatars: &avatars, want_avatars: &want_avatars, files: &files, want_files: &want_files, now: 0.0, video_len: &video_len, video_ok: false, seen_files: &seen, previews: &previews, editing: &editing, flags: &flags, recent: &recent, modal_open: false, rights: &Default::default(), permalink: None, reveal: None, custom: &custom, status: &Default::default(), my_status: None, inline_ok: false, inline: None, lean: false, burn: &Default::default(), caps: &Default::default(), busy: &Default::default(), channels: &[], reply_drafts: &HashMap::new() };
 
         let ctx = egui::Context::default();
         theme(&ctx);

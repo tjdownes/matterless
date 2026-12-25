@@ -191,6 +191,12 @@ impl App {
         }
     }
 
+    /// Is this the channel whose messages are shown: open, not covered by the Admin console, and the window not hidden to the tray? (Another
+    /// window may still have the focus.)
+    pub(crate) fn on_screen(&self, channel: &str) -> bool {
+        !self.chat_hidden() && self.current.as_deref() == Some(channel)
+    }
+
     /// Mark the channel read, unless I marked it unread and have not left it.
     pub fn auto_read(&mut self, channel: &str) {
         if self.chat_hidden() || self.unread_state.hold && self.current.as_deref() == Some(channel) {
@@ -203,6 +209,16 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_channel_is_on_screen_only_while_open_and_not_covered() {
+        let mut app = App::new(egui::Context::default(), Default::default(), None);
+        assert!(!app.on_screen("") && !app.on_screen("c"), "nothing is open");
+        app.current = Some("c".into());
+        assert!(app.on_screen("c") && !app.on_screen("d"));
+        app.tray.hidden = true;
+        assert!(!app.on_screen("c"), "`chat_hidden` (the Admin console, too: see its tests)");
+    }
 
     fn post(id: &str, user: &str, at: i64) -> Post {
         serde_json::from_value(serde_json::json!({"id": id, "user_id": user, "channel_id": "c", "message": id, "create_at": at})).unwrap()
