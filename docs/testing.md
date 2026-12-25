@@ -1,7 +1,7 @@
 # Testing against a local Mattermost server
 
-`cargo test` never needs a server. `src/testserver.rs` holds integration tests that drive the app's own client (`src/api.rs`) against a
-throwaway Mattermost on this computer. They are `#[ignore]`d and not part of CI.
+`cargo test` never needs a server. `src/testserver.rs` holds integration tests that drive the app's own client (`src/api.rs`), and
+`src/admin/testserver.rs` ones for the Admin console's worker functions, against a throwaway Mattermost on this computer. They are `#[ignore]`d and not part of CI.
 
 Run so far only against Mattermost 12.2.1 on an Apple Silicon Mac (the amd64 image under emulation starts in about 35 seconds).
 
@@ -12,7 +12,7 @@ Needs Docker with Compose, `curl`, `openssl` and `python3`.
 ```bash
 tools/testserver/server.sh pull   # once: downloads the images (the only command that downloads anything)
 tools/testserver/server.sh up     # start at http://127.0.0.1:18065 and seed it
-tools/testserver/server.sh test   # run the tests
+tools/testserver/server.sh test   # restart the server (its data stays) and run the tests
 tools/testserver/server.sh down   # stop, keep the data
 tools/testserver/server.sh wipe   # stop and delete the data and passwords
 ```
@@ -25,5 +25,38 @@ tools/testserver/server.sh wipe   # stop and delete the data and passwords
   `tools/check-secrets.sh` refuses to commit files with those names, and the script's `curl` calls never use a proxy.
 - The tests run only with `MATTERLESS_TEST_SERVER` set (`server.sh test` sets it) and refuse any address other than
   `http://localhost` or `http://127.0.0.1`. They do not touch the keychain or the app's files.
-- Covered: sign in and out, send, edit and delete, a thread, unread and mention counts, a direct message, draft sync, a scheduled post,
-  live events, reading and patching one server setting (put back afterwards), roles and channel moderation.
+- Tests share one session per user and run four at a time: many sign-ins at once count as failed attempts on the server and lock the account.
+- Tests that change something server-wide (a setting, a role) run one at a time and put it back, also when they fail. The public link salt
+  cannot be put back. Test channels and teams are archived and test users and
+  bots deactivated at the end; the server keeps them like that until `wipe`.
+- Under emulation the server can crash or hang while Docker still calls it healthy (then every request times out). It holds its garbage
+  collector back because of that and grows by about 1.3 GiB per run, so `test` restarts it first. Only one
+  `test` runs at a time, whichever checkout it is started from.
+
+## Covered
+
+- **Messages:** sign in and out, send, edit, delete, threads, unread and mention counts, direct messages, live events.
+- **Threads window:** unread and mention counts of a followed thread, mark read, mark unread from a reply, mark all read, follow and unfollow.
+- **Drafts:** channel and thread drafts with priority and a file, edited and deleted, read from a second session.
+- **Scheduled messages:** priority and burn-on-read are kept by the server's answer and by Send now, priority also by an edit; an edit of an old copy is
+  refused; the burn-on-read message is opened and burned.
+- **Files, emoji, bookmarks:** a channel's file list (only its own files, thumbnails, an empty second page, direct messages); custom emoji create, picture,
+  react, delete, and the refusal for someone else's; bookmarks for links and files: add, edit, move, delete.
+- **Admin, people:** create a user, edit, email verification, set password, system admin role, activate and deactivate, sessions (one and
+  all), team membership and team admin; bots: create, edit, token, disable, enable.
+- **Admin, teams and channels:** archive and restore, public and private, allowed domains, members and their admin role, from outside a private channel.
+- **Admin, settings:** saving one setting changes only that one, an old copy is refused, settings set by the environment are locked; purge caches,
+  reload the configuration, invalidate invites (only that the server accepts it), new public link salt (old links stop working), test the site URL.
+- **Admin, permissions and integrations:** a change to the members' role and a channel's moderation, both undone; incoming webhooks
+  (create, post through, edit, delete), outgoing webhooks (the token survives an edit, regenerate, delete), slash commands (create, run, regenerate, delete).
+
+Every "old copy" case above checks that the app refuses to write over a change made since it read the object.
+
+## Not covered
+
+- Needs a licence that the free Entry one does not include: the delegated administrator roles (system manager, user manager, read-only admin;
+  the server answers "Custom Permission Schemes not supported by current license"), so also what those roles may read, and probably team
+  override schemes. Group-synced teams and channels need a directory server.
+- Not run: "revoke everyone" (it would sign the other tests out), recycling database connections, the email and file storage tests, multi-factor removal,
+  and the `null` answer of `/config/environment` (this server always has settings from its environment; a unit test covers it).
+- Delivery by the server's own schedule was checked once by hand, with priority and with burn-on-read: its job runs only every few minutes.

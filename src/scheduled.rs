@@ -17,15 +17,15 @@ const MAX_LIST: usize = 200;
 /// burn-on-read and weekly repeat are kept.
 #[derive(Clone, Debug)]
 pub struct Item {
-    id: String,
-    channel: String,
+    pub(crate) id: String,
+    pub(crate) channel: String,
     root: String,
-    message: String,
+    pub(crate) message: String,
     /// Milliseconds.
     at: i64,
     /// Why the server did not send it ("" = still waiting).
     error: String,
-    raw: Value,
+    pub(crate) raw: Value,
 }
 
 impl Item {
@@ -141,7 +141,7 @@ pub enum Op {
 
 /// Why nothing was changed, and the server's newer copy when that is the reason.
 pub struct Refusal {
-    why: String,
+    pub(crate) why: String,
     newer: Option<Box<Item>>,
 }
 
@@ -285,11 +285,11 @@ pub struct State {
 }
 
 impl State {
-    /// Is this box's text being scheduled right now? Then it must not also be sent.
     pub fn pending(&self) -> bool {
         self.busy.is_some() || self.edit.is_some()
     }
 
+    /// Is this box's text being scheduled right now? Then it must not also be sent.
     pub fn holds(&self, channel: &str, root: &str) -> bool {
         self.busy.as_ref().is_some_and(|(c, r)| c == channel && r == root)
     }

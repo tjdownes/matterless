@@ -22,6 +22,7 @@ services:
     # Unlicensed: the server gives itself the free Entry licence. Published for amd64 only.
     image: mattermost/mattermost-enterprise-edition:12.2.1
     platform: linux/amd64
+    mem_limit: 10g # GOMEMLIMIT below is only a target
     depends_on:
       postgres:
         condition: service_healthy
@@ -35,6 +36,10 @@ services:
       MM_SERVICESETTINGS_ENABLESECURITYFIXALERT: "false"
       MM_LOGSETTINGS_ENABLEDIAGNOSTICS: "false"
       MM_PLUGINSETTINGS_ENABLE: "false"
+      # Under QEMU 7.0 (Colima on an arm64 Mac) the server crashed with a corrupted Go heap after some minutes of tests, and hung. It has not
+      # since garbage collection waits until 8 GiB.
+      GOGC: "off"
+      GOMEMLIMIT: 8GiB
       MM_EMAILSETTINGS_SENDPUSHNOTIFICATIONS: "false" # no calls to the public push service
     # the image is distroless (no shell, no curl). The long start period is for amd64 emulation on an arm64 Mac.
     healthcheck:

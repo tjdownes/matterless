@@ -8,9 +8,9 @@ Add, switch, rename and remove Mattermost servers, and see which of the others h
 - The login form lists the other servers, so you can leave a server you are not signed in to (or cancel **Add server**).
 
 ## Design: one session on screen at a time
-Switching builds a **new `App`** (new worker, channels and every cache), rather than resetting the old one field by field. State added later is isolated by construction. The old worker gets `Abandon` (or `Logout` when the sign-in is not kept) and its answers, live events and notification clicks go to a channel nobody reads. egui's own memory (text box undo history, image caches) is cleared.
+Switching builds a **new `App`** (new worker, channels and every cache), rather than resetting the old one field by field. State added later is isolated by construction. The old worker gets `Abandon` (or `Logout` when the sign-in is not kept) and its answers, live events and notification clicks go to a channel nobody applies. egui's own memory (text box undo history, image caches) is cleared.
 
-Carried over on purpose (device-wide, not server data): the link inbox, the quit hook's flag, the sign-in attempt counter, the update check, video volume, the app badge last sent, the clicked notification, the other servers' last totals.
+Carried over on purpose (device-wide, not server data): the link inbox, the quit hook's flag, the sign-in attempt counter, the update check, video volume, the app badge last sent, the tray icon with its signals (the tray menu, the Dock and Quit hold them), sign-outs that failed, the clicked notification, the other servers' last totals.
 
 ## Storage
 - `config.json`: the top-level fields stay the current server's, so a single-server file is unchanged and keeps its session. New: `name`, and `others`, one entry per other server: address, name, user, stay signed in, token login, last team and channels, unsent drafts, recent searches. The backup copy strips drafts and searches from these too.
@@ -24,7 +24,7 @@ An older version ignores `others` and `name`: going back loses the other servers
 A switch is refused, with the reason on the status line, while: files are waiting or uploading, a message is unsent or being sent, a message is being edited, a scheduled message is being saved or was refused, burn-on-read text is typed (never saved), admin changes are typed, a file picker is open, an update is downloading, or text is typed and drafts are not kept. Unsaved edits left by a channel switch are warned about once; asking again discards them. The server button is off until the session is known.
 
 ## Removing
-Removes the entry (with its drafts), deletes its saved sign-in, and ends the session on the server in the background (never for a personal access token). Only another server can be removed: switch away first.
+Deletes its saved sign-in (if there was one and that fails, the entry stays, so it can be tried again; a failed read only warns), removes the entry with its drafts, and ends the session on the server in the background (never for a personal access token). A sign-out the server did not confirm, here or on a switch, is told on the status line, once no sign-in is running. Only another server can be removed: switch away first.
 
 ## The other servers live (bead mtl-l5zh, `src/servers_live.rs`)
 Each other server with a kept sign-in has one thread with its own `Client` (that server's address and token) and one WebSocket, run by the same `ws_loop` as the server on screen: same certificate checks, proxy rules, size limits, ping and reconnect waits (3 s doubling to 60 s, plus up to half). Servers without a kept sign-in have no thread. Dropping the `Link` (removed, switched to, app closing) silences the thread's events and closes its socket at once.
