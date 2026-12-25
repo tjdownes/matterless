@@ -746,8 +746,12 @@ impl Client {
 
     /// My channels of all teams and my part in each (without direct and group messages, which every team's list has).
     pub fn away(&self) -> R<std::collections::HashMap<String, crate::notifprefs::Away>> {
+        Ok(crate::notifprefs::Away::join(self.get_rooted("/users/me/channels")?, self.memberships()?))
+    }
+
+    /// My part in every channel of every team, direct and group messages included (at most `FLAGS_MAX`).
+    pub fn memberships(&self) -> R<Vec<Member>> {
         const PER_PAGE: usize = 200; // the server's maximum
-        let channels = self.get_rooted("/users/me/channels")?;
         let mut members: Vec<Member> = vec![];
         for page in 0..FLAGS_MAX / PER_PAGE {
             let ms: Vec<Member> = self.get_rooted(&format!("/users/me/channel_members?page={page}&per_page={PER_PAGE}"))?;
@@ -757,7 +761,7 @@ impl Client {
                 break;
             }
         }
-        Ok(crate::notifprefs::Away::join(channels, members))
+        Ok(members)
     }
 
     /// A list of channels or memberships; with collapsed reply threads its counts are replaced by the root ones (`rooted`).

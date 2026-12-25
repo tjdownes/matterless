@@ -291,7 +291,7 @@ impl App {
         if self.current_server() != server {
             self.switch_server(Act::Switch(server.clone()));
         }
-        if self.current_server() == server {
+        if self.current_server() == server && !post.is_empty() {
             let place = server.split_once("://").map_or(server.as_str(), |s| s.1);
             self.ext_pending.push(&format!("mattermost://{place}/_/pl/{post}"), std::time::Instant::now()); // (the team part is not looked at)
         }
@@ -1205,6 +1205,10 @@ mod tests {
         app.server_click(&ctx);
         assert_eq!(waiting(&mut app), Some(permalink::Link::Post("p2".into())));
         assert_eq!(app.servers.others.len(), 1);
+        // a summary has no message to open: only the switch
+        *slot.lock().unwrap() = Some(("https://b.test".into(), String::new()));
+        app.server_click(&ctx);
+        assert!(slot.lock().unwrap().is_none() && waiting(&mut app).is_none());
     }
 
     #[test]

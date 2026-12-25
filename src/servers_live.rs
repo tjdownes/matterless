@@ -93,6 +93,7 @@ pub(crate) fn connect_with(server: &str, token: impl FnOnce() -> Result<String, 
 /// A message on another server that may deserve a notification; the app's own switches decide (`wanted`).
 pub struct Note {
     pub server: String,
+    /// Both empty: a summary of what arrived while the server could not be reached.
     pub channel: String,
     pub post: String,
     pub title: String,
@@ -154,6 +155,8 @@ struct Live {
     total: (bool, i64),
     /// The app was told the totals since the connection came up; from then on only changes are worth waking it for.
     told: bool,
+    /// The totals from before the connection was lost, until what arrived meanwhile has been summed up.
+    before: Option<(bool, i64)>,
     /// Something happened that the totals may not show yet.
     dirty: bool,
     counted: Option<Instant>,
@@ -168,7 +171,7 @@ struct Live {
 
 impl Live {
     fn new(server: String, client: Client, out: worker::Out, socket: Arc<Mutex<Option<Arc<TcpStream>>>>, level: Arc<AtomicU8>) -> Live {
-        Live { server, client, out, socket, up: false, me: None, me_stale: true, prefs: Prefs::default(), dnd: None, status_after: None, crt: false, props: HashMap::new(), total: (false, 0), told: false, dirty: true, counted: None, props_after: None, unreadable: HashMap::new(), denied: None, level }
+        Live { server, client, out, socket, up: false, me: None, me_stale: true, prefs: Prefs::default(), dnd: None, status_after: None, crt: false, props: HashMap::new(), total: (false, 0), told: false, before: None, dirty: true, counted: None, props_after: None, unreadable: HashMap::new(), denied: None, level }
     }
 
     fn on(&mut self, e: WsEvent) {
@@ -195,6 +198,9 @@ impl Live {
                 self.counted = self.counted.filter(|t| *t > Instant::now()); // asked for at once, unless the server wants to be left alone
             }
             WsEvent::Retry(_) => {
+                if self.up && self.told && self.before.is_none() {
+                    self.before = Some(self.total);
+                }
                 self.up = false;
                 hang_up(&self.socket);
                 // after a 401 `counted` is when the second try may be made: no need to wait another minute
@@ -212,6 +218,7 @@ impl Live {
             WsEvent::Tick if self.up => {
                 self.recount();
                 self.read_status();
+                self.sum_up();
             }
             WsEvent::Unread(..) | WsEvent::Viewed | WsEvent::Threads => self.dirty = true,
             WsEvent::Status(u, s, end) if mine(&u) => self.dnd = Some((s == "dnd", dnd_end_after(&s, end))),
@@ -297,6 +304,41 @@ impl Live {
         }
     }
 
+    /// After a reconnect, once the new totals and my status are known: one notification for what arrived meanwhile, or none.
+    /// shortcut: judged by the totals, so what I read elsewhere at the same time hides as many new ones.
+    fn sum_up(&mut self) {
+        let (Some(before), true, Some((dnd, end))) = (self.before, self.told, self.dnd) else { return };
+        self.before = None;
+        let level = self.level.load(Ordering::Relaxed);
+        if level >= 2 || dnd_active(dnd, end, now_unix()) {
+            return;
+        }
+        let new = self.total.1.saturating_sub(before.1);
+        let n = if new > 0 { new.min(self.audible()) } else { 0 };
+        let body = match n {
+            1 => "1 new mention or direct message".into(),
+            2.. => format!("{n} new mentions and direct messages"),
+            _ if level == 0 && new <= 0 && self.total.0 && !before.0 => "New messages".into(),
+            _ => return,
+        };
+        self.out.send(Evt::ServerPost(Box::new(Note { server: self.server.clone(), channel: String::new(), post: String::new(), title: "While you were offline".into(), body, asked: n > 0 })));
+    }
+
+    /// The mentions waiting, without those the totals count in channels that must not notify; 0 when that cannot be read.
+    fn audible(&mut self) -> i64 {
+        self.client.crt.store(self.crt, Ordering::Relaxed); // the same kind of counts as the totals
+        match self.client.memberships() {
+            Ok(ms) => {
+                let quiet = |m: &api::Member| notify::missed((m.mention_count, 0, m.mention_count), (0, 0), &ChannelProps::from_map(m.notify_props.as_ref()), &self.prefs, NotifyMode::Mentions) == 0;
+                ms.iter().filter(|m| quiet(m)).fold(self.total.1, |n, m| n.saturating_sub(m.mention_count.max(0)))
+            }
+            Err(e) => {
+                self.counted = Some(self.ask_again(e.as_ref(), Duration::ZERO)); // a busy server is left alone, a 401 is noticed
+                0
+            }
+        }
+    }
+
     fn tell(&mut self, total: (bool, i64)) {
         (self.total, self.told) = (total, true);
         self.out.send(Evt::ServerUnread(self.server.clone(), total));
@@ -365,6 +407,9 @@ impl Live {
         };
         if !show || self.dnd.is_none_or(|(on, end)| dnd_active(on, end, now_unix())) {
             return;
+        }
+        if let Some(b) = self.before.as_mut() {
+            *b = (true, b.1.saturating_add(i64::from(v.mention))); // told now, not again in the summary
         }
         let name = |k: &str| clean_to(data[k].as_str().unwrap_or("").trim_start_matches('@'), TITLE_NAME_MAX);
         let who = Some(name("sender_name")).filter(|n| !n.is_empty()).unwrap_or_else(|| "Someone".into());
@@ -546,6 +591,7 @@ pub(crate) mod tests {
 
     const EXPIRED: &str = "HTTP/1.1 401 Unauthorized\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}";
     const BUSY: &str = "HTTP/1.1 429 Too Many Requests\r\nRetry-After: 60\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}";
+    const DND: &str = "HTTP/1.1 200 OK\r\nContent-Length: 16\r\nConnection: close\r\n\r\n{\"status\":\"dnd\"}";
     const PORTAL: &str = "HTTP/1.1 200 OK\r\nContent-Length: 14\r\nConnection: close\r\n\r\n<html>Hi</html";
 
     /// A `Live` that is signed in as "me" (ann), with its events; nothing runs until the test says so.
@@ -709,6 +755,53 @@ pub(crate) mod tests {
         assert_eq!(told_after(|_| {}), 0, "the same again");
         assert_eq!(told_after(|l| l.total = (true, 5)), 1, "another one");
         assert_eq!(told_after(|l| l.on(WsEvent::Connected)), 1, "once after a reconnect");
+    }
+
+    #[test]
+    fn what_arrived_while_unreachable_is_summed_up_once() {
+        // 5 mentions wait: 2 in a channel, 1 direct, 2 in a muted channel
+        const MEMBERS: &str = r#"[{"channel_id":"c","msg_count":0,"mention_count":2,"notify_props":{}},{"channel_id":"d","msg_count":0,"mention_count":1},{"channel_id":"muted","msg_count":0,"mention_count":2,"notify_props":{"mark_unread":"mention"}}]"#;
+        let answer = |body: &str| -> &'static str { Box::leak(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).into_boxed_str()) };
+        let (total, members) = (answer(r#"[{"msg_count":9,"mention_count":5}]"#), answer(MEMBERS));
+        // name, the totals before, app level, do not disturb, the members' answer, the notification
+        type Case = (&'static str, (bool, i64), u8, bool, &'static str, Option<(&'static str, bool)>);
+        let cases: [Case; 8] = [
+            ("three may be told", (false, 0), 1, false, members, Some(("3 new mentions and direct messages", true))),
+            ("one is new", (true, 4), 1, false, members, Some(("1 new mention or direct message", true))),
+            ("nothing is new", (true, 5), 0, false, members, None),
+            ("read elsewhere", (true, 9), 0, false, members, None),
+            ("do not disturb", (false, 0), 0, true, members, None),
+            ("alerts off", (false, 0), 2, false, members, None),
+            ("mutes unknown", (false, 0), 0, false, BUSY, None),
+            ("only chatter", (false, 5), 0, false, members, Some(("New messages", false))),
+        ];
+        for (name, before, level, dnd, members, told) in cases {
+            let (base, _) = fake(mpsc::channel().0, move |p| match p {
+                p if p.starts_with("/users/me/teams/unread") => Some(total),
+                p if p.starts_with("/users/me/channel_members") => Some(members),
+                "/users/me/status" if dnd => Some(DND),
+                _ => None,
+            });
+            let (mut l, rx) = signed_in(&base);
+            (l.total, l.told) = (before, true);
+            l.level.store(level, Ordering::Relaxed);
+            l.on(WsEvent::Retry(1));
+            l.on(WsEvent::Retry(2)); // (counts over HTTP meanwhile change nothing)
+            l.total = (true, 5);
+            l.on(WsEvent::Connected);
+            l.counted = None;
+            l.on(WsEvent::Tick);
+            let notes = |rx: &mpsc::Receiver<Evt>| rx.try_iter().filter_map(|e| if let Evt::ServerPost(n) = e { Some((n.body, n.asked, n.post)) } else { None }).collect::<Vec<_>>();
+            let want: Vec<_> = told.iter().map(|(b, asked)| (b.to_string(), *asked, String::new())).collect();
+            assert_eq!(notes(&rx), want, "{name}");
+            l.on(WsEvent::Tick);
+            assert!(notes(&rx).is_empty(), "{name}: once");
+        }
+        // the first connection has nothing to compare with
+        let (mut l, rx) = signed_in("http://localhost:1");
+        l.up = false;
+        l.on(WsEvent::Retry(1));
+        assert!(l.before.is_none() && rx.try_iter().all(|e| !matches!(e, Evt::ServerPost(_))));
     }
 
     #[test]
