@@ -1286,6 +1286,12 @@ impl Client {
         caps
     }
 
+    /// Whether burn-on-read is offered now, and its seconds (`None` when unreadable).
+    pub fn burn_offered(&self) -> Option<(bool, u32)> {
+        let caps = crate::priority::Caps::parse(&self.get::<Value>("/config/client?format=old").ok()?);
+        Some((caps.burn, caps.burn_secs))
+    }
+
     /// Whether collapsed reply threads are on for me, for the server's `CollapsedThreads` setting.
     fn crt_for(&self, server: &str) -> R<bool> {
         // my own choice only matters where the server leaves it to me; unset means the server's default (it answers 400 then, not 404)

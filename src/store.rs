@@ -119,6 +119,9 @@ pub struct Drafts {
     /// Texts typed here that a version from another device took words out of: one per draft, until it is restored or dismissed.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub kept: Vec<Draft>,
+    /// Drafts not written to the server until their text changes (key, hash of the text), see `draftsync::SyncState::held`.
+    #[serde(default, skip_serializing_if = "std::collections::HashMap::is_empty")]
+    pub held: std::collections::HashMap<String, u64>,
     /// Drafts that were pushed out by the limit and are still in a box: not saved again until their text changes (else the limit would churn).
     #[serde(skip)]
     pushed_out: std::collections::HashMap<String, String>,
@@ -145,6 +148,7 @@ impl Drafts {
             self.items.clear();
             self.server.clear();
             self.kept.clear();
+            self.held.clear();
             self.pushed_out.clear();
         }
         let now: std::collections::HashMap<&str, &str> = live.iter().filter(|(_, t)| !t.trim().is_empty()).map(|(k, t)| (k.as_str(), cut(t))).collect();

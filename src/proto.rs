@@ -338,6 +338,8 @@ pub(crate) enum Evt {
     OlderFailed(String, String, String),
     /// The WebSocket came back after a gap: refetch what may have been missed.
     Resync,
+    /// Burn-on-read was switched on or off on the server: read before each draft list, whose gaps mean something else then.
+    BurnOffered(bool, u32),
     DraftsFetched { team: String, result: Result<Vec<crate::draftsync::ServerDraft>, String> },
     /// `result`: the server's time of the stored version.
     DraftSaved { key: String, sent: Option<crate::draftsync::Remote>, result: Result<i64, String> },

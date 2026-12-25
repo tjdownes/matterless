@@ -2760,8 +2760,8 @@ impl App {
     /// A new post arrived live (or as the echo of our own send). `channel_type` is only known for live posts.
     fn on_posted(&mut self, p: Post, channel_type: Option<String>) {
         self.delivered(&p);
-        if p.user_id == self.my_id() {
-            self.sent_elsewhere(&p);
+        if p.user_id == self.my_id() && !p.is_system() {
+            self.note_sent(&p);
         }
         if channel_type.is_some() && self.drops == self.drops_healed && self.current.as_deref() == Some(&p.channel_id) {
             self.deletes_known = self.deletes_known.max(p.create_at);

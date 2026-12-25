@@ -80,6 +80,7 @@ impl App {
                     }
                     (self.burn.secs, self.caps, self.crt_owed) = (c.burn_secs, c, None);
                 }
+                Evt::BurnOffered(on, secs) => (self.caps.burn, self.caps.burn_secs, self.burn.secs) = (on, secs, secs),
                 Evt::BurnInfo { channel, members, server_now } => self.on_burn_info(channel, members, server_now),
                 Evt::BurnRead(id, who) => self.on_burn_read(&id, &who),
                 Evt::BurnAllRead(id, at) => self.on_burn_all_read(&id, at),

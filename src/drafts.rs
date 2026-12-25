@@ -299,7 +299,8 @@ impl App {
             }
         }
         let (kept_changed, went) = self.draft_store.set_kept(self.dsync.kept.values().filter(|k| !k.burns).map(|k| &k.draft).collect());
-        self.remember_dirty |= kept_changed;
+        self.remember_dirty |= kept_changed || self.draft_store.held != self.dsync.held;
+        self.draft_store.held.clone_from(&self.dsync.held);
         let copies = self.server_copies(false);
         if self.draft_store.server != copies {
             self.draft_store.server = copies;

@@ -153,14 +153,6 @@ pub struct Kept {
     pub burns: bool,
 }
 
-/// A message of mine, sent from any device.
-struct Posted {
-    /// The server's time of it.
-    at: i64,
-    text: String,
-    burn: bool,
-}
-
 /// What is known about the server's drafts. Reset with the session.
 #[derive(Default)]
 pub struct SyncState {
@@ -198,9 +190,14 @@ pub struct SyncState {
     own: HashMap<String, String>,
     /// Never written to the server. One per draft, until it is sent, restored or dismissed.
     pub kept: HashMap<String, Kept>,
-    /// My last message in each place, by key: sent from another device, it ends the draft there and here. (Also where no draft is known: the
+    /// My last message in each place (the server's time, the text), by key: sent from another device, it ends the draft there and here. (Also where no draft is known: the
     /// answer to its first write may still be on its way.)
-    posted: HashMap<String, Posted>,
+    posted: HashMap<String, (i64, String)>,
+    /// The `pending_post_id` of what this device sent burn-on-read: its echo says nothing about the text typed since.
+    pub burned_here: HashSet<String>,
+    /// Text typed on in a draft that was deleted elsewhere, maybe to make it burn-on-read: the hash of a box that is not written to the server
+    /// until its text is changed here.
+    pub held: HashMap<String, u64>,
     /// Replies whose draft was made burn-on-read elsewhere while I had typed on: neither saved nor shared until they are sent or emptied.
     pub unshared: HashSet<String>,
     /// Keys written or changed by an event while the list was being read: the list's word on them is old.
@@ -225,13 +222,14 @@ impl SyncState {
         self.foreign.get(key) == Some(&None)
     }
 
-    /// The recoverable texts of the last run.
+    /// The recoverable and held texts of the last run.
     pub(crate) fn restore(&mut self, saved: &store::Drafts) {
         let oldest = store::unix_now() - store::MAX_DRAFT_AGE_DAYS * 86_400;
         let sound = |key: &str| key.strip_prefix("c:").or_else(|| key.strip_prefix("t:")).is_some_and(|id| safe_id(id).is_ok());
         for d in saved.kept.iter().filter(|d| d.at >= oldest && sound(&d.key)).take(store::MAX_DRAFTS) {
             self.kept.entry(d.key.clone()).or_insert_with(|| Kept { draft: d.clone(), burns: false });
         }
+        self.held.extend(saved.held.iter().filter(|(k, _)| sound(k)).take(store::MAX_DRAFTS).map(|(k, h)| (k.clone(), *h)));
     }
 }
 
@@ -246,6 +244,9 @@ pub(crate) fn note_ui(ui: &mut egui::Ui, state: &SyncState, key: &str, act: &mut
     if unshared || state.burns_elsewhere(key) {
         let what = if unshared { "This reply was made burn-on-read on another device. It is not saved or shared with your other devices, and is lost when you quit." } else if key.starts_with("t:") { "This reply was made burn-on-read on another device. What you type here is not shared with your other devices." } else { "A burn-on-read draft for this channel waits on another of your devices. What you type here is not shared with that device." };
         ui.label(kit::muted(what).size(12.0));
+    }
+    if state.held.contains_key(key) {
+        ui.label(kit::muted("This draft was deleted on another device, maybe to make it burn-on-read. Your text is not shared with your other devices until you change it.").size(12.0));
     }
     if state.kept.contains_key(key) {
         ui.horizontal_wrapped(|ui| {
@@ -281,6 +282,9 @@ impl App {
     }
 
     fn set_box(&mut self, key: &str, text: String) {
+        if let Some(h) = self.dsync.held.get_mut(key) {
+            *h = hash(&text); // only the user ends that
+        }
         let (kind, id) = key.split_at(2.min(key.len()));
         let open = if kind == "c:" {
             (self.current.as_deref() == Some(id)).then_some(&mut self.draft)
@@ -449,36 +453,22 @@ impl App {
         self.dsync.check.insert(key.to_string());
     }
 
-    /// I sent this message, maybe from another device: a draft that is all in it is over.
-    pub(crate) fn sent_elsewhere(&mut self, p: &Post) {
+    /// I sent this message, from this device or another one: a draft that is all in it is over.
+    pub(crate) fn note_sent(&mut self, p: &Post) {
         self.draft_sent(&p.channel_id, &p.root_id, &p.message);
-        let (key, burn) = (key_of(&p.channel_id, &p.root_id), priority::is_burn(p));
-        if burn {
-            if let Some(k) = self.dsync.kept.get_mut(&key) {
-                k.burns = true;
-                self.drafts_fp = None;
-            }
-            self.burn_sent_text(&key, &p.message);
+        let key = key_of(&p.channel_id, &p.root_id);
+        // Sent burn-on-read elsewhere, with all of the draft as last synced: what was typed on here goes on from a burn-on-read text. (A text not
+        // typed on is left to the deletion that follows.)
+        let base = self.dsync.base.get(&key).filter(|b| priority::is_burn(p) && !self.dsync.burned_here.contains(&p.pending_post_id) && p.create_at >= b.at);
+        if base.is_some_and(|b| b.text != hash(self.box_text(&key)) && b.full.as_ref().is_some_and(|t| merge3::holds_all(&p.message, t))) && !self.box_text(&key).is_empty() && !self.burns(&key) {
+            self.set_burn(&key);
+            self.heard(&key);
+            self.status = "This draft was sent burn-on-read from another device, so what you typed on is burn-on-read too.".into();
         }
         if self.dsync.posted.len() >= MAX_NOTES {
             self.dsync.posted.clear(); // (a sent draft may then be offered once more)
         }
-        self.dsync.posted.insert(key, Posted { at: p.create_at, text: p.message.clone(), burn });
-    }
-
-    /// This was sent burn-on-read. The same text in the box is over; one that goes on from it burns too.
-    fn burn_sent_text(&mut self, key: &str, sent: &str) {
-        let mine = self.box_text(key);
-        if !self.draft_sync_on() || self.burns(key) || sent.trim().is_empty() || !merge3::holds_all(mine, sent) {
-            return;
-        }
-        if merge3::holds_all(sent, mine) {
-            self.set_box(key, String::new());
-        } else {
-            self.set_burn(key);
-            self.status = "This draft was sent burn-on-read from another device, so what is left of it is burn-on-read too.".into();
-        }
-        self.heard(key);
+        self.dsync.posted.insert(key, (p.create_at, p.message.clone()));
     }
 
     /// The burn-on-read text that a quit or a switch would lose: the key of its box.
@@ -506,8 +496,10 @@ impl App {
 
     /// The same for a channel I am no longer in, and its threads.
     pub(crate) fn forget_kept_in(&mut self, channel: &str) {
+        // (plain kept text stays: it is there again when I am back. Unless drafts are not saved: then it would stop every switch of servers)
+        let ends = |k: &&String| self.burns(k) || !self.keeps_drafts() || self.dsync.kept.get(*k).is_some_and(|x| x.burns);
         let inside = |k: &&String| self.key_channel(k).as_deref() == Some(channel) || self.dsync.kept.get(*k).is_some_and(|x| x.draft.channel == channel);
-        let keys: Vec<String> = self.dsync.kept.keys().chain(&self.dsync.unshared).filter(inside).cloned().collect();
+        let keys: Vec<String> = self.dsync.kept.keys().chain(&self.dsync.unshared).filter(ends).filter(inside).cloned().collect();
         for key in keys {
             self.forget_kept(&key);
         }
@@ -544,16 +536,17 @@ impl App {
         }
         let base = self.dsync.base.remove(key);
         // (a message from before this version was stored has nothing to do with it)
-        let posted = self.dsync.posted.remove(key).filter(|p| base.as_ref().is_none_or(|b| p.at >= b.at));
-        // Another device deletes the plain draft when burn-on-read is switched on, long before it is sent. So where the server offers that, only a
-        // plain message seen by now tells that the text was not made burn-on-read.
-        let burned = posted.as_ref().map_or(self.caps.burn, |p| p.burn);
+        let sent = self.dsync.posted.remove(key).filter(|(t, _)| base.as_ref().is_none_or(|b| *t >= b.at)).map_or_else(String::new, |p| p.1);
+        // Another device deletes the plain draft when burn-on-read is switched on, long before it is sent. So where the server offers that, no
+        // text of a deleted draft is plain for sure.
+        let burned = self.caps.burn;
         if let Some(k) = self.dsync.kept.get_mut(key) {
             k.burns |= burned;
         }
         let Some(base) = base else { return };
-        let sent_burning = posted.as_ref().is_some_and(|p| p.burn);
-        let sent = posted.map_or_else(String::new, |p| p.text);
+        if burned && !self.box_text(key).is_empty() {
+            self.dsync.held.insert(key.to_string(), hash(self.box_text(key))); // (it ends below, if the box is emptied)
+        }
         let mine = self.box_text(key).to_string();
         // deleted the moment I wrote: whoever did it had not seen that text (longer would bring back what was sent from the other device)
         let raced = base.mine.is_some_and(|t| self.now - t < DEBOUNCE);
@@ -571,8 +564,6 @@ impl App {
             self.dsync.own.remove(key);
             self.set_box(key, String::new());
             self.set_prio(key, Prio::default());
-        } else if !mine.is_empty() && sent_burning {
-            self.set_burn(key); // typed on in a draft that was sent burn-on-read
         }
         if !base.files.is_empty() {
             // sent with that message, most likely: they cannot go with another one
@@ -904,6 +895,10 @@ impl App {
                 self.drafts_stale(); // nothing was read into that box: another device may have written meanwhile
             }
             let burn = self.burns(&key);
+            if self.dsync.held.get(&key).is_some_and(|h| self.box_text(&key).is_empty() || *h != hash(self.box_text(&key))) {
+                self.dsync.held.remove(&key); // changed here, or empty
+                self.drafts_fp = None;
+            }
             let base = self.dsync.base.get(&key);
             let text = if burn { "" } else { self.box_text(&key) };
             let prio = if text.is_empty() { Prio::default() } else { self.box_prio(&key) };
@@ -914,7 +909,7 @@ impl App {
             let same = !kept_back && base.map_or(text.is_empty(), |b| b.text == hash(text) && b.prio == prio && (text.is_empty() || same_files(b)));
             let offered = HOLD_BACK_WHERE_BURN_IS_OFFERED && self.caps.burn && key.starts_with("c:") && !text.is_empty();
             // turning burn-on-read on takes the server's copy away even before the list is read
-            let held = offered || !(team_read || burn) || self.dsync.busy.contains_key(&key) || (self.dsync.foreign.contains_key(&key) && !kept_back);
+            let held = offered || (!burn && self.dsync.held.contains_key(&key)) || !(team_read || burn) || self.dsync.busy.contains_key(&key) || (self.dsync.foreign.contains_key(&key) && !kept_back);
             let refused = self.dsync.refused.get(&key).is_some_and(|(r, at)| now < *at && r.as_ref().map_or(text.is_empty(), |r| r.text == text && r.prio == prio && r.files == files));
             // the pause counts from the last change: only a new text starts it again, and is copied
             let changed = !(same || held || refused) && !self.dsync.waiting.get(&key).is_some_and(|(w, _)| w.text == text && w.prio == prio && w.files == files);
@@ -1928,12 +1923,12 @@ mod tests {
             step(&mut app, 100.0);
             let post: Post = serde_json::from_value(serde_json::json!({ "id": "p1", "channel_id": C, "user_id": app.my_id(), "message": "call Ann", "create_at": 10_000 })).unwrap();
             if sent == "before" {
-                app.sent_elsewhere(&post);
+                app.note_sent(&post);
             }
             app.on_draft_live(true, at("call Ann", 9_000));
             assert!(app.draft.is_empty());
             if sent == "after" {
-                app.sent_elsewhere(&post);
+                app.note_sent(&post);
             }
             assert_eq!(app.dsync.kept.contains_key(&key), sent == "never", "{sent}");
         }
@@ -2037,81 +2032,169 @@ mod tests {
         let (mut app, _rx) = app();
         app.on_draft_live(false, at("hello", 1_000));
         let post: Post = serde_json::from_value(serde_json::json!({ "id": "p1", "channel_id": C, "user_id": app.my_id(), "message": "call Ann tomorrow about the hello", "create_at": 5_000 })).unwrap();
-        app.sent_elsewhere(&post);
+        app.note_sent(&post);
         app.draft = "call Ann about the hello".into();
         stored(&mut app, "call Ann about the hello", 9_000);
-        app.sent_elsewhere(&post); // (its event may also come late)
+        app.note_sent(&post); // (its event may also come late)
         step(&mut app, 100.0);
         app.on_draft_live(true, at("call Ann about the hello", 9_000));
         assert_eq!((app.draft.as_str(), kept(&app)), ("", Some("call Ann about the hello")));
     }
 
+    fn my_post(app: &App, text: &str, kind: &str) -> Post {
+        serde_json::from_value(serde_json::json!({ "id": "p1", "channel_id": C, "user_id": app.my_id(), "message": text, "create_at": 200_000, "type": kind })).unwrap()
+    }
+
+    fn on_disk(app: &App, text: &str) -> bool {
+        serde_json::to_string(&app.config("https://x.test").drafts).unwrap().contains(text)
+    }
+
+    /// "my secret plan" typed and stored, on a server that offers burn-on-read.
+    fn synced_secret() -> (App, std::sync::mpsc::Receiver<Cmd>) {
+        let (mut app, rx) = app();
+        app.caps.burn = true;
+        app.draft = "my secret plan".into();
+        stored(&mut app, "my secret plan", 9_000);
+        step(&mut app, 100.0);
+        (app, rx)
+    }
+
     #[test]
-    fn a_draft_sent_burn_on_read_elsewhere_never_comes_back_as_plain_text() {
+    fn a_draft_deleted_elsewhere_never_comes_back_as_plain_text_where_burn_on_read_is_offered() {
         let key = format!("c:{C}");
-        let post = |app: &App, text: &str, kind: &str| -> Post { serde_json::from_value(serde_json::json!({ "id": "p1", "channel_id": C, "user_id": app.my_id(), "message": text, "create_at": 200_000, "type": kind })).unwrap() };
-        let no_plain_copy = |app: &mut App, rx: &std::sync::mpsc::Receiver<Cmd>, ctx: &str| {
-            for restore in [false, true] {
-                if restore {
-                    app.restore_mine(&key);
+        // whatever message of mine is seen before or after the deletion, also none
+        for (text, kind) in [("my secret plan", "burn_on_read"), ("secret plan two", "burn_on_read"), ("ok", ""), ("x updated the header", "system_header_change"), ("", "")] {
+            for post_first in [true, false] {
+                let ctx = format!("{text:?} {kind:?}, post first {post_first}");
+                let (mut app, rx) = synced_secret();
+                let p = my_post(&app, text, kind);
+                if post_first && !text.is_empty() {
+                    app.on_posted(p.clone(), Some("O".into()));
                 }
+                app.on_draft_live(true, at("my secret plan", 9_000));
+                app.sync_drafts();
+                assert!(app.draft.is_empty() && !on_disk(&app, "secret"), "{ctx}");
+                if !post_first && !text.is_empty() {
+                    app.on_posted(p, Some("O".into()));
+                }
+                assert_eq!(kept(&app).is_none(), text == "my secret plan", "{ctx}");
+                app.restore_mine(&key);
                 for _ in 0..3 {
-                    step(app, 3.0);
+                    step(&mut app, 3.0);
                 }
-                assert!(writes(rx).iter().all(|(_, text)| text.is_none()), "{ctx}, restore {restore}");
-                assert!(!serde_json::to_string(&app.config("https://x.test").drafts).unwrap().contains("secret"), "{ctx}, restore {restore}");
-                assert!(app.draft.is_empty() || app.burns(&key), "{ctx}, restore {restore}");
-            }
-        };
-        for offered in [true, false] {
-            for sent in ["my secret plan", "secret plan two"] {
-                for typed_on in [false, true] {
-                    for post_first in [true, false] {
-                        let ctx = format!("offered {offered}, sent {sent:?}, typed on {typed_on}, post first {post_first}");
-                        if typed_on && !post_first && sent != "my secret plan" {
-                            continue; // nothing tells that what was typed on came from that message
-                        }
-                        let (mut app, rx) = app();
-                        app.caps.burn = offered;
-                        app.draft = "my secret plan".into();
-                        stored(&mut app, "my secret plan", 9_000);
-                        step(&mut app, 100.0);
-                        if typed_on {
-                            app.draft.push_str(" and more");
-                        }
-                        let p = post(&app, sent, "burn_on_read");
-                        if post_first {
-                            app.sent_elsewhere(&p);
-                            app.on_draft_live(true, at("my secret plan", 9_000));
-                        } else {
-                            app.on_draft_live(true, at("my secret plan", 9_000));
-                            app.sync_drafts();
-                            // where it is offered, the text is off the disk before the message is seen
-                            assert!(!offered || typed_on || app.draft_store.kept.is_empty(), "{ctx}");
-                            app.sent_elsewhere(&p);
-                        }
-                        assert!(typed_on || sent != "my secret plan" || kept(&app).is_none(), "{ctx}: it was sent");
-                        no_plain_copy(&mut app, &rx, &ctx);
-                    }
-                }
+                assert!(app.draft.is_empty() || app.burns(&key), "{ctx}");
+                assert!(writes(&rx).iter().all(|(_, text)| text.is_none()) && !on_disk(&app, "secret"), "{ctx}");
             }
         }
-        // a text kept earlier belongs to the draft that burns now
-        let (mut app, rx) = overwritten();
-        app.dsync.kept.get_mut(&key).unwrap().draft.text = "my secret".into();
-        writes(&rx);
-        app.sent_elsewhere(&post(&app, "plan B", "burn_on_read"));
-        assert!(app.dsync.kept[&key].burns);
-        no_plain_copy(&mut app, &rx, "kept before");
-        // a plain message tells that the draft was plain
-        let (mut app, _rx) = self::app();
+        // the same for a text that was kept before the deletion
+        let (mut app, _rx) = overwritten();
         app.caps.burn = true;
-        app.draft = "call Ann".into();
-        stored(&mut app, "call Ann", 9_000);
-        step(&mut app, 100.0);
-        app.sent_elsewhere(&post(&app, "call Bob", ""));
-        app.on_draft_live(true, at("call Ann", 9_000));
-        assert!(!app.dsync.kept[&key].burns);
+        app.sync_drafts();
+        assert!(on_disk(&app, "Ann"));
+        app.on_draft_live(true, at("plan B", 109_000));
+        app.sync_drafts();
+        assert!(app.dsync.kept[&key].burns && !on_disk(&app, "Ann"));
+    }
+
+    #[test]
+    fn what_was_typed_on_in_a_draft_deleted_elsewhere_is_not_shared_until_it_is_changed() {
+        let key = format!("c:{C}");
+        let (mut app, rx) = synced_secret();
+        app.draft.push_str(" and more");
+        app.on_draft_live(true, at("my secret plan", 9_000));
+        app.on_posted(my_post(&app, "secret plan two", "burn_on_read"), Some("O".into()));
+        for _ in 0..3 {
+            step(&mut app, 3.0);
+        }
+        assert!(writes(&rx).is_empty() && app.draft == "my secret plan and more" && !app.burns(&key));
+        // nor after a restart, or with a new draft from elsewhere merged into it
+        restart(&mut app);
+        app.caps.burn = true;
+        fetched(&mut app, vec![]);
+        app.on_draft_live(false, at("lunch?", 300_000));
+        for _ in 0..3 {
+            step(&mut app, 3.0);
+        }
+        assert!(app.draft.contains("and more") && app.draft.contains("lunch?") && writes(&rx).is_empty());
+        app.draft.push('!');
+        step(&mut app, 0.0);
+        step(&mut app, 3.0);
+        assert_eq!(writes(&rx), [(key.clone(), Some(app.draft.clone()))]);
+        assert!(app.dsync.held.is_empty());
+        app.sync_drafts();
+        assert!(app.draft_store.held.is_empty());
+        // stored the moment it was deleted: held as well
+        let (mut app, rx) = synced_secret();
+        app.draft = "my secret plan, now".into();
+        stored(&mut app, "my secret plan, now", 100_000);
+        app.on_draft_live(true, at("my secret plan, now", 100_000));
+        step(&mut app, 3.0);
+        step(&mut app, 3.0);
+        assert!(app.draft == "my secret plan, now" && writes(&rx).is_empty());
+        // where burn-on-read is not offered, a deletion is only that
+        let (mut app, rx) = synced_secret();
+        app.caps.burn = false;
+        app.draft.push_str(" and more");
+        app.on_draft_live(true, at("my secret plan", 9_000));
+        step(&mut app, 3.0);
+        step(&mut app, 3.0);
+        assert_eq!(writes(&rx).len(), 1);
+    }
+
+    #[test]
+    fn a_burn_on_read_message_changes_only_the_draft_it_was() {
+        let key = format!("c:{C}");
+        let burn = |app: &App, text: &str| my_post(app, text, "burn_on_read");
+        // typed on in it
+        let (mut app, rx) = synced_secret();
+        app.draft.push_str(" and more");
+        app.on_posted(burn(&app, "my secret plan!"), Some("O".into()));
+        app.sync_drafts();
+        assert!(app.burns(&key) && app.draft == "my secret plan and more" && !on_disk(&app, "secret"));
+        step(&mut app, 3.0);
+        assert!(writes(&rx).iter().all(|(_, text)| text.is_none()));
+        // another text, an older message, one not typed on, no known draft: nothing changes
+        for (message, older, typed, known) in [("ok", false, " ok", true), ("my secret plan", true, " more", true), ("my secret plan", false, "", true), ("my secret plan", false, " more", false)] {
+            let (mut app, _rx) = synced_secret();
+            app.draft.push_str(typed);
+            app.sync_drafts();
+            let before = app.draft.clone();
+            if !known {
+                app.dsync.base.clear();
+            }
+            let mut p = burn(&app, message);
+            if older {
+                p.create_at = 8_000;
+            }
+            app.on_posted(p, Some("O".into()));
+            app.sync_drafts();
+            assert!(app.draft == before && !app.burns(&key) && on_disk(&app, "secret"), "{message:?} {older} {typed:?} {known}");
+        }
+        // sent from here: its echo, twice, says nothing about the next text (which has all its words)
+        let (mut app, _rx) = synced_secret();
+        app.post_message(C.into(), String::new(), "my secret plan".into(), vec![], SendOpts { channel: C.into(), burn: true, ..Default::default() });
+        let mut echo = burn(&app, "my secret plan");
+        echo.pending_post_id = app.send.unsent.last().unwrap().pending_id.clone();
+        app.draft = "my secret plan went out, lunch?".into();
+        for _ in 0..2 {
+            app.on_posted(echo.clone(), Some("O".into()));
+        }
+        assert!(!app.burns(&key) && app.draft == "my secret plan went out, lunch?" && app.status.is_empty(), "{}", app.status);
+    }
+
+    #[test]
+    fn plain_kept_text_outlives_the_channel_and_burning_text_does_not() {
+        for (burns, saves) in [(false, true), (true, true), (false, false)] {
+            let (mut app, _rx) = overwritten();
+            app.dsync.kept.get_mut(&format!("c:{C}")).unwrap().burns = burns;
+            app.settings.forget_drafts = !saves;
+            app.channels.retain(|c| c.id != C);
+            app.leave_current();
+            app.forget_channel(C);
+            app.sync_drafts();
+            assert_eq!((kept(&app).is_some(), on_disk(&app, "Ann")), (!burns && saves, !burns && saves));
+            assert_eq!(app.switch_blocker(), None);
+        }
     }
 
     #[test]
@@ -2119,7 +2202,7 @@ mod tests {
         let (mut app, _rx) = app();
         app.draft = "call Ann".into();
         let post: Post = serde_json::from_value(serde_json::json!({ "id": "p1", "channel_id": C, "user_id": app.my_id(), "message": "call Ann", "create_at": 9_500 })).unwrap();
-        app.sent_elsewhere(&post);
+        app.note_sent(&post);
         stored(&mut app, "call Ann", 9_000);
         step(&mut app, 100.0);
         app.on_draft_live(true, at("call Ann", 9_000));
