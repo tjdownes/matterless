@@ -1247,6 +1247,15 @@ Linked into every program of every platform, with the crates it is built from. W
 | object 0.37.3 | Apache-2.0 OR MIT |
 | rustc-demangle 0.1.27 | MIT OR Apache-2.0 |
 
+## Parts under the GNU LGPL, version 2.1 or later (Linux)
+
+The Linux app contains code generated from these Wayland protocol descriptions, although their crates declare MIT. You may use, change and share them under the LGPL (its text is in the next section); in matterless they are distributed under the GPL, version 3 or later, as section 3 of the LGPL allows.
+
+| File | Copyright | Source code |
+|---|---|---|
+| `plasma-wayland-protocols/src/protocols/blur.xml` | 2015 Martin Gräßlin, 2015 Marco Martin | https://crates.io/crates/wayland-protocols-plasma/0.3.12 |
+| `protocols/server-decoration.xml` | 2015 Martin Gräßlin | https://crates.io/crates/wayland-protocols-misc/0.3.12 |
+
 ## Licence texts of the crates
 
 Each text is printed once, followed by the crates whose source tree carries exactly that text (whitespace aside; a path in brackets is code or data the crate carries under its own licence). A crate declared `MIT OR Apache-2.0` is offered under both; we rely on the option named in the audit.

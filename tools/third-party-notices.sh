@@ -164,6 +164,19 @@ for p in binary:
     for f in files:
         add_text("%s %s" % (p["name"], p["version"]) + (" (%s)" % f if "/" in f else ""), open(os.path.join(d, f), encoding="utf-8", errors="replace").read())
 
+# Files whose own header names another licence than the crate declares and that are compiled into the Linux app (found by searching the
+# sources of all crates for LGPL and GPL headers, 2026-12-25; repeat it when a wayland crate changes version).
+LGPL = [  # crate, file, what becomes of it
+    ("wayland-protocols-plasma", "plasma-wayland-protocols/src/protocols/blur.xml", "`wayland-scanner` generates Rust code from it (interface tables and request wrappers), and winit calls that code"),
+    ("wayland-protocols-misc", "protocols/server-decoration.xml", "code is generated from it and compiled, but no crate here calls it, so the linker should drop it"),
+]
+for i, (crate, f, use) in enumerate(LGPL):
+    p = next(p for p in binary if p["name"] == crate)
+    head = open(os.path.join(os.path.dirname(p["manifest_path"]), f), encoding="utf-8").read().split("</copyright>")[0]
+    if "SPDX-License-Identifier: LGPL-2.1-or-later" not in head:
+        raise SystemExit("%s: %s is no longer LGPL-2.1-or-later: review LGPL in this script" % (crate, f))
+    LGPL[i] = (crate, p["version"], f, use, ", ".join(re.findall(r"SPDX-FileCopyrightText: (.*)", head)))
+
 # The Rust standard library is linked into every program but is not in Cargo.lock.
 STD = [  # part, licence as declared, file in assets/rust-std
     ("the library itself", "MIT OR Apache-2.0", "rust-LICENSE-MIT.txt"),
@@ -295,6 +308,13 @@ w("| Part | Licence (as declared) |\n|---|---|")
 for part, lic, _ in STD:
     w("| %s | %s |" % (part, lic))
 w("")
+w("## Parts under the GNU LGPL, version 2.1 or later (Linux)\n")
+w("The Linux app contains code generated from these Wayland protocol descriptions, although their crates declare MIT. You may use, change and share them under the LGPL (its text is in the next section); "
+  "in matterless they are distributed under the GPL, version 3 or later, as section 3 of the LGPL allows.\n")
+w("| File | Copyright | Source code |\n|---|---|---|")
+for crate, v, f, _, who in LGPL:
+    w("| `%s` | %s | https://crates.io/crates/%s/%s |" % (f, who, crate, v))
+w("")
 w("## Licence texts of the crates\n")
 w("Each text is printed once, followed by the crates whose source tree carries exactly that text (whitespace aside; a path in brackets is code or data the crate carries under its own licence). A crate declared `MIT OR Apache-2.0` is offered under both; we rely on the option named in the audit.\n")
 n = 0
@@ -391,6 +411,12 @@ w("- **`ffmpeg-next` / `ffmpeg-sys-next`** are WTFPL wrappers (fine). FFmpeg its
   "Checked by `tools/sign-macos.sh` (the dmg must carry the files). **Still open (bead mtl-ff4v.12, later):** a decoder-only LGPL FFmpeg linked statically into the helper would remove the GPL weight, the H.264/HEVC encoders and libvmaf that the helper never uses (patents, 38 MB) and the rebuild caveat. This is an engineering review, not legal advice; the owner decides whether it is adequate.\n")
 w("- **`aws-lc-sys` / `ring`**: their licence files mention OpenSSL/SSLeay, but the OpenSSL-derived parts are Apache-2.0 (no advertising clause).\n")
 w("- **`webpki-roots`** (CDLA-Permissive-2.0, Mozilla CA list) is compiled in through tungstenite's feature but not used for verification; the notice is kept anyway.\n")
+w("- **LGPL-2.1-or-later protocol files on Linux (bead mtl-zn3a, 2026-12-25).** Two crates declare MIT but carry Wayland protocol descriptions under the LGPL, and Rust code is generated from them at build time: "
+  + "; ".join("`%s` %s, `%s` (%s): %s" % (c, v, f, who, use) for c, v, f, use, who in LGPL) + ". "
+  "The other LGPL files of `wayland-protocols-plasma` are compiled the same way, but winit uses only `blur`. Read from the crates' sources; no Linux binary was inspected. We treat the generated code as derived from the files, the careful reading. "
+  "**Compatible:** section 3 of the LGPL lets us apply the GPL, version 3 or later. What is then due is what the GPL asks of the whole app: the notices and licence text (`THIRD-PARTY-NOTICES.md`, in every Linux package) and the complete source "
+  "(this repository, and the exact crate versions of `Cargo.lock` on crates.io, which must stay available as long as we offer the binaries). "
+  "A version of the app under another, commercial licence could not use section 3; that is a question for the owner (options in the bead).\n")
 w("- **Not inspected:** %d crates in `Cargo.lock` that only platforms without an installer (Android, web, BSD) build. They are not in any shipped binary. "
   "Before shipping for another platform, add it to SHIPPED in this script.\n" % len(elsewhere))
 w("- %d crates publish no licence file; `THIRD-PARTY-NOTICES.md` prints the standard text of the licence relied on and the authors named in the crate metadata. Where a crate declares `MIT OR Apache-2.0` this is the text of MIT.\n" % len(nofile))
