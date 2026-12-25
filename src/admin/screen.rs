@@ -220,7 +220,7 @@ impl App {
                 }
                 Leave::Quit => {
                     self.close_admin(false);
-                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+                    self.tray.signals.quit(ui.ctx());
                 }
             }
         } else if keep || out.close {

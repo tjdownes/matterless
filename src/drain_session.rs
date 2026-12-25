@@ -176,8 +176,8 @@ impl App {
                 self.open_thread(root);
                 self.thread_jump = true;
             }
-            self.ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
-            self.ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+            let ctx = self.ctx.clone();
+            self.show_window(&ctx);
         }
     }
 

@@ -25,7 +25,9 @@ mod signin_window;
 mod sso;
 mod custom_emoji;
 mod demo;
+mod autostart;
 mod desktop;
+mod tray;
 #[cfg(target_os = "linux")]
 mod launcher;
 mod dm;
@@ -475,6 +477,7 @@ struct App {
     /// The badge label last sent to the title and the app icon, and whether the window was focused then (see `desktop::badge_due`).
     badge: String,
     badge_focused: bool,
+    tray: tray::State,
     md: std::cell::RefCell<egui_commonmark::CommonMarkCache>,
     prepared: std::cell::RefCell<HashMap<String, post_view::Prepared>>,
     /// The names that messages are styled with, what they were built from, and a number that changes when they do (see `refresh_known`).
@@ -1114,6 +1117,7 @@ impl App {
             window_focused: true,
             badge: String::new(), // the window opens as plain "matterless"
             badge_focused: false,
+            tray: Default::default(),
             unknown_channels: HashSet::new(),
             drafts: Default::default(),
             now: 0.0,
@@ -2286,8 +2290,7 @@ impl App {
     fn focus_for_link(&mut self, ctx: &egui::Context, now: std::time::Instant) {
         if self.ext_focus.is_none_or(|t| now.duration_since(t) > std::time::Duration::from_secs(5)) {
             self.ext_focus = Some(now);
-            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
-            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+            self.show_window(ctx);
         }
     }
 
@@ -2306,15 +2309,6 @@ impl App {
             }
             signin_window::Answer::Closed => (self.sso, self.status) = (None, "The sign-in window was closed. If you had finished signing in there, check that the server address is the one the server itself uses.".into()),
             signin_window::Answer::Failed => (self.sso, self.status) = (None, sso::UNAVAILABLE.into()),
-        }
-    }
-
-    /// The window was asked to close: stay if the Admin console has something typed to ask about.
-    fn close_guard(&mut self, ctx: &egui::Context) {
-        if ctx.input(|i| i.viewport().close_requested()) && !self.may_quit() {
-            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
-            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
         }
     }
 
@@ -3077,7 +3071,7 @@ impl eframe::App for App {
         self.update_tick(ctx);
         let dt = self.last_tick.elapsed().as_secs_f64();
         self.last_tick = std::time::Instant::now();
-        let hidden = ctx.input(|i| i.viewport().occluded == Some(true) || i.viewport().minimized == Some(true));
+        let hidden = self.tray.hidden || ctx.input(|i| i.viewport().occluded == Some(true) || i.viewport().minimized == Some(true));
         if hidden {
             self.now += dt; // egui's clock is that of the last drawn frame: keep the notification throttle moving
             self.window_focused = false; // nobody is looking: notify even for the open channel
@@ -3085,6 +3079,7 @@ impl eframe::App for App {
             self.update_badge(ctx);
             self.sweep_burns(ctx);
         }
+        self.tray_tick(ctx);
         self.quit_hold.store(self.quit_would_drop(), Ordering::Relaxed); // (`ui` does not run while hidden)
     }
 
@@ -3234,6 +3229,7 @@ fn main() -> eframe::Result {
     // wait in a one-link slot; the window's context (for waking an idle app) is known later.
     let ext_inbox = extlink::Inbox::default();
     let wake = Arc::new(std::sync::OnceLock::<egui::Context>::new());
+    let signals = Arc::new(tray::Signals::default());
     // Windows and Linux: the link comes on the command line, and a second launch hands it to the running instance and exits (src/instance.rs).
     // A demo run never takes part, so screenshots do not collide with the real app.
     #[cfg(not(target_os = "macos"))]
@@ -3242,16 +3238,14 @@ fn main() -> eframe::Result {
         let guard = if demo.is_some() {
             None
         } else {
-            let (inbox, wake2) = (ext_inbox.clone(), wake.clone());
+            let (inbox, wake2, signals) = (ext_inbox.clone(), wake.clone(), signals.clone());
             match instance::start(link.as_deref(), move |m| {
                 // a link that arrives before the window exists waits in the slot; only the raise needs the context
                 if let Some(u) = &m {
                     extlink::offer(&inbox, u.clone()); // the UI thread raises the window when it takes the link
                 }
                 if let Some(ctx) = wake2.get() {
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
-                    ctx.request_repaint();
+                    signals.show(ctx);
                 }
             }) {
                 instance::Start::Delivered => return Ok(()),
@@ -3287,19 +3281,22 @@ fn main() -> eframe::Result {
         opts,
         Box::new(move |cc| {
             let _ = wake.set(cc.egui_ctx.clone());
-            let app = App::new(cc.egui_ctx.clone(), ext_inbox, demo);
+            let mut app = App::new(cc.egui_ctx.clone(), ext_inbox, demo);
+            app.tray.signals = signals.clone();
             // macOS: Cmd+Q and the Dock's Quit bypass the window's close request, so they are turned into one while something would be lost
             #[cfg(target_os = "macos")]
             {
-                let (hold, ctx) = (app.quit_hold.clone(), cc.egui_ctx.clone());
+                let (hold, ctx, quit) = (app.quit_hold.clone(), cc.egui_ctx.clone(), signals.clone());
                 url_handler::hold_quit(move || {
                     let held = hold.load(Ordering::Relaxed);
                     if held {
-                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                        ctx.request_repaint();
+                        quit.quit(&ctx);
                     }
                     held
                 });
+                // a click on the Dock icon brings back a window that was closed to the menu bar
+                let ctx = cc.egui_ctx.clone();
+                url_handler::on_reopen(move || signals.show(&ctx));
             }
             Ok(Box::new(app))
         }),

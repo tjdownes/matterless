@@ -161,6 +161,15 @@ pub struct Settings {
     /// Inverted, so that the default is on: ask GitHub about once a day whether a newer version exists (spec 072; no identity is sent).
     #[serde(deserialize_with = "lenient")]
     pub no_update_check: bool,
+    /// Off by default: a tray (menu bar) icon with the unread state (spec 076).
+    #[serde(deserialize_with = "lenient")]
+    pub tray: bool,
+    /// Off by default: with the icon, closing the window hides it instead of quitting.
+    #[serde(deserialize_with = "lenient")]
+    pub close_to_tray: bool,
+    /// Off by default: start when the user signs in to the computer (see `autostart`; the entry is written when this changes).
+    #[serde(deserialize_with = "lenient")]
+    pub start_at_login: bool,
 }
 
 /// The numbers the "Show" menu of the Direct messages section offers.
@@ -869,9 +878,15 @@ fn advanced_tab(ui: &mut egui::Ui, s: &mut Settings, o: &mut Outcome) {
         s.no_update_check = !check;
         o.changed = true;
     }
+    let icon = if cfg!(target_os = "macos") { "Show an icon in the menu bar" } else { "Show an icon in the tray" };
+    o.changed |= ui.checkbox(&mut s.tray, icon).on_hover_text("Off by default. The icon shows unread messages and mentions, and its menu opens or quits the app.").changed();
+    let hides = crate::tray::can_hide_windows();
+    ui.indent("close_to_tray", |ui| {
+        let box_ = egui::Checkbox::new(&mut s.close_to_tray, "Closing the window keeps the app running there");
+        o.changed |= ui.add_enabled(s.tray && hides, box_).on_hover_text("Off by default. On: the close button hides the window; quit from the icon's menu.").on_disabled_hover_text(if hides { "Needs the icon." } else { "Not possible on Wayland: a hidden window cannot be brought back." }).changed();
+    });
+    o.changed |= ui.checkbox(&mut s.start_at_login, "Start at login").on_hover_text("Off by default. Starts matterless when you sign in to this computer.").changed();
     ui.add_space(8.0);
-    na(ui, "Start at login", "not built yet (planned).");
-    na(ui, "Tray icon", "not built yet (planned).");
     na(ui, "Flash the taskbar or bounce the Dock icon", "not built yet.");
     na(ui, "Spell check", "the text box does not check spelling.");
     na(ui, "Hardware acceleration", "the app always draws with the graphics card.");

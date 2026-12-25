@@ -38,6 +38,11 @@ impl App {
             let before = self.settings;
             let o = settings::show(ui, &mut self.settings, &mut tab, &settings::Account { me: self.me.as_ref(), saving: self.sp.notify_busy });
             let (changed, close) = (o.changed, o.close);
+            // the demo writes nothing outside itself
+            if before.start_at_login != self.settings.start_at_login && self.demo.is_none() && let Err(e) = autostart::set(self.settings.start_at_login) {
+                self.settings.start_at_login = before.start_at_login;
+                self.status = format!("Start at login: {e}");
+            }
             self.settings_open = if close { None } else { Some(tab) };
             if o.security {
                 self.settings_open = None;

@@ -99,11 +99,12 @@ Everything below is in 0.5.0. Day-to-day use is described in the [user guide](do
 
 **You**
 - Presence dots, custom status, timed Do Not Disturb, profile cards (local time, last online, Add to channel; also from a DM row, the DM header and the quick switcher), editing your own profile (and picture), automatic Away when idle, desktop notifications that open their channel (macOS).
+- A menu bar or tray icon with the unread badge, closing to it, and start at login (all off by default; the Windows and Linux parts are only built in CI).
 - Dark, light and Mattermost's Denim, Sapphire, Quartz and Indigo themes, text size, Reduce motion, keyboard access and screen-reader names, contrast checked against WCAG AA.
 
 **Experimental or not finished**
 - Sidebar categories and the Admin console preview (a full screen beside the team icons; Edition, Statistics, Server Logs and Permissions pages read-only; Users can also add and change accounts, team memberships and sessions; teams and channels can be changed; bot accounts, webhooks and slash commands can be managed, and server settings can be viewed and changed, each change confirmed; the rest placeholders) are off by default.
-- Not supported yet: multiple servers, a tray icon, start at login, mobile-push settings, a time-zone setting, SOCKS proxies. The list is in [docs/help.md](docs/help.md#not-supported-yet).
+- Not supported yet: multiple servers, mobile-push settings, a time-zone setting, SOCKS proxies. The list is in [docs/help.md](docs/help.md#not-supported-yet).
 
 ## Quick start
 

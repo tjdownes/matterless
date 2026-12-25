@@ -141,7 +141,7 @@ impl App {
                 }
                 if let Install::Ready(s) = std::mem::take(&mut self.update.install) {
                     update_install::schedule(*s);
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    self.tray.signals.quit(ctx);
                 }
                 return;
             }
