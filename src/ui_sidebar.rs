@@ -156,12 +156,7 @@ impl App {
             // the picture, its presence dot and the name are one button that opens the account menu
             let row = egui::Rect::from_min_max(foot.left_top() + vec2(8.0, 4.0), egui::pos2(foot.right() - 8.0, foot.top() + 44.0));
             let mine = self.presence.get(self.my_id()).copied().unwrap_or(Presence::Online);
-            let (fill, label) = match mine {
-                Presence::Online => (pal().online, "Online"),
-                Presence::Away => (pal().away, "Away"),
-                Presence::Dnd => (pal().busy, "Do not disturb"),
-                Presence::Offline => (pal().faint, "Offline"),
-            };
+            let (fill, label) = profile::presence_look(mine);
             let r = ui.interact(row, ui.make_persistent_id("my-account"), Sense::click());
             r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Account menu, {name}, status {label}")));
             let r = r.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(if !has_custom { "Account menu".to_string() } else { format!("{my_custom}\nAccount menu") });

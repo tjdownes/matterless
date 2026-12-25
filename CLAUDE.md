@@ -64,7 +64,7 @@ These come from the user and override the generic Beads text above where they di
 
 - **Hostile review before every commit.** A fresh reviewer tries to break the diff (bugs, races, security, data loss, stale docs). Fix or defer real findings (as a bead with a reason) before committing.
 - **Project tenets: security, performance, integrity, concise code.** Every review and every build brief covers them: security, performance (per-frame cost, threads, memory, request volume), integrity (races, stale state, data loss) and simplicity (Ponytail: no complex code, nothing that could be deleted, small functions, reuse what exists, `shortcut:` comments for known limits). The audit cadence is mandatory and written down in `docs/audits/README.md`: a hostile review of every branch, and after every ~5 merged features (or a week) a whole-repo Ponytail audit, a security audit and a measured performance audit, plus all three and a whole-release review before every release. File findings as beads (label `audit`), keep the reports in `docs/audits/`. Start of each session: check when the last audits ran (`ls docs/audits/`) and run the overdue ones.
-- **Lint and test before every commit and push.** `tools/check.sh` (clippy on all targets with all warnings as errors, plus `cargo test --workspace`, in parallel: the same as CI) runs from the pre-commit hook when code changed and from the pre-push hook always (`.beads/hooks/`); fix failures instead of using `--no-verify`, so CI never has to find them.
+- **Lint and test before every commit and push.** `tools/check.sh` (clippy on all targets with all warnings as errors, plus `cargo test --workspace`, in parallel: the same as CI) runs from the pre-commit hook when code changed and from the pre-push hook always (`.beads/hooks/`); fix failures instead of using `--no-verify`, so CI never has to find them. After a merge that touched documents, `tools/check-docs.sh` shows what "keep both sides" left twice or outdated.
 - **No secrets in git.** Never commit tokens, passwords, keys, `.env` files, the app's `config.json` or `session.json`, or screenshots of a signed-in server. `.gitignore` blocks the usual names, `tools/check-secrets.sh` runs in the pre-commit hook (`.beads/hooks/pre-commit`) and in CI (`--all`); a reviewed false positive ends its line with `# secret-ok`. If a secret was ever pushed, rotate it first, then clean the history.
 - **Docs move with the code.** Update `README.md`, `docs/help.md` and `CHANGELOG.md` in the same commit as the change.
 - **Branches:** `main` = production, `next` = development and the primary branch. Work on `feat/<topic>` or `fix/<topic>` branches cut from `next`, merge back into `next`. Merge `next` into `main` only for a release, after a hostile review of the release diff.
@@ -77,6 +77,7 @@ These come from the user and override the generic Beads text above where they di
 ## Build & Test
 
 ```bash
+cargo build     # the app and matterless-latex; cargo run alone does not build the helper programs (all of them: --workspace, needs FFmpeg)
 cargo run       # start the app
 cargo run --features demo   # also honours MATTERLESS_DEMO / MATTERLESS_SCREENSHOT* (docs/dev-screenshots.md); release builds never do
 cargo test      # unit tests
@@ -86,7 +87,7 @@ tools/audit.sh  # cargo audit + cargo deny (deny.toml)
 
 ## Architecture Overview
 
-egui UI on the main thread; one worker thread does the ordered REST calls (send, edit, page loads) and a bounded pool of 6 threads the slow or independent ones (`bg` in `src/worker.rs`); one thread holds the WebSocket, plus one per other signed-in server (`src/servers_live.rs`); they talk over channels. See `README.md` (the UI is `main_ui` in `src/main.rs` calling one method per panel in `src/ui_*.rs`; worker events are applied by `drain` in `src/drain.rs` with the handlers in `src/drain_*.rs`).
+egui UI on the main thread; one worker thread does the ordered REST calls (send, edit, page loads) and a bounded pool of 6 threads the slow or independent ones (`bg` in `src/worker.rs`); one thread holds the WebSocket, plus one per other signed-in server (`src/servers_live.rs`); they talk over channels. Risky work runs in helper programs next to the app: `video-helper` (video and sound), `matterless-pdf`, `matterless-latex`, `matterless-signin` (Linux sign-in window). See `README.md` (the UI is `main_ui` in `src/main.rs` calling one method per panel in `src/ui_*.rs`; worker events are applied by `drain` in `src/drain.rs` with the handlers in `src/drain_*.rs`).
 
 ## Conventions & Patterns
 

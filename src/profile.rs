@@ -127,7 +127,7 @@ fn patch_body(old: &Me, first: &str, last: &str, nickname: &str, position: &str)
 }
 
 /// Colour and words for a presence (the words matter: colour alone is not enough).
-fn presence_look(p: Presence) -> (Color32, &'static str) {
+pub(crate) fn presence_look(p: Presence) -> (Color32, &'static str) {
     match p {
         Presence::Online => (pal().online, "Online"),
         Presence::Away => (pal().away, "Away"),

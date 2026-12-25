@@ -380,6 +380,7 @@ mod tests {
         app.posts = vec![post("root", "", 5), post("r1", "root", 0), post("r2", "root", 0), post("other", "", 1), post("o1", "other", 0), post("kept", "", 0)];
         *app.editing.borrow_mut() = Some(("r2".into(), "text".into(), false));
         let gone = |id: &str, root: &str| (id.to_string(), root.to_string());
+        app.counted_replies.insert("r1".into()); // so that its second entry reaches the guard against counting twice
         // a reply twice, and a root whose loaded reply is not named
         app.on_deleted(0, vec![gone("r1", "root"), gone("r2", "root"), gone("r1", "root"), gone("other", "")]);
         assert_eq!(app.posts.iter().map(|p| (p.id.as_str(), p.reply_count)).collect::<Vec<_>>(), [("root", 3), ("kept", 0)]);
