@@ -154,9 +154,10 @@ impl App {
         }
         if let Some(ch) = self.current.clone() {
             self.auto_read(&ch); // after `Channels`, so the member list still counts what arrived meanwhile
-            // before the page, whose reply counts are without the deleted replies already (0: the channel had no posts)
-            if self.history_known && self.deletes_known > 0 {
-                self.cmd(Cmd::Deleted { channel: ch.clone(), since: self.deletes_known, drops: self.drops });
+            // before the page, whose reply counts are without the deleted replies already (0: the channel had no posts, so everything
+            // held came since; the server takes a `since` of 0 for none)
+            if self.history_known {
+                self.cmd(Cmd::Deleted { channel: ch.clone(), since: self.deletes_known.max(1), drops: self.drops });
             } else {
                 self.drops_healed = self.drops; // nothing to ask
             }
