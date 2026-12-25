@@ -389,6 +389,12 @@ pub fn unapplied_to(o: &SendOpts, burns: bool, got: Prio) -> Option<String> {
     }
 }
 
+/// The answer to a create, read once more when it lacks what was asked for: the server answers a second try of the same message with the
+/// post it already made, without its priority (seen on 12.2.1).
+pub fn confirmed<P>(posted: P, lost: impl Fn(&P) -> bool, read: impl FnOnce(&P) -> Option<P>) -> P {
+    if lost(&posted) { read(&posted).unwrap_or(posted) } else { posted }
+}
+
 /// `left_ms`: what is left of the time I have to read it, from the local monotonic deadline made when I opened it here (never from
 /// the server's `expire_at` against this computer's clock: a wrong clock could keep a message readable). No deadline: not opened here, so
 /// sealed (opening an already opened one again is harmless on the server).
@@ -607,6 +613,8 @@ pub struct SendState {
     pub kept: std::collections::HashMap<String, SendOpts>,
     /// The settings of sends not yet answered, by send number: the answer is checked against them.
     pub in_flight: std::collections::HashMap<u64, SendOpts>,
+    /// The live event of a send still on its way showed it without its priority: the warning, for when its answer never comes.
+    pub echo_warn: std::collections::HashMap<u64, String>,
     /// Messages the server has not confirmed (see `outbox`).
     pub unsent: Vec<crate::outbox::Unsent>,
     pub next_id: u64,
@@ -688,6 +696,14 @@ impl BurnState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_answer_without_its_priority_is_read_once_more_before_it_counts_as_lost() {
+        let lost = |p: &&str| p.is_empty();
+        assert_eq!(confirmed("urgent", lost, |_| panic!("complete: no second request")), "urgent");
+        assert_eq!(confirmed("", lost, |_| Some("urgent")), "urgent");
+        assert_eq!(confirmed("", lost, |_| None), "", "still lost when it cannot be read");
+    }
 
     #[test]
     fn server_capabilities_are_read_from_the_string_switches() {

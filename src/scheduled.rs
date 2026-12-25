@@ -247,6 +247,7 @@ fn send_now(c: &Client, me: &str, team: &str, item: &Item) -> Result<Option<(Str
     let fresh = current(c, team, item).map_err(|r| format!("Not sent. {}", r.why))?;
     let body = now_body(&fresh, &format!("{me}:{}", fresh.id));
     let posted = c.post_raw(body.clone()).map_err(|e| post_failed(&e.to_string()))?;
+    let posted = priority::confirmed(posted, |p| lost(&body, p).is_some(), |p| c.get_value(&format!("/posts/{}", safe_id(p["id"].as_str()?).ok()?)).ok());
     let removed = c.unschedule(&fresh.id).map_err(|e| e.to_string());
     sent(&fresh.channel, &body, &posted, removed)
 }

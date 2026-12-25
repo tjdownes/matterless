@@ -1281,7 +1281,7 @@ impl App {
         self.announce = Default::default();
         self.caps = Default::default();
         self.sched = Default::default();
-        (self.send.opts, self.send.kept, self.send.in_flight, self.send.unsent) = Default::default(); // (`next_id` goes on counting)
+        (self.send.opts, self.send.kept, self.send.in_flight, self.send.echo_warn, self.send.unsent) = Default::default(); // (`next_id` goes on counting)
         self.burn = Default::default();
         (self.unburned, self.burn_files) = Default::default();
         self.typing_sent = (String::new(), -100.0);

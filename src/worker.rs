@@ -1194,7 +1194,7 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
         Cmd::Deleted { channel, since, drops } => out.send(Evt::Deleted(drops, c.deleted_since(&channel, since)?)),
         Cmd::Posts(ch) => out.send(Evt::Posts(ch.clone(), c.posts(&ch)?)),
         Cmd::Send { channel, root, msg, files, opts, pending_id, send_id } => match c.send(&channel, &root, &msg, &attach::ids(&files), &opts, &pending_id) {
-            Ok(p) => out.send(Evt::Posted(p, send_id)),
+            Ok(p) => out.send(Evt::Posted(priority::confirmed(p, |p| priority::unapplied(&opts, p).is_some(), |p| c.post_by_id(&p.id).ok()), send_id)),
             Err(e) => out.send(Evt::SendFailed { channel, root, msg, error: e.to_string(), send_id }),
         },
         // slow (a file can be 50 MB): its own thread, so the worker keeps serving everything else (and sign-out). The answer is always sent,

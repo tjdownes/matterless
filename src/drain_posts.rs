@@ -11,16 +11,21 @@ pub(crate) const UNKNOWN_RETRIES: u8 = 2;
 impl App {
     pub(crate) fn on_post_sent(&mut self, p: Post, send_id: u64) {
         self.send.unsent.retain(|u| u.send_id != send_id);
-        if let Some(o) = self.send.in_flight.remove(&send_id)
-            && let Some(warn) = priority::unapplied(&o, &p)
-        {
-            self.status = warn;
-            // a plain post that was meant to burn: offer to take it back (another warning must not clear an earlier offer)
-            if o.burn && !priority::is_burn(&p) && !p.id.is_empty() {
-                self.unburned = Some((p.channel_id.clone(), p.id.clone()));
-            }
+        self.send.echo_warn.remove(&send_id);
+        if let Some(o) = self.send.in_flight.remove(&send_id) {
+            self.warn_unapplied(&o, &p);
         }
         self.on_posted(p, None);
+    }
+
+    /// Say what the server left out of a message of mine.
+    pub(crate) fn warn_unapplied(&mut self, o: &priority::SendOpts, p: &Post) {
+        let Some(warn) = priority::unapplied(o, p) else { return };
+        self.status = warn;
+        // a plain post that was meant to burn: offer to take it back (another warning must not clear an earlier offer)
+        if o.burn && !priority::is_burn(p) && !p.id.is_empty() {
+            self.unburned = Some((p.channel_id.clone(), p.id.clone()));
+        }
     }
 
     pub(crate) fn on_revealed(&mut self, p: Box<Post>, server_now: Option<i64>) {

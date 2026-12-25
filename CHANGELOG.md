@@ -4,6 +4,8 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+- **A message that lost its burn-on-read or priority setting is reported also when the request itself failed** (bead mtl-nfu1), and for burn-on-read as soon as the message appears.
+- **Fixed: a message sent twice (a retry, or Send now on two devices) was wrongly reported as sent without its priority** (bead mtl-jhyo): the app reads the message once more before it says so.
 - **Custom emoji** (bead mtl-037u): the preview of the message box shows them as pictures, and the Custom emoji window says when they are switched off on the server instead of offering an upload that is refused.
 - **Messages you save or unsave on another device change here at once** (bead mtl-2u7), also in the open Saved messages window, and after a dropped connection the list is read again.
 - **Fixed: switching "collapsed reply threads" on the web took effect here only after signing in again**, although the help said at once: a merge had dropped the event.

@@ -108,6 +108,9 @@ impl App {
                 self.status = format!("Message not sent: {error}");
                 u.error = Some(error);
             }
+            if let Some(warn) = self.send.echo_warn.remove(&send_id) {
+                self.status = warn;
+            }
             return;
         }
         // Put the text back where it was written; if something new was typed there already, keep both.
