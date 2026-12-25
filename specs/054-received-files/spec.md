@@ -26,7 +26,7 @@ The **Files** button lists the channel's files, newest first, with thumbnail, si
 - **FR-006**: Saved and channel-list answers carry a session number (`files::State::life`, and a window number for the list) that moves on at sign-out and when the window opens or closes; an older answer is dropped (as well as the per-session `Out` gate). One save per file at a time, at most 4 at once; a refused click says so in the result line.
 
 ## Out of scope / known gaps
-No save-as dialog (needs a new platform dependency; Downloads is used), no download progress bar (a "Saving…" line), no cancel, no drag-out, no download of files from thread replies' side panel beyond the same file lines. A crash leaves the temp folder (`matterless-open-*` in the system temp folder) behind.
+No save-as dialog (needs a new platform dependency; Downloads is used), no drag-out, no download of files from thread replies' side panel beyond the same file lines. A crash leaves the temp folder (`matterless-open-*` in the system temp folder) behind.
 
 - **FR-007**: The Open allow-list is `png jpg jpeg gif webp bmp tif tiff heic pdf txt md log json mp3 wav m4a aac flac ogg opus mp4 mov m4v webm mkv avi docx xlsx pptx`. Legacy binary Office/OpenDocument formats (`doc xls ppt odt ods odp`), `rtf`, `csv`, `pages` and `numbers` are Save-only; so is everything macro-enabled.
 - **FR-008**: The private open folder is created non-recursively (0700) and never recreated by a save: a save into a missing folder fails (only the Downloads folder is created if missing). At startup, `matterless-open-<pid>-<nanos>` folders in the temp folder and `.matterless-<pid>-<nanos>.part` files in Downloads older than a day are removed (exact names only, never links, only if owned by the current user).

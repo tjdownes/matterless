@@ -4,6 +4,7 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+- **Saving a file shows how far it is, and can be cancelled** (bead mtl-82r): size and a bar above the message box, in the viewer and in the Files window. Cancel ends the download at once and leaves nothing behind. A file that the server says is over the 100 MB limit is refused before it is downloaded. The buttons that dismiss a result line now say so; their cross was an empty box.
 - **LaTeX in a line of text stands on the line** (bead mtl-ii4l): words beside a fraction, a root or a sum no longer sit up to 4 points higher or lower, and the line is not taller for it. A much taller formula (a matrix) still makes its line taller. Dashed lines in tables (`\hdashline`) are dashed, not solid and pale.
 - **Larger LaTeX formulas are drawn** (bead mtl-yavp): a 12x12 matrix with a wide accent in each cell, large matrices around a `\middle` and lines of up to about 240 em stayed as typed. The limits of the parser are three times as high, now that a process with hard limits holds whatever gets past them; the worst formula found uses 67 of its 256 MB.
 - **Large downloads are no longer cut off after ten minutes** (saving and playing files): the limit grows with the size (a minute for each 15 MB on top), and a server that sends nothing for a minute ends it.

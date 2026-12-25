@@ -14,7 +14,7 @@ impl App {
             Evt::PinResult { id, pin, error } => self.on_pin_result(id, pin, error),
             Evt::FlagResult { id, on, error } => self.on_flag_result(id, on, error),
             Evt::PinnedList { channel, result } => self.on_pinned_list(channel, result),
-            Evt::Saved { id, life, name, open, result } => self.on_saved(id, life, name, open, result),
+            Evt::Saved { saving, life, result } => self.on_saved(&saving, life, result),
             Evt::ChannelFiles { channel, page, seq, result } => self.on_channel_files(channel, page, seq, result),
             Evt::FileText { id, life, result } => self.on_file_text(id, life, result),
             Evt::PdfPage { id, life, page, result } => self.on_pdf_page(&id, life, page, result),

@@ -97,7 +97,7 @@ Features newer than the last release are listed under Unreleased in the changelo
 - Pictures, WebP, animated GIFs and emoji, link preview cards (X links are looked up from your computer), YouTube cards that play in place (macOS).
 - Video posters and playback with sound, and sound files (MP3, M4A, AAC, Ogg, Opus, WAV, FLAC), in a sandboxed helper process (macOS, needs FFmpeg).
 - PDF pages in the app, drawn on request by a separate sandboxed program (macOS, Linux).
-- Save and Open received files with an allow-list of types and a content check; preview pictures (next and previous) and text files in the app; copy public links where the server allows them.
+- Save and Open received files with an allow-list of types and a content check, with progress and Cancel; preview pictures (next and previous) and text files in the app; copy public links where the server allows them.
 
 **You**
 - Presence dots, custom status, timed Do Not Disturb, profile cards (local time, last online, Add to channel; also from a DM row, the DM header and the quick switcher), editing your own profile (and picture), automatic Away when idle, desktop notifications that open their channel (macOS).

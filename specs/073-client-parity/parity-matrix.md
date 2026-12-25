@@ -86,7 +86,7 @@ Companion to `spec.md`; same format as `specs/069-left-panel-parity/parity-matri
 | Pictures linked in message text (Markdown images) | have | `GET /image?url=` | | | link plus a click-to-load picture, never fetched by itself (`markdown::image_urls`) |
 | Animated GIF | have | | | | help.md "Animated pictures" |
 | Video poster and playback | have | | | | spec 014; macOS only (other systems `mtl-ff4v.1`) |
-| File attachments: Save, Open | have | `GET /files/{f}` | | | spec 054 |
+| File attachments: Save, Open | have | `GET /files/{f}` | | | spec 054; progress and Cancel `mtl-82r` |
 | Link previews (OpenGraph cards) | have | `metadata.embeds`, `GET /image` | | | spec 036; `src/embeds.rs` |
 | YouTube card and in-place player | have | | | | spec 039, 042 (macOS) |
 | Permalink quote preview | have | `metadata.embeds` (permalink) | | | spec 036 |

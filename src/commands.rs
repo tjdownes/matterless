@@ -348,7 +348,7 @@ impl App {
                         ui.horizontal(|ui| {
                             ui.label(RichText::new("Only visible to you").size(11.0).color(pal().faint));
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::TOP), |ui| {
-                                if ui.small_button("✕").on_hover_text("Dismiss").clicked() {
+                                if ui.small_button("Dismiss").clicked() {
                                     close = Some(i);
                                 }
                             });

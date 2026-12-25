@@ -256,7 +256,7 @@ impl App {
                     }
                     link = self.caps.public_link && ui.button("Copy public link").on_hover_text(LINK_HINT).clicked();
                 });
-                (show, dismiss) = files::note_row(&self.fl.note, ui);
+                (show, dismiss) = files::note_row(&self.fl, ui);
                 let corner = ui.min_rect().right_top() + egui::vec2(-16.0, 16.0);
                 close = crate::kit::media_close(ui, corner).clicked();
             });
